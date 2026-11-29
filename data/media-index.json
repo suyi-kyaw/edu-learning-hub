@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-29T09:17:05.279Z",
+  "updatedAt": "2026-11-29T09:17:31.563Z",
   "repo": "suyi-kyaw/edu-learning-hub",
   "branch": "main",
   "publicBaseUrl": "https://www.jiede-edu.com",
@@ -561,11 +561,11 @@
       "filename": "reel-03-cover.jpg",
       "mediaType": "images",
       "size": 66917,
-      "githubPath": "",
-      "githubUrl": "",
+      "githubPath": "assets/images/reel-03-cover-mx1a70l2-d4k7.jpg",
+      "githubUrl": "https://www.jiede-edu.com/assets/images/reel-03-cover-mx1a70l2-d4k7.jpg",
       "cloudflareUrl": "/api/media/reel-03-cover-mx1a70l2-d4k7/reel-03-cover.jpg",
-      "githubSynced": false,
-      "storage": "cloudflare-only",
+      "githubSynced": true,
+      "storage": "github+cloudflare",
       "createdAt": "2026-11-29T03:30:16.886Z"
     },
     {
@@ -573,11 +573,11 @@
       "filename": "reel-03.mp4",
       "mediaType": "videos",
       "size": 9587484,
-      "githubPath": "",
-      "githubUrl": "",
+      "githubPath": "assets/video/reel-03-mx1a6tvs-brsu.mp4",
+      "githubUrl": "https://www.jiede-edu.com/assets/video/reel-03-mx1a6tvs-brsu.mp4",
       "cloudflareUrl": "/api/media/reel-03-mx1a6tvs-brsu/reel-03.mp4",
-      "githubSynced": false,
-      "storage": "cloudflare-only",
+      "githubSynced": true,
+      "storage": "github+cloudflare",
       "createdAt": "2026-11-29T03:30:08.200Z"
     },
     {
@@ -585,11 +585,11 @@
       "filename": "reel-01-cover.jpg",
       "mediaType": "images",
       "size": 87780,
-      "githubPath": "",
-      "githubUrl": "",
+      "githubPath": "assets/images/reel-01-cover-mx1a4kfz-sqqb.jpg",
+      "githubUrl": "https://www.jiede-edu.com/assets/images/reel-01-cover-mx1a4kfz-sqqb.jpg",
       "cloudflareUrl": "/api/media/reel-01-cover-mx1a4kfz-sqqb/reel-01-cover.jpg",
-      "githubSynced": false,
-      "storage": "cloudflare-only",
+      "githubSynced": true,
+      "storage": "github+cloudflare",
       "createdAt": "2026-11-29T03:28:22.655Z"
     },
     {
@@ -597,11 +597,11 @@
       "filename": "reel-01.mp4",
       "mediaType": "videos",
       "size": 10741752,
-      "githubPath": "",
-      "githubUrl": "",
+      "githubPath": "assets/video/reel-01-mx1a4dl1-ua4q.mp4",
+      "githubUrl": "https://www.jiede-edu.com/assets/video/reel-01-mx1a4dl1-ua4q.mp4",
       "cloudflareUrl": "/api/media/reel-01-mx1a4dl1-ua4q/reel-01.mp4",
-      "githubSynced": false,
-      "storage": "cloudflare-only",
+      "githubSynced": true,
+      "storage": "github+cloudflare",
       "createdAt": "2026-11-29T03:28:13.765Z"
     },
     {
