@@ -283,7 +283,7 @@ function validateNodeGitHubPath(repoPath) {
 async function commitBufferToGitHubNode(rawRepoPath, buf, commitMessage) {
   const token = String(process.env.GITHUB_TOKEN || '').trim();
   if (!token) {
-    return { ok: false, skipped: true, reason: 'GITHUB_TOKEN is not configured.' };
+    return { ok: false, skipped: true };
   }
   if (!buf || buf.length > NODE_MAX_GITHUB_UPLOAD_BYTES) {
     return { ok: false, skipped: true, overLimit: true, reason: 'File exceeds 25 MB GitHub API limit.' };
@@ -3273,7 +3273,9 @@ app.post('/api/admin/upload-media/complete', requireAdminToken, jsonParser, (req
         filename: session.filename,
         size: session.size,
         githubSynced: Boolean(ghRes.ok),
+        githubSkipped: Boolean(ghRes.skipped),
         overGithubLimit: Boolean(ghRes.overLimit),
+        githubError: ghRes.ok || ghRes.skipped ? '' : String(ghRes.error || ''),
         storage: ghRes.ok ? 'github+cloudflare' : 'local-disk'
       });
     });
@@ -3329,6 +3331,9 @@ app.post('/api/admin/upload-media', requireAdminToken, (req, res) => {
       filename: req.file.filename,
       size: req.file.size,
       githubSynced: Boolean(ghRes.ok),
+      githubSkipped: Boolean(ghRes.skipped),
+      overGithubLimit: Boolean(ghRes.overLimit),
+      githubError: ghRes.ok || ghRes.skipped ? '' : String(ghRes.error || ''),
       storage: ghRes.ok ? 'github+cloudflare' : 'local-disk'
     });
   });
@@ -3682,6 +3687,7 @@ app.post(
         .map((r, i) => {
           const lid = String(r.lessonId || r.LessonId || r['Lesson ID'] || scopeLessonId || '').trim();
           const question = String(r.question || r.Question || '').trim();
+          const videoUrl = String(r.videoUrl || r.VideoUrl || r.video_url || r.video || '').trim();
           const audioUrl = String(r.audioUrl || r.AudioUrl || r.audio_url || r.audio || '').trim();
           const audioText = String(
             r.audioText ||
@@ -3695,7 +3701,7 @@ app.post(
               ''
           ).trim();
           const answer = String(r.answer || r.Answer || r.correct || '').trim();
-          if ((!question && !audioText && !audioUrl) || !lid) return null;
+          if ((!question && !audioText && !audioUrl && !videoUrl) || !lid) return null;
           return {
             lessonId: lid,
             order: Number(r.order || r.Order) || i + 1,
@@ -3704,6 +3710,7 @@ app.post(
             groupTitle: String(r.groupTitle || r.GroupTitle || r.group_title || '').trim(),
             pinyin: String(r.pinyin || r.Pinyin || r.pinyinHint || r.pinyin_hint || '').trim(),
             question,
+            videoUrl,
             audioUrl,
             audioText,
             optionA: String(r.optionA ?? r.OptionA ?? '').trim(),
@@ -4330,6 +4337,117 @@ app.post('/api/admin/test-smtp', requireAdminToken, jsonParser, async (req, res)
     res.status(500).json({
       success: false,
       error: err instanceof Error ? err.message : 'SMTP test failed.'
+    });
+  }
+});
+
+app.post('/api/admin/github-test', requireAdminToken, jsonParser, async (_req, res) => {
+  const token = String(process.env.GITHUB_TOKEN || '').trim();
+  const [owner = 'suyi-kyaw', repo = 'edu-learning-hub'] = NODE_GITHUB_REPO.split('/').filter(Boolean);
+  const fullRepo = `${owner}/${repo}`;
+  if (!token) {
+    return res.json({
+      ok: false,
+      success: false,
+      configured: false,
+      repo: fullRepo,
+      branch: NODE_GITHUB_BRANCH,
+      publicBaseUrl: NODE_GITHUB_PUBLIC_BASE_URL,
+      canReadRepo: false,
+      canReadBranch: false,
+      canWriteCommit: false,
+      error: 'GITHUB_TOKEN is not configured on this server environment.'
+    });
+  }
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'JiedeEdu-Node-Server/1.0',
+    'X-GitHub-Api-Version': '2022-11-28'
+  };
+  let canReadRepo = false;
+  let canReadBranch = false;
+  try {
+    const repoRes = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, { headers });
+    canReadRepo = repoRes.ok;
+    if (!repoRes.ok) {
+      const errData = await repoRes.json().catch(() => null);
+      return res.json({
+        ok: false,
+        success: false,
+        configured: true,
+        repo: fullRepo,
+        branch: NODE_GITHUB_BRANCH,
+        canReadRepo: false,
+        canReadBranch: false,
+        canWriteCommit: false,
+        httpStatus: repoRes.status,
+        error: errData?.message || `GitHub repo check failed (HTTP ${repoRes.status}).`
+      });
+    }
+    const branchRes = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches/${encodeURIComponent(NODE_GITHUB_BRANCH)}`,
+      { headers }
+    );
+    canReadBranch = branchRes.ok;
+    if (!branchRes.ok) {
+      const errData = await branchRes.json().catch(() => null);
+      return res.json({
+        ok: false,
+        success: false,
+        configured: true,
+        repo: fullRepo,
+        branch: NODE_GITHUB_BRANCH,
+        canReadRepo: true,
+        canReadBranch: false,
+        canWriteCommit: false,
+        httpStatus: branchRes.status,
+        error: errData?.message || `Branch "${NODE_GITHUB_BRANCH}" not accessible (HTTP ${branchRes.status}).`
+      });
+    }
+    const payload = Buffer.from(
+      JSON.stringify(
+        {
+          ok: true,
+          checkedAt: new Date().toISOString(),
+          repo: fullRepo,
+          branch: NODE_GITHUB_BRANCH,
+          source: 'node-server'
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    const writeRes = await commitBufferToGitHubNode(
+      'data/github-sync-check.json',
+      payload,
+      'Verify GitHub sync write permissions'
+    );
+    return res.json({
+      ok: Boolean(writeRes.ok),
+      success: Boolean(writeRes.ok),
+      configured: true,
+      repo: fullRepo,
+      branch: NODE_GITHUB_BRANCH,
+      publicBaseUrl: NODE_GITHUB_PUBLIC_BASE_URL,
+      canReadRepo: true,
+      canReadBranch: true,
+      canWriteCommit: Boolean(writeRes.ok),
+      githubUrl: writeRes.githubUrl || '',
+      error: writeRes.ok ? '' : writeRes.error || 'GitHub write test failed.'
+    });
+  } catch (err) {
+    return res.json({
+      ok: false,
+      success: false,
+      configured: true,
+      repo: fullRepo,
+      branch: NODE_GITHUB_BRANCH,
+      canReadRepo,
+      canReadBranch,
+      canWriteCommit: false,
+      error: err instanceof Error ? err.message : 'GitHub connectivity test failed.'
     });
   }
 });

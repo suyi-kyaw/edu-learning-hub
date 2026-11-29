@@ -427,13 +427,24 @@
     delete el.dataset.lpMediaExhausted;
   }
 
+  function canonicalMediaFallbackKey(raw) {
+    var trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    return extractRepoMediaPath(trimmed) || trimmed;
+  }
+
   function tryNextMediaFallback(el, rawPathHint, options) {
     if (!el) return false;
     var ds = el.dataset || {};
     var hintStr = String(rawPathHint || '').trim();
+    var hintKey = canonicalMediaFallbackKey(hintStr);
+    var storedKey = canonicalMediaFallbackKey(ds.lpMediaRaw || '');
     var chain;
     var step = Number(ds.lpMediaStep);
-    var sameRaw = !hintStr || !ds.lpMediaRaw || ds.lpMediaRaw === hintStr;
+    var sameRaw = !hintKey || !storedKey || storedKey === hintKey;
+    if (sameRaw && ds.lpMediaExhausted === '1') {
+      return false;
+    }
     if (sameRaw && ds.lpMediaChain) {
       try {
         chain = JSON.parse(ds.lpMediaChain);
@@ -463,7 +474,7 @@
       }
       if (el.dataset) {
         el.dataset.lpMediaChain = JSON.stringify(chain);
-        if (hintStr) el.dataset.lpMediaRaw = hintStr;
+        if (hintKey || currentSrc) el.dataset.lpMediaRaw = hintKey || canonicalMediaFallbackKey(currentSrc);
         delete el.dataset.lpMediaExhausted;
       }
     }
@@ -872,7 +883,7 @@
         'radical', 'strokeAnimationUrl', 'svgPath', 'strokeOrderSteps'
       ],
       Exercises: [
-        'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'audioUrl', 'audioText',
+        'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'videoUrl', 'audioUrl', 'audioText',
         'optionA', 'optionB', 'optionC', 'optionD', 'optionE',
         'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage',
         'answer', 'explanation'
@@ -885,7 +896,7 @@
       Story: ['lessonId', 'order', 'chinese', 'pinyin', 'english', 'image', 'audio'],
       Vocabulary: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio'],
       Exercises: [
-        'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'audioUrl', 'audioText',
+        'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'videoUrl', 'audioUrl', 'audioText',
         'optionA', 'optionB', 'optionC', 'optionD', 'optionE',
         'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage',
         'answer', 'explanation'
@@ -1826,7 +1837,7 @@
     var mode = (params && params.mode) || 'replace_lesson';
     var selectedLessonId = String((params && params.lessonId) || '').trim();
     var incomingRows = Array.isArray(params && params.rows) ? params.rows : [];
-    if (!incomingRows.length) {
+    if (!incomingRows.length && mode !== 'replace_all') {
       throw new Error('No exercise rows provided to import.');
     }
 
@@ -1844,6 +1855,7 @@
         groupTitle: String(r.groupTitle || r.group_title || '').trim(),
         pinyin: String(r.pinyin || r.Pinyin || r.pinyinHint || r.pinyin_hint || '').trim(),
         question: String(r.question || '').trim(),
+        videoUrl: String(r.videoUrl || r.video_url || r.VideoUrl || r.video || '').trim(),
         audioUrl: String(r.audioUrl || r.audio_url || r.audio || '').trim(),
         audioText: String(
           r.audioText || r.audio_text || r.AudioText || r.listeningSentence || r.listening_sentence || r.audioSentence || r['Audio Sentence'] || r['Listening Sentence'] || ''

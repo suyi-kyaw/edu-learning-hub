@@ -102,20 +102,25 @@
     if (el) el.textContent = text;
   }
 
+  function isOptionalGithubSkipMessage(msg) {
+    return /github_token.*not\s+configured|github\s+not\s+configured/i.test(String(msg || ''));
+  }
+
   function applySyncFeedback(res, syncedMsg, localMsg) {
     if (res && res.syncedToServer) {
       const ghOk = Boolean(res.githubSync && res.githubSync.ok);
-      const ghSkipped = Boolean(res.githubSync && res.githubSync.skipped);
+      const ghErrText = String((res.githubSync && (res.githubSync.error || res.githubSync.reason)) || '').trim();
+      const ghSkipped = Boolean(res.githubSync && res.githubSync.skipped) || isOptionalGithubSkipMessage(ghErrText);
       state.lastSyncNotice = null;
       if (ghOk) {
         setSyncStatus('Synced to Cloudflare DB & GitHub Excel');
         toast(syncedMsg);
+      } else if (res.githubSync && !ghOk && !ghSkipped && ghErrText) {
+        setSyncStatus('Saved to Cloudflare DB');
+        toast(`${syncedMsg.replace(/\.$/, '')} — Saved live to Cloudflare DB (GitHub sync note: ${ghErrText}).`, 'info');
       } else if (res.githubSync && !ghOk) {
-        setSyncStatus('Synced to Cloudflare DB (GitHub Excel pending)');
-        const detail = ghSkipped
-          ? 'Saved live to Cloudflare DB. Add GITHUB_TOKEN secret on Cloudflare Worker (or click Export) to also push Excel to GitHub.'
-          : `Saved live to Cloudflare DB (GitHub push note: ${res.githubSync.error || 'not pushed'}).`;
-        toast(`${syncedMsg.replace(/\.$/, '')} — ${detail}`, 'success');
+        setSyncStatus('Saved to Cloudflare DB');
+        toast(syncedMsg);
       } else {
         setSyncStatus('Synced to Excel & DB');
         toast(syncedMsg);
@@ -488,7 +493,7 @@
               hasDraft
                 ? '● Pending Server Sync (Browser Draft)'
                 : isD1Ahead
-                ? '● Live Cloudflare DB (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ') · GitHub Excel Pending'
+                ? '● Live Cloudflare DB (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
                 : dsInfo.source === 'auto-synced'
                 ? '● Synced: GitHub Excel (data/' + escapeHTML(fileName) + ') & Cloudflare DB (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
                 : isSynced
@@ -508,9 +513,9 @@
                     fileName
                   )}</strong> to publish.`
                 : isD1Ahead
-                ? `Edits &amp; deletions are live via Cloudflare DB. Configure <code>GITHUB_TOKEN</code> on Cloudflare Worker (or click <strong>Export ${escapeHTML(
+                ? `Edits &amp; deletions are saved live in Cloudflare DB. Click <strong>Export ${escapeHTML(
                     fileName
-                  )}</strong>) to mirror into GitHub Excel.`
+                  )}</strong> anytime to download an updated Excel copy.`
                 : `All edits &amp; deletions stay in sync across Cloudflare DB and <code>data/${escapeHTML(fileName)}</code> (newest timestamp always loads).`
             }
           </span>
@@ -955,7 +960,44 @@
     return clean;
   }
 
-  function renderMediaPreviewInner(url, kind) {
+  function handleAdminPreviewMediaError(el, kind) {
+    if (!el) return;
+    if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === 'function') {
+      if (window.LinguaBackend.tryNextMediaFallback(el, el.getAttribute('data-raw-media-url') || '')) {
+        return;
+      }
+    }
+    const localBlob = el.getAttribute('data-local-blob-url') || '';
+    if (localBlob && el.getAttribute('src') !== localBlob) {
+      el.setAttribute('src', localBlob);
+      if (typeof el.load === 'function') {
+        try {
+          el.load();
+        } catch (_) {}
+      }
+      if (el.nextElementSibling) {
+        el.nextElementSibling.textContent = 'Previewing local copy while remote CDN propagates — uploaded URL is saved.';
+      }
+      return;
+    }
+    el.style.opacity = '0.35';
+    if (el.nextElementSibling) {
+      if (kind === 'video') {
+        const code = el.error && el.error.code;
+        el.nextElementSibling.textContent =
+          code === 3
+            ? 'Browser could not decode this video codec (re-export as H.264/AAC MP4)'
+            : 'Video could not be loaded from GitHub or Cloudflare — check URL or re-upload';
+      } else if (kind === 'audio') {
+        el.nextElementSibling.textContent = 'Audio could not be loaded from GitHub or Cloudflare — check URL or re-upload';
+      } else {
+        el.nextElementSibling.textContent = 'Image could not be loaded from GitHub or Cloudflare — please re-upload';
+      }
+    }
+  }
+  window.__lpAdminMediaPreviewError = handleAdminPreviewMediaError;
+
+  function renderMediaPreviewInner(url, kind, localBlobUrl = '') {
     const clean = String(url || '').trim();
     if (!clean) {
       return `<span class="admin-media-preview-label">No ${escapeHTML(kind)} selected</span>`;
@@ -963,21 +1005,22 @@
     const resolved = assetUrl(clean);
     const labelText = formatMediaPreviewLabel(clean, kind);
     const titleText = /^data:/i.test(clean) ? labelText : clean;
-    const fbGuard = 'if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;';
+    const blobAttr = localBlobUrl ? ` data-local-blob-url="${escapeHTML(localBlobUrl)}"` : '';
+    const rawAttr = ` data-raw-media-url="${escapeHTML(clean)}"`;
     if (kind === 'video') {
       return `
-        <video src="${escapeHTML(resolved)}" muted playsinline controls preload="metadata" onerror="${fbGuard} this.style.opacity='0.35'; this.nextElementSibling && (this.nextElementSibling.textContent='Video not found at GitHub or Cloudflare path — check URL or re-upload');"></video>
+        <video src="${escapeHTML(resolved)}"${rawAttr}${blobAttr} muted playsinline controls preload="metadata" onloadedmetadata="this.style.opacity='1';" onerror="window.__lpAdminMediaPreviewError && window.__lpAdminMediaPreviewError(this,'video');"></video>
         <span class="admin-media-preview-label" title="${escapeHTML(titleText)}">${escapeHTML(labelText)}</span>
       `;
     }
     if (kind === 'audio') {
       return `
-        <audio src="${escapeHTML(resolved)}" controls preload="none" style="height:32px; max-width:220px; flex-shrink:0;" onerror="${fbGuard}"></audio>
+        <audio src="${escapeHTML(resolved)}"${rawAttr}${blobAttr} controls preload="metadata" style="height:32px; max-width:220px; flex-shrink:0;" onerror="window.__lpAdminMediaPreviewError && window.__lpAdminMediaPreviewError(this,'audio');"></audio>
         <span class="admin-media-preview-label" title="${escapeHTML(titleText)}">${escapeHTML(labelText)}</span>
       `;
     }
     return `
-      <img src="${escapeHTML(resolved)}" alt="Preview" onerror="${fbGuard} this.style.opacity='0.3'; this.nextElementSibling && (this.nextElementSibling.textContent='Image could not be loaded from GitHub or Cloudflare — please re-upload');" />
+      <img src="${escapeHTML(resolved)}"${rawAttr}${blobAttr} alt="Preview" onload="this.style.opacity='1';" onerror="window.__lpAdminMediaPreviewError && window.__lpAdminMediaPreviewError(this,'image');" />
       <span class="admin-media-preview-label" title="${escapeHTML(titleText)}">${escapeHTML(labelText)}</span>
     `;
   }
@@ -1317,15 +1360,18 @@
       if (typeof onProgress === 'function') {
         onProgress({ percent: 100, label: doneLabel });
       }
+      const rawGhErr = String(completeJson.githubError || '').trim();
+      const ghSkipped = Boolean(completeJson.githubSkipped) || isOptionalGithubSkipMessage(rawGhErr);
+      const realGhErr = completeJson.githubSynced || ghSkipped ? '' : rawGhErr;
       return {
         url: String(completeJson.url),
         githubPath: String(completeJson.githubPath || ''),
         githubUrl: String(completeJson.githubUrl || ''),
         cloudflareUrl: String(completeJson.cloudflareUrl || ''),
         githubSynced: Boolean(completeJson.githubSynced),
-        githubSkipped: Boolean(completeJson.githubSkipped),
+        githubSkipped: ghSkipped,
         overGithubLimit: Boolean(completeJson.overGithubLimit),
-        githubError: String(completeJson.githubError || ''),
+        githubError: realGhErr,
         uploadedToServer: true,
         storage: completeJson.storage || initJson.storage || 'cloudflare-d1'
       };
@@ -1424,15 +1470,18 @@
               label: json.storage === 'github+cloudflare' ? 'Saved to GitHub + Cloudflare' : 'Upload complete'
             });
           }
+          const rawSingleGhErr = String(json.githubError || '').trim();
+          const singleGhSkipped = Boolean(json.githubSkipped) || isOptionalGithubSkipMessage(rawSingleGhErr);
+          const singleRealGhErr = json.githubSynced || singleGhSkipped ? '' : rawSingleGhErr;
           return {
             url: returnedUrl,
             githubPath: String(json.githubPath || ''),
             githubUrl: String(json.githubUrl || ''),
             cloudflareUrl: String(json.cloudflareUrl || ''),
             githubSynced: Boolean(json.githubSynced),
-            githubSkipped: Boolean(json.githubSkipped),
+            githubSkipped: singleGhSkipped,
             overGithubLimit: Boolean(json.overGithubLimit),
-            githubError: String(json.githubError || ''),
+            githubError: singleRealGhErr,
             uploadedToServer: !isInline,
             optimized: uploadCandidate !== file,
             storage: json.storage || ''
@@ -1538,6 +1587,10 @@
           if (e && e.isTrusted && textInput.dataset && textInput.dataset.inlineValue) {
             delete textInput.dataset.inlineValue;
           }
+          if (previewEl.dataset && previewEl.dataset.skipNextInputPreview === '1') {
+            delete previewEl.dataset.skipNextInputPreview;
+            return;
+          }
           previewEl.innerHTML = renderMediaPreviewInner(getMediaInputValue(textInput), kind);
         });
       }
@@ -1582,18 +1635,38 @@
         if (file.size > CHUNKED_UPLOAD_THRESHOLD_BYTES && hasBackend()) {
           setProgressUi(true, 1, `Preparing ${file.name}…`);
         }
+        let localBlobUrl = '';
+        try {
+          if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            localBlobUrl = URL.createObjectURL(file);
+          }
+        } catch (_) {}
         try {
           const result = await uploadAdminMediaFile(file, kind, ({ percent, label }) => {
             setProgressUi(true, percent, label);
             if (label) setSyncStatus(label);
           });
           setProgressUi(false);
+          if (previewEl) {
+            const prevBlob = previewEl.dataset && previewEl.dataset.activeBlobUrl;
+            if (prevBlob && prevBlob !== localBlobUrl) {
+              try {
+                URL.revokeObjectURL(prevBlob);
+              } catch (_) {}
+            }
+            if (localBlobUrl) {
+              previewEl.dataset.activeBlobUrl = localBlobUrl;
+            }
+            // Prevent textInput's 'input' listener from double-rendering and aborting the active video stream
+            previewEl.dataset.skipNextInputPreview = '1';
+          }
           if (textInput) {
             applyMediaInputValue(textInput, result.url, kind, file.name);
             textInput.dispatchEvent(new Event('input', { bubbles: true }));
           }
           if (previewEl) {
-            previewEl.innerHTML = renderMediaPreviewInner(result.url, kind);
+            delete previewEl.dataset.skipNextInputPreview;
+            previewEl.innerHTML = renderMediaPreviewInner(result.url, kind, localBlobUrl);
           }
           if (result.matchedRepoFile) {
             setSyncStatus('Matched repository media');
@@ -1601,16 +1674,16 @@
           } else if (result.uploadedToServer) {
             if (result.storage === 'github+cloudflare' || result.githubSynced) {
               setSyncStatus('Saved to GitHub + Cloudflare');
-              toast(`Uploaded ${file.name} to GitHub (www.jiede-edu.com/${result.url}) + Cloudflare backup.`);
+              toast(`Uploaded ${file.name} to GitHub + Cloudflare storage.`);
             } else if (result.overGithubLimit) {
-              setSyncStatus('Saved to Cloudflare only (>25 MB)');
-              toast(`Uploaded ${file.name} to Cloudflare only (exceeds GitHub 25 MB API limit).`, 'info');
-            } else if (result.githubError) {
-              setSyncStatus('Saved to Cloudflare (GitHub pending)');
-              toast(`Uploaded ${file.name} to Cloudflare (${result.githubError}).`, 'info');
+              setSyncStatus('Saved to Cloudflare storage (>25 MB)');
+              toast(`Uploaded ${file.name} to Cloudflare storage (>25 MB).`);
+            } else if (result.githubError && !result.githubSkipped) {
+              setSyncStatus('Saved to Cloudflare storage');
+              toast(`Uploaded ${file.name} to Cloudflare storage (GitHub sync note: ${result.githubError}).`, 'info');
             } else {
-              setSyncStatus('Media uploaded');
-              toast(`Uploaded ${file.name} (${result.url}).`);
+              setSyncStatus('Saved to Cloudflare storage');
+              toast(`Uploaded ${file.name} to Cloudflare storage.`);
             }
           } else if (result.serverFallback) {
             setSyncStatus('Attached inline (fallback)');
@@ -1984,6 +2057,7 @@
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnTestWorkerConnect">Test &amp; Connect</button>
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnTestGithubSync">Test GitHub Sync</button>
               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnClearWorkerConnect">Disconnect</button>
             </div>
           </div>
@@ -2002,6 +2076,7 @@
                 : 'Not connected — uploads on GitHub Pages are limited to 1.5 MB browser storage.'
             }
           </div>
+          <div id="cfgGithubTestStatus" style="margin-top:6px; font-size:0.82rem; color:#64748b; font-weight:600;" hidden></div>
         </div>
 
         <div class="admin-panel-card">
@@ -2482,8 +2557,65 @@
 
     const workerInput = document.getElementById('cfgWorkerApiBaseUrl');
     const workerStatusEl = document.getElementById('cfgWorkerStatusText');
+    const githubTestStatusEl = document.getElementById('cfgGithubTestStatus');
     const testWorkerBtn = document.getElementById('btnTestWorkerConnect');
+    const testGithubBtn = document.getElementById('btnTestGithubSync');
     const clearWorkerBtn = document.getElementById('btnClearWorkerConnect');
+
+    if (testGithubBtn) {
+      testGithubBtn.onclick = async () => {
+        testGithubBtn.disabled = true;
+        testGithubBtn.textContent = 'Testing GitHub…';
+        if (githubTestStatusEl) {
+          githubTestStatusEl.hidden = false;
+          githubTestStatusEl.style.color = '#64748b';
+          githubTestStatusEl.textContent = 'Verifying GITHUB_TOKEN read & write commit permissions…';
+        }
+        try {
+          const candidate = workerInput ? String(workerInput.value || '').trim().replace(/\/+$/, '') : '';
+          const endpoint = candidate ? `${candidate}/api/admin/github-test` : apiUrl('/api/admin/github-test');
+          const authHeaders = await buildAdminAuthHeaders();
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+            body: '{}'
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok) {
+            throw new Error((data && data.error) || `GitHub sync test failed (HTTP ${res.status}).`);
+          }
+          if (data && data.ok && data.canWriteCommit) {
+            const shortSha = data.commitSha ? ` (commit ${String(data.commitSha).slice(0, 7)})` : '';
+            const okMsg = `GitHub Sync Verified: read & write commit succeeded on ${data.repo || 'suyi-kyaw/edu-learning-hub'} (${data.branch || 'main'})${shortSha}.`;
+            if (githubTestStatusEl) {
+              githubTestStatusEl.hidden = false;
+              githubTestStatusEl.style.color = '#059669';
+              githubTestStatusEl.textContent = okMsg;
+            }
+            toast(okMsg);
+          } else {
+            const failMsg = (data && data.error) || 'GitHub write permission test failed.';
+            if (githubTestStatusEl) {
+              githubTestStatusEl.hidden = false;
+              githubTestStatusEl.style.color = '#dc2626';
+              githubTestStatusEl.textContent = `GitHub Sync Check Failed: ${failMsg}`;
+            }
+            toast(failMsg, 'error');
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'GitHub sync test failed.';
+          if (githubTestStatusEl) {
+            githubTestStatusEl.hidden = false;
+            githubTestStatusEl.style.color = '#dc2626';
+            githubTestStatusEl.textContent = `GitHub Sync Check Error: ${msg}`;
+          }
+          toast(msg, 'error');
+        } finally {
+          testGithubBtn.disabled = false;
+          testGithubBtn.textContent = 'Test GitHub Sync';
+        }
+      };
+    }
 
     if (testWorkerBtn && workerInput) {
       testWorkerBtn.onclick = async () => {
@@ -2504,7 +2636,7 @@
           if (check.github && check.github.configured) {
             modeParts.push(`GitHub (${check.github.repo || 'suyi-kyaw/edu-learning-hub'})`);
           } else if (check.github) {
-            modeParts.push('GitHub: set GITHUB_TOKEN secret');
+            modeParts.push('GitHub auto-sync: optional (off)');
           }
           const modeTxt = modeParts.join(' · ');
           const limitMb = Math.round((Number(check.maxUploadBytes) || 50 * 1024 * 1024) / (1024 * 1024));
@@ -2832,7 +2964,7 @@
                 <strong style="font-size:0.78rem; color:#334155;">Option ${letter}</strong>
                 ${
                   showImageControls && resolvedImg
-                    ? `<img src="${escapeHTML(resolvedImg)}" alt="Option ${letter}" style="width:44px; height:32px; object-fit:cover; border-radius:4px; border:1px solid #cbd5e1;" onerror="this.style.display='none'" />`
+                    ? `<img src="${escapeHTML(resolvedImg)}" alt="Option ${letter}" style="width:44px; height:32px; object-fit:cover; border-radius:4px; border:1px solid #cbd5e1;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return; this.style.display='none';" />`
                     : ''
                 }
               </div>
@@ -2863,7 +2995,7 @@
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
               <div>
                 <strong style="font-size:0.86rem;">Optional: Bulk Excel Spreadsheet Import / Export</strong>
-                <div style="font-size:0.78rem; color:#64748b;">Upload or download exercises as an Excel (.xlsx) file (supports image &amp; audio columns).</div>
+                <div style="font-size:0.78rem; color:#64748b;">Upload or download exercises as an Excel (.xlsx) file (supports video, audio &amp; image columns).</div>
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exDownloadTplBtn">Download Template</button>
@@ -2931,6 +3063,7 @@
                             ex.optionDImage ||
                             ex.optionEImage
                         );
+                      const videoVal = String(ex.videoUrl || ex.video_url || ex.video || '').trim();
                       const audioVal = String(ex.audioUrl || '').trim();
                       const audioTextVal = String(
                         ex.audioText ||
@@ -3036,7 +3169,7 @@
                                 </div>
                                 ${
                                   audioVal
-                                    ? `<audio src="${escapeHTML(assetUrl(audioVal))}" controls preload="none" style="height:28px; width:100%; margin-top:4px;"></audio>`
+                                    ? `<audio src="${escapeHTML(assetUrl(audioVal))}" controls preload="none" style="height:28px; width:100%; margin-top:4px;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></audio>`
                                     : ''
                                 }
                               </div>
@@ -3080,13 +3213,40 @@
                                 </div>
                                 ${
                                   audioVal
-                                    ? `<audio src="${escapeHTML(assetUrl(audioVal))}" controls preload="none" style="height:28px; width:100%; margin-top:4px;"></audio>`
+                                    ? `<audio src="${escapeHTML(assetUrl(audioVal))}" controls preload="none" style="height:28px; width:100%; margin-top:4px;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></audio>`
                                     : ''
                                 }
                               </div>
                             </div>
                           `
                           }
+
+                          <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; display:flex; flex-direction:column; gap:6px;">
+                            <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569;">Optional Exercise Video (MP4 / WebM up to 50 MB)</label>
+                            <div style="display:flex; gap:6px; align-items:center;">
+                              <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="assets/video/... or /api/media/... or https://... (optional)" data-ex-field="${globalIndex}:videoUrl" value="${escapeHTML(
+                                videoVal
+                              )}" />
+                              <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
+                                <span>Upload Video</span>
+                                <input type="file" accept="video/*" data-ex-upload="${globalIndex}:videoUrl" hidden />
+                              </label>
+                            </div>
+                            <div class="admin-media-progress" data-ex-progress="${globalIndex}" hidden>
+                              <div class="admin-media-progress-head">
+                                <span class="admin-media-progress-label">Uploading…</span>
+                                <span class="admin-media-progress-pct">0%</span>
+                              </div>
+                              <div class="admin-media-progress-track">
+                                <div class="admin-media-progress-fill" style="width:0%;"></div>
+                              </div>
+                            </div>
+                            ${
+                              videoVal
+                                ? `<video src="${escapeHTML(assetUrl(videoVal))}" muted playsinline controls preload="metadata" style="max-height:150px; width:100%; border-radius:8px; background:#0f172a;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></video>`
+                                : ''
+                            }
+                          </div>
 
                           ${
                             isFillBlank || isSharedBank
@@ -3196,6 +3356,7 @@
                 : isListeningPreset
                 ? 'Listen to the audio and choose the correct answer.'
                 : '',
+            videoUrl: '',
             audioUrl: '',
             audioText: '',
             optionA: '',
@@ -3318,9 +3479,32 @@
             if (!file) return;
             const [gIdxStr, fieldKey] = fileInp.getAttribute('data-ex-upload').split(':');
             const gIdx = Number(gIdxStr);
+            const kindHint =
+              fieldKey === 'videoUrl' ? 'video' : fieldKey === 'audioUrl' ? 'audio' : 'image';
+            const progEl = container.querySelector(`[data-ex-progress="${gIdx}"]`);
+            const progLabelEl = progEl ? progEl.querySelector('.admin-media-progress-label') : null;
+            const progPctEl = progEl ? progEl.querySelector('.admin-media-progress-pct') : null;
+            const progFillEl = progEl ? progEl.querySelector('.admin-media-progress-fill') : null;
+            const setExProgress = (visible, pct, label) => {
+              if (!progEl) return;
+              progEl.hidden = !visible;
+              if (visible) {
+                const safePct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+                if (progLabelEl && label) progLabelEl.textContent = label;
+                if (progPctEl) progPctEl.textContent = `${safePct}%`;
+                if (progFillEl) progFillEl.style.width = `${safePct}%`;
+              }
+            };
             try {
               setSyncStatus(`Uploading ${file.name}…`);
-              const result = await uploadAdminMediaFile(file);
+              if (file.size > CHUNKED_UPLOAD_THRESHOLD_BYTES && hasBackend()) {
+                setExProgress(true, 1, `Preparing ${file.name}…`);
+              }
+              const result = await uploadAdminMediaFile(file, kindHint, ({ percent, label }) => {
+                setExProgress(true, percent, label);
+                if (label) setSyncStatus(label);
+              });
+              setExProgress(false);
               if (state.editingExercisesList[gIdx]) {
                 state.editingExercisesList[gIdx][fieldKey] = result.url;
                 // If uploading an image for a shared-image-match group, also propagate empty slots to matching groupId siblings
@@ -3345,9 +3529,26 @@
                 }
               }
               renderEditorBody();
-              setSyncStatus(result.uploadedToServer ? 'Media uploaded' : 'Media attached');
-              toast(result.uploadedToServer ? `Uploaded ${file.name} (${result.url}).` : `Attached ${file.name} successfully.`);
+              if (result.uploadedToServer) {
+                if (result.storage === 'github+cloudflare' || result.githubSynced) {
+                  setSyncStatus('Saved to GitHub + Cloudflare');
+                  toast(`Uploaded ${file.name} to GitHub + Cloudflare storage.`);
+                } else if (result.overGithubLimit) {
+                  setSyncStatus('Saved to Cloudflare storage (>25 MB)');
+                  toast(`Uploaded ${file.name} to Cloudflare storage (>25 MB).`);
+                } else if (result.githubError && !result.githubSkipped) {
+                  setSyncStatus('Saved to Cloudflare storage');
+                  toast(`Uploaded ${file.name} to Cloudflare storage (GitHub sync note: ${result.githubError}).`, 'info');
+                } else {
+                  setSyncStatus('Saved to Cloudflare storage');
+                  toast(`Uploaded ${file.name} to Cloudflare storage.`);
+                }
+              } else {
+                setSyncStatus('Media attached');
+                toast(`Attached ${file.name} successfully.`);
+              }
             } catch (err) {
+              setExProgress(false);
               setSyncStatus('Media error');
               toast(err instanceof Error ? err.message : 'Failed to attach media.', 'error');
             } finally {
@@ -3408,6 +3609,7 @@
                     groupTitle: String(r.groupTitle || '').trim(),
                     pinyin: String(r.pinyin || '').trim(),
                     question: String(r.question || '').trim(),
+                    videoUrl: String(r.videoUrl || r.video_url || r.video || '').trim(),
                     audioUrl: String(r.audioUrl || '').trim(),
                     audioText: String(r.audioText || r.audio_text || r.listeningSentence || r.listening_sentence || '').trim(),
                     optionA: String(r.optionA || '').trim(),
@@ -3427,6 +3629,7 @@
                     (r) =>
                       r.question ||
                       r.pinyin ||
+                      r.videoUrl ||
                       r.audioUrl ||
                       r.audioText ||
                       r.optionAImage ||
@@ -3499,6 +3702,7 @@
                 groupTitle: String(r.groupTitle || r.GroupTitle || r.group_title || '').trim(),
                 pinyin: String(r.pinyin || r.Pinyin || r.pinyinHint || r.pinyin_hint || '').trim(),
                 question: String(r.question || r.Question || '').trim(),
+                videoUrl: String(r.videoUrl || r.VideoUrl || r.video_url || r.video || '').trim(),
                 audioUrl: String(r.audioUrl || r.AudioUrl || r.audio_url || r.audio || '').trim(),
                 audioText: String(
                   r.audioText ||
@@ -3551,6 +3755,7 @@
                 groupTitle: '',
                 pinyin: '',
                 question: 'Listen to the sentence and choose the matching picture.',
+                videoUrl: '',
                 audioUrl: '',
                 audioText: '我每天坐公交车去上班。',
                 optionA: 'Bus',
@@ -3574,6 +3779,7 @@
                 groupTitle: '',
                 pinyin: 'yǒu',
                 question: '他 ( ) 时候 不 吃 晚饭。',
+                videoUrl: '',
                 audioUrl: '',
                 audioText: '',
                 optionA: '',
@@ -3621,6 +3827,7 @@
                 groupTitle: String(r.groupTitle || '').trim(),
                 pinyin: String(r.pinyin || '').trim(),
                 question: String(r.question || '').trim(),
+                videoUrl: String(r.videoUrl || r.video_url || r.video || '').trim(),
                 audioUrl: String(r.audioUrl || '').trim(),
                 audioText: String(r.audioText || r.audio_text || r.listeningSentence || r.listening_sentence || '').trim(),
                 optionA: String(r.optionA || '').trim(),
@@ -3640,6 +3847,7 @@
                 (r) =>
                   r.question ||
                   r.pinyin ||
+                  r.videoUrl ||
                   r.audioUrl ||
                   r.audioText ||
                   r.optionAImage ||

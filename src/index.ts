@@ -271,6 +271,7 @@ function normalizeExerciseRow(r: any, idx = 0) {
   const groupTitle = String(r.groupTitle || r.group_title || '').trim();
   const pinyin = String(r.pinyin || r.pinyinHint || r.pinyin_hint || '').trim();
   const question = String(r.question || '').trim();
+  const videoUrl = String(r.videoUrl || r.video_url || r.VideoUrl || r.video || '').trim();
   const audioUrl = String(r.audioUrl || r.audio_url || r.audio || '').trim();
   const audioText = String(r.audioText || r.audio_text || r.AudioText || r.listeningSentence || r.listening_sentence || r.audioSentence || '').trim();
   const optionA = String(r.optionA ?? r.option_a ?? '').trim();
@@ -297,6 +298,8 @@ function normalizeExerciseRow(r: any, idx = 0) {
     group_title: groupTitle,
     pinyin,
     question,
+    videoUrl,
+    video_url: videoUrl,
     audioUrl,
     audio_url: audioUrl,
     audioText,
@@ -402,7 +405,7 @@ function normalizePronunciationRow(p: any, idx = 0) {
 
 const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, course TEXT, category TEXT, categoryKey TEXT, categoryNum TEXT, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, videoUrl TEXT, posterUrl TEXT, fullAudio TEXT, keywords TEXT, accessType TEXT, price REAL, practicePrice REAL, updated_at TEXT)`,
-  `CREATE TABLE IF NOT EXISTS exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
+  `CREATE TABLE IF NOT EXISTS exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
   `CREATE TABLE IF NOT EXISTS writing_characters (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, strokeCount INTEGER, radical TEXT, strokeAnimationUrl TEXT, svgPath TEXT, strokeOrderSteps TEXT)`,
   `CREATE TABLE IF NOT EXISTS vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT)`,
   `CREATE TABLE IF NOT EXISTS games (id TEXT PRIMARY KEY, "order" INTEGER, title TEXT, category TEXT, badge TEXT, description TEXT, embed_code TEXT, embed_url TEXT, width INTEGER, height INTEGER, active TEXT)`,
@@ -410,7 +413,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS stories_lessons (id TEXT PRIMARY KEY, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, video TEXT, poster TEXT)`,
   `CREATE TABLE IF NOT EXISTS story_scenes (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, chinese TEXT, pinyin TEXT, english TEXT, image TEXT, audio TEXT)`,
   `CREATE TABLE IF NOT EXISTS stories_vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT)`,
-  `CREATE TABLE IF NOT EXISTS stories_exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
+  `CREATE TABLE IF NOT EXISTS stories_exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
   `CREATE TABLE IF NOT EXISTS reels_videos (id TEXT PRIMARY KEY, type TEXT, holiday_id TEXT, title TEXT, video_path TEXT, thumbnail_path TEXT, duration_sec INTEGER, status TEXT, text_cn TEXT, text_pinyin TEXT, text_en TEXT, text_my TEXT)`,
   `CREATE TABLE IF NOT EXISTS media_files (id TEXT PRIMARY KEY, filename TEXT, mime_type TEXT, media_type TEXT, size_bytes INTEGER, chunk_size INTEGER, chunk_count INTEGER, storage_mode TEXT DEFAULT 'd1', object_key TEXT DEFAULT '', upload_id TEXT DEFAULT '', status TEXT DEFAULT 'ready', github_path TEXT DEFAULT '', github_url TEXT DEFAULT '', github_synced INTEGER DEFAULT 0, cloudflare_url TEXT DEFAULT '', created_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS media_chunks (media_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, data_b64 TEXT NOT NULL, PRIMARY KEY (media_id, chunk_index))`,
@@ -453,6 +456,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     groupTitle: "TEXT DEFAULT ''",
     pinyin: "TEXT DEFAULT ''",
     question: "TEXT DEFAULT ''",
+    videoUrl: "TEXT DEFAULT ''",
     audioUrl: "TEXT DEFAULT ''",
     audioText: "TEXT DEFAULT ''",
     optionA: "TEXT DEFAULT ''",
@@ -545,6 +549,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     groupTitle: "TEXT DEFAULT ''",
     pinyin: "TEXT DEFAULT ''",
     question: "TEXT DEFAULT ''",
+    videoUrl: "TEXT DEFAULT ''",
     audioUrl: "TEXT DEFAULT ''",
     audioText: "TEXT DEFAULT ''",
     optionA: "TEXT DEFAULT ''",
@@ -1061,7 +1066,10 @@ async function setDomainUpdatedAtD1(db: D1Database, domain: 'lessons' | 'stories
   return stamp;
 }
 
-const WORKER_MEDIA_CHUNK_BYTES = 256 * 1024;
+// 3-byte aligned (~700 KB) so every full D1 chunk's Base64 has zero intermediate '=' padding,
+// allowing multi-MB videos to be joined directly as Base64 for GitHub commits with minimal CPU.
+const WORKER_MEDIA_CHUNK_BYTES = 716100;
+const MAX_D1_RANGE_WINDOW_BYTES = 1536 * 1024;
 const R2_MULTIPART_CHUNK_BYTES = 5 * 1024 * 1024;
 const MAX_WORKER_UPLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_SINGLE_SHOT_UPLOAD_BYTES = 4 * 1024 * 1024;
@@ -1183,17 +1191,18 @@ function buildGitHubMediaRepoPath(mediaType: string, mediaId: string, safeFilena
   return validateGitHubRepoPath(`assets/${folder}/${cleanId}${ext}`);
 }
 
-async function commitFileToGitHub(
+async function commitBase64ToGitHub(
   env: Env,
   rawRepoPath: string,
-  bytes: Uint8Array,
+  b64Content: string,
+  approxByteLength: number,
   commitMessage: string
-): Promise<GitHubCommitResult> {
+): Promise<GitHubCommitResult & { httpStatus?: number }> {
   const cfg = getGitHubConfig(env);
   if (!cfg.configured) {
-    return { ok: false, skipped: true, reason: 'GITHUB_TOKEN secret is not configured.' };
+    return { ok: false, skipped: true };
   }
-  if (bytes.byteLength > MAX_GITHUB_UPLOAD_BYTES) {
+  if (approxByteLength > MAX_GITHUB_UPLOAD_BYTES) {
     return {
       ok: false,
       skipped: true,
@@ -1217,7 +1226,6 @@ async function commitFileToGitHub(
     'User-Agent': 'JiedeEdu-Cloudflare-Worker/1.0',
     'X-GitHub-Api-Version': '2022-11-28'
   };
-  const b64Content = uint8ToBase64(bytes);
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -1258,7 +1266,8 @@ async function commitFileToGitHub(
           repoPath,
           githubUrl: `${cfg.publicBaseUrl}/${repoPath}`,
           rawUrl: `https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch}/${repoPath}`,
-          commitSha: String(putData?.commit?.sha || '')
+          commitSha: String(putData?.commit?.sha || ''),
+          httpStatus: putRes.status
         };
       }
 
@@ -1271,6 +1280,7 @@ async function commitFileToGitHub(
       return {
         ok: false,
         repoPath,
+        httpStatus: putRes.status,
         error: String(errData?.message || `GitHub API returned HTTP ${putRes.status}`)
       };
     } catch (err: any) {
@@ -1284,14 +1294,191 @@ async function commitFileToGitHub(
   return { ok: false, repoPath, error: 'GitHub commit failed after retry.' };
 }
 
+async function commitFileToGitHub(
+  env: Env,
+  rawRepoPath: string,
+  bytes: Uint8Array,
+  commitMessage: string
+): Promise<GitHubCommitResult> {
+  const cfg = getGitHubConfig(env);
+  if (!cfg.configured) {
+    return { ok: false, skipped: true };
+  }
+  if (bytes.byteLength > MAX_GITHUB_UPLOAD_BYTES) {
+    return {
+      ok: false,
+      skipped: true,
+      overLimit: true,
+      reason: `File exceeds the ${Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024))} MB GitHub API limit.`
+    };
+  }
+  const b64Content = uint8ToBase64(bytes);
+  return commitBase64ToGitHub(env, rawRepoPath, b64Content, bytes.byteLength, commitMessage);
+}
+
 async function commitTextFileToGitHub(
   env: Env,
   repoPath: string,
   text: string,
   commitMessage: string
-): Promise<GitHubCommitResult> {
+): Promise<GitHubCommitResult & { httpStatus?: number }> {
   const bytes = new TextEncoder().encode(text);
-  return commitFileToGitHub(env, repoPath, bytes, commitMessage);
+  const cfg = getGitHubConfig(env);
+  if (!cfg.configured) {
+    return { ok: false, skipped: true };
+  }
+  return commitBase64ToGitHub(env, repoPath, uint8ToBase64(bytes), bytes.byteLength, commitMessage);
+}
+
+async function handleAdminGitHubTest(_request: Request, env: Env): Promise<Response> {
+  const cfg = getGitHubConfig(env);
+  if (!cfg.configured) {
+    return json({
+      ok: false,
+      success: false,
+      configured: false,
+      repo: cfg.fullRepo,
+      branch: cfg.branch,
+      publicBaseUrl: cfg.publicBaseUrl,
+      canReadRepo: false,
+      canReadBranch: false,
+      canWriteCommit: false,
+      error: 'GITHUB_TOKEN secret is not configured on Cloudflare Worker. Add it in Cloudflare Dashboard -> Worker -> Settings -> Variables and Secrets.'
+    });
+  }
+
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${cfg.token}`,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'JiedeEdu-Cloudflare-Worker/1.0',
+    'X-GitHub-Api-Version': '2022-11-28'
+  };
+
+  let canReadRepo = false;
+  let canReadBranch = false;
+  let repoStatus = 0;
+  let branchStatus = 0;
+
+  try {
+    const repoRes = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}`,
+      { method: 'GET', headers }
+    );
+    repoStatus = repoRes.status;
+    canReadRepo = repoRes.ok;
+    if (!repoRes.ok) {
+      const errData = (await repoRes.json().catch(() => null)) as any;
+      const hint =
+        repoRes.status === 401
+          ? 'GitHub rejected GITHUB_TOKEN (401 Bad credentials). Verify the token value and expiration in Cloudflare Secrets.'
+          : repoRes.status === 403 || repoRes.status === 404
+          ? `GitHub denied access to ${cfg.fullRepo} (HTTP ${repoRes.status}). Confirm the fine-grained PAT selects this repository with Contents: Read and write.`
+          : String(errData?.message || `GitHub repo check failed (HTTP ${repoRes.status}).`);
+      return json({
+        ok: false,
+        success: false,
+        configured: true,
+        repo: cfg.fullRepo,
+        branch: cfg.branch,
+        publicBaseUrl: cfg.publicBaseUrl,
+        canReadRepo: false,
+        canReadBranch: false,
+        canWriteCommit: false,
+        httpStatus: repoStatus,
+        error: hint
+      });
+    }
+
+    const branchRes = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/branches/${encodeURIComponent(cfg.branch)}`,
+      { method: 'GET', headers }
+    );
+    branchStatus = branchRes.status;
+    canReadBranch = branchRes.ok;
+    if (!branchRes.ok) {
+      const errData = (await branchRes.json().catch(() => null)) as any;
+      return json({
+        ok: false,
+        success: false,
+        configured: true,
+        repo: cfg.fullRepo,
+        branch: cfg.branch,
+        publicBaseUrl: cfg.publicBaseUrl,
+        canReadRepo: true,
+        canReadBranch: false,
+        canWriteCommit: false,
+        httpStatus: branchStatus,
+        error: `Branch "${cfg.branch}" could not be read (${errData?.message || `HTTP ${branchStatus}`}).`
+      });
+    }
+
+    const checkPayload = JSON.stringify(
+      {
+        ok: true,
+        checkedAt: new Date().toISOString(),
+        repo: cfg.fullRepo,
+        branch: cfg.branch,
+        source: 'cloudflare-worker'
+      },
+      null,
+      2
+    );
+    const writeRes = await commitTextFileToGitHub(
+      env,
+      'data/github-sync-check.json',
+      checkPayload,
+      'Verify GitHub sync write permissions'
+    );
+
+    if (!writeRes.ok) {
+      const status = writeRes.httpStatus || 0;
+      const hint =
+        status === 403 || status === 404
+          ? `Repository is readable, but write commit failed (${writeRes.error || `HTTP ${status}`}). Update your GitHub token to allow Contents: Read and write on ${cfg.fullRepo}.`
+          : writeRes.error || 'GitHub write test commit failed.';
+      return json({
+        ok: false,
+        success: false,
+        configured: true,
+        repo: cfg.fullRepo,
+        branch: cfg.branch,
+        publicBaseUrl: cfg.publicBaseUrl,
+        canReadRepo,
+        canReadBranch,
+        canWriteCommit: false,
+        httpStatus: status || branchStatus,
+        error: hint
+      });
+    }
+
+    return json({
+      ok: true,
+      success: true,
+      configured: true,
+      repo: cfg.fullRepo,
+      branch: cfg.branch,
+      publicBaseUrl: cfg.publicBaseUrl,
+      canReadRepo: true,
+      canReadBranch: true,
+      canWriteCommit: true,
+      commitSha: writeRes.commitSha || '',
+      githubUrl: writeRes.githubUrl || '',
+      httpStatus: writeRes.httpStatus || 200
+    });
+  } catch (err: any) {
+    return json({
+      ok: false,
+      success: false,
+      configured: true,
+      repo: cfg.fullRepo,
+      branch: cfg.branch,
+      publicBaseUrl: cfg.publicBaseUrl,
+      canReadRepo,
+      canReadBranch,
+      canWriteCommit: false,
+      error: err?.message || 'GitHub connectivity test failed.'
+    });
+  }
 }
 
 async function assembleCloudflareMediaBytes(
@@ -1331,10 +1518,38 @@ async function assembleCloudflareMediaBytes(
   return out;
 }
 
+async function assembleCloudflareMediaBase64(
+  env: Env,
+  meta: { id: string; storage_mode: string; object_key: string; chunk_size?: number; chunk_count: number; size_bytes: number }
+): Promise<string | null> {
+  const totalSize = Number(meta.size_bytes) || 0;
+  if (totalSize <= 0 || totalSize > MAX_GITHUB_UPLOAD_BYTES) return null;
+
+  const chunkSize = Number(meta.chunk_size) || 0;
+  if (meta.storage_mode !== 'r2' && chunkSize > 0 && chunkSize % 3 === 0) {
+    const rows = await all<{ chunk_index: number; data_b64: string }>(
+      env.DB,
+      `SELECT chunk_index, data_b64 FROM media_chunks WHERE media_id = ? ORDER BY chunk_index ASC`,
+      meta.id
+    );
+    if (!rows.length) return null;
+    const nonFinalAligned =
+      rows.length === 1 ||
+      rows.slice(0, -1).every((r) => Boolean(r.data_b64) && !r.data_b64.endsWith('='));
+    if (nonFinalAligned) {
+      return rows.map((r) => r.data_b64 || '').join('');
+    }
+  }
+
+  const bytes = await assembleCloudflareMediaBytes(env, meta);
+  if (!bytes || !bytes.byteLength) return null;
+  return uint8ToBase64(bytes);
+}
+
 async function syncMediaIndexToGitHub(env: Env): Promise<GitHubCommitResult> {
   if (!env.DB) return { ok: false, skipped: true, reason: 'D1 not configured.' };
   const cfg = getGitHubConfig(env);
-  if (!cfg.configured) return { ok: false, skipped: true, reason: 'GITHUB_TOKEN not configured.' };
+  if (!cfg.configured) return { ok: false, skipped: true };
   try {
     const rows = await allStrict<{
       id: string;
@@ -1530,13 +1745,14 @@ async function handleWorkerChunkUploadComplete(request: Request, env: Env): Prom
       filename: string;
       media_type: string;
       size_bytes: number;
+      chunk_size: number;
       chunk_count: number;
       storage_mode: string;
       object_key: string;
       upload_id: string;
     }>(
       env.DB,
-      `SELECT id, filename, media_type, size_bytes, chunk_count, storage_mode, object_key, upload_id FROM media_files WHERE id = ?`,
+      `SELECT id, filename, media_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, upload_id FROM media_files WHERE id = ?`,
       mediaId
     )
   );
@@ -1545,15 +1761,18 @@ async function handleWorkerChunkUploadComplete(request: Request, env: Env): Prom
   }
 
   const expectedCount = Number(meta.chunk_count) || 0;
-  const rows = await withD1TableRepair(env.DB, () =>
-    all<{ chunk_index: number; data_b64: string }>(
+  const needsPartJson = meta.storage_mode === 'r2' && Boolean(env.MEDIA_BUCKET) && Boolean(meta.object_key) && expectedCount > 1;
+  const indexRows = await withD1TableRepair(env.DB, () =>
+    all<{ chunk_index: number; data_b64?: string }>(
       env.DB,
-      `SELECT chunk_index, data_b64 FROM media_chunks WHERE media_id = ? ORDER BY chunk_index ASC`,
+      needsPartJson
+        ? `SELECT chunk_index, data_b64 FROM media_chunks WHERE media_id = ? ORDER BY chunk_index ASC`
+        : `SELECT chunk_index FROM media_chunks WHERE media_id = ? ORDER BY chunk_index ASC`,
       mediaId
     )
   );
 
-  const receivedSet = new Set(rows.map((r) => Number(r.chunk_index)));
+  const receivedSet = new Set(indexRows.map((r) => Number(r.chunk_index)));
   const missing: number[] = [];
   for (let i = 0; i < expectedCount; i++) {
     if (!receivedSet.has(i)) missing.push(i);
@@ -1564,7 +1783,7 @@ async function handleWorkerChunkUploadComplete(request: Request, env: Env): Prom
 
   if (meta.storage_mode === 'r2' && env.MEDIA_BUCKET && meta.object_key) {
     if (expectedCount > 1) {
-      const parts = rows.map((r) => {
+      const parts = indexRows.map((r) => {
         const parsed = JSON.parse(r.data_b64 || '{}');
         return {
           partNumber: Number(parsed.partNumber || Number(r.chunk_index) + 1),
@@ -1592,12 +1811,12 @@ async function handleWorkerChunkUploadComplete(request: Request, env: Env): Prom
   } else {
     const cfg = getGitHubConfig(env);
     if (!cfg.configured) {
-      ghRes = { ok: false, skipped: true, reason: 'GITHUB_TOKEN secret is not configured.' };
+      ghRes = { ok: false, skipped: true };
     } else {
       try {
-        const assembled = await assembleCloudflareMediaBytes(env, meta);
-        if (assembled && assembled.byteLength > 0) {
-          ghRes = await commitFileToGitHub(env, githubPath, assembled, `Upload media: ${githubPath}`);
+        const assembledB64 = await assembleCloudflareMediaBase64(env, meta);
+        if (assembledB64 && assembledB64.length > 0) {
+          ghRes = await commitBase64ToGitHub(env, githubPath, assembledB64, sizeBytes, `Upload media: ${githubPath}`);
         } else {
           ghRes = { ok: false, error: 'Could not assemble media chunks for GitHub upload.' };
         }
@@ -1638,7 +1857,7 @@ async function handleWorkerChunkUploadComplete(request: Request, env: Env): Prom
     githubSynced: ghRes.ok,
     githubSkipped: Boolean(ghRes.skipped),
     overGithubLimit: Boolean(ghRes.overLimit),
-    githubError: ghRes.ok ? '' : String(ghRes.error || ghRes.reason || ''),
+    githubError: ghRes.ok || ghRes.skipped ? '' : String(ghRes.error || ''),
     cloudflareStorage: meta.storage_mode === 'r2' ? 'cloudflare-r2' : 'cloudflare-d1',
     storage: ghRes.ok ? 'github+cloudflare' : 'cloudflare-only',
   });
@@ -1778,7 +1997,7 @@ async function handleWorkerMediaUpload(request: Request, env: Env): Promise<Resp
     githubSynced: ghRes.ok,
     githubSkipped: Boolean(ghRes.skipped),
     overGithubLimit: Boolean(ghRes.overLimit),
-    githubError: ghRes.ok ? '' : String(ghRes.error || ghRes.reason || ''),
+    githubError: ghRes.ok || ghRes.skipped ? '' : String(ghRes.error || ''),
     cloudflareStorage,
     storage: ghRes.ok ? 'github+cloudflare' : 'cloudflare-only',
   });
@@ -1808,9 +2027,15 @@ async function serveWorkerMediaByPath(
   }
   // Fallback to Worker static ASSETS binding if the path is a bundled repository asset
   try {
-    const assetRes = await env.ASSETS.fetch(new Request(new URL('/' + cleanPath, origin), { method: request.method }));
-    if (assetRes.ok) {
+    const forwardHeaders = new Headers();
+    const rangeHdr = request.headers.get('range');
+    if (rangeHdr) forwardHeaders.set('range', rangeHdr);
+    const assetRes = await env.ASSETS.fetch(
+      new Request(new URL('/' + cleanPath, origin), { method: request.method, headers: forwardHeaders })
+    );
+    if (assetRes.ok || assetRes.status === 206) {
       const headers = new Headers(assetRes.headers);
+      if (!headers.has('accept-ranges')) headers.set('accept-ranges', 'bytes');
       Object.entries(CORS_HEADERS).forEach(([k, v]) => headers.set(k, v));
       return new Response(assetRes.body, { status: assetRes.status, headers });
     }
@@ -1914,13 +2139,15 @@ async function serveWorkerMedia(request: Request, env: Env, mediaId: string): Pr
       });
     }
     let start = match[1] ? parseInt(match[1], 10) : 0;
-    let end = match[2] ? parseInt(match[2], 10) : Math.min(totalSize - 1, start + 2 * 1024 * 1024 - 1);
+    let end = match[2] ? parseInt(match[2], 10) : Math.min(totalSize - 1, start + MAX_D1_RANGE_WINDOW_BYTES - 1);
     if (!match[1] && match[2]) {
       const suffixLen = parseInt(match[2], 10);
       start = Math.max(0, totalSize - suffixLen);
       end = totalSize - 1;
     }
-    end = Math.min(end, totalSize - 1);
+    // Always cap each D1 HTTP 206 window so full-file browser Range requests (e.g. bytes=0-10519514)
+    // never load 10–50 MB of Base64 rows into Worker RAM in a single request.
+    end = Math.min(end, totalSize - 1, start + MAX_D1_RANGE_WINDOW_BYTES - 1);
     if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start > end || start >= totalSize) {
       return new Response(null, {
         status: 416,
@@ -2067,8 +2294,8 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
       if (!ex || typeof ex !== 'object') continue;
       stmts.push(
         db.prepare(`
-          INSERT INTO exercises (lessonId, "order", type, groupId, groupTitle, pinyin, question, audioUrl, audioText, optionA, optionB, optionC, optionD, optionE, optionAImage, optionBImage, optionCImage, optionDImage, optionEImage, answer, explanation)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO exercises (lessonId, "order", type, groupId, groupTitle, pinyin, question, videoUrl, audioUrl, audioText, optionA, optionB, optionC, optionD, optionE, optionAImage, optionBImage, optionCImage, optionDImage, optionEImage, answer, explanation)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).bind(
           bindStr(ex.lessonId || ex.lesson_id, 'hsk2-01'),
           bindNum(ex.order || ex.order_num, i + 1),
@@ -2077,6 +2304,7 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
           bindStr(ex.groupTitle || ex.group_title),
           bindStr(ex.pinyin),
           bindStr(ex.question),
+          bindStr(ex.videoUrl || ex.video_url || ex.video),
           bindStr(ex.audioUrl || ex.audio_url),
           bindStr(ex.audioText || ex.audio_text || ex.listeningSentence || ex.listening_sentence),
           bindStr(ex.optionA ?? ex.option_a),
@@ -2332,8 +2560,8 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
       const ex = sheets.Exercises[i];
       stmts.push(
         db.prepare(`
-          INSERT INTO stories_exercises (lessonId, "order", type, groupId, groupTitle, pinyin, question, audioUrl, audioText, optionA, optionB, optionC, optionD, optionE, optionAImage, optionBImage, optionCImage, optionDImage, optionEImage, answer, explanation)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO stories_exercises (lessonId, "order", type, groupId, groupTitle, pinyin, question, videoUrl, audioUrl, audioText, optionA, optionB, optionC, optionD, optionE, optionAImage, optionBImage, optionCImage, optionDImage, optionEImage, answer, explanation)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).bind(
           ex.lessonId || ex.lesson_id || 'lesson-01',
           Number(ex.order || ex.order_num) || i + 1,
@@ -2342,6 +2570,7 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
           ex.groupTitle || ex.group_title || '',
           ex.pinyin || '',
           ex.question || '',
+          ex.videoUrl || ex.video_url || ex.video || '',
           ex.audioUrl || ex.audio_url || '',
           ex.audioText || ex.audio_text || ex.listeningSentence || ex.listening_sentence || '',
           ex.optionA ?? ex.option_a ?? '',
@@ -2823,7 +3052,7 @@ const DOMAIN_WORKBOOK_SPECS: Record<
         table: 'exercises',
         orderBy: 'ORDER BY lessonId ASC, "order" ASC',
         headers: [
-          'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'audioUrl', 'audioText',
+          'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'videoUrl', 'audioUrl', 'audioText',
           'optionA', 'optionB', 'optionC', 'optionD', 'optionE',
           'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage',
           'answer', 'explanation'
@@ -2871,7 +3100,7 @@ const DOMAIN_WORKBOOK_SPECS: Record<
         table: 'stories_exercises',
         orderBy: 'ORDER BY lessonId ASC, "order" ASC',
         headers: [
-          'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'audioUrl', 'audioText',
+          'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'videoUrl', 'audioUrl', 'audioText',
           'optionA', 'optionB', 'optionC', 'optionD', 'optionE',
           'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage',
           'answer', 'explanation'
@@ -2985,7 +3214,7 @@ async function rebuildAndPersistDomainWorkbookD1(
     } catch (_) {}
   }
 
-  let githubSync: GitHubCommitResult = { ok: false, skipped: true, reason: 'GITHUB_TOKEN secret is not configured.' };
+  let githubSync: GitHubCommitResult = { ok: false, skipped: true };
   try {
     githubSync = await commitFileToGitHub(
       env,
@@ -3993,7 +4222,7 @@ async function rebuildAndPersistUsersWorkbookD1(env: Env): Promise<{
     }
   }
 
-  let githubSync: GitHubCommitResult = { ok: false, skipped: true, reason: 'GITHUB_TOKEN secret is not configured.' };
+  let githubSync: GitHubCommitResult = { ok: false, skipped: true };
   try {
     githubSync = await commitFileToGitHub(
       env,
@@ -5360,6 +5589,15 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         return await handleWorkerMediaUpload(request, env);
       } catch (err: any) {
         return fail(err?.message || 'Media upload failed.', 500);
+      }
+    }
+    if (path === '/api/admin/github-test') {
+      const admin = await requireAdminWorker(request, env);
+      if (admin instanceof Response) return admin;
+      try {
+        return await handleAdminGitHubTest(request, env);
+      } catch (err: any) {
+        return fail(err?.message || 'GitHub sync test failed.', 500);
       }
     }
     if (path === '/api/admin/site-config' || path === '/api/site-config') {

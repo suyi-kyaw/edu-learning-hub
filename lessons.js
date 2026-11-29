@@ -419,6 +419,7 @@
     const groupTitle = String(r.groupTitle || r.group_title || r.GroupTitle || '').trim();
     const pinyin = String(r.pinyin || r.Pinyin || r.pinyinHint || r.pinyin_hint || '').trim();
     const question = String(r.question || r.Question || '').trim();
+    const videoUrl = String(r.videoUrl || r.video_url || r.VideoUrl || r.video || '').trim();
     const audioUrl = String(r.audioUrl || r.audio_url || r.AudioUrl || r.audio || '').trim();
     const audioText = String(
       r.audioText ||
@@ -455,6 +456,8 @@
       group_title: groupTitle,
       pinyin,
       question,
+      videoUrl,
+      video_url: videoUrl,
       audioUrl,
       audio_url: audioUrl,
       audioText,
@@ -1594,7 +1597,7 @@
     panel.style.display = '';
 
     const rawVideo = String(lesson.videoUrl || lesson.video_url || lesson.video || '').trim();
-    const resolvedRawVideo = rawVideo && rawVideo !== 'assets/video/lesson-02.mp4' ? rawVideo : 'assets/video/lesson-01.mp4';
+    const resolvedRawVideo = rawVideo || 'assets/video/lesson-01.mp4';
     const videoUrl = backendAssetUrl(resolvedRawVideo);
     const rawPoster = String(lesson.posterUrl || lesson.poster_url || lesson.poster || '').trim();
     const poster = backendAssetUrl(rawPoster || 'assets/images/story-poster.jpg');
@@ -1609,8 +1612,7 @@
       <div class="video-lesson-grid">
         <div class="video-player-card">
           <div class="video-frame-wrap">
-            <video id="workspaceVideoPlayer" controls playsinline poster="${escapeHTML(poster)}" preload="metadata">
-              <source src="${escapeHTML(videoUrl)}" type="video/mp4">
+            <video id="workspaceVideoPlayer" src="${escapeHTML(videoUrl)}" controls playsinline poster="${escapeHTML(poster)}" preload="metadata">
               Your browser does not support the video tag.
             </video>
             <div class="story-video-cover" id="lessonWorkspaceVideoCover" role="button" tabindex="0" aria-label="Play lesson video">
@@ -1723,9 +1725,18 @@
     }
 
     if (video) {
+      if (window.LinguaBackend && typeof window.LinguaBackend.resetMediaFallbackState === 'function') {
+        window.LinguaBackend.resetMediaFallbackState(video);
+      }
       if (window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === 'function' && rawPoster) {
         window.LinguaBackend.resolvePosterWithFallback(video, rawPoster, 'assets/images/story-poster.jpg');
       }
+      video.onloadedmetadata = () => {
+        if (statusBanner) {
+          statusBanner.hidden = true;
+          statusBanner.textContent = '';
+        }
+      };
       video.onplay = hideLessonCover;
       video.onplaying = hideLessonCover;
       video.onerror = () => {
@@ -1736,25 +1747,15 @@
         }
         hideLessonCover();
         if (statusBanner) {
+          const mediaErrCode = video.error && video.error.code;
+          const reasonHint =
+            mediaErrCode === 3
+              ? 'The video codec could not be decoded by this browser. Re-export as H.264/AAC MP4.'
+              : 'Confirm the asset file exists on GitHub/Cloudflare or check its hosted URL.';
           statusBanner.hidden = false;
-          statusBanner.textContent = `Video could not be loaded (${resolvedRawVideo}). Confirm the asset file exists or check its hosted URL.`;
+          statusBanner.textContent = `Video could not be loaded (${resolvedRawVideo}). ${reasonHint}`;
         }
       };
-      const sourceEl = video.querySelector('source');
-      if (sourceEl) {
-        sourceEl.onerror = () => {
-          if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === 'function') {
-            if (window.LinguaBackend.tryNextMediaFallback(sourceEl, resolvedRawVideo)) {
-              return;
-            }
-          }
-          hideLessonCover();
-          if (statusBanner) {
-            statusBanner.hidden = false;
-            statusBanner.textContent = `Video could not be loaded (${resolvedRawVideo}). Confirm the asset file exists or check its hosted URL.`;
-          }
-        };
-      }
     }
 
     const replayBtn = document.getElementById('btnReplayVideo');
@@ -1799,6 +1800,7 @@
         groupTitle: String(raw.groupTitle || raw.group_title || '').trim(),
         pinyin: String(raw.pinyin || raw.pinyinHint || raw.pinyin_hint || '').trim(),
         question: String(raw.question || '').trim(),
+        videoUrl: String(raw.videoUrl || raw.video_url || raw.VideoUrl || raw.video || '').trim(),
         audioUrl: String(raw.audioUrl || raw.audio_url || raw.audio || '').trim(),
         audioText: String(
           raw.audioText ||
@@ -1931,6 +1933,26 @@
       exerciseAnswersState[sectionKey] = {};
     }
 
+    const mediaFbGuard = 'if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;';
+
+    const buildExerciseVideoHTML = (ex) => {
+      const rawVid = String(ex.videoUrl || ex.video_url || '').trim();
+      if (!rawVid) return '';
+      const vidSrc = backendAssetUrl(rawVid);
+      return `
+        <div class="quiz-video-wrap" style="margin:10px 0 12px; border-radius:12px; overflow:hidden; background:#0f172a; border:1px solid #e2e8f0;">
+          <video
+            src="${escapeHTML(vidSrc)}"
+            controls
+            playsinline
+            preload="metadata"
+            style="display:block; width:100%; max-height:360px; background:#0f172a;"
+            onerror="${mediaFbGuard}"
+          ></video>
+        </div>
+      `;
+    };
+
     const buildExerciseAudioHTML = (ex, qNum = '') => {
       const audioSrc = ex.audioUrl ? backendAssetUrl(ex.audioUrl) : '';
       const audioSentence = String(ex.audioText || '').trim();
@@ -1980,7 +2002,7 @@
             </div>
             ${
               audioSrc
-                ? `<audio src="${escapeHTML(audioSrc)}" controls preload="none" class="quiz-audio-player" id="quizAudioPlayer-${domId}"></audio>`
+                ? `<audio src="${escapeHTML(audioSrc)}" controls preload="none" class="quiz-audio-player" id="quizAudioPlayer-${domId}" onerror="${mediaFbGuard}"></audio>`
                 : ''
             }
             ${
@@ -1999,7 +2021,7 @@
         <div class="quiz-audio-bar">
           ${
             audioSrc
-              ? `<audio src="${escapeHTML(audioSrc)}" controls preload="none" class="quiz-audio-player"></audio>`
+              ? `<audio src="${escapeHTML(audioSrc)}" controls preload="none" class="quiz-audio-player" onerror="${mediaFbGuard}"></audio>`
               : ''
           }
           ${
@@ -2134,7 +2156,7 @@
                             <div class="quiz-picture-frame">
                               ${
                                 imgSrc
-                                  ? `<img src="${escapeHTML(imgSrc)}" alt="Choice ${escapeHTML(slot.letter)}" loading="lazy" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
+                                  ? `<img src="${escapeHTML(imgSrc)}" alt="Choice ${escapeHTML(slot.letter)}" loading="lazy" onerror="${mediaFbGuard} this.style.display='none'; this.nextElementSibling.style.display='flex';" />
                                      <div class="quiz-picture-fallback" style="display:none;">Picture ${escapeHTML(slot.letter)}</div>`
                                   : `<div class="quiz-picture-fallback">Picture ${escapeHTML(slot.letter)}</div>`
                               }
@@ -2172,6 +2194,7 @@
                                   ? `<div class="quiz-shared-prompt-line">${formatBlankQuestionHTML(ex.question)}</div>`
                                   : `<div class="quiz-shared-prompt-line muted">Choose ${slots.map((s) => s.letter).join(', ')} for Question ${qNum}</div>`
                               }
+                              ${buildExerciseVideoHTML(ex)}
                               ${buildExerciseAudioHTML(ex, qNum)}
                             </div>
                           </div>
@@ -2249,6 +2272,7 @@
                       }</h4>`
                     : ''
                 }
+                ${buildExerciseVideoHTML(ex)}
                 ${buildExerciseAudioHTML(ex, qNum)}
 
                 ${
@@ -2293,7 +2317,7 @@
                           <div class="quiz-image-option-frame">
                             ${
                               imgSrc
-                                ? `<img src="${escapeHTML(imgSrc)}" alt="Option ${escapeHTML(slot.letter)}" loading="lazy" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
+                                ? `<img src="${escapeHTML(imgSrc)}" alt="Option ${escapeHTML(slot.letter)}" loading="lazy" onerror="${mediaFbGuard} this.style.display='none'; this.nextElementSibling.style.display='flex';" />
                                    <div class="quiz-picture-fallback" style="display:none;">Image ${escapeHTML(slot.letter)}</div>`
                                 : `<div class="quiz-picture-fallback">Option ${escapeHTML(slot.letter)}</div>`
                             }

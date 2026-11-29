@@ -653,10 +653,6 @@ function renderVideo(
       if (/story[-_]?0?1/i.test(clean)) return "assets/video/story-01.mp4";
       if (/story[-_]?0?2/i.test(clean)) return "assets/video/story-02.mp4";
     }
-    if (/^\/?assets\/video\/media-[a-z0-9]+/i.test(clean)) {
-      if (rawId === "lesson-01" || rawId === "story_01" || rawId === "story-01") return "assets/video/story-01.mp4";
-      if (rawId === "lesson-02" || rawId === "story_02" || rawId === "story-02") return "assets/video/story-02.mp4";
-    }
     if (!/[/:]/.test(clean) && /\.(mp4|webm|mov|m4v)$/i.test(clean)) {
       return `assets/video/${clean}`;
     }
@@ -836,7 +832,7 @@ function renderVideo(
     const resolvedPoster = coverCandidates[0] || "";
     if (resolvedPoster && !/^data:image\/svg\+xml/i.test(resolvedPoster)) {
       if (window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === "function") {
-        window.LinguaBackend.resolvePosterWithFallback(videoElement, poster || resolvedPoster, "assets/images/story-poster.jpg");
+        window.LinguaBackend.resolvePosterWithFallback(videoElement, rawPoster || resolvedPoster, "assets/images/story-poster.jpg");
       } else {
         videoElement.poster = resolvedPoster;
       }
@@ -847,6 +843,7 @@ function renderVideo(
     if (normalizedVideo) {
       showCoverOverlay();
       const resolvedSrc = backendAssetUrl(normalizedVideo);
+      videoElement.preload = "metadata";
       videoElement.src = resolvedSrc;
       videoElement.onloadedmetadata = () => {
         if (videoCard) {
@@ -863,8 +860,15 @@ function renderVideo(
           }
         }
         hideCoverOverlay();
+        const mediaErrCode = videoElement.error && videoElement.error.code;
+        const reasonHint =
+          mediaErrCode === 3
+            ? "The video codec could not be decoded by this browser. Re-export as H.264/AAC MP4."
+            : mediaErrCode === 4
+            ? "The video file was not found or its format is unsupported by this browser."
+            : "Confirm the file is uploaded to Cloudflare/GitHub or the hosted URL is accessible.";
         showVideoStatus(
-          `Video file could not be loaded (${normalizedVideo}). Confirm the file is committed under assets/ or the hosted URL is accessible.`,
+          `Video file could not be loaded (${normalizedVideo}). ${reasonHint}`,
           true
         );
       };
@@ -1042,6 +1046,9 @@ function renderStoryImages(
               loading="lazy"
               data-fallback="${fallbackDataUri}"
               onerror="
+                if (window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) {
+                  return;
+                }
                 if (!this.dataset.step) {
                   this.dataset.step = '1';
                   if (this.src.endsWith('.jpg')) {
@@ -1520,6 +1527,8 @@ function renderExercises(
   `;
 
 
+  const mediaFbGuard = "if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;";
+
   exerciseRows.forEach(
     (row, index) => {
 
@@ -1548,48 +1557,73 @@ function renderExercises(
           "Answer"
         );
 
-
-      const options = [
-
+      const explanation =
         getValue(
           row,
-          "optionA",
-          "OptionA",
-          "Option A"
-        ),
+          "explanation",
+          "Explanation"
+        );
 
+      const videoUrl =
         getValue(
           row,
-          "optionB",
-          "OptionB",
-          "Option B"
-        ),
+          "videoUrl",
+          "video_url",
+          "VideoUrl",
+          "video"
+        );
 
+      const audioUrl =
         getValue(
           row,
-          "optionC",
-          "OptionC",
-          "Option C"
-        ),
+          "audioUrl",
+          "audio_url",
+          "AudioUrl",
+          "audio"
+        );
 
+      const audioText =
         getValue(
           row,
-          "optionD",
-          "OptionD",
-          "Option D"
-        )
+          "audioText",
+          "audio_text",
+          "AudioText",
+          "listeningSentence",
+          "listening_sentence"
+        );
 
-      ].filter(
-        option =>
-          String(option).trim() !== ""
-      );
+      const optionSlots = ["A", "B", "C", "D", "E"]
+        .map((letter) => {
+          const text = getValue(
+            row,
+            `option${letter}`,
+            `Option${letter}`,
+            `Option ${letter}`,
+            `option_${letter.toLowerCase()}`
+          );
+          const image = getValue(
+            row,
+            `option${letter}Image`,
+            `Option${letter}Image`,
+            `option_${letter.toLowerCase()}_image`
+          );
+          return {
+            letter,
+            text: String(text || "").trim(),
+            image: String(image || "").trim()
+          };
+        })
+        .filter((slot) => slot.text !== "" || slot.image !== "");
 
+      const resolvedVideoSrc = videoUrl ? backendAssetUrl(videoUrl) : "";
+      const resolvedAudioSrc = audioUrl ? backendAssetUrl(audioUrl) : "";
 
       html += `
 
         <article
           class="exercise-item"
           data-answer="${escapeHTML(answer)}"
+          data-explanation="${escapeHTML(explanation)}"
         >
 
           <div class="exercise-number">
@@ -1600,16 +1634,48 @@ function renderExercises(
           <div class="exercise-body">
 
             <h3>
-              ${escapeHTML(question)}
+              ${escapeHTML(question || (resolvedVideoSrc ? "Watch the video and answer the question." : resolvedAudioSrc || audioText ? "Listen and choose the correct answer." : ""))}
             </h3>
 
       `;
+
+      if (resolvedVideoSrc) {
+        html += `
+            <div class="exercise-video-wrap" style="margin:10px 0 12px; border-radius:12px; overflow:hidden; background:#0f172a; border:1px solid #e2e8f0;">
+              <video
+                src="${escapeHTML(resolvedVideoSrc)}"
+                controls
+                playsinline
+                preload="metadata"
+                style="display:block; width:100%; max-height:360px; background:#0f172a;"
+                onerror="${mediaFbGuard}"
+              ></video>
+            </div>
+        `;
+      }
+
+      if (resolvedAudioSrc || audioText) {
+        html += `
+            <div class="exercise-audio-wrap" style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:8px 0 12px;">
+              ${
+                resolvedAudioSrc
+                  ? `<audio src="${escapeHTML(resolvedAudioSrc)}" controls preload="none" style="height:36px; max-width:100%;" onerror="${mediaFbGuard}"></audio>`
+                  : ""
+              }
+              ${
+                audioText
+                  ? `<button type="button" class="btn btn-secondary story-ex-speak-btn" data-speak-text="${escapeHTML(audioText)}" style="padding:6px 12px; font-size:0.85rem;">🔊 Listen</button>`
+                  : ""
+              }
+            </div>
+        `;
+      }
 
 
       if (
         type === "multiple-choice" ||
         type === "multiple choice" ||
-        options.length
+        optionSlots.length
       ) {
 
         html += `
@@ -1617,17 +1683,24 @@ function renderExercises(
         `;
 
 
-        options.forEach(
-          option => {
-
+        optionSlots.forEach(
+          slot => {
+            const imgSrc = slot.image ? backendAssetUrl(slot.image) : "";
+            const valText = slot.text || slot.letter;
             html += `
 
               <button
                 type="button"
                 class="exercise-option"
-                data-value="${escapeHTML(option)}"
+                data-value="${escapeHTML(valText)}"
+                data-letter="${escapeHTML(slot.letter)}"
               >
-                ${escapeHTML(option)}
+                ${
+                  imgSrc
+                    ? `<img src="${escapeHTML(imgSrc)}" alt="Option ${escapeHTML(slot.letter)}" loading="lazy" style="display:block; width:100%; max-height:130px; object-fit:cover; border-radius:8px; margin-bottom:6px;" onerror="${mediaFbGuard} this.style.display='none';" />`
+                    : ""
+                }
+                <span>${slot.image ? `<strong>${escapeHTML(slot.letter)}.</strong> ` : ""}${escapeHTML(slot.text || slot.letter)}</span>
               </button>
 
             `;
@@ -1722,6 +1795,16 @@ function initializeExercises() {
         );
 
 
+      const speakBtns = exercise.querySelectorAll(".story-ex-speak-btn");
+      speakBtns.forEach(btn => {
+        btn.addEventListener("click", () => {
+          const txt = btn.dataset.speakText || "";
+          if (txt) speakText(txt, btn);
+        });
+      });
+
+      const explanation = String(exercise.dataset.explanation || "").trim();
+
       options.forEach(
         option => {
 
@@ -1746,9 +1829,14 @@ function initializeExercises() {
                   option.dataset.value
                 );
 
+              const selectedLetter =
+                normalizeAnswer(
+                  option.dataset.letter
+                );
+
 
               const isCorrect =
-                selected === answer;
+                selected === answer || (selectedLetter && selectedLetter === answer);
 
 
               option.classList.add(
@@ -1769,7 +1857,7 @@ function initializeExercises() {
                 if (isCorrect) {
 
                   feedback.textContent =
-                    "✓ Correct!";
+                    explanation ? `✓ Correct! ${explanation}` : "✓ Correct!";
 
                   feedback.className =
                     "exercise-feedback correct-feedback";
