@@ -1787,7 +1787,20 @@
         .filter((slot) => slot.text || slot.image);
     };
 
-    // Build render blocks, grouping shared-image-match / shared-text-match / listening-shared-image rows sharing the same groupId
+    const normalizeSharedImageFileSig = (url) => {
+      const s = String(url || '').trim();
+      if (!s) return '';
+      const file = s.split('?')[0].split('/').pop() || s;
+      return file.replace(/-[a-z0-9]{6,10}-[a-z0-9]{4}(?=\.[a-z0-9]+$)/i, '').toLowerCase();
+    };
+    const getSharedImageSig = (ex) => {
+      return ['A', 'B', 'C', 'D', 'E']
+        .map((L) => normalizeSharedImageFileSig(ex[`option${L}Image`]))
+        .filter(Boolean)
+        .join('|');
+    };
+
+    // Build render blocks, grouping shared-image-match / shared-text-match / listening-shared-image rows sharing the same groupId or consecutive identical top images
     const renderBlocks = [];
     const seenSharedGroups = new Map();
     exercisesList.forEach((ex, idx) => {
@@ -1797,22 +1810,41 @@
         ex.type === 'shared-text-match' ||
         ex.type === 'listening-shared-image';
       if (isSharedMatch) {
-        const gKey = (ex.groupId || (ex.type === 'listening-shared-image' ? 'listen-part-1' : 'default-group')).toLowerCase();
-        if (!seenSharedGroups.has(gKey)) {
-          const groupObj = {
+        const isListeningShared = ex.type === 'listening-shared-image';
+        const gKey = (ex.groupId || (isListeningShared ? 'listen-part-1' : 'default-group')).toLowerCase();
+        const imgSig = ex.type !== 'shared-text-match' ? getSharedImageSig(ex) : '';
+        let groupObj = seenSharedGroups.get(gKey);
+        if (!groupObj && imgSig) {
+          const prevBlock = renderBlocks[renderBlocks.length - 1];
+          if (
+            prevBlock &&
+            prevBlock.kind === 'shared-match' &&
+            Boolean(prevBlock.isListeningShared) === isListeningShared &&
+            prevBlock.imgSig &&
+            prevBlock.imgSig === imgSig
+          ) {
+            groupObj = prevBlock;
+            seenSharedGroups.set(gKey, groupObj);
+          }
+        }
+        if (!groupObj) {
+          groupObj = {
             kind: 'shared-match',
-            isListeningShared: ex.type === 'listening-shared-image',
-            groupId: ex.groupId || (ex.type === 'listening-shared-image' ? 'Listening Part' : 'Part II'),
+            isListeningShared,
+            groupId: ex.groupId || (isListeningShared ? 'Listening Part' : 'Part II'),
             groupTitle: ex.groupTitle || '',
+            imgSig,
             sharedSlots: [],
             items: []
           };
           seenSharedGroups.set(gKey, groupObj);
           renderBlocks.push(groupObj);
         }
-        const groupObj = seenSharedGroups.get(gKey);
         if (!groupObj.groupTitle && ex.groupTitle) {
           groupObj.groupTitle = ex.groupTitle;
+        }
+        if (!groupObj.imgSig && imgSig) {
+          groupObj.imgSig = imgSig;
         }
         const itemSlots = getExerciseSlots(ex);
         if (!groupObj.sharedSlots.length) {
@@ -1961,6 +1993,13 @@
                     ${block.items.map(({ ex, qNum }) => {
                       const domId = `${sectionKey}-${qNum}`;
                       const hasAudioControls = Boolean(ex.audioUrl || ex.audioText);
+                      const cleanRowQ = String(ex.question || '').trim();
+                      const cleanGroupT = String(block.groupTitle || '').trim();
+                      const isRedundantRowPrompt =
+                        Boolean(cleanRowQ) &&
+                        hasAudioControls &&
+                        cleanGroupT &&
+                        (cleanGroupT === cleanRowQ || cleanGroupT.includes(cleanRowQ));
                       return `
                       <div class="quiz-shared-question-row" id="quizCard-${domId}" data-audio-text="${escapeHTML(ex.audioText || '')}">
                         <div class="quiz-shared-row-main">
@@ -1969,8 +2008,8 @@
                             <div class="quiz-shared-row-text">
                               ${ex.pinyin ? `<div class="quiz-shared-row-pinyin">${escapeHTML(ex.pinyin)}</div>` : ''}
                               ${
-                                ex.question
-                                  ? `<div class="quiz-shared-prompt-line">${formatBlankQuestionHTML(ex.question)}</div>`
+                                cleanRowQ && !isRedundantRowPrompt
+                                  ? `<div class="quiz-shared-prompt-line">${formatBlankQuestionHTML(cleanRowQ)}</div>`
                                   : hasAudioControls
                                   ? ''
                                   : `<div class="quiz-shared-prompt-line muted">Choose ${slots.map((s) => s.letter).join(', ')} for Question ${qNum}</div>`

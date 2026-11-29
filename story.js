@@ -1565,13 +1565,38 @@ function renderExercises(
       .filter((slot) => slot.text !== "" || slot.image !== "");
   };
 
+  const normalizeStoryMediaSig = (url) => {
+    const s = String(url || "").trim();
+    if (!s) return "";
+    const file = s.split("?")[0].split("/").pop() || s;
+    return file.replace(/-[a-z0-9]{6,10}-[a-z0-9]{4}(?=\.[a-z0-9]+$)/i, "").toLowerCase();
+  };
+
   // Pre-collect shared option banks for shared-image-match / shared-text-match / listening-shared-image groups
   const sharedGroupSlots = new Map();
-  exerciseRows.forEach((row) => {
+  const effectiveGroupKeyByIndex = new Array(exerciseRows.length).fill("");
+  const imgSigAliasToGroupKey = new Map();
+  let lastSharedGroupInfo = null;
+  exerciseRows.forEach((row, idx) => {
     const t = normalizeAnswer(getValue(row, "type", "Type"));
     if (t === "shared-image-match" || t === "shared-text-match" || t === "listening-shared-image") {
-      const gKey = (String(getValue(row, "groupId", "group_id", "GroupId") || "default-group").trim()).toLowerCase();
+      const rawKey = (String(getValue(row, "groupId", "group_id", "GroupId") || (t === "listening-shared-image" ? "listen-part-1" : "default-group")).trim()).toLowerCase();
       const slots = extractOptionSlots(row);
+      const imgSig = t === "shared-text-match" ? "" : slots.map((s) => normalizeStoryMediaSig(s.image)).filter(Boolean).join("|");
+      let gKey = rawKey;
+      if (
+        !sharedGroupSlots.has(gKey) &&
+        imgSig &&
+        lastSharedGroupInfo &&
+        lastSharedGroupInfo.type === t &&
+        lastSharedGroupInfo.imgSig === imgSig
+      ) {
+        gKey = lastSharedGroupInfo.gKey;
+        imgSigAliasToGroupKey.set(rawKey, gKey);
+      } else if (imgSigAliasToGroupKey.has(rawKey)) {
+        gKey = imgSigAliasToGroupKey.get(rawKey);
+      }
+      effectiveGroupKeyByIndex[idx] = gKey;
       const existing = sharedGroupSlots.get(gKey) || [];
       slots.forEach((s) => {
         const found = existing.find((e) => e.letter === s.letter);
@@ -1583,6 +1608,9 @@ function renderExercises(
         }
       });
       sharedGroupSlots.set(gKey, existing);
+      lastSharedGroupInfo = { type: t, gKey, imgSig };
+    } else {
+      lastSharedGroupInfo = null;
     }
   });
 
@@ -1667,7 +1695,7 @@ function renderExercises(
           "audioSentence"
         );
 
-      const gKey = isSharedMatch ? (groupId || "default-group").toLowerCase() : "";
+      const gKey = isSharedMatch ? (effectiveGroupKeyByIndex[index] || (groupId || "default-group").toLowerCase()) : "";
       const optionSlots = isSharedMatch
         ? (sharedGroupSlots.get(gKey) || extractOptionSlots(row))
         : extractOptionSlots(row);

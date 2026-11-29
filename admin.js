@@ -3848,13 +3848,29 @@
       state.editingExercisesTarget = target;
       state.editingExercisesLessonId = presetLessonId || (lessonsList[0] ? lessonsList[0].id : '');
       state.editingExercisesList = allExercises;
-      let activeExEditorTab = initialTab || 'reading';
+      const normalizedInitTab = String(initialTab || '').trim().toLowerCase();
+      const lockedTab =
+        normalizedInitTab === 'listening' || normalizedInitTab === 'reading' ? normalizedInitTab : '';
+      let activeExEditorTab = lockedTab || 'reading';
+
+      const modalHeading =
+        lockedTab === 'listening'
+          ? `🎧 Listening Exercise Editor &amp; Importer (${String(target || 'lessons').toUpperCase()})`
+          : lockedTab === 'reading'
+          ? `📖 Reading Exercise Editor &amp; Importer (${String(target || 'lessons').toUpperCase()})`
+          : `Interactive Exercise Editor &amp; Importer (${String(target || 'lessons').toUpperCase()})`;
+      const modalSubheading =
+        lockedTab === 'listening'
+          ? 'Add Top Images (A–E) once at the top with listening questions below, or create text-choice listening questions. Reading exercises remain untouched.'
+          : lockedTab === 'reading'
+          ? 'View, edit, add, or delete reading exercises for lessons. Listening exercises remain untouched.'
+          : 'View, edit, add, or delete quiz exercises for lessons. Use Excel import/export as an optional helper.';
 
       openModal(`
         <div class="admin-panel-head" style="margin-bottom:14px;">
           <div>
-            <h2>Interactive Exercise Editor &amp; Importer (${String(target || 'lessons').toUpperCase()})</h2>
-            <p>View, edit, add, or delete quiz exercises for lessons. Use Excel import/export as an optional helper.</p>
+            <h2>${modalHeading}</h2>
+            <p>${modalSubheading}</p>
           </div>
           <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exCloseModalBtn">✕</button>
         </div>
@@ -3877,6 +3893,20 @@
         return v === 'shared-image-match' || v === 'shared-text-match' || v === 'listening-shared-image';
       };
 
+      const normalizeMediaBaseSig = (url) => {
+        const s = String(url || '').trim();
+        if (!s) return '';
+        const file = s.split('?')[0].split('/').pop() || s;
+        return file.replace(/-[a-z0-9]{6,10}-[a-z0-9]{4}(?=\.[a-z0-9]+$)/i, '').toLowerCase();
+      };
+
+      const getSharedImageSig = (ex) => {
+        return ['A', 'B', 'C', 'D', 'E']
+          .map((L) => normalizeMediaBaseSig(ex[`option${L}Image`]))
+          .filter(Boolean)
+          .join('|');
+      };
+
       const renderEditorBody = () => {
         const activeLessonId = state.editingExercisesLessonId;
         const lessonExercises = (state.editingExercisesList || []).filter(
@@ -3889,7 +3919,37 @@
         const container = document.getElementById('exEditorContent');
         if (!container) return;
 
-        const renderOptionCardHTML = (ex, globalIndex, letter, showImageControls) => {
+        const renderTypeSelectOptionsHTML = (qType) => {
+          const isFillBlank = qType === 'fill-blank' || qType === 'pinyin-write' || qType === 'write-hanzi';
+          const isListeningSharedImg = qType === 'listening-shared-image';
+          const isListeningText = qType === 'listening';
+          if (lockedTab === 'listening' || (activeExEditorTab === 'listening' && isListeningExType(qType))) {
+            return `
+              <option value="listening-shared-image" ${isListeningSharedImg ? 'selected' : ''}>Listening: Top Uploaded Images (A–E) + Listening Questions Below</option>
+              <option value="listening" ${isListeningText ? 'selected' : ''}>Listening: Question + Audio Line + Text Options (A–E)</option>
+            `;
+          }
+          if (lockedTab === 'reading') {
+            return `
+              <option value="multiple-choice" ${qType === 'multiple-choice' ? 'selected' : ''}>Reading: Multiple Choice (Text)</option>
+              <option value="image-choice" ${qType === 'image-choice' ? 'selected' : ''}>Reading: Image Choice (Per Question)</option>
+              <option value="shared-image-match" ${qType === 'shared-image-match' ? 'selected' : ''}>Reading: Shared Top Bank (Images or Text)</option>
+              <option value="shared-text-match" ${qType === 'shared-text-match' ? 'selected' : ''}>Reading: Shared Top Text Bank (Words / Sentences)</option>
+              <option value="fill-blank" ${isFillBlank ? 'selected' : ''}>Reading: Write Chinese / Fill Blank (Pinyin)</option>
+            `;
+          }
+          return `
+            <option value="multiple-choice" ${qType === 'multiple-choice' ? 'selected' : ''}>Reading: Multiple Choice (Text)</option>
+            <option value="listening-shared-image" ${isListeningSharedImg ? 'selected' : ''}>Listening: Top Uploaded Images (A–E) + Listening Questions Below</option>
+            <option value="listening" ${isListeningText ? 'selected' : ''}>Listening: Question + Audio Line + Text Options (A–E)</option>
+            <option value="image-choice" ${qType === 'image-choice' ? 'selected' : ''}>Reading: Image Choice (Per Question)</option>
+            <option value="shared-image-match" ${qType === 'shared-image-match' ? 'selected' : ''}>Reading: Shared Top Bank (Images or Text)</option>
+            <option value="shared-text-match" ${qType === 'shared-text-match' ? 'selected' : ''}>Reading: Shared Top Text Bank (Words / Sentences)</option>
+            <option value="fill-blank" ${isFillBlank ? 'selected' : ''}>Reading: Write Chinese / Fill Blank (Pinyin)</option>
+          `;
+        };
+
+        const renderOptionCardHTML = (ex, attrPrefix, dataAttrName, letter, showImageControls) => {
           const optKey = `option${letter}`;
           const imgKey = `option${letter}Image`;
           const imgVal = String(ex[imgKey] || '').trim();
@@ -3904,24 +3964,265 @@
                     : ''
                 }
               </div>
-              <input type="text" class="admin-input" placeholder="Caption / Option ${letter} text ${showImageControls ? '(optional)' : ''}" data-ex-field="${globalIndex}:${optKey}" value="${escapeHTML(
+              <input type="text" class="admin-input" placeholder="Caption / Option ${letter} text ${showImageControls ? '(optional)' : ''}" ${dataAttrName}="${escapeHTML(attrPrefix)}:${optKey}" value="${escapeHTML(
             ex[optKey] || ''
           )}" />
               ${
                 showImageControls
                   ? `
                 <div style="display:flex; gap:6px; align-items:center;">
-                  <input type="text" class="admin-input" style="font-size:0.78rem;" placeholder="Image URL or assets/..." data-ex-field="${globalIndex}:${imgKey}" value="${escapeHTML(
+                  <input type="text" class="admin-input" style="font-size:0.78rem;" placeholder="Image URL or assets/..." ${dataAttrName}="${escapeHTML(attrPrefix)}:${imgKey}" value="${escapeHTML(
                       imgVal
                     )}" />
                   <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
                     <span>Upload</span>
-                    <input type="file" accept="image/*" data-ex-upload="${globalIndex}:${imgKey}" hidden />
+                    <input type="file" accept="image/*" ${dataAttrName === 'data-ex-group-field' ? 'data-ex-group-upload' : 'data-ex-upload'}="${escapeHTML(attrPrefix)}:${imgKey}" hidden />
                   </label>
                 </div>
               `
                   : ''
               }
+            </div>
+          `;
+        };
+
+        // Group listening-shared-image rows so Top Images (A-E) upload once at the top and all listening questions render underneath
+        const renderEntries = [];
+        const listeningGroupMap = new Map();
+        const listeningGroupList = [];
+        filtered.forEach((ex, idx) => {
+          const globalIndex = state.editingExercisesList.indexOf(ex);
+          const qType = String(ex.type || 'multiple-choice').trim().toLowerCase();
+          if (qType === 'listening-shared-image') {
+            const lessonKey = String(ex.lessonId || activeLessonId || '').trim().toLowerCase();
+            const rawGid = String(ex.groupId || '').trim() || 'listen-part-1';
+            const explicitKey = `${lessonKey}::${rawGid.toLowerCase()}`;
+            const imgSig = getSharedImageSig(ex);
+            let groupObj = listeningGroupMap.get(explicitKey);
+            if (!groupObj && imgSig) {
+              const prevEntry = renderEntries[renderEntries.length - 1];
+              if (
+                prevEntry &&
+                prevEntry.kind === 'listening-group' &&
+                prevEntry.lessonKey === lessonKey &&
+                prevEntry.imgSig === imgSig
+              ) {
+                groupObj = prevEntry;
+                ex.groupId = groupObj.groupId;
+                listeningGroupMap.set(explicitKey, groupObj);
+              }
+            }
+            if (!groupObj) {
+              groupObj = {
+                kind: 'listening-group',
+                key: `lgrp_${listeningGroupList.length}`,
+                lessonKey,
+                lessonId: ex.lessonId || activeLessonId || '',
+                groupId: rawGid,
+                imgSig,
+                members: []
+              };
+              listeningGroupMap.set(explicitKey, groupObj);
+              listeningGroupList.push(groupObj);
+              renderEntries.push(groupObj);
+            }
+            groupObj.members.push({ ex, globalIndex, filteredIdx: idx });
+          } else {
+            renderEntries.push({ kind: 'single', ex, globalIndex, filteredIdx: idx });
+          }
+        });
+
+        const renderListeningGroupCardHTML = (groupObj) => {
+          const firstMember = groupObj.members[0];
+          const repEx = firstMember.ex;
+          const groupKey = groupObj.key;
+          const memberGlobalIndices = groupObj.members.map((m) => m.globalIndex);
+          const groupTitleVal =
+            groupObj.members.map((m) => String(m.ex.groupTitle || '').trim()).find(Boolean) || '';
+          const effectiveGroupId = String(repEx.groupId || groupObj.groupId || 'listen-part-1').trim();
+          const minOrder = groupObj.members[0].ex.order || groupObj.members[0].filteredIdx + 1;
+          const maxOrder =
+            groupObj.members[groupObj.members.length - 1].ex.order ||
+            groupObj.members[groupObj.members.length - 1].filteredIdx + 1;
+          const rangeLabel =
+            groupObj.members.length > 1 ? `Questions #${minOrder}–#${maxOrder}` : `Question #${minOrder}`;
+
+          return `
+            <div style="background:#f8fafc; border:1.5px solid #fb923c; border-radius:12px; padding:14px; display:flex; flex-direction:column; gap:12px;">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; border-bottom:1px solid #e2e8f0; padding-bottom:8px;">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span style="display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:999px; background:#fff7ed; border:1px solid #fdba74; color:#9a3412; font-size:0.78rem; font-weight:800;">
+                    🎧 Top Images Group • ${escapeHTML(rangeLabel)} (${groupObj.members.length} Question${groupObj.members.length === 1 ? '' : 's'})
+                  </span>
+                  <span style="font-size:0.76rem; color:#64748b;">Images below are uploaded once at the top for all questions in this group.</span>
+                </div>
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-ex-group-add="${escapeHTML(groupKey)}">+ Add Question Below</button>
+                  <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-ex-group-del="${escapeHTML(groupKey)}">Delete Group</button>
+                </div>
+              </div>
+
+              <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:10px 12px; display:flex; flex-direction:column; gap:8px;">
+                <div style="display:grid; grid-template-columns:170px 1fr; gap:8px; align-items:center;">
+                  <div>
+                    <label style="display:block; font-size:0.74rem; font-weight:700; color:#1e40af; margin-bottom:2px;">Group ID *</label>
+                    <input type="text" class="admin-input" placeholder="e.g. listen-part-1" data-ex-group-field="${escapeHTML(groupKey)}:groupId" value="${escapeHTML(effectiveGroupId)}" />
+                  </div>
+                  <div>
+                    <label style="display:block; font-size:0.74rem; font-weight:700; color:#1e40af; margin-bottom:2px;">Top Section Instruction (shown once above A–E images)</label>
+                    <input type="text" class="admin-input" placeholder="e.g. 第1–3题：听对话，选择最匹配的图片 (Listen and choose the matching picture A–E)." data-ex-group-field="${escapeHTML(groupKey)}:groupTitle" value="${escapeHTML(groupTitleVal)}" />
+                  </div>
+                </div>
+              </div>
+
+              <div style="display:flex; flex-direction:column; gap:6px;">
+                <div style="font-size:0.76rem; font-weight:700; color:#1e40af;">
+                  1. Top Uploaded Images (Upload once at the top: A, B, C, D, E — blank slots are hidden)
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                  ${renderOptionCardHTML(repEx, groupKey, 'data-ex-group-field', 'A', true)}
+                  ${renderOptionCardHTML(repEx, groupKey, 'data-ex-group-field', 'B', true)}
+                  ${renderOptionCardHTML(repEx, groupKey, 'data-ex-group-field', 'C', true)}
+                  ${renderOptionCardHTML(repEx, groupKey, 'data-ex-group-field', 'D', true)}
+                  ${renderOptionCardHTML(repEx, groupKey, 'data-ex-group-field', 'E', true)}
+                </div>
+              </div>
+
+              <div style="display:flex; flex-direction:column; gap:8px; border-top:1px dashed #cbd5e1; padding-top:10px;">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                  <div style="font-size:0.78rem; font-weight:800; color:#9a3412;">
+                    2. Listening Questions Below (${groupObj.members.length}) — using the top images A–E above
+                  </div>
+                </div>
+
+                ${groupObj.members
+                  .map((member, qPos) => {
+                    const mEx = member.ex;
+                    const gIdx = member.globalIndex;
+                    const mType = String(mEx.type || 'listening-shared-image').trim().toLowerCase();
+                    const audioVal = String(mEx.audioUrl || '').trim();
+                    const videoVal = String(mEx.videoUrl || mEx.video_url || mEx.video || '').trim();
+                    const audioTextVal = String(
+                      mEx.audioText ||
+                        mEx.audio_text ||
+                        mEx.listeningSentence ||
+                        mEx.listening_sentence ||
+                        mEx.audioSentence ||
+                        ''
+                    ).trim();
+                    const ansVal = String(mEx.answer || '').trim();
+                    const ansUpper = ansVal.toUpperCase();
+                    return `
+                      <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:8px;">
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; border-bottom:1px solid #fed7aa; padding-bottom:6px;">
+                          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                            <span style="font-size:0.8rem; font-weight:800; color:#9a3412;">Question ${qPos + 1}</span>
+                            <label style="font-size:0.76rem; font-weight:700; color:#475569;">#
+                              <input type="number" class="admin-input" style="width:56px; display:inline-block; margin-left:3px;" data-ex-field="${gIdx}:order" value="${escapeHTML(mEx.order || member.filteredIdx + 1)}" />
+                            </label>
+                            <input type="text" class="admin-input" style="width:120px;" placeholder="Lesson ID" data-ex-field="${gIdx}:lessonId" value="${escapeHTML(mEx.lessonId || activeLessonId || '')}" />
+                            <select class="admin-select" style="width:270px;" data-ex-type="${gIdx}">
+                              ${renderTypeSelectOptionsHTML(mType)}
+                            </select>
+                          </div>
+                          <div style="display:flex; gap:6px; align-items:center;">
+                            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-dup="${gIdx}">Duplicate</button>
+                            <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-ex-del="${gIdx}">Delete</button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label style="display:block; font-size:0.75rem; font-weight:700; color:#9a3412; margin-bottom:3px;">Line for Listening (Audio Sentence / Dialogue) *</label>
+                          <div style="display:flex; gap:6px; align-items:center;">
+                            <input type="text" class="admin-input" placeholder="e.g. 她请我们吃了北京烤鸭。(spoken aloud as listening audio)" data-ex-field="${gIdx}:audioText" value="${escapeHTML(audioTextVal)}" />
+                            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-speak="${gIdx}" title="Preview Chinese audio playback" style="white-space:nowrap;">▶ Test Play</button>
+                          </div>
+                        </div>
+
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                          <div>
+                            <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:2px;">Optional Pinyin Line</label>
+                            <input type="text" class="admin-input" placeholder="e.g. Tā qǐng wǒmen chīle Běijīng kǎoyā." data-ex-field="${gIdx}:pinyin" value="${escapeHTML(mEx.pinyin || '')}" />
+                          </div>
+                          <div>
+                            <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:2px;">Question Label / Prompt (optional)</label>
+                            <input type="text" class="admin-input" placeholder="Leave blank for audio-only row" data-ex-field="${gIdx}:question" value="${escapeHTML(mEx.question || '')}" />
+                          </div>
+                        </div>
+
+                        <div style="display:grid; grid-template-columns:230px 1fr; gap:8px; align-items:start;">
+                          <div>
+                            <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:2px;">Correct Answer (A–E) *</label>
+                            <div style="display:flex; gap:4px; align-items:center;">
+                              <select class="admin-select" style="width:76px;" data-ex-ans-letter="${gIdx}">
+                                <option value="">Pick</option>
+                                <option value="A" ${ansUpper === 'A' ? 'selected' : ''}>A</option>
+                                <option value="B" ${ansUpper === 'B' ? 'selected' : ''}>B</option>
+                                <option value="C" ${ansUpper === 'C' ? 'selected' : ''}>C</option>
+                                <option value="D" ${ansUpper === 'D' ? 'selected' : ''}>D</option>
+                                <option value="E" ${ansUpper === 'E' ? 'selected' : ''}>E</option>
+                              </select>
+                              <input type="text" class="admin-input" placeholder="e.g. A" data-ex-field="${gIdx}:answer" value="${escapeHTML(ansVal)}" />
+                            </div>
+                          </div>
+                          <div>
+                            <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:2px;">Explanation (Shown After Answer Check)</label>
+                            <input type="text" class="admin-input" placeholder="Why is this picture the correct answer?" data-ex-field="${gIdx}:explanation" value="${escapeHTML(mEx.explanation || '')}" />
+                          </div>
+                        </div>
+
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; align-items:start;">
+                          <div>
+                            <label style="display:block; font-size:0.72rem; font-weight:700; color:#64748b; margin-bottom:2px;">Optional Audio File (overrides TTS if uploaded)</label>
+                            <div style="display:flex; gap:6px; align-items:center;">
+                              <input type="text" class="admin-input" style="font-size:0.78rem;" placeholder="assets/audio/... (optional)" data-ex-field="${gIdx}:audioUrl" value="${escapeHTML(audioVal)}" />
+                              <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
+                                <span>Upload Audio</span>
+                                <input type="file" accept="audio/*" data-ex-upload="${gIdx}:audioUrl" hidden />
+                              </label>
+                            </div>
+                            ${
+                              audioVal
+                                ? `<audio src="${escapeHTML(assetUrl(audioVal))}" controls preload="none" style="height:28px; width:100%; margin-top:4px;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></audio>`
+                                : ''
+                            }
+                          </div>
+                          <div>
+                            <label style="display:block; font-size:0.72rem; font-weight:700; color:#64748b; margin-bottom:2px;">Optional Video File</label>
+                            <div style="display:flex; gap:6px; align-items:center;">
+                              <input type="text" class="admin-input" style="font-size:0.78rem;" placeholder="assets/video/... (optional)" data-ex-field="${gIdx}:videoUrl" value="${escapeHTML(videoVal)}" />
+                              <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
+                                <span>Upload Video</span>
+                                <input type="file" accept="video/*" data-ex-upload="${gIdx}:videoUrl" hidden />
+                              </label>
+                            </div>
+                            ${
+                              videoVal
+                                ? `<video src="${escapeHTML(assetUrl(videoVal))}" muted playsinline controls preload="metadata" style="max-height:110px; width:100%; border-radius:6px; background:#0f172a; margin-top:4px;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></video>`
+                                : ''
+                            }
+                          </div>
+                        </div>
+                        <div class="admin-media-progress" data-ex-progress="${gIdx}" hidden>
+                          <div class="admin-media-progress-head">
+                            <span class="admin-media-progress-label">Uploading…</span>
+                            <span class="admin-media-progress-pct">0%</span>
+                          </div>
+                          <div class="admin-media-progress-track">
+                            <div class="admin-media-progress-fill" style="width:0%;"></div>
+                          </div>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+
+                <div style="display:flex; justify-content:flex-start; padding-top:2px;">
+                  <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-group-add="${escapeHTML(groupKey)}" data-group-indices="${escapeHTML(memberGlobalIndices.join(','))}">
+                    + Add Another Listening Question Below (Uses Same Top Images)
+                  </button>
+                </div>
+              </div>
             </div>
           `;
         };
@@ -3943,10 +4244,16 @@
             </div>
           </div>
 
+          ${
+            lockedTab
+              ? ''
+              : `
           <div class="admin-ex-tabs">
             <button type="button" class="admin-ex-tab ${activeExEditorTab === 'reading' ? 'active' : ''}" data-ex-tab="reading">📖 Reading Exercises (${readingExercises.length})</button>
             <button type="button" class="admin-ex-tab ${activeExEditorTab === 'listening' ? 'active' : ''}" data-ex-tab="listening">🎧 Listening Exercises (${listeningExercises.length})</button>
           </div>
+          `
+          }
 
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:10px;">
             <div style="display:flex; align-items:center; gap:8px;">
@@ -3976,12 +4283,25 @@
             </div>
           </div>
 
+          <div class="admin-media-progress" data-ex-progress="group-upload" hidden style="margin-bottom:10px;">
+            <div class="admin-media-progress-head">
+              <span class="admin-media-progress-label">Uploading…</span>
+              <span class="admin-media-progress-pct">0%</span>
+            </div>
+            <div class="admin-media-progress-track">
+              <div class="admin-media-progress-fill" style="width:0%;"></div>
+            </div>
+          </div>
+
           <div style="max-height:460px; overflow-y:auto; display:flex; flex-direction:column; gap:12px; padding-right:4px;">
             ${
-              filtered.length
-                ? filtered
-                    .map((ex, idx) => {
-                      const globalIndex = state.editingExercisesList.indexOf(ex);
+              renderEntries.length
+                ? renderEntries
+                    .map((entry) => {
+                      if (entry.kind === 'listening-group') {
+                        return renderListeningGroupCardHTML(entry);
+                      }
+                      const { ex, globalIndex, filteredIdx: idx } = entry;
                       const qType = String(ex.type || 'multiple-choice').trim().toLowerCase();
                       const isListeningText = qType === 'listening';
                       const isListeningSharedImg = qType === 'listening-shared-image';
@@ -4029,11 +4349,11 @@
                               }
                             </div>
                             <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                              ${renderOptionCardHTML(ex, globalIndex, 'A', showImageControls)}
-                              ${renderOptionCardHTML(ex, globalIndex, 'B', showImageControls)}
-                              ${renderOptionCardHTML(ex, globalIndex, 'C', showImageControls)}
-                              ${renderOptionCardHTML(ex, globalIndex, 'D', showImageControls)}
-                              ${renderOptionCardHTML(ex, globalIndex, 'E', showImageControls)}
+                              ${renderOptionCardHTML(ex, String(globalIndex), 'data-ex-field', 'A', showImageControls)}
+                              ${renderOptionCardHTML(ex, String(globalIndex), 'data-ex-field', 'B', showImageControls)}
+                              ${renderOptionCardHTML(ex, String(globalIndex), 'data-ex-field', 'C', showImageControls)}
+                              ${renderOptionCardHTML(ex, String(globalIndex), 'data-ex-field', 'D', showImageControls)}
+                              ${renderOptionCardHTML(ex, String(globalIndex), 'data-ex-field', 'E', showImageControls)}
                             </div>
                           </div>
                         `;
@@ -4051,13 +4371,7 @@
                         ex.lessonId || activeLessonId || ''
                       )}" />
                               <select class="admin-select" style="width:310px;" data-ex-type="${globalIndex}">
-                                <option value="multiple-choice" ${qType === 'multiple-choice' ? 'selected' : ''}>Reading: Multiple Choice (Text)</option>
-                                <option value="listening-shared-image" ${isListeningSharedImg ? 'selected' : ''}>Listening: Top Uploaded Images (A–E) + Listening Questions Below</option>
-                                <option value="listening" ${isListeningText ? 'selected' : ''}>Listening: Question + Audio Line + Text Options (A–E)</option>
-                                <option value="image-choice" ${qType === 'image-choice' ? 'selected' : ''}>Reading: Image Choice (Per Question)</option>
-                                <option value="shared-image-match" ${qType === 'shared-image-match' ? 'selected' : ''}>Reading: Shared Top Bank (Images or Text)</option>
-                                <option value="shared-text-match" ${qType === 'shared-text-match' ? 'selected' : ''}>Reading: Shared Top Text Bank (Words / Sentences)</option>
-                                <option value="fill-blank" ${isFillBlank ? 'selected' : ''}>Reading: Write Chinese / Fill Blank (Pinyin)</option>
+                                ${renderTypeSelectOptionsHTML(qType)}
                               </select>
                             </div>
                             <div style="display:flex; gap:6px; align-items:center;">
@@ -4094,34 +4408,20 @@
                                 </div>
                               </div>
                               <div style="font-size:0.74rem; color:#1e40af;">
-                                ${
-                                  isListeningSharedImg
-                                    ? 'Upload up to 5 pictures (A–E) below. Click "+ Question in Group" to add more listening questions underneath sharing the exact same top pictures.'
-                                    : 'Tip: Leave Option Image fields empty to display a text-only shared Word Bank or Sentence Matching bank at the top (supports A–E).'
-                                }
+                                Tip: Leave Option Image fields empty to display a text-only shared Word Bank or Sentence Matching bank at the top (supports A–E).
                               </div>
                             </div>
                           `
                               : ''
                           }
 
-                          ${isListeningSharedImg ? optionsGridBlockHTML : ''}
-
                           ${
                             isListening
                               ? `
                             <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:8px;">
                               <div>
-                                <label style="display:block; font-size:0.76rem; font-weight:700; color:#9a3412; margin-bottom:3px;">${
-                                  isListeningSharedImg
-                                    ? 'Question Label / Prompt (optional — leave blank for audio-only listening row)'
-                                    : 'Question Prompt (shown at top above listening line) *'
-                                }</label>
-                                <input type="text" class="admin-input" placeholder="${
-                                  isListeningSharedImg
-                                    ? 'e.g. Leave blank or enter a short prompt like Dialogue 1'
-                                    : 'e.g. 女的要写什么？ What should the woman write?'
-                                }" data-ex-field="${globalIndex}:question" value="${escapeHTML(
+                                <label style="display:block; font-size:0.76rem; font-weight:700; color:#9a3412; margin-bottom:3px;">Question Prompt (shown at top above listening line) *</label>
+                                <input type="text" class="admin-input" placeholder="e.g. 女的要写什么？ What should the woman write?" data-ex-field="${globalIndex}:question" value="${escapeHTML(
                                   ex.question || ''
                                 )}" />
                               </div>
@@ -4247,7 +4547,7 @@
                               : ''
                           }
 
-                          ${isListeningSharedImg ? '' : optionsGridBlockHTML}
+                          ${optionsGridBlockHTML}
 
                           <div style="display:grid; grid-template-columns:280px 1fr; gap:8px; align-items:start;">
                             <div>
@@ -4289,7 +4589,7 @@
                       `;
                     })
                     .join('')
-                : `<div style="text-align:center; color:#64748b; padding:28px; border:1px dashed #cbd5e1; border-radius:12px;">No ${activeExEditorTab} exercises found for this lesson. Use the button above to add one.</div>`
+                : `<div style="text-align:center; color:#64748b; padding:28px; border:1px dashed #cbd5e1; border-radius:12px;">No ${activeExEditorTab} exercises found for this lesson. Use the buttons above to add one.</div>`
             }
           </div>
         `;
@@ -4355,7 +4655,22 @@
         });
 
         const addListeningSharedBtn = document.getElementById('exAddListeningSharedBtn');
-        if (addListeningSharedBtn) addListeningSharedBtn.onclick = () => pushNewExercise('listening-shared-image');
+        if (addListeningSharedBtn) {
+          addListeningSharedBtn.onclick = () => {
+            const targetLesson = state.editingExercisesLessonId || (lessonsList[0] ? lessonsList[0].id : 'lesson-01');
+            const existingGroupIds = new Set(
+              state.editingExercisesList
+                .filter((x) => isSameId(x.lessonId, targetLesson) && x.type === 'listening-shared-image')
+                .map((x) => String(x.groupId || '').trim().toLowerCase())
+                .filter(Boolean)
+            );
+            let groupNum = 1;
+            while (existingGroupIds.has(`listen-part-${groupNum}`)) groupNum++;
+            pushNewExercise('listening-shared-image', {
+              groupId: `listen-part-${groupNum}`
+            });
+          };
+        }
 
         const addListeningBtn = document.getElementById('exAddListeningBtn');
         if (addListeningBtn) addListeningBtn.onclick = () => pushNewExercise('listening');
@@ -4441,6 +4756,141 @@
               state.editingExercisesList[gIdx].answer = sel.value;
               const inp = container.querySelector(`[data-ex-field="${gIdx}:answer"]`);
               if (inp) inp.value = sel.value;
+            }
+          };
+        });
+
+        // Wire group-level Top Images handlers (Add question, Delete group, Group fields, Group image upload)
+        const groupLookup = new Map(listeningGroupList.map((g) => [g.key, g]));
+
+        container.querySelectorAll('[data-ex-group-add]').forEach((btn) => {
+          btn.onclick = () => {
+            const gKey = btn.getAttribute('data-ex-group-add');
+            const grp = groupLookup.get(gKey);
+            if (!grp || !grp.members.length) return;
+            const rep = grp.members[0].ex;
+            const lastMemberGlobalIdx = grp.members[grp.members.length - 1].globalIndex;
+            const targetLesson = rep.lessonId || state.editingExercisesLessonId || (lessonsList[0] ? lessonsList[0].id : 'lesson-01');
+            const sharedGroupId = String(rep.groupId || grp.groupId || 'listen-part-1').trim();
+            const sharedGroupTitle =
+              grp.members.map((m) => String(m.ex.groupTitle || '').trim()).find(Boolean) || '';
+            // Ensure all current members share the same groupId before inserting the new row
+            grp.members.forEach((m) => {
+              m.ex.groupId = sharedGroupId;
+              if (sharedGroupTitle && !m.ex.groupTitle) m.ex.groupTitle = sharedGroupTitle;
+            });
+            const lessonOrders = state.editingExercisesList
+              .filter((x) => isSameId(x.lessonId, targetLesson))
+              .map((x) => Number(x.order) || 0);
+            const nextOrder = (lessonOrders.length ? Math.max(...lessonOrders) : 0) + 1;
+            const newRow = {
+              lessonId: targetLesson,
+              order: nextOrder,
+              type: 'listening-shared-image',
+              groupId: sharedGroupId,
+              groupTitle: sharedGroupTitle,
+              pinyin: '',
+              question: '',
+              videoUrl: '',
+              audioUrl: '',
+              audioText: '',
+              optionA: rep.optionA || '',
+              optionB: rep.optionB || '',
+              optionC: rep.optionC || '',
+              optionD: rep.optionD || '',
+              optionE: rep.optionE || '',
+              optionAImage: rep.optionAImage || '',
+              optionBImage: rep.optionBImage || '',
+              optionCImage: rep.optionCImage || '',
+              optionDImage: rep.optionDImage || '',
+              optionEImage: rep.optionEImage || '',
+              answer: 'A',
+              explanation: ''
+            };
+            state.editingExercisesList.splice(lastMemberGlobalIdx + 1, 0, newRow);
+            renderEditorBody();
+          };
+        });
+
+        container.querySelectorAll('[data-ex-group-del]').forEach((btn) => {
+          btn.onclick = () => {
+            const gKey = btn.getAttribute('data-ex-group-del');
+            const grp = groupLookup.get(gKey);
+            if (!grp) return;
+            const idxSet = new Set(grp.members.map((m) => m.globalIndex));
+            state.editingExercisesList = state.editingExercisesList.filter((_, idx) => !idxSet.has(idx));
+            renderEditorBody();
+          };
+        });
+
+        container.querySelectorAll('[data-ex-group-field]').forEach((inp) => {
+          inp.oninput = () => {
+            const [gKey, fieldKey] = inp.getAttribute('data-ex-group-field').split(':');
+            const grp = groupLookup.get(gKey);
+            if (!grp) return;
+            const nextVal = inp.value;
+            grp.members.forEach((m) => {
+              m.ex[fieldKey] = nextVal;
+            });
+          };
+        });
+
+        container.querySelectorAll('[data-ex-group-upload]').forEach((fileInp) => {
+          fileInp.onchange = async () => {
+            const file = fileInp.files && fileInp.files[0];
+            if (!file) return;
+            const [gKey, fieldKey] = fileInp.getAttribute('data-ex-group-upload').split(':');
+            const grp = groupLookup.get(gKey);
+            const progEl = container.querySelector('[data-ex-progress="group-upload"]');
+            const progLabelEl = progEl ? progEl.querySelector('.admin-media-progress-label') : null;
+            const progPctEl = progEl ? progEl.querySelector('.admin-media-progress-pct') : null;
+            const progFillEl = progEl ? progEl.querySelector('.admin-media-progress-fill') : null;
+            const setGroupProg = (visible, pct, label) => {
+              if (!progEl) return;
+              progEl.hidden = !visible;
+              if (visible) {
+                const safePct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+                if (progLabelEl && label) progLabelEl.textContent = label;
+                if (progPctEl) progPctEl.textContent = `${safePct}%`;
+                if (progFillEl) progFillEl.style.width = `${safePct}%`;
+              }
+            };
+            try {
+              setSyncStatus(`Uploading ${file.name}…`);
+              if (file.size > CHUNKED_UPLOAD_THRESHOLD_BYTES && hasBackend()) {
+                setGroupProg(true, 1, `Preparing ${file.name}…`);
+              }
+              const result = await uploadAdminMediaFile(file, 'image', ({ percent, label }) => {
+                setGroupProg(true, percent, label);
+                if (label) setSyncStatus(label);
+              });
+              setGroupProg(false);
+              if (grp) {
+                const sharedGroupId = String(grp.members[0]?.ex?.groupId || grp.groupId || 'listen-part-1').trim();
+                grp.members.forEach((m) => {
+                  m.ex.groupId = sharedGroupId;
+                  m.ex[fieldKey] = result.url;
+                });
+              }
+              renderEditorBody();
+              if (result.uploadedToServer) {
+                if (result.storage === 'github+cloudflare' || result.githubSynced) {
+                  setSyncStatus('Saved to GitHub + Cloudflare');
+                  toast(`Uploaded ${file.name} for all questions in this group.`);
+                } else {
+                  setSyncStatus('Saved to Cloudflare storage');
+                  toast(`Uploaded ${file.name} for all questions in this group.`);
+                }
+              } else {
+                setSyncStatus('Media attached');
+                toast(`Attached ${file.name} to top images.`);
+              }
+            } catch (err) {
+              setGroupProg(false);
+              setSyncStatus('Media error');
+              toast(err instanceof Error ? err.message : 'Failed to attach media.', 'error');
+            } finally {
+              fileInp.value = '';
             }
           };
         });
