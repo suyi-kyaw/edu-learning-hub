@@ -264,11 +264,100 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
   }
 }
 
+const NODE_GITHUB_REPO = String(process.env.GITHUB_REPO || 'suyi-kyaw/edu-learning-hub').trim();
+const NODE_GITHUB_BRANCH = String(process.env.GITHUB_BRANCH || 'main').trim();
+const NODE_GITHUB_PUBLIC_BASE_URL = String(process.env.GITHUB_PUBLIC_BASE_URL || 'https://jiede-edu.com').trim().replace(/\/+$/, '');
+const NODE_MAX_GITHUB_UPLOAD_BYTES = 25 * 1024 * 1024;
+
+function validateNodeGitHubPath(repoPath) {
+  const clean = String(repoPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!clean || clean.includes('..') || /[\x00-\x1f\x7f]/.test(clean)) {
+    throw new Error('Invalid GitHub repository path.');
+  }
+  if (!/^(assets\/(images|video|audio|uploads\/(images|videos|audio))|data)\/[a-zA-Z0-9._\-\/]+$/.test(clean)) {
+    throw new Error(`Path "${clean}" is outside allowed assets/ or data/ directories.`);
+  }
+  return clean;
+}
+
+async function commitBufferToGitHubNode(rawRepoPath, buf, commitMessage) {
+  const token = String(process.env.GITHUB_TOKEN || '').trim();
+  if (!token) {
+    return { ok: false, skipped: true, reason: 'GITHUB_TOKEN is not configured.' };
+  }
+  if (!buf || buf.length > NODE_MAX_GITHUB_UPLOAD_BYTES) {
+    return { ok: false, skipped: true, overLimit: true, reason: 'File exceeds 25 MB GitHub API limit.' };
+  }
+  let repoPath;
+  try {
+    repoPath = validateNodeGitHubPath(rawRepoPath);
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+  const [owner = 'suyi-kyaw', repo = 'edu-learning-hub'] = NODE_GITHUB_REPO.split('/').filter(Boolean);
+  const encodedPath = repoPath.split('/').map((s) => encodeURIComponent(s)).join('/');
+  const apiUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}`;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'JiedeEdu-Node-Server/1.0',
+    'X-GitHub-Api-Version': '2022-11-28'
+  };
+  const b64 = Buffer.from(buf).toString('base64');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      let sha = '';
+      const getRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(NODE_GITHUB_BRANCH)}`, { headers });
+      if (getRes.ok) {
+        const meta = await getRes.json().catch(() => null);
+        if (meta && typeof meta.sha === 'string') sha = meta.sha;
+      }
+      const putRes = await fetch(apiUrl, {
+        method: 'PUT',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: String(commitMessage || `Update ${repoPath}`).slice(0, 200),
+          content: b64,
+          branch: NODE_GITHUB_BRANCH,
+          ...(sha ? { sha } : {})
+        })
+      });
+      if (putRes.ok) {
+        return {
+          ok: true,
+          repoPath,
+          githubUrl: `${NODE_GITHUB_PUBLIC_BASE_URL}/${repoPath}`,
+          rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${NODE_GITHUB_BRANCH}/${repoPath}`
+        };
+      }
+      if (putRes.status === 409 && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      const errData = await putRes.json().catch(() => null);
+      return { ok: false, repoPath, error: String(errData?.message || `GitHub HTTP ${putRes.status}`) };
+    } catch (err) {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      return { ok: false, repoPath, error: err?.message || 'GitHub network error.' };
+    }
+  }
+  return { ok: false, repoPath, error: 'GitHub commit failed.' };
+}
+
 function writeAuthStore(store, opts = {}) {
   const tmpPath = `${AUTH_STORE_PATH}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
   fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmpPath, AUTH_STORE_PATH);
   syncUsersFilesFromStore(store, opts);
+  if (process.env.GITHUB_TOKEN && fs.existsSync(USERS_XLSX_PATH)) {
+    try {
+      const xlsxBuf = fs.readFileSync(USERS_XLSX_PATH);
+      commitBufferToGitHubNode('data/users.xlsx', xlsxBuf, 'Sync users.xlsx from Node server').catch(() => {});
+    } catch (_) {}
+  }
 }
 
 function isAdminClaimed(store = readAuthStore()) {
@@ -1193,6 +1282,12 @@ function writeUpdatedWorkbook(excelPath, updatedSheetsMap, orderedSheetHints = [
   const tmpPath = `${excelPath}.tmp.${Date.now()}`;
   fs.writeFileSync(tmpPath, outBuf);
   fs.renameSync(tmpPath, excelPath);
+  if (process.env.GITHUB_TOKEN) {
+    const relFromRoot = path.relative(__dirname, excelPath).replace(/\\/g, '/');
+    if (relFromRoot.startsWith('data/')) {
+      commitBufferToGitHubNode(relFromRoot, outBuf, `Sync ${relFromRoot} from Node server`).catch(() => {});
+    }
+  }
   return { sheetNames: finalSheetNames, sheets: mergedSheets };
 }
 
@@ -2643,14 +2738,20 @@ app.post('/api/upload-excel', requireAdminToken, express.raw({ type: '*/*', limi
 });
 
 // Update homepage / contact / featured config cache on disk
-const handleAdminSiteConfigSave = (req, res) => {
+const handleAdminSiteConfigSave = async (req, res) => {
   try {
     const existing = readSiteConfigFile();
     const mergedInput = { ...existing, ...(req.body && typeof req.body === 'object' ? req.body : {}) };
     const clean = sanitizeSiteConfigInput(mergedInput);
     clean.updatedAt = new Date().toISOString();
-    fs.writeFileSync(SITE_CONFIG_PATH, JSON.stringify(clean, null, 2), 'utf8');
-    res.json({ success: true, config: clean });
+    const serialized = JSON.stringify(clean, null, 2);
+    fs.writeFileSync(SITE_CONFIG_PATH, serialized, 'utf8');
+    const ghRes = await commitBufferToGitHubNode(
+      'data/site-config.json',
+      Buffer.from(serialized, 'utf8'),
+      'Update site-config.json'
+    ).catch((e) => ({ ok: false, error: e?.message || '' }));
+    res.json({ success: true, config: clean, githubSync: ghRes });
   } catch (err) {
     console.error('API admin site-config error:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -3126,17 +3227,35 @@ app.post('/api/admin/upload-media/complete', requireAdminToken, jsonParser, (req
       outStream.write(chunkBuf);
     }
     outStream.end();
-    outStream.on('finish', () => {
+    outStream.on('finish', async () => {
       fs.rmSync(session.stageDir, { recursive: true, force: true });
       expressChunkSessions.delete(mediaId);
       const relativeUrl = `assets/uploads/${session.mediaType}/${session.filename}`;
+      const ghFolder = session.mediaType === 'videos' ? 'video' : session.mediaType === 'audio' ? 'audio' : 'images';
+      const githubPath = `assets/${ghFolder}/${session.filename}`;
+      let ghRes = { ok: false, skipped: true };
+      if (process.env.GITHUB_TOKEN && session.size <= NODE_MAX_GITHUB_UPLOAD_BYTES) {
+        try {
+          const finalBuf = fs.readFileSync(destPath);
+          ghRes = await commitBufferToGitHubNode(githubPath, finalBuf, `Upload media: ${githubPath}`);
+        } catch (ghErr) {
+          ghRes = { ok: false, error: ghErr?.message || '' };
+        }
+      } else if (session.size > NODE_MAX_GITHUB_UPLOAD_BYTES) {
+        ghRes = { ok: false, skipped: true, overLimit: true, reason: 'Exceeds 25 MB GitHub API limit.' };
+      }
       res.json({
         success: true,
-        url: relativeUrl,
+        url: ghRes.ok ? githubPath : relativeUrl,
+        githubPath: ghRes.ok ? githubPath : '',
+        githubUrl: ghRes.ok ? ghRes.githubUrl : '',
+        cloudflareUrl: relativeUrl,
         mediaType: session.mediaType,
         filename: session.filename,
         size: session.size,
-        storage: 'local-disk'
+        githubSynced: Boolean(ghRes.ok),
+        overGithubLimit: Boolean(ghRes.overLimit),
+        storage: ghRes.ok ? 'github+cloudflare' : 'local-disk'
       });
     });
     outStream.on('error', (writeErr) => {
@@ -3160,7 +3279,7 @@ app.all('/api/admin/upload-media/abort', requireAdminToken, jsonParser, (req, re
 });
 
 app.post('/api/admin/upload-media', requireAdminToken, (req, res) => {
-  uploadMediaMiddleware.single('file')(req, res, (err) => {
+  uploadMediaMiddleware.single('file')(req, res, async (err) => {
     if (err) {
       return res.status(400).json({ success: false, error: err.message || 'Media upload failed.' });
     }
@@ -3170,13 +3289,64 @@ app.post('/api/admin/upload-media', requireAdminToken, (req, res) => {
     const ext = path.extname(req.file.originalname || '').toLowerCase();
     const mediaType = ALLOWED_MEDIA[ext] || 'images';
     const relativeUrl = `assets/uploads/${mediaType}/${req.file.filename}`;
+    const ghFolder = mediaType === 'videos' ? 'video' : mediaType === 'audio' ? 'audio' : 'images';
+    const githubPath = `assets/${ghFolder}/${req.file.filename}`;
+    let ghRes = { ok: false, skipped: true };
+    if (process.env.GITHUB_TOKEN && req.file.size <= NODE_MAX_GITHUB_UPLOAD_BYTES) {
+      try {
+        const buf = fs.readFileSync(req.file.path);
+        ghRes = await commitBufferToGitHubNode(githubPath, buf, `Upload media: ${githubPath}`);
+      } catch (ghErr) {
+        ghRes = { ok: false, error: ghErr?.message || '' };
+      }
+    }
     res.json({
       success: true,
-      url: relativeUrl,
+      url: ghRes.ok ? githubPath : relativeUrl,
+      githubPath: ghRes.ok ? githubPath : '',
+      githubUrl: ghRes.ok ? ghRes.githubUrl : '',
+      cloudflareUrl: relativeUrl,
       mediaType,
       filename: req.file.filename,
-      size: req.file.size
+      size: req.file.size,
+      githubSynced: Boolean(ghRes.ok),
+      storage: ghRes.ok ? 'github+cloudflare' : 'local-disk'
     });
+  });
+});
+
+app.get('/api/media-by-path/*', (req, res) => {
+  try {
+    const rawRel = String(req.params[0] || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!rawRel || rawRel.includes('..') || !/^(assets|data)\//i.test(rawRel)) {
+      return res.status(400).json({ success: false, error: 'Invalid media path.' });
+    }
+    const assetsRoot = path.resolve(__dirname, 'assets');
+    const directCandidate = path.resolve(__dirname, rawRel);
+    if (directCandidate.startsWith(assetsRoot + path.sep) && fs.existsSync(directCandidate) && fs.statSync(directCandidate).isFile()) {
+      return res.sendFile(directCandidate);
+    }
+    // Check assets/uploads/* mirror by filename
+    const fname = path.basename(rawRel);
+    for (const sub of ['images', 'videos', 'audio']) {
+      const uploadCandidate = path.resolve(assetsRoot, 'uploads', sub, fname);
+      if (uploadCandidate.startsWith(assetsRoot + path.sep) && fs.existsSync(uploadCandidate) && fs.statSync(uploadCandidate).isFile()) {
+        return res.sendFile(uploadCandidate);
+      }
+    }
+    return res.status(404).json({ success: false, error: 'Media file not found.' });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err?.message || 'Media lookup failed.' });
+  }
+});
+
+app.get('/api/media-index', (req, res) => {
+  res.json({
+    success: true,
+    repo: NODE_GITHUB_REPO,
+    branch: NODE_GITHUB_BRANCH,
+    publicBaseUrl: NODE_GITHUB_PUBLIC_BASE_URL,
+    items: []
   });
 });
 

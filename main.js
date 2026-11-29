@@ -435,7 +435,9 @@ function playExcelAudio(
   }
 
   const audio =
-    new Audio(backendAssetUrl(audioPath));
+    window.LinguaBackend && typeof window.LinguaBackend.createAudioWithFallback === "function"
+      ? window.LinguaBackend.createAudioWithFallback(audioPath)
+      : new Audio(backendAssetUrl(audioPath));
 
   if (button) {
     button.textContent =
@@ -2903,7 +2905,13 @@ function applyHomepageSiteConfig(cfg) {
 
   const bannerEl = document.getElementById("homeHeroBannerImg");
   if (bannerEl && cfg.heroBannerUrl) {
-    bannerEl.src = backendAssetUrl(cfg.heroBannerUrl);
+    if (window.LinguaBackend && typeof window.LinguaBackend.attachMediaFallback === "function") {
+      window.LinguaBackend.attachMediaFallback(bannerEl, cfg.heroBannerUrl, {
+        version: cfg.updatedAt || cfg.updated_at || ''
+      });
+    } else {
+      bannerEl.src = backendAssetUrl(cfg.heroBannerUrl);
+    }
   }
 
   setText("homeStoriesLabel", cfg.storiesLabel);

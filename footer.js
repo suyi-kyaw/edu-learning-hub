@@ -108,13 +108,19 @@
         footerLogoEl.innerHTML = '';
         const img = document.createElement('img');
         img.className = 'footer-brand-logo-img';
-        img.src = resolveFooterLogoUrl(rawLogo, cfg.updatedAt || cfg.updated_at);
         img.alt = 'JiedeEdu';
         img.decoding = 'async';
-        img.onerror = function () {
+        const version = (cfg && (cfg.updatedAt || cfg.updated_at)) || '1';
+        const onFinalError = function () {
           footerLogoEl.classList.remove('has-custom-logo');
           footerLogoEl.innerHTML = DEFAULT_FOOTER_LOGO_HTML;
         };
+        if (window.LinguaBackend && typeof window.LinguaBackend.attachMediaFallback === 'function') {
+          window.LinguaBackend.attachMediaFallback(img, rawLogo, { version, onFinalError });
+        } else {
+          img.src = resolveFooterLogoUrl(rawLogo, version);
+          img.onerror = onFinalError;
+        }
         footerLogoEl.appendChild(img);
       }
     }
@@ -150,7 +156,6 @@
   async function resolveAndHydrateFooter() {
     if (window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === 'function') {
       hydrateFooterContact(window.LinguaAuth.getSiteConfig());
-      return;
     }
     try {
       const apiPath = '/api/site-config?t=' + Date.now();
@@ -158,9 +163,20 @@
       const r = await fetch(url, { cache: 'no-store' });
       if (r.ok) {
         const j = await r.json();
-        if (j && j.config) hydrateFooterContact(j.config);
+        if (j && j.config) {
+          hydrateFooterContact(j.config);
+          return;
+        }
       }
     } catch (e) {}
+    try {
+      const ghBase = (window.LinguaBackend && window.LinguaBackend.GITHUB_PUBLIC_BASE_URL) || 'https://jiede-edu.com';
+      const fallbackRes = await fetch(ghBase + '/data/site-config.json?t=' + Date.now(), { cache: 'no-store' });
+      if (fallbackRes.ok) {
+        const cfg = await fallbackRes.json();
+        if (cfg && typeof cfg === 'object') hydrateFooterContact(cfg);
+      }
+    } catch (_) {}
   }
 
   async function injectFooter() {

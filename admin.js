@@ -945,20 +945,21 @@
     const resolved = assetUrl(clean);
     const labelText = formatMediaPreviewLabel(clean, kind);
     const titleText = /^data:/i.test(clean) ? labelText : clean;
+    const fbGuard = 'if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;';
     if (kind === 'video') {
       return `
-        <video src="${escapeHTML(resolved)}" muted playsinline controls preload="metadata" onerror="this.style.opacity='0.35'; this.nextElementSibling && (this.nextElementSibling.textContent='Video not found at this path yet — commit file to assets/video/ or check URL');"></video>
+        <video src="${escapeHTML(resolved)}" muted playsinline controls preload="metadata" onerror="${fbGuard} this.style.opacity='0.35'; this.nextElementSibling && (this.nextElementSibling.textContent='Video not found at GitHub or Cloudflare path — check URL or re-upload');"></video>
         <span class="admin-media-preview-label" title="${escapeHTML(titleText)}">${escapeHTML(labelText)}</span>
       `;
     }
     if (kind === 'audio') {
       return `
-        <audio src="${escapeHTML(resolved)}" controls preload="none" style="height:32px; max-width:220px; flex-shrink:0;"></audio>
+        <audio src="${escapeHTML(resolved)}" controls preload="none" style="height:32px; max-width:220px; flex-shrink:0;" onerror="${fbGuard}"></audio>
         <span class="admin-media-preview-label" title="${escapeHTML(titleText)}">${escapeHTML(labelText)}</span>
       `;
     }
     return `
-      <img src="${escapeHTML(resolved)}" alt="Preview" onerror="this.style.opacity='0.3'; this.nextElementSibling && (this.nextElementSibling.textContent='Image could not be decoded — please re-upload or Reset to Default');" />
+      <img src="${escapeHTML(resolved)}" alt="Preview" onerror="${fbGuard} this.style.opacity='0.3'; this.nextElementSibling && (this.nextElementSibling.textContent='Image could not be loaded from GitHub or Cloudflare — please re-upload');" />
       <span class="admin-media-preview-label" title="${escapeHTML(titleText)}">${escapeHTML(labelText)}</span>
     `;
   }
@@ -1286,11 +1287,27 @@
       if (!completeRes.ok || !completeJson || !completeJson.success || !completeJson.url) {
         throw new Error((completeJson && completeJson.error) || `Upload finalization failed (HTTP ${completeRes.status})`);
       }
+      if (completeJson.githubPath && completeJson.cloudflareUrl && window.LinguaBackend && typeof window.LinguaBackend.registerMediaMapping === 'function') {
+        window.LinguaBackend.registerMediaMapping(completeJson.githubPath, completeJson.cloudflareUrl);
+      }
+      const doneLabel =
+        completeJson.storage === 'github+cloudflare'
+          ? 'Saved to GitHub + Cloudflare'
+          : completeJson.overGithubLimit
+          ? 'Saved to Cloudflare (>25 MB)'
+          : `Completed (${storageLabel})`;
       if (typeof onProgress === 'function') {
-        onProgress({ percent: 100, label: `Completed (${storageLabel})` });
+        onProgress({ percent: 100, label: doneLabel });
       }
       return {
         url: String(completeJson.url),
+        githubPath: String(completeJson.githubPath || ''),
+        githubUrl: String(completeJson.githubUrl || ''),
+        cloudflareUrl: String(completeJson.cloudflareUrl || ''),
+        githubSynced: Boolean(completeJson.githubSynced),
+        githubSkipped: Boolean(completeJson.githubSkipped),
+        overGithubLimit: Boolean(completeJson.overGithubLimit),
+        githubError: String(completeJson.githubError || ''),
         uploadedToServer: true,
         storage: completeJson.storage || initJson.storage || 'cloudflare-d1'
       };
@@ -1380,11 +1397,24 @@
               `File "${file.name}" exceeds the safe browser/database size limit. Commit the video under assets/video/ or paste a hosted https:// URL.`
             );
           }
+          if (json.githubPath && json.cloudflareUrl && window.LinguaBackend && typeof window.LinguaBackend.registerMediaMapping === 'function') {
+            window.LinguaBackend.registerMediaMapping(json.githubPath, json.cloudflareUrl);
+          }
           if (typeof onProgress === 'function') {
-            onProgress({ percent: 100, label: 'Upload complete' });
+            onProgress({
+              percent: 100,
+              label: json.storage === 'github+cloudflare' ? 'Saved to GitHub + Cloudflare' : 'Upload complete'
+            });
           }
           return {
             url: returnedUrl,
+            githubPath: String(json.githubPath || ''),
+            githubUrl: String(json.githubUrl || ''),
+            cloudflareUrl: String(json.cloudflareUrl || ''),
+            githubSynced: Boolean(json.githubSynced),
+            githubSkipped: Boolean(json.githubSkipped),
+            overGithubLimit: Boolean(json.overGithubLimit),
+            githubError: String(json.githubError || ''),
             uploadedToServer: !isInline,
             optimized: uploadCandidate !== file,
             storage: json.storage || ''
@@ -1551,8 +1581,19 @@
             setSyncStatus('Matched repository media');
             toast(`Matched existing repository file (${result.url}). Click Save to keep.`);
           } else if (result.uploadedToServer) {
-            setSyncStatus('Media uploaded');
-            toast(`Uploaded ${file.name} (${result.url}).`);
+            if (result.storage === 'github+cloudflare' || result.githubSynced) {
+              setSyncStatus('Saved to GitHub + Cloudflare');
+              toast(`Uploaded ${file.name} to GitHub (jiede-edu.com/${result.url}) + Cloudflare backup.`);
+            } else if (result.overGithubLimit) {
+              setSyncStatus('Saved to Cloudflare only (>25 MB)');
+              toast(`Uploaded ${file.name} to Cloudflare only (exceeds GitHub 25 MB API limit).`, 'info');
+            } else if (result.githubError) {
+              setSyncStatus('Saved to Cloudflare (GitHub pending)');
+              toast(`Uploaded ${file.name} to Cloudflare (${result.githubError}).`, 'info');
+            } else {
+              setSyncStatus('Media uploaded');
+              toast(`Uploaded ${file.name} (${result.url}).`);
+            }
           } else if (result.serverFallback) {
             setSyncStatus('Attached inline (fallback)');
             toast(
@@ -1881,9 +1922,10 @@
     const clean = String(logoUrl || '').trim();
     if (clean) {
       const resolved = assetUrl(clean);
+      const fbGuard = 'if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;';
       return `
         <span class="logo has-custom-logo" style="${darkSurface ? 'background:rgba(255,255,255,0.96); padding:4px 10px; border-radius:10px;' : ''}">
-          <img src="${escapeHTML(resolved)}" alt="Custom Brand Logo" class="site-brand-logo-img" onerror="this.style.display='none'; this.parentElement && this.parentElement.insertAdjacentHTML('beforeend', '<span style=&quot;font-size:0.8rem;color:#dc2626;font-weight:600;&quot;>Unable to load image — please re-upload</span>');" />
+          <img src="${escapeHTML(resolved)}" alt="Custom Brand Logo" class="site-brand-logo-img" onerror="${fbGuard} this.style.display='none'; this.parentElement && this.parentElement.insertAdjacentHTML('beforeend', '<span style=&quot;font-size:0.8rem;color:#dc2626;font-weight:600;&quot;>Unable to load image — please re-upload</span>');" />
         </span>
       `;
     }
@@ -2440,7 +2482,13 @@
             window.LinguaBackend.setApiBase(candidate);
           }
           updateBackendBadge();
-          const modeTxt = check.storage && check.storage.r2 ? 'D1 + R2' : 'D1';
+          const modeParts = [check.storage && check.storage.r2 ? 'D1 + R2' : 'D1'];
+          if (check.github && check.github.configured) {
+            modeParts.push(`GitHub (${check.github.repo || 'suyi-kyaw/edu-learning-hub'})`);
+          } else if (check.github) {
+            modeParts.push('GitHub: set GITHUB_TOKEN secret');
+          }
+          const modeTxt = modeParts.join(' · ');
           const limitMb = Math.round((Number(check.maxUploadBytes) || 50 * 1024 * 1024) / (1024 * 1024));
           const tblCount = Array.isArray(check.tables) ? check.tables.length : (Number(check.tableCount) || 0);
           const rc = check.rowCounts || null;

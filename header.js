@@ -526,18 +526,23 @@
       logoLink.innerHTML = DEFAULT_HEADER_LOGO_HTML;
       return;
     }
-    const resolved = resolveLogoAssetUrl(rawUrl, cfg.updatedAt || cfg.updated_at);
+    const version = (cfg && (cfg.updatedAt || cfg.updated_at)) || '1';
     logoLink.classList.add('has-custom-logo');
     logoLink.innerHTML = '';
     const img = document.createElement('img');
     img.className = 'site-brand-logo-img';
-    img.src = resolved;
     img.alt = 'JiedeEdu';
     img.decoding = 'async';
-    img.onerror = function () {
+    const onFinalError = function () {
       logoLink.classList.remove('has-custom-logo');
       logoLink.innerHTML = DEFAULT_HEADER_LOGO_HTML;
     };
+    if (window.LinguaBackend && typeof window.LinguaBackend.attachMediaFallback === 'function') {
+      window.LinguaBackend.attachMediaFallback(img, rawUrl, { version, onFinalError });
+    } else {
+      img.src = resolveLogoAssetUrl(rawUrl, version);
+      img.onerror = onFinalError;
+    }
     logoLink.appendChild(img);
   }
 
@@ -551,9 +556,20 @@
       const r = await fetch(url, { cache: 'no-store' });
       if (r.ok) {
         const j = await r.json();
-        if (j && j.config) hydrateHeaderLogo(j.config);
+        if (j && j.config) {
+          hydrateHeaderLogo(j.config);
+          return;
+        }
       }
     } catch (e) {}
+    try {
+      const ghBase = (window.LinguaBackend && window.LinguaBackend.GITHUB_PUBLIC_BASE_URL) || 'https://jiede-edu.com';
+      const fallbackRes = await fetch(ghBase + '/data/site-config.json?t=' + Date.now(), { cache: 'no-store' });
+      if (fallbackRes.ok) {
+        const cfg = await fallbackRes.json();
+        if (cfg && typeof cfg === 'object') hydrateHeaderLogo(cfg);
+      }
+    } catch (_) {}
   }
 
   if (typeof window !== 'undefined') {

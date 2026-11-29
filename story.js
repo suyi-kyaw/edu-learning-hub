@@ -435,7 +435,10 @@ function playAudio(
   }
 
   if (audioPath) {
-    const audio = new Audio(backendAssetUrl(audioPath));
+    const audio =
+      window.LinguaBackend && typeof window.LinguaBackend.createAudioWithFallback === "function"
+        ? window.LinguaBackend.createAudioWithFallback(audioPath)
+        : new Audio(backendAssetUrl(audioPath));
     currentAudioInstance = audio;
 
     if (button) {

@@ -1391,8 +1391,48 @@ function parseWorkbookToDataset(wb: { SheetNames: string[]; Sheets: Record<strin
     }
   }
 
+  // 5. MediaIndex Sheet (register GitHub <-> Cloudflare fallback paths)
+  const mediaSheet = findSheet('MediaIndex');
+  if (mediaSheet) {
+    const rows = xlsx.utils.sheet_to_json<Record<string, unknown>>(mediaSheet, { defval: '' });
+    const lb = typeof window !== 'undefined' ? (window as any).LinguaBackend : null;
+    if (lb && typeof lb.registerMediaMapping === 'function') {
+      for (const row of rows) {
+        const gp = String(row.githubPath || '').trim();
+        const cf = String(row.cloudflareUrl || '').trim();
+        if (gp && cf) lb.registerMediaMapping(gp, cf);
+      }
+    }
+  }
+
+  // 6. SiteConfig Sheet (Excel fallback for logos & homepage config)
+  const siteCfgSheet = findSheet('SiteConfig');
+  if (siteCfgSheet) {
+    const rows = xlsx.utils.sheet_to_json<Record<string, unknown>>(siteCfgSheet, { defval: '' });
+    const parsedCfg: Record<string, unknown> = {};
+    for (const row of rows) {
+      const k = String(row.key || '').trim();
+      if (!k) continue;
+      const rawVal = row.value;
+      if (typeof rawVal === 'string' && (rawVal.startsWith('[') || rawVal.startsWith('{'))) {
+        try {
+          parsedCfg[k] = JSON.parse(rawVal);
+        } catch (_) {
+          parsedCfg[k] = rawVal;
+        }
+      } else {
+        parsedCfg[k] = rawVal;
+      }
+    }
+    if (Object.keys(parsedCfg).length > 0) {
+      (dataset as any).siteConfig = parsedCfg;
+    }
+  }
+
   return dataset;
 }
+
+let excelFallbackSiteConfig: Partial<SiteConfig> | null = null;
 
 async function loadBaseWorkbookFromExcel(forceReload = false): Promise<void> {
   if (baseWorkbookStore.loaded && !forceReload) return;
@@ -1402,18 +1442,40 @@ async function loadBaseWorkbookFromExcel(forceReload = false): Promise<void> {
       baseWorkbookStore.lastError = 'Excel reader (SheetJS) failed to load.';
       return;
     }
-    const res = await fetch(`${USERS_EXCEL_PATH}?t=${Date.now()}`, { cache: 'no-store' });
-    if (!res.ok) {
-      baseWorkbookStore.lastError = `Could not load ${USERS_EXCEL_PATH} (HTTP ${res.status}).`;
+    const lb = typeof window !== 'undefined' ? (window as any).LinguaBackend : null;
+    const ghPublic = (lb && lb.GITHUB_PUBLIC_BASE_URL) || 'https://jiede-edu.com';
+    const ghRaw = (lb && lb.GITHUB_RAW_BASE_URL) || 'https://raw.githubusercontent.com/suyi-kyaw/edu-learning-hub/main';
+    const ts = Date.now();
+    const candidates = [
+      `${ghPublic}/${USERS_EXCEL_PATH}?t=${ts}`,
+      `${USERS_EXCEL_PATH}?t=${ts}`,
+      `${ghRaw}/${USERS_EXCEL_PATH}?t=${ts}`
+    ];
+    let buf: ArrayBuffer | null = null;
+    let lastStatus = 0;
+    for (const candidateUrl of candidates) {
+      try {
+        const res = await fetch(candidateUrl, { cache: 'no-store' });
+        lastStatus = res.status;
+        if (res.ok) {
+          buf = await res.arrayBuffer();
+          if (buf && buf.byteLength > 0) break;
+        }
+      } catch (_) {}
+    }
+    if (!buf || !buf.byteLength) {
+      baseWorkbookStore.lastError = `Could not load ${USERS_EXCEL_PATH} (HTTP ${lastStatus || 'network'}).`;
       return;
     }
-    const buf = await res.arrayBuffer();
     const wb = xlsx.read(buf, { type: 'array' });
     const parsed = parseWorkbookToDataset(wb, xlsx);
     baseWorkbookStore.users = parsed.users;
     baseWorkbookStore.requests = parsed.requests;
     baseWorkbookStore.progress = parsed.progress;
     baseWorkbookStore.lessonCatalog = parsed.lessonCatalog;
+    if ((parsed as any).siteConfig) {
+      excelFallbackSiteConfig = (parsed as any).siteConfig as Partial<SiteConfig>;
+    }
     baseWorkbookStore.loaded = true;
     baseWorkbookStore.lastLoadedAt = new Date().toISOString();
     baseWorkbookStore.lastError = '';
@@ -2830,19 +2892,42 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   let firestoreCfg: Partial<SiteConfig> | null = null;
   let serverCfg: Partial<SiteConfig> | null = null;
 
-  const [staticCfgRes, fsCfgRes] = await Promise.all([
-    fetch('data/site-config.json?t=' + Date.now(), { cache: 'no-store' }).catch(() => null),
+  const lbEarly = typeof window !== 'undefined' ? (window as any).LinguaBackend : null;
+  const ghPublicBase = (lbEarly && lbEarly.GITHUB_PUBLIC_BASE_URL) || 'https://jiede-edu.com';
+  const ghRawBase = (lbEarly && lbEarly.GITHUB_RAW_BASE_URL) || 'https://raw.githubusercontent.com/suyi-kyaw/edu-learning-hub/main';
+
+  const fetchStaticSiteCfg = async (): Promise<Partial<SiteConfig>> => {
+    const urls = [
+      `${ghPublicBase}/data/site-config.json?t=${Date.now()}`,
+      `data/site-config.json?t=${Date.now()}`,
+      `${ghRawBase}/data/site-config.json?t=${Date.now()}`
+    ];
+    for (const u of urls) {
+      try {
+        const r = await fetch(u, { cache: 'no-store' });
+        if (r && r.ok) {
+          const parsed = (await r.json().catch(() => null)) as Partial<SiteConfig> | null;
+          if (parsed && typeof parsed === 'object') return parsed;
+        }
+      } catch (_) {}
+    }
+    return {};
+  };
+
+  const [staticCfgLoaded, fsCfgRes] = await Promise.all([
+    fetchStaticSiteCfg().catch(() => ({})),
     fetchSiteConfigFromFirestore().catch(() => null)
   ]);
-  if (staticCfgRes && staticCfgRes.ok) {
-    baseCfg = (await staticCfgRes.json().catch(() => ({}))) as Partial<SiteConfig>;
-  }
+  baseCfg = staticCfgLoaded || {};
   if (fsCfgRes) {
     firestoreCfg = fsCfgRes;
   }
 
-  // 2. Load data/users.xlsx and merge browser overlay
+  // 2. Load data/users.xlsx (from jiede-edu.com / local / Raw GitHub) and merge browser overlay
   await loadBaseWorkbookFromExcel(forceExcelReload);
+  if (excelFallbackSiteConfig && Object.keys(excelFallbackSiteConfig).length > 0) {
+    baseCfg = { ...baseCfg, ...excelFallbackSiteConfig };
+  }
   const initialOverlay = readOverlayStore();
 
   const { lb, isStaticHost } = getBackendBridge();

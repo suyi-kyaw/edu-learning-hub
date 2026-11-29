@@ -16,5 +16,10 @@
       "database_name": "edu-hub-db",
       "database_id": "9b171f7c-905a-4acd-994f-a98e0fa0c670"
     }
-  ]
+  ],
+  "vars": {
+    "GITHUB_REPO": "suyi-kyaw/edu-learning-hub",
+    "GITHUB_BRANCH": "main",
+    "GITHUB_PUBLIC_BASE_URL": "https://jiede-edu.com"
+  }
 }

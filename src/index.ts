@@ -45,10 +45,18 @@ export interface Env {
   ASSETS: Fetcher;
   MEDIA_BUCKET?: R2BucketLike;
   AUTH_TOKEN_SECRET?: string;
+  GITHUB_TOKEN?: string;
+  GITHUB_REPO?: string;
+  GITHUB_BRANCH?: string;
+  GITHUB_PUBLIC_BASE_URL?: string;
 }
 
 const ADMIN_EMAIL = 'syndkyaw@gmail.com';
 const TOKEN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const DEFAULT_GITHUB_REPO = 'suyi-kyaw/edu-learning-hub';
+const DEFAULT_GITHUB_BRANCH = 'main';
+const DEFAULT_GITHUB_PUBLIC_BASE_URL = 'https://jiede-edu.com';
+const MAX_GITHUB_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 const CORS_HEADERS = {
   'access-control-allow-origin': '*',
@@ -404,7 +412,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS stories_vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT)`,
   `CREATE TABLE IF NOT EXISTS stories_exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
   `CREATE TABLE IF NOT EXISTS reels_videos (id TEXT PRIMARY KEY, type TEXT, holiday_id TEXT, title TEXT, video_path TEXT, thumbnail_path TEXT, duration_sec INTEGER, status TEXT, text_cn TEXT, text_pinyin TEXT, text_en TEXT, text_my TEXT)`,
-  `CREATE TABLE IF NOT EXISTS media_files (id TEXT PRIMARY KEY, filename TEXT, mime_type TEXT, media_type TEXT, size_bytes INTEGER, chunk_size INTEGER, chunk_count INTEGER, storage_mode TEXT DEFAULT 'd1', object_key TEXT DEFAULT '', upload_id TEXT DEFAULT '', status TEXT DEFAULT 'ready', created_at TEXT)`,
+  `CREATE TABLE IF NOT EXISTS media_files (id TEXT PRIMARY KEY, filename TEXT, mime_type TEXT, media_type TEXT, size_bytes INTEGER, chunk_size INTEGER, chunk_count INTEGER, storage_mode TEXT DEFAULT 'd1', object_key TEXT DEFAULT '', upload_id TEXT DEFAULT '', status TEXT DEFAULT 'ready', github_path TEXT DEFAULT '', github_url TEXT DEFAULT '', github_synced INTEGER DEFAULT 0, cloudflare_url TEXT DEFAULT '', created_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS media_chunks (media_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, data_b64 TEXT NOT NULL, PRIMARY KEY (media_id, chunk_index))`,
   `CREATE TABLE IF NOT EXISTS site_config (id TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS d1_meta (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`,
@@ -570,7 +578,11 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     storage_mode: "TEXT DEFAULT 'd1'",
     object_key: "TEXT DEFAULT ''",
     upload_id: "TEXT DEFAULT ''",
-    status: "TEXT DEFAULT 'ready'"
+    status: "TEXT DEFAULT 'ready'",
+    github_path: "TEXT DEFAULT ''",
+    github_url: "TEXT DEFAULT ''",
+    github_synced: 'INTEGER DEFAULT 0',
+    cloudflare_url: "TEXT DEFAULT ''"
   },
   users: {
     uid: 'TEXT',
@@ -1094,7 +1106,267 @@ function sanitizeUploadFileMeta(rawNameInput: string, fallbackMime: string) {
   const mimeType = inferMimeFromFilename(safeFilename, fallbackMime);
   const rand = Math.random().toString(36).slice(2, 6);
   const mediaId = `${baseSlug}-${Date.now().toString(36)}-${rand}`;
-  return { safeFilename, mediaType, mimeType, mediaId };
+  return { safeFilename, mediaType, mimeType, mediaId, ext };
+}
+
+interface GitHubCommitResult {
+  ok: boolean;
+  skipped?: boolean;
+  overLimit?: boolean;
+  repoPath?: string;
+  githubUrl?: string;
+  rawUrl?: string;
+  commitSha?: string;
+  reason?: string;
+  error?: string;
+}
+
+function getGitHubConfig(env: Env) {
+  const token = String(env.GITHUB_TOKEN || '').trim();
+  const repoRaw = String(env.GITHUB_REPO || DEFAULT_GITHUB_REPO).trim().replace(/^\/+|\/+$/g, '');
+  const repoParts = repoRaw.split('/').filter(Boolean);
+  const owner = repoParts[0] || 'suyi-kyaw';
+  const repo = repoParts[1] || 'edu-learning-hub';
+  const branch = String(env.GITHUB_BRANCH || DEFAULT_GITHUB_BRANCH).trim() || 'main';
+  const publicBaseUrl = String(env.GITHUB_PUBLIC_BASE_URL || DEFAULT_GITHUB_PUBLIC_BASE_URL)
+    .trim()
+    .replace(/\/+$/, '');
+  return {
+    configured: Boolean(token),
+    token,
+    owner,
+    repo,
+    fullRepo: `${owner}/${repo}`,
+    branch,
+    publicBaseUrl: /^https?:\/\//i.test(publicBaseUrl) ? publicBaseUrl : DEFAULT_GITHUB_PUBLIC_BASE_URL
+  };
+}
+
+function validateGitHubRepoPath(repoPath: string): string {
+  const clean = String(repoPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!clean || clean.includes('..') || /[\x00-\x1f\x7f]/.test(clean)) {
+    throw new Error('Invalid repository file path.');
+  }
+  if (!/^(assets\/(images|video|audio|uploads\/(images|videos|audio))|data)\/[a-zA-Z0-9._\-\/]+$/.test(clean)) {
+    throw new Error(`Repository path "${clean}" is outside allowed assets/ or data/ directories.`);
+  }
+  return clean;
+}
+
+function encodeGitHubRepoPath(repoPath: string): string {
+  return repoPath
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+}
+
+function buildGitHubMediaRepoPath(mediaType: string, mediaId: string, safeFilename: string): string {
+  const dotIdx = safeFilename.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? safeFilename.slice(dotIdx).toLowerCase().replace(/[^a-z0-9.]/g, '') : '';
+  const folder = mediaType === 'videos' ? 'video' : mediaType === 'audio' ? 'audio' : 'images';
+  const cleanId = String(mediaId || 'media').replace(/[^a-zA-Z0-9._\-]/g, '-').slice(0, 80) || 'media';
+  return validateGitHubRepoPath(`assets/${folder}/${cleanId}${ext}`);
+}
+
+async function commitFileToGitHub(
+  env: Env,
+  rawRepoPath: string,
+  bytes: Uint8Array,
+  commitMessage: string
+): Promise<GitHubCommitResult> {
+  const cfg = getGitHubConfig(env);
+  if (!cfg.configured) {
+    return { ok: false, skipped: true, reason: 'GITHUB_TOKEN secret is not configured.' };
+  }
+  if (bytes.byteLength > MAX_GITHUB_UPLOAD_BYTES) {
+    return {
+      ok: false,
+      skipped: true,
+      overLimit: true,
+      reason: `File exceeds the ${Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024))} MB GitHub API limit.`
+    };
+  }
+
+  let repoPath: string;
+  try {
+    repoPath = validateGitHubRepoPath(rawRepoPath);
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Invalid repository path.' };
+  }
+
+  const encodedPath = encodeGitHubRepoPath(repoPath);
+  const apiUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${encodedPath}`;
+  const baseHeaders: Record<string, string> = {
+    Authorization: `Bearer ${cfg.token}`,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'JiedeEdu-Cloudflare-Worker/1.0',
+    'X-GitHub-Api-Version': '2022-11-28'
+  };
+  const b64Content = uint8ToBase64(bytes);
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      let existingSha = '';
+      const getRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(cfg.branch)}`, {
+        method: 'GET',
+        headers: baseHeaders
+      });
+      if (getRes.ok) {
+        const meta = (await getRes.json().catch(() => null)) as any;
+        if (meta && typeof meta.sha === 'string') {
+          existingSha = meta.sha;
+        }
+      }
+
+      const payload: Record<string, unknown> = {
+        message: String(commitMessage || `Update ${repoPath}`).slice(0, 200),
+        content: b64Content,
+        branch: cfg.branch
+      };
+      if (existingSha) {
+        payload.sha = existingSha;
+      }
+
+      const putRes = await fetch(apiUrl, {
+        method: 'PUT',
+        headers: {
+          ...baseHeaders,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(payload)
+      });
+
+      if (putRes.ok) {
+        const putData = (await putRes.json().catch(() => null)) as any;
+        return {
+          ok: true,
+          repoPath,
+          githubUrl: `${cfg.publicBaseUrl}/${repoPath}`,
+          rawUrl: `https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch}/${repoPath}`,
+          commitSha: String(putData?.commit?.sha || '')
+        };
+      }
+
+      if (putRes.status === 409 && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+
+      const errData = (await putRes.json().catch(() => null)) as any;
+      return {
+        ok: false,
+        repoPath,
+        error: String(errData?.message || `GitHub API returned HTTP ${putRes.status}`)
+      };
+    } catch (err: any) {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      return { ok: false, repoPath, error: err?.message || 'GitHub network error.' };
+    }
+  }
+  return { ok: false, repoPath, error: 'GitHub commit failed after retry.' };
+}
+
+async function commitTextFileToGitHub(
+  env: Env,
+  repoPath: string,
+  text: string,
+  commitMessage: string
+): Promise<GitHubCommitResult> {
+  const bytes = new TextEncoder().encode(text);
+  return commitFileToGitHub(env, repoPath, bytes, commitMessage);
+}
+
+async function assembleCloudflareMediaBytes(
+  env: Env,
+  meta: { id: string; storage_mode: string; object_key: string; chunk_count: number; size_bytes: number }
+): Promise<Uint8Array | null> {
+  const totalSize = Number(meta.size_bytes) || 0;
+  if (totalSize <= 0 || totalSize > MAX_GITHUB_UPLOAD_BYTES) return null;
+
+  if (meta.storage_mode === 'r2' && env.MEDIA_BUCKET && meta.object_key) {
+    const obj = await env.MEDIA_BUCKET.get(meta.object_key);
+    if (!obj) return null;
+    const ab = await new Response(obj.body).arrayBuffer();
+    return new Uint8Array(ab);
+  }
+
+  const rows = await all<{ chunk_index: number; data_b64: string }>(
+    env.DB,
+    `SELECT chunk_index, data_b64 FROM media_chunks WHERE media_id = ? ORDER BY chunk_index ASC`,
+    meta.id
+  );
+  if (!rows.length) return null;
+  const decodedParts: Uint8Array[] = [];
+  let sumLen = 0;
+  for (const row of rows) {
+    if (!row.data_b64) continue;
+    const part = base64ToUint8(row.data_b64);
+    decodedParts.push(part);
+    sumLen += part.byteLength;
+  }
+  const out = new Uint8Array(sumLen);
+  let offset = 0;
+  for (const part of decodedParts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
+}
+
+async function syncMediaIndexToGitHub(env: Env): Promise<GitHubCommitResult> {
+  if (!env.DB) return { ok: false, skipped: true, reason: 'D1 not configured.' };
+  const cfg = getGitHubConfig(env);
+  if (!cfg.configured) return { ok: false, skipped: true, reason: 'GITHUB_TOKEN not configured.' };
+  try {
+    const rows = await allStrict<{
+      id: string;
+      filename: string;
+      media_type: string;
+      size_bytes: number;
+      storage_mode: string;
+      github_path: string;
+      github_url: string;
+      github_synced: number;
+      cloudflare_url: string;
+      created_at: string;
+    }>(
+      env.DB,
+      `SELECT id, filename, media_type, size_bytes, storage_mode, github_path, github_url, github_synced, cloudflare_url, created_at
+       FROM media_files WHERE (status IS NULL OR status = 'ready') ORDER BY created_at DESC LIMIT 500`
+    );
+    const items = rows.map((r) => {
+      const cfUrl = r.cloudflare_url || `/api/media/${encodeURIComponent(r.id)}/${encodeURIComponent(r.filename)}`;
+      return {
+        id: r.id,
+        filename: r.filename,
+        mediaType: r.media_type,
+        size: Number(r.size_bytes) || 0,
+        githubPath: r.github_path || '',
+        githubUrl: r.github_url || (r.github_path ? `${cfg.publicBaseUrl}/${r.github_path}` : ''),
+        cloudflareUrl: cfUrl,
+        githubSynced: Number(r.github_synced) === 1,
+        storage: Number(r.github_synced) === 1 ? 'github+cloudflare' : 'cloudflare-only',
+        createdAt: r.created_at || ''
+      };
+    });
+    const payload = JSON.stringify(
+      {
+        updatedAt: new Date().toISOString(),
+        repo: cfg.fullRepo,
+        branch: cfg.branch,
+        publicBaseUrl: cfg.publicBaseUrl,
+        items
+      },
+      null,
+      2
+    );
+    return await commitTextFileToGitHub(env, 'data/media-index.json', payload, 'Update media index (GitHub + Cloudflare paths)');
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Failed syncing media index.' };
+  }
 }
 
 async function handleWorkerChunkUploadInit(request: Request, env: Env): Promise<Response> {
@@ -1290,18 +1562,70 @@ async function handleWorkerChunkUploadComplete(request: Request, env: Env): Prom
     await env.DB.prepare(`DELETE FROM media_chunks WHERE media_id = ?`).bind(mediaId).run().catch(() => {});
   }
 
+  const cloudflareUrl = `/api/media/${encodeURIComponent(mediaId)}/${encodeURIComponent(meta.filename)}`;
+  const githubPath = buildGitHubMediaRepoPath(meta.media_type, meta.id, meta.filename);
+  const sizeBytes = Number(meta.size_bytes) || 0;
+  let ghRes: GitHubCommitResult;
+
+  if (sizeBytes > MAX_GITHUB_UPLOAD_BYTES) {
+    ghRes = {
+      ok: false,
+      skipped: true,
+      overLimit: true,
+      reason: `File exceeds the ${Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024))} MB GitHub API limit; saved to Cloudflare only.`
+    };
+  } else {
+    const cfg = getGitHubConfig(env);
+    if (!cfg.configured) {
+      ghRes = { ok: false, skipped: true, reason: 'GITHUB_TOKEN secret is not configured.' };
+    } else {
+      try {
+        const assembled = await assembleCloudflareMediaBytes(env, meta);
+        if (assembled && assembled.byteLength > 0) {
+          ghRes = await commitFileToGitHub(env, githubPath, assembled, `Upload media: ${githubPath}`);
+        } else {
+          ghRes = { ok: false, error: 'Could not assemble media chunks for GitHub upload.' };
+        }
+      } catch (ghErr: any) {
+        ghRes = { ok: false, error: ghErr?.message || 'GitHub upload failed.' };
+      }
+    }
+  }
+
+  const savedGithubPath = ghRes.ok ? githubPath : '';
+  const savedGithubUrl = ghRes.ok ? String(ghRes.githubUrl || '') : '';
+  const githubSyncedInt = ghRes.ok ? 1 : 0;
+
   await withD1TableRepair(env.DB, () =>
-    env.DB.prepare(`UPDATE media_files SET status = 'ready' WHERE id = ?`).bind(mediaId).run()
+    env.DB.prepare(
+      `UPDATE media_files
+       SET status = 'ready', github_path = ?, github_url = ?, github_synced = ?, cloudflare_url = ?
+       WHERE id = ?`
+    )
+      .bind(savedGithubPath, savedGithubUrl, githubSyncedInt, cloudflareUrl, mediaId)
+      .run()
   );
 
-  const publicUrl = `/api/media/${encodeURIComponent(mediaId)}/${encodeURIComponent(meta.filename)}`;
+  // Non-fatal background refresh of MediaIndex & users.xlsx (includes MediaIndex sheet)
+  syncMediaIndexToGitHub(env).catch(() => {});
+  rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
+
+  const primaryUrl = ghRes.ok ? githubPath : cloudflareUrl;
   return json({
     success: true,
-    url: publicUrl,
+    url: primaryUrl,
+    githubPath: savedGithubPath,
+    githubUrl: savedGithubUrl,
+    cloudflareUrl,
     mediaType: meta.media_type,
     filename: meta.filename,
-    size: Number(meta.size_bytes) || 0,
-    storage: meta.storage_mode === 'r2' ? 'cloudflare-r2' : 'cloudflare-d1',
+    size: sizeBytes,
+    githubSynced: ghRes.ok,
+    githubSkipped: Boolean(ghRes.skipped),
+    overGithubLimit: Boolean(ghRes.overLimit),
+    githubError: ghRes.ok ? '' : String(ghRes.error || ghRes.reason || ''),
+    cloudflareStorage: meta.storage_mode === 'r2' ? 'cloudflare-r2' : 'cloudflare-d1',
+    storage: ghRes.ok ? 'github+cloudflare' : 'cloudflare-only',
   });
 }
 
@@ -1354,74 +1678,129 @@ async function handleWorkerMediaUpload(request: Request, env: Env): Promise<Resp
   const bytes = new Uint8Array(buffer);
   const nowIso = new Date().toISOString();
 
+  const cloudflareUrl = `/api/media/${encodeURIComponent(mediaId)}/${encodeURIComponent(safeFilename)}`;
+  const githubPath = buildGitHubMediaRepoPath(mediaType, mediaId, safeFilename);
+  let cloudflareStorage = 'cloudflare-d1';
+
   if (env.MEDIA_BUCKET) {
+    cloudflareStorage = 'cloudflare-r2';
     const objectKey = `media/${mediaId}/${safeFilename}`;
     await env.MEDIA_BUCKET.put(objectKey, bytes, {
       httpMetadata: { contentType: mimeType },
     });
     await withD1TableRepair(env.DB, () =>
       env.DB.prepare(
-        `INSERT INTO media_files (id, filename, mime_type, media_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, upload_id, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, 'r2', ?, '', 'ready', ?)`
+        `INSERT INTO media_files (id, filename, mime_type, media_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, upload_id, status, cloudflare_url, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 1, 'r2', ?, '', 'ready', ?, ?)`
       )
-        .bind(mediaId, safeFilename, mimeType, mediaType, bytes.byteLength, bytes.byteLength, objectKey, nowIso)
+        .bind(mediaId, safeFilename, mimeType, mediaType, bytes.byteLength, bytes.byteLength, objectKey, cloudflareUrl, nowIso)
         .run()
     );
-    const publicUrl = `/api/media/${encodeURIComponent(mediaId)}/${encodeURIComponent(safeFilename)}`;
-    return json({
-      success: true,
-      url: publicUrl,
-      mediaType,
-      filename: safeFilename,
-      size: bytes.byteLength,
-      storage: 'cloudflare-r2',
+  } else {
+    const chunkSize = WORKER_MEDIA_CHUNK_BYTES;
+    const chunkCount = Math.max(1, Math.ceil(bytes.byteLength / chunkSize));
+
+    await withD1TableRepair(env.DB, async () => {
+      await env.DB.prepare(
+        `INSERT INTO media_files (id, filename, mime_type, media_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, upload_id, status, cloudflare_url, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'd1', '', '', 'ready', ?, ?)`
+      )
+        .bind(mediaId, safeFilename, mimeType, mediaType, bytes.byteLength, chunkSize, chunkCount, cloudflareUrl, nowIso)
+        .run();
+
+      try {
+        const chunkStmts: D1PreparedStatement[] = [];
+        for (let idx = 0; idx < chunkCount; idx++) {
+          const start = idx * chunkSize;
+          const end = Math.min(bytes.byteLength, start + chunkSize);
+          const b64 = uint8ToBase64(bytes.subarray(start, end));
+          chunkStmts.push(
+            env.DB.prepare(`INSERT INTO media_chunks (media_id, chunk_index, data_b64) VALUES (?, ?, ?)`).bind(
+              mediaId,
+              idx,
+              b64
+            )
+          );
+          if (chunkStmts.length >= 2 || idx === chunkCount - 1) {
+            await env.DB.batch(chunkStmts.splice(0, chunkStmts.length));
+          }
+        }
+      } catch (err) {
+        await env.DB.prepare(`DELETE FROM media_chunks WHERE media_id = ?`).bind(mediaId).run().catch(() => {});
+        await env.DB.prepare(`DELETE FROM media_files WHERE id = ?`).bind(mediaId).run().catch(() => {});
+        throw err;
+      }
     });
   }
 
-  const chunkSize = WORKER_MEDIA_CHUNK_BYTES;
-  const chunkCount = Math.max(1, Math.ceil(bytes.byteLength / chunkSize));
+  const ghRes = await commitFileToGitHub(env, githubPath, bytes, `Upload media: ${githubPath}`);
+  const savedGithubPath = ghRes.ok ? githubPath : '';
+  const savedGithubUrl = ghRes.ok ? String(ghRes.githubUrl || '') : '';
+  const githubSyncedInt = ghRes.ok ? 1 : 0;
 
-  await withD1TableRepair(env.DB, async () => {
-    await env.DB.prepare(
-      `INSERT INTO media_files (id, filename, mime_type, media_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, upload_id, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'd1', '', '', 'ready', ?)`
+  await withD1TableRepair(env.DB, () =>
+    env.DB.prepare(
+      `UPDATE media_files SET github_path = ?, github_url = ?, github_synced = ?, cloudflare_url = ? WHERE id = ?`
     )
-      .bind(mediaId, safeFilename, mimeType, mediaType, bytes.byteLength, chunkSize, chunkCount, nowIso)
-      .run();
+      .bind(savedGithubPath, savedGithubUrl, githubSyncedInt, cloudflareUrl, mediaId)
+      .run()
+  );
 
-    try {
-      const chunkStmts: D1PreparedStatement[] = [];
-      for (let idx = 0; idx < chunkCount; idx++) {
-        const start = idx * chunkSize;
-        const end = Math.min(bytes.byteLength, start + chunkSize);
-        const b64 = uint8ToBase64(bytes.subarray(start, end));
-        chunkStmts.push(
-          env.DB.prepare(`INSERT INTO media_chunks (media_id, chunk_index, data_b64) VALUES (?, ?, ?)`).bind(
-            mediaId,
-            idx,
-            b64
-          )
-        );
-        if (chunkStmts.length >= 2 || idx === chunkCount - 1) {
-          await env.DB.batch(chunkStmts.splice(0, chunkStmts.length));
-        }
-      }
-    } catch (err) {
-      await env.DB.prepare(`DELETE FROM media_chunks WHERE media_id = ?`).bind(mediaId).run().catch(() => {});
-      await env.DB.prepare(`DELETE FROM media_files WHERE id = ?`).bind(mediaId).run().catch(() => {});
-      throw err;
-    }
-  });
+  // Update MediaIndex JSON & users.xlsx MediaIndex sheet (non-fatal)
+  syncMediaIndexToGitHub(env).catch(() => {});
+  rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
 
-  const publicUrl = `/api/media/${encodeURIComponent(mediaId)}/${encodeURIComponent(safeFilename)}`;
+  const primaryUrl = ghRes.ok ? githubPath : cloudflareUrl;
   return json({
     success: true,
-    url: publicUrl,
+    url: primaryUrl,
+    githubPath: savedGithubPath,
+    githubUrl: savedGithubUrl,
+    cloudflareUrl,
     mediaType,
     filename: safeFilename,
     size: bytes.byteLength,
-    storage: 'cloudflare-d1',
+    githubSynced: ghRes.ok,
+    githubSkipped: Boolean(ghRes.skipped),
+    overGithubLimit: Boolean(ghRes.overLimit),
+    githubError: ghRes.ok ? '' : String(ghRes.error || ghRes.reason || ''),
+    cloudflareStorage,
+    storage: ghRes.ok ? 'github+cloudflare' : 'cloudflare-only',
   });
+}
+
+async function serveWorkerMediaByPath(
+  request: Request,
+  env: Env,
+  rawRepoPath: string,
+  origin: string
+): Promise<Response> {
+  const cleanPath = String(rawRepoPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!cleanPath || cleanPath.includes('..')) {
+    return fail('Invalid media path.', 400);
+  }
+  if (env.DB) {
+    const row = await withD1TableRepair(env.DB, () =>
+      one<{ id: string }>(
+        env.DB,
+        `SELECT id FROM media_files WHERE github_path = ? AND (status IS NULL OR status = 'ready') ORDER BY created_at DESC LIMIT 1`,
+        cleanPath
+      )
+    ).catch(() => null);
+    if (row?.id) {
+      return serveWorkerMedia(request, env, row.id);
+    }
+  }
+  // Fallback to Worker static ASSETS binding if the path is a bundled repository asset
+  try {
+    const assetRes = await env.ASSETS.fetch(new Request(new URL('/' + cleanPath, origin), { method: request.method }));
+    if (assetRes.ok) {
+      const headers = new Headers(assetRes.headers);
+      Object.entries(CORS_HEADERS).forEach(([k, v]) => headers.set(k, v));
+      return new Response(assetRes.body, { status: assetRes.status, headers });
+    }
+  } catch (_) {}
+  return fail('Media file not found in Cloudflare fallback.', 404);
 }
 
 async function serveWorkerMedia(request: Request, env: Env, mediaId: string): Promise<Response> {
@@ -2433,6 +2812,231 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
   return fail('Unknown domain: ' + domain, 400);
 }
 
+const DOMAIN_WORKBOOK_SPECS: Record<
+  'lessons' | 'stories' | 'reels',
+  {
+    fileName: string;
+    xlsxRepoPath: string;
+    jsonRepoPath: string;
+    sheets: Array<{ name: string; table: string; orderBy: string; headers: string[] }>;
+  }
+> = {
+  lessons: {
+    fileName: 'lessons.xlsx',
+    xlsxRepoPath: 'data/lessons.xlsx',
+    jsonRepoPath: 'data/lessons.json',
+    sheets: [
+      {
+        name: 'Lessons',
+        table: 'lessons',
+        orderBy: 'ORDER BY id ASC',
+        headers: [
+          'id', 'course', 'category', 'categoryKey', 'categoryNum', 'title',
+          'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
+          'videoUrl', 'posterUrl', 'fullAudio', 'keywords', 'accessType', 'price', 'practicePrice'
+        ]
+      },
+      {
+        name: 'Vocabulary',
+        table: 'vocabulary',
+        orderBy: 'ORDER BY lessonId ASC, "order" ASC',
+        headers: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio']
+      },
+      {
+        name: 'Writing',
+        table: 'writing_characters',
+        orderBy: 'ORDER BY lessonId ASC, "order" ASC',
+        headers: [
+          'lessonId', 'order', 'character', 'pinyin', 'meaning', 'strokeCount',
+          'radical', 'strokeAnimationUrl', 'svgPath', 'strokeOrderSteps'
+        ]
+      },
+      {
+        name: 'Exercises',
+        table: 'exercises',
+        orderBy: 'ORDER BY lessonId ASC, "order" ASC',
+        headers: [
+          'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'audioUrl', 'audioText',
+          'optionA', 'optionB', 'optionC', 'optionD', 'optionE',
+          'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage',
+          'answer', 'explanation'
+        ]
+      },
+      {
+        name: 'Games',
+        table: 'games',
+        orderBy: 'ORDER BY "order" ASC, id ASC',
+        headers: ['id', 'order', 'title', 'category', 'badge', 'description', 'embed_code', 'embed_url', 'width', 'height', 'active']
+      },
+      {
+        name: 'Pronunciation',
+        table: 'pronunciation',
+        orderBy: 'ORDER BY lessonId ASC, "order" ASC',
+        headers: ['lessonId', 'order', 'chinese', 'pinyin', 'meaning', 'focus']
+      }
+    ]
+  },
+  stories: {
+    fileName: 'stories.xlsx',
+    xlsxRepoPath: 'data/stories.xlsx',
+    jsonRepoPath: 'data/stories.json',
+    sheets: [
+      {
+        name: 'Lessons',
+        table: 'stories_lessons',
+        orderBy: 'ORDER BY id ASC',
+        headers: ['id', 'title', 'chineseTitle', 'pinyin', 'meaning', 'level', 'description', 'video', 'poster']
+      },
+      {
+        name: 'Story',
+        table: 'story_scenes',
+        orderBy: 'ORDER BY lessonId ASC, "order" ASC',
+        headers: ['lessonId', 'order', 'chinese', 'pinyin', 'english', 'image', 'audio']
+      },
+      {
+        name: 'Vocabulary',
+        table: 'stories_vocabulary',
+        orderBy: 'ORDER BY lessonId ASC, "order" ASC',
+        headers: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio']
+      },
+      {
+        name: 'Exercises',
+        table: 'stories_exercises',
+        orderBy: 'ORDER BY lessonId ASC, "order" ASC',
+        headers: [
+          'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'audioUrl', 'audioText',
+          'optionA', 'optionB', 'optionC', 'optionD', 'optionE',
+          'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage',
+          'answer', 'explanation'
+        ]
+      }
+    ]
+  },
+  reels: {
+    fileName: 'reels_stories.xlsx',
+    xlsxRepoPath: 'data/reels_stories.xlsx',
+    jsonRepoPath: 'data/reels_stories.json',
+    sheets: [
+      {
+        name: 'Videos',
+        table: 'reels_videos',
+        orderBy: 'ORDER BY id ASC',
+        headers: [
+          'id', 'type', 'holiday_id', 'title', 'video_path', 'thumbnail_path',
+          'duration_sec', 'status', 'text_cn', 'text_pinyin', 'text_en', 'text_my'
+        ]
+      }
+    ]
+  }
+};
+
+async function buildDomainWorkbookXlsxWorker(
+  env: Env,
+  domain: 'lessons' | 'stories' | 'reels'
+): Promise<{
+  bytes: Uint8Array;
+  sheets: Record<string, Record<string, unknown>[]>;
+  rowCount: number;
+  fileName: string;
+}> {
+  const spec = DOMAIN_WORKBOOK_SPECS[domain];
+  const wb = XLSX.utils.book_new();
+  const sheetsOut: Record<string, Record<string, unknown>[]> = {};
+  let totalRows = 0;
+
+  for (const sheetSpec of spec.sheets) {
+    const rawRows = await allStrict<any>(env.DB, `SELECT * FROM ${sheetSpec.table} ${sheetSpec.orderBy}`);
+    const cleanRows = rawRows.map((row) => {
+      const out: Record<string, unknown> = {};
+      for (const h of sheetSpec.headers) {
+        const val = row?.[h];
+        out[h] = val === undefined || val === null ? '' : val;
+      }
+      return out;
+    });
+    sheetsOut[sheetSpec.name] = cleanRows;
+    totalRows += cleanRows.length;
+    const ws =
+      cleanRows.length > 0
+        ? XLSX.utils.json_to_sheet(cleanRows, { header: sheetSpec.headers })
+        : XLSX.utils.aoa_to_sheet([sheetSpec.headers]);
+    XLSX.utils.book_append_sheet(wb, ws, sheetSpec.name);
+  }
+
+  const written = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer | Uint8Array;
+  const bytes = written instanceof Uint8Array ? written : new Uint8Array(written);
+  return { bytes, sheets: sheetsOut, rowCount: totalRows, fileName: spec.fileName };
+}
+
+async function rebuildAndPersistDomainWorkbookD1(
+  env: Env,
+  domain: 'lessons' | 'stories' | 'reels'
+): Promise<{
+  fileName: string;
+  rowCount: number;
+  updatedAt: string;
+  githubSync: GitHubCommitResult;
+}> {
+  const spec = DOMAIN_WORKBOOK_SPECS[domain];
+  const built = await buildDomainWorkbookXlsxWorker(env, domain);
+  const b64 = uint8ToBase64(built.bytes);
+  const nowIso = new Date().toISOString();
+
+  await withD1TableRepair(env.DB, async () => {
+    await env.DB.prepare(
+      `INSERT INTO d1_workbooks (name, xlsx_b64, row_count, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(name) DO UPDATE SET
+         xlsx_b64 = excluded.xlsx_b64,
+         row_count = excluded.row_count,
+         updated_at = excluded.updated_at`
+    )
+      .bind(spec.fileName, b64, built.rowCount, nowIso)
+      .run();
+  });
+
+  if (env.MEDIA_BUCKET) {
+    try {
+      await env.MEDIA_BUCKET.put(`workbooks/${spec.fileName}`, built.bytes, {
+        httpMetadata: {
+          contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        }
+      });
+    } catch (_) {}
+  }
+
+  let githubSync: GitHubCommitResult = { ok: false, skipped: true, reason: 'GITHUB_TOKEN secret is not configured.' };
+  try {
+    githubSync = await commitFileToGitHub(
+      env,
+      spec.xlsxRepoPath,
+      built.bytes,
+      `Sync ${spec.fileName} from database (${built.rowCount} rows)`
+    );
+    if (githubSync.ok) {
+      const jsonMirror = JSON.stringify(
+        {
+          domain,
+          updatedAt: nowIso,
+          sheets: built.sheets
+        },
+        null,
+        2
+      );
+      await commitTextFileToGitHub(
+        env,
+        spec.jsonRepoPath,
+        jsonMirror,
+        `Sync ${spec.jsonRepoPath} mirror from database`
+      ).catch(() => {});
+    }
+  } catch (err: any) {
+    githubSync = { ok: false, error: err?.message || `Failed committing ${spec.fileName} to GitHub.` };
+  }
+
+  return { fileName: spec.fileName, rowCount: built.rowCount, updatedAt: nowIso, githubSync };
+}
+
 async function handleDatabaseSync(request: Request, env: Env): Promise<Response> {
   if (!env.DB) {
     return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
@@ -2449,6 +3053,13 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
 
     if (domain === 'lessons') {
       await syncLessonsSheetsToD1(env.DB, sheets);
+      const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch((e: any) => ({
+        fileName: 'lessons.xlsx',
+        rowCount: 0,
+        updatedAt: new Date().toISOString(),
+        githubSync: { ok: false, error: e?.message || 'Excel sync failed' }
+      }));
+      rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
       const catRows = await allStrict<any>(env.DB, `SELECT * FROM lesson_catalog`);
       const lessonCatalog: Record<string, any> = {};
       for (const c of catRows) {
@@ -2459,6 +3070,8 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
         syncedToServer: true,
         database: 'edu-hub-db',
         domain: 'lessons',
+        excelSynced: true,
+        githubSync: wbSync.githubSync,
         counts: {
           lessons: sheets.Lessons?.length || 0,
           exercises: sheets.Exercises?.length || 0,
@@ -2475,11 +3088,19 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
     if (domain === 'stories') {
       await syncStoriesSheetsToD1(env.DB, sheets);
       await setD1Meta(env.DB, 'migration_stories_assets_v2', 'applied');
+      const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'stories').catch((e: any) => ({
+        fileName: 'stories.xlsx',
+        rowCount: 0,
+        updatedAt: new Date().toISOString(),
+        githubSync: { ok: false, error: e?.message || 'Excel sync failed' }
+      }));
       return json({
         success: true,
         syncedToServer: true,
         database: 'edu-hub-db',
         domain: 'stories',
+        excelSynced: true,
+        githubSync: wbSync.githubSync,
         counts: {
           lessons: sheets.Lessons?.length || 0,
           story: sheets.Story?.length || 0,
@@ -2496,11 +3117,19 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
     if (domain === 'reels') {
       await syncReelsSheetsToD1(env.DB, sheets);
       await setD1Meta(env.DB, 'migration_reels_assets_v2', 'applied');
+      const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'reels').catch((e: any) => ({
+        fileName: 'reels_stories.xlsx',
+        rowCount: 0,
+        updatedAt: new Date().toISOString(),
+        githubSync: { ok: false, error: e?.message || 'Excel sync failed' }
+      }));
       return json({
         success: true,
         syncedToServer: true,
         database: 'edu-hub-db',
         domain: 'reels',
+        excelSynced: true,
+        githubSync: wbSync.githubSync,
         counts: {
           videos: sheets.Videos?.length || 0
         },
@@ -2546,6 +3175,7 @@ async function handleForceDatabaseSync(request: Request, env: Env, url: URL): Pr
     if (domain === 'stories') {
       await syncStoriesSheetsToD1(env.DB, sheets);
       await setD1Meta(env.DB, 'migration_stories_assets_v2', 'applied');
+      const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'stories').catch(() => null);
       const normalizedLessons = Array.isArray(sheets.Lessons) ? sheets.Lessons.map(normalizeStoryLessonRow) : [];
       return json({
         success: true,
@@ -2553,6 +3183,8 @@ async function handleForceDatabaseSync(request: Request, env: Env, url: URL): Pr
         forced: true,
         database: 'edu-hub-db',
         domain: 'stories',
+        excelSynced: Boolean(wbSync),
+        githubSync: wbSync?.githubSync || null,
         sheets: { ...sheets, Lessons: normalizedLessons }
       });
     }
@@ -2560,24 +3192,30 @@ async function handleForceDatabaseSync(request: Request, env: Env, url: URL): Pr
     if (domain === 'reels') {
       await syncReelsSheetsToD1(env.DB, sheets);
       await setD1Meta(env.DB, 'migration_reels_assets_v2', 'applied');
+      const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'reels').catch(() => null);
       return json({
         success: true,
         syncedToServer: true,
         forced: true,
         database: 'edu-hub-db',
         domain: 'reels',
+        excelSynced: Boolean(wbSync),
+        githubSync: wbSync?.githubSync || null,
         sheets
       });
     }
 
     if (domain === 'lessons') {
       await syncLessonsSheetsToD1(env.DB, sheets);
+      const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch(() => null);
       return json({
         success: true,
         syncedToServer: true,
         forced: true,
         database: 'edu-hub-db',
         domain: 'lessons',
+        excelSynced: Boolean(wbSync),
+        githubSync: wbSync?.githubSync || null,
         sheets
       });
     }
@@ -2731,7 +3369,22 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
       return nextCfg;
     });
 
-    return json({ success: true, config: merged, storage: 'cloudflare-d1' });
+    const ghConfigSync = await commitTextFileToGitHub(
+      env,
+      'data/site-config.json',
+      JSON.stringify(merged, null, 2),
+      'Update site-config.json (branding/logos/settings)'
+    ).catch((e: any) => ({ ok: false, error: e?.message || 'GitHub site-config sync failed' }));
+
+    // Also refresh users.xlsx (includes SiteConfig & MediaIndex sheets)
+    rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
+
+    return json({
+      success: true,
+      config: merged,
+      storage: ghConfigSync.ok ? 'github+cloudflare' : 'cloudflare-d1',
+      githubSync: ghConfigSync
+    });
   } catch (err: any) {
     return fail(err?.message || 'Failed to save site configuration.', 500);
   }
@@ -3125,11 +3778,20 @@ async function buildUsersWorkbookXlsxWorker(env: Env): Promise<{
   progressCount: number;
   catalogCount: number;
 }> {
-  const [userRows, reqRowsRaw, progRowsRaw, catRowsRaw] = await Promise.all([
+  const [userRows, reqRowsRaw, progRowsRaw, catRowsRaw, mediaRowsRaw, siteCfgRow] = await Promise.all([
     allStrict<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`),
     allStrict<any>(env.DB, `SELECT * FROM subscription_requests ORDER BY createdAt DESC`),
     allStrict<any>(env.DB, `SELECT * FROM user_progress`),
-    allStrict<any>(env.DB, `SELECT * FROM lesson_catalog`)
+    allStrict<any>(env.DB, `SELECT * FROM lesson_catalog`),
+    all<any>(
+      env.DB,
+      `SELECT id, filename, media_type, size_bytes, storage_mode, github_path, github_url, github_synced, cloudflare_url, created_at
+       FROM media_files WHERE (status IS NULL OR status = 'ready') ORDER BY created_at DESC LIMIT 500`
+    ),
+    one<{ config_json: string; updated_at: string }>(
+      env.DB,
+      `SELECT config_json, updated_at FROM site_config WHERE id = 'homepage'`
+    )
   ]);
 
   const userSheetRows = userRows.map((row) => {
@@ -3205,6 +3867,35 @@ async function buildUsersWorkbookXlsxWorker(env: Env): Promise<{
     updatedAt: String(c.updatedAt || '')
   }));
 
+  const ghCfg = getGitHubConfig(env);
+  const mediaSheetRows = (mediaRowsRaw || []).map((m) => ({
+    id: String(m.id || ''),
+    filename: String(m.filename || ''),
+    mediaType: String(m.media_type || ''),
+    sizeBytes: Number(m.size_bytes) || 0,
+    githubPath: String(m.github_path || ''),
+    githubUrl: String(m.github_url || (m.github_path ? `${ghCfg.publicBaseUrl}/${m.github_path}` : '')),
+    cloudflareUrl: String(m.cloudflare_url || `/api/media/${encodeURIComponent(String(m.id || ''))}/${encodeURIComponent(String(m.filename || ''))}`),
+    storage: Number(m.github_synced) === 1 ? 'github+cloudflare' : 'cloudflare-only',
+    createdAt: String(m.created_at || '')
+  }));
+
+  const siteCfgSheetRows: Record<string, string | number>[] = [];
+  if (siteCfgRow?.config_json) {
+    try {
+      const parsedCfg = JSON.parse(siteCfgRow.config_json);
+      if (parsedCfg && typeof parsedCfg === 'object') {
+        for (const [k, v] of Object.entries(parsedCfg)) {
+          siteCfgSheetRows.push({
+            key: String(k),
+            value: typeof v === 'string' || typeof v === 'number' ? String(v) : JSON.stringify(v),
+            updatedAt: String(siteCfgRow.updated_at || '')
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
   const wb = XLSX.utils.book_new();
   const sheetSpecs: Array<{ name: string; rows: Record<string, string | number>[]; headers: string[] }> = [
     {
@@ -3238,6 +3929,16 @@ async function buildUsersWorkbookXlsxWorker(env: Env): Promise<{
       name: 'Catalog',
       rows: catSheetRows,
       headers: ['lessonId', 'title', 'course', 'audience', 'accessType', 'price', 'practicePrice', 'hasExercises', 'updatedBy', 'updatedAt']
+    },
+    {
+      name: 'MediaIndex',
+      rows: mediaSheetRows,
+      headers: ['id', 'filename', 'mediaType', 'sizeBytes', 'githubPath', 'githubUrl', 'cloudflareUrl', 'storage', 'createdAt']
+    },
+    {
+      name: 'SiteConfig',
+      rows: siteCfgSheetRows,
+      headers: ['key', 'value', 'updatedAt']
     }
   ];
 
@@ -3267,6 +3968,7 @@ async function rebuildAndPersistUsersWorkbookD1(env: Env): Promise<{
   progressCount: number;
   catalogCount: number;
   updatedAt: string;
+  githubSync?: GitHubCommitResult;
 }> {
   const built = await buildUsersWorkbookXlsxWorker(env);
   const b64 = uint8ToBase64(built.bytes);
@@ -3303,7 +4005,20 @@ async function rebuildAndPersistUsersWorkbookD1(env: Env): Promise<{
     }
   }
 
-  return { ...built, updatedAt: nowIso };
+  let githubSync: GitHubCommitResult = { ok: false, skipped: true, reason: 'GITHUB_TOKEN secret is not configured.' };
+  try {
+    githubSync = await commitFileToGitHub(
+      env,
+      'data/users.xlsx',
+      built.bytes,
+      `Sync users.xlsx from database (${built.userCount} users)`
+    );
+  } catch (ghErr: any) {
+    githubSync = { ok: false, error: ghErr?.message || 'GitHub users.xlsx sync failed.' };
+    console.warn('[rebuildAndPersistUsersWorkbookD1] GitHub sync warning:', ghErr);
+  }
+
+  return { ...built, updatedAt: nowIso, githubSync };
 }
 
 async function buildWorkerSessionResponse(env: Env, userRow: any, token: string | null) {
@@ -4681,6 +5396,13 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         }
         if (domain === 'lessons') {
           await syncLessonsSheetsToD1(env.DB, sheets);
+          const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch((e: any) => ({
+            fileName: 'lessons.xlsx',
+            rowCount: 0,
+            updatedAt: new Date().toISOString(),
+            githubSync: { ok: false, error: e?.message || 'Excel sync failed' }
+          }));
+          rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
           const catRows = await allStrict<any>(env.DB, `SELECT * FROM lesson_catalog`);
           const lessonCatalog: Record<string, any> = {};
           for (const c of catRows) {
@@ -4691,6 +5413,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
             syncedToServer: true,
             database: 'edu-hub-db',
             domain,
+            excelSynced: true,
+            githubSync: wbSync.githubSync,
             counts: {
               lessons: sheets.Lessons?.length || 0,
               exercises: sheets.Exercises?.length || 0,
@@ -4705,11 +5429,19 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         } else if (domain === 'stories') {
           await syncStoriesSheetsToD1(env.DB, sheets);
           await setD1Meta(env.DB, 'migration_stories_assets_v2', 'applied');
+          const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'stories').catch((e: any) => ({
+            fileName: 'stories.xlsx',
+            rowCount: 0,
+            updatedAt: new Date().toISOString(),
+            githubSync: { ok: false, error: e?.message || 'Excel sync failed' }
+          }));
           return json({
             success: true,
             syncedToServer: true,
             database: 'edu-hub-db',
             domain,
+            excelSynced: true,
+            githubSync: wbSync.githubSync,
             counts: {
               lessons: sheets.Lessons?.length || 0,
               story: sheets.Story?.length || 0,
@@ -4724,11 +5456,19 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         } else if (domain === 'reels') {
           await syncReelsSheetsToD1(env.DB, sheets);
           await setD1Meta(env.DB, 'migration_reels_assets_v2', 'applied');
+          const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'reels').catch((e: any) => ({
+            fileName: 'reels_stories.xlsx',
+            rowCount: 0,
+            updatedAt: new Date().toISOString(),
+            githubSync: { ok: false, error: e?.message || 'Excel sync failed' }
+          }));
           return json({
             success: true,
             syncedToServer: true,
             database: 'edu-hub-db',
             domain,
+            excelSynced: true,
+            githubSync: wbSync.githubSync,
             counts: {
               videos: sheets.Videos?.length || 0
             },
@@ -4748,29 +5488,129 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return handleWorkerGetSiteConfig(request, env, url);
   }
 
+  if (path.startsWith('/api/media-by-path/') && (method === 'GET' || method === 'HEAD')) {
+    const rawRepoPath = decodeURIComponent(path.slice('/api/media-by-path/'.length));
+    return serveWorkerMediaByPath(request, env, rawRepoPath, url.origin);
+  }
+
   const mediaMatch = path.match(/^\/api\/media\/([^/]+)(?:\/[^/]+)?$/);
   if (mediaMatch && (method === 'GET' || method === 'HEAD')) {
     return serveWorkerMedia(request, env, decodeURIComponent(mediaMatch[1]));
   }
 
-  if (path === '/api/admin/media-library') {
+  if (path === '/api/media-index' && method === 'GET') {
+    const ghCfg = getGitHubConfig(env);
     const rows = await withD1TableRepair(env.DB, () =>
-      allStrict<{ id: string; filename: string; media_type: string; size_bytes: number; storage_mode: string; created_at: string }>(
+      allStrict<{
+        id: string;
+        filename: string;
+        media_type: string;
+        size_bytes: number;
+        storage_mode: string;
+        github_path: string;
+        github_url: string;
+        github_synced: number;
+        cloudflare_url: string;
+        created_at: string;
+      }>(
         env.DB,
-        `SELECT id, filename, media_type, size_bytes, storage_mode, created_at FROM media_files WHERE (status IS NULL OR status = 'ready') ORDER BY created_at DESC LIMIT 100`
+        `SELECT id, filename, media_type, size_bytes, storage_mode, github_path, github_url, github_synced, cloudflare_url, created_at
+         FROM media_files WHERE (status IS NULL OR status = 'ready') ORDER BY created_at DESC LIMIT 300`
       )
     );
-    const items = rows.map((r) => ({
-      url: `/api/media/${encodeURIComponent(r.id)}/${encodeURIComponent(r.filename)}`,
-      name: r.filename,
-      kind: r.media_type === 'videos' ? 'video' : r.media_type === 'audio' ? 'audio' : 'image',
-      size: Number(r.size_bytes) || 0,
-      source: r.storage_mode === 'r2' ? 'cloudflare-r2' : 'cloudflare-d1'
-    }));
+    const items = rows.map((r) => {
+      const cfUrl = r.cloudflare_url || `/api/media/${encodeURIComponent(r.id)}/${encodeURIComponent(r.filename)}`;
+      const ghSynced = Number(r.github_synced) === 1 && Boolean(r.github_path);
+      return {
+        id: r.id,
+        name: r.filename,
+        kind: r.media_type === 'videos' ? 'video' : r.media_type === 'audio' ? 'audio' : 'image',
+        size: Number(r.size_bytes) || 0,
+        url: ghSynced ? r.github_path : cfUrl,
+        githubPath: r.github_path || '',
+        githubUrl: r.github_url || (r.github_path ? `${ghCfg.publicBaseUrl}/${r.github_path}` : ''),
+        cloudflareUrl: cfUrl,
+        githubSynced: ghSynced,
+        storage: ghSynced ? 'github+cloudflare' : 'cloudflare-only',
+        createdAt: r.created_at || ''
+      };
+    });
+    return json({ success: true, repo: ghCfg.fullRepo, branch: ghCfg.branch, publicBaseUrl: ghCfg.publicBaseUrl, items });
+  }
+
+  const workbookMatch = path.match(/^\/api\/workbooks\/(lessons|stories|reels_stories)\.xlsx$/i);
+  if (workbookMatch && method === 'GET') {
+    if (!env.DB) return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
+    const key = workbookMatch[1].toLowerCase();
+    const fileName = `${key}.xlsx`;
+    const domain: 'lessons' | 'stories' | 'reels' =
+      key === 'stories' ? 'stories' : key === 'reels_stories' ? 'reels' : 'lessons';
+    let wbRow = await withD1TableRepair(env.DB, () =>
+      one<{ xlsx_b64: string; updated_at: string }>(
+        env.DB,
+        `SELECT xlsx_b64, updated_at FROM d1_workbooks WHERE name = ?`,
+        fileName
+      )
+    );
+    let bytes: Uint8Array;
+    if (wbRow?.xlsx_b64) {
+      bytes = base64ToUint8(wbRow.xlsx_b64);
+    } else {
+      const built = await buildDomainWorkbookXlsxWorker(env, domain);
+      bytes = built.bytes;
+    }
+    return new Response(bytes as unknown as BodyInit, {
+      status: 200,
+      headers: {
+        'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'content-disposition': `inline; filename="${fileName}"`,
+        'cache-control': 'no-store',
+        ...CORS_HEADERS
+      }
+    });
+  }
+
+  if (path === '/api/admin/media-library') {
+    const ghCfg = getGitHubConfig(env);
+    const rows = await withD1TableRepair(env.DB, () =>
+      allStrict<{
+        id: string;
+        filename: string;
+        media_type: string;
+        size_bytes: number;
+        storage_mode: string;
+        github_path: string;
+        github_url: string;
+        github_synced: number;
+        cloudflare_url: string;
+        created_at: string;
+      }>(
+        env.DB,
+        `SELECT id, filename, media_type, size_bytes, storage_mode, github_path, github_url, github_synced, cloudflare_url, created_at
+         FROM media_files WHERE (status IS NULL OR status = 'ready') ORDER BY created_at DESC LIMIT 150`
+      )
+    );
+    const items = rows.map((r) => {
+      const cfUrl = r.cloudflare_url || `/api/media/${encodeURIComponent(r.id)}/${encodeURIComponent(r.filename)}`;
+      const ghSynced = Number(r.github_synced) === 1 && Boolean(r.github_path);
+      return {
+        url: ghSynced ? r.github_path : cfUrl,
+        githubPath: r.github_path || '',
+        githubUrl: r.github_url || (r.github_path ? `${ghCfg.publicBaseUrl}/${r.github_path}` : ''),
+        cloudflareUrl: cfUrl,
+        githubSynced: ghSynced,
+        name: r.filename,
+        kind: r.media_type === 'videos' ? 'video' : r.media_type === 'audio' ? 'audio' : 'image',
+        size: Number(r.size_bytes) || 0,
+        source: ghSynced ? 'github+cloudflare' : r.storage_mode === 'r2' ? 'cloudflare-r2' : 'cloudflare-d1',
+        storage: ghSynced ? 'github+cloudflare' : 'cloudflare-only'
+      };
+    });
     return json({ success: true, items });
   }
 
   if (path === '/api' || path === '/api/health') {
+    const ghCfg = getGitHubConfig(env);
     if (!env.DB) {
       return json(
         {
@@ -4799,7 +5639,14 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         lessons: Number(lessonsRow?.c || 0),
         users: Number(usersRow?.c || 0),
         maxUploadBytes: MAX_WORKER_UPLOAD_BYTES,
-        storage: { d1: true, r2: Boolean(env.MEDIA_BUCKET) },
+        storage: { d1: true, r2: Boolean(env.MEDIA_BUCKET), github: ghCfg.configured },
+        github: {
+          configured: ghCfg.configured,
+          repo: ghCfg.fullRepo,
+          branch: ghCfg.branch,
+          publicBaseUrl: ghCfg.publicBaseUrl,
+          maxUploadBytes: MAX_GITHUB_UPLOAD_BYTES
+        },
         timestamp: new Date().toISOString()
       });
     } catch (err: any) {
@@ -4818,6 +5665,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   }
 
   if (path === '/api/database/status' || path === '/api/status') {
+    const ghCfg = getGitHubConfig(env);
     if (!env.DB) {
       return json(
         {
@@ -4874,7 +5722,14 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         binding: 'DB',
         status: 'connected',
         maxUploadBytes: MAX_WORKER_UPLOAD_BYTES,
-        storage: { d1: true, r2: Boolean(env.MEDIA_BUCKET) },
+        storage: { d1: true, r2: Boolean(env.MEDIA_BUCKET), github: ghCfg.configured },
+        github: {
+          configured: ghCfg.configured,
+          repo: ghCfg.fullRepo,
+          branch: ghCfg.branch,
+          publicBaseUrl: ghCfg.publicBaseUrl,
+          maxUploadBytes: MAX_GITHUB_UPLOAD_BYTES
+        },
         tableCount: tables.length,
         tables,
         rowCounts,

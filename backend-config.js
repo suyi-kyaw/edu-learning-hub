@@ -32,11 +32,23 @@
     return /^http:\/\//i.test(clean);
   }
 
+  var GITHUB_REPO = 'suyi-kyaw/edu-learning-hub';
+  var GITHUB_BRANCH = 'main';
+  var GITHUB_PUBLIC_BASE_URL = 'https://jiede-edu.com';
+  var GITHUB_RAW_BASE_URL = 'https://raw.githubusercontent.com/' + GITHUB_REPO + '/' + GITHUB_BRANCH;
+  var DEFAULT_WORKER_URL = 'https://edu-learning-hub.suyi-huper.workers.dev';
+
   function isStaticGithubHost() {
     if (typeof window === 'undefined' || !window.location) return false;
     var host = String(window.location.hostname || '').toLowerCase();
     var proto = String(window.location.protocol || '').toLowerCase();
-    return host.endsWith('.github.io') || host === 'github.io' || proto === 'file:';
+    return (
+      host.endsWith('.github.io') ||
+      host === 'github.io' ||
+      host === 'jiede-edu.com' ||
+      host === 'www.jiede-edu.com' ||
+      proto === 'file:'
+    );
   }
 
   var SITE_WORKER_BASE = '';
@@ -217,19 +229,320 @@
     return base ? base + rel : rel;
   }
 
-  function assetUrl(path) {
+  var mediaIndexByGithubPath = {};
+  var mediaIndexByCloudflarePath = {};
+
+  function registerMediaMapping(githubPath, cloudflareUrl) {
+    var gp = String(githubPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    var cf = String(cloudflareUrl || '').trim();
+    if (gp && cf) {
+      mediaIndexByGithubPath[gp.toLowerCase()] = cf;
+      mediaIndexByCloudflarePath[cf.toLowerCase()] = gp;
+    }
+  }
+
+  function encodeRepoPathSegments(repoPath) {
+    return String(repoPath || '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '')
+      .split('/')
+      .map(function (seg) {
+        try {
+          return encodeURIComponent(decodeURIComponent(seg));
+        } catch (_) {
+          return encodeURIComponent(seg);
+        }
+      })
+      .join('/');
+  }
+
+  function extractRepoMediaPath(raw) {
+    var trimmed = String(raw || '').trim();
+    if (!trimmed || /^(data:|blob:)/i.test(trimmed)) return '';
+    var noQuery = trimmed.split('#')[0].split('?')[0];
+    var clean = noQuery.replace(/\\/g, '/').replace(/^\.\//, '');
+
+    if (/^https?:\/\/(www\.)?jiede-edu\.com\//i.test(clean)) {
+      clean = clean.replace(/^https?:\/\/(www\.)?jiede-edu\.com\/+/i, '');
+    } else if (/^https?:\/\/raw\.githubusercontent\.com\/suyi-kyaw\/edu-learning-hub\/[^/]+\//i.test(clean)) {
+      clean = clean.replace(/^https?:\/\/raw\.githubusercontent\.com\/suyi-kyaw\/edu-learning-hub\/[^/]+\/+/i, '');
+    } else if (/\/api\/media-by-path\//i.test(clean)) {
+      clean = clean.slice(clean.toLowerCase().indexOf('/api/media-by-path/') + '/api/media-by-path/'.length);
+    } else if (/^https?:\/\//i.test(clean)) {
+      var idxAssets = clean.indexOf('/assets/');
+      if (idxAssets !== -1 && (clean.indexOf('edu-learning-hub') !== -1 || clean.indexOf('localhost') !== -1 || clean.indexOf('127.0.0.1') !== -1 || clean.indexOf('.run.app') !== -1)) {
+        clean = clean.slice(idxAssets + 1);
+      } else {
+        return '';
+      }
+    }
+
+    clean = clean.replace(/^\/+/, '');
+    if (/^(assets|public|data)\//i.test(clean)) {
+      try {
+        return decodeURIComponent(clean);
+      } catch (_) {
+        return clean;
+      }
+    }
+    return '';
+  }
+
+  function appendVersionParam(url, version) {
+    var clean = String(url || '').trim();
+    if (!clean || !version || /^(data:|blob:)/i.test(clean)) return clean;
+    if (/[?&]v=/.test(clean)) return clean;
+    return clean + (clean.indexOf('?') === -1 ? '?v=' : '&v=') + encodeURIComponent(String(version));
+  }
+
+  function getCloudflareWorkerOrigin() {
+    var base = getApiBase();
+    if (base) return base;
+    if (typeof window !== 'undefined' && window.location && window.location.origin && !isStaticGithubHost()) {
+      return window.location.origin;
+    }
+    return DEFAULT_WORKER_URL;
+  }
+
+  function buildMediaFallbackChain(rawPath, options) {
+    var opts = options || {};
+    var version = opts.version || '';
+    var trimmed = String(rawPath || '').trim();
+    if (!trimmed) return [];
+    if (/^(data:|blob:)/i.test(trimmed)) return [trimmed];
+
+    var candidates = [];
+    var seen = {};
+    var add = function (u) {
+      var finalUrl = appendVersionParam(u, version);
+      if (!finalUrl || seen[finalUrl]) return;
+      seen[finalUrl] = true;
+      candidates.push(finalUrl);
+    };
+
+    var explicitCf = String(opts.cloudflareUrl || '').trim();
+    var cleanedRaw = trimmed.replace(/\\/g, '/').replace(/^\.\//, '');
+    var isApiMedia = /^\/?api\/media\//i.test(cleanedRaw);
+
+    if (isApiMedia) {
+      var normalizedApiPath = '/' + cleanedRaw.replace(/^\/+/, '');
+      var mappedGh = mediaIndexByCloudflarePath[normalizedApiPath.toLowerCase()];
+      if (mappedGh) {
+        var encMapped = encodeRepoPathSegments(mappedGh);
+        add(GITHUB_PUBLIC_BASE_URL + '/' + encMapped);
+        add(GITHUB_RAW_BASE_URL + '/' + encMapped);
+      }
+      add(apiUrl(normalizedApiPath));
+      if (DEFAULT_WORKER_URL && apiUrl(normalizedApiPath).indexOf(DEFAULT_WORKER_URL) === -1) {
+        add(DEFAULT_WORKER_URL + normalizedApiPath);
+      }
+      return candidates;
+    }
+
+    var repoPath = extractRepoMediaPath(trimmed);
+    if (repoPath) {
+      var encRepo = encodeRepoPathSegments(repoPath);
+      // 1. Primary: GitHub custom domain (https://jiede-edu.com/...)
+      add(GITHUB_PUBLIC_BASE_URL + '/' + encRepo);
+      // 2. Instant GitHub Raw bridge (serves newly committed files before GitHub Pages rebuild completes)
+      add(GITHUB_RAW_BASE_URL + '/' + encRepo);
+      // 3. Cloudflare fallback (explicit media ID URL if known + /api/media-by-path/<repoPath>)
+      var mappedCf = explicitCf || mediaIndexByGithubPath[repoPath.toLowerCase()] || '';
+      if (mappedCf) {
+        add(/^https?:\/\//i.test(mappedCf) ? mappedCf : apiUrl(mappedCf));
+      }
+      add(apiUrl('/api/media-by-path/' + encRepo));
+      if (DEFAULT_WORKER_URL) {
+        add(DEFAULT_WORKER_URL + '/api/media-by-path/' + encRepo);
+      }
+      // 4. Local / same-origin static fallback (for local dev assets)
+      add(encRepo);
+      return candidates;
+    }
+
+    // External URL: try as-is, plus explicit Cloudflare fallback if provided
+    add(trimmed);
+    if (explicitCf) {
+      add(/^https?:\/\//i.test(explicitCf) ? explicitCf : apiUrl(explicitCf));
+    }
+    return candidates;
+  }
+
+  function assetUrl(path, options) {
     var trimmed = String(path || '').trim();
     if (!trimmed) return trimmed;
-    if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
-    var cleaned = trimmed.replace(/\\/g, '/').replace(/^\.\//, '');
-    if (/^\/?api\/media\//i.test(cleaned)) {
-      return apiUrl('/' + cleaned.replace(/^\/+/, ''));
-    }
-    if (cleaned.charAt(0) === '/' && /^\/(assets|public)\//i.test(cleaned)) {
-      cleaned = cleaned.slice(1);
-    }
-    return cleaned;
+    if (/^(data:|blob:)/i.test(trimmed)) return trimmed;
+    var chain = buildMediaFallbackChain(trimmed, options);
+    return chain.length > 0 ? chain[0] : trimmed;
   }
+
+  function applyUrlToMediaElement(el, nextUrl) {
+    if (!el || !nextUrl) return;
+    var tag = String(el.tagName || '').toUpperCase();
+    if (tag === 'SOURCE') {
+      el.setAttribute('src', nextUrl);
+      if (el.parentElement && typeof el.parentElement.load === 'function') {
+        try {
+          el.parentElement.load();
+        } catch (_) {}
+      }
+      return;
+    }
+    el.setAttribute('src', nextUrl);
+    if ((tag === 'VIDEO' || tag === 'AUDIO') && typeof el.load === 'function') {
+      try {
+        el.load();
+      } catch (_) {}
+    }
+  }
+
+  function tryNextMediaFallback(el, rawPathHint, options) {
+    if (!el) return false;
+    var ds = el.dataset || {};
+    var chain;
+    var step = Number(ds.lpMediaStep);
+    if (ds.lpMediaChain) {
+      try {
+        chain = JSON.parse(ds.lpMediaChain);
+      } catch (_) {
+        chain = null;
+      }
+    }
+    if (!Array.isArray(chain) || !chain.length) {
+      var currentSrc = String(rawPathHint || el.getAttribute('src') || el.src || '').trim();
+      var version = '';
+      var qMatch = currentSrc.match(/[?&]v=([^&#]+)/);
+      if (qMatch && qMatch[1]) {
+        try {
+          version = decodeURIComponent(qMatch[1]);
+        } catch (_) {
+          version = qMatch[1];
+        }
+      }
+      chain = buildMediaFallbackChain(currentSrc, Object.assign({ version: version }, options || {}));
+      // Find current position in chain
+      step = 0;
+      for (var i = 0; i < chain.length; i++) {
+        if (chain[i] === currentSrc || chain[i] === el.src) {
+          step = i;
+          break;
+        }
+      }
+      if (el.dataset) {
+        el.dataset.lpMediaChain = JSON.stringify(chain);
+      }
+    }
+
+    var nextStep = (Number.isFinite(step) ? step : 0) + 1;
+    if (nextStep < chain.length) {
+      if (el.dataset) {
+        el.dataset.lpMediaStep = String(nextStep);
+      }
+      var nextUrl = chain[nextStep];
+      applyUrlToMediaElement(el, nextUrl);
+      return true;
+    }
+
+    if (el.dataset) {
+      el.dataset.lpMediaExhausted = '1';
+    }
+    return false;
+  }
+
+  function attachMediaFallback(el, rawPath, options) {
+    if (!el) return '';
+    var opts = options || {};
+    var chain = buildMediaFallbackChain(rawPath, opts);
+    if (!chain.length) return '';
+    if (el.dataset) {
+      el.dataset.lpMediaManaged = '1';
+      el.dataset.lpMediaChain = JSON.stringify(chain);
+      el.dataset.lpMediaStep = '0';
+      delete el.dataset.lpMediaExhausted;
+    }
+    el.onerror = function () {
+      var advanced = tryNextMediaFallback(el, rawPath, opts);
+      if (!advanced && typeof opts.onFinalError === 'function') {
+        opts.onFinalError(el);
+      }
+    };
+    applyUrlToMediaElement(el, chain[0]);
+    return chain[0];
+  }
+
+  function createAudioWithFallback(rawPath, options) {
+    var chain = buildMediaFallbackChain(rawPath, options);
+    var first = chain[0] || String(rawPath || '');
+    var audio = new Audio(first);
+    var idx = 0;
+    audio.addEventListener('error', function () {
+      idx += 1;
+      if (idx < chain.length) {
+        audio.src = chain[idx];
+        try {
+          audio.load();
+          audio.play().catch(function () {});
+        } catch (_) {}
+      }
+    });
+    return audio;
+  }
+
+  // Global capture-phase media fallback listener:
+  // Automatically falls back from GitHub (jiede-edu.com) -> Raw GitHub -> Cloudflare Worker
+  // for every <img>, <video>, <audio>, and <source> across all pages.
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener(
+      'error',
+      function (evt) {
+        var target = evt && evt.target;
+        if (!target || !target.tagName) return;
+        var tag = String(target.tagName).toUpperCase();
+        if (tag !== 'IMG' && tag !== 'VIDEO' && tag !== 'AUDIO' && tag !== 'SOURCE') return;
+        if (target.dataset && (target.dataset.lpMediaManaged === '1' || target.dataset.lpMediaExhausted === '1')) {
+          return;
+        }
+        var currentSrc = String(target.getAttribute('src') || target.src || '').trim();
+        if (!currentSrc || /^(data:|blob:)/i.test(currentSrc)) return;
+        if (tryNextMediaFallback(target, currentSrc)) {
+          if (evt.stopImmediatePropagation) evt.stopImmediatePropagation();
+        }
+      },
+      true
+    );
+  }
+
+  // Hydrate client media-index map asynchronously (non-blocking) so legacy /api/media/... URLs can also resolve to GitHub first
+  (function hydrateMediaIndexMap() {
+    if (typeof fetch !== 'function') return;
+    setTimeout(function () {
+      var loadFromJson = function (url) {
+        return fetch(url, { cache: 'no-store' })
+          .then(function (r) {
+            return r && r.ok ? r.json() : null;
+          })
+          .then(function (data) {
+            if (data && Array.isArray(data.items)) {
+              data.items.forEach(function (it) {
+                if (it && it.githubPath && it.cloudflareUrl) {
+                  registerMediaMapping(it.githubPath, it.cloudflareUrl);
+                }
+              });
+              return true;
+            }
+            return false;
+          })
+          .catch(function () {
+            return false;
+          });
+      };
+      loadFromJson(apiUrl('/api/media-index?t=' + Date.now())).then(function (ok) {
+        if (!ok) {
+          loadFromJson(GITHUB_PUBLIC_BASE_URL + '/data/media-index.json?t=' + Date.now());
+        }
+      });
+    }, 400);
+  })();
 
   async function safeReadJsonResponse(res) {
     if (!res) return { ok: false, isHtml: false, data: null, error: 'Empty network response.' };
@@ -368,7 +681,8 @@
         tableCount: Number(data.tableCount || tables.length || 0),
         rowCounts: data.rowCounts || null,
         maxUploadBytes: Number(data.maxUploadBytes) || 50 * 1024 * 1024,
-        storage: data.storage || { d1: true, r2: false }
+        storage: data.storage || { d1: true, r2: false, github: false },
+        github: data.github || null
       };
     } catch (err) {
       return {
@@ -382,6 +696,11 @@
   global.LinguaBackend = {
     STORAGE_KEY: STORAGE_KEY,
     DEFAULT_PRODUCTION_BACKEND_URL: DEFAULT_PRODUCTION_BACKEND_URL,
+    GITHUB_REPO: GITHUB_REPO,
+    GITHUB_BRANCH: GITHUB_BRANCH,
+    GITHUB_PUBLIC_BASE_URL: GITHUB_PUBLIC_BASE_URL,
+    GITHUB_RAW_BASE_URL: GITHUB_RAW_BASE_URL,
+    DEFAULT_WORKER_URL: DEFAULT_WORKER_URL,
     isStaticGithubHost: isStaticGithubHost,
     isValidHttpUrl: isValidHttpUrl,
     isMixedContentUrl: isMixedContentUrl,
@@ -394,6 +713,13 @@
     clearApiBase: clearApiBase,
     apiUrl: apiUrl,
     assetUrl: assetUrl,
+    buildMediaFallbackChain: buildMediaFallbackChain,
+    tryNextMediaFallback: tryNextMediaFallback,
+    attachMediaFallback: attachMediaFallback,
+    createAudioWithFallback: createAudioWithFallback,
+    registerMediaMapping: registerMediaMapping,
+    extractRepoMediaPath: extractRepoMediaPath,
+    getCloudflareWorkerOrigin: getCloudflareWorkerOrigin,
     fetchWithRetry: fetchWithRetry,
     testConnection: testConnection
   };
@@ -934,7 +1260,9 @@
             syncedToServer: true,
             sheets: serverSheets,
             counts: data.counts || {},
-            lessonCatalog: data.lessonCatalog || null
+            lessonCatalog: data.lessonCatalog || null,
+            excelSynced: Boolean(data.excelSynced),
+            githubSync: data.githubSync || null
           };
         }
         if (parsedAdmin.error) {
@@ -984,7 +1312,9 @@
           syncedToServer: true,
           sheets: normalized,
           counts: syncData.counts || {},
-          lessonCatalog: syncData.lessonCatalog || null
+          lessonCatalog: syncData.lessonCatalog || null,
+          excelSynced: Boolean(syncData.excelSynced),
+          githubSync: syncData.githubSync || null
         };
       }
       if (parsedSync.error) {
@@ -1032,30 +1362,49 @@
     })();
 
     var filePromise = (async function () {
-      // 1. Direct binary Excel parsing via SheetJS (data/*.xlsx)
+      var ts = Date.now();
+      // 1. Direct binary Excel parsing via SheetJS (GitHub custom domain -> local relative -> Raw GitHub -> Cloudflare workbook endpoint)
       if (getXlsx()) {
+        var xlsxCandidates = [
+          GITHUB_PUBLIC_BASE_URL + '/' + meta.xlsxPath + '?t=' + ts,
+          meta.xlsxPath + '?t=' + ts,
+          GITHUB_RAW_BASE_URL + '/' + meta.xlsxPath + '?t=' + ts
+        ];
+        var seenXlsx = {};
+        for (var xi = 0; xi < xlsxCandidates.length; xi++) {
+          var candidateUrl = xlsxCandidates[xi];
+          if (seenXlsx[candidateUrl]) continue;
+          seenXlsx[candidateUrl] = true;
+          try {
+            var xlsxRes = await fetch(candidateUrl, { cache: 'no-store' });
+            if (xlsxRes.ok) {
+              var buf = await xlsxRes.arrayBuffer();
+              var parsed = parseXlsxBuffer(domain, buf);
+              if (countRowsInSheets(parsed) > 0) {
+                return { sheets: normalizeSheetsForDomain(domain, parsed), source: 'xlsx' };
+              }
+            }
+          } catch (_) {}
+        }
+      }
+
+      // 2. Static JSON fallback if SheetJS unavailable or Excel missing
+      var jsonCandidates = [
+        GITHUB_PUBLIC_BASE_URL + '/' + meta.jsonPath + '?t=' + ts,
+        meta.jsonPath + '?t=' + ts,
+        GITHUB_RAW_BASE_URL + '/' + meta.jsonPath + '?t=' + ts
+      ];
+      for (var ji = 0; ji < jsonCandidates.length; ji++) {
         try {
-          var xlsxRes = await fetch(meta.xlsxPath + '?t=' + Date.now(), { cache: 'no-store' });
-          if (xlsxRes.ok) {
-            var buf = await xlsxRes.arrayBuffer();
-            var parsed = parseXlsxBuffer(domain, buf);
-            if (countRowsInSheets(parsed) > 0) {
-              return { sheets: normalizeSheetsForDomain(domain, parsed), source: 'xlsx' };
+          var jsonRes = await fetch(jsonCandidates[ji], { cache: 'no-store' });
+          if (jsonRes.ok) {
+            var jsonData = await jsonRes.json();
+            if (jsonData && jsonData.sheets && countRowsInSheets(jsonData.sheets) > 0) {
+              return { sheets: normalizeSheetsForDomain(domain, jsonData.sheets), source: 'json' };
             }
           }
         } catch (_) {}
       }
-
-      // 2. Static JSON fallback if SheetJS unavailable or Excel missing
-      try {
-        var jsonRes = await fetch(meta.jsonPath + '?t=' + Date.now(), { cache: 'no-store' });
-        if (jsonRes.ok) {
-          var jsonData = await jsonRes.json();
-          if (jsonData && jsonData.sheets && countRowsInSheets(jsonData.sheets) > 0) {
-            return { sheets: normalizeSheetsForDomain(domain, jsonData.sheets), source: 'json' };
-          }
-        }
-      } catch (_) {}
 
       return null;
     })();
@@ -1091,6 +1440,7 @@
 
     // Case 3: Only Excel succeeded (D1 offline or unreachable)
     if (fileResult) {
+      console.warn('[DATA_FALLBACK] Database connection unavailable for "' + domain + '"; loaded data from Excel (' + fileResult.source + ').');
       setDataSourceStatus(domain, fileResult.source + '-fallback', 'edu-hub-db');
       return {
         sheets: fileResult.sheets,
@@ -1169,7 +1519,9 @@
         hasDraft: false,
         syncedToServer: true,
         counts: syncRes.counts || {},
-        lessonCatalog: syncRes.lessonCatalog || null
+        lessonCatalog: syncRes.lessonCatalog || null,
+        excelSynced: Boolean(syncRes.excelSynced),
+        githubSync: syncRes.githubSync || null
       };
     }
     return {
