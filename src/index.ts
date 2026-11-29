@@ -2398,9 +2398,81 @@ function bindNum(v: unknown, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+type D1ColMeta = { name: string; type: string; notnull: number; dflt_value: unknown; pk: number };
+
+async function getD1TableColsMeta(db: D1Database, tableName: string): Promise<D1ColMeta[]> {
+  try {
+    const res = await db.prepare(`PRAGMA table_info("${tableName}")`).all<D1ColMeta>();
+    return Array.isArray(res?.results) ? res.results : [];
+  } catch {
+    return [];
+  }
+}
+
+function buildSchemaAwareStatement(
+  db: D1Database,
+  tableName: string,
+  tableCols: D1ColMeta[],
+  values: Record<string, unknown>,
+  conflictColumn?: string
+): D1PreparedStatement {
+  const colNames: string[] = [];
+  const boundValues: unknown[] = [];
+  const seen = new Set<string>();
+
+  if (tableCols.length > 0) {
+    const colMetaByName = new Map(tableCols.map((c) => [c.name, c]));
+    for (const [col, val] of Object.entries(values)) {
+      if (colMetaByName.has(col) && !seen.has(col)) {
+        seen.add(col);
+        colNames.push(col);
+        boundValues.push(val === undefined || val === null ? '' : val);
+      }
+    }
+    // Guarantee every legacy NOT NULL column without a default is populated so SQLITE_CONSTRAINT_NOTNULL can never happen
+    for (const meta of tableCols) {
+      if (seen.has(meta.name) || meta.pk) continue;
+      if (Number(meta.notnull) === 1 && (meta.dflt_value === null || meta.dflt_value === undefined)) {
+        const isNumeric = /INT|REAL|NUM|DEC|FLT|DBL/i.test(String(meta.type || ''));
+        seen.add(meta.name);
+        colNames.push(meta.name);
+        boundValues.push(isNumeric ? 0 : '');
+      }
+    }
+  } else {
+    for (const [col, val] of Object.entries(values)) {
+      colNames.push(col);
+      boundValues.push(val === undefined || val === null ? '' : val);
+    }
+  }
+
+  const quotedCols = colNames.map((c) => `"${c}"`).join(', ');
+  const placeholders = colNames.map(() => '?').join(', ');
+  let sql = `INSERT INTO "${tableName}" (${quotedCols}) VALUES (${placeholders})`;
+  if (conflictColumn && seen.has(conflictColumn)) {
+    const updates = colNames
+      .filter((c) => c !== conflictColumn)
+      .map((c) => `"${c}"=excluded."${c}"`)
+      .join(', ');
+    if (updates) {
+      sql += ` ON CONFLICT("${conflictColumn}") DO UPDATE SET ${updates}`;
+    }
+  }
+  return db.prepare(sql).bind(...boundValues);
+}
+
 async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[]>): Promise<void> {
   if (!db || !sheets) return;
   await ensureD1Tables(db);
+
+  const [lessonsCols, exercisesCols, writingCols, vocabCols, gamesCols, pronCols] = await Promise.all([
+    getD1TableColsMeta(db, 'lessons'),
+    getD1TableColsMeta(db, 'exercises'),
+    getD1TableColsMeta(db, 'writing_characters'),
+    getD1TableColsMeta(db, 'vocabulary'),
+    getD1TableColsMeta(db, 'games'),
+    getD1TableColsMeta(db, 'pronunciation')
+  ]);
 
   const stmts: D1PreparedStatement[] = [];
   const nowIso = new Date().toISOString();
@@ -2408,40 +2480,64 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
   if (Array.isArray(sheets.Lessons)) {
     const incomingIds = new Set<string>();
     for (const l of sheets.Lessons) {
-      const id = bindStr(l?.id || l?.lessonId).trim();
+      const id = bindStr(l?.id || l?.lessonId || l?.lesson_id).trim();
       if (!id) continue;
       incomingIds.add(id);
-      const course = bindStr(l.course || l.category || 'HSK 2').trim() || 'HSK 2';
+      const course = bindStr(l.course || l.category || l.content_type || 'HSK 2').trim() || 'HSK 2';
+      const category = bindStr(l.category || course, course);
+      const categoryKey = bindStr(l.categoryKey || l.category_key, 'hsk2');
+      const categoryNum = bindStr(l.categoryNum || l.category_num, 'Course 1');
+      const title = bindStr(l.title, id);
+      const chineseTitle = bindStr(l.chineseTitle || l.chinese_title || l.chinese);
+      const pinyin = bindStr(l.pinyin);
+      const meaning = bindStr(l.meaning);
+      const level = bindStr(l.level, course);
+      const description = bindStr(l.description);
+      const videoUrl = bindStr(l.videoUrl || l.video_url);
+      const posterUrl = bindStr(l.posterUrl || l.poster_url);
+      const fullAudio = bindStr(l.fullAudio || l.full_audio);
+      const keywords = bindStr(l.keywords);
+      const accessType = bindStr(l.accessType || l.access_type, 'paid');
+      const price = bindNum(l.price, 0);
+      const practicePrice = bindNum(l.practicePrice || l.practice_price, 0);
+      const audience = bindStr(l.audience, course);
+
       stmts.push(
-        db.prepare(`
-          INSERT INTO lessons (id, course, category, categoryKey, categoryNum, title, chineseTitle, pinyin, meaning, level, description, videoUrl, posterUrl, fullAudio, keywords, accessType, price, practicePrice, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            course=excluded.course, category=excluded.category, categoryKey=excluded.categoryKey,
-            categoryNum=excluded.categoryNum, title=excluded.title, chineseTitle=excluded.chineseTitle,
-            pinyin=excluded.pinyin, meaning=excluded.meaning, level=excluded.level, description=excluded.description,
-            videoUrl=excluded.videoUrl, posterUrl=excluded.posterUrl, fullAudio=excluded.fullAudio,
-            keywords=excluded.keywords, accessType=excluded.accessType, price=excluded.price, practicePrice=excluded.practicePrice, updated_at=excluded.updated_at
-        `).bind(
-          id,
-          course,
-          bindStr(l.category || course, course),
-          bindStr(l.categoryKey || l.category_key, 'hsk2'),
-          bindStr(l.categoryNum || l.category_num, 'Course 1'),
-          bindStr(l.title, id),
-          bindStr(l.chineseTitle || l.chinese_title),
-          bindStr(l.pinyin),
-          bindStr(l.meaning),
-          bindStr(l.level, course),
-          bindStr(l.description),
-          bindStr(l.videoUrl || l.video_url),
-          bindStr(l.posterUrl || l.poster_url),
-          bindStr(l.fullAudio || l.full_audio),
-          bindStr(l.keywords),
-          bindStr(l.accessType || l.access_type, 'paid'),
-          bindNum(l.price, 0),
-          bindNum(l.practicePrice, 0),
-          nowIso
+        buildSchemaAwareStatement(
+          db,
+          'lessons',
+          lessonsCols,
+          {
+            id,
+            course,
+            content_type: course,
+            audience,
+            category,
+            categoryKey,
+            category_key: categoryKey,
+            categoryNum,
+            category_num: categoryNum,
+            title,
+            chineseTitle,
+            chinese_title: chineseTitle,
+            pinyin,
+            meaning,
+            level,
+            description,
+            videoUrl,
+            video_url: videoUrl,
+            posterUrl,
+            poster_url: posterUrl,
+            fullAudio,
+            full_audio: fullAudio,
+            keywords,
+            accessType,
+            access_type: accessType,
+            price,
+            practicePrice,
+            updated_at: nowIso
+          },
+          'id'
         )
       );
     }
@@ -2462,34 +2558,50 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
     stmts.push(db.prepare(`DELETE FROM exercises`));
     for (let i = 0; i < normalizedExList.length; i++) {
       const ex = normalizedExList[i];
+      const lessonId = bindStr(ex.lessonId, 'hsk2-01');
+      const ord = bindNum(ex.order, i + 1);
       stmts.push(
-        db.prepare(`
-          INSERT INTO exercises (lessonId, "order", type, groupId, groupTitle, pinyin, question, videoUrl, audioUrl, audioText, optionA, optionB, optionC, optionD, optionE, optionAImage, optionBImage, optionCImage, optionDImage, optionEImage, answer, explanation)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).bind(
-          bindStr(ex.lessonId, 'hsk2-01'),
-          bindNum(ex.order, i + 1),
-          bindStr(ex.type, 'multiple-choice'),
-          bindStr(ex.groupId),
-          bindStr(ex.groupTitle),
-          bindStr(ex.pinyin),
-          bindStr(ex.question),
-          bindStr(ex.videoUrl),
-          bindStr(ex.audioUrl),
-          bindStr(ex.audioText),
-          bindStr(ex.optionA),
-          bindStr(ex.optionB),
-          bindStr(ex.optionC),
-          bindStr(ex.optionD),
-          bindStr(ex.optionE),
-          bindStr(ex.optionAImage),
-          bindStr(ex.optionBImage),
-          bindStr(ex.optionCImage),
-          bindStr(ex.optionDImage),
-          bindStr(ex.optionEImage),
-          bindStr(ex.answer),
-          bindStr(ex.explanation)
-        )
+        buildSchemaAwareStatement(db, 'exercises', exercisesCols, {
+          lessonId,
+          lesson_id: lessonId,
+          order: ord,
+          sort_order: ord,
+          type: bindStr(ex.type, 'multiple-choice'),
+          groupId: bindStr(ex.groupId),
+          group_id: bindStr(ex.groupId),
+          groupTitle: bindStr(ex.groupTitle),
+          group_title: bindStr(ex.groupTitle),
+          pinyin: bindStr(ex.pinyin),
+          question: bindStr(ex.question),
+          videoUrl: bindStr(ex.videoUrl),
+          video_url: bindStr(ex.videoUrl),
+          audioUrl: bindStr(ex.audioUrl),
+          audio_url: bindStr(ex.audioUrl),
+          audioText: bindStr(ex.audioText),
+          audio_text: bindStr(ex.audioText),
+          optionA: bindStr(ex.optionA),
+          option_a: bindStr(ex.optionA),
+          optionB: bindStr(ex.optionB),
+          option_b: bindStr(ex.optionB),
+          optionC: bindStr(ex.optionC),
+          option_c: bindStr(ex.optionC),
+          optionD: bindStr(ex.optionD),
+          option_d: bindStr(ex.optionD),
+          optionE: bindStr(ex.optionE),
+          option_e: bindStr(ex.optionE),
+          optionAImage: bindStr(ex.optionAImage),
+          option_a_image: bindStr(ex.optionAImage),
+          optionBImage: bindStr(ex.optionBImage),
+          option_b_image: bindStr(ex.optionBImage),
+          optionCImage: bindStr(ex.optionCImage),
+          option_c_image: bindStr(ex.optionCImage),
+          optionDImage: bindStr(ex.optionDImage),
+          option_d_image: bindStr(ex.optionDImage),
+          optionEImage: bindStr(ex.optionEImage),
+          option_e_image: bindStr(ex.optionEImage),
+          answer: bindStr(ex.answer),
+          explanation: bindStr(ex.explanation)
+        })
       );
     }
   }
@@ -2499,22 +2611,31 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
     for (let i = 0; i < sheets.Writing.length; i++) {
       const w = sheets.Writing[i];
       if (!w || typeof w !== 'object') continue;
+      const lessonId = bindStr(w.lessonId || w.lesson_id, 'hsk2-01');
+      const ord = bindNum(w.order || w.sort_order || w.order_num, i + 1);
+      const strokeCount = bindNum(w.strokeCount || w.stroke_count, 6);
+      const strokeAnim = bindStr(w.strokeAnimationUrl || w.stroke_animation_url);
+      const svgPath = bindStr(w.svgPath || w.svg_path);
+      const steps = bindStr(w.strokeOrderSteps || w.stroke_order_steps);
       stmts.push(
-        db.prepare(`
-          INSERT INTO writing_characters (lessonId, "order", character, pinyin, meaning, strokeCount, radical, strokeAnimationUrl, svgPath, strokeOrderSteps)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).bind(
-          bindStr(w.lessonId || w.lesson_id, 'hsk2-01'),
-          bindNum(w.order || w.sort_order || w.order_num, i + 1),
-          bindStr(w.character),
-          bindStr(w.pinyin),
-          bindStr(w.meaning),
-          bindNum(w.strokeCount || w.stroke_count, 6),
-          bindStr(w.radical),
-          bindStr(w.strokeAnimationUrl || w.stroke_animation_url),
-          bindStr(w.svgPath || w.svg_path),
-          bindStr(w.strokeOrderSteps || w.stroke_order_steps)
-        )
+        buildSchemaAwareStatement(db, 'writing_characters', writingCols, {
+          lessonId,
+          lesson_id: lessonId,
+          order: ord,
+          sort_order: ord,
+          character: bindStr(w.character),
+          pinyin: bindStr(w.pinyin),
+          meaning: bindStr(w.meaning),
+          strokeCount,
+          stroke_count: strokeCount,
+          radical: bindStr(w.radical),
+          strokeAnimationUrl: strokeAnim,
+          stroke_animation_url: strokeAnim,
+          svgPath,
+          svg_path: svgPath,
+          strokeOrderSteps: steps,
+          stroke_order_steps: steps
+        })
       );
     }
   }
@@ -2524,18 +2645,21 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
     for (let i = 0; i < sheets.Vocabulary.length; i++) {
       const v = sheets.Vocabulary[i];
       if (!v || typeof v !== 'object') continue;
+      const lessonId = bindStr(v.lessonId || v.lesson_id, 'hsk2-01');
+      const ord = bindNum(v.order || v.sort_order || v.order_num, i + 1);
+      const audio = bindStr(v.audio || v.audio_url || v.audioUrl);
       stmts.push(
-        db.prepare(`
-          INSERT INTO vocabulary (lessonId, "order", character, pinyin, meaning, audio)
-          VALUES (?, ?, ?, ?, ?, ?)
-        `).bind(
-          bindStr(v.lessonId || v.lesson_id, 'hsk2-01'),
-          bindNum(v.order || v.sort_order || v.order_num, i + 1),
-          bindStr(v.character),
-          bindStr(v.pinyin),
-          bindStr(v.meaning),
-          bindStr(v.audio || v.audio_url)
-        )
+        buildSchemaAwareStatement(db, 'vocabulary', vocabCols, {
+          lessonId,
+          lesson_id: lessonId,
+          order: ord,
+          sort_order: ord,
+          character: bindStr(v.character),
+          pinyin: bindStr(v.pinyin),
+          meaning: bindStr(v.meaning),
+          audio,
+          audio_url: audio
+        })
       );
     }
   }
@@ -2548,26 +2672,27 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
       const gid = bindStr(g.id).trim() || `game-${i + 1}`;
       if (incomingGameIds.has(gid)) continue;
       incomingGameIds.add(gid);
+      const ord = bindNum(g.order || g.sort_order || g.order_num, i + 1);
       stmts.push(
-        db.prepare(`
-          INSERT INTO games (id, "order", title, category, badge, description, embed_code, embed_url, width, height, active)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            "order"=excluded."order", title=excluded.title, category=excluded.category, badge=excluded.badge,
-            description=excluded.description, embed_code=excluded.embed_code, embed_url=excluded.embed_url,
-            width=excluded.width, height=excluded.height, active=excluded.active
-        `).bind(
-          gid,
-          bindNum(g.order || g.sort_order || g.order_num, i + 1),
-          bindStr(g.title, gid),
-          bindStr(g.category),
-          bindStr(g.badge),
-          bindStr(g.description),
-          bindStr(g.embed_code),
-          bindStr(g.embed_url),
-          bindNum(g.width, 800),
-          bindNum(g.height, 600),
-          bindStr(g.active, 'true')
+        buildSchemaAwareStatement(
+          db,
+          'games',
+          gamesCols,
+          {
+            id: gid,
+            order: ord,
+            sort_order: ord,
+            title: bindStr(g.title, gid),
+            category: bindStr(g.category),
+            badge: bindStr(g.badge),
+            description: bindStr(g.description),
+            embed_code: bindStr(g.embed_code),
+            embed_url: bindStr(g.embed_url),
+            width: bindNum(g.width, 800),
+            height: bindNum(g.height, 600),
+            active: bindStr(g.active, 'true')
+          },
+          'id'
         )
       );
     }
@@ -2588,18 +2713,19 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
     stmts.push(db.prepare(`DELETE FROM pronunciation`));
     for (let i = 0; i < normalizedPronList.length; i++) {
       const p = normalizedPronList[i];
+      const lessonId = bindStr(p.lessonId, 'hsk2-01');
+      const ord = bindNum(p.order, i + 1);
       stmts.push(
-        db.prepare(`
-          INSERT INTO pronunciation (lessonId, "order", chinese, pinyin, meaning, focus)
-          VALUES (?, ?, ?, ?, ?, ?)
-        `).bind(
-          bindStr(p.lessonId, 'hsk2-01'),
-          bindNum(p.order, i + 1),
-          bindStr(p.chinese),
-          bindStr(p.pinyin),
-          bindStr(p.meaning),
-          bindStr(p.focus)
-        )
+        buildSchemaAwareStatement(db, 'pronunciation', pronCols, {
+          lessonId,
+          lesson_id: lessonId,
+          order: ord,
+          sort_order: ord,
+          chinese: bindStr(p.chinese),
+          pinyin: bindStr(p.pinyin),
+          meaning: bindStr(p.meaning),
+          focus: bindStr(p.focus)
+        })
       );
     }
   }
@@ -2659,6 +2785,13 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
   await ensureD1Tables(db);
   assertSafeD1WorkbookSheets(sheets);
 
+  const [storiesLessonsCols, scenesCols, storiesVocabCols, storiesExCols] = await Promise.all([
+    getD1TableColsMeta(db, 'stories_lessons'),
+    getD1TableColsMeta(db, 'story_scenes'),
+    getD1TableColsMeta(db, 'stories_vocabulary'),
+    getD1TableColsMeta(db, 'stories_exercises')
+  ]);
+
   const stmts: D1PreparedStatement[] = [];
 
   if (Array.isArray(sheets.Lessons)) {
@@ -2667,24 +2800,31 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
       const id = String(l.id || l.lessonId || '').trim();
       if (!id || incomingStoryIds.has(id)) continue;
       incomingStoryIds.add(id);
+      const chineseTitle = String(l.chineseTitle || l.chinese_title || '');
+      const video = String(l.video || l.videoUrl || l.video_url || l.Video || l.VideoUrl || l.video_path || l.videoPath || l.VideoPath || '').trim();
+      const poster = String(l.poster || l.posterUrl || l.poster_url || l.Poster || l.PosterUrl || l.thumbnail_path || '').trim();
       stmts.push(
-        db.prepare(`
-          INSERT INTO stories_lessons (id, title, chineseTitle, pinyin, meaning, level, description, video, poster)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            title=excluded.title, chineseTitle=excluded.chineseTitle, pinyin=excluded.pinyin,
-            meaning=excluded.meaning, level=excluded.level, description=excluded.description,
-            video=excluded.video, poster=excluded.poster
-        `).bind(
-          id,
-          l.title || id,
-          l.chineseTitle || l.chinese_title || '',
-          l.pinyin || '',
-          l.meaning || '',
-          l.level || 'Beginner',
-          l.description || '',
-          String(l.video || l.videoUrl || l.video_url || l.Video || l.VideoUrl || l.video_path || l.videoPath || l.VideoPath || '').trim(),
-          String(l.poster || l.posterUrl || l.poster_url || l.Poster || l.PosterUrl || l.thumbnail_path || '').trim()
+        buildSchemaAwareStatement(
+          db,
+          'stories_lessons',
+          storiesLessonsCols,
+          {
+            id,
+            title: String(l.title || id),
+            chineseTitle,
+            chinese_title: chineseTitle,
+            pinyin: String(l.pinyin || ''),
+            meaning: String(l.meaning || ''),
+            level: String(l.level || 'Beginner'),
+            description: String(l.description || ''),
+            video,
+            videoUrl: video,
+            video_url: video,
+            poster,
+            posterUrl: poster,
+            poster_url: poster
+          },
+          'id'
         )
       );
     }
@@ -2700,19 +2840,20 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
     stmts.push(db.prepare(`DELETE FROM story_scenes`));
     for (let i = 0; i < sheets.Story.length; i++) {
       const s = sheets.Story[i];
+      const lessonId = String(s.lessonId || s.lesson_id || 'lesson-01');
+      const ord = Number(s.order || s.order_num || s.sort_order) || i + 1;
       stmts.push(
-        db.prepare(`
-          INSERT INTO story_scenes (lessonId, "order", chinese, pinyin, english, image, audio)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).bind(
-          s.lessonId || s.lesson_id || 'lesson-01',
-          Number(s.order || s.order_num) || i + 1,
-          s.chinese || '',
-          s.pinyin || '',
-          s.english || s.meaning || '',
-          s.image || '',
-          s.audio || ''
-        )
+        buildSchemaAwareStatement(db, 'story_scenes', scenesCols, {
+          lessonId,
+          lesson_id: lessonId,
+          order: ord,
+          sort_order: ord,
+          chinese: String(s.chinese || ''),
+          pinyin: String(s.pinyin || ''),
+          english: String(s.english || s.meaning || ''),
+          image: String(s.image || ''),
+          audio: String(s.audio || '')
+        })
       );
     }
   }
@@ -2721,18 +2862,21 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
     stmts.push(db.prepare(`DELETE FROM stories_vocabulary`));
     for (let i = 0; i < sheets.Vocabulary.length; i++) {
       const v = sheets.Vocabulary[i];
+      const lessonId = String(v.lessonId || v.lesson_id || 'lesson-01');
+      const ord = Number(v.order || v.order_num || v.sort_order) || i + 1;
+      const audio = String(v.audio || v.audio_url || v.audioUrl || '');
       stmts.push(
-        db.prepare(`
-          INSERT INTO stories_vocabulary (lessonId, "order", character, pinyin, meaning, audio)
-          VALUES (?, ?, ?, ?, ?, ?)
-        `).bind(
-          v.lessonId || v.lesson_id || 'lesson-01',
-          Number(v.order || v.order_num) || i + 1,
-          v.character || '',
-          v.pinyin || '',
-          v.meaning || '',
-          v.audio || ''
-        )
+        buildSchemaAwareStatement(db, 'stories_vocabulary', storiesVocabCols, {
+          lessonId,
+          lesson_id: lessonId,
+          order: ord,
+          sort_order: ord,
+          character: String(v.character || ''),
+          pinyin: String(v.pinyin || ''),
+          meaning: String(v.meaning || ''),
+          audio,
+          audio_url: audio
+        })
       );
     }
   }
@@ -2744,34 +2888,50 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
     stmts.push(db.prepare(`DELETE FROM stories_exercises`));
     for (let i = 0; i < normalizedStoryEx.length; i++) {
       const ex = normalizedStoryEx[i];
+      const lessonId = bindStr(ex.lessonId, 'lesson-01');
+      const ord = bindNum(ex.order, i + 1);
       stmts.push(
-        db.prepare(`
-          INSERT INTO stories_exercises (lessonId, "order", type, groupId, groupTitle, pinyin, question, videoUrl, audioUrl, audioText, optionA, optionB, optionC, optionD, optionE, optionAImage, optionBImage, optionCImage, optionDImage, optionEImage, answer, explanation)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).bind(
-          bindStr(ex.lessonId, 'lesson-01'),
-          bindNum(ex.order, i + 1),
-          bindStr(ex.type, 'multiple-choice'),
-          bindStr(ex.groupId),
-          bindStr(ex.groupTitle),
-          bindStr(ex.pinyin),
-          bindStr(ex.question),
-          bindStr(ex.videoUrl),
-          bindStr(ex.audioUrl),
-          bindStr(ex.audioText),
-          bindStr(ex.optionA),
-          bindStr(ex.optionB),
-          bindStr(ex.optionC),
-          bindStr(ex.optionD),
-          bindStr(ex.optionE),
-          bindStr(ex.optionAImage),
-          bindStr(ex.optionBImage),
-          bindStr(ex.optionCImage),
-          bindStr(ex.optionDImage),
-          bindStr(ex.optionEImage),
-          bindStr(ex.answer),
-          bindStr(ex.explanation)
-        )
+        buildSchemaAwareStatement(db, 'stories_exercises', storiesExCols, {
+          lessonId,
+          lesson_id: lessonId,
+          order: ord,
+          sort_order: ord,
+          type: bindStr(ex.type, 'multiple-choice'),
+          groupId: bindStr(ex.groupId),
+          group_id: bindStr(ex.groupId),
+          groupTitle: bindStr(ex.groupTitle),
+          group_title: bindStr(ex.groupTitle),
+          pinyin: bindStr(ex.pinyin),
+          question: bindStr(ex.question),
+          videoUrl: bindStr(ex.videoUrl),
+          video_url: bindStr(ex.videoUrl),
+          audioUrl: bindStr(ex.audioUrl),
+          audio_url: bindStr(ex.audioUrl),
+          audioText: bindStr(ex.audioText),
+          audio_text: bindStr(ex.audioText),
+          optionA: bindStr(ex.optionA),
+          option_a: bindStr(ex.optionA),
+          optionB: bindStr(ex.optionB),
+          option_b: bindStr(ex.optionB),
+          optionC: bindStr(ex.optionC),
+          option_c: bindStr(ex.optionC),
+          optionD: bindStr(ex.optionD),
+          option_d: bindStr(ex.optionD),
+          optionE: bindStr(ex.optionE),
+          option_e: bindStr(ex.optionE),
+          optionAImage: bindStr(ex.optionAImage),
+          option_a_image: bindStr(ex.optionAImage),
+          optionBImage: bindStr(ex.optionBImage),
+          option_b_image: bindStr(ex.optionBImage),
+          optionCImage: bindStr(ex.optionCImage),
+          option_c_image: bindStr(ex.optionCImage),
+          optionDImage: bindStr(ex.optionDImage),
+          option_d_image: bindStr(ex.optionDImage),
+          optionEImage: bindStr(ex.optionEImage),
+          option_e_image: bindStr(ex.optionEImage),
+          answer: bindStr(ex.answer),
+          explanation: bindStr(ex.explanation)
+        })
       );
     }
   }
