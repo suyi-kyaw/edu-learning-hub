@@ -4103,6 +4103,7 @@
           const imgKey = `option${letter}Image`;
           const imgVal = String(ex[imgKey] || '').trim();
           const resolvedImg = imgVal ? assetUrl(imgVal) : '';
+          const isGroupField = dataAttrName === 'data-ex-group-field';
           return `
             <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; padding:8px; display:flex; flex-direction:column; gap:6px;">
               <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
@@ -4125,8 +4126,13 @@
                     )}" />
                   <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
                     <span>Upload</span>
-                    <input type="file" accept="image/*" ${dataAttrName === 'data-ex-group-field' ? 'data-ex-group-upload' : 'data-ex-upload'}="${escapeHTML(attrPrefix)}:${imgKey}" hidden />
+                    <input type="file" accept="image/*" ${isGroupField ? 'data-ex-group-upload' : 'data-ex-upload'}="${escapeHTML(attrPrefix)}:${imgKey}" hidden />
                   </label>
+                  ${
+                    imgVal
+                      ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" ${isGroupField ? 'data-ex-group-clear-img' : 'data-ex-clear-img'}="${escapeHTML(attrPrefix)}:${imgKey}" title="Remove Option ${letter} image" style="white-space:nowrap; color:#b91c1c;">Clear</button>`
+                      : ''
+                  }
                 </div>
               `
                   : ''
@@ -4473,7 +4479,7 @@
                         isImageChoice ||
                         isSharedImage ||
                         isListeningImgChoice ||
-                        (!isListeningText && hasAnyOptionImg);
+                        hasAnyOptionImg;
                       const videoVal = String(ex.videoUrl || ex.video_url || ex.video || '').trim();
                       const audioVal = String(ex.audioUrl || '').trim();
                       const audioTextVal = String(
@@ -4491,12 +4497,26 @@
                         ? ''
                         : `
                           <div style="display:flex; flex-direction:column; gap:6px;">
+                            ${
+                              isListeningText && hasAnyOptionImg
+                                ? `
+                              <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:8px 10px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+                                <div style="font-size:0.76rem; color:#1e40af;">
+                                  <strong>Option Images Attached:</strong> Because pictures are attached below, this question displays as <strong>Listening • Picture Multiple Choice</strong> on the Lessons page. Edit/replace the images below or clear them to switch to text-only options.
+                                </div>
+                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-all-imgs="${globalIndex}" style="white-space:nowrap; color:#b91c1c;">Clear All Images (Text Only)</button>
+                              </div>
+                            `
+                                : ''
+                            }
                             <div style="font-size:0.75rem; font-weight:700; color:${isListeningSharedImg ? '#1e40af' : '#475569'};">
                               ${
                                 isListeningSharedImg
                                   ? 'Top Image Options (Upload up to 5 images: A, B, C, D, E — blank slots are hidden)'
                                   : isListeningImgChoice
                                   ? 'Picture Options Below (Upload up to 5 images: A, B, C, D, E — optional caption under each)'
+                                  : isListeningText && hasAnyOptionImg
+                                  ? 'Picture & Caption Options Below (Edit images or clear them for text-only choices)'
                                   : isListeningText
                                   ? 'Answer Options Below (Fill in up to 5 text choices: A, B, C, D, E — leave unused options blank)'
                                   : 'Answer Options (A–E)'
@@ -5175,6 +5195,60 @@
                 }
               });
             }
+          };
+        });
+
+        container.querySelectorAll('[data-ex-clear-img]').forEach((btn) => {
+          btn.onclick = () => {
+            const [gIdxStr, fieldKey] = btn.getAttribute('data-ex-clear-img').split(':');
+            const gIdx = Number(gIdxStr);
+            const row = state.editingExercisesList[gIdx];
+            if (!row || !fieldKey) return;
+            row[fieldKey] = '';
+            if (
+              isSharedBankExType(row.type) &&
+              row.groupId &&
+              fieldKey.endsWith('Image')
+            ) {
+              const gId = String(row.groupId).trim().toLowerCase();
+              const lId = String(row.lessonId || '').trim().toLowerCase();
+              state.editingExercisesList.forEach((sib, sIdx) => {
+                if (
+                  sIdx !== gIdx &&
+                  isSharedBankExType(sib.type) &&
+                  String(sib.lessonId || '').trim().toLowerCase() === lId &&
+                  String(sib.groupId || '').trim().toLowerCase() === gId
+                ) {
+                  sib[fieldKey] = '';
+                }
+              });
+            }
+            renderEditorBody();
+          };
+        });
+
+        container.querySelectorAll('[data-ex-group-clear-img]').forEach((btn) => {
+          btn.onclick = () => {
+            const [gKey, fieldKey] = btn.getAttribute('data-ex-group-clear-img').split(':');
+            const grp = groupLookup.get(gKey);
+            if (!grp || !fieldKey) return;
+            grp.members.forEach((m) => {
+              m.ex[fieldKey] = '';
+            });
+            renderEditorBody();
+          };
+        });
+
+        container.querySelectorAll('[data-ex-clear-all-imgs]').forEach((btn) => {
+          btn.onclick = () => {
+            const gIdx = Number(btn.getAttribute('data-ex-clear-all-imgs'));
+            const row = state.editingExercisesList[gIdx];
+            if (!row) return;
+            ['A', 'B', 'C', 'D', 'E'].forEach((L) => {
+              row[`option${L}Image`] = '';
+            });
+            renderEditorBody();
+            toast('Cleared all option images on this question. Click Save All Exercises to keep.');
           };
         });
 
