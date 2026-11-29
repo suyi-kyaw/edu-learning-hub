@@ -1,45 +1,127 @@
 {
-  "sheetNames": [
-    "Lessons",
-    "Exercises",
-    "Writing",
-    "Vocabulary",
-    "Games",
-    "Pronunciation"
-  ],
-  "updatedAt": "2026-11-29T02:29:25.724Z",
+  "domain": "lessons",
+  "updatedAt": "2026-11-29T09:57:34.851Z",
   "sheets": {
     "Lessons": [
       {
         "id": "hsk2-01",
         "course": "HSK 2",
         "category": "HSK 2",
-        "categoryKey": "hsk2",
+        "categoryKey": "",
         "categoryNum": "Course 1",
         "title": "She treated us to Peking Duck",
-        "chineseTitle": "她请我们吃了北京烤鸭",
+        "chineseTitle": "",
         "pinyin": "Tā qǐng wǒmen chī le Běijīng kǎoyā",
         "meaning": "She treated us to Peking Duck",
         "level": "HSK 2",
         "description": "Practice HSK 2 expressions with 请 (to treat someone), completed-action 了 (le), and talking about Chinese dishes featuring Peking Duck (北京烤鸭).",
-        "videoUrl": "assets/video/lesson-02.mp4",
-        "posterUrl": "assets/images/story-02.jpg",
-        "fullAudio": "assets/audio/lesson-02-full.mp3",
+        "videoUrl": "",
+        "posterUrl": "",
+        "fullAudio": "",
         "keywords": "HSK 2, 北京烤鸭, Peking Duck, 请, 吃了",
         "accessType": "paid",
         "price": 75000,
         "practicePrice": 0
       }
     ],
+    "Vocabulary": [
+      {
+        "lessonId": "",
+        "order": 1,
+        "character": "请",
+        "pinyin": "qǐng",
+        "meaning": "to treat / invite someone",
+        "audio": "assets/audio/tian-haochi.mp3"
+      },
+      {
+        "lessonId": "",
+        "order": 1,
+        "character": "我们",
+        "pinyin": "wǒmen",
+        "meaning": "we / us",
+        "audio": "assets/audio/tian-haochi.mp3"
+      },
+      {
+        "lessonId": "",
+        "order": 1,
+        "character": "吃",
+        "pinyin": "chī",
+        "meaning": "to eat",
+        "audio": "assets/audio/tian-haochi.mp3"
+      },
+      {
+        "lessonId": "",
+        "order": 1,
+        "character": "了",
+        "pinyin": "le",
+        "meaning": "completed action marker",
+        "audio": "assets/audio/tian-haochi.mp3"
+      },
+      {
+        "lessonId": "",
+        "order": 1,
+        "character": "北京烤鸭",
+        "pinyin": "Běijīng kǎoyā",
+        "meaning": "Peking Duck",
+        "audio": "assets/audio/shichang.mp3"
+      },
+      {
+        "lessonId": "",
+        "order": 1,
+        "character": "买单",
+        "pinyin": "mǎidān",
+        "meaning": "pay the bill",
+        "audio": "assets/audio/dianyingyuan.mp3"
+      }
+    ],
+    "Writing": [
+      {
+        "lessonId": "",
+        "order": 1,
+        "character": "请",
+        "pinyin": "qǐng",
+        "meaning": "to treat / invite / please",
+        "strokeCount": 6,
+        "radical": "讠 (Speech)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "",
+        "order": 1,
+        "character": "鸭",
+        "pinyin": "yā",
+        "meaning": "duck",
+        "strokeCount": 6,
+        "radical": "鸟 (Bird)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "",
+        "order": 1,
+        "character": "吃",
+        "pinyin": "chī",
+        "meaning": "to eat",
+        "strokeCount": 6,
+        "radical": "口 (Mouth)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      }
+    ],
     "Exercises": [
       {
-        "lessonId": "hsk2-01",
+        "lessonId": "",
         "order": 1,
         "type": "multiple-choice",
         "groupId": "",
         "groupTitle": "",
         "pinyin": "",
         "question": "What does '她请我们吃了北京烤鸭' (Tā qǐng wǒmen chī le Běijīng kǎoyā) mean?",
+        "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
         "optionA": "",
@@ -56,13 +138,14 @@
         "explanation": "请 (qǐng) means to treat or invite, 吃了 (chī le) means ate, and 北京烤鸭 (Běijīng kǎoyā) is Peking Duck."
       },
       {
-        "lessonId": "hsk2-01",
+        "lessonId": "",
         "order": 1,
         "type": "multiple-choice",
         "groupId": "",
         "groupTitle": "",
         "pinyin": "",
         "question": "In the sentence '她请我们吃了北京烤鸭', what does the character 请 (qǐng) express?",
+        "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
         "optionA": "",
@@ -79,36 +162,38 @@
         "explanation": "请 + someone + verb (e.g. 请我们吃饭) means to treat someone to food or drink."
       },
       {
-        "lessonId": "hsk2-01",
+        "lessonId": "",
         "order": 1,
         "type": "image-choice",
         "groupId": "",
         "groupTitle": "",
         "pinyin": "",
         "question": "昨天晚上她请我们吃了香喷喷的北京烤鸭。(Last night she treated us to delicious Peking Duck.) Choose the matching picture.",
-        "audioUrl": "assets/audio/tian-haochi.mp3",
+        "videoUrl": "",
+        "audioUrl": "",
         "audioText": "",
         "optionA": "",
         "optionB": "",
         "optionC": "",
         "optionD": "",
         "optionE": "",
-        "optionAImage": "assets/images/exercises/roast-duck.svg",
-        "optionBImage": "assets/images/exercises/iced-tea-cup.svg",
-        "optionCImage": "assets/images/exercises/menu-book.svg",
+        "optionAImage": "",
+        "optionBImage": "",
+        "optionCImage": "",
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
         "explanation": "北京烤鸭 (Běijīng kǎoyā) matches the roasted Peking Duck platter in picture A."
       },
       {
-        "lessonId": "hsk2-01",
+        "lessonId": "",
         "order": 1,
         "type": "shared-image-match",
-        "groupId": "hsk2-duck-pic",
-        "groupTitle": "Part II: Match Picture A, B, C, or D to each HSK 2 dining sentence.",
+        "groupId": "",
+        "groupTitle": "",
         "pinyin": "Běijīng kǎoyā yòu xiāng yòu cuì, wǒmen dōu hěn xǐhuan chī.",
         "question": "北京烤鸭又香又脆，大家都非常喜欢吃。",
+        "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
         "optionA": "",
@@ -116,22 +201,23 @@
         "optionC": "",
         "optionD": "",
         "optionE": "",
-        "optionAImage": "assets/images/exercises/roast-duck.svg",
-        "optionBImage": "assets/images/exercises/noodles-bowl.svg",
-        "optionCImage": "assets/images/exercises/menu-book.svg",
-        "optionDImage": "assets/images/exercises/bill-receipt.svg",
+        "optionAImage": "",
+        "optionBImage": "",
+        "optionCImage": "",
+        "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
         "explanation": "北京烤鸭 (Běijīng kǎoyā) refers to roasted Peking Duck (A)."
       },
       {
-        "lessonId": "hsk2-01",
+        "lessonId": "",
         "order": 1,
         "type": "shared-image-match",
-        "groupId": "hsk2-duck-pic",
-        "groupTitle": "Part II: Match Picture A, B, C, or D to each HSK 2 dining sentence.",
+        "groupId": "",
+        "groupTitle": "",
         "pinyin": "Chī wán kǎoyā yǐhòu, tā qù mǎidān le.",
         "question": "吃完烤鸭以后，她走去服务台买单了。",
+        "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
         "optionA": "",
@@ -139,22 +225,23 @@
         "optionC": "",
         "optionD": "",
         "optionE": "",
-        "optionAImage": "assets/images/exercises/roast-duck.svg",
-        "optionBImage": "assets/images/exercises/noodles-bowl.svg",
-        "optionCImage": "assets/images/exercises/menu-book.svg",
-        "optionDImage": "assets/images/exercises/bill-receipt.svg",
+        "optionAImage": "",
+        "optionBImage": "",
+        "optionCImage": "",
+        "optionDImage": "",
         "optionEImage": "",
         "answer": "D",
         "explanation": "买单 (mǎidān) means to pay the check/bill (D)."
       },
       {
-        "lessonId": "hsk2-01",
+        "lessonId": "",
         "order": 1,
         "type": "shared-text-match",
-        "groupId": "hsk2-duck-bank",
-        "groupTitle": "Sentence & Word Bank: Pick the best word (A–E) for each blank.",
+        "groupId": "",
+        "groupTitle": "",
         "pinyin": "Jīntiān shì tā de shēngrì, tā (   ) wǒmen chī wǎnfàn.",
         "question": "今天是她的生日，她 (   ) 我们去餐厅吃晚饭。",
+        "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
         "optionA": "",
@@ -171,13 +258,14 @@
         "explanation": "她请我们去餐厅吃晚饭 means \"She treated us to dinner at a restaurant.\""
       },
       {
-        "lessonId": "hsk2-01",
+        "lessonId": "",
         "order": 1,
         "type": "shared-text-match",
-        "groupId": "hsk2-duck-bank",
-        "groupTitle": "Sentence & Word Bank: Pick the best word (A–E) for each blank.",
+        "groupId": "",
+        "groupTitle": "",
         "pinyin": "Zhuō shàng de Běijīng (   ) zhēn hǎochī!",
         "question": "桌上的北京 (   ) 又香又好吃！",
+        "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
         "optionA": "",
@@ -194,13 +282,14 @@
         "explanation": "北京烤鸭 (Běijīng kǎoyā) means Peking Duck (C)."
       },
       {
-        "lessonId": "hsk2-01",
+        "lessonId": "",
         "order": 1,
         "type": "fill-blank",
         "groupId": "",
         "groupTitle": "",
         "pinyin": "qǐng",
         "question": "昨天晚上她 (   ) 我们吃了北京烤鸭。",
+        "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
         "optionA": "",
@@ -217,13 +306,14 @@
         "explanation": "请 (qǐng) means to treat or invite someone to eat."
       },
       {
-        "lessonId": "hsk2-01",
+        "lessonId": "",
         "order": 1,
         "type": "fill-blank",
         "groupId": "",
         "groupTitle": "",
         "pinyin": "chī",
         "question": "周末我们一起去北京餐厅 (   ) 烤鸭。",
+        "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
         "optionA": "",
@@ -238,94 +328,6 @@
         "optionEImage": "",
         "answer": "吃",
         "explanation": "吃 (chī) means to eat."
-      }
-    ],
-    "Writing": [
-      {
-        "lessonId": "hsk2-01",
-        "order": 1,
-        "character": "请",
-        "pinyin": "qǐng",
-        "meaning": "to treat / invite / please",
-        "strokeCount": 6,
-        "radical": "讠 (Speech)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": "1. Dot (丶), 2. Horizontal-turn-lift (㇊), 3. Horizontal (一), 4. Horizontal (一), 5. Vertical (丨), 6. Horizontal (一), 7. Vertical (丨), 8. Horizontal-turn-hook (𠃌), 9. Horizontal (一), 10. Horizontal (一)"
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 1,
-        "character": "鸭",
-        "pinyin": "yā",
-        "meaning": "duck",
-        "strokeCount": 6,
-        "radical": "鸟 (Bird)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": "1. Vertical (丨), 2. Horizontal-turn (𠃍), 3. Horizontal (一), 4. Horizontal (一), 5. Vertical (丨), 6. Slant (丿), 7. Horizontal-turn-hook (𠃌), 8. Dot (丶), 9. Vertical-turn-hook (㇉), 10. Horizontal (一)"
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 1,
-        "character": "吃",
-        "pinyin": "chī",
-        "meaning": "to eat",
-        "strokeCount": 6,
-        "radical": "口 (Mouth)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": "1. Vertical (丨), 2. Horizontal-turn (𠃍), 3. Horizontal (一), 4. Top slant (丿), 5. Horizontal (一), 6. Curved hook (乙)"
-      }
-    ],
-    "Vocabulary": [
-      {
-        "lessonId": "hsk2-01",
-        "order": 1,
-        "character": "请",
-        "pinyin": "qǐng",
-        "meaning": "to treat / invite someone",
-        "audio": "assets/audio/tian-haochi.mp3"
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 1,
-        "character": "我们",
-        "pinyin": "wǒmen",
-        "meaning": "we / us",
-        "audio": "assets/audio/tian-haochi.mp3"
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 1,
-        "character": "吃",
-        "pinyin": "chī",
-        "meaning": "to eat",
-        "audio": "assets/audio/tian-haochi.mp3"
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 1,
-        "character": "了",
-        "pinyin": "le",
-        "meaning": "completed action marker",
-        "audio": "assets/audio/tian-haochi.mp3"
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 1,
-        "character": "北京烤鸭",
-        "pinyin": "Běijīng kǎoyā",
-        "meaning": "Peking Duck",
-        "audio": "assets/audio/shichang.mp3"
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 1,
-        "character": "买单",
-        "pinyin": "mǎidān",
-        "meaning": "pay the bill",
-        "audio": "assets/audio/dianyingyuan.mp3"
       }
     ],
     "Games": [
