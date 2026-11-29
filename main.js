@@ -3254,9 +3254,26 @@ async function initHomepageHydration() {
         : null) || cachedHomeSiteConfig;
 
     if (!activeCfg) {
+      let staticMs = 0;
       try {
         const res = await fetch("data/site-config.json?t=" + Date.now(), { cache: "no-store" });
-        if (res.ok) activeCfg = await res.json();
+        if (res.ok) {
+          activeCfg = await res.json();
+          staticMs = Date.parse(String(activeCfg?.updatedAt || "")) || 0;
+        }
+      } catch (_) {}
+      try {
+        const apiPath = "/api/site-config?t=" + Date.now();
+        const url = window.LinguaBackend ? window.LinguaBackend.apiUrl(apiPath) : apiPath;
+        const r = await fetch(url, { cache: "no-store" });
+        if (r.ok) {
+          const j = await r.json();
+          const remoteCfg = j && j.config ? j.config : null;
+          const remoteMs = Date.parse(String(remoteCfg?.updatedAt || j?.updatedAt || "")) || 0;
+          if (remoteCfg && (!activeCfg || remoteMs > staticMs || (remoteMs > 0 && staticMs === 0))) {
+            activeCfg = remoteCfg;
+          }
+        }
       } catch (_) {}
     }
 

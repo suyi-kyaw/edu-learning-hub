@@ -3047,16 +3047,25 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
       `${ghPublicBase}/data/site-config.json?t=${ts}`,
       `${ghRawBase}/data/site-config.json?t=${ts}`
     ];
+    let bestCfg: Partial<SiteConfig> | null = null;
+    let bestMs = 0;
     for (const u of urls) {
       try {
         const r = await fetch(u, { cache: 'no-store' });
         if (r && r.ok) {
           const parsed = (await r.json().catch(() => null)) as Partial<SiteConfig> | null;
-          if (parsed && typeof parsed === 'object') return parsed;
+          if (parsed && typeof parsed === 'object') {
+            const parsedMs = parseIsoTimestamp(parsed.updatedAt);
+            if (!bestCfg || parsedMs > bestMs) {
+              bestCfg = parsed;
+              bestMs = parsedMs;
+            }
+            if (parsedMs > 0 && u.includes('raw.githubusercontent.com')) break;
+          }
         }
       } catch (_) {}
     }
-    return {};
+    return bestCfg || {};
   };
 
   const [staticCfgLoaded, , fsCfgRes] = await Promise.all([

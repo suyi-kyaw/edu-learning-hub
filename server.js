@@ -1191,11 +1191,12 @@ function parseWorkbookFile(excelPath, missingMessage) {
   if (!fs.existsSync(excelPath)) {
     throw new Error(missingMessage);
   }
-  const stat = fs.statSync(excelPath);
   const fileBuffer = fs.readFileSync(excelPath);
   const workbook = XLSX.read(fileBuffer, { type: 'buffer' });
   const sheets = {};
-  let updatedAt = stat && stat.mtime ? stat.mtime.toISOString() : '';
+  // Never fall back to filesystem mtime — container clones and restarts reset mtime,
+  // which would fabricate a fake newer timestamp on stale workspace Excel workbooks.
+  let updatedAt = '';
   for (const sheetName of workbook.SheetNames) {
     const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: '' });
     if (String(sheetName).toLowerCase() === '_meta') {
@@ -1304,10 +1305,28 @@ function writeUpdatedWorkbook(excelPath, updatedSheetsMap, orderedSheetHints = [
   return { sheetNames: finalSheetNames.filter((n) => String(n).toLowerCase() !== '_meta'), updatedAt: nowIso, sheets: mergedSheets };
 }
 
+function writeJsonMirrorIfChanged(jsonFilePath, data) {
+  let existingRaw = '';
+  let existingParsed = null;
+  if (fs.existsSync(jsonFilePath)) {
+    try {
+      existingRaw = fs.readFileSync(jsonFilePath, 'utf8');
+      existingParsed = JSON.parse(existingRaw);
+    } catch (_) {}
+  }
+  const nextData = {
+    ...data,
+    updatedAt: String(data?.updatedAt || existingParsed?.updatedAt || '')
+  };
+  const serialized = JSON.stringify(nextData, null, 2);
+  if (serialized === existingRaw) return;
+  fs.writeFileSync(jsonFilePath, serialized, 'utf8');
+}
+
 function syncLessonsJson() {
   try {
     const data = parseLessonsWorkbook();
-    fs.writeFileSync(path.join(__dirname, 'data', 'lessons.json'), JSON.stringify(data, null, 2), 'utf8');
+    writeJsonMirrorIfChanged(path.join(__dirname, 'data', 'lessons.json'), data);
   } catch (err) {
     console.error('Failed to sync lessons.json:', err.message);
   }
@@ -1316,7 +1335,7 @@ function syncLessonsJson() {
 function syncStoriesJson() {
   try {
     const data = parseStoriesWorkbook();
-    fs.writeFileSync(path.join(__dirname, 'data', 'stories.json'), JSON.stringify(data, null, 2), 'utf8');
+    writeJsonMirrorIfChanged(path.join(__dirname, 'data', 'stories.json'), data);
   } catch (err) {
     console.error('Failed to sync stories.json:', err.message);
   }
@@ -1325,7 +1344,7 @@ function syncStoriesJson() {
 function syncReelsStoriesJson() {
   try {
     const data = parseReelsStoriesWorkbook();
-    fs.writeFileSync(path.join(__dirname, 'data', 'reels_stories.json'), JSON.stringify(data, null, 2), 'utf8');
+    writeJsonMirrorIfChanged(path.join(__dirname, 'data', 'reels_stories.json'), data);
   } catch (err) {
     console.error('Failed to sync reels_stories.json:', err.message);
   }

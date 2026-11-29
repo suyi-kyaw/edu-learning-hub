@@ -5,6 +5,7 @@
     "Vocabulary",
     "Exercises"
   ],
+  "updatedAt": "2026-11-29T05:46:48.985Z",
   "sheets": {
     "Lessons": [
       {
@@ -12,70 +13,33 @@
         "title": "Xiaoming's Day",
         "chineseTitle": "小明的一天",
         "pinyin": "Xiǎomíng de yì tiān",
-        "meaning": "Xiaoming's Day",
         "level": "Beginner",
+        "course": "",
         "description": "Learn Chinese through a simple story about Xiaoming's daily routine.",
-        "video": "assets/video/story-01.mp4",
-        "poster": "assets/images/story-poster.jpg"
+        "video": "/api/media/story-01-mx1f0puh-re52/story-01.mp4",
+        "poster": "assets/images/story-poster.jpg",
+        "fullAudio": "",
+        "accessType": "",
+        "price": "",
+        "practicePrice": ""
       },
       {
         "id": "lesson-02",
         "title": "Xiaoming Buys Fruit",
         "chineseTitle": "小明买水果",
         "pinyin": "Xiǎomíng mǎi shuǐguǒ",
-        "meaning": "Xiaoming Buys Fruit",
         "level": "Beginner",
+        "course": "",
         "description": "Follow Xiaoming to the lively fruit market as he buys fresh sweet apples.",
         "video": "assets/video/story-02.mp4",
-        "poster": "assets/images/story2-poster.svg"
+        "poster": "assets/images/story2-poster.svg",
+        "fullAudio": "",
+        "accessType": "",
+        "price": "",
+        "practicePrice": ""
       }
     ],
     "Story": [
-      {
-        "lessonId": "lesson-01",
-        "order": 1,
-        "chinese": "早上好！",
-        "pinyin": "Zǎoshang hǎo!",
-        "english": "Good morning!",
-        "image": "assets/images/story-01.jpg",
-        "audio": "assets/audio/story-01.mp3"
-      },
-      {
-        "lessonId": "lesson-01",
-        "order": 2,
-        "chinese": "小明起床了。",
-        "pinyin": "Xiǎomíng qǐchuáng le.",
-        "english": "Xiaoming gets up.",
-        "image": "assets/images/story-02.jpg",
-        "audio": "assets/audio/story-02.mp3"
-      },
-      {
-        "lessonId": "lesson-01",
-        "order": 3,
-        "chinese": "他吃早饭。",
-        "pinyin": "Tā chī zǎofàn.",
-        "english": "He eats breakfast.",
-        "image": "assets/images/story-03.jpg",
-        "audio": "assets/audio/story-03.mp3"
-      },
-      {
-        "lessonId": "lesson-01",
-        "order": 4,
-        "chinese": "然后，他去学校。",
-        "pinyin": "Ránhòu, tā qù xuéxiào.",
-        "english": "Then, he goes to school.",
-        "image": "assets/images/story-04.jpg",
-        "audio": "assets/audio/story-04.mp3"
-      },
-      {
-        "lessonId": "lesson-01",
-        "order": 5,
-        "chinese": "他很开心。",
-        "pinyin": "Tā hěn kāixīn.",
-        "english": "He is very happy.",
-        "image": "assets/images/story-05.jpg",
-        "audio": "assets/audio/story-05.mp3"
-      },
       {
         "lessonId": "lesson-02",
         "order": 1,
@@ -84,6 +48,15 @@
         "english": "The weather is really nice today!",
         "image": "assets/images/story2-01.svg",
         "audio": "assets/audio/story2-01.mp3"
+      },
+      {
+        "lessonId": "lesson-01",
+        "order": 1,
+        "chinese": "早上好！",
+        "pinyin": "Zǎoshang hǎo!",
+        "english": "Good morning!",
+        "image": "assets/images/story-01.jpg",
+        "audio": "assets/audio/story-01.mp3"
       },
       {
         "lessonId": "lesson-02",
@@ -95,6 +68,15 @@
         "audio": "assets/audio/story2-02.mp3"
       },
       {
+        "lessonId": "lesson-01",
+        "order": 2,
+        "chinese": "小明起床了。",
+        "pinyin": "Xiǎomíng qǐchuáng le.",
+        "english": "Xiaoming gets up.",
+        "image": "assets/images/story-02.jpg",
+        "audio": "assets/audio/story-02.mp3"
+      },
+      {
         "lessonId": "lesson-02",
         "order": 3,
         "chinese": "市场里有很多新鲜的红苹果。",
@@ -102,6 +84,15 @@
         "english": "There are many fresh red apples in the market.",
         "image": "assets/images/story2-03.svg",
         "audio": "assets/audio/story2-03.mp3"
+      },
+      {
+        "lessonId": "lesson-01",
+        "order": 3,
+        "chinese": "他吃早饭。",
+        "pinyin": "Tā chī zǎofàn.",
+        "english": "He eats breakfast.",
+        "image": "assets/images/story-03.jpg",
+        "audio": "assets/audio/story-03.mp3"
       },
       {
         "lessonId": "lesson-02",
@@ -113,6 +104,15 @@
         "audio": "assets/audio/story2-04.mp3"
       },
       {
+        "lessonId": "lesson-01",
+        "order": 4,
+        "chinese": "然后，他去学校。",
+        "pinyin": "Ránhòu, tā qù xuéxiào.",
+        "english": "Then, he goes to school.",
+        "image": "assets/images/story-04.jpg",
+        "audio": "assets/audio/story-04.mp3"
+      },
+      {
         "lessonId": "lesson-02",
         "order": 5,
         "chinese": "苹果又甜又好吃，他真开心！",
@@ -120,41 +120,18 @@
         "english": "The apples are sweet and delicious, he is really happy!",
         "image": "assets/images/story2-05.svg",
         "audio": "assets/audio/story2-05.mp3"
+      },
+      {
+        "lessonId": "lesson-01",
+        "order": 5,
+        "chinese": "他很开心。",
+        "pinyin": "Tā hěn kāixīn.",
+        "english": "He is very happy.",
+        "image": "assets/images/story-05.jpg",
+        "audio": "assets/audio/story-05.mp3"
       }
     ],
     "Vocabulary": [
-      {
-        "lessonId": "lesson-01",
-        "order": 1,
-        "character": "早上",
-        "pinyin": "zǎoshang",
-        "meaning": "morning",
-        "audio": "assets/audio/zaoshang.mp3"
-      },
-      {
-        "lessonId": "lesson-01",
-        "order": 2,
-        "character": "起床",
-        "pinyin": "qǐchuáng",
-        "meaning": "get up",
-        "audio": "assets/audio/qichuang.mp3"
-      },
-      {
-        "lessonId": "lesson-01",
-        "order": 3,
-        "character": "学校",
-        "pinyin": "xuéxiào",
-        "meaning": "school",
-        "audio": "assets/audio/xuexiao.mp3"
-      },
-      {
-        "lessonId": "lesson-01",
-        "order": 4,
-        "character": "开心",
-        "pinyin": "kāixīn",
-        "meaning": "happy",
-        "audio": "assets/audio/kaixin.mp3"
-      },
       {
         "lessonId": "lesson-02",
         "order": 1,
@@ -162,6 +139,14 @@
         "pinyin": "shuǐguǒ",
         "meaning": "fruit",
         "audio": "assets/audio/shuiguo.mp3"
+      },
+      {
+        "lessonId": "lesson-01",
+        "order": 1,
+        "character": "早上",
+        "pinyin": "zǎoshang",
+        "meaning": "morning",
+        "audio": "assets/audio/zaoshang.mp3"
       },
       {
         "lessonId": "lesson-02",
@@ -172,6 +157,14 @@
         "audio": "assets/audio/shichang.mp3"
       },
       {
+        "lessonId": "lesson-01",
+        "order": 2,
+        "character": "起床",
+        "pinyin": "qǐchuáng",
+        "meaning": "get up",
+        "audio": "assets/audio/qichuang.mp3"
+      },
+      {
         "lessonId": "lesson-02",
         "order": 3,
         "character": "苹果",
@@ -180,12 +173,28 @@
         "audio": "assets/audio/pingguo.mp3"
       },
       {
+        "lessonId": "lesson-01",
+        "order": 3,
+        "character": "学校",
+        "pinyin": "xuéxiào",
+        "meaning": "school",
+        "audio": "assets/audio/xuexiao.mp3"
+      },
+      {
         "lessonId": "lesson-02",
         "order": 4,
         "character": "新鲜",
         "pinyin": "xīnxiān",
         "meaning": "fresh",
         "audio": "assets/audio/xinxian.mp3"
+      },
+      {
+        "lessonId": "lesson-01",
+        "order": 4,
+        "character": "开心",
+        "pinyin": "kāixīn",
+        "meaning": "happy",
+        "audio": "assets/audio/kaixin.mp3"
       }
     ],
     "Exercises": [
@@ -193,41 +202,93 @@
         "lessonId": "lesson-01",
         "order": 1,
         "type": "multiple-choice",
+        "groupId": "",
+        "groupTitle": "",
+        "pinyin": "",
         "question": "Where does Xiaoming go?",
+        "audioUrl": "",
+        "audioText": "",
         "optionA": "家 — Home",
         "optionB": "学校 — School",
         "optionC": "商店 — Shop",
-        "answer": "学校 — School"
+        "optionD": "",
+        "optionE": "",
+        "optionAImage": "",
+        "optionBImage": "",
+        "optionCImage": "",
+        "optionDImage": "",
+        "optionEImage": "",
+        "answer": "学校 — School",
+        "explanation": ""
       },
       {
         "lessonId": "lesson-02",
         "order": 1,
         "type": "multiple-choice",
+        "groupId": "",
+        "groupTitle": "",
+        "pinyin": "",
         "question": "Where does Xiaoming go today?",
+        "audioUrl": "",
+        "audioText": "",
         "optionA": "水果市场 — Fruit market",
         "optionB": "学校 — School",
         "optionC": "电影院 — Cinema",
-        "answer": "水果市场 — Fruit market"
+        "optionD": "",
+        "optionE": "",
+        "optionAImage": "",
+        "optionBImage": "",
+        "optionCImage": "",
+        "optionDImage": "",
+        "optionEImage": "",
+        "answer": "水果市场 — Fruit market",
+        "explanation": ""
       },
       {
         "lessonId": "lesson-02",
         "order": 2,
         "type": "multiple-choice",
+        "groupId": "",
+        "groupTitle": "",
+        "pinyin": "",
         "question": "What fruit did Xiaoming buy?",
+        "audioUrl": "",
+        "audioText": "",
         "optionA": "苹果 — Apples",
         "optionB": "香蕉 — Bananas",
         "optionC": "西瓜 — Watermelon",
-        "answer": "苹果 — Apples"
+        "optionD": "",
+        "optionE": "",
+        "optionAImage": "",
+        "optionBImage": "",
+        "optionCImage": "",
+        "optionDImage": "",
+        "optionEImage": "",
+        "answer": "苹果 — Apples",
+        "explanation": ""
       },
       {
         "lessonId": "lesson-02",
         "order": 3,
         "type": "multiple-choice",
+        "groupId": "",
+        "groupTitle": "",
+        "pinyin": "",
         "question": "How do the apples taste?",
+        "audioUrl": "",
+        "audioText": "",
         "optionA": "又甜又好吃 — Sweet and delicious",
         "optionB": "很酸 — Very sour",
         "optionC": "不新鲜 — Not fresh",
-        "answer": "又甜又好吃 — Sweet and delicious"
+        "optionD": "",
+        "optionE": "",
+        "optionAImage": "",
+        "optionBImage": "",
+        "optionCImage": "",
+        "optionDImage": "",
+        "optionEImage": "",
+        "answer": "又甜又好吃 — Sweet and delicious",
+        "explanation": ""
       }
     ]
   }

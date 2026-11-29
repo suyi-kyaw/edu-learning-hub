@@ -1111,6 +1111,25 @@ async function getDomainUpdatedAtD1(db: D1Database, domain: 'lessons' | 'stories
       );
       if (wbRow?.updated_at) return String(wbRow.updated_at);
     }
+    const migrationKey =
+      domain === 'lessons'
+        ? 'migration_lessons_initialized_v1'
+        : domain === 'stories'
+        ? 'migration_stories_assets_v2'
+        : 'migration_reels_assets_v2';
+    const migRow = await one<{ updated_at: string }>(
+      db,
+      `SELECT updated_at FROM d1_meta WHERE key = ?`,
+      migrationKey
+    );
+    if (migRow?.updated_at) return String(migRow.updated_at);
+    if (domain === 'lessons') {
+      const catRow = await one<{ ts: string }>(
+        db,
+        `SELECT MAX(updatedAt) AS ts FROM lesson_catalog WHERE updatedAt != ''`
+      );
+      if (catRow?.ts) return String(catRow.ts);
+    }
   } catch (_) {}
   return '';
 }
@@ -4047,12 +4066,16 @@ function formatPortablePasswordHashWorker(row: any): string {
   return rawHash;
 }
 
-async function buildUsersWorkbookXlsxWorker(env: Env): Promise<{
+async function buildUsersWorkbookXlsxWorker(
+  env: Env,
+  updatedAtIso?: string
+): Promise<{
   bytes: Uint8Array;
   userCount: number;
   requestCount: number;
   progressCount: number;
   catalogCount: number;
+  updatedAt: string;
 }> {
   const [userRows, reqRowsRaw, progRowsRaw, catRowsRaw, mediaRowsRaw, siteCfgRow] = await Promise.all([
     allStrict<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`),
@@ -4226,6 +4249,18 @@ async function buildUsersWorkbookXlsxWorker(env: Env): Promise<{
     XLSX.utils.book_append_sheet(wb, ws, spec.name);
   }
 
+  const stamp = updatedAtIso || new Date().toISOString();
+  const metaWs = XLSX.utils.json_to_sheet(
+    [
+      { key: 'domain', value: 'users' },
+      { key: 'fileName', value: 'users.xlsx' },
+      { key: 'rowCount', value: userSheetRows.length },
+      { key: 'updatedAt', value: stamp }
+    ],
+    { header: ['key', 'value'] }
+  );
+  XLSX.utils.book_append_sheet(wb, metaWs, '_Meta');
+
   const written = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer | Uint8Array;
   const bytes = written instanceof Uint8Array ? written : new Uint8Array(written);
   return {
@@ -4233,7 +4268,8 @@ async function buildUsersWorkbookXlsxWorker(env: Env): Promise<{
     userCount: userSheetRows.length,
     requestCount: reqSheetRows.length,
     progressCount: progSheetRows.length,
-    catalogCount: catSheetRows.length
+    catalogCount: catSheetRows.length,
+    updatedAt: stamp
   };
 }
 
@@ -4249,9 +4285,9 @@ async function rebuildAndPersistUsersWorkbookD1(
   updatedAt: string;
   githubSync?: GitHubCommitResult;
 }> {
-  const built = await buildUsersWorkbookXlsxWorker(env);
-  const b64 = uint8ToBase64(built.bytes);
   const nowIso = new Date().toISOString();
+  const built = await buildUsersWorkbookXlsxWorker(env, nowIso);
+  const b64 = uint8ToBase64(built.bytes);
 
   await withD1TableRepair(env.DB, async () => {
     await env.DB.prepare(`
@@ -4310,6 +4346,253 @@ async function rebuildAndPersistUsersWorkbookD1(
   }
 
   return { ...built, updatedAt: nowIso, githubSync };
+}
+
+async function handleAdminSyncStatus(env: Env): Promise<Response> {
+  if (!env.DB) {
+    return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
+  }
+  await ensureD1Tables(env.DB);
+  const ghCfg = getGitHubConfig(env);
+  const [
+    storiesUpdatedAt,
+    reelsUpdatedAt,
+    lessonsUpdatedAt,
+    storiesCountRow,
+    reelsCountRow,
+    lessonsCountRow,
+    usersCountRow,
+    usersWbRow,
+    siteCfgRow
+  ] = await Promise.all([
+    getDomainUpdatedAtD1(env.DB, 'stories'),
+    getDomainUpdatedAtD1(env.DB, 'reels'),
+    getDomainUpdatedAtD1(env.DB, 'lessons'),
+    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM stories_lessons`),
+    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM reels_videos`),
+    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM lessons`),
+    one<{ c: number; maxTs: string }>(env.DB, `SELECT COUNT(*) AS c, MAX(updatedAt) AS maxTs FROM users`),
+    one<{ updated_at: string; row_count: number }>(env.DB, `SELECT updated_at, row_count FROM d1_workbooks WHERE name = 'users.xlsx'`),
+    one<{ config_json: string; updated_at: string }>(env.DB, `SELECT config_json, updated_at FROM site_config WHERE id = 'homepage'`)
+  ]);
+
+  let siteCfgUpdatedAt = String(siteCfgRow?.updated_at || '');
+  let siteLogoUrl = '';
+  if (siteCfgRow?.config_json) {
+    try {
+      const parsed = JSON.parse(siteCfgRow.config_json);
+      if (parsed?.updatedAt) siteCfgUpdatedAt = String(parsed.updatedAt);
+      if (parsed?.siteLogoUrl) siteLogoUrl = String(parsed.siteLogoUrl);
+    } catch (_) {}
+  }
+
+  return json({
+    success: true,
+    database: 'edu-hub-db',
+    github: {
+      configured: ghCfg.configured,
+      repo: ghCfg.fullRepo,
+      branch: ghCfg.branch,
+      publicBaseUrl: ghCfg.publicBaseUrl
+    },
+    domains: {
+      stories: {
+        fileName: 'stories.xlsx',
+        rowCount: Number(storiesCountRow?.c || 0),
+        updatedAt: storiesUpdatedAt || ''
+      },
+      reels: {
+        fileName: 'reels_stories.xlsx',
+        rowCount: Number(reelsCountRow?.c || 0),
+        updatedAt: reelsUpdatedAt || ''
+      },
+      lessons: {
+        fileName: 'lessons.xlsx',
+        rowCount: Number(lessonsCountRow?.c || 0),
+        updatedAt: lessonsUpdatedAt || ''
+      },
+      siteConfig: {
+        fileName: 'site-config.json',
+        siteLogoUrl,
+        updatedAt: siteCfgUpdatedAt
+      },
+      users: {
+        fileName: 'users.xlsx',
+        rowCount: Number(usersCountRow?.c || 0),
+        updatedAt: String(usersWbRow?.updated_at || usersCountRow?.maxTs || '')
+      }
+    }
+  });
+}
+
+async function handleAdminSyncAllToGitHub(env: Env): Promise<Response> {
+  if (!env.DB) {
+    return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
+  }
+  await ensureD1Tables(env.DB);
+  const ghCfg = getGitHubConfig(env);
+  if (!ghCfg.configured) {
+    return fail('GITHUB_TOKEN is not configured on Cloudflare Worker. Add GITHUB_TOKEN in Worker Secrets to sync live data to GitHub.', 400);
+  }
+
+  const results: Record<string, { ok: boolean; fileName: string; rowCount?: number; updatedAt?: string; error?: string }> = {};
+
+  for (const domain of ['stories', 'reels', 'lessons'] as const) {
+    try {
+      const synced = await rebuildAndPersistDomainWorkbookD1(env, domain);
+      results[domain] = {
+        ok: Boolean(synced.githubSync?.ok),
+        fileName: synced.fileName,
+        rowCount: synced.rowCount,
+        updatedAt: synced.updatedAt,
+        error: synced.githubSync?.ok ? undefined : String(synced.githubSync?.error || 'GitHub commit failed')
+      };
+    } catch (err: any) {
+      results[domain] = {
+        ok: false,
+        fileName: DOMAIN_WORKBOOK_SPECS[domain].fileName,
+        error: err?.message || `Failed syncing ${domain}`
+      };
+    }
+  }
+
+  try {
+    const row = await one<{ config_json: string; updated_at: string }>(
+      env.DB,
+      `SELECT config_json, updated_at FROM site_config WHERE id = 'homepage'`
+    );
+    if (row && row.config_json) {
+      const cfgObj = JSON.parse(row.config_json);
+      const stamp = String(cfgObj.updatedAt || row.updated_at || new Date().toISOString());
+      cfgObj.updatedAt = stamp;
+      const ghSite = await commitTextFileToGitHub(
+        env,
+        'data/site-config.json',
+        JSON.stringify(cfgObj, null, 2),
+        'Sync site-config.json from live Cloudflare D1'
+      );
+      results.siteConfig = {
+        ok: Boolean(ghSite.ok),
+        fileName: 'site-config.json',
+        updatedAt: stamp,
+        error: ghSite.ok ? undefined : String(ghSite.error || 'GitHub site-config commit failed')
+      };
+    } else {
+      results.siteConfig = {
+        ok: false,
+        fileName: 'site-config.json',
+        error: 'No site_config found in D1 database.'
+      };
+    }
+  } catch (err: any) {
+    results.siteConfig = {
+      ok: false,
+      fileName: 'site-config.json',
+      error: err?.message || 'Failed syncing site-config.json'
+    };
+  }
+
+  try {
+    const usersSync = await rebuildAndPersistUsersWorkbookD1(env);
+    results.users = {
+      ok: Boolean(usersSync.githubSync?.ok),
+      fileName: 'users.xlsx',
+      rowCount: usersSync.userCount,
+      updatedAt: usersSync.updatedAt,
+      error: usersSync.githubSync?.ok ? undefined : String(usersSync.githubSync?.error || 'GitHub users.xlsx commit failed')
+    };
+  } catch (err: any) {
+    results.users = {
+      ok: false,
+      fileName: 'users.xlsx',
+      error: err?.message || 'Failed syncing users.xlsx'
+    };
+  }
+
+  const allOk = Object.values(results).every((r) => r.ok);
+  const okCount = Object.values(results).filter((r) => r.ok).length;
+  return json({
+    success: allOk,
+    ok: allOk,
+    syncedCount: okCount,
+    totalCount: Object.keys(results).length,
+    repo: ghCfg.fullRepo,
+    branch: ghCfg.branch,
+    results,
+    timestamp: new Date().toISOString()
+  });
+}
+
+async function handleAdminExportAll(env: Env): Promise<Response> {
+  if (!env.DB) {
+    return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
+  }
+  await ensureD1Tables(env.DB);
+  const nowIso = new Date().toISOString();
+
+  const [storiesBuilt, reelsBuilt, lessonsBuilt, usersBuilt, siteCfgRow] = await Promise.all([
+    buildDomainWorkbookXlsxWorker(env, 'stories', (await getDomainUpdatedAtD1(env.DB, 'stories')) || nowIso),
+    buildDomainWorkbookXlsxWorker(env, 'reels', (await getDomainUpdatedAtD1(env.DB, 'reels')) || nowIso),
+    buildDomainWorkbookXlsxWorker(env, 'lessons', (await getDomainUpdatedAtD1(env.DB, 'lessons')) || nowIso),
+    buildUsersWorkbookXlsxWorker(env, nowIso),
+    one<{ config_json: string; updated_at: string }>(env.DB, `SELECT config_json, updated_at FROM site_config WHERE id = 'homepage'`)
+  ]);
+
+  let siteConfigObj: Record<string, any> = {};
+  if (siteCfgRow?.config_json) {
+    try {
+      siteConfigObj = JSON.parse(siteCfgRow.config_json);
+    } catch (_) {}
+  }
+  if (!siteConfigObj.updatedAt) {
+    siteConfigObj.updatedAt = String(siteCfgRow?.updated_at || nowIso);
+  }
+
+  return json({
+    success: true,
+    exportedAt: nowIso,
+    files: [
+      {
+        fileName: 'stories.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        encoding: 'base64',
+        content: uint8ToBase64(storiesBuilt.bytes),
+        updatedAt: storiesBuilt.updatedAt,
+        rowCount: storiesBuilt.rowCount
+      },
+      {
+        fileName: 'reels_stories.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        encoding: 'base64',
+        content: uint8ToBase64(reelsBuilt.bytes),
+        updatedAt: reelsBuilt.updatedAt,
+        rowCount: reelsBuilt.rowCount
+      },
+      {
+        fileName: 'lessons.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        encoding: 'base64',
+        content: uint8ToBase64(lessonsBuilt.bytes),
+        updatedAt: lessonsBuilt.updatedAt,
+        rowCount: lessonsBuilt.rowCount
+      },
+      {
+        fileName: 'users.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        encoding: 'base64',
+        content: uint8ToBase64(usersBuilt.bytes),
+        updatedAt: usersBuilt.updatedAt,
+        rowCount: usersBuilt.userCount
+      },
+      {
+        fileName: 'site-config.json',
+        mimeType: 'application/json',
+        encoding: 'utf8',
+        content: JSON.stringify(siteConfigObj, null, 2),
+        updatedAt: String(siteConfigObj.updatedAt || nowIso)
+      }
+    ]
+  });
 }
 
 async function buildWorkerSessionResponse(env: Env, userRow: any, token: string | null) {
@@ -5605,6 +5888,26 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     return json({ success: true, lessonCatalog });
   }
 
+  if (path === '/api/admin/sync-status' && method === 'GET') {
+    const admin = await requireAdminWorker(request, env);
+    if (admin instanceof Response) return admin;
+    try {
+      return await handleAdminSyncStatus(env);
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to read sync status.', 500);
+    }
+  }
+
+  if (path === '/api/admin/export-all' && method === 'GET') {
+    const admin = await requireAdminWorker(request, env);
+    if (admin instanceof Response) return admin;
+    try {
+      return await handleAdminExportAll(env);
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to export live workbooks.', 500);
+    }
+  }
+
   // Live write and sync routes
   if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
     if (path === '/api/admin/upload-media/chunk') {
@@ -5672,6 +5975,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         return await handleAdminGitHubTest(request, env);
       } catch (err: any) {
         return fail(err?.message || 'GitHub sync test failed.', 500);
+      }
+    }
+    if (path === '/api/admin/sync-all-to-github') {
+      const admin = await requireAdminWorker(request, env);
+      if (admin instanceof Response) return admin;
+      try {
+        return await handleAdminSyncAllToGitHub(env);
+      } catch (err: any) {
+        return fail(err?.message || 'Failed to sync live data to GitHub.', 500);
       }
     }
     if (path === '/api/admin/site-config' || path === '/api/site-config') {

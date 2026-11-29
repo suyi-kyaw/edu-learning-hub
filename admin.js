@@ -473,6 +473,180 @@
     return window.LinguaContentStore;
   }
 
+  function triggerBlobFileDownload(blob, fileName) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 500);
+  }
+
+  async function runAdminSyncAllToGitHub(btn, statusEl) {
+    const origText = btn ? btn.textContent : 'Sync All Live Data to GitHub';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Syncing All 5 Domains…';
+    }
+    if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.style.color = '#64748b';
+      statusEl.textContent = 'Pushing Stories, Reels, Lessons, Site Settings, and Users from Cloudflare D1 to GitHub…';
+    }
+    try {
+      const workerInp = document.getElementById('cfgWorkerApiBaseUrl');
+      const candidate = workerInp ? String(workerInp.value || '').trim().replace(/\/+$/, '') : '';
+      const endpoint = candidate ? `${candidate}/api/admin/sync-all-to-github` : apiUrl('/api/admin/sync-all-to-github');
+      const authHeaders = await buildAdminAuthHeaders();
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+        body: '{}'
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        throw new Error((data && data.error) || `GitHub bulk sync failed (HTTP ${res.status}).`);
+      }
+      const results = data.results || {};
+      const parts = ['stories', 'reels', 'lessons', 'siteConfig', 'users']
+        .filter((k) => results[k])
+        .map((k) => {
+          const item = results[k];
+          return item.ok ? `${item.fileName} ✓` : `${item.fileName} ✗ (${item.error || 'failed'})`;
+        });
+      const summaryMsg = data.ok
+        ? `Synced all ${data.syncedCount || 5}/${data.totalCount || 5} live datasets to GitHub (${parts.join(', ')}).`
+        : `Synced ${data.syncedCount || 0}/${data.totalCount || 5} datasets to GitHub: ${parts.join(', ')}.`;
+
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.style.color = data.ok ? '#059669' : '#d97706';
+        statusEl.textContent = summaryMsg;
+      }
+
+      // Reload workbook statuses so toolbar banners immediately reflect synced GitHub state
+      if (window.LinguaContentStore && typeof window.LinguaContentStore.loadWorkbook === 'function') {
+        try {
+          await Promise.all([
+            window.LinguaContentStore.loadStoriesWorkbook({ skipDraft: true }),
+            window.LinguaContentStore.loadReelsWorkbook({ skipDraft: true }),
+            window.LinguaContentStore.loadLessonsWorkbook({ skipDraft: true })
+          ]);
+        } catch (_) {}
+      }
+
+      setSyncStatus(data.ok ? 'All 5 domains synced to GitHub' : 'Partial GitHub sync');
+      toast(summaryMsg, data.ok ? 'success' : 'info');
+      if (state.activeTab !== 'home') {
+        renderActiveTab();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to sync live data to GitHub.';
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.style.color = '#dc2626';
+        statusEl.textContent = `Sync Error: ${msg}`;
+      }
+      toast(msg, 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
+  }
+
+  async function runAdminExportAllLiveFiles(btn, statusEl) {
+    const origText = btn ? btn.textContent : 'Export All Live Files';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Exporting…';
+    }
+    if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.style.color = '#64748b';
+      statusEl.textContent = 'Building fresh Excel workbooks & site-config.json from live Cloudflare D1…';
+    }
+    try {
+      const workerInp = document.getElementById('cfgWorkerApiBaseUrl');
+      const candidate = workerInp ? String(workerInp.value || '').trim().replace(/\/+$/, '') : '';
+      const endpoint = candidate ? `${candidate}/api/admin/export-all` : apiUrl('/api/admin/export-all');
+      const authHeaders = await buildAdminAuthHeaders();
+      const res = await fetch(endpoint + '?t=' + Date.now(), {
+        method: 'GET',
+        headers: authHeaders
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && data.success && Array.isArray(data.files) && data.files.length > 0) {
+        for (let i = 0; i < data.files.length; i++) {
+          const f = data.files[i];
+          let blob;
+          if (f.encoding === 'base64') {
+            const bin = atob(String(f.content || ''));
+            const bytes = new Uint8Array(bin.length);
+            for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+            blob = new Blob([bytes], { type: f.mimeType || 'application/octet-stream' });
+          } else {
+            blob = new Blob([String(f.content || '')], { type: f.mimeType || 'application/json' });
+          }
+          triggerBlobFileDownload(blob, f.fileName);
+          await new Promise((r) => setTimeout(r, 220));
+        }
+        const okMsg = `Downloaded all ${data.files.length} live files (stories.xlsx, reels_stories.xlsx, lessons.xlsx, users.xlsx, site-config.json).`;
+        if (statusEl) {
+          statusEl.hidden = false;
+          statusEl.style.color = '#059669';
+          statusEl.textContent = okMsg;
+        }
+        toast(okMsg);
+        return;
+      }
+      throw new Error((data && data.error) || `Live export failed (HTTP ${res.status}).`);
+    } catch (err) {
+      // Fallback to client-side export of loaded workbooks + site-config
+      try {
+        const store = getContentStore();
+        await store.exportWorkbook('stories', state.storiesData);
+        await new Promise((r) => setTimeout(r, 220));
+        await store.exportWorkbook('reels', state.reelsData);
+        await new Promise((r) => setTimeout(r, 220));
+        await store.exportWorkbook('lessons', state.lessonsData);
+        await new Promise((r) => setTimeout(r, 220));
+        if (window.LinguaAuth && typeof window.LinguaAuth.exportSiteConfigJson === 'function') {
+          window.LinguaAuth.exportSiteConfigJson();
+        }
+        if (window.LinguaAuth && typeof window.LinguaAuth.exportUsersExcel === 'function') {
+          await new Promise((r) => setTimeout(r, 220));
+          await window.LinguaAuth.exportUsersExcel();
+        }
+        const fbMsg = 'Exported all 5 loaded workbooks & settings locally.';
+        if (statusEl) {
+          statusEl.hidden = false;
+          statusEl.style.color = '#059669';
+          statusEl.textContent = fbMsg;
+        }
+        toast(fbMsg);
+      } catch (fbErr) {
+        const msg = (err instanceof Error ? err.message : '') || (fbErr instanceof Error ? fbErr.message : 'Export failed.');
+        if (statusEl) {
+          statusEl.hidden = false;
+          statusEl.style.color = '#dc2626';
+          statusEl.textContent = `Export Error: ${msg}`;
+        }
+        toast(msg, 'error');
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
+  }
+
   function renderWorkbookSyncToolbar(domain, fileName) {
     const store = window.LinguaContentStore;
     const hasDraft = store && typeof store.hasDraft === 'function' ? store.hasDraft(domain) : false;
@@ -483,17 +657,17 @@
 
     return `
       <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; background:${
-        hasDraft ? '#fef9c3' : isD1Ahead ? '#eff6ff' : '#f0fdf4'
-      }; border:1px solid ${hasDraft ? '#fde047' : isD1Ahead ? '#bfdbfe' : '#bbf7d0'}; border-radius:12px; padding:10px 14px; margin-bottom:14px;">
-        <div style="font-size:0.84rem; color:${hasDraft ? '#854d0e' : isD1Ahead ? '#1e40af' : '#166534'}; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        hasDraft ? '#fef9c3' : isD1Ahead ? '#fffbeb' : '#f0fdf4'
+      }; border:1px solid ${hasDraft ? '#fde047' : isD1Ahead ? '#fcd34d' : '#bbf7d0'}; border-radius:12px; padding:10px 14px; margin-bottom:14px;">
+        <div style="font-size:0.84rem; color:${hasDraft ? '#854d0e' : isD1Ahead ? '#92400e' : '#166534'}; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
           <span style="display:inline-flex; align-items:center; gap:5px; font-weight:600; color:${
-            hasDraft ? '#b45309' : isD1Ahead ? '#2563eb' : isSynced ? '#059669' : '#0284c7'
+            hasDraft ? '#b45309' : isD1Ahead ? '#d97706' : isSynced ? '#059669' : '#0284c7'
           };">
             ${
               hasDraft
                 ? '● Pending Server Sync (Browser Draft)'
                 : isD1Ahead
-                ? '● Live Cloudflare DB (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
+                ? '● Live Cloudflare DB Ahead of GitHub Excel (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
                 : dsInfo.source === 'auto-synced'
                 ? '● Synced: GitHub Excel (data/' + escapeHTML(fileName) + ') & Cloudflare DB (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
                 : isSynced
@@ -513,10 +687,10 @@
                     fileName
                   )}</strong> to publish.`
                 : isD1Ahead
-                ? `Edits &amp; deletions are saved live in Cloudflare DB. Click <strong>Export ${escapeHTML(
+                ? `Your live updates are safely preserved in Cloudflare DB (newer than GitHub <code>data/${escapeHTML(
                     fileName
-                  )}</strong> anytime to download an updated Excel copy.`
-                : `All edits &amp; deletions stay in sync across Cloudflare DB and <code>data/${escapeHTML(fileName)}</code> (newest timestamp always loads).`
+                  )}</code>). Click <strong>Sync All to GitHub</strong> to update GitHub Excel files.`
+                : `GitHub Excel (<code>data/${escapeHTML(fileName)}</code>) is primary and in sync with Cloudflare DB.`
             }
           </span>
         </div>
@@ -526,6 +700,11 @@
               ? `<button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-cms-sync="${escapeHTML(
                   domain
                 )}">Sync to Excel &amp; DB</button>`
+              : ''
+          }
+          ${
+            isD1Ahead
+              ? `<button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-cms-sync-all-github="true" title="Push all 5 live Cloudflare DB datasets (Stories, Reels, Lessons, Settings, Users) to GitHub Excel">Sync All to GitHub</button>`
               : ''
           }
           <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-cms-force-sync="${escapeHTML(
@@ -595,6 +774,12 @@
           btn.disabled = false;
           btn.textContent = 'Sync to Excel & DB';
         }
+      };
+    });
+
+    viewport.querySelectorAll('[data-cms-sync-all-github]').forEach((btn) => {
+      btn.onclick = async () => {
+        await runAdminSyncAllToGitHub(btn);
       };
     });
 
@@ -2079,6 +2264,24 @@
           <div id="cfgGithubTestStatus" style="margin-top:6px; font-size:0.82rem; color:#64748b; font-weight:600;" hidden></div>
         </div>
 
+        <div class="admin-panel-card" id="adminLiveSyncProtectionCard">
+          <div class="admin-panel-head">
+            <div>
+              <h2>Live Data Protection &amp; GitHub Sync</h2>
+              <p>GitHub Excel files are primary for fast page loads. Whenever live Cloudflare DB is ahead of GitHub (for example right after pushing a code update), click <strong>Sync All Live Data to GitHub</strong> to publish all 5 live datasets at once.</p>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSyncAllToGithub">Sync All Live Data to GitHub</button>
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnExportAllLiveData">Export All Live Files</button>
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRefreshSyncStatus">Refresh Status</button>
+            </div>
+          </div>
+          <div id="adminLiveSyncStatusBody" style="margin-top:10px; font-size:0.83rem; color:#475569;">
+            Loading live sync comparison across Stories, Reels, Lessons, Site Settings, and Users…
+          </div>
+          <div id="adminSyncAllResultText" style="margin-top:8px; font-size:0.82rem; font-weight:600;" hidden></div>
+        </div>
+
         <div class="admin-panel-card">
           <div class="admin-panel-head">
             <div>
@@ -2616,6 +2819,112 @@
         }
       };
     }
+
+    const syncAllBtn = document.getElementById('btnSyncAllToGithub');
+    const exportAllBtn = document.getElementById('btnExportAllLiveData');
+    const refreshSyncStatusBtn = document.getElementById('btnRefreshSyncStatus');
+    const syncStatusBodyEl = document.getElementById('adminLiveSyncStatusBody');
+    const syncAllResultEl = document.getElementById('adminSyncAllResultText');
+
+    async function loadLiveSyncComparisonTable() {
+      if (!syncStatusBodyEl) return;
+      syncStatusBodyEl.innerHTML = '<span style="color:#64748b;">Checking Cloudflare D1 vs GitHub Excel status…</span>';
+      try {
+        const candidate = workerInput ? String(workerInput.value || '').trim().replace(/\/+$/, '') : '';
+        const endpoint = candidate ? `${candidate}/api/admin/sync-status` : apiUrl('/api/admin/sync-status');
+        const authHeaders = await buildAdminAuthHeaders();
+        const res = await fetch(endpoint + '?t=' + Date.now(), {
+          method: 'GET',
+          headers: authHeaders
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || !data.success) {
+          throw new Error((data && data.error) || `Status check failed (HTTP ${res.status})`);
+        }
+        const localStatuses =
+          window.LinguaContentStore && typeof window.LinguaContentStore.getAllDataSourceStatuses === 'function'
+            ? window.LinguaContentStore.getAllDataSourceStatuses()
+            : {};
+        const fmtTime = (iso) => {
+          if (!iso) return 'Not stamped';
+          const ms = Date.parse(String(iso));
+          return Number.isFinite(ms) ? new Date(ms).toLocaleString() : String(iso);
+        };
+        const rows = [
+          { key: 'stories', label: 'Stories', file: 'data/stories.xlsx', d1: data.domains?.stories, local: localStatuses.stories },
+          { key: 'reels', label: 'Reels', file: 'data/reels_stories.xlsx', d1: data.domains?.reels, local: localStatuses.reels },
+          { key: 'lessons', label: 'Lessons & Games', file: 'data/lessons.xlsx', d1: data.domains?.lessons, local: localStatuses.lessons },
+          { key: 'siteConfig', label: 'Site Settings & Logo', file: 'data/site-config.json', d1: data.domains?.siteConfig, local: null },
+          { key: 'users', label: 'User Accounts', file: 'data/users.xlsx', d1: data.domains?.users, local: null }
+        ];
+        const tableRows = rows
+          .map((item) => {
+            const d1Ts = item.d1?.updatedAt || '';
+            const ghTs = item.local?.excelUpdatedAt || '';
+            const countLabel =
+              item.d1 && typeof item.d1.rowCount === 'number'
+                ? `${item.d1.rowCount} rows`
+                : item.d1 && item.d1.siteLogoUrl
+                ? 'Configured'
+                : 'Active';
+            const isAhead =
+              (item.local && item.local.source === 'cloudflare-d1-ahead') ||
+              (d1Ts && ghTs && Date.parse(d1Ts) > Date.parse(ghTs));
+            const badge = isAhead
+              ? '<span style="color:#b45309; background:#fef3c7; padding:2px 8px; border-radius:6px; font-weight:600;">D1 Ahead — Sync Needed</span>'
+              : '<span style="color:#047857; background:#d1fae5; padding:2px 8px; border-radius:6px; font-weight:600;">Protected</span>';
+            return `
+              <tr style="border-top:1px solid #e2e8f0;">
+                <td style="padding:7px 8px; font-weight:600; color:#0f172a;">${escapeHTML(item.label)}<br/><code style="font-size:0.75rem; color:#64748b;">${escapeHTML(item.file)}</code></td>
+                <td style="padding:7px 8px;">${escapeHTML(countLabel)}</td>
+                <td style="padding:7px 8px; font-size:0.78rem;">${escapeHTML(fmtTime(d1Ts))}</td>
+                <td style="padding:7px 8px;">${badge}</td>
+              </tr>
+            `;
+          })
+          .join('');
+        syncStatusBodyEl.innerHTML = `
+          <div style="overflow-x:auto;">
+            <table style="width:100%; border-collapse:collapse; font-size:0.82rem;">
+              <thead>
+                <tr style="text-align:left; color:#64748b;">
+                  <th style="padding:6px 8px;">Domain</th>
+                  <th style="padding:6px 8px;">Live D1</th>
+                  <th style="padding:6px 8px;">Last Live Update</th>
+                  <th style="padding:6px 8px;">Status</th>
+                </tr>
+              </thead>
+              <tbody>${tableRows}</tbody>
+            </table>
+          </div>
+        `;
+      } catch (err) {
+        syncStatusBodyEl.innerHTML = `<span style="color:#64748b;">Live D1 status unavailable (${escapeHTML(
+          err instanceof Error ? err.message : 'offline'
+        )}). Click <strong>Sync All Live Data to GitHub</strong> after connecting your Worker.</span>`;
+      }
+    }
+
+    if (syncAllBtn) {
+      syncAllBtn.onclick = async () => {
+        await runAdminSyncAllToGitHub(syncAllBtn, syncAllResultEl);
+        await loadLiveSyncComparisonTable();
+      };
+    }
+
+    if (exportAllBtn) {
+      exportAllBtn.onclick = async () => {
+        await runAdminExportAllLiveFiles(exportAllBtn, syncAllResultEl);
+      };
+    }
+
+    if (refreshSyncStatusBtn) {
+      refreshSyncStatusBtn.onclick = () => {
+        void loadLiveSyncComparisonTable();
+      };
+    }
+
+    void loadLiveSyncComparisonTable();
 
     if (testWorkerBtn && workerInput) {
       testWorkerBtn.onclick = async () => {

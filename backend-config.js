@@ -1283,13 +1283,24 @@
       source: source,
       database: dbName || 'edu-hub-db',
       updatedAt: info.updatedAt !== undefined ? String(info.updatedAt || '') : String(prev.updatedAt || ''),
+      excelUpdatedAt: info.excelUpdatedAt !== undefined ? String(info.excelUpdatedAt || '') : String(prev.excelUpdatedAt || ''),
+      d1UpdatedAt: info.d1UpdatedAt !== undefined ? String(info.d1UpdatedAt || '') : String(prev.d1UpdatedAt || ''),
+      excelHasMeta: info.excelHasMeta !== undefined ? Boolean(info.excelHasMeta) : Boolean(prev.excelHasMeta),
       githubSynced: info.githubSynced !== undefined ? Boolean(info.githubSynced) : Boolean(prev.githubSynced !== false),
       timestamp: Date.now()
     };
   }
 
   function getDataSourceStatus(domain) {
-    return activeDataSources[domain] || { source: 'xlsx-fallback', database: 'edu-hub-db', updatedAt: '', githubSynced: true };
+    return activeDataSources[domain] || { source: 'xlsx-fallback', database: 'edu-hub-db', updatedAt: '', excelUpdatedAt: '', d1UpdatedAt: '', excelHasMeta: false, githubSynced: true };
+  }
+
+  function getAllDataSourceStatuses() {
+    return {
+      lessons: getDataSourceStatus('lessons'),
+      stories: getDataSourceStatus('stories'),
+      reels: getDataSourceStatus('reels')
+    };
   }
 
   async function getAuthBearerToken() {
@@ -1600,20 +1611,23 @@
             if (buf && buf.byteLength > 0) {
               var parsedInfo = parseXlsxBufferWithMeta(domain, buf);
               if (parsedInfo.hasValidSheet) {
-                var lmHeader = xlsxRes.headers && xlsxRes.headers.get ? xlsxRes.headers.get('last-modified') : '';
-                var effectiveUpdatedAt = parsedInfo.updatedAt || (lmHeader ? new Date(lmHeader).toISOString() : '');
+                // CRITICAL: NEVER use HTTP Last-Modified headers as content updatedAt!
+                // GitHub Pages assigns a brand-new Last-Modified timestamp to every file on every code deploy,
+                // which would falsely make an old overwritten workspace Excel file look newer than live Cloudflare D1 edits.
+                var effectiveUpdatedAt = parsedInfo.updatedAt || '';
                 consider({
                   sheets: normalizeSheetsForDomain(domain, parsedInfo.sheets),
                   source: 'xlsx',
                   updatedAt: effectiveUpdatedAt,
-                  hasMetaTimestamp: Boolean(parsedInfo.updatedAt)
+                  hasMetaTimestamp: Boolean(parsedInfo.updatedAt),
+                  originType: entry.originType
                 });
-                // If we already got an explicit _Meta timestamp from same-origin or github-raw, no need to probe further
-                if (parsedInfo.updatedAt && (entry.originType === 'same-origin' || entry.originType === 'github-raw')) {
+                // If we got an explicit _Meta timestamp from github-raw (most up-to-date commit), stop probing.
+                if (parsedInfo.updatedAt && entry.originType === 'github-raw') {
                   break;
                 }
-                // On self-hosted local server, same-origin is authoritative
-                if (!isStaticGithubHost() && entry.originType === 'same-origin') {
+                // On self-hosted local server, same-origin with explicit _Meta is authoritative.
+                if (!isStaticGithubHost() && entry.originType === 'same-origin' && parsedInfo.updatedAt) {
                   break;
                 }
               }
@@ -1697,10 +1711,19 @@
     if (excelCandidate && d1Candidate) {
       var excelMs = parseTimestampMs(excelCandidate.updatedAt);
       var d1Ms = parseTimestampMs(d1Candidate.updatedAt);
+      var excelHasMeta = Boolean(excelCandidate.hasMetaTimestamp && excelMs > 0);
 
-      if (d1Ms > excelMs) {
+      // GitHub Excel is primary whenever it has a real embedded timestamp >= D1 (or D1 has no timestamp).
+      // However, if Cloudflare D1 has a strictly newer real edit timestamp (or GitHub Excel lacks a real _Meta timestamp
+      // because an older workspace file overwrote it during a code deploy), serve D1 live and flag Admin to Sync to GitHub.
+      var d1IsAhead = (d1Ms > 0 && d1Ms > excelMs) || (d1Ms > 0 && !excelHasMeta);
+
+      if (d1IsAhead) {
         setDataSourceStatus(domain, 'cloudflare-d1-ahead', d1Candidate.database || 'edu-hub-db', {
           updatedAt: d1Candidate.updatedAt,
+          excelUpdatedAt: excelCandidate.updatedAt || '',
+          d1UpdatedAt: d1Candidate.updatedAt || '',
+          excelHasMeta: excelHasMeta,
           githubSynced: false
         });
         return {
@@ -1708,20 +1731,27 @@
           source: 'cloudflare-d1',
           database: d1Candidate.database || 'edu-hub-db',
           updatedAt: d1Candidate.updatedAt,
+          excelUpdatedAt: excelCandidate.updatedAt || '',
+          d1UpdatedAt: d1Candidate.updatedAt || '',
           githubSynced: false
         };
       }
 
-      // Excel is newer than or equal to D1
+      // GitHub Excel is primary & up-to-date with (or newer than) D1
       var syncedMatch = d1Ms > 0 && excelMs >= d1Ms;
       setDataSourceStatus(domain, syncedMatch ? 'cloudflare-d1' : 'excel', syncedMatch ? (d1Candidate.database || 'edu-hub-db') : 'excel-workbook', {
         updatedAt: excelCandidate.updatedAt || d1Candidate.updatedAt,
+        excelUpdatedAt: excelCandidate.updatedAt || '',
+        d1UpdatedAt: d1Candidate.updatedAt || '',
+        excelHasMeta: excelHasMeta,
         githubSynced: true
       });
       return {
         sheets: excelCandidate.sheets,
         source: excelCandidate.source,
         updatedAt: excelCandidate.updatedAt || d1Candidate.updatedAt,
+        excelUpdatedAt: excelCandidate.updatedAt || '',
+        d1UpdatedAt: d1Candidate.updatedAt || '',
         githubSynced: true
       };
     }
@@ -1729,12 +1759,17 @@
     if (excelCandidate) {
       setDataSourceStatus(domain, excelCandidate.source === 'json' ? 'json' : 'excel', 'excel-workbook', {
         updatedAt: excelCandidate.updatedAt,
+        excelUpdatedAt: excelCandidate.updatedAt || '',
+        d1UpdatedAt: '',
+        excelHasMeta: Boolean(excelCandidate.hasMetaTimestamp),
         githubSynced: true
       });
       return {
         sheets: excelCandidate.sheets,
         source: excelCandidate.source,
         updatedAt: excelCandidate.updatedAt,
+        excelUpdatedAt: excelCandidate.updatedAt || '',
+        d1UpdatedAt: '',
         githubSynced: true
       };
     }
@@ -1743,6 +1778,9 @@
       console.warn('[DATA_FALLBACK] Excel workbook unavailable for "' + domain + '"; loaded from Cloudflare database.');
       setDataSourceStatus(domain, 'cloudflare-d1-fallback', d1Candidate.database || 'edu-hub-db', {
         updatedAt: d1Candidate.updatedAt,
+        excelUpdatedAt: '',
+        d1UpdatedAt: d1Candidate.updatedAt || '',
+        excelHasMeta: false,
         githubSynced: false
       });
       return {
@@ -1750,11 +1788,19 @@
         source: 'cloudflare-d1',
         database: d1Candidate.database || 'edu-hub-db',
         updatedAt: d1Candidate.updatedAt,
+        excelUpdatedAt: '',
+        d1UpdatedAt: d1Candidate.updatedAt || '',
         githubSynced: false
       };
     }
 
-    setDataSourceStatus(domain, 'empty', 'excel-workbook', { updatedAt: '', githubSynced: false });
+    setDataSourceStatus(domain, 'empty', 'excel-workbook', {
+      updatedAt: '',
+      excelUpdatedAt: '',
+      d1UpdatedAt: '',
+      excelHasMeta: false,
+      githubSynced: false
+    });
     return { sheets: createEmptySheets(domain), source: 'empty', updatedAt: '' };
   }
 
@@ -2245,6 +2291,7 @@
     getLocalSyncMeta: getLocalSyncMeta,
     getDraftStatusSummary: getDraftStatusSummary,
     getDataSourceStatus: getDataSourceStatus,
+    getAllDataSourceStatuses: getAllDataSourceStatuses,
     loadWorkbook: loadWorkbook,
     loadLessonsWorkbook: function (opts) {
       return loadWorkbook('lessons', opts);

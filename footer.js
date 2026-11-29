@@ -159,30 +159,47 @@
     }
     const ts = Date.now();
     const ghBase = (window.LinguaBackend && window.LinguaBackend.GITHUB_PUBLIC_BASE_URL) || 'https://www.jiede-edu.com';
+    const ghRaw = (window.LinguaBackend && window.LinguaBackend.GITHUB_RAW_BASE_URL) || 'https://raw.githubusercontent.com/suyi-kyaw/edu-learning-hub/main';
     const staticUrls = [
       'data/site-config.json?t=' + ts,
-      ghBase + '/data/site-config.json?t=' + ts
+      ghBase + '/data/site-config.json?t=' + ts,
+      ghRaw + '/data/site-config.json?t=' + ts
     ];
+    let staticCfg = null;
+    let staticMs = 0;
     for (const staticUrl of staticUrls) {
       try {
         const res = await fetch(staticUrl, { cache: 'no-store' });
         if (res && res.ok) {
           const cfg = await res.json();
           if (cfg && typeof cfg === 'object') {
-            hydrateFooterContact(cfg);
-            return;
+            const parsedMs = Date.parse(String(cfg.updatedAt || '')) || 0;
+            if (!staticCfg || parsedMs > staticMs) {
+              staticCfg = cfg;
+              staticMs = parsedMs;
+            }
+            if (parsedMs > 0 && staticUrl.indexOf('raw.githubusercontent.com') !== -1) break;
           }
         }
       } catch (_) {}
     }
+    if (staticCfg) {
+      hydrateFooterContact(staticCfg);
+    }
     try {
       const apiPath = '/api/site-config?t=' + ts;
       const url = window.LinguaBackend ? window.LinguaBackend.apiUrl(apiPath) : apiPath;
-      const r = await fetch(url, { cache: 'no-store' });
+      const r = window.LinguaBackend && typeof window.LinguaBackend.fetchWithRetry === 'function'
+        ? await window.LinguaBackend.fetchWithRetry(url, { cache: 'no-store' }, { retries: 0, timeoutMs: 8000 })
+        : await fetch(url, { cache: 'no-store' });
       if (r && r.ok) {
         const j = await r.json();
-        if (j && j.config) {
-          hydrateFooterContact(j.config);
+        const remoteCfg = j && j.config ? j.config : null;
+        if (remoteCfg && typeof remoteCfg === 'object') {
+          const remoteMs = Date.parse(String(remoteCfg.updatedAt || j.updatedAt || '')) || 0;
+          if (!staticCfg || remoteMs > staticMs || (remoteMs > 0 && staticMs === 0)) {
+            hydrateFooterContact(remoteCfg);
+          }
         }
       }
     } catch (_) {}
