@@ -97,6 +97,10 @@
           <span>Users &amp; Memberships</span>
           <span class="admin-nav-count" id="countUsers">0</span>
         </button>
+        <button type="button" class="admin-nav-btn" data-admin-tab="connection" role="tab" aria-selected="false">
+          <span>Connection</span>
+          <span class="admin-nav-count" id="countConnection">Sync</span>
+        </button>
       </nav>
     </aside>
 
@@ -128,10 +132,10 @@
   <!-- SheetJS loaded lazily on demand when importing/exporting Excel spreadsheets -->
 
   <!-- Runtime Backend URL & Media Asset Resolver -->
-  <script src="backend-config.js?v=excel20"></script>
+  <script src="backend-config.js?v=excel22"></script>
 
   <!-- Excel Auth & Membership Client -->
-  <script src="vendor/firebase-app.js?v=excel20"></script>
+  <script src="vendor/firebase-app.js?v=excel22"></script>
   <script src="fast-auth.js?v=excel20"></script>
   <script src="auth-ui.js?v=excel8"></script>
 
@@ -139,6 +143,6 @@
   <script src="header.js?v=excel20" defer></script>
 
   <!-- Admin CMS Controller -->
-  <script src="admin.js?v=excel21" defer></script>
+  <script src="admin.js?v=excel22" defer></script>
 </body>
 </html>

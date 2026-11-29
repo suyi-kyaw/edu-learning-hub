@@ -20,7 +20,8 @@
     reels: 'Short Reels',
     lessons: 'Lessons & Exercises',
     games: 'Wordwall Games',
-    users: 'Users & Memberships'
+    users: 'Users & Memberships',
+    connection: 'Connection'
   };
 
   const state = {
@@ -923,7 +924,7 @@
           }
           <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-cms-force-sync="${escapeHTML(
             domain
-          )}" title="Force-sync repository Excel (${escapeHTML(fileName)}) into Cloudflare D1 &amp; clear cached drafts">Force Sync Excel → DB</button>
+          )}" title="Timestamp-guarded: syncs repository Excel (${escapeHTML(fileName)}) into Cloudflare D1 only when Excel is strictly newer">Force Sync Excel → DB</button>
           <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-cms-test-db="true" title="Verify connection to Cloudflare D1 edu-hub-db">Test D1 DB</button>
           <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-cms-export="${escapeHTML(
             domain
@@ -1009,6 +1010,21 @@
         btn.textContent = 'Force Syncing…';
         try {
           const res = await store.forceSyncRepoToD1(domain);
+          if (res && res.blockedByTimestamp) {
+            if (res.sheets) {
+              if (domain === 'stories') state.storiesData = res.sheets;
+              else if (domain === 'reels') state.reelsData = res.sheets;
+              else if (domain === 'lessons') state.lessonsData = res.sheets;
+            }
+            setSyncStatus('Protected: Cloudflare DB is newer');
+            toast(
+              res.error ||
+                'Blocked: Live Cloudflare DB has newer updates than the Excel file. Open the Connection tab to sync Cloudflare → GitHub safely.',
+              'info'
+            );
+            renderActiveTab();
+            return;
+          }
           if (domain === 'stories' && res.sheets) state.storiesData = res.sheets;
           else if (domain === 'reels' && res.sheets) state.reelsData = res.sheets;
           else if (domain === 'lessons' && res.sheets) {
@@ -1024,8 +1040,8 @@
           updateNavCounts();
           renderActiveTab();
           if (res.syncedToServer) {
-            setSyncStatus('Force-synced to DB');
-            toast(`Force-synced ${domain} repository workbook into database and cleared stale drafts!`);
+            setSyncStatus('Synced newer Excel → DB');
+            toast(`Synced newer ${domain} Excel workbook into Cloudflare D1!`);
           } else {
             setSyncStatus('Cache cleared');
             toast(
@@ -2924,12 +2940,12 @@
       return new File([bytes], fallbackName.replace(/\.[^.]+$/, '') + '.' + ext, { type: mime });
     };
 
-    const ensureHostedLogoUrl = async (rawLogoUrl) => {
+    const ensureHostedLogoUrl = async (rawLogoUrl, fallbackFileName = 'site-logo.png') => {
       const valStr = String(rawLogoUrl || '').trim();
       if (!valStr || !/^data:image\//i.test(valStr) || valStr.length <= 1950 || !hasBackend()) {
         return valStr;
       }
-      const file = dataUrlToFile(valStr, 'site-logo.png');
+      const file = dataUrlToFile(valStr, fallbackFileName);
       if (!file) return valStr;
       const uploaded = await uploadAdminMediaFile(file, 'image');
       return uploaded && uploaded.url ? uploaded.url : valStr;
@@ -2942,20 +2958,32 @@
         saveLogoOnlyBtn.textContent = 'Saving…';
         try {
           setSyncStatus('Saving brand logo…');
-          const nextLogoUrl = await ensureHostedLogoUrl(getMediaInputValue(logoInput));
+          const nextLogoUrl = await ensureHostedLogoUrl(getMediaInputValue(logoInput), 'site-logo.png');
           const saved = await window.LinguaAuth.saveSiteConfig({ siteLogoUrl: nextLogoUrl });
           state.siteConfig = saved;
           applyMediaInputValue(logoInput, saved.siteLogoUrl || '', 'image');
           syncLogoDualPreview();
+          const gh = saved && saved._githubSync;
+          const ghErr = String((gh && (gh.error || gh.reason)) || '').trim();
           if (saved && saved._savedLocallyOnly) {
             setSyncStatus('Saved locally (Offline)');
             toast(
-              'Logo saved in this browser only — connect Worker or check Firestore permissions to publish across devices.',
+              'Logo saved in this browser only — connect Worker or check Connection tab to publish across devices.',
               'info'
             );
+          } else if (gh && !gh.ok && !gh.skipped && ghErr) {
+            setSyncStatus('Saved to Cloudflare DB');
+            if (isGithubTokenPermissionError(ghErr)) {
+              toast(
+                'Logo saved live to Cloudflare DB. GitHub backup needs "Contents: Read and write" permission — open Connection tab → How to Fix Token.',
+                'info'
+              );
+            } else {
+              toast(`Logo saved live to Cloudflare DB (GitHub sync note: ${ghErr}).`, 'info');
+            }
           } else {
             setSyncStatus('Logo saved & synced');
-            toast(nextLogoUrl ? 'Custom site logo saved & synced sitewide.' : 'Restored default 语 JiedeEdu brand lockup.');
+            toast(nextLogoUrl ? 'Custom site logo saved & synced to Cloudflare & GitHub.' : 'Restored default 语 JiedeEdu brand lockup.');
           }
         } catch (err) {
           setSyncStatus('Save failed');
@@ -3406,20 +3434,37 @@
 
       try {
         setSyncStatus('Saving…');
-        nextPayload.siteLogoUrl = await ensureHostedLogoUrl(nextPayload.siteLogoUrl);
+        nextPayload.siteLogoUrl = await ensureHostedLogoUrl(nextPayload.siteLogoUrl, 'site-logo.png');
+        nextPayload.heroBannerUrl = await ensureHostedLogoUrl(nextPayload.heroBannerUrl, 'hero-banner.png');
         const saved = await window.LinguaAuth.saveSiteConfig(nextPayload);
         state.siteConfig = saved;
         if (logoInput) {
           applyMediaInputValue(logoInput, saved.siteLogoUrl || '', 'image');
           syncLogoDualPreview();
         }
+        const heroBannerInput = document.getElementById('cfgHeroBannerUrl');
+        if (heroBannerInput) {
+          applyMediaInputValue(heroBannerInput, saved.heroBannerUrl || '', 'image');
+        }
         refreshFeaturedCountBadges();
+        const gh = saved && saved._githubSync;
+        const ghErr = String((gh && (gh.error || gh.reason)) || '').trim();
         if (saved && saved._savedLocallyOnly) {
           setSyncStatus('Saved locally (Static Host)');
           toast('Saved in browser storage only — connect Worker URL or Export site-config.json to update visitors.', 'info');
+        } else if (gh && !gh.ok && !gh.skipped && ghErr) {
+          setSyncStatus('Saved to Cloudflare DB');
+          if (isGithubTokenPermissionError(ghErr)) {
+            toast(
+              'Homepage & Contact saved live to Cloudflare DB. GitHub backup needs "Contents: Read and write" permission — open Connection tab → How to Fix Token.',
+              'info'
+            );
+          } else {
+            toast(`Homepage & Contact saved live to Cloudflare DB (GitHub sync note: ${ghErr}).`, 'info');
+          }
         } else {
-          setSyncStatus('Saved & Synced');
-          toast('Branding logo, Homepage settings, Course prices, Contact Us & Featured items saved.');
+          setSyncStatus('Saved & Synced to Cloudflare + GitHub');
+          toast('Branding logo, Hero banner, Homepage settings, Course prices, Contact Us & Featured items saved to Cloudflare & GitHub.');
         }
       } catch (err) {
         setSyncStatus('Save failed');
@@ -5044,14 +5089,26 @@
       if (idx >= 0) existingLessons[idx] = record;
       else existingLessons.push(record);
 
+      // Sync any directly edited media inputs from DOM before saving so no uploaded scene image/audio is ever lost
+      state.editingStoryScenes.forEach((sc, i) => {
+        const imgInp = document.getElementById(`scImg_${i}`);
+        const audInp = document.getElementById(`scAud_${i}`);
+        if (imgInp) sc.image = getMediaInputValue(imgInp);
+        if (audInp) sc.audio = getMediaInputValue(audInp);
+      });
+      state.editingStoryVocab.forEach((v, i) => {
+        const audInp = document.getElementById(`svAud_${i}`);
+        if (audInp) v.audio = getMediaInputValue(audInp);
+      });
+
       const keptScenes = state.storiesData.Story.filter((x) => !isSameId(x.lessonId, id));
       const cleanScenes = state.editingStoryScenes
-        .filter((sc) => sc.chinese || sc.english)
+        .filter((sc) => sc.chinese || sc.english || sc.pinyin || sc.image || sc.audio)
         .map((sc, i) => ({ ...sc, lessonId: id, order: i + 1 }));
 
       const keptVocab = state.storiesData.Vocabulary.filter((x) => !isSameId(x.lessonId, id));
       const cleanVocab = state.editingStoryVocab
-        .filter((v) => v.character || v.meaning)
+        .filter((v) => v.character || v.meaning || v.pinyin || v.audio)
         .map((v, i) => ({ ...v, lessonId: id, order: i + 1 }));
 
       try {
@@ -8197,6 +8254,492 @@
     });
   }
 
+  // --- Tab 7: Connection & Timestamp-Guarded Sync Center ---
+  function renderConnectionTab(viewport) {
+    const cfg = state.siteConfig || {};
+    const currentWorkerUrl =
+      (window.LinguaBackend && typeof window.LinguaBackend.getStoredOverride === 'function'
+        ? window.LinguaBackend.getStoredOverride()
+        : '') ||
+      String(cfg.workerApiBaseUrl || '').trim() ||
+      (window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function'
+        ? window.LinguaBackend.getApiBase()
+        : '');
+
+    viewport.innerHTML = `
+      <div class="admin-panel-card">
+        <div class="admin-panel-head">
+          <div>
+            <h2>Cloudflare, GitHub &amp; Excel Connection Center</h2>
+            <p>Live side-by-side timestamp comparison across every page. <strong>Timestamp Lock Active:</strong> only the newest timestamp can sync to the older version—older Excel or GitHub files can never overwrite newer Cloudflare edits.</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="admin-btn admin-btn-primary" id="btnMasterConnectionSync">Sync Latest Across All Pages &amp; Media</button>
+            <button type="button" class="admin-btn admin-btn-secondary" id="btnConnRefreshMatrix">Refresh Timestamps</button>
+            <button type="button" class="admin-btn admin-btn-secondary" id="btnConnExportAll">Export All Live Files</button>
+          </div>
+        </div>
+
+        <div id="connHealthCards" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px; margin-top:12px;">
+          <div style="padding:12px 14px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc;">
+            <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#64748b;">Cloudflare D1 Database</div>
+            <div id="connHealthCfValue" style="font-size:0.96rem; font-weight:700; color:#0f172a; margin-top:4px;">Checking…</div>
+            <div id="connHealthCfSub" style="font-size:0.76rem; color:#64748b; margin-top:2px;">edu-hub-db</div>
+          </div>
+          <div style="padding:12px 14px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc;">
+            <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#64748b;">GitHub Repository &amp; Excel</div>
+            <div id="connHealthGhValue" style="font-size:0.96rem; font-weight:700; color:#0f172a; margin-top:4px;">Checking…</div>
+            <div id="connHealthGhSub" style="font-size:0.76rem; color:#64748b; margin-top:2px;">suyi-kyaw/edu-learning-hub (main)</div>
+          </div>
+          <div style="padding:12px 14px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc;">
+            <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#64748b;">Timestamp Lock Status</div>
+            <div id="connHealthSyncValue" style="font-size:0.96rem; font-weight:700; color:#0f172a; margin-top:4px;">Checking…</div>
+            <div id="connHealthSyncSub" style="font-size:0.76rem; color:#64748b; margin-top:2px;">Only latest timestamp → older version</div>
+          </div>
+        </div>
+
+        <div id="connMasterSyncStatus" style="margin-top:12px; padding:10px 12px; border-radius:8px; background:#f1f5f9; font-size:0.83rem; font-weight:600; color:#334155;" hidden></div>
+
+        <div id="connMatrixTableWrap" style="margin-top:14px; font-size:0.83rem; color:#475569;">
+          Loading live Cloudflare D1, GitHub, and Excel timestamps for all pages…
+        </div>
+      </div>
+
+      <div class="admin-panel-card">
+        <div class="admin-panel-head">
+          <div>
+            <h2>Worker Connection &amp; GitHub Token Health</h2>
+            <p>Verify your Cloudflare Worker endpoint and GitHub write access (<code>Contents: Read and write</code>) so uploads and saves mirror directly to GitHub Excel &amp; JSON.</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnConnTestWorker">Test &amp; Connect</button>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnConnTestGithub">Test GitHub Sync</button>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnToggleGithubFixGuide">How to Fix Token</button>
+          </div>
+        </div>
+        <div class="admin-field">
+          <label for="connWorkerApiBaseUrl">Cloudflare Worker URL</label>
+          <input type="url" class="admin-input" id="connWorkerApiBaseUrl" value="${escapeHTML(currentWorkerUrl)}" placeholder="https://edu-learning-hub.suyi-huper.workers.dev" />
+        </div>
+        <div id="connWorkerStatusText" style="margin-top:8px; font-size:0.82rem; color:#64748b; font-weight:600;">
+          ${currentWorkerUrl ? `Configured: ${escapeHTML(currentWorkerUrl)}` : 'Using same-origin server backend.'}
+        </div>
+        <div id="connGithubTestStatus" style="margin-top:6px; font-size:0.82rem; color:#64748b; font-weight:600;" hidden></div>
+        ${renderGithubTokenFixGuideHtml()}
+      </div>
+    `;
+
+    const workerInput = document.getElementById('connWorkerApiBaseUrl');
+    const workerStatusEl = document.getElementById('connWorkerStatusText');
+    const githubStatusEl = document.getElementById('connGithubTestStatus');
+    const masterSyncBtn = document.getElementById('btnMasterConnectionSync');
+    const refreshBtn = document.getElementById('btnConnRefreshMatrix');
+    const exportBtn = document.getElementById('btnConnExportAll');
+    const masterStatusEl = document.getElementById('connMasterSyncStatus');
+    const tableWrap = document.getElementById('connMatrixTableWrap');
+    const toggleGuideBtn = document.getElementById('btnToggleGithubFixGuide');
+    const closeGuideBtn = document.getElementById('btnCloseGithubFixGuide');
+    const copyCmdBtn = document.getElementById('btnCopyWranglerTokenCmd');
+
+    const getConnEndpoint = (path) => {
+      const candidate = workerInput ? String(workerInput.value || '').trim().replace(/\/+$/, '') : '';
+      return candidate ? `${candidate}${path}` : apiUrl(path);
+    };
+
+    const fmtTs = (iso) => {
+      if (!iso) return 'Not stamped';
+      const ms = Date.parse(String(iso));
+      return Number.isFinite(ms) ? new Date(ms).toLocaleString() : String(iso);
+    };
+
+    const renderDirectionBadge = (item) => {
+      if (!item) return '';
+      if (item.key === 'media') {
+        const unsynced = Number(item.unsyncedCount || 0);
+        const oversized = Number(item.oversizedCount || 0);
+        const maxMb = Number(item.maxGithubMb || 25);
+        if (unsynced > 0) {
+          return `<span style="color:#b45309; background:#fef3c7; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">${unsynced} Unsynced → Migrate to GitHub</span>`;
+        }
+        if (oversized > 0) {
+          return `<span style="color:#0369a1; background:#e0f2fe; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">All Synced (${oversized} &gt;${maxMb} MB on CF)</span>`;
+        }
+        return '<span style="color:#047857; background:#d1fae5; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">In Sync</span>';
+      }
+      if (item.direction === 'd1-to-github') {
+        return '<span style="color:#b45309; background:#fef3c7; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">Cloudflare Newer → Push to GitHub &amp; Excel</span>';
+      }
+      if (item.direction === 'github-to-d1') {
+        return '<span style="color:#4338ca; background:#e0e7ff; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">GitHub / Excel Newer → Pull to Cloudflare D1</span>';
+      }
+      if (item.mirrorMismatch) {
+        return '<span style="color:#b45309; background:#fef3c7; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">JSON/Excel Mirror Out of Sync → Repair</span>';
+      }
+      return '<span style="color:#047857; background:#d1fae5; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">In Sync (Timestamps Match)</span>';
+    };
+
+    const loadConnectionMatrix = async () => {
+      if (!tableWrap) return;
+      tableWrap.innerHTML = '<span style="color:#64748b;">Inspecting live Cloudflare D1, GitHub main branch, and Excel timestamps across all pages…</span>';
+      try {
+        const authHeaders = await buildAdminAuthHeaders();
+        const res = await fetch(getConnEndpoint('/api/admin/connection-status') + '?t=' + Date.now(), {
+          method: 'GET',
+          headers: authHeaders
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || !data.success) {
+          throw new Error((data && data.error) || `Connection status check failed (HTTP ${res.status}).`);
+        }
+
+        const domains = data.domains || {};
+        const pending = Number(data.pendingCount || 0);
+        const orderedKeys = ['homepage', 'stories', 'reels', 'lessons', 'games', 'users', 'media'];
+        const rowsHtml = orderedKeys
+          .map((k) => domains[k])
+          .filter(Boolean)
+          .map((item) => {
+            return `
+              <tr style="border-top:1px solid #e2e8f0;">
+                <td style="padding:10px 8px; font-weight:700; color:#0f172a;">
+                  ${escapeHTML(item.label || item.key)}
+                  <div style="font-size:0.74rem; font-weight:500; color:#64748b; margin-top:2px;"><code>${escapeHTML(item.file || '')}</code></div>
+                </td>
+                <td style="padding:10px 8px;">
+                  <div style="font-weight:600; color:#0f172a;">${escapeHTML(item.d1CountLabel || '—')}</div>
+                  <div style="font-size:0.75rem; color:#64748b; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; margin-top:2px;">${escapeHTML(fmtTs(item.d1UpdatedAt))}</div>
+                </td>
+                <td style="padding:10px 8px;">
+                  <div style="font-size:0.75rem; color:#0f172a; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${escapeHTML(fmtTs(item.githubUpdatedAt))}</div>
+                  <div style="font-size:0.73rem; color:#64748b; margin-top:2px;">GitHub main JSON</div>
+                </td>
+                <td style="padding:10px 8px;">
+                  <div style="font-weight:600; color:#0f172a;">${escapeHTML(item.excelCountLabel || '—')}</div>
+                  <div style="font-size:0.75rem; color:#64748b; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; margin-top:2px;">${escapeHTML(fmtTs(item.excelUpdatedAt))}</div>
+                </td>
+                <td style="padding:10px 8px;">
+                  ${renderDirectionBadge(item)}
+                  <div style="font-size:0.73rem; color:#64748b; margin-top:3px;">${escapeHTML(item.reason || '')}</div>
+                </td>
+              </tr>
+            `;
+          })
+          .join('');
+
+        tableWrap.innerHTML = `
+          <div style="overflow-x:auto;">
+            <table style="width:100%; border-collapse:collapse; font-size:0.82rem;">
+              <thead>
+                <tr style="text-align:left; color:#64748b; background:#f8fafc;">
+                  <th style="padding:8px;">Page / Domain</th>
+                  <th style="padding:8px;">Cloudflare D1 (Live)</th>
+                  <th style="padding:8px;">GitHub Live</th>
+                  <th style="padding:8px;">Excel / Static Mirror</th>
+                  <th style="padding:8px;">Latest &amp; Sync Direction</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+          <div style="margin-top:8px; font-size:0.76rem; color:#64748b;">
+            Last checked: ${escapeHTML(fmtTs(data.checkedAt))} · Rule: Only the strictly newer timestamp can overwrite the older source (2s clock tolerance).
+          </div>
+        `;
+
+        const cfVal = document.getElementById('connHealthCfValue');
+        const cfSub = document.getElementById('connHealthCfSub');
+        const ghVal = document.getElementById('connHealthGhValue');
+        const ghSub = document.getElementById('connHealthGhSub');
+        const syncVal = document.getElementById('connHealthSyncValue');
+        const syncSub = document.getElementById('connHealthSyncSub');
+        const navBadge = document.getElementById('countConnection');
+
+        if (cfVal) {
+          cfVal.style.color = '#059669';
+          cfVal.textContent = 'Connected';
+        }
+        if (cfSub) cfSub.textContent = `Database: ${data.database || 'edu-hub-db'}`;
+
+        if (ghVal) {
+          ghVal.style.color = data.github && data.github.configured ? '#059669' : '#d97706';
+          ghVal.textContent = data.github && data.github.configured ? 'Token Configured' : 'Token Not Set';
+        }
+        if (ghSub && data.github) {
+          ghSub.textContent = `${data.github.repo || 'suyi-kyaw/edu-learning-hub'} (${data.github.branch || 'main'})`;
+        }
+
+        if (syncVal) {
+          syncVal.style.color = pending > 0 ? '#b45309' : '#059669';
+          syncVal.textContent = pending > 0 ? `${pending} Domain(s) Ready to Sync` : 'All Pages In Sync';
+        }
+        if (syncSub) {
+          const mediaUnsynced = Number(domains.media && domains.media.unsyncedCount) || 0;
+          syncSub.textContent =
+            mediaUnsynced > 0
+              ? `${mediaUnsynced} uploaded file(s) pending GitHub migration`
+              : 'Older versions blocked from overwriting newer data';
+        }
+        if (navBadge) {
+          navBadge.textContent = pending > 0 ? String(pending) : 'OK';
+        }
+        if (masterSyncBtn && !masterSyncBtn.disabled) {
+          masterSyncBtn.textContent =
+            pending > 0
+              ? `Sync Latest Across All Pages & Media (${pending})`
+              : 'Sync Latest Across All Pages & Media';
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to reach Cloudflare Worker.';
+        tableWrap.innerHTML = `<div style="padding:12px; border:1px solid #fecaca; background:#fef2f2; color:#991b1b; border-radius:8px;">Could not load live Connection status: ${escapeHTML(msg)}. Make sure you have pushed &amp; run <code>npx wrangler deploy</code> and signed in as Admin.</div>`;
+        const cfVal = document.getElementById('connHealthCfValue');
+        if (cfVal) {
+          cfVal.style.color = '#dc2626';
+          cfVal.textContent = 'Unavailable';
+        }
+      }
+    };
+
+    if (toggleGuideBtn) {
+      toggleGuideBtn.onclick = () => {
+        const g = document.getElementById('cfgGithubTokenFixGuide');
+        setGithubTokenFixGuideVisible(Boolean(g && g.hidden));
+      };
+    }
+    if (closeGuideBtn) {
+      closeGuideBtn.onclick = () => setGithubTokenFixGuideVisible(false);
+    }
+    if (copyCmdBtn) {
+      copyCmdBtn.onclick = async () => {
+        const cmdText = 'npx wrangler secret put GITHUB_TOKEN';
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(cmdText);
+          }
+          const orig = copyCmdBtn.textContent;
+          copyCmdBtn.textContent = 'Copied ✓';
+          toast('Copied: npx wrangler secret put GITHUB_TOKEN');
+          setTimeout(() => {
+            copyCmdBtn.textContent = orig;
+          }, 1800);
+        } catch (_) {
+          toast('Run in terminal: npx wrangler secret put GITHUB_TOKEN', 'info');
+        }
+      };
+    }
+
+    const testWorkerBtn = document.getElementById('btnConnTestWorker');
+    if (testWorkerBtn && workerInput) {
+      testWorkerBtn.onclick = async () => {
+        const candidate = String(workerInput.value || '').trim();
+        testWorkerBtn.disabled = true;
+        testWorkerBtn.textContent = 'Testing…';
+        try {
+          const check = await window.LinguaBackend.testConnection(candidate);
+          if (!check || !check.ok) throw new Error((check && check.error) || 'Worker unreachable.');
+          if (candidate) window.LinguaBackend.setApiBase(candidate);
+          updateBackendBadge();
+          if (workerStatusEl) {
+            workerStatusEl.style.color = '#059669';
+            workerStatusEl.textContent = `Connected: ${check.url || candidate || 'same-origin'} (D1 ${check.database || 'edu-hub-db'})`;
+          }
+          toast('Connected to Cloudflare Worker successfully.');
+          await loadConnectionMatrix();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Worker connection failed.';
+          if (workerStatusEl) {
+            workerStatusEl.style.color = '#dc2626';
+            workerStatusEl.textContent = `Connection failed: ${msg}`;
+          }
+          toast(msg, 'error');
+        } finally {
+          testWorkerBtn.disabled = false;
+          testWorkerBtn.textContent = 'Test & Connect';
+        }
+      };
+    }
+
+    const testGithubBtn = document.getElementById('btnConnTestGithub');
+    if (testGithubBtn) {
+      testGithubBtn.onclick = async () => {
+        testGithubBtn.disabled = true;
+        testGithubBtn.textContent = 'Testing GitHub…';
+        if (githubStatusEl) {
+          githubStatusEl.hidden = false;
+          githubStatusEl.style.color = '#64748b';
+          githubStatusEl.textContent = 'Verifying GITHUB_TOKEN read & write commit permissions…';
+        }
+        try {
+          const authHeaders = await buildAdminAuthHeaders();
+          const res = await fetch(getConnEndpoint('/api/admin/github-test'), {
+            method: 'POST',
+            headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+            body: '{}'
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok) throw new Error((data && data.error) || `GitHub test failed (HTTP ${res.status}).`);
+          if (data && data.ok && data.canWriteCommit) {
+            const okMsg = `GitHub Sync Verified on ${data.repo || 'suyi-kyaw/edu-learning-hub'} (${data.branch || 'main'}).`;
+            if (githubStatusEl) {
+              githubStatusEl.style.color = '#059669';
+              githubStatusEl.textContent = okMsg;
+            }
+            setGithubTokenFixGuideVisible(false);
+            toast(okMsg);
+          } else {
+            const failMsg = (data && data.error) || 'GitHub write permission test failed.';
+            if (githubStatusEl) {
+              githubStatusEl.style.color = '#dc2626';
+              githubStatusEl.textContent = `GitHub Sync Check Failed: ${failMsg}`;
+            }
+            if (isGithubTokenPermissionError(failMsg, data && data.errorCode)) {
+              setGithubTokenFixGuideVisible(true);
+            }
+            toast(failMsg, 'error');
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'GitHub test failed.';
+          if (githubStatusEl) {
+            githubStatusEl.style.color = '#dc2626';
+            githubStatusEl.textContent = `GitHub Sync Check Error: ${msg}`;
+          }
+          if (isGithubTokenPermissionError(msg)) setGithubTokenFixGuideVisible(true);
+          toast(msg, 'error');
+        } finally {
+          testGithubBtn.disabled = false;
+          testGithubBtn.textContent = 'Test GitHub Sync';
+        }
+      };
+    }
+
+    if (masterSyncBtn) {
+      masterSyncBtn.onclick = async () => {
+        const origText = masterSyncBtn.textContent;
+        masterSyncBtn.disabled = true;
+        masterSyncBtn.textContent = 'Syncing Latest Data & Media…';
+        if (masterStatusEl) {
+          masterStatusEl.hidden = false;
+          masterStatusEl.style.color = '#334155';
+          masterStatusEl.textContent = 'Step 1/2: Migrating any Cloudflare-only uploaded images/videos to GitHub & rewriting links…';
+        }
+
+        try {
+          const authHeaders = await buildAdminAuthHeaders();
+          // Step 1: Migrate unsynced Cloudflare-only media files first so exported Excel/JSON get permanent GitHub paths
+          let totalMediaSynced = 0;
+          let totalLinksRewritten = 0;
+          let mediaPermBlocked = false;
+
+          for (let round = 0; round < 40; round++) {
+            const mRes = await fetch(getConnEndpoint('/api/admin/sync-media-to-github'), {
+              method: 'POST',
+              headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+              body: JSON.stringify({ batchSize: 4 })
+            });
+            const mData = await mRes.json().catch(() => null);
+            if (!mData) break;
+            if (isGithubTokenPermissionError(mData.error, mData.errorCode)) {
+              mediaPermBlocked = true;
+              setGithubTokenFixGuideVisible(true);
+              if (masterStatusEl) {
+                masterStatusEl.style.color = '#dc2626';
+                masterStatusEl.textContent = `Stopped: GitHub token needs "Contents: Read and write" permission (${mData.error || '403'}). Follow the Token Fix Guide below, then retry.`;
+              }
+              toast('GitHub token needs "Contents: Read and write" permission — see guide below.', 'error');
+              break;
+            }
+            if (!mRes.ok) {
+              throw new Error(mData.error || `Media sync failed (HTTP ${mRes.status}).`);
+            }
+            const batchSynced = Number(mData.syncedCount || 0);
+            const remaining = Number(mData.remainingCount || 0);
+            totalMediaSynced += batchSynced;
+            totalLinksRewritten += Number(mData.rewrittenRefs || 0);
+            if (masterStatusEl && (totalMediaSynced > 0 || remaining > 0)) {
+              masterStatusEl.textContent = `Step 1/2: Migrated ${totalMediaSynced} media file(s) to GitHub (${remaining} remaining)…`;
+            }
+            if (remaining <= 0 || batchSynced <= 0) break;
+          }
+
+          if (mediaPermBlocked) {
+            await loadConnectionMatrix();
+            return;
+          }
+
+          // Step 2: Run timestamp-guarded latest-wins sync across all 5 content domains (Homepage, Stories, Reels, Lessons/Games, Users)
+          if (masterStatusEl) {
+            masterStatusEl.textContent = 'Step 2/2: Comparing live timestamps and syncing newer data to older targets across all pages…';
+          }
+          const cRes = await fetch(getConnEndpoint('/api/admin/connection-sync'), {
+            method: 'POST',
+            headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+            body: '{}'
+          });
+          const cData = await cRes.json().catch(() => null);
+          if (!cRes.ok || !cData) {
+            throw new Error((cData && cData.error) || `Connection sync failed (HTTP ${cRes.status}).`);
+          }
+
+          if (cData.errorCode && isGithubTokenPermissionError('', cData.errorCode)) {
+            setGithubTokenFixGuideVisible(true);
+          }
+
+          const results = cData.results || {};
+          const failedList = Object.entries(results)
+            .filter(([, r]) => r && !r.ok)
+            .map(([k, r]) => `${k}: ${r.error || 'failed'}`);
+
+          const summaryParts = [];
+          if (totalMediaSynced > 0) summaryParts.push(`${totalMediaSynced} media file(s) migrated`);
+          if (totalLinksRewritten > 0) summaryParts.push(`${totalLinksRewritten} link(s) updated`);
+          if (Number(cData.pushedCount || 0) > 0) summaryParts.push(`${cData.pushedCount} domain(s) pushed Cloudflare → GitHub`);
+          if (Number(cData.pulledCount || 0) > 0) summaryParts.push(`${cData.pulledCount} domain(s) pulled GitHub → Cloudflare`);
+          if (!summaryParts.length && !failedList.length) summaryParts.push('All pages & media are already in sync');
+
+          const finalMsg = failedList.length
+            ? `Sync completed with notes: ${summaryParts.join(', ')} · Issues: ${failedList.join('; ')}`
+            : `Sync Complete: ${summaryParts.join(', ')}.`;
+
+          if (masterStatusEl) {
+            masterStatusEl.style.color = failedList.length ? '#d97706' : '#059669';
+            masterStatusEl.textContent = finalMsg;
+          }
+          setSyncStatus(failedList.length ? 'Sync completed with notes' : 'All pages & media synced');
+          toast(finalMsg, failedList.length ? 'info' : 'success');
+
+          // Reload Admin state & browser caches so every tab reflects the latest synced timestamps
+          await loadAllContentData(true);
+          await loadConnectionMatrix();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Master sync failed.';
+          if (isGithubTokenPermissionError(msg)) setGithubTokenFixGuideVisible(true);
+          if (masterStatusEl) {
+            masterStatusEl.hidden = false;
+            masterStatusEl.style.color = '#dc2626';
+            masterStatusEl.textContent = `Sync Error: ${msg}`;
+          }
+          toast(msg, 'error');
+        } finally {
+          masterSyncBtn.disabled = false;
+          masterSyncBtn.textContent = origText;
+        }
+      };
+    }
+
+    if (refreshBtn) {
+      refreshBtn.onclick = () => {
+        void loadConnectionMatrix();
+      };
+    }
+
+    if (exportBtn) {
+      exportBtn.onclick = async () => {
+        await runAdminExportAllLiveFiles(exportBtn, masterStatusEl);
+      };
+    }
+
+    void loadConnectionMatrix();
+  }
+
   // --- Tab Routing & Auth Gate ---
   function renderActiveTab() {
     const viewport = document.getElementById('adminViewport');
@@ -8219,6 +8762,7 @@
     else if (state.activeTab === 'lessons') renderLessonsTab(viewport);
     else if (state.activeTab === 'games') renderGamesTab(viewport);
     else if (state.activeTab === 'users') renderUsersTab(viewport);
+    else if (state.activeTab === 'connection') renderConnectionTab(viewport);
   }
 
   function updateAuthGateUI(s) {

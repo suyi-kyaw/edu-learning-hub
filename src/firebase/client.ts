@@ -4054,7 +4054,9 @@ function getSiteConfig(): SiteConfig {
   return normalizeSiteConfig(state.siteConfig);
 }
 
-async function saveSiteConfig(partial: Partial<SiteConfig>): Promise<SiteConfig & { _savedLocallyOnly?: boolean }> {
+async function saveSiteConfig(
+  partial: Partial<SiteConfig>
+): Promise<SiteConfig & { _savedLocallyOnly?: boolean; _githubSync?: any }> {
   if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
   await waitUntilReady().catch(() => {});
 
@@ -4074,10 +4076,13 @@ async function saveSiteConfig(partial: Partial<SiteConfig>): Promise<SiteConfig 
   if (typeof window !== 'undefined') {
     (window as any).__INITIAL_SITE_CONFIG_CACHE__ = state.siteConfig;
   }
+  const { lb, hasBackend: hasRemoteBackend, isStaticHost } = getBackendBridge();
+  if (lb && typeof lb.saveSiteConfigCache === 'function') {
+    lb.saveSiteConfigCache(merged);
+  }
   emitSiteConfigChange(true);
   emitState();
 
-  const { lb, hasBackend: hasRemoteBackend, isStaticHost } = getBackendBridge();
   if (partial.workerApiBaseUrl !== undefined && lb && typeof lb.setSiteWorkerBase === 'function') {
     lb.setSiteWorkerBase(merged.workerApiBaseUrl || '');
   }
@@ -4088,6 +4093,7 @@ async function saveSiteConfig(partial: Partial<SiteConfig>): Promise<SiteConfig 
     const apiUrl = lb?.apiUrl ? lb.apiUrl(apiPath) : apiPath;
 
     let remoteSavedConfig: SiteConfig | null = null;
+    let remoteGithubSync: any = null;
     try {
       const apiRes = await backendApiFetch(
         apiPath,
@@ -4099,6 +4105,7 @@ async function saveSiteConfig(partial: Partial<SiteConfig>): Promise<SiteConfig 
       );
       if (apiRes.ok && apiRes.data && apiRes.data.success !== false) {
         remoteSavedConfig = normalizeSiteConfig(apiRes.data.config || merged);
+        remoteGithubSync = apiRes.data.githubSync || null;
       } else {
         const serverErr =
           (apiRes.data && (apiRes.data.error || apiRes.data.message)) ||
@@ -4128,6 +4135,7 @@ async function saveSiteConfig(partial: Partial<SiteConfig>): Promise<SiteConfig 
         const localData = (await localRes.json().catch(() => null)) as any;
         if (!remoteSavedConfig && localRes.ok && localData && localData.success !== false) {
           remoteSavedConfig = normalizeSiteConfig(localData.config || merged);
+          if (!remoteGithubSync && localData.githubSync) remoteGithubSync = localData.githubSync;
         }
       } catch (_) {}
     }
@@ -4142,9 +4150,12 @@ async function saveSiteConfig(partial: Partial<SiteConfig>): Promise<SiteConfig 
       if (typeof window !== 'undefined') {
         (window as any).__INITIAL_SITE_CONFIG_CACHE__ = state.siteConfig;
       }
+      if (lb && typeof lb.saveSiteConfigCache === 'function') {
+        lb.saveSiteConfigCache(state.siteConfig);
+      }
       emitSiteConfigChange(true);
       emitState();
-      return state.siteConfig;
+      return Object.assign({}, state.siteConfig, { _githubSync: remoteGithubSync });
     }
 
     if (firestoreSynced) {

@@ -3312,12 +3312,19 @@ async function rebuildAndPersistDomainWorkbookD1(
         null,
         2
       );
-      await commitTextFileToGitHub(
+      const jsonCommit = await commitTextFileToGitHub(
         env,
         spec.jsonRepoPath,
         jsonMirror,
         `Sync ${spec.jsonRepoPath} mirror from database`
-      ).catch(() => {});
+      ).catch((e: any) => ({ ok: false, error: e?.message || `Failed committing ${spec.jsonRepoPath} mirror.` }));
+      if (!jsonCommit.ok) {
+        githubSync = {
+          ok: false,
+          repoPath: spec.jsonRepoPath,
+          error: `${spec.fileName} committed, but ${spec.jsonRepoPath} mirror failed: ${jsonCommit.error || 'unknown error'}`
+        };
+      }
     }
   } catch (err: any) {
     githubSync = { ok: false, error: err?.message || `Failed committing ${spec.fileName} to GitHub.` };
@@ -3444,7 +3451,12 @@ async function handleForceDatabaseSync(request: Request, env: Env, url: URL): Pr
   try {
     const body = (await request.json().catch(() => ({}))) as any;
     const domain = String(body?.domain || url.searchParams.get('domain') || 'stories').toLowerCase();
+    if (domain !== 'stories' && domain !== 'reels' && domain !== 'lessons') {
+      return fail('Unknown domain: ' + domain, 400);
+    }
+
     let sheets = body?.sheets;
+    let incomingUpdatedAt = String(body?.excelUpdatedAt || body?.updatedAt || '').trim();
 
     if (!sheets || typeof sheets !== 'object') {
       const jsonPath =
@@ -3459,16 +3471,47 @@ async function handleForceDatabaseSync(request: Request, env: Env, url: URL): Pr
       }
       const staticData = (await assetRes.json()) as any;
       sheets = staticData?.sheets;
+      if (!incomingUpdatedAt && staticData?.updatedAt) {
+        incomingUpdatedAt = String(staticData.updatedAt);
+      }
     }
 
     if (!sheets || typeof sheets !== 'object') {
       return fail('Invalid or empty workbook sheets for force-sync.', 400);
     }
 
+    // Strict Timestamp Lock: NEVER allow an older Excel/GitHub file to overwrite newer Cloudflare D1 data
+    const d1UpdatedAt = await getDomainUpdatedAtD1(env.DB, domain);
+    const d1Ms = parseIsoMsWorker(d1UpdatedAt);
+    const excelMs = parseIsoMsWorker(incomingUpdatedAt);
+    if (d1Ms > 0 && (excelMs === 0 || d1Ms > excelMs + 2000)) {
+      return json(
+        {
+          success: false,
+          ok: false,
+          blockedByTimestamp: true,
+          errorCode: 'd1_newer_than_excel',
+          domain,
+          d1UpdatedAt,
+          excelUpdatedAt: incomingUpdatedAt,
+          error:
+            `Blocked: Live Cloudflare DB (${d1UpdatedAt}) is newer than the Excel/GitHub file (${incomingUpdatedAt || 'no timestamp'}). Only the latest timestamp can sync to the older version — open the Connection tab to push Cloudflare → GitHub instead.`
+        },
+        409
+      );
+    }
+
+    const effectiveStamp = incomingUpdatedAt && excelMs > 0 ? incomingUpdatedAt : new Date().toISOString();
+
     if (domain === 'stories') {
       await syncStoriesSheetsToD1(env.DB, sheets);
       await setD1Meta(env.DB, 'migration_stories_assets_v2', 'applied');
-      const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'stories').catch(() => null);
+      await setDomainUpdatedAtD1(env.DB, 'stories', effectiveStamp);
+      const built = await buildDomainWorkbookXlsxWorker(env, 'stories', effectiveStamp);
+      await env.DB.prepare(
+        `INSERT INTO d1_workbooks (name, xlsx_b64, row_count, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET xlsx_b64=excluded.xlsx_b64, row_count=excluded.row_count, updated_at=excluded.updated_at`
+      ).bind(built.fileName, uint8ToBase64(built.bytes), built.rowCount, effectiveStamp).run();
       const normalizedLessons = Array.isArray(sheets.Lessons) ? sheets.Lessons.map(normalizeStoryLessonRow) : [];
       return json({
         success: true,
@@ -3476,9 +3519,8 @@ async function handleForceDatabaseSync(request: Request, env: Env, url: URL): Pr
         forced: true,
         database: 'edu-hub-db',
         domain: 'stories',
-        updatedAt: wbSync?.updatedAt || new Date().toISOString(),
-        excelSynced: Boolean(wbSync),
-        githubSync: wbSync?.githubSync || null,
+        updatedAt: effectiveStamp,
+        excelSynced: true,
         sheets: { ...sheets, Lessons: normalizedLessons }
       });
     }
@@ -3486,38 +3528,42 @@ async function handleForceDatabaseSync(request: Request, env: Env, url: URL): Pr
     if (domain === 'reels') {
       await syncReelsSheetsToD1(env.DB, sheets);
       await setD1Meta(env.DB, 'migration_reels_assets_v2', 'applied');
-      const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'reels').catch(() => null);
+      await setDomainUpdatedAtD1(env.DB, 'reels', effectiveStamp);
+      const built = await buildDomainWorkbookXlsxWorker(env, 'reels', effectiveStamp);
+      await env.DB.prepare(
+        `INSERT INTO d1_workbooks (name, xlsx_b64, row_count, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET xlsx_b64=excluded.xlsx_b64, row_count=excluded.row_count, updated_at=excluded.updated_at`
+      ).bind(built.fileName, uint8ToBase64(built.bytes), built.rowCount, effectiveStamp).run();
       return json({
         success: true,
         syncedToServer: true,
         forced: true,
         database: 'edu-hub-db',
         domain: 'reels',
-        updatedAt: wbSync?.updatedAt || new Date().toISOString(),
-        excelSynced: Boolean(wbSync),
-        githubSync: wbSync?.githubSync || null,
+        updatedAt: effectiveStamp,
+        excelSynced: true,
         sheets
       });
     }
 
-    if (domain === 'lessons') {
-      await syncLessonsSheetsToD1(env.DB, sheets);
-      await setD1Meta(env.DB, 'migration_lessons_initialized_v1', 'applied');
-      const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch(() => null);
-      return json({
-        success: true,
-        syncedToServer: true,
-        forced: true,
-        database: 'edu-hub-db',
-        domain: 'lessons',
-        updatedAt: wbSync?.updatedAt || new Date().toISOString(),
-        excelSynced: Boolean(wbSync),
-        githubSync: wbSync?.githubSync || null,
-        sheets
-      });
-    }
-
-    return fail('Unknown domain: ' + domain, 400);
+    await syncLessonsSheetsToD1(env.DB, sheets);
+    await setD1Meta(env.DB, 'migration_lessons_initialized_v1', 'applied');
+    await setDomainUpdatedAtD1(env.DB, 'lessons', effectiveStamp);
+    const built = await buildDomainWorkbookXlsxWorker(env, 'lessons', effectiveStamp);
+    await env.DB.prepare(
+      `INSERT INTO d1_workbooks (name, xlsx_b64, row_count, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(name) DO UPDATE SET xlsx_b64=excluded.xlsx_b64, row_count=excluded.row_count, updated_at=excluded.updated_at`
+    ).bind(built.fileName, uint8ToBase64(built.bytes), built.rowCount, effectiveStamp).run();
+    return json({
+      success: true,
+      syncedToServer: true,
+      forced: true,
+      database: 'edu-hub-db',
+      domain: 'lessons',
+      updatedAt: effectiveStamp,
+      excelSynced: true,
+      sheets
+    });
   } catch (err: any) {
     return fail(err?.message || 'Force sync failed', 500);
   }
@@ -5032,6 +5078,672 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
   });
 }
 
+function parseIsoMsWorker(iso?: string | null): number {
+  if (!iso) return 0;
+  const ms = Date.parse(String(iso));
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function computeTimestampSyncDirection(
+  d1UpdatedAt: string,
+  githubUpdatedAt: string,
+  d1HasData: boolean,
+  githubHasData: boolean
+): {
+  winner: 'cloudflare' | 'github' | 'in-sync';
+  direction: 'd1-to-github' | 'github-to-d1' | 'in-sync';
+  reason: string;
+} {
+  const d1Ms = parseIsoMsWorker(d1UpdatedAt);
+  const ghMs = parseIsoMsWorker(githubUpdatedAt);
+  const TOLERANCE_MS = 2000;
+
+  if (d1Ms > 0 && ghMs > 0) {
+    if (d1Ms > ghMs + TOLERANCE_MS) {
+      return { winner: 'cloudflare', direction: 'd1-to-github', reason: 'Cloudflare D1 has a newer timestamp.' };
+    }
+    if (ghMs > d1Ms + TOLERANCE_MS) {
+      return { winner: 'github', direction: 'github-to-d1', reason: 'GitHub / Excel has a newer timestamp.' };
+    }
+    return { winner: 'in-sync', direction: 'in-sync', reason: 'Cloudflare D1 and GitHub / Excel timestamps match.' };
+  }
+  if (d1Ms > 0 && ghMs === 0) {
+    return { winner: 'cloudflare', direction: 'd1-to-github', reason: 'Cloudflare D1 is stamped while GitHub / Excel lacks a timestamp.' };
+  }
+  if (ghMs > 0 && d1Ms === 0) {
+    return { winner: 'github', direction: 'github-to-d1', reason: 'GitHub / Excel is stamped while Cloudflare D1 lacks a timestamp.' };
+  }
+  if (d1HasData && !githubHasData) {
+    return { winner: 'cloudflare', direction: 'd1-to-github', reason: 'Data exists in Cloudflare D1 only.' };
+  }
+  if (githubHasData && !d1HasData) {
+    return { winner: 'github', direction: 'github-to-d1', reason: 'Data exists in GitHub / Excel only.' };
+  }
+  return { winner: 'in-sync', direction: 'in-sync', reason: 'No newer changes detected.' };
+}
+
+async function fetchLiveGitHubRawText(
+  ghCfg: ReturnType<typeof getGitHubConfig>,
+  repoPath: string
+): Promise<{ ok: boolean; text: string; status: number }> {
+  const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(ghCfg.owner)}/${encodeURIComponent(
+    ghCfg.repo
+  )}/${encodeURIComponent(ghCfg.branch)}/${encodeGitHubRepoPath(repoPath)}?t=${Date.now()}`;
+  const headers: Record<string, string> = {
+    'User-Agent': 'JiedeEdu-Cloudflare-Worker/1.0',
+    'Cache-Control': 'no-cache'
+  };
+  if (ghCfg.token) {
+    headers['Authorization'] = `Bearer ${ghCfg.token}`;
+  }
+  try {
+    const res = await fetch(rawUrl, { method: 'GET', headers });
+    if (!res.ok) return { ok: false, text: '', status: res.status };
+    const text = await res.text();
+    return { ok: true, text, status: res.status };
+  } catch (_) {
+    return { ok: false, text: '', status: 0 };
+  }
+}
+
+async function fetchLiveGitHubRawBytes(
+  ghCfg: ReturnType<typeof getGitHubConfig>,
+  repoPath: string
+): Promise<{ ok: boolean; bytes: Uint8Array | null; status: number }> {
+  const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(ghCfg.owner)}/${encodeURIComponent(
+    ghCfg.repo
+  )}/${encodeURIComponent(ghCfg.branch)}/${encodeGitHubRepoPath(repoPath)}?t=${Date.now()}`;
+  const headers: Record<string, string> = {
+    'User-Agent': 'JiedeEdu-Cloudflare-Worker/1.0',
+    'Cache-Control': 'no-cache'
+  };
+  if (ghCfg.token) {
+    headers['Authorization'] = `Bearer ${ghCfg.token}`;
+  }
+  try {
+    const res = await fetch(rawUrl, { method: 'GET', headers });
+    if (!res.ok) return { ok: false, bytes: null, status: res.status };
+    const ab = await res.arrayBuffer();
+    return { ok: true, bytes: new Uint8Array(ab), status: res.status };
+  } catch (_) {
+    return { ok: false, bytes: null, status: 0 };
+  }
+}
+
+function extractXlsxMetaAndSheetsWorker(
+  bytes: Uint8Array | null,
+  sheetNames: string[]
+): { updatedAt: string; sheets: Record<string, any[]>; rowCounts: Record<string, number> } {
+  const sheets: Record<string, any[]> = {};
+  const rowCounts: Record<string, number> = {};
+  let updatedAt = '';
+  if (!bytes || !bytes.byteLength) return { updatedAt, sheets, rowCounts };
+  try {
+    const wb = XLSX.read(bytes, { type: 'array' });
+    for (const metaSheetName of ['_Meta', 'Meta']) {
+      if (wb.Sheets[metaSheetName]) {
+        const metaRows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[metaSheetName], { defval: '' });
+        for (const row of metaRows) {
+          const k = String(row.key || row.Key || '').trim().toLowerCase();
+          if (k === 'updatedat' || k === 'updated_at') {
+            updatedAt = String(row.value || row.Value || '').trim();
+            break;
+          }
+        }
+        if (updatedAt) break;
+      }
+    }
+    for (const name of sheetNames) {
+      if (wb.Sheets[name]) {
+        const rows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[name], { defval: '' });
+        sheets[name] = rows;
+        rowCounts[name] = rows.length;
+      } else {
+        sheets[name] = [];
+        rowCounts[name] = 0;
+      }
+    }
+  } catch (_) {}
+  return { updatedAt, sheets, rowCounts };
+}
+
+async function inspectAllConnectionDomains(env: Env) {
+  await ensureD1Tables(env.DB);
+  const ghCfg = getGitHubConfig(env);
+
+  const [
+    storiesD1Ts,
+    reelsD1Ts,
+    lessonsD1Ts,
+    storiesCounts,
+    storyExCount,
+    reelsCount,
+    lessonsCount,
+    lessonExCount,
+    gamesCount,
+    usersRow,
+    usersWbRow,
+    siteCfgRow,
+    mediaRows,
+    ghStoriesJsonRes,
+    ghStoriesXlsxRes,
+    ghReelsJsonRes,
+    ghReelsXlsxRes,
+    ghLessonsJsonRes,
+    ghLessonsXlsxRes,
+    ghSiteCfgRes,
+    ghUsersJsonRes,
+    ghUsersXlsxRes,
+    ghMediaIdxRes
+  ] = await Promise.all([
+    getDomainUpdatedAtD1(env.DB, 'stories'),
+    getDomainUpdatedAtD1(env.DB, 'reels'),
+    getDomainUpdatedAtD1(env.DB, 'lessons'),
+    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM stories_lessons`),
+    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM stories_exercises`),
+    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM reels_videos`),
+    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM lessons`),
+    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM exercises`),
+    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM games`),
+    one<{ c: number; maxTs: string }>(env.DB, `SELECT COUNT(*) AS c, MAX(updatedAt) AS maxTs FROM users`),
+    one<{ updated_at: string; row_count: number }>(env.DB, `SELECT updated_at, row_count FROM d1_workbooks WHERE name = 'users.xlsx'`),
+    one<{ config_json: string; updated_at: string }>(env.DB, `SELECT config_json, updated_at FROM site_config WHERE id = 'homepage'`),
+    all<{ id: string; filename: string; media_type: string; size_bytes: number; github_synced: number; github_path: string; created_at: string }>(
+      env.DB,
+      `SELECT id, filename, media_type, size_bytes, github_synced, github_path, created_at
+       FROM media_files WHERE (status IS NULL OR status = 'ready') ORDER BY created_at DESC LIMIT 500`
+    ),
+    fetchLiveGitHubRawText(ghCfg, 'data/stories.json'),
+    fetchLiveGitHubRawBytes(ghCfg, 'data/stories.xlsx'),
+    fetchLiveGitHubRawText(ghCfg, 'data/reels_stories.json'),
+    fetchLiveGitHubRawBytes(ghCfg, 'data/reels_stories.xlsx'),
+    fetchLiveGitHubRawText(ghCfg, 'data/lessons.json'),
+    fetchLiveGitHubRawBytes(ghCfg, 'data/lessons.xlsx'),
+    fetchLiveGitHubRawText(ghCfg, 'data/site-config.json'),
+    fetchLiveGitHubRawText(ghCfg, 'data/users.json'),
+    fetchLiveGitHubRawBytes(ghCfg, 'data/users.xlsx'),
+    fetchLiveGitHubRawText(ghCfg, 'data/media-index.json')
+  ]);
+
+  const parseJsonSafe = (res: { ok: boolean; text: string }) => {
+    if (!res.ok || !res.text) return null;
+    try {
+      return JSON.parse(res.text);
+    } catch (_) {
+      return null;
+    }
+  };
+
+  const ghStoriesJson = parseJsonSafe(ghStoriesJsonRes);
+  const ghStoriesXlsx = extractXlsxMetaAndSheetsWorker(ghStoriesXlsxRes.bytes, ['Lessons', 'Story', 'Vocabulary', 'Exercises']);
+  const ghReelsJson = parseJsonSafe(ghReelsJsonRes);
+  const ghReelsXlsx = extractXlsxMetaAndSheetsWorker(ghReelsXlsxRes.bytes, ['Videos']);
+  const ghLessonsJson = parseJsonSafe(ghLessonsJsonRes);
+  const ghLessonsXlsx = extractXlsxMetaAndSheetsWorker(ghLessonsXlsxRes.bytes, ['Lessons', 'Vocabulary', 'Writing', 'Exercises', 'Games', 'Pronunciation']);
+  const ghSiteCfg = parseJsonSafe(ghSiteCfgRes);
+  const ghUsersJson = parseJsonSafe(ghUsersJsonRes);
+  const ghUsersXlsx = extractXlsxMetaAndSheetsWorker(ghUsersXlsxRes.bytes, ['Users']);
+  const ghMediaIdx = parseJsonSafe(ghMediaIdxRes);
+
+  const pickBestGhStamp = (jsonTs: string, xlsxTs: string): string => {
+    const jMs = parseIsoMsWorker(jsonTs);
+    const xMs = parseIsoMsWorker(xlsxTs);
+    return xMs > jMs ? xlsxTs : (jsonTs || xlsxTs || '');
+  };
+
+  let d1SiteCfgTs = String(siteCfgRow?.updated_at || '');
+  if (siteCfgRow?.config_json) {
+    try {
+      const parsed = JSON.parse(siteCfgRow.config_json);
+      if (parsed?.updatedAt) d1SiteCfgTs = String(parsed.updatedAt);
+    } catch (_) {}
+  }
+
+  const ghSiteCfgTs = String(ghSiteCfg?.updatedAt || '');
+  const homepageDir = computeTimestampSyncDirection(d1SiteCfgTs, ghSiteCfgTs, Boolean(siteCfgRow?.config_json), Boolean(ghSiteCfg));
+
+  const ghStoriesTs = pickBestGhStamp(String(ghStoriesJson?.updatedAt || ''), ghStoriesXlsx.updatedAt);
+  const storiesJsonMirrorLag =
+    parseIsoMsWorker(ghStoriesXlsx.updatedAt) > parseIsoMsWorker(String(ghStoriesJson?.updatedAt || '')) + 2000 ||
+    parseIsoMsWorker(String(ghStoriesJson?.updatedAt || '')) > parseIsoMsWorker(ghStoriesXlsx.updatedAt) + 2000;
+  const storiesDir = computeTimestampSyncDirection(
+    storiesD1Ts,
+    ghStoriesTs,
+    Number(storiesCounts?.c || 0) > 0,
+    Boolean(ghStoriesJson?.sheets || ghStoriesXlsx.rowCounts.Lessons > 0)
+  );
+
+  const ghReelsTs = pickBestGhStamp(String(ghReelsJson?.updatedAt || ''), ghReelsXlsx.updatedAt);
+  const reelsJsonMirrorLag =
+    parseIsoMsWorker(ghReelsXlsx.updatedAt) > parseIsoMsWorker(String(ghReelsJson?.updatedAt || '')) + 2000 ||
+    parseIsoMsWorker(String(ghReelsJson?.updatedAt || '')) > parseIsoMsWorker(ghReelsXlsx.updatedAt) + 2000;
+  const reelsDir = computeTimestampSyncDirection(
+    reelsD1Ts,
+    ghReelsTs,
+    Number(reelsCount?.c || 0) > 0,
+    Boolean(ghReelsJson?.sheets || ghReelsXlsx.rowCounts.Videos > 0)
+  );
+
+  const ghLessonsTs = pickBestGhStamp(String(ghLessonsJson?.updatedAt || ''), ghLessonsXlsx.updatedAt);
+  const lessonsJsonMirrorLag =
+    parseIsoMsWorker(ghLessonsXlsx.updatedAt) > parseIsoMsWorker(String(ghLessonsJson?.updatedAt || '')) + 2000 ||
+    parseIsoMsWorker(String(ghLessonsJson?.updatedAt || '')) > parseIsoMsWorker(ghLessonsXlsx.updatedAt) + 2000;
+  const lessonsDir = computeTimestampSyncDirection(
+    lessonsD1Ts,
+    ghLessonsTs,
+    Number(lessonsCount?.c || 0) > 0 || Number(gamesCount?.c || 0) > 0,
+    Boolean(ghLessonsJson?.sheets || ghLessonsXlsx.rowCounts.Lessons > 0)
+  );
+
+  const d1UsersTs = String(usersWbRow?.updated_at || usersRow?.maxTs || '');
+  const ghUsersTs = pickBestGhStamp(String(ghUsersJson?.updatedAt || ''), ghUsersXlsx.updatedAt);
+  const usersDir = computeTimestampSyncDirection(
+    d1UsersTs,
+    ghUsersTs,
+    Number(usersRow?.c || 0) > 0,
+    Boolean(ghUsersJson?.users || ghUsersXlsx.rowCounts.Users > 0)
+  );
+
+  let mediaSynced = 0;
+  let mediaUnsynced = 0;
+  let mediaOversized = 0;
+  let mediaLatestTs = '';
+  for (const m of mediaRows || []) {
+    if (!mediaLatestTs && m.created_at) mediaLatestTs = String(m.created_at);
+    const synced = Number(m.github_synced) === 1 && Boolean(String(m.github_path || '').trim());
+    const sz = Number(m.size_bytes) || 0;
+    if (synced) mediaSynced++;
+    else if (sz > MAX_GITHUB_UPLOAD_BYTES) mediaOversized++;
+    else if (sz > 0) mediaUnsynced++;
+  }
+
+  return {
+    ghCfg,
+    rawPayloads: {
+      homepage: { ghSiteCfg, ghSiteCfgTs },
+      stories: { ghStoriesJson, ghStoriesXlsx, ghStoriesTs },
+      reels: { ghReelsJson, ghReelsXlsx, ghReelsTs },
+      lessons: { ghLessonsJson, ghLessonsXlsx, ghLessonsTs },
+      users: { ghUsersJson, ghUsersXlsx, ghUsersTs }
+    },
+    domains: {
+      homepage: {
+        key: 'homepage',
+        label: 'Homepage & Contact',
+        file: 'data/site-config.json',
+        d1CountLabel: siteCfgRow?.config_json ? 'Configured' : 'Empty',
+        d1UpdatedAt: d1SiteCfgTs,
+        githubUpdatedAt: ghSiteCfgTs,
+        excelUpdatedAt: ghSiteCfgTs,
+        excelCountLabel: ghSiteCfg ? 'Active JSON' : 'Missing',
+        mirrorMismatch: false,
+        ...homepageDir
+      },
+      stories: {
+        key: 'stories',
+        label: 'Stories & Exercises',
+        file: 'data/stories.xlsx + stories.json',
+        d1CountLabel: `${Number(storiesCounts?.c || 0)} stories · ${Number(storyExCount?.c || 0)} exercises`,
+        d1UpdatedAt: storiesD1Ts,
+        githubUpdatedAt: String(ghStoriesJson?.updatedAt || ''),
+        excelUpdatedAt: ghStoriesXlsx.updatedAt || String(ghStoriesJson?.updatedAt || ''),
+        excelCountLabel: `${ghStoriesXlsx.rowCounts.Lessons || (ghStoriesJson?.sheets?.Lessons?.length || 0)} stories · ${ghStoriesXlsx.rowCounts.Exercises || (ghStoriesJson?.sheets?.Exercises?.length || 0)} ex`,
+        mirrorMismatch: storiesJsonMirrorLag,
+        ...storiesDir
+      },
+      reels: {
+        key: 'reels',
+        label: 'Short Reels',
+        file: 'data/reels_stories.xlsx + .json',
+        d1CountLabel: `${Number(reelsCount?.c || 0)} reels`,
+        d1UpdatedAt: reelsD1Ts,
+        githubUpdatedAt: String(ghReelsJson?.updatedAt || ''),
+        excelUpdatedAt: ghReelsXlsx.updatedAt || String(ghReelsJson?.updatedAt || ''),
+        excelCountLabel: `${ghReelsXlsx.rowCounts.Videos || (ghReelsJson?.sheets?.Videos?.length || 0)} reels`,
+        mirrorMismatch: reelsJsonMirrorLag,
+        ...reelsDir
+      },
+      lessons: {
+        key: 'lessons',
+        label: 'Lessons & Exercises',
+        file: 'data/lessons.xlsx + lessons.json',
+        d1CountLabel: `${Number(lessonsCount?.c || 0)} lessons · ${Number(lessonExCount?.c || 0)} exercises`,
+        d1UpdatedAt: lessonsD1Ts,
+        githubUpdatedAt: String(ghLessonsJson?.updatedAt || ''),
+        excelUpdatedAt: ghLessonsXlsx.updatedAt || String(ghLessonsJson?.updatedAt || ''),
+        excelCountLabel: `${ghLessonsXlsx.rowCounts.Lessons || (ghLessonsJson?.sheets?.Lessons?.length || 0)} lessons · ${ghLessonsXlsx.rowCounts.Exercises || (ghLessonsJson?.sheets?.Exercises?.length || 0)} ex`,
+        mirrorMismatch: lessonsJsonMirrorLag,
+        ...lessonsDir
+      },
+      games: {
+        key: 'games',
+        label: 'Wordwall Games',
+        file: 'data/lessons.xlsx (Games sheet)',
+        d1CountLabel: `${Number(gamesCount?.c || 0)} games`,
+        d1UpdatedAt: lessonsD1Ts,
+        githubUpdatedAt: String(ghLessonsJson?.updatedAt || ''),
+        excelUpdatedAt: ghLessonsXlsx.updatedAt || String(ghLessonsJson?.updatedAt || ''),
+        excelCountLabel: `${ghLessonsXlsx.rowCounts.Games || (ghLessonsJson?.sheets?.Games?.length || 0)} games`,
+        mirrorMismatch: lessonsJsonMirrorLag,
+        sharedWith: 'lessons',
+        ...lessonsDir
+      },
+      users: {
+        key: 'users',
+        label: 'Users & Memberships',
+        file: 'data/users.xlsx + users.json',
+        d1CountLabel: `${Number(usersRow?.c || 0)} users`,
+        d1UpdatedAt: d1UsersTs,
+        githubUpdatedAt: String(ghUsersJson?.updatedAt || ''),
+        excelUpdatedAt: ghUsersXlsx.updatedAt || String(ghUsersJson?.updatedAt || ''),
+        excelCountLabel: `${ghUsersXlsx.rowCounts.Users || (ghUsersJson?.users ? Object.keys(ghUsersJson.users).length : 0)} users`,
+        mirrorMismatch: false,
+        ...usersDir
+      },
+      media: {
+        key: 'media',
+        label: 'Uploaded Media Files',
+        file: 'assets/images, video, audio',
+        totalCount: (mediaRows || []).length,
+        syncedCount: mediaSynced,
+        unsyncedCount: mediaUnsynced,
+        oversizedCount: mediaOversized,
+        maxGithubMb: Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024)),
+        d1CountLabel:
+          (mediaRows || []).length === 0
+            ? 'No uploads yet'
+            : `${mediaSynced} synced${mediaUnsynced > 0 ? ` · ${mediaUnsynced} Cloudflare-only` : ''}${mediaOversized > 0 ? ` · ${mediaOversized} >${Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024))} MB` : ''}`,
+        d1UpdatedAt: mediaLatestTs,
+        githubUpdatedAt: String(ghMediaIdx?.updatedAt || ''),
+        excelUpdatedAt: String(ghMediaIdx?.updatedAt || ''),
+        excelCountLabel: `${Array.isArray(ghMediaIdx?.items) ? ghMediaIdx.items.length : mediaSynced} indexed`,
+        winner: mediaUnsynced > 0 ? 'cloudflare' : 'in-sync',
+        direction: mediaUnsynced > 0 ? 'd1-to-github' : 'in-sync',
+        reason:
+          mediaUnsynced > 0
+            ? `${mediaUnsynced} Cloudflare-only media file(s) ready to migrate to GitHub.`
+            : 'All eligible uploaded media files are synced to GitHub.'
+      }
+    }
+  };
+}
+
+async function handleAdminConnectionStatus(env: Env): Promise<Response> {
+  if (!env.DB) {
+    return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
+  }
+  const inspected = await inspectAllConnectionDomains(env);
+  const domainOrder = ['homepage', 'stories', 'reels', 'lessons', 'games', 'users', 'media'] as const;
+  const pendingCount = domainOrder.filter((k) => {
+    const d = inspected.domains[k];
+    if (k === 'games') return false; // counted under lessons workbook
+    return d.direction !== 'in-sync' || Boolean((d as any).mirrorMismatch);
+  }).length;
+
+  return json({
+    success: true,
+    ok: true,
+    database: 'edu-hub-db',
+    github: {
+      configured: inspected.ghCfg.configured,
+      repo: inspected.ghCfg.fullRepo,
+      branch: inspected.ghCfg.branch,
+      publicBaseUrl: inspected.ghCfg.publicBaseUrl
+    },
+    pendingCount,
+    domains: inspected.domains,
+    checkedAt: new Date().toISOString()
+  });
+}
+
+async function handleAdminConnectionSync(request: Request, env: Env): Promise<Response> {
+  if (!env.DB) {
+    return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
+  }
+  const inspected = await inspectAllConnectionDomains(env);
+  const body = (await request.json().catch(() => ({}))) as any;
+  const requestedDomain = String(body?.domain || '').trim().toLowerCase();
+
+  const targetKeys: Array<'homepage' | 'stories' | 'reels' | 'lessons' | 'users'> =
+    requestedDomain && ['homepage', 'stories', 'reels', 'lessons', 'users'].includes(requestedDomain)
+      ? [requestedDomain as any]
+      : requestedDomain === 'games'
+      ? ['lessons']
+      : ['homepage', 'stories', 'reels', 'lessons', 'users'];
+
+  const results: Record<
+    string,
+    {
+      ok: boolean;
+      action: 'pushed-d1-to-github' | 'pulled-github-to-d1' | 'skipped-in-sync' | 'failed';
+      direction: string;
+      updatedAt?: string;
+      error?: string;
+      errorCode?: string;
+    }
+  > = {};
+
+  let permissionError = false;
+
+  for (const key of targetKeys) {
+    const info = inspected.domains[key];
+    const dir = info.direction;
+    const needsMirrorRepair = Boolean((info as any).mirrorMismatch) && dir === 'in-sync';
+
+    if (dir === 'in-sync' && !needsMirrorRepair) {
+      results[key] = {
+        ok: true,
+        action: 'skipped-in-sync',
+        direction: 'in-sync',
+        updatedAt: info.d1UpdatedAt || info.githubUpdatedAt || ''
+      };
+      continue;
+    }
+
+    if (dir === 'd1-to-github' || needsMirrorRepair) {
+      if (!inspected.ghCfg.configured) {
+        permissionError = true;
+        results[key] = {
+          ok: false,
+          action: 'failed',
+          direction: 'd1-to-github',
+          errorCode: 'missing_token',
+          error: 'GITHUB_TOKEN is not configured on Cloudflare Worker.'
+        };
+        continue;
+      }
+
+      try {
+        if (key === 'homepage') {
+          const row = await one<{ config_json: string; updated_at: string }>(
+            env.DB,
+            `SELECT config_json, updated_at FROM site_config WHERE id = 'homepage'`
+          );
+          if (!row?.config_json) {
+            results[key] = { ok: true, action: 'skipped-in-sync', direction: 'in-sync' };
+            continue;
+          }
+          const cfgObj = JSON.parse(row.config_json);
+          const stamp = String(cfgObj.updatedAt || row.updated_at || new Date().toISOString());
+          cfgObj.updatedAt = stamp;
+          const ghRes = await commitTextFileToGitHub(
+            env,
+            'data/site-config.json',
+            JSON.stringify(cfgObj, null, 2),
+            'Connection Sync: push latest site-config.json from Cloudflare D1'
+          );
+          if (!ghRes.ok) {
+            const errMsg = String(ghRes.error || 'GitHub site-config commit failed');
+            if (/resource not accessible by personal access token|401|403|forbidden|permission/i.test(errMsg)) {
+              permissionError = true;
+            }
+            results[key] = { ok: false, action: 'failed', direction: 'd1-to-github', error: errMsg };
+          } else {
+            results[key] = { ok: true, action: 'pushed-d1-to-github', direction: 'd1-to-github', updatedAt: stamp };
+          }
+        } else if (key === 'users') {
+          const uSync = await rebuildAndPersistUsersWorkbookD1(env);
+          if (uSync.githubSync && !uSync.githubSync.ok) {
+            const errMsg = String(uSync.githubSync.error || 'GitHub users.xlsx commit failed');
+            if (/resource not accessible by personal access token|401|403|forbidden|permission/i.test(errMsg)) {
+              permissionError = true;
+            }
+            results[key] = { ok: false, action: 'failed', direction: 'd1-to-github', error: errMsg };
+          } else {
+            results[key] = { ok: true, action: 'pushed-d1-to-github', direction: 'd1-to-github', updatedAt: uSync.updatedAt };
+          }
+        } else {
+          const wbSync = await rebuildAndPersistDomainWorkbookD1(env, key);
+          if (!wbSync.githubSync?.ok) {
+            const errMsg = String(wbSync.githubSync?.error || `GitHub ${wbSync.fileName} commit failed`);
+            if (/resource not accessible by personal access token|401|403|forbidden|permission/i.test(errMsg)) {
+              permissionError = true;
+            }
+            results[key] = { ok: false, action: 'failed', direction: 'd1-to-github', error: errMsg };
+          } else {
+            results[key] = { ok: true, action: 'pushed-d1-to-github', direction: 'd1-to-github', updatedAt: wbSync.updatedAt };
+          }
+        }
+      } catch (err: any) {
+        results[key] = { ok: false, action: 'failed', direction: 'd1-to-github', error: err?.message || 'Push to GitHub failed.' };
+      }
+      continue;
+    }
+
+    // Strict Latest-Timestamp-Only Pull: GitHub / Excel is strictly newer than Cloudflare D1
+    try {
+      if (key === 'homepage') {
+        const ghCfgObj = inspected.rawPayloads.homepage.ghSiteCfg;
+        const ghStamp = inspected.rawPayloads.homepage.ghSiteCfgTs || new Date().toISOString();
+        if (!ghCfgObj || typeof ghCfgObj !== 'object') {
+          results[key] = { ok: false, action: 'failed', direction: 'github-to-d1', error: 'GitHub site-config.json payload unavailable.' };
+          continue;
+        }
+        ghCfgObj.updatedAt = ghStamp;
+        await env.DB.prepare(
+          `INSERT INTO site_config (id, config_json, updated_at) VALUES ('homepage', ?, ?)
+           ON CONFLICT(id) DO UPDATE SET config_json=excluded.config_json, updated_at=excluded.updated_at`
+        ).bind(JSON.stringify(ghCfgObj), ghStamp).run();
+        results[key] = { ok: true, action: 'pulled-github-to-d1', direction: 'github-to-d1', updatedAt: ghStamp };
+      } else if (key === 'stories' || key === 'reels' || key === 'lessons') {
+        const rawGroup = inspected.rawPayloads[key];
+        const jsonObj = key === 'stories' ? rawGroup.ghStoriesJson : key === 'reels' ? rawGroup.ghReelsJson : rawGroup.ghLessonsJson;
+        const xlsxObj = key === 'stories' ? rawGroup.ghStoriesXlsx : key === 'reels' ? rawGroup.ghReelsXlsx : rawGroup.ghLessonsXlsx;
+        const jsonMs = parseIsoMsWorker(String(jsonObj?.updatedAt || ''));
+        const xlsxMs = parseIsoMsWorker(xlsxObj.updatedAt);
+        const useXlsx = xlsxMs > jsonMs && Object.values(xlsxObj.rowCounts).some((c) => c > 0);
+        const pulledSheets = useXlsx ? xlsxObj.sheets : (jsonObj?.sheets || xlsxObj.sheets);
+        const pulledStamp = useXlsx ? xlsxObj.updatedAt : (String(jsonObj?.updatedAt || '') || xlsxObj.updatedAt || new Date().toISOString());
+
+        if (!pulledSheets || typeof pulledSheets !== 'object') {
+          results[key] = { ok: false, action: 'failed', direction: 'github-to-d1', error: `GitHub ${key} sheets could not be read.` };
+          continue;
+        }
+        if (key === 'stories') {
+          await syncStoriesSheetsToD1(env.DB, pulledSheets);
+          await setD1Meta(env.DB, 'migration_stories_assets_v2', 'applied');
+        } else if (key === 'reels') {
+          await syncReelsSheetsToD1(env.DB, pulledSheets);
+          await setD1Meta(env.DB, 'migration_reels_assets_v2', 'applied');
+        } else {
+          await syncLessonsSheetsToD1(env.DB, pulledSheets);
+          await setD1Meta(env.DB, 'migration_lessons_initialized_v1', 'applied');
+        }
+        await setDomainUpdatedAtD1(env.DB, key, pulledStamp);
+        const built = await buildDomainWorkbookXlsxWorker(env, key, pulledStamp);
+        await env.DB.prepare(
+          `INSERT INTO d1_workbooks (name, xlsx_b64, row_count, updated_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(name) DO UPDATE SET xlsx_b64=excluded.xlsx_b64, row_count=excluded.row_count, updated_at=excluded.updated_at`
+        ).bind(built.fileName, uint8ToBase64(built.bytes), built.rowCount, pulledStamp).run();
+        results[key] = { ok: true, action: 'pulled-github-to-d1', direction: 'github-to-d1', updatedAt: pulledStamp };
+      } else if (key === 'users') {
+        // Never blindly delete user accounts from D1; rebuild workbook stamp if GitHub users.xlsx is newer
+        const ghUsersTs = inspected.rawPayloads.users.ghUsersTs || new Date().toISOString();
+        const ghUsersMap = inspected.rawPayloads.users.ghUsersJson?.users || null;
+        if (ghUsersMap && typeof ghUsersMap === 'object') {
+          for (const u of Object.values(ghUsersMap) as any[]) {
+            if (!u?.uid || !u?.email) continue;
+            const existing = await one<{ uid: string; updatedAt: string }>(
+              env.DB,
+              `SELECT uid, updatedAt FROM users WHERE uid = ? OR LOWER(email) = LOWER(?)`,
+              String(u.uid),
+              String(u.email)
+            );
+            const exMs = parseIsoMsWorker(existing?.updatedAt);
+            const inMs = parseIsoMsWorker(u.updatedAt);
+            if (!existing) {
+              await env.DB.prepare(
+                `INSERT INTO users (uid, email, username, phoneNumber, dob, role, membershipStatus, membershipPlan, membershipExpiresAt, subscribedLessonIds, subscribedCourses, practiceLessonIds, practiceCourses, mustChangePassword, passwordHash, createdAt, updatedAt)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              ).bind(
+                String(u.uid),
+                String(u.email).toLowerCase(),
+                String(u.username || u.email),
+                String(u.phoneNumber || ''),
+                String(u.dob || ''),
+                String(u.role || 'student'),
+                String(u.membershipStatus || 'free'),
+                String(u.membershipPlan || 'none'),
+                String(u.membershipExpiresAt || ''),
+                JSON.stringify(Array.isArray(u.subscribedLessonIds) ? u.subscribedLessonIds : []),
+                JSON.stringify(Array.isArray(u.subscribedCourses) ? u.subscribedCourses : []),
+                JSON.stringify(Array.isArray(u.practiceLessonIds) ? u.practiceLessonIds : []),
+                JSON.stringify(Array.isArray(u.practiceCourses) ? u.practiceCourses : []),
+                u.mustChangePassword ? 1 : 0,
+                String(u.passwordHash || ''),
+                String(u.createdAt || ghUsersTs),
+                String(u.updatedAt || ghUsersTs)
+              ).run();
+            } else if (inMs > exMs + 2000) {
+              await env.DB.prepare(
+                `UPDATE users SET username=?, phoneNumber=?, dob=?, role=?, membershipStatus=?, membershipPlan=?, membershipExpiresAt=?, subscribedLessonIds=?, subscribedCourses=?, practiceLessonIds=?, practiceCourses=?, updatedAt=? WHERE uid=?`
+              ).bind(
+                String(u.username || u.email),
+                String(u.phoneNumber || ''),
+                String(u.dob || ''),
+                String(u.role || 'student'),
+                String(u.membershipStatus || 'free'),
+                String(u.membershipPlan || 'none'),
+                String(u.membershipExpiresAt || ''),
+                JSON.stringify(Array.isArray(u.subscribedLessonIds) ? u.subscribedLessonIds : []),
+                JSON.stringify(Array.isArray(u.subscribedCourses) ? u.subscribedCourses : []),
+                JSON.stringify(Array.isArray(u.practiceLessonIds) ? u.practiceLessonIds : []),
+                JSON.stringify(Array.isArray(u.practiceCourses) ? u.practiceCourses : []),
+                String(u.updatedAt || ghUsersTs),
+                String(existing.uid)
+              ).run();
+            }
+          }
+        }
+        const builtUsers = await buildUsersWorkbookXlsxWorker(env, ghUsersTs);
+        await env.DB.prepare(
+          `INSERT INTO d1_workbooks (name, xlsx_b64, row_count, updated_at) VALUES ('users.xlsx', ?, ?, ?)
+           ON CONFLICT(name) DO UPDATE SET xlsx_b64=excluded.xlsx_b64, row_count=excluded.row_count, updated_at=excluded.updated_at`
+        ).bind(uint8ToBase64(builtUsers.bytes), builtUsers.userCount, ghUsersTs).run();
+        results[key] = { ok: true, action: 'pulled-github-to-d1', direction: 'github-to-d1', updatedAt: ghUsersTs };
+      }
+    } catch (err: any) {
+      results[key] = { ok: false, action: 'failed', direction: 'github-to-d1', error: err?.message || 'Pull from GitHub failed.' };
+    }
+  }
+
+  const allOk = Object.values(results).every((r) => r.ok);
+  const pushedCount = Object.values(results).filter((r) => r.action === 'pushed-d1-to-github').length;
+  const pulledCount = Object.values(results).filter((r) => r.action === 'pulled-github-to-d1').length;
+  const skippedCount = Object.values(results).filter((r) => r.action === 'skipped-in-sync').length;
+
+  return json({
+    success: allOk,
+    ok: allOk,
+    errorCode: permissionError ? 'insufficient_permissions' : '',
+    pushedCount,
+    pulledCount,
+    skippedCount,
+    results,
+    timestamp: new Date().toISOString()
+  });
+}
+
 async function handleAdminExportAll(env: Env): Promise<Response> {
   if (!env.DB) {
     return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
@@ -6407,6 +7119,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }
   }
 
+  if (path === '/api/admin/connection-status' && method === 'GET') {
+    const admin = await requireAdminWorker(request, env);
+    if (admin instanceof Response) return admin;
+    try {
+      return await handleAdminConnectionStatus(env);
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to inspect Connection status.', 500);
+    }
+  }
+
   if (path === '/api/admin/export-all' && method === 'GET') {
     const admin = await requireAdminWorker(request, env);
     if (admin instanceof Response) return admin;
@@ -6502,6 +7224,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         return await handleAdminSyncMediaToGitHub(request, env);
       } catch (err: any) {
         return fail(err?.message || 'Failed to migrate unsynced media to GitHub.', 500);
+      }
+    }
+    if (path === '/api/admin/connection-sync') {
+      const admin = await requireAdminWorker(request, env);
+      if (admin instanceof Response) return admin;
+      try {
+        return await handleAdminConnectionSync(request, env);
+      } catch (err: any) {
+        return fail(err?.message || 'Failed to synchronize latest data.', 500);
       }
     }
     if (path === '/api/admin/site-config' || path === '/api/site-config') {

@@ -893,9 +893,11 @@
         }
       };
 
-      // Parallel: single fast same-origin static JSON + non-blocking Cloudflare D1 check
+      // Parallel: check same-origin static JSON, live GitHub raw JSON (when forced), and Cloudflare D1
+      var suffix = force ? ('?t=' + Date.now()) : '';
+      var cacheMode = force ? 'no-store' : 'no-cache';
       var tasks = [
-        fetchWithRetry('data/site-config.json', { cache: 'no-cache' }, { retries: 0, timeoutMs: 2500 })
+        fetchWithRetry('data/site-config.json' + suffix, { cache: cacheMode }, { retries: 0, timeoutMs: 2500 })
           .then(function (r) { return r && r.ok ? r.json() : null; })
           .then(function (cfg) {
             if (cfg && typeof cfg === 'object') considerCfg(cfg);
@@ -903,9 +905,20 @@
           .catch(function () {})
       ];
 
+      if (force) {
+        tasks.push(
+          fetchWithRetry(GITHUB_RAW_BASE_URL + '/data/site-config.json' + suffix, { cache: 'no-store' }, { retries: 0, timeoutMs: 3000 })
+            .then(function (r) { return r && r.ok ? r.json() : null; })
+            .then(function (cfg) {
+              if (cfg && typeof cfg === 'object') considerCfg(cfg);
+            })
+            .catch(function () {})
+        );
+      }
+
       if (hasBackend()) {
         tasks.push(
-          fetchWithRetry(apiUrl('/api/site-config?t=' + Date.now()), { cache: 'no-store' }, { retries: 0, timeoutMs: 4000 })
+          fetchWithRetry(apiUrl('/api/site-config?t=' + Date.now()), { cache: 'no-store' }, { retries: 0, timeoutMs: 4500 })
             .then(function (r) { return r && r.ok ? r.json() : null; })
             .then(function (j) {
               var remoteCfg = j && j.config ? j.config : null;
@@ -936,6 +949,13 @@
 
   async function loadSiteConfigFast(options) {
     var force = Boolean(options && options.force);
+    // When force-refreshing (e.g. Admin Refresh Data), compare Cloudflare D1 + live GitHub raw + static JSON
+    // and return the strictly newest timestamp instead of snapping back to stale static JSON.
+    if (force) {
+      var latestForced = await refreshSiteConfigInBackground(readCachedSiteConfig(), true);
+      if (latestForced) return latestForced;
+    }
+
     var cached = !force ? readCachedSiteConfig() : null;
     if (cached) {
       void refreshSiteConfigInBackground(cached, false);
@@ -1829,9 +1849,44 @@
 
     var jsonCandidates = [
       { url: meta.jsonPath + suffix, originType: 'same-origin' },
-      { url: GITHUB_PUBLIC_BASE_URL + '/' + meta.jsonPath + suffix, originType: 'github-pages' },
-      { url: GITHUB_RAW_BASE_URL + '/' + meta.jsonPath + suffix, originType: 'github-raw' }
+      { url: GITHUB_RAW_BASE_URL + '/' + meta.jsonPath + suffix, originType: 'github-raw' },
+      { url: GITHUB_PUBLIC_BASE_URL + '/' + meta.jsonPath + suffix, originType: 'github-pages' }
     ];
+
+    if (forceFresh) {
+      // Compare same-origin CDN vs live GitHub raw in parallel and always pick the newest timestamp
+      var freshResults = await Promise.all(
+        [jsonCandidates[0], jsonCandidates[1]].map(async function (entry) {
+          try {
+            var res = await fetchWithRetry(entry.url, { cache: 'no-store' }, { retries: 0, timeoutMs: 3000 });
+            if (res && res.ok) {
+              var data = await res.json().catch(function () { return null; });
+              if (data && data.sheets && typeof data.sheets === 'object') {
+                var tsStr = String(data.updatedAt || '');
+                return {
+                  sheets: normalizeSheetsForDomain(domain, data.sheets),
+                  source: 'json',
+                  updatedAt: tsStr,
+                  hasMetaTimestamp: Boolean(tsStr),
+                  originType: entry.originType
+                };
+              }
+            }
+          } catch (_) {}
+          return null;
+        })
+      );
+      var bestFresh = null;
+      for (var fi = 0; fi < freshResults.length; fi++) {
+        var cand = freshResults[fi];
+        if (!cand) continue;
+        if (!bestFresh || parseTimestampMs(cand.updatedAt) > parseTimestampMs(bestFresh.updatedAt)) {
+          bestFresh = cand;
+        }
+      }
+      if (bestFresh) return bestFresh;
+    }
+
     var seenJson = {};
     for (var ji = 0; ji < jsonCandidates.length; ji++) {
       var entry = jsonCandidates[ji];
@@ -2264,7 +2319,7 @@
       throw new Error('No exercise rows provided to import.');
     }
 
-    var current = await loadWorkbook(target);
+    var current = await loadWorkbook(target, { preferDraft: true });
     var existingExercises = cloneArray(current.sheets.Exercises);
     var cleanIncoming = incomingRows.map(function (r, idx) {
       var resolvedLessonId = String(r.lessonId || r.lesson_id || selectedLessonId || '').trim();
@@ -2323,8 +2378,12 @@
       success: true,
       importedCount: cleanIncoming.length,
       exercises: res.sheets.Exercises,
+      sheets: res.sheets,
+      updatedAt: res.updatedAt || '',
       hasDraft: Boolean(res.hasDraft),
       syncedToServer: Boolean(res.syncedToServer),
+      excelSynced: Boolean(res.excelSynced),
+      githubSync: res.githubSync || null,
       syncReason: res.syncReason || '',
       syncError: res.syncError || ''
     };
@@ -2420,36 +2479,22 @@
     };
   }
 
-  async function fetchStaticRepoSheets(domain) {
+  async function fetchStaticRepoSheetsWithMeta(domain) {
     var meta = WORKBOOK_META[domain];
     if (!meta) throw new Error('Unknown content domain: ' + domain);
     var ts = Date.now();
-    var xlsxMod = await ensureXlsxLoaded().catch(function () { return null; });
-    if (xlsxMod) {
-      var xlsxUrls = [
-        meta.xlsxPath + '?t=' + ts,
-        GITHUB_PUBLIC_BASE_URL + '/' + meta.xlsxPath + '?t=' + ts,
-        GITHUB_RAW_BASE_URL + '/' + meta.xlsxPath + '?t=' + ts
-      ];
-      for (var i = 0; i < xlsxUrls.length; i++) {
-        try {
-          var xlsxRes = await fetch(xlsxUrls[i], { cache: 'no-store' });
-          if (xlsxRes && xlsxRes.ok) {
-            var buf = await xlsxRes.arrayBuffer();
-            if (buf && buf.byteLength > 0) {
-              var parsed = parseXlsxBuffer(domain, buf);
-              if (countRowsInSheets(parsed) > 0) {
-                return normalizeSheetsForDomain(domain, parsed);
-              }
-            }
-          }
-        } catch (_) {}
+    var best = null;
+    var consider = function (cand) {
+      if (!cand || !cand.sheets || countRowsInSheets(cand.sheets) === 0) return;
+      if (!best || parseTimestampMs(cand.updatedAt) > parseTimestampMs(best.updatedAt)) {
+        best = cand;
       }
-    }
+    };
+
     var jsonUrls = [
+      GITHUB_RAW_BASE_URL + '/' + meta.jsonPath + '?t=' + ts,
       meta.jsonPath + '?t=' + ts,
-      GITHUB_PUBLIC_BASE_URL + '/' + meta.jsonPath + '?t=' + ts,
-      GITHUB_RAW_BASE_URL + '/' + meta.jsonPath + '?t=' + ts
+      GITHUB_PUBLIC_BASE_URL + '/' + meta.jsonPath + '?t=' + ts
     ];
     for (var j = 0; j < jsonUrls.length; j++) {
       try {
@@ -2457,11 +2502,46 @@
         if (jsonRes && jsonRes.ok) {
           var jsonData = await jsonRes.json();
           if (jsonData && jsonData.sheets && countRowsInSheets(jsonData.sheets) > 0) {
-            return normalizeSheetsForDomain(domain, jsonData.sheets);
+            consider({
+              sheets: normalizeSheetsForDomain(domain, jsonData.sheets),
+              updatedAt: String(jsonData.updatedAt || ''),
+              source: 'json'
+            });
+            if (j === 0 && jsonData.updatedAt) break;
           }
         }
       } catch (_) {}
     }
+
+    var xlsxMod = await ensureXlsxLoaded().catch(function () { return null; });
+    if (xlsxMod) {
+      var xlsxUrls = [
+        GITHUB_RAW_BASE_URL + '/' + meta.xlsxPath + '?t=' + ts,
+        meta.xlsxPath + '?t=' + ts,
+        GITHUB_PUBLIC_BASE_URL + '/' + meta.xlsxPath + '?t=' + ts
+      ];
+      for (var i = 0; i < xlsxUrls.length; i++) {
+        try {
+          var xlsxRes = await fetch(xlsxUrls[i], { cache: 'no-store' });
+          if (xlsxRes && xlsxRes.ok) {
+            var buf = await xlsxRes.arrayBuffer();
+            if (buf && buf.byteLength > 0) {
+              var parsedInfo = parseXlsxBufferWithMeta(domain, buf);
+              if (parsedInfo.hasValidSheet && countRowsInSheets(parsedInfo.sheets) > 0) {
+                consider({
+                  sheets: normalizeSheetsForDomain(domain, parsedInfo.sheets),
+                  updatedAt: String(parsedInfo.updatedAt || ''),
+                  source: 'xlsx'
+                });
+                if (i === 0 && parsedInfo.updatedAt) break;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (best) return best;
     throw new Error('Could not load ' + meta.fileName + ' or JSON mirror.');
   }
 
@@ -2469,27 +2549,48 @@
     var meta = WORKBOOK_META[domain];
     if (!meta) throw new Error('Unknown content domain: ' + domain);
 
-    // Purge any stale drafts (v1 and v2) before pushing repo workbook
-    try {
-      if (global.localStorage) {
-        if (DRAFT_KEYS[domain]) global.localStorage.removeItem(DRAFT_KEYS[domain]);
-        LEGACY_DRAFT_KEYS.forEach(function (oldKey) {
-          global.localStorage.removeItem(oldKey);
-        });
-      }
-    } catch (_) {}
-
-    var repoSheets = await fetchStaticRepoSheets(domain);
+    var staticInfo = await fetchStaticRepoSheetsWithMeta(domain);
+    var repoSheets = staticInfo.sheets;
+    var excelUpdatedAt = String(staticInfo.updatedAt || '');
+    var excelMs = parseTimestampMs(excelUpdatedAt);
 
     await ensureWorkerBaseResolved(1500);
 
     if (!hasBackend()) {
+      clearPublishedCache(domain);
+      try {
+        if (global.localStorage && DRAFT_KEYS[domain]) global.localStorage.removeItem(DRAFT_KEYS[domain]);
+      } catch (_) {}
       dispatchContentChange(domain, repoSheets);
       return {
         success: true,
         syncedToServer: false,
         sheets: repoSheets,
+        updatedAt: excelUpdatedAt,
         error: 'Cleared local drafts on GitHub Pages and reloaded directly from ' + meta.xlsxPath + '.'
+      };
+    }
+
+    // Strict Timestamp Lock (Client-side pre-check): NEVER allow older Excel/GitHub to overwrite newer Cloudflare D1
+    var liveD1 = await fetchCloudflareD1Candidate(domain, 4000).catch(function () { return null; });
+    var d1UpdatedAt = String((liveD1 && liveD1.updatedAt) || '');
+    var d1Ms = parseTimestampMs(d1UpdatedAt);
+    if (d1Ms > 0 && (excelMs === 0 || d1Ms > excelMs + 2000)) {
+      return {
+        success: false,
+        syncedToServer: false,
+        blockedByTimestamp: true,
+        d1UpdatedAt: d1UpdatedAt,
+        excelUpdatedAt: excelUpdatedAt,
+        sheets: liveD1 && liveD1.sheets ? liveD1.sheets : null,
+        error:
+          'Blocked: Live Cloudflare DB (' +
+          d1UpdatedAt +
+          ') is newer than ' +
+          meta.fileName +
+          ' (' +
+          (excelUpdatedAt || 'no timestamp') +
+          '). Only the latest timestamp can sync to the older version — open the Connection tab to sync Cloudflare → GitHub instead.'
       };
     }
 
@@ -2502,32 +2603,59 @@
       {
         method: 'POST',
         headers: headers,
-        body: JSON.stringify({ domain: domain, sheets: repoSheets, force: true })
+        body: JSON.stringify({
+          domain: domain,
+          sheets: repoSheets,
+          excelUpdatedAt: excelUpdatedAt,
+          force: true
+        })
       },
-      { retries: 2, timeoutMs: 12000 }
+      { retries: 1, timeoutMs: 12000 }
     );
     var parsedForce = await safeReadJsonResponse(forceRes);
     var forceData = parsedForce.data || {};
 
+    if (forceRes.status === 409 || forceData.blockedByTimestamp) {
+      return {
+        success: false,
+        syncedToServer: false,
+        blockedByTimestamp: true,
+        d1UpdatedAt: String(forceData.d1UpdatedAt || d1UpdatedAt),
+        excelUpdatedAt: String(forceData.excelUpdatedAt || excelUpdatedAt),
+        sheets: liveD1 && liveD1.sheets ? liveD1.sheets : null,
+        error:
+          forceData.error ||
+          'Blocked: Cloudflare DB has newer updates than the Excel file. Open the Connection tab to sync latest changes safely.'
+      };
+    }
+
     if (forceRes.ok && forceData && forceData.success) {
+      try {
+        if (global.localStorage) {
+          if (DRAFT_KEYS[domain]) global.localStorage.removeItem(DRAFT_KEYS[domain]);
+          LEGACY_DRAFT_KEYS.forEach(function (oldKey) {
+            global.localStorage.removeItem(oldKey);
+          });
+        }
+      } catch (_) {}
       var finalSheets = forceData.sheets ? normalizeSheetsForDomain(domain, forceData.sheets) : repoSheets;
-      setDataSourceStatus(domain, 'cloudflare-d1', forceData.database || 'edu-hub-db');
+      var stamp = String(forceData.updatedAt || excelUpdatedAt || new Date().toISOString());
+      persistSyncedSnapshot(domain, finalSheets, stamp, true);
       dispatchContentChange(domain, finalSheets);
       return {
         success: true,
         syncedToServer: true,
         sheets: finalSheets,
+        updatedAt: stamp,
         database: forceData.database || 'edu-hub-db'
       };
     }
 
-    // Fallback to standard /api/database/sync?force=1
-    var syncRes = await syncDomainToServer(domain, repoSheets);
     return {
-      success: Boolean(syncRes && (syncRes.syncedToServer || syncRes.sheets)),
-      syncedToServer: Boolean(syncRes && syncRes.syncedToServer),
-      sheets: (syncRes && syncRes.sheets) || repoSheets,
-      error: (forceData && forceData.error) || (syncRes && syncRes.error) || ''
+      success: false,
+      syncedToServer: false,
+      sheets: liveD1 && liveD1.sheets ? liveD1.sheets : null,
+      error: (forceData && forceData.error) || 'Force sync rejected by server.'
     };
   }
 
