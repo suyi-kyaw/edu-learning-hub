@@ -1176,6 +1176,16 @@
     return false;
   }
 
+  function firstNonEmptyStr() {
+    for (var i = 0; i < arguments.length; i++) {
+      var v = arguments[i];
+      if (v === undefined || v === null) continue;
+      var s = String(v).trim();
+      if (s !== '') return s;
+    }
+    return '';
+  }
+
   function normalizeRecordRow(row) {
     if (!row || typeof row !== 'object') return row;
     var out = Object.assign({}, row);
@@ -1218,6 +1228,59 @@
     }
     if (row.image) {
       out.image = canonicalizeMediaPath(String(row.image).trim(), lid);
+    }
+    // Normalize exercise option/image/audio aliases when row looks like an exercise
+    if (
+      row.question !== undefined ||
+      row.Question !== undefined ||
+      row.optionA !== undefined ||
+      row.option_a !== undefined ||
+      row.OptionA !== undefined ||
+      row['Option A'] !== undefined ||
+      row.optionAImage !== undefined ||
+      row.option_a_image !== undefined ||
+      row.audioText !== undefined ||
+      row.audio_text !== undefined
+    ) {
+      var letters = ['A', 'B', 'C', 'D', 'E'];
+      for (var li = 0; li < letters.length; li++) {
+        var L = letters[li];
+        var low = L.toLowerCase();
+        var optVal = firstNonEmptyStr(row['option' + L], row['Option' + L], row['Option ' + L], row['option_' + low]);
+        out['option' + L] = optVal;
+        var imgRaw = firstNonEmptyStr(
+          row['option' + L + 'Image'],
+          row['Option' + L + 'Image'],
+          row['Option ' + L + ' Image'],
+          row['option_' + low + '_image']
+        );
+        out['option' + L + 'Image'] = imgRaw ? canonicalizeMediaPath(imgRaw, lid) : '';
+      }
+      var atVal = firstNonEmptyStr(
+        row.audioText,
+        row.audio_text,
+        row.AudioText,
+        row.listeningSentence,
+        row.listening_sentence,
+        row.audioSentence,
+        row['Audio Sentence'],
+        row['Listening Sentence']
+      );
+      if (atVal || row.audioText !== undefined || row.audio_text !== undefined) {
+        out.audioText = atVal;
+      }
+      if (row.groupId !== undefined || row.group_id !== undefined || row.GroupId !== undefined) {
+        out.groupId = firstNonEmptyStr(row.groupId, row.group_id, row.GroupId);
+      }
+      if (row.groupTitle !== undefined || row.group_title !== undefined || row.GroupTitle !== undefined) {
+        out.groupTitle = firstNonEmptyStr(row.groupTitle, row.group_title, row.GroupTitle);
+      }
+      if (row.question !== undefined || row.Question !== undefined) {
+        out.question = firstNonEmptyStr(row.question, row.Question);
+      }
+      if (row.answer !== undefined || row.Answer !== undefined || row.correct !== undefined || row.correctAnswer !== undefined) {
+        out.answer = firstNonEmptyStr(row.answer, row.Answer, row.correctAnswer, row.correct);
+      }
     }
     if (row.order !== undefined || row.order_num !== undefined || row.Order !== undefined) {
       var ord = Number(row.order || row.order_num || row.Order) || 1;
@@ -2329,35 +2392,73 @@
     var current = await loadWorkbook(target, { preferDraft: true });
     var existingExercises = cloneArray(current.sheets.Exercises);
     var cleanIncoming = incomingRows.map(function (r, idx) {
-      var resolvedLessonId = String(r.lessonId || r.lesson_id || selectedLessonId || '').trim();
-      var optA = String(r.optionA || r.option_a || '').trim();
-      var resolvedAnswer = String(r.answer || r.correctAnswer || r.correct || optA || '').trim();
+      var resolvedLessonId = firstNonEmptyStr(r.lessonId, r.lesson_id, r.LessonId, r['Lesson ID'], selectedLessonId);
+      var exType = (firstNonEmptyStr(r.type, r.Type) || 'multiple-choice').toLowerCase();
+      var optA = firstNonEmptyStr(r.optionA, r.OptionA, r['Option A'], r.option_a);
+      var explicitAnswer = firstNonEmptyStr(r.answer, r.Answer, r.correctAnswer, r.correct);
+      var resolvedAnswer = explicitAnswer || (exType === 'multiple-choice' && optA ? optA : '');
+      var rawOrd = Number(r.order || r.order_num || r.Order);
       return {
         lessonId: resolvedLessonId,
-        order: Number(r.order || r.order_num) || idx + 1,
-        type: String(r.type || 'multiple-choice').trim() || 'multiple-choice',
-        groupId: String(r.groupId || r.group_id || '').trim(),
-        groupTitle: String(r.groupTitle || r.group_title || '').trim(),
-        pinyin: String(r.pinyin || r.Pinyin || r.pinyinHint || r.pinyin_hint || '').trim(),
-        question: String(r.question || '').trim(),
-        videoUrl: String(r.videoUrl || r.video_url || r.VideoUrl || r.video || '').trim(),
-        audioUrl: String(r.audioUrl || r.audio_url || r.audio || '').trim(),
-        audioText: String(
-          r.audioText || r.audio_text || r.AudioText || r.listeningSentence || r.listening_sentence || r.audioSentence || r['Audio Sentence'] || r['Listening Sentence'] || ''
-        ).trim(),
+        order: Number.isFinite(rawOrd) && rawOrd > 0 ? rawOrd : 0,
+        type: exType,
+        groupId: firstNonEmptyStr(r.groupId, r.group_id, r.GroupId),
+        groupTitle: firstNonEmptyStr(r.groupTitle, r.group_title, r.GroupTitle),
+        pinyin: firstNonEmptyStr(r.pinyin, r.Pinyin, r.pinyinHint, r.pinyin_hint),
+        question: firstNonEmptyStr(r.question, r.Question),
+        videoUrl: firstNonEmptyStr(r.videoUrl, r.video_url, r.VideoUrl, r.video),
+        audioUrl: firstNonEmptyStr(r.audioUrl, r.audio_url, r.AudioUrl, r.audio),
+        audioText: firstNonEmptyStr(
+          r.audioText,
+          r.audio_text,
+          r.AudioText,
+          r.listeningSentence,
+          r.listening_sentence,
+          r.audioSentence,
+          r['Audio Sentence'],
+          r['Listening Sentence']
+        ),
         optionA: optA,
-        optionB: String(r.optionB || r.option_b || '').trim(),
-        optionC: String(r.optionC || r.option_c || '').trim(),
-        optionD: String(r.optionD || r.option_d || '').trim(),
-        optionE: String(r.optionE || r.option_e || '').trim(),
-        optionAImage: String(r.optionAImage || r.option_a_image || '').trim(),
-        optionBImage: String(r.optionBImage || r.option_b_image || '').trim(),
-        optionCImage: String(r.optionCImage || r.option_c_image || '').trim(),
-        optionDImage: String(r.optionDImage || r.option_d_image || '').trim(),
-        optionEImage: String(r.optionEImage || r.option_e_image || '').trim(),
+        optionB: firstNonEmptyStr(r.optionB, r.OptionB, r['Option B'], r.option_b),
+        optionC: firstNonEmptyStr(r.optionC, r.OptionC, r['Option C'], r.option_c),
+        optionD: firstNonEmptyStr(r.optionD, r.OptionD, r['Option D'], r.option_d),
+        optionE: firstNonEmptyStr(r.optionE, r.OptionE, r['Option E'], r.option_e),
+        optionAImage: firstNonEmptyStr(r.optionAImage, r.OptionAImage, r['Option A Image'], r.option_a_image),
+        optionBImage: firstNonEmptyStr(r.optionBImage, r.OptionBImage, r['Option B Image'], r.option_b_image),
+        optionCImage: firstNonEmptyStr(r.optionCImage, r.OptionCImage, r['Option C Image'], r.option_c_image),
+        optionDImage: firstNonEmptyStr(r.optionDImage, r.OptionDImage, r['Option D Image'], r.option_d_image),
+        optionEImage: firstNonEmptyStr(r.optionEImage, r.OptionEImage, r['Option E Image'], r.option_e_image),
         answer: resolvedAnswer,
-        explanation: String(r.explanation || '').trim()
+        explanation: firstNonEmptyStr(r.explanation, r.Explanation)
       };
+    });
+
+    // Propagate shared-bank options across sibling rows sharing (lessonId, groupId)
+    var sharedBankMap = {};
+    cleanIncoming.forEach(function (ex) {
+      if ((ex.type === 'shared-image-match' || ex.type === 'shared-text-match') && ex.groupId) {
+        var key = String(ex.lessonId || '').toLowerCase() + '::' + ex.groupId.toLowerCase();
+        if (!sharedBankMap[key]) sharedBankMap[key] = {};
+        ['A', 'B', 'C', 'D', 'E'].forEach(function (L) {
+          if (!sharedBankMap[key]['option' + L] && ex['option' + L]) {
+            sharedBankMap[key]['option' + L] = ex['option' + L];
+          }
+          if (!sharedBankMap[key]['option' + L + 'Image'] && ex['option' + L + 'Image']) {
+            sharedBankMap[key]['option' + L + 'Image'] = ex['option' + L + 'Image'];
+          }
+        });
+      }
+    });
+    cleanIncoming.forEach(function (ex) {
+      if ((ex.type === 'shared-image-match' || ex.type === 'shared-text-match') && ex.groupId) {
+        var key = String(ex.lessonId || '').toLowerCase() + '::' + ex.groupId.toLowerCase();
+        var shared = sharedBankMap[key];
+        if (!shared) return;
+        ['A', 'B', 'C', 'D', 'E'].forEach(function (L) {
+          if (!ex['option' + L] && shared['option' + L]) ex['option' + L] = shared['option' + L];
+          if (!ex['option' + L + 'Image'] && shared['option' + L + 'Image']) ex['option' + L + 'Image'] = shared['option' + L + 'Image'];
+        });
+      }
     });
 
     var nextExercises;
@@ -2379,6 +2480,32 @@
         })
         .concat(cleanIncoming);
     }
+
+    // Ensure sequential per-lesson order when rows have missing or all-identical order values (e.g. all 1)
+    var byLesson = {};
+    nextExercises.forEach(function (ex) {
+      var k = String(ex.lessonId || '').trim().toLowerCase();
+      if (!byLesson[k]) byLesson[k] = [];
+      byLesson[k].push(ex);
+    });
+    Object.keys(byLesson).forEach(function (k) {
+      var list = byLesson[k];
+      var uniqueOrders = {};
+      var hasMissing = false;
+      list.forEach(function (ex) {
+        var o = Number(ex.order);
+        if (!Number.isFinite(o) || o <= 0) {
+          hasMissing = true;
+        } else {
+          uniqueOrders[String(o)] = true;
+        }
+      });
+      if (hasMissing || (list.length > 1 && Object.keys(uniqueOrders).length <= 1)) {
+        list.forEach(function (ex, idx) {
+          ex.order = idx + 1;
+        });
+      }
+    });
 
     var res = await saveDomainSheets(target, { Exercises: nextExercises });
     return {

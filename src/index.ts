@@ -262,30 +262,78 @@ function normalizeLessonRow(l: any) {
   };
 }
 
+function firstNonEmptyStr(...vals: unknown[]): string {
+  for (const v of vals) {
+    if (v === undefined || v === null) continue;
+    const s = String(v).trim();
+    if (s !== '') return s;
+  }
+  return '';
+}
+
+function normalizePerLessonOrders<T extends Record<string, any>>(rows: T[], lessonKey = 'lessonId'): T[] {
+  if (!Array.isArray(rows) || rows.length === 0) return rows;
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const lid = String(row[lessonKey] || row.lesson_id || '').trim().toLowerCase();
+    const list = groups.get(lid) || [];
+    list.push(row);
+    groups.set(lid, list);
+  }
+  for (const list of groups.values()) {
+    const uniqueOrders = new Set<number>();
+    let hasMissing = false;
+    for (const item of list) {
+      const n = Number(item.order || item.order_num || item.Order);
+      if (!Number.isFinite(n) || n <= 0) {
+        hasMissing = true;
+      } else {
+        uniqueOrders.add(n);
+      }
+    }
+    if (hasMissing || (list.length > 1 && uniqueOrders.size <= 1)) {
+      list.forEach((item, idx) => {
+        item.order = idx + 1;
+      });
+    }
+  }
+  return rows;
+}
+
 function normalizeExerciseRow(r: any, idx = 0) {
   if (!r || typeof r !== 'object') return r;
-  const lessonId = String(r.lessonId || r.lesson_id || '').trim();
-  const order = Number(r.order || r.order_num) || idx + 1;
-  const type = String(r.type || 'multiple-choice').trim().toLowerCase() || 'multiple-choice';
-  const groupId = String(r.groupId || r.group_id || '').trim();
-  const groupTitle = String(r.groupTitle || r.group_title || '').trim();
-  const pinyin = String(r.pinyin || r.pinyinHint || r.pinyin_hint || '').trim();
-  const question = String(r.question || '').trim();
-  const videoUrl = String(r.videoUrl || r.video_url || r.VideoUrl || r.video || '').trim();
-  const audioUrl = String(r.audioUrl || r.audio_url || r.audio || '').trim();
-  const audioText = String(r.audioText || r.audio_text || r.AudioText || r.listeningSentence || r.listening_sentence || r.audioSentence || '').trim();
-  const optionA = String(r.optionA ?? r.option_a ?? '').trim();
-  const optionB = String(r.optionB ?? r.option_b ?? '').trim();
-  const optionC = String(r.optionC ?? r.option_c ?? '').trim();
-  const optionD = String(r.optionD ?? r.option_d ?? '').trim();
-  const optionE = String(r.optionE ?? r.option_e ?? '').trim();
-  const optionAImage = String(r.optionAImage || r.option_a_image || '').trim();
-  const optionBImage = String(r.optionBImage || r.option_b_image || '').trim();
-  const optionCImage = String(r.optionCImage || r.option_c_image || '').trim();
-  const optionDImage = String(r.optionDImage || r.option_d_image || '').trim();
-  const optionEImage = String(r.optionEImage || r.option_e_image || '').trim();
-  const answer = String(r.answer || r.correct || r.correctAnswer || '').trim();
-  const explanation = String(r.explanation || '').trim();
+  const lessonId = firstNonEmptyStr(r.lessonId, r.lesson_id, r.LessonId, r['Lesson ID']);
+  const order = Number(r.order || r.order_num || r.Order) || idx + 1;
+  const type = (firstNonEmptyStr(r.type, r.Type) || 'multiple-choice').toLowerCase();
+  const groupId = firstNonEmptyStr(r.groupId, r.group_id, r.GroupId);
+  const groupTitle = firstNonEmptyStr(r.groupTitle, r.group_title, r.GroupTitle);
+  const pinyin = firstNonEmptyStr(r.pinyin, r.Pinyin, r.pinyinHint, r.pinyin_hint);
+  const question = firstNonEmptyStr(r.question, r.Question);
+  const videoUrl = firstNonEmptyStr(r.videoUrl, r.video_url, r.VideoUrl, r.video);
+  const audioUrl = firstNonEmptyStr(r.audioUrl, r.audio_url, r.AudioUrl, r.audio);
+  const audioText = firstNonEmptyStr(
+    r.audioText,
+    r.audio_text,
+    r.AudioText,
+    r.listeningSentence,
+    r.listening_sentence,
+    r.audioSentence,
+    r['Audio Sentence'],
+    r['Listening Sentence']
+  );
+  const optionA = firstNonEmptyStr(r.optionA, r.OptionA, r['Option A'], r.option_a);
+  const optionB = firstNonEmptyStr(r.optionB, r.OptionB, r['Option B'], r.option_b);
+  const optionC = firstNonEmptyStr(r.optionC, r.OptionC, r['Option C'], r.option_c);
+  const optionD = firstNonEmptyStr(r.optionD, r.OptionD, r['Option D'], r.option_d);
+  const optionE = firstNonEmptyStr(r.optionE, r.OptionE, r['Option E'], r.option_e);
+  const optionAImage = firstNonEmptyStr(r.optionAImage, r.OptionAImage, r['Option A Image'], r.option_a_image);
+  const optionBImage = firstNonEmptyStr(r.optionBImage, r.OptionBImage, r['Option B Image'], r.option_b_image);
+  const optionCImage = firstNonEmptyStr(r.optionCImage, r.OptionCImage, r['Option C Image'], r.option_c_image);
+  const optionDImage = firstNonEmptyStr(r.optionDImage, r.OptionDImage, r['Option D Image'], r.option_d_image);
+  const optionEImage = firstNonEmptyStr(r.optionEImage, r.OptionEImage, r['Option E Image'], r.option_e_image);
+  const answer = firstNonEmptyStr(r.answer, r.Answer, r.correct, r.correctAnswer);
+  const explanation = firstNonEmptyStr(r.explanation, r.Explanation);
   return {
     ...r,
     lessonId,
@@ -2368,35 +2416,37 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
   }
 
   if (Array.isArray(sheets.Exercises)) {
+    const normalizedExList = normalizePerLessonOrders(
+      sheets.Exercises.filter((ex) => ex && typeof ex === 'object').map((ex, i) => normalizeExerciseRow(ex, i))
+    );
     stmts.push(db.prepare(`DELETE FROM exercises`));
-    for (let i = 0; i < sheets.Exercises.length; i++) {
-      const ex = sheets.Exercises[i];
-      if (!ex || typeof ex !== 'object') continue;
+    for (let i = 0; i < normalizedExList.length; i++) {
+      const ex = normalizedExList[i];
       stmts.push(
         db.prepare(`
           INSERT INTO exercises (lessonId, "order", type, groupId, groupTitle, pinyin, question, videoUrl, audioUrl, audioText, optionA, optionB, optionC, optionD, optionE, optionAImage, optionBImage, optionCImage, optionDImage, optionEImage, answer, explanation)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).bind(
-          bindStr(ex.lessonId || ex.lesson_id, 'hsk2-01'),
-          bindNum(ex.order || ex.order_num, i + 1),
+          bindStr(ex.lessonId, 'hsk2-01'),
+          bindNum(ex.order, i + 1),
           bindStr(ex.type, 'multiple-choice'),
-          bindStr(ex.groupId || ex.group_id),
-          bindStr(ex.groupTitle || ex.group_title),
+          bindStr(ex.groupId),
+          bindStr(ex.groupTitle),
           bindStr(ex.pinyin),
           bindStr(ex.question),
-          bindStr(ex.videoUrl || ex.video_url || ex.video),
-          bindStr(ex.audioUrl || ex.audio_url),
-          bindStr(ex.audioText || ex.audio_text || ex.listeningSentence || ex.listening_sentence),
-          bindStr(ex.optionA ?? ex.option_a),
-          bindStr(ex.optionB ?? ex.option_b),
-          bindStr(ex.optionC ?? ex.option_c),
-          bindStr(ex.optionD ?? ex.option_d),
-          bindStr(ex.optionE ?? ex.option_e),
-          bindStr(ex.optionAImage || ex.option_a_image),
-          bindStr(ex.optionBImage || ex.option_b_image),
-          bindStr(ex.optionCImage || ex.option_c_image),
-          bindStr(ex.optionDImage || ex.option_d_image),
-          bindStr(ex.optionEImage || ex.option_e_image),
+          bindStr(ex.videoUrl),
+          bindStr(ex.audioUrl),
+          bindStr(ex.audioText),
+          bindStr(ex.optionA),
+          bindStr(ex.optionB),
+          bindStr(ex.optionC),
+          bindStr(ex.optionD),
+          bindStr(ex.optionE),
+          bindStr(ex.optionAImage),
+          bindStr(ex.optionBImage),
+          bindStr(ex.optionCImage),
+          bindStr(ex.optionDImage),
+          bindStr(ex.optionEImage),
           bindStr(ex.answer),
           bindStr(ex.explanation)
         )
@@ -2635,36 +2685,39 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
   }
 
   if (Array.isArray(sheets.Exercises)) {
+    const normalizedStoryEx = normalizePerLessonOrders(
+      sheets.Exercises.filter((ex) => ex && typeof ex === 'object').map((ex, i) => normalizeExerciseRow(ex, i))
+    );
     stmts.push(db.prepare(`DELETE FROM stories_exercises`));
-    for (let i = 0; i < sheets.Exercises.length; i++) {
-      const ex = sheets.Exercises[i];
+    for (let i = 0; i < normalizedStoryEx.length; i++) {
+      const ex = normalizedStoryEx[i];
       stmts.push(
         db.prepare(`
           INSERT INTO stories_exercises (lessonId, "order", type, groupId, groupTitle, pinyin, question, videoUrl, audioUrl, audioText, optionA, optionB, optionC, optionD, optionE, optionAImage, optionBImage, optionCImage, optionDImage, optionEImage, answer, explanation)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).bind(
-          ex.lessonId || ex.lesson_id || 'lesson-01',
-          Number(ex.order || ex.order_num) || i + 1,
-          ex.type || 'multiple-choice',
-          ex.groupId || ex.group_id || '',
-          ex.groupTitle || ex.group_title || '',
-          ex.pinyin || '',
-          ex.question || '',
-          ex.videoUrl || ex.video_url || ex.video || '',
-          ex.audioUrl || ex.audio_url || '',
-          ex.audioText || ex.audio_text || ex.listeningSentence || ex.listening_sentence || '',
-          ex.optionA ?? ex.option_a ?? '',
-          ex.optionB ?? ex.option_b ?? '',
-          ex.optionC ?? ex.option_c ?? '',
-          ex.optionD ?? ex.option_d ?? '',
-          ex.optionE ?? ex.option_e ?? '',
-          ex.optionAImage || ex.option_a_image || '',
-          ex.optionBImage || ex.option_b_image || '',
-          ex.optionCImage || ex.option_c_image || '',
-          ex.optionDImage || ex.option_d_image || '',
-          ex.optionEImage || ex.option_e_image || '',
-          ex.answer || '',
-          ex.explanation || ''
+          bindStr(ex.lessonId, 'lesson-01'),
+          bindNum(ex.order, i + 1),
+          bindStr(ex.type, 'multiple-choice'),
+          bindStr(ex.groupId),
+          bindStr(ex.groupTitle),
+          bindStr(ex.pinyin),
+          bindStr(ex.question),
+          bindStr(ex.videoUrl),
+          bindStr(ex.audioUrl),
+          bindStr(ex.audioText),
+          bindStr(ex.optionA),
+          bindStr(ex.optionB),
+          bindStr(ex.optionC),
+          bindStr(ex.optionD),
+          bindStr(ex.optionE),
+          bindStr(ex.optionAImage),
+          bindStr(ex.optionBImage),
+          bindStr(ex.optionCImage),
+          bindStr(ex.optionDImage),
+          bindStr(ex.optionEImage),
+          bindStr(ex.answer),
+          bindStr(ex.explanation)
         )
       );
     }
@@ -3225,7 +3278,13 @@ async function buildDomainWorkbookXlsxWorker(
 
   for (const sheetSpec of spec.sheets) {
     const rawRows = await allStrict<any>(env.DB, `SELECT * FROM ${sheetSpec.table} ${sheetSpec.orderBy}`);
-    const cleanRows = rawRows.map((row) => {
+    const preparedRows =
+      sheetSpec.name === 'Exercises'
+        ? normalizePerLessonOrders(rawRows.map((row, idx) => normalizeExerciseRow(row, idx)))
+        : sheetSpec.headers.includes('order') && sheetSpec.headers.includes('lessonId')
+        ? normalizePerLessonOrders(rawRows.map((row) => ({ ...row })))
+        : rawRows;
+    const cleanRows = preparedRows.map((row) => {
       const out: Record<string, unknown> = {};
       for (const h of sheetSpec.headers) {
         const val = row?.[h];

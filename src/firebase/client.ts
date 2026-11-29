@@ -22,18 +22,46 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
   doc,
   getDoc,
+  getDocFromCache,
   getDocFromServer,
   setDoc,
   serverTimestamp,
-  Timestamp
+  Timestamp,
+  type Firestore
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const firebaseApp = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
 const firebaseAuth = getAuth(firebaseApp);
-const firestoreDb = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+
+function createFirestoreClient(): Firestore {
+  try {
+    return initializeFirestore(
+      firebaseApp,
+      {
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 20 }
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+const firestoreDb = createFirestoreClient();
+let firestoreOfflineDetected = typeof navigator !== 'undefined' && navigator.onLine === false;
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    firestoreOfflineDetected = false;
+  });
+  window.addEventListener('offline', () => {
+    firestoreOfflineDetected = true;
+  });
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -88,11 +116,18 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
 }
 
 async function testFirestoreConnection(): Promise<void> {
+  if (firestoreOfflineDetected || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    firestoreOfflineDetected = true;
+    return;
+  }
   try {
     await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
+    firestoreOfflineDetected = false;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('Firestore offline or unreachable. Continuing with backend & Excel store.');
+    const msg = error instanceof Error ? error.message : String(error || '');
+    if (/client is offline|unavailable|could not reach|failed to get document because the client is offline/i.test(msg)) {
+      firestoreOfflineDetected = true;
+      console.warn('Firestore unreachable right now; continuing with Cloudflare D1 & GitHub store.');
     }
   }
 }
@@ -1017,12 +1052,23 @@ async function fetchSiteConfigFromFirestore(): Promise<Partial<SiteConfig> | nul
   try {
     const ref = doc(firestoreDb, 'siteConfig', 'homepage');
     let snap;
-    try {
-      snap = await getDocFromServer(ref);
-    } catch {
-      snap = await getDoc(ref);
+    if (firestoreOfflineDetected || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      snap = await getDocFromCache(ref).catch(() => null);
+    } else {
+      try {
+        snap = await getDocFromServer(ref);
+        firestoreOfflineDetected = false;
+      } catch (serverErr) {
+        const sMsg = serverErr instanceof Error ? serverErr.message : String(serverErr || '');
+        if (/client is offline|unavailable|could not reach/i.test(sMsg)) {
+          firestoreOfflineDetected = true;
+          snap = await getDocFromCache(ref).catch(() => null);
+        } else {
+          snap = await getDoc(ref).catch(() => null);
+        }
+      }
     }
-    if (!snap.exists()) return null;
+    if (!snap || !snap.exists()) return null;
     const raw = snap.data() as Record<string, unknown>;
     return {
       ...raw,
@@ -1030,7 +1076,7 @@ async function fetchSiteConfigFromFirestore(): Promise<Partial<SiteConfig> | nul
     } as Partial<SiteConfig>;
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
-    if (msg && !/offline|unavailable|permission/i.test(msg)) {
+    if (msg && !/offline|unavailable|permission|not-found|no document/i.test(msg)) {
       console.warn('Firestore siteConfig read skipped:', msg);
     }
     return null;

@@ -1790,68 +1790,59 @@
     }
   }
 
+  function firstNonEmptyVal(...vals) {
+    for (let i = 0; i < vals.length; i++) {
+      const v = vals[i];
+      if (v === undefined || v === null) continue;
+      const s = String(v).trim();
+      if (s !== '') return s;
+    }
+    return '';
+  }
+
   function normalizeLessonExercises(lesson, rawList) {
     return (Array.isArray(rawList) ? rawList : [])
       .map((raw, idx) => ({
-        lessonId: String(raw.lessonId || raw.lesson_id || lesson.id || '').trim(),
-        order: Number(raw.order || raw.order_num) || idx + 1,
-        type: String(raw.type || 'multiple-choice').trim().toLowerCase(),
-        groupId: String(raw.groupId || raw.group_id || '').trim(),
-        groupTitle: String(raw.groupTitle || raw.group_title || '').trim(),
-        pinyin: String(raw.pinyin || raw.pinyinHint || raw.pinyin_hint || '').trim(),
-        question: String(raw.question || '').trim(),
-        videoUrl: String(raw.videoUrl || raw.video_url || raw.VideoUrl || raw.video || '').trim(),
-        audioUrl: String(raw.audioUrl || raw.audio_url || raw.audio || '').trim(),
-        audioText: String(
-          raw.audioText ||
-            raw.audio_text ||
-            raw.AudioText ||
-            raw.listeningSentence ||
-            raw.listening_sentence ||
-            raw.audioSentence ||
-            ''
-        ).trim(),
-        optionA: String(raw.optionA ?? raw.option_a ?? '').trim(),
-        optionB: String(raw.optionB ?? raw.option_b ?? '').trim(),
-        optionC: String(raw.optionC ?? raw.option_c ?? '').trim(),
-        optionD: String(raw.optionD ?? raw.option_d ?? '').trim(),
-        optionE: String(raw.optionE ?? raw.option_e ?? '').trim(),
-        optionAImage: String(raw.optionAImage || raw.option_a_image || '').trim(),
-        optionBImage: String(raw.optionBImage || raw.option_b_image || '').trim(),
-        optionCImage: String(raw.optionCImage || raw.option_c_image || '').trim(),
-        optionDImage: String(raw.optionDImage || raw.option_d_image || '').trim(),
-        optionEImage: String(raw.optionEImage || raw.option_e_image || '').trim(),
-        answer: String(raw.answer || '').trim(),
-        explanation: String(raw.explanation || '').trim()
+        _idx: idx,
+        lessonId: firstNonEmptyVal(raw.lessonId, raw.lesson_id, raw.LessonId, raw['Lesson ID'], lesson && lesson.id),
+        order: Number(raw.order || raw.order_num || raw.Order) || idx + 1,
+        type: (firstNonEmptyVal(raw.type, raw.Type) || 'multiple-choice').toLowerCase(),
+        groupId: firstNonEmptyVal(raw.groupId, raw.group_id, raw.GroupId),
+        groupTitle: firstNonEmptyVal(raw.groupTitle, raw.group_title, raw.GroupTitle),
+        pinyin: firstNonEmptyVal(raw.pinyin, raw.Pinyin, raw.pinyinHint, raw.pinyin_hint),
+        question: firstNonEmptyVal(raw.question, raw.Question),
+        videoUrl: firstNonEmptyVal(raw.videoUrl, raw.video_url, raw.VideoUrl, raw.video),
+        audioUrl: firstNonEmptyVal(raw.audioUrl, raw.audio_url, raw.AudioUrl, raw.audio),
+        audioText: firstNonEmptyVal(
+          raw.audioText,
+          raw.audio_text,
+          raw.AudioText,
+          raw.listeningSentence,
+          raw.listening_sentence,
+          raw.audioSentence,
+          raw['Audio Sentence'],
+          raw['Listening Sentence']
+        ),
+        optionA: firstNonEmptyVal(raw.optionA, raw.OptionA, raw['Option A'], raw.option_a),
+        optionB: firstNonEmptyVal(raw.optionB, raw.OptionB, raw['Option B'], raw.option_b),
+        optionC: firstNonEmptyVal(raw.optionC, raw.OptionC, raw['Option C'], raw.option_c),
+        optionD: firstNonEmptyVal(raw.optionD, raw.OptionD, raw['Option D'], raw.option_d),
+        optionE: firstNonEmptyVal(raw.optionE, raw.OptionE, raw['Option E'], raw.option_e),
+        optionAImage: firstNonEmptyVal(raw.optionAImage, raw.OptionAImage, raw['Option A Image'], raw.option_a_image),
+        optionBImage: firstNonEmptyVal(raw.optionBImage, raw.OptionBImage, raw['Option B Image'], raw.option_b_image),
+        optionCImage: firstNonEmptyVal(raw.optionCImage, raw.OptionCImage, raw['Option C Image'], raw.option_c_image),
+        optionDImage: firstNonEmptyVal(raw.optionDImage, raw.OptionDImage, raw['Option D Image'], raw.option_d_image),
+        optionEImage: firstNonEmptyVal(raw.optionEImage, raw.OptionEImage, raw['Option E Image'], raw.option_e_image),
+        answer: firstNonEmptyVal(raw.answer, raw.Answer, raw.correct, raw.correctAnswer),
+        explanation: firstNonEmptyVal(raw.explanation, raw.Explanation)
       }))
-      .sort((a, b) => a.order - b.order);
+      .sort((a, b) => (a.order - b.order) || (a._idx - b._idx));
   }
 
   // --- SECTION 2 & 3: LISTENING & READING PRACTICE ---
   function renderListeningSection(lesson) {
     const lessonEx = allExercises.filter(ex => isSameLessonId(ex.lessonId || ex.lesson_id, lesson.id));
-    let listeningEx = lessonEx.filter(ex => String(ex.type || '').trim().toLowerCase() === 'listening');
-
-    if (!listeningEx.length) {
-      const lessonTitle = lesson.title || 'Mandarin Listening Practice';
-      const cnTitle = lesson.chineseTitle || '她请我们吃了北京烤鸭。';
-      const pinyinStr = lesson.pinyin || 'Tā qǐng wǒmen chī le Běijīng kǎoyā.';
-      listeningEx = [
-        {
-          lessonId: lesson.id,
-          order: 1,
-          type: 'listening',
-          question: 'Listen to the Chinese sentence and choose the matching meaning.',
-          audioText: cnTitle,
-          optionA: lessonTitle,
-          optionB: 'I am going to the library tomorrow.',
-          optionC: 'How much is a bottle of water?',
-          optionD: 'Please speak a little slower.',
-          answer: 'A',
-          explanation: `"${cnTitle}" (${pinyinStr}) means "${lessonTitle}".`
-        }
-      ];
-    }
+    const listeningEx = lessonEx.filter(ex => String(ex.type || '').trim().toLowerCase() === 'listening');
 
     renderQuizSectionIntoPanel({
       panelId: 'panel-listening',
@@ -1868,39 +1859,7 @@
 
   function renderReadingSection(lesson) {
     const lessonEx = allExercises.filter(ex => isSameLessonId(ex.lessonId || ex.lesson_id, lesson.id));
-    let readingEx = lessonEx.filter(ex => String(ex.type || '').trim().toLowerCase() !== 'listening');
-
-    if (!readingEx.length) {
-      const lessonTitle = lesson.title || 'Mandarin Practice';
-      const cnTitle = lesson.chineseTitle || '汉语练习';
-      const pinyinStr = lesson.pinyin || 'Hànyǔ liànxí';
-      readingEx = [
-        {
-          lessonId: lesson.id,
-          order: 1,
-          type: 'multiple-choice',
-          question: `What is the correct Chinese expression for "${lessonTitle}"?`,
-          optionA: `${cnTitle} (${pinyinStr})`,
-          optionB: '你好 (Nǐ hǎo)',
-          optionC: '谢谢 (Xièxie)',
-          optionD: '再见 (Zàijiàn)',
-          answer: `${cnTitle} (${pinyinStr})`,
-          explanation: `"${cnTitle}" is the authentic Chinese phrase for ${lessonTitle}.`
-        },
-        {
-          lessonId: lesson.id,
-          order: 2,
-          type: 'multiple-choice',
-          question: `Which Pinyin pronunciation matches "${cnTitle}"?`,
-          optionA: pinyinStr,
-          optionB: 'Zǎoshang hǎo',
-          optionC: 'Mǎi shuǐguǒ',
-          optionD: 'Wènlù dǎoháng',
-          answer: pinyinStr,
-          explanation: `The Pinyin for "${cnTitle}" is "${pinyinStr}".`
-        }
-      ];
-    }
+    const readingEx = lessonEx.filter(ex => String(ex.type || '').trim().toLowerCase() !== 'listening');
 
     renderQuizSectionIntoPanel({
       panelId: 'panel-reading',
@@ -2097,6 +2056,43 @@
       }
     });
 
+    if (exercisesList.length === 0) {
+      const emptyIcon = sectionKey === 'listening' ? '🎧' : '📖';
+      const emptyTitle =
+        sectionKey === 'listening'
+          ? 'No Listening Exercises Yet'
+          : 'No Reading Exercises Yet';
+      const emptyDesc =
+        sectionKey === 'listening'
+          ? 'There are currently no listening exercises added for this lesson. Continue to the next section to keep practicing.'
+          : 'There are currently no reading exercises added for this lesson. Continue to the next section to keep practicing.';
+      panel.innerHTML = `
+        <div class="exercises-workspace">
+          <div class="quiz-header-bar">
+            <div>
+              <h3 style="margin: 0 0 4px; font-size: 1.3rem; font-weight: 800;">${escapeHTML(heading)}</h3>
+              <span class="quiz-progress-counter">0 Questions</span>
+            </div>
+          </div>
+
+          <div class="quiz-card-item" style="text-align:center; padding:44px 24px; background:#f8fafc; border:1px dashed #cbd5e1;">
+            <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">${emptyIcon}</div>
+            <h4 style="margin:0 0 8px; font-size:1.12rem; font-weight:700; color:#1e293b;">${escapeHTML(emptyTitle)}</h4>
+            <p style="margin:0 auto; max-width:460px; color:#64748b; font-size:0.95rem; line-height:1.6;">${escapeHTML(emptyDesc)}</p>
+          </div>
+
+          <div class="quiz-reset-bar">
+            <button type="button" class="btn btn-primary" id="${escapeHTML(nextBtnId)}">${escapeHTML(nextBtnLabel)}</button>
+          </div>
+        </div>
+      `;
+      const nextBtnEmpty = document.getElementById(nextBtnId);
+      if (nextBtnEmpty) {
+        nextBtnEmpty.onclick = () => switchWorkspaceTab(nextTab);
+      }
+      return;
+    }
+
     panel.innerHTML = `
       <div class="exercises-workspace">
         <div class="quiz-header-bar">
@@ -2110,21 +2106,11 @@
         </div>
 
         <div class="quiz-questions-stack">
-          ${
-            exercisesList.length === 0
-              ? `<div style="text-align:center; padding:36px; color:#64748b; font-size:0.95rem;">No ${escapeHTML(sectionKey)} exercises in this lesson yet.</div>`
-              : renderBlocks.map((block) => {
+          ${renderBlocks.map((block) => {
             if (block.kind === 'shared-match') {
-              const slots = block.sharedSlots.length
-                ? block.sharedSlots
-                : [
-                    { letter: 'A', text: 'A', image: '' },
-                    { letter: 'B', text: 'B', image: '' },
-                    { letter: 'C', text: 'C', image: '' },
-                    { letter: 'D', text: 'D', image: '' }
-                  ];
+              const slots = block.sharedSlots;
               const hasSharedImages = slots.some((s) => Boolean(s.image));
-              const isWordBank = !hasSharedImages && slots.every((s) => (s.text || '').length <= 24);
+              const isWordBank = !hasSharedImages && slots.length > 0 && slots.every((s) => (s.text || '').length <= 24);
               const qNumbersLabel = block.items.length > 1
                 ? `Questions ${block.items[0].qNum}–${block.items[block.items.length - 1].qNum}`
                 : `Question ${block.items[0].qNum}`;
@@ -2165,6 +2151,12 @@
                           </div>
                         `;
                       }).join('')}
+                    </div>
+                  `
+                      : slots.length === 0
+                      ? `
+                    <div style="padding:14px 16px; border-radius:10px; background:#fff7ed; border:1px dashed #fdba74; color:#9a3412; font-size:0.9rem; margin-bottom:12px;">
+                      Shared options (A–E) have not been configured for this question group yet.
                     </div>
                   `
                       : `
@@ -2235,8 +2227,7 @@
             const isFillBlank =
               ex.type === 'fill-blank' ||
               ex.type === 'pinyin-write' ||
-              ex.type === 'write-hanzi' ||
-              (!isListening && !hasOptionImages && !slots.length);
+              ex.type === 'write-hanzi';
             const isImageChoice = !isFillBlank && (ex.type === 'image-choice' || hasOptionImages);
             const questionPrompt = ex.question || (isListening ? 'Listen to the audio and choose the correct answer.' : '');
 
@@ -2330,6 +2321,12 @@
                         </button>
                       `;
                     }).join('')}
+                  </div>
+                `
+                    : slots.length === 0
+                    ? `
+                  <div style="padding:14px 16px; border-radius:10px; background:#fff7ed; border:1px dashed #fdba74; color:#9a3412; font-size:0.9rem;">
+                    Options have not been configured for this question yet.
                   </div>
                 `
                     : `
@@ -2806,32 +2803,42 @@
     strokeScores = [];
     currentStrokePoints = [];
 
-    let chars = allWriting.filter(w => isSameLessonId(w.lessonId || w.lesson_id, lesson.id));
+    const chars = allWriting
+      .filter(w => isSameLessonId(w.lessonId || w.lesson_id, lesson.id) && String(w.character || '').trim())
+      .slice()
+      .sort((a, b) => (Number(a.order || a.order_num) || 0) - (Number(b.order || b.order_num) || 0));
 
     if (!chars.length) {
-      if (lesson.chineseTitle) {
-        const extracted = Array.from(lesson.chineseTitle).filter(c => /[\u4e00-\u9fa5]/.test(c));
-        extracted.forEach((char, idx) => {
-          chars.push({
-            lessonId: lesson.id,
-            order: idx + 1,
-            character: char,
-            pinyin: lesson.pinyin ? (lesson.pinyin.split(' ')[idx] || 'zǎo') : 'zǎo',
-            meaning: `Character from ${lesson.title}`,
-            strokeCount: 6,
-            radical: "Key Radical",
-            strokeOrderSteps: `Follow standard stroke order for character ${char}: top to bottom, left to right.`
-          });
-        });
+      activeWritingChar = null;
+      activeWritingLesson = lesson;
+      activeWritingChars = [];
+      activeWritingCharIndex = 0;
+      panel.innerHTML = `
+        <div class="writing-workspace">
+          <div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px;">
+            <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">🖌️</div>
+            <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Writing Characters Yet</h3>
+            <p style="margin:0 auto; max-width:460px; color:#64748b; font-size:0.95rem; line-height:1.6;">
+              There are currently no character writing exercises added for this lesson. Continue to Speaking to keep practicing.
+            </p>
+          </div>
+          <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
+            <button type="button" class="btn btn-primary btn-lg" id="btnBottomNextToPronunciation">
+              Go to Speaking 🎤 →
+            </button>
+          </div>
+        </div>
+      `;
+      const bottomNextPronBtnEmpty = document.getElementById('btnBottomNextToPronunciation');
+      if (bottomNextPronBtnEmpty) {
+        bottomNextPronBtnEmpty.onclick = () => switchWorkspaceTab('speaking');
       }
-      if (!chars.length) {
-        chars.push(
-          { character: "早", pinyin: "zǎo", meaning: "morning", strokeCount: 6, radical: "日", strokeOrderSteps: "1.丨 2.𠃍 3.一 4.一 5.一 6.丨" },
-          { character: "好", pinyin: "hǎo", meaning: "good", strokeCount: 6, radical: "女", strokeOrderSteps: "1.ㄑ 2.ノ 3.一 4.乛 5.亅 6.一" }
-        );
-      }
+      return;
     }
 
+    if (activeWritingCharIndex >= chars.length) {
+      activeWritingCharIndex = 0;
+    }
     const currentChar = chars[activeWritingCharIndex] || chars[0];
     activeWritingChar = currentChar;
     activeWritingLesson = lesson;
@@ -4943,51 +4950,19 @@
     if (!lesson) return [];
     const lessonId = String(lesson.id || '').trim().toLowerCase();
 
-    // Prioritize custom Pronunciation lines from lessons.xlsx / LinguaContentStore
+    // Strictly return only saved Pronunciation lines from Admin / DB / Excel
     const customPron = (allPronunciation || []).filter(
       p => isSameLessonId(p.lessonId || p.lesson_id, lessonId) && String(p.chinese || '').trim()
     );
-    if (customPron.length > 0) {
-      return customPron
-        .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0))
-        .map((p, idx) => ({
-          chinese: String(p.chinese || '').trim(),
-          pinyin: String(p.pinyin || '').trim(),
-          meaning: String(p.meaning || `Practice line ${idx + 1} for ${lesson.title}`).trim(),
-          focus: String(p.focus || lesson.title || 'Mandarin Speech').trim()
-        }));
-    }
-
-    for (const [key, list] of Object.entries(PRONUNCIATION_PRACTICE_BANK)) {
-      if (isSameLessonId(key, lessonId)) return list;
-    }
-    // Check if vocabulary items exist for this lesson
-    const vocab = allVocabulary.filter(v => isSameLessonId(v.lessonId || v.lesson_id, lessonId));
-    if (vocab.length > 0) {
-      return vocab.slice(0, 5).map(v => ({
-        chinese: v.character || lesson.chineseTitle || lesson.title,
-        pinyin: v.pinyin || '',
-        meaning: v.meaning || `Vocabulary phrase for ${lesson.title}`,
-        focus: `Lesson Vocabulary`
+    return customPron
+      .slice()
+      .sort((a, b) => (Number(a.order || a.order_num) || 0) - (Number(b.order || b.order_num) || 0))
+      .map((p, idx) => ({
+        chinese: String(p.chinese || '').trim(),
+        pinyin: String(p.pinyin || '').trim(),
+        meaning: String(p.meaning || '').trim(),
+        focus: String(p.focus || lesson.title || 'Mandarin Speech').trim()
       }));
-    }
-    // Fallback based on lesson Chinese title
-    const fallbackList = [];
-    if (lesson.chineseTitle) {
-      fallbackList.push({
-        chinese: lesson.chineseTitle,
-        pinyin: lesson.pinyin || '',
-        meaning: lesson.meaning || lesson.title,
-        focus: "Lesson Core Phrase"
-      });
-    }
-    fallbackList.push({
-      chinese: "你好！很高兴学中文。",
-      pinyin: "Nǐ hǎo! Hěn gāoxìng xué Zhōngwén.",
-      meaning: "Hello! Very happy to learn Chinese.",
-      focus: "General Greeting Practice"
-    });
-    return fallbackList;
   }
 
   function stopPronunciationRecording(shouldEvaluate = false) {
@@ -5629,12 +5604,38 @@
     currentPronunciationIndex = 0;
 
     const sentences = activePronunciationSentences;
-    const currentSentence = sentences[0] || {
-      chinese: "早上好！今天天气真好。",
-      pinyin: "Zǎoshang hǎo! Jīntiān tiānqì zhēn hǎo.",
-      meaning: "Good morning! The weather is really nice today.",
-      focus: "Morning greetings"
-    };
+    if (!sentences.length) {
+      panel.innerHTML = `
+        <div class="pronunciation-workspace">
+          <div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px;">
+            <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">🎤</div>
+            <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Speaking Exercises Yet</h3>
+            <p style="margin:0 auto; max-width:460px; color:#64748b; font-size:0.95rem; line-height:1.6;">
+              There are currently no speaking practice sentences added for this lesson. You can mark this lesson complete below.
+            </p>
+          </div>
+
+          <div class="workspace-complete-bar" style="margin-top:24px;">
+            <div>
+              <strong>Finished this lesson?</strong>
+              <span>Mark complete and leave a lesson review for our team.</span>
+            </div>
+            <button type="button" class="btn btn-primary" id="btnPronFinishLessonReview">
+              ✓ Finish Lesson &amp; Leave Review
+            </button>
+          </div>
+        </div>
+      `;
+      const finishLessonBtnEmpty = document.getElementById('btnPronFinishLessonReview');
+      if (finishLessonBtnEmpty) {
+        finishLessonBtnEmpty.onclick = () => {
+          completeCurriculumLesson(lesson, { score: 100 });
+        };
+      }
+      return;
+    }
+
+    const currentSentence = sentences[0];
 
     const dotsHtml = sentences.map((_, idx) => `
       <button type="button" class="pron-dot-btn ${idx === 0 ? 'active' : ''}" data-idx="${idx}" title="Sentence ${idx + 1}" aria-label="Sentence ${idx + 1}">

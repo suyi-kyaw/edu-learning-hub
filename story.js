@@ -990,9 +990,7 @@ function renderStoryImages(
         </h3>
 
         <p>
-          Add image paths to the
-          <strong>Story</strong>
-          sheet in lessons.xlsx.
+          There are currently no scene images added for this story.
         </p>
 
       </div>
@@ -1161,9 +1159,7 @@ function renderStoryReading(
         </h3>
 
         <p>
-          Add sentences to the
-          <strong>Story</strong>
-          sheet in lessons.xlsx.
+          There are currently no reading lines added for this story.
         </p>
 
       </div>
@@ -1322,9 +1318,7 @@ function renderVocabulary(
         </h3>
 
         <p>
-          Add vocabulary to the
-          <strong>Vocabulary</strong>
-          sheet in lessons.xlsx.
+          There are currently no vocabulary items added for this story.
         </p>
 
       </div>
@@ -1490,18 +1484,33 @@ function renderExercises(
       <div class="empty-card">
 
         <h3>
-          No exercises yet
+          No Exercises Yet
         </h3>
 
         <p>
-          Add exercises to the
-          <strong>Exercises</strong>
-          sheet in lessons.xlsx.
+          There are currently no exercises added for this story. You can review the scenes above or finish this story below.
         </p>
 
       </div>
 
+      <div class="story-complete-review-bar">
+        <div class="story-complete-review-copy">
+          <strong>Finished this story?</strong>
+          <span>Complete the story and share your feedback in a quick review.</span>
+        </div>
+        <button type="button" class="btn btn-primary" id="btnFinishStoryReview">
+          ✓ Finish Lesson &amp; Leave Review
+        </button>
+      </div>
+
     `;
+
+    const finishReviewEmptyBtn = document.getElementById("btnFinishStoryReview");
+    if (finishReviewEmptyBtn) {
+      finishReviewEmptyBtn.addEventListener("click", () => {
+        finishStoryLessonAndReview();
+      });
+    }
 
     return;
 
@@ -1520,7 +1529,7 @@ function renderExercises(
 
     <p class="exercise-intro">
       Answer the questions below to check
-      your understanding of the lesson.
+      your understanding of the story.
     </p>
 
     <div class="exercise-list">
@@ -1529,6 +1538,55 @@ function renderExercises(
 
 
   const mediaFbGuard = "if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;";
+
+  const extractOptionSlots = (row) => {
+    return ["A", "B", "C", "D", "E"]
+      .map((letter) => {
+        const text = getValue(
+          row,
+          `option${letter}`,
+          `Option${letter}`,
+          `Option ${letter}`,
+          `option_${letter.toLowerCase()}`
+        );
+        const image = getValue(
+          row,
+          `option${letter}Image`,
+          `Option${letter}Image`,
+          `Option ${letter} Image`,
+          `option_${letter.toLowerCase()}_image`
+        );
+        return {
+          letter,
+          text: String(text || "").trim(),
+          image: String(image || "").trim()
+        };
+      })
+      .filter((slot) => slot.text !== "" || slot.image !== "");
+  };
+
+  // Pre-collect shared option banks for shared-image-match / shared-text-match groups
+  const sharedGroupSlots = new Map();
+  exerciseRows.forEach((row) => {
+    const t = normalizeAnswer(getValue(row, "type", "Type"));
+    if (t === "shared-image-match" || t === "shared-text-match") {
+      const gKey = (String(getValue(row, "groupId", "group_id", "GroupId") || "default-group").trim()).toLowerCase();
+      const slots = extractOptionSlots(row);
+      const existing = sharedGroupSlots.get(gKey) || [];
+      slots.forEach((s) => {
+        const found = existing.find((e) => e.letter === s.letter);
+        if (!found) {
+          existing.push({ ...s });
+        } else {
+          if (!found.text && s.text) found.text = s.text;
+          if (!found.image && s.image) found.image = s.image;
+        }
+      });
+      sharedGroupSlots.set(gKey, existing);
+    }
+  });
+
+  const renderedSharedGroupHeaders = new Set();
 
   exerciseRows.forEach(
     (row, index) => {
@@ -1540,8 +1598,18 @@ function renderExercises(
             "type",
             "Type"
           )
-        );
+        ) || "multiple-choice";
 
+      const isFillBlank =
+        type === "fill-blank" ||
+        type === "pinyin-write" ||
+        type === "write-hanzi";
+
+      const isListening = type === "listening";
+      const isSharedMatch = type === "shared-image-match" || type === "shared-text-match";
+      const groupId = String(getValue(row, "groupId", "group_id", "GroupId") || "").trim();
+      const groupTitle = String(getValue(row, "groupTitle", "group_title", "GroupTitle") || "").trim();
+      const pinyin = String(getValue(row, "pinyin", "Pinyin", "pinyinHint", "pinyin_hint") || "").trim();
 
       const question =
         getValue(
@@ -1555,7 +1623,9 @@ function renderExercises(
         getValue(
           row,
           "answer",
-          "Answer"
+          "Answer",
+          "correct",
+          "correctAnswer"
         );
 
       const explanation =
@@ -1590,41 +1660,59 @@ function renderExercises(
           "audio_text",
           "AudioText",
           "listeningSentence",
-          "listening_sentence"
+          "listening_sentence",
+          "audioSentence"
         );
 
-      const optionSlots = ["A", "B", "C", "D", "E"]
-        .map((letter) => {
-          const text = getValue(
-            row,
-            `option${letter}`,
-            `Option${letter}`,
-            `Option ${letter}`,
-            `option_${letter.toLowerCase()}`
-          );
-          const image = getValue(
-            row,
-            `option${letter}Image`,
-            `Option${letter}Image`,
-            `option_${letter.toLowerCase()}_image`
-          );
-          return {
-            letter,
-            text: String(text || "").trim(),
-            image: String(image || "").trim()
-          };
-        })
-        .filter((slot) => slot.text !== "" || slot.image !== "");
+      const gKey = isSharedMatch ? (groupId || "default-group").toLowerCase() : "";
+      const optionSlots = isSharedMatch
+        ? (sharedGroupSlots.get(gKey) || extractOptionSlots(row))
+        : extractOptionSlots(row);
 
       const resolvedVideoSrc = videoUrl ? backendAssetUrl(videoUrl) : "";
       const resolvedAudioSrc = audioUrl ? backendAssetUrl(audioUrl) : "";
+
+      if (isSharedMatch && !renderedSharedGroupHeaders.has(gKey)) {
+        renderedSharedGroupHeaders.add(gKey);
+        const hasSharedImages = optionSlots.some((s) => Boolean(s.image));
+        html += `
+          <div class="story-shared-bank-card" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:14px; padding:16px; margin-bottom:14px;">
+            <div style="font-weight:700; color:#1e293b; margin-bottom:10px;">
+              ${escapeHTML(groupTitle || "Choose the matching option (A–E) for each question below.")}
+            </div>
+            ${
+              optionSlots.length === 0
+                ? `<div style="padding:12px; border-radius:10px; background:#fff7ed; border:1px dashed #fdba74; color:#9a3412; font-size:0.88rem;">Shared options (A–E) have not been configured for this group yet.</div>`
+                : `<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:10px;">
+                    ${optionSlots
+                      .map((slot) => {
+                        const imgSrc = slot.image ? backendAssetUrl(slot.image) : "";
+                        return `
+                          <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:10px; text-align:${hasSharedImages ? "center" : "left"};">
+                            ${
+                              imgSrc
+                                ? `<img src="${escapeHTML(imgSrc)}" alt="Option ${escapeHTML(slot.letter)}" loading="lazy" style="display:block; width:100%; max-height:110px; object-fit:cover; border-radius:8px; margin-bottom:6px;" onerror="${mediaFbGuard} this.style.display='none';" />`
+                                : ""
+                            }
+                            <div style="font-size:0.9rem; color:#1e293b;"><strong>${escapeHTML(slot.letter)}.</strong> ${escapeHTML(slot.text || slot.letter)}</div>
+                          </div>
+                        `;
+                      })
+                      .join("")}
+                  </div>`
+            }
+          </div>
+        `;
+      }
 
       html += `
 
         <article
           class="exercise-item"
+          data-type="${escapeHTML(type)}"
           data-answer="${escapeHTML(answer)}"
           data-explanation="${escapeHTML(explanation)}"
+          data-audio-text="${escapeHTML(isListening ? audioText : "")}"
         >
 
           <div class="exercise-number">
@@ -1633,6 +1721,12 @@ function renderExercises(
 
 
           <div class="exercise-body">
+
+            ${
+              pinyin
+                ? `<div style="font-size:0.86rem; font-weight:600; color:#ea580c; margin-bottom:4px;">Pinyin: ${escapeHTML(pinyin)}</div>`
+                : ""
+            }
 
             <h3>
               ${escapeHTML(question || (resolvedVideoSrc ? "Watch the video and answer the question." : resolvedAudioSrc || audioText ? "Listen and choose the correct answer." : ""))}
@@ -1673,11 +1767,22 @@ function renderExercises(
       }
 
 
-      if (
-        type === "multiple-choice" ||
-        type === "multiple choice" ||
-        optionSlots.length
-      ) {
+      if (isFillBlank) {
+        html += `
+          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:10px 0 6px;">
+            <input
+              type="text"
+              class="story-fill-input"
+              placeholder="Type your Chinese answer..."
+              autocomplete="off"
+              style="flex:1; min-width:180px; padding:10px 14px; border:1.5px solid #cbd5e1; border-radius:10px; font-size:1rem;"
+            />
+            <button type="button" class="btn btn-primary story-fill-submit-btn" style="padding:10px 16px;">
+              ✓ Check Answer
+            </button>
+          </div>
+        `;
+      } else if (optionSlots.length > 0) {
 
         html += `
           <div class="exercise-options">
@@ -1686,8 +1791,11 @@ function renderExercises(
 
         optionSlots.forEach(
           slot => {
-            const imgSrc = slot.image ? backendAssetUrl(slot.image) : "";
+            const imgSrc = !isSharedMatch && slot.image ? backendAssetUrl(slot.image) : "";
             const valText = slot.text || slot.letter;
+            const btnLabel = isSharedMatch
+              ? `<strong>${escapeHTML(slot.letter)}</strong>`
+              : `${slot.image || isListening ? `<strong>${escapeHTML(slot.letter)}.</strong> ` : ""}${escapeHTML(slot.text || slot.letter)}`;
             html += `
 
               <button
@@ -1701,7 +1809,7 @@ function renderExercises(
                     ? `<img src="${escapeHTML(imgSrc)}" alt="Option ${escapeHTML(slot.letter)}" loading="lazy" style="display:block; width:100%; max-height:130px; object-fit:cover; border-radius:8px; margin-bottom:6px;" onerror="${mediaFbGuard} this.style.display='none';" />`
                     : ""
                 }
-                <span>${slot.image ? `<strong>${escapeHTML(slot.letter)}.</strong> ` : ""}${escapeHTML(slot.text || slot.letter)}</span>
+                <span>${btnLabel}</span>
               </button>
 
             `;
@@ -1714,6 +1822,12 @@ function renderExercises(
           </div>
         `;
 
+      } else {
+        html += `
+          <div style="padding:12px 14px; border-radius:10px; background:#fff7ed; border:1px dashed #fdba74; color:#9a3412; font-size:0.88rem; margin:8px 0;">
+            Options have not been configured for this question yet.
+          </div>
+        `;
       }
 
 
@@ -1778,9 +1892,10 @@ function initializeExercises() {
   exercises.forEach(
     exercise => {
 
+      const rawAnswer = String(exercise.dataset.answer || "").trim();
       const answer =
         normalizeAnswer(
-          exercise.dataset.answer
+          rawAnswer
         );
 
 
@@ -1805,6 +1920,52 @@ function initializeExercises() {
       });
 
       const explanation = String(exercise.dataset.explanation || "").trim();
+      const audioTranscript = String(exercise.dataset.audioText || "").trim();
+
+      const formatFeedbackText = (prefix) => {
+        const parts = [prefix];
+        if (audioTranscript) parts.push(`Sentence: ${audioTranscript}`);
+        if (explanation) parts.push(explanation);
+        return parts.join(" — ");
+      };
+
+      // Handle fill-in-the-blank submission
+      const fillInput = exercise.querySelector(".story-fill-input");
+      const fillSubmitBtn = exercise.querySelector(".story-fill-submit-btn");
+      if (fillInput && fillSubmitBtn) {
+        const submitFill = () => {
+          const userClean = String(fillInput.value || "").replace(/\s+/g, "").trim();
+          if (!userClean) {
+            fillInput.focus();
+            return;
+          }
+          const accepted = rawAnswer
+            .split(/[/|;、]+/)
+            .map((s) => s.replace(/\s+/g, "").trim().toLowerCase())
+            .filter(Boolean);
+          const isCorrect = accepted.includes(userClean.toLowerCase());
+          playFeedbackSound(isCorrect);
+          if (feedback) {
+            if (isCorrect) {
+              feedback.textContent = formatFeedbackText("✓ Correct!");
+              feedback.className = "exercise-feedback correct-feedback";
+              fillInput.style.borderColor = "#16a34a";
+              checkAllExercisesCompleted();
+            } else {
+              feedback.textContent = `Not quite. Try again.`;
+              feedback.className = "exercise-feedback incorrect-feedback";
+              fillInput.style.borderColor = "#dc2626";
+            }
+          }
+        };
+        fillSubmitBtn.addEventListener("click", submitFill);
+        fillInput.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            submitFill();
+          }
+        });
+      }
 
       options.forEach(
         option => {
@@ -1857,8 +2018,7 @@ function initializeExercises() {
 
                 if (isCorrect) {
 
-                  feedback.textContent =
-                    explanation ? `✓ Correct! ${explanation}` : "✓ Correct!";
+                  feedback.textContent = formatFeedbackText("✓ Correct!");
 
                   feedback.className =
                     "exercise-feedback correct-feedback";
@@ -2147,21 +2307,10 @@ function renderActiveStoryById(lessonId) {
 
   const currentLessonId = getValue(lesson, "id", "ID", "lessonId") || lessonId;
 
-  // Filter by active lesson ID
-  let storyRows = sortByOrder(filterByLesson(allStoryRows, currentLessonId));
-  let vocabularyRows = sortByOrder(filterByLesson(allVocabularyRows, currentLessonId));
-  let exerciseRows = sortByOrder(filterByLesson(allExerciseRows, currentLessonId));
-
-  // Fall back to all sheet rows only if there is only 1 lesson and filtering returned empty
-  if (storyRows.length === 0 && allStoryRows.length > 0 && lessons.length <= 1) {
-    storyRows = sortByOrder(allStoryRows);
-  }
-  if (vocabularyRows.length === 0 && allVocabularyRows.length > 0 && lessons.length <= 1) {
-    vocabularyRows = sortByOrder(allVocabularyRows);
-  }
-  if (exerciseRows.length === 0 && allExerciseRows.length > 0 && lessons.length <= 1) {
-    exerciseRows = sortByOrder(allExerciseRows);
-  }
+  // Filter strictly by active lesson ID so deleted or unassigned rows never leak from another story
+  const storyRows = sortByOrder(filterByLesson(allStoryRows, currentLessonId));
+  const vocabularyRows = sortByOrder(filterByLesson(allVocabularyRows, currentLessonId));
+  const exerciseRows = sortByOrder(filterByLesson(allExerciseRows, currentLessonId));
 
   currentLoadedLessonId = currentLessonId;
   currentLoadedLesson = lesson;

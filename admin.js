@@ -3696,7 +3696,129 @@
       const isStories = target === 'stories';
       const dataObj = isStories ? (state.storiesData || {}) : (state.lessonsData || {});
       const safeClone = typeof cloneArray === 'function' ? cloneArray : (arr) => (Array.isArray(arr) ? arr.slice() : []);
-      const allExercises = safeClone(dataObj.Exercises || []);
+      const firstNonEmptyEx = (...vals) => {
+        for (let i = 0; i < vals.length; i++) {
+          const v = vals[i];
+          if (v === undefined || v === null) continue;
+          const s = String(v).trim();
+          if (s !== '') return s;
+        }
+        return '';
+      };
+
+      const normalizeAdminExerciseItem = (r, idx = 0) => ({
+        lessonId: firstNonEmptyEx(r.lessonId, r.lesson_id, r.LessonId, r['Lesson ID']),
+        order: Number(r.order || r.order_num || r.Order) || idx + 1,
+        type: (firstNonEmptyEx(r.type, r.Type) || 'multiple-choice').toLowerCase(),
+        groupId: firstNonEmptyEx(r.groupId, r.group_id, r.GroupId),
+        groupTitle: firstNonEmptyEx(r.groupTitle, r.group_title, r.GroupTitle),
+        pinyin: firstNonEmptyEx(r.pinyin, r.Pinyin, r.pinyinHint, r.pinyin_hint),
+        question: firstNonEmptyEx(r.question, r.Question),
+        videoUrl: firstNonEmptyEx(r.videoUrl, r.video_url, r.VideoUrl, r.video),
+        audioUrl: firstNonEmptyEx(r.audioUrl, r.audio_url, r.AudioUrl, r.audio),
+        audioText: firstNonEmptyEx(
+          r.audioText,
+          r.audio_text,
+          r.AudioText,
+          r.listeningSentence,
+          r.listening_sentence,
+          r.audioSentence,
+          r['Audio Sentence'],
+          r['Listening Sentence']
+        ),
+        optionA: firstNonEmptyEx(r.optionA, r.OptionA, r['Option A'], r.option_a),
+        optionB: firstNonEmptyEx(r.optionB, r.OptionB, r['Option B'], r.option_b),
+        optionC: firstNonEmptyEx(r.optionC, r.OptionC, r['Option C'], r.option_c),
+        optionD: firstNonEmptyEx(r.optionD, r.OptionD, r['Option D'], r.option_d),
+        optionE: firstNonEmptyEx(r.optionE, r.OptionE, r['Option E'], r.option_e),
+        optionAImage: firstNonEmptyEx(r.optionAImage, r.OptionAImage, r['Option A Image'], r.option_a_image),
+        optionBImage: firstNonEmptyEx(r.optionBImage, r.OptionBImage, r['Option B Image'], r.option_b_image),
+        optionCImage: firstNonEmptyEx(r.optionCImage, r.OptionCImage, r['Option C Image'], r.option_c_image),
+        optionDImage: firstNonEmptyEx(r.optionDImage, r.OptionDImage, r['Option D Image'], r.option_d_image),
+        optionEImage: firstNonEmptyEx(r.optionEImage, r.OptionEImage, r['Option E Image'], r.option_e_image),
+        answer: firstNonEmptyEx(r.answer, r.Answer, r.correct, r.correctAnswer),
+        explanation: firstNonEmptyEx(r.explanation, r.Explanation)
+      });
+
+      const prepareCleanedExercises = (rawList, { strictValidate = false } = {}) => {
+        const cleaned = (rawList || [])
+          .map((r, i) => normalizeAdminExerciseItem(r, i))
+          .filter(
+            (r) =>
+              r.question ||
+              r.pinyin ||
+              r.videoUrl ||
+              r.audioUrl ||
+              r.audioText ||
+              r.optionAImage ||
+              r.optionBImage ||
+              r.optionCImage ||
+              r.optionDImage ||
+              r.optionEImage
+          );
+
+        // Propagate shared-bank options across sibling rows sharing (lessonId, groupId)
+        const sharedMap = new Map();
+        cleaned.forEach((ex) => {
+          if ((ex.type === 'shared-image-match' || ex.type === 'shared-text-match') && ex.groupId) {
+            const key = `${ex.lessonId.toLowerCase()}::${ex.groupId.toLowerCase()}`;
+            if (!sharedMap.has(key)) sharedMap.set(key, {});
+            const shared = sharedMap.get(key);
+            ['A', 'B', 'C', 'D', 'E'].forEach((L) => {
+              if (!shared[`option${L}`] && ex[`option${L}`]) shared[`option${L}`] = ex[`option${L}`];
+              if (!shared[`option${L}Image`] && ex[`option${L}Image`]) shared[`option${L}Image`] = ex[`option${L}Image`];
+            });
+          }
+        });
+        cleaned.forEach((ex) => {
+          if ((ex.type === 'shared-image-match' || ex.type === 'shared-text-match') && ex.groupId) {
+            const key = `${ex.lessonId.toLowerCase()}::${ex.groupId.toLowerCase()}`;
+            const shared = sharedMap.get(key);
+            if (!shared) return;
+            ['A', 'B', 'C', 'D', 'E'].forEach((L) => {
+              if (!ex[`option${L}`] && shared[`option${L}`]) ex[`option${L}`] = shared[`option${L}`];
+              if (!ex[`option${L}Image`] && shared[`option${L}Image`]) ex[`option${L}Image`] = shared[`option${L}Image`];
+            });
+          }
+        });
+
+        // Auto-sequence per-lesson order when all rows for a lesson share duplicate/missing order values
+        const byLesson = new Map();
+        cleaned.forEach((ex) => {
+          const k = ex.lessonId.toLowerCase();
+          if (!byLesson.has(k)) byLesson.set(k, []);
+          byLesson.get(k).push(ex);
+        });
+        byLesson.forEach((list) => {
+          const uniq = new Set(list.map((x) => Number(x.order) || 0).filter((n) => n > 0));
+          const hasInvalid = list.some((x) => !Number.isFinite(Number(x.order)) || Number(x.order) <= 0);
+          if (hasInvalid || (list.length > 1 && uniq.size <= 1)) {
+            list.forEach((x, idx) => {
+              x.order = idx + 1;
+            });
+          }
+        });
+
+        if (strictValidate) {
+          for (let i = 0; i < cleaned.length; i++) {
+            const ex = cleaned[i];
+            const isFill = ex.type === 'fill-blank' || ex.type === 'pinyin-write' || ex.type === 'write-hanzi';
+            if (isFill) continue;
+            const hasAnyOption = ['A', 'B', 'C', 'D', 'E'].some(
+              (L) => Boolean(ex[`option${L}`]) || Boolean(ex[`option${L}Image`])
+            );
+            if (!hasAnyOption) {
+              throw new Error(
+                `Exercise #${ex.order} (${ex.lessonId || 'unknown lesson'}) is "${ex.type}" but has no Option A–E text or images. Add at least one option or switch its type to "Write Chinese / Fill Blank" before saving.`
+              );
+            }
+          }
+        }
+
+        return cleaned;
+      };
+
+      const allExercises = safeClone(dataObj.Exercises || []).map((r, i) => normalizeAdminExerciseItem(r, i));
       const lessonsList = safeClone(dataObj.Lessons || []);
 
       state.editingExercisesTarget = target;
@@ -4347,8 +4469,33 @@
           inp.oninput = () => {
             const [gIdxStr, fieldKey] = inp.getAttribute('data-ex-field').split(':');
             const gIdx = Number(gIdxStr);
-            if (state.editingExercisesList[gIdx]) {
-              state.editingExercisesList[gIdx][fieldKey] = inp.value;
+            const row = state.editingExercisesList[gIdx];
+            if (!row) return;
+            const prevVal = String(row[fieldKey] || '');
+            const nextVal = inp.value;
+            row[fieldKey] = nextVal;
+
+            // Keep shared-bank Option A–E text/image fields synchronized across sibling rows in the same group
+            if (
+              (row.type === 'shared-image-match' || row.type === 'shared-text-match') &&
+              row.groupId &&
+              /^option[A-E](Image)?$/.test(fieldKey)
+            ) {
+              const gId = String(row.groupId).trim().toLowerCase();
+              const lId = String(row.lessonId || '').trim().toLowerCase();
+              state.editingExercisesList.forEach((sib, sIdx) => {
+                if (
+                  sIdx !== gIdx &&
+                  (sib.type === 'shared-image-match' || sib.type === 'shared-text-match') &&
+                  String(sib.lessonId || '').trim().toLowerCase() === lId &&
+                  String(sib.groupId || '').trim().toLowerCase() === gId &&
+                  (!sib[fieldKey] || String(sib[fieldKey]) === prevVal)
+                ) {
+                  sib[fieldKey] = nextVal;
+                  const sibInp = container.querySelector(`[data-ex-field="${sIdx}:${fieldKey}"]`);
+                  if (sibInp && sibInp.value !== nextVal) sibInp.value = nextVal;
+                }
+              });
             }
           };
         });
@@ -4386,44 +4533,7 @@
                 } else {
                   state.editingExercisesList.push(clone);
                 }
-                const cleaned = (state.editingExercisesList || [])
-                  .map((r, i) => ({
-                    lessonId: String(r.lessonId || '').trim(),
-                    order: Number(r.order) || i + 1,
-                    type: String(r.type || 'multiple-choice').trim(),
-                    groupId: String(r.groupId || '').trim(),
-                    groupTitle: String(r.groupTitle || '').trim(),
-                    pinyin: String(r.pinyin || '').trim(),
-                    question: String(r.question || '').trim(),
-                    videoUrl: String(r.videoUrl || r.video_url || r.video || '').trim(),
-                    audioUrl: String(r.audioUrl || '').trim(),
-                    audioText: String(r.audioText || r.audio_text || r.listeningSentence || r.listening_sentence || '').trim(),
-                    optionA: String(r.optionA || '').trim(),
-                    optionB: String(r.optionB || '').trim(),
-                    optionC: String(r.optionC || '').trim(),
-                    optionD: String(r.optionD || '').trim(),
-                    optionE: String(r.optionE || '').trim(),
-                    optionAImage: String(r.optionAImage || '').trim(),
-                    optionBImage: String(r.optionBImage || '').trim(),
-                    optionCImage: String(r.optionCImage || '').trim(),
-                    optionDImage: String(r.optionDImage || '').trim(),
-                    optionEImage: String(r.optionEImage || '').trim(),
-                    answer: String(r.answer || '').trim(),
-                    explanation: String(r.explanation || '').trim()
-                  }))
-                  .filter(
-                    (r) =>
-                      r.question ||
-                      r.pinyin ||
-                      r.videoUrl ||
-                      r.audioUrl ||
-                      r.audioText ||
-                      r.optionAImage ||
-                      r.optionBImage ||
-                      r.optionCImage ||
-                      r.optionDImage ||
-                      r.optionEImage
-                  );
+                const cleaned = prepareCleanedExercises(state.editingExercisesList, { strictValidate: false });
                 const res = await getContentStore().importExercisesLocal({
                   target: target,
                   mode: 'replace_all',
@@ -4483,40 +4593,15 @@
                 return;
               }
               const rows = window.XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: '' });
-              const parsed = rows.map((r, i) => ({
-                lessonId: String(r.lessonId || r.LessonId || r['Lesson ID'] || state.editingExercisesLessonId || '').trim(),
-                order: Number(r.order || r.Order) || i + 1,
-                type: String(r.type || r.Type || 'multiple-choice').trim(),
-                groupId: String(r.groupId || r.GroupId || r.group_id || '').trim(),
-                groupTitle: String(r.groupTitle || r.GroupTitle || r.group_title || '').trim(),
-                pinyin: String(r.pinyin || r.Pinyin || r.pinyinHint || r.pinyin_hint || '').trim(),
-                question: String(r.question || r.Question || '').trim(),
-                videoUrl: String(r.videoUrl || r.VideoUrl || r.video_url || r.video || '').trim(),
-                audioUrl: String(r.audioUrl || r.AudioUrl || r.audio_url || r.audio || '').trim(),
-                audioText: String(
-                  r.audioText ||
-                    r.AudioText ||
-                    r.audio_text ||
-                    r.listeningSentence ||
-                    r.listening_sentence ||
-                    r.audioSentence ||
-                    r['Audio Sentence'] ||
-                    r['Listening Sentence'] ||
-                    ''
-                ).trim(),
-                optionA: String(r.optionA ?? r.OptionA ?? '').trim(),
-                optionB: String(r.optionB ?? r.OptionB ?? '').trim(),
-                optionC: String(r.optionC ?? r.OptionC ?? '').trim(),
-                optionD: String(r.optionD ?? r.OptionD ?? '').trim(),
-                optionE: String(r.optionE ?? r.OptionE ?? '').trim(),
-                optionAImage: String(r.optionAImage || r.option_a_image || '').trim(),
-                optionBImage: String(r.optionBImage || r.option_b_image || '').trim(),
-                optionCImage: String(r.optionCImage || r.option_c_image || '').trim(),
-                optionDImage: String(r.optionDImage || r.option_d_image || '').trim(),
-                optionEImage: String(r.optionEImage || r.option_e_image || '').trim(),
-                answer: String(r.answer || r.Answer || r.correct || '').trim(),
-                explanation: String(r.explanation || r.Explanation || '').trim()
-              }));
+              const parsed = rows.map((r, i) =>
+                normalizeAdminExerciseItem(
+                  {
+                    ...r,
+                    lessonId: firstNonEmptyEx(r.lessonId, r.LessonId, r['Lesson ID'], r.lesson_id, state.editingExercisesLessonId)
+                  },
+                  i
+                )
+              );
               state.editingExercisesList = state.editingExercisesList.concat(parsed);
               renderEditorBody();
               toast(`Imported ${parsed.length} exercise rows from ${file.name}. Review and click Save All Exercises to persist.`);
@@ -4610,44 +4695,7 @@
           commitBtn.disabled = true;
           commitBtn.textContent = 'Saving…';
           try {
-            const cleaned = (state.editingExercisesList || [])
-              .map((r, i) => ({
-                lessonId: String(r.lessonId || '').trim(),
-                order: Number(r.order) || i + 1,
-                type: String(r.type || 'multiple-choice').trim(),
-                groupId: String(r.groupId || '').trim(),
-                groupTitle: String(r.groupTitle || '').trim(),
-                pinyin: String(r.pinyin || '').trim(),
-                question: String(r.question || '').trim(),
-                videoUrl: String(r.videoUrl || r.video_url || r.video || '').trim(),
-                audioUrl: String(r.audioUrl || '').trim(),
-                audioText: String(r.audioText || r.audio_text || r.listeningSentence || r.listening_sentence || '').trim(),
-                optionA: String(r.optionA || '').trim(),
-                optionB: String(r.optionB || '').trim(),
-                optionC: String(r.optionC || '').trim(),
-                optionD: String(r.optionD || '').trim(),
-                optionE: String(r.optionE || '').trim(),
-                optionAImage: String(r.optionAImage || '').trim(),
-                optionBImage: String(r.optionBImage || '').trim(),
-                optionCImage: String(r.optionCImage || '').trim(),
-                optionDImage: String(r.optionDImage || '').trim(),
-                optionEImage: String(r.optionEImage || '').trim(),
-                answer: String(r.answer || '').trim(),
-                explanation: String(r.explanation || '').trim()
-              }))
-              .filter(
-                (r) =>
-                  r.question ||
-                  r.pinyin ||
-                  r.videoUrl ||
-                  r.audioUrl ||
-                  r.audioText ||
-                  r.optionAImage ||
-                  r.optionBImage ||
-                  r.optionCImage ||
-                  r.optionDImage ||
-                  r.optionEImage
-              );
+            const cleaned = prepareCleanedExercises(state.editingExercisesList, { strictValidate: true });
 
             const res = await getContentStore().importExercisesLocal({
               target: target,
