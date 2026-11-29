@@ -629,7 +629,7 @@
   function ensureAuthScriptsLoaded() {
     if (!window.LinguaAuth && !document.querySelector('script[src*="vendor/firebase-app.js"]')) {
       const s1 = document.createElement('script');
-      s1.src = 'vendor/firebase-app.js?v=excel13';
+      s1.src = 'vendor/firebase-app.js?v=excel14';
       s1.defer = true;
       s1.onload = () => {
         if (!window.LinguaAuthUI && !document.querySelector('script[src*="auth-ui.js"]')) {

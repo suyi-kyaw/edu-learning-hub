@@ -104,9 +104,22 @@
 
   function applySyncFeedback(res, syncedMsg, localMsg) {
     if (res && res.syncedToServer) {
+      const ghOk = Boolean(res.githubSync && res.githubSync.ok);
+      const ghSkipped = Boolean(res.githubSync && res.githubSync.skipped);
       state.lastSyncNotice = null;
-      setSyncStatus('Synced to Excel & DB');
-      toast(syncedMsg);
+      if (ghOk) {
+        setSyncStatus('Synced to Cloudflare DB & GitHub Excel');
+        toast(syncedMsg);
+      } else if (res.githubSync && !ghOk) {
+        setSyncStatus('Synced to Cloudflare DB (GitHub Excel pending)');
+        const detail = ghSkipped
+          ? 'Saved live to Cloudflare DB. Add GITHUB_TOKEN secret on Cloudflare Worker (or click Export) to also push Excel to GitHub.'
+          : `Saved live to Cloudflare DB (GitHub push note: ${res.githubSync.error || 'not pushed'}).`;
+        toast(`${syncedMsg.replace(/\.$/, '')} — ${detail}`, 'success');
+      } else {
+        setSyncStatus('Synced to Excel & DB');
+        toast(syncedMsg);
+      }
     } else {
       state.lastSyncNotice = {
         syncedToServer: false,
@@ -458,28 +471,29 @@
   function renderWorkbookSyncToolbar(domain, fileName) {
     const store = window.LinguaContentStore;
     const hasDraft = store && typeof store.hasDraft === 'function' ? store.hasDraft(domain) : false;
-    const dsInfo = store && typeof store.getDataSourceStatus === 'function' ? store.getDataSourceStatus(domain) : { source: 'xlsx-fallback', database: 'edu-hub-db' };
+    const dsInfo = store && typeof store.getDataSourceStatus === 'function' ? store.getDataSourceStatus(domain) : { source: 'xlsx-fallback', database: 'edu-hub-db', githubSynced: true };
+    const isD1Ahead = dsInfo.source === 'cloudflare-d1-ahead' || (dsInfo.source.indexOf('cloudflare-d1') === 0 && dsInfo.githubSynced === false);
     const isSynced = dsInfo.source === 'cloudflare-d1' || dsInfo.source === 'auto-synced' || dsInfo.source === 'cloudflare-d1-ahead';
     const needsAuthNotice = hasDraft && state.lastSyncNotice && state.lastSyncNotice.reason === 'auth-required';
 
     return `
       <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; background:${
-        hasDraft ? '#fef9c3' : '#f0fdf4'
-      }; border:1px solid ${hasDraft ? '#fde047' : '#bbf7d0'}; border-radius:12px; padding:10px 14px; margin-bottom:14px;">
-        <div style="font-size:0.84rem; color:${hasDraft ? '#854d0e' : '#166534'}; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        hasDraft ? '#fef9c3' : isD1Ahead ? '#eff6ff' : '#f0fdf4'
+      }; border:1px solid ${hasDraft ? '#fde047' : isD1Ahead ? '#bfdbfe' : '#bbf7d0'}; border-radius:12px; padding:10px 14px; margin-bottom:14px;">
+        <div style="font-size:0.84rem; color:${hasDraft ? '#854d0e' : isD1Ahead ? '#1e40af' : '#166534'}; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
           <span style="display:inline-flex; align-items:center; gap:5px; font-weight:600; color:${
-            hasDraft ? '#b45309' : isSynced ? '#059669' : '#0284c7'
+            hasDraft ? '#b45309' : isD1Ahead ? '#2563eb' : isSynced ? '#059669' : '#0284c7'
           };">
             ${
               hasDraft
                 ? '● Pending Server Sync (Browser Draft)'
+                : isD1Ahead
+                ? '● Live Cloudflare DB (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ') · GitHub Excel Pending'
                 : dsInfo.source === 'auto-synced'
-                ? '● Auto-Synced: Reconciled Excel (data/' + escapeHTML(fileName) + ') & DB (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
-                : dsInfo.source === 'cloudflare-d1-ahead'
-                ? '● Live Cloudflare D1 (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
+                ? '● Synced: GitHub Excel (data/' + escapeHTML(fileName) + ') & Cloudflare DB (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
                 : isSynced
-                ? '● Auto-Synced: Excel (data/' + escapeHTML(fileName) + ') & DB (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
-                : '● Loaded: Excel (data/' + escapeHTML(fileName) + ')'
+                ? '● Synced: GitHub Excel (data/' + escapeHTML(fileName) + ') & Cloudflare DB (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
+                : '● Loaded: GitHub Excel (data/' + escapeHTML(fileName) + ')'
             }
           </span>
           <span style="color:#94a3b8;">|</span>
@@ -493,7 +507,11 @@
                 ? `<strong>Local browser draft active:</strong> Click <strong>Sync to Excel &amp; DB</strong> or <strong>Export ${escapeHTML(
                     fileName
                   )}</strong> to publish.`
-                : `All edits &amp; deletions auto-sync immediately to <code>data/${escapeHTML(fileName)}</code> and database.`
+                : isD1Ahead
+                ? `Edits &amp; deletions are live via Cloudflare DB. Configure <code>GITHUB_TOKEN</code> on Cloudflare Worker (or click <strong>Export ${escapeHTML(
+                    fileName
+                  )}</strong>) to mirror into GitHub Excel.`
+                : `All edits &amp; deletions stay in sync across Cloudflare DB and <code>data/${escapeHTML(fileName)}</code> (newest timestamp always loads).`
             }
           </span>
         </div>

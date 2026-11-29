@@ -1231,7 +1231,8 @@
       const desc = lesson.description || '';
       const courseName = getLessonCourse(lesson);
       const level = lesson.level || courseName;
-      const poster = backendAssetUrl(lesson.posterUrl || lesson.poster || `assets/images/story-0${(idx % 5) + 1}.jpg`);
+      const rawPoster = String(lesson.posterUrl || lesson.poster || `assets/images/story-0${(idx % 5) + 1}.jpg`);
+      const poster = backendAssetUrl(rawPoster);
       const pricing = resolveLessonPricing(lesson);
       const isPaid = pricing.accessType === 'paid';
       const accessTier = getLessonAccessTier(lesson);
@@ -1266,7 +1267,7 @@
       return `
         <article class="lesson-card ${isLocked ? 'lesson-card-locked' : ''}" id="card-${escapeHTML(lessonId)}">
           <div class="lesson-card-image">
-            <img src="${escapeHTML(poster)}" alt="${escapeHTML(title)}" onerror="this.onerror=null; this.src='assets/images/story-poster.jpg';" loading="lazy">
+            <img src="${escapeHTML(poster)}" data-raw-src="${escapeHTML(rawPoster)}" alt="${escapeHTML(title)}" onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/story-poster.jpg',this.dataset.rawSrc);}else{this.onerror=null; this.src='assets/images/story-poster.jpg';}" loading="lazy">
           </div>
           <div class="lesson-card-content">
             <div class="lesson-meta-line">
@@ -1680,6 +1681,11 @@
     if (coverImg) {
       let fallbackStep = 0;
       coverImg.onerror = () => {
+        if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === 'function') {
+          if (window.LinguaBackend.tryNextMediaFallback(coverImg, rawPoster || '')) {
+            return;
+          }
+        }
         if (fallbackStep === 0 && /\.(jpg|jpeg|png)$/i.test(coverImg.src)) {
           fallbackStep = 1;
           coverImg.src = coverImg.src.replace(/\.(jpg|jpeg|png)$/i, '.svg');
@@ -1717,9 +1723,17 @@
     }
 
     if (video) {
+      if (window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === 'function' && rawPoster) {
+        window.LinguaBackend.resolvePosterWithFallback(video, rawPoster, 'assets/images/story-poster.jpg');
+      }
       video.onplay = hideLessonCover;
       video.onplaying = hideLessonCover;
       video.onerror = () => {
+        if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === 'function') {
+          if (window.LinguaBackend.tryNextMediaFallback(video, resolvedRawVideo)) {
+            return;
+          }
+        }
         hideLessonCover();
         if (statusBanner) {
           statusBanner.hidden = false;
@@ -1729,6 +1743,11 @@
       const sourceEl = video.querySelector('source');
       if (sourceEl) {
         sourceEl.onerror = () => {
+          if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === 'function') {
+            if (window.LinguaBackend.tryNextMediaFallback(sourceEl, resolvedRawVideo)) {
+              return;
+            }
+          }
           hideLessonCover();
           if (statusBanner) {
             statusBanner.hidden = false;

@@ -2968,23 +2968,25 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   const canReachBackend = getBackendBridge().hasBackend;
   const hasStaticSiteCfg = Object.keys(baseCfg).length > 0;
 
-  // 2. Resolve active lessons catalog (Excel-first via LinguaContentStore)
-  //    Only call Cloudflare /api/site-config if static Excel/JSON site-config could not be loaded
+  // 2. Resolve active lessons catalog and fetch Cloudflare /api/site-config in parallel (fast timeout)
+  //    so we can compare updatedAt timestamps and always pick the newest site configuration.
   const curriculumPromise = resolveActiveCurriculumForHydration().catch(() => {});
-  const siteConfigPromise =
-    !hasStaticSiteCfg && canReachBackend
-      ? backendApiFetch('/api/site-config?t=' + Date.now(), { method: 'GET' }, { retries: 0, timeoutMs: 5000 }).catch(() => null)
-      : Promise.resolve(null);
+  const siteConfigPromise = canReachBackend
+    ? backendApiFetch('/api/site-config?t=' + Date.now(), { method: 'GET' }, { retries: 0, timeoutMs: 3500 }).catch(() => null)
+    : Promise.resolve(null);
 
   const [, siteApiRes] = await Promise.all([curriculumPromise, siteConfigPromise]);
   if (siteApiRes && siteApiRes.ok && siteApiRes.data?.success && siteApiRes.data?.config) {
     serverCfg = siteApiRes.data.config as Partial<SiteConfig>;
+    if (!serverCfg.updatedAt && siteApiRes.data.updatedAt) {
+      serverCfg.updatedAt = siteApiRes.data.updatedAt;
+    }
   }
 
   const dataset = getMergedDataset();
   reconcileDatasetWithLessons(dataset);
 
-  // Merge SiteConfig prioritizing Excel/static config, local pending edits, and fallback remote config
+  // Merge SiteConfig by picking the newest updatedAt across static JSON, Cloudflare D1, Firestore, and local save
   let bestRemoteCfg: Partial<SiteConfig> | null = serverCfg || firestoreCfg || null;
   if (serverCfg && firestoreCfg) {
     bestRemoteCfg =
@@ -2999,16 +3001,12 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   const remoteTime = parseIsoTimestamp(bestRemoteCfg?.updatedAt);
 
   let effectiveCfg: Partial<SiteConfig>;
-  if (initialOverlay.siteConfig && localPending && localTime >= Math.max(baseTime, remoteTime)) {
+  if (initialOverlay.siteConfig && (localPending ? localTime >= Math.max(baseTime, remoteTime) : localTime > Math.max(baseTime, remoteTime))) {
     effectiveCfg = { ...baseCfg, ...(bestRemoteCfg || {}), ...initialOverlay.siteConfig };
-  } else if (hasStaticSiteCfg) {
-    effectiveCfg = bestRemoteCfg && remoteTime > baseTime
-      ? { ...baseCfg, ...bestRemoteCfg }
-      : initialOverlay.siteConfig && localTime > baseTime
-        ? { ...baseCfg, ...initialOverlay.siteConfig }
-        : baseCfg;
-  } else if (bestRemoteCfg) {
+  } else if (bestRemoteCfg && (remoteTime > baseTime || !hasStaticSiteCfg)) {
     effectiveCfg = { ...baseCfg, ...bestRemoteCfg };
+  } else if (hasStaticSiteCfg) {
+    effectiveCfg = baseCfg;
   } else {
     effectiveCfg = initialOverlay.siteConfig ? { ...baseCfg, ...initialOverlay.siteConfig } : baseCfg;
   }

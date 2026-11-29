@@ -2696,8 +2696,10 @@ function setupReelsInteractions() {
       });
 
       card.addEventListener("click", () => {
-        const videoSrc = card.dataset.video || (previewVideo && previewVideo.querySelector("source") ? previewVideo.querySelector("source").src : "");
-        const posterSrc = card.dataset.poster || (previewVideo ? previewVideo.getAttribute("poster") || "" : "");
+        const rawVideoPath = card.dataset.rawVideo || card.dataset.video || (previewVideo && previewVideo.querySelector("source") ? previewVideo.querySelector("source").src : "");
+        const rawPosterPath = card.dataset.rawPoster || card.dataset.poster || (previewVideo ? previewVideo.getAttribute("poster") || "" : "");
+        const videoSrc = card.dataset.video || backendAssetUrl(rawVideoPath);
+        const posterSrc = card.dataset.poster || backendAssetUrl(rawPosterPath);
         const title = card.dataset.title || "Chinese Reel Video";
         const desc = card.dataset.desc || "Bite-sized culture and Mandarin dialogue.";
 
@@ -2714,15 +2716,32 @@ function setupReelsInteractions() {
           }
           modalVideo.onerror = null;
           modalVideo.onloadeddata = null;
+          if (window.LinguaBackend && typeof window.LinguaBackend.resetMediaFallbackState === "function") {
+            window.LinguaBackend.resetMediaFallbackState(modalVideo);
+          }
 
-          if (posterSrc) {
+          if (rawPosterPath && window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === "function") {
+            window.LinguaBackend.resolvePosterWithFallback(modalVideo, rawPosterPath, "assets/images/story-poster.jpg");
+          } else if (posterSrc) {
             modalVideo.poster = posterSrc;
           } else {
             modalVideo.removeAttribute("poster");
           }
 
           modalVideo.src = videoSrc;
+          modalVideo.onloadeddata = () => {
+            if (modalStatus) {
+              modalStatus.hidden = true;
+              modalStatus.textContent = "";
+            }
+          };
           modalVideo.onerror = () => {
+            if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === "function") {
+              if (window.LinguaBackend.tryNextMediaFallback(modalVideo, rawVideoPath)) {
+                modalVideo.play().catch(() => {});
+                return;
+              }
+            }
             if (modalStatus) {
               modalStatus.hidden = false;
               modalStatus.textContent = "This video could not be loaded. Check the uploaded asset or video URL.";
@@ -2973,16 +2992,18 @@ function renderHomepageFeaturedReels(cfg) {
   grid.innerHTML = visibleReels
     .map((reel) => {
       const title = String(reel.title || "Mandarin Reel");
-      const videoUrl = backendAssetUrl(String(reel.video_path || "assets/video/Reels Red Envelope.mp4"));
-      const thumbUrl = backendAssetUrl(canonicalizeHomepageMediaPath(reel.thumbnail_path || "assets/images/story-poster.jpg"));
+      const rawVideo = String(reel.video_path || "assets/video/Reels Red Envelope.mp4");
+      const rawThumb = canonicalizeHomepageMediaPath(reel.thumbnail_path || "assets/images/story-poster.jpg");
+      const videoUrl = backendAssetUrl(rawVideo);
+      const thumbUrl = backendAssetUrl(rawThumb);
       const duration = formatReelDuration(reel.duration_sec || 30);
       const badge = getReelBadgeMeta(reel.holiday_id, reel.type);
       const zhLine = String(reel.text_cn || "").slice(0, 26);
       const enDesc = String(reel.text_en || "Bite-sized Chinese video story.");
       return `
-        <article class="reel-card" data-video="${escapeHTML(videoUrl)}" data-poster="${escapeHTML(thumbUrl)}" data-title="${escapeHTML(title)}" data-desc="${escapeHTML(enDesc)}">
+        <article class="reel-card" data-video="${escapeHTML(videoUrl)}" data-raw-video="${escapeHTML(rawVideo)}" data-poster="${escapeHTML(thumbUrl)}" data-raw-poster="${escapeHTML(rawThumb)}" data-title="${escapeHTML(title)}" data-desc="${escapeHTML(enDesc)}">
           <div class="reel-thumbnail-wrap">
-            <img class="reel-preview-poster" src="${escapeHTML(thumbUrl)}" alt="${escapeHTML(title)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='assets/images/story-poster.jpg';" />
+            <img class="reel-preview-poster" src="${escapeHTML(thumbUrl)}" data-raw-src="${escapeHTML(rawThumb)}" alt="${escapeHTML(title)}" loading="lazy" referrerpolicy="no-referrer" onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/story-poster.jpg',this.dataset.rawSrc);}else{this.onerror=null;this.src='assets/images/story-poster.jpg';}" />
             <video class="reel-preview-video" muted loop playsinline preload="metadata" poster="${escapeHTML(thumbUrl)}">
               <source src="${escapeHTML(videoUrl)}" type="video/mp4">
             </video>
@@ -3035,12 +3056,13 @@ function renderHomepageFeaturedStories(cfg) {
       const zh = String(story.chineseTitle || "");
       const pinyin = String(story.pinyin || "");
       const desc = String(story.description || "Read interactive story scenes and vocabulary.");
-      const poster = backendAssetUrl(canonicalizeHomepageMediaPath(story.poster || "assets/images/story-poster.jpg"));
+      const rawPoster = canonicalizeHomepageMediaPath(story.poster || "assets/images/story-poster.jpg");
+      const poster = backendAssetUrl(rawPoster);
       const level = String(story.level || "Beginner");
       return `
         <a href="story.html?id=${encodeURIComponent(sid)}" class="home-featured-story-card">
           <div class="home-featured-story-thumb">
-            <img src="${escapeHTML(poster)}" alt="${escapeHTML(title)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='assets/images/story-poster.jpg';" />
+            <img src="${escapeHTML(poster)}" data-raw-src="${escapeHTML(rawPoster)}" alt="${escapeHTML(title)}" loading="lazy" referrerpolicy="no-referrer" onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/story-poster.jpg',this.dataset.rawSrc);}else{this.onerror=null;this.src='assets/images/story-poster.jpg';}" />
           </div>
           <div class="home-featured-story-body">
             <span class="home-featured-story-kicker">Featured Story · ${escapeHTML(level)}</span>

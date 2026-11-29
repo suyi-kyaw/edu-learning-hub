@@ -387,17 +387,17 @@
   </script>
 
   <!-- Runtime Static Asset Resolver & Excel Content Store -->
-  <script src="backend-config.js?v=excel13"></script>
+  <script src="backend-config.js?v=excel14"></script>
 
   <!-- Excel-Backed Auth & Membership Client -->
-  <script src="vendor/firebase-app.js?v=excel13"></script>
+  <script src="vendor/firebase-app.js?v=excel14"></script>
   <script src="auth-ui.js?v=excel7"></script>
 
   <!-- Shared Header Script -->
-  <script src="header.js?v=excel13" defer></script>
+  <script src="header.js?v=excel14" defer></script>
 
   <!-- Shared Footer Script -->
-  <script src="footer.js?v=excel13" defer></script>
+  <script src="footer.js?v=excel14" defer></script>
 
   <!-- Audio Engine & iOS Safari Unlocker -->
   <script src="audio-engine.js"></script>
@@ -561,11 +561,13 @@
 
     // Load Games data
     async function fetchGamesData() {
-      // Strategy 1: Shared Excel Content Store (Local Admin Draft -> Repository data/lessons.xlsx -> .json fallback)
+      // Strategy 1: Shared Excel Content Store (Newest of GitHub Excel, Cloudflare D1, and recent local save)
       if (window.LinguaContentStore && typeof window.LinguaContentStore.loadLessonsWorkbook === 'function') {
         try {
           const storeRes = await window.LinguaContentStore.loadLessonsWorkbook();
-          if (storeRes && storeRes.sheets && Array.isArray(storeRes.sheets.Games) && storeRes.sheets.Games.length) {
+          const src = String(storeRes?.source || '');
+          const validSource = src.indexOf('cloudflare-d1') === 0 || ['local-draft', 'xlsx', 'json'].includes(src);
+          if (storeRes && storeRes.sheets && Array.isArray(storeRes.sheets.Games) && validSource) {
             renderGames(storeRes.sheets.Games);
             return;
           }

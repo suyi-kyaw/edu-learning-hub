@@ -1002,25 +1002,17 @@ function isDeprecatedD1MediaPath(val: unknown): boolean {
   if (typeof val !== 'string') return false;
   const clean = val.trim().replace(/\\/g, '/').replace(/^\.\//, '');
   if (!clean) return false;
-  return /^\/?public\/assets\/aistudio\//i.test(clean) || /^\/?assets\/video\/media-[a-z0-9]+/i.test(clean);
+  // Only legacy /public/assets/aistudio/ paths are deprecated; assets/video/media-* are valid uploaded media
+  return /^\/?public\/assets\/aistudio\//i.test(clean);
 }
 
-function canonicalizeD1MediaPath(val: unknown, rowId?: string): string {
+function canonicalizeD1MediaPath(val: unknown, _rowId?: string): string {
   const clean = String(val || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
   if (!clean) return '';
   if (/^\/?public\/assets\/aistudio\//i.test(clean)) {
     if (/logo/i.test(clean)) return 'assets/images/logo.jpeg';
     if (/story[-_]?0?1/i.test(clean)) return 'assets/video/story-01.mp4';
     if (/story[-_]?0?2/i.test(clean)) return 'assets/video/story-02.mp4';
-  }
-  if (/^\/?assets\/video\/media-[a-z0-9]+/i.test(clean)) {
-    const idLower = String(rowId || '').trim().toLowerCase();
-    if (idLower === 'lesson-01' || idLower === 'story_01' || idLower === 'story-01') {
-      return 'assets/video/story-01.mp4';
-    }
-    if (idLower === 'lesson-02' || idLower === 'story_02' || idLower === 'story-02') {
-      return 'assets/video/story-02.mp4';
-    }
   }
   if (/^\/?assets\/images\/(story2-(?:poster|0[1-5]))\.jpg$/i.test(clean)) {
     return clean.replace(/^\/+/, '').replace(/\.jpg$/i, '.svg');
@@ -1044,6 +1036,29 @@ async function setD1Meta(db: D1Database, key: string, value: string): Promise<vo
       .bind(key, value, new Date().toISOString())
       .run();
   } catch (_) {}
+}
+
+async function getDomainUpdatedAtD1(db: D1Database, domain: 'lessons' | 'stories' | 'reels'): Promise<string> {
+  try {
+    const metaVal = await getD1Meta(db, `domain_updated_at_${domain}`);
+    if (metaVal) return metaVal;
+    const fileName = DOMAIN_WORKBOOK_SPECS[domain]?.fileName;
+    if (fileName) {
+      const wbRow = await one<{ updated_at: string }>(
+        db,
+        `SELECT updated_at FROM d1_workbooks WHERE name = ?`,
+        fileName
+      );
+      if (wbRow?.updated_at) return String(wbRow.updated_at);
+    }
+  } catch (_) {}
+  return '';
+}
+
+async function setDomainUpdatedAtD1(db: D1Database, domain: 'lessons' | 'stories' | 'reels', iso?: string): Promise<string> {
+  const stamp = iso || new Date().toISOString();
+  await setD1Meta(db, `domain_updated_at_${domain}`, stamp);
+  return stamp;
 }
 
 const WORKER_MEDIA_CHUNK_BYTES = 256 * 1024;
@@ -2566,54 +2581,60 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
       allStrict<Record<string, unknown>>(env.DB, `SELECT * FROM pronunciation ORDER BY "order" ASC`)
     ]);
 
-    let staticData: any = null;
-    try {
-      const assetRes = await env.ASSETS.fetch(new Request(new URL('/data/lessons.json', url.origin)));
-      if (assetRes.ok) {
-        staticData = await assetRes.json();
-      }
-    } catch (_) {}
+    const LESSONS_INIT_KEY = 'migration_lessons_initialized_v1';
+    const [lessonsInitialized, lessonsUpdatedAt] = await Promise.all([
+      getD1Meta(env.DB, LESSONS_INIT_KEY),
+      getDomainUpdatedAtD1(env.DB, 'lessons')
+    ]);
 
-    const staticSheets = staticData?.sheets || {};
-    const d1RowCount = rawLessons.length + rawExercises.length + rawWriting.length + rawVocab.length + rawPron.length;
-    const staticRowCount =
-      (staticSheets.Lessons?.length || 0) +
-      (staticSheets.Exercises?.length || 0) +
-      (staticSheets.Writing?.length || 0) +
-      (staticSheets.Vocabulary?.length || 0) +
-      (staticSheets.Pronunciation?.length || 0);
+    const d1RowCount = rawLessons.length + rawExercises.length + rawWriting.length + rawVocab.length + rawGames.length + rawPron.length;
+    let syncedFromStatic = false;
 
-    // If static JSON has data and D1 is missing child sheets or static JSON has more complete rows:
-    // auto-reconcile D1 to match the richer Excel/JSON file!
-    const shouldSyncFromStatic =
-      staticRowCount > 0 &&
-      (d1RowCount === 0 ||
-        rawExercises.length === 0 ||
-        rawPron.length === 0 ||
-        rawWriting.length === 0 ||
-        staticRowCount > d1RowCount);
-
-    if (shouldSyncFromStatic) {
-      if (staticSheets.Lessons?.length) rawLessons = staticSheets.Lessons;
-      if (staticSheets.Exercises?.length) rawExercises = staticSheets.Exercises;
-      if (staticSheets.Writing?.length) rawWriting = staticSheets.Writing;
-      if (staticSheets.Vocabulary?.length) rawVocab = staticSheets.Vocabulary;
-      if (staticSheets.Games?.length) rawGames = staticSheets.Games;
-      if (staticSheets.Pronunciation?.length) rawPron = staticSheets.Pronunciation;
-
-      // Seed D1 strictly inside this request lifecycle (never cross-request background promises)
+    // Only bootstrap from static /data/lessons.json on a brand-new empty D1 database.
+    // Never overwrite D1 just because an admin deleted rows (staticRowCount > d1RowCount).
+    if (!lessonsInitialized && d1RowCount === 0) {
+      let staticData: any = null;
       try {
-        await syncLessonsSheetsToD1(env.DB, {
-          Lessons: rawLessons,
-          Exercises: rawExercises,
-          Writing: rawWriting,
-          Vocabulary: rawVocab,
-          Games: rawGames,
-          Pronunciation: rawPron
-        });
-      } catch (syncErr) {
-        console.warn('[getDatabaseBundle] Non-fatal lesson seed warning:', syncErr);
+        const assetRes = await env.ASSETS.fetch(new Request(new URL('/data/lessons.json', url.origin)));
+        if (assetRes.ok) {
+          staticData = await assetRes.json();
+        }
+      } catch (_) {}
+
+      const staticSheets = staticData?.sheets || {};
+      const staticRowCount =
+        (staticSheets.Lessons?.length || 0) +
+        (staticSheets.Exercises?.length || 0) +
+        (staticSheets.Writing?.length || 0) +
+        (staticSheets.Vocabulary?.length || 0) +
+        (staticSheets.Games?.length || 0) +
+        (staticSheets.Pronunciation?.length || 0);
+
+      if (staticRowCount > 0) {
+        if (staticSheets.Lessons?.length) rawLessons = staticSheets.Lessons;
+        if (staticSheets.Exercises?.length) rawExercises = staticSheets.Exercises;
+        if (staticSheets.Writing?.length) rawWriting = staticSheets.Writing;
+        if (staticSheets.Vocabulary?.length) rawVocab = staticSheets.Vocabulary;
+        if (staticSheets.Games?.length) rawGames = staticSheets.Games;
+        if (staticSheets.Pronunciation?.length) rawPron = staticSheets.Pronunciation;
+
+        try {
+          await syncLessonsSheetsToD1(env.DB, {
+            Lessons: rawLessons,
+            Exercises: rawExercises,
+            Writing: rawWriting,
+            Vocabulary: rawVocab,
+            Games: rawGames,
+            Pronunciation: rawPron
+          });
+          await setD1Meta(env.DB, LESSONS_INIT_KEY, 'applied');
+          syncedFromStatic = true;
+        } catch (syncErr) {
+          console.warn('[getDatabaseBundle] Non-fatal lesson seed warning:', syncErr);
+        }
       }
+    } else if (!lessonsInitialized && d1RowCount > 0) {
+      await setD1Meta(env.DB, LESSONS_INIT_KEY, 'applied');
     }
 
     const Lessons = rawLessons.map(normalizeLessonRow);
@@ -2628,7 +2649,8 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
       database: 'edu-hub-db',
       source: 'cloudflare-d1',
       domain: 'lessons',
-      syncedWithRepo: shouldSyncFromStatic,
+      updatedAt: lessonsUpdatedAt || '',
+      syncedWithRepo: syncedFromStatic,
       counts: {
         lessons: Lessons.length,
         exercises: Exercises.length,
@@ -2643,8 +2665,9 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
 
   if (domain === 'stories') {
     const STORIES_MIGRATION_KEY = 'migration_stories_assets_v2';
-    const [migrationApplied, rawLessonsInit, rawStoryInit, rawVocabInit, rawExercisesInit] = await Promise.all([
+    const [migrationApplied, storiesUpdatedAt, rawLessonsInit, rawStoryInit, rawVocabInit, rawExercisesInit] = await Promise.all([
       getD1Meta(env.DB, STORIES_MIGRATION_KEY),
+      getDomainUpdatedAtD1(env.DB, 'stories'),
       allStrict<Record<string, unknown>>(env.DB, `SELECT * FROM stories_lessons ORDER BY rowid ASC`),
       allStrict<Record<string, unknown>>(env.DB, `SELECT * FROM story_scenes ORDER BY "order" ASC`),
       allStrict<Record<string, unknown>>(env.DB, `SELECT * FROM stories_vocabulary ORDER BY "order" ASC`),
@@ -2656,72 +2679,33 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
     let rawVocab = rawVocabInit;
     let rawExercises = rawExercisesInit;
 
-    let staticData: any = null;
-    try {
-      const assetRes = await env.ASSETS.fetch(new Request(new URL('/data/stories.json', url.origin)));
-      if (assetRes.ok) {
-        staticData = await assetRes.json();
-      }
-    } catch (_) {}
-
-    const staticSheets = staticData?.sheets || {};
-    const hasDeprecatedInD1 =
-      rawLessons.some((r) => isDeprecatedD1MediaPath(r.video) || isDeprecatedD1MediaPath(r.poster)) ||
-      rawStory.some((r) => isDeprecatedD1MediaPath(r.image));
-
     let migrated = false;
 
-    if (!migrationApplied && (staticSheets.Lessons?.length || staticSheets.Story?.length)) {
-      if (staticSheets.Lessons?.length) rawLessons = staticSheets.Lessons;
-      if (staticSheets.Story?.length) rawStory = staticSheets.Story;
-      if (staticSheets.Vocabulary?.length) rawVocab = staticSheets.Vocabulary;
-      if (staticSheets.Exercises?.length) rawExercises = staticSheets.Exercises;
-      await syncStoriesSheetsToD1(env.DB, {
-        Lessons: rawLessons,
-        Story: rawStory,
-        Vocabulary: rawVocab,
-        Exercises: rawExercises
-      });
+    // Only seed from static stories.json during first-time initialization.
+    // Once initialized/edited by admin, honor all edits and deletions (including 0-row sheets).
+    if (!migrationApplied) {
+      let staticData: any = null;
+      try {
+        const assetRes = await env.ASSETS.fetch(new Request(new URL('/data/stories.json', url.origin)));
+        if (assetRes.ok) {
+          staticData = await assetRes.json();
+        }
+      } catch (_) {}
+      const staticSheets = staticData?.sheets || {};
+      if (rawLessons.length === 0 && staticSheets.Lessons?.length) rawLessons = staticSheets.Lessons;
+      if (rawStory.length === 0 && staticSheets.Story?.length) rawStory = staticSheets.Story;
+      if (rawVocab.length === 0 && staticSheets.Vocabulary?.length) rawVocab = staticSheets.Vocabulary;
+      if (rawExercises.length === 0 && staticSheets.Exercises?.length) rawExercises = staticSheets.Exercises;
+      if (rawLessons.length || rawStory.length || rawVocab.length || rawExercises.length) {
+        await syncStoriesSheetsToD1(env.DB, {
+          Lessons: rawLessons,
+          Story: rawStory,
+          Vocabulary: rawVocab,
+          Exercises: rawExercises
+        });
+      }
       await setD1Meta(env.DB, STORIES_MIGRATION_KEY, 'applied');
       migrated = true;
-    } else {
-      const backfill: Record<string, any[]> = {};
-
-      if (rawLessons.length === 0 && staticSheets.Lessons?.length) {
-        rawLessons = staticSheets.Lessons;
-        backfill.Lessons = rawLessons;
-      } else if (hasDeprecatedInD1) {
-        const staticById = new Map<string, any>(
-          (staticSheets.Lessons || []).map((sl: any) => [String(sl.id || '').trim().toLowerCase(), sl])
-        );
-        rawLessons = rawLessons.map((r: any) => {
-          const rid = String(r.id || '').trim().toLowerCase();
-          if (isDeprecatedD1MediaPath(r.video) || isDeprecatedD1MediaPath(r.poster)) {
-            if (staticById.has(rid)) return { ...r, ...staticById.get(rid) };
-            return normalizeStoryLessonRow(r);
-          }
-          return r;
-        });
-        backfill.Lessons = rawLessons;
-      }
-
-      if (rawStory.length === 0 && staticSheets.Story?.length) {
-        rawStory = staticSheets.Story;
-        backfill.Story = rawStory;
-      }
-      if (rawVocab.length === 0 && staticSheets.Vocabulary?.length) {
-        rawVocab = staticSheets.Vocabulary;
-        backfill.Vocabulary = rawVocab;
-      }
-      if (rawExercises.length === 0 && staticSheets.Exercises?.length) {
-        rawExercises = staticSheets.Exercises;
-        backfill.Exercises = rawExercises;
-      }
-
-      if (Object.keys(backfill).length > 0) {
-        await syncStoriesSheetsToD1(env.DB, backfill).catch(() => {});
-        migrated = true;
-      }
     }
 
     const normalizedStoryLessons = rawLessons.map(normalizeStoryLessonRow);
@@ -2735,6 +2719,7 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
       database: 'edu-hub-db',
       source: 'cloudflare-d1',
       domain: 'stories',
+      updatedAt: storiesUpdatedAt || '',
       migrated,
       counts: {
         lessons: normalizedStoryLessons.length,
@@ -2753,48 +2738,29 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
 
   if (domain === 'reels') {
     const REELS_MIGRATION_KEY = 'migration_reels_assets_v2';
-    const [migrationApplied, rawVideosInit] = await Promise.all([
+    const [migrationApplied, reelsUpdatedAt, rawVideosInit] = await Promise.all([
       getD1Meta(env.DB, REELS_MIGRATION_KEY),
+      getDomainUpdatedAtD1(env.DB, 'reels'),
       allStrict<Record<string, unknown>>(env.DB, `SELECT * FROM reels_videos ORDER BY rowid ASC`)
     ]);
     let rawVideos = rawVideosInit;
-    let staticData: any = null;
-    try {
-      const assetRes = await env.ASSETS.fetch(new Request(new URL('/data/reels_stories.json', url.origin)));
-      if (assetRes.ok) {
-        staticData = await assetRes.json();
-      }
-    } catch (_) {}
 
-    const staticVideos = staticData?.sheets?.Videos || [];
-    const hasDeprecatedReels = rawVideos.some(
-      (r) => isDeprecatedD1MediaPath(r.video_path) || isDeprecatedD1MediaPath(r.thumbnail_path)
-    );
-
-    if (!migrationApplied && staticVideos.length > 0) {
-      rawVideos = staticVideos;
-      await syncReelsSheetsToD1(env.DB, { Videos: staticVideos });
-      await setD1Meta(env.DB, REELS_MIGRATION_KEY, 'applied');
-    } else if (rawVideos.length === 0 && staticVideos.length > 0) {
-      rawVideos = staticVideos;
-      await syncReelsSheetsToD1(env.DB, { Videos: staticVideos }).catch(() => {});
-    } else if (hasDeprecatedReels) {
-      const staticById = new Map<string, any>(
-        staticVideos.map((v: any) => [String(v.id || '').trim().toLowerCase(), v])
-      );
-      rawVideos = rawVideos.map((v: any) => {
-        const vid = String(v.id || '').trim().toLowerCase();
-        if (isDeprecatedD1MediaPath(v.video_path) || isDeprecatedD1MediaPath(v.thumbnail_path)) {
-          if (staticById.has(vid)) return { ...v, ...staticById.get(vid) };
-          return {
-            ...v,
-            video_path: canonicalizeD1MediaPath(v.video_path, vid),
-            thumbnail_path: canonicalizeD1MediaPath(v.thumbnail_path, vid)
-          };
+    // Only seed from static reels_stories.json on first-time initialization.
+    // Never overwrite admin edits/uploads or resurrect deleted reels!
+    if (!migrationApplied) {
+      let staticData: any = null;
+      try {
+        const assetRes = await env.ASSETS.fetch(new Request(new URL('/data/reels_stories.json', url.origin)));
+        if (assetRes.ok) {
+          staticData = await assetRes.json();
         }
-        return v;
-      });
-      await syncReelsSheetsToD1(env.DB, { Videos: rawVideos }).catch(() => {});
+      } catch (_) {}
+      const staticVideos = staticData?.sheets?.Videos || [];
+      if (rawVideos.length === 0 && staticVideos.length > 0) {
+        rawVideos = staticVideos;
+        await syncReelsSheetsToD1(env.DB, { Videos: staticVideos });
+      }
+      await setD1Meta(env.DB, REELS_MIGRATION_KEY, 'applied');
     }
 
     return json({
@@ -2802,6 +2768,7 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
       database: 'edu-hub-db',
       source: 'cloudflare-d1',
       domain: 'reels',
+      updatedAt: reelsUpdatedAt || '',
       counts: {
         videos: rawVideos.length
       },
@@ -2932,17 +2899,20 @@ const DOMAIN_WORKBOOK_SPECS: Record<
 
 async function buildDomainWorkbookXlsxWorker(
   env: Env,
-  domain: 'lessons' | 'stories' | 'reels'
+  domain: 'lessons' | 'stories' | 'reels',
+  updatedAtIso?: string
 ): Promise<{
   bytes: Uint8Array;
   sheets: Record<string, Record<string, unknown>[]>;
   rowCount: number;
   fileName: string;
+  updatedAt: string;
 }> {
   const spec = DOMAIN_WORKBOOK_SPECS[domain];
   const wb = XLSX.utils.book_new();
   const sheetsOut: Record<string, Record<string, unknown>[]> = {};
   let totalRows = 0;
+  const stamp = updatedAtIso || new Date().toISOString();
 
   for (const sheetSpec of spec.sheets) {
     const rawRows = await allStrict<any>(env.DB, `SELECT * FROM ${sheetSpec.table} ${sheetSpec.orderBy}`);
@@ -2963,9 +2933,18 @@ async function buildDomainWorkbookXlsxWorker(
     XLSX.utils.book_append_sheet(wb, ws, sheetSpec.name);
   }
 
+  const metaSheet = XLSX.utils.json_to_sheet(
+    [
+      { key: 'domain', value: domain },
+      { key: 'updatedAt', value: stamp }
+    ],
+    { header: ['key', 'value'] }
+  );
+  XLSX.utils.book_append_sheet(wb, metaSheet, '_Meta');
+
   const written = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer | Uint8Array;
   const bytes = written instanceof Uint8Array ? written : new Uint8Array(written);
-  return { bytes, sheets: sheetsOut, rowCount: totalRows, fileName: spec.fileName };
+  return { bytes, sheets: sheetsOut, rowCount: totalRows, fileName: spec.fileName, updatedAt: stamp };
 }
 
 async function rebuildAndPersistDomainWorkbookD1(
@@ -2978,10 +2957,11 @@ async function rebuildAndPersistDomainWorkbookD1(
   githubSync: GitHubCommitResult;
 }> {
   const spec = DOMAIN_WORKBOOK_SPECS[domain];
-  const built = await buildDomainWorkbookXlsxWorker(env, domain);
-  const b64 = uint8ToBase64(built.bytes);
   const nowIso = new Date().toISOString();
+  const built = await buildDomainWorkbookXlsxWorker(env, domain, nowIso);
+  const b64 = uint8ToBase64(built.bytes);
 
+  await setDomainUpdatedAtD1(env.DB, domain, nowIso);
   await withD1TableRepair(env.DB, async () => {
     await env.DB.prepare(
       `INSERT INTO d1_workbooks (name, xlsx_b64, row_count, updated_at)
@@ -3053,6 +3033,7 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
 
     if (domain === 'lessons') {
       await syncLessonsSheetsToD1(env.DB, sheets);
+      await setD1Meta(env.DB, 'migration_lessons_initialized_v1', 'applied');
       const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch((e: any) => ({
         fileName: 'lessons.xlsx',
         rowCount: 0,
@@ -3070,6 +3051,7 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
         syncedToServer: true,
         database: 'edu-hub-db',
         domain: 'lessons',
+        updatedAt: wbSync.updatedAt,
         excelSynced: true,
         githubSync: wbSync.githubSync,
         counts: {
@@ -3099,6 +3081,7 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
         syncedToServer: true,
         database: 'edu-hub-db',
         domain: 'stories',
+        updatedAt: wbSync.updatedAt,
         excelSynced: true,
         githubSync: wbSync.githubSync,
         counts: {
@@ -3128,6 +3111,7 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
         syncedToServer: true,
         database: 'edu-hub-db',
         domain: 'reels',
+        updatedAt: wbSync.updatedAt,
         excelSynced: true,
         githubSync: wbSync.githubSync,
         counts: {
@@ -3183,6 +3167,7 @@ async function handleForceDatabaseSync(request: Request, env: Env, url: URL): Pr
         forced: true,
         database: 'edu-hub-db',
         domain: 'stories',
+        updatedAt: wbSync?.updatedAt || new Date().toISOString(),
         excelSynced: Boolean(wbSync),
         githubSync: wbSync?.githubSync || null,
         sheets: { ...sheets, Lessons: normalizedLessons }
@@ -3199,6 +3184,7 @@ async function handleForceDatabaseSync(request: Request, env: Env, url: URL): Pr
         forced: true,
         database: 'edu-hub-db',
         domain: 'reels',
+        updatedAt: wbSync?.updatedAt || new Date().toISOString(),
         excelSynced: Boolean(wbSync),
         githubSync: wbSync?.githubSync || null,
         sheets
@@ -3207,6 +3193,7 @@ async function handleForceDatabaseSync(request: Request, env: Env, url: URL): Pr
 
     if (domain === 'lessons') {
       await syncLessonsSheetsToD1(env.DB, sheets);
+      await setD1Meta(env.DB, 'migration_lessons_initialized_v1', 'applied');
       const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch(() => null);
       return json({
         success: true,
@@ -3214,6 +3201,7 @@ async function handleForceDatabaseSync(request: Request, env: Env, url: URL): Pr
         forced: true,
         database: 'edu-hub-db',
         domain: 'lessons',
+        updatedAt: wbSync?.updatedAt || new Date().toISOString(),
         excelSynced: Boolean(wbSync),
         githubSync: wbSync?.githubSync || null,
         sheets
@@ -5396,6 +5384,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         }
         if (domain === 'lessons') {
           await syncLessonsSheetsToD1(env.DB, sheets);
+          await setD1Meta(env.DB, 'migration_lessons_initialized_v1', 'applied');
           const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch((e: any) => ({
             fileName: 'lessons.xlsx',
             rowCount: 0,
@@ -5413,6 +5402,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
             syncedToServer: true,
             database: 'edu-hub-db',
             domain,
+            updatedAt: wbSync.updatedAt,
             excelSynced: true,
             githubSync: wbSync.githubSync,
             counts: {
@@ -5440,6 +5430,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
             syncedToServer: true,
             database: 'edu-hub-db',
             domain,
+            updatedAt: wbSync.updatedAt,
             excelSynced: true,
             githubSync: wbSync.githubSync,
             counts: {
@@ -5467,6 +5458,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
             syncedToServer: true,
             database: 'edu-hub-db',
             domain,
+            updatedAt: wbSync.updatedAt,
             excelSynced: true,
             githubSync: wbSync.githubSync,
             counts: {

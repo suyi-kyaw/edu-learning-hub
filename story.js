@@ -796,9 +796,18 @@ function renderVideo(
         coverImg.onerror = null;
         return;
       }
-      coverImg.src = coverCandidates[candidateIdx++];
+      const nextCand = coverCandidates[candidateIdx++];
+      if (window.LinguaBackend && typeof window.LinguaBackend.resetMediaFallbackState === "function") {
+        window.LinguaBackend.resetMediaFallbackState(coverImg);
+      }
+      coverImg.src = nextCand;
     };
     coverImg.onerror = () => {
+      if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === "function") {
+        if (window.LinguaBackend.tryNextMediaFallback(coverImg)) {
+          return;
+        }
+      }
       applyNextCover();
     };
     coverImg.alt = `${title || chineseTitle || "Chinese Story"} cover preview`;
@@ -820,10 +829,17 @@ function renderVideo(
     videoElement.onplay = null;
     videoElement.onplaying = null;
     videoElement.setAttribute("playsinline", "");
+    if (window.LinguaBackend && typeof window.LinguaBackend.resetMediaFallbackState === "function") {
+      window.LinguaBackend.resetMediaFallbackState(videoElement);
+    }
 
     const resolvedPoster = coverCandidates[0] || "";
     if (resolvedPoster && !/^data:image\/svg\+xml/i.test(resolvedPoster)) {
-      videoElement.poster = resolvedPoster;
+      if (window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === "function") {
+        window.LinguaBackend.resolvePosterWithFallback(videoElement, poster || resolvedPoster, "assets/images/story-poster.jpg");
+      } else {
+        videoElement.poster = resolvedPoster;
+      }
     } else {
       videoElement.removeAttribute("poster");
     }
@@ -841,6 +857,11 @@ function renderVideo(
       videoElement.onplay = hideCoverOverlay;
       videoElement.onplaying = hideCoverOverlay;
       videoElement.onerror = () => {
+        if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === "function") {
+          if (window.LinguaBackend.tryNextMediaFallback(videoElement, normalizedVideo)) {
+            return;
+          }
+        }
         hideCoverOverlay();
         showVideoStatus(
           `Video file could not be loaded (${normalizedVideo}). Confirm the file is committed under assets/ or the hosted URL is accessible.`,
@@ -1872,18 +1893,18 @@ async function loadStoryLesson() {
     let allExerciseRows = [];
     let loaded = false;
 
-    // Strategy 1: Shared Excel Content Store (Local Admin Draft -> Repository data/stories.xlsx -> .json fallback)
+    // Strategy 1: Shared Excel Content Store (Newest of GitHub Excel, Cloudflare D1, and recent local save)
     if (window.LinguaContentStore && typeof window.LinguaContentStore.loadStoriesWorkbook === "function") {
       try {
         const storeRes = await window.LinguaContentStore.loadStoriesWorkbook();
-        if (storeRes && storeRes.sheets) {
-          lessons = storeRes.sheets["Lessons"] || [];
-          allStoryRows = storeRes.sheets["Story"] || [];
-          allVocabularyRows = storeRes.sheets["Vocabulary"] || [];
-          allExerciseRows = storeRes.sheets["Exercises"] || [];
-          if (lessons.length > 0 || allStoryRows.length > 0) {
-            loaded = true;
-          }
+        const src = String(storeRes?.source || "");
+        const validSource = src.indexOf("cloudflare-d1") === 0 || ["local-draft", "xlsx", "json"].includes(src);
+        if (storeRes && storeRes.sheets && validSource) {
+          lessons = Array.isArray(storeRes.sheets["Lessons"]) ? storeRes.sheets["Lessons"] : [];
+          allStoryRows = Array.isArray(storeRes.sheets["Story"]) ? storeRes.sheets["Story"] : [];
+          allVocabularyRows = Array.isArray(storeRes.sheets["Vocabulary"]) ? storeRes.sheets["Vocabulary"] : [];
+          allExerciseRows = Array.isArray(storeRes.sheets["Exercises"]) ? storeRes.sheets["Exercises"] : [];
+          loaded = true;
         }
       } catch (storeErr) {
         console.warn("Content store fallback note for story:", storeErr);
@@ -3748,17 +3769,18 @@ function createReelCardElement(item) {
   const durationText = item.duration_sec ? `${item.duration_sec}s` : "15s";
   const isFav = isReelFavorited(item.id);
 
-  const thumbSrc = backendAssetUrl(item.thumbnail_path || "assets/images/story-poster.jpg");
-  const videoSrc = backendAssetUrl(item.video_path || "assets/video/lesson-01.mp4");
+  const rawThumb = String(item.thumbnail_path || "assets/images/story-poster.jpg");
+  const thumbSrc = backendAssetUrl(rawThumb);
 
   card.innerHTML = `
     <div class="reel-card-thumb-wrap">
       <img
         src="${escapeHTML(thumbSrc)}"
+        data-raw-src="${escapeHTML(rawThumb)}"
         alt="${escapeHTML(item.title || "Reel thumbnail")}"
         class="reel-card-thumb-img"
         loading="lazy"
-        onerror="this.onerror=null;this.src='assets/images/story-poster.jpg';"
+        onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/story-poster.jpg',this.dataset.rawSrc);}else{this.onerror=null;this.src='assets/images/story-poster.jpg';}"
       />
 
       <div class="reel-card-overlay-gradient"></div>
@@ -3895,9 +3917,11 @@ function openReelModalPlayer(item) {
     if (likeLabel) likeLabel.textContent = isFav ? "Favorited" : "Favorite";
   }
 
-  // Set video source and play
-  const videoSrc = backendAssetUrl(item.video_path || "assets/video/lesson-01.mp4");
-  const posterSrc = backendAssetUrl(item.thumbnail_path || "assets/images/story-poster.jpg");
+  // Set video source and play (GitHub first -> automatic Cloudflare fallback)
+  const rawVideoPath = String(item.video_path || "assets/video/lesson-01.mp4");
+  const rawPosterPath = String(item.thumbnail_path || "assets/images/story-poster.jpg");
+  const videoSrc = backendAssetUrl(rawVideoPath);
+  const posterSrc = backendAssetUrl(rawPosterPath);
   const statusEl = document.getElementById("reelPlayerStatus");
   if (statusEl) {
     statusEl.hidden = true;
@@ -3906,12 +3930,28 @@ function openReelModalPlayer(item) {
 
   video.onerror = null;
   video.onloadeddata = null;
-  video.poster = posterSrc;
-  const currentVideoAttr = video.getAttribute("src") || "";
-  if (currentVideoAttr !== videoSrc) {
-    video.src = videoSrc;
+  if (window.LinguaBackend && typeof window.LinguaBackend.resetMediaFallbackState === "function") {
+    window.LinguaBackend.resetMediaFallbackState(video);
   }
+  if (window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === "function") {
+    window.LinguaBackend.resolvePosterWithFallback(video, rawPosterPath, "assets/images/story-poster.jpg");
+  } else {
+    video.poster = posterSrc;
+  }
+  video.src = videoSrc;
+  video.onloadeddata = () => {
+    if (statusEl) {
+      statusEl.hidden = true;
+      statusEl.textContent = "";
+    }
+  };
   video.onerror = () => {
+    if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === "function") {
+      if (window.LinguaBackend.tryNextMediaFallback(video, rawVideoPath)) {
+        video.play().catch(() => {});
+        return;
+      }
+    }
     if (statusEl) {
       statusEl.hidden = false;
       statusEl.textContent = "This reel video could not be loaded. Confirm the video asset or hosted URL is accessible.";
@@ -3972,11 +4012,13 @@ function applySubtitleToggles() {
 async function loadReelsAndStoriesWorkbook() {
   let loaded = false;
 
-  // Strategy 1: Shared Excel Content Store (Local Admin Draft -> Repository data/reels_stories.xlsx -> .json fallback)
+  // Strategy 1: Shared Excel Content Store (Newest of GitHub Excel, Cloudflare D1, and recent local save)
   if (window.LinguaContentStore && typeof window.LinguaContentStore.loadReelsWorkbook === "function") {
     try {
       const storeRes = await window.LinguaContentStore.loadReelsWorkbook();
-      if (storeRes && storeRes.sheets && storeRes.sheets.Videos && storeRes.sheets.Videos.length > 0) {
+      const src = String(storeRes?.source || "");
+      const validSource = src.indexOf("cloudflare-d1") === 0 || ["local-draft", "xlsx", "json"].includes(src);
+      if (storeRes && storeRes.sheets && Array.isArray(storeRes.sheets.Videos) && validSource) {
         allLoadedVideos = storeRes.sheets.Videos;
         loaded = true;
       }
@@ -3988,16 +4030,13 @@ async function loadReelsAndStoriesWorkbook() {
   // Strategy 2: Direct Excel parsing via SheetJS (XLSX)
   if (!loaded && typeof XLSX !== "undefined") {
     try {
-      const response = await fetch(`${REELS_EXCEL_FILE}?t=${Date.now()}`);
+      const response = await fetch(`${REELS_EXCEL_FILE}?t=${Date.now()}`, { cache: "no-store" });
       if (response.ok) {
         const arrayBuffer = await response.arrayBuffer();
         const wb = XLSX.read(arrayBuffer, { type: "array" });
         if (wb && wb.SheetNames && wb.SheetNames.includes("Videos")) {
-          const rows = XLSX.utils.sheet_to_json(wb.Sheets["Videos"], { defval: "" });
-          if (rows && rows.length > 0) {
-            allLoadedVideos = rows;
-            loaded = true;
-          }
+          allLoadedVideos = XLSX.utils.sheet_to_json(wb.Sheets["Videos"], { defval: "" });
+          loaded = true;
         }
       }
     } catch (e) {
@@ -4008,10 +4047,10 @@ async function loadReelsAndStoriesWorkbook() {
   // Strategy 3: Static JSON file data/reels_stories.json
   if (!loaded) {
     try {
-      const jsonRes = await fetch(`data/reels_stories.json?t=${Date.now()}`);
+      const jsonRes = await fetch(`data/reels_stories.json?t=${Date.now()}`, { cache: "no-store" });
       if (jsonRes.ok) {
         const jsonData = await jsonRes.json();
-        if (jsonData && jsonData.sheets && jsonData.sheets.Videos && jsonData.sheets.Videos.length > 0) {
+        if (jsonData && jsonData.sheets && Array.isArray(jsonData.sheets.Videos)) {
           allLoadedVideos = jsonData.sheets.Videos;
           loaded = true;
         }
@@ -4021,8 +4060,8 @@ async function loadReelsAndStoriesWorkbook() {
     }
   }
 
-  // Strategy 4: Embedded Fallback Dataset
-  if (!loaded || !allLoadedVideos.length) {
+  // Strategy 4: Embedded Fallback Dataset (ONLY when every storage source failed to load)
+  if (!loaded) {
     allLoadedVideos = FALLBACK_REELS_DATA;
     loaded = true;
   }
@@ -4199,9 +4238,17 @@ document.addEventListener(
       }
     });
 
-    window.addEventListener("linguapath-content-change", () => {
-      cachedStoryWorkbook.loaded = false;
-      loadStoryLesson();
+    window.addEventListener("linguapath-content-change", (e) => {
+      const domain = e && e.detail ? e.detail.domain : "";
+      if (!domain || domain === "stories") {
+        cachedStoryWorkbook.loaded = false;
+        loadStoryLesson();
+      }
+      if (!domain || domain === "reels") {
+        if (document.getElementById("reelsVideoGrid")) {
+          loadReelsAndStoriesWorkbook();
+        }
+      }
     });
 
     let workerSyncedStoryOnce = false;

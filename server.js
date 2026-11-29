@@ -1191,14 +1191,23 @@ function parseWorkbookFile(excelPath, missingMessage) {
   if (!fs.existsSync(excelPath)) {
     throw new Error(missingMessage);
   }
+  const stat = fs.statSync(excelPath);
   const fileBuffer = fs.readFileSync(excelPath);
   const workbook = XLSX.read(fileBuffer, { type: 'buffer' });
   const sheets = {};
+  let updatedAt = stat && stat.mtime ? stat.mtime.toISOString() : '';
   for (const sheetName of workbook.SheetNames) {
-    sheets[sheetName] = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: '' });
+    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: '' });
+    if (String(sheetName).toLowerCase() === '_meta') {
+      const tsRow = rows.find((r) => String(r?.key || '').trim().toLowerCase() === 'updatedat');
+      if (tsRow && tsRow.value) updatedAt = String(tsRow.value).trim();
+      continue;
+    }
+    sheets[sheetName] = rows;
   }
   return {
-    sheetNames: workbook.SheetNames,
+    sheetNames: workbook.SheetNames.filter((n) => String(n).toLowerCase() !== '_meta'),
+    updatedAt,
     sheets
   };
 }
@@ -1268,8 +1277,10 @@ function writeUpdatedWorkbook(excelPath, updatedSheetsMap, orderedSheetHints = [
   const nameSet = new Set([...orderedSheetHints, ...existing.sheetNames, ...Object.keys(updatedSheetsMap)]);
   const finalSheetNames = Array.from(nameSet).filter((n) => mergedSheets[n] !== undefined);
 
+  const nowIso = new Date().toISOString();
   const wb = XLSX.utils.book_new();
   for (const sheetName of finalSheetNames) {
+    if (String(sheetName).toLowerCase() === '_meta') continue;
     const rows = Array.isArray(mergedSheets[sheetName]) ? mergedSheets[sheetName] : [];
     const ws =
       rows.length > 0
@@ -1277,6 +1288,8 @@ function writeUpdatedWorkbook(excelPath, updatedSheetsMap, orderedSheetHints = [
         : XLSX.utils.aoa_to_sheet([DEFAULT_SHEET_HEADERS[sheetName] || ['id']]);
     XLSX.utils.book_append_sheet(wb, ws, sheetName);
   }
+  const metaWs = XLSX.utils.json_to_sheet([{ key: 'updatedAt', value: nowIso }], { header: ['key', 'value'] });
+  XLSX.utils.book_append_sheet(wb, metaWs, '_Meta');
 
   const outBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
   const tmpPath = `${excelPath}.tmp.${Date.now()}`;
@@ -1288,7 +1301,7 @@ function writeUpdatedWorkbook(excelPath, updatedSheetsMap, orderedSheetHints = [
       commitBufferToGitHubNode(relFromRoot, outBuf, `Sync ${relFromRoot} from Node server`).catch(() => {});
     }
   }
-  return { sheetNames: finalSheetNames, sheets: mergedSheets };
+  return { sheetNames: finalSheetNames.filter((n) => String(n).toLowerCase() !== '_meta'), updatedAt: nowIso, sheets: mergedSheets };
 }
 
 function syncLessonsJson() {
@@ -1617,6 +1630,7 @@ app.get(['/api/database/bundle', '/api/bundle'], (req, res) => {
         source: 'cloudflare-d1',
         database: 'edu-hub-db',
         domain: 'lessons',
+        updatedAt: lessonsWb.updatedAt || '',
         counts: {
           lessons: sheets.Lessons?.length || 0,
           exercises: sheets.Exercises?.length || 0,
@@ -1637,6 +1651,7 @@ app.get(['/api/database/bundle', '/api/bundle'], (req, res) => {
         source: 'cloudflare-d1',
         database: 'edu-hub-db',
         domain: 'stories',
+        updatedAt: storiesWb.updatedAt || '',
         counts: {
           lessons: sheets.Lessons?.length || 0,
           story: sheets.Story?.length || 0,
@@ -1655,6 +1670,7 @@ app.get(['/api/database/bundle', '/api/bundle'], (req, res) => {
         source: 'cloudflare-d1',
         database: 'edu-hub-db',
         domain: 'reels',
+        updatedAt: reelsWb.updatedAt || '',
         counts: {
           videos: sheets.Videos?.length || 0
         },
@@ -1722,6 +1738,7 @@ app.post('/api/database/sync', requireAdminToken, jsonParser, (req, res) => {
         syncedToServer: true,
         database: 'edu-hub-db',
         domain: 'lessons',
+        updatedAt: result.updatedAt,
         counts: {
           lessons: updates.Lessons?.length || 0,
           exercises: updates.Exercises?.length || 0,
@@ -1750,6 +1767,7 @@ app.post('/api/database/sync', requireAdminToken, jsonParser, (req, res) => {
         syncedToServer: true,
         database: 'edu-hub-db',
         domain: 'stories',
+        updatedAt: result.updatedAt,
         counts: {
           lessons: updates.Lessons?.length || 0,
           story: updates.Story?.length || 0,
@@ -1772,6 +1790,7 @@ app.post('/api/database/sync', requireAdminToken, jsonParser, (req, res) => {
         syncedToServer: true,
         database: 'edu-hub-db',
         domain: 'reels',
+        updatedAt: result.updatedAt,
         counts: {
           videos: sheets.Videos?.length || 0
         },
