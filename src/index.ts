@@ -3063,6 +3063,7 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
       success: true,
       database: 'edu-hub-db',
       source: 'cloudflare-d1',
+      sourceOrigin: lessonsUpdatedAt ? 'admin-d1' : 'd1-seed',
       domain: 'lessons',
       updatedAt: lessonsUpdatedAt || '',
       syncedWithRepo: syncedFromStatic,
@@ -3132,6 +3133,7 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
       success: true,
       database: 'edu-hub-db',
       source: 'cloudflare-d1',
+      sourceOrigin: storiesUpdatedAt ? 'admin-d1' : 'd1-seed',
       domain: 'stories',
       updatedAt: storiesUpdatedAt || '',
       migrated,
@@ -3181,6 +3183,7 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
       success: true,
       database: 'edu-hub-db',
       source: 'cloudflare-d1',
+      sourceOrigin: reelsUpdatedAt ? 'admin-d1' : 'd1-seed',
       domain: 'reels',
       updatedAt: reelsUpdatedAt || '',
       counts: {
@@ -3446,6 +3449,7 @@ async function rebuildAndPersistDomainWorkbookD1(
       const jsonMirror = JSON.stringify(
         {
           domain,
+          sourceOrigin: 'admin-d1',
           updatedAt: nowIso,
           sheets: built.sheets
         },

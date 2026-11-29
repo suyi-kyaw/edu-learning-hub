@@ -956,25 +956,33 @@
     const store = window.LinguaContentStore;
     const hasDraft = store && typeof store.hasDraft === 'function' ? store.hasDraft(domain) : false;
     const dsInfo = store && typeof store.getDataSourceStatus === 'function' ? store.getDataSourceStatus(domain) : { source: 'xlsx-fallback', database: 'edu-hub-db', githubSynced: true };
-    const isD1Ahead = dsInfo.source === 'cloudflare-d1-ahead' || (dsInfo.source.indexOf('cloudflare-d1') === 0 && dsInfo.githubSynced === false);
-    const isSynced = dsInfo.source === 'cloudflare-d1' || dsInfo.source === 'auto-synced' || dsInfo.source === 'cloudflare-d1-ahead';
+    const isD1Protected = dsInfo.source === 'cloudflare-d1-protected';
+    const isD1Ahead =
+      isD1Protected ||
+      dsInfo.source === 'cloudflare-d1-ahead' ||
+      (dsInfo.source.indexOf('cloudflare-d1') === 0 && dsInfo.githubSynced === false);
+    const isExcelAhead = dsInfo.source === 'excel-ahead';
+    const isSynced = !hasDraft && !isD1Ahead && !isExcelAhead && (dsInfo.source === 'cloudflare-d1' || dsInfo.source === 'auto-synced');
+    const isWarningState = hasDraft || isD1Ahead || isExcelAhead;
     const needsAuthNotice = hasDraft && state.lastSyncNotice && state.lastSyncNotice.reason === 'auth-required';
 
     return `
       <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; background:${
-        hasDraft ? '#fef9c3' : isD1Ahead ? '#fffbeb' : '#f0fdf4'
-      }; border:1px solid ${hasDraft ? '#fde047' : isD1Ahead ? '#fcd34d' : '#bbf7d0'}; border-radius:12px; padding:10px 14px; margin-bottom:14px;">
-        <div style="font-size:0.84rem; color:${hasDraft ? '#854d0e' : isD1Ahead ? '#92400e' : '#166534'}; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        hasDraft ? '#fef9c3' : isD1Ahead || isExcelAhead ? '#fffbeb' : '#f0fdf4'
+      }; border:1px solid ${hasDraft ? '#fde047' : isD1Ahead || isExcelAhead ? '#fcd34d' : '#bbf7d0'}; border-radius:12px; padding:10px 14px; margin-bottom:14px;">
+        <div style="font-size:0.84rem; color:${hasDraft ? '#854d0e' : isWarningState ? '#92400e' : '#166534'}; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
           <span style="display:inline-flex; align-items:center; gap:5px; font-weight:600; color:${
-            hasDraft ? '#b45309' : isD1Ahead ? '#d97706' : isSynced ? '#059669' : '#0284c7'
+            hasDraft ? '#b45309' : isWarningState ? '#d97706' : isSynced ? '#059669' : '#0284c7'
           };">
             ${
               hasDraft
-                ? '● Pending Server Sync (Browser Draft)'
+                ? '● Pending Server Sync (Browser Draft — Protected)'
+                : isD1Protected
+                ? '● Live Cloudflare DB Protected (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
                 : isD1Ahead
                 ? '● Live Cloudflare DB Ahead of GitHub Excel (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
-                : dsInfo.source === 'auto-synced'
-                ? '● Synced: GitHub Excel (data/' + escapeHTML(fileName) + ') & Cloudflare DB (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
+                : isExcelAhead
+                ? '● GitHub Excel Ahead of Cloudflare DB (data/' + escapeHTML(fileName) + ')'
                 : isSynced
                 ? '● Synced: GitHub Excel (data/' + escapeHTML(fileName) + ') & Cloudflare DB (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
                 : '● Loaded: GitHub Excel (data/' + escapeHTML(fileName) + ')'
@@ -988,14 +996,20 @@
                     fileName
                   )}</code>.`
                 : hasDraft
-                ? `<strong>Local browser draft active:</strong> Click <strong>Sync to Excel &amp; DB</strong> or <strong>Export ${escapeHTML(
+                ? `<strong>Local browser draft active &amp; protected:</strong> Click <strong>Sync to Excel &amp; DB</strong> or <strong>Export ${escapeHTML(
                     fileName
                   )}</strong> to publish.`
+                : isD1Protected
+                ? `Your live edits are safely preserved in Cloudflare DB and protected from a newer code-push snapshot on GitHub. Click <strong>Sync All to GitHub</strong> to update GitHub Excel files.`
                 : isD1Ahead
                 ? `Your live updates are safely preserved in Cloudflare DB (newer than GitHub <code>data/${escapeHTML(
                     fileName
                   )}</code>). Click <strong>Sync All to GitHub</strong> to update GitHub Excel files.`
-                : `GitHub Excel (<code>data/${escapeHTML(fileName)}</code>) is primary and in sync with Cloudflare DB.`
+                : isExcelAhead
+                ? `Repository Excel (<code>data/${escapeHTML(
+                    fileName
+                  )}</code>) has newer data than Cloudflare DB. Click <strong>Force Sync Excel → DB</strong> to load it into Cloudflare DB.`
+                : `GitHub Excel (<code>data/${escapeHTML(fileName)}</code>) and Cloudflare DB are in sync.`
             }
           </span>
         </div>
@@ -1012,7 +1026,7 @@
               ? `<button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-cms-sync-all-github="true" title="Push all 5 live Cloudflare DB datasets (Stories, Reels, Lessons, Settings, Users) to GitHub Excel">Sync All to GitHub</button>`
               : ''
           }
-          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-cms-force-sync="${escapeHTML(
+          <button type="button" class="admin-btn ${isExcelAhead ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-cms-force-sync="${escapeHTML(
             domain
           )}" title="Timestamp-guarded: syncs repository Excel (${escapeHTML(fileName)}) into Cloudflare D1 only when Excel is strictly newer">Force Sync Excel → DB</button>
           <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-cms-test-db="true" title="Verify connection to Cloudflare D1 edu-hub-db">Test D1 DB</button>
@@ -3760,7 +3774,12 @@
         // Propagate shared-bank options across sibling rows sharing (lessonId, groupId)
         const sharedMap = new Map();
         cleaned.forEach((ex) => {
-          if ((ex.type === 'shared-image-match' || ex.type === 'shared-text-match') && ex.groupId) {
+          if (
+            (ex.type === 'shared-image-match' ||
+              ex.type === 'shared-text-match' ||
+              ex.type === 'listening-shared-image') &&
+            ex.groupId
+          ) {
             const key = `${ex.lessonId.toLowerCase()}::${ex.groupId.toLowerCase()}`;
             if (!sharedMap.has(key)) sharedMap.set(key, {});
             const shared = sharedMap.get(key);
@@ -3771,7 +3790,12 @@
           }
         });
         cleaned.forEach((ex) => {
-          if ((ex.type === 'shared-image-match' || ex.type === 'shared-text-match') && ex.groupId) {
+          if (
+            (ex.type === 'shared-image-match' ||
+              ex.type === 'shared-text-match' ||
+              ex.type === 'listening-shared-image') &&
+            ex.groupId
+          ) {
             const key = `${ex.lessonId.toLowerCase()}::${ex.groupId.toLowerCase()}`;
             const shared = sharedMap.get(key);
             if (!shared) return;

@@ -1938,6 +1938,7 @@
                 return {
                   sheets: normalizeSheetsForDomain(domain, data.sheets),
                   source: 'json',
+                  sourceOrigin: String(data.sourceOrigin || ''),
                   updatedAt: tsStr,
                   hasMetaTimestamp: Boolean(tsStr),
                   originType: entry.originType
@@ -1973,6 +1974,7 @@
             return {
               sheets: normalizeSheetsForDomain(domain, jsonData.sheets),
               source: 'json',
+              sourceOrigin: String(jsonData.sourceOrigin || ''),
               updatedAt: jsonUpdatedAt,
               hasMetaTimestamp: Boolean(jsonUpdatedAt),
               originType: entry.originType
@@ -2035,6 +2037,7 @@
         return {
           sheets: normalizeSheetsForDomain(domain, d1Data.sheets),
           source: 'cloudflare-d1',
+          sourceOrigin: String(d1Data.sourceOrigin || (d1Data.updatedAt ? 'admin-d1' : 'd1-seed')),
           database: d1Data.database || 'edu-hub-db',
           updatedAt: String(d1Data.updatedAt || '')
         };
@@ -2044,12 +2047,15 @@
   }
 
   function pickNewestCandidate(domain, staticCand, d1Cand) {
+    var SYNC_TOLERANCE_MS = 5000;
     if (staticCand && d1Cand) {
       var staticMs = parseTimestampMs(staticCand.updatedAt);
       var d1Ms = parseTimestampMs(d1Cand.updatedAt);
       var staticHasMeta = Boolean(staticCand.hasMetaTimestamp && staticMs > 0);
-      var d1IsAhead = (d1Ms > 0 && d1Ms > staticMs) || (d1Ms > 0 && !staticHasMeta);
+      var staticOrigin = String(staticCand.sourceOrigin || '').trim().toLowerCase();
+      var d1IsAhead = (d1Ms > 0 && d1Ms > staticMs + SYNC_TOLERANCE_MS) || (d1Ms > 0 && !staticHasMeta);
 
+      // 1. Live Cloudflare DB is strictly ahead of GitHub Excel/JSON -> Cloudflare DB wins
       if (d1IsAhead) {
         setDataSourceStatus(domain, 'cloudflare-d1-ahead', d1Cand.database || 'edu-hub-db', {
           updatedAt: d1Cand.updatedAt,
@@ -2069,21 +2075,89 @@
         };
       }
 
-      var syncedMatch = d1Ms > 0 && staticMs >= d1Ms;
-      setDataSourceStatus(domain, syncedMatch ? 'cloudflare-d1' : staticCand.source, syncedMatch ? (d1Cand.database || 'edu-hub-db') : 'json-mirror', {
-        updatedAt: staticCand.updatedAt || d1Cand.updatedAt,
+      // 2. Both Cloudflare DB and GitHub Excel/JSON match within tolerance -> True Synced
+      var trulySynced = d1Ms > 0 && staticMs > 0 && Math.abs(staticMs - d1Ms) <= SYNC_TOLERANCE_MS;
+      if (trulySynced) {
+        setDataSourceStatus(domain, 'cloudflare-d1', d1Cand.database || 'edu-hub-db', {
+          updatedAt: d1Cand.updatedAt || staticCand.updatedAt,
+          excelUpdatedAt: staticCand.updatedAt || '',
+          d1UpdatedAt: d1Cand.updatedAt || '',
+          excelHasMeta: staticHasMeta,
+          githubSynced: true
+        });
+        return {
+          sheets: d1Cand.sheets,
+          source: 'cloudflare-d1',
+          database: d1Cand.database || 'edu-hub-db',
+          updatedAt: d1Cand.updatedAt || staticCand.updatedAt,
+          excelUpdatedAt: staticCand.updatedAt || '',
+          d1UpdatedAt: d1Cand.updatedAt || '',
+          githubSynced: true
+        };
+      }
+
+      // 3. GitHub Excel/JSON timestamp is newer than Cloudflare DB by >5s
+      var staticIsAhead = staticHasMeta && (d1Ms === 0 || staticMs > d1Ms + SYNC_TOLERANCE_MS);
+      if (staticIsAhead) {
+        // Protect live Cloudflare DB from unapproved / accidental code-push snapshots that re-stamped repo files
+        var isAuthoritativeRepoUpdate =
+          staticOrigin === 'admin-d1' ||
+          staticOrigin === 'repo-sync-approved' ||
+          d1Ms === 0;
+
+        if (!isAuthoritativeRepoUpdate && d1Ms > 0) {
+          setDataSourceStatus(domain, 'cloudflare-d1-protected', d1Cand.database || 'edu-hub-db', {
+            updatedAt: d1Cand.updatedAt,
+            excelUpdatedAt: staticCand.updatedAt || '',
+            d1UpdatedAt: d1Cand.updatedAt || '',
+            excelHasMeta: staticHasMeta,
+            githubSynced: false
+          });
+          return {
+            sheets: d1Cand.sheets,
+            source: 'cloudflare-d1',
+            database: d1Cand.database || 'edu-hub-db',
+            updatedAt: d1Cand.updatedAt,
+            excelUpdatedAt: staticCand.updatedAt || '',
+            d1UpdatedAt: d1Cand.updatedAt || '',
+            githubSynced: false
+          };
+        }
+
+        // Authoritative newer GitHub Excel/JSON not yet synced into Cloudflare D1 -> Amber excel-ahead banner (NEVER fake green!)
+        setDataSourceStatus(domain, 'excel-ahead', d1Cand.database || 'edu-hub-db', {
+          updatedAt: staticCand.updatedAt,
+          excelUpdatedAt: staticCand.updatedAt || '',
+          d1UpdatedAt: d1Cand.updatedAt || '',
+          excelHasMeta: staticHasMeta,
+          githubSynced: false
+        });
+        return {
+          sheets: staticCand.sheets,
+          source: 'excel-ahead',
+          database: d1Cand.database || 'edu-hub-db',
+          updatedAt: staticCand.updatedAt,
+          excelUpdatedAt: staticCand.updatedAt || '',
+          d1UpdatedAt: d1Cand.updatedAt || '',
+          githubSynced: false
+        };
+      }
+
+      // Fallback when neither has a reliable timestamp: prefer live Cloudflare DB
+      setDataSourceStatus(domain, d1Ms > 0 ? 'cloudflare-d1' : staticCand.source, d1Cand.database || 'edu-hub-db', {
+        updatedAt: d1Cand.updatedAt || staticCand.updatedAt,
         excelUpdatedAt: staticCand.updatedAt || '',
         d1UpdatedAt: d1Cand.updatedAt || '',
         excelHasMeta: staticHasMeta,
-        githubSynced: true
+        githubSynced: Boolean(d1Ms > 0 && staticMs > 0)
       });
       return {
-        sheets: staticCand.sheets,
-        source: staticCand.source,
-        updatedAt: staticCand.updatedAt || d1Cand.updatedAt,
+        sheets: d1Cand.sheets || staticCand.sheets,
+        source: d1Ms > 0 ? 'cloudflare-d1' : staticCand.source,
+        updatedAt: d1Cand.updatedAt || staticCand.updatedAt,
         excelUpdatedAt: staticCand.updatedAt || '',
         d1UpdatedAt: d1Cand.updatedAt || '',
-        githubSynced: true
+        githubSynced: Boolean(d1Ms > 0 && staticMs > 0)
       };
     }
 
@@ -2164,11 +2238,11 @@
         var winner = pickNewestCandidate(domain, settled[0], settled[1]);
         if (!winner || !winner.sheets) return null;
 
-        // Respect any newer unsynced local Admin draft
+        // STRICT DRAFT PROTECTION: Never silently discard or overwrite an unsynced local Admin draft
         var currentDraft = readDraft(domain);
         var winnerMs = parseTimestampMs(winner.updatedAt);
         var draftMs = currentDraft ? parseTimestampMs(currentDraft.updatedAt) : 0;
-        if (currentDraft && currentDraft.pendingSync && draftMs >= winnerMs) {
+        if (currentDraft && currentDraft.pendingSync) {
           return null;
         }
         if (currentDraft && !currentDraft.pendingSync && winnerMs >= draftMs) {
@@ -2308,8 +2382,9 @@
     var draftMs = draft ? parseTimestampMs(draft.updatedAt) : 0;
 
     // Pick newest across GitHub JSON/Excel, Cloudflare D1, and recent local save
+    // STRICT DRAFT PROTECTION: Unsynced pending Admin drafts are NEVER discarded automatically by a repo push
     if (draft && draft.sheets) {
-      if (draft.pendingSync && (draftMs >= repoMs || repo.source === 'empty')) {
+      if (draft.pendingSync) {
         return {
           sheets: draft.sheets,
           source: 'local-draft',
@@ -2442,7 +2517,12 @@
     // Propagate shared-bank options across sibling rows sharing (lessonId, groupId)
     var sharedBankMap = {};
     cleanIncoming.forEach(function (ex) {
-      if ((ex.type === 'shared-image-match' || ex.type === 'shared-text-match') && ex.groupId) {
+      if (
+        (ex.type === 'shared-image-match' ||
+          ex.type === 'shared-text-match' ||
+          ex.type === 'listening-shared-image') &&
+        ex.groupId
+      ) {
         var key = String(ex.lessonId || '').toLowerCase() + '::' + ex.groupId.toLowerCase();
         if (!sharedBankMap[key]) sharedBankMap[key] = {};
         ['A', 'B', 'C', 'D', 'E'].forEach(function (L) {
@@ -2456,7 +2536,12 @@
       }
     });
     cleanIncoming.forEach(function (ex) {
-      if ((ex.type === 'shared-image-match' || ex.type === 'shared-text-match') && ex.groupId) {
+      if (
+        (ex.type === 'shared-image-match' ||
+          ex.type === 'shared-text-match' ||
+          ex.type === 'listening-shared-image') &&
+        ex.groupId
+      ) {
         var key = String(ex.lessonId || '').toLowerCase() + '::' + ex.groupId.toLowerCase();
         var shared = sharedBankMap[key];
         if (!shared) return;
