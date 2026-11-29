@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-29T13:06:35.635Z",
+  "updatedAt": "2026-11-29T13:09:13.773Z",
   "sheets": {
     "Lessons": [
       {
@@ -329,6 +329,30 @@
         "optionEImage": "",
         "answer": "A",
         "explanation": "我 每天坐 公交车去 上班 means \"I take the bus to work every day.\""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 14,
+        "type": "shared-image-match",
+        "groupId": "part-2",
+        "groupTitle": "Choose the matching option (A–E) from the choices above for each question.",
+        "pinyin": "Wo shì zuótiān (     ) māma dă de diànhuà.",
+        "question": "我是 昨天(      ) 妈妈打的电话。",
+        "videoUrl": "",
+        "audioUrl": "",
+        "audioText": "",
+        "optionA": "次",
+        "optionB": "懂",
+        "optionC": "给",
+        "optionD": "不好意思",
+        "optionE": "完",
+        "optionAImage": "assets/images/ex-05-a-mx1uhzvo-vcn5.png",
+        "optionBImage": "assets/images/ex-05-b-mx1ui51o-sbve.png",
+        "optionCImage": "assets/images/ex-05-c-mx1uicra-2url.png",
+        "optionDImage": "assets/images/ex-05-d-mx1uihe2-hxoi.png",
+        "optionEImage": "",
+        "answer": "C",
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
