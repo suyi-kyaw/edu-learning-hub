@@ -2580,17 +2580,21 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
   }
 
   if (Array.isArray(sheets.Pronunciation)) {
+    const normalizedPronList = normalizePerLessonOrders(
+      sheets.Pronunciation
+        .filter((p) => p && typeof p === 'object')
+        .map((p, i) => normalizePronunciationRow(p, i))
+    );
     stmts.push(db.prepare(`DELETE FROM pronunciation`));
-    for (let i = 0; i < sheets.Pronunciation.length; i++) {
-      const p = sheets.Pronunciation[i];
-      if (!p || typeof p !== 'object') continue;
+    for (let i = 0; i < normalizedPronList.length; i++) {
+      const p = normalizedPronList[i];
       stmts.push(
         db.prepare(`
           INSERT INTO pronunciation (lessonId, "order", chinese, pinyin, meaning, focus)
           VALUES (?, ?, ?, ?, ?, ?)
         `).bind(
-          bindStr(p.lessonId || p.lesson_id, 'hsk2-01'),
-          bindNum(p.order || p.order_num, i + 1),
+          bindStr(p.lessonId, 'hsk2-01'),
+          bindNum(p.order, i + 1),
           bindStr(p.chinese),
           bindStr(p.pinyin),
           bindStr(p.meaning),
@@ -7697,7 +7701,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           return fail('Invalid sheets payload.', 400);
         }
         const healed = await healMediaUrlsInPayload(env, rawSheets, { maxUploads: 3, maxInlineBytes: 8 * 1024 * 1024 });
-        const sheets = healed.value;
+        const sheets = healed.payload;
         if (domain === 'lessons') {
           await syncLessonsSheetsToD1(env.DB, sheets);
           await setD1Meta(env.DB, 'migration_lessons_initialized_v1', 'applied');

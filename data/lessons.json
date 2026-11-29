@@ -7,7 +7,7 @@
     "Games",
     "Pronunciation"
   ],
-  "updatedAt": "2026-11-29T09:58:12.984Z",
+  "updatedAt": "2026-11-29T11:09:42.880Z",
   "sheets": {
     "Lessons": [
       {
@@ -335,6 +335,30 @@
         "optionEImage": "",
         "answer": "吃",
         "explanation": "吃 (chī) means to eat."
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 10,
+        "type": "listening",
+        "groupId": "",
+        "groupTitle": "",
+        "pinyin": "",
+        "question": "Listen to the Chinese sentence and choose the matching picture.",
+        "videoUrl": "",
+        "audioUrl": "",
+        "audioText": "她请我们吃了北京烤鸭。",
+        "optionA": "北京烤鸭 (Peking Duck)",
+        "optionB": "牛肉面 (Noodles)",
+        "optionC": "冰茶 (Iced tea)",
+        "optionD": "菜单 (Menu)",
+        "optionE": "",
+        "optionAImage": "assets/images/exercises/roast-duck.svg",
+        "optionBImage": "assets/images/exercises/noodles-bowl.svg",
+        "optionCImage": "assets/images/exercises/iced-tea-cup.svg",
+        "optionDImage": "assets/images/exercises/menu-book.svg",
+        "optionEImage": "",
+        "answer": "A",
+        "explanation": "她请我们吃了北京烤鸭 (Tā qǐng wǒmen chī le Běijīng kǎoyā) means \"She treated us to Peking Duck\", which matches picture A."
       }
     ],
     "Games": [
@@ -365,6 +389,15 @@
         "active": 1
       }
     ],
-    "Pronunciation": []
+    "Pronunciation": [
+      {
+        "lessonId": "hsk2-01",
+        "order": 1,
+        "chinese": "她请我们吃了北京烤鸭。",
+        "pinyin": "Tā qǐng wǒmen chī le Běijīng kǎoyā.",
+        "meaning": "She treated us to Peking Duck.",
+        "focus": "HSK 2 Treating guests (请…吃…)"
+      }
+    ]
   }
 }
