@@ -8,7 +8,7 @@
   "heroPrimaryCta": "Explore Stories",
   "heroSecondaryCta": "Explore Lessons",
   "heroBannerUrl": "assets/hero-banner.png",
-  "siteLogoUrl": "assets/images/logo.svg",
+  "siteLogoUrl": "assets/images/logo.jpeg",
   "storiesLabel": "Interactive Reading",
   "storiesTitle": "Featured Stories",
   "storiesSubtitle": "Explore illustrated Mandarin stories with native narration, sentence-by-sentence pinyin, key vocabulary, and comprehension exercises.",
@@ -53,5 +53,5 @@
   "featuredGameIds": [
     "game-01"
   ],
-  "updatedAt": "2026-11-26T09:02:42.772Z"
+  "updatedAt": "2026-11-29T03:18:00.000Z"
 }

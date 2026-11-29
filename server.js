@@ -266,7 +266,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
 
 const NODE_GITHUB_REPO = String(process.env.GITHUB_REPO || 'suyi-kyaw/edu-learning-hub').trim();
 const NODE_GITHUB_BRANCH = String(process.env.GITHUB_BRANCH || 'main').trim();
-const NODE_GITHUB_PUBLIC_BASE_URL = String(process.env.GITHUB_PUBLIC_BASE_URL || 'https://jiede-edu.com').trim().replace(/\/+$/, '');
+const NODE_GITHUB_PUBLIC_BASE_URL = String(process.env.GITHUB_PUBLIC_BASE_URL || 'https://www.jiede-edu.com').trim().replace(/\/+$/, '');
 const NODE_MAX_GITHUB_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 function validateNodeGitHubPath(repoPath) {
@@ -1005,7 +1005,7 @@ const DEFAULT_SITE_CONFIG = {
   heroPrimaryCta: 'Explore Stories',
   heroSecondaryCta: 'Explore Lessons',
   heroBannerUrl: 'assets/hero-banner.png',
-  siteLogoUrl: 'assets/images/logo.svg',
+  siteLogoUrl: 'assets/images/logo.jpeg',
   storiesLabel: 'Interactive Reading',
   storiesTitle: 'Featured Stories',
   storiesSubtitle:
@@ -1440,7 +1440,7 @@ function sanitizeLogoUrlServer(val) {
   let clean = val.trim();
   if (!clean) return '';
   if (/^\/?public\/assets\/aistudio\//i.test(clean)) {
-    clean = 'assets/images/logo.svg';
+    clean = 'assets/images/logo.jpeg';
   }
   if (clean.startsWith('data:image/')) {
     return clean.length <= 2500000 ? clean : '';

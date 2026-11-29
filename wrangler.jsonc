@@ -20,6 +20,6 @@
   "vars": {
     "GITHUB_REPO": "suyi-kyaw/edu-learning-hub",
     "GITHUB_BRANCH": "main",
-    "GITHUB_PUBLIC_BASE_URL": "https://jiede-edu.com"
+    "GITHUB_PUBLIC_BASE_URL": "https://www.jiede-edu.com"
   }
 }

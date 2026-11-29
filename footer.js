@@ -14,7 +14,7 @@
     <div class="container footer-content">
       <div class="footer-brand">
         <div class="footer-logo has-custom-logo">
-          <img src="assets/images/logo.svg" alt="JiedeEdu" class="footer-brand-logo-img" />
+          <img src="assets/images/logo.jpeg" alt="JiedeEdu" class="footer-brand-logo-img" />
         </div>
         <p>A practical path to learning Chinese.</p>
       </div>
@@ -78,7 +78,7 @@
     let clean = String(url || '').trim();
     if (!clean) return '';
     if (/^\/?public\/assets\/aistudio\//i.test(clean)) {
-      clean = 'assets/images/logo.svg';
+      clean = 'assets/images/logo.jpeg';
     }
     let resolved = window.LinguaBackend && typeof window.LinguaBackend.assetUrl === 'function'
       ? window.LinguaBackend.assetUrl(clean)
@@ -90,7 +90,7 @@
     return resolved;
   }
 
-  const DEFAULT_FOOTER_LOGO_HTML = '<img src="assets/images/logo.svg" alt="JiedeEdu" class="footer-brand-logo-img" />';
+  const DEFAULT_FOOTER_LOGO_HTML = '<img src="assets/images/logo.jpeg" alt="JiedeEdu" class="footer-brand-logo-img" />';
 
   function hydrateFooterContact(cfg) {
     if (!cfg) return;
@@ -157,24 +157,33 @@
     if (window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === 'function') {
       hydrateFooterContact(window.LinguaAuth.getSiteConfig());
     }
+    const ts = Date.now();
+    const ghBase = (window.LinguaBackend && window.LinguaBackend.GITHUB_PUBLIC_BASE_URL) || 'https://www.jiede-edu.com';
+    const staticUrls = [
+      'data/site-config.json?t=' + ts,
+      ghBase + '/data/site-config.json?t=' + ts
+    ];
+    for (const staticUrl of staticUrls) {
+      try {
+        const res = await fetch(staticUrl, { cache: 'no-store' });
+        if (res && res.ok) {
+          const cfg = await res.json();
+          if (cfg && typeof cfg === 'object') {
+            hydrateFooterContact(cfg);
+            return;
+          }
+        }
+      } catch (_) {}
+    }
     try {
-      const apiPath = '/api/site-config?t=' + Date.now();
+      const apiPath = '/api/site-config?t=' + ts;
       const url = window.LinguaBackend ? window.LinguaBackend.apiUrl(apiPath) : apiPath;
       const r = await fetch(url, { cache: 'no-store' });
-      if (r.ok) {
+      if (r && r.ok) {
         const j = await r.json();
         if (j && j.config) {
           hydrateFooterContact(j.config);
-          return;
         }
-      }
-    } catch (e) {}
-    try {
-      const ghBase = (window.LinguaBackend && window.LinguaBackend.GITHUB_PUBLIC_BASE_URL) || 'https://jiede-edu.com';
-      const fallbackRes = await fetch(ghBase + '/data/site-config.json?t=' + Date.now(), { cache: 'no-store' });
-      if (fallbackRes.ok) {
-        const cfg = await fallbackRes.json();
-        if (cfg && typeof cfg === 'object') hydrateFooterContact(cfg);
       }
     } catch (_) {}
   }

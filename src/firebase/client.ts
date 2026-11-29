@@ -254,7 +254,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   heroPrimaryCta: 'Explore Stories & Reels',
   heroSecondaryCta: 'Learning Hub',
   heroBannerUrl: 'assets/hero-banner.png',
-  siteLogoUrl: 'assets/images/logo.svg',
+  siteLogoUrl: 'assets/images/logo.jpeg',
   workerApiBaseUrl: '',
   storiesLabel: 'Featured Stories & Reels',
   storiesTitle: 'Stories & Reels',
@@ -893,14 +893,18 @@ async function performFetchWithRetry(
 async function backendApiFetch(
   path: string,
   init: RequestInit = {},
-  options: { retries?: number; timeoutMs?: number } = {}
+  options: { retries?: number; timeoutMs?: number; _retriedDefaultWorker?: boolean } = {}
 ): Promise<{ ok: boolean; status: number; data: any; rawText: string; isHtml: boolean }> {
   let { lb, isStaticHost } = getBackendBridge();
   if (isStaticHost && lb && !lb.getApiBase?.() && typeof lb.ensureWorkerBaseResolved === 'function') {
     await lb.ensureWorkerBaseResolved(1200).catch(() => {});
     lb = getBackendBridge().lb;
   }
-  const url = lb && typeof lb.apiUrl === 'function' ? lb.apiUrl(path) : path;
+  const url = options._retriedDefaultWorker
+    ? `https://edu-learning-hub.suyi-huper.workers.dev${path.startsWith('/') ? path : '/' + path}`
+    : lb && typeof lb.apiUrl === 'function'
+      ? lb.apiUrl(path)
+      : path;
   const token = getApiToken();
   const headers: Record<string, string> = {
     ...(init.headers as Record<string, string> | undefined)
@@ -911,8 +915,8 @@ async function backendApiFetch(
   if (typeof init.body === 'string' && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
-  const retries = typeof options.retries === 'number' ? options.retries : 2;
-  const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 10000;
+  const retries = typeof options.retries === 'number' ? options.retries : 1;
+  const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 8500;
   const res = await performFetchWithRetry(
     url,
     {
@@ -928,9 +932,20 @@ async function backendApiFetch(
   const ctype = String(res.headers.get('content-type') || '').toLowerCase();
   const isHtml =
     ctype.includes('text/html') ||
-    trimmed.startsWith('<!DOCTYPE') ||
-    trimmed.startsWith('<html');
+    /^<(?:!doctype|html)/i.test(trimmed);
   if (isHtml) {
+    // If a custom or same-origin static URL returned HTML instead of JSON, retry once against the default Cloudflare Worker URL
+    const defaultWorkerOrigin = (lb && lb.DEFAULT_WORKER_URL) || 'https://edu-learning-hub.suyi-huper.workers.dev';
+    if (!options._retriedDefaultWorker && !String(url).startsWith(defaultWorkerOrigin)) {
+      try {
+        if (lb && typeof lb.getStoredOverride === 'function' && lb.getStoredOverride()) {
+          lb.clearApiBase?.();
+        }
+        return await backendApiFetch(path, init, { ...options, retries: 0, _retriedDefaultWorker: true });
+      } catch {
+        // fall through to isHtml response
+      }
+    }
     return {
       ok: false,
       status: res.status || 404,
@@ -938,7 +953,7 @@ async function backendApiFetch(
       isHtml: true,
       data: {
         success: false,
-        error: 'Backend API returned an HTML page instead of JSON. Check your Cloudflare Worker URL in Admin Settings.'
+        error: 'Cloudflare backend is currently unavailable (received HTML instead of JSON).'
       }
     };
   }
@@ -1443,12 +1458,13 @@ async function loadBaseWorkbookFromExcel(forceReload = false): Promise<void> {
       return;
     }
     const lb = typeof window !== 'undefined' ? (window as any).LinguaBackend : null;
-    const ghPublic = (lb && lb.GITHUB_PUBLIC_BASE_URL) || 'https://jiede-edu.com';
+    const ghPublic = (lb && lb.GITHUB_PUBLIC_BASE_URL) || 'https://www.jiede-edu.com';
     const ghRaw = (lb && lb.GITHUB_RAW_BASE_URL) || 'https://raw.githubusercontent.com/suyi-kyaw/edu-learning-hub/main';
     const ts = Date.now();
+    // Try same-origin relative path first (instant & zero-CORS on www.jiede-edu.com), then canonical domain, then Raw GitHub
     const candidates = [
-      `${ghPublic}/${USERS_EXCEL_PATH}?t=${ts}`,
       `${USERS_EXCEL_PATH}?t=${ts}`,
+      `${ghPublic}/${USERS_EXCEL_PATH}?t=${ts}`,
       `${ghRaw}/${USERS_EXCEL_PATH}?t=${ts}`
     ];
     let buf: ArrayBuffer | null = null;
@@ -1458,8 +1474,13 @@ async function loadBaseWorkbookFromExcel(forceReload = false): Promise<void> {
         const res = await fetch(candidateUrl, { cache: 'no-store' });
         lastStatus = res.status;
         if (res.ok) {
-          buf = await res.arrayBuffer();
-          if (buf && buf.byteLength > 0) break;
+          const ct = String(res.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html')) continue;
+          const arrBuf = await res.arrayBuffer();
+          if (arrBuf && arrBuf.byteLength > 0) {
+            buf = arrBuf;
+            break;
+          }
         }
       } catch (_) {}
     }
@@ -2887,20 +2908,22 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
 }
 
 async function hydratePublicAndSession(forceExcelReload = false): Promise<void> {
-  // 1. Load static data/site-config.json and public Firestore siteConfig/homepage in parallel
+  // 1. EXCEL/STATIC FIRST: Load data/site-config.json (same-origin -> www.jiede-edu.com -> Raw GitHub)
+  //    and data/users.xlsx before attempting any Cloudflare fallback
   let baseCfg: Partial<SiteConfig> = {};
   let firestoreCfg: Partial<SiteConfig> | null = null;
   let serverCfg: Partial<SiteConfig> | null = null;
 
   const lbEarly = typeof window !== 'undefined' ? (window as any).LinguaBackend : null;
-  const ghPublicBase = (lbEarly && lbEarly.GITHUB_PUBLIC_BASE_URL) || 'https://jiede-edu.com';
+  const ghPublicBase = (lbEarly && lbEarly.GITHUB_PUBLIC_BASE_URL) || 'https://www.jiede-edu.com';
   const ghRawBase = (lbEarly && lbEarly.GITHUB_RAW_BASE_URL) || 'https://raw.githubusercontent.com/suyi-kyaw/edu-learning-hub/main';
 
   const fetchStaticSiteCfg = async (): Promise<Partial<SiteConfig>> => {
+    const ts = Date.now();
     const urls = [
-      `${ghPublicBase}/data/site-config.json?t=${Date.now()}`,
-      `data/site-config.json?t=${Date.now()}`,
-      `${ghRawBase}/data/site-config.json?t=${Date.now()}`
+      `data/site-config.json?t=${ts}`,
+      `${ghPublicBase}/data/site-config.json?t=${ts}`,
+      `${ghRawBase}/data/site-config.json?t=${ts}`
     ];
     for (const u of urls) {
       try {
@@ -2914,22 +2937,23 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
     return {};
   };
 
-  const [staticCfgLoaded, fsCfgRes] = await Promise.all([
+  const [staticCfgLoaded, , fsCfgRes] = await Promise.all([
     fetchStaticSiteCfg().catch(() => ({})),
-    fetchSiteConfigFromFirestore().catch(() => null)
+    loadBaseWorkbookFromExcel(forceExcelReload),
+    Promise.race([
+      fetchSiteConfigFromFirestore().catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800))
+    ])
   ]);
   baseCfg = staticCfgLoaded || {};
+  if (excelFallbackSiteConfig && Object.keys(excelFallbackSiteConfig).length > 0) {
+    baseCfg = { ...baseCfg, ...excelFallbackSiteConfig };
+  }
   if (fsCfgRes) {
     firestoreCfg = fsCfgRes;
   }
 
-  // 2. Load data/users.xlsx (from jiede-edu.com / local / Raw GitHub) and merge browser overlay
-  await loadBaseWorkbookFromExcel(forceExcelReload);
-  if (excelFallbackSiteConfig && Object.keys(excelFallbackSiteConfig).length > 0) {
-    baseCfg = { ...baseCfg, ...excelFallbackSiteConfig };
-  }
   const initialOverlay = readOverlayStore();
-
   const { lb, isStaticHost } = getBackendBridge();
   const storedWorkerOverride = lb && typeof lb.getStoredOverride === 'function' ? String(lb.getStoredOverride() || '').trim() : '';
   const candidateWorkerBase = String(
@@ -2941,17 +2965,16 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
     lb.setSiteWorkerBase(candidateWorkerBase);
   }
 
-  // 3. Auto-push any legacy Chrome-only student accounts to D1 & Excel right when backend is reachable
   const canReachBackend = getBackendBridge().hasBackend;
-  if (canReachBackend) {
-    await migrateOverlayAccountsToBackend().catch(() => false);
-  }
+  const hasStaticSiteCfg = Object.keys(baseCfg).length > 0;
 
-  // 4. Resolve active lessons catalog and fetch authoritative /api/site-config in parallel
+  // 2. Resolve active lessons catalog (Excel-first via LinguaContentStore)
+  //    Only call Cloudflare /api/site-config if static Excel/JSON site-config could not be loaded
   const curriculumPromise = resolveActiveCurriculumForHydration().catch(() => {});
-  const siteConfigPromise = canReachBackend
-    ? backendApiFetch('/api/site-config?t=' + Date.now(), { method: 'GET' }).catch(() => null)
-    : Promise.resolve(null);
+  const siteConfigPromise =
+    !hasStaticSiteCfg && canReachBackend
+      ? backendApiFetch('/api/site-config?t=' + Date.now(), { method: 'GET' }, { retries: 0, timeoutMs: 5000 }).catch(() => null)
+      : Promise.resolve(null);
 
   const [, siteApiRes] = await Promise.all([curriculumPromise, siteConfigPromise]);
   if (siteApiRes && siteApiRes.ok && siteApiRes.data?.success && siteApiRes.data?.config) {
@@ -2961,7 +2984,7 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   const dataset = getMergedDataset();
   reconcileDatasetWithLessons(dataset);
 
-  // Pick authoritative newest siteConfig across Server D1/Excel, Firestore, static site-config.json, and pending local edit
+  // Merge SiteConfig prioritizing Excel/static config, local pending edits, and fallback remote config
   let bestRemoteCfg: Partial<SiteConfig> | null = serverCfg || firestoreCfg || null;
   if (serverCfg && firestoreCfg) {
     bestRemoteCfg =
@@ -2972,31 +2995,20 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
 
   const localPending = Boolean((initialOverlay.siteConfig as any)?._pendingServerSync);
   const localTime = parseIsoTimestamp(initialOverlay.siteConfig?.updatedAt);
+  const baseTime = parseIsoTimestamp(baseCfg?.updatedAt);
   const remoteTime = parseIsoTimestamp(bestRemoteCfg?.updatedAt);
 
   let effectiveCfg: Partial<SiteConfig>;
-  if (initialOverlay.siteConfig && localPending && (!bestRemoteCfg || localTime >= remoteTime)) {
+  if (initialOverlay.siteConfig && localPending && localTime >= Math.max(baseTime, remoteTime)) {
     effectiveCfg = { ...baseCfg, ...(bestRemoteCfg || {}), ...initialOverlay.siteConfig };
-    // Auto-push pending local siteConfig (e.g. logo update) if admin is authenticated
-    if (canReachBackend && getApiToken()) {
-      const normalizedPending = normalizeSiteConfig(effectiveCfg);
-      const pushRes = await backendApiFetch('/api/admin/site-config', {
-        method: 'PUT',
-        body: JSON.stringify(normalizedPending)
-      }).catch(() => null);
-      if (pushRes?.ok && pushRes.data?.success && pushRes.data?.config) {
-        effectiveCfg = { ...baseCfg, ...(pushRes.data.config as Partial<SiteConfig>) };
-        const cleanOv = readOverlayStore();
-        cleanOv.siteConfig = { ...effectiveCfg };
-        writeOverlayStore(cleanOv);
-        void syncSiteConfigToFirestore(normalizeSiteConfig(effectiveCfg));
-      }
-    }
+  } else if (hasStaticSiteCfg) {
+    effectiveCfg = bestRemoteCfg && remoteTime > baseTime
+      ? { ...baseCfg, ...bestRemoteCfg }
+      : initialOverlay.siteConfig && localTime > baseTime
+        ? { ...baseCfg, ...initialOverlay.siteConfig }
+        : baseCfg;
   } else if (bestRemoteCfg) {
     effectiveCfg = { ...baseCfg, ...bestRemoteCfg };
-    const cleanOv = readOverlayStore();
-    cleanOv.siteConfig = { ...effectiveCfg };
-    writeOverlayStore(cleanOv);
   } else {
     effectiveCfg = initialOverlay.siteConfig ? { ...baseCfg, ...initialOverlay.siteConfig } : baseCfg;
   }
@@ -3010,47 +3022,33 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   }
   emitSiteConfigChange(false);
 
-  // 5. Authenticate session strictly against DB & Excel when backend is active
+  // 3. EXCEL-FIRST SESSION RESTORE: Restore active session from data/users.xlsx + local Excel overlay immediately
+  syncMemoryFromDataset(dataset);
+
+  // 4. Opportunistic background Cloudflare sync/verification ONLY when a live token exists or pending overlay accounts exist
   if (canReachBackend) {
     const token = getApiToken();
-    console.log('[CLIENT_AUTH] Initializing session check. Can reach backend:', canReachBackend, 'Token present:', Boolean(token));
     if (token) {
-      console.log('[CLIENT_AUTH] Calling /api/auth/me to validate session token...');
-      const meRes = await backendApiFetch('/api/auth/me?t=' + Date.now(), { method: 'GET' }).catch((err) => {
-        console.error('[CLIENT_AUTH] Network error calling /api/auth/me:', err);
-        return null;
-      });
-      console.log('[CLIENT_AUTH] /api/auth/me response:', {
-        ok: meRes?.ok,
-        status: meRes?.status,
-        user: meRes?.data?.user,
-        adminClaimed: meRes?.data?.adminClaimed,
-        allUsersCount: Array.isArray(meRes?.data?.allUsers) ? meRes.data.allUsers.length : 'none'
-      });
+      const meRes = await backendApiFetch('/api/auth/me?t=' + Date.now(), { method: 'GET' }, { retries: 0, timeoutMs: 5000 }).catch(() => null);
       if (meRes && meRes.ok && meRes.data?.success && meRes.data?.user) {
         setSessionUid(String(meRes.data.user.uid));
         applySessionPayload(meRes.data);
         syncBaseWorkbookFromServerPayload(meRes.data);
         await pushPendingLocalProgressIfNeeded(state.userProgress);
         if (state.isAdmin) {
-          console.log('[CLIENT_AUTH] User confirmed as Admin during session restore');
           await syncLocalDataToDatabase({ silent: true }).catch(() => {});
           if (!Array.isArray(meRes.data.allUsers)) {
             await refreshUsersFromBackend().catch(() => {});
           }
         }
-      } else {
-        console.warn('[CLIENT_AUTH] /api/auth/me rejected or expired session (status: ' + (meRes?.status || 'network error') + '). Clearing token.');
+      } else if (meRes && !meRes.isHtml && (meRes.status === 401 || meRes.status === 403)) {
+        // Token expired on Cloudflare; clear stale API token while preserving valid Excel session if present
         setApiToken(null);
-        clearAuthSession();
       }
-    } else {
-      clearAuthSession();
+      // If Cloudflare is unreachable / HTML / 5xx, keep the restored Excel session intact!
     }
-  } else {
-    // Offline static fallback when no backend Worker URL is connected
-    console.log('[CLIENT_AUTH] Backend not connected. Restoring session from offline static/Excel dataset...');
-    syncMemoryFromDataset(dataset);
+    // Quietly flush any offline-registered Excel overlay accounts to Cloudflare D1 if connected
+    void migrateOverlayAccountsToBackend().catch(() => false);
   }
 
   state.ready = true;
@@ -3101,101 +3099,144 @@ async function registerWithEmail(
     throw new Error('Password must be at least 6 characters long.');
   }
 
+  // 1. EXCEL FIRST: Load repository users.xlsx + local Excel overlay and check duplicates
+  await loadBaseWorkbookFromExcel(true);
+  const currentDataset = getMergedDataset();
+  const duplicateEntry = Object.values(currentDataset.users).find(
+    (u) => String(u?.profile?.email || '').trim().toLowerCase() === cleanEmail
+  );
+  if (duplicateEntry) {
+    throw new Error('An account with this email already exists. Please sign in instead.');
+  }
+
+  onProgress?.('saving', 'Saving your account to Excel store…');
+
+  const nowIso = new Date().toISOString();
+  const isAdminAccount = cleanEmail === ADMIN_EMAIL;
+  const localUid = isAdminAccount ? 'admin-primary' : `user-${generateRandomHex(8)}`;
+  const passwordHash = await createSaltedPasswordHash(rawPassword);
+
+  const newProfile: UserProfile = {
+    uid: localUid,
+    username: cleanUsername,
+    email: cleanEmail,
+    phoneNumber: cleanPhone,
+    dob: cleanDob,
+    role: isAdminAccount ? 'admin' : 'student',
+    membershipStatus: 'free',
+    membershipPlan: 'none',
+    membershipExpiresAt: '',
+    subscribedLessonIds: [],
+    subscribedCourses: [],
+    practiceLessonIds: [],
+    practiceCourses: [],
+    coursePasses: [],
+    linkedProviders: ['password'],
+    mustChangePassword: false,
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+
+  const newProgress: UserProgress = {
+    uid: localUid,
+    currentStreak: 0,
+    bestStreak: 0,
+    lastCompletedDate: '',
+    streakDates: [],
+    completedLessonIds: [],
+    reminderEnabled: true,
+    reminderTime: '19:00',
+    lastNotifiedDate: '',
+    updatedAt: nowIso
+  };
+
+  // Save immediately into the local Excel overlay store so login & Admin users.xlsx export work right away
+  const overlay = readOverlayStore();
+  overlay.users[localUid] = {
+    profile: newProfile,
+    passwordHash,
+    ...( { _syncedToBackend: false } as Record<string, unknown> )
+  } as any;
+  overlay.progress[localUid] = newProgress;
+  writeOverlayStore(overlay);
+
+  // Establish session from Excel store immediately
+  const updatedDataset = getMergedDataset();
+  reconcileDatasetWithLessons(updatedDataset);
+  setSessionUid(localUid);
+  syncMemoryFromDataset(updatedDataset, localUid);
+
+  // 2. OPPORTUNISTIC CLOUDFLARE SYNC: Only save to Cloudflare Database if Worker is reachable & returns JSON
+  let syncedToCloudflare = false;
   const { hasBackend } = getBackendBridge();
-  if (!hasBackend) {
-    throw new Error(
-      'Unable to reach the Database & Excel server. Account registration is only completed after saving to the Database & Excel store.'
-    );
-  }
-
-  onProgress?.('saving', 'Saving your account to the Database & Excel store…');
-
-  let res: { ok: boolean; status: number; data: any };
-  try {
-    res = await backendApiFetch('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify({
-        username: cleanUsername,
-        email: cleanEmail,
-        phoneNumber: cleanPhone,
-        dob: cleanDob,
-        password: rawPassword
-      })
-    });
-  } catch (err: any) {
-    setApiToken(null);
-    clearAuthSession();
-    throw new Error(
-      err?.message || 'Network error while saving your account to the Database & Excel store. Please retry.'
-    );
-  }
-
-  if (!res.ok || !res.data?.success || !res.data?.token || !res.data?.user?.uid) {
-    setApiToken(null);
-    clearAuthSession();
-    if (res.status === 409 || (res.data && res.data.code === 'email-already-in-use')) {
-      throw new Error(res.data?.error || 'An account with this email already exists. Please sign in instead.');
-    }
-    throw new Error(
-      (res.data && res.data.error) ||
-        `Database & Excel save did not complete (HTTP ${res.status || 0}). Please retry.`
-    );
-  }
-
-  if (res.data.persistedToDatabase === false || res.data.persistedToExcel === false) {
-    setApiToken(null);
-    clearAuthSession();
-    throw new Error('Your registration has not finished saving to the Database & Excel store yet. Please retry.');
-  }
-
-  const newToken = String(res.data.token);
-  const newUid = String(res.data.user.uid);
-
-  onProgress?.('verifying', 'Verifying your account in Database & Excel before enabling login…');
-
-  try {
-    setApiToken(newToken);
-    const meRes = await backendApiFetch('/api/auth/me?t=' + Date.now(), { method: 'GET' });
-    if (!meRes.ok || !meRes.data?.success || !meRes.data?.user?.uid || String(meRes.data.user.uid) !== newUid) {
-      throw new Error(
-        (meRes.data && meRes.data.error) ||
-          'Account could not be confirmed in the database yet. Sign-in stays locked until saving completes.'
+  if (hasBackend) {
+    onProgress?.('verifying', 'Checking Cloudflare connection to sync database & Excel…');
+    try {
+      const res = await backendApiFetch(
+        '/api/auth/register',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            username: cleanUsername,
+            email: cleanEmail,
+            phoneNumber: cleanPhone,
+            dob: cleanDob,
+            password: rawPassword
+          })
+        },
+        { retries: 0, timeoutMs: 6500 }
       );
-    }
 
-    setSessionUid(newUid);
-    applySessionPayload(meRes.data);
-    syncBaseWorkbookFromServerPayload(meRes.data);
+      if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
+        const syncedUid = String(res.data.user.uid);
+        setApiToken(String(res.data.token));
+        setSessionUid(syncedUid);
+        applySessionPayload(res.data);
+        syncBaseWorkbookFromServerPayload(res.data);
 
-    // Ensure no un-synced browser overlay copy exists for this verified DB account
-    const overlay = readOverlayStore();
-    if (overlay.users[newUid]) {
-      delete overlay.users[newUid];
-      writeOverlayStore(overlay);
+        // Remove temporary pending overlay entry now that Cloudflare D1 & GitHub users.xlsx have it
+        const cleanOv = readOverlayStore();
+        delete cleanOv.users[localUid];
+        delete cleanOv.users[syncedUid];
+        if (syncedUid !== localUid) {
+          delete cleanOv.progress[localUid];
+        }
+        writeOverlayStore(cleanOv);
+        syncedToCloudflare = true;
+      } else if (!res.isHtml && (res.status === 409 || res.data?.code === 'email-already-in-use')) {
+        // Authoritative backend confirmed email already exists -> roll back local entry
+        const rollbackOv = readOverlayStore();
+        delete rollbackOv.users[localUid];
+        delete rollbackOv.progress[localUid];
+        writeOverlayStore(rollbackOv);
+        setApiToken(null);
+        clearAuthSession();
+        throw new Error(res.data?.error || 'An account with this email already exists. Please sign in instead.');
+      }
+      // For HTML / 404 / 5xx / offline responses, silently keep the Excel-saved account!
+    } catch (syncErr: any) {
+      if (syncErr?.message && /already exists/i.test(String(syncErr.message))) {
+        throw syncErr;
+      }
+      console.warn('[CLIENT_AUTH] Cloudflare unavailable during registration; kept account saved in Excel store for later sync.');
     }
-  } catch (verifyErr: any) {
-    setApiToken(null);
-    clearAuthSession();
-    throw new Error(
-      verifyErr?.message ||
-        'Could not verify your account in the database yet. Please retry before signing in.'
-    );
   }
 
-  // Non-blocking Firebase mirror (DB + Excel are already verified)
+  // Non-blocking Firebase mirror
   try {
-    await ensureFirebaseAuthSession(cleanEmail, rawPassword, cleanUsername, 'register');
-    if (state.profile) {
-      void syncUserProfileToFirestore(state.profile);
-    }
-    if (state.userProgress) {
-      void syncUserProgressToFirestore(state.userProgress);
-    }
+    void ensureFirebaseAuthSession(cleanEmail, rawPassword, cleanUsername, 'register');
+    if (state.profile) void syncUserProfileToFirestore(state.profile);
+    if (state.userProgress) void syncUserProgressToFirestore(state.userProgress);
   } catch {
     // non-fatal mirror failure
   }
 
-  onProgress?.('done', 'Stored and verified in Database & Excel.');
+  onProgress?.(
+    'done',
+    syncedToCloudflare
+      ? 'Saved to Excel & synced to Cloudflare Database.'
+      : 'Saved to Excel store. Will sync to Cloudflare database when connected.'
+  );
   state.ready = true;
   emitState();
   return state.profile as UserProfile;
@@ -3204,110 +3245,130 @@ async function registerWithEmail(
 async function loginWithEmail(email: string, password: string): Promise<AuthUserSummary> {
   const cleanEmail = String(email || '').trim().toLowerCase();
   const rawPassword = String(password || '');
-  console.log('[CLIENT_AUTH] loginWithEmail initiated for:', cleanEmail, 'passwordLength:', rawPassword.length);
+  console.log('[CLIENT_AUTH] loginWithEmail initiated (Excel-first) for:', cleanEmail);
   if (!cleanEmail || !rawPassword) {
     throw new Error('Please enter both your email and password.');
   }
 
-  const { hasBackend } = getBackendBridge();
-  console.log('[CLIENT_AUTH] Backend status check: hasBackend =', hasBackend);
-  if (hasBackend) {
-    // Auto-push any legacy Chrome-only account matching this email into DB & Excel before verifying login
-    await migrateOverlayAccountsToBackend(cleanEmail).catch(() => false);
-
-    console.log('[CLIENT_AUTH] Sending POST /api/auth/login request to backend...');
-    const res = await backendApiFetch('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ email: cleanEmail, password: rawPassword })
-    });
-    console.log('[CLIENT_AUTH] POST /api/auth/login response:', {
-      ok: res.ok,
-      status: res.status,
-      data: res.data
-    });
-
-    if (!res.ok || !res.data?.success || !res.data?.token || !res.data?.user?.uid) {
-      console.warn('[CLIENT_AUTH] Backend login unsuccessful:', res.data?.error || `HTTP ${res.status}`);
-      throw new Error(
-        (res.data && res.data.error) ||
-          'Invalid email or password. Only accounts saved in the database and Excel sheet can sign in.'
-      );
-    }
-
-    console.log('[CLIENT_AUTH] Setting API token and applying session payload for UID:', res.data.user.uid);
-    setApiToken(String(res.data.token));
-    setSessionUid(String(res.data.user.uid));
-    applySessionPayload(res.data);
-    syncBaseWorkbookFromServerPayload(res.data);
-
-    // Clear duplicate un-synced overlay credential for this user
-    const overlay = readOverlayStore();
-    if (overlay.users[String(res.data.user.uid)]) {
-      delete overlay.users[String(res.data.user.uid)];
-      writeOverlayStore(overlay);
-    }
-
-    await pushPendingLocalProgressIfNeeded(state.userProgress);
-    if (state.isAdmin) {
-      console.log('[CLIENT_AUTH] Confirmed Admin login. Syncing local drafts & data to database...');
-      await syncLocalDataToDatabase({ silent: true }).catch((err) => {
-        console.warn('[CLIENT_AUTH] syncLocalDataToDatabase note:', err);
-      });
-    }
-
-    await ensureFirebaseAuthSession(cleanEmail, rawPassword, state.profile?.username, 'login');
-    if (state.profile) {
-      void syncUserProfileToFirestore(state.profile);
-    }
-    if (state.userProgress) {
-      void syncUserProgressToFirestore(state.userProgress);
-    }
-
-    state.ready = true;
-    emitState();
-    console.log('[CLIENT_AUTH] loginWithEmail completed successfully. State:', {
-      ready: state.ready,
-      isAdmin: state.isAdmin,
-      user: state.user,
-      allUsersCount: state.allUsers.length,
-      allRequestsCount: state.allRequests.length
-    });
-    return state.user as AuthUserSummary;
-  }
-
-  // Offline static host fallback (only when no Worker/Node backend is connected):
-  // strictly verify against repository data/users.xlsx, NOT unpushed browser registrations
-  console.log('[CLIENT_AUTH] No backend available. Falling back to repository Excel workbook data/users.xlsx...');
+  // 1. PRIMARY: Load repository data/users.xlsx + local Excel overlay FIRST
   await loadBaseWorkbookFromExcel(true);
-  console.log('[CLIENT_AUTH] Fallback Excel users workbook loaded. Count:', Object.keys(baseWorkbookStore.users).length, 'Users:', Object.keys(baseWorkbookStore.users));
   if (!validLessonIdsLoaded) {
     await resolveActiveCurriculumForHydration().catch(() => {});
   }
-  const excelOnlyEntry = Object.values(baseWorkbookStore.users).find(
-    (entry) => entry.profile.email.toLowerCase() === cleanEmail
-  );
-  console.log('[CLIENT_AUTH] Excel workbook user entry for ' + cleanEmail + ':', excelOnlyEntry ? { uid: excelOnlyEntry.profile.uid, email: excelOnlyEntry.profile.email, role: excelOnlyEntry.profile.role } : 'NOT_FOUND');
-  if (!excelOnlyEntry) {
-    if (!baseWorkbookStore.loaded && baseWorkbookStore.lastError) {
-      throw new Error(baseWorkbookStore.lastError);
-    }
-    throw new Error(
-      `Account ${cleanEmail} is not saved in users.xlsx or connected database yet. Connect the Worker URL or sync users.xlsx to sign in.`
-    );
-  }
-  const valid = await verifyPasswordCredential(rawPassword, excelOnlyEntry.passwordHash);
-  console.log('[CLIENT_AUTH] Fallback Excel password verification result:', valid);
-  if (!valid) {
-    throw new Error('Incorrect email or password.');
-  }
   const dataset = getMergedDataset();
   reconcileDatasetWithLessons(dataset);
-  const uid = excelOnlyEntry.profile.uid;
-  setSessionUid(uid);
-  syncMemoryFromDataset(dataset, uid);
-  state.ready = true;
-  emitState();
-  return state.user as AuthUserSummary;
+
+  const excelEntry = Object.values(dataset.users).find(
+    (entry) => String(entry?.profile?.email || '').trim().toLowerCase() === cleanEmail
+  );
+
+  const { hasBackend } = getBackendBridge();
+
+  if (excelEntry) {
+    const validLocal = await verifyPasswordCredential(rawPassword, excelEntry.passwordHash);
+    if (validLocal) {
+      const uid = excelEntry.profile.uid;
+      setSessionUid(uid);
+      syncMemoryFromDataset(dataset, uid);
+      state.ready = true;
+      emitState();
+      console.log('[CLIENT_AUTH] Signed in immediately from Excel store:', { uid, email: cleanEmail, role: state.user?.role });
+
+      // Quietly acquire a Cloudflare Worker token & sync pending Excel overlay accounts if Cloudflare is reachable
+      if (hasBackend) {
+        void (async () => {
+          try {
+            await migrateOverlayAccountsToBackend(cleanEmail).catch(() => false);
+            const res = await backendApiFetch(
+              '/api/auth/login',
+              {
+                method: 'POST',
+                body: JSON.stringify({ email: cleanEmail, password: rawPassword })
+              },
+              { retries: 0, timeoutMs: 6000 }
+            );
+            if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
+              setApiToken(String(res.data.token));
+              setSessionUid(String(res.data.user.uid));
+              applySessionPayload(res.data);
+              syncBaseWorkbookFromServerPayload(res.data);
+              const ov = readOverlayStore();
+              if (ov.users[String(res.data.user.uid)]) {
+                delete ov.users[String(res.data.user.uid)];
+                writeOverlayStore(ov);
+              }
+              await pushPendingLocalProgressIfNeeded(state.userProgress);
+              if (state.isAdmin) {
+                await syncLocalDataToDatabase({ silent: true }).catch(() => {});
+              }
+              emitState();
+            }
+          } catch {
+            // Non-fatal: user is already signed in from Excel!
+          }
+        })();
+      }
+
+      void ensureFirebaseAuthSession(cleanEmail, rawPassword, state.profile?.username, 'login').catch(() => {});
+      return state.user as AuthUserSummary;
+    }
+  }
+
+  // 2. FALLBACK ONLY: If Excel failed to load, account not in users.xlsx yet, or password was changed in Cloudflare DB
+  if (hasBackend) {
+    try {
+      await migrateOverlayAccountsToBackend(cleanEmail).catch(() => false);
+      const res = await backendApiFetch(
+        '/api/auth/login',
+        {
+          method: 'POST',
+          body: JSON.stringify({ email: cleanEmail, password: rawPassword })
+        },
+        { retries: 0, timeoutMs: 7500 }
+      );
+
+      if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
+        setApiToken(String(res.data.token));
+        setSessionUid(String(res.data.user.uid));
+        applySessionPayload(res.data);
+        syncBaseWorkbookFromServerPayload(res.data);
+
+        const overlay = readOverlayStore();
+        if (overlay.users[String(res.data.user.uid)]) {
+          delete overlay.users[String(res.data.user.uid)];
+          writeOverlayStore(overlay);
+        }
+
+        await pushPendingLocalProgressIfNeeded(state.userProgress);
+        if (state.isAdmin) {
+          await syncLocalDataToDatabase({ silent: true }).catch(() => {});
+        }
+        void ensureFirebaseAuthSession(cleanEmail, rawPassword, state.profile?.username, 'login').catch(() => {});
+        state.ready = true;
+        emitState();
+        return state.user as AuthUserSummary;
+      }
+
+      // Only trust explicit JSON 401/403 credential rejection (never surface raw HTML Worker errors)
+      if (!res.isHtml && (res.status === 401 || res.status === 403) && res.data?.error) {
+        throw new Error(String(res.data.error));
+      }
+    } catch (cfErr: any) {
+      if (cfErr?.message && !/html|network|abort|fetch|cloudflare|database connection/i.test(String(cfErr.message))) {
+        throw cfErr;
+      }
+      console.warn('[CLIENT_AUTH] Cloudflare login fallback unavailable:', cfErr?.message || cfErr);
+    }
+  }
+
+  // 3. Final clear user-facing error (never exposing HTML-instead-of-JSON Worker errors)
+  if (excelEntry) {
+    throw new Error('Incorrect email or password.');
+  }
+  if (!baseWorkbookStore.loaded) {
+    throw new Error('Could not load data/users.xlsx or reach the Cloudflare backup server. Please refresh and try again.');
+  }
+  throw new Error(`No account found for ${cleanEmail} in users.xlsx. Please register first or check your email address.`);
 }
 
 async function resetPasswordWithVerification(params: {

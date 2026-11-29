@@ -55,7 +55,7 @@ const ADMIN_EMAIL = 'syndkyaw@gmail.com';
 const TOKEN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const DEFAULT_GITHUB_REPO = 'suyi-kyaw/edu-learning-hub';
 const DEFAULT_GITHUB_BRANCH = 'main';
-const DEFAULT_GITHUB_PUBLIC_BASE_URL = 'https://jiede-edu.com';
+const DEFAULT_GITHUB_PUBLIC_BASE_URL = 'https://www.jiede-edu.com';
 const MAX_GITHUB_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 const CORS_HEADERS = {
@@ -1009,7 +1009,7 @@ function canonicalizeD1MediaPath(val: unknown, rowId?: string): string {
   const clean = String(val || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
   if (!clean) return '';
   if (/^\/?public\/assets\/aistudio\//i.test(clean)) {
-    if (/logo/i.test(clean)) return 'assets/images/logo.svg';
+    if (/logo/i.test(clean)) return 'assets/images/logo.jpeg';
     if (/story[-_]?0?1/i.test(clean)) return 'assets/video/story-01.mp4';
     if (/story[-_]?0?2/i.test(clean)) return 'assets/video/story-02.mp4';
   }
@@ -3295,7 +3295,7 @@ async function handleWorkerGetSiteConfig(request: Request, env: Env, url: URL): 
           heroPrimaryCta: 'Explore Stories',
           heroSecondaryCta: 'Explore Lessons',
           heroBannerUrl: 'assets/hero-banner.png',
-          siteLogoUrl: 'assets/images/logo.svg'
+          siteLogoUrl: 'assets/images/logo.jpeg'
         };
 
   try {
@@ -3349,7 +3349,7 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
       if (!nextCfg.siteLogoUrl && body.siteLogoUrl === '') {
         nextCfg.siteLogoUrl = '';
       } else if (/^\/?public\/assets\/aistudio\//i.test(nextCfg.siteLogoUrl)) {
-        nextCfg.siteLogoUrl = 'assets/images/logo.svg';
+        nextCfg.siteLogoUrl = 'assets/images/logo.jpeg';
       }
       if (typeof body.workerApiBaseUrl === 'string') {
         const cleanW = body.workerApiBaseUrl.trim().replace(/\/+$/, '').slice(0, 300);

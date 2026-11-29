@@ -1583,7 +1583,7 @@
           } else if (result.uploadedToServer) {
             if (result.storage === 'github+cloudflare' || result.githubSynced) {
               setSyncStatus('Saved to GitHub + Cloudflare');
-              toast(`Uploaded ${file.name} to GitHub (jiede-edu.com/${result.url}) + Cloudflare backup.`);
+              toast(`Uploaded ${file.name} to GitHub (www.jiede-edu.com/${result.url}) + Cloudflare backup.`);
             } else if (result.overGithubLimit) {
               setSyncStatus('Saved to Cloudflare only (>25 MB)');
               toast(`Uploaded ${file.name} to Cloudflare only (exceeds GitHub 25 MB API limit).`, 'info');
@@ -2381,7 +2381,7 @@
     const useSampleBtn = document.getElementById('btnUseSampleLogo');
     if (useSampleBtn && logoInput) {
       useSampleBtn.onclick = () => {
-        applyMediaInputValue(logoInput, 'assets/images/logo.svg', 'image');
+        applyMediaInputValue(logoInput, 'assets/images/logo.jpeg', 'image');
         logoInput.dispatchEvent(new Event('input', { bubbles: true }));
       };
     }
