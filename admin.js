@@ -665,12 +665,26 @@
       const endpoint = candidate ? `${candidate}/api/admin/sync-media-to-github` : apiUrl('/api/admin/sync-media-to-github');
       const authHeaders = await buildAdminAuthHeaders();
 
-      for (let round = 0; round < 40; round++) {
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-          body: JSON.stringify({ batchSize: 4 })
-        });
+      for (let round = 0; round < 120; round++) {
+        let res = null;
+        let lastNetErr = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            res = await fetch(endpoint, {
+              method: 'POST',
+              headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+              body: JSON.stringify({ batchSize: 1 })
+            });
+            lastNetErr = null;
+            break;
+          } catch (netErr) {
+            lastNetErr = netErr;
+            if (attempt === 0) await new Promise((r) => setTimeout(r, 900));
+          }
+        }
+        if (lastNetErr || !res) {
+          throw new Error(`Cloudflare Worker connection interrupted during media batch #${round + 1} (${lastNetErr ? lastNetErr.message : 'Failed to fetch'}). Click Sync again to continue from where it left off.`);
+        }
         const data = await res.json().catch(() => null);
         if (!data) {
           throw new Error(`Media sync failed (HTTP ${res.status}).`);
@@ -679,16 +693,17 @@
         const errText = String(data.error || '').trim();
         if (isGithubTokenPermissionError(errText, data.errorCode)) {
           setGithubTokenFixGuideVisible(true);
-          const permMsg =
-            errText ||
-            'GitHub token lacks Contents: Read and write permission. Follow the Token Fix Guide above, then retry.';
+          const isBadCreds = data.errorCode === 'invalid_token' || /bad credentials|401/i.test(errText);
+          const permMsg = isBadCreds
+            ? `GitHub rejected GITHUB_TOKEN (${errText || 'Bad credentials'}). Paste the raw github_pat_... token in Cloudflare Secrets and Save & Deploy.`
+            : errText || 'GitHub token lacks Contents: Read and write permission. Follow the Token Fix Guide above, then retry.';
           if (statusEl) {
             statusEl.hidden = false;
             statusEl.style.color = '#dc2626';
-            statusEl.textContent = `GitHub Token Permission Needed: ${permMsg}`;
+            statusEl.textContent = isBadCreds ? `GitHub Token Invalid: ${permMsg}` : `GitHub Token Permission Needed: ${permMsg}`;
           }
-          setSyncStatus('GitHub token permission needed');
-          toast('GitHub token needs "Contents: Read and write" permission. See the fix guide above.', 'error');
+          setSyncStatus(isBadCreds ? 'GitHub token invalid' : 'GitHub token permission needed');
+          toast(permMsg, 'error');
           return { ok: false, permissionError: true, totalSynced };
         }
 
@@ -8622,38 +8637,72 @@
           masterStatusEl.textContent = 'Step 1/2: Migrating any Cloudflare-only uploaded images/videos to GitHub & rewriting links…';
         }
 
+        const fetchStepWithRetry = async (url, init, stepLabel) => {
+          let lastErr = null;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              return await fetch(url, init);
+            } catch (netErr) {
+              lastErr = netErr;
+              if (attempt === 0) await new Promise((r) => setTimeout(r, 900));
+            }
+          }
+          const rawMsg = lastErr instanceof Error ? lastErr.message : 'Failed to fetch';
+          throw new Error(
+            `${stepLabel} could not complete (${rawMsg}). Make sure the latest Worker is deployed with \`npx wrangler deploy\`, then retry — completed files are already saved.`
+          );
+        };
+
         try {
           const authHeaders = await buildAdminAuthHeaders();
-          // Step 1: Migrate unsynced Cloudflare-only media files first so exported Excel/JSON get permanent GitHub paths
+          // Step 1: Migrate unsynced Cloudflare-only media 1 file per Worker call (skipWorkbookRebuild: true)
+          // so large images/videos never exceed Cloudflare Worker CPU or memory limits.
           let totalMediaSynced = 0;
           let totalLinksRewritten = 0;
           let mediaPermBlocked = false;
+          const mediaFailedNotes = [];
 
-          for (let round = 0; round < 40; round++) {
-            const mRes = await fetch(getConnEndpoint('/api/admin/sync-media-to-github'), {
-              method: 'POST',
-              headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-              body: JSON.stringify({ batchSize: 4 })
-            });
+          for (let round = 0; round < 120; round++) {
+            const mRes = await fetchStepWithRetry(
+              getConnEndpoint('/api/admin/sync-media-to-github'),
+              {
+                method: 'POST',
+                headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+                body: JSON.stringify({ batchSize: 1, skipWorkbookRebuild: true })
+              },
+              `Media migration #${round + 1}`
+            );
             const mData = await mRes.json().catch(() => null);
-            if (!mData) break;
-            if (isGithubTokenPermissionError(mData.error, mData.errorCode)) {
+            if (!mData) {
+              throw new Error(`Media migration #${round + 1} returned an invalid response (HTTP ${mRes.status}).`);
+            }
+            const mErr = String(mData.error || '').trim();
+            if (isGithubTokenPermissionError(mErr, mData.errorCode)) {
               mediaPermBlocked = true;
               setGithubTokenFixGuideVisible(true);
+              const isBadCreds = mData.errorCode === 'invalid_token' || /bad credentials|401/i.test(mErr);
+              const msgText = isBadCreds
+                ? `Stopped: GitHub rejected GITHUB_TOKEN (${mErr || 'Bad credentials'}). Paste only the raw github_pat_... token in Cloudflare Secrets and click Save & Deploy.`
+                : `Stopped: GitHub token needs "Contents: Read and write" permission (${mErr || '403'}). Follow the Token Fix Guide below, then retry.`;
               if (masterStatusEl) {
                 masterStatusEl.style.color = '#dc2626';
-                masterStatusEl.textContent = `Stopped: GitHub token needs "Contents: Read and write" permission (${mData.error || '403'}). Follow the Token Fix Guide below, then retry.`;
+                masterStatusEl.textContent = msgText;
               }
-              toast('GitHub token needs "Contents: Read and write" permission — see guide below.', 'error');
+              toast(msgText, 'error');
               break;
             }
             if (!mRes.ok) {
-              throw new Error(mData.error || `Media sync failed (HTTP ${mRes.status}).`);
+              throw new Error(mErr || `Media sync failed (HTTP ${mRes.status}).`);
             }
             const batchSynced = Number(mData.syncedCount || 0);
             const remaining = Number(mData.remainingCount || 0);
             totalMediaSynced += batchSynced;
             totalLinksRewritten += Number(mData.rewrittenRefs || 0);
+            if (Array.isArray(mData.failedItems) && mData.failedItems.length) {
+              mData.failedItems.forEach((f) => {
+                if (f && f.filename) mediaFailedNotes.push(`${f.filename}: ${f.error || 'failed'}`);
+              });
+            }
             if (masterStatusEl && (totalMediaSynced > 0 || remaining > 0)) {
               masterStatusEl.textContent = `Step 1/2: Migrated ${totalMediaSynced} media file(s) to GitHub (${remaining} remaining)…`;
             }
@@ -8665,34 +8714,71 @@
             return;
           }
 
-          // Step 2: Run timestamp-guarded latest-wins sync across all 5 content domains (Homepage, Stories, Reels, Lessons/Games, Users)
-          if (masterStatusEl) {
-            masterStatusEl.textContent = 'Step 2/2: Comparing live timestamps and syncing newer data to older targets across all pages…';
-          }
-          const cRes = await fetch(getConnEndpoint('/api/admin/connection-sync'), {
-            method: 'POST',
-            headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-            body: '{}'
-          });
-          const cData = await cRes.json().catch(() => null);
-          if (!cRes.ok || !cData) {
-            throw new Error((cData && cData.error) || `Connection sync failed (HTTP ${cRes.status}).`);
-          }
+          // Step 2: Run timestamp-guarded latest-wins sync ONE domain per Worker call
+          // to stay well within Cloudflare Worker CPU, memory, and subrequest limits.
+          const domainSteps = [
+            { key: 'homepage', label: 'Homepage & Contact' },
+            { key: 'stories', label: 'Stories & Exercises' },
+            { key: 'reels', label: 'Short Reels' },
+            { key: 'lessons', label: 'Lessons & Games' },
+            { key: 'users', label: 'Users & Memberships' }
+          ];
 
-          if (cData.errorCode && isGithubTokenPermissionError('', cData.errorCode)) {
-            setGithubTokenFixGuideVisible(true);
-          }
+          let totalPushed = 0;
+          let totalPulled = 0;
+          const failedList = [...mediaFailedNotes];
+          let domainPermBlocked = false;
 
-          const results = cData.results || {};
-          const failedList = Object.entries(results)
-            .filter(([, r]) => r && !r.ok)
-            .map(([k, r]) => `${k}: ${r.error || 'failed'}`);
+          for (let i = 0; i < domainSteps.length; i++) {
+            const step = domainSteps[i];
+            if (masterStatusEl) {
+              masterStatusEl.textContent = `Step 2/2: Syncing ${step.label} (${i + 1}/${domainSteps.length})…`;
+            }
+            const cRes = await fetchStepWithRetry(
+              getConnEndpoint('/api/admin/connection-sync'),
+              {
+                method: 'POST',
+                headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+                body: JSON.stringify({ domain: step.key })
+              },
+              `Syncing ${step.label}`
+            );
+            const cData = await cRes.json().catch(() => null);
+            if (!cRes.ok || !cData) {
+              const errMsg = (cData && cData.error) || `Connection sync failed for ${step.label} (HTTP ${cRes.status}).`;
+              failedList.push(`${step.label}: ${errMsg}`);
+              if (isGithubTokenPermissionError(errMsg, cData && cData.errorCode)) {
+                setGithubTokenFixGuideVisible(true);
+                domainPermBlocked = true;
+                break;
+              }
+              continue;
+            }
+
+            if (cData.errorCode && isGithubTokenPermissionError('', cData.errorCode)) {
+              setGithubTokenFixGuideVisible(true);
+              domainPermBlocked = true;
+            }
+
+            totalPushed += Number(cData.pushedCount || 0);
+            totalPulled += Number(cData.pulledCount || 0);
+            const stepRes = (cData.results && cData.results[step.key]) || null;
+            if (stepRes && !stepRes.ok) {
+              const stepErr = String(stepRes.error || 'failed');
+              failedList.push(`${step.label}: ${stepErr}`);
+              if (isGithubTokenPermissionError(stepErr, stepRes.errorCode)) {
+                setGithubTokenFixGuideVisible(true);
+                domainPermBlocked = true;
+                break;
+              }
+            }
+          }
 
           const summaryParts = [];
           if (totalMediaSynced > 0) summaryParts.push(`${totalMediaSynced} media file(s) migrated`);
           if (totalLinksRewritten > 0) summaryParts.push(`${totalLinksRewritten} link(s) updated`);
-          if (Number(cData.pushedCount || 0) > 0) summaryParts.push(`${cData.pushedCount} domain(s) pushed Cloudflare → GitHub`);
-          if (Number(cData.pulledCount || 0) > 0) summaryParts.push(`${cData.pulledCount} domain(s) pulled GitHub → Cloudflare`);
+          if (totalPushed > 0) summaryParts.push(`${totalPushed} domain(s) pushed Cloudflare → GitHub`);
+          if (totalPulled > 0) summaryParts.push(`${totalPulled} domain(s) pulled GitHub → Cloudflare`);
           if (!summaryParts.length && !failedList.length) summaryParts.push('All pages & media are already in sync');
 
           const finalMsg = failedList.length
@@ -8700,7 +8786,7 @@
             : `Sync Complete: ${summaryParts.join(', ')}.`;
 
           if (masterStatusEl) {
-            masterStatusEl.style.color = failedList.length ? '#d97706' : '#059669';
+            masterStatusEl.style.color = domainPermBlocked ? '#dc2626' : failedList.length ? '#d97706' : '#059669';
             masterStatusEl.textContent = finalMsg;
           }
           setSyncStatus(failedList.length ? 'Sync completed with notes' : 'All pages & media synced');

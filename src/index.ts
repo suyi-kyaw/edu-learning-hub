@@ -4878,7 +4878,8 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
 
   const body = (await request.json().catch(() => ({}))) as any;
   const requestedBatch = Number(body?.batchSize);
-  const batchSize = Number.isFinite(requestedBatch) ? Math.max(1, Math.min(8, Math.floor(requestedBatch))) : 4;
+  const batchSize = Number.isFinite(requestedBatch) ? Math.max(1, Math.min(4, Math.floor(requestedBatch))) : 1;
+  const skipWorkbookRebuild = Boolean(body?.skipWorkbookRebuild);
 
   const unsyncedRows = await all<{
     id: string;
@@ -5003,14 +5004,18 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
     const rewriteRes = await rewriteMigratedMediaUrlsInD1(env, rewritePairs);
     rewrittenRefs = rewriteRes.rewrittenRefs;
 
+    const stampNow = new Date().toISOString();
     for (const domain of Array.from(rewriteRes.touchedDomains)) {
-      try {
-        await rebuildAndPersistDomainWorkbookD1(env, domain);
-        rebuiltDomains.push(domain);
-      } catch (_) {}
+      await setDomainUpdatedAtD1(env.DB, domain, stampNow).catch(() => {});
+      if (!skipWorkbookRebuild) {
+        try {
+          await rebuildAndPersistDomainWorkbookD1(env, domain);
+          rebuiltDomains.push(domain);
+        } catch (_) {}
+      }
     }
 
-    if (rewriteRes.touchedSiteConfig) {
+    if (rewriteRes.touchedSiteConfig && !skipWorkbookRebuild) {
       try {
         const row = await one<{ config_json: string; updated_at: string }>(
           env.DB,
@@ -5028,11 +5033,6 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
         }
       } catch (_) {}
     }
-  }
-
-  if (syncedItems.length > 0) {
-    await syncMediaIndexToGitHub(env).catch(() => {});
-    await rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
   }
 
   const [remainingRow, oversizedRow] = await Promise.all([
@@ -5054,6 +5054,14 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
       MAX_GITHUB_UPLOAD_BYTES
     )
   ]);
+
+  const remainingCountPreview = Number(remainingRow?.c || 0);
+  if (syncedItems.length > 0 && (remainingCountPreview === 0 || !skipWorkbookRebuild)) {
+    await syncMediaIndexToGitHub(env).catch(() => {});
+    if (!skipWorkbookRebuild) {
+      await rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
+    }
+  }
 
   const remainingCount = Number(remainingRow?.c || 0);
   const oversizedCount = Number(oversizedRow?.c || 0);
@@ -5172,14 +5180,23 @@ async function fetchLiveGitHubRawBytes(
 
 function extractXlsxMetaAndSheetsWorker(
   bytes: Uint8Array | null,
-  sheetNames: string[]
+  sheetNames: string[],
+  metaOnly = false
 ): { updatedAt: string; sheets: Record<string, any[]>; rowCounts: Record<string, number> } {
   const sheets: Record<string, any[]> = {};
   const rowCounts: Record<string, number> = {};
   let updatedAt = '';
   if (!bytes || !bytes.byteLength) return { updatedAt, sheets, rowCounts };
   try {
-    const wb = XLSX.read(bytes, { type: 'array' });
+    const readOpts: XLSX.ParsingOptions = {
+      type: 'array',
+      cellStyles: false,
+      cellFormula: false,
+      cellHTML: false,
+      cellNF: false,
+      ...(metaOnly ? { sheets: ['_Meta', 'Meta'] } : {})
+    };
+    const wb = XLSX.read(bytes, readOpts);
     for (const metaSheetName of ['_Meta', 'Meta']) {
       if (wb.Sheets[metaSheetName]) {
         const metaRows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[metaSheetName], { defval: '' });
@@ -5193,23 +5210,33 @@ function extractXlsxMetaAndSheetsWorker(
         if (updatedAt) break;
       }
     }
-    for (const name of sheetNames) {
-      if (wb.Sheets[name]) {
-        const rows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[name], { defval: '' });
-        sheets[name] = rows;
-        rowCounts[name] = rows.length;
-      } else {
-        sheets[name] = [];
-        rowCounts[name] = 0;
+    if (!metaOnly) {
+      for (const name of sheetNames) {
+        if (wb.Sheets[name]) {
+          const rows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[name], { defval: '' });
+          sheets[name] = rows;
+          rowCounts[name] = rows.length;
+        } else {
+          sheets[name] = [];
+          rowCounts[name] = 0;
+        }
       }
     }
   } catch (_) {}
   return { updatedAt, sheets, rowCounts };
 }
 
-async function inspectAllConnectionDomains(env: Env) {
+async function inspectAllConnectionDomains(
+  env: Env,
+  opts?: { onlyDomain?: 'homepage' | 'stories' | 'reels' | 'lessons' | 'users'; metaOnly?: boolean }
+) {
   await ensureD1Tables(env.DB);
   const ghCfg = getGitHubConfig(env);
+  const only = opts?.onlyDomain || '';
+  const metaOnly = Boolean(opts?.metaOnly);
+  const emptyText = Promise.resolve({ ok: false, text: '', status: 0 });
+  const emptyBytes = Promise.resolve({ ok: false, bytes: null as Uint8Array | null, status: 0 });
+  const want = (k: string) => !only || only === k;
 
   const [
     storiesD1Ts,
@@ -5236,33 +5263,35 @@ async function inspectAllConnectionDomains(env: Env) {
     ghUsersXlsxRes,
     ghMediaIdxRes
   ] = await Promise.all([
-    getDomainUpdatedAtD1(env.DB, 'stories'),
-    getDomainUpdatedAtD1(env.DB, 'reels'),
-    getDomainUpdatedAtD1(env.DB, 'lessons'),
-    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM stories_lessons`),
-    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM stories_exercises`),
-    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM reels_videos`),
-    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM lessons`),
-    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM exercises`),
-    one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM games`),
-    one<{ c: number; maxTs: string }>(env.DB, `SELECT COUNT(*) AS c, MAX(updatedAt) AS maxTs FROM users`),
-    one<{ updated_at: string; row_count: number }>(env.DB, `SELECT updated_at, row_count FROM d1_workbooks WHERE name = 'users.xlsx'`),
-    one<{ config_json: string; updated_at: string }>(env.DB, `SELECT config_json, updated_at FROM site_config WHERE id = 'homepage'`),
-    all<{ id: string; filename: string; media_type: string; size_bytes: number; github_synced: number; github_path: string; created_at: string }>(
-      env.DB,
-      `SELECT id, filename, media_type, size_bytes, github_synced, github_path, created_at
-       FROM media_files WHERE (status IS NULL OR status = 'ready') ORDER BY created_at DESC LIMIT 500`
-    ),
-    fetchLiveGitHubRawText(ghCfg, 'data/stories.json'),
-    fetchLiveGitHubRawBytes(ghCfg, 'data/stories.xlsx'),
-    fetchLiveGitHubRawText(ghCfg, 'data/reels_stories.json'),
-    fetchLiveGitHubRawBytes(ghCfg, 'data/reels_stories.xlsx'),
-    fetchLiveGitHubRawText(ghCfg, 'data/lessons.json'),
-    fetchLiveGitHubRawBytes(ghCfg, 'data/lessons.xlsx'),
-    fetchLiveGitHubRawText(ghCfg, 'data/site-config.json'),
-    fetchLiveGitHubRawText(ghCfg, 'data/users.json'),
-    fetchLiveGitHubRawBytes(ghCfg, 'data/users.xlsx'),
-    fetchLiveGitHubRawText(ghCfg, 'data/media-index.json')
+    want('stories') ? getDomainUpdatedAtD1(env.DB, 'stories') : Promise.resolve(''),
+    want('reels') ? getDomainUpdatedAtD1(env.DB, 'reels') : Promise.resolve(''),
+    want('lessons') ? getDomainUpdatedAtD1(env.DB, 'lessons') : Promise.resolve(''),
+    want('stories') ? one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM stories_lessons`) : Promise.resolve(null),
+    want('stories') ? one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM stories_exercises`) : Promise.resolve(null),
+    want('reels') ? one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM reels_videos`) : Promise.resolve(null),
+    want('lessons') ? one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM lessons`) : Promise.resolve(null),
+    want('lessons') ? one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM exercises`) : Promise.resolve(null),
+    want('lessons') ? one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM games`) : Promise.resolve(null),
+    want('users') ? one<{ c: number; maxTs: string }>(env.DB, `SELECT COUNT(*) AS c, MAX(updatedAt) AS maxTs FROM users`) : Promise.resolve(null),
+    want('users') ? one<{ updated_at: string; row_count: number }>(env.DB, `SELECT updated_at, row_count FROM d1_workbooks WHERE name = 'users.xlsx'`) : Promise.resolve(null),
+    want('homepage') ? one<{ config_json: string; updated_at: string }>(env.DB, `SELECT config_json, updated_at FROM site_config WHERE id = 'homepage'`) : Promise.resolve(null),
+    !only
+      ? all<{ id: string; filename: string; media_type: string; size_bytes: number; github_synced: number; github_path: string; created_at: string }>(
+          env.DB,
+          `SELECT id, filename, media_type, size_bytes, github_synced, github_path, created_at
+           FROM media_files WHERE (status IS NULL OR status = 'ready') ORDER BY created_at DESC LIMIT 500`
+        )
+      : Promise.resolve([]),
+    want('stories') ? fetchLiveGitHubRawText(ghCfg, 'data/stories.json') : emptyText,
+    want('stories') ? fetchLiveGitHubRawBytes(ghCfg, 'data/stories.xlsx') : emptyBytes,
+    want('reels') ? fetchLiveGitHubRawText(ghCfg, 'data/reels_stories.json') : emptyText,
+    want('reels') ? fetchLiveGitHubRawBytes(ghCfg, 'data/reels_stories.xlsx') : emptyBytes,
+    want('lessons') ? fetchLiveGitHubRawText(ghCfg, 'data/lessons.json') : emptyText,
+    want('lessons') ? fetchLiveGitHubRawBytes(ghCfg, 'data/lessons.xlsx') : emptyBytes,
+    want('homepage') ? fetchLiveGitHubRawText(ghCfg, 'data/site-config.json') : emptyText,
+    want('users') ? fetchLiveGitHubRawText(ghCfg, 'data/users.json') : emptyText,
+    want('users') ? fetchLiveGitHubRawBytes(ghCfg, 'data/users.xlsx') : emptyBytes,
+    !only ? fetchLiveGitHubRawText(ghCfg, 'data/media-index.json') : emptyText
   ]);
 
   const parseJsonSafe = (res: { ok: boolean; text: string }) => {
@@ -5275,14 +5304,22 @@ async function inspectAllConnectionDomains(env: Env) {
   };
 
   const ghStoriesJson = parseJsonSafe(ghStoriesJsonRes);
-  const ghStoriesXlsx = extractXlsxMetaAndSheetsWorker(ghStoriesXlsxRes.bytes, ['Lessons', 'Story', 'Vocabulary', 'Exercises']);
+  const ghStoriesXlsx = want('stories')
+    ? extractXlsxMetaAndSheetsWorker(ghStoriesXlsxRes.bytes, ['Lessons', 'Story', 'Vocabulary', 'Exercises'], metaOnly)
+    : { updatedAt: '', sheets: {}, rowCounts: {} };
   const ghReelsJson = parseJsonSafe(ghReelsJsonRes);
-  const ghReelsXlsx = extractXlsxMetaAndSheetsWorker(ghReelsXlsxRes.bytes, ['Videos']);
+  const ghReelsXlsx = want('reels')
+    ? extractXlsxMetaAndSheetsWorker(ghReelsXlsxRes.bytes, ['Videos'], metaOnly)
+    : { updatedAt: '', sheets: {}, rowCounts: {} };
   const ghLessonsJson = parseJsonSafe(ghLessonsJsonRes);
-  const ghLessonsXlsx = extractXlsxMetaAndSheetsWorker(ghLessonsXlsxRes.bytes, ['Lessons', 'Vocabulary', 'Writing', 'Exercises', 'Games', 'Pronunciation']);
+  const ghLessonsXlsx = want('lessons')
+    ? extractXlsxMetaAndSheetsWorker(ghLessonsXlsxRes.bytes, ['Lessons', 'Vocabulary', 'Writing', 'Exercises', 'Games', 'Pronunciation'], metaOnly)
+    : { updatedAt: '', sheets: {}, rowCounts: {} };
   const ghSiteCfg = parseJsonSafe(ghSiteCfgRes);
   const ghUsersJson = parseJsonSafe(ghUsersJsonRes);
-  const ghUsersXlsx = extractXlsxMetaAndSheetsWorker(ghUsersXlsxRes.bytes, ['Users']);
+  const ghUsersXlsx = want('users')
+    ? extractXlsxMetaAndSheetsWorker(ghUsersXlsxRes.bytes, ['Users'], metaOnly)
+    : { updatedAt: '', sheets: {}, rowCounts: {} };
   const ghMediaIdx = parseJsonSafe(ghMediaIdxRes);
 
   const pickBestGhStamp = (jsonTs: string, xlsxTs: string): string => {
@@ -5472,7 +5509,7 @@ async function handleAdminConnectionStatus(env: Env): Promise<Response> {
   if (!env.DB) {
     return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
   }
-  const inspected = await inspectAllConnectionDomains(env);
+  const inspected = await inspectAllConnectionDomains(env, { metaOnly: true });
   const domainOrder = ['homepage', 'stories', 'reels', 'lessons', 'games', 'users', 'media'] as const;
   const pendingCount = domainOrder.filter((k) => {
     const d = inspected.domains[k];
@@ -5500,7 +5537,6 @@ async function handleAdminConnectionSync(request: Request, env: Env): Promise<Re
   if (!env.DB) {
     return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
   }
-  const inspected = await inspectAllConnectionDomains(env);
   const body = (await request.json().catch(() => ({}))) as any;
   const requestedDomain = String(body?.domain || '').trim().toLowerCase();
 
@@ -5510,6 +5546,11 @@ async function handleAdminConnectionSync(request: Request, env: Env): Promise<Re
       : requestedDomain === 'games'
       ? ['lessons']
       : ['homepage', 'stories', 'reels', 'lessons', 'users'];
+
+  const inspected = await inspectAllConnectionDomains(env, {
+    onlyDomain: targetKeys.length === 1 ? targetKeys[0] : undefined,
+    metaOnly: false
+  });
 
   const results: Record<
     string,
