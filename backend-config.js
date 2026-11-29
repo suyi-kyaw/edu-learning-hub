@@ -1032,15 +1032,21 @@
   // =========================================================
 
   var DRAFT_KEYS = {
-    lessons: 'linguapath_cms_lessons_v2',
-    stories: 'linguapath_cms_stories_v2',
-    reels: 'linguapath_cms_reels_v2'
+    lessons: 'linguapath_cms_lessons_v3',
+    stories: 'linguapath_cms_stories_v3',
+    reels: 'linguapath_cms_reels_v3'
   };
 
   var LEGACY_DRAFT_KEYS = [
     'linguapath_cms_lessons_v1',
     'linguapath_cms_stories_v1',
-    'linguapath_cms_reels_v1'
+    'linguapath_cms_reels_v1',
+    'linguapath_cms_lessons_v2',
+    'linguapath_cms_stories_v2',
+    'linguapath_cms_reels_v2',
+    'linguapath_pub_cache_lessons_v1',
+    'linguapath_pub_cache_stories_v1',
+    'linguapath_pub_cache_reels_v1'
   ];
 
   (function purgeLegacyDraftCaches() {
@@ -1282,8 +1288,8 @@
         out.answer = firstNonEmptyStr(row.answer, row.Answer, row.correctAnswer, row.correct);
       }
     }
-    if (row.order !== undefined || row.order_num !== undefined || row.Order !== undefined) {
-      var ord = Number(row.order || row.order_num || row.Order) || 1;
+    if (row.order !== undefined || row.sort_order !== undefined || row.order_num !== undefined || row.Order !== undefined) {
+      var ord = Number(row.order || row.sort_order || row.order_num || row.Order) || 1;
       out.order = ord;
       out.order_num = ord;
     }
@@ -1826,9 +1832,9 @@
   }
 
   var PUB_CACHE_KEYS = {
-    lessons: 'linguapath_pub_cache_lessons_v1',
-    stories: 'linguapath_pub_cache_stories_v1',
-    reels: 'linguapath_pub_cache_reels_v1'
+    lessons: 'linguapath_pub_cache_lessons_v2',
+    stories: 'linguapath_pub_cache_stories_v2',
+    reels: 'linguapath_pub_cache_reels_v2'
   };
   var memoryPublishedCache = {};
   var inFlightStaticLoads = {};

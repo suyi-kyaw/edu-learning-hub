@@ -285,7 +285,7 @@ function normalizePerLessonOrders<T extends Record<string, any>>(rows: T[], less
     const uniqueOrders = new Set<number>();
     let hasMissing = false;
     for (const item of list) {
-      const n = Number(item.order || item.order_num || item.Order);
+      const n = Number(item.order || item.sort_order || item.order_num || item.Order);
       if (!Number.isFinite(n) || n <= 0) {
         hasMissing = true;
       } else {
@@ -304,7 +304,7 @@ function normalizePerLessonOrders<T extends Record<string, any>>(rows: T[], less
 function normalizeExerciseRow(r: any, idx = 0) {
   if (!r || typeof r !== 'object') return r;
   const lessonId = firstNonEmptyStr(r.lessonId, r.lesson_id, r.LessonId, r['Lesson ID']);
-  const order = Number(r.order || r.order_num || r.Order) || idx + 1;
+  const order = Number(r.order || r.sort_order || r.order_num || r.Order) || idx + 1;
   const type = (firstNonEmptyStr(r.type, r.Type) || 'multiple-choice').toLowerCase();
   const groupId = firstNonEmptyStr(r.groupId, r.group_id, r.GroupId);
   const groupTitle = firstNonEmptyStr(r.groupTitle, r.group_title, r.GroupTitle);
@@ -379,16 +379,16 @@ function normalizeExerciseRow(r: any, idx = 0) {
 
 function normalizeWritingRow(w: any, idx = 0) {
   if (!w || typeof w !== 'object') return w;
-  const lessonId = String(w.lessonId || w.lesson_id || '').trim();
-  const order = Number(w.order || w.order_num) || idx + 1;
-  const character = String(w.character || '').trim();
-  const pinyin = String(w.pinyin || '').trim();
-  const meaning = String(w.meaning || '').trim();
-  const strokeCount = Number(w.strokeCount || w.stroke_count) || 6;
-  const radical = String(w.radical || '').trim();
-  const strokeAnimationUrl = String(w.strokeAnimationUrl || w.stroke_animation_url || '').trim();
-  const svgPath = String(w.svgPath || w.svg_path || '').trim();
-  const strokeOrderSteps = String(w.strokeOrderSteps || w.stroke_order_steps || '').trim();
+  const lessonId = firstNonEmptyStr(w.lessonId, w.lesson_id, w.LessonId, w['Lesson ID']);
+  const order = Number(w.order || w.sort_order || w.order_num || w.Order) || idx + 1;
+  const character = firstNonEmptyStr(w.character, w.Character);
+  const pinyin = firstNonEmptyStr(w.pinyin, w.Pinyin);
+  const meaning = firstNonEmptyStr(w.meaning, w.Meaning);
+  const strokeCount = Number(w.strokeCount || w.stroke_count || w.StrokeCount) || 6;
+  const radical = firstNonEmptyStr(w.radical, w.Radical);
+  const strokeAnimationUrl = firstNonEmptyStr(w.strokeAnimationUrl, w.stroke_animation_url);
+  const svgPath = firstNonEmptyStr(w.svgPath, w.svg_path);
+  const strokeOrderSteps = firstNonEmptyStr(w.strokeOrderSteps, w.stroke_order_steps, w.StrokeOrderSteps);
   return {
     ...w,
     lessonId,
@@ -411,12 +411,12 @@ function normalizeWritingRow(w: any, idx = 0) {
 
 function normalizeVocabularyRow(v: any, idx = 0) {
   if (!v || typeof v !== 'object') return v;
-  const lessonId = String(v.lessonId || v.lesson_id || '').trim();
-  const order = Number(v.order || v.order_num) || idx + 1;
-  const character = String(v.character || v.word || v.chinese || '').trim();
-  const pinyin = String(v.pinyin || '').trim();
-  const meaning = String(v.meaning || v.english || '').trim();
-  const audio = String(v.audio || v.audio_url || v.audioUrl || '').trim();
+  const lessonId = firstNonEmptyStr(v.lessonId, v.lesson_id, v.LessonId, v['Lesson ID']);
+  const order = Number(v.order || v.sort_order || v.order_num || v.Order) || idx + 1;
+  const character = firstNonEmptyStr(v.character, v.Character, v.word, v.chinese);
+  const pinyin = firstNonEmptyStr(v.pinyin, v.Pinyin);
+  const meaning = firstNonEmptyStr(v.meaning, v.Meaning, v.english);
+  const audio = firstNonEmptyStr(v.audio, v.Audio, v.audio_url, v.audioUrl);
   return {
     ...v,
     lessonId,
@@ -433,12 +433,12 @@ function normalizeVocabularyRow(v: any, idx = 0) {
 
 function normalizePronunciationRow(p: any, idx = 0) {
   if (!p || typeof p !== 'object') return p;
-  const lessonId = String(p.lessonId || p.lesson_id || '').trim();
-  const order = Number(p.order || p.order_num) || idx + 1;
-  const chinese = String(p.chinese || p.text || '').trim();
-  const pinyin = String(p.pinyin || '').trim();
-  const meaning = String(p.meaning || '').trim();
-  const focus = String(p.focus || '').trim();
+  const lessonId = firstNonEmptyStr(p.lessonId, p.lesson_id, p.LessonId, p['Lesson ID']);
+  const order = Number(p.order || p.sort_order || p.order_num || p.Order) || idx + 1;
+  const chinese = firstNonEmptyStr(p.chinese, p.Chinese, p.text);
+  const pinyin = firstNonEmptyStr(p.pinyin, p.Pinyin);
+  const meaning = firstNonEmptyStr(p.meaning, p.Meaning);
+  const focus = firstNonEmptyStr(p.focus, p.Focus);
   return {
     ...p,
     lessonId,
@@ -448,6 +448,46 @@ function normalizePronunciationRow(p: any, idx = 0) {
     pinyin,
     meaning,
     focus
+  };
+}
+
+function normalizeGameRow(g: any, idx = 0) {
+  if (!g || typeof g !== 'object') return g;
+  const id = firstNonEmptyStr(g.id, g.gameId, g.game_id) || `game-${idx + 1}`;
+  const order = Number(g.order || g.sort_order || g.order_num || g.Order) || idx + 1;
+  return {
+    ...g,
+    id,
+    order,
+    title: firstNonEmptyStr(g.title, g.Title, id),
+    category: firstNonEmptyStr(g.category, g.Category),
+    badge: firstNonEmptyStr(g.badge, g.Badge),
+    description: firstNonEmptyStr(g.description, g.Description),
+    embed_code: firstNonEmptyStr(g.embed_code, g.embedCode),
+    embed_url: firstNonEmptyStr(g.embed_url, g.embedUrl),
+    width: Number(g.width) || 800,
+    height: Number(g.height) || 600,
+    active: g.active !== undefined && g.active !== null && String(g.active).trim() !== '' ? g.active : 'true'
+  };
+}
+
+function normalizeStorySceneRow(s: any, idx = 0) {
+  if (!s || typeof s !== 'object') return s;
+  const lessonId = firstNonEmptyStr(s.lessonId, s.lesson_id, s.LessonId, s['Lesson ID']);
+  const order = Number(s.order || s.sort_order || s.order_num || s.Order) || idx + 1;
+  const rawImg = firstNonEmptyStr(s.image, s.imageUrl, s.image_url);
+  const image = rawImg ? canonicalizeD1MediaPath(rawImg, lessonId) : '';
+  const audio = firstNonEmptyStr(s.audio, s.audioUrl, s.audio_url);
+  return {
+    ...s,
+    lessonId,
+    lesson_id: lessonId,
+    order,
+    chinese: firstNonEmptyStr(s.chinese, s.Chinese),
+    pinyin: firstNonEmptyStr(s.pinyin, s.Pinyin),
+    english: firstNonEmptyStr(s.english, s.English, s.meaning),
+    image,
+    audio
   };
 }
 
@@ -2465,7 +2505,7 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).bind(
           bindStr(w.lessonId || w.lesson_id, 'hsk2-01'),
-          bindNum(w.order || w.order_num, i + 1),
+          bindNum(w.order || w.sort_order || w.order_num, i + 1),
           bindStr(w.character),
           bindStr(w.pinyin),
           bindStr(w.meaning),
@@ -2490,7 +2530,7 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
           VALUES (?, ?, ?, ?, ?, ?)
         `).bind(
           bindStr(v.lessonId || v.lesson_id, 'hsk2-01'),
-          bindNum(v.order || v.order_num, i + 1),
+          bindNum(v.order || v.sort_order || v.order_num, i + 1),
           bindStr(v.character),
           bindStr(v.pinyin),
           bindStr(v.meaning),
@@ -2518,7 +2558,7 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
             width=excluded.width, height=excluded.height, active=excluded.active
         `).bind(
           gid,
-          bindNum(g.order || g.order_num, i + 1),
+          bindNum(g.order || g.sort_order || g.order_num, i + 1),
           bindStr(g.title, gid),
           bindStr(g.category),
           bindStr(g.badge),
@@ -2585,13 +2625,22 @@ function assertSafeD1WorkbookSheets(sheets: Record<string, any[]>): void {
 
 function normalizeStoryLessonRow(l: any) {
   if (!l || typeof l !== 'object') return l;
-  const id = String(l.id || l.lessonId || l.lesson_id || '').trim();
-  const rawVideo = String(l.video || l.videoUrl || l.video_url || l.Video || l.VideoUrl || l.video_path || l.videoPath || l.VideoPath || '').trim();
-  const rawPoster = String(l.poster || l.posterUrl || l.poster_url || l.Poster || l.PosterUrl || l.thumbnail_path || l.thumbnailPath || '').trim();
+  const id = firstNonEmptyStr(l.id, l.lessonId, l.lesson_id);
+  const chineseTitle = firstNonEmptyStr(l.chineseTitle, l.chinese_title, l.chinese);
+  const rawVideo = firstNonEmptyStr(l.video, l.videoUrl, l.video_url, l.Video, l.VideoUrl, l.video_path, l.videoPath, l.VideoPath);
+  const rawPoster = firstNonEmptyStr(l.poster, l.posterUrl, l.poster_url, l.Poster, l.PosterUrl, l.thumbnail_path, l.thumbnailPath);
   const video = canonicalizeD1MediaPath(rawVideo, id);
   const poster = canonicalizeD1MediaPath(rawPoster, id);
   return {
     ...l,
+    id,
+    title: firstNonEmptyStr(l.title, l.Title, id),
+    chineseTitle,
+    chinese_title: chineseTitle,
+    pinyin: firstNonEmptyStr(l.pinyin, l.Pinyin),
+    meaning: firstNonEmptyStr(l.meaning, l.Meaning),
+    level: firstNonEmptyStr(l.level, l.Level),
+    description: firstNonEmptyStr(l.description, l.Description),
     video,
     videoUrl: video,
     video_url: video,
@@ -3000,11 +3049,11 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
     }
 
     const Lessons = rawLessons.map(normalizeLessonRow);
-    const Exercises = rawExercises.map(normalizeExerciseRow);
-    const Writing = rawWriting.map(normalizeWritingRow);
-    const Vocabulary = rawVocab.map(normalizeVocabularyRow);
-    const Games = rawGames;
-    const Pronunciation = rawPron.map(normalizePronunciationRow);
+    const Exercises = normalizePerLessonOrders(rawExercises.map(normalizeExerciseRow));
+    const Writing = normalizePerLessonOrders(rawWriting.map(normalizeWritingRow));
+    const Vocabulary = normalizePerLessonOrders(rawVocab.map(normalizeVocabularyRow));
+    const Games = rawGames.map(normalizeGameRow);
+    const Pronunciation = normalizePerLessonOrders(rawPron.map(normalizePronunciationRow));
 
     return json({
       success: true,
@@ -3071,10 +3120,9 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
     }
 
     const normalizedStoryLessons = rawLessons.map(normalizeStoryLessonRow);
-    const normalizedStoryScenes = rawStory.map((s: any) => ({
-      ...s,
-      image: s && s.image ? canonicalizeD1MediaPath(s.image, s.lessonId || s.lesson_id) : s?.image || ''
-    }));
+    const normalizedStoryScenes = normalizePerLessonOrders(rawStory.map(normalizeStorySceneRow));
+    const normalizedStoryVocab = normalizePerLessonOrders(rawVocab.map(normalizeVocabularyRow));
+    const normalizedStoryExercises = normalizePerLessonOrders(rawExercises.map(normalizeExerciseRow));
 
     return json({
       success: true,
@@ -3086,14 +3134,14 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
       counts: {
         lessons: normalizedStoryLessons.length,
         story: normalizedStoryScenes.length,
-        vocabulary: rawVocab.length,
-        exercises: rawExercises.length
+        vocabulary: normalizedStoryVocab.length,
+        exercises: normalizedStoryExercises.length
       },
       sheets: {
         Lessons: normalizedStoryLessons,
         Story: normalizedStoryScenes,
-        Vocabulary: rawVocab,
-        Exercises: rawExercises.map(normalizeExerciseRow)
+        Vocabulary: normalizedStoryVocab,
+        Exercises: normalizedStoryExercises
       }
     });
   }
@@ -3277,13 +3325,42 @@ async function buildDomainWorkbookXlsxWorker(
   const stamp = updatedAtIso || new Date().toISOString();
 
   for (const sheetSpec of spec.sheets) {
-    const rawRows = await allStrict<any>(env.DB, `SELECT * FROM ${sheetSpec.table} ${sheetSpec.orderBy}`);
-    const preparedRows =
-      sheetSpec.name === 'Exercises'
-        ? normalizePerLessonOrders(rawRows.map((row, idx) => normalizeExerciseRow(row, idx)))
-        : sheetSpec.headers.includes('order') && sheetSpec.headers.includes('lessonId')
-        ? normalizePerLessonOrders(rawRows.map((row) => ({ ...row })))
-        : rawRows;
+    // Always query by rowid ASC to remain resilient across legacy snake_case and camelCase D1 tables,
+    // then normalize every sheet row so Excel and JSON mirrors never blank out camelCase columns.
+    const rawRows = await allStrict<any>(env.DB, `SELECT * FROM ${sheetSpec.table} ORDER BY rowid ASC`);
+    let preparedRows: Record<string, any>[];
+    if (domain === 'lessons' && sheetSpec.name === 'Lessons') {
+      preparedRows = rawRows.map((row) => normalizeLessonRow(row));
+    } else if (domain === 'stories' && sheetSpec.name === 'Lessons') {
+      preparedRows = rawRows.map((row) => normalizeStoryLessonRow(row));
+    } else if (sheetSpec.name === 'Exercises') {
+      preparedRows = normalizePerLessonOrders(rawRows.map((row, idx) => normalizeExerciseRow(row, idx)));
+    } else if (sheetSpec.name === 'Writing') {
+      preparedRows = normalizePerLessonOrders(rawRows.map((row, idx) => normalizeWritingRow(row, idx)));
+    } else if (sheetSpec.name === 'Vocabulary') {
+      preparedRows = normalizePerLessonOrders(rawRows.map((row, idx) => normalizeVocabularyRow(row, idx)));
+    } else if (sheetSpec.name === 'Pronunciation') {
+      preparedRows = normalizePerLessonOrders(rawRows.map((row, idx) => normalizePronunciationRow(row, idx)));
+    } else if (sheetSpec.name === 'Games') {
+      preparedRows = rawRows.map((row, idx) => normalizeGameRow(row, idx));
+    } else if (sheetSpec.name === 'Story') {
+      preparedRows = normalizePerLessonOrders(rawRows.map((row, idx) => normalizeStorySceneRow(row, idx)));
+    } else if (sheetSpec.headers.includes('order') && sheetSpec.headers.includes('lessonId')) {
+      preparedRows = normalizePerLessonOrders(rawRows.map((row) => ({ ...row })));
+    } else {
+      preparedRows = rawRows;
+    }
+
+    if (sheetSpec.headers.includes('lessonId') && sheetSpec.headers.includes('order')) {
+      preparedRows.sort((a, b) => {
+        const la = String(a?.lessonId || '').localeCompare(String(b?.lessonId || ''));
+        if (la !== 0) return la;
+        return (Number(a?.order) || 0) - (Number(b?.order) || 0);
+      });
+    } else if (sheetSpec.headers.includes('order')) {
+      preparedRows.sort((a, b) => (Number(a?.order) || 0) - (Number(b?.order) || 0));
+    }
+
     const cleanRows = preparedRows.map((row) => {
       const out: Record<string, unknown> = {};
       for (const h of sheetSpec.headers) {
@@ -8008,6 +8085,20 @@ export default {
       }
     }
 
-    return env.ASSETS.fetch(request);
+    const assetRes = await env.ASSETS.fetch(request);
+    if (
+      /\.(html|js|css|json|xlsx)$/i.test(url.pathname) ||
+      url.pathname === '/' ||
+      /^\/(lessons|story|reels|games|admin)$/.test(url.pathname)
+    ) {
+      const headers = new Headers(assetRes.headers);
+      headers.set('Cache-Control', 'no-cache');
+      return new Response(assetRes.body, {
+        status: assetRes.status,
+        statusText: assetRes.statusText,
+        headers
+      });
+    }
+    return assetRes;
   },
 };

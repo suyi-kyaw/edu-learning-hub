@@ -94,7 +94,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   window.addEventListener("storage", (e) => {
-    if (e.key === "linguapath_local_lesson_pricing" || e.key === "linguapath_cms_lessons_v2" || e.key === "linguapath_cms_reels_v2") {
+    if (e.key === "linguapath_local_lesson_pricing" || e.key === "linguapath_cms_lessons_v3" || e.key === "linguapath_cms_reels_v3") {
       loadWorkbook();
       if (typeof renderLearningHub === "function") renderLearningHub();
     }
@@ -2816,7 +2816,7 @@ function setupReelsInteractions() {
 
 let cachedHomeReels = (typeof window !== "undefined" && window.__INITIAL_REELS_CACHE__) || (() => {
   try {
-    const raw = localStorage.getItem("linguapath_cms_reels_v2");
+    const raw = localStorage.getItem("linguapath_cms_reels_v3");
     if (raw) {
       const p = JSON.parse(raw);
       if (p?.sheets?.Videos) return p.sheets.Videos;
@@ -2827,7 +2827,7 @@ let cachedHomeReels = (typeof window !== "undefined" && window.__INITIAL_REELS_C
 
 let cachedHomeStories = (typeof window !== "undefined" && window.__INITIAL_STORIES_CACHE__) || (() => {
   try {
-    const raw = localStorage.getItem("linguapath_cms_stories_v2");
+    const raw = localStorage.getItem("linguapath_cms_stories_v3");
     if (raw) {
       const p = JSON.parse(raw);
       if (p?.sheets?.Lessons) return p.sheets.Lessons;
@@ -2838,7 +2838,7 @@ let cachedHomeStories = (typeof window !== "undefined" && window.__INITIAL_STORI
 
 let cachedHomeGames = (typeof window !== "undefined" && window.__INITIAL_GAMES_CACHE__) || (() => {
   try {
-    const raw = localStorage.getItem("linguapath_cms_lessons_v2");
+    const raw = localStorage.getItem("linguapath_cms_lessons_v3");
     if (raw) {
       const p = JSON.parse(raw);
       if (p?.sheets?.Games) return p.sheets.Games;

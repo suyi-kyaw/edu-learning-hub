@@ -63,244 +63,7 @@
   let lastY = 0;
   let showGhostChar = true;
 
-  // --- Embedded Offline Fallbacks (HSK 2 starter only) ---
-  const FALLBACK_LESSONS = [
-    {
-      id: "hsk2-01",
-      course: "HSK 2",
-      category: "HSK 2",
-      categoryKey: "hsk2",
-      categoryNum: "Course 1",
-      title: "She treated us to Peking Duck",
-      chineseTitle: "她请我们吃了北京烤鸭",
-      pinyin: "Tā qǐng wǒmen chī le Běijīng kǎoyā",
-      meaning: "Treating friends to Peking Duck, expressing thanks, and HSK 2 dining conversations",
-      level: "HSK 2",
-      description: "Learn how to use 请 (qǐng) for treating guests, past-action 了 (le), dining expressions, and Mandarin conversation around Peking Duck.",
-      videoUrl: "assets/video/lesson-01.mp4",
-      posterUrl: "assets/images/exercises/roast-duck.svg",
-      keywords: "HSK 2, Peking Duck, Dining, Past Tense 了, Conversation",
-      accessType: "paid",
-      price: 75000
-    }
-  ];
-
-  const FALLBACK_EXERCISES = [
-    {
-      lessonId: "hsk2-01",
-      order: 1,
-      type: "listening",
-      question: "Listen to the sentence and choose the matching picture.",
-      audioText: "她请我们吃了北京烤鸭。",
-      optionA: "北京烤鸭 (Peking Duck)",
-      optionB: "牛肉面 (Beef noodles)",
-      optionC: "冰茶 (Iced tea)",
-      optionAImage: "assets/images/exercises/roast-duck.svg",
-      optionBImage: "assets/images/exercises/noodles-bowl.svg",
-      optionCImage: "assets/images/exercises/iced-tea-cup.svg",
-      answer: "A",
-      explanation: "她请我们吃了北京烤鸭 (Tā qǐng wǒmen chī le Běijīng kǎoyā) means 'She treated us to Peking Duck' (Picture A)."
-    },
-    {
-      lessonId: "hsk2-01",
-      order: 2,
-      type: "listening",
-      question: "Listen to the audio. What main dish did she treat us to last night?",
-      audioText: "昨天晚上她请我们去餐厅吃晚饭，点了一只北京烤鸭。",
-      optionA: "北京烤鸭 (Peking Duck)",
-      optionB: "牛肉面 (Beef noodles)",
-      optionC: "菜单 (Menu)",
-      optionD: "冰茶 (Iced tea)",
-      answer: "A",
-      explanation: "The speaker says 点了一只北京烤鸭 ('ordered a Peking Duck'), so A is correct."
-    },
-    {
-      lessonId: "hsk2-01",
-      order: 3,
-      type: "listening",
-      question: "Listen to the customer ordering. What drinks did they order with the Peking Duck?",
-      audioText: "服务员，请给我们一份北京烤鸭，再来两杯冰茶。",
-      optionA: "Two cups of hot coffee",
-      optionB: "Two glasses of iced tea",
-      optionC: "One bowl of beef noodles",
-      optionD: "Three bottles of water",
-      answer: "B",
-      explanation: "两杯冰茶 (liǎng bēi bīngchá) means 'two glasses of iced tea'."
-    },
-    {
-      lessonId: "hsk2-01",
-      order: 4,
-      type: "listening",
-      question: "Listen and choose what she did after eating Peking Duck.",
-      audioText: "吃完北京烤鸭以后，她走去服务台买单了。",
-      optionA: "She ordered another roast duck",
-      optionB: "She asked the waiter for the menu",
-      optionC: "She went to the counter to pay the bill",
-      optionD: "She went home by taxi",
-      answer: "C",
-      explanation: "走去服务台买单了 (zǒu qù fúwùtái mǎidān le) means 'walked to the service counter to pay the bill'."
-    },
-    {
-      lessonId: "hsk2-01",
-      order: 5,
-      type: "multiple-choice",
-      question: "What does '她请我们吃了北京烤鸭' (Tā qǐng wǒmen chī le Běijīng kǎoyā) mean?",
-      optionA: "She treated us to Peking Duck",
-      optionB: "We invited her to cook noodles",
-      optionC: "She ordered two cups of green tea",
-      optionD: "We walked to a Beijing supermarket",
-      answer: "She treated us to Peking Duck",
-      explanation: "请 (qǐng) means to treat or invite, 吃了 (chī le) means ate, and 北京烤鸭 (Běijīng kǎoyā) is Peking Duck."
-    },
-    {
-      lessonId: "hsk2-01",
-      order: 6,
-      type: "multiple-choice",
-      question: "In the sentence '她请我们吃了北京烤鸭', what does the character 请 (qǐng) express?",
-      optionA: "To treat / pay for a meal for others",
-      optionB: "To ask for directions to the station",
-      optionC: "To arrive late for dinner",
-      optionD: "To return home by taxi",
-      answer: "To treat / pay for a meal for others",
-      explanation: "请 + someone + verb (e.g. 请我们吃饭) means to treat someone to food or drink."
-    },
-    {
-      lessonId: "hsk2-01",
-      order: 7,
-      type: "image-choice",
-      audioUrl: "assets/audio/tian-haochi.mp3",
-      question: "昨天晚上她请我们吃了香喷喷的北京烤鸭。(Last night she treated us to delicious Peking Duck.) Choose the matching picture.",
-      optionA: "北京烤鸭 (Peking Duck)",
-      optionB: "冰茶 (Iced tea)",
-      optionC: "菜单 (Menu)",
-      optionAImage: "assets/images/exercises/roast-duck.svg",
-      optionBImage: "assets/images/exercises/iced-tea-cup.svg",
-      optionCImage: "assets/images/exercises/menu-book.svg",
-      answer: "A",
-      explanation: "北京烤鸭 (Běijīng kǎoyā) matches the roasted Peking Duck platter in picture A."
-    },
-    {
-      lessonId: "hsk2-01",
-      order: 8,
-      type: "shared-image-match",
-      groupId: "hsk2-duck-pic",
-      groupTitle: "Part II: Match Picture A, B, C, or D to each HSK 2 dining sentence.",
-      pinyin: "Běijīng kǎoyā yòu xiāng yòu cuì, wǒmen dōu hěn xǐhuan chī.",
-      question: "北京烤鸭又香又脆，大家都非常喜欢吃。",
-      optionA: "北京烤鸭 (Peking Duck)",
-      optionB: "牛肉面 (Noodles)",
-      optionC: "菜单 (Menu)",
-      optionD: "买单 (Bill)",
-      optionAImage: "assets/images/exercises/roast-duck.svg",
-      optionBImage: "assets/images/exercises/noodles-bowl.svg",
-      optionCImage: "assets/images/exercises/menu-book.svg",
-      optionDImage: "assets/images/exercises/bill-receipt.svg",
-      answer: "A",
-      explanation: "北京烤鸭 (Běijīng kǎoyā) refers to roasted Peking Duck (A)."
-    },
-    {
-      lessonId: "hsk2-01",
-      order: 9,
-      type: "shared-image-match",
-      groupId: "hsk2-duck-pic",
-      groupTitle: "Part II: Match Picture A, B, C, or D to each HSK 2 dining sentence.",
-      pinyin: "Chī wán kǎoyā yǐhòu, tā qù mǎidān le.",
-      question: "吃完烤鸭以后，她走去服务台买单了。",
-      optionA: "北京烤鸭 (Peking Duck)",
-      optionB: "牛肉面 (Noodles)",
-      optionC: "菜单 (Menu)",
-      optionD: "买单 (Bill)",
-      optionAImage: "assets/images/exercises/roast-duck.svg",
-      optionBImage: "assets/images/exercises/noodles-bowl.svg",
-      optionCImage: "assets/images/exercises/menu-book.svg",
-      optionDImage: "assets/images/exercises/bill-receipt.svg",
-      answer: "D",
-      explanation: "买单 (mǎidān) means to pay the check/bill (D)."
-    },
-    {
-      lessonId: "hsk2-01",
-      order: 10,
-      type: "shared-text-match",
-      groupId: "hsk2-duck-bank",
-      groupTitle: "Sentence & Word Bank: Pick the best word (A–E) for each blank.",
-      pinyin: "Jīntiān shì tā de shēngrì, tā (   ) wǒmen chī wǎnfàn.",
-      question: "今天是她的生日，她 (   ) 我们去餐厅吃晚饭。",
-      optionA: "请 (qǐng)",
-      optionB: "吃 (chī)",
-      optionC: "烤鸭 (kǎoyā)",
-      optionD: "了 (le)",
-      optionE: "买单 (mǎidān)",
-      answer: "A",
-      explanation: "她请我们去餐厅吃晚饭 means \"She treated us to dinner at a restaurant.\""
-    },
-    {
-      lessonId: "hsk2-01",
-      order: 11,
-      type: "shared-text-match",
-      groupId: "hsk2-duck-bank",
-      groupTitle: "Sentence & Word Bank: Pick the best word (A–E) for each blank.",
-      pinyin: "Zhuō shàng de Běijīng (   ) zhēn hǎochī!",
-      question: "桌上的北京 (   ) 又香又好吃！",
-      optionA: "请 (qǐng)",
-      optionB: "吃 (chī)",
-      optionC: "烤鸭 (kǎoyā)",
-      optionD: "了 (le)",
-      optionE: "买单 (mǎidān)",
-      answer: "C",
-      explanation: "北京烤鸭 (Běijīng kǎoyā) means Peking Duck (C)."
-    },
-    {
-      lessonId: "hsk2-01",
-      order: 12,
-      type: "fill-blank",
-      pinyin: "qǐng",
-      question: "昨天晚上她 (   ) 我们吃了北京烤鸭。",
-      answer: "请",
-      explanation: "请 (qǐng) means to treat or invite someone to eat."
-    },
-    {
-      lessonId: "hsk2-01",
-      order: 13,
-      type: "fill-blank",
-      pinyin: "chī",
-      question: "周末我们一起去北京餐厅 (   ) 烤鸭。",
-      answer: "吃",
-      explanation: "吃 (chī) means to eat."
-    }
-  ];
-
-  const FALLBACK_WRITING = [
-    {
-      lessonId: "hsk2-01",
-      order: 1,
-      character: "请",
-      pinyin: "qǐng",
-      meaning: "to invite / treat / please",
-      strokeCount: 10,
-      radical: "讠 (Speech)",
-      strokeOrderSteps: "1. Dot (丶), 2. Horizontal-vertical-turn (㇊), 3. Horizontal (一), 4. Horizontal (一), 5. Vertical (丨), 6. Horizontal (一), 7. Vertical (丨), 8. Horizontal-turn-hook (𠃌), 9. Horizontal (一), 10. Horizontal (一)"
-    },
-    {
-      lessonId: "hsk2-01",
-      order: 2,
-      character: "鸭",
-      pinyin: "yā",
-      meaning: "duck",
-      strokeCount: 10,
-      radical: "鸟 (Bird)",
-      strokeOrderSteps: "1. Vertical (丨), 2. Horizontal-turn (𠃍), 3. Horizontal (一), 4. Horizontal (一), 5. Vertical (丨), 6. Slant (丿), 7. Horizontal-turn-hook (㇆), 8. Dot (丶), 9. Vertical-turn-hook (㇉), 10. Horizontal (一)"
-    },
-    {
-      lessonId: "hsk2-01",
-      order: 3,
-      character: "吃",
-      pinyin: "chī",
-      meaning: "to eat",
-      strokeCount: 6,
-      radical: "口 (Mouth)",
-      strokeOrderSteps: "1. Vertical (丨), 2. Horizontal-turn (𠃍), 3. Horizontal (一), 4. Top slant (丿), 5. Horizontal (一), 6. Curved hook (乙)"
-    }
-  ];
+  // Strictly render only saved curriculum data from Cloudflare D1 / Excel / JSON (zero hardcoded fallback banks)
 
   // --- Guaranteed Core Courses (plus any dynamic Admin courses with lessons) ---
   const BASE_COURSES = ['HSK 2'];
@@ -413,7 +176,7 @@
   function normalizeExerciseRow(r, idx) {
     if (!r || typeof r !== 'object') return r;
     const lessonId = String(r.lessonId || r.lesson_id || r.LessonId || r['Lesson ID'] || '').trim();
-    const order = Number(r.order || r.Order || r.order_num) || idx + 1;
+    const order = Number(r.order || r.Order || r.sort_order || r.order_num) || idx + 1;
     const type = String(r.type || r.Type || 'multiple-choice').trim().toLowerCase() || 'multiple-choice';
     const groupId = String(r.groupId || r.group_id || r.GroupId || '').trim();
     const groupTitle = String(r.groupTitle || r.group_title || r.GroupTitle || '').trim();
@@ -432,18 +195,26 @@
         r['Listening Sentence'] ||
         ''
     ).trim();
-    const optionA = String(r.optionA ?? r.option_a ?? r.OptionA ?? '').trim();
-    const optionB = String(r.optionB ?? r.option_b ?? r.OptionB ?? '').trim();
-    const optionC = String(r.optionC ?? r.option_c ?? r.OptionC ?? '').trim();
-    const optionD = String(r.optionD ?? r.option_d ?? r.OptionD ?? '').trim();
-    const optionE = String(r.optionE ?? r.option_e ?? r.OptionE ?? '').trim();
-    const optionAImage = String(r.optionAImage || r.option_a_image || r.OptionAImage || '').trim();
-    const optionBImage = String(r.optionBImage || r.option_b_image || r.OptionBImage || '').trim();
-    const optionCImage = String(r.optionCImage || r.option_c_image || r.OptionCImage || '').trim();
-    const optionDImage = String(r.optionDImage || r.option_d_image || r.OptionDImage || '').trim();
-    const optionEImage = String(r.optionEImage || r.option_e_image || r.OptionEImage || '').trim();
-    const answer = String(r.answer || r.Answer || r.correct || r.correctAnswer || '').trim();
-    const explanation = String(r.explanation || r.Explanation || '').trim();
+    const pickNonEmpty = (...vals) => {
+      for (const v of vals) {
+        if (v === undefined || v === null) continue;
+        const s = String(v).trim();
+        if (s !== '') return s;
+      }
+      return '';
+    };
+    const optionA = pickNonEmpty(r.optionA, r.option_a, r.OptionA, r['Option A']);
+    const optionB = pickNonEmpty(r.optionB, r.option_b, r.OptionB, r['Option B']);
+    const optionC = pickNonEmpty(r.optionC, r.option_c, r.OptionC, r['Option C']);
+    const optionD = pickNonEmpty(r.optionD, r.option_d, r.OptionD, r['Option D']);
+    const optionE = pickNonEmpty(r.optionE, r.option_e, r.OptionE, r['Option E']);
+    const optionAImage = pickNonEmpty(r.optionAImage, r.option_a_image, r.OptionAImage, r['Option A Image']);
+    const optionBImage = pickNonEmpty(r.optionBImage, r.option_b_image, r.OptionBImage, r['Option B Image']);
+    const optionCImage = pickNonEmpty(r.optionCImage, r.option_c_image, r.OptionCImage, r['Option C Image']);
+    const optionDImage = pickNonEmpty(r.optionDImage, r.option_d_image, r.OptionDImage, r['Option D Image']);
+    const optionEImage = pickNonEmpty(r.optionEImage, r.option_e_image, r.OptionEImage, r['Option E Image']);
+    const answer = pickNonEmpty(r.answer, r.Answer, r.correct, r.correctAnswer);
+    const explanation = pickNonEmpty(r.explanation, r.Explanation);
     return {
       ...r,
       lessonId,
@@ -490,7 +261,7 @@
   function normalizeWritingRow(w, idx) {
     if (!w || typeof w !== 'object') return w;
     const lessonId = String(w.lessonId || w.lesson_id || w.LessonId || w['Lesson ID'] || '').trim();
-    const order = Number(w.order || w.Order || w.order_num) || idx + 1;
+    const order = Number(w.order || w.Order || w.sort_order || w.order_num) || idx + 1;
     const character = String(w.character || w.Character || '').trim();
     const pinyin = String(w.pinyin || w.Pinyin || '').trim();
     const meaning = String(w.meaning || w.Meaning || '').trim();
@@ -522,7 +293,7 @@
   function normalizeVocabularyRow(v, idx) {
     if (!v || typeof v !== 'object') return v;
     const lessonId = String(v.lessonId || v.lesson_id || v.LessonId || v['Lesson ID'] || '').trim();
-    const order = Number(v.order || v.Order || v.order_num) || idx + 1;
+    const order = Number(v.order || v.Order || v.sort_order || v.order_num) || idx + 1;
     const character = String(v.character || v.Character || v.word || v.chinese || '').trim();
     const pinyin = String(v.pinyin || v.Pinyin || '').trim();
     const meaning = String(v.meaning || v.Meaning || v.english || '').trim();
@@ -544,7 +315,7 @@
   function normalizePronunciationRow(p, idx) {
     if (!p || typeof p !== 'object') return p;
     const lessonId = String(p.lessonId || p.lesson_id || p.LessonId || p['Lesson ID'] || '').trim();
-    const order = Number(p.order || p.Order || p.order_num) || idx + 1;
+    const order = Number(p.order || p.Order || p.sort_order || p.order_num) || idx + 1;
     const chinese = String(p.chinese || p.Chinese || p.text || '').trim();
     const pinyin = String(p.pinyin || p.Pinyin || '').trim();
     const meaning = String(p.meaning || p.Meaning || '').trim();
@@ -883,11 +654,13 @@
       }
     }
 
-    // Final Fallback: In-memory arrays ONLY when all data sources failed to load
+    // Strictly never inject synthetic fallback lessons/exercises/writing if all sources fail
     if (!loaded) {
-      allLessons = FALLBACK_LESSONS;
-      allExercises = FALLBACK_EXERCISES;
-      allWriting = FALLBACK_WRITING;
+      allLessons = [];
+      allExercises = [];
+      allWriting = [];
+      allVocabulary = [];
+      allPronunciation = [];
     }
 
     // Normalize all rows to support camelCase, snake_case, and clean IDs
@@ -4574,312 +4347,7 @@
   // --- SECTION 4: PRONUNCIATION CHECK (Web Speech API) ---
   // =========================================================
 
-  const PRONUNCIATION_PRACTICE_BANK = {
-    "hsk1-01": [
-      {
-        chinese: "早上好！今天天气真不错。",
-        pinyin: "Zǎoshang hǎo! Jīntiān tiānqì zhēn búcuò.",
-        meaning: "Good morning! The weather is really nice today.",
-        focus: "HSK 1 Morning greetings"
-      },
-      {
-        chinese: "您好，请问老师在吗？",
-        pinyin: "Nín hǎo, qǐngwèn lǎoshī zài ma?",
-        meaning: "Hello, excuse me, is the teacher here?",
-        focus: "Polite address (您好 / 请问)"
-      },
-      {
-        chinese: "非常感谢您的帮助，不客气！",
-        pinyin: "Fēicháng gǎnxiè nín de bāngzhù, bú kèqi!",
-        meaning: "Thank you very much for your help — you're welcome!",
-        focus: "Gratitude & polite response"
-      },
-      {
-        chinese: "明天见，再见！",
-        pinyin: "Míngtiān jiàn, zàijiàn!",
-        meaning: "See you tomorrow, goodbye!",
-        focus: "Farewell expressions"
-      }
-    ],
-    "hsk2-01": [
-      {
-        chinese: "她请我们吃了北京烤鸭。",
-        pinyin: "Tā qǐng wǒmen chī le Běijīng kǎoyā.",
-        meaning: "She treated us to Peking Duck.",
-        focus: "HSK 2 Treating guests (请...吃...)"
-      },
-      {
-        chinese: "服务员，请给我们一碗米饭和一盘烤鸭。",
-        pinyin: "Fúwùyuán, qǐng gěi wǒmen yì wǎn mǐfàn hé yì pán kǎoyā.",
-        meaning: "Waiter, please bring us a bowl of rice and a plate of roast duck.",
-        focus: "HSK 2 Dining & measure words"
-      },
-      {
-        chinese: "这家老店的北京烤鸭又香又脆，真好吃！",
-        pinyin: "Zhè jiā lǎodiàn de Běijīng kǎoyā yòu xiāng yòu cuì, zhēn hǎochī!",
-        meaning: "The Peking Duck at this traditional restaurant is fragrant and crispy, really delicious!",
-        focus: "Food adjectives (又...又...)"
-      },
-      {
-        chinese: "谢谢你的招待，下次我请大家吃烤鸭吧！",
-        pinyin: "Xièxie nǐ de zhāodài, xià cì wǒ qǐng dàjiā chī kǎoyā ba!",
-        meaning: "Thank you for the treat — next time I'll treat everyone to roast duck!",
-        focus: "Gratitude & reciprocating hospitality"
-      }
-    ],
-    "adult-basics-01": [
-      {
-        chinese: "早上好！今天天气真好。",
-        pinyin: "Zǎoshang hǎo! Jīntiān tiānqì zhēn hǎo.",
-        meaning: "Good morning! The weather is really nice today.",
-        focus: "Morning greetings & daily pleasantries"
-      },
-      {
-        chinese: "您好，请问洗手间在哪里？",
-        pinyin: "Nín hǎo, qǐngwèn xǐshǒujiān zài nǎlǐ?",
-        meaning: "Hello, excuse me, where is the restroom?",
-        focus: "Polite inquiries (您好 / 请问)"
-      },
-      {
-        chinese: "非常感谢您的热心帮助。",
-        pinyin: "Fēicháng gǎnxiè nín de rèxīn bāngzhù.",
-        meaning: "Thank you very much for your kind help.",
-        focus: "Gratitude & formal etiquette"
-      },
-      {
-        chinese: "不客气，明天见！",
-        pinyin: "Bú kèqi, míngtiān jiàn!",
-        meaning: "You're welcome, see you tomorrow!",
-        focus: "Closing pleasantries"
-      }
-    ],
-    "adult-basics-02": [
-      {
-        chinese: "你好，我叫大卫，很高兴认识你。",
-        pinyin: "Nǐ hǎo, wǒ jiào Dàwèi, hěn gāoxìng rènshí nǐ.",
-        meaning: "Hello, my name is David, nice to meet you.",
-        focus: "Self-introduction & greetings"
-      },
-      {
-        chinese: "我是美国人，目前在北京工作。",
-        pinyin: "Wǒ shì Měiguó rén, mùqián zài Běijīng gōngzuò.",
-        meaning: "I am American, currently working in Beijing.",
-        focus: "Nationality & location"
-      },
-      {
-        chinese: "我的手机号码是一三八零零一二。",
-        pinyin: "Wǒ de shǒujī hàomǎ shì yīsānbā línglíng yī'èr.",
-        meaning: "My cell phone number is 138-0012.",
-        focus: "Digits & phone number rhythm"
-      },
-      {
-        chinese: "请问这个一件多少钱？",
-        pinyin: "Qǐngwèn zhège yí jiàn duōshao qián?",
-        meaning: "Excuse me, how much is this one piece?",
-        focus: "Basic prices & measure words"
-      }
-    ],
-    "adult-travel-01": [
-      {
-        chinese: "服务员，请给我们一份菜单。",
-        pinyin: "Fúwùyuán, qǐng gěi wǒmen yí fèn càidān.",
-        meaning: "Waiter, please bring us a menu.",
-        focus: "Restaurant etiquette"
-      },
-      {
-        chinese: "我们点一份宫保鸡丁和水饺。",
-        pinyin: "Wǒmen diǎn yí fèn gōngbǎo jīdīng hé shuǐjiǎo.",
-        meaning: "We'd like to order Kung Pao chicken and dumplings.",
-        focus: "Ordering signature dishes"
-      },
-      {
-        chinese: "请不要放辣椒，我们不吃辣。",
-        pinyin: "Qǐng búyào fàng làjiāo, wǒmen bù chī là.",
-        meaning: "Please don't put chili, we don't eat spicy.",
-        focus: "Dietary preferences"
-      },
-      {
-        chinese: "你好买单，可以用微信支付吗？",
-        pinyin: "Nǐ hǎo mǎidān, kěyǐ yòng Wēixìn zhīfù ma?",
-        meaning: "Hello, check please, can I pay using WeChat?",
-        focus: "Digital payments & bill settlement"
-      }
-    ],
-    "adult-travel-02": [
-      {
-        chinese: "请问去最近的地铁站怎么走？",
-        pinyin: "Qǐngwèn qù zuìjìn de dìtiězhàn zěnme zǒu?",
-        meaning: "Excuse me, how do I walk to the nearest subway station?",
-        focus: "Asking directions"
-      },
-      {
-        chinese: "向前一直走，在十字路口向右转。",
-        pinyin: "Xiàng qián yìzhí zǒu, zài shízì lùkǒu xiàng yòu zhuǎn.",
-        meaning: "Walk straight ahead, then turn right at the crossroads.",
-        focus: "Navigation directions"
-      },
-      {
-        chinese: "我要买一张去上海的高铁二等座。",
-        pinyin: "Wǒ yào mǎi yì zhāng qù Shànghǎi de gāotiě èrděngzuò.",
-        meaning: "I'd like to buy a second-class bullet train ticket to Shanghai.",
-        focus: "High-speed rail booking"
-      },
-      {
-        chinese: "请带我到这家酒店，谢谢师傅。",
-        pinyin: "Qǐng dài wǒ dào zhè jiā jiǔdiàn, xièxie shīfu.",
-        meaning: "Please take me to this hotel, thank you driver.",
-        focus: "Taxi communication"
-      }
-    ],
-    "adult-business-01": [
-      {
-        chinese: "王总您好，初次见面，请多关照。",
-        pinyin: "Wáng zǒng nín hǎo, chūcì jiànmiàn, qǐng duō guānzhào.",
-        meaning: "Hello Director Wang, nice to meet you for the first time.",
-        focus: "Corporate introductions"
-      },
-      {
-        chinese: "这是我们公司的最新项目企划方案。",
-        pinyin: "Zhè shì wǒmen gōngsī de zuìxīn xiàngmù qǐhuà fāng'àn.",
-        meaning: "This is our company's latest project proposal.",
-        focus: "Presenting business materials"
-      },
-      {
-        chinese: "期待我们双方未来有更深入的合作。",
-        pinyin: "Qīdài wǒmen shuāngfāng wèilái yǒu gèng shēnrù de hézuò.",
-        meaning: "Looking forward to deeper cooperation between our parties.",
-        focus: "Partnership etiquette"
-      }
-    ],
-    "adult-business-02": [
-      {
-        chinese: "关于这批产品的单价，我们还可以商量吗？",
-        pinyin: "Guānyú zhè pī chǎnpǐn de dānjià, wǒmen hái kěyǐ shāngliang ma?",
-        meaning: "Regarding the unit price of these products, can we negotiate further?",
-        focus: "Price discussions"
-      },
-      {
-        chinese: "如果订购数量翻倍，能否给予百分之五的折扣？",
-        pinyin: "Rúguǒ dìnggòu shùliàng fānbèi, néngfǒu jǐyǔ bǎi fēn zhī wǔ de zhékòu?",
-        meaning: "If order volume doubles, could you grant a 5% discount?",
-        focus: "Bulk discount negotiation"
-      },
-      {
-        chinese: "双方对本次采购合同条款都表示满意。",
-        pinyin: "Shuāngfāng duì běncì cǎigòu hétong tiáokuǎn dōu biǎoshì mǎnyì.",
-        meaning: "Both parties are satisfied with the terms of this procurement contract.",
-        focus: "Contract finalization"
-      }
-    ],
-    "kids-pinyin-01": [
-      {
-        chinese: "你好！小熊猫，你好吗？",
-        pinyin: "Nǐ hǎo! Xiǎo xióngmāo, nǐ hǎo ma?",
-        meaning: "Hello! Little panda, how are you?",
-        focus: "Friendly greetings"
-      },
-      {
-        chinese: "我很好，谢谢你，我的好朋友！",
-        pinyin: "Wǒ hěn hǎo, xièxie nǐ, wǒ de hǎo péngyou!",
-        meaning: "I am great, thank you, my good friend!",
-        focus: "Happy response"
-      },
-      {
-        chinese: "小白兔，蹦蹦跳跳真可爱。",
-        pinyin: "Xiǎo bái tù, bèngbèng tiàotiào zhēn kě'ài.",
-        meaning: "The little white rabbit hops around, so cute.",
-        focus: "Animal rhyming fun"
-      },
-      {
-        chinese: "再见，明天我们一起玩游戏！",
-        pinyin: "Zàijiàn, míngtiān wǒmen yìqǐ wán yóuxì!",
-        meaning: "Goodbye, tomorrow let's play games together!",
-        focus: "Playful farewell"
-      }
-    ],
-    "kids-pinyin-02": [
-      {
-        chinese: "小猫喵喵叫，小狗汪汪叫。",
-        pinyin: "Xiǎo māo miāo miāo jiào, xiǎo gǒu wāng wāng jiào.",
-        meaning: "Kittens say meow meow, puppies say woof woof.",
-        focus: "Onomatopoeia & animal sounds"
-      },
-      {
-        chinese: "大象鼻子长，长颈鹿个子高。",
-        pinyin: "Dàxiàng bízi cháng, chángjǐnglù gèzi gāo.",
-        meaning: "Elephants have long trunks, giraffes are tall.",
-        focus: "Descriptive animal traits"
-      },
-      {
-        chinese: "红红的苹果甜又香，真好吃！",
-        pinyin: "Hónghóng de píngguǒ tián yòu xiāng, zhēn hǎochī!",
-        meaning: "Red apples are sweet and fragrant, so tasty!",
-        focus: "Colors and delicious foods"
-      }
-    ],
-    "kids-animals-01": [
-      {
-        chinese: "动物园里有好多可爱的小动物。",
-        pinyin: "Dòngwùyuán lǐ yǒu hǎoduō kě'ài de xiǎo dòngwù.",
-        meaning: "There are so many cute animals in the zoo.",
-        focus: "Zoo exploration"
-      },
-      {
-        chinese: "看！熊猫正在开心地吃竹子。",
-        pinyin: "Kàn! Xióngmāo zhèngzài kāixīn de chī zhúzi.",
-        meaning: "Look! The panda is happily eating bamboo.",
-        focus: "Panda habitat"
-      },
-      {
-        chinese: "大老虎威风凛凛真帅气。",
-        pinyin: "Dà lǎohǔ wēifēng lǐnlǐn zhēn shuàiqì.",
-        meaning: "The big tiger looks mighty and handsome.",
-        focus: "Wild animal adjectives"
-      }
-    ],
-    "kids-animals-02": [
-      {
-        chinese: "海洋里有大鲸鱼和彩色的小热带鱼。",
-        pinyin: "Hǎiyáng lǐ yǒu dà jīngyú hé cǎisè de xiǎo rèdàiyú.",
-        meaning: "In the ocean there are big whales and colorful tropical fish.",
-        focus: "Marine creatures"
-      },
-      {
-        chinese: "海豚在浪花里跳跃翻滚，真聪明！",
-        pinyin: "Hǎitún zài lànghuā lǐ tiàoyuè fāngǔn, zhēn cōngmíng!",
-        meaning: "Dolphins leap and roll in the waves, so smart!",
-        focus: "Dolphin intelligence"
-      }
-    ],
-    "kids-culture-01": [
-      {
-        chinese: "新年快乐！恭喜发财，红包拿来！",
-        pinyin: "Xīnnián kuàilè! Gōngxǐ fācái, hóngbāo nálái!",
-        meaning: "Happy New Year! Wishing you prosperity, red envelopes please!",
-        focus: "Spring Festival celebrations"
-      },
-      {
-        chinese: "过年全家人一起吃饺子，贴春联。",
-        pinyin: "Guònián quán jiā rén yìqǐ chī jiǎozi, tiē chūnlián.",
-        meaning: "During New Year the whole family eats dumplings and puts up spring couplets.",
-        focus: "Traditional holiday customs"
-      }
-    ],
-    "kids-culture-02": [
-      {
-        chinese: "中秋节的月亮又大又圆，月饼真香！",
-        pinyin: "Zhōngqiūjié de yuèliang yòu dà yòu yuán, yuèbǐng zhēn xiāng!",
-        meaning: "The Mid-Autumn moon is big and round, mooncakes smell so good!",
-        focus: "Moon Festival traditions"
-      },
-      {
-        chinese: "嫦娥奔月的美丽传说流传千百年。",
-        pinyin: "Cháng'é bēn yuè de měilì chuánshuō liúchuán qiānbǎi nián.",
-        meaning: "The beautiful legend of Chang'e flying to the moon has been told for centuries.",
-        focus: "Folklore storytelling"
-      }
-    ]
-  };
+  // Strictly load Speaking / Pronunciation sentences from saved Admin / DB / Excel data only
 
   // State variables for Pronunciation Check
   let activePronunciationLesson = null;
@@ -6132,7 +5600,7 @@
     const listWrap = document.getElementById('excelPricingTableBody');
     if (!listWrap) return;
 
-    const lessonsList = loadedFromStoreOrRepo ? allLessons : (allLessons.length ? allLessons : FALLBACK_LESSONS);
+    const lessonsList = Array.isArray(allLessons) ? allLessons : [];
     if (!lessonsList.length) {
       listWrap.innerHTML = `<div style="padding:14px; text-align:center; color:#64748b; font-size:0.9rem;">No lessons currently in curriculum. Add lessons from the Admin Portal or upload an Excel file above.</div>`;
       return;
@@ -6442,7 +5910,7 @@
       return;
     }
 
-    const rawLessonsList = loadedFromStoreOrRepo ? allLessons : (allLessons.length ? allLessons : FALLBACK_LESSONS);
+    const rawLessonsList = Array.isArray(allLessons) ? allLessons : [];
     const exportLessonsList = rawLessonsList.map((l) => {
       const pricing = resolveLessonPricing(l);
       const explicitPrac = Number(l.practicePrice) > 0 ? Math.round(Number(l.practicePrice)) : 0;
@@ -6453,8 +5921,8 @@
         practicePrice: pricing.accessType === 'paid' && pricing.hasExercises ? explicitPrac : 0
       };
     });
-    const exportExercisesList = loadedFromStoreOrRepo ? allExercises : (allExercises.length ? allExercises : FALLBACK_EXERCISES);
-    const exportWritingList = loadedFromStoreOrRepo ? allWriting : (allWriting.length ? allWriting : FALLBACK_WRITING);
+    const exportExercisesList = Array.isArray(allExercises) ? allExercises : [];
+    const exportWritingList = Array.isArray(allWriting) ? allWriting : [];
 
     const wb = XLSX.utils.book_new();
 
@@ -6759,7 +6227,7 @@
     init();
 
     window.addEventListener('storage', (e) => {
-      if (e.key === 'linguapath_local_lesson_pricing' || e.key === 'linguapath_cms_lessons_v2') {
+      if (e.key === 'linguapath_local_lesson_pricing' || e.key === 'linguapath_cms_lessons_v3') {
         init();
       }
     });

@@ -35,11 +35,11 @@
   <script>
     (function () {
       try {
-        var r = localStorage.getItem("linguapath_cms_reels_v2");
+        var r = localStorage.getItem("linguapath_cms_reels_v3");
         if (r) { var p = JSON.parse(r); if (p && p.sheets && p.sheets.Videos) window.__INITIAL_REELS_CACHE__ = p.sheets.Videos; }
-        var s = localStorage.getItem("linguapath_cms_stories_v2");
+        var s = localStorage.getItem("linguapath_cms_stories_v3");
         if (s) { var p2 = JSON.parse(s); if (p2 && p2.sheets && p2.sheets.Lessons) window.__INITIAL_STORIES_CACHE__ = p2.sheets.Lessons; }
-        var l = localStorage.getItem("linguapath_cms_lessons_v2");
+        var l = localStorage.getItem("linguapath_cms_lessons_v3");
         if (l) { var p3 = JSON.parse(l); if (p3 && p3.sheets) { window.__INITIAL_LESSONS_CACHE__ = p3.sheets.Lessons || []; window.__INITIAL_GAMES_CACHE__ = p3.sheets.Games || []; } }
         var pr = localStorage.getItem("linguapath_local_lesson_pricing");
         if (pr) { window.__INITIAL_PRICING_CACHE__ = JSON.parse(pr); }
@@ -144,7 +144,7 @@
   <!-- SheetJS loaded lazily on demand when importing/exporting Excel spreadsheets -->
 
   <!-- Runtime Backend URL & Media Asset Resolver -->
-  <script src="backend-config.js?v=excel25"></script>
+  <script src="backend-config.js?v=excel26"></script>
 
   <!-- Excel Auth & Membership Client -->
   <script src="vendor/firebase-app.js?v=excel24"></script>
@@ -155,6 +155,6 @@
   <script src="header.js?v=excel20" defer></script>
 
   <!-- Admin CMS Controller -->
-  <script src="admin.js?v=excel25" defer></script>
+  <script src="admin.js?v=excel26" defer></script>
 </body>
 </html>

@@ -1229,7 +1229,7 @@ const DEFAULT_SHEET_HEADERS = {
   Lessons: [
     'id', 'course', 'category', 'categoryKey', 'categoryNum', 'title',
     'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
-    'videoUrl', 'posterUrl', 'fullAudio', 'keywords', 'accessType', 'price'
+    'videoUrl', 'posterUrl', 'fullAudio', 'keywords', 'accessType', 'price', 'practicePrice'
   ],
   Story: ['lessonId', 'order', 'chinese', 'pinyin', 'english', 'image', 'audio'],
   Vocabulary: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio'],
@@ -1941,7 +1941,7 @@ app.get('/api/lessons/:id', (req, res) => {
 app.get('/api/lessons', (req, res) => {
   try {
     const data = parseLessonsWorkbook();
-    res.setHeader('Cache-Control', 'public, max-age=120');
+    res.setHeader('Cache-Control', 'no-cache');
     res.json(data.sheets.Lessons || []);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -1951,7 +1951,7 @@ app.get('/api/lessons', (req, res) => {
 app.get('/api/exercises', (req, res) => {
   try {
     const data = parseLessonsWorkbook();
-    res.setHeader('Cache-Control', 'public, max-age=120');
+    res.setHeader('Cache-Control', 'no-cache');
     res.json(data.sheets.Exercises || []);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -1961,7 +1961,7 @@ app.get('/api/exercises', (req, res) => {
 app.get('/api/vocabulary', (req, res) => {
   try {
     const data = parseLessonsWorkbook();
-    res.setHeader('Cache-Control', 'public, max-age=120');
+    res.setHeader('Cache-Control', 'no-cache');
     res.json(data.sheets.Vocabulary || []);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -1971,7 +1971,7 @@ app.get('/api/vocabulary', (req, res) => {
 app.get(['/api/writing', '/api/writing_characters'], (req, res) => {
   try {
     const data = parseLessonsWorkbook();
-    res.setHeader('Cache-Control', 'public, max-age=120');
+    res.setHeader('Cache-Control', 'no-cache');
     res.json(data.sheets.Writing || []);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -1981,7 +1981,7 @@ app.get(['/api/writing', '/api/writing_characters'], (req, res) => {
 app.get(['/api/stories', '/api/story_segments'], (req, res) => {
   try {
     const data = parseStoriesWorkbook();
-    res.setHeader('Cache-Control', 'public, max-age=120');
+    res.setHeader('Cache-Control', 'no-cache');
     res.json(data.sheets.Story || []);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -1991,7 +1991,7 @@ app.get(['/api/stories', '/api/story_segments'], (req, res) => {
 app.get('/api/games', (req, res) => {
   try {
     const data = parseLessonsWorkbook();
-    res.setHeader('Cache-Control', 'public, max-age=120');
+    res.setHeader('Cache-Control', 'no-cache');
     res.json(data.sheets.Games || []);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -2001,7 +2001,7 @@ app.get('/api/games', (req, res) => {
 app.get(['/api/reels', '/api/reels_videos'], (req, res) => {
   try {
     const data = parseReelsStoriesWorkbook();
-    res.setHeader('Cache-Control', 'public, max-age=120');
+    res.setHeader('Cache-Control', 'no-cache');
     res.json(data.sheets.Videos || []);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });

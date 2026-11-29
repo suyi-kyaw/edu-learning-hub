@@ -1,5 +1,7 @@
 {
-  "domain": "reels",
+  "sheetNames": [
+    "Videos"
+  ],
   "updatedAt": "2026-11-29T09:18:55.051Z",
   "sheets": {
     "Videos": [
@@ -16,6 +18,20 @@
         "text_pinyin": "Wèishénme guònián yào sòng júzi? Júzi, dàjí dàlì! Zhù nǐ xīnnián dàjí dàlì!",
         "text_en": "Why give oranges for Chinese New Year? Orange—great luck and great fortune! Wishing you great luck this New Year!",
         "text_my": "နှစ်သစ်ကူးမှာ ဘာကြောင့် လိမ္မော်သီး ပေးကြတာလဲ? လိမ္မော်သီး — ကံကောင်းခြင်းနဲ့ အကျိုးအမြတ် ကြီးမားပါစေ! နှစ်သစ်မှာ ကံကောင်းခြင်းတွေ ပြည့်ဝပါစေ!"
+      },
+      {
+        "id": "grammar_01",
+        "type": "reel",
+        "holiday_id": "grammar",
+        "title": "声调 - Tone difference",
+        "video_path": "assets/video/reel-02-mx1bje5c-i2n4.mp4",
+        "thumbnail_path": "assets/images/reel-02-cover-mx1bjifo-azpd.jpg",
+        "duration_sec": 10,
+        "status": "active",
+        "text_cn": "买还是卖？只差一个声调！我要买苹果，不是卖苹果！你的声调分得清吗？评论区打卡！",
+        "text_pinyin": "Mǎi háishì mài? Zhǐ chà yí gè shēngdiào! Wǒ yào mǎi píngguǒ, bú shì mài píngguǒ! Nǐ de shēngdiào fēn de qīng ma? Pínglùqū dǎkǎ!",
+        "text_en": "Buy or sell? Just one tone makes the difference! I want to buy apples, not sell apples! Can you tell the tones apart? Check in below!",
+        "text_my": "ဝယ်တာလား၊ ရောင်းတာလား? အသံထွက် တစ်ခုတည်းပဲ ကွာတယ်! ကျွန်တော်/ကျွန်မ ပန်းသီး ဝယ်ချင်တာပါ၊ ရောင်းချင်တာ မဟုတ်ပါဘူး! အသံထွက်နှစ်ခုကို ခွဲခြားတတ်လား? ကွန်းမန့်မှာ စမ်းကြည့်ပါ!"
       },
       {
         "id": "culture_01",
@@ -44,20 +60,6 @@
         "text_pinyin": "Yì zhǐ shǒu jiù néng bǐchū shùzì? Cāicai zhè shì jǐ! Shēnchū dàmǔzhǐ hé shízhǐ shì bā, niē zài yìqǐ shì qī! Zhàozhe jìngzi bǐ yī bǐ, chāo yǒuqù!",
         "text_en": "Show numbers with just one hand? Guess what number this is! Thumb and index finger out is eight, pinched together is seven! Try the hand signs in front of a mirror—so fun!",
         "text_my": "လက်တစ်ဖက်တည်းနဲ့ ဂဏန်းပြလို့ရလား? ဒါ ဘယ်လောက်လဲ ခန့်မှန်းကြည့်ပါ! လက်မနဲ့ လက်ညှိုး ထောင်ထားရင် ရှစ် (၈)၊ လက်ချောင်းလေးတွေ စုညှပ်ထားရင် ခုနစ် (၇) ပါ! မှန်ရှေ့မှာ လက်ဟန်ခြေဟန် လုပ်ကြည့်ပါ၊ အရမ်းပျော်ဖို့ကောင်းတယ်!"
-      },
-      {
-        "id": "grammar_01",
-        "type": "reel",
-        "holiday_id": "grammar",
-        "title": "声调 - Tone difference",
-        "video_path": "assets/video/reel-02-mx1bje5c-i2n4.mp4",
-        "thumbnail_path": "assets/images/reel-02-cover-mx1bjifo-azpd.jpg",
-        "duration_sec": 10,
-        "status": "active",
-        "text_cn": "买还是卖？只差一个声调！我要买苹果，不是卖苹果！你的声调分得清吗？评论区打卡！",
-        "text_pinyin": "Mǎi háishì mài? Zhǐ chà yí gè shēngdiào! Wǒ yào mǎi píngguǒ, bú shì mài píngguǒ! Nǐ de shēngdiào fēn de qīng ma? Pínglùqū dǎkǎ!",
-        "text_en": "Buy or sell? Just one tone makes the difference! I want to buy apples, not sell apples! Can you tell the tones apart? Check in below!",
-        "text_my": "ဝယ်တာလား၊ ရောင်းတာလား? အသံထွက် တစ်ခုတည်းပဲ ကွာတယ်! ကျွန်တော်/ကျွန်မ ပန်းသီး ဝယ်ချင်တာပါ၊ ရောင်းချင်တာ မဟုတ်ပါဘူး! အသံထွက်နှစ်ခုကို ခွဲခြားတတ်လား? ကွန်းမန့်မှာ စမ်းကြည့်ပါ!"
       }
     ]
   }

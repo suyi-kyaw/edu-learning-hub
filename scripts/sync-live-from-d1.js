@@ -21,7 +21,7 @@ const DOMAIN_SPECS = {
     sheets: [
       {
         name: 'Lessons',
-        headers: ['id', 'title', 'chineseTitle', 'pinyin', 'level', 'course', 'description', 'video', 'poster', 'fullAudio', 'accessType', 'price', 'practicePrice']
+        headers: ['id', 'title', 'chineseTitle', 'pinyin', 'meaning', 'level', 'description', 'video', 'poster']
       },
       {
         name: 'Story',
@@ -33,7 +33,7 @@ const DOMAIN_SPECS = {
       },
       {
         name: 'Exercises',
-        headers: ['lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'audioUrl', 'audioText', 'optionA', 'optionB', 'optionC', 'optionD', 'optionE', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage', 'answer', 'explanation']
+        headers: ['lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'videoUrl', 'audioUrl', 'audioText', 'optionA', 'optionB', 'optionC', 'optionD', 'optionE', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage', 'answer', 'explanation']
       }
     ]
   },
@@ -43,7 +43,7 @@ const DOMAIN_SPECS = {
     sheets: [
       {
         name: 'Videos',
-        headers: ['id', 'title', 'category', 'level', 'duration', 'description', 'video_path', 'thumbnail_path', 'featured', 'status', 'tags', 'transcript']
+        headers: ['id', 'type', 'holiday_id', 'title', 'video_path', 'thumbnail_path', 'duration_sec', 'status', 'text_cn', 'text_pinyin', 'text_en', 'text_my']
       }
     ]
   },
@@ -56,16 +56,16 @@ const DOMAIN_SPECS = {
         headers: ['id', 'course', 'category', 'categoryKey', 'categoryNum', 'title', 'chineseTitle', 'pinyin', 'meaning', 'level', 'description', 'videoUrl', 'posterUrl', 'fullAudio', 'keywords', 'accessType', 'price', 'practicePrice']
       },
       {
-        name: 'Exercises',
-        headers: ['lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'audioUrl', 'audioText', 'optionA', 'optionB', 'optionC', 'optionD', 'optionE', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage', 'answer', 'explanation']
+        name: 'Vocabulary',
+        headers: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio']
       },
       {
         name: 'Writing',
         headers: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'strokeCount', 'radical', 'strokeAnimationUrl', 'svgPath', 'strokeOrderSteps']
       },
       {
-        name: 'Vocabulary',
-        headers: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio']
+        name: 'Exercises',
+        headers: ['lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'videoUrl', 'audioUrl', 'audioText', 'optionA', 'optionB', 'optionC', 'optionD', 'optionE', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage', 'answer', 'explanation']
       },
       {
         name: 'Games',
@@ -79,6 +79,53 @@ const DOMAIN_SPECS = {
   }
 };
 
+const FIELD_ALIASES = {
+  lessonId: ['lessonId', 'lesson_id', 'LessonId', 'Lesson ID'],
+  order: ['order', 'sort_order', 'order_num', 'Order'],
+  categoryKey: ['categoryKey', 'category_key'],
+  categoryNum: ['categoryNum', 'category_num'],
+  chineseTitle: ['chineseTitle', 'chinese_title', 'chinese'],
+  videoUrl: ['videoUrl', 'video_url', 'video'],
+  posterUrl: ['posterUrl', 'poster_url', 'poster'],
+  fullAudio: ['fullAudio', 'full_audio', 'audio'],
+  accessType: ['accessType', 'access_type'],
+  practicePrice: ['practicePrice', 'practice_price'],
+  video: ['video', 'videoUrl', 'video_url', 'video_path'],
+  poster: ['poster', 'posterUrl', 'poster_url', 'thumbnail_path'],
+  audio: ['audio', 'audioUrl', 'audio_url'],
+  groupId: ['groupId', 'group_id'],
+  groupTitle: ['groupTitle', 'group_title'],
+  audioUrl: ['audioUrl', 'audio_url', 'audio'],
+  audioText: ['audioText', 'audio_text', 'listeningSentence', 'listening_sentence'],
+  optionA: ['optionA', 'option_a', 'OptionA', 'Option A'],
+  optionB: ['optionB', 'option_b', 'OptionB', 'Option B'],
+  optionC: ['optionC', 'option_c', 'OptionC', 'Option C'],
+  optionD: ['optionD', 'option_d', 'OptionD', 'Option D'],
+  optionE: ['optionE', 'option_e', 'OptionE', 'Option E'],
+  optionAImage: ['optionAImage', 'option_a_image', 'OptionAImage', 'Option A Image'],
+  optionBImage: ['optionBImage', 'option_b_image', 'OptionBImage', 'Option B Image'],
+  optionCImage: ['optionCImage', 'option_c_image', 'OptionCImage', 'Option C Image'],
+  optionDImage: ['optionDImage', 'option_d_image', 'OptionDImage', 'Option D Image'],
+  optionEImage: ['optionEImage', 'option_e_image', 'OptionEImage', 'Option E Image'],
+  strokeCount: ['strokeCount', 'stroke_count'],
+  strokeAnimationUrl: ['strokeAnimationUrl', 'stroke_animation_url'],
+  svgPath: ['svgPath', 'svg_path'],
+  strokeOrderSteps: ['strokeOrderSteps', 'stroke_order_steps']
+};
+
+function pickFieldValue(row, header) {
+  if (!row || typeof row !== 'object') return '';
+  const candidates = FIELD_ALIASES[header] || [header];
+  for (const key of candidates) {
+    const v = row[key];
+    if (v !== undefined && v !== null && String(v).trim() !== '') {
+      return v;
+    }
+  }
+  const direct = row[header];
+  return direct !== undefined && direct !== null ? direct : '';
+}
+
 function readExistingJsonTimestamp(filePath) {
   try {
     if (!fs.existsSync(filePath)) return '';
@@ -89,6 +136,31 @@ function readExistingJsonTimestamp(filePath) {
   }
 }
 
+function normalizePerLessonOrders(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    const lid = String(r.lessonId || '').trim().toLowerCase();
+    const list = groups.get(lid) || [];
+    list.push(r);
+    groups.set(lid, list);
+  }
+  for (const list of groups.values()) {
+    const seen = new Set();
+    let bad = false;
+    for (const item of list) {
+      const n = Number(item.order);
+      if (!Number.isFinite(n) || n <= 0) bad = true;
+      else seen.add(n);
+    }
+    if (bad || (list.length > 1 && seen.size <= 1)) {
+      list.forEach((item, idx) => {
+        item.order = idx + 1;
+      });
+    }
+  }
+  return rows;
+}
+
 function writeDomainWorkbook(domain, sheetsObj, updatedAt) {
   const spec = DOMAIN_SPECS[domain];
   const wb = XLSX.utils.book_new();
@@ -97,13 +169,16 @@ function writeDomainWorkbook(domain, sheetsObj, updatedAt) {
 
   for (const s of spec.sheets) {
     const rawRows = Array.isArray(sheetsObj?.[s.name]) ? sheetsObj[s.name] : [];
-    const normalizedRows = rawRows.map((row) => {
+    let normalizedRows = rawRows.map((row) => {
       const out = {};
       for (const h of s.headers) {
-        out[h] = row && row[h] !== undefined && row[h] !== null ? row[h] : '';
+        out[h] = pickFieldValue(row, h);
       }
       return out;
     });
+    if (s.headers.includes('lessonId') && s.headers.includes('order')) {
+      normalizedRows = normalizePerLessonOrders(normalizedRows);
+    }
     cleanSheets[s.name] = normalizedRows;
     totalRows += normalizedRows.length;
     const ws =
