@@ -7,7 +7,7 @@
   "heroPrimaryCta": "Explore Stories",
   "heroSecondaryCta": "Explore Lessons",
   "heroBannerUrl": "assets/hero-banner.png",
-  "siteLogoUrl": "/api/media/site-logo-mx0eb7ff-zxz5/site-logo.jpeg",
+  "siteLogoUrl": "assets/images/site-logo-mx0eb7ff-zxz5.jpeg",
   "storiesLabel": "Interactive Reading",
   "storiesTitle": "Featured Stories",
   "storiesSubtitle": "Explore illustrated Mandarin stories with native narration, sentence-by-sentence pinyin, key vocabulary, and comprehension exercises.",
@@ -50,7 +50,7 @@
   "featuredGameIds": [
     "game-01"
   ],
-  "updatedAt": "2026-11-29T05:46:48.204Z",
+  "updatedAt": "2026-11-29T09:17:03.227Z",
   "adultBadge": "Adults • Comprehensive",
   "adultTitle": "Mandarin for Adults & Professionals",
   "adultSubtitle": "实用成人汉语 • Practical Proficiency",
