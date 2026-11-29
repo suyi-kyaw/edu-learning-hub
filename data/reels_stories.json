@@ -1,6 +1,6 @@
 {
   "domain": "reels",
-  "updatedAt": "2026-11-29T09:18:24.876Z",
+  "updatedAt": "2026-11-29T09:18:55.051Z",
   "sheets": {
     "Videos": [
       {
@@ -22,8 +22,8 @@
         "type": "reel",
         "holiday_id": "culture",
         "title": "中国茶道 - Chinese Tea Etiquette",
-        "video_path": "/api/media/reel-04-mx1bkk52-yx0f/reel-04.mp4",
-        "thumbnail_path": "/api/media/reel-04-cover-mx1bkoei-knap/reel-04-cover.jpg",
+        "video_path": "assets/video/reel-04-mx1bkk52-yx0f.mp4",
+        "thumbnail_path": "assets/images/reel-04-cover-mx1bkoei-knap.jpg",
         "duration_sec": 10,
         "status": "active",
         "text_cn": "喝茶时敲两下桌子，是什么意思？轻轻敲两下，表示“谢谢你给我倒茶”！下次喝茶试一试，超有礼貌的中文小文化！",
@@ -36,8 +36,8 @@
         "type": "reel",
         "holiday_id": "daily",
         "title": "用手数数 - Counting numbers with hands",
-        "video_path": "/api/media/reel-03-mx1blndi-lehx/reel-03.mp4",
-        "thumbnail_path": "/api/media/reel-03-cover-mx1bltof-8js7/reel-03-cover.jpg",
+        "video_path": "assets/video/reel-03-mx1blndi-lehx.mp4",
+        "thumbnail_path": "assets/images/reel-03-cover-mx1bltof-8js7.jpg",
         "duration_sec": 10,
         "status": "active",
         "text_cn": "一只手就能比出数字？猜猜这是几！伸出大拇指和食指是八，捏在一起是七！照着镜子比一比，超有趣！",
