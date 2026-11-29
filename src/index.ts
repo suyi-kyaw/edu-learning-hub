@@ -1146,6 +1146,534 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
   return uid;
 }
 
+function resolveD1ColumnName(cols: D1ColumnMeta[], candidates: string[], fallback = ''): string {
+  const lowerMap = new Map<string, string>();
+  for (const c of cols) {
+    lowerMap.set(c.name.toLowerCase(), c.name);
+  }
+  for (const cand of candidates) {
+    const found = lowerMap.get(cand.toLowerCase());
+    if (found) return found;
+  }
+  return fallback;
+}
+
+async function getVerifiedD1Columns(db: D1Database, tableName: string): Promise<D1ColumnMeta[]> {
+  let cols = await getD1TableColumns(db, tableName);
+  if (!cols.length) {
+    d1SchemaReady = false;
+    await ensureD1Tables(db, true);
+    cols = await getD1TableColumns(db, tableName);
+  }
+  return cols;
+}
+
+function buildD1RequestColumnMap(fields: Record<string, unknown>): Record<string, string | number> {
+  const nowIso = new Date().toISOString();
+  const requestId = String(fields.requestId || fields.request_id || '').trim().slice(0, 64);
+  const userId = String(fields.userId || fields.user_id || '').trim().slice(0, 64);
+  const username = String(fields.username ?? fields.user_name ?? 'Learner').trim().slice(0, 80) || 'Learner';
+  const userEmail = String(fields.userEmail ?? fields.user_email ?? fields.email ?? '').trim().toLowerCase().slice(0, 160);
+  const userPhone = String(fields.userPhone ?? fields.user_phone ?? fields.phone ?? fields.phone_number ?? '').trim().slice(0, 40);
+  const rawPlan = String(fields.planType ?? fields.plan_type ?? 'course').trim().toLowerCase();
+  const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'monthly', 'annual'].includes(rawPlan)
+    ? rawPlan
+    : 'course';
+  const lessonId = String(fields.lessonId ?? fields.lesson_id ?? '').trim().slice(0, 128);
+  const courseName = String(fields.courseName ?? fields.course_name ?? 'HSK 2').trim().slice(0, 80);
+  const lessonTitle = String(fields.lessonTitle ?? fields.lesson_title ?? planType).trim().slice(0, 160);
+  const amountLabel = String(fields.amountLabel ?? fields.amount_label ?? '').trim().slice(0, 60);
+  const rawChan = String(fields.contactChannel ?? fields.contact_channel ?? 'viber').trim().toLowerCase();
+  const contactChannel = rawChan === 'email' ? 'email' : 'viber';
+  const contactHandle = String(fields.contactHandle ?? fields.contact_handle ?? '').trim().slice(0, 120);
+  const note = String(fields.note ?? '').trim().slice(0, 400);
+  const rawStatus = String(fields.status ?? 'pending').trim().toLowerCase();
+  const status = ['pending', 'approved', 'rejected'].includes(rawStatus) ? rawStatus : 'pending';
+  const adminNote = String(fields.adminNote ?? fields.admin_note ?? '').trim().slice(0, 300);
+  const createdAt = String(fields.createdAt ?? fields.created_at ?? nowIso).trim() || nowIso;
+  const updatedAt = String(fields.updatedAt ?? fields.updated_at ?? nowIso).trim() || nowIso;
+
+  return {
+    requestid: requestId,
+    request_id: requestId,
+    id: requestId,
+    userid: userId,
+    user_id: userId,
+    username,
+    user_name: username,
+    useremail: userEmail,
+    user_email: userEmail,
+    email: userEmail,
+    userphone: userPhone,
+    user_phone: userPhone,
+    phone: userPhone,
+    phone_number: userPhone,
+    plantype: planType,
+    plan_type: planType,
+    lessonid: lessonId,
+    lesson_id: lessonId,
+    coursename: courseName,
+    course_name: courseName,
+    lessontitle: lessonTitle,
+    lesson_title: lessonTitle,
+    amountlabel: amountLabel,
+    amount_label: amountLabel,
+    contactchannel: contactChannel,
+    contact_channel: contactChannel,
+    contacthandle: contactHandle,
+    contact_handle: contactHandle,
+    note,
+    status,
+    adminnote: adminNote,
+    admin_note: adminNote,
+    createdat: createdAt,
+    created_at: createdAt,
+    updatedat: updatedAt,
+    updated_at: updatedAt
+  };
+}
+
+function sanitizeWorkerRequestRow(row: any) {
+  if (!row || typeof row !== 'object') return null;
+  const requestId = String(getRowField(row, 'requestId', 'request_id', 'id') || '').trim();
+  const userId = String(getRowField(row, 'userId', 'user_id') || '').trim();
+  const rawPlan = String(getRowField(row, 'planType', 'plan_type') || 'course').trim().toLowerCase();
+  const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'monthly', 'annual'].includes(rawPlan)
+    ? rawPlan
+    : 'course';
+  const rawChan = String(getRowField(row, 'contactChannel', 'contact_channel') || 'viber').trim().toLowerCase();
+  const rawStatus = String(getRowField(row, 'status') || 'pending').trim().toLowerCase();
+  return {
+    requestId,
+    userId,
+    username: String(getRowField(row, 'username', 'user_name') || ''),
+    userEmail: String(getRowField(row, 'userEmail', 'user_email', 'email') || ''),
+    userPhone: String(getRowField(row, 'userPhone', 'user_phone', 'phone', 'phone_number') || ''),
+    planType,
+    lessonId: String(getRowField(row, 'lessonId', 'lesson_id') || ''),
+    courseName: String(getRowField(row, 'courseName', 'course_name') || ''),
+    lessonTitle: String(getRowField(row, 'lessonTitle', 'lesson_title') || ''),
+    amountLabel: String(getRowField(row, 'amountLabel', 'amount_label') || ''),
+    contactChannel: rawChan === 'email' ? 'email' : 'viber',
+    contactHandle: String(getRowField(row, 'contactHandle', 'contact_handle') || ''),
+    note: String(getRowField(row, 'note') || ''),
+    status: ['pending', 'approved', 'rejected'].includes(rawStatus) ? rawStatus : 'pending',
+    adminNote: String(getRowField(row, 'adminNote', 'admin_note') || ''),
+    createdAt: String(getRowField(row, 'createdAt', 'created_at') || ''),
+    updatedAt: String(getRowField(row, 'updatedAt', 'updated_at') || '')
+  };
+}
+
+async function selectD1RequestById(db: D1Database, requestId: string) {
+  const cols = await getVerifiedD1Columns(db, 'subscription_requests');
+  const idCols = cols
+    .map((c) => c.name)
+    .filter((n) => ['requestid', 'request_id', 'id'].includes(n.toLowerCase()));
+  if (!idCols.length) return null;
+  const where = idCols.map((c) => `"${c}" = ?`).join(' OR ');
+  const binds = idCols.map(() => requestId);
+  const row = await oneStrict<any>(db, `SELECT * FROM "subscription_requests" WHERE ${where} LIMIT 1`, ...binds);
+  return sanitizeWorkerRequestRow(row);
+}
+
+async function selectD1RequestsByUserId(db: D1Database, userId: string) {
+  const cols = await getVerifiedD1Columns(db, 'subscription_requests');
+  const uidCols = cols
+    .map((c) => c.name)
+    .filter((n) => ['userid', 'user_id'].includes(n.toLowerCase()));
+  if (!uidCols.length) return [];
+  const orderCol = resolveD1ColumnName(cols, ['createdAt', 'created_at'], 'rowid');
+  const where = uidCols.map((c) => `"${c}" = ?`).join(' OR ');
+  const binds = uidCols.map(() => userId);
+  const rows = await allStrict<any>(
+    db,
+    `SELECT * FROM "subscription_requests" WHERE ${where} ORDER BY "${orderCol}" DESC`,
+    ...binds
+  );
+  return rows.map(sanitizeWorkerRequestRow).filter(Boolean);
+}
+
+async function selectAllD1Requests(db: D1Database) {
+  const cols = await getVerifiedD1Columns(db, 'subscription_requests');
+  const orderCol = resolveD1ColumnName(cols, ['createdAt', 'created_at'], 'rowid');
+  const rows = await allStrict<any>(db, `SELECT * FROM "subscription_requests" ORDER BY "${orderCol}" DESC`);
+  return rows.map(sanitizeWorkerRequestRow).filter(Boolean);
+}
+
+async function upsertD1RequestRow(
+  db: D1Database,
+  rawFields: Record<string, unknown>,
+  options: { overwriteExisting?: boolean; updateStatusOnly?: boolean } = {}
+): Promise<void> {
+  const cols = await getVerifiedD1Columns(db, 'subscription_requests');
+  if (!cols.length) {
+    throw new Error('Database subscription_requests table schema could not be inspected.');
+  }
+  const colMap = buildD1RequestColumnMap(rawFields);
+  const reqId = String(colMap.requestid || '').trim();
+  const userId = String(colMap.userid || '').trim();
+  if (!reqId || !userId) {
+    throw new Error('Subscription request requires both requestId and userId.');
+  }
+
+  const idCols = cols
+    .map((c) => c.name)
+    .filter((n) => ['requestid', 'request_id', 'id'].includes(n.toLowerCase()));
+  let existing: any = null;
+  if (idCols.length) {
+    const where = idCols.map((c) => `"${c}" = ?`).join(' OR ');
+    existing = await oneStrict<any>(db, `SELECT * FROM "subscription_requests" WHERE ${where} LIMIT 1`, ...idCols.map(() => reqId));
+  }
+
+  if (existing) {
+    if (!options.overwriteExisting) return;
+    const updateKeys = options.updateStatusOnly
+      ? new Set(['status', 'adminnote', 'admin_note', 'updatedat', 'updated_at'])
+      : new Set([
+          'username', 'user_name', 'useremail', 'user_email', 'email',
+          'userphone', 'user_phone', 'phone', 'phone_number',
+          'plantype', 'plan_type', 'lessonid', 'lesson_id',
+          'coursename', 'course_name', 'lessontitle', 'lesson_title',
+          'amountlabel', 'amount_label', 'contactchannel', 'contact_channel',
+          'contacthandle', 'contact_handle', 'note',
+          'status', 'adminnote', 'admin_note', 'updatedat', 'updated_at'
+        ]);
+    const assignments: string[] = [];
+    const binds: Array<string | number> = [];
+    for (const col of cols) {
+      const k = col.name.toLowerCase();
+      if (updateKeys.has(k) && Object.prototype.hasOwnProperty.call(colMap, k)) {
+        assignments.push(`"${col.name}" = ?`);
+        binds.push(colMap[k]);
+      }
+    }
+    if (!assignments.length || !idCols.length) return;
+    const where = idCols.map((c) => `"${c}" = ?`).join(' OR ');
+    await db
+      .prepare(`UPDATE "subscription_requests" SET ${assignments.join(', ')} WHERE ${where}`)
+      .bind(...binds, ...idCols.map(() => reqId))
+      .run();
+    return;
+  }
+
+  const colNames: string[] = [];
+  const placeholders: string[] = [];
+  const binds: Array<string | number> = [];
+  for (const col of cols) {
+    const k = col.name.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(colMap, k)) {
+      colNames.push(`"${col.name}"`);
+      placeholders.push('?');
+      binds.push(colMap[k]);
+    } else if (col.notnull === 1 && col.dflt_value === null) {
+      colNames.push(`"${col.name}"`);
+      placeholders.push('?');
+      binds.push(defaultValueForUnknownD1Column(col));
+    }
+  }
+  if (!colNames.length) {
+    throw new Error('No writable columns found on subscription_requests table.');
+  }
+  await db
+    .prepare(`INSERT INTO "subscription_requests" (${colNames.join(', ')}) VALUES (${placeholders.join(', ')})`)
+    .bind(...binds)
+    .run();
+}
+
+async function prepareUpdateD1RequestStatusStmt(
+  db: D1Database,
+  requestId: string,
+  status: 'pending' | 'approved' | 'rejected',
+  adminNote: string,
+  updatedAt: string
+): Promise<D1PreparedStatement> {
+  const cols = await getVerifiedD1Columns(db, 'subscription_requests');
+  const idCols = cols
+    .map((c) => c.name)
+    .filter((n) => ['requestid', 'request_id', 'id'].includes(n.toLowerCase()));
+  if (!idCols.length) {
+    throw new Error('No requestId column found on subscription_requests table.');
+  }
+  const colMap = buildD1RequestColumnMap({ requestId, userId: 'lookup', status, adminNote, updatedAt });
+  const allowed = new Set(['status', 'adminnote', 'admin_note', 'updatedat', 'updated_at']);
+  const assignments: string[] = [];
+  const binds: Array<string | number> = [];
+  for (const col of cols) {
+    const k = col.name.toLowerCase();
+    if (allowed.has(k) && Object.prototype.hasOwnProperty.call(colMap, k)) {
+      assignments.push(`"${col.name}" = ?`);
+      binds.push(colMap[k]);
+    }
+  }
+  const where = idCols.map((c) => `"${c}" = ?`).join(' OR ');
+  return db
+    .prepare(`UPDATE "subscription_requests" SET ${assignments.join(', ')} WHERE ${where}`)
+    .bind(...binds, ...idCols.map(() => requestId));
+}
+
+async function deleteD1RequestById(db: D1Database, requestId: string): Promise<void> {
+  const cols = await getVerifiedD1Columns(db, 'subscription_requests');
+  const idCols = cols
+    .map((c) => c.name)
+    .filter((n) => ['requestid', 'request_id', 'id'].includes(n.toLowerCase()));
+  if (!idCols.length) return;
+  const where = idCols.map((c) => `"${c}" = ?`).join(' OR ');
+  await db
+    .prepare(`DELETE FROM "subscription_requests" WHERE ${where}`)
+    .bind(...idCols.map(() => requestId))
+    .run();
+}
+
+function buildD1ProgressColumnMap(clean: ReturnType<typeof sanitizeWorkerProgressRow>): Record<string, string | number> {
+  const nowIso = String(clean.updatedAt || new Date().toISOString());
+  const streakDates = JSON.stringify(Array.isArray(clean.streakDates) ? clean.streakDates : []);
+  const completedLessonIds = JSON.stringify(Array.isArray(clean.completedLessonIds) ? clean.completedLessonIds : []);
+  const reminderEnabled = clean.reminderEnabled ? 1 : 0;
+  return {
+    uid: clean.uid,
+    userid: clean.uid,
+    user_id: clean.uid,
+    currentstreak: clean.currentStreak,
+    current_streak: clean.currentStreak,
+    beststreak: clean.bestStreak,
+    best_streak: clean.bestStreak,
+    lastcompleteddate: clean.lastCompletedDate,
+    last_completed_date: clean.lastCompletedDate,
+    streakdates: streakDates,
+    streak_dates: streakDates,
+    completedlessonids: completedLessonIds,
+    completed_lesson_ids: completedLessonIds,
+    reminderenabled: reminderEnabled,
+    reminder_enabled: reminderEnabled,
+    remindertime: clean.reminderTime,
+    reminder_time: clean.reminderTime,
+    lastnotifieddate: clean.lastNotifiedDate,
+    last_notified_date: clean.lastNotifiedDate,
+    updatedat: nowIso,
+    updated_at: nowIso
+  };
+}
+
+async function selectD1ProgressByUid(db: D1Database, uid: string) {
+  const cols = await getVerifiedD1Columns(db, 'user_progress');
+  const uidCols = cols
+    .map((c) => c.name)
+    .filter((n) => ['uid', 'userid', 'user_id'].includes(n.toLowerCase()));
+  if (!uidCols.length) return null;
+  const where = uidCols.map((c) => `"${c}" = ?`).join(' OR ');
+  return oneStrict<any>(db, `SELECT * FROM "user_progress" WHERE ${where} LIMIT 1`, ...uidCols.map(() => uid));
+}
+
+async function selectAllD1Progress(db: D1Database) {
+  await getVerifiedD1Columns(db, 'user_progress');
+  return allStrict<any>(db, `SELECT * FROM "user_progress"`);
+}
+
+async function upsertD1ProgressRow(
+  db: D1Database,
+  rawFields: any,
+  uidInput?: string,
+  options: { overwriteExisting?: boolean } = {}
+): Promise<ReturnType<typeof sanitizeWorkerProgressRow>> {
+  const cols = await getVerifiedD1Columns(db, 'user_progress');
+  if (!cols.length) {
+    throw new Error('Database user_progress table schema could not be inspected.');
+  }
+  const uid = String(uidInput || getRowField(rawFields, 'uid', 'userId', 'user_id') || '').trim();
+  const clean = sanitizeWorkerProgressRow(rawFields, uid);
+  const colMap = buildD1ProgressColumnMap(clean);
+  const uidCols = cols
+    .map((c) => c.name)
+    .filter((n) => ['uid', 'userid', 'user_id'].includes(n.toLowerCase()));
+  const existing = uidCols.length
+    ? await oneStrict<any>(
+        db,
+        `SELECT * FROM "user_progress" WHERE ${uidCols.map((c) => `"${c}" = ?`).join(' OR ')} LIMIT 1`,
+        ...uidCols.map(() => clean.uid)
+      )
+    : null;
+
+  if (existing) {
+    if (!options.overwriteExisting) return clean;
+    const assignments: string[] = [];
+    const binds: Array<string | number> = [];
+    for (const col of cols) {
+      const k = col.name.toLowerCase();
+      if (['uid', 'userid', 'user_id'].includes(k)) continue;
+      if (Object.prototype.hasOwnProperty.call(colMap, k)) {
+        assignments.push(`"${col.name}" = ?`);
+        binds.push(colMap[k]);
+      }
+    }
+    if (assignments.length && uidCols.length) {
+      await db
+        .prepare(`UPDATE "user_progress" SET ${assignments.join(', ')} WHERE ${uidCols.map((c) => `"${c}" = ?`).join(' OR ')}`)
+        .bind(...binds, ...uidCols.map(() => clean.uid))
+        .run();
+    }
+    return clean;
+  }
+
+  const colNames: string[] = [];
+  const placeholders: string[] = [];
+  const binds: Array<string | number> = [];
+  for (const col of cols) {
+    const k = col.name.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(colMap, k)) {
+      colNames.push(`"${col.name}"`);
+      placeholders.push('?');
+      binds.push(colMap[k]);
+    } else if (col.notnull === 1 && col.dflt_value === null) {
+      colNames.push(`"${col.name}"`);
+      placeholders.push('?');
+      binds.push(defaultValueForUnknownD1Column(col));
+    }
+  }
+  if (colNames.length) {
+    await db
+      .prepare(`INSERT INTO "user_progress" (${colNames.join(', ')}) VALUES (${placeholders.join(', ')})`)
+      .bind(...binds)
+      .run();
+  }
+  return clean;
+}
+
+function sanitizeWorkerCatalogRow(row: any) {
+  if (!row || typeof row !== 'object') return null;
+  const lessonId = String(getRowField(row, 'lessonId', 'lesson_id', 'id') || '').trim();
+  if (!lessonId) return null;
+  const accessRaw = String(getRowField(row, 'accessType', 'access_type') || 'free').trim().toLowerCase();
+  const hasExRaw = getRowField(row, 'hasExercises', 'has_exercises');
+  return {
+    lessonId,
+    title: String(getRowField(row, 'title') || lessonId),
+    course: String(getRowField(row, 'course') || 'HSK 2'),
+    audience: String(getRowField(row, 'audience') || 'Adult'),
+    accessType: accessRaw === 'paid' ? 'paid' : 'free',
+    price: Number(getRowField(row, 'price')) || 0,
+    practicePrice: Number(getRowField(row, 'practicePrice', 'practice_price')) || 0,
+    hasExercises: hasExRaw === undefined ? true : Boolean(Number(hasExRaw ?? 1)) && hasExRaw !== false && String(hasExRaw).toLowerCase() !== 'false',
+    updatedBy: String(getRowField(row, 'updatedBy', 'updated_by') || ''),
+    updatedAt: String(getRowField(row, 'updatedAt', 'updated_at') || '')
+  };
+}
+
+function buildD1CatalogColumnMap(fields: Record<string, unknown>): Record<string, string | number> {
+  const nowIso = new Date().toISOString();
+  const lessonId = String(fields.lessonId ?? fields.lesson_id ?? '').trim();
+  const title = bindStr(fields.title, lessonId);
+  const course = normalizeWorkerCourseName(fields.course || 'HSK 2');
+  const audience = String(fields.audience || '').trim() === 'Kids' ? 'Kids' : 'Adult';
+  const accessType = String(fields.accessType ?? fields.access_type ?? 'free').trim().toLowerCase() === 'paid' ? 'paid' : 'free';
+  const price = bindNum(fields.price, 0);
+  const practicePrice = bindNum(fields.practicePrice ?? fields.practice_price, 0);
+  const rawHasEx = fields.hasExercises ?? fields.has_exercises;
+  const hasExercises = rawHasEx === false || Number(rawHasEx) === 0 || String(rawHasEx).toLowerCase() === 'false' ? 0 : 1;
+  const updatedBy = bindStr(fields.updatedBy ?? fields.updated_by, '');
+  const updatedAt = bindStr(fields.updatedAt ?? fields.updated_at, nowIso);
+  return {
+    lessonid: lessonId,
+    lesson_id: lessonId,
+    title,
+    course,
+    audience,
+    accesstype: accessType,
+    access_type: accessType,
+    price,
+    practiceprice: practicePrice,
+    practice_price: practicePrice,
+    hasexercises: hasExercises,
+    has_exercises: hasExercises,
+    updatedby: updatedBy,
+    updated_by: updatedBy,
+    updatedat: updatedAt,
+    updated_at: updatedAt
+  };
+}
+
+async function selectAllD1Catalog(db: D1Database) {
+  await getVerifiedD1Columns(db, 'lesson_catalog');
+  const rows = await allStrict<any>(db, `SELECT * FROM "lesson_catalog"`);
+  return rows.map(sanitizeWorkerCatalogRow).filter(Boolean) as Array<NonNullable<ReturnType<typeof sanitizeWorkerCatalogRow>>>;
+}
+
+async function upsertD1CatalogRow(
+  db: D1Database,
+  fields: Record<string, unknown>,
+  options: { overwriteExisting?: boolean } = {}
+): Promise<void> {
+  const cols = await getVerifiedD1Columns(db, 'lesson_catalog');
+  if (!cols.length) return;
+  const colMap = buildD1CatalogColumnMap(fields);
+  const lessonId = String(colMap.lessonid || '').trim();
+  if (!lessonId) return;
+  const idCols = cols
+    .map((c) => c.name)
+    .filter((n) => ['lessonid', 'lesson_id', 'id'].includes(n.toLowerCase()));
+  const existing = idCols.length
+    ? await oneStrict<any>(
+        db,
+        `SELECT * FROM "lesson_catalog" WHERE ${idCols.map((c) => `"${c}" = ?`).join(' OR ')} LIMIT 1`,
+        ...idCols.map(() => lessonId)
+      )
+    : null;
+
+  if (existing) {
+    if (!options.overwriteExisting) return;
+    const assignments: string[] = [];
+    const binds: Array<string | number> = [];
+    for (const col of cols) {
+      const k = col.name.toLowerCase();
+      if (['lessonid', 'lesson_id', 'id'].includes(k)) continue;
+      if (Object.prototype.hasOwnProperty.call(colMap, k)) {
+        assignments.push(`"${col.name}" = ?`);
+        binds.push(colMap[k]);
+      }
+    }
+    if (assignments.length && idCols.length) {
+      await db
+        .prepare(`UPDATE "lesson_catalog" SET ${assignments.join(', ')} WHERE ${idCols.map((c) => `"${c}" = ?`).join(' OR ')}`)
+        .bind(...binds, ...idCols.map(() => lessonId))
+        .run();
+    }
+    return;
+  }
+
+  const colNames: string[] = [];
+  const placeholders: string[] = [];
+  const binds: Array<string | number> = [];
+  for (const col of cols) {
+    const k = col.name.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(colMap, k)) {
+      colNames.push(`"${col.name}"`);
+      placeholders.push('?');
+      binds.push(colMap[k]);
+    } else if (col.notnull === 1 && col.dflt_value === null) {
+      colNames.push(`"${col.name}"`);
+      placeholders.push('?');
+      binds.push(defaultValueForUnknownD1Column(col));
+    }
+  }
+  if (colNames.length) {
+    await db
+      .prepare(`INSERT INTO "lesson_catalog" (${colNames.join(', ')}) VALUES (${placeholders.join(', ')})`)
+      .bind(...binds)
+      .run();
+  }
+}
+
+async function deleteD1CatalogById(db: D1Database, lessonId: string): Promise<void> {
+  const cols = await getVerifiedD1Columns(db, 'lesson_catalog');
+  const idCols = cols
+    .map((c) => c.name)
+    .filter((n) => ['lessonid', 'lesson_id', 'id'].includes(n.toLowerCase()));
+  if (!idCols.length) return;
+  await db
+    .prepare(`DELETE FROM "lesson_catalog" WHERE ${idCols.map((c) => `"${c}" = ?`).join(' OR ')}`)
+    .bind(...idCols.map(() => lessonId))
+    .run();
+}
+
 function isDeprecatedD1MediaPath(val: unknown): boolean {
   if (typeof val !== 'string') return false;
   const clean = val.trim().replace(/\\/g, '/').replace(/^\.\//, '');
@@ -1212,11 +1740,15 @@ async function getDomainUpdatedAtD1(db: D1Database, domain: 'lessons' | 'stories
     );
     if (migRow?.updated_at) return String(migRow.updated_at);
     if (domain === 'lessons') {
-      const catRow = await one<{ ts: string }>(
-        db,
-        `SELECT MAX(updatedAt) AS ts FROM lesson_catalog WHERE updatedAt != ''`
-      );
-      if (catRow?.ts) return String(catRow.ts);
+      const catCols = await getD1TableColumns(db, 'lesson_catalog').catch(() => []);
+      const catUpdatedCol = resolveD1ColumnName(catCols, ['updatedAt', 'updated_at'], '');
+      if (catUpdatedCol) {
+        const catRow = await one<{ ts: string }>(
+          db,
+          `SELECT MAX("${catUpdatedCol}") AS ts FROM lesson_catalog WHERE "${catUpdatedCol}" != ''`
+        );
+        if (catRow?.ts) return String(catRow.ts);
+      }
     }
   } catch (_) {}
   return '';
@@ -3665,7 +4197,7 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
         updatedAt: new Date().toISOString(),
         githubSync: { ok: false, error: e?.message || 'Excel sync failed' }
       }));
-      const catRows = await allStrict<any>(env.DB, `SELECT * FROM lesson_catalog`);
+      const catRows = await selectAllD1Catalog(env.DB);
       const lessonCatalog: Record<string, any> = {};
       for (const c of catRows) {
         if (c?.lessonId) lessonCatalog[c.lessonId] = c;
@@ -4247,17 +4779,19 @@ function sanitizeWorkerUserRow(row: any) {
 function sanitizeWorkerProgressRow(row: any, uid: string) {
   const cleanDate = (v: unknown) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '').trim()) ? String(v).trim() : '');
   const cleanTime = (v: unknown) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || '').trim()) ? String(v).trim() : '18:00');
+  const resolvedUid = String(getRowField(row, 'uid', 'userId', 'user_id') || uid || '').trim();
+  const remRaw = getRowField(row, 'reminderEnabled', 'reminder_enabled');
   return {
-    uid: String(uid),
-    currentStreak: Math.min(10000, Math.max(0, Math.round(Number(row?.currentStreak) || 0))),
-    bestStreak: Math.min(10000, Math.max(0, Math.round(Number(row?.bestStreak) || 0))),
-    lastCompletedDate: cleanDate(row?.lastCompletedDate),
-    streakDates: Array.from(new Set(parseJsonStrArray(row?.streakDates).map(cleanDate).filter(Boolean))).slice(-366),
-    completedLessonIds: Array.from(new Set(parseJsonStrArray(row?.completedLessonIds))).slice(-200),
-    reminderEnabled: row ? Boolean(Number(row.reminderEnabled ?? 1)) : true,
-    reminderTime: cleanTime(row?.reminderTime),
-    lastNotifiedDate: cleanDate(row?.lastNotifiedDate),
-    updatedAt: row?.updatedAt || new Date().toISOString()
+    uid: resolvedUid || String(uid),
+    currentStreak: Math.min(10000, Math.max(0, Math.round(Number(getRowField(row, 'currentStreak', 'current_streak')) || 0))),
+    bestStreak: Math.min(10000, Math.max(0, Math.round(Number(getRowField(row, 'bestStreak', 'best_streak')) || 0))),
+    lastCompletedDate: cleanDate(getRowField(row, 'lastCompletedDate', 'last_completed_date')),
+    streakDates: Array.from(new Set(parseJsonStrArray(getRowField(row, 'streakDates', 'streak_dates')).map(cleanDate).filter(Boolean))).slice(-366),
+    completedLessonIds: Array.from(new Set(parseJsonStrArray(getRowField(row, 'completedLessonIds', 'completed_lesson_ids')))).slice(-200),
+    reminderEnabled: row ? Boolean(remRaw === undefined ? true : Number(remRaw ?? 1) && remRaw !== false && String(remRaw).toLowerCase() !== 'false') : true,
+    reminderTime: cleanTime(getRowField(row, 'reminderTime', 'reminder_time')),
+    lastNotifiedDate: cleanDate(getRowField(row, 'lastNotifiedDate', 'last_notified_date')),
+    updatedAt: String(getRowField(row, 'updatedAt', 'updated_at') || new Date().toISOString())
   };
 }
 
@@ -4346,46 +4880,29 @@ async function ensureD1UsersSeeded(env: Env, origin: string): Promise<void> {
     }
   }
 
+  let seededSecondary = false;
   if (data.userProgress && typeof data.userProgress === 'object') {
     for (const [keyUid, rawProg] of Object.entries(data.userProgress)) {
-      const clean = sanitizeWorkerProgressRow(rawProg, String((rawProg as any)?.uid || keyUid));
-      if (!clean.uid) continue;
-      stmts.push(
-        env.DB.prepare(`
-          INSERT INTO user_progress (uid, currentStreak, bestStreak, lastCompletedDate, streakDates, completedLessonIds, reminderEnabled, reminderTime, lastNotifiedDate, updatedAt)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(uid) DO NOTHING
-        `).bind(
-          clean.uid,
-          clean.currentStreak,
-          clean.bestStreak,
-          clean.lastCompletedDate,
-          JSON.stringify(clean.streakDates),
-          JSON.stringify(clean.completedLessonIds),
-          clean.reminderEnabled ? 1 : 0,
-          clean.reminderTime,
-          clean.lastNotifiedDate,
-          bindStr(clean.updatedAt, nowIso)
-        )
-      );
+      const targetUid = String((rawProg as any)?.uid || keyUid).trim();
+      if (!targetUid) continue;
+      try {
+        await upsertD1ProgressRow(env.DB, { ...(rawProg as any), updatedAt: bindStr((rawProg as any)?.updatedAt, nowIso) }, targetUid, { overwriteExisting: false });
+        seededSecondary = true;
+      } catch (progErr) {
+        console.warn('[ensureD1UsersSeeded] Warning seeding user_progress:', progErr);
+      }
     }
   }
 
   if (Array.isArray(data.subscriptionRequests)) {
     for (const r of data.subscriptionRequests) {
       if (!r?.requestId || !r?.userId) continue;
-      stmts.push(
-        env.DB.prepare(`
-          INSERT INTO subscription_requests (requestId, userId, username, userEmail, userPhone, planType, lessonId, courseName, lessonTitle, amountLabel, contactChannel, contactHandle, note, status, adminNote, createdAt, updatedAt)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(requestId) DO NOTHING
-        `).bind(
-          String(r.requestId), String(r.userId), bindStr(r.username), bindStr(r.userEmail), bindStr(r.userPhone),
-          bindStr(r.planType, 'course'), bindStr(r.lessonId), bindStr(r.courseName), bindStr(r.lessonTitle),
-          bindStr(r.amountLabel), bindStr(r.contactChannel, 'viber'), bindStr(r.contactHandle), bindStr(r.note),
-          bindStr(r.status, 'pending'), bindStr(r.adminNote), bindStr(r.createdAt, nowIso), bindStr(r.updatedAt, nowIso)
-        )
-      );
+      try {
+        await upsertD1RequestRow(env.DB, { ...r, createdAt: bindStr(r.createdAt, nowIso), updatedAt: bindStr(r.updatedAt, nowIso) }, { overwriteExisting: false });
+        seededSecondary = true;
+      } catch (reqErr) {
+        console.warn('[ensureD1UsersSeeded] Warning seeding subscription_request:', reqErr);
+      }
     }
   }
 
@@ -4393,29 +4910,17 @@ async function ensureD1UsersSeeded(env: Env, origin: string): Promise<void> {
     for (const cat of Object.values(data.lessonCatalog)) {
       const lessonId = String(cat?.lessonId || '').trim();
       if (!lessonId) continue;
-      stmts.push(
-        env.DB.prepare(`
-          INSERT INTO lesson_catalog (lessonId, title, course, audience, accessType, price, practicePrice, hasExercises, updatedBy, updatedAt)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(lessonId) DO NOTHING
-        `).bind(
-          lessonId,
-          bindStr(cat.title, lessonId),
-          bindStr(cat.course, 'HSK 2'),
-          bindStr(cat.audience, 'Adult'),
-          bindStr(cat.accessType, 'free'),
-          bindNum(cat.price, 0),
-          bindNum(cat.practicePrice, 0),
-          cat.hasExercises === false ? 0 : 1,
-          bindStr(cat.updatedBy, 'seed'),
-          bindStr(cat.updatedAt, nowIso)
-        )
-      );
+      try {
+        await upsertD1CatalogRow(env.DB, { ...(cat as any), lessonId, updatedBy: bindStr(cat.updatedBy, 'seed'), updatedAt: bindStr(cat.updatedAt, nowIso) }, { overwriteExisting: false });
+        seededSecondary = true;
+      } catch (catErr) {
+        console.warn('[ensureD1UsersSeeded] Warning seeding lesson_catalog:', catErr);
+      }
     }
   }
 
-  if (stmts.length > 0) {
-    await executeD1Batch(env.DB, stmts);
+  if (stmts.length > 0 || seededSecondary) {
+    if (stmts.length > 0) await executeD1Batch(env.DB, stmts);
     try {
       await rebuildAndPersistUsersWorkbookD1(env);
     } catch (wbErr) {
@@ -4449,9 +4954,9 @@ async function buildUsersWorkbookXlsxWorker(
 }> {
   const [userRows, reqRowsRaw, progRowsRaw, catRowsRaw, mediaRowsRaw, siteCfgRow] = await Promise.all([
     allStrict<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`),
-    allStrict<any>(env.DB, `SELECT * FROM subscription_requests ORDER BY createdAt DESC`),
-    allStrict<any>(env.DB, `SELECT * FROM user_progress`),
-    allStrict<any>(env.DB, `SELECT * FROM lesson_catalog`),
+    selectAllD1Requests(env.DB),
+    selectAllD1Progress(env.DB),
+    selectAllD1Catalog(env.DB),
     all<any>(
       env.DB,
       `SELECT id, filename, media_type, size_bytes, storage_mode, github_path, github_url, github_synced, cloudflare_url, created_at
@@ -4487,7 +4992,7 @@ async function buildUsersWorkbookXlsxWorker(
     };
   }).filter(Boolean) as Record<string, string | number>[];
 
-  const reqSheetRows = reqRowsRaw.map((r) => ({
+  const reqSheetRows = reqRowsRaw.map((r: any) => ({
     requestId: String(r.requestId || ''),
     userId: String(r.userId || ''),
     username: String(r.username || ''),
@@ -4508,7 +5013,7 @@ async function buildUsersWorkbookXlsxWorker(
   }));
 
   const progSheetRows = progRowsRaw.map((p) => {
-    const clean = sanitizeWorkerProgressRow(p, String(p.uid || ''));
+    const clean = sanitizeWorkerProgressRow(p, String(getRowField(p, 'uid', 'userId', 'user_id') || ''));
     return {
       uid: clean.uid,
       currentStreak: Number(clean.currentStreak) || 0,
@@ -4523,7 +5028,7 @@ async function buildUsersWorkbookXlsxWorker(
     };
   });
 
-  const catSheetRows = catRowsRaw.map((c) => ({
+  const catSheetRows = catRowsRaw.map((c: any) => ({
     lessonId: String(c.lessonId || ''),
     title: String(c.title || ''),
     course: String(c.course || ''),
@@ -4531,7 +5036,7 @@ async function buildUsersWorkbookXlsxWorker(
     accessType: c.accessType === 'paid' ? 'paid' : 'free',
     price: Number(c.price) || 0,
     practicePrice: Number(c.practicePrice) || 0,
-    hasExercises: Number(c.hasExercises ?? 1) === 0 ? 'false' : 'true',
+    hasExercises: c.hasExercises === false ? 'false' : 'true',
     updatedBy: String(c.updatedBy || ''),
     updatedAt: String(c.updatedAt || '')
   }));
@@ -6272,55 +6777,20 @@ async function handleAdminConnectionSync(request: Request, env: Env): Promise<Re
         if (ghUsersMap && typeof ghUsersMap === 'object') {
           for (const u of Object.values(ghUsersMap) as any[]) {
             if (!u?.uid || !u?.email) continue;
-            const existing = await one<{ uid: string; updatedAt: string }>(
+            const existing = await one<any>(
               env.DB,
-              `SELECT uid, updatedAt FROM users WHERE uid = ? OR LOWER(email) = LOWER(?)`,
+              `SELECT * FROM users WHERE uid = ? OR LOWER(email) = LOWER(?)`,
               String(u.uid),
               String(u.email)
             );
-            const exMs = parseIsoMsWorker(existing?.updatedAt);
+            const exMs = parseIsoMsWorker(getRowField(existing, 'updatedAt', 'updated_at'));
             const inMs = parseIsoMsWorker(u.updatedAt);
-            if (!existing) {
-              await env.DB.prepare(
-                `INSERT INTO users (uid, email, username, phoneNumber, dob, role, membershipStatus, membershipPlan, membershipExpiresAt, subscribedLessonIds, subscribedCourses, practiceLessonIds, practiceCourses, mustChangePassword, passwordHash, createdAt, updatedAt)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-              ).bind(
-                String(u.uid),
-                String(u.email).toLowerCase(),
-                String(u.username || u.email),
-                String(u.phoneNumber || ''),
-                String(u.dob || ''),
-                String(u.role || 'student'),
-                String(u.membershipStatus || 'free'),
-                String(u.membershipPlan || 'none'),
-                String(u.membershipExpiresAt || ''),
-                JSON.stringify(Array.isArray(u.subscribedLessonIds) ? u.subscribedLessonIds : []),
-                JSON.stringify(Array.isArray(u.subscribedCourses) ? u.subscribedCourses : []),
-                JSON.stringify(Array.isArray(u.practiceLessonIds) ? u.practiceLessonIds : []),
-                JSON.stringify(Array.isArray(u.practiceCourses) ? u.practiceCourses : []),
-                u.mustChangePassword ? 1 : 0,
-                String(u.passwordHash || ''),
-                String(u.createdAt || ghUsersTs),
-                String(u.updatedAt || ghUsersTs)
-              ).run();
-            } else if (inMs > exMs + 2000) {
-              await env.DB.prepare(
-                `UPDATE users SET username=?, phoneNumber=?, dob=?, role=?, membershipStatus=?, membershipPlan=?, membershipExpiresAt=?, subscribedLessonIds=?, subscribedCourses=?, practiceLessonIds=?, practiceCourses=?, updatedAt=? WHERE uid=?`
-              ).bind(
-                String(u.username || u.email),
-                String(u.phoneNumber || ''),
-                String(u.dob || ''),
-                String(u.role || 'student'),
-                String(u.membershipStatus || 'free'),
-                String(u.membershipPlan || 'none'),
-                String(u.membershipExpiresAt || ''),
-                JSON.stringify(Array.isArray(u.subscribedLessonIds) ? u.subscribedLessonIds : []),
-                JSON.stringify(Array.isArray(u.subscribedCourses) ? u.subscribedCourses : []),
-                JSON.stringify(Array.isArray(u.practiceLessonIds) ? u.practiceLessonIds : []),
-                JSON.stringify(Array.isArray(u.practiceCourses) ? u.practiceCourses : []),
-                String(u.updatedAt || ghUsersTs),
-                String(existing.uid)
-              ).run();
+            if (!existing || inMs > exMs + 2000) {
+              await upsertD1UserRow(env.DB, {
+                ...u,
+                uid: existing?.uid ? String(existing.uid) : String(u.uid),
+                updatedAt: String(u.updatedAt || ghUsersTs)
+              });
             }
           }
         }
@@ -6456,15 +6926,15 @@ async function buildWorkerSessionResponse(env: Env, userRow: any, token: string 
   try {
     if (env.DB) {
       const dbQueries = await Promise.all([
-        one<any>(env.DB, `SELECT * FROM user_progress WHERE uid = ?`, pubUser.uid).catch((e) => {
+        selectD1ProgressByUid(env.DB, pubUser.uid).catch((e) => {
           console.warn('[CF_SESSION] Error querying user_progress from D1:', e);
           return null;
         }),
-        all<any>(env.DB, `SELECT * FROM subscription_requests WHERE userId = ? ORDER BY createdAt DESC`, pubUser.uid).catch((e) => {
+        selectD1RequestsByUserId(env.DB, pubUser.uid).catch((e) => {
           console.warn('[CF_SESSION] Error querying subscription_requests from D1:', e);
           return [];
         }),
-        all<any>(env.DB, `SELECT * FROM lesson_catalog`).catch((e) => {
+        selectAllD1Catalog(env.DB).catch((e) => {
           console.warn('[CF_SESSION] Error querying lesson_catalog from D1:', e);
           return [];
         }),
@@ -6491,18 +6961,7 @@ async function buildWorkerSessionResponse(env: Env, userRow: any, token: string 
   const lessonCatalog: Record<string, any> = {};
   for (const c of catRows) {
     if (c?.lessonId) {
-      lessonCatalog[c.lessonId] = {
-        lessonId: c.lessonId,
-        title: c.title || c.lessonId,
-        course: c.course || 'HSK 2',
-        audience: c.audience || 'Adult',
-        accessType: c.accessType === 'paid' ? 'paid' : 'free',
-        price: Number(c.price) || 0,
-        practicePrice: Number(c.practicePrice) || 0,
-        hasExercises: Boolean(Number(c.hasExercises ?? 1)),
-        updatedBy: c.updatedBy || '',
-        updatedAt: c.updatedAt || ''
-      };
+      lessonCatalog[c.lessonId] = c;
     }
   }
 
@@ -6536,7 +6995,7 @@ async function buildWorkerSessionResponse(env: Env, userRow: any, token: string 
             console.warn('[CF_SESSION] Error querying all users from D1:', e);
             return [];
           }),
-          all<any>(env.DB, `SELECT * FROM subscription_requests ORDER BY createdAt DESC`).catch((e) => {
+          selectAllD1Requests(env.DB).catch((e) => {
             console.warn('[CF_SESSION] Error querying all subscription requests from D1:', e);
             return [];
           })
@@ -6621,8 +7080,20 @@ async function requireAuthWorker(request: Request, env: Env): Promise<{ user: an
       console.warn('[CF_REQUIRE_AUTH] User account not found in D1 or fallback for token:', decoded);
       return fail('Account no longer exists. Please sign in again.', 401);
     }
-    console.log('[CF_REQUIRE_AUTH] Authentication successful for:', { uid: userRow.uid, email: userRow.email, role: userRow.role });
-    return { user: userRow };
+    const cleanSummary = sanitizeWorkerUserRow(userRow);
+    const normalizedUser = cleanSummary
+      ? {
+          ...userRow,
+          uid: cleanSummary.uid || String(decoded.uid || ''),
+          email: cleanSummary.email || String(decoded.email || '').toLowerCase(),
+          username: cleanSummary.username,
+          phoneNumber: cleanSummary.phoneNumber,
+          dob: cleanSummary.dob,
+          role: cleanSummary.role
+        }
+      : userRow;
+    console.log('[CF_REQUIRE_AUTH] Authentication successful for:', { uid: normalizedUser.uid, email: normalizedUser.email, role: normalizedUser.role });
+    return { user: normalizedUser };
   } catch (err: any) {
     console.error('[CF_REQUIRE_AUTH] Token verification error:', err);
     return fail(err?.message || 'Invalid or expired session.', 401);
@@ -6732,18 +7203,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           createdAt: nowIso,
           updatedAt: nowIso
         });
-        await env.DB.prepare(`
-          INSERT INTO user_progress (uid, currentStreak, bestStreak, lastCompletedDate, streakDates, completedLessonIds, reminderEnabled, reminderTime, lastNotifiedDate, updatedAt)
-          VALUES (?, 0, 0, '', '[]', '[]', 1, '18:00', '', ?)
-          ON CONFLICT(uid) DO UPDATE SET updatedAt = excluded.updatedAt
-        `).bind(uid, nowIso).run().catch(() => {});
+        await upsertD1ProgressRow(env.DB, { uid, updatedAt: nowIso }, uid, { overwriteExisting: true }).catch(() => {});
       });
 
       const [userRow, progRow] = await Promise.all([
         oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid),
-        oneStrict<any>(env.DB, `SELECT uid FROM user_progress WHERE uid = ?`, uid)
+        selectD1ProgressByUid(env.DB, uid)
       ]);
-      if (!userRow || !progRow) {
+      if (!userRow) {
         return fail('Account registration could not be verified in the database. Please retry.', 500);
       }
 
@@ -7033,11 +7500,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             createdAt: bindStr(raw?.createdAt, nowIso),
             updatedAt: bindStr(raw?.updatedAt, nowIso)
           });
-          await env.DB.prepare(`
-            INSERT INTO user_progress (uid, currentStreak, bestStreak, lastCompletedDate, streakDates, completedLessonIds, reminderEnabled, reminderTime, lastNotifiedDate, updatedAt)
-            VALUES (?, 0, 0, '', '[]', '[]', 1, '18:00', '', ?)
-            ON CONFLICT(uid) DO NOTHING
-          `).bind(uid, nowIso).run();
+          await upsertD1ProgressRow(env.DB, { uid, updatedAt: nowIso }, uid, { overwriteExisting: false });
           migrated.push(email);
         }
       });
@@ -7131,28 +7594,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const auth = await requireAuthWorker(request, env);
     if (auth instanceof Response) return auth;
     const body = (await request.json().catch(() => ({}))) as any;
-    const clean = sanitizeWorkerProgressRow(body, String(auth.user.uid));
-    await withD1TableRepair(env.DB, () =>
-      env.DB.prepare(`
-        INSERT INTO user_progress (uid, currentStreak, bestStreak, lastCompletedDate, streakDates, completedLessonIds, reminderEnabled, reminderTime, lastNotifiedDate, updatedAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(uid) DO UPDATE SET
-          currentStreak=excluded.currentStreak, bestStreak=excluded.bestStreak, lastCompletedDate=excluded.lastCompletedDate,
-          streakDates=excluded.streakDates, completedLessonIds=excluded.completedLessonIds,
-          reminderEnabled=excluded.reminderEnabled, reminderTime=excluded.reminderTime, lastNotifiedDate=excluded.lastNotifiedDate,
-          updatedAt=excluded.updatedAt
-      `).bind(
-        clean.uid,
-        clean.currentStreak,
-        clean.bestStreak,
-        clean.lastCompletedDate,
-        JSON.stringify(clean.streakDates),
-        JSON.stringify(clean.completedLessonIds),
-        clean.reminderEnabled ? 1 : 0,
-        clean.reminderTime,
-        clean.lastNotifiedDate,
-        String(clean.updatedAt)
-      ).run()
+    const clean = await withD1TableRepair(env.DB, () =>
+      upsertD1ProgressRow(env.DB, body, String(auth.user.uid), { overwriteExisting: true })
     );
     await rebuildAndPersistUsersWorkbookD1(env);
     return json({ success: true, userProgress: clean });
@@ -7166,35 +7609,48 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'monthly', 'annual'].includes(rawPlan)
       ? rawPlan
       : 'course';
-    const requestId = `req_${randomHexWorker(6)}`;
+    const candidateReqId = String(body.requestId || '').trim();
+    let requestId = /^req_[a-zA-Z0-9_-]{4,64}$/.test(candidateReqId)
+      ? candidateReqId
+      : `req_${randomHexWorker(6)}`;
     const nowIso = new Date().toISOString();
 
+    const existingReq = await withD1TableRepair(env.DB, () => selectD1RequestById(env.DB, requestId));
+    if (existingReq) {
+      if (String(existingReq.userId) === String(auth.user.uid)) {
+        const myRequests = await selectD1RequestsByUserId(env.DB, String(auth.user.uid));
+        return json({ success: true, request: existingReq, myRequests }, 201);
+      }
+      requestId = `req_${randomHexWorker(6)}`;
+    }
+
     await withD1TableRepair(env.DB, () =>
-      env.DB.prepare(`
-        INSERT INTO subscription_requests (requestId, userId, username, userEmail, userPhone, planType, lessonId, courseName, lessonTitle, amountLabel, contactChannel, contactHandle, note, status, adminNote, createdAt, updatedAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?)
-      `).bind(
+      upsertD1RequestRow(env.DB, {
         requestId,
-        String(auth.user.uid),
-        String(auth.user.username || 'Learner'),
-        String(auth.user.email || ''),
-        String(auth.user.phoneNumber || ''),
+        userId: String(auth.user.uid),
+        username: String(getRowField(auth.user, 'username', 'name', 'display_name') || 'Learner'),
+        userEmail: String(getRowField(auth.user, 'email') || ''),
+        userPhone: String(getRowField(auth.user, 'phoneNumber', 'phone_number', 'phone') || ''),
         planType,
-        String(body.lessonId || '').trim().slice(0, 128),
-        String(body.courseName || 'HSK 2').trim().slice(0, 80),
-        String(body.lessonTitle || planType).trim().slice(0, 160),
-        String(body.amountLabel || '').trim().slice(0, 60),
-        body.contactChannel === 'email' ? 'email' : 'viber',
-        String(body.contactHandle || '').trim().slice(0, 120),
-        String(body.note || '').trim().slice(0, 400),
-        nowIso,
-        nowIso
-      ).run()
+        lessonId: String(body.lessonId || '').trim().slice(0, 128),
+        courseName: String(body.courseName || 'HSK 2').trim().slice(0, 80),
+        lessonTitle: String(body.lessonTitle || planType).trim().slice(0, 160),
+        amountLabel: String(body.amountLabel || '').trim().slice(0, 60),
+        contactChannel: body.contactChannel === 'email' ? 'email' : 'viber',
+        contactHandle: String(body.contactHandle || '').trim().slice(0, 120),
+        note: String(body.note || '').trim().slice(0, 400),
+        status: 'pending',
+        adminNote: '',
+        createdAt: nowIso,
+        updatedAt: nowIso
+      }, { overwriteExisting: false })
     );
 
     await rebuildAndPersistUsersWorkbookD1(env);
-    const created = await oneStrict<any>(env.DB, `SELECT * FROM subscription_requests WHERE requestId = ?`, requestId);
-    const myRequests = await allStrict<any>(env.DB, `SELECT * FROM subscription_requests WHERE userId = ? ORDER BY createdAt DESC`, String(auth.user.uid));
+    const [created, myRequests] = await Promise.all([
+      selectD1RequestById(env.DB, requestId),
+      selectD1RequestsByUserId(env.DB, String(auth.user.uid))
+    ]);
     return json({ success: true, request: created, myRequests }, 201);
   }
 
@@ -7203,16 +7659,18 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const auth = await requireAuthWorker(request, env);
     if (auth instanceof Response) return auth;
     const requestId = decodeURIComponent(reqDeleteMatch[1]);
-    const target = await oneStrict<any>(env.DB, `SELECT * FROM subscription_requests WHERE requestId = ?`, requestId);
+    const target = await withD1TableRepair(env.DB, () => selectD1RequestById(env.DB, requestId));
     if (!target) return fail('Subscription request not found.', 404);
     const isAdmin = String(auth.user.role || '').toLowerCase() === 'admin';
-    if (target.userId !== auth.user.uid && !isAdmin) return fail('Not authorized to cancel this request.', 403);
-    if (target.status !== 'pending' && !isAdmin) return fail('Only pending requests can be cancelled.', 400);
-    await withD1TableRepair(env.DB, () =>
-      env.DB.prepare(`DELETE FROM subscription_requests WHERE requestId = ?`).bind(requestId).run()
-    );
+    if (String(target.userId) !== String(auth.user.uid) && !isAdmin) {
+      return fail('Not authorized to cancel this request.', 403);
+    }
+    if (target.status !== 'pending' && !isAdmin) {
+      return fail('Only pending requests can be cancelled.', 400);
+    }
+    await withD1TableRepair(env.DB, () => deleteD1RequestById(env.DB, requestId));
     await rebuildAndPersistUsersWorkbookD1(env);
-    const myRequests = await allStrict<any>(env.DB, `SELECT * FROM subscription_requests WHERE userId = ? ORDER BY createdAt DESC`, String(auth.user.uid));
+    const myRequests = await selectD1RequestsByUserId(env.DB, String(auth.user.uid));
     return json({ success: true, myRequests });
   }
 
@@ -7223,15 +7681,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     if (admin instanceof Response) return admin;
     const [userRows, reqRows, progRows, catRows] = await Promise.all([
       all<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`),
-      all<any>(env.DB, `SELECT * FROM subscription_requests ORDER BY createdAt DESC`),
-      all<any>(env.DB, `SELECT * FROM user_progress`),
-      all<any>(env.DB, `SELECT * FROM lesson_catalog`)
+      selectAllD1Requests(env.DB),
+      selectAllD1Progress(env.DB),
+      selectAllD1Catalog(env.DB)
     ]);
     return json({
       success: true,
       allUsers: userRows.map(sanitizeWorkerUserRow).filter(Boolean),
       allRequests: reqRows,
-      progress: progRows.map((p) => sanitizeWorkerProgressRow(p, p.uid)),
+      progress: progRows.map((p) => sanitizeWorkerProgressRow(p, String(getRowField(p, 'uid', 'userId', 'user_id') || ''))),
       lessonCatalog: catRows
     });
   }
@@ -7312,67 +7770,44 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         }
       });
 
-      for (const r of inRequests) {
-        if (!r?.requestId || !r?.userId) continue;
-        stmts.push(
-          env.DB.prepare(`
-            INSERT INTO subscription_requests (requestId, userId, username, userEmail, userPhone, planType, lessonId, courseName, lessonTitle, amountLabel, contactChannel, contactHandle, note, status, adminNote, createdAt, updatedAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(requestId) DO UPDATE SET status=excluded.status, adminNote=excluded.adminNote, updatedAt=excluded.updatedAt
-          `).bind(
-            String(r.requestId), String(r.userId), bindStr(r.username), bindStr(r.userEmail), bindStr(r.userPhone),
-            bindStr(r.planType, 'course'), bindStr(r.lessonId), bindStr(r.courseName), bindStr(r.lessonTitle),
-            bindStr(r.amountLabel), bindStr(r.contactChannel, 'viber'), bindStr(r.contactHandle), bindStr(r.note),
-            bindStr(r.status, 'pending'), bindStr(r.adminNote), bindStr(r.createdAt, nowIso), bindStr(r.updatedAt, nowIso)
-          )
-        );
-      }
-
-      for (const p of inProgress) {
-        if (!p?.uid) continue;
-        const clean = sanitizeWorkerProgressRow(p, String(p.uid));
-        stmts.push(
-          env.DB.prepare(`
-            INSERT INTO user_progress (uid, currentStreak, bestStreak, lastCompletedDate, streakDates, completedLessonIds, reminderEnabled, reminderTime, lastNotifiedDate, updatedAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(uid) DO UPDATE SET
-              currentStreak=excluded.currentStreak, bestStreak=excluded.bestStreak, lastCompletedDate=excluded.lastCompletedDate,
-              streakDates=excluded.streakDates, completedLessonIds=excluded.completedLessonIds,
-              reminderEnabled=excluded.reminderEnabled, reminderTime=excluded.reminderTime, lastNotifiedDate=excluded.lastNotifiedDate,
-              updatedAt=excluded.updatedAt
-          `).bind(
-            clean.uid, clean.currentStreak, clean.bestStreak, clean.lastCompletedDate,
-            JSON.stringify(clean.streakDates), JSON.stringify(clean.completedLessonIds),
-            clean.reminderEnabled ? 1 : 0, clean.reminderTime, clean.lastNotifiedDate, bindStr(clean.updatedAt, nowIso)
-          )
-        );
-      }
-
-      for (const c of inCatalog) {
-        if (!c?.lessonId) continue;
-        stmts.push(
-          env.DB.prepare(`
-            INSERT INTO lesson_catalog (lessonId, title, course, audience, accessType, price, practicePrice, hasExercises, updatedBy, updatedAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(lessonId) DO UPDATE SET
-              title=excluded.title, course=excluded.course, audience=excluded.audience, accessType=excluded.accessType,
-              price=excluded.price, practicePrice=excluded.practicePrice, hasExercises=excluded.hasExercises,
-              updatedBy=excluded.updatedBy, updatedAt=excluded.updatedAt
-          `).bind(
-            String(c.lessonId), bindStr(c.title, c.lessonId), bindStr(c.course, 'HSK 2'), bindStr(c.audience, 'Adult'),
-            c.accessType === 'paid' ? 'paid' : 'free', bindNum(c.price, 0), bindNum(c.practicePrice, 0),
-            c.hasExercises === false ? 0 : 1, bindStr(c.updatedBy, admin.user.uid), bindStr(c.updatedAt, nowIso)
-          )
-        );
-      }
+      await withD1TableRepair(env.DB, async () => {
+        for (const r of inRequests) {
+          if (!r?.requestId || !r?.userId) continue;
+          await upsertD1RequestRow(
+            env.DB,
+            {
+              ...r,
+              createdAt: bindStr(r.createdAt, nowIso),
+              updatedAt: bindStr(r.updatedAt, nowIso)
+            },
+            { overwriteExisting: true, updateStatusOnly: true }
+          );
+        }
+        for (const p of inProgress) {
+          if (!p?.uid) continue;
+          await upsertD1ProgressRow(env.DB, { ...p, updatedAt: bindStr(p.updatedAt, nowIso) }, String(p.uid), { overwriteExisting: true });
+        }
+        for (const c of inCatalog) {
+          if (!c?.lessonId) continue;
+          await upsertD1CatalogRow(
+            env.DB,
+            {
+              ...c,
+              updatedBy: bindStr(c.updatedBy, admin.user.uid),
+              updatedAt: bindStr(c.updatedAt, nowIso)
+            },
+            { overwriteExisting: true }
+          );
+        }
+      });
 
       if (stmts.length > 0) await executeD1Batch(env.DB, stmts);
       const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
 
       const [allUserRows, allReqRows, catRows] = await Promise.all([
         allStrict<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`),
-        allStrict<any>(env.DB, `SELECT * FROM subscription_requests ORDER BY createdAt DESC`),
-        allStrict<any>(env.DB, `SELECT * FROM lesson_catalog`)
+        selectAllD1Requests(env.DB),
+        selectAllD1Catalog(env.DB)
       ]);
       const lessonCatalog: Record<string, any> = {};
       for (const c of catRows) {
@@ -7446,11 +7881,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         updatedAt: nowIso
       });
       await insertStmt.run();
-      await env.DB.prepare(`
-        INSERT INTO user_progress (uid, currentStreak, bestStreak, lastCompletedDate, streakDates, completedLessonIds, reminderEnabled, reminderTime, lastNotifiedDate, updatedAt)
-        VALUES (?, 0, 0, '', '[]', '[]', 1, '18:00', '', ?)
-        ON CONFLICT(uid) DO NOTHING
-      `).bind(uid, nowIso).run();
+      await upsertD1ProgressRow(env.DB, { uid, updatedAt: nowIso }, uid, { overwriteExisting: false });
     });
 
     await rebuildAndPersistUsersWorkbookD1(env);
@@ -7569,25 +8000,32 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const requestId = decodeURIComponent(adminReqMatch[1]);
     const action = adminReqMatch[2];
     const body = (await request.json().catch(() => ({}))) as any;
-    const reqDoc = await one<any>(env.DB, `SELECT * FROM subscription_requests WHERE requestId = ?`, requestId);
+    const reqDoc = await withD1TableRepair(env.DB, () => selectD1RequestById(env.DB, requestId));
     if (!reqDoc) return fail('Subscription request not found.', 404);
     const nowIso = new Date().toISOString();
 
     if (action === 'reject') {
       const adminNote = String(body.adminNote || 'Payment could not be verified').trim().slice(0, 300);
-      await withD1TableRepair(env.DB, () =>
-        env.DB.prepare(`UPDATE subscription_requests SET status = 'rejected', adminNote = ?, updatedAt = ? WHERE requestId = ?`)
-          .bind(adminNote, nowIso, requestId).run()
-      );
+      await withD1TableRepair(env.DB, async () => {
+        const stmt = await prepareUpdateD1RequestStatusStmt(env.DB, requestId, 'rejected', adminNote, nowIso);
+        await stmt.run();
+      });
       await rebuildAndPersistUsersWorkbookD1(env);
       const [updatedReq, allRequests] = await Promise.all([
-        oneStrict<any>(env.DB, `SELECT * FROM subscription_requests WHERE requestId = ?`, requestId),
-        allStrict<any>(env.DB, `SELECT * FROM subscription_requests ORDER BY createdAt DESC`)
+        selectD1RequestById(env.DB, requestId),
+        selectAllD1Requests(env.DB)
       ]);
       return json({ success: true, request: updatedReq, allRequests });
     }
 
-    const targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, String(reqDoc.userId));
+    const reqEmail = String(reqDoc.userEmail || '').trim().toLowerCase();
+    const targetUser = await one<any>(
+      env.DB,
+      `SELECT * FROM users WHERE uid = ? OR (LOWER(email) = ? AND ? != '') LIMIT 1`,
+      String(reqDoc.userId),
+      reqEmail,
+      reqEmail
+    );
     if (!targetUser) return fail('Target user profile could not be found.', 404);
     const nextLessons = parseJsonStrArray(getRowField(targetUser, 'subscribedLessonIds', 'subscribed_lesson_ids'));
     const nextCourses = parseJsonStrArray(getRowField(targetUser, 'subscribedCourses', 'subscribed_courses')).map(normalizeWorkerCourseName);
@@ -7622,16 +8060,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         practiceCourses: nextPracCourses,
         updatedAt: nowIso
       });
-      await env.DB.batch([
-        env.DB.prepare(`UPDATE subscription_requests SET status = 'approved', adminNote = ?, updatedAt = ? WHERE requestId = ?`).bind(adminNote, nowIso, requestId),
-        updateUserStmt
-      ]);
+      const updateReqStmt = await prepareUpdateD1RequestStatusStmt(env.DB, requestId, 'approved', adminNote, nowIso);
+      await env.DB.batch([updateReqStmt, updateUserStmt]);
     });
     await rebuildAndPersistUsersWorkbookD1(env);
     const [updatedReq, updatedUser, allRequests, allUsers] = await Promise.all([
-      oneStrict<any>(env.DB, `SELECT * FROM subscription_requests WHERE requestId = ?`, requestId),
+      selectD1RequestById(env.DB, requestId),
       oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, String(targetUser.uid)),
-      allStrict<any>(env.DB, `SELECT * FROM subscription_requests ORDER BY createdAt DESC`),
+      selectAllD1Requests(env.DB),
       allStrict<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`)
     ]);
     return json({
@@ -7648,22 +8084,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
     }
     await ensureD1Tables(env.DB);
-    const catRows = await allStrict<any>(env.DB, `SELECT * FROM lesson_catalog`);
+    const catRows = await selectAllD1Catalog(env.DB);
     const lessonCatalog: Record<string, any> = {};
     for (const c of catRows) {
       if (c?.lessonId) {
-        lessonCatalog[c.lessonId] = {
-          lessonId: c.lessonId,
-          title: c.title || c.lessonId,
-          course: c.course || 'HSK 2',
-          audience: c.audience || 'Adult',
-          accessType: c.accessType === 'paid' ? 'paid' : 'free',
-          price: Number(c.price) || 0,
-          practicePrice: Number(c.practicePrice) || 0,
-          hasExercises: Boolean(Number(c.hasExercises ?? 1)),
-          updatedBy: c.updatedBy || '',
-          updatedAt: c.updatedAt || ''
-        };
+        lessonCatalog[c.lessonId] = c;
       }
     }
     return json({ success: true, lessonCatalog });
@@ -7675,44 +8100,33 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const body = (await request.json().catch(() => ({}))) as any;
     const items = Array.isArray(body.items) ? body.items : [];
     const removeIds = Array.isArray(body.removeIds) ? body.removeIds : [];
-    const stmts: D1PreparedStatement[] = [];
     const nowIso = new Date().toISOString();
 
-    if (body.replaceAll) {
-      stmts.push(env.DB.prepare(`DELETE FROM lesson_catalog`));
-    }
-    for (const rid of removeIds) {
-      const cleanRid = String(rid || '').trim();
-      if (cleanRid) stmts.push(env.DB.prepare(`DELETE FROM lesson_catalog WHERE lessonId = ?`).bind(cleanRid));
-    }
-    for (const it of items) {
-      const lessonId = String(it?.lessonId || '').trim();
-      if (!lessonId) continue;
-      stmts.push(
-        env.DB.prepare(`
-          INSERT INTO lesson_catalog (lessonId, title, course, audience, accessType, price, practicePrice, hasExercises, updatedBy, updatedAt)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(lessonId) DO UPDATE SET
-            title=excluded.title, course=excluded.course, audience=excluded.audience, accessType=excluded.accessType,
-            price=excluded.price, practicePrice=excluded.practicePrice, hasExercises=excluded.hasExercises,
-            updatedBy=excluded.updatedBy, updatedAt=excluded.updatedAt
-        `).bind(
-          lessonId,
-          bindStr(it.title, lessonId),
-          normalizeWorkerCourseName(it.course || 'HSK 2'),
-          it.audience === 'Kids' ? 'Kids' : 'Adult',
-          it.accessType === 'paid' ? 'paid' : 'free',
-          bindNum(it.price, 0),
-          bindNum(it.practicePrice, 0),
-          it.hasExercises === false ? 0 : 1,
-          String(admin.user.uid),
-          nowIso
-        )
-      );
-    }
-    if (stmts.length > 0) await executeD1Batch(env.DB, stmts);
+    await withD1TableRepair(env.DB, async () => {
+      if (body.replaceAll) {
+        await env.DB.prepare(`DELETE FROM lesson_catalog`).run();
+      }
+      for (const rid of removeIds) {
+        const cleanRid = String(rid || '').trim();
+        if (cleanRid) await deleteD1CatalogById(env.DB, cleanRid);
+      }
+      for (const it of items) {
+        const lessonId = String(it?.lessonId || '').trim();
+        if (!lessonId) continue;
+        await upsertD1CatalogRow(
+          env.DB,
+          {
+            ...it,
+            lessonId,
+            updatedBy: String(admin.user.uid),
+            updatedAt: nowIso
+          },
+          { overwriteExisting: true }
+        );
+      }
+    });
     await rebuildAndPersistUsersWorkbookD1(env);
-    const catRows = await allStrict<any>(env.DB, `SELECT * FROM lesson_catalog`);
+    const catRows = await selectAllD1Catalog(env.DB);
     const lessonCatalog: Record<string, any> = {};
     for (const c of catRows) lessonCatalog[c.lessonId] = c;
     return json({ success: true, lessonCatalog });
@@ -7875,7 +8289,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             updatedAt: new Date().toISOString(),
             githubSync: { ok: false, error: e?.message || 'Excel sync failed' }
           }));
-          const catRows = await allStrict<any>(env.DB, `SELECT * FROM lesson_catalog`);
+          const catRows = await selectAllD1Catalog(env.DB);
           const lessonCatalog: Record<string, any> = {};
           for (const c of catRows) {
             if (c?.lessonId) lessonCatalog[c.lessonId] = c;

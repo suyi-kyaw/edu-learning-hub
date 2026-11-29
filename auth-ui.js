@@ -1142,7 +1142,9 @@
               ? `<div class="lp-pending-banner">
                    <strong>Pending Request:</strong> ${escapeHTML(pendingReq.lessonTitle)} (${escapeHTML(
                   pendingReq.amountLabel
-                )}) via ${escapeHTML(pendingReq.contactChannel.toUpperCase())}. Waiting for admin QR payment verification.
+                )}) via ${escapeHTML(pendingReq.contactChannel.toUpperCase())}. Waiting for admin QR payment verification.${
+                  pendingReq._pendingServerSync ? ' (Saved locally — will sync automatically when connected.)' : ''
+                }
                  </div>`
               : ''
           }
@@ -1337,7 +1339,8 @@
                   <div class="lp-request-title">${escapeHTML(req.lessonTitle)} · ${escapeHTML(req.amountLabel)}</div>
                   <div class="lp-request-meta">
                     Via ${escapeHTML(req.contactChannel.toUpperCase())} (${escapeHTML(req.contactHandle)})
-                    ${req.adminNote ? `· Note: ${escapeHTML(req.adminNote)}` : ''}
+                    ${req._pendingServerSync ? ' · Saved locally (will sync when connected)' : ''}
+                    ${req.adminNote ? ` · Note: ${escapeHTML(req.adminNote)}` : ''}
                   </div>
                 </div>
                 <div class="lp-request-right">
@@ -1951,9 +1954,15 @@
           return;
         }
         try {
-          await api.updateProfileDetails({ username, phoneNumber, dob });
-          feedbackBanner = { type: 'success', text: 'Profile updated successfully.' };
-          showToast('Profile saved.');
+          const res = await api.updateProfileDetails({ username, phoneNumber, dob });
+          const savedLocal = Boolean(res && res._savedLocallyOnly);
+          feedbackBanner = {
+            type: 'success',
+            text: savedLocal
+              ? 'Profile saved locally — will sync automatically when connected to the server.'
+              : 'Profile updated successfully.'
+          };
+          showToast(savedLocal ? 'Profile saved locally.' : 'Profile saved.');
           renderModal();
         } catch (err) {
           feedbackBanner = { type: 'error', text: formatAuthError(err, 'Unable to save profile.') };
@@ -2000,6 +2009,11 @@
         } catch (err) {
           feedbackBanner = { type: 'error', text: formatAuthError(err, 'Could not update password.') };
           renderModal();
+        } finally {
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = 'Update Password';
+          }
         }
       };
     }
@@ -2019,8 +2033,14 @@
       btn.onclick = async () => {
         if (!api) return;
         try {
-          await api.cancelPendingRequest(btn.dataset.cancelReq);
-          feedbackBanner = { type: 'info', text: 'Pending request cancelled.' };
+          const res = await api.cancelPendingRequest(btn.dataset.cancelReq);
+          const savedLocal = Boolean(res && res._savedLocallyOnly);
+          feedbackBanner = {
+            type: 'info',
+            text: savedLocal
+              ? 'Request cancelled locally — will sync cancellation when connected.'
+              : 'Pending request cancelled.'
+          };
           renderModal();
         } catch (err) {
           feedbackBanner = { type: 'error', text: formatAuthError(err, 'Failed to cancel.') };
@@ -2147,7 +2167,7 @@
           } else {
             reqTitle = baseLessonTitle || 'Lesson Pass';
           }
-          await api.submitSubscriptionRequest({
+          const result = await api.submitSubscriptionRequest({
             planType: subscribeContext.planType,
             lessonId: subscribeContext.lessonId,
             courseName: subscribeContext.courseName,
@@ -2157,15 +2177,23 @@
             contactHandle,
             note
           });
+          const savedLocallyOnly = Boolean(result && result._savedLocallyOnly);
           feedbackBanner = {
             type: 'success',
-            text: 'Subscription request submitted! Send a message via Email or Viber above to receive your QR code. Your access will unlock once payment is confirmed.'
+            text: savedLocallyOnly
+              ? 'Subscription request saved locally! It will sync automatically once connected to the server. You can also send a message via Email or Viber above to receive your QR code.'
+              : 'Subscription request submitted! Send a message via Email or Viber above to receive your QR code. Your access will unlock once payment is confirmed.'
           };
-          showToast('QR payment request submitted.');
+          showToast(savedLocallyOnly ? 'Request saved locally (auto-syncs online).' : 'QR payment request submitted.');
           renderModal();
         } catch (err) {
-          feedbackBanner = { type: 'error', text: err instanceof Error ? err.message : 'Could not submit request.' };
+          feedbackBanner = { type: 'error', text: formatAuthError(err, 'Could not submit request.') };
           renderModal();
+        } finally {
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Submit Subscription Request';
+          }
         }
       };
     }

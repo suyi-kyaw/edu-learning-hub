@@ -1572,7 +1572,7 @@ function renderExercises(
     return file.replace(/-[a-z0-9]{6,10}-[a-z0-9]{4}(?=\.[a-z0-9]+$)/i, "").toLowerCase();
   };
 
-  // Pre-collect shared option banks for shared-image-match / shared-text-match / listening-shared-image groups
+  // Pre-collect shared option banks, strictly partitioning text-only banks from image banks
   const sharedGroupSlots = new Map();
   const effectiveGroupKeyByIndex = new Array(exerciseRows.length).fill("");
   const imgSigAliasToGroupKey = new Map();
@@ -1580,9 +1580,13 @@ function renderExercises(
   exerciseRows.forEach((row, idx) => {
     const t = normalizeAnswer(getValue(row, "type", "Type"));
     if (t === "shared-image-match" || t === "shared-text-match" || t === "listening-shared-image") {
-      const rawKey = (String(getValue(row, "groupId", "group_id", "GroupId") || (t === "listening-shared-image" ? "listen-part-1" : "default-group")).trim()).toLowerCase();
-      const slots = extractOptionSlots(row);
+      const rawId = (String(getValue(row, "groupId", "group_id", "GroupId") || (t === "listening-shared-image" ? "listen-part-1" : "default-group")).trim()).toLowerCase();
+      const rawSlots = extractOptionSlots(row);
+      const slots = t === "shared-text-match" ? rawSlots.map((s) => ({ ...s, image: "" })) : rawSlots;
       const imgSig = t === "shared-text-match" ? "" : slots.map((s) => normalizeStoryMediaSig(s.image)).filter(Boolean).join("|");
+      const isTextOnlyBank = t === "shared-text-match" || (t === "shared-image-match" && !imgSig);
+      const kindPrefix = t === "listening-shared-image" ? "listen" : isTextOnlyBank ? "text" : "img";
+      const rawKey = `${kindPrefix}::${rawId}`;
       let gKey = rawKey;
       if (
         !sharedGroupSlots.has(gKey) &&
@@ -1604,7 +1608,7 @@ function renderExercises(
           existing.push({ ...s });
         } else {
           if (!found.text && s.text) found.text = s.text;
-          if (!found.image && s.image) found.image = s.image;
+          if (!found.image && s.image && !isTextOnlyBank) found.image = s.image;
         }
       });
       sharedGroupSlots.set(gKey, existing);

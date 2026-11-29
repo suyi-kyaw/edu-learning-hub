@@ -14,6 +14,7 @@
 
   var OVERLAY_STORAGE_KEY = 'linguapath_excel_overlay_v1';
   var SESSION_UID_STORAGE_KEY = 'linguapath_local_session_uid';
+  var SESSION_CACHE_KEY = 'linguapath_session_profile_cache_v1';
   var API_TOKEN_STORAGE_KEY = 'linguapath_api_token';
   var ADMIN_EMAIL = 'syndkyaw@gmail.com';
   var STATIC_CACHE_TTL_MS = 60000;
@@ -183,10 +184,184 @@
     };
   }
 
+  var AUTH_IDB_NAME = 'linguapath_auth_idb_v1';
+  var AUTH_IDB_STORE = 'kv';
+  var explicitLoggedOut = false;
+
+  function safeStorageGet(key) {
+    try {
+      if (global.localStorage) {
+        var v = global.localStorage.getItem(key);
+        if (v !== null && v !== '') return v;
+      }
+    } catch (_) {}
+    try {
+      if (global.sessionStorage) {
+        var sv = global.sessionStorage.getItem(key);
+        if (sv !== null && sv !== '') {
+          try {
+            if (global.localStorage) global.localStorage.setItem(key, sv);
+          } catch (_) {}
+          return sv;
+        }
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  function safeStorageSet(key, value, mirrorSessionStorage) {
+    var str = String(value || '');
+    try {
+      if (global.localStorage) {
+        try {
+          global.localStorage.setItem(key, str);
+        } catch (_) {
+          if (global.LinguaBackend && typeof global.LinguaBackend.evictNonCriticalCaches === 'function') {
+            global.LinguaBackend.evictNonCriticalCaches();
+          } else {
+            ['linguapath_pub_cache_lessons_v2', 'linguapath_pub_cache_stories_v2', 'linguapath_pub_cache_reels_v2'].forEach(function (ck) {
+              try { global.localStorage.removeItem(ck); } catch (_e) {}
+            });
+          }
+          global.localStorage.setItem(key, str);
+        }
+      }
+    } catch (_) {}
+    if (mirrorSessionStorage) {
+      try {
+        if (global.sessionStorage) {
+          global.sessionStorage.setItem(key, str);
+        }
+      } catch (_) {}
+    }
+  }
+
+  function safeStorageRemove(key) {
+    try { if (global.localStorage) global.localStorage.removeItem(key); } catch (_) {}
+    try { if (global.sessionStorage) global.sessionStorage.removeItem(key); } catch (_) {}
+  }
+
+  function openAuthIdb() {
+    return new Promise(function (resolve) {
+      try {
+        if (!global.indexedDB) {
+          resolve(null);
+          return;
+        }
+        var req = global.indexedDB.open(AUTH_IDB_NAME, 1);
+        req.onupgradeneeded = function () {
+          try {
+            var db = req.result;
+            if (!db.objectStoreNames.contains(AUTH_IDB_STORE)) {
+              db.createObjectStore(AUTH_IDB_STORE);
+            }
+          } catch (_) {}
+        };
+        req.onsuccess = function () { resolve(req.result || null); };
+        req.onerror = function () { resolve(null); };
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  function idbPutAuthValue(key, val) {
+    return openAuthIdb().then(function (db) {
+      if (!db) return;
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction(AUTH_IDB_STORE, 'readwrite');
+          var store = tx.objectStore(AUTH_IDB_STORE);
+          if (val === null || val === undefined || val === '') {
+            store.delete(key);
+          } else {
+            store.put(val, key);
+          }
+          tx.oncomplete = function () { try { db.close(); } catch (_) {} resolve(); };
+          tx.onerror = function () { try { db.close(); } catch (_) {} resolve(); };
+          tx.onabort = function () { try { db.close(); } catch (_) {} resolve(); };
+        } catch (_) {
+          try { db.close(); } catch (_e) {}
+          resolve();
+        }
+      });
+    }).catch(function () {});
+  }
+
+  function idbGetAuthValue(key) {
+    return openAuthIdb().then(function (db) {
+      if (!db) return null;
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction(AUTH_IDB_STORE, 'readonly');
+          var store = tx.objectStore(AUTH_IDB_STORE);
+          var req = store.get(key);
+          req.onsuccess = function () {
+            var res = req.result;
+            try { db.close(); } catch (_) {}
+            resolve(res !== undefined ? res : null);
+          };
+          req.onerror = function () { try { db.close(); } catch (_) {} resolve(null); };
+        } catch (_) {
+          try { db.close(); } catch (_e) {}
+          resolve(null);
+        }
+      });
+    }).catch(function () { return null; });
+  }
+
+  function sanitizeOverlayUserForPersist(record) {
+    if (!record || !record.profile || !record.profile.uid) return null;
+    var rawHash = String(record.passwordHash || '').trim();
+    // Never store raw plaintext passwords in auth mirrors
+    var safeHash = /^sha256\$[^$]+\$[a-f0-9]{64}$/i.test(rawHash) ? rawHash : '';
+    return {
+      profile: record.profile,
+      passwordHash: safeHash,
+      _syncedToBackend: Boolean(record._syncedToBackend)
+    };
+  }
+
+  function mirrorFastAuthToIdb(uid, profile, summary, token, overlayEntry) {
+    explicitLoggedOut = false;
+    if (uid) void idbPutAuthValue('sessionUid', String(uid));
+    if (token) void idbPutAuthValue('apiToken', String(token));
+    if (profile && profile.uid && profile.email) {
+      var snap = {
+        user: summary || buildAuthSummary(profile),
+        profile: profile,
+        updatedAt: new Date().toISOString()
+      };
+      safeStorageSet(SESSION_CACHE_KEY, JSON.stringify(snap), true);
+      void idbPutAuthValue('sessionCache', snap);
+    }
+    var safeRec = sanitizeOverlayUserForPersist(overlayEntry || (profile ? { profile: profile, passwordHash: '' } : null));
+    if (safeRec) {
+      void idbGetAuthValue('overlayUsers').then(function (existing) {
+        var map = existing && typeof existing === 'object' ? existing : {};
+        var prev = map[safeRec.profile.uid];
+        if (!safeRec.passwordHash && prev && prev.passwordHash) {
+          safeRec.passwordHash = prev.passwordHash;
+        }
+        map[safeRec.profile.uid] = safeRec;
+        return idbPutAuthValue('overlayUsers', map);
+      });
+    }
+  }
+
+  function clearAllFastAuthStores() {
+    explicitLoggedOut = true;
+    safeStorageRemove(SESSION_UID_STORAGE_KEY);
+    safeStorageRemove(SESSION_CACHE_KEY);
+    safeStorageRemove(API_TOKEN_STORAGE_KEY);
+    void idbPutAuthValue('sessionUid', null);
+    void idbPutAuthValue('sessionCache', null);
+    void idbPutAuthValue('apiToken', null);
+  }
+
   function readLocalOverlaySafe() {
     try {
-      if (!global.localStorage) return { users: {}, requests: {}, progress: {}, lessonCatalog: {} };
-      var raw = global.localStorage.getItem(OVERLAY_STORAGE_KEY);
+      var raw = safeStorageGet(OVERLAY_STORAGE_KEY);
       if (!raw) return { users: {}, requests: {}, progress: {}, lessonCatalog: {} };
       var parsed = JSON.parse(raw);
       return {
@@ -201,16 +376,34 @@
     }
   }
 
+  function readSessionCacheSafe() {
+    try {
+      var raw = safeStorageGet(SESSION_CACHE_KEY);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || !parsed.profile || !parsed.profile.uid || !parsed.profile.email) {
+        return null;
+      }
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function upsertUserInOverlay(record) {
     if (!record || !record.profile || !record.profile.uid) return;
     try {
-      if (!global.localStorage) return;
       var ov = readLocalOverlaySafe();
-      ov.users[record.profile.uid] = {
+      var existing = ov.users[record.profile.uid];
+      var pwHash = record.passwordHash || (existing && existing.passwordHash) || '';
+      var entry = {
         profile: record.profile,
-        passwordHash: record.passwordHash || ''
+        passwordHash: pwHash,
+        _syncedToBackend: Boolean(record._syncedToBackend || (existing && existing._syncedToBackend))
       };
-      global.localStorage.setItem(OVERLAY_STORAGE_KEY, JSON.stringify(ov));
+      ov.users[record.profile.uid] = entry;
+      safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ov), false);
+      mirrorFastAuthToIdb(record.profile.uid, record.profile, null, null, entry);
     } catch (_) {}
   }
 
@@ -376,41 +569,171 @@
     var origSubscribe = typeof api.subscribe === 'function' ? api.subscribe.bind(api) : null;
     var origLogout = typeof api.logout === 'function' ? api.logout.bind(api) : null;
 
-    // Immediately hydrate fastSessionOverride from localStorage if a valid session UID exists in overlay
-    try {
-      if (global.localStorage) {
-        var savedUid = String(global.localStorage.getItem(SESSION_UID_STORAGE_KEY) || '').trim();
-        if (savedUid) {
-          var ov = readLocalOverlaySafe();
-          var rawEntry = ov.users && ov.users[savedUid];
-          var normSaved = normalizeUserRecord(rawEntry);
-          if (normSaved) {
-            var savedSummary = buildAuthSummary(normSaved.profile);
-            var savedIsAdmin = savedSummary.role === 'admin';
-            var ovProfiles = Object.values(ov.users || {})
-              .map(normalizeUserRecord)
-              .filter(Boolean)
-              .map(function (r) { return r.profile; });
-            fastSessionOverride = {
-              ready: true,
-              user: savedSummary,
-              profile: normSaved.profile,
-              isAdmin: savedIsAdmin,
-              adminClaimed: savedIsAdmin,
-              allUsers: savedIsAdmin && ovProfiles.length > 0 ? ovProfiles : undefined
-            };
+    function findHydratedProfile(savedUid, ov, cachedSnap) {
+      if (savedUid && ov.users && ov.users[savedUid]) {
+        var normDirect = normalizeUserRecord(ov.users[savedUid]);
+        if (normDirect && normDirect.profile) return normDirect.profile;
+      }
+      if (cachedSnap && cachedSnap.profile && cachedSnap.profile.email) {
+        var cachedEmail = String(cachedSnap.profile.email).trim().toLowerCase();
+        var ovEmailMatch = null;
+        Object.values(ov.users || {}).some(function (u) {
+          var normU = normalizeUserRecord(u);
+          if (normU && normU.profile && normU.profile.email === cachedEmail) {
+            ovEmailMatch = normU.profile;
+            return true;
           }
+          return false;
+        });
+        if (ovEmailMatch) {
+          var ovTs = Date.parse(String(ovEmailMatch.updatedAt || '')) || 0;
+          var cTs = Date.parse(String(cachedSnap.profile.updatedAt || '')) || 0;
+          return cTs > ovTs ? cachedSnap.profile : ovEmailMatch;
+        }
+        return cachedSnap.profile;
+      }
+      return null;
+    }
+
+    function applyHydratedSessionSnapshot(hydratedProfile, ov, cachedSnap) {
+      if (!hydratedProfile || !hydratedProfile.uid || !hydratedProfile.email) return false;
+      var savedSummary = buildAuthSummary(hydratedProfile);
+      var savedIsAdmin = savedSummary.role === 'admin';
+      var ovProfiles = Object.values((ov && ov.users) || {})
+        .map(normalizeUserRecord)
+        .filter(Boolean)
+        .map(function (r) { return r.profile; });
+      safeStorageSet(SESSION_UID_STORAGE_KEY, hydratedProfile.uid, true);
+      fastSessionOverride = {
+        ready: true,
+        user: savedSummary,
+        profile: hydratedProfile,
+        isAdmin: savedIsAdmin,
+        adminClaimed: savedIsAdmin,
+        myRequests: cachedSnap && Array.isArray(cachedSnap.myRequests) ? cachedSnap.myRequests : undefined,
+        userProgress: cachedSnap && cachedSnap.userProgress ? cachedSnap.userProgress : undefined,
+        allUsers: savedIsAdmin && ovProfiles.length > 0 ? ovProfiles : undefined
+      };
+      if (typeof api.syncSessionFromExternal === 'function') {
+        api.syncSessionFromExternal(fastSessionOverride);
+      }
+      return true;
+    }
+
+    // Immediately hydrate fastSessionOverride from localStorage / sessionStorage using UID or Email match
+    try {
+      var savedUid = String(safeStorageGet(SESSION_UID_STORAGE_KEY) || '').trim();
+      var cachedSnap = readSessionCacheSafe();
+      var effectiveUid = savedUid || (cachedSnap && cachedSnap.profile ? String(cachedSnap.profile.uid || '').trim() : '');
+      if (effectiveUid) {
+        var ov = readLocalOverlaySafe();
+        var hydratedProfile = findHydratedProfile(effectiveUid, ov, cachedSnap);
+        if (hydratedProfile) {
+          applyHydratedSessionSnapshot(hydratedProfile, ov, cachedSnap);
         }
       }
     } catch (_) {}
 
+    // Asynchronous IndexedDB recovery if WebKit evicted localStorage after background tab suspend
+    async function recoverFastSessionFromIdb() {
+      if (explicitLoggedOut) return false;
+      var curBase = origGetState ? origGetState() : null;
+      var curSyncUid = String(safeStorageGet(SESSION_UID_STORAGE_KEY) || '').trim();
+      if (fastSessionOverride && fastSessionOverride.user && curBase && curBase.user && curSyncUid) {
+        return false;
+      }
+      try {
+        var results = await Promise.all([
+          idbGetAuthValue('sessionUid'),
+          idbGetAuthValue('sessionCache'),
+          idbGetAuthValue('apiToken'),
+          idbGetAuthValue('overlayUsers')
+        ]);
+        if (explicitLoggedOut) return false;
+        var idbUid = typeof results[0] === 'string' ? results[0].trim() : '';
+        var idbSnap = results[1] && typeof results[1] === 'object' ? results[1] : null;
+        var idbToken = typeof results[2] === 'string' ? results[2].trim() : '';
+        var idbUsers = results[3] && typeof results[3] === 'object' ? results[3] : null;
+
+        if (!idbUid && !(idbSnap && idbSnap.profile && idbSnap.profile.uid)) return false;
+
+        if (idbToken && !safeStorageGet(API_TOKEN_STORAGE_KEY)) {
+          safeStorageSet(API_TOKEN_STORAGE_KEY, idbToken, true);
+        }
+        var ov = readLocalOverlaySafe();
+        if (idbUsers) {
+          Object.keys(idbUsers).forEach(function (k) {
+            if (!ov.users[k] && idbUsers[k] && idbUsers[k].profile) {
+              ov.users[k] = idbUsers[k];
+            }
+          });
+          safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ov), false);
+        }
+        var targetUid = idbUid || (idbSnap && idbSnap.profile ? String(idbSnap.profile.uid).trim() : '');
+        if (idbSnap && idbSnap.profile && idbSnap.profile.uid && !readSessionCacheSafe()) {
+          safeStorageSet(SESSION_CACHE_KEY, JSON.stringify(idbSnap), true);
+        }
+        var recoveredProfile = findHydratedProfile(targetUid, ov, idbSnap || readSessionCacheSafe());
+        if (recoveredProfile && applyHydratedSessionSnapshot(recoveredProfile, ov, idbSnap || readSessionCacheSafe())) {
+          notifyAllListeners();
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    void recoverFastSessionFromIdb();
+    if (typeof global.addEventListener === 'function') {
+      var lastResumeCheckAt = 0;
+      var onResumeCheck = function () {
+        var now = Date.now();
+        if (now - lastResumeCheckAt < 1500) return;
+        lastResumeCheckAt = now;
+        void recoverFastSessionFromIdb();
+        if (fastSessionOverride && fastSessionOverride.user) {
+          notifyAllListeners();
+        }
+      };
+      global.addEventListener('pageshow', onResumeCheck);
+      global.addEventListener('focus', onResumeCheck);
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', function () {
+          if (document.visibilityState === 'visible') onResumeCheck();
+        });
+      }
+    }
+
     function computeMergedState() {
       var base = origGetState ? origGetState() : { ready: true, user: null, profile: null, isAdmin: false };
       if (!fastSessionOverride) return base;
+      var sameUser = Boolean(
+        base &&
+        base.user &&
+        fastSessionOverride.user &&
+        (base.user.uid === fastSessionOverride.user.uid ||
+          String(base.user.email || '').toLowerCase() === String(fastSessionOverride.user.email || '').toLowerCase())
+      );
       var merged = Object.assign({}, base, fastSessionOverride, {
         ready: true,
         isAdmin: Boolean(fastSessionOverride.isAdmin || base.isAdmin)
       });
+      if (sameUser && base.profile) {
+        var baseProfTs = Date.parse(String(base.profile.updatedAt || '')) || 0;
+        var fastProfTs = Date.parse(String((fastSessionOverride.profile && fastSessionOverride.profile.updatedAt) || '')) || 0;
+        if (baseProfTs >= fastProfTs) {
+          merged.profile = base.profile;
+        }
+      }
+      if (sameUser && Array.isArray(base.myRequests)) {
+        merged.myRequests = base.myRequests;
+      }
+      if (sameUser && base.userProgress) {
+        var baseProgTs = Date.parse(String(base.userProgress.updatedAt || '')) || 0;
+        var fastProgTs = Date.parse(String((fastSessionOverride.userProgress && fastSessionOverride.userProgress.updatedAt) || '')) || 0;
+        if (baseProgTs >= fastProgTs || !fastSessionOverride.userProgress) {
+          merged.userProgress = base.userProgress;
+        }
+      }
       if (!fastSessionOverride.allUsers && Array.isArray(base.allUsers) && base.allUsers.length > 0) {
         merged.allUsers = base.allUsers;
       }
@@ -440,7 +763,24 @@
       api.subscribe = function (listener) {
         if (typeof listener !== 'function') return function () {};
         extraSubscribers.push(listener);
-        var unsubOrig = origSubscribe(function () {
+        var unsubOrig = origSubscribe(function (nextBase) {
+          if (fastSessionOverride && nextBase && nextBase.user && fastSessionOverride.user) {
+            var sameUser =
+              nextBase.user.uid === fastSessionOverride.user.uid ||
+              String(nextBase.user.email || '').toLowerCase() === String(fastSessionOverride.user.email || '').toLowerCase();
+            if (sameUser) {
+              var nextProfTs = Date.parse(String((nextBase.profile && nextBase.profile.updatedAt) || '')) || 0;
+              var fastProfTs = Date.parse(String((fastSessionOverride.profile && fastSessionOverride.profile.updatedAt) || '')) || 0;
+              fastSessionOverride = Object.assign({}, fastSessionOverride, {
+                user: nextBase.user,
+                profile: nextBase.profile && nextProfTs >= fastProfTs ? nextBase.profile : fastSessionOverride.profile,
+                myRequests: Array.isArray(nextBase.myRequests) ? nextBase.myRequests : fastSessionOverride.myRequests,
+                userProgress: nextBase.userProgress || fastSessionOverride.userProgress,
+                allUsers: Array.isArray(nextBase.allUsers) && nextBase.allUsers.length > 0 ? nextBase.allUsers : fastSessionOverride.allUsers,
+                allRequests: Array.isArray(nextBase.allRequests) ? nextBase.allRequests : fastSessionOverride.allRequests
+              });
+            }
+          }
           try { listener(computeMergedState()); } catch (_) {}
         });
         return function () {
@@ -453,12 +793,7 @@
     if (origLogout) {
       api.logout = async function () {
         fastSessionOverride = null;
-        try {
-          if (global.localStorage) {
-            global.localStorage.removeItem(SESSION_UID_STORAGE_KEY);
-            global.localStorage.removeItem(API_TOKEN_STORAGE_KEY);
-          }
-        } catch (_) {}
+        clearAllFastAuthStores();
         notifyAllListeners();
         return origLogout();
       };
@@ -478,14 +813,12 @@
       if (matchedRecord && matchedRecord.passwordHash) {
         var validLocal = await verifyCredentialFast(rawPassword, matchedRecord.passwordHash);
         if (validLocal) {
+          explicitLoggedOut = false;
           var summary = buildAuthSummary(matchedRecord.profile);
           var isAdmin = summary.role === 'admin';
-          try {
-            if (global.localStorage) {
-              global.localStorage.setItem(SESSION_UID_STORAGE_KEY, matchedRecord.profile.uid);
-            }
-          } catch (_) {}
+          safeStorageSet(SESSION_UID_STORAGE_KEY, matchedRecord.profile.uid, true);
           upsertUserInOverlay(matchedRecord);
+          mirrorFastAuthToIdb(matchedRecord.profile.uid, matchedRecord.profile, summary, null, matchedRecord);
 
           var existingBase = origGetState ? origGetState() : {};
           var staticAllUsers = staticStore && Array.isArray(staticStore.allProfiles) ? staticStore.allProfiles : [matchedRecord.profile];
@@ -498,31 +831,48 @@
             allUsers: isAdmin ? staticAllUsers : (existingBase.allUsers || []),
             allRequests: isAdmin ? (staticStore && Array.isArray(staticStore.requests) ? staticStore.requests : (existingBase.allRequests || [])) : (existingBase.allRequests || [])
           };
+          if (typeof api.syncSessionFromExternal === 'function') {
+            api.syncSessionFromExternal(fastSessionOverride, { email: cleanEmail, password: rawPassword });
+          }
           notifyAllListeners();
 
           // Non-blocking background Cloudflare Worker token acquisition (fast 5s timeout, never blocks sign-in!)
           (function syncTokenInBackground() {
             fastWorkerLoginRequest(cleanEmail, rawPassword, 5000)
               .then(function (cfRes) {
+                if (explicitLoggedOut) return;
                 if (cfRes && cfRes.ok && cfRes.data && cfRes.data.success && cfRes.data.token) {
-                  try {
-                    if (global.localStorage) {
-                      global.localStorage.setItem(API_TOKEN_STORAGE_KEY, String(cfRes.data.token));
-                      if (cfRes.data.user && cfRes.data.user.uid) {
-                        global.localStorage.setItem(SESSION_UID_STORAGE_KEY, String(cfRes.data.user.uid));
-                      }
-                    }
-                  } catch (_) {}
-                  if (fastSessionOverride && cfRes.data.profile) {
-                    fastSessionOverride = Object.assign({}, fastSessionOverride, {
-                      user: cfRes.data.user || fastSessionOverride.user,
+                  var syncedUid = (cfRes.data.user && cfRes.data.user.uid) || matchedRecord.profile.uid;
+                  safeStorageSet(API_TOKEN_STORAGE_KEY, String(cfRes.data.token), true);
+                  if (syncedUid) {
+                    safeStorageSet(SESSION_UID_STORAGE_KEY, String(syncedUid), true);
+                  }
+                  if (cfRes.data.profile) {
+                    var syncedRecord = {
+                      uid: String(syncedUid),
+                      profile: cfRes.data.profile,
+                      passwordHash: matchedRecord.passwordHash,
+                      _syncedToBackend: true
+                    };
+                    upsertUserInOverlay(syncedRecord);
+                    mirrorFastAuthToIdb(String(syncedUid), cfRes.data.profile, cfRes.data.user || summary, String(cfRes.data.token), syncedRecord);
+                    var workerPayload = {
+                      user: cfRes.data.user || (fastSessionOverride && fastSessionOverride.user),
                       profile: cfRes.data.profile,
                       isAdmin: Boolean(cfRes.data.user && cfRes.data.user.role === 'admin') || isAdmin,
-                      allUsers: Array.isArray(cfRes.data.allUsers) && cfRes.data.allUsers.length > 0 ? cfRes.data.allUsers : fastSessionOverride.allUsers,
-                      allRequests: Array.isArray(cfRes.data.allRequests) ? cfRes.data.allRequests : fastSessionOverride.allRequests,
-                      userProgress: cfRes.data.userProgress || fastSessionOverride.userProgress
-                    });
+                      allUsers: Array.isArray(cfRes.data.allUsers) && cfRes.data.allUsers.length > 0 ? cfRes.data.allUsers : (fastSessionOverride && fastSessionOverride.allUsers),
+                      allRequests: Array.isArray(cfRes.data.allRequests) ? cfRes.data.allRequests : (fastSessionOverride && fastSessionOverride.allRequests),
+                      userProgress: cfRes.data.userProgress || (fastSessionOverride && fastSessionOverride.userProgress)
+                    };
+                    if (fastSessionOverride) {
+                      fastSessionOverride = Object.assign({}, fastSessionOverride, workerPayload);
+                    }
+                    if (typeof api.syncSessionFromExternal === 'function') {
+                      api.syncSessionFromExternal(workerPayload, { email: cleanEmail, password: rawPassword });
+                    }
                     notifyAllListeners();
+                  } else {
+                    mirrorFastAuthToIdb(String(syncedUid), null, null, String(cfRes.data.token), null);
                   }
                 }
               })
@@ -557,15 +907,14 @@
             };
             var liveSummary = buildAuthSummary(liveProfile);
             var liveIsAdmin = liveSummary.role === 'admin';
-            try {
-              if (global.localStorage) {
-                global.localStorage.setItem(API_TOKEN_STORAGE_KEY, String(cf.data.token));
-                global.localStorage.setItem(SESSION_UID_STORAGE_KEY, String(liveSummary.uid));
-              }
-            } catch (_) {}
+            explicitLoggedOut = false;
+            safeStorageSet(API_TOKEN_STORAGE_KEY, String(cf.data.token), true);
+            safeStorageSet(SESSION_UID_STORAGE_KEY, String(liveSummary.uid), true);
             var salt = Math.random().toString(16).slice(2) + Date.now().toString(16);
             var cachedHash = 'sha256$' + salt + '$' + (await computeSha256Hex(salt + ':' + rawPassword));
-            upsertUserInOverlay({ uid: liveSummary.uid, profile: liveProfile, passwordHash: cachedHash });
+            var liveRecord = { uid: liveSummary.uid, profile: liveProfile, passwordHash: cachedHash, _syncedToBackend: true };
+            upsertUserInOverlay(liveRecord);
+            mirrorFastAuthToIdb(liveSummary.uid, liveProfile, liveSummary, String(cf.data.token), liveRecord);
             fastSessionOverride = {
               ready: true,
               user: liveSummary,
@@ -576,6 +925,9 @@
               allRequests: Array.isArray(cf.data.allRequests) ? cf.data.allRequests : [],
               userProgress: cf.data.userProgress || undefined
             };
+            if (typeof api.syncSessionFromExternal === 'function') {
+              api.syncSessionFromExternal(fastSessionOverride, { email: cleanEmail, password: rawPassword });
+            }
             notifyAllListeners();
             return liveSummary;
           }

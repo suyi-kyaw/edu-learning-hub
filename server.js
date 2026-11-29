@@ -2683,9 +2683,23 @@ app.post('/api/requests', requireAuthToken, jsonParser, (req, res) => {
       return res.status(400).json({ success: false, error: 'Please provide your email or Viber contact handle.' });
     }
 
+    const candidateReqId = String(body.requestId || '').trim();
+    let requestId = /^req_[a-zA-Z0-9_-]{4,64}$/.test(candidateReqId)
+      ? candidateReqId
+      : `req_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+    const existingReq = store.subscriptionRequests.find((r) => r.requestId === requestId);
+    if (existingReq) {
+      if (existingReq.userId === user.uid) {
+        const myRequests = store.subscriptionRequests.filter((r) => r.userId === user.uid);
+        return res.status(201).json({ success: true, request: existingReq, myRequests });
+      }
+      requestId = `req_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    }
+
     const nowIso = new Date().toISOString();
     const requestItem = {
-      requestId: `req_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      requestId,
       userId: user.uid,
       username: user.username,
       userEmail: user.email,

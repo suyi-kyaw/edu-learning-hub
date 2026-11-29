@@ -23,6 +23,8 @@ import {
 import {
   getFirestore,
   initializeFirestore,
+  disableNetwork,
+  enableNetwork,
   doc,
   getDoc,
   getDocFromCache,
@@ -42,8 +44,7 @@ function createFirestoreClient(): Firestore {
     return initializeFirestore(
       firebaseApp,
       {
-        experimentalForceLongPolling: true,
-        experimentalLongPollingOptions: { timeoutSeconds: 20 }
+        experimentalAutoDetectLongPolling: true
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -54,12 +55,77 @@ function createFirestoreClient(): Firestore {
 
 const firestoreDb = createFirestoreClient();
 let firestoreOfflineDetected = typeof navigator !== 'undefined' && navigator.onLine === false;
+let firestoreProbePromise: Promise<boolean> | null = null;
+let firestoreProbeCheckedAt = 0;
+let firestoreLastProbeOk = false;
+const FIRESTORE_PROBE_TTL_MS = 60000;
+
+async function markFirestoreOffline(): Promise<void> {
+  firestoreOfflineDetected = true;
+  firestoreLastProbeOk = false;
+  firestoreProbeCheckedAt = Date.now();
+  await disableNetwork(firestoreDb).catch(() => {});
+}
+
+async function probeFirestoreReachable(forceRefresh = false): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    await markFirestoreOffline();
+    return false;
+  }
+  const now = Date.now();
+  if (!forceRefresh && firestoreProbeCheckedAt > 0 && now - firestoreProbeCheckedAt < FIRESTORE_PROBE_TTL_MS) {
+    return firestoreLastProbeOk;
+  }
+  if (firestoreProbePromise) return firestoreProbePromise;
+
+  firestoreProbePromise = (async () => {
+    const projectId = String(firebaseConfig.projectId || '').trim();
+    const databaseId = String(firebaseConfig.firestoreDatabaseId || '(default)').trim();
+    const apiKey = String(firebaseConfig.apiKey || '').trim();
+    if (!projectId || !apiKey || typeof fetch !== 'function') {
+      await markFirestoreOffline();
+      return false;
+    }
+    const probeUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/test/connection?key=${encodeURIComponent(apiKey)}`;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, 2500) : null;
+    try {
+      const res = await fetch(probeUrl, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller ? controller.signal : undefined
+      });
+      if (timer) clearTimeout(timer);
+      // Any HTTP response (200, 403, 404) confirms firestore.googleapis.com is reachable on this network
+      if (res && res.status > 0) {
+        firestoreOfflineDetected = false;
+        firestoreLastProbeOk = true;
+        firestoreProbeCheckedAt = Date.now();
+        await enableNetwork(firestoreDb).catch(() => {});
+        return true;
+      }
+      await markFirestoreOffline();
+      return false;
+    } catch {
+      if (timer) clearTimeout(timer);
+      await markFirestoreOffline();
+      return false;
+    } finally {
+      firestoreProbePromise = null;
+    }
+  })();
+
+  return firestoreProbePromise;
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
     firestoreOfflineDetected = false;
+    firestoreProbeCheckedAt = 0;
+    void probeFirestoreReachable(true);
   });
   window.addEventListener('offline', () => {
-    firestoreOfflineDetected = true;
+    void markFirestoreOffline();
   });
 }
 
@@ -116,17 +182,26 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
 }
 
 async function testFirestoreConnection(): Promise<void> {
-  if (firestoreOfflineDetected || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-    firestoreOfflineDetected = true;
+  const reachable = await probeFirestoreReachable();
+  if (!reachable) {
     return;
   }
+  let timedOut = false;
   try {
-    await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
+    await Promise.race([
+      getDocFromServer(doc(firestoreDb, 'test', 'connection')),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => {
+          timedOut = true;
+          reject(new Error('client is offline'));
+        }, 5000)
+      )
+    ]);
     firestoreOfflineDetected = false;
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error || '');
-    if (/client is offline|unavailable|could not reach|failed to get document because the client is offline/i.test(msg)) {
-      firestoreOfflineDetected = true;
+    if (timedOut || /client is offline|unavailable|could not reach|failed to get document because the client is offline/i.test(msg)) {
+      await markFirestoreOffline();
       console.warn('Firestore unreachable right now; continuing with Cloudflare D1 & GitHub store.');
     }
   }
@@ -371,8 +446,14 @@ const OVERLAY_STORAGE_KEY = 'linguapath_excel_overlay_v1';
 const SITE_CONFIG_STORAGE_KEY = 'linguapath_site_config_v1';
 const LEGACY_LOCAL_STORE_KEY = 'linguapath_local_auth_store_v1';
 const SESSION_UID_STORAGE_KEY = 'linguapath_local_session_uid';
+const SESSION_CACHE_KEY = 'linguapath_session_profile_cache_v1';
 const API_TOKEN_STORAGE_KEY = 'linguapath_api_token';
 const ADMIN_EMAIL = 'syndkyaw@gmail.com';
+
+// Transient credentials kept strictly in module memory for active session on-demand token recovery (never stored in localStorage)
+let transientSessionCreds: { email: string; password: string } | null = null;
+let pendingTokenRecoveryPromise: Promise<boolean> | null = null;
+let pendingSyncPromise: Promise<void> | null = null;
 
 // --- SheetJS Typings ---
 interface XlsxModuleLike {
@@ -705,13 +786,22 @@ function parseIsoTimestamp(val: unknown): number {
 interface ExcelUserRecord {
   profile: UserProfile;
   passwordHash: string;
+  _syncedToBackend?: boolean;
+  _pendingProfileSync?: boolean;
+}
+
+interface CancelledRequestEntry {
+  requestId: string;
+  userId: string;
+  updatedAt: string;
 }
 
 interface ExcelDataset {
   users: Record<string, ExcelUserRecord>;
-  requests: Record<string, SubscriptionRequest>;
+  requests: Record<string, SubscriptionRequest & { _pendingServerSync?: boolean }>;
   progress: Record<string, UserProgress>;
   lessonCatalog: Record<string, LessonCatalogItem>;
+  cancelledRequestIds?: Record<string, CancelledRequestEntry>;
   siteConfig?: Partial<SiteConfig>;
 }
 
@@ -730,8 +820,177 @@ function createEmptyDataset(): ExcelDataset {
     users: {},
     requests: {},
     progress: {},
-    lessonCatalog: {}
+    lessonCatalog: {},
+    cancelledRequestIds: {}
   };
+}
+
+const AUTH_IDB_NAME = 'linguapath_auth_idb_v1';
+const AUTH_IDB_STORE = 'kv';
+let explicitLoggedOutFlag = false;
+
+function evictNonCriticalCachesForAuth(): void {
+  try {
+    const backend = (typeof window !== 'undefined' ? (window as any).LinguaBackend : null) as
+      | { evictNonCriticalCaches?: () => void }
+      | null;
+    if (backend && typeof backend.evictNonCriticalCaches === 'function') {
+      backend.evictNonCriticalCaches();
+      return;
+    }
+    const pubKeys = [
+      'linguapath_pub_cache_lessons_v2',
+      'linguapath_pub_cache_stories_v2',
+      'linguapath_pub_cache_reels_v2',
+      'linguapath_custom_lessons'
+    ];
+    for (const k of pubKeys) {
+      try {
+        localStorage.removeItem(k);
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function safeLocalStorageSetItem(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    evictNonCriticalCachesForAuth();
+    try {
+      localStorage.setItem(key, value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function safeSessionStorageGet(key: string): string {
+  try {
+    return typeof sessionStorage !== 'undefined' ? String(sessionStorage.getItem(key) || '') : '';
+  } catch {
+    return '';
+  }
+}
+
+function safeSessionStorageSet(key: string, value: string | null): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (value && value.trim()) {
+      sessionStorage.setItem(key, value);
+    } else {
+      sessionStorage.removeItem(key);
+    }
+  } catch {
+    // ignore sessionStorage errors
+  }
+}
+
+function openClientAuthIdb(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    try {
+      if (typeof indexedDB === 'undefined') {
+        resolve(null);
+        return;
+      }
+      const req = indexedDB.open(AUTH_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        try {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(AUTH_IDB_STORE)) {
+            db.createObjectStore(AUTH_IDB_STORE);
+          }
+        } catch {
+          // ignore
+        }
+      };
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbPutAuthValue(key: string, value: unknown): Promise<void> {
+  const db = await openClientAuthIdb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(AUTH_IDB_STORE, 'readwrite');
+      const store = tx.objectStore(AUTH_IDB_STORE);
+      if (value === null || value === undefined || value === '') {
+        store.delete(key);
+      } else {
+        store.put(value, key);
+      }
+      tx.oncomplete = () => {
+        try { db.close(); } catch {}
+        resolve();
+      };
+      tx.onerror = () => {
+        try { db.close(); } catch {}
+        resolve();
+      };
+      tx.onabort = () => {
+        try { db.close(); } catch {}
+        resolve();
+      };
+    } catch {
+      try { db.close(); } catch {}
+      resolve();
+    }
+  });
+}
+
+async function idbGetAuthValue<T = unknown>(key: string): Promise<T | null> {
+  const db = await openClientAuthIdb();
+  if (!db) return null;
+  return new Promise<T | null>((resolve) => {
+    try {
+      const tx = db.transaction(AUTH_IDB_STORE, 'readonly');
+      const store = tx.objectStore(AUTH_IDB_STORE);
+      const req = store.get(key);
+      req.onsuccess = () => {
+        const res = req.result as T | undefined;
+        try { db.close(); } catch {}
+        resolve(res !== undefined ? res : null);
+      };
+      req.onerror = () => {
+        try { db.close(); } catch {}
+        resolve(null);
+      };
+    } catch {
+      try { db.close(); } catch {}
+      resolve(null);
+    }
+  });
+}
+
+function mirrorOverlayUsersToIdb(usersMap: Record<string, ExcelUserRecord>): void {
+  if (!usersMap || typeof usersMap !== 'object') return;
+  const sanitized: Record<string, ExcelUserRecord> = {};
+  for (const [uid, rec] of Object.entries(usersMap)) {
+    if (!rec?.profile?.email) continue;
+    const rawHash = String(rec.passwordHash || '').trim();
+    // Never persist raw plaintext passwords into auth mirror stores
+    const safeHash = /^sha256\$[^$]+\$[a-f0-9]{64}$/i.test(rawHash) ? rawHash : '';
+    sanitized[uid] = {
+      profile: rec.profile,
+      passwordHash: safeHash,
+      _syncedToBackend: Boolean(rec._syncedToBackend),
+      _pendingProfileSync: Boolean(rec._pendingProfileSync)
+    };
+  }
+  if (Object.keys(sanitized).length > 0) {
+    void idbPutAuthValue('overlayUsers', sanitized);
+  }
 }
 
 function readOverlayStore(): ExcelDataset {
@@ -755,6 +1014,10 @@ function readOverlayStore(): ExcelDataset {
         progress: parsed?.progress && typeof parsed.progress === 'object' ? parsed.progress : {},
         lessonCatalog:
           parsed?.lessonCatalog && typeof parsed.lessonCatalog === 'object' ? parsed.lessonCatalog : {},
+        cancelledRequestIds:
+          parsed?.cancelledRequestIds && typeof parsed.cancelledRequestIds === 'object'
+            ? parsed.cancelledRequestIds
+            : {},
         siteConfig: cfg
       };
     }
@@ -810,59 +1073,166 @@ function readOverlayStore(): ExcelDataset {
 }
 
 function writeOverlayStore(overlay: ExcelDataset): void {
-  try {
-    localStorage.setItem(OVERLAY_STORAGE_KEY, JSON.stringify(overlay));
-  } catch (err) {
-    console.warn('Could not write full overlay store to localStorage:', err);
+  const serialized = JSON.stringify(overlay);
+  if (!safeLocalStorageSetItem(OVERLAY_STORAGE_KEY, serialized)) {
+    // Even if localStorage stays tight on WebKit, drop inline siteConfig from overlay copy and save users/requests/progress
+    try {
+      const leanOverlay = { ...overlay, siteConfig: undefined };
+      safeLocalStorageSetItem(OVERLAY_STORAGE_KEY, JSON.stringify(leanOverlay));
+    } catch (err) {
+      console.warn('Could not write full overlay store to localStorage:', err);
+    }
+  }
+  if (overlay?.users && Object.keys(overlay.users).length > 0) {
+    mirrorOverlayUsersToIdb(overlay.users);
   }
   if (overlay && overlay.siteConfig) {
-    try {
-      localStorage.setItem(SITE_CONFIG_STORAGE_KEY, JSON.stringify(overlay.siteConfig));
-    } catch (err) {
-      console.warn('Could not write site config backup to localStorage:', err);
-    }
+    safeLocalStorageSetItem(SITE_CONFIG_STORAGE_KEY, JSON.stringify(overlay.siteConfig));
   }
 }
 
 function getSessionUid(): string | null {
   try {
     const val = localStorage.getItem(SESSION_UID_STORAGE_KEY);
-    return val ? val.trim() : null;
+    if (val && val.trim()) return val.trim();
   } catch {
-    return null;
+    // fall back to sessionStorage
   }
+  const sVal = safeSessionStorageGet(SESSION_UID_STORAGE_KEY).trim();
+  if (sVal) {
+    safeLocalStorageSetItem(SESSION_UID_STORAGE_KEY, sVal);
+    return sVal;
+  }
+  return null;
 }
 
 function setSessionUid(uid: string | null): void {
-  try {
-    if (uid) {
-      localStorage.setItem(SESSION_UID_STORAGE_KEY, uid);
-    } else {
+  if (uid && uid.trim()) {
+    const cleanUid = uid.trim();
+    explicitLoggedOutFlag = false;
+    safeLocalStorageSetItem(SESSION_UID_STORAGE_KEY, cleanUid);
+    safeSessionStorageSet(SESSION_UID_STORAGE_KEY, cleanUid);
+    void idbPutAuthValue('sessionUid', cleanUid);
+  } else {
+    try {
       localStorage.removeItem(SESSION_UID_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
     }
-  } catch {
-    // ignore storage errors
+    safeSessionStorageSet(SESSION_UID_STORAGE_KEY, null);
+    void idbPutAuthValue('sessionUid', null);
   }
 }
 
 function getApiToken(): string {
   try {
     const val = localStorage.getItem(API_TOKEN_STORAGE_KEY);
-    return val ? val.trim() : '';
+    if (val && val.trim()) return val.trim();
   } catch {
-    return '';
+    // fall back to sessionStorage
   }
+  const sTok = safeSessionStorageGet(API_TOKEN_STORAGE_KEY).trim();
+  if (sTok) {
+    safeLocalStorageSetItem(API_TOKEN_STORAGE_KEY, sTok);
+    return sTok;
+  }
+  return '';
 }
 
 function setApiToken(token: string | null): void {
-  try {
-    if (token && token.trim()) {
-      localStorage.setItem(API_TOKEN_STORAGE_KEY, token.trim());
-    } else {
+  if (token && token.trim()) {
+    const cleanTok = token.trim();
+    safeLocalStorageSetItem(API_TOKEN_STORAGE_KEY, cleanTok);
+    safeSessionStorageSet(API_TOKEN_STORAGE_KEY, cleanTok);
+    void idbPutAuthValue('apiToken', cleanTok);
+  } else {
+    try {
       localStorage.removeItem(API_TOKEN_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
     }
+    safeSessionStorageSet(API_TOKEN_STORAGE_KEY, null);
+    void idbPutAuthValue('apiToken', null);
+  }
+}
+
+interface CachedSessionSnapshot {
+  user: AuthUserSummary | null;
+  profile: UserProfile | null;
+  myRequests: SubscriptionRequest[];
+  userProgress: UserProgress | null;
+  updatedAt: string;
+}
+
+function readSessionCache(): CachedSessionSnapshot | null {
+  try {
+    let raw = localStorage.getItem(SESSION_CACHE_KEY);
+    if (!raw) {
+      raw = safeSessionStorageGet(SESSION_CACHE_KEY);
+      if (raw) {
+        safeLocalStorageSetItem(SESSION_CACHE_KEY, raw);
+      }
+    }
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedSessionSnapshot>;
+    if (!parsed || typeof parsed !== 'object' || !parsed.profile?.uid || !parsed.profile?.email) {
+      return null;
+    }
+    return {
+      user: parsed.user || {
+        uid: parsed.profile.uid,
+        email: parsed.profile.email,
+        displayName: parsed.profile.username,
+        role: parsed.profile.role,
+        mustChangePassword: Boolean(parsed.profile.mustChangePassword)
+      },
+      profile: parsed.profile,
+      myRequests: Array.isArray(parsed.myRequests) ? parsed.myRequests : [],
+      userProgress: parsed.userProgress || null,
+      updatedAt: String(parsed.updatedAt || '')
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveSessionCache(): void {
+  try {
+    if (!state.profile?.uid || !state.profile?.email) return;
+    explicitLoggedOutFlag = false;
+    const snap: CachedSessionSnapshot = {
+      user: state.user,
+      profile: state.profile,
+      myRequests: Array.isArray(state.myRequests) ? state.myRequests : [],
+      userProgress: state.userProgress,
+      updatedAt: new Date().toISOString()
+    };
+    const serialized = JSON.stringify(snap);
+    safeLocalStorageSetItem(SESSION_CACHE_KEY, serialized);
+    safeSessionStorageSet(SESSION_CACHE_KEY, serialized);
+    void idbPutAuthValue('sessionCache', snap);
   } catch {
     // ignore storage errors
+  }
+}
+
+function clearSessionCache(): void {
+  try {
+    localStorage.removeItem(SESSION_CACHE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  safeSessionStorageSet(SESSION_CACHE_KEY, null);
+  void idbPutAuthValue('sessionCache', null);
+}
+
+function setTransientSessionCredentials(email?: string | null, password?: string | null): void {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const rawPassword = String(password || '');
+  if (cleanEmail && rawPassword) {
+    transientSessionCreds = { email: cleanEmail, password: rawPassword };
+  } else {
+    transientSessionCreds = null;
   }
 }
 
@@ -1051,17 +1421,32 @@ function firestoreTimestampToIso(val: unknown): string {
 async function fetchSiteConfigFromFirestore(): Promise<Partial<SiteConfig> | null> {
   try {
     const ref = doc(firestoreDb, 'siteConfig', 'homepage');
-    let snap;
-    if (firestoreOfflineDetected || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    const reachable = await probeFirestoreReachable();
+    let snap: any = null;
+    if (!reachable || firestoreOfflineDetected || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
       snap = await getDocFromCache(ref).catch(() => null);
     } else {
+      let timedOut = false;
       try {
-        snap = await getDocFromServer(ref);
-        firestoreOfflineDetected = false;
+        snap = await Promise.race([
+          getDocFromServer(ref),
+          new Promise<null>((resolve) =>
+            setTimeout(() => {
+              timedOut = true;
+              resolve(null);
+            }, 5000)
+          )
+        ]);
+        if (timedOut) {
+          await markFirestoreOffline();
+          snap = await getDocFromCache(ref).catch(() => null);
+        } else {
+          firestoreOfflineDetected = false;
+        }
       } catch (serverErr) {
         const sMsg = serverErr instanceof Error ? serverErr.message : String(serverErr || '');
         if (/client is offline|unavailable|could not reach/i.test(sMsg)) {
-          firestoreOfflineDetected = true;
+          await markFirestoreOffline();
           snap = await getDocFromCache(ref).catch(() => null);
         } else {
           snap = await getDoc(ref).catch(() => null);
@@ -1145,6 +1530,7 @@ async function canWriteFirestoreAsAdmin(): Promise<boolean> {
 async function syncSiteConfigToFirestore(cfg: SiteConfig): Promise<boolean> {
   const fbUser = firebaseAuth.currentUser;
   if (!fbUser) return false;
+  if (firestoreOfflineDetected || !(await probeFirestoreReachable())) return false;
   const allowed = await canWriteFirestoreAsAdmin();
   if (!allowed) return false;
 
@@ -1228,6 +1614,7 @@ async function syncSiteConfigToFirestore(cfg: SiteConfig): Promise<boolean> {
 async function syncUserProfileToFirestore(profile: UserProfile): Promise<void> {
   const fbUser = firebaseAuth.currentUser;
   if (!fbUser || !profile?.email) return;
+  if (firestoreOfflineDetected || !(await probeFirestoreReachable())) return;
   if (String(fbUser.email || '').trim().toLowerCase() !== profile.email.trim().toLowerCase()) return;
   const docPath = `users/${fbUser.uid}`;
   try {
@@ -1280,6 +1667,7 @@ async function syncUserProfileToFirestore(profile: UserProfile): Promise<void> {
 async function syncUserProgressToFirestore(progress: UserProgress): Promise<void> {
   const fbUser = firebaseAuth.currentUser;
   if (!fbUser) return;
+  if (firestoreOfflineDetected || !(await probeFirestoreReachable())) return;
   const docPath = `userProgress/${fbUser.uid}`;
   try {
     await setDoc(doc(firestoreDb, 'userProgress', fbUser.uid), {
@@ -1306,6 +1694,7 @@ async function syncUserProgressToFirestore(progress: UserProgress): Promise<void
 async function syncCatalogToFirestore(items: LessonCatalogItem[]): Promise<void> {
   const fbUser = firebaseAuth.currentUser;
   if (!fbUser || !items.length) return;
+  if (firestoreOfflineDetected || !(await probeFirestoreReachable())) return;
   const allowed = await canWriteFirestoreAsAdmin();
   if (!allowed) return;
   for (const item of items) {
@@ -1697,13 +2086,22 @@ function getMergedDataset(): ExcelDataset {
     }
   }
 
-  // Merge Requests
+  // Merge Requests (preserving pending local requests and filtering local pending cancellations)
+  const cancelledMap = overlay.cancelledRequestIds || {};
   for (const [id, r] of Object.entries(baseWorkbookStore.requests)) {
+    const cancelEntry = cancelledMap[id];
+    if (cancelEntry && parseIsoTimestamp(cancelEntry.updatedAt) >= parseIsoTimestamp(r.updatedAt)) {
+      continue;
+    }
     merged.requests[id] = { ...r };
   }
   for (const [id, r] of Object.entries(overlay.requests)) {
+    const cancelEntry = cancelledMap[id];
+    if (cancelEntry && parseIsoTimestamp(cancelEntry.updatedAt) >= parseIsoTimestamp(r.updatedAt)) {
+      continue;
+    }
     const baseR = merged.requests[id];
-    if (!baseR || parseIsoTimestamp(r.updatedAt) >= parseIsoTimestamp(baseR.updatedAt)) {
+    if (!baseR || (r as any)._pendingServerSync || parseIsoTimestamp(r.updatedAt) >= parseIsoTimestamp(baseR.updatedAt)) {
       merged.requests[id] = { ...r };
     }
   }
@@ -1775,24 +2173,76 @@ function sortedRequestsList(dataset: ExcelDataset): SubscriptionRequest[] {
 }
 
 function buildSessionPayload(dataset: ExcelDataset, uid: string): Record<string, unknown> | null {
-  const entry = dataset.users[uid];
+  let entry = dataset.users[uid];
+  const cached = readSessionCache();
+  const lookupEmail = String(cached?.profile?.email || state.profile?.email || state.user?.email || '').trim().toLowerCase();
+  if ((!entry || !entry.profile) && lookupEmail) {
+    const emailMatch = Object.values(dataset.users).find(
+      (u) => String(u?.profile?.email || '').trim().toLowerCase() === lookupEmail
+    );
+    if (emailMatch) {
+      entry = emailMatch;
+    } else if (cached?.profile && (cached.profile.uid === uid || String(cached.profile.email || '').trim().toLowerCase() === lookupEmail)) {
+      entry = { profile: { ...cached.profile }, passwordHash: '' };
+    } else if (state.profile && (state.profile.uid === uid || String(state.profile.email || '').trim().toLowerCase() === lookupEmail)) {
+      entry = { profile: { ...state.profile }, passwordHash: '' };
+    }
+  }
   if (!entry || !entry.profile) return null;
-  const profile = { ...entry.profile };
-  const isAdm = profile.role === 'admin';
+  let profile = { ...entry.profile };
+  if (cached?.profile && cached.profile.email.toLowerCase() === profile.email.toLowerCase()) {
+    const cachedTs = parseIsoTimestamp(cached.profile.updatedAt);
+    const entryTs = parseIsoTimestamp(profile.updatedAt);
+    if (cachedTs > entryTs) {
+      profile = { ...profile, ...cached.profile, uid: profile.uid };
+    }
+  }
+  const resolvedUid = profile.uid || uid;
+  const isAdm = profile.role === 'admin' || String(profile.email || '').trim().toLowerCase() === ADMIN_EMAIL;
   const allReqs = sortedRequestsList(dataset);
-  const myRequests = allReqs.filter((r) => r.userId === uid);
-  const userProgress = dataset.progress[uid] || createDefaultUserProgress(uid);
+  const myEmail = String(profile.email || '').trim().toLowerCase();
+  const overlayCancelled = readOverlayStore().cancelledRequestIds || {};
+  const mergedMyReqMap = new Map<string, SubscriptionRequest>();
+  for (const r of allReqs) {
+    if (
+      r.userId === resolvedUid ||
+      r.userId === uid ||
+      (cached?.profile?.uid && r.userId === cached.profile.uid) ||
+      (myEmail && String(r.userEmail || '').trim().toLowerCase() === myEmail)
+    ) {
+      mergedMyReqMap.set(r.requestId, r);
+    }
+  }
+  if (cached?.myRequests) {
+    for (const r of cached.myRequests) {
+      if (r?.requestId && !overlayCancelled[r.requestId] && !mergedMyReqMap.has(r.requestId)) {
+        mergedMyReqMap.set(r.requestId, r);
+      }
+    }
+  }
+  const myRequests = Array.from(mergedMyReqMap.values()).sort(
+    (a, b) => parseIsoTimestamp(b.createdAt) - parseIsoTimestamp(a.createdAt)
+  );
+  const userProgress =
+    dataset.progress[resolvedUid] ||
+    dataset.progress[uid] ||
+    (cached?.profile?.uid ? dataset.progress[cached.profile.uid] : undefined) ||
+    cached?.userProgress ||
+    createDefaultUserProgress(resolvedUid);
   const allUsers = isAdm ? Object.values(dataset.users).map((u) => ({ ...u.profile })) : [];
 
   return {
     user: {
-      uid: profile.uid,
+      uid: resolvedUid,
       email: profile.email,
       displayName: profile.username,
-      role: profile.role,
+      role: isAdm ? 'admin' : profile.role,
       mustChangePassword: Boolean(profile.mustChangePassword)
     },
-    profile,
+    profile: {
+      ...profile,
+      role: isAdm ? 'admin' : profile.role
+    },
     userProgress,
     myRequests,
     lessonCatalog: dataset.lessonCatalog || {},
@@ -2779,18 +3229,46 @@ function applySessionPayload(data: Record<string, unknown>): void {
     state.user = data.user as AuthUserSummary;
   }
   if (data.profile && typeof data.profile === 'object') {
-    state.profile = data.profile as UserProfile;
+    const incomingProf = data.profile as UserProfile;
+    const overlay = readOverlayStore();
+    const pendingUserRec = overlay.users[incomingProf.uid];
+    if (pendingUserRec?._pendingProfileSync && parseIsoTimestamp(pendingUserRec.profile?.updatedAt) >= parseIsoTimestamp(incomingProf.updatedAt)) {
+      state.profile = { ...incomingProf, ...pendingUserRec.profile };
+      if (state.user) state.user.displayName = state.profile.username;
+    } else {
+      state.profile = incomingProf;
+    }
   }
   if (data.userProgress && typeof data.userProgress === 'object') {
     state.userProgress = normalizeUserProgress(
       data.userProgress as Partial<UserProgress>,
       state.user?.uid || ''
     );
-  } else if (state.user) {
+  } else if (state.user && !state.userProgress) {
     state.userProgress = createDefaultUserProgress(state.user.uid);
   }
   if (Array.isArray(data.myRequests)) {
-    state.myRequests = data.myRequests as SubscriptionRequest[];
+    const overlay = readOverlayStore();
+    const cancelledMap = overlay.cancelledRequestIds || {};
+    const myUid = String(state.user?.uid || state.profile?.uid || '');
+    const myEmail = String(state.user?.email || state.profile?.email || '').trim().toLowerCase();
+    const mergedMap = new Map<string, SubscriptionRequest>();
+    for (const r of data.myRequests as SubscriptionRequest[]) {
+      if (r?.requestId && !cancelledMap[r.requestId]) {
+        mergedMap.set(r.requestId, r);
+      }
+    }
+    for (const r of Object.values(overlay.requests || {})) {
+      if (!r?.requestId || cancelledMap[r.requestId]) continue;
+      if ((r as any)._pendingServerSync && (r.userId === myUid || (myEmail && String(r.userEmail || '').toLowerCase() === myEmail))) {
+        if (!mergedMap.has(r.requestId)) {
+          mergedMap.set(r.requestId, r);
+        }
+      }
+    }
+    state.myRequests = Array.from(mergedMap.values()).sort(
+      (a, b) => parseIsoTimestamp(b.createdAt) - parseIsoTimestamp(a.createdAt)
+    );
   }
   if (data.lessonCatalog && typeof data.lessonCatalog === 'object') {
     if (Array.isArray(data.lessonCatalog)) {
@@ -2808,7 +3286,20 @@ function applySessionPayload(data: Record<string, unknown>): void {
   }
   if (state.user?.role === 'admin' || state.profile?.role === 'admin') {
     if (Array.isArray(data.allRequests)) {
-      state.allRequests = data.allRequests as SubscriptionRequest[];
+      const overlay = readOverlayStore();
+      const cancelledMap = overlay.cancelledRequestIds || {};
+      const allMap = new Map<string, SubscriptionRequest>();
+      for (const r of data.allRequests as SubscriptionRequest[]) {
+        if (r?.requestId && !cancelledMap[r.requestId]) allMap.set(r.requestId, r);
+      }
+      for (const r of Object.values(overlay.requests || {})) {
+        if (r?.requestId && (r as any)._pendingServerSync && !cancelledMap[r.requestId] && !allMap.has(r.requestId)) {
+          allMap.set(r.requestId, r);
+        }
+      }
+      state.allRequests = Array.from(allMap.values()).sort(
+        (a, b) => parseIsoTimestamp(b.createdAt) - parseIsoTimestamp(a.createdAt)
+      );
     }
     if (Array.isArray(data.allUsers)) {
       state.allUsers = data.allUsers as UserProfile[];
@@ -2819,10 +3310,16 @@ function applySessionPayload(data: Record<string, unknown>): void {
   }
   state.isAdmin = getComputedAdmin();
   state.lastError = null;
+  if (state.profile?.uid) {
+    saveSessionCache();
+  }
 }
 
 function clearAuthSession(): void {
+  explicitLoggedOutFlag = true;
   setSessionUid(null);
+  clearSessionCache();
+  setTransientSessionCredentials(null, null);
   state.user = null;
   state.profile = null;
   state.userProgress = null;
@@ -2835,7 +3332,11 @@ function clearAuthSession(): void {
 function syncMemoryFromDataset(dataset: ExcelDataset, uidOverride?: string | null): void {
   state.lessonCatalog = dataset.lessonCatalog || {};
   state.adminClaimed = isAdminClaimedInDataset(dataset);
-  const uid = uidOverride !== undefined ? uidOverride : getSessionUid();
+  const cached = readSessionCache();
+  const uid =
+    uidOverride !== undefined
+      ? uidOverride
+      : getSessionUid() || cached?.profile?.uid || state.user?.uid || null;
   if (uid) {
     const payload = buildSessionPayload(dataset, uid);
     if (payload) {
@@ -2843,7 +3344,317 @@ function syncMemoryFromDataset(dataset: ExcelDataset, uidOverride?: string | nul
       return;
     }
   }
-  clearAuthSession();
+  // Never wipe an active or cached session on offline/partial dataset sync (match by UID or Email)
+  if (cached?.profile?.uid && cached?.profile?.email && !explicitLoggedOutFlag) {
+    if (!getSessionUid()) {
+      setSessionUid(cached.profile.uid);
+    }
+    applySessionPayload({
+      user: cached.user,
+      profile: cached.profile,
+      myRequests: cached.myRequests,
+      userProgress: cached.userProgress,
+      lessonCatalog: dataset.lessonCatalog || {}
+    });
+    return;
+  }
+  if (state.user && state.profile && !explicitLoggedOutFlag) {
+    saveSessionCache();
+    return;
+  }
+  if (!uid && !cached) {
+    clearAuthSession();
+  }
+}
+
+async function recoverAuthFromMirrorsIfNeeded(): Promise<boolean> {
+  if (explicitLoggedOutFlag) return false;
+  const hasSyncUid = Boolean(getSessionUid());
+  const hasSyncCache = Boolean(readSessionCache());
+  if (state.user && state.profile && hasSyncUid && hasSyncCache) {
+    return true;
+  }
+  try {
+    const [idbUid, idbSnap, idbToken, idbUsers] = await Promise.all([
+      idbGetAuthValue<string>('sessionUid'),
+      idbGetAuthValue<CachedSessionSnapshot>('sessionCache'),
+      idbGetAuthValue<string>('apiToken'),
+      idbGetAuthValue<Record<string, ExcelUserRecord>>('overlayUsers')
+    ]);
+    if (explicitLoggedOutFlag) return false;
+
+    const recoveredUid = String(idbUid || idbSnap?.profile?.uid || '').trim();
+    if (!recoveredUid && !idbSnap?.profile?.email) return false;
+
+    if (idbToken && !getApiToken()) {
+      setApiToken(String(idbToken));
+    }
+    if (idbUsers && typeof idbUsers === 'object') {
+      const ov = readOverlayStore();
+      let ovChanged = false;
+      for (const [k, rec] of Object.entries(idbUsers)) {
+        if (!ov.users[k] && rec?.profile?.email) {
+          ov.users[k] = rec;
+          ovChanged = true;
+        }
+      }
+      if (ovChanged) {
+        writeOverlayStore(ov);
+      }
+    }
+    if (recoveredUid && !getSessionUid()) {
+      setSessionUid(recoveredUid);
+    }
+    if (idbSnap?.profile?.uid && idbSnap?.profile?.email && !readSessionCache()) {
+      safeLocalStorageSetItem(SESSION_CACHE_KEY, JSON.stringify(idbSnap));
+      safeSessionStorageSet(SESSION_CACHE_KEY, JSON.stringify(idbSnap));
+    }
+    const dataset = getMergedDataset();
+    const payload = recoveredUid ? buildSessionPayload(dataset, recoveredUid) : null;
+    if (payload) {
+      applySessionPayload(payload);
+    } else if (idbSnap?.profile && idbSnap?.user) {
+      applySessionPayload({
+        user: idbSnap.user,
+        profile: idbSnap.profile,
+        myRequests: idbSnap.myRequests,
+        userProgress: idbSnap.userProgress,
+        lessonCatalog: dataset.lessonCatalog || {}
+      });
+    }
+    if (state.user && state.profile) {
+      state.ready = true;
+      emitState();
+      return true;
+    }
+  } catch {
+    // ignore recovery failure
+  }
+  return false;
+}
+
+function syncSessionFromExternal(externalPayload: Record<string, unknown>, creds?: { email?: string; password?: string }): void {
+  if (!externalPayload || typeof externalPayload !== 'object') return;
+  if (creds?.email && creds?.password) {
+    setTransientSessionCredentials(creds.email, creds.password);
+  }
+  const prof = (externalPayload.profile && typeof externalPayload.profile === 'object'
+    ? externalPayload.profile
+    : null) as UserProfile | null;
+  const usr = (externalPayload.user && typeof externalPayload.user === 'object'
+    ? externalPayload.user
+    : null) as AuthUserSummary | null;
+  const uid = String(usr?.uid || prof?.uid || '').trim();
+  if (!uid) return;
+  setSessionUid(uid);
+  const dataset = getMergedDataset();
+  const localPayload = buildSessionPayload(dataset, uid);
+  applySessionPayload({
+    ...(localPayload || {}),
+    ...externalPayload,
+    user: usr || localPayload?.user,
+    profile: prof || localPayload?.profile
+  });
+  if (Array.isArray(externalPayload.allUsers) || prof) {
+    syncBaseWorkbookFromServerPayload(externalPayload);
+  }
+  state.ready = true;
+  emitState();
+  if (getBackendBridge().hasBackend && getApiToken()) {
+    void syncPendingLocalActionsToBackend().catch(() => {});
+  }
+}
+
+function ensureActiveSessionFromBridge(): boolean {
+  if (state.user && state.profile) return true;
+  const savedUid = getSessionUid();
+  const cached = readSessionCache();
+  const targetUid = savedUid || cached?.profile?.uid || state.user?.uid || '';
+  if (targetUid) {
+    const dataset = getMergedDataset();
+    const payload = buildSessionPayload(dataset, targetUid);
+    if (payload) {
+      applySessionPayload(payload);
+      return Boolean(state.user && state.profile);
+    }
+  }
+  if (cached?.profile && cached?.user) {
+    applySessionPayload({
+      user: cached.user,
+      profile: cached.profile,
+      myRequests: cached.myRequests,
+      userProgress: cached.userProgress
+    });
+    return Boolean(state.user && state.profile);
+  }
+  return Boolean(state.user && state.profile);
+}
+
+async function ensureServerToken(): Promise<boolean> {
+  const { hasBackend } = getBackendBridge();
+  if (!hasBackend) return false;
+  if (getApiToken()) return true;
+  if (pendingTokenRecoveryPromise) {
+    return pendingTokenRecoveryPromise;
+  }
+
+  pendingTokenRecoveryPromise = (async () => {
+    try {
+      const activeEmail = String(state.user?.email || state.profile?.email || transientSessionCreds?.email || '').trim().toLowerCase();
+      if (activeEmail) {
+        await migrateOverlayAccountsToBackend(activeEmail).catch(() => false);
+      }
+      if (transientSessionCreds && transientSessionCreds.email === activeEmail && transientSessionCreds.password) {
+        const res = await backendApiFetch(
+          '/api/auth/login',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              email: transientSessionCreds.email,
+              password: transientSessionCreds.password
+            })
+          },
+          { retries: 0, timeoutMs: 5000 }
+        ).catch(() => null);
+        if (res?.ok && res.data?.success && res.data?.token) {
+          setApiToken(String(res.data.token));
+          if (res.data.user?.uid) setSessionUid(String(res.data.user.uid));
+          applySessionPayload(res.data);
+          syncBaseWorkbookFromServerPayload(res.data);
+          emitState();
+          return true;
+        }
+      }
+    } catch {
+      // Ignore silent recovery errors
+    } finally {
+      pendingTokenRecoveryPromise = null;
+    }
+    return Boolean(getApiToken());
+  })();
+
+  return pendingTokenRecoveryPromise;
+}
+
+async function syncPendingLocalActionsToBackend(): Promise<void> {
+  if (pendingSyncPromise) return pendingSyncPromise;
+  const { hasBackend } = getBackendBridge();
+  if (!hasBackend || !getApiToken()) return;
+
+  pendingSyncPromise = (async () => {
+    try {
+      await migrateOverlayAccountsToBackend().catch(() => false);
+
+      const activeUid = String(state.user?.uid || state.profile?.uid || getSessionUid() || '').trim();
+      const overlay = readOverlayStore();
+      let overlayChanged = false;
+
+      // 1. Sync pending profile edits
+      if (activeUid && overlay.users[activeUid]?._pendingProfileSync) {
+        const p = overlay.users[activeUid].profile;
+        const profRes = await backendApiFetch(
+          '/api/auth/profile',
+          {
+            method: 'PUT',
+            body: JSON.stringify({
+              username: p.username,
+              phoneNumber: p.phoneNumber || '',
+              dob: p.dob || ''
+            })
+          },
+          { retries: 0, timeoutMs: 8000 }
+        ).catch(() => null);
+        if (profRes?.ok && profRes.data?.success && profRes.data?.profile) {
+          const freshOv = readOverlayStore();
+          if (freshOv.users[activeUid]) {
+            freshOv.users[activeUid].profile = profRes.data.profile as UserProfile;
+            delete freshOv.users[activeUid]._pendingProfileSync;
+            writeOverlayStore(freshOv);
+          }
+          state.profile = profRes.data.profile as UserProfile;
+          if (state.user) state.user.displayName = state.profile.username;
+          syncBaseWorkbookFromServerPayload({ profile: state.profile });
+          overlayChanged = true;
+        }
+      }
+
+      // 2. Sync pending subscription requests
+      const ovReqs = readOverlayStore().requests || {};
+      for (const reqId of Object.keys(ovReqs)) {
+        const reqItem = ovReqs[reqId];
+        if (!reqItem || !reqItem._pendingServerSync) continue;
+        const myEmail = String(state.user?.email || state.profile?.email || '').trim().toLowerCase();
+        if (
+          activeUid &&
+          reqItem.userId !== activeUid &&
+          (!myEmail || String(reqItem.userEmail || '').trim().toLowerCase() !== myEmail)
+        ) {
+          continue;
+        }
+        const postRes = await backendApiFetch(
+          '/api/requests',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              requestId: reqItem.requestId,
+              planType: reqItem.planType,
+              lessonId: reqItem.lessonId || '',
+              courseName: reqItem.courseName || 'HSK 2',
+              lessonTitle: reqItem.lessonTitle || reqItem.planType,
+              amountLabel: reqItem.amountLabel || '',
+              contactChannel: reqItem.contactChannel === 'email' ? 'email' : 'viber',
+              contactHandle: reqItem.contactHandle || '',
+              note: reqItem.note || ''
+            })
+          },
+          { retries: 0, timeoutMs: 8000 }
+        ).catch(() => null);
+
+        if (postRes?.ok && postRes.data?.success) {
+          const freshOv = readOverlayStore();
+          delete freshOv.requests[reqId];
+          writeOverlayStore(freshOv);
+          applySessionPayload(postRes.data);
+          overlayChanged = true;
+        }
+      }
+
+      // 3. Sync pending request cancellations
+      const cancelledMap = readOverlayStore().cancelledRequestIds || {};
+      for (const cancelId of Object.keys(cancelledMap)) {
+        const delRes = await backendApiFetch(
+          `/api/requests/${encodeURIComponent(cancelId)}`,
+          { method: 'DELETE' },
+          { retries: 0, timeoutMs: 8000 }
+        ).catch(() => null);
+        if (delRes && ((delRes.ok && delRes.data?.success) || delRes.status === 404)) {
+          const freshOv = readOverlayStore();
+          if (freshOv.cancelledRequestIds) {
+            delete freshOv.cancelledRequestIds[cancelId];
+            writeOverlayStore(freshOv);
+          }
+          if (delRes.ok && delRes.data) {
+            applySessionPayload(delRes.data);
+          }
+          overlayChanged = true;
+        }
+      }
+
+      // 4. Sync pending progress
+      await pushPendingLocalProgressIfNeeded(state.userProgress);
+
+      if (overlayChanged) {
+        saveSessionCache();
+        emitState();
+      }
+    } catch {
+      // keep queued locally for next sync
+    } finally {
+      pendingSyncPromise = null;
+    }
+  })();
+
+  return pendingSyncPromise;
 }
 
 async function migrateOverlayAccountsToBackend(emailFilter?: string): Promise<boolean> {
@@ -3194,7 +4005,9 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   }
   emitSiteConfigChange(false);
 
-  // 3. EXCEL-FIRST SESSION RESTORE: Restore active session from data/users.xlsx + local Excel overlay immediately
+  // 3. EXCEL-FIRST SESSION RESTORE: Restore active session from data/users.xlsx + local Excel overlay immediately,
+  //    or recover automatically from IndexedDB mirror if iPad WebKit evicted localStorage while tab was suspended
+  await recoverAuthFromMirrorsIfNeeded().catch(() => false);
   syncMemoryFromDataset(dataset);
 
   // 4. Opportunistic background Cloudflare sync/verification ONLY when a live token exists or pending overlay accounts exist
@@ -3206,7 +4019,7 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
         setSessionUid(String(meRes.data.user.uid));
         applySessionPayload(meRes.data);
         syncBaseWorkbookFromServerPayload(meRes.data);
-        await pushPendingLocalProgressIfNeeded(state.userProgress);
+        await syncPendingLocalActionsToBackend();
         if (state.isAdmin) {
           await syncLocalDataToDatabase({ silent: true }).catch(() => {});
           if (!Array.isArray(meRes.data.allUsers)) {
@@ -3214,10 +4027,10 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
           }
         }
       } else if (meRes && !meRes.isHtml && (meRes.status === 401 || meRes.status === 403)) {
-        // Token expired on Cloudflare; clear stale API token while preserving valid Excel session if present
+        // Token expired on Cloudflare; clear stale API token while keeping local session active
         setApiToken(null);
       }
-      // If Cloudflare is unreachable / HTML / 5xx, keep the restored Excel session intact!
+      // If Cloudflare is unreachable / HTML / 5xx, keep the restored Excel/IndexedDB session intact!
     }
     // Quietly flush any offline-registered Excel overlay accounts to Cloudflare D1 if connected
     void migrateOverlayAccountsToBackend().catch(() => false);
@@ -3323,6 +4136,7 @@ async function registerWithEmail(
   };
 
   // Save immediately into the local Excel overlay store so login & Admin users.xlsx export work right away
+  setTransientSessionCredentials(cleanEmail, rawPassword);
   const overlay = readOverlayStore();
   overlay.users[localUid] = {
     profile: newProfile,
@@ -3366,13 +4180,18 @@ async function registerWithEmail(
         applySessionPayload(res.data);
         syncBaseWorkbookFromServerPayload(res.data);
 
-        // Remove temporary pending overlay entry now that Cloudflare D1 & GitHub users.xlsx have it
+        // Retain signed-in user record + salted hash in overlay & IndexedDB so offline/without-VPN reloads never lose session
         const cleanOv = readOverlayStore();
-        delete cleanOv.users[localUid];
-        delete cleanOv.users[syncedUid];
         if (syncedUid !== localUid) {
+          delete cleanOv.users[localUid];
           delete cleanOv.progress[localUid];
         }
+        const syncedProfile = (res.data.profile as UserProfile | undefined) || newProfile;
+        cleanOv.users[syncedUid] = {
+          profile: syncedProfile,
+          passwordHash,
+          _syncedToBackend: true
+        };
         writeOverlayStore(cleanOv);
         syncedToCloudflare = true;
       } else if (!res.isHtml && (res.status === 409 || res.data?.code === 'email-already-in-use')) {
@@ -3437,6 +4256,7 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
     const validLocal = await verifyPasswordCredential(rawPassword, excelEntry.passwordHash);
     if (validLocal) {
       const uid = excelEntry.profile.uid;
+      setTransientSessionCredentials(cleanEmail, rawPassword);
       setSessionUid(uid);
       syncMemoryFromDataset(dataset, uid);
       state.ready = true;
@@ -3463,11 +4283,21 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
               applySessionPayload(res.data);
               syncBaseWorkbookFromServerPayload(res.data);
               const ov = readOverlayStore();
-              if (ov.users[String(res.data.user.uid)]) {
-                delete ov.users[String(res.data.user.uid)];
+              const syncedUid = String(res.data.user.uid);
+              if (res.data.profile) {
+                const prevRec = ov.users[syncedUid] || ov.users[uid];
+                if (syncedUid !== uid && ov.users[uid] && !ov.users[uid]._pendingProfileSync) {
+                  delete ov.users[uid];
+                }
+                ov.users[syncedUid] = {
+                  profile: res.data.profile as UserProfile,
+                  passwordHash: prevRec?.passwordHash || excelEntry.passwordHash || '',
+                  _syncedToBackend: true,
+                  _pendingProfileSync: Boolean(prevRec?._pendingProfileSync)
+                };
                 writeOverlayStore(ov);
               }
-              await pushPendingLocalProgressIfNeeded(state.userProgress);
+              await syncPendingLocalActionsToBackend();
               if (state.isAdmin) {
                 await syncLocalDataToDatabase({ silent: true }).catch(() => {});
               }
@@ -3498,18 +4328,25 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
       );
 
       if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
+        setTransientSessionCredentials(cleanEmail, rawPassword);
         setApiToken(String(res.data.token));
         setSessionUid(String(res.data.user.uid));
         applySessionPayload(res.data);
         syncBaseWorkbookFromServerPayload(res.data);
 
         const overlay = readOverlayStore();
-        if (overlay.users[String(res.data.user.uid)]) {
-          delete overlay.users[String(res.data.user.uid)];
+        const syncedUid = String(res.data.user.uid);
+        if (state.profile) {
+          const fallbackHash = await createSaltedPasswordHash(rawPassword).catch(() => '');
+          overlay.users[syncedUid] = {
+            profile: state.profile,
+            passwordHash: overlay.users[syncedUid]?.passwordHash || fallbackHash,
+            _syncedToBackend: true
+          };
           writeOverlayStore(overlay);
         }
 
-        void pushPendingLocalProgressIfNeeded(state.userProgress).catch(() => {});
+        void syncPendingLocalActionsToBackend().catch(() => {});
         if (!validLessonIdsLoaded) {
           void resolveActiveCurriculumForHydration().catch(() => {});
         }
@@ -3606,14 +4443,24 @@ async function sendPasswordReset(email: string): Promise<string> {
 }
 
 async function changePassword(currentPassword: string, newPassword: string): Promise<UserProfile> {
-  if (!state.user) throw new Error('Please sign in first.');
+  if (!ensureActiveSessionFromBridge() || !state.user) throw new Error('Please sign in first.');
   if (!currentPassword || !newPassword || newPassword.length < 6) {
     throw new Error('Enter your current password and a new password (min. 6 characters).');
   }
 
   const { hasBackend } = getBackendBridge();
-  if (!hasBackend || !getApiToken()) {
-    throw new Error('Sign in with an active server connection to change your password.');
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken() : false);
+  if (!hasBackend || !hasToken) {
+    const dataset = getMergedDataset();
+    const rec = dataset.users[state.user.uid] ||
+      Object.values(dataset.users).find((u) => u.profile.email.toLowerCase() === String(state.user?.email || '').toLowerCase());
+    if (rec?.passwordHash) {
+      const validCurrent = await verifyPasswordCredential(currentPassword, rec.passwordHash).catch(() => false);
+      if (!validCurrent) {
+        throw new Error('Current password is incorrect.');
+      }
+    }
+    throw new Error('Could not reach the cloud server to update your password right now. Please connect to the internet and try again.');
   }
 
   const res = await backendApiFetch(
@@ -3630,7 +4477,26 @@ async function changePassword(currentPassword: string, newPassword: string): Pro
 
   state.profile = res.data.profile as UserProfile;
   if (state.user) state.user.mustChangePassword = false;
+  setTransientSessionCredentials(state.profile.email, newPassword);
+  try {
+    const newHash = await createSaltedPasswordHash(newPassword);
+    const ov = readOverlayStore();
+    ov.users[state.profile.uid] = {
+      profile: { ...state.profile },
+      passwordHash: newHash
+    };
+    writeOverlayStore(ov);
+    if (baseWorkbookStore.users[state.profile.uid]) {
+      baseWorkbookStore.users[state.profile.uid] = {
+        profile: { ...state.profile },
+        passwordHash: newHash
+      };
+    }
+  } catch {
+    // non-fatal local hash mirror failure
+  }
   syncBaseWorkbookFromServerPayload({ profile: state.profile });
+  saveSessionCache();
   if (firebaseAuth.currentUser) {
     await fbUpdatePassword(firebaseAuth.currentUser, newPassword).catch(() => {});
     void syncUserProfileToFirestore(state.profile);
@@ -3764,34 +4630,81 @@ async function updateProfileDetails(params: {
   username: string;
   phoneNumber: string;
   dob: string;
-}): Promise<void> {
-  if (!state.user) throw new Error('Please sign in first.');
+}): Promise<{ profile: UserProfile; _savedLocallyOnly?: boolean }> {
+  if (!ensureActiveSessionFromBridge() || !state.user || !state.profile) {
+    throw new Error('Please sign in first.');
+  }
   const cleanUsername = String(params.username || '').trim().slice(0, 60);
   const cleanPhone = String(params.phoneNumber || '').trim().slice(0, 32);
   const cleanDob = normalizeExcelDob(params.dob);
   if (!cleanUsername) throw new Error('User Name cannot be empty.');
 
+  const nowIso = new Date().toISOString();
   const { hasBackend } = getBackendBridge();
-  if (!hasBackend || !getApiToken()) {
-    throw new Error('Active server connection required to update your profile.');
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken() : false);
+
+  if (hasBackend && hasToken) {
+    try {
+      const res = await backendApiFetch(
+        '/api/auth/profile',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            username: cleanUsername,
+            phoneNumber: cleanPhone,
+            dob: cleanDob
+          })
+        },
+        { retries: 1, timeoutMs: 10000 }
+      );
+      if (res.ok && res.data?.success && res.data?.profile) {
+        state.profile = res.data.profile as UserProfile;
+        if (state.user) state.user.displayName = state.profile.username;
+        const ov = readOverlayStore();
+        if (ov.users[state.profile.uid]) {
+          delete ov.users[state.profile.uid]._pendingProfileSync;
+          ov.users[state.profile.uid].profile = { ...state.profile };
+          writeOverlayStore(ov);
+        }
+        syncBaseWorkbookFromServerPayload({ profile: state.profile });
+        saveSessionCache();
+        void syncUserProfileToFirestore(state.profile);
+        emitState();
+        return { profile: state.profile, _savedLocallyOnly: false };
+      }
+      if (!res.isHtml && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 408 && res.status !== 429) {
+        throw new Error((res.data && res.data.error) || 'Could not update profile.');
+      }
+    } catch (err: any) {
+      if (err?.message && !err?.isTimeout && !isAbortLikeError(err) && !/fetch|network|timeout|timed out|abort|html|unavailable/i.test(String(err.message))) {
+        throw err;
+      }
+    }
   }
 
-  const res = await backendApiFetch('/api/auth/profile', {
-    method: 'PUT',
-    body: JSON.stringify({
-      username: cleanUsername,
-      phoneNumber: cleanPhone,
-      dob: cleanDob
-    })
-  });
-  if (!res.ok || !res.data?.success || !res.data?.profile) {
-    throw new Error((res.data && res.data.error) || 'Could not update profile.');
-  }
-  state.profile = res.data.profile as UserProfile;
-  if (state.user) state.user.displayName = state.profile.username;
-  syncBaseWorkbookFromServerPayload({ profile: state.profile });
-  void syncUserProfileToFirestore(state.profile);
+  // Fallback: save locally in overlay and queue for automatic cloud sync when server is reachable
+  const updatedLocalProfile: UserProfile = {
+    ...state.profile,
+    username: cleanUsername,
+    phoneNumber: cleanPhone,
+    dob: cleanDob,
+    updatedAt: nowIso
+  };
+  const overlay = readOverlayStore();
+  const existingEntry = overlay.users[updatedLocalProfile.uid];
+  const baseEntry = baseWorkbookStore.users[updatedLocalProfile.uid];
+  overlay.users[updatedLocalProfile.uid] = {
+    profile: updatedLocalProfile,
+    passwordHash: existingEntry?.passwordHash || baseEntry?.passwordHash || '',
+    _pendingProfileSync: true
+  };
+  writeOverlayStore(overlay);
+
+  state.profile = updatedLocalProfile;
+  if (state.user) state.user.displayName = updatedLocalProfile.username;
+  saveSessionCache();
   emitState();
+  return { profile: updatedLocalProfile, _savedLocallyOnly: true };
 }
 
 async function submitSubscriptionRequest(params: {
@@ -3803,8 +4716,10 @@ async function submitSubscriptionRequest(params: {
   contactChannel: 'email' | 'viber';
   contactHandle: string;
   note?: string;
-}): Promise<SubscriptionRequest> {
-  if (!state.user || !state.profile) throw new Error('Please sign in first.');
+}): Promise<SubscriptionRequest & { _savedLocallyOnly?: boolean }> {
+  if (!ensureActiveSessionFromBridge() || !state.user || !state.profile) {
+    throw new Error('Please sign in first.');
+  }
   const rawPlan = String(params.planType || 'course').trim().toLowerCase();
   const planType: SubscriptionRequest['planType'] =
     rawPlan === 'annual' ||
@@ -3854,46 +4769,153 @@ async function submitSubscriptionRequest(params: {
       ? '$149 / yr'
       : '$19 / mo';
 
-  const { hasBackend } = getBackendBridge();
-  if (!hasBackend || !getApiToken()) {
-    throw new Error('Active server connection required to submit a subscription request.');
+  const cleanLessonId = params.lessonId ? sanitizeDocId(params.lessonId) : '';
+  const cleanLessonTitle = String(params.lessonTitle || '').trim() || defaultTitle;
+  const cleanAmountLabel = String(params.amountLabel || '').trim() || defaultAmt;
+  const cleanChannel: 'email' | 'viber' = params.contactChannel === 'email' ? 'email' : 'viber';
+  const cleanHandle = String(params.contactHandle || '').trim();
+  const cleanNote = String(params.note || '').trim().slice(0, 400);
+  if (!cleanHandle) {
+    throw new Error('Please provide your email or Viber contact handle.');
   }
 
-  const res = await backendApiFetch('/api/requests', {
-    method: 'POST',
-    body: JSON.stringify({
-      planType,
-      lessonId: params.lessonId ? sanitizeDocId(params.lessonId) : '',
-      courseName: cleanCourse,
-      lessonTitle: String(params.lessonTitle || '').trim() || defaultTitle,
-      amountLabel: String(params.amountLabel || '').trim() || defaultAmt,
-      contactChannel: params.contactChannel === 'email' ? 'email' : 'viber',
-      contactHandle: String(params.contactHandle || '').trim(),
-      note: String(params.note || '').trim().slice(0, 400)
-    })
-  });
-  if (!res.ok || !res.data?.success || !res.data?.request) {
-    throw new Error((res.data && res.data.error) || 'Could not submit subscription request.');
+  const requestId = `req_${generateRandomHex(6)}`;
+  const nowIso = new Date().toISOString();
+  const { hasBackend } = getBackendBridge();
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken() : false);
+
+  if (hasBackend && hasToken) {
+    try {
+      const res = await backendApiFetch(
+        '/api/requests',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            requestId,
+            planType,
+            lessonId: cleanLessonId,
+            courseName: cleanCourse,
+            lessonTitle: cleanLessonTitle,
+            amountLabel: cleanAmountLabel,
+            contactChannel: cleanChannel,
+            contactHandle: cleanHandle,
+            note: cleanNote
+          })
+        },
+        { retries: 1, timeoutMs: 10000 }
+      );
+      if (res.ok && res.data?.success && res.data?.request) {
+        applySessionPayload(res.data);
+        emitState();
+        return res.data.request as SubscriptionRequest;
+      }
+      if (!res.isHtml && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 408 && res.status !== 429) {
+        throw new Error((res.data && res.data.error) || 'Could not submit subscription request.');
+      }
+    } catch (err: any) {
+      if (err?.message && !err?.isTimeout && !isAbortLikeError(err) && !/fetch|network|timeout|timed out|abort|html|unavailable/i.test(String(err.message))) {
+        throw err;
+      }
+    }
   }
-  applySessionPayload(res.data);
+
+  // Fallback without VPN / offline: save locally in overlay and sync automatically when cloud server is reachable
+  const localReq: SubscriptionRequest & { _pendingServerSync?: boolean; _savedLocallyOnly?: boolean } = {
+    requestId,
+    userId: state.profile.uid || state.user.uid,
+    username: state.profile.username || state.user.displayName || 'Learner',
+    userEmail: state.profile.email || state.user.email || '',
+    userPhone: state.profile.phoneNumber || '',
+    planType,
+    lessonId: cleanLessonId,
+    courseName: cleanCourse,
+    lessonTitle: cleanLessonTitle,
+    amountLabel: cleanAmountLabel,
+    contactChannel: cleanChannel,
+    contactHandle: cleanHandle,
+    note: cleanNote,
+    status: 'pending',
+    adminNote: '',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    _pendingServerSync: true
+  };
+
+  const overlay = readOverlayStore();
+  overlay.requests[requestId] = { ...localReq };
+  writeOverlayStore(overlay);
+
+  state.myRequests = [localReq, ...(state.myRequests || []).filter((r) => r.requestId !== requestId)];
+  if (getComputedAdmin()) {
+    state.allRequests = [localReq, ...(state.allRequests || []).filter((r) => r.requestId !== requestId)];
+  }
+  saveSessionCache();
   emitState();
-  return res.data.request as SubscriptionRequest;
+  return { ...localReq, _savedLocallyOnly: true };
 }
 
-async function cancelPendingRequest(requestId: string): Promise<void> {
-  if (!state.user) throw new Error('Please sign in first.');
+async function cancelPendingRequest(requestId: string): Promise<{ _savedLocallyOnly?: boolean }> {
+  if (!ensureActiveSessionFromBridge() || !state.user) throw new Error('Please sign in first.');
+  const cleanId = String(requestId || '').trim();
+  const overlayBefore = readOverlayStore();
+  const localTarget = overlayBefore.requests[cleanId];
+  const wasUnsyncedLocalOnly = Boolean(localTarget && localTarget._pendingServerSync);
+
+  if (wasUnsyncedLocalOnly) {
+    delete overlayBefore.requests[cleanId];
+    writeOverlayStore(overlayBefore);
+    state.myRequests = (state.myRequests || []).filter((r) => r.requestId !== cleanId);
+    state.allRequests = (state.allRequests || []).filter((r) => r.requestId !== cleanId);
+    saveSessionCache();
+    emitState();
+    return { _savedLocallyOnly: false };
+  }
+
   const { hasBackend } = getBackendBridge();
-  if (!hasBackend || !getApiToken()) {
-    throw new Error('Active server connection required to cancel a request.');
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken() : false);
+
+  if (hasBackend && hasToken) {
+    try {
+      const res = await backendApiFetch(`/api/requests/${encodeURIComponent(cleanId)}`, {
+        method: 'DELETE'
+      });
+      if (res.ok && res.data?.success) {
+        const freshOv = readOverlayStore();
+        delete freshOv.requests[cleanId];
+        if (freshOv.cancelledRequestIds) delete freshOv.cancelledRequestIds[cleanId];
+        writeOverlayStore(freshOv);
+        applySessionPayload(res.data);
+        emitState();
+        return { _savedLocallyOnly: false };
+      }
+      if (!res.isHtml && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 408 && res.status !== 429) {
+        throw new Error((res.data && res.data.error) || 'Could not cancel request.');
+      }
+    } catch (err: any) {
+      if (err?.message && !err?.isTimeout && !isAbortLikeError(err) && !/fetch|network|timeout|timed out|abort|html|unavailable/i.test(String(err.message))) {
+        throw err;
+      }
+    }
   }
-  const res = await backendApiFetch(`/api/requests/${encodeURIComponent(requestId)}`, {
-    method: 'DELETE'
-  });
-  if (!res.ok || !res.data?.success) {
-    throw new Error((res.data && res.data.error) || 'Could not cancel request.');
+
+  // Fallback without VPN / offline: cancel locally and queue deletion for server sync
+  const overlay = readOverlayStore();
+  delete overlay.requests[cleanId];
+  if (!overlay.cancelledRequestIds) overlay.cancelledRequestIds = {};
+  overlay.cancelledRequestIds[cleanId] = {
+    requestId: cleanId,
+    userId: state.user.uid,
+    updatedAt: new Date().toISOString()
+  };
+  writeOverlayStore(overlay);
+  if (baseWorkbookStore.requests[cleanId]) {
+    delete baseWorkbookStore.requests[cleanId];
   }
-  applySessionPayload(res.data);
+  state.myRequests = (state.myRequests || []).filter((r) => r.requestId !== cleanId);
+  state.allRequests = (state.allRequests || []).filter((r) => r.requestId !== cleanId);
+  saveSessionCache();
   emitState();
+  return { _savedLocallyOnly: true };
 }
 
 // --- Admin Management Methods ---
@@ -4993,7 +6015,7 @@ function getUserProgress(): UserProgress | null {
 }
 
 async function persistUserProgress(next: UserProgress): Promise<UserProgress> {
-  if (!state.user) throw new Error('Sign in required to save progress.');
+  if (!ensureActiveSessionFromBridge() || !state.user) throw new Error('Sign in required to save progress.');
 
   const payload: UserProgress = {
     uid: state.user.uid,
@@ -5014,15 +6036,18 @@ async function persistUserProgress(next: UserProgress): Promise<UserProgress> {
   const overlay = readOverlayStore();
   overlay.progress[state.user.uid] = { ...payload };
   writeOverlayStore(overlay);
+  saveSessionCache();
 
   const { hasBackend } = getBackendBridge();
-  if (hasBackend && getApiToken()) {
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken() : false);
+  if (hasBackend && hasToken) {
     const res = await backendApiFetch('/api/progress', {
       method: 'PUT',
       body: JSON.stringify(payload)
     }).catch(() => null);
     if (res?.ok && res.data?.userProgress) {
       state.userProgress = normalizeUserProgress(res.data.userProgress, state.user.uid);
+      saveSessionCache();
     }
     void syncUserProgressToFirestore(state.userProgress as UserProgress);
   }
@@ -5125,6 +6150,8 @@ const LinguaAuth = {
   getState,
   subscribe,
   waitUntilReady,
+  syncSessionFromExternal,
+  syncPendingLocalActions: syncPendingLocalActionsToBackend,
   getIdToken,
   getSiteConfig,
   reloadSiteConfig,
@@ -5194,6 +6221,49 @@ if (typeof window !== 'undefined') {
       baseWorkbookStore.lessonCatalog = { ...incoming };
       state.lessonCatalog = { ...incoming };
       emitState();
+    }
+  });
+  let lastClientResumeAt = 0;
+  const handleWebKitResume = () => {
+    const now = Date.now();
+    if (now - lastClientResumeAt < 1500) return;
+    lastClientResumeAt = now;
+    void (async () => {
+      const recovered = await recoverAuthFromMirrorsIfNeeded().catch(() => false);
+      if (state.user && state.profile) {
+        // Re-ensure local/session/IndexedDB mirrors stay warm if WebKit trimmed one layer
+        if (!getSessionUid()) setSessionUid(state.profile.uid);
+        saveSessionCache();
+        if (!recovered) emitState();
+        if (getBackendBridge().hasBackend && getApiToken()) {
+          void syncPendingLocalActionsToBackend().catch(() => {});
+        }
+      }
+    })();
+  };
+
+  window.addEventListener('pageshow', (e) => {
+    if ((e as PageTransitionEvent)?.persisted || !state.user) {
+      handleWebKitResume();
+    }
+  });
+  window.addEventListener('focus', handleWebKitResume);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        handleWebKitResume();
+      }
+    });
+  }
+
+  window.addEventListener('online', () => {
+    if (ensureActiveSessionFromBridge() || state.user) {
+      void (async () => {
+        const hasToken = await ensureServerToken().catch(() => false);
+        if (hasToken) {
+          await syncPendingLocalActionsToBackend().catch(() => {});
+        }
+      })();
     }
   });
 }

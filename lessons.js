@@ -1800,7 +1800,7 @@
         .join('|');
     };
 
-    // Build render blocks, grouping shared-image-match / shared-text-match / listening-shared-image rows sharing the same groupId or consecutive identical top images
+    // Build render blocks, partitioning strictly between image banks and text-only banks so text banks never combine with image banks above them
     const renderBlocks = [];
     const seenSharedGroups = new Map();
     exercisesList.forEach((ex, idx) => {
@@ -1811,8 +1811,11 @@
         ex.type === 'listening-shared-image';
       if (isSharedMatch) {
         const isListeningShared = ex.type === 'listening-shared-image';
-        const gKey = (ex.groupId || (isListeningShared ? 'listen-part-1' : 'default-group')).toLowerCase();
         const imgSig = ex.type !== 'shared-text-match' ? getSharedImageSig(ex) : '';
+        const isTextOnlyBank = ex.type === 'shared-text-match' || (!isListeningShared && !imgSig);
+        const rawGroupId = (ex.groupId || (isListeningShared ? 'listen-part-1' : isTextOnlyBank ? 'text-bank' : 'default-group')).toLowerCase();
+        const kindPrefix = isListeningShared ? 'listen' : isTextOnlyBank ? 'text' : 'img';
+        const gKey = `${kindPrefix}::${rawGroupId}`;
         let groupObj = seenSharedGroups.get(gKey);
         if (!groupObj && imgSig) {
           const prevBlock = renderBlocks[renderBlocks.length - 1];
@@ -1820,6 +1823,7 @@
             prevBlock &&
             prevBlock.kind === 'shared-match' &&
             Boolean(prevBlock.isListeningShared) === isListeningShared &&
+            !prevBlock.isTextOnlyBank &&
             prevBlock.imgSig &&
             prevBlock.imgSig === imgSig
           ) {
@@ -1831,7 +1835,8 @@
           groupObj = {
             kind: 'shared-match',
             isListeningShared,
-            groupId: ex.groupId || (isListeningShared ? 'Listening Part' : 'Part II'),
+            isTextOnlyBank,
+            groupId: ex.groupId || (isListeningShared ? 'Listening Part' : isTextOnlyBank ? 'Word Bank' : 'Part II'),
             groupTitle: ex.groupTitle || '',
             imgSig,
             sharedSlots: [],
@@ -1846,7 +1851,9 @@
         if (!groupObj.imgSig && imgSig) {
           groupObj.imgSig = imgSig;
         }
-        const itemSlots = getExerciseSlots(ex);
+        const itemSlots = getExerciseSlots(ex).map((s) =>
+          ex.type === 'shared-text-match' ? { ...s, image: '' } : s
+        );
         if (!groupObj.sharedSlots.length) {
           groupObj.sharedSlots = itemSlots;
         } else {
@@ -1855,7 +1862,7 @@
             if (!existing) {
               groupObj.sharedSlots.push(s);
             } else {
-              if (!existing.image && s.image) existing.image = s.image;
+              if (!existing.image && s.image && !isTextOnlyBank) existing.image = s.image;
               if (!existing.text && s.text) existing.text = s.text;
             }
           });
@@ -6148,119 +6155,133 @@
     }
   }
 
+  let lessonsListenersBound = false;
+  let workerSyncedLessonsOnce = false;
+
+  function refreshAuthDependentLessonViews(authState) {
+    renderCourseSidebar();
+    renderLessonGrid();
+    renderContinueLessonBanner();
+    if (activeLesson) {
+      renderWorkspaceHeader(activeLesson);
+    }
+    if (pendingDeepLinkLessonId && authState && authState.ready) {
+      const lid = pendingDeepLinkLessonId;
+      pendingDeepLinkLessonId = null;
+      openLessonWorkspace(lid, false);
+    }
+  }
+
   // --- Initialization ---
   async function init() {
     setupWorkspaceTabs();
 
-    const refreshPricingViews = () => {
-      renderCourseSidebar();
-      renderLessonGrid();
-      renderContinueLessonBanner();
-      if (activeLesson) {
-        renderWorkspaceHeader(activeLesson);
-      }
-    };
+    if (!lessonsListenersBound) {
+      lessonsListenersBound = true;
 
-    window.addEventListener('lingua-site-config-change', refreshPricingViews);
-
-    try {
-      if ('BroadcastChannel' in window) {
-        const syncChannel = new BroadcastChannel('lingua-sync');
-        syncChannel.onmessage = (event) => {
-          if (event?.data?.type === 'site-config') {
-            if (event.data.config && typeof event.data.config === 'object') {
-              window.__INITIAL_SITE_CONFIG_CACHE__ = event.data.config;
-            }
-            refreshPricingViews();
-          }
-        };
-      }
-    } catch (_) {}
-
-    window.addEventListener('storage', (e) => {
-      if (e.key === 'linguapath_site_config_v1' || e.key === 'linguapath_sync_timestamp' || e.key === 'linguapath_local_lesson_pricing' || e.key === 'linguapath_excel_overlay_store') {
-        try {
-          const freshRaw = localStorage.getItem('linguapath_site_config_v1');
-          if (freshRaw) {
-            const parsed = JSON.parse(freshRaw);
-            if (parsed && typeof parsed === 'object') {
-              window.__INITIAL_SITE_CONFIG_CACHE__ = parsed;
-            }
-          }
-        } catch (_) {}
-        refreshPricingViews();
-      }
-    });
-
-    window.addEventListener('lingua-auth-change', (e) => {
-      const authState = e?.detail;
-      renderCourseSidebar();
-      renderLessonGrid();
-      if (pendingDeepLinkLessonId && authState && authState.ready) {
-        const lid = pendingDeepLinkLessonId;
-        pendingDeepLinkLessonId = null;
-        openLessonWorkspace(lid, false);
-      }
-    });
-
-    await loadLessonsWorkbook();
-    handleUrlParams();
-
-    let workerSyncedLessonsOnce = false;
-    window.addEventListener('linguapath-worker-ready', async () => {
-      if (workerSyncedLessonsOnce || !window.LinguaContentStore?.getDataSourceStatus) return;
-      const src = String((window.LinguaContentStore.getDataSourceStatus('lessons') || {}).source || '');
-      if (src.indexOf('cloudflare-d1') === 0) {
-        workerSyncedLessonsOnce = true;
-        return;
-      }
-      workerSyncedLessonsOnce = true;
-      await loadLessonsWorkbook().catch(() => {});
-      renderCourseSidebar();
-      renderLessonGrid();
-      renderContinueLessonBanner();
-      if (activeLesson) {
-        renderWorkspaceHeader(activeLesson);
-      }
-    });
-
-    window.addEventListener('popstate', () => {
-      handleUrlParams();
-    });
-
-    window.addEventListener('linguapath-content-change', (e) => {
-      if (e?.detail?.domain === 'lessons' && e?.detail?.sheets) {
-        if (Array.isArray(e.detail.sheets.Lessons)) allLessons = e.detail.sheets.Lessons.map(normalizeLessonRow);
-        if (Array.isArray(e.detail.sheets.Writing)) allWriting = e.detail.sheets.Writing.map(normalizeWritingRow);
-        if (Array.isArray(e.detail.sheets.Vocabulary)) allVocabulary = e.detail.sheets.Vocabulary.map(normalizeVocabularyRow);
-        if (Array.isArray(e.detail.sheets.Pronunciation)) allPronunciation = e.detail.sheets.Pronunciation.map(normalizePronunciationRow);
-        if (Array.isArray(e.detail.sheets.Exercises)) allExercises = e.detail.sheets.Exercises.map(normalizeExerciseRow);
-        if (window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
-          window.LinguaAuth.syncValidLessonIds(allLessons, { allowEmpty: true, exercises: allExercises });
-        }
+      const refreshPricingViews = () => {
         renderCourseSidebar();
         renderLessonGrid();
         renderContinueLessonBanner();
         if (activeLesson) {
-          const fresh = allLessons.find(l => isSameLessonId(l.id, activeLesson.id));
-          if (fresh) {
-            activeLesson = fresh;
-            const allowVideo = applyWorkspaceVideoTabVisibility(activeLesson);
-            renderWorkspaceHeader(activeLesson);
-            renderVideoSection(activeLesson);
-            renderListeningSection(activeLesson);
-            renderReadingSection(activeLesson);
-            renderWritingSection(activeLesson);
-            renderPronunciationSection(activeLesson);
-            if (!allowVideo && activeWorkspaceTab === 'video') {
-              switchWorkspaceTab('listening');
-            }
-          } else {
-            closeLessonWorkspace(false);
-          }
+          renderWorkspaceHeader(activeLesson);
         }
-      }
-    });
+      };
+
+      window.addEventListener('lingua-site-config-change', refreshPricingViews);
+
+      try {
+        if ('BroadcastChannel' in window) {
+          const syncChannel = new BroadcastChannel('lingua-sync');
+          syncChannel.onmessage = (event) => {
+            if (event?.data?.type === 'site-config') {
+              if (event.data.config && typeof event.data.config === 'object') {
+                window.__INITIAL_SITE_CONFIG_CACHE__ = event.data.config;
+              }
+              refreshPricingViews();
+            }
+          };
+        }
+      } catch (_) {}
+
+      window.addEventListener('storage', (e) => {
+        if (e.key === 'linguapath_site_config_v1' || e.key === 'linguapath_sync_timestamp' || e.key === 'linguapath_local_lesson_pricing' || e.key === 'linguapath_excel_overlay_store') {
+          try {
+            const freshRaw = localStorage.getItem('linguapath_site_config_v1');
+            if (freshRaw) {
+              const parsed = JSON.parse(freshRaw);
+              if (parsed && typeof parsed === 'object') {
+                window.__INITIAL_SITE_CONFIG_CACHE__ = parsed;
+              }
+            }
+          } catch (_) {}
+          refreshPricingViews();
+        }
+      });
+
+      window.addEventListener('lingua-auth-change', (e) => {
+        refreshAuthDependentLessonViews(e?.detail);
+      });
+
+      window.addEventListener('linguapath-worker-ready', async () => {
+        if (workerSyncedLessonsOnce || !window.LinguaContentStore?.getDataSourceStatus) return;
+        const src = String((window.LinguaContentStore.getDataSourceStatus('lessons') || {}).source || '');
+        if (src.indexOf('cloudflare-d1') === 0) {
+          workerSyncedLessonsOnce = true;
+          return;
+        }
+        workerSyncedLessonsOnce = true;
+        await loadLessonsWorkbook().catch(() => {});
+        refreshPricingViews();
+      });
+
+      window.addEventListener('popstate', () => {
+        handleUrlParams();
+      });
+
+      window.addEventListener('linguapath-content-change', (e) => {
+        if (e?.detail?.domain === 'lessons' && e?.detail?.sheets) {
+          if (Array.isArray(e.detail.sheets.Lessons)) allLessons = e.detail.sheets.Lessons.map(normalizeLessonRow);
+          if (Array.isArray(e.detail.sheets.Writing)) allWriting = e.detail.sheets.Writing.map(normalizeWritingRow);
+          if (Array.isArray(e.detail.sheets.Vocabulary)) allVocabulary = e.detail.sheets.Vocabulary.map(normalizeVocabularyRow);
+          if (Array.isArray(e.detail.sheets.Pronunciation)) allPronunciation = e.detail.sheets.Pronunciation.map(normalizePronunciationRow);
+          if (Array.isArray(e.detail.sheets.Exercises)) allExercises = e.detail.sheets.Exercises.map(normalizeExerciseRow);
+          if (window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
+            window.LinguaAuth.syncValidLessonIds(allLessons, { allowEmpty: true, exercises: allExercises });
+          }
+          refreshPricingViews();
+          if (activeLesson) {
+            const fresh = allLessons.find(l => isSameLessonId(l.id, activeLesson.id));
+            if (fresh) {
+              activeLesson = fresh;
+              const allowVideo = applyWorkspaceVideoTabVisibility(activeLesson);
+              renderWorkspaceHeader(activeLesson);
+              renderVideoSection(activeLesson);
+              renderListeningSection(activeLesson);
+              renderReadingSection(activeLesson);
+              renderWritingSection(activeLesson);
+              renderPronunciationSection(activeLesson);
+              if (!allowVideo && activeWorkspaceTab === 'video') {
+                switchWorkspaceTab('listening');
+              }
+            } else {
+              closeLessonWorkspace(false);
+            }
+          }
+        } else if (!e.detail || (!e.detail.sheets && e.detail.domain === 'lessons')) {
+          init();
+        }
+      });
+
+      window.addEventListener('pageshow', (ev) => {
+        if (ev && ev.persisted) {
+          refreshAuthDependentLessonViews(window.LinguaAuth?.getState?.());
+        }
+      });
+    }
+
+    await loadLessonsWorkbook();
+    handleUrlParams();
   }
 
   // Expose global controller
@@ -6286,16 +6307,6 @@
       if (e.key === 'linguapath_local_lesson_pricing' || e.key === 'linguapath_cms_lessons_v3') {
         init();
       }
-    });
-
-    window.addEventListener('linguapath-content-change', (e) => {
-      if (!e.detail || (!e.detail.sheets && e.detail.domain === 'lessons')) {
-        init();
-      }
-    });
-
-    window.addEventListener('lingua-auth-change', () => {
-      init();
     });
   });
 })();

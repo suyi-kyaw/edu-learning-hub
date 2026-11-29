@@ -610,6 +610,12 @@
     }
   });
 
+  window.addEventListener('pageshow', function (e) {
+    if (e && e.persisted) {
+      syncMemberMenuVisibility();
+    }
+  });
+
   window.addEventListener('lingua-site-config-change', function (e) {
     hydrateHeaderLogo(e.detail);
   });
@@ -618,7 +624,7 @@
     const loadAuthUi = () => {
       if (!window.LinguaAuthUI && !document.querySelector('script[src*="auth-ui.js"]')) {
         const s3 = document.createElement('script');
-        s3.src = 'auth-ui.js?v=excel8';
+        s3.src = 'auth-ui.js?v=excel9';
         s3.defer = true;
         document.body.appendChild(s3);
       }
@@ -626,7 +632,7 @@
     const loadFastAuth = () => {
       if (!window.__linguaFastAuthInstalled && !document.querySelector('script[src*="fast-auth.js"]')) {
         const s2 = document.createElement('script');
-        s2.src = 'fast-auth.js?v=excel20';
+        s2.src = 'fast-auth.js?v=excel22';
         s2.defer = true;
         s2.onload = loadAuthUi;
         s2.onerror = loadAuthUi;
@@ -637,7 +643,7 @@
     };
     if (!window.LinguaAuth && !document.querySelector('script[src*="vendor/firebase-app.js"]')) {
       const s1 = document.createElement('script');
-      s1.src = 'vendor/firebase-app.js?v=excel20';
+      s1.src = 'vendor/firebase-app.js?v=excel27';
       s1.defer = true;
       s1.onload = loadFastAuth;
       document.body.appendChild(s1);

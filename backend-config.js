@@ -1376,9 +1376,16 @@
         global.localStorage.setItem(key, JSON.stringify(payload));
       }
     } catch (err) {
-      throw new Error(
-        'Browser storage limit reached. Replace large embedded media with an assets/... repository path or hosted https:// URL, then save again.'
-      );
+      evictNonCriticalLocalCaches();
+      try {
+        if (global.localStorage) {
+          global.localStorage.setItem(key, JSON.stringify(payload));
+        }
+      } catch (retryErr) {
+        throw new Error(
+          'Browser storage limit reached. Replace large embedded media with an assets/... repository path or hosted https:// URL, then save again.'
+        );
+      }
     }
     if (!opts.silent) {
       dispatchContentChange(domain, normalized);
@@ -1875,6 +1882,30 @@
     }
   }
 
+  function evictNonCriticalLocalCaches(exceptKey) {
+    try {
+      if (!global.localStorage) return 0;
+      var removed = 0;
+      Object.keys(PUB_CACHE_KEYS).forEach(function (d) {
+        var k = PUB_CACHE_KEYS[d];
+        if (k && k !== exceptKey && global.localStorage.getItem(k) !== null) {
+          global.localStorage.removeItem(k);
+          removed++;
+        }
+      });
+      // Also prune legacy bulky pricing/active-lesson caches if still present alongside v2/v3 stores
+      ['linguapath_custom_lessons'].forEach(function (lk) {
+        if (lk !== exceptKey && global.localStorage.getItem(lk) !== null) {
+          global.localStorage.removeItem(lk);
+          removed++;
+        }
+      });
+      return removed;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   function writePublishedCache(domain, payload) {
     if (!payload || !payload.sheets) return;
     var entry = {
@@ -1890,9 +1921,20 @@
     try {
       if (global.localStorage) {
         var serialized = JSON.stringify(entry);
-        // Keep browser localStorage lean (skip writing only if payload is unusually huge > 1.8 MB)
-        if (serialized.length < 1800000) {
-          global.localStorage.setItem(key, serialized);
+        // Keep browser localStorage lean on 5 MB iPad WebKit origins so auth & session state never hit QuotaExceededError
+        if (serialized.length < 450000) {
+          try {
+            global.localStorage.setItem(key, serialized);
+          } catch (_) {
+            // Evict other non-critical caches (never touch auth keys) and retry once
+            evictNonCriticalLocalCaches(key);
+            try {
+              global.localStorage.setItem(key, serialized);
+            } catch (_) {}
+          }
+        } else {
+          // Remove stale oversized entry if payload grew past safe mobile ceiling (kept in memoryPublishedCache)
+          global.localStorage.removeItem(key);
         }
       }
     } catch (_) {}
@@ -3031,7 +3073,11 @@
     readFileAsInlineMedia: readFileAsInlineMedia,
     getAuthBearerToken: getAuthBearerToken,
     ensureXlsxLoaded: ensureXlsxLoaded,
+    evictNonCriticalCaches: evictNonCriticalLocalCaches,
     cloneArray: cloneArray
   };
+  if (global.LinguaBackend && typeof global.LinguaBackend === 'object') {
+    global.LinguaBackend.evictNonCriticalCaches = evictNonCriticalLocalCaches;
+  }
   global.cloneArray = cloneArray;
 })(typeof window !== 'undefined' ? window : globalThis);

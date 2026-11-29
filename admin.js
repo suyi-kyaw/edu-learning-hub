@@ -3914,21 +3914,39 @@
               r.optionEImage
           );
 
-        // Propagate shared-bank options across sibling rows sharing (lessonId, groupId)
+        // Propagate shared-bank options across sibling rows sharing (lessonId, bankKind, groupId)
+        // Text-only banks (shared-text-match or text-only shared banks) never mix with or inherit images from image banks.
+        const getSharedSyncKind = (ex) => {
+          const t = String(ex.type || '').trim().toLowerCase();
+          if (t === 'listening-shared-image') return 'listening-image';
+          if (t === 'shared-text-match') return 'shared-text';
+          const hasImg = ['A', 'B', 'C', 'D', 'E'].some((L) => Boolean(ex[`option${L}Image`]));
+          const hasText = ['A', 'B', 'C', 'D', 'E'].some((L) => Boolean(ex[`option${L}`]));
+          if (!hasImg && hasText) return 'shared-text';
+          return 'shared-image';
+        };
         const sharedMap = new Map();
         cleaned.forEach((ex) => {
+          if (ex.type === 'shared-text-match') {
+            ['A', 'B', 'C', 'D', 'E'].forEach((L) => {
+              ex[`option${L}Image`] = '';
+            });
+          }
           if (
             (ex.type === 'shared-image-match' ||
               ex.type === 'shared-text-match' ||
               ex.type === 'listening-shared-image') &&
             ex.groupId
           ) {
-            const key = `${ex.lessonId.toLowerCase()}::${ex.groupId.toLowerCase()}`;
+            const syncKind = getSharedSyncKind(ex);
+            const key = `${ex.lessonId.toLowerCase()}::${syncKind}::${ex.groupId.toLowerCase()}`;
             if (!sharedMap.has(key)) sharedMap.set(key, {});
             const shared = sharedMap.get(key);
             ['A', 'B', 'C', 'D', 'E'].forEach((L) => {
               if (!shared[`option${L}`] && ex[`option${L}`]) shared[`option${L}`] = ex[`option${L}`];
-              if (!shared[`option${L}Image`] && ex[`option${L}Image`]) shared[`option${L}Image`] = ex[`option${L}Image`];
+              if (syncKind !== 'shared-text' && !shared[`option${L}Image`] && ex[`option${L}Image`]) {
+                shared[`option${L}Image`] = ex[`option${L}Image`];
+              }
             });
           }
         });
@@ -3939,12 +3957,15 @@
               ex.type === 'listening-shared-image') &&
             ex.groupId
           ) {
-            const key = `${ex.lessonId.toLowerCase()}::${ex.groupId.toLowerCase()}`;
+            const syncKind = getSharedSyncKind(ex);
+            const key = `${ex.lessonId.toLowerCase()}::${syncKind}::${ex.groupId.toLowerCase()}`;
             const shared = sharedMap.get(key);
             if (!shared) return;
             ['A', 'B', 'C', 'D', 'E'].forEach((L) => {
               if (!ex[`option${L}`] && shared[`option${L}`]) ex[`option${L}`] = shared[`option${L}`];
-              if (!ex[`option${L}Image`] && shared[`option${L}Image`]) ex[`option${L}Image`] = shared[`option${L}Image`];
+              if (syncKind !== 'shared-text' && !ex[`option${L}Image`] && shared[`option${L}Image`]) {
+                ex[`option${L}Image`] = shared[`option${L}Image`];
+              }
             });
           }
         });
@@ -4432,7 +4453,8 @@
                      ${!isStories ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddListeningImageBtn">+ Listening: Image Options (A–E)</button>` : ''}
                      <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="exAddListeningBtn">+ Listening: Text Options (A–E)</button>`
                   : `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddImgBtn">+ Image Choice</button>
-                     <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddSharedBtn">+ Shared Top Bank</button>
+                     <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddSharedBtn">+ Shared Image Bank</button>
+                     <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddSharedTextBtn">+ Shared Text Bank</button>
                      <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddFillBtn">+ Write Character (Pinyin)</button>
                      <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="exAddRowBtn">+ Add Reading Exercise</button>`
               }
@@ -4476,10 +4498,11 @@
                           ex.optionEImage
                       );
                       const showImageControls =
-                        isImageChoice ||
-                        isSharedImage ||
-                        isListeningImgChoice ||
-                        hasAnyOptionImg;
+                        !isSharedText &&
+                        (isImageChoice ||
+                          isSharedImage ||
+                          isListeningImgChoice ||
+                          hasAnyOptionImg);
                       const videoVal = String(ex.videoUrl || ex.video_url || ex.video || '').trim();
                       const audioVal = String(ex.audioUrl || '').trim();
                       const audioTextVal = String(
@@ -4519,6 +4542,10 @@
                                   ? 'Picture & Caption Options Below (Edit images or clear them for text-only choices)'
                                   : isListeningText
                                   ? 'Answer Options Below (Fill in up to 5 text choices: A, B, C, D, E — leave unused options blank)'
+                                  : isSharedText
+                                  ? 'Shared Top Text Bank (Words / Sentences A–E — displayed at top above questions, no images)'
+                                  : isSharedImage
+                                  ? 'Shared Top Bank Images / Captions (A–E)'
                                   : 'Answer Options (A–E)'
                               }
                             </div>
@@ -4566,8 +4593,8 @@
                               <div style="display:grid; grid-template-columns:160px 1fr; gap:8px; align-items:center;">
                                 <div>
                                   <label style="display:block; font-size:0.74rem; font-weight:700; color:#1e40af; margin-bottom:2px;">Group ID *</label>
-                                  <input type="text" class="admin-input" placeholder="${isListeningSharedImg ? 'e.g. listen-part-1' : 'e.g. part-2'}" data-ex-field="${globalIndex}:groupId" value="${escapeHTML(
-                                    ex.groupId || (isListeningSharedImg ? 'listen-part-1' : 'part-2')
+                                  <input type="text" class="admin-input" placeholder="${isListeningSharedImg ? 'e.g. listen-part-1' : isSharedText ? 'e.g. text-bank-1' : 'e.g. part-2'}" data-ex-field="${globalIndex}:groupId" value="${escapeHTML(
+                                    ex.groupId || (isListeningSharedImg ? 'listen-part-1' : isSharedText ? 'text-bank-1' : 'part-2')
                                   )}" />
                                 </div>
                                 <div>
@@ -4575,14 +4602,20 @@
                                   <input type="text" class="admin-input" placeholder="${
                                     isListeningSharedImg
                                       ? 'e.g. Listen to each dialogue and choose the matching picture (A–E).'
-                                      : 'e.g. Questions 14–17: Choose the correct word or sentence for each question.'
+                                      : isSharedText
+                                      ? 'e.g. Questions 14–17: Choose the correct answer to fill in each blank.'
+                                      : 'e.g. Questions 1–3: Choose the matching picture for each sentence.'
                                   }" data-ex-field="${globalIndex}:groupTitle" value="${escapeHTML(
                                     ex.groupTitle || ''
                                   )}" />
                                 </div>
                               </div>
                               <div style="font-size:0.74rem; color:#1e40af;">
-                                Tip: Leave Option Image fields empty to display a text-only shared Word Bank or Sentence Matching bank at the top (supports A–E).
+                                ${
+                                  isSharedText
+                                    ? 'Text-only Shared Bank: Fill in choices A–E below, then click "+ Question in Group" to add more questions sharing these exact text choices.'
+                                    : 'Upload A–E pictures above and click "+ Question in Group" to add more questions sharing the exact same images. Keep Group ID unique for separate sections.'
+                                }
                               </div>
                             </div>
                           `
@@ -4830,20 +4863,24 @@
           };
         });
 
+        const getNextUniqueGroupId = (lessonIdVal, prefix) => {
+          const existingGroupIds = new Set(
+            state.editingExercisesList
+              .filter((x) => isSameId(x.lessonId, lessonIdVal))
+              .map((x) => String(x.groupId || '').trim().toLowerCase())
+              .filter(Boolean)
+          );
+          let num = 1;
+          while (existingGroupIds.has(`${prefix}-${num}`.toLowerCase())) num++;
+          return `${prefix}-${num}`;
+        };
+
         const addListeningSharedBtn = document.getElementById('exAddListeningSharedBtn');
         if (addListeningSharedBtn) {
           addListeningSharedBtn.onclick = () => {
             const targetLesson = state.editingExercisesLessonId || (lessonsList[0] ? lessonsList[0].id : 'lesson-01');
-            const existingGroupIds = new Set(
-              state.editingExercisesList
-                .filter((x) => isSameId(x.lessonId, targetLesson) && x.type === 'listening-shared-image')
-                .map((x) => String(x.groupId || '').trim().toLowerCase())
-                .filter(Boolean)
-            );
-            let groupNum = 1;
-            while (existingGroupIds.has(`listen-part-${groupNum}`)) groupNum++;
             pushNewExercise('listening-shared-image', {
-              groupId: `listen-part-${groupNum}`
+              groupId: getNextUniqueGroupId(targetLesson, 'listen-part')
             });
           };
         }
@@ -4861,7 +4898,25 @@
         if (addImgBtn) addImgBtn.onclick = () => pushNewExercise('image-choice');
 
         const addSharedBtn = document.getElementById('exAddSharedBtn');
-        if (addSharedBtn) addSharedBtn.onclick = () => pushNewExercise('shared-image-match');
+        if (addSharedBtn) {
+          addSharedBtn.onclick = () => {
+            const targetLesson = state.editingExercisesLessonId || (lessonsList[0] ? lessonsList[0].id : 'lesson-01');
+            pushNewExercise('shared-image-match', {
+              groupId: getNextUniqueGroupId(targetLesson, 'part')
+            });
+          };
+        }
+
+        const addSharedTextBtn = document.getElementById('exAddSharedTextBtn');
+        if (addSharedTextBtn) {
+          addSharedTextBtn.onclick = () => {
+            const targetLesson = state.editingExercisesLessonId || (lessonsList[0] ? lessonsList[0].id : 'lesson-01');
+            pushNewExercise('shared-text-match', {
+              groupId: getNextUniqueGroupId(targetLesson, 'text-bank'),
+              groupTitle: 'Choose the correct answer (A–E) from the top word bank.'
+            });
+          };
+        }
 
         const addFillBtn = document.getElementById('exAddFillBtn');
         if (addFillBtn) addFillBtn.onclick = () => pushNewExercise('fill-blank');
@@ -4895,20 +4950,21 @@
             const srcIdx = Number(btn.getAttribute('data-ex-clone-group'));
             const src = state.editingExercisesList[srcIdx];
             if (!src) return;
+            const isSrcTextBank = String(src.type || '').trim().toLowerCase() === 'shared-text-match';
             pushNewExercise(src.type || 'shared-image-match', {
               lessonId: src.lessonId,
-              groupId: src.groupId || 'part-2',
+              groupId: src.groupId || (isSrcTextBank ? 'text-bank-1' : 'part-1'),
               groupTitle: src.groupTitle || '',
               optionA: src.optionA || '',
               optionB: src.optionB || '',
               optionC: src.optionC || '',
               optionD: src.optionD || '',
               optionE: src.optionE || '',
-              optionAImage: src.optionAImage || '',
-              optionBImage: src.optionBImage || '',
-              optionCImage: src.optionCImage || '',
-              optionDImage: src.optionDImage || '',
-              optionEImage: src.optionEImage || '',
+              optionAImage: isSrcTextBank ? '' : src.optionAImage || '',
+              optionBImage: isSrcTextBank ? '' : src.optionBImage || '',
+              optionCImage: isSrcTextBank ? '' : src.optionCImage || '',
+              optionDImage: isSrcTextBank ? '' : src.optionDImage || '',
+              optionEImage: isSrcTextBank ? '' : src.optionEImage || '',
               answer: 'A'
             });
           };
@@ -4917,11 +4973,28 @@
         container.querySelectorAll('[data-ex-type]').forEach((sel) => {
           sel.onchange = () => {
             const gIdx = Number(sel.getAttribute('data-ex-type'));
-            if (state.editingExercisesList[gIdx]) {
-              state.editingExercisesList[gIdx].type = sel.value;
-              if (isSharedBankExType(sel.value) && !state.editingExercisesList[gIdx].groupId) {
-                state.editingExercisesList[gIdx].groupId =
-                  sel.value === 'listening-shared-image' ? 'listen-part-1' : 'part-2';
+            const row = state.editingExercisesList[gIdx];
+            if (row) {
+              row.type = sel.value;
+              if (sel.value === 'shared-text-match') {
+                ['A', 'B', 'C', 'D', 'E'].forEach((L) => {
+                  row[`option${L}Image`] = '';
+                });
+                const curGid = String(row.groupId || '').trim();
+                const conflictWithImage = curGid && state.editingExercisesList.some((other, oIdx) =>
+                  oIdx !== gIdx &&
+                  isSameId(other.lessonId, row.lessonId) &&
+                  other.type === 'shared-image-match' &&
+                  String(other.groupId || '').trim().toLowerCase() === curGid.toLowerCase()
+                );
+                if (!curGid || conflictWithImage) {
+                  row.groupId = getNextUniqueGroupId(row.lessonId, 'text-bank');
+                }
+              } else if (isSharedBankExType(sel.value) && !row.groupId) {
+                row.groupId = getNextUniqueGroupId(
+                  row.lessonId,
+                  sel.value === 'listening-shared-image' ? 'listen-part' : 'part'
+                );
               }
               renderEditorBody();
             }
@@ -5173,7 +5246,7 @@
             const nextVal = inp.value;
             row[fieldKey] = nextVal;
 
-            // Keep shared-bank Option A–E text/image/title fields synchronized across sibling rows in the same group
+            // Keep shared-bank Option A–E text/image/title fields synchronized across sibling rows of the SAME bank type & group
             if (
               isSharedBankExType(row.type) &&
               row.groupId &&
@@ -5181,10 +5254,11 @@
             ) {
               const gId = String(row.groupId).trim().toLowerCase();
               const lId = String(row.lessonId || '').trim().toLowerCase();
+              const rType = String(row.type || '').trim().toLowerCase();
               state.editingExercisesList.forEach((sib, sIdx) => {
                 if (
                   sIdx !== gIdx &&
-                  isSharedBankExType(sib.type) &&
+                  String(sib.type || '').trim().toLowerCase() === rType &&
                   String(sib.lessonId || '').trim().toLowerCase() === lId &&
                   String(sib.groupId || '').trim().toLowerCase() === gId &&
                   (!sib[fieldKey] || String(sib[fieldKey]) === prevVal)
