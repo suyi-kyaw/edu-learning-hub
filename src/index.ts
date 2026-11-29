@@ -4071,6 +4071,7 @@ async function buildUsersWorkbookXlsxWorker(
   updatedAtIso?: string
 ): Promise<{
   bytes: Uint8Array;
+  usersJsonText: string;
   userCount: number;
   requestCount: number;
   progressCount: number;
@@ -4261,10 +4262,47 @@ async function buildUsersWorkbookXlsxWorker(
   );
   XLSX.utils.book_append_sheet(wb, metaWs, '_Meta');
 
+  const usersJsonObj: Record<string, any> = {};
+  for (const u of userSheetRows) {
+    if (u && u.uid) {
+      usersJsonObj[u.uid] = {
+        uid: u.uid,
+        username: u.username,
+        email: u.email,
+        phoneNumber: u.phoneNumber,
+        dob: u.dob,
+        passwordHash: u.passwordHash,
+        role: u.role,
+        membershipStatus: u.membershipStatus,
+        membershipPlan: u.membershipPlan,
+        membershipExpiresAt: u.membershipExpiresAt,
+        subscribedLessonIds: String(u.subscribedLessonIds || '').split(',').map((s: string) => s.trim()).filter(Boolean),
+        subscribedCourses: String(u.subscribedCourses || '').split(',').map((s: string) => s.trim()).filter(Boolean),
+        practiceLessonIds: String(u.practiceLessonIds || '').split(',').map((s: string) => s.trim()).filter(Boolean),
+        practiceCourses: String(u.practiceCourses || '').split(',').map((s: string) => s.trim()).filter(Boolean),
+        mustChangePassword: u.mustChangePassword === 'true',
+        createdAt: u.createdAt,
+        updatedAt: u.updatedAt
+      };
+    }
+  }
+  const usersJsonText = JSON.stringify(
+    {
+      updatedAt: stamp,
+      users: usersJsonObj,
+      userProgress: {},
+      subscriptionRequests: reqSheetRows,
+      lessonCatalog: {}
+    },
+    null,
+    2
+  );
+
   const written = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer | Uint8Array;
   const bytes = written instanceof Uint8Array ? written : new Uint8Array(written);
   return {
     bytes,
+    usersJsonText,
     userCount: userSheetRows.length,
     requestCount: reqSheetRows.length,
     progressCount: progSheetRows.length,
@@ -4324,12 +4362,22 @@ async function rebuildAndPersistUsersWorkbookD1(
   if (options?.backgroundGitHubCtx) {
     runInBackground(
       options.backgroundGitHubCtx,
-      commitFileToGitHub(
-        env,
-        'data/users.xlsx',
-        built.bytes,
-        `Sync users.xlsx from database (${built.userCount} users)`
-      )
+      (async () => {
+        const resX = await commitFileToGitHub(
+          env,
+          'data/users.xlsx',
+          built.bytes,
+          `Sync users.xlsx from database (${built.userCount} users)`
+        );
+        if (resX.ok && built.usersJsonText) {
+          await commitTextFileToGitHub(
+            env,
+            'data/users.json',
+            built.usersJsonText,
+            `Sync users.json fast-login mirror (${built.userCount} users)`
+          ).catch(() => {});
+        }
+      })()
     );
   } else {
     try {
@@ -4339,6 +4387,14 @@ async function rebuildAndPersistUsersWorkbookD1(
         built.bytes,
         `Sync users.xlsx from database (${built.userCount} users)`
       );
+      if (githubSync.ok && built.usersJsonText) {
+        await commitTextFileToGitHub(
+          env,
+          'data/users.json',
+          built.usersJsonText,
+          `Sync users.json fast-login mirror (${built.userCount} users)`
+        ).catch(() => {});
+      }
     } catch (ghErr: any) {
       githubSync = { ok: false, error: ghErr?.message || 'GitHub users.xlsx sync failed.' };
       console.warn('[rebuildAndPersistUsersWorkbookD1] GitHub sync warning:', ghErr);

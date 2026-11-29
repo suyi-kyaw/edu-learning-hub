@@ -693,7 +693,7 @@
   }
 
   function makeFriendlyTimeoutError(timeoutMs) {
-    var sec = Math.max(1, Math.round((Number(timeoutMs) || 15000) / 1000));
+    var sec = Math.max(1, Math.round((Number(timeoutMs) || 7000) / 1000));
     var err = new Error('Server request timed out after ' + sec + 's. Please check your internet connection and try again.');
     err.code = 'TIMEOUT';
     err.isTimeout = true;
@@ -702,9 +702,9 @@
 
   async function fetchWithRetry(url, init, options) {
     var opts = options || {};
-    var retries = typeof opts.retries === 'number' ? Math.max(0, opts.retries) : 2;
-    var baseDelayMs = Number(opts.baseDelayMs) > 0 ? Number(opts.baseDelayMs) : 250;
-    var timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 15000;
+    var retries = typeof opts.retries === 'number' ? Math.max(0, opts.retries) : 1;
+    var baseDelayMs = Number(opts.baseDelayMs) > 0 ? Number(opts.baseDelayMs) : 200;
+    var timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 7000;
     var lastErr = null;
     var lastRes = null;
 
@@ -777,7 +777,7 @@
     }
     var endpoint = (base ? base : '') + '/api/database/status?t=' + Date.now();
     try {
-      var res = await fetchWithRetry(endpoint, { cache: 'no-store' }, { retries: 1, timeoutMs: 12000 });
+      var res = await fetchWithRetry(endpoint, { cache: 'no-store' }, { retries: 0, timeoutMs: 4500 });
       var parsed = await safeReadJsonResponse(res);
       var data = parsed.data;
       if (!res.ok || !data || !data.success || data.status === 'disconnected') {
@@ -1680,7 +1680,7 @@
     if (!hasBackend()) return null;
     try {
       var d1Url = apiUrl('/api/database/bundle?domain=' + encodeURIComponent(domain) + '&t=' + Date.now());
-      var d1Res = await fetchWithRetry(d1Url, { cache: 'no-store' }, { retries: 1, timeoutMs: 10000 });
+      var d1Res = await fetchWithRetry(d1Url, { cache: 'no-store' }, { retries: 1, timeoutMs: 6000 });
       var parsedD1 = await safeReadJsonResponse(d1Res);
       var d1Data = parsedD1.data;
       if (d1Res.ok && d1Data && d1Data.success && d1Data.sheets && typeof d1Data.sheets === 'object') {

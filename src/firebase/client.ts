@@ -1563,21 +1563,24 @@ async function loadUsersJsonFallback(ghPublic: string, ghRaw: string, ts: number
 }
 
 async function loadBaseWorkbookFromExcel(forceReload = false): Promise<void> {
-  if (baseWorkbookStore.loaded && !forceReload) return;
+  const loadedAgeMs = baseWorkbookStore.lastLoadedAt ? Date.now() - Date.parse(baseWorkbookStore.lastLoadedAt) : Infinity;
+  if (baseWorkbookStore.loaded && (!forceReload || loadedAgeMs < 60000)) return;
   const lb = typeof window !== 'undefined' ? (window as any).LinguaBackend : null;
   const ghPublic = (lb && lb.GITHUB_PUBLIC_BASE_URL) || 'https://www.jiede-edu.com';
   const ghRaw = (lb && lb.GITHUB_RAW_BASE_URL) || 'https://raw.githubusercontent.com/suyi-kyaw/edu-learning-hub/main';
   const ts = Date.now();
   try {
-    const xlsx = await ensureXlsxLoaded();
-    if (!xlsx) {
-      const okJson = await loadUsersJsonFallback(ghPublic, ghRaw, ts);
-      if (!okJson) {
-        baseWorkbookStore.lastError = 'Excel reader (SheetJS) failed to load.';
-      }
+    // FAST PATH (< 200ms): Load lightweight data/users.json (~3.6 KB, zero 900 KB SheetJS download needed!)
+    const okJsonFast = await loadUsersJsonFallback(ghPublic, ghRaw, ts);
+    if (okJsonFast && Object.keys(baseWorkbookStore.users).length > 0) {
       return;
     }
-    // Try same-origin relative path first (instant & zero-CORS on www.jiede-edu.com), then canonical domain, then Raw GitHub
+
+    const xlsx = await ensureXlsxLoaded();
+    if (!xlsx) {
+      baseWorkbookStore.lastError = 'Excel reader (SheetJS) failed to load.';
+      return;
+    }
     const candidates = [
       `${USERS_EXCEL_PATH}?t=${ts}`,
       `${ghPublic}/${USERS_EXCEL_PATH}?t=${ts}`,
@@ -1587,7 +1590,7 @@ async function loadBaseWorkbookFromExcel(forceReload = false): Promise<void> {
     let lastStatus = 0;
     for (const candidateUrl of candidates) {
       try {
-        const res = await fetchWithBoundedTimeout(candidateUrl, 6000);
+        const res = await fetchWithBoundedTimeout(candidateUrl, 3000);
         lastStatus = res.status;
         if (res.ok) {
           const ct = String(res.headers.get('content-type') || '').toLowerCase();
@@ -1601,10 +1604,7 @@ async function loadBaseWorkbookFromExcel(forceReload = false): Promise<void> {
       } catch (_) {}
     }
     if (!buf || !buf.byteLength) {
-      const okJson = await loadUsersJsonFallback(ghPublic, ghRaw, ts);
-      if (!okJson) {
-        baseWorkbookStore.lastError = `Could not load ${USERS_EXCEL_PATH} (HTTP ${lastStatus || 'network'}).`;
-      }
+      baseWorkbookStore.lastError = `Could not load ${USERS_EXCEL_PATH} (HTTP ${lastStatus || 'network'}).`;
       return;
     }
     const wb = xlsx.read(buf, { type: 'array' });
@@ -1620,10 +1620,7 @@ async function loadBaseWorkbookFromExcel(forceReload = false): Promise<void> {
     baseWorkbookStore.lastLoadedAt = new Date().toISOString();
     baseWorkbookStore.lastError = '';
   } catch (err) {
-    const okJson = await loadUsersJsonFallback(ghPublic, ghRaw, ts);
-    if (!okJson) {
-      baseWorkbookStore.lastError = err instanceof Error ? err.message : 'Failed to parse users.xlsx.';
-    }
+    baseWorkbookStore.lastError = err instanceof Error ? err.message : 'Failed to parse users.xlsx.';
   }
 }
 
@@ -3374,16 +3371,13 @@ async function registerWithEmail(
 async function loginWithEmail(email: string, password: string): Promise<AuthUserSummary> {
   const cleanEmail = String(email || '').trim().toLowerCase();
   const rawPassword = String(password || '');
-  console.log('[CLIENT_AUTH] loginWithEmail initiated (Excel-first) for:', cleanEmail);
   if (!cleanEmail || !rawPassword) {
     throw new Error('Please enter both your email and password.');
   }
 
-  // 1. PRIMARY: Load repository data/users.xlsx + local Excel overlay FIRST
-  await loadBaseWorkbookFromExcel(true);
-  if (!validLessonIdsLoaded) {
-    await resolveActiveCurriculumForHydration().catch(() => {});
-  }
+  // 1. INSTANT PRIMARY (< 1s): Load cached or lightweight data/users.json / data/users.xlsx FIRST
+  //    NEVER block sign-in on curriculum (stories/lessons) downloads!
+  await loadBaseWorkbookFromExcel(false);
   const dataset = getMergedDataset();
   reconcileDatasetWithLessons(dataset);
 
@@ -3401,21 +3395,21 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
       syncMemoryFromDataset(dataset, uid);
       state.ready = true;
       emitState();
-      console.log('[CLIENT_AUTH] Signed in immediately from Excel store:', { uid, email: cleanEmail, role: state.user?.role });
 
-      // Acquire a live Cloudflare Worker token & sync pending Excel overlay accounts if Cloudflare is reachable.
-      // For Admin sign-in, wait briefly (up to 2.5s) before returning so redirecting to admin.html does NOT abort the token fetch!
+      // Run curriculum hydration and Cloudflare Bearer token acquisition completely non-blocking in the background
+      if (!validLessonIdsLoaded) {
+        void resolveActiveCurriculumForHydration().catch(() => {});
+      }
       if (hasBackend) {
-        const tokenSyncPromise = (async () => {
+        void (async () => {
           try {
-            await migrateOverlayAccountsToBackend(cleanEmail).catch(() => false);
             const res = await backendApiFetch(
               '/api/auth/login',
               {
                 method: 'POST',
                 body: JSON.stringify({ email: cleanEmail, password: rawPassword })
               },
-              { retries: 1, timeoutMs: 18000 }
+              { retries: 1, timeoutMs: 5000 }
             );
             if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
               setApiToken(String(res.data.token));
@@ -3434,17 +3428,9 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
               emitState();
             }
           } catch {
-            // Non-fatal: user is already signed in from Excel!
+            // Non-fatal: user is already signed in instantaneously from static JSON/Excel!
           }
         })();
-        if (state.isAdmin) {
-          await Promise.race([
-            tokenSyncPromise,
-            new Promise<void>((resolve) => setTimeout(resolve, 2500))
-          ]);
-        } else {
-          void tokenSyncPromise;
-        }
       }
 
       void ensureFirebaseAuthSession(cleanEmail, rawPassword, state.profile?.username, 'login').catch(() => {});
@@ -3452,18 +3438,17 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
     }
   }
 
-  // 2. FALLBACK ONLY: If Excel failed to load, account not in users.xlsx yet, or password was changed in Cloudflare DB
+  // 2. FAST FALLBACK (5s): Account not yet in static JSON/Excel or password updated in Cloudflare DB
   let cloudflareTimeoutOrNetworkErr = false;
   if (hasBackend) {
     try {
-      await migrateOverlayAccountsToBackend(cleanEmail).catch(() => false);
       const res = await backendApiFetch(
         '/api/auth/login',
         {
           method: 'POST',
           body: JSON.stringify({ email: cleanEmail, password: rawPassword })
         },
-        { retries: 1, timeoutMs: 18000 }
+        { retries: 1, timeoutMs: 5000 }
       );
 
       if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
@@ -3478,9 +3463,9 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
           writeOverlayStore(overlay);
         }
 
-        await pushPendingLocalProgressIfNeeded(state.userProgress);
-        if (state.isAdmin) {
-          await syncLocalDataToDatabase({ silent: true }).catch(() => {});
+        void pushPendingLocalProgressIfNeeded(state.userProgress).catch(() => {});
+        if (!validLessonIdsLoaded) {
+          void resolveActiveCurriculumForHydration().catch(() => {});
         }
         void ensureFirebaseAuthSession(cleanEmail, rawPassword, state.profile?.username, 'login').catch(() => {});
         state.ready = true;
