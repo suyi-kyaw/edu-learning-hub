@@ -2321,8 +2321,135 @@
     });
   }
 
-  // --- Modal Helpers (No window.alert / window.confirm / window.prompt) ---
-  function openModal(html) {
+  // --- Modal Helpers & Unsaved-Changes Close Guard (No window.alert / window.confirm / window.prompt) ---
+  const modalDirtyGuard = {
+    enabled: false,
+    initialSnapshot: '',
+    getSnapshot: null,
+    warningOpen: false
+  };
+
+  function serializeModalFormSnapshot(rootEl) {
+    if (!rootEl) return '';
+    const controls = Array.from(rootEl.querySelectorAll('input, textarea, select'));
+    const entries = controls
+      .filter((el) => {
+        if (!el) return false;
+        if (el.id === 'exModalLessonSelect' || el.id === 'wmLessonSwitcher' || el.id === 'pmLessonSwitcher') return false;
+        if (el.hasAttribute('data-modal-ignore-dirty')) return false;
+        const t = String(el.type || '').toLowerCase();
+        if (t === 'file' || t === 'button' || t === 'submit' || t === 'reset') return false;
+        return true;
+      })
+      .map((el, idx) => {
+        const t = String(el.type || '').toLowerCase();
+        const key =
+          el.id ||
+          el.name ||
+          el.getAttribute('data-ex-field') ||
+          el.getAttribute('data-wm-field') ||
+          el.getAttribute('data-pm-field') ||
+          `${el.tagName}:${idx}`;
+        if (t === 'checkbox' || t === 'radio') {
+          return [key, Boolean(el.checked)];
+        }
+        const val =
+          el.dataset && typeof el.dataset.mediaValue === 'string' && el.dataset.mediaValue
+            ? el.dataset.mediaValue
+            : String(el.value ?? '');
+        return [key, val];
+      });
+    return JSON.stringify(entries);
+  }
+
+  function resetModalDirtyGuard() {
+    modalDirtyGuard.enabled = false;
+    modalDirtyGuard.initialSnapshot = '';
+    modalDirtyGuard.getSnapshot = null;
+    modalDirtyGuard.warningOpen = false;
+  }
+
+  function setModalDirtySnapshot(getSnapshotFn) {
+    const dialog = document.getElementById('adminModalDialog');
+    const fn = typeof getSnapshotFn === 'function' ? getSnapshotFn : () => serializeModalFormSnapshot(dialog);
+    modalDirtyGuard.enabled = true;
+    modalDirtyGuard.getSnapshot = fn;
+    modalDirtyGuard.warningOpen = false;
+    try {
+      modalDirtyGuard.initialSnapshot = String(fn() || '');
+    } catch (_) {
+      modalDirtyGuard.initialSnapshot = '';
+    }
+  }
+
+  function isModalDirty() {
+    if (!modalDirtyGuard.enabled) return false;
+    const backdrop = document.getElementById('adminModalBackdrop');
+    const dialog = document.getElementById('adminModalDialog');
+    if (!backdrop || !backdrop.classList.contains('is-open') || !dialog) return false;
+    try {
+      const fn = modalDirtyGuard.getSnapshot || (() => serializeModalFormSnapshot(dialog));
+      const currentSnapshot = String(fn() || '');
+      return currentSnapshot !== modalDirtyGuard.initialSnapshot;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function dismissUnsavedWarningSubModal() {
+    if (!modalDirtyGuard.warningOpen) return;
+    modalDirtyGuard.warningOpen = false;
+    closeSubModal();
+  }
+
+  function openUnsavedChangesWarning() {
+    if (modalDirtyGuard.warningOpen) return;
+    modalDirtyGuard.warningOpen = true;
+    openSubModal(`
+      <div class="admin-panel-head" style="margin-bottom:12px;">
+        <div>
+          <h2 style="display:flex; align-items:center; gap:8px;">⚠️ Unsaved Changes</h2>
+          <p>You have unsaved changes in this editor. If you close now without saving, your updates will be lost.</p>
+        </div>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="adminUnsavedCloseXBtn" aria-label="Keep Editing">✕</button>
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:20px; border-top:1px solid #e2e8f0; padding-top:14px;">
+        <button type="button" class="admin-btn admin-btn-secondary" id="adminUnsavedKeepBtn">Keep Editing</button>
+        <button type="button" class="admin-btn admin-btn-danger" id="adminUnsavedDiscardBtn">Discard Changes</button>
+      </div>
+    `);
+    const keepBtn = document.getElementById('adminUnsavedKeepBtn');
+    const keepXBtn = document.getElementById('adminUnsavedCloseXBtn');
+    const discardBtn = document.getElementById('adminUnsavedDiscardBtn');
+    if (keepBtn) {
+      keepBtn.onclick = dismissUnsavedWarningSubModal;
+      keepBtn.focus();
+    }
+    if (keepXBtn) {
+      keepXBtn.onclick = dismissUnsavedWarningSubModal;
+    }
+    if (discardBtn) {
+      discardBtn.onclick = () => {
+        modalDirtyGuard.warningOpen = false;
+        closeModal();
+      };
+    }
+  }
+
+  function requestCloseModal() {
+    if (modalDirtyGuard.warningOpen) {
+      dismissUnsavedWarningSubModal();
+      return false;
+    }
+    if (isModalDirty()) {
+      openUnsavedChangesWarning();
+      return false;
+    }
+    closeModal();
+    return true;
+  }
+
+  function openModal(html, options) {
     const backdrop = document.getElementById('adminModalBackdrop');
     const dialog = document.getElementById('adminModalDialog');
     if (!backdrop || !dialog) return;
@@ -2330,9 +2457,17 @@
     backdrop.classList.add('is-open');
     backdrop.setAttribute('aria-hidden', 'false');
     wireMediaPickers(dialog);
+    const guardEnabled = !options || options.guardUnsaved !== false;
+    if (guardEnabled) {
+      const customGetter = options && typeof options.getSnapshot === 'function' ? options.getSnapshot : null;
+      setModalDirtySnapshot(customGetter);
+    } else {
+      resetModalDirtyGuard();
+    }
   }
 
   function closeModal() {
+    resetModalDirtyGuard();
     closeSubModal();
     const backdrop = document.getElementById('adminModalBackdrop');
     const dialog = document.getElementById('adminModalDialog');
@@ -2353,7 +2488,13 @@
       backdrop.innerHTML = '<div class="admin-submodal-dialog" id="adminSubModalDialog" role="dialog" aria-modal="true"></div>';
       document.body.appendChild(backdrop);
       backdrop.addEventListener('click', (e) => {
-        if (e.target === backdrop) closeSubModal();
+        if (e.target === backdrop) {
+          if (modalDirtyGuard.warningOpen) {
+            dismissUnsavedWarningSubModal();
+          } else {
+            closeSubModal();
+          }
+        }
       });
     }
     return {
@@ -2372,6 +2513,7 @@
   }
 
   function closeSubModal() {
+    modalDirtyGuard.warningOpen = false;
     const backdrop = document.getElementById('adminSubModalBackdrop');
     const dialog = document.getElementById('adminSubModalDialog');
     if (backdrop) {
@@ -2395,7 +2537,7 @@
           confirmLabel || 'Delete'
         )}</button>
       </div>
-    `);
+    `, { guardUnsaved: false });
     document.getElementById('adminConfirmCancelBtn').onclick = closeModal;
     document.getElementById('adminConfirmProceedBtn').onclick = async () => {
       closeModal();
@@ -2432,7 +2574,8 @@
     onConfirm
   }) {
     const openFn = useSubModal ? openSubModal : openModal;
-    const closeFn = useSubModal ? closeSubModal : closeModal;
+    const closeFn = useSubModal ? closeSubModal : requestCloseModal;
+    const forceCloseFn = useSubModal ? closeSubModal : closeModal;
     const defaultTitle = String(sourceTitle || '').trim() ? `${String(sourceTitle).trim()} (Copy)` : `New ${entityLabel} Copy`;
     const defaultId = hideIdField ? '' : generateCopyId(sourceId || 'copy', existingIds || []);
     const takenSet = new Set((existingIds || []).map((x) => String(x || '').trim().toLowerCase()));
@@ -2526,7 +2669,7 @@
       errBox.hidden = true;
       try {
         await onConfirm({ newTitle, newId, targetLessonId });
-        closeFn();
+        forceCloseFn();
       } catch (err) {
         errBox.hidden = false;
         errBox.textContent = err instanceof Error ? err.message : 'Failed to duplicate item.';
@@ -5218,11 +5361,12 @@
       };
 
       renderEditorBody();
+      setModalDirtySnapshot(() => JSON.stringify(state.editingExercisesList || []));
 
       const closeBtn = document.getElementById('exCloseModalBtn');
-      if (closeBtn) closeBtn.onclick = closeModal;
+      if (closeBtn) closeBtn.onclick = requestCloseModal;
       const cancelBtn = document.getElementById('exCancelBtn');
-      if (cancelBtn) cancelBtn.onclick = closeModal;
+      if (cancelBtn) cancelBtn.onclick = requestCloseModal;
 
       const commitBtn = document.getElementById('exCommitBtn');
       if (commitBtn) {
@@ -5739,8 +5883,15 @@
     `);
 
     renderSubLists();
-    document.getElementById('stCloseModalBtn').onclick = closeModal;
-    document.getElementById('stCancelBtn').onclick = closeModal;
+    setModalDirtySnapshot(() =>
+      JSON.stringify({
+        form: serializeModalFormSnapshot(document.getElementById('adminModalDialog')),
+        scenes: state.editingStoryScenes || [],
+        vocab: state.editingStoryVocab || []
+      })
+    );
+    document.getElementById('stCloseModalBtn').onclick = requestCloseModal;
+    document.getElementById('stCancelBtn').onclick = requestCloseModal;
     document.getElementById('btnAddScene').onclick = () => {
       state.editingStoryScenes.push({
         lessonId: document.getElementById('stId').value.trim(),
@@ -6126,8 +6277,8 @@
       </form>
     `);
 
-    document.getElementById('rlCloseModalBtn').onclick = closeModal;
-    document.getElementById('rlCancelBtn').onclick = closeModal;
+    document.getElementById('rlCloseModalBtn').onclick = requestCloseModal;
+    document.getElementById('rlCancelBtn').onclick = requestCloseModal;
 
     document.getElementById('reelEditForm').onsubmit = async (e) => {
       e.preventDefault();
@@ -6711,8 +6862,8 @@
         </div>
       </form>
     `);
-    document.getElementById('ccCloseBtn').onclick = closeModal;
-    document.getElementById('ccCancelBtn').onclick = closeModal;
+    document.getElementById('ccCloseBtn').onclick = requestCloseModal;
+    document.getElementById('ccCancelBtn').onclick = requestCloseModal;
     document.getElementById('ccPrice').addEventListener('blur', (e) => {
       e.target.value = formatPriceInput(e.target.value);
     });
@@ -6787,8 +6938,8 @@
         </div>
       </form>
     `);
-    document.getElementById('ecCloseBtn').onclick = closeModal;
-    document.getElementById('ecCancelBtn').onclick = closeModal;
+    document.getElementById('ecCloseBtn').onclick = requestCloseModal;
+    document.getElementById('ecCancelBtn').onclick = requestCloseModal;
     document.getElementById('ecPrice').addEventListener('blur', (e) => {
       e.target.value = formatPriceInput(e.target.value);
     });
@@ -7161,8 +7312,15 @@
     `);
 
     renderSubLists();
-    document.getElementById('lsCloseModalBtn').onclick = closeModal;
-    document.getElementById('lsCancelBtn').onclick = closeModal;
+    setModalDirtySnapshot(() =>
+      JSON.stringify({
+        form: serializeModalFormSnapshot(document.getElementById('adminModalDialog')),
+        vocab: state.editingLessonVocab || [],
+        writing: state.editingLessonWriting || []
+      })
+    );
+    document.getElementById('lsCloseModalBtn').onclick = requestCloseModal;
+    document.getElementById('lsCancelBtn').onclick = requestCloseModal;
     document.getElementById('btnAddLessonVocab').onclick = () => {
       state.editingLessonVocab.push({
         lessonId: document.getElementById('lsId').value.trim(),
@@ -7512,9 +7670,10 @@
       `);
 
       renderWritingList();
+      setModalDirtySnapshot(() => JSON.stringify(lessonWriting || []));
 
-      document.getElementById('wmCloseBtn').onclick = closeModal;
-      document.getElementById('wmCancelBtn').onclick = closeModal;
+      document.getElementById('wmCloseBtn').onclick = requestCloseModal;
+      document.getElementById('wmCancelBtn').onclick = requestCloseModal;
 
       document.getElementById('wmSaveBtn').onclick = async () => {
         const saveBtn = document.getElementById('wmSaveBtn');
@@ -7767,9 +7926,10 @@
       `);
 
       renderPronList();
+      setModalDirtySnapshot(() => JSON.stringify(lessonPron || []));
 
-      document.getElementById('pmCloseBtn').onclick = closeModal;
-      document.getElementById('pmCancelBtn').onclick = closeModal;
+      document.getElementById('pmCloseBtn').onclick = requestCloseModal;
+      document.getElementById('pmCancelBtn').onclick = requestCloseModal;
 
       document.getElementById('pmSaveBtn').onclick = async () => {
         const saveBtn = document.getElementById('pmSaveBtn');
@@ -8081,8 +8241,8 @@
       </form>
     `);
 
-    document.getElementById('gmCloseModalBtn').onclick = closeModal;
-    document.getElementById('gmCancelBtn').onclick = closeModal;
+    document.getElementById('gmCloseModalBtn').onclick = requestCloseModal;
+    document.getElementById('gmCancelBtn').onclick = requestCloseModal;
 
     document.getElementById('gameEditForm').onsubmit = async (e) => {
       e.preventDefault();
@@ -8188,8 +8348,8 @@
       </form>
     `);
 
-    document.getElementById('udCloseBtn').onclick = closeModal;
-    document.getElementById('udCancelBtn').onclick = closeModal;
+    document.getElementById('udCloseBtn').onclick = requestCloseModal;
+    document.getElementById('udCancelBtn').onclick = requestCloseModal;
 
     document.getElementById('udResetPwBtn').onclick = () => {
       closeModal();
@@ -8515,8 +8675,8 @@
             </div>
           </form>
         `);
-        document.getElementById('createAccCloseBtn').onclick = closeModal;
-        document.getElementById('createAccCancelBtn').onclick = closeModal;
+        document.getElementById('createAccCloseBtn').onclick = requestCloseModal;
+        document.getElementById('createAccCancelBtn').onclick = requestCloseModal;
         document.getElementById('createStudentAccForm').onsubmit = async (e) => {
           e.preventDefault();
           const username = (document.getElementById('newAccUsername')?.value || '').trim();
@@ -8554,6 +8714,7 @@
                 <code style="font-size:0.95rem; font-weight:800; padding:4px 8px; background:rgba(15,23,42,0.08); border-radius:6px; margin-top:6px; display:inline-block;">${escapeHTML(out.temporaryPassword)}</code>
               `;
             }
+            resetModalDirtyGuard();
             toast(`Created account for ${email}.`);
             setTimeout(() => {
               closeModal();
@@ -8817,8 +8978,8 @@
           </div>
         `);
 
-        document.getElementById('ulCloseBtn').onclick = closeModal;
-        document.getElementById('ulCancelBtn').onclick = closeModal;
+        document.getElementById('ulCloseBtn').onclick = requestCloseModal;
+        document.getElementById('ulCancelBtn').onclick = requestCloseModal;
         document.getElementById('ulSaveBtn').onclick = async () => {
           const checkedIds = Array.from(document.querySelectorAll('input[name="ulLesson"]:checked'))
             .map((c) => c.value)
@@ -8893,8 +9054,8 @@
           </form>
         `);
 
-        document.getElementById('rpCloseBtn').onclick = closeModal;
-        document.getElementById('rpCancelBtn').onclick = closeModal;
+        document.getElementById('rpCloseBtn').onclick = requestCloseModal;
+        document.getElementById('rpCancelBtn').onclick = requestCloseModal;
         document.getElementById('adminResetPwForm').onsubmit = async (e) => {
           e.preventDefault();
           const customPw = (document.getElementById('rpCustomPw')?.value || '').trim();
@@ -8934,6 +9095,7 @@
                 };
               }
             }
+            resetModalDirtyGuard();
             toast(`Temporary password updated for ${user.email}.`);
           } catch (err) {
             if (resBox) {
@@ -9734,7 +9896,7 @@
     const modalBackdrop = document.getElementById('adminModalBackdrop');
     if (modalBackdrop) {
       modalBackdrop.onclick = (e) => {
-        if (e.target === modalBackdrop) closeModal();
+        if (e.target === modalBackdrop) requestCloseModal();
       };
     }
 
@@ -9742,11 +9904,15 @@
       if (e.key !== 'Escape') return;
       const subBackdrop = document.getElementById('adminSubModalBackdrop');
       if (subBackdrop && subBackdrop.classList.contains('is-open')) {
-        closeSubModal();
+        if (modalDirtyGuard.warningOpen) {
+          dismissUnsavedWarningSubModal();
+        } else {
+          closeSubModal();
+        }
         return;
       }
       if (modalBackdrop && modalBackdrop.classList.contains('is-open')) {
-        closeModal();
+        requestCloseModal();
       }
     });
 
