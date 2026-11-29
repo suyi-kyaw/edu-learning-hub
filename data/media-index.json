@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-29T09:18:59.540Z",
+  "updatedAt": "2026-11-29T09:19:21.517Z",
   "repo": "suyi-kyaw/edu-learning-hub",
   "branch": "main",
   "publicBaseUrl": "https://www.jiede-edu.com",
@@ -369,11 +369,11 @@
       "filename": "story-02-cover.jpg",
       "mediaType": "images",
       "size": 60537,
-      "githubPath": "",
-      "githubUrl": "",
+      "githubPath": "assets/images/story-02-cover-mx1bw8so-uiqb.jpg",
+      "githubUrl": "https://www.jiede-edu.com/assets/images/story-02-cover-mx1bw8so-uiqb.jpg",
       "cloudflareUrl": "/api/media/story-02-cover-mx1bw8so-uiqb/story-02-cover.jpg",
-      "githubSynced": false,
-      "storage": "cloudflare-only",
+      "githubSynced": true,
+      "storage": "github+cloudflare",
       "createdAt": "2026-11-29T04:17:53.544Z"
     },
     {
@@ -381,11 +381,11 @@
       "filename": "story-02-cover.jpg",
       "mediaType": "images",
       "size": 60537,
-      "githubPath": "",
-      "githubUrl": "",
+      "githubPath": "assets/images/story-02-cover-mx1bvs1c-fjwo.jpg",
+      "githubUrl": "https://www.jiede-edu.com/assets/images/story-02-cover-mx1bvs1c-fjwo.jpg",
       "cloudflareUrl": "/api/media/story-02-cover-mx1bvs1c-fjwo/story-02-cover.jpg",
-      "githubSynced": false,
-      "storage": "cloudflare-only",
+      "githubSynced": true,
+      "storage": "github+cloudflare",
       "createdAt": "2026-11-29T04:17:31.824Z"
     },
     {
@@ -393,11 +393,11 @@
       "filename": "story-01-cover.jpg",
       "mediaType": "images",
       "size": 52430,
-      "githubPath": "",
-      "githubUrl": "",
+      "githubPath": "assets/images/story-01-cover-mx1bvd2r-c196.jpg",
+      "githubUrl": "https://www.jiede-edu.com/assets/images/story-01-cover-mx1bvd2r-c196.jpg",
       "cloudflareUrl": "/api/media/story-01-cover-mx1bvd2r-c196/story-01-cover.jpg",
-      "githubSynced": false,
-      "storage": "cloudflare-only",
+      "githubSynced": true,
+      "storage": "github+cloudflare",
       "createdAt": "2026-11-29T04:17:12.435Z"
     },
     {
@@ -405,11 +405,11 @@
       "filename": "story-01.mp4",
       "mediaType": "videos",
       "size": 10519515,
-      "githubPath": "",
-      "githubUrl": "",
+      "githubPath": "assets/video/story-01-mx1bv8i7-uppg.mp4",
+      "githubUrl": "https://www.jiede-edu.com/assets/video/story-01-mx1bv8i7-uppg.mp4",
       "cloudflareUrl": "/api/media/story-01-mx1bv8i7-uppg/story-01.mp4",
-      "githubSynced": false,
-      "storage": "cloudflare-only",
+      "githubSynced": true,
+      "storage": "github+cloudflare",
       "createdAt": "2026-11-29T04:17:06.511Z"
     },
     {
