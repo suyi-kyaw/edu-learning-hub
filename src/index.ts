@@ -664,10 +664,56 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
 };
 
 let d1SchemaReady = false;
+let d1UsersSeeded = false;
+
+function runInBackground(ctx: ExecutionContext | undefined, promise: Promise<unknown>): void {
+  const safe = promise.catch((err) => {
+    console.warn('[CF_BG] Non-fatal background task note:', (err as any)?.message || err);
+  });
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(safe);
+  }
+}
+
+const CORE_REQUIRED_TABLES = [
+  'users',
+  'lessons',
+  'exercises',
+  'stories_lessons',
+  'reels_videos',
+  'games',
+  'media_files',
+  'media_chunks',
+  'd1_workbooks',
+  'site_config',
+  'subscription_requests',
+  'user_progress',
+  'lesson_catalog'
+];
 
 async function ensureD1Tables(db: D1Database, force = false): Promise<void> {
   if (!db) return;
   if (d1SchemaReady && !force) return;
+
+  // Fast path on isolate cold start: 1 lightweight query verifies all core tables already exist.
+  // If any query later encounters a missing column/table, withD1TableRepair calls ensureD1Tables(db, true).
+  if (!force) {
+    try {
+      const existing = await db
+        .prepare(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${CORE_REQUIRED_TABLES.map(() => '?').join(',')})`
+        )
+        .bind(...CORE_REQUIRED_TABLES)
+        .all<{ name: string }>();
+      const found = new Set((existing?.results || []).map((r) => String(r?.name || '').toLowerCase()));
+      if (CORE_REQUIRED_TABLES.every((t) => found.has(t))) {
+        d1SchemaReady = true;
+        return;
+      }
+    } catch (_) {
+      // Fall through to full schema bootstrap
+    }
+  }
 
   try {
     const stmts = D1_TABLE_STATEMENTS.map((sql) => db.prepare(sql));
@@ -677,26 +723,35 @@ async function ensureD1Tables(db: D1Database, force = false): Promise<void> {
       await db.prepare(sql).run();
     }
   }
-  for (const [tableName, columns] of Object.entries(EXPECTED_TABLE_COLUMNS)) {
-    try {
-      const info = await db.prepare(`PRAGMA table_info("${tableName}")`).all<{ name: string }>();
+
+  // Batch all PRAGMA table_info inspections into a single D1 round-trip instead of 16 sequential calls
+  const tableEntries = Object.entries(EXPECTED_TABLE_COLUMNS);
+  try {
+    const pragmaStmts = tableEntries.map(([tableName]) => db.prepare(`PRAGMA table_info("${tableName}")`));
+    const pragmaResults = await db.batch<{ name: string }>(pragmaStmts);
+    const alterStmts: D1PreparedStatement[] = [];
+    for (let idx = 0; idx < tableEntries.length; idx++) {
+      const [tableName, columns] = tableEntries[idx];
       const existingCols = new Set(
-        (info?.results || []).map((c) => String(c.name || '').trim().toLowerCase())
+        (pragmaResults[idx]?.results || []).map((c) => String(c.name || '').trim().toLowerCase())
       );
       if (!existingCols.size) continue;
       for (const [colName, colDef] of Object.entries(columns)) {
         if (!existingCols.has(colName.toLowerCase())) {
-          try {
-            const safeDef = colDef.replace(/DEFAULT\s+"([^"]*)"/g, "DEFAULT '$1'");
-            await db.prepare(`ALTER TABLE "${tableName}" ADD COLUMN "${colName}" ${safeDef}`).run();
-          } catch (colErr) {
-            console.warn(`[ensureD1Tables] Warning adding column ${tableName}.${colName}:`, colErr);
-          }
+          const safeDef = colDef.replace(/DEFAULT\s+"([^"]*)"/g, "DEFAULT '$1'");
+          alterStmts.push(db.prepare(`ALTER TABLE "${tableName}" ADD COLUMN "${colName}" ${safeDef}`));
         }
       }
-    } catch (tableErr) {
-      console.warn(`[ensureD1Tables] Warning inspecting table ${tableName}:`, tableErr);
     }
+    for (const stmt of alterStmts) {
+      try {
+        await stmt.run();
+      } catch (colErr) {
+        console.warn('[ensureD1Tables] Warning adding column:', colErr);
+      }
+    }
+  } catch (batchErr) {
+    console.warn('[ensureD1Tables] Warning batch-inspecting table schemas:', batchErr);
   }
   d1SchemaReady = true;
 }
@@ -3844,8 +3899,12 @@ function phonesMatchWorker(a: unknown, b: unknown): boolean {
 
 async function ensureD1UsersSeeded(env: Env, origin: string): Promise<void> {
   await ensureD1Tables(env.DB);
+  if (d1UsersSeeded) return;
   const cntRow = await oneStrict<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM users`);
-  if ((cntRow?.c || 0) > 0) return;
+  if ((cntRow?.c || 0) > 0) {
+    d1UsersSeeded = true;
+    return;
+  }
 
   let data: {
     users?: Record<string, any>;
@@ -4178,7 +4237,10 @@ async function buildUsersWorkbookXlsxWorker(env: Env): Promise<{
   };
 }
 
-async function rebuildAndPersistUsersWorkbookD1(env: Env): Promise<{
+async function rebuildAndPersistUsersWorkbookD1(
+  env: Env,
+  options?: { backgroundGitHubCtx?: ExecutionContext }
+): Promise<{
   bytes: Uint8Array;
   userCount: number;
   requestCount: number;
@@ -4223,16 +4285,28 @@ async function rebuildAndPersistUsersWorkbookD1(env: Env): Promise<{
   }
 
   let githubSync: GitHubCommitResult = { ok: false, skipped: true };
-  try {
-    githubSync = await commitFileToGitHub(
-      env,
-      'data/users.xlsx',
-      built.bytes,
-      `Sync users.xlsx from database (${built.userCount} users)`
+  if (options?.backgroundGitHubCtx) {
+    runInBackground(
+      options.backgroundGitHubCtx,
+      commitFileToGitHub(
+        env,
+        'data/users.xlsx',
+        built.bytes,
+        `Sync users.xlsx from database (${built.userCount} users)`
+      )
     );
-  } catch (ghErr: any) {
-    githubSync = { ok: false, error: ghErr?.message || 'GitHub users.xlsx sync failed.' };
-    console.warn('[rebuildAndPersistUsersWorkbookD1] GitHub sync warning:', ghErr);
+  } else {
+    try {
+      githubSync = await commitFileToGitHub(
+        env,
+        'data/users.xlsx',
+        built.bytes,
+        `Sync users.xlsx from database (${built.userCount} users)`
+      );
+    } catch (ghErr: any) {
+      githubSync = { ok: false, error: ghErr?.message || 'GitHub users.xlsx sync failed.' };
+      console.warn('[rebuildAndPersistUsersWorkbookD1] GitHub sync warning:', ghErr);
+    }
   }
 
   return { ...built, updatedAt: nowIso, githubSync };
@@ -4461,7 +4535,7 @@ async function requireAdminWorker(request: Request, env: Env): Promise<{ user: a
   return authResult;
 }
 
-async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
+async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
   const path = url.pathname.replace(/\/+$/, '') || '/api';
   const method = request.method;
 
@@ -4560,7 +4634,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         return fail('Account registration could not be verified in the database. Please retry.', 500);
       }
 
-      const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
+      const wbMeta = await rebuildAndPersistUsersWorkbookD1(env, { backgroundGitHubCtx: ctx });
 
       const token = await signWorkerToken(env, { uid, email, role: shouldClaimAdmin ? 'admin' : 'student' });
       const sessionPayload = await buildWorkerSessionResponse(env, userRow, token);
@@ -4655,7 +4729,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
               });
             });
             console.log('[CF_AUTH_LOGIN] Admin credentials successfully upserted into D1');
-            await rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
+            runInBackground(ctx, rebuildAndPersistUsersWorkbookD1(env));
             userRow = await withD1TableRepair(env.DB, () =>
               oneStrict<any>(env.DB, `SELECT * FROM users WHERE LOWER(email) = ?`, email)
             ).catch(() => null);
@@ -4800,7 +4874,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       });
       await updateStmt.run();
     });
-    await rebuildAndPersistUsersWorkbookD1(env);
+    await rebuildAndPersistUsersWorkbookD1(env, { backgroundGitHubCtx: ctx });
 
     return json({ success: true, message: 'Password reset successfully! Sign in now with your new password.' });
   }
@@ -5990,12 +6064,12 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname.startsWith('/api')) {
       try {
-        return await handleApi(request, env, url);
+        return await handleApi(request, env, url, ctx);
       } catch (err: any) {
         console.error('API error', err);
         return fail(err?.message || 'Internal server error', 500);

@@ -842,22 +842,42 @@ function isTransientHttpStatus(status: number): boolean {
   return status === 408 || status === 429 || (status >= 500 && status <= 599);
 }
 
+function isAbortLikeError(err: unknown): boolean {
+  if (!err) return false;
+  const name = String((err as any)?.name || '');
+  const msg = String((err as any)?.message || err || '');
+  return name === 'AbortError' || /abort/i.test(msg);
+}
+
+function makeClientTimeoutError(timeoutMs: number): Error {
+  const sec = Math.max(1, Math.round((Number(timeoutMs) || 15000) / 1000));
+  const err = new Error(`Server request timed out after ${sec}s. Please check your internet connection and try again.`) as Error & {
+    code?: string;
+    isTimeout?: boolean;
+  };
+  err.code = 'TIMEOUT';
+  err.isTimeout = true;
+  return err;
+}
+
 async function performFetchWithRetry(
   url: string,
   init: RequestInit,
   retries = 2,
-  timeoutMs = 10000
+  timeoutMs = 15000
 ): Promise<Response> {
   const { lb } = getBackendBridge();
   if (lb && typeof lb.fetchWithRetry === 'function' && !init.signal) {
-    return await lb.fetchWithRetry(url, init, { retries, timeoutMs, baseDelayMs: 220 });
+    return await lb.fetchWithRetry(url, init, { retries, timeoutMs, baseDelayMs: 250 });
   }
   let lastErr: unknown = null;
   let lastRes: Response | null = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     const controller = typeof AbortController !== 'undefined' && !init.signal ? new AbortController() : null;
+    let timedOut = false;
     const timer = controller
       ? setTimeout(() => {
+          timedOut = true;
           try {
             controller.abort();
           } catch {
@@ -878,12 +898,16 @@ async function performFetchWithRetry(
       }
     } catch (err) {
       if (timer) clearTimeout(timer);
-      lastErr = err;
+      if (timedOut || (isAbortLikeError(err) && !init.signal?.aborted)) {
+        lastErr = makeClientTimeoutError(timeoutMs);
+      } else {
+        lastErr = err;
+      }
       if (attempt === retries || init.signal?.aborted) {
-        throw err;
+        throw lastErr;
       }
     }
-    const waitMs = 220 * Math.pow(2, attempt) + Math.floor(Math.random() * 90);
+    const waitMs = 250 * Math.pow(2, attempt) + Math.floor(Math.random() * 110);
     await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
   if (lastRes) return lastRes;
@@ -916,7 +940,7 @@ async function backendApiFetch(
     headers['Content-Type'] = 'application/json';
   }
   const retries = typeof options.retries === 'number' ? options.retries : 1;
-  const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 8500;
+  const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 15000;
   const res = await performFetchWithRetry(
     url,
     {
@@ -1449,18 +1473,110 @@ function parseWorkbookToDataset(wb: { SheetNames: string[]; Sheets: Record<strin
 
 let excelFallbackSiteConfig: Partial<SiteConfig> | null = null;
 
+async function fetchWithBoundedTimeout(url: string, timeoutMs = 6000): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => {
+        try {
+          controller.abort();
+        } catch {
+          // ignore
+        }
+      }, timeoutMs)
+    : null;
+  try {
+    const res = await fetch(url, {
+      cache: 'no-store',
+      signal: controller ? controller.signal : undefined
+    });
+    if (timer) clearTimeout(timer);
+    return res;
+  } catch (err) {
+    if (timer) clearTimeout(timer);
+    throw err;
+  }
+}
+
+async function loadUsersJsonFallback(ghPublic: string, ghRaw: string, ts: number): Promise<boolean> {
+  const jsonCandidates = [
+    `data/users.json?t=${ts}`,
+    `${ghPublic}/data/users.json?t=${ts}`,
+    `${ghRaw}/data/users.json?t=${ts}`
+  ];
+  for (const jsonUrl of jsonCandidates) {
+    try {
+      const res = await fetchWithBoundedTimeout(jsonUrl, 5000);
+      if (!res.ok) continue;
+      const ct = String(res.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) continue;
+      const data = await res.json().catch(() => null);
+      if (!data || !data.users || typeof data.users !== 'object') continue;
+      const usersMap: ExcelDataset['users'] = {};
+      for (const [k, rawU] of Object.entries(data.users as Record<string, any>)) {
+        const email = String(rawU?.email || '').trim().toLowerCase().slice(0, 160);
+        if (!email) continue;
+        const uid = String(rawU?.uid || k || '').trim() || `usr_${email.replace(/[^a-z0-9]/g, '_')}`;
+        const rawRole = String(rawU?.role || 'student').trim().toLowerCase();
+        const role: 'admin' | 'student' = rawRole === 'admin' || email === ADMIN_EMAIL ? 'admin' : 'student';
+        const rawStatus = String(rawU?.membershipStatus || 'free').trim().toLowerCase();
+        const membershipStatus: UserProfile['membershipStatus'] =
+          rawStatus === 'active' || rawStatus === 'pending' || rawStatus === 'expired' ? rawStatus : 'free';
+        const pwHash = String(rawU?.passwordHash || '').trim();
+        const pwSalt = String(rawU?.passwordSalt || '').trim();
+        const effectiveCredential =
+          pwHash.startsWith('sha256$') ? pwHash : pwSalt && pwHash ? `sha256$${pwSalt}$${pwHash}` : pwHash;
+        usersMap[uid] = {
+          profile: {
+            uid,
+            username: String(rawU?.username || email.split('@')[0] || 'Learner').trim().slice(0, 60),
+            email,
+            phoneNumber: String(rawU?.phoneNumber || '').trim().slice(0, 32),
+            dob: normalizeExcelDob(rawU?.dob),
+            role,
+            membershipStatus,
+            membershipPlan: normalizePlan(rawU?.membershipPlan),
+            membershipExpiresAt: normalizeExcelDob(rawU?.membershipExpiresAt),
+            subscribedLessonIds: Array.isArray(rawU?.subscribedLessonIds) ? rawU.subscribedLessonIds : [],
+            subscribedCourses: Array.isArray(rawU?.subscribedCourses) ? rawU.subscribedCourses : [],
+            practiceLessonIds: Array.isArray(rawU?.practiceLessonIds) ? rawU.practiceLessonIds : [],
+            practiceCourses: Array.isArray(rawU?.practiceCourses) ? rawU.practiceCourses : [],
+            linkedProviders: ['password'],
+            mustChangePassword: Boolean(rawU?.mustChangePassword),
+            createdAt: String(rawU?.createdAt || ''),
+            updatedAt: String(rawU?.updatedAt || '')
+          },
+          passwordHash: effectiveCredential
+        };
+      }
+      if (Object.keys(usersMap).length > 0) {
+        baseWorkbookStore.users = usersMap;
+        baseWorkbookStore.loaded = true;
+        baseWorkbookStore.lastLoadedAt = new Date().toISOString();
+        baseWorkbookStore.lastError = '';
+        return true;
+      }
+    } catch {
+      // Try next JSON mirror
+    }
+  }
+  return false;
+}
+
 async function loadBaseWorkbookFromExcel(forceReload = false): Promise<void> {
   if (baseWorkbookStore.loaded && !forceReload) return;
+  const lb = typeof window !== 'undefined' ? (window as any).LinguaBackend : null;
+  const ghPublic = (lb && lb.GITHUB_PUBLIC_BASE_URL) || 'https://www.jiede-edu.com';
+  const ghRaw = (lb && lb.GITHUB_RAW_BASE_URL) || 'https://raw.githubusercontent.com/suyi-kyaw/edu-learning-hub/main';
+  const ts = Date.now();
   try {
     const xlsx = await ensureXlsxLoaded();
     if (!xlsx) {
-      baseWorkbookStore.lastError = 'Excel reader (SheetJS) failed to load.';
+      const okJson = await loadUsersJsonFallback(ghPublic, ghRaw, ts);
+      if (!okJson) {
+        baseWorkbookStore.lastError = 'Excel reader (SheetJS) failed to load.';
+      }
       return;
     }
-    const lb = typeof window !== 'undefined' ? (window as any).LinguaBackend : null;
-    const ghPublic = (lb && lb.GITHUB_PUBLIC_BASE_URL) || 'https://www.jiede-edu.com';
-    const ghRaw = (lb && lb.GITHUB_RAW_BASE_URL) || 'https://raw.githubusercontent.com/suyi-kyaw/edu-learning-hub/main';
-    const ts = Date.now();
     // Try same-origin relative path first (instant & zero-CORS on www.jiede-edu.com), then canonical domain, then Raw GitHub
     const candidates = [
       `${USERS_EXCEL_PATH}?t=${ts}`,
@@ -1471,7 +1587,7 @@ async function loadBaseWorkbookFromExcel(forceReload = false): Promise<void> {
     let lastStatus = 0;
     for (const candidateUrl of candidates) {
       try {
-        const res = await fetch(candidateUrl, { cache: 'no-store' });
+        const res = await fetchWithBoundedTimeout(candidateUrl, 6000);
         lastStatus = res.status;
         if (res.ok) {
           const ct = String(res.headers.get('content-type') || '').toLowerCase();
@@ -1485,7 +1601,10 @@ async function loadBaseWorkbookFromExcel(forceReload = false): Promise<void> {
       } catch (_) {}
     }
     if (!buf || !buf.byteLength) {
-      baseWorkbookStore.lastError = `Could not load ${USERS_EXCEL_PATH} (HTTP ${lastStatus || 'network'}).`;
+      const okJson = await loadUsersJsonFallback(ghPublic, ghRaw, ts);
+      if (!okJson) {
+        baseWorkbookStore.lastError = `Could not load ${USERS_EXCEL_PATH} (HTTP ${lastStatus || 'network'}).`;
+      }
       return;
     }
     const wb = xlsx.read(buf, { type: 'array' });
@@ -1501,7 +1620,10 @@ async function loadBaseWorkbookFromExcel(forceReload = false): Promise<void> {
     baseWorkbookStore.lastLoadedAt = new Date().toISOString();
     baseWorkbookStore.lastError = '';
   } catch (err) {
-    baseWorkbookStore.lastError = err instanceof Error ? err.message : 'Failed to parse users.xlsx.';
+    const okJson = await loadUsersJsonFallback(ghPublic, ghRaw, ts);
+    if (!okJson) {
+      baseWorkbookStore.lastError = err instanceof Error ? err.message : 'Failed to parse users.xlsx.';
+    }
   }
 }
 
@@ -2972,7 +3094,7 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   //    so we can compare updatedAt timestamps and always pick the newest site configuration.
   const curriculumPromise = resolveActiveCurriculumForHydration().catch(() => {});
   const siteConfigPromise = canReachBackend
-    ? backendApiFetch('/api/site-config?t=' + Date.now(), { method: 'GET' }, { retries: 0, timeoutMs: 3500 }).catch(() => null)
+    ? backendApiFetch('/api/site-config?t=' + Date.now(), { method: 'GET' }, { retries: 0, timeoutMs: 6500 }).catch(() => null)
     : Promise.resolve(null);
 
   const [, siteApiRes] = await Promise.all([curriculumPromise, siteConfigPromise]);
@@ -3027,7 +3149,7 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   if (canReachBackend) {
     const token = getApiToken();
     if (token) {
-      const meRes = await backendApiFetch('/api/auth/me?t=' + Date.now(), { method: 'GET' }, { retries: 0, timeoutMs: 5000 }).catch(() => null);
+      const meRes = await backendApiFetch('/api/auth/me?t=' + Date.now(), { method: 'GET' }, { retries: 1, timeoutMs: 10000 }).catch(() => null);
       if (meRes && meRes.ok && meRes.data?.success && meRes.data?.user) {
         setSessionUid(String(meRes.data.user.uid));
         applySessionPayload(meRes.data);
@@ -3182,7 +3304,7 @@ async function registerWithEmail(
             password: rawPassword
           })
         },
-        { retries: 0, timeoutMs: 6500 }
+        { retries: 1, timeoutMs: 18000 }
       );
 
       if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
@@ -3272,9 +3394,10 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
       emitState();
       console.log('[CLIENT_AUTH] Signed in immediately from Excel store:', { uid, email: cleanEmail, role: state.user?.role });
 
-      // Quietly acquire a Cloudflare Worker token & sync pending Excel overlay accounts if Cloudflare is reachable
+      // Acquire a live Cloudflare Worker token & sync pending Excel overlay accounts if Cloudflare is reachable.
+      // For Admin sign-in, wait briefly (up to 2.5s) before returning so redirecting to admin.html does NOT abort the token fetch!
       if (hasBackend) {
-        void (async () => {
+        const tokenSyncPromise = (async () => {
           try {
             await migrateOverlayAccountsToBackend(cleanEmail).catch(() => false);
             const res = await backendApiFetch(
@@ -3283,7 +3406,7 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
                 method: 'POST',
                 body: JSON.stringify({ email: cleanEmail, password: rawPassword })
               },
-              { retries: 0, timeoutMs: 6000 }
+              { retries: 1, timeoutMs: 18000 }
             );
             if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
               setApiToken(String(res.data.token));
@@ -3305,6 +3428,14 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
             // Non-fatal: user is already signed in from Excel!
           }
         })();
+        if (state.isAdmin) {
+          await Promise.race([
+            tokenSyncPromise,
+            new Promise<void>((resolve) => setTimeout(resolve, 2500))
+          ]);
+        } else {
+          void tokenSyncPromise;
+        }
       }
 
       void ensureFirebaseAuthSession(cleanEmail, rawPassword, state.profile?.username, 'login').catch(() => {});
@@ -3313,6 +3444,7 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
   }
 
   // 2. FALLBACK ONLY: If Excel failed to load, account not in users.xlsx yet, or password was changed in Cloudflare DB
+  let cloudflareTimeoutOrNetworkErr = false;
   if (hasBackend) {
     try {
       await migrateOverlayAccountsToBackend(cleanEmail).catch(() => false);
@@ -3322,7 +3454,7 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
           method: 'POST',
           body: JSON.stringify({ email: cleanEmail, password: rawPassword })
         },
-        { retries: 0, timeoutMs: 7500 }
+        { retries: 1, timeoutMs: 18000 }
       );
 
       if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
@@ -3351,20 +3483,32 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
       if (!res.isHtml && (res.status === 401 || res.status === 403) && res.data?.error) {
         throw new Error(String(res.data.error));
       }
+      if (res.isHtml || res.status >= 500) {
+        cloudflareTimeoutOrNetworkErr = true;
+      }
     } catch (cfErr: any) {
-      if (cfErr?.message && !/html|network|abort|fetch|cloudflare|database connection/i.test(String(cfErr.message))) {
+      if (
+        cfErr?.message &&
+        !cfErr?.isTimeout &&
+        !isAbortLikeError(cfErr) &&
+        !/html|network|abort|timed out|timeout|fetch|cloudflare|database connection/i.test(String(cfErr.message))
+      ) {
         throw cfErr;
       }
+      cloudflareTimeoutOrNetworkErr = true;
       console.warn('[CLIENT_AUTH] Cloudflare login fallback unavailable:', cfErr?.message || cfErr);
     }
   }
 
-  // 3. Final clear user-facing error (never exposing HTML-instead-of-JSON Worker errors)
+  // 3. Final clear user-facing error (never exposing raw "Fetch is aborted" or HTML-instead-of-JSON Worker errors)
   if (excelEntry) {
     throw new Error('Incorrect email or password.');
   }
   if (!baseWorkbookStore.loaded) {
-    throw new Error('Could not load data/users.xlsx or reach the Cloudflare backup server. Please refresh and try again.');
+    throw new Error('Could not load data/users.xlsx or reach the Cloudflare backup server. Please check your internet connection and try again.');
+  }
+  if (cloudflareTimeoutOrNetworkErr) {
+    throw new Error('Connection timed out while checking the Cloudflare backup server. Please check your internet connection and try again.');
   }
   throw new Error(`No account found for ${cleanEmail} in users.xlsx. Please register first or check your email address.`);
 }
@@ -3392,15 +3536,19 @@ async function resetPasswordWithVerification(params: {
     throw new Error('Connect the Worker URL or server to reset your password in the database & Excel.');
   }
 
-  const res = await backendApiFetch('/api/auth/reset-password', {
-    method: 'POST',
-    body: JSON.stringify({
-      email: cleanEmail,
-      dob: cleanDob,
-      phoneNumber: cleanPhone,
-      newPassword
-    })
-  });
+  const res = await backendApiFetch(
+    '/api/auth/reset-password',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        email: cleanEmail,
+        dob: cleanDob,
+        phoneNumber: cleanPhone,
+        newPassword
+      })
+    },
+    { retries: 1, timeoutMs: 18000 }
+  );
   if (!res.ok || !res.data?.success) {
     throw new Error((res.data && res.data.error) || 'Could not reset password.');
   }
@@ -3428,10 +3576,14 @@ async function changePassword(currentPassword: string, newPassword: string): Pro
     throw new Error('Sign in with an active server connection to change your password.');
   }
 
-  const res = await backendApiFetch('/api/auth/change-password', {
-    method: 'POST',
-    body: JSON.stringify({ currentPassword, newPassword })
-  });
+  const res = await backendApiFetch(
+    '/api/auth/change-password',
+    {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword })
+    },
+    { retries: 1, timeoutMs: 18000 }
+  );
   if (!res.ok || !res.data?.success || !res.data?.profile) {
     throw new Error((res.data && res.data.error) || 'Could not update password.');
   }

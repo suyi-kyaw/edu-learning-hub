@@ -1690,7 +1690,7 @@
           resetPrefillEmail = email;
           feedbackBanner = {
             type: 'error',
-            text: err instanceof Error ? err.message : 'Unable to sign in.'
+            text: formatAuthError(err, 'Unable to sign in.')
           };
           renderModal();
         } finally {
@@ -1700,6 +1700,17 @@
           }
         }
       };
+    }
+
+    function formatAuthError(err, fallback) {
+      const rawMsg = err instanceof Error ? err.message : String(err || '');
+      const isAbortMsg =
+        (err && err.name === 'AbortError') ||
+        /fetch is aborted|signal is aborted|operation was aborted/i.test(rawMsg);
+      if (isAbortMsg) {
+        return 'Connection timed out while contacting the server. Please check your internet connection and try again.';
+      }
+      return rawMsg || fallback;
     }
 
     // Forgot password -> switch to identity-verified reset view (no server/SMTP needed)
@@ -1769,7 +1780,7 @@
         } catch (err) {
           feedbackBanner = {
             type: 'error',
-            text: err instanceof Error ? err.message : 'Verification failed.'
+            text: formatAuthError(err, 'Verification failed.')
           };
           renderModal();
         }
@@ -1810,7 +1821,7 @@
         showToast('Account registered & verified in Database & Excel!');
         renderModal();
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to save registration to Database & Excel.';
+        const msg = formatAuthError(err, 'Unable to save registration to Database & Excel.');
         registrationState.phase = 'error';
         registrationState.errorMessage = msg;
         registrationState.isDuplicateEmail = /already exists/i.test(msg);
@@ -1945,7 +1956,7 @@
           showToast('Profile saved.');
           renderModal();
         } catch (err) {
-          feedbackBanner = { type: 'error', text: err instanceof Error ? err.message : 'Unable to save profile.' };
+          feedbackBanner = { type: 'error', text: formatAuthError(err, 'Unable to save profile.') };
           renderModal();
         }
       };
@@ -1987,7 +1998,7 @@
           showToast('Password updated.');
           renderModal();
         } catch (err) {
-          feedbackBanner = { type: 'error', text: err instanceof Error ? err.message : 'Could not update password.' };
+          feedbackBanner = { type: 'error', text: formatAuthError(err, 'Could not update password.') };
           renderModal();
         }
       };
@@ -2012,7 +2023,7 @@
           feedbackBanner = { type: 'info', text: 'Pending request cancelled.' };
           renderModal();
         } catch (err) {
-          feedbackBanner = { type: 'error', text: err instanceof Error ? err.message : 'Failed to cancel.' };
+          feedbackBanner = { type: 'error', text: formatAuthError(err, 'Failed to cancel.') };
           renderModal();
         }
       };
