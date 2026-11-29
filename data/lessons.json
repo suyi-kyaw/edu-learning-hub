@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-29T13:00:11.144Z",
+  "updatedAt": "2026-11-29T13:03:06.716Z",
   "sheets": {
     "Lessons": [
       {
@@ -188,6 +188,30 @@
       },
       {
         "lessonId": "hsk2-01",
+        "order": 11,
+        "type": "shared-image-match",
+        "groupId": "part-2",
+        "groupTitle": "Choose the matching option (A–E) from the choices above for each question.",
+        "pinyin": "Wõ gěi nĩ jièshào jí gè xĩn péngyou.",
+        "question": "我给你介绍几个新朋友。",
+        "videoUrl": "",
+        "audioUrl": "",
+        "audioText": "",
+        "optionA": "",
+        "optionB": "",
+        "optionC": "",
+        "optionD": "",
+        "optionE": "",
+        "optionAImage": "assets/images/ex-05-a-mx1uhzvo-vcn5.png",
+        "optionBImage": "assets/images/ex-05-b-mx1ui51o-sbve.png",
+        "optionCImage": "assets/images/ex-05-c-mx1uicra-2url.png",
+        "optionDImage": "assets/images/ex-05-d-mx1uihe2-hxoi.png",
+        "optionEImage": "",
+        "answer": "C",
+        "explanation": "我给你介绍几个新朋友。Let me introduce you to a few new friends."
+      },
+      {
+        "lessonId": "hsk2-01",
         "order": 12,
         "type": "listening-shared-image",
         "groupId": "listen-img-1",
@@ -209,6 +233,30 @@
         "optionEImage": "",
         "answer": "A",
         "explanation": "骑自行车 (qí zìxíngchē) means riding bicycles, which matches Picture A."
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 12,
+        "type": "shared-image-match",
+        "groupId": "part-2",
+        "groupTitle": "Choose the matching option (A–E) from the choices above for each question.",
+        "pinyin": "Tiänzhöng, qĩng nĩ shuõ yíxià zhège zì de yisi.",
+        "question": "天中,请你说一下这个字的意思。",
+        "videoUrl": "",
+        "audioUrl": "",
+        "audioText": "",
+        "optionA": "",
+        "optionB": "",
+        "optionC": "",
+        "optionD": "",
+        "optionE": "",
+        "optionAImage": "assets/images/ex-05-a-mx1uhzvo-vcn5.png",
+        "optionBImage": "assets/images/ex-05-b-mx1ui51o-sbve.png",
+        "optionCImage": "assets/images/ex-05-c-mx1uicra-2url.png",
+        "optionDImage": "assets/images/ex-05-d-mx1uihe2-hxoi.png",
+        "optionEImage": "",
+        "answer": "A",
+        "explanation": "天中,请你说一下这个字的意思。Tianzhong, could you please explain the meaning of this character?"
       },
       {
         "lessonId": "hsk2-01",
