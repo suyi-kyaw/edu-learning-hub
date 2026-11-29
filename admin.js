@@ -3843,13 +3843,23 @@
         </div>
       `);
 
+      const isListeningExType = (t) => {
+        const v = String(t || '').trim().toLowerCase();
+        return v === 'listening' || v === 'listening-shared-image';
+      };
+
+      const isSharedBankExType = (t) => {
+        const v = String(t || '').trim().toLowerCase();
+        return v === 'shared-image-match' || v === 'shared-text-match' || v === 'listening-shared-image';
+      };
+
       const renderEditorBody = () => {
         const activeLessonId = state.editingExercisesLessonId;
         const lessonExercises = (state.editingExercisesList || []).filter(
           (e) => !activeLessonId || isSameId(e.lessonId, activeLessonId)
         );
-        const readingExercises = lessonExercises.filter(e => String(e.type || '').trim().toLowerCase() !== 'listening');
-        const listeningExercises = lessonExercises.filter(e => String(e.type || '').trim().toLowerCase() === 'listening');
+        const readingExercises = lessonExercises.filter((e) => !isListeningExType(e.type));
+        const listeningExercises = lessonExercises.filter((e) => isListeningExType(e.type));
         const filtered = activeExEditorTab === 'listening' ? listeningExercises : readingExercises;
 
         const container = document.getElementById('exEditorContent');
@@ -3932,7 +3942,8 @@
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
               ${
                 activeExEditorTab === 'listening'
-                  ? `<button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="exAddListeningBtn">+ Add Listening Exercise</button>`
+                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddListeningSharedBtn">+ Listening: Top Images (A–E)</button>
+                     <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="exAddListeningBtn">+ Listening: Text Options (A–E)</button>`
                   : `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddImgBtn">+ Image Choice</button>
                      <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddSharedBtn">+ Shared Top Bank</button>
                      <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddFillBtn">+ Write Character (Pinyin)</button>
@@ -3948,23 +3959,25 @@
                     .map((ex, idx) => {
                       const globalIndex = state.editingExercisesList.indexOf(ex);
                       const qType = String(ex.type || 'multiple-choice').trim().toLowerCase();
-                      const isListening = qType === 'listening';
+                      const isListeningText = qType === 'listening';
+                      const isListeningSharedImg = qType === 'listening-shared-image';
+                      const isListening = isListeningText || isListeningSharedImg;
                       const isImageChoice = qType === 'image-choice';
-                      const isSharedImage = qType === 'shared-image-match';
+                      const isSharedImage = qType === 'shared-image-match' || isListeningSharedImg;
                       const isSharedText = qType === 'shared-text-match';
                       const isSharedBank = isSharedImage || isSharedText;
                       const isFillBlank = qType === 'fill-blank' || qType === 'pinyin-write' || qType === 'write-hanzi';
+                      const hasAnyOptionImg = Boolean(
+                        ex.optionAImage ||
+                          ex.optionBImage ||
+                          ex.optionCImage ||
+                          ex.optionDImage ||
+                          ex.optionEImage
+                      );
                       const showImageControls =
-                        isListening ||
                         isImageChoice ||
                         isSharedImage ||
-                        Boolean(
-                          ex.optionAImage ||
-                            ex.optionBImage ||
-                            ex.optionCImage ||
-                            ex.optionDImage ||
-                            ex.optionEImage
-                        );
+                        (!isListeningText && hasAnyOptionImg);
                       const videoVal = String(ex.videoUrl || ex.video_url || ex.video || '').trim();
                       const audioVal = String(ex.audioUrl || '').trim();
                       const audioTextVal = String(
@@ -3978,6 +3991,29 @@
                       const ansVal = String(ex.answer || '').trim();
                       const ansUpper = ansVal.toUpperCase();
 
+                      const optionsGridBlockHTML = isFillBlank
+                        ? ''
+                        : `
+                          <div style="display:flex; flex-direction:column; gap:6px;">
+                            <div style="font-size:0.75rem; font-weight:700; color:${isListeningSharedImg ? '#1e40af' : '#475569'};">
+                              ${
+                                isListeningSharedImg
+                                  ? 'Top Image Options (Upload up to 5 images: A, B, C, D, E — blank slots are hidden)'
+                                  : isListeningText
+                                  ? 'Answer Options Below (Fill in up to 5 text choices: A, B, C, D, E — leave unused options blank)'
+                                  : 'Answer Options (A–E)'
+                              }
+                            </div>
+                            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                              ${renderOptionCardHTML(ex, globalIndex, 'A', showImageControls)}
+                              ${renderOptionCardHTML(ex, globalIndex, 'B', showImageControls)}
+                              ${renderOptionCardHTML(ex, globalIndex, 'C', showImageControls)}
+                              ${renderOptionCardHTML(ex, globalIndex, 'D', showImageControls)}
+                              ${renderOptionCardHTML(ex, globalIndex, 'E', showImageControls)}
+                            </div>
+                          </div>
+                        `;
+
                       return `
                         <div style="background:#f8fafc; border:1px solid ${isListening ? '#fdba74' : '#cbd5e1'}; border-radius:12px; padding:12px; display:flex; flex-direction:column; gap:10px;">
                           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; border-bottom:1px solid #e2e8f0; padding-bottom:8px;">
@@ -3990,13 +4026,14 @@
                               <input type="text" class="admin-input" style="width:140px;" placeholder="Lesson ID" data-ex-field="${globalIndex}:lessonId" value="${escapeHTML(
                         ex.lessonId || activeLessonId || ''
                       )}" />
-                              <select class="admin-select" style="width:280px;" data-ex-type="${globalIndex}">
-                                <option value="multiple-choice" ${qType === 'multiple-choice' ? 'selected' : ''}>Multiple Choice (Text)</option>
-                                <option value="listening" ${isListening ? 'selected' : ''}>Listening Practice (Audio Sentence + Text/Image Choices)</option>
-                                <option value="image-choice" ${qType === 'image-choice' ? 'selected' : ''}>Image Choice (Per Question)</option>
-                                <option value="shared-image-match" ${qType === 'shared-image-match' ? 'selected' : ''}>Shared Top Bank (Images or Text)</option>
-                                <option value="shared-text-match" ${qType === 'shared-text-match' ? 'selected' : ''}>Shared Top Text Bank (Words / Sentences)</option>
-                                <option value="fill-blank" ${isFillBlank ? 'selected' : ''}>Write Chinese / Fill Blank (Pinyin)</option>
+                              <select class="admin-select" style="width:310px;" data-ex-type="${globalIndex}">
+                                <option value="multiple-choice" ${qType === 'multiple-choice' ? 'selected' : ''}>Reading: Multiple Choice (Text)</option>
+                                <option value="listening-shared-image" ${isListeningSharedImg ? 'selected' : ''}>Listening: Top Uploaded Images (A–E) + Listening Questions Below</option>
+                                <option value="listening" ${isListeningText ? 'selected' : ''}>Listening: Question + Audio Line + Text Options (A–E)</option>
+                                <option value="image-choice" ${qType === 'image-choice' ? 'selected' : ''}>Reading: Image Choice (Per Question)</option>
+                                <option value="shared-image-match" ${qType === 'shared-image-match' ? 'selected' : ''}>Reading: Shared Top Bank (Images or Text)</option>
+                                <option value="shared-text-match" ${qType === 'shared-text-match' ? 'selected' : ''}>Reading: Shared Top Text Bank (Words / Sentences)</option>
+                                <option value="fill-blank" ${isFillBlank ? 'selected' : ''}>Reading: Write Chinese / Fill Blank (Pinyin)</option>
                               </select>
                             </div>
                             <div style="display:flex; gap:6px; align-items:center;">
@@ -4017,37 +4054,55 @@
                               <div style="display:grid; grid-template-columns:160px 1fr; gap:8px; align-items:center;">
                                 <div>
                                   <label style="display:block; font-size:0.74rem; font-weight:700; color:#1e40af; margin-bottom:2px;">Group ID *</label>
-                                  <input type="text" class="admin-input" placeholder="e.g. part-2" data-ex-field="${globalIndex}:groupId" value="${escapeHTML(
-                                    ex.groupId || 'part-2'
+                                  <input type="text" class="admin-input" placeholder="${isListeningSharedImg ? 'e.g. listen-part-1' : 'e.g. part-2'}" data-ex-field="${globalIndex}:groupId" value="${escapeHTML(
+                                    ex.groupId || (isListeningSharedImg ? 'listen-part-1' : 'part-2')
                                   )}" />
                                 </div>
                                 <div>
                                   <label style="display:block; font-size:0.74rem; font-weight:700; color:#1e40af; margin-bottom:2px;">Top Section Instruction (shared above A–E choices)</label>
-                                  <input type="text" class="admin-input" placeholder="e.g. Questions 14–17: Choose the correct word or sentence for each question." data-ex-field="${globalIndex}:groupTitle" value="${escapeHTML(
+                                  <input type="text" class="admin-input" placeholder="${
+                                    isListeningSharedImg
+                                      ? 'e.g. Listen to each dialogue and choose the matching picture (A–E).'
+                                      : 'e.g. Questions 14–17: Choose the correct word or sentence for each question.'
+                                  }" data-ex-field="${globalIndex}:groupTitle" value="${escapeHTML(
                                     ex.groupTitle || ''
                                   )}" />
                                 </div>
                               </div>
                               <div style="font-size:0.74rem; color:#1e40af;">
-                                Tip: Leave Option Image fields empty to display a text-only shared Word Bank or Sentence Matching bank at the top (supports A–E).
+                                ${
+                                  isListeningSharedImg
+                                    ? 'Upload up to 5 pictures (A–E) below. Click "+ Question in Group" to add more listening questions underneath sharing the exact same top pictures.'
+                                    : 'Tip: Leave Option Image fields empty to display a text-only shared Word Bank or Sentence Matching bank at the top (supports A–E).'
+                                }
                               </div>
                             </div>
                           `
                               : ''
                           }
 
+                          ${isListeningSharedImg ? optionsGridBlockHTML : ''}
+
                           ${
                             isListening
                               ? `
                             <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:8px;">
                               <div>
-                                <label style="display:block; font-size:0.76rem; font-weight:700; color:#9a3412; margin-bottom:3px;">Question Prompt (shown to learner) *</label>
-                                <input type="text" class="admin-input" placeholder="e.g. Listen to the sentence and choose the matching picture / answer." data-ex-field="${globalIndex}:question" value="${escapeHTML(
+                                <label style="display:block; font-size:0.76rem; font-weight:700; color:#9a3412; margin-bottom:3px;">${
+                                  isListeningSharedImg
+                                    ? 'Question Label / Prompt (optional — leave blank for audio-only listening row)'
+                                    : 'Question Prompt (shown at top above listening line) *'
+                                }</label>
+                                <input type="text" class="admin-input" placeholder="${
+                                  isListeningSharedImg
+                                    ? 'e.g. Leave blank or enter a short prompt like Dialogue 1'
+                                    : 'e.g. 女的要写什么？ What should the woman write?'
+                                }" data-ex-field="${globalIndex}:question" value="${escapeHTML(
                                   ex.question || ''
                                 )}" />
                               </div>
                               <div>
-                                <label style="display:block; font-size:0.76rem; font-weight:700; color:#9a3412; margin-bottom:3px;">Sentence for Audio Playback (Listening Practice) *</label>
+                                <label style="display:block; font-size:0.76rem; font-weight:700; color:#9a3412; margin-bottom:3px;">Line for Listening (Audio Sentence / Dialogue) *</label>
                                 <div style="display:flex; gap:6px; align-items:center;">
                                   <input type="text" class="admin-input" placeholder="e.g. 她请我们吃了北京烤鸭。(spoken aloud as listening audio)" data-ex-field="${globalIndex}:audioText" value="${escapeHTML(
                                     audioTextVal
@@ -4055,7 +4110,7 @@
                                   <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-speak="${globalIndex}" title="Preview Chinese audio playback" style="white-space:nowrap;">▶ Test Play</button>
                                 </div>
                                 <div style="font-size:0.73rem; color:#9a3412; margin-top:3px;">
-                                  This sentence is played when the learner clicks Listen (transcript stays hidden until after answering). Optionally attach a recorded audio file below.
+                                  Played when the learner clicks Listen (transcript stays hidden until toggled). Optionally attach a recorded audio file below.
                                 </div>
                               </div>
                               <div>
@@ -4074,9 +4129,6 @@
                                     ? `<audio src="${escapeHTML(assetUrl(audioVal))}" controls preload="none" style="height:28px; width:100%; margin-top:4px;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></audio>`
                                     : ''
                                 }
-                              </div>
-                              <div style="font-size:0.74rem; color:#475569;">
-                                Multiple Choice Options (A–E) below support <strong>Text choices</strong>, <strong>Image choices</strong>, or both together.
                               </div>
                             </div>
                           `
@@ -4171,19 +4223,7 @@
                               : ''
                           }
 
-                          ${
-                            isFillBlank
-                              ? ''
-                              : `
-                            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                              ${renderOptionCardHTML(ex, globalIndex, 'A', showImageControls)}
-                              ${renderOptionCardHTML(ex, globalIndex, 'B', showImageControls)}
-                              ${renderOptionCardHTML(ex, globalIndex, 'C', showImageControls)}
-                              ${renderOptionCardHTML(ex, globalIndex, 'D', showImageControls)}
-                              ${renderOptionCardHTML(ex, globalIndex, 'E', showImageControls)}
-                            </div>
-                          `
-                          }
+                          ${isListeningSharedImg ? '' : optionsGridBlockHTML}
 
                           <div style="display:grid; grid-template-columns:280px 1fr; gap:8px; align-items:start;">
                             <div>
@@ -4241,22 +4281,27 @@
         const pushNewExercise = (typePreset, extra = {}) => {
           const targetLesson = state.editingExercisesLessonId || (lessonsList[0] ? lessonsList[0].id : 'lesson-01');
           const lessonCount = state.editingExercisesList.filter((x) => isSameId(x.lessonId, targetLesson)).length;
-          const isSharedPreset = typePreset === 'shared-image-match' || typePreset === 'shared-text-match';
-          const isListeningPreset = typePreset === 'listening';
+          const isSharedPreset = isSharedBankExType(typePreset);
+          const isListeningSharedPreset = typePreset === 'listening-shared-image';
+          const isListeningPreset = isListeningExType(typePreset);
           state.editingExercisesList.push({
             lessonId: targetLesson,
             order: lessonCount + 1,
             type: typePreset,
-            groupId: isSharedPreset ? 'part-2' : '',
-            groupTitle: isSharedPreset
+            groupId: isListeningSharedPreset ? 'listen-part-1' : isSharedPreset ? 'part-2' : '',
+            groupTitle: isListeningSharedPreset
+              ? 'Listen to each dialogue and choose the matching picture (A–E).'
+              : isSharedPreset
               ? 'Choose the matching option (A–E) from the choices above for each question.'
               : '',
             pinyin: '',
             question:
               typePreset === 'fill-blank'
                 ? '他 ( ) 时候 不 吃 晚饭。'
+                : isListeningSharedPreset
+                ? ''
                 : isListeningPreset
-                ? 'Listen to the audio and choose the correct answer.'
+                ? 'Listen to the dialogue and choose the correct answer.'
                 : '',
             videoUrl: '',
             audioUrl: '',
@@ -4284,6 +4329,9 @@
             renderEditorBody();
           };
         });
+
+        const addListeningSharedBtn = document.getElementById('exAddListeningSharedBtn');
+        if (addListeningSharedBtn) addListeningSharedBtn.onclick = () => pushNewExercise('listening-shared-image');
 
         const addListeningBtn = document.getElementById('exAddListeningBtn');
         if (addListeningBtn) addListeningBtn.onclick = () => pushNewExercise('listening');
@@ -4353,11 +4401,9 @@
             const gIdx = Number(sel.getAttribute('data-ex-type'));
             if (state.editingExercisesList[gIdx]) {
               state.editingExercisesList[gIdx].type = sel.value;
-              if (
-                (sel.value === 'shared-image-match' || sel.value === 'shared-text-match') &&
-                !state.editingExercisesList[gIdx].groupId
-              ) {
-                state.editingExercisesList[gIdx].groupId = 'part-2';
+              if (isSharedBankExType(sel.value) && !state.editingExercisesList[gIdx].groupId) {
+                state.editingExercisesList[gIdx].groupId =
+                  sel.value === 'listening-shared-image' ? 'listen-part-1' : 'part-2';
               }
               renderEditorBody();
             }
@@ -4409,21 +4455,20 @@
               setExProgress(false);
               if (state.editingExercisesList[gIdx]) {
                 state.editingExercisesList[gIdx][fieldKey] = result.url;
-                // If uploading an image for a shared-image-match group, also propagate empty slots to matching groupId siblings
+                // If uploading an image for a shared-bank group (reading or listening), propagate to matching groupId siblings
                 if (
-                  (state.editingExercisesList[gIdx].type === 'shared-image-match' ||
-                    state.editingExercisesList[gIdx].type === 'shared-text-match') &&
+                  isSharedBankExType(state.editingExercisesList[gIdx].type) &&
                   state.editingExercisesList[gIdx].groupId &&
                   fieldKey.endsWith('Image')
                 ) {
                   const gId = String(state.editingExercisesList[gIdx].groupId).trim().toLowerCase();
                   const lId = String(state.editingExercisesList[gIdx].lessonId || '').trim().toLowerCase();
-                  state.editingExercisesList.forEach((row) => {
+                  state.editingExercisesList.forEach((row, rIdx) => {
                     if (
-                      (row.type === 'shared-image-match' || row.type === 'shared-text-match') &&
+                      rIdx !== gIdx &&
+                      isSharedBankExType(row.type) &&
                       String(row.lessonId || '').trim().toLowerCase() === lId &&
-                      String(row.groupId || '').trim().toLowerCase() === gId &&
-                      !row[fieldKey]
+                      String(row.groupId || '').trim().toLowerCase() === gId
                     ) {
                       row[fieldKey] = result.url;
                     }
@@ -4475,18 +4520,18 @@
             const nextVal = inp.value;
             row[fieldKey] = nextVal;
 
-            // Keep shared-bank Option A–E text/image fields synchronized across sibling rows in the same group
+            // Keep shared-bank Option A–E text/image/title fields synchronized across sibling rows in the same group
             if (
-              (row.type === 'shared-image-match' || row.type === 'shared-text-match') &&
+              isSharedBankExType(row.type) &&
               row.groupId &&
-              /^option[A-E](Image)?$/.test(fieldKey)
+              (/^option[A-E](Image)?$/.test(fieldKey) || fieldKey === 'groupTitle')
             ) {
               const gId = String(row.groupId).trim().toLowerCase();
               const lId = String(row.lessonId || '').trim().toLowerCase();
               state.editingExercisesList.forEach((sib, sIdx) => {
                 if (
                   sIdx !== gIdx &&
-                  (sib.type === 'shared-image-match' || sib.type === 'shared-text-match') &&
+                  isSharedBankExType(sib.type) &&
                   String(sib.lessonId || '').trim().toLowerCase() === lId &&
                   String(sib.groupId || '').trim().toLowerCase() === gId &&
                   (!sib[fieldKey] || String(sib[fieldKey]) === prevVal)
@@ -5802,7 +5847,10 @@
                         const cName = getLessonCourse(l);
                         const lessonEx = exercises.filter((x) => isSameId(x.lessonId, l.id));
                         const exCount = lessonEx.length;
-                        const listeningCount = lessonEx.filter((x) => String(x.type || '').trim().toLowerCase() === 'listening').length;
+                        const listeningCount = lessonEx.filter((x) => {
+                          const t = String(x.type || '').trim().toLowerCase();
+                          return t === 'listening' || t === 'listening-shared-image';
+                        }).length;
                         const readingCount = exCount - listeningCount;
                         const pricing = window.LinguaAuth
                           ? window.LinguaAuth.getLessonPricing({ ...l, course: cName, exerciseCount: exCount })

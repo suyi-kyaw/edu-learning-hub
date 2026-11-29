@@ -7,7 +7,7 @@
     "Games",
     "Pronunciation"
   ],
-  "updatedAt": "2026-11-29T11:09:42.880Z",
+  "updatedAt": "2026-11-29T11:36:33.048Z",
   "sheets": {
     "Lessons": [
       {
@@ -339,11 +339,11 @@
       {
         "lessonId": "hsk2-01",
         "order": 10,
-        "type": "listening",
-        "groupId": "",
-        "groupTitle": "",
+        "type": "listening-shared-image",
+        "groupId": "listen-part-1",
+        "groupTitle": "Listen to each sentence and choose the matching picture (A–D).",
         "pinyin": "",
-        "question": "Listen to the Chinese sentence and choose the matching picture.",
+        "question": "",
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "她请我们吃了北京烤鸭。",
@@ -359,6 +359,30 @@
         "optionEImage": "",
         "answer": "A",
         "explanation": "她请我们吃了北京烤鸭 (Tā qǐng wǒmen chī le Běijīng kǎoyā) means \"She treated us to Peking Duck\", which matches picture A."
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 11,
+        "type": "listening",
+        "groupId": "",
+        "groupTitle": "",
+        "pinyin": "",
+        "question": "他们昨天晚上吃了什么？ (What did they eat last night?)",
+        "videoUrl": "",
+        "audioUrl": "",
+        "audioText": "昨天晚上，她请我们去饭店吃了北京烤鸭。",
+        "optionA": "北京烤鸭 (Peking Duck)",
+        "optionB": "牛肉面 (Beef Noodles)",
+        "optionC": "冰茶 (Iced Tea)",
+        "optionD": "水果 (Fruit)",
+        "optionE": "",
+        "optionAImage": "",
+        "optionBImage": "",
+        "optionCImage": "",
+        "optionDImage": "",
+        "optionEImage": "",
+        "answer": "A",
+        "explanation": "昨天晚上，她请我们去饭店吃了北京烤鸭 means \"Last night, she treated us to Peking Duck at a restaurant.\""
       }
     ],
     "Games": [

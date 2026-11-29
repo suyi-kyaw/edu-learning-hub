@@ -1612,10 +1612,15 @@
       .sort((a, b) => (a.order - b.order) || (a._idx - b._idx));
   }
 
+  function isListeningExerciseType(typeVal) {
+    const t = String(typeVal || '').trim().toLowerCase();
+    return t === 'listening' || t === 'listening-shared-image';
+  }
+
   // --- SECTION 2 & 3: LISTENING & READING PRACTICE ---
   function renderListeningSection(lesson) {
     const lessonEx = allExercises.filter(ex => isSameLessonId(ex.lessonId || ex.lesson_id, lesson.id));
-    const listeningEx = lessonEx.filter(ex => String(ex.type || '').trim().toLowerCase() === 'listening');
+    const listeningEx = lessonEx.filter(ex => isListeningExerciseType(ex.type));
 
     renderQuizSectionIntoPanel({
       panelId: 'panel-listening',
@@ -1632,7 +1637,7 @@
 
   function renderReadingSection(lesson) {
     const lessonEx = allExercises.filter(ex => isSameLessonId(ex.lessonId || ex.lesson_id, lesson.id));
-    const readingEx = lessonEx.filter(ex => String(ex.type || '').trim().toLowerCase() !== 'listening');
+    const readingEx = lessonEx.filter(ex => !isListeningExerciseType(ex.type));
 
     renderQuizSectionIntoPanel({
       panelId: 'panel-reading',
@@ -1688,7 +1693,7 @@
     const buildExerciseAudioHTML = (ex, qNum = '') => {
       const audioSrc = ex.audioUrl ? backendAssetUrl(ex.audioUrl) : '';
       const audioSentence = String(ex.audioText || '').trim();
-      const isListening = ex.type === 'listening';
+      const isListening = isListeningExerciseType(ex.type);
       const fallbackChinese = /[\u4e00-\u9fa5]/.test(ex.question || '') ? ex.question : '';
       const spokenSentence = audioSentence || fallbackChinese;
       const domId = `${sectionKey}-${qNum}`;
@@ -1782,18 +1787,22 @@
         .filter((slot) => slot.text || slot.image);
     };
 
-    // Build render blocks, grouping shared-image-match / shared-text-match rows sharing the same groupId
+    // Build render blocks, grouping shared-image-match / shared-text-match / listening-shared-image rows sharing the same groupId
     const renderBlocks = [];
     const seenSharedGroups = new Map();
     exercisesList.forEach((ex, idx) => {
       const qNum = idx + 1;
-      const isSharedMatch = ex.type === 'shared-image-match' || ex.type === 'shared-text-match';
+      const isSharedMatch =
+        ex.type === 'shared-image-match' ||
+        ex.type === 'shared-text-match' ||
+        ex.type === 'listening-shared-image';
       if (isSharedMatch) {
-        const gKey = (ex.groupId || 'default-group').toLowerCase();
+        const gKey = (ex.groupId || (ex.type === 'listening-shared-image' ? 'listen-part-1' : 'default-group')).toLowerCase();
         if (!seenSharedGroups.has(gKey)) {
           const groupObj = {
             kind: 'shared-match',
-            groupId: ex.groupId || 'Part II',
+            isListeningShared: ex.type === 'listening-shared-image',
+            groupId: ex.groupId || (ex.type === 'listening-shared-image' ? 'Listening Part' : 'Part II'),
             groupTitle: ex.groupTitle || '',
             sharedSlots: [],
             items: []
@@ -1887,12 +1896,16 @@
               const qNumbersLabel = block.items.length > 1
                 ? `Questions ${block.items[0].qNum}–${block.items[block.items.length - 1].qNum}`
                 : `Question ${block.items[0].qNum}`;
-              const bankTypeBadge = hasSharedImages
+              const bankTypeBadge = block.isListeningShared
+                ? 'Listening • Picture Matching'
+                : hasSharedImages
                 ? 'Picture Matching'
                 : isWordBank
                 ? 'Word Bank Matching'
                 : 'Sentence Matching';
-              const defaultGroupInstruction = hasSharedImages
+              const defaultGroupInstruction = block.isListeningShared
+                ? 'Listen to each dialogue and choose the matching picture from above.'
+                : hasSharedImages
                 ? 'Look at the pictures below and choose the matching choice for each question.'
                 : 'Read the choices at the top and choose the matching letter for each question below.';
 
@@ -1947,6 +1960,7 @@
                   <div class="quiz-shared-questions-list">
                     ${block.items.map(({ ex, qNum }) => {
                       const domId = `${sectionKey}-${qNum}`;
+                      const hasAudioControls = Boolean(ex.audioUrl || ex.audioText);
                       return `
                       <div class="quiz-shared-question-row" id="quizCard-${domId}" data-audio-text="${escapeHTML(ex.audioText || '')}">
                         <div class="quiz-shared-row-main">
@@ -1957,6 +1971,8 @@
                               ${
                                 ex.question
                                   ? `<div class="quiz-shared-prompt-line">${formatBlankQuestionHTML(ex.question)}</div>`
+                                  : hasAudioControls
+                                  ? ''
                                   : `<div class="quiz-shared-prompt-line muted">Choose ${slots.map((s) => s.letter).join(', ')} for Question ${qNum}</div>`
                               }
                               ${buildExerciseVideoHTML(ex)}
@@ -1996,7 +2012,7 @@
             const domId = `${sectionKey}-${qNum}`;
             const slots = getExerciseSlots(ex);
             const hasOptionImages = slots.some((s) => Boolean(s.image));
-            const isListening = ex.type === 'listening';
+            const isListening = isListeningExerciseType(ex.type);
             const isFillBlank =
               ex.type === 'fill-blank' ||
               ex.type === 'pinyin-write' ||

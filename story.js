@@ -1565,11 +1565,11 @@ function renderExercises(
       .filter((slot) => slot.text !== "" || slot.image !== "");
   };
 
-  // Pre-collect shared option banks for shared-image-match / shared-text-match groups
+  // Pre-collect shared option banks for shared-image-match / shared-text-match / listening-shared-image groups
   const sharedGroupSlots = new Map();
   exerciseRows.forEach((row) => {
     const t = normalizeAnswer(getValue(row, "type", "Type"));
-    if (t === "shared-image-match" || t === "shared-text-match") {
+    if (t === "shared-image-match" || t === "shared-text-match" || t === "listening-shared-image") {
       const gKey = (String(getValue(row, "groupId", "group_id", "GroupId") || "default-group").trim()).toLowerCase();
       const slots = extractOptionSlots(row);
       const existing = sharedGroupSlots.get(gKey) || [];
@@ -1605,8 +1605,11 @@ function renderExercises(
         type === "pinyin-write" ||
         type === "write-hanzi";
 
-      const isListening = type === "listening";
-      const isSharedMatch = type === "shared-image-match" || type === "shared-text-match";
+      const isListening = type === "listening" || type === "listening-shared-image";
+      const isSharedMatch =
+        type === "shared-image-match" ||
+        type === "shared-text-match" ||
+        type === "listening-shared-image";
       const groupId = String(getValue(row, "groupId", "group_id", "GroupId") || "").trim();
       const groupTitle = String(getValue(row, "groupTitle", "group_title", "GroupTitle") || "").trim();
       const pinyin = String(getValue(row, "pinyin", "Pinyin", "pinyinHint", "pinyin_hint") || "").trim();
