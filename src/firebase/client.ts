@@ -4094,6 +4094,8 @@ async function saveSiteConfig(
 
     let remoteSavedConfig: SiteConfig | null = null;
     let remoteGithubSync: any = null;
+    let remoteHealedMediaCount = 0;
+    let remoteUnsyncedMedia: any[] = [];
     try {
       const apiRes = await backendApiFetch(
         apiPath,
@@ -4106,6 +4108,8 @@ async function saveSiteConfig(
       if (apiRes.ok && apiRes.data && apiRes.data.success !== false) {
         remoteSavedConfig = normalizeSiteConfig(apiRes.data.config || merged);
         remoteGithubSync = apiRes.data.githubSync || null;
+        remoteHealedMediaCount = Number(apiRes.data.healedMediaCount || 0);
+        remoteUnsyncedMedia = Array.isArray(apiRes.data.unsyncedMedia) ? apiRes.data.unsyncedMedia : [];
       } else {
         const serverErr =
           (apiRes.data && (apiRes.data.error || apiRes.data.message)) ||
@@ -4136,6 +4140,12 @@ async function saveSiteConfig(
         if (!remoteSavedConfig && localRes.ok && localData && localData.success !== false) {
           remoteSavedConfig = normalizeSiteConfig(localData.config || merged);
           if (!remoteGithubSync && localData.githubSync) remoteGithubSync = localData.githubSync;
+          if (!remoteHealedMediaCount && localData.healedMediaCount) {
+            remoteHealedMediaCount = Number(localData.healedMediaCount || 0);
+          }
+          if (!remoteUnsyncedMedia.length && Array.isArray(localData.unsyncedMedia)) {
+            remoteUnsyncedMedia = localData.unsyncedMedia;
+          }
         }
       } catch (_) {}
     }
@@ -4155,7 +4165,11 @@ async function saveSiteConfig(
       }
       emitSiteConfigChange(true);
       emitState();
-      return Object.assign({}, state.siteConfig, { _githubSync: remoteGithubSync });
+      return Object.assign({}, state.siteConfig, {
+        _githubSync: remoteGithubSync,
+        _healedMediaCount: remoteHealedMediaCount,
+        _unsyncedMedia: remoteUnsyncedMedia
+      });
     }
 
     if (firestoreSynced) {

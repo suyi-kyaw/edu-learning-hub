@@ -1301,7 +1301,8 @@ async function commitBase64ToGitHub(
     'X-GitHub-Api-Version': '2022-11-28'
   };
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const retryDelays = [300, 700, 1300];
+  for (let attempt = 0; attempt < 4; attempt++) {
     try {
       let existingSha = '';
       const getRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(cfg.branch)}`, {
@@ -1345,8 +1346,10 @@ async function commitBase64ToGitHub(
         };
       }
 
-      if (putRes.status === 409 && attempt === 0) {
-        await new Promise((r) => setTimeout(r, 250));
+      const isTransientStatus = putRes.status === 409 || putRes.status === 502 || putRes.status === 503 || putRes.status === 504;
+      if (isTransientStatus && attempt < retryDelays.length) {
+        const jitter = Math.floor(Math.random() * 180);
+        await new Promise((r) => setTimeout(r, retryDelays[attempt] + jitter));
         continue;
       }
 
@@ -1358,8 +1361,9 @@ async function commitBase64ToGitHub(
         error: String(errData?.message || `GitHub API returned HTTP ${putRes.status}`)
       };
     } catch (err: any) {
-      if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 250));
+      if (attempt < retryDelays.length) {
+        const jitter = Math.floor(Math.random() * 180);
+        await new Promise((r) => setTimeout(r, retryDelays[attempt] + jitter));
         continue;
       }
       return { ok: false, repoPath, error: err?.message || 'GitHub network error.' };
@@ -1920,10 +1924,8 @@ async function handleWorkerChunkUploadComplete(request: Request, env: Env): Prom
       .run()
   );
 
-  // Non-fatal background refresh of MediaIndex & users.xlsx (includes MediaIndex sheet)
-  syncMediaIndexToGitHub(env).catch(() => {});
-  rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
-
+  // Avoid un-awaited background GitHub commits on individual file uploads so rapid
+  // multi-image Story uploads never collide with HTTP 409 branch SHA conflicts.
   const primaryUrl = ghRes.ok ? githubPath : cloudflareUrl;
   return json({
     success: true,
@@ -2060,10 +2062,8 @@ async function handleWorkerMediaUpload(request: Request, env: Env): Promise<Resp
       .run()
   );
 
-  // Update MediaIndex JSON & users.xlsx MediaIndex sheet (non-fatal)
-  syncMediaIndexToGitHub(env).catch(() => {});
-  rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
-
+  // Avoid un-awaited background GitHub commits on individual file uploads so rapid
+  // multi-image uploads never collide with HTTP 409 branch SHA conflicts.
   const primaryUrl = ghRes.ok ? githubPath : cloudflareUrl;
   return json({
     success: true,
@@ -3341,11 +3341,16 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
   try {
     const body = (await request.json()) as any;
     const domain = String(body?.domain || 'lessons').toLowerCase();
-    const sheets = body?.sheets;
+    const rawSheets = body?.sheets;
 
-    if (!sheets || typeof sheets !== 'object') {
+    if (!rawSheets || typeof rawSheets !== 'object') {
       return fail('Invalid sheets payload');
     }
+
+    // Auto-heal any Cloudflare-only /api/media/... URLs into permanent GitHub assets/... paths
+    // BEFORE saving to D1 and rebuilding Excel/JSON so VPN & non-VPN devices always match.
+    const healed = await healMediaUrlsInPayload(env, rawSheets, { maxUploads: 3, maxInlineBytes: 8 * 1024 * 1024 });
+    const sheets = healed.payload;
 
     if (domain === 'lessons') {
       await syncLessonsSheetsToD1(env.DB, sheets);
@@ -3356,7 +3361,6 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
         updatedAt: new Date().toISOString(),
         githubSync: { ok: false, error: e?.message || 'Excel sync failed' }
       }));
-      rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
       const catRows = await allStrict<any>(env.DB, `SELECT * FROM lesson_catalog`);
       const lessonCatalog: Record<string, any> = {};
       for (const c of catRows) {
@@ -3370,6 +3374,8 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
         updatedAt: wbSync.updatedAt,
         excelSynced: true,
         githubSync: wbSync.githubSync,
+        healedMediaCount: healed.healedCount,
+        unsyncedMedia: healed.unsyncedMedia,
         counts: {
           lessons: sheets.Lessons?.length || 0,
           exercises: sheets.Exercises?.length || 0,
@@ -3400,6 +3406,8 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
         updatedAt: wbSync.updatedAt,
         excelSynced: true,
         githubSync: wbSync.githubSync,
+        healedMediaCount: healed.healedCount,
+        unsyncedMedia: healed.unsyncedMedia,
         counts: {
           lessons: sheets.Lessons?.length || 0,
           story: sheets.Story?.length || 0,
@@ -3430,6 +3438,8 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
         updatedAt: wbSync.updatedAt,
         excelSynced: true,
         githubSync: wbSync.githubSync,
+        healedMediaCount: healed.healedCount,
+        unsyncedMedia: healed.unsyncedMedia,
         counts: {
           videos: sheets.Videos?.length || 0
         },
@@ -3702,31 +3712,34 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
       nextCfg.updatedAt = nowIso;
       nextCfg.configId = 'homepage';
 
-      await env.DB.prepare(
-        `INSERT INTO site_config (id, config_json, updated_at) VALUES ('homepage', ?, ?)
-         ON CONFLICT(id) DO UPDATE SET config_json=excluded.config_json, updated_at=excluded.updated_at`
-      )
-        .bind(JSON.stringify(nextCfg), nowIso)
-        .run();
-
       return nextCfg;
     });
+
+    // Auto-heal any /api/media/... logo or hero banner URL into permanent GitHub assets/... path
+    const healedSite = await healMediaUrlsInPayload(env, merged, { maxUploads: 3, maxInlineBytes: 8 * 1024 * 1024 });
+    const finalCfg = healedSite.payload;
+
+    await env.DB.prepare(
+      `INSERT INTO site_config (id, config_json, updated_at) VALUES ('homepage', ?, ?)
+       ON CONFLICT(id) DO UPDATE SET config_json=excluded.config_json, updated_at=excluded.updated_at`
+    )
+      .bind(JSON.stringify(finalCfg), String(finalCfg.updatedAt || new Date().toISOString()))
+      .run();
 
     const ghConfigSync = await commitTextFileToGitHub(
       env,
       'data/site-config.json',
-      JSON.stringify(merged, null, 2),
+      JSON.stringify(finalCfg, null, 2),
       'Update site-config.json (branding/logos/settings)'
     ).catch((e: any) => ({ ok: false, error: e?.message || 'GitHub site-config sync failed' }));
 
-    // Also refresh users.xlsx (includes SiteConfig & MediaIndex sheets)
-    rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
-
     return json({
       success: true,
-      config: merged,
+      config: finalCfg,
       storage: ghConfigSync.ok ? 'github+cloudflare' : 'cloudflare-d1',
-      githubSync: ghConfigSync
+      githubSync: ghConfigSync,
+      healedMediaCount: healedSite.healedCount,
+      unsyncedMedia: healedSite.unsyncedMedia
     });
   } catch (err: any) {
     return fail(err?.message || 'Failed to save site configuration.', 500);
@@ -4730,6 +4743,222 @@ function buildMediaIdMatcher(mediaId: string): RegExp {
   );
 }
 
+function extractCloudflareMediaId(rawVal: unknown): string {
+  if (typeof rawVal !== 'string') return '';
+  const trimmed = rawVal.trim();
+  if (!trimmed || !trimmed.includes('/api/media/')) return '';
+  const m = trimmed.match(/(?:^|\/)api\/media\/([^/?#"'\\s]+)/i);
+  if (!m || !m[1]) return '';
+  try {
+    return decodeURIComponent(m[1]).trim();
+  } catch (_) {
+    return m[1].trim();
+  }
+}
+
+async function collectActiveCloudflareMediaIds(db: D1Database): Promise<Set<string>> {
+  const activeIds = new Set<string>();
+  for (const spec of MEDIA_URL_TABLE_COLUMNS) {
+    const selectCols = spec.columns.join(', ');
+    const whereClause = spec.columns.map((col) => `${col} LIKE ?`).join(' OR ');
+    const likeParams = spec.columns.map(() => '%/api/media/%');
+    try {
+      const rows = await all<Record<string, any>>(
+        db,
+        `SELECT ${selectCols} FROM ${spec.table} WHERE ${whereClause}`,
+        ...likeParams
+      );
+      for (const row of rows) {
+        for (const col of spec.columns) {
+          const id = extractCloudflareMediaId(row[col]);
+          if (id) activeIds.add(id);
+        }
+      }
+    } catch (_) {}
+  }
+
+  try {
+    const siteRows = await all<{ config_json: string }>(
+      db,
+      `SELECT config_json FROM site_config WHERE config_json LIKE ?`,
+      '%/api/media/%'
+    );
+    const re = /\/api\/media\/([^/?#"'\s\\]+)/gi;
+    for (const sRow of siteRows) {
+      const txt = String(sRow.config_json || '');
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(txt)) !== null) {
+        if (m[1]) {
+          try {
+            activeIds.add(decodeURIComponent(m[1]).trim());
+          } catch (_) {
+            activeIds.add(m[1].trim());
+          }
+        }
+      }
+    }
+  } catch (_) {}
+
+  return activeIds;
+}
+
+async function healMediaUrlsInPayload<T>(
+  env: Env,
+  payload: T,
+  opts?: { maxUploads?: number; maxInlineBytes?: number }
+): Promise<{
+  payload: T;
+  healedCount: number;
+  unsyncedMedia: Array<{ id: string; filename: string; error: string }>;
+}> {
+  const referencedIds = new Set<string>();
+  const collectIds = (node: any) => {
+    if (typeof node === 'string') {
+      const id = extractCloudflareMediaId(node);
+      if (id) referencedIds.add(id);
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) collectIds(item);
+      return;
+    }
+    if (node && typeof node === 'object') {
+      for (const key of Object.keys(node)) collectIds(node[key]);
+    }
+  };
+  collectIds(payload);
+
+  if (!referencedIds.size || !env.DB) {
+    return { payload, healedCount: 0, unsyncedMedia: [] };
+  }
+
+  const ghCfg = getGitHubConfig(env);
+  const maxUploads = Number(opts?.maxUploads) > 0 ? Number(opts?.maxUploads) : 3;
+  const maxInlineBytes = Number(opts?.maxInlineBytes) > 0 ? Number(opts?.maxInlineBytes) : 8 * 1024 * 1024;
+  const resolvedMap = new Map<string, string>();
+  const unsyncedMedia: Array<{ id: string; filename: string; error: string }> = [];
+  let inlineUploadsDone = 0;
+
+  for (const mediaId of Array.from(referencedIds)) {
+    const row = await one<{
+      id: string;
+      filename: string;
+      media_type: string;
+      size_bytes: number;
+      chunk_size: number;
+      chunk_count: number;
+      storage_mode: string;
+      object_key: string;
+      github_synced: number;
+      github_path: string;
+      cloudflare_url: string;
+    }>(
+      env.DB,
+      `SELECT id, filename, media_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, github_synced, github_path, cloudflare_url
+       FROM media_files WHERE id = ?`,
+      mediaId
+    );
+    if (!row) continue;
+
+    if (Number(row.github_synced) === 1 && String(row.github_path || '').trim()) {
+      resolvedMap.set(mediaId, String(row.github_path).trim());
+      continue;
+    }
+
+    const sz = Number(row.size_bytes) || 0;
+    if (!ghCfg.configured) {
+      unsyncedMedia.push({ id: row.id, filename: row.filename, error: 'GITHUB_TOKEN is not configured.' });
+      continue;
+    }
+    if (sz <= 0 || sz > MAX_GITHUB_UPLOAD_BYTES) {
+      unsyncedMedia.push({
+        id: row.id,
+        filename: row.filename,
+        error: `Exceeds ${Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024))} MB GitHub upload limit.`
+      });
+      continue;
+    }
+    if (inlineUploadsDone >= maxUploads || sz > maxInlineBytes) {
+      unsyncedMedia.push({
+        id: row.id,
+        filename: row.filename,
+        error: 'Queued for Connection Sync (click Sync to GitHub Now).'
+      });
+      continue;
+    }
+
+    inlineUploadsDone++;
+    try {
+      const githubPath = buildGitHubMediaRepoPath(row.media_type, row.id, row.filename);
+      const cfUrl =
+        String(row.cloudflare_url || '').trim() ||
+        `/api/media/${encodeURIComponent(row.id)}/${encodeURIComponent(row.filename)}`;
+      const b64 = await assembleCloudflareMediaBase64(env, row);
+      if (!b64) {
+        unsyncedMedia.push({ id: row.id, filename: row.filename, error: 'Could not read media chunks from Cloudflare.' });
+        continue;
+      }
+      const ghRes = await commitBase64ToGitHub(
+        env,
+        githubPath,
+        b64,
+        sz,
+        `Auto-sync active media on save: ${githubPath}`
+      );
+      if (ghRes.ok) {
+        const savedGhUrl = String(ghRes.githubUrl || `${ghCfg.publicBaseUrl}/${githubPath}`);
+        await env.DB.prepare(
+          `UPDATE media_files SET github_path = ?, github_url = ?, github_synced = 1, cloudflare_url = ? WHERE id = ?`
+        )
+          .bind(githubPath, savedGhUrl, cfUrl, row.id)
+          .run();
+        resolvedMap.set(mediaId, githubPath);
+      } else {
+        unsyncedMedia.push({
+          id: row.id,
+          filename: row.filename,
+          error: String(ghRes.error || ghRes.reason || 'GitHub commit failed.')
+        });
+      }
+    } catch (err: any) {
+      unsyncedMedia.push({
+        id: row.id,
+        filename: row.filename,
+        error: err?.message || 'GitHub upload error.'
+      });
+    }
+  }
+
+  if (!resolvedMap.size) {
+    return { payload, healedCount: 0, unsyncedMedia };
+  }
+
+  let healedCount = 0;
+  const rewriteNode = (node: any): any => {
+    if (typeof node === 'string') {
+      const id = extractCloudflareMediaId(node);
+      if (id && resolvedMap.has(id)) {
+        healedCount++;
+        return resolvedMap.get(id)!;
+      }
+      return node;
+    }
+    if (Array.isArray(node)) {
+      return node.map(rewriteNode);
+    }
+    if (node && typeof node === 'object') {
+      const next: Record<string, any> = {};
+      for (const key of Object.keys(node)) {
+        next[key] = rewriteNode(node[key]);
+      }
+      return next;
+    }
+    return node;
+  };
+
+  return { payload: rewriteNode(payload) as T, healedCount, unsyncedMedia };
+}
+
 async function rewriteMigratedMediaUrlsInD1(
   env: Env,
   migratedPairs: Array<{ id: string; githubPath: string }>
@@ -4880,8 +5109,38 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
   const requestedBatch = Number(body?.batchSize);
   const batchSize = Number.isFinite(requestedBatch) ? Math.max(1, Math.min(4, Math.floor(requestedBatch))) : 1;
   const skipWorkbookRebuild = Boolean(body?.skipWorkbookRebuild);
+  const activeOnly = body?.activeOnly !== false;
 
-  const unsyncedRows = await all<{
+  // Compute all media IDs currently referenced by active pages (Stories, Exercises, Reels, Lessons, Games, Homepage)
+  const activeMediaIds = await collectActiveCloudflareMediaIds(env.DB);
+
+  // First, instantly rewrite any active D1 /api/media/... links whose files are ALREADY synced on GitHub
+  let preRewrittenRefs = 0;
+  const preTouchedDomains = new Set<'lessons' | 'stories' | 'reels'>();
+  let preTouchedSiteConfig = false;
+  if (activeMediaIds.size > 0) {
+    const alreadySynced = await all<{ id: string; github_path: string }>(
+      env.DB,
+      `SELECT id, github_path FROM media_files
+       WHERE (status IS NULL OR status = 'ready')
+         AND COALESCE(github_synced, 0) = 1
+         AND COALESCE(github_path, '') != ''
+       LIMIT 500`
+    );
+    const activeAlreadyPairs = alreadySynced
+      .filter((r) => activeMediaIds.has(String(r.id || '').trim()))
+      .map((r) => ({ id: r.id, githubPath: r.github_path }));
+    if (activeAlreadyPairs.length > 0) {
+      const preRes = await rewriteMigratedMediaUrlsInD1(env, activeAlreadyPairs);
+      preRewrittenRefs = preRes.rewrittenRefs;
+      preTouchedSiteConfig = preRes.touchedSiteConfig;
+      for (const d of Array.from(preRes.touchedDomains)) preTouchedDomains.add(d);
+      for (const p of activeAlreadyPairs) activeMediaIds.delete(p.id);
+    }
+  }
+
+  // Load all eligible unsynced media ordered smallest-first (images before large videos!)
+  const allEligibleUnsynced = await all<{
     id: string;
     filename: string;
     mime_type: string;
@@ -4901,11 +5160,14 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
        AND (COALESCE(github_synced, 0) = 0 OR COALESCE(github_path, '') = '')
        AND COALESCE(size_bytes, 0) > 0
        AND COALESCE(size_bytes, 0) <= ?
-     ORDER BY created_at ASC
-     LIMIT ?`,
-    MAX_GITHUB_UPLOAD_BYTES,
-    batchSize
+     ORDER BY size_bytes ASC, created_at DESC
+     LIMIT 500`,
+    MAX_GITHUB_UPLOAD_BYTES
   );
+
+  const activeUnsyncedQueue = allEligibleUnsynced.filter((r) => activeMediaIds.has(String(r.id || '').trim()));
+  const unusedUnsyncedQueue = allEligibleUnsynced.filter((r) => !activeMediaIds.has(String(r.id || '').trim()));
+  const unsyncedRows = (activeOnly ? activeUnsyncedQueue : [...activeUnsyncedQueue, ...unusedUnsyncedQueue]).slice(0, batchSize);
 
   const syncedItems: Array<{ id: string; filename: string; githubPath: string; githubUrl: string }> = [];
   const failedItems: Array<{ id: string; filename: string; error: string; httpStatus?: number }> = [];
@@ -4986,26 +5248,21 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
   }
 
   let rewritePairs = syncedItems.map((s) => ({ id: s.id, githubPath: s.githubPath }));
-  if (!rewritePairs.length && !fatalAuthError && body?.repairSyncedUrls !== false) {
-    const alreadySynced = await all<{ id: string; github_path: string }>(
-      env.DB,
-      `SELECT id, github_path FROM media_files
-       WHERE (status IS NULL OR status = 'ready')
-         AND COALESCE(github_synced, 0) = 1
-         AND COALESCE(github_path, '') != ''
-       LIMIT 500`
-    );
-    rewritePairs = alreadySynced.map((r) => ({ id: r.id, githubPath: r.github_path }));
-  }
-
-  let rewrittenRefs = 0;
+  let rewrittenRefs = preRewrittenRefs;
   const rebuiltDomains: string[] = [];
+  const allTouchedDomains = new Set<'lessons' | 'stories' | 'reels'>(preTouchedDomains);
+  let touchedSiteConfig = preTouchedSiteConfig;
+
   if (rewritePairs.length > 0 && !fatalAuthError) {
     const rewriteRes = await rewriteMigratedMediaUrlsInD1(env, rewritePairs);
-    rewrittenRefs = rewriteRes.rewrittenRefs;
+    rewrittenRefs += rewriteRes.rewrittenRefs;
+    if (rewriteRes.touchedSiteConfig) touchedSiteConfig = true;
+    for (const d of Array.from(rewriteRes.touchedDomains)) allTouchedDomains.add(d);
+  }
 
+  if (!fatalAuthError && (allTouchedDomains.size > 0 || touchedSiteConfig)) {
     const stampNow = new Date().toISOString();
-    for (const domain of Array.from(rewriteRes.touchedDomains)) {
+    for (const domain of Array.from(allTouchedDomains)) {
       await setDomainUpdatedAtD1(env.DB, domain, stampNow).catch(() => {});
       if (!skipWorkbookRebuild) {
         try {
@@ -5015,7 +5272,7 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
       }
     }
 
-    if (rewriteRes.touchedSiteConfig && !skipWorkbookRebuild) {
+    if (touchedSiteConfig && !skipWorkbookRebuild) {
       try {
         const row = await one<{ config_json: string; updated_at: string }>(
           env.DB,
@@ -5035,35 +5292,27 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
     }
   }
 
-  const [remainingRow, oversizedRow] = await Promise.all([
-    one<{ c: number }>(
-      env.DB,
-      `SELECT COUNT(*) AS c FROM media_files
-       WHERE (status IS NULL OR status = 'ready')
-         AND (COALESCE(github_synced, 0) = 0 OR COALESCE(github_path, '') = '')
-         AND COALESCE(size_bytes, 0) > 0
-         AND COALESCE(size_bytes, 0) <= ?`,
-      MAX_GITHUB_UPLOAD_BYTES
-    ),
-    one<{ c: number }>(
-      env.DB,
-      `SELECT COUNT(*) AS c FROM media_files
-       WHERE (status IS NULL OR status = 'ready')
-         AND COALESCE(github_synced, 0) = 0
-         AND COALESCE(size_bytes, 0) > ?`,
-      MAX_GITHUB_UPLOAD_BYTES
-    )
-  ]);
+  const syncedIdSet = new Set(syncedItems.map((s) => s.id));
+  const activeRemainingCount = activeUnsyncedQueue.filter((r) => !syncedIdSet.has(r.id)).length;
+  const unusedSkippedCount = unusedUnsyncedQueue.filter((r) => !syncedIdSet.has(r.id)).length;
+  const remainingCount = activeOnly ? activeRemainingCount : activeRemainingCount + unusedSkippedCount;
 
-  const remainingCountPreview = Number(remainingRow?.c || 0);
-  if (syncedItems.length > 0 && (remainingCountPreview === 0 || !skipWorkbookRebuild)) {
+  const oversizedRow = await one<{ c: number }>(
+    env.DB,
+    `SELECT COUNT(*) AS c FROM media_files
+     WHERE (status IS NULL OR status = 'ready')
+       AND COALESCE(github_synced, 0) = 0
+       AND COALESCE(size_bytes, 0) > ?`,
+    MAX_GITHUB_UPLOAD_BYTES
+  );
+
+  if (syncedItems.length > 0 && (remainingCount === 0 || !skipWorkbookRebuild)) {
     await syncMediaIndexToGitHub(env).catch(() => {});
     if (!skipWorkbookRebuild) {
       await rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
     }
   }
 
-  const remainingCount = Number(remainingRow?.c || 0);
   const oversizedCount = Number(oversizedRow?.c || 0);
   const ok = !fatalAuthError && failedItems.length === 0;
 
@@ -5072,9 +5321,12 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
     success: ok,
     errorCode: errorCode || (failedItems.length > 0 ? 'write_failed' : ''),
     error: fatalAuthError || (failedItems.length > 0 ? failedItems[0].error : ''),
+    activeOnly,
     syncedCount: syncedItems.length,
     failedCount: failedItems.length,
     remainingCount,
+    activeRemainingCount,
+    unusedSkippedCount,
     oversizedCount,
     rewrittenRefs,
     rebuiltDomains,
@@ -5381,18 +5633,26 @@ async function inspectAllConnectionDomains(
     Boolean(ghUsersJson?.users || ghUsersXlsx.rowCounts.Users > 0)
   );
 
+  const activeMediaIds = !only ? await collectActiveCloudflareMediaIds(env.DB) : new Set<string>();
   let mediaSynced = 0;
-  let mediaUnsynced = 0;
+  let activeUnsynced = 0;
+  let unusedUnsynced = 0;
   let mediaOversized = 0;
   let mediaLatestTs = '';
   for (const m of mediaRows || []) {
     if (!mediaLatestTs && m.created_at) mediaLatestTs = String(m.created_at);
     const synced = Number(m.github_synced) === 1 && Boolean(String(m.github_path || '').trim());
     const sz = Number(m.size_bytes) || 0;
-    if (synced) mediaSynced++;
-    else if (sz > MAX_GITHUB_UPLOAD_BYTES) mediaOversized++;
-    else if (sz > 0) mediaUnsynced++;
+    if (synced) {
+      mediaSynced++;
+    } else if (sz > MAX_GITHUB_UPLOAD_BYTES) {
+      mediaOversized++;
+    } else if (sz > 0) {
+      if (activeMediaIds.has(String(m.id || '').trim())) activeUnsynced++;
+      else unusedUnsynced++;
+    }
   }
+  const mediaUnsynced = activeUnsynced;
 
   return {
     ghCfg,
@@ -5484,22 +5744,26 @@ async function inspectAllConnectionDomains(
         totalCount: (mediaRows || []).length,
         syncedCount: mediaSynced,
         unsyncedCount: mediaUnsynced,
+        activeUnsyncedCount: activeUnsynced,
+        unusedUnsyncedCount: unusedUnsynced,
         oversizedCount: mediaOversized,
         maxGithubMb: Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024)),
         d1CountLabel:
           (mediaRows || []).length === 0
             ? 'No uploads yet'
-            : `${mediaSynced} synced${mediaUnsynced > 0 ? ` · ${mediaUnsynced} Cloudflare-only` : ''}${mediaOversized > 0 ? ` · ${mediaOversized} >${Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024))} MB` : ''}`,
+            : `${mediaSynced} synced${activeUnsynced > 0 ? ` · ${activeUnsynced} active CF-only` : ''}${unusedUnsynced > 0 ? ` · ${unusedUnsynced} unused duplicates skipped` : ''}${mediaOversized > 0 ? ` · ${mediaOversized} >${Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024))} MB` : ''}`,
         d1UpdatedAt: mediaLatestTs,
         githubUpdatedAt: String(ghMediaIdx?.updatedAt || ''),
         excelUpdatedAt: String(ghMediaIdx?.updatedAt || ''),
         excelCountLabel: `${Array.isArray(ghMediaIdx?.items) ? ghMediaIdx.items.length : mediaSynced} indexed`,
-        winner: mediaUnsynced > 0 ? 'cloudflare' : 'in-sync',
-        direction: mediaUnsynced > 0 ? 'd1-to-github' : 'in-sync',
+        winner: activeUnsynced > 0 ? 'cloudflare' : 'in-sync',
+        direction: activeUnsynced > 0 ? 'd1-to-github' : 'in-sync',
         reason:
-          mediaUnsynced > 0
-            ? `${mediaUnsynced} Cloudflare-only media file(s) ready to migrate to GitHub.`
-            : 'All eligible uploaded media files are synced to GitHub.'
+          activeUnsynced > 0
+            ? `${activeUnsynced} active page file(s) are only on Cloudflare and need GitHub sync so non-VPN devices can view them.`
+            : unusedUnsynced > 0
+            ? `All active page files are synced to GitHub (${unusedUnsynced} old unused duplicate upload(s) skipped).`
+            : 'All active uploaded media files are synced to GitHub.'
       }
     }
   };
@@ -7292,10 +7556,12 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       try {
         const domain = decodeURIComponent(adminWorkbookMatch[1]).toLowerCase();
         const body = (await request.json()) as any;
-        const sheets = body?.sheets;
-        if (!sheets || typeof sheets !== 'object') {
+        const rawSheets = body?.sheets;
+        if (!rawSheets || typeof rawSheets !== 'object') {
           return fail('Invalid sheets payload.', 400);
         }
+        const healed = await healMediaUrlsInPayload(env, rawSheets, { maxUploads: 3, maxInlineBytes: 8 * 1024 * 1024 });
+        const sheets = healed.value;
         if (domain === 'lessons') {
           await syncLessonsSheetsToD1(env.DB, sheets);
           await setD1Meta(env.DB, 'migration_lessons_initialized_v1', 'applied');
@@ -7305,7 +7571,6 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             updatedAt: new Date().toISOString(),
             githubSync: { ok: false, error: e?.message || 'Excel sync failed' }
           }));
-          rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
           const catRows = await allStrict<any>(env.DB, `SELECT * FROM lesson_catalog`);
           const lessonCatalog: Record<string, any> = {};
           for (const c of catRows) {
@@ -7319,6 +7584,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             updatedAt: wbSync.updatedAt,
             excelSynced: true,
             githubSync: wbSync.githubSync,
+            healedMediaCount: healed.healedCount,
+            unsyncedMedia: healed.unsyncedMedia,
             counts: {
               lessons: sheets.Lessons?.length || 0,
               exercises: sheets.Exercises?.length || 0,
@@ -7347,6 +7614,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             updatedAt: wbSync.updatedAt,
             excelSynced: true,
             githubSync: wbSync.githubSync,
+            healedMediaCount: healed.healedCount,
+            unsyncedMedia: healed.unsyncedMedia,
             counts: {
               lessons: sheets.Lessons?.length || 0,
               story: sheets.Story?.length || 0,
@@ -7375,6 +7644,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             updatedAt: wbSync.updatedAt,
             excelSynced: true,
             githubSync: wbSync.githubSync,
+            healedMediaCount: healed.healedCount,
+            unsyncedMedia: healed.unsyncedMedia,
             counts: {
               videos: sheets.Videos?.length || 0
             },

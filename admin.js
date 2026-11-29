@@ -168,31 +168,102 @@
     `;
   }
 
+  function showAdminGithubSyncAlert(message) {
+    const banner = document.getElementById('adminGithubSyncAlertBanner');
+    const textEl = document.getElementById('adminGithubSyncAlertText');
+    if (!banner) return;
+    if (textEl && message) {
+      textEl.textContent = String(message);
+    }
+    banner.hidden = false;
+    banner.style.display = 'flex';
+  }
+
+  function clearAdminGithubSyncAlert() {
+    const banner = document.getElementById('adminGithubSyncAlertBanner');
+    if (!banner) return;
+    banner.hidden = true;
+    banner.style.display = 'none';
+  }
+
+  let bgConnectionCheckInFlight = false;
+  async function checkAdminSyncAlertInBackground() {
+    if (bgConnectionCheckInFlight) return;
+    if (!state.authState || !state.authState.isAdmin) return;
+    bgConnectionCheckInFlight = true;
+    try {
+      const authHeaders = await buildAdminAuthHeaders();
+      const res = await fetch(apiUrl('/api/admin/connection-status') + '?t=' + Date.now(), {
+        method: 'GET',
+        headers: authHeaders
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (!data || !data.success || !data.domains) return;
+      const pending = Number(data.pendingCount || 0);
+      const mediaInfo = data.domains.media || {};
+      const activeUnsynced = Number(
+        mediaInfo.activeUnsyncedCount !== undefined ? mediaInfo.activeUnsyncedCount : mediaInfo.unsyncedCount || 0
+      );
+      const navBadge = document.getElementById('countConnection');
+      if (navBadge) {
+        navBadge.textContent = pending > 0 ? String(pending) : 'OK';
+      }
+      if (activeUnsynced > 0) {
+        showAdminGithubSyncAlert(
+          `${activeUnsynced} active uploaded file(s) are currently on Cloudflare only (not yet committed to GitHub). Click "Sync to GitHub Now" so non-VPN devices display the same videos & images.`
+        );
+      } else if (pending > 0) {
+        showAdminGithubSyncAlert(
+          `${pending} page domain(s) have newer updates not yet mirrored between Cloudflare and GitHub/Excel. Click "Sync to GitHub Now" so all devices match.`
+        );
+      } else {
+        clearAdminGithubSyncAlert();
+      }
+    } catch (_) {
+      // Silent background check
+    } finally {
+      bgConnectionCheckInFlight = false;
+    }
+  }
+
   function applySyncFeedback(res, syncedMsg, localMsg) {
     if (res && res.syncedToServer) {
       const ghOk = Boolean(res.githubSync && res.githubSync.ok);
       const ghErrText = String((res.githubSync && (res.githubSync.error || res.githubSync.reason)) || '').trim();
       const ghSkipped = Boolean(res.githubSync && res.githubSync.skipped) || isOptionalGithubSkipMessage(ghErrText);
+      const unsyncedMedia = Array.isArray(res.unsyncedMedia) ? res.unsyncedMedia : [];
+      const healedMediaCount = Number(res.healedMediaCount || 0);
+      const healedSuffix = healedMediaCount > 0 ? ` (${healedMediaCount} media link(s) healed to GitHub)` : '';
       state.lastSyncNotice = null;
-      if (ghOk) {
+      if (ghOk && unsyncedMedia.length === 0) {
+        clearAdminGithubSyncAlert();
         setSyncStatus('Synced to Cloudflare DB & GitHub Excel');
-        toast(syncedMsg);
+        toast(syncedMsg + healedSuffix);
+      } else if (unsyncedMedia.length > 0) {
+        const firstFile = unsyncedMedia[0] && (unsyncedMedia[0].filename || unsyncedMedia[0].mediaId) ? String(unsyncedMedia[0].filename || unsyncedMedia[0].mediaId) : 'uploaded file';
+        const alertMsg = `${unsyncedMedia.length} active uploaded file(s) (e.g. ${firstFile}) could not commit to GitHub yet. Click "Sync to GitHub Now" so non-VPN devices load them.`;
+        showAdminGithubSyncAlert(alertMsg);
+        setSyncStatus('Saved to Cloudflare (GitHub media sync pending)');
+        toast(`${syncedMsg.replace(/\.$/, '')}${healedSuffix} — ${alertMsg}`, 'info');
       } else if (res.githubSync && !ghOk && !ghSkipped && ghErrText) {
         setSyncStatus('Saved to Cloudflare DB');
         if (isGithubTokenPermissionError(ghErrText)) {
+          showAdminGithubSyncAlert('GitHub backup needs "Contents: Read and write" permission. Open Connection tab → How to Fix Token, then click Sync to GitHub Now.');
           toast(
-            `${syncedMsg.replace(/\.$/, '')} — Saved live to Cloudflare DB. GitHub backup needs "Contents: Read and write" permission (open Site Settings → How to Fix Token).`,
+            `${syncedMsg.replace(/\.$/, '')} — Saved live to Cloudflare DB. GitHub backup needs "Contents: Read and write" permission (open Connection tab → How to Fix Token).`,
             'info'
           );
         } else {
+          showAdminGithubSyncAlert(`Saved to Cloudflare DB, but GitHub mirror failed (${ghErrText}). Click "Sync to GitHub Now" so non-VPN devices get this update.`);
           toast(`${syncedMsg.replace(/\.$/, '')} — Saved live to Cloudflare DB (GitHub sync note: ${ghErrText}).`, 'info');
         }
       } else if (res.githubSync && !ghOk) {
         setSyncStatus('Saved to Cloudflare DB');
-        toast(syncedMsg);
+        toast(syncedMsg + healedSuffix);
       } else {
         setSyncStatus('Synced to Excel & DB');
-        toast(syncedMsg);
+        toast(syncedMsg + healedSuffix);
       }
     } else {
       state.lastSyncNotice = {
@@ -656,6 +727,7 @@
     let totalRewritten = 0;
     let lastRemaining = 0;
     let lastOversized = 0;
+    let lastUnusedSkipped = 0;
     const rebuiltDomainsSet = new Set();
     const failedNotes = [];
 
@@ -673,7 +745,7 @@
             res = await fetch(endpoint, {
               method: 'POST',
               headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-              body: JSON.stringify({ batchSize: 1 })
+              body: JSON.stringify({ batchSize: 1, activeOnly: true })
             });
             lastNetErr = null;
             break;
@@ -715,6 +787,7 @@
         const batchRewritten = Number(data.rewrittenRefs || 0);
         lastRemaining = Number(data.remainingCount || 0);
         lastOversized = Number(data.oversizedCount || 0);
+        lastUnusedSkipped = Number(data.unusedSkippedCount || 0);
         totalSynced += batchSynced;
         totalRewritten += batchRewritten;
 
@@ -732,7 +805,7 @@
         if (statusEl) {
           statusEl.hidden = false;
           statusEl.style.color = '#64748b';
-          statusEl.textContent = `Migrating unsynced media to GitHub… (${totalSynced} synced, ${lastRemaining} remaining)`;
+          statusEl.textContent = `Migrating active unsynced media to GitHub… (${totalSynced} synced, ${lastRemaining} active remaining)`;
         }
 
         if (lastRemaining <= 0 || batchSynced <= 0) {
@@ -751,25 +824,27 @@
       const rebuiltList = Array.from(rebuiltDomainsSet);
       const rewriteNote = totalRewritten > 0 ? `, updated ${totalRewritten} content link(s)` : '';
       const domainNote = rebuiltList.length ? ` and refreshed ${rebuiltList.join(', ')}` : '';
+      const unusedNote = lastUnusedSkipped > 0 ? ` (${lastUnusedSkipped} old unused duplicate(s) skipped)` : '';
       const oversizedNote = lastOversized > 0 ? ` (${lastOversized} large file(s) >25 MB stay on Cloudflare)` : '';
       const failedNote = failedNotes.length ? ` · ${failedNotes.length} file(s) skipped (${failedNotes[0]})` : '';
 
       const doneMsg =
         totalSynced === 0 && totalRewritten === 0
-          ? `All eligible uploaded media files are already synced to GitHub${oversizedNote}${failedNote}.`
-          : `Migrated ${totalSynced} media file(s) to GitHub${rewriteNote}${domainNote}${oversizedNote}${failedNote}.`;
+          ? `All active uploaded media files are already synced to GitHub${unusedNote}${oversizedNote}${failedNote}.`
+          : `Migrated ${totalSynced} active media file(s) to GitHub${rewriteNote}${domainNote}${unusedNote}${oversizedNote}${failedNote}.`;
 
       if (statusEl) {
         statusEl.hidden = false;
         statusEl.style.color = failedNotes.length ? '#d97706' : '#059669';
         statusEl.textContent = doneMsg;
       }
-      if (!failedNotes.length) {
+      if (!failedNotes.length && lastRemaining <= 0) {
         setGithubTokenFixGuideVisible(false);
+        clearAdminGithubSyncAlert();
       }
       setSyncStatus(failedNotes.length ? 'Media sync completed with notes' : 'Uploaded media synced to GitHub');
       toast(doneMsg, failedNotes.length ? 'info' : 'success');
-      return { ok: !failedNotes.length, totalSynced, totalRewritten };
+      return { ok: !failedNotes.length, totalSynced, totalRewritten, unusedSkipped: lastUnusedSkipped };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to migrate media to GitHub.';
       if (isGithubTokenPermissionError(msg)) {
@@ -1278,6 +1353,7 @@
       }
       updateNavCounts();
       renderActiveTab();
+      void checkAdminSyncAlertInBackground();
     } catch (err) {
       setSyncStatus('Load warning');
       toast(err instanceof Error ? err.message : 'Could not load content workbooks.', 'error');
@@ -2111,11 +2187,17 @@
               setSyncStatus('Saved to Cloudflare storage (>25 MB)');
               toast(`Uploaded ${file.name} to Cloudflare storage (>25 MB).`);
             } else if (result.githubError && !result.githubSkipped) {
-              setSyncStatus('Saved to Cloudflare storage');
+              setSyncStatus('Saved to Cloudflare storage (GitHub retry pending)');
+              showAdminGithubSyncAlert(
+                `"${file.name}" saved to Cloudflare only (${result.githubError}). Saving will auto-retry GitHub commit, or click "Sync to GitHub Now" so non-VPN devices load it.`
+              );
               toast(formatMediaUploadGithubNote(file.name, result.githubError), 'info');
             } else {
-              setSyncStatus('Saved to Cloudflare storage');
-              toast(`Uploaded ${file.name} to Cloudflare storage.`);
+              setSyncStatus('Saved to Cloudflare storage (GitHub retry pending)');
+              showAdminGithubSyncAlert(
+                `"${file.name}" saved to Cloudflare only. Saving will auto-retry GitHub commit, or click "Sync to GitHub Now" so non-VPN devices load it.`
+              );
+              toast(`Uploaded ${file.name} to Cloudflare storage (will retry GitHub sync on Save).`, 'info');
             }
           } else if (result.serverFallback) {
             setSyncStatus('Attached inline (fallback)');
@@ -3464,20 +3546,30 @@
         refreshFeaturedCountBadges();
         const gh = saved && saved._githubSync;
         const ghErr = String((gh && (gh.error || gh.reason)) || '').trim();
+        const unsyncedHomeMedia = Array.isArray(saved && saved._unsyncedMedia) ? saved._unsyncedMedia : [];
         if (saved && saved._savedLocallyOnly) {
           setSyncStatus('Saved locally (Static Host)');
           toast('Saved in browser storage only — connect Worker URL or Export site-config.json to update visitors.', 'info');
+        } else if (unsyncedHomeMedia.length > 0) {
+          setSyncStatus('Saved to Cloudflare (GitHub media sync pending)');
+          showAdminGithubSyncAlert(
+            `${unsyncedHomeMedia.length} homepage image(s) saved to Cloudflare only. Click "Sync to GitHub Now" so non-VPN devices display them.`
+          );
+          toast(`Homepage saved to Cloudflare, but ${unsyncedHomeMedia.length} image(s) still need GitHub sync for non-VPN devices.`, 'info');
         } else if (gh && !gh.ok && !gh.skipped && ghErr) {
           setSyncStatus('Saved to Cloudflare DB');
           if (isGithubTokenPermissionError(ghErr)) {
+            showAdminGithubSyncAlert('GitHub backup needs "Contents: Read and write" permission — open Connection tab → How to Fix Token.');
             toast(
               'Homepage & Contact saved live to Cloudflare DB. GitHub backup needs "Contents: Read and write" permission — open Connection tab → How to Fix Token.',
               'info'
             );
           } else {
+            showAdminGithubSyncAlert(`Homepage saved to Cloudflare DB, but GitHub sync failed (${ghErr}). Click "Sync to GitHub Now" so non-VPN devices update.`);
             toast(`Homepage & Contact saved live to Cloudflare DB (GitHub sync note: ${ghErr}).`, 'info');
           }
         } else {
+          clearAdminGithubSyncAlert();
           setSyncStatus('Saved & Synced to Cloudflare + GitHub');
           toast('Branding logo, Hero banner, Homepage settings, Course prices, Contact Us & Featured items saved to Cloudflare & GitHub.');
         }
@@ -4225,11 +4317,17 @@
                   setSyncStatus('Saved to Cloudflare storage (>25 MB)');
                   toast(`Uploaded ${file.name} to Cloudflare storage (>25 MB).`);
                 } else if (result.githubError && !result.githubSkipped) {
-                  setSyncStatus('Saved to Cloudflare storage');
+                  setSyncStatus('Saved to Cloudflare storage (GitHub retry pending)');
+                  showAdminGithubSyncAlert(
+                    `"${file.name}" saved to Cloudflare only (${result.githubError}). Saving will auto-retry GitHub commit, or click "Sync to GitHub Now" so non-VPN devices load it.`
+                  );
                   toast(formatMediaUploadGithubNote(file.name, result.githubError), 'info');
                 } else {
-                  setSyncStatus('Saved to Cloudflare storage');
-                  toast(`Uploaded ${file.name} to Cloudflare storage.`);
+                  setSyncStatus('Saved to Cloudflare storage (GitHub retry pending)');
+                  showAdminGithubSyncAlert(
+                    `"${file.name}" saved to Cloudflare only. Saving will auto-retry GitHub commit, or click "Sync to GitHub Now" so non-VPN devices load it.`
+                  );
+                  toast(`Uploaded ${file.name} to Cloudflare storage (will retry GitHub sync on Save).`, 'info');
                 }
               } else {
                 setSyncStatus('Media attached');
@@ -8370,11 +8468,18 @@
     const renderDirectionBadge = (item) => {
       if (!item) return '';
       if (item.key === 'media') {
-        const unsynced = Number(item.unsyncedCount || 0);
+        const activeUnsynced = Number(
+          item.activeUnsyncedCount !== undefined ? item.activeUnsyncedCount : item.unsyncedCount || 0
+        );
+        const unusedSkipped = Number(item.unusedUnsyncedCount || 0);
         const oversized = Number(item.oversizedCount || 0);
         const maxMb = Number(item.maxGithubMb || 25);
-        if (unsynced > 0) {
-          return `<span style="color:#b45309; background:#fef3c7; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">${unsynced} Unsynced → Migrate to GitHub</span>`;
+        if (activeUnsynced > 0) {
+          const skipSuffix = unusedSkipped > 0 ? ` (${unusedSkipped} unused dup skipped)` : '';
+          return `<span style="color:#b45309; background:#fef3c7; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">${activeUnsynced} Active Unsynced → Migrate to GitHub${skipSuffix}</span>`;
+        }
+        if (unusedSkipped > 0) {
+          return `<span style="color:#047857; background:#d1fae5; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">All Active Synced (${unusedSkipped} unused dup skipped)</span>`;
         }
         if (oversized > 0) {
           return `<span style="color:#0369a1; background:#e0f2fe; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">All Synced (${oversized} &gt;${maxMb} MB on CF)</span>`;
@@ -8487,12 +8592,33 @@
           syncVal.style.color = pending > 0 ? '#b45309' : '#059669';
           syncVal.textContent = pending > 0 ? `${pending} Domain(s) Ready to Sync` : 'All Pages In Sync';
         }
+        const mediaInfo = domains.media || {};
+        const activeUnsynced = Number(
+          mediaInfo.activeUnsyncedCount !== undefined ? mediaInfo.activeUnsyncedCount : mediaInfo.unsyncedCount || 0
+        );
+        const unusedSkipped = Number(mediaInfo.unusedUnsyncedCount || 0);
         if (syncSub) {
-          const mediaUnsynced = Number(domains.media && domains.media.unsyncedCount) || 0;
-          syncSub.textContent =
-            mediaUnsynced > 0
-              ? `${mediaUnsynced} uploaded file(s) pending GitHub migration`
-              : 'Older versions blocked from overwriting newer data';
+          if (activeUnsynced > 0) {
+            syncSub.textContent =
+              unusedSkipped > 0
+                ? `${activeUnsynced} active file(s) pending GitHub migration · ${unusedSkipped} unused duplicates skipped`
+                : `${activeUnsynced} active file(s) pending GitHub migration`;
+          } else if (unusedSkipped > 0) {
+            syncSub.textContent = `All active page files synced (${unusedSkipped} unused duplicate(s) skipped)`;
+          } else {
+            syncSub.textContent = 'Older versions blocked from overwriting newer data';
+          }
+        }
+        if (activeUnsynced > 0) {
+          showAdminGithubSyncAlert(
+            `${activeUnsynced} active uploaded file(s) are on Cloudflare only. Click "Sync to GitHub Now" so non-VPN devices load the exact same videos & images.`
+          );
+        } else if (pending > 0) {
+          showAdminGithubSyncAlert(
+            `${pending} page domain(s) need sync between Cloudflare and GitHub/Excel so all devices stay identical.`
+          );
+        } else {
+          clearAdminGithubSyncAlert();
         }
         if (navBadge) {
           navBadge.textContent = pending > 0 ? String(pending) : 'OK';
@@ -8659,6 +8785,7 @@
           // so large images/videos never exceed Cloudflare Worker CPU or memory limits.
           let totalMediaSynced = 0;
           let totalLinksRewritten = 0;
+          let lastUnusedSkipped = 0;
           let mediaPermBlocked = false;
           const mediaFailedNotes = [];
 
@@ -8668,7 +8795,7 @@
               {
                 method: 'POST',
                 headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-                body: JSON.stringify({ batchSize: 1, skipWorkbookRebuild: true })
+                body: JSON.stringify({ batchSize: 1, skipWorkbookRebuild: true, activeOnly: true })
               },
               `Media migration #${round + 1}`
             );
@@ -8696,6 +8823,7 @@
             }
             const batchSynced = Number(mData.syncedCount || 0);
             const remaining = Number(mData.remainingCount || 0);
+            lastUnusedSkipped = Number(mData.unusedSkippedCount || 0);
             totalMediaSynced += batchSynced;
             totalLinksRewritten += Number(mData.rewrittenRefs || 0);
             if (Array.isArray(mData.failedItems) && mData.failedItems.length) {
@@ -8704,7 +8832,8 @@
               });
             }
             if (masterStatusEl && (totalMediaSynced > 0 || remaining > 0)) {
-              masterStatusEl.textContent = `Step 1/2: Migrated ${totalMediaSynced} media file(s) to GitHub (${remaining} remaining)…`;
+              const skipNote = lastUnusedSkipped > 0 ? ` · ${lastUnusedSkipped} unused dup skipped` : '';
+              masterStatusEl.textContent = `Step 1/2: Migrated ${totalMediaSynced} active media file(s) to GitHub (${remaining} active remaining${skipNote})…`;
             }
             if (remaining <= 0 || batchSynced <= 0) break;
           }
@@ -8775,11 +8904,12 @@
           }
 
           const summaryParts = [];
-          if (totalMediaSynced > 0) summaryParts.push(`${totalMediaSynced} media file(s) migrated`);
-          if (totalLinksRewritten > 0) summaryParts.push(`${totalLinksRewritten} link(s) updated`);
+          if (totalMediaSynced > 0) summaryParts.push(`${totalMediaSynced} active media file(s) migrated`);
+          if (totalLinksRewritten > 0) summaryParts.push(`${totalLinksRewritten} link(s) updated to GitHub paths`);
           if (totalPushed > 0) summaryParts.push(`${totalPushed} domain(s) pushed Cloudflare → GitHub`);
           if (totalPulled > 0) summaryParts.push(`${totalPulled} domain(s) pulled GitHub → Cloudflare`);
-          if (!summaryParts.length && !failedList.length) summaryParts.push('All pages & media are already in sync');
+          if (lastUnusedSkipped > 0) summaryParts.push(`${lastUnusedSkipped} old unused duplicate(s) skipped`);
+          if (!summaryParts.length && !failedList.length) summaryParts.push('All active pages & media are already in sync');
 
           const finalMsg = failedList.length
             ? `Sync completed with notes: ${summaryParts.join(', ')} · Issues: ${failedList.join('; ')}`
@@ -8788,6 +8918,9 @@
           if (masterStatusEl) {
             masterStatusEl.style.color = domainPermBlocked ? '#dc2626' : failedList.length ? '#d97706' : '#059669';
             masterStatusEl.textContent = finalMsg;
+          }
+          if (!failedList.length && !domainPermBlocked) {
+            clearAdminGithubSyncAlert();
           }
           setSyncStatus(failedList.length ? 'Sync completed with notes' : 'All pages & media synced');
           toast(finalMsg, failedList.length ? 'info' : 'success');
@@ -8979,6 +9112,35 @@
         window.history.replaceState(null, '', '#users');
         renderActiveTab();
       };
+    }
+
+    const alertSyncBtn = document.getElementById('btnAdminAlertSyncNow');
+    if (alertSyncBtn) {
+      alertSyncBtn.onclick = () => {
+        if (state.activeTab !== 'connection') {
+          state.activeTab = 'connection';
+          window.history.replaceState(null, '', '#connection');
+          renderActiveTab();
+        }
+        setTimeout(() => {
+          const masterBtn = document.getElementById('btnMasterConnectionSync');
+          if (masterBtn && !masterBtn.disabled) {
+            masterBtn.click();
+          }
+        }, 80);
+      };
+    }
+    const alertOpenConnBtn = document.getElementById('btnAdminAlertOpenConn');
+    if (alertOpenConnBtn) {
+      alertOpenConnBtn.onclick = () => {
+        state.activeTab = 'connection';
+        window.history.replaceState(null, '', '#connection');
+        renderActiveTab();
+      };
+    }
+    const alertDismissBtn = document.getElementById('btnAdminAlertDismiss');
+    if (alertDismissBtn) {
+      alertDismissBtn.onclick = () => clearAdminGithubSyncAlert();
     }
 
     updateBackendBadge();

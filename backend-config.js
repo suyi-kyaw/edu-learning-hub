@@ -893,8 +893,9 @@
         }
       };
 
-      // Parallel: check same-origin static JSON, live GitHub raw JSON (when forced), and Cloudflare D1
-      var suffix = force ? ('?t=' + Date.now()) : '';
+      // Parallel: check same-origin static JSON, live GitHub raw JSON (so non-VPN devices bypass 10-min Pages CDN cache), and Cloudflare D1
+      var rawTs = '?t=' + Date.now();
+      var suffix = force ? rawTs : '';
       var cacheMode = force ? 'no-store' : 'no-cache';
       var tasks = [
         fetchWithRetry('data/site-config.json' + suffix, { cache: cacheMode }, { retries: 0, timeoutMs: 2500 })
@@ -902,19 +903,14 @@
           .then(function (cfg) {
             if (cfg && typeof cfg === 'object') considerCfg(cfg);
           })
+          .catch(function () {}),
+        fetchWithRetry(GITHUB_RAW_BASE_URL + '/data/site-config.json' + rawTs, { cache: 'no-store' }, { retries: 0, timeoutMs: 3200 })
+          .then(function (r) { return r && r.ok ? r.json() : null; })
+          .then(function (cfg) {
+            if (cfg && typeof cfg === 'object') considerCfg(cfg);
+          })
           .catch(function () {})
       ];
-
-      if (force) {
-        tasks.push(
-          fetchWithRetry(GITHUB_RAW_BASE_URL + '/data/site-config.json' + suffix, { cache: 'no-store' }, { retries: 0, timeoutMs: 3000 })
-            .then(function (r) { return r && r.ok ? r.json() : null; })
-            .then(function (cfg) {
-              if (cfg && typeof cfg === 'object') considerCfg(cfg);
-            })
-            .catch(function () {})
-        );
-      }
 
       if (hasBackend()) {
         tasks.push(
@@ -1690,7 +1686,9 @@
             counts: data.counts || {},
             lessonCatalog: data.lessonCatalog || null,
             excelSynced: Boolean(data.excelSynced),
-            githubSync: data.githubSync || null
+            githubSync: data.githubSync || null,
+            healedMediaCount: Number(data.healedMediaCount || 0),
+            unsyncedMedia: Array.isArray(data.unsyncedMedia) ? data.unsyncedMedia : []
           };
         }
         if (parsedAdmin.error) {
@@ -1741,7 +1739,9 @@
           counts: syncData.counts || {},
           lessonCatalog: syncData.lessonCatalog || null,
           excelSynced: Boolean(syncData.excelSynced),
-          githubSync: syncData.githubSync || null
+          githubSync: syncData.githubSync || null,
+          healedMediaCount: Number(syncData.healedMediaCount || 0),
+          unsyncedMedia: Array.isArray(syncData.unsyncedMedia) ? syncData.unsyncedMedia : []
         };
       }
       if (parsedSync.error) {
@@ -1844,21 +1844,24 @@
   async function fetchBestStaticExcelCandidate(domain, options) {
     var meta = WORKBOOK_META[domain];
     var forceFresh = Boolean(options && options.forceFresh);
+    var compareGitHubRaw = Boolean(options && options.compareGitHubRaw);
     var fetchCacheMode = forceFresh ? 'no-store' : 'no-cache';
-    var suffix = forceFresh ? ('?t=' + Date.now()) : '';
+    var tsQuery = '?t=' + Date.now();
+    var suffix = forceFresh ? tsQuery : '';
 
     var jsonCandidates = [
       { url: meta.jsonPath + suffix, originType: 'same-origin' },
-      { url: GITHUB_RAW_BASE_URL + '/' + meta.jsonPath + suffix, originType: 'github-raw' },
+      { url: GITHUB_RAW_BASE_URL + '/' + meta.jsonPath + (forceFresh || compareGitHubRaw ? tsQuery : ''), originType: 'github-raw' },
       { url: GITHUB_PUBLIC_BASE_URL + '/' + meta.jsonPath + suffix, originType: 'github-pages' }
     ];
 
-    if (forceFresh) {
-      // Compare same-origin CDN vs live GitHub raw in parallel and always pick the newest timestamp
+    if (forceFresh || compareGitHubRaw) {
+      // Compare same-origin CDN vs live GitHub raw in parallel and always pick the strictly newest timestamp.
+      // This ensures non-VPN devices (where workers.dev may be blocked) detect new GitHub commits within seconds.
       var freshResults = await Promise.all(
         [jsonCandidates[0], jsonCandidates[1]].map(async function (entry) {
           try {
-            var res = await fetchWithRetry(entry.url, { cache: 'no-store' }, { retries: 0, timeoutMs: 3000 });
+            var res = await fetchWithRetry(entry.url, { cache: 'no-store' }, { retries: 0, timeoutMs: 3200 });
             if (res && res.ok) {
               var data = await res.json().catch(function () { return null; });
               if (data && data.sheets && typeof data.sheets === 'object') {
@@ -2061,6 +2064,8 @@
   function refreshDomainInBackground(domain, displayedEntry, options) {
     var force = Boolean(options && options.force);
     var alsoCheckStatic = Boolean(options && options.alsoCheckStatic);
+    var compareGitHubRaw =
+      options && options.compareGitHubRaw !== undefined ? Boolean(options.compareGitHubRaw) : alsoCheckStatic;
     var now = Date.now();
     if (!force && inFlightBgRefresh[domain]) return inFlightBgRefresh[domain];
     if (!force && lastBgRefreshAt[domain] && now - lastBgRefreshAt[domain] < 15000) {
@@ -2074,7 +2079,7 @@
     var job = (async function () {
       try {
         var staticPromise = alsoCheckStatic
-          ? fetchBestStaticExcelCandidate(domain, { forceFresh: force }).catch(function () { return null; })
+          ? fetchBestStaticExcelCandidate(domain, { forceFresh: force, compareGitHubRaw: compareGitHubRaw }).catch(function () { return null; })
           : Promise.resolve(
               displayedEntry
                 ? {
@@ -2153,11 +2158,11 @@
         updatedAt: cached.updatedAt,
         githubSynced: cached.githubSynced
       });
-      void refreshDomainInBackground(domain, cached, { alsoCheckStatic: true });
+      void refreshDomainInBackground(domain, cached, { alsoCheckStatic: true, compareGitHubRaw: true });
       return cached;
     }
 
-    // 3. FIRST VISIT FAST PATH (~50-200ms): Deduplicated tiny JSON fetch, then silent non-blocking D1 refresh
+    // 3. FIRST VISIT FAST PATH (~50-200ms): Deduplicated tiny JSON fetch, then silent non-blocking GitHub Raw + D1 refresh
     if (!inFlightStaticLoads[domain]) {
       inFlightStaticLoads[domain] = (async function () {
         var staticCand = await fetchBestStaticExcelCandidate(domain, { forceFresh: false }).catch(function () { return null; });
@@ -2165,7 +2170,7 @@
           var fastEntry = pickNewestCandidate(domain, staticCand, null);
           if (fastEntry) {
             writePublishedCache(domain, fastEntry);
-            void refreshDomainInBackground(domain, fastEntry, { alsoCheckStatic: false });
+            void refreshDomainInBackground(domain, fastEntry, { alsoCheckStatic: true, compareGitHubRaw: true });
             return fastEntry;
           }
         }
@@ -2296,7 +2301,9 @@
         counts: syncRes.counts || {},
         lessonCatalog: syncRes.lessonCatalog || null,
         excelSynced: Boolean(syncRes.excelSynced),
-        githubSync: syncRes.githubSync || null
+        githubSync: syncRes.githubSync || null,
+        healedMediaCount: Number(syncRes.healedMediaCount || 0),
+        unsyncedMedia: Array.isArray(syncRes.unsyncedMedia) ? syncRes.unsyncedMedia : []
       };
     }
     return {
@@ -2384,6 +2391,8 @@
       syncedToServer: Boolean(res.syncedToServer),
       excelSynced: Boolean(res.excelSynced),
       githubSync: res.githubSync || null,
+      healedMediaCount: Number(res.healedMediaCount || 0),
+      unsyncedMedia: Array.isArray(res.unsyncedMedia) ? res.unsyncedMedia : [],
       syncReason: res.syncReason || '',
       syncError: res.syncError || ''
     };
