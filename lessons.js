@@ -1614,7 +1614,7 @@
 
   function isListeningExerciseType(typeVal) {
     const t = String(typeVal || '').trim().toLowerCase();
-    return t === 'listening' || t === 'listening-shared-image';
+    return t === 'listening' || t === 'listening-shared-image' || t === 'listening-image-choice';
   }
 
   // --- SECTION 2 & 3: LISTENING & READING PRACTICE ---
@@ -2056,7 +2056,8 @@
               ex.type === 'fill-blank' ||
               ex.type === 'pinyin-write' ||
               ex.type === 'write-hanzi';
-            const isImageChoice = !isFillBlank && (ex.type === 'image-choice' || hasOptionImages);
+            const isListeningImgChoice = ex.type === 'listening-image-choice';
+            const isImageChoice = !isFillBlank && (ex.type === 'image-choice' || isListeningImgChoice || hasOptionImages);
             const questionPrompt = ex.question || (isListening ? 'Listen to the audio and choose the correct answer.' : '');
 
             return `
@@ -2120,7 +2121,7 @@
                 `
                     : isImageChoice
                     ? `
-                  <div class="quiz-image-options-grid ${slots.length === 3 || slots.length === 5 ? 'cols-3' : 'cols-2'}">
+                  <div class="quiz-image-options-grid ${isListeningImgChoice ? 'cols-2' : slots.length === 3 || slots.length === 5 ? 'cols-3' : 'cols-2'}">
                     ${slots.map((slot) => {
                       const imgSrc = slot.image ? backendAssetUrl(slot.image) : '';
                       return `

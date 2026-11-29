@@ -3885,7 +3885,7 @@
 
       const isListeningExType = (t) => {
         const v = String(t || '').trim().toLowerCase();
-        return v === 'listening' || v === 'listening-shared-image';
+        return v === 'listening' || v === 'listening-shared-image' || v === 'listening-image-choice';
       };
 
       const isSharedBankExType = (t) => {
@@ -3922,10 +3922,15 @@
         const renderTypeSelectOptionsHTML = (qType) => {
           const isFillBlank = qType === 'fill-blank' || qType === 'pinyin-write' || qType === 'write-hanzi';
           const isListeningSharedImg = qType === 'listening-shared-image';
+          const isListeningImgChoice = qType === 'listening-image-choice';
           const isListeningText = qType === 'listening';
+          const listeningImgOptHTML = !isStories
+            ? `<option value="listening-image-choice" ${isListeningImgChoice ? 'selected' : ''}>Listening: Question + Audio Line + Image Options (A–E)</option>`
+            : '';
           if (lockedTab === 'listening' || (activeExEditorTab === 'listening' && isListeningExType(qType))) {
             return `
               <option value="listening-shared-image" ${isListeningSharedImg ? 'selected' : ''}>Listening: Top Uploaded Images (A–E) + Listening Questions Below</option>
+              ${listeningImgOptHTML}
               <option value="listening" ${isListeningText ? 'selected' : ''}>Listening: Question + Audio Line + Text Options (A–E)</option>
             `;
           }
@@ -3941,6 +3946,7 @@
           return `
             <option value="multiple-choice" ${qType === 'multiple-choice' ? 'selected' : ''}>Reading: Multiple Choice (Text)</option>
             <option value="listening-shared-image" ${isListeningSharedImg ? 'selected' : ''}>Listening: Top Uploaded Images (A–E) + Listening Questions Below</option>
+            ${listeningImgOptHTML}
             <option value="listening" ${isListeningText ? 'selected' : ''}>Listening: Question + Audio Line + Text Options (A–E)</option>
             <option value="image-choice" ${qType === 'image-choice' ? 'selected' : ''}>Reading: Image Choice (Per Question)</option>
             <option value="shared-image-match" ${qType === 'shared-image-match' ? 'selected' : ''}>Reading: Shared Top Bank (Images or Text)</option>
@@ -4274,6 +4280,7 @@
               ${
                 activeExEditorTab === 'listening'
                   ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddListeningSharedBtn">+ Listening: Top Images (A–E)</button>
+                     ${!isStories ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddListeningImageBtn">+ Listening: Image Options (A–E)</button>` : ''}
                      <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="exAddListeningBtn">+ Listening: Text Options (A–E)</button>`
                   : `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddImgBtn">+ Image Choice</button>
                      <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddSharedBtn">+ Shared Top Bank</button>
@@ -4305,7 +4312,8 @@
                       const qType = String(ex.type || 'multiple-choice').trim().toLowerCase();
                       const isListeningText = qType === 'listening';
                       const isListeningSharedImg = qType === 'listening-shared-image';
-                      const isListening = isListeningText || isListeningSharedImg;
+                      const isListeningImgChoice = qType === 'listening-image-choice';
+                      const isListening = isListeningText || isListeningSharedImg || isListeningImgChoice;
                       const isImageChoice = qType === 'image-choice';
                       const isSharedImage = qType === 'shared-image-match' || isListeningSharedImg;
                       const isSharedText = qType === 'shared-text-match';
@@ -4321,6 +4329,7 @@
                       const showImageControls =
                         isImageChoice ||
                         isSharedImage ||
+                        isListeningImgChoice ||
                         (!isListeningText && hasAnyOptionImg);
                       const videoVal = String(ex.videoUrl || ex.video_url || ex.video || '').trim();
                       const audioVal = String(ex.audioUrl || '').trim();
@@ -4343,6 +4352,8 @@
                               ${
                                 isListeningSharedImg
                                   ? 'Top Image Options (Upload up to 5 images: A, B, C, D, E — blank slots are hidden)'
+                                  : isListeningImgChoice
+                                  ? 'Picture Options Below (Upload up to 5 images: A, B, C, D, E — optional caption under each)'
                                   : isListeningText
                                   ? 'Answer Options Below (Fill in up to 5 text choices: A, B, C, D, E — leave unused options blank)'
                                   : 'Answer Options (A–E)'
@@ -4527,7 +4538,7 @@
                           </div>
 
                           ${
-                            isFillBlank || isSharedBank
+                            isFillBlank || isSharedBank || isListening
                               ? `
                             <div>
                               <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">${
@@ -4624,6 +4635,8 @@
                 ? '他 ( ) 时候 不 吃 晚饭。'
                 : isListeningSharedPreset
                 ? ''
+                : typePreset === 'listening-image-choice'
+                ? 'Listen to each sentence and choose the correct picture.'
                 : isListeningPreset
                 ? 'Listen to the dialogue and choose the correct answer.'
                 : '',
@@ -4671,6 +4684,9 @@
             });
           };
         }
+
+        const addListeningImageBtn = document.getElementById('exAddListeningImageBtn');
+        if (addListeningImageBtn) addListeningImageBtn.onclick = () => pushNewExercise('listening-image-choice');
 
         const addListeningBtn = document.getElementById('exAddListeningBtn');
         if (addListeningBtn) addListeningBtn.onclick = () => pushNewExercise('listening');
@@ -6323,7 +6339,7 @@
                         const exCount = lessonEx.length;
                         const listeningCount = lessonEx.filter((x) => {
                           const t = String(x.type || '').trim().toLowerCase();
-                          return t === 'listening' || t === 'listening-shared-image';
+                          return t === 'listening' || t === 'listening-shared-image' || t === 'listening-image-choice';
                         }).length;
                         const readingCount = exCount - listeningCount;
                         const pricing = window.LinguaAuth
