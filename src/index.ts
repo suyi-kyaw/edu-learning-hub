@@ -1411,13 +1411,14 @@ async function handleAdminGitHubTest(_request: Request, env: Env): Promise<Respo
       ok: false,
       success: false,
       configured: false,
+      errorCode: 'missing_token',
       repo: cfg.fullRepo,
       branch: cfg.branch,
       publicBaseUrl: cfg.publicBaseUrl,
       canReadRepo: false,
       canReadBranch: false,
       canWriteCommit: false,
-      error: 'GITHUB_TOKEN secret is not configured on Cloudflare Worker. Add it in Cloudflare Dashboard -> Worker -> Settings -> Variables and Secrets.'
+      error: 'GITHUB_TOKEN secret is not configured on Cloudflare Worker. Run `npx wrangler secret put GITHUB_TOKEN` or add it in Cloudflare Dashboard -> Worker -> Settings -> Variables and Secrets.'
     });
   }
 
@@ -1452,6 +1453,7 @@ async function handleAdminGitHubTest(_request: Request, env: Env): Promise<Respo
         ok: false,
         success: false,
         configured: true,
+        errorCode: repoRes.status === 401 ? 'invalid_token' : 'insufficient_permissions',
         repo: cfg.fullRepo,
         branch: cfg.branch,
         publicBaseUrl: cfg.publicBaseUrl,
@@ -1506,14 +1508,18 @@ async function handleAdminGitHubTest(_request: Request, env: Env): Promise<Respo
 
     if (!writeRes.ok) {
       const status = writeRes.httpStatus || 0;
-      const hint =
-        status === 403 || status === 404
-          ? `Repository is readable, but write commit failed (${writeRes.error || `HTTP ${status}`}). Update your GitHub token to allow Contents: Read and write on ${cfg.fullRepo}.`
-          : writeRes.error || 'GitHub write test commit failed.';
+      const isPermErr =
+        status === 403 ||
+        status === 404 ||
+        /resource not accessible by personal access token|forbidden/i.test(String(writeRes.error || ''));
+      const hint = isPermErr
+        ? `Repository is readable, but write commit failed (${writeRes.error || `HTTP ${status}`}). Update your GitHub token to allow Contents: Read and write on ${cfg.fullRepo}.`
+        : writeRes.error || 'GitHub write test commit failed.';
       return json({
         ok: false,
         success: false,
         configured: true,
+        errorCode: status === 401 ? 'invalid_token' : isPermErr ? 'insufficient_permissions' : 'write_failed',
         repo: cfg.fullRepo,
         branch: cfg.branch,
         publicBaseUrl: cfg.publicBaseUrl,
@@ -4419,7 +4425,8 @@ async function handleAdminSyncStatus(env: Env): Promise<Response> {
     lessonsCountRow,
     usersCountRow,
     usersWbRow,
-    siteCfgRow
+    siteCfgRow,
+    mediaRows
   ] = await Promise.all([
     getDomainUpdatedAtD1(env.DB, 'stories'),
     getDomainUpdatedAtD1(env.DB, 'reels'),
@@ -4429,7 +4436,20 @@ async function handleAdminSyncStatus(env: Env): Promise<Response> {
     one<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM lessons`),
     one<{ c: number; maxTs: string }>(env.DB, `SELECT COUNT(*) AS c, MAX(updatedAt) AS maxTs FROM users`),
     one<{ updated_at: string; row_count: number }>(env.DB, `SELECT updated_at, row_count FROM d1_workbooks WHERE name = 'users.xlsx'`),
-    one<{ config_json: string; updated_at: string }>(env.DB, `SELECT config_json, updated_at FROM site_config WHERE id = 'homepage'`)
+    one<{ config_json: string; updated_at: string }>(env.DB, `SELECT config_json, updated_at FROM site_config WHERE id = 'homepage'`),
+    all<{
+      id: string;
+      filename: string;
+      media_type: string;
+      size_bytes: number;
+      github_synced: number;
+      github_path: string;
+      created_at: string;
+    }>(
+      env.DB,
+      `SELECT id, filename, media_type, size_bytes, github_synced, github_path, created_at
+       FROM media_files WHERE (status IS NULL OR status = 'ready') ORDER BY created_at DESC LIMIT 500`
+    )
   ]);
 
   let siteCfgUpdatedAt = String(siteCfgRow?.updated_at || '');
@@ -4442,6 +4462,32 @@ async function handleAdminSyncStatus(env: Env): Promise<Response> {
     } catch (_) {}
   }
 
+  let mediaSyncedCount = 0;
+  let mediaUnsyncedCount = 0;
+  let mediaOversizedCount = 0;
+  let mediaLatestUpdatedAt = '';
+  const unsyncedItems: Array<{ id: string; filename: string; mediaType: string; sizeBytes: number }> = [];
+  for (const m of mediaRows || []) {
+    if (!mediaLatestUpdatedAt && m.created_at) mediaLatestUpdatedAt = String(m.created_at);
+    const isSynced = Number(m.github_synced) === 1 && Boolean(String(m.github_path || '').trim());
+    const sizeBytes = Number(m.size_bytes) || 0;
+    if (isSynced) {
+      mediaSyncedCount++;
+    } else if (sizeBytes > MAX_GITHUB_UPLOAD_BYTES) {
+      mediaOversizedCount++;
+    } else if (sizeBytes > 0) {
+      mediaUnsyncedCount++;
+      if (unsyncedItems.length < 15) {
+        unsyncedItems.push({
+          id: String(m.id || ''),
+          filename: String(m.filename || ''),
+          mediaType: String(m.media_type || 'image'),
+          sizeBytes
+        });
+      }
+    }
+  }
+
   return json({
     success: true,
     database: 'edu-hub-db',
@@ -4450,6 +4496,15 @@ async function handleAdminSyncStatus(env: Env): Promise<Response> {
       repo: ghCfg.fullRepo,
       branch: ghCfg.branch,
       publicBaseUrl: ghCfg.publicBaseUrl
+    },
+    media: {
+      totalCount: (mediaRows || []).length,
+      syncedCount: mediaSyncedCount,
+      unsyncedCount: mediaUnsyncedCount,
+      oversizedCount: mediaOversizedCount,
+      maxGithubMb: Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024)),
+      updatedAt: mediaLatestUpdatedAt,
+      unsyncedItems
     },
     domains: {
       stories: {
@@ -4575,6 +4630,404 @@ async function handleAdminSyncAllToGitHub(env: Env): Promise<Response> {
     repo: ghCfg.fullRepo,
     branch: ghCfg.branch,
     results,
+    timestamp: new Date().toISOString()
+  });
+}
+
+const MEDIA_URL_TABLE_COLUMNS: ReadonlyArray<{
+  table:
+    | 'lessons'
+    | 'vocabulary'
+    | 'writing_characters'
+    | 'exercises'
+    | 'stories_lessons'
+    | 'story_scenes'
+    | 'stories_vocabulary'
+    | 'stories_exercises'
+    | 'reels_videos';
+  domain: 'lessons' | 'stories' | 'reels';
+  columns: readonly string[];
+}> = [
+  { table: 'lessons', domain: 'lessons', columns: ['videoUrl', 'posterUrl', 'fullAudio'] },
+  { table: 'vocabulary', domain: 'lessons', columns: ['audio'] },
+  { table: 'writing_characters', domain: 'lessons', columns: ['strokeAnimationUrl', 'svgPath'] },
+  {
+    table: 'exercises',
+    domain: 'lessons',
+    columns: ['videoUrl', 'audioUrl', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage']
+  },
+  { table: 'stories_lessons', domain: 'stories', columns: ['video', 'poster'] },
+  { table: 'story_scenes', domain: 'stories', columns: ['image', 'audio'] },
+  { table: 'stories_vocabulary', domain: 'stories', columns: ['audio'] },
+  {
+    table: 'stories_exercises',
+    domain: 'stories',
+    columns: ['videoUrl', 'audioUrl', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage']
+  },
+  { table: 'reels_videos', domain: 'reels', columns: ['video_path', 'thumbnail_path'] }
+];
+
+function escapeRegexChars(value: string): string {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildMediaIdMatcher(mediaId: string): RegExp {
+  const raw = String(mediaId || '').trim();
+  const encoded = encodeURIComponent(raw);
+  const idPattern =
+    raw === encoded
+      ? escapeRegexChars(raw)
+      : `(?:${escapeRegexChars(raw)}|${escapeRegexChars(encoded)})`;
+  return new RegExp(
+    `^(?:https?:\\/\\/[^\\s"'/]+)?\\/api\\/media\\/${idPattern}(?:\\/[^\\s"'?#]*)?(?:\\?[^\\s"'#]*)?$`,
+    'i'
+  );
+}
+
+async function rewriteMigratedMediaUrlsInD1(
+  env: Env,
+  migratedPairs: Array<{ id: string; githubPath: string }>
+): Promise<{
+  rewrittenRefs: number;
+  touchedDomains: Set<'lessons' | 'stories' | 'reels'>;
+  touchedSiteConfig: boolean;
+}> {
+  const touchedDomains = new Set<'lessons' | 'stories' | 'reels'>();
+  let rewrittenRefs = 0;
+  let touchedSiteConfig = false;
+
+  const matchers = migratedPairs
+    .filter((p) => p && String(p.id || '').trim() && String(p.githubPath || '').trim())
+    .map((p) => ({
+      regex: buildMediaIdMatcher(p.id),
+      githubPath: String(p.githubPath).trim()
+    }));
+
+  if (!matchers.length) {
+    return { rewrittenRefs, touchedDomains, touchedSiteConfig };
+  }
+
+  const rewriteValue = (rawVal: unknown): { changed: boolean; next: string } => {
+    if (typeof rawVal !== 'string') return { changed: false, next: '' };
+    const trimmed = rawVal.trim();
+    if (!trimmed || !trimmed.includes('/api/media/')) {
+      return { changed: false, next: rawVal };
+    }
+    for (const m of matchers) {
+      if (m.regex.test(trimmed)) {
+        return { changed: true, next: m.githubPath };
+      }
+    }
+    return { changed: false, next: rawVal };
+  };
+
+  for (const spec of MEDIA_URL_TABLE_COLUMNS) {
+    const selectCols = ['id', ...spec.columns].join(', ');
+    const whereClause = spec.columns.map((col) => `${col} LIKE ?`).join(' OR ');
+    const likeParams = spec.columns.map(() => '%/api/media/%');
+    const rows = await all<Record<string, any>>(
+      env.DB,
+      `SELECT ${selectCols} FROM ${spec.table} WHERE ${whereClause}`,
+      ...likeParams
+    );
+
+    for (const row of rows) {
+      const updates: string[] = [];
+      const values: unknown[] = [];
+      for (const col of spec.columns) {
+        const res = rewriteValue(row[col]);
+        if (res.changed) {
+          updates.push(`${col} = ?`);
+          values.push(res.next);
+          rewrittenRefs++;
+        }
+      }
+      if (updates.length > 0) {
+        values.push(row.id);
+        await env.DB
+          .prepare(`UPDATE ${spec.table} SET ${updates.join(', ')} WHERE id = ?`)
+          .bind(...values)
+          .run();
+        touchedDomains.add(spec.domain);
+      }
+    }
+  }
+
+  const siteRows = await all<{ id: string; config_json: string }>(
+    env.DB,
+    `SELECT id, config_json FROM site_config WHERE config_json LIKE ?`,
+    '%/api/media/%'
+  );
+  const walkJsonStrings = (node: any): { changed: boolean; value: any } => {
+    if (typeof node === 'string') {
+      const r = rewriteValue(node);
+      if (r.changed) {
+        rewrittenRefs++;
+        return { changed: true, value: r.next };
+      }
+      return { changed: false, value: node };
+    }
+    if (Array.isArray(node)) {
+      let arrChanged = false;
+      const nextArr = node.map((item) => {
+        const r = walkJsonStrings(item);
+        if (r.changed) arrChanged = true;
+        return r.value;
+      });
+      return { changed: arrChanged, value: arrChanged ? nextArr : node };
+    }
+    if (node && typeof node === 'object') {
+      let objChanged = false;
+      const nextObj: Record<string, any> = { ...node };
+      for (const key of Object.keys(nextObj)) {
+        const r = walkJsonStrings(nextObj[key]);
+        if (r.changed) {
+          nextObj[key] = r.value;
+          objChanged = true;
+        }
+      }
+      return { changed: objChanged, value: objChanged ? nextObj : node };
+    }
+    return { changed: false, value: node };
+  };
+
+  for (const sRow of siteRows) {
+    try {
+      const parsed = JSON.parse(sRow.config_json);
+      const walked = walkJsonStrings(parsed);
+      if (walked.changed) {
+        const nowIso = new Date().toISOString();
+        if (walked.value && typeof walked.value === 'object') {
+          walked.value.updatedAt = nowIso;
+        }
+        await env.DB
+          .prepare(`UPDATE site_config SET config_json = ?, updated_at = ? WHERE id = ?`)
+          .bind(JSON.stringify(walked.value), nowIso, sRow.id)
+          .run();
+        touchedSiteConfig = true;
+      }
+    } catch (_) {}
+  }
+
+  return { rewrittenRefs, touchedDomains, touchedSiteConfig };
+}
+
+async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise<Response> {
+  if (!env.DB) {
+    return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
+  }
+  await ensureD1Tables(env.DB);
+  const ghCfg = getGitHubConfig(env);
+  if (!ghCfg.configured) {
+    return json(
+      {
+        ok: false,
+        success: false,
+        errorCode: 'missing_token',
+        error: 'GITHUB_TOKEN is not configured on Cloudflare Worker. Set it via `npx wrangler secret put GITHUB_TOKEN`.'
+      },
+      400
+    );
+  }
+
+  const body = (await request.json().catch(() => ({}))) as any;
+  const requestedBatch = Number(body?.batchSize);
+  const batchSize = Number.isFinite(requestedBatch) ? Math.max(1, Math.min(8, Math.floor(requestedBatch))) : 4;
+
+  const unsyncedRows = await all<{
+    id: string;
+    filename: string;
+    mime_type: string;
+    media_type: string;
+    size_bytes: number;
+    chunk_size: number;
+    chunk_count: number;
+    storage_mode: string;
+    object_key: string;
+    cloudflare_url: string;
+    created_at: string;
+  }>(
+    env.DB,
+    `SELECT id, filename, mime_type, media_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, cloudflare_url, created_at
+     FROM media_files
+     WHERE (status IS NULL OR status = 'ready')
+       AND (COALESCE(github_synced, 0) = 0 OR COALESCE(github_path, '') = '')
+       AND COALESCE(size_bytes, 0) > 0
+       AND COALESCE(size_bytes, 0) <= ?
+     ORDER BY created_at ASC
+     LIMIT ?`,
+    MAX_GITHUB_UPLOAD_BYTES,
+    batchSize
+  );
+
+  const syncedItems: Array<{ id: string; filename: string; githubPath: string; githubUrl: string }> = [];
+  const failedItems: Array<{ id: string; filename: string; error: string; httpStatus?: number }> = [];
+  let errorCode: '' | 'invalid_token' | 'insufficient_permissions' | 'write_failed' = '';
+  let fatalAuthError = '';
+
+  for (const item of unsyncedRows) {
+    const sizeBytes = Number(item.size_bytes) || 0;
+    const githubPath = buildGitHubMediaRepoPath(item.media_type, item.id, item.filename);
+    const cloudflareUrl =
+      String(item.cloudflare_url || '').trim() ||
+      `/api/media/${encodeURIComponent(item.id)}/${encodeURIComponent(item.filename)}`;
+
+    try {
+      const assembledB64 = await assembleCloudflareMediaBase64(env, item);
+      if (!assembledB64 || !assembledB64.length) {
+        failedItems.push({
+          id: item.id,
+          filename: item.filename,
+          error: 'Could not read media chunks from Cloudflare storage.'
+        });
+        continue;
+      }
+
+      const ghRes = await commitBase64ToGitHub(
+        env,
+        githubPath,
+        assembledB64,
+        sizeBytes,
+        `Migrate Cloudflare media to GitHub: ${githubPath}`
+      );
+
+      if (ghRes.ok) {
+        const savedGithubUrl = String(ghRes.githubUrl || `${ghCfg.publicBaseUrl}/${githubPath}`);
+        await env.DB
+          .prepare(
+            `UPDATE media_files
+             SET github_path = ?, github_url = ?, github_synced = 1, cloudflare_url = ?
+             WHERE id = ?`
+          )
+          .bind(githubPath, savedGithubUrl, cloudflareUrl, item.id)
+          .run();
+        syncedItems.push({
+          id: item.id,
+          filename: item.filename,
+          githubPath,
+          githubUrl: savedGithubUrl
+        });
+      } else {
+        const errText = String(ghRes.error || ghRes.reason || 'GitHub upload failed.');
+        failedItems.push({
+          id: item.id,
+          filename: item.filename,
+          error: errText,
+          httpStatus: ghRes.httpStatus
+        });
+        if (ghRes.httpStatus === 401) {
+          errorCode = 'invalid_token';
+          fatalAuthError = errText;
+          break;
+        }
+        if (
+          ghRes.httpStatus === 403 ||
+          /resource not accessible by personal access token|forbidden|permission/i.test(errText)
+        ) {
+          errorCode = 'insufficient_permissions';
+          fatalAuthError = errText;
+          break;
+        }
+      }
+    } catch (err: any) {
+      failedItems.push({
+        id: item.id,
+        filename: item.filename,
+        error: err?.message || 'Unexpected error migrating media.'
+      });
+    }
+  }
+
+  let rewritePairs = syncedItems.map((s) => ({ id: s.id, githubPath: s.githubPath }));
+  if (!rewritePairs.length && !fatalAuthError && body?.repairSyncedUrls !== false) {
+    const alreadySynced = await all<{ id: string; github_path: string }>(
+      env.DB,
+      `SELECT id, github_path FROM media_files
+       WHERE (status IS NULL OR status = 'ready')
+         AND COALESCE(github_synced, 0) = 1
+         AND COALESCE(github_path, '') != ''
+       LIMIT 500`
+    );
+    rewritePairs = alreadySynced.map((r) => ({ id: r.id, githubPath: r.github_path }));
+  }
+
+  let rewrittenRefs = 0;
+  const rebuiltDomains: string[] = [];
+  if (rewritePairs.length > 0 && !fatalAuthError) {
+    const rewriteRes = await rewriteMigratedMediaUrlsInD1(env, rewritePairs);
+    rewrittenRefs = rewriteRes.rewrittenRefs;
+
+    for (const domain of Array.from(rewriteRes.touchedDomains)) {
+      try {
+        await rebuildAndPersistDomainWorkbookD1(env, domain);
+        rebuiltDomains.push(domain);
+      } catch (_) {}
+    }
+
+    if (rewriteRes.touchedSiteConfig) {
+      try {
+        const row = await one<{ config_json: string; updated_at: string }>(
+          env.DB,
+          `SELECT config_json, updated_at FROM site_config WHERE id = 'homepage'`
+        );
+        if (row?.config_json) {
+          const cfgObj = JSON.parse(row.config_json);
+          await commitTextFileToGitHub(
+            env,
+            'data/site-config.json',
+            JSON.stringify(cfgObj, null, 2),
+            'Update site-config.json with GitHub media paths'
+          );
+          rebuiltDomains.push('siteConfig');
+        }
+      } catch (_) {}
+    }
+  }
+
+  if (syncedItems.length > 0) {
+    await syncMediaIndexToGitHub(env).catch(() => {});
+    await rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
+  }
+
+  const [remainingRow, oversizedRow] = await Promise.all([
+    one<{ c: number }>(
+      env.DB,
+      `SELECT COUNT(*) AS c FROM media_files
+       WHERE (status IS NULL OR status = 'ready')
+         AND (COALESCE(github_synced, 0) = 0 OR COALESCE(github_path, '') = '')
+         AND COALESCE(size_bytes, 0) > 0
+         AND COALESCE(size_bytes, 0) <= ?`,
+      MAX_GITHUB_UPLOAD_BYTES
+    ),
+    one<{ c: number }>(
+      env.DB,
+      `SELECT COUNT(*) AS c FROM media_files
+       WHERE (status IS NULL OR status = 'ready')
+         AND COALESCE(github_synced, 0) = 0
+         AND COALESCE(size_bytes, 0) > ?`,
+      MAX_GITHUB_UPLOAD_BYTES
+    )
+  ]);
+
+  const remainingCount = Number(remainingRow?.c || 0);
+  const oversizedCount = Number(oversizedRow?.c || 0);
+  const ok = !fatalAuthError && failedItems.length === 0;
+
+  return json({
+    ok,
+    success: ok,
+    errorCode: errorCode || (failedItems.length > 0 ? 'write_failed' : ''),
+    error: fatalAuthError || (failedItems.length > 0 ? failedItems[0].error : ''),
+    syncedCount: syncedItems.length,
+    failedCount: failedItems.length,
+    remainingCount,
+    oversizedCount,
+    rewrittenRefs,
+    rebuiltDomains,
+    syncedItems,
+    failedItems,
+    repo: ghCfg.fullRepo,
+    branch: ghCfg.branch,
     timestamp: new Date().toISOString()
   });
 }
@@ -6040,6 +6493,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         return await handleAdminSyncAllToGitHub(env);
       } catch (err: any) {
         return fail(err?.message || 'Failed to sync live data to GitHub.', 500);
+      }
+    }
+    if (path === '/api/admin/sync-media-to-github') {
+      const admin = await requireAdminWorker(request, env);
+      if (admin instanceof Response) return admin;
+      try {
+        return await handleAdminSyncMediaToGitHub(request, env);
+      } catch (err: any) {
+        return fail(err?.message || 'Failed to migrate unsynced media to GitHub.', 500);
       }
     }
     if (path === '/api/admin/site-config' || path === '/api/site-config') {

@@ -10,6 +10,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&family=Noto+Serif+SC:wght@600;700;900&family=Ma+Shan+Zheng&display=swap" rel="stylesheet">
+  <link rel="preload" href="data/lessons.json" as="fetch" crossorigin>
+  <link rel="preload" href="data/site-config.json" as="fetch" crossorigin>
   <link rel="stylesheet" href="style.css?v=excel12">
   <!-- Early dark theme application to avoid white-flash on reload -->
   <script>
@@ -138,39 +140,33 @@
   <!-- Shared Footer Container -->
   <div id="sharedFooter"></div>
 
-  <!-- SheetJS with local fallback -->
-  <script src="vendor/xlsx.full.min.js"></script>
-  <script>
-    if (typeof XLSX === "undefined") {
-      document.write('<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"><\/script>');
-    }
-  </script>
+  <!-- SheetJS loaded lazily on demand via LinguaContentStore.ensureXlsxLoaded() -->
 
   <!-- HanziWriter Stroke Order Engine -->
-  <script src="vendor/hanzi-writer.min.js"></script>
+  <script src="vendor/hanzi-writer.min.js" defer></script>
 
   <!-- Pre-bundled Hanzi Stroke Vector Dictionary -->
-  <script src="data/hanzi-data.js"></script>
+  <script src="data/hanzi-data.js" defer></script>
 
   <!-- Audio Engine & iOS Safari Unlocker -->
   <script src="audio-engine.js"></script>
 
   <!-- Runtime Backend URL & Media Asset Resolver -->
-  <script src="backend-config.js?v=excel19"></script>
+  <script src="backend-config.js?v=excel20"></script>
 
   <!-- Excel Auth & Membership Client -->
-  <script src="vendor/firebase-app.js?v=excel19"></script>
-  <script src="fast-auth.js?v=excel19"></script>
+  <script src="vendor/firebase-app.js?v=excel20"></script>
+  <script src="fast-auth.js?v=excel20"></script>
   <script src="auth-ui.js?v=excel8"></script>
 
   <!-- Dynamic Curriculum Controller -->
-  <script src="lessons.js?v=excel19"></script>
+  <script src="lessons.js?v=excel20"></script>
 
   <!-- Shared Header Script -->
-  <script src="header.js?v=excel19" defer></script>
+  <script src="header.js?v=excel20" defer></script>
 
   <!-- Shared Footer Script -->
-  <script src="footer.js?v=excel19" defer></script>
+  <script src="footer.js?v=excel20" defer></script>
 
 </body>
 </html>

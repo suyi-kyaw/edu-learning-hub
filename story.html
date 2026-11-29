@@ -30,6 +30,8 @@
   <link rel="apple-touch-icon" href="assets/images/favicon.jpg">
 
 
+  <link rel="preload" href="data/stories.json" as="fetch" crossorigin>
+  <link rel="preload" href="data/site-config.json" as="fetch" crossorigin>
   <!-- Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -616,13 +618,7 @@
   <div id="reminderToastContainer" class="reminder-toast-container" aria-live="polite"></div>
 
 
-  <!-- SheetJS (Local with CDN fallback) -->
-  <script src="vendor/xlsx.full.min.js"></script>
-  <script>
-    if (typeof XLSX === "undefined") {
-      document.write('<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"><\/script>');
-    }
-  </script>
+  <!-- SheetJS loaded lazily on demand via LinguaContentStore.ensureXlsxLoaded() -->
 
   <!-- Audio Engine & iOS Safari Unlocker -->
   <script src="audio-engine.js"></script>
@@ -631,21 +627,21 @@
   <script src="story-scroll.js"></script>
 
   <!-- Runtime Backend URL & Media Asset Resolver -->
-  <script src="backend-config.js?v=excel19"></script>
+  <script src="backend-config.js?v=excel20"></script>
 
   <!-- Story JavaScript -->
-  <script src="story.js?v=excel19"></script>
+  <script src="story.js?v=excel20"></script>
 
   <!-- Excel Auth & Membership Client -->
-  <script src="vendor/firebase-app.js?v=excel19"></script>
-  <script src="fast-auth.js?v=excel19"></script>
+  <script src="vendor/firebase-app.js?v=excel20"></script>
+  <script src="fast-auth.js?v=excel20"></script>
   <script src="auth-ui.js?v=excel8"></script>
 
   <!-- Shared Header Script -->
-  <script src="header.js?v=excel19" defer></script>
+  <script src="header.js?v=excel20" defer></script>
 
   <!-- Shared Footer Script -->
-  <script src="footer.js?v=excel19" defer></script>
+  <script src="footer.js?v=excel20" defer></script>
 
 </body>
 

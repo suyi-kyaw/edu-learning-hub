@@ -1270,7 +1270,7 @@
       return `
         <article class="lesson-card ${isLocked ? 'lesson-card-locked' : ''}" id="card-${escapeHTML(lessonId)}">
           <div class="lesson-card-image">
-            <img src="${escapeHTML(poster)}" data-raw-src="${escapeHTML(rawPoster)}" alt="${escapeHTML(title)}" onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/story-poster.jpg',this.dataset.rawSrc);}else{this.onerror=null; this.src='assets/images/story-poster.jpg';}" loading="lazy">
+            <img src="${escapeHTML(poster)}" data-raw-src="${escapeHTML(rawPoster)}" alt="${escapeHTML(title)}" onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/story-poster.jpg',this.dataset.rawSrc);}else{this.onerror=null; this.src='assets/images/story-poster.jpg';}" loading="lazy" decoding="async">
           </div>
           <div class="lesson-card-content">
             <div class="lesson-meta-line">
@@ -1945,7 +1945,7 @@
             src="${escapeHTML(vidSrc)}"
             controls
             playsinline
-            preload="metadata"
+            preload="none"
             style="display:block; width:100%; max-height:360px; background:#0f172a;"
             onerror="${mediaFbGuard}"
           ></video>
@@ -6432,9 +6432,12 @@
   }
 
   // --- Export Lessons to Excel / CSV ---
-  function exportLessonsToExcel(format = 'xlsx') {
+  async function exportLessonsToExcel(format = 'xlsx') {
+    if (typeof XLSX === 'undefined' && window.LinguaContentStore && typeof window.LinguaContentStore.ensureXlsxLoaded === 'function') {
+      await window.LinguaContentStore.ensureXlsxLoaded().catch(() => null);
+    }
     if (typeof XLSX === 'undefined') {
-      setExcelStatusBanner('SheetJS library is still loading. Please try again in a moment.', 'error');
+      setExcelStatusBanner('SheetJS library could not be loaded. Please try again in a moment.', 'error');
       return;
     }
 
@@ -6493,8 +6496,11 @@
     reader.onload = async (e) => {
       try {
         const data = new Uint8Array(e.target.result);
+        if (typeof XLSX === 'undefined' && window.LinguaContentStore && typeof window.LinguaContentStore.ensureXlsxLoaded === 'function') {
+          await window.LinguaContentStore.ensureXlsxLoaded().catch(() => null);
+        }
         if (typeof XLSX === 'undefined') {
-          setExcelStatusBanner('SheetJS library is not loaded.', 'error');
+          setExcelStatusBanner('SheetJS library could not be loaded.', 'error');
           return;
         }
 
@@ -6758,7 +6764,7 @@
     });
 
     window.addEventListener('linguapath-content-change', (e) => {
-      if (!e.detail || e.detail.domain === 'lessons') {
+      if (!e.detail || (!e.detail.sheets && e.detail.domain === 'lessons')) {
         init();
       }
     });

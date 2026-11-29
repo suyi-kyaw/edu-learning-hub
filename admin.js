@@ -106,6 +106,67 @@
     return /github_token.*not\s+configured|github\s+not\s+configured/i.test(String(msg || ''));
   }
 
+  function isGithubTokenPermissionError(msg, errorCode) {
+    const code = String(errorCode || '').trim().toLowerCase();
+    if (code === 'insufficient_permissions' || code === 'invalid_token' || code === 'missing_token') {
+      return true;
+    }
+    return /resource not accessible by personal access token|insufficient_permissions|missing_token|invalid_token|contents:\s*read and write|http\s*40[13]|bad credentials|forbidden|permission denied/i.test(
+      String(msg || '')
+    );
+  }
+
+  function formatMediaUploadGithubNote(fileName, ghErrText) {
+    if (isGithubTokenPermissionError(ghErrText)) {
+      return `Saved ${fileName} safely to Cloudflare storage (loads now). GitHub backup needs "Contents: Read and write" permission — open Site Settings → How to Fix Token, then click Sync Unsynced Media.`;
+    }
+    return `Uploaded ${fileName} to Cloudflare storage (GitHub sync note: ${ghErrText}).`;
+  }
+
+  function setGithubTokenFixGuideVisible(visible) {
+    const guideEl = document.getElementById('cfgGithubTokenFixGuide');
+    const toggleBtn = document.getElementById('btnToggleGithubFixGuide');
+    if (!guideEl) return;
+    guideEl.hidden = !visible;
+    if (toggleBtn) {
+      toggleBtn.textContent = visible ? 'Hide Token Guide' : 'How to Fix Token';
+    }
+  }
+
+  function renderGithubTokenFixGuideHtml() {
+    const cmd = 'npx wrangler secret put GITHUB_TOKEN';
+    return `
+      <div id="cfgGithubTokenFixGuide" style="margin-top:12px; padding:14px 16px; border:1px solid #f59e0b; background:#fffbeb; border-radius:10px; font-size:0.83rem; color:#451a03;" hidden>
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+          <div>
+            <strong style="font-size:0.9rem; color:#92400e;">Fix "Resource not accessible by personal access token" (GitHub Sync)</strong>
+            <div style="color:#78350f; margin-top:2px;">Your uploaded images are already safe on Cloudflare and load right now. Update your Worker's <code>GITHUB_TOKEN</code> secret once so GitHub mirrors all images &amp; Excel files cleanly:</div>
+          </div>
+          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnCloseGithubFixGuide">Dismiss</button>
+        </div>
+        <ol style="margin:8px 0 0 18px; padding:0; display:grid; gap:7px; line-height:1.45;">
+          <li>
+            Create or edit a <strong>Fine-grained Personal Access Token</strong> on GitHub:
+            <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer" style="color:#b45309; font-weight:700; text-decoration:underline;">Open GitHub Token Settings ↗</a>
+          </li>
+          <li>
+            Under <strong>Repository access</strong>, select <code>suyi-kyaw/edu-learning-hub</code>. Under <strong>Repository permissions</strong>, set <strong>Contents</strong> to <strong>Read and write</strong> (Metadata stays Read-only), then generate &amp; copy the token.
+          </li>
+          <li>
+            Save the new token to your Cloudflare Worker secret (run in your project terminal, or update <code>GITHUB_TOKEN</code> in Cloudflare Dashboard → Workers → <code>edu-learning-hub</code> → Settings → Variables and Secrets):
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:6px;">
+              <code style="background:#fef3c7; border:1px solid #fcd34d; color:#78350f; padding:4px 9px; border-radius:6px; font-size:0.8rem;">${cmd}</code>
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnCopyWranglerTokenCmd">Copy Command</button>
+            </div>
+          </li>
+          <li>
+            Click <strong>Test GitHub Sync</strong> above to verify write access, then click <strong>Sync Unsynced Media to GitHub</strong> below to migrate all Cloudflare-only images and automatically update links across lessons, stories, reels, and site settings.
+          </li>
+        </ol>
+      </div>
+    `;
+  }
+
   function applySyncFeedback(res, syncedMsg, localMsg) {
     if (res && res.syncedToServer) {
       const ghOk = Boolean(res.githubSync && res.githubSync.ok);
@@ -117,7 +178,14 @@
         toast(syncedMsg);
       } else if (res.githubSync && !ghOk && !ghSkipped && ghErrText) {
         setSyncStatus('Saved to Cloudflare DB');
-        toast(`${syncedMsg.replace(/\.$/, '')} — Saved live to Cloudflare DB (GitHub sync note: ${ghErrText}).`, 'info');
+        if (isGithubTokenPermissionError(ghErrText)) {
+          toast(
+            `${syncedMsg.replace(/\.$/, '')} — Saved live to Cloudflare DB. GitHub backup needs "Contents: Read and write" permission (open Site Settings → How to Fix Token).`,
+            'info'
+          );
+        } else {
+          toast(`${syncedMsg.replace(/\.$/, '')} — Saved live to Cloudflare DB (GitHub sync note: ${ghErrText}).`, 'info');
+        }
       } else if (res.githubSync && !ghOk) {
         setSyncStatus('Saved to Cloudflare DB');
         toast(syncedMsg);
@@ -540,18 +608,164 @@
       }
 
       setSyncStatus(data.ok ? 'All 5 domains synced to GitHub' : 'Partial GitHub sync');
+      if (!data.ok) {
+        const anyPermErr = Object.values(results).some((r) => r && !r.ok && isGithubTokenPermissionError(r.error));
+        if (anyPermErr) {
+          setGithubTokenFixGuideVisible(true);
+        }
+      } else {
+        setGithubTokenFixGuideVisible(false);
+      }
       toast(summaryMsg, data.ok ? 'success' : 'info');
       if (state.activeTab !== 'home') {
         renderActiveTab();
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to sync live data to GitHub.';
+      if (isGithubTokenPermissionError(msg)) {
+        setGithubTokenFixGuideVisible(true);
+      }
       if (statusEl) {
         statusEl.hidden = false;
         statusEl.style.color = '#dc2626';
         statusEl.textContent = `Sync Error: ${msg}`;
       }
       toast(msg, 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
+  }
+
+  async function runAdminSyncMediaToGitHub(btn, statusEl) {
+    const origText = btn ? btn.textContent : 'Sync Unsynced Media to GitHub';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Syncing Media…';
+    }
+    if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.style.color = '#64748b';
+      statusEl.textContent = 'Scanning Cloudflare D1 for unsynced media files and migrating to GitHub…';
+    }
+
+    let totalSynced = 0;
+    let totalRewritten = 0;
+    let lastRemaining = 0;
+    let lastOversized = 0;
+    const rebuiltDomainsSet = new Set();
+    const failedNotes = [];
+
+    try {
+      const workerInp = document.getElementById('cfgWorkerApiBaseUrl');
+      const candidate = workerInp ? String(workerInp.value || '').trim().replace(/\/+$/, '') : '';
+      const endpoint = candidate ? `${candidate}/api/admin/sync-media-to-github` : apiUrl('/api/admin/sync-media-to-github');
+      const authHeaders = await buildAdminAuthHeaders();
+
+      for (let round = 0; round < 40; round++) {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+          body: JSON.stringify({ batchSize: 4 })
+        });
+        const data = await res.json().catch(() => null);
+        if (!data) {
+          throw new Error(`Media sync failed (HTTP ${res.status}).`);
+        }
+
+        const errText = String(data.error || '').trim();
+        if (isGithubTokenPermissionError(errText, data.errorCode)) {
+          setGithubTokenFixGuideVisible(true);
+          const permMsg =
+            errText ||
+            'GitHub token lacks Contents: Read and write permission. Follow the Token Fix Guide above, then retry.';
+          if (statusEl) {
+            statusEl.hidden = false;
+            statusEl.style.color = '#dc2626';
+            statusEl.textContent = `GitHub Token Permission Needed: ${permMsg}`;
+          }
+          setSyncStatus('GitHub token permission needed');
+          toast('GitHub token needs "Contents: Read and write" permission. See the fix guide above.', 'error');
+          return { ok: false, permissionError: true, totalSynced };
+        }
+
+        if (!res.ok) {
+          throw new Error(errText || `Media sync failed (HTTP ${res.status}).`);
+        }
+
+        const batchSynced = Number(data.syncedCount || 0);
+        const batchRewritten = Number(data.rewrittenRefs || 0);
+        lastRemaining = Number(data.remainingCount || 0);
+        lastOversized = Number(data.oversizedCount || 0);
+        totalSynced += batchSynced;
+        totalRewritten += batchRewritten;
+
+        if (Array.isArray(data.rebuiltDomains)) {
+          data.rebuiltDomains.forEach((d) => {
+            if (d) rebuiltDomainsSet.add(String(d));
+          });
+        }
+        if (Array.isArray(data.failedItems) && data.failedItems.length) {
+          data.failedItems.forEach((f) => {
+            if (f && f.filename) failedNotes.push(`${f.filename}: ${f.error || 'failed'}`);
+          });
+        }
+
+        if (statusEl) {
+          statusEl.hidden = false;
+          statusEl.style.color = '#64748b';
+          statusEl.textContent = `Migrating unsynced media to GitHub… (${totalSynced} synced, ${lastRemaining} remaining)`;
+        }
+
+        if (lastRemaining <= 0 || batchSynced <= 0) {
+          break;
+        }
+      }
+
+      if (totalSynced > 0 || totalRewritten > 0) {
+        try {
+          if (typeof loadAllContentData === 'function') {
+            await loadAllContentData(true);
+          }
+        } catch (_) {}
+      }
+
+      const rebuiltList = Array.from(rebuiltDomainsSet);
+      const rewriteNote = totalRewritten > 0 ? `, updated ${totalRewritten} content link(s)` : '';
+      const domainNote = rebuiltList.length ? ` and refreshed ${rebuiltList.join(', ')}` : '';
+      const oversizedNote = lastOversized > 0 ? ` (${lastOversized} large file(s) >25 MB stay on Cloudflare)` : '';
+      const failedNote = failedNotes.length ? ` · ${failedNotes.length} file(s) skipped (${failedNotes[0]})` : '';
+
+      const doneMsg =
+        totalSynced === 0 && totalRewritten === 0
+          ? `All eligible uploaded media files are already synced to GitHub${oversizedNote}${failedNote}.`
+          : `Migrated ${totalSynced} media file(s) to GitHub${rewriteNote}${domainNote}${oversizedNote}${failedNote}.`;
+
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.style.color = failedNotes.length ? '#d97706' : '#059669';
+        statusEl.textContent = doneMsg;
+      }
+      if (!failedNotes.length) {
+        setGithubTokenFixGuideVisible(false);
+      }
+      setSyncStatus(failedNotes.length ? 'Media sync completed with notes' : 'Uploaded media synced to GitHub');
+      toast(doneMsg, failedNotes.length ? 'info' : 'success');
+      return { ok: !failedNotes.length, totalSynced, totalRewritten };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to migrate media to GitHub.';
+      if (isGithubTokenPermissionError(msg)) {
+        setGithubTokenFixGuideVisible(true);
+      }
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.style.color = '#dc2626';
+        statusEl.textContent = `Media Sync Error: ${msg}`;
+      }
+      toast(msg, 'error');
+      return { ok: false, error: msg };
     } finally {
       if (btn) {
         btn.disabled = false;
@@ -956,29 +1170,31 @@
   async function loadAllContentData(force = false) {
     if (state.loading && !force) return;
     state.loading = true;
-    setSyncStatus('Loading workbooks…');
+    setSyncStatus(force ? 'Refreshing live data…' : 'Loading…');
     updateBackendBadge();
     try {
       const store = getContentStore();
+      const loadOpts = { forceNetwork: Boolean(force) };
+      const siteCfgPromise =
+        window.LinguaBackend && typeof window.LinguaBackend.loadSiteConfigFast === 'function'
+          ? window.LinguaBackend.loadSiteConfigFast({ force: Boolean(force) }).catch(() => null)
+          : Promise.resolve(null);
       if (force && window.LinguaAuth && typeof window.LinguaAuth.reloadSiteConfig === 'function') {
-        await window.LinguaAuth.reloadSiteConfig().catch(() => {});
-      } else if (window.LinguaAuth && typeof window.LinguaAuth.waitUntilReady === 'function') {
-        await Promise.race([
-          window.LinguaAuth.waitUntilReady().catch(() => {}),
-          new Promise((resolve) => setTimeout(resolve, 4000))
-        ]);
+        void window.LinguaAuth.reloadSiteConfig().catch(() => {});
       }
 
-      const [storiesRes, reelsRes, lessonsRes] = await Promise.all([
-        store.loadStoriesWorkbook(),
-        store.loadReelsWorkbook(),
-        store.loadLessonsWorkbook()
+      const [storiesRes, reelsRes, lessonsRes, fastSiteCfg] = await Promise.all([
+        store.loadStoriesWorkbook(loadOpts),
+        store.loadReelsWorkbook(loadOpts),
+        store.loadLessonsWorkbook(loadOpts),
+        siteCfgPromise
       ]);
 
       const authSiteCfg =
-        window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === 'function'
+        fastSiteCfg ||
+        (window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === 'function'
           ? window.LinguaAuth.getSiteConfig()
-          : null;
+          : null);
       state.siteConfig = authSiteCfg || state.siteConfig || {};
 
       if (storiesRes && storiesRes.sheets) {
@@ -1194,18 +1410,18 @@
     const rawAttr = ` data-raw-media-url="${escapeHTML(clean)}"`;
     if (kind === 'video') {
       return `
-        <video src="${escapeHTML(resolved)}"${rawAttr}${blobAttr} muted playsinline controls preload="metadata" onloadedmetadata="this.style.opacity='1';" onerror="window.__lpAdminMediaPreviewError && window.__lpAdminMediaPreviewError(this,'video');"></video>
+        <video src="${escapeHTML(resolved)}"${rawAttr}${blobAttr} muted playsinline controls preload="none" onloadedmetadata="this.style.opacity='1';" onerror="window.__lpAdminMediaPreviewError && window.__lpAdminMediaPreviewError(this,'video');"></video>
         <span class="admin-media-preview-label" title="${escapeHTML(titleText)}">${escapeHTML(labelText)}</span>
       `;
     }
     if (kind === 'audio') {
       return `
-        <audio src="${escapeHTML(resolved)}"${rawAttr}${blobAttr} controls preload="metadata" style="height:32px; max-width:220px; flex-shrink:0;" onerror="window.__lpAdminMediaPreviewError && window.__lpAdminMediaPreviewError(this,'audio');"></audio>
+        <audio src="${escapeHTML(resolved)}"${rawAttr}${blobAttr} controls preload="none" style="height:32px; max-width:220px; flex-shrink:0;" onerror="window.__lpAdminMediaPreviewError && window.__lpAdminMediaPreviewError(this,'audio');"></audio>
         <span class="admin-media-preview-label" title="${escapeHTML(titleText)}">${escapeHTML(labelText)}</span>
       `;
     }
     return `
-      <img src="${escapeHTML(resolved)}"${rawAttr}${blobAttr} alt="Preview" onload="this.style.opacity='1';" onerror="window.__lpAdminMediaPreviewError && window.__lpAdminMediaPreviewError(this,'image');" />
+      <img src="${escapeHTML(resolved)}"${rawAttr}${blobAttr} alt="Preview" loading="lazy" decoding="async" onload="this.style.opacity='1';" onerror="window.__lpAdminMediaPreviewError && window.__lpAdminMediaPreviewError(this,'image');" />
       <span class="admin-media-preview-label" title="${escapeHTML(titleText)}">${escapeHTML(labelText)}</span>
     `;
   }
@@ -1865,7 +2081,7 @@
               toast(`Uploaded ${file.name} to Cloudflare storage (>25 MB).`);
             } else if (result.githubError && !result.githubSkipped) {
               setSyncStatus('Saved to Cloudflare storage');
-              toast(`Uploaded ${file.name} to Cloudflare storage (GitHub sync note: ${result.githubError}).`, 'info');
+              toast(formatMediaUploadGithubNote(file.name, result.githubError), 'info');
             } else {
               setSyncStatus('Saved to Cloudflare storage');
               toast(`Uploaded ${file.name} to Cloudflare storage.`);
@@ -2243,6 +2459,7 @@
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnTestWorkerConnect">Test &amp; Connect</button>
               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnTestGithubSync">Test GitHub Sync</button>
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnToggleGithubFixGuide">How to Fix Token</button>
               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnClearWorkerConnect">Disconnect</button>
             </div>
           </div>
@@ -2262,22 +2479,24 @@
             }
           </div>
           <div id="cfgGithubTestStatus" style="margin-top:6px; font-size:0.82rem; color:#64748b; font-weight:600;" hidden></div>
+          ${renderGithubTokenFixGuideHtml()}
         </div>
 
         <div class="admin-panel-card" id="adminLiveSyncProtectionCard">
           <div class="admin-panel-head">
             <div>
               <h2>Live Data Protection &amp; GitHub Sync</h2>
-              <p>GitHub Excel files are primary for fast page loads. Whenever live Cloudflare DB is ahead of GitHub (for example right after pushing a code update), click <strong>Sync All Live Data to GitHub</strong> to publish all 5 live datasets at once.</p>
+              <p>GitHub Excel &amp; media files load fastest for visitors. Whenever live Cloudflare DB has newer data or Cloudflare-only uploads, use the one-click buttons below to publish all live datasets and migrate unsynced images to GitHub.</p>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSyncAllToGithub">Sync All Live Data to GitHub</button>
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnSyncMediaToGithub">Sync Unsynced Media to GitHub</button>
               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnExportAllLiveData">Export All Live Files</button>
               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRefreshSyncStatus">Refresh Status</button>
             </div>
           </div>
           <div id="adminLiveSyncStatusBody" style="margin-top:10px; font-size:0.83rem; color:#475569;">
-            Loading live sync comparison across Stories, Reels, Lessons, Site Settings, and Users…
+            Loading live sync comparison across Stories, Reels, Lessons, Site Settings, Users, and Uploaded Media…
           </div>
           <div id="adminSyncAllResultText" style="margin-top:8px; font-size:0.82rem; font-weight:600;" hidden></div>
         </div>
@@ -2763,7 +2982,52 @@
     const githubTestStatusEl = document.getElementById('cfgGithubTestStatus');
     const testWorkerBtn = document.getElementById('btnTestWorkerConnect');
     const testGithubBtn = document.getElementById('btnTestGithubSync');
+    const toggleFixGuideBtn = document.getElementById('btnToggleGithubFixGuide');
+    const closeFixGuideBtn = document.getElementById('btnCloseGithubFixGuide');
+    const copyWranglerCmdBtn = document.getElementById('btnCopyWranglerTokenCmd');
     const clearWorkerBtn = document.getElementById('btnClearWorkerConnect');
+
+    if (toggleFixGuideBtn) {
+      toggleFixGuideBtn.onclick = () => {
+        const guideEl = document.getElementById('cfgGithubTokenFixGuide');
+        setGithubTokenFixGuideVisible(Boolean(guideEl && guideEl.hidden));
+      };
+    }
+
+    if (closeFixGuideBtn) {
+      closeFixGuideBtn.onclick = () => {
+        setGithubTokenFixGuideVisible(false);
+      };
+    }
+
+    if (copyWranglerCmdBtn) {
+      copyWranglerCmdBtn.onclick = async () => {
+        const cmdText = 'npx wrangler secret put GITHUB_TOKEN';
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(cmdText);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = cmdText;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+          }
+          const orig = copyWranglerCmdBtn.textContent;
+          copyWranglerCmdBtn.textContent = 'Copied ✓';
+          toast('Copied command: npx wrangler secret put GITHUB_TOKEN');
+          setTimeout(() => {
+            copyWranglerCmdBtn.textContent = orig;
+          }, 1800);
+        } catch (_) {
+          toast('Run in terminal: npx wrangler secret put GITHUB_TOKEN', 'info');
+        }
+      };
+    }
 
     if (testGithubBtn) {
       testGithubBtn.onclick = async () => {
@@ -2795,6 +3059,7 @@
               githubTestStatusEl.style.color = '#059669';
               githubTestStatusEl.textContent = okMsg;
             }
+            setGithubTokenFixGuideVisible(false);
             toast(okMsg);
           } else {
             const failMsg = (data && data.error) || 'GitHub write permission test failed.';
@@ -2802,6 +3067,9 @@
               githubTestStatusEl.hidden = false;
               githubTestStatusEl.style.color = '#dc2626';
               githubTestStatusEl.textContent = `GitHub Sync Check Failed: ${failMsg}`;
+            }
+            if (isGithubTokenPermissionError(failMsg, data && data.errorCode)) {
+              setGithubTokenFixGuideVisible(true);
             }
             toast(failMsg, 'error');
           }
@@ -2812,6 +3080,9 @@
             githubTestStatusEl.style.color = '#dc2626';
             githubTestStatusEl.textContent = `GitHub Sync Check Error: ${msg}`;
           }
+          if (isGithubTokenPermissionError(msg)) {
+            setGithubTokenFixGuideVisible(true);
+          }
           toast(msg, 'error');
         } finally {
           testGithubBtn.disabled = false;
@@ -2821,6 +3092,7 @@
     }
 
     const syncAllBtn = document.getElementById('btnSyncAllToGithub');
+    const syncMediaBtn = document.getElementById('btnSyncMediaToGithub');
     const exportAllBtn = document.getElementById('btnExportAllLiveData');
     const refreshSyncStatusBtn = document.getElementById('btnRefreshSyncStatus');
     const syncStatusBodyEl = document.getElementById('adminLiveSyncStatusBody');
@@ -2828,7 +3100,7 @@
 
     async function loadLiveSyncComparisonTable() {
       if (!syncStatusBodyEl) return;
-      syncStatusBodyEl.innerHTML = '<span style="color:#64748b;">Checking Cloudflare D1 vs GitHub Excel status…</span>';
+      syncStatusBodyEl.innerHTML = '<span style="color:#64748b;">Checking Cloudflare D1 vs GitHub Excel &amp; media status…</span>';
       try {
         const candidate = workerInput ? String(workerInput.value || '').trim().replace(/\/+$/, '') : '';
         const endpoint = candidate ? `${candidate}/api/admin/sync-status` : apiUrl('/api/admin/sync-status');
@@ -2883,6 +3155,46 @@
             `;
           })
           .join('');
+
+        const mediaInfo = data.media || null;
+        let mediaRowHtml = '';
+        if (mediaInfo) {
+          const totalCount = Number(mediaInfo.totalCount || 0);
+          const syncedCount = Number(mediaInfo.syncedCount || 0);
+          const unsyncedCount = Number(mediaInfo.unsyncedCount || 0);
+          const oversizedCount = Number(mediaInfo.oversizedCount || 0);
+          const maxGithubMb = Number(mediaInfo.maxGithubMb || 25);
+          const mediaParts = [];
+          if (totalCount === 0) {
+            mediaParts.push('No uploads yet');
+          } else {
+            mediaParts.push(`${syncedCount} synced`);
+            if (unsyncedCount > 0) mediaParts.push(`${unsyncedCount} Cloudflare-only`);
+            if (oversizedCount > 0) mediaParts.push(`${oversizedCount} >${maxGithubMb} MB`);
+          }
+          const mediaBadge =
+            unsyncedCount > 0
+              ? `<span style="color:#b45309; background:#fef3c7; padding:2px 8px; border-radius:6px; font-weight:600;">${unsyncedCount} Unsynced — Retry Needed</span>`
+              : oversizedCount > 0
+              ? `<span style="color:#0369a1; background:#e0f2fe; padding:2px 8px; border-radius:6px; font-weight:600;">Synced (${oversizedCount} &gt;${maxGithubMb} MB on CF)</span>`
+              : '<span style="color:#047857; background:#d1fae5; padding:2px 8px; border-radius:6px; font-weight:600;">All Synced</span>';
+
+          mediaRowHtml = `
+            <tr style="border-top:1px solid #e2e8f0;">
+              <td style="padding:7px 8px; font-weight:600; color:#0f172a;">Uploaded Media Files<br/><code style="font-size:0.75rem; color:#64748b;">assets/images, video, audio</code></td>
+              <td style="padding:7px 8px;">${escapeHTML(mediaParts.join(' · '))}</td>
+              <td style="padding:7px 8px; font-size:0.78rem;">${escapeHTML(fmtTime(mediaInfo.updatedAt || ''))}</td>
+              <td style="padding:7px 8px;">${mediaBadge}</td>
+            </tr>
+          `;
+          if (syncMediaBtn && !syncMediaBtn.disabled) {
+            syncMediaBtn.textContent =
+              unsyncedCount > 0
+                ? `Sync Unsynced Media (${unsyncedCount})`
+                : 'Sync Unsynced Media to GitHub';
+          }
+        }
+
         syncStatusBodyEl.innerHTML = `
           <div style="overflow-x:auto;">
             <table style="width:100%; border-collapse:collapse; font-size:0.82rem;">
@@ -2894,7 +3206,7 @@
                   <th style="padding:6px 8px;">Status</th>
                 </tr>
               </thead>
-              <tbody>${tableRows}</tbody>
+              <tbody>${tableRows}${mediaRowHtml}</tbody>
             </table>
           </div>
         `;
@@ -2908,6 +3220,13 @@
     if (syncAllBtn) {
       syncAllBtn.onclick = async () => {
         await runAdminSyncAllToGitHub(syncAllBtn, syncAllResultEl);
+        await loadLiveSyncComparisonTable();
+      };
+    }
+
+    if (syncMediaBtn) {
+      syncMediaBtn.onclick = async () => {
+        await runAdminSyncMediaToGitHub(syncMediaBtn, syncAllResultEl);
         await loadLiveSyncComparisonTable();
       };
     }
@@ -3847,7 +4166,7 @@
                   toast(`Uploaded ${file.name} to Cloudflare storage (>25 MB).`);
                 } else if (result.githubError && !result.githubSkipped) {
                   setSyncStatus('Saved to Cloudflare storage');
-                  toast(`Uploaded ${file.name} to Cloudflare storage (GitHub sync note: ${result.githubError}).`, 'info');
+                  toast(formatMediaUploadGithubNote(file.name, result.githubError), 'info');
                 } else {
                   setSyncStatus('Saved to Cloudflare storage');
                   toast(`Uploaded ${file.name} to Cloudflare storage.`);
@@ -3990,8 +4309,11 @@
           fileInput.onchange = async () => {
             const file = fileInput.files && fileInput.files[0];
             if (!file) return;
+            if (typeof window.XLSX === 'undefined' && window.LinguaContentStore && typeof window.LinguaContentStore.ensureXlsxLoaded === 'function') {
+              await window.LinguaContentStore.ensureXlsxLoaded().catch(() => null);
+            }
             if (typeof window.XLSX === 'undefined') {
-              toast('Excel library is still loading.', 'error');
+              toast('Excel library could not be loaded.', 'error');
               return;
             }
             try {
@@ -4050,9 +4372,12 @@
 
         const tplBtn = document.getElementById('exDownloadTplBtn');
         if (tplBtn) {
-          tplBtn.onclick = () => {
+          tplBtn.onclick = async () => {
+            if (typeof window.XLSX === 'undefined' && window.LinguaContentStore && typeof window.LinguaContentStore.ensureXlsxLoaded === 'function') {
+              await window.LinguaContentStore.ensureXlsxLoaded().catch(() => null);
+            }
             if (typeof window.XLSX === 'undefined') {
-              toast('Excel library is still loading.', 'error');
+              toast('Excel library could not be loaded.', 'error');
               return;
             }
             const sampleRows = filtered.length ? filtered : [
@@ -8055,6 +8380,37 @@
       if (e.detail) {
         state.siteConfig = e.detail;
         refreshFeaturedCountBadges();
+      }
+    });
+
+    window.addEventListener('linguapath-content-change', (e) => {
+      const detail = e && e.detail;
+      if (!detail || !detail.sheets || !state.loadedOnce) return;
+      if (detail.domain === 'stories') {
+        state.storiesData = {
+          Lessons: Array.isArray(detail.sheets.Lessons) ? detail.sheets.Lessons : [],
+          Story: Array.isArray(detail.sheets.Story) ? detail.sheets.Story : [],
+          Vocabulary: Array.isArray(detail.sheets.Vocabulary) ? detail.sheets.Vocabulary : [],
+          Exercises: Array.isArray(detail.sheets.Exercises) ? detail.sheets.Exercises : []
+        };
+      } else if (detail.domain === 'reels') {
+        state.reelsData = {
+          Videos: Array.isArray(detail.sheets.Videos) ? detail.sheets.Videos : []
+        };
+      } else if (detail.domain === 'lessons') {
+        state.lessonsData = {
+          Lessons: Array.isArray(detail.sheets.Lessons) ? detail.sheets.Lessons : [],
+          Vocabulary: Array.isArray(detail.sheets.Vocabulary) ? detail.sheets.Vocabulary : [],
+          Writing: Array.isArray(detail.sheets.Writing) ? detail.sheets.Writing : [],
+          Exercises: Array.isArray(detail.sheets.Exercises) ? detail.sheets.Exercises : [],
+          Games: Array.isArray(detail.sheets.Games) ? detail.sheets.Games : [],
+          Pronunciation: Array.isArray(detail.sheets.Pronunciation) ? detail.sheets.Pronunciation : []
+        };
+      }
+      updateNavCounts();
+      const modalOpen = Boolean(modalBackdrop && modalBackdrop.classList.contains('is-open'));
+      if (!modalOpen) {
+        renderActiveTab();
       }
     });
   });

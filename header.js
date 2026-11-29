@@ -547,54 +547,24 @@
   }
 
   async function resolveAndHydrateHeaderLogo() {
-    if (window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === 'function') {
+    if (window.LinguaBackend && typeof window.LinguaBackend.getCachedSiteConfig === 'function') {
+      const cached = window.LinguaBackend.getCachedSiteConfig();
+      if (cached) hydrateHeaderLogo(cached);
+    } else if (window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === 'function') {
       hydrateHeaderLogo(window.LinguaAuth.getSiteConfig());
     }
-    const ts = Date.now();
-    const ghBase = (window.LinguaBackend && window.LinguaBackend.GITHUB_PUBLIC_BASE_URL) || 'https://www.jiede-edu.com';
-    const ghRaw = (window.LinguaBackend && window.LinguaBackend.GITHUB_RAW_BASE_URL) || 'https://raw.githubusercontent.com/suyi-kyaw/edu-learning-hub/main';
-    const staticUrls = [
-      'data/site-config.json?t=' + ts,
-      ghBase + '/data/site-config.json?t=' + ts,
-      ghRaw + '/data/site-config.json?t=' + ts
-    ];
-    let staticCfg = null;
-    let staticMs = 0;
-    for (const staticUrl of staticUrls) {
+    if (window.LinguaBackend && typeof window.LinguaBackend.loadSiteConfigFast === 'function') {
       try {
-        const res = await fetch(staticUrl, { cache: 'no-store' });
-        if (res && res.ok) {
-          const cfg = await res.json();
-          if (cfg && typeof cfg === 'object') {
-            const parsedMs = Date.parse(String(cfg.updatedAt || '')) || 0;
-            if (!staticCfg || parsedMs > staticMs) {
-              staticCfg = cfg;
-              staticMs = parsedMs;
-            }
-            if (parsedMs > 0 && staticUrl.indexOf('raw.githubusercontent.com') !== -1) break;
-          }
-        }
+        const cfg = await window.LinguaBackend.loadSiteConfigFast();
+        if (cfg) hydrateHeaderLogo(cfg);
+        return;
       } catch (_) {}
     }
-    if (staticCfg) {
-      hydrateHeaderLogo(staticCfg);
-    }
-    // Always check Cloudflare D1 /api/site-config so an overwritten static site-config.json never reverts live branding
     try {
-      const apiPath = '/api/site-config?t=' + ts;
-      const url = window.LinguaBackend ? window.LinguaBackend.apiUrl(apiPath) : apiPath;
-      const r = window.LinguaBackend && typeof window.LinguaBackend.fetchWithRetry === 'function'
-        ? await window.LinguaBackend.fetchWithRetry(url, { cache: 'no-store' }, { retries: 0, timeoutMs: 8000 })
-        : await fetch(url, { cache: 'no-store' });
-      if (r && r.ok) {
-        const j = await r.json();
-        const remoteCfg = j && j.config ? j.config : null;
-        if (remoteCfg && typeof remoteCfg === 'object') {
-          const remoteMs = Date.parse(String(remoteCfg.updatedAt || j.updatedAt || '')) || 0;
-          if (!staticCfg || remoteMs > staticMs || (remoteMs > 0 && staticMs === 0)) {
-            hydrateHeaderLogo(remoteCfg);
-          }
-        }
+      const res = await fetch('data/site-config.json', { cache: 'no-cache' });
+      if (res && res.ok) {
+        const cfg = await res.json();
+        if (cfg && typeof cfg === 'object') hydrateHeaderLogo(cfg);
       }
     } catch (_) {}
   }
@@ -656,7 +626,7 @@
     const loadFastAuth = () => {
       if (!window.__linguaFastAuthInstalled && !document.querySelector('script[src*="fast-auth.js"]')) {
         const s2 = document.createElement('script');
-        s2.src = 'fast-auth.js?v=excel19';
+        s2.src = 'fast-auth.js?v=excel20';
         s2.defer = true;
         s2.onload = loadAuthUi;
         s2.onerror = loadAuthUi;
@@ -667,7 +637,7 @@
     };
     if (!window.LinguaAuth && !document.querySelector('script[src*="vendor/firebase-app.js"]')) {
       const s1 = document.createElement('script');
-      s1.src = 'vendor/firebase-app.js?v=excel19';
+      s1.src = 'vendor/firebase-app.js?v=excel20';
       s1.defer = true;
       s1.onload = loadFastAuth;
       document.body.appendChild(s1);

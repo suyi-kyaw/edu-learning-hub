@@ -811,6 +811,167 @@
     }
   }
 
+  // Unified fast site-config cache & deduplicated background refresh (shared by Header, Footer, Homepage, Admin)
+  var SITE_CONFIG_CACHE_KEY = 'linguapath_pub_cache_site_config_v1';
+  var siteConfigMemory = null;
+  var siteConfigBgPromise = null;
+  var siteConfigLastRefreshAt = 0;
+
+  function readCachedSiteConfig() {
+    if (siteConfigMemory) return siteConfigMemory;
+    try {
+      if (!global.localStorage) return null;
+      var raw = global.localStorage.getItem(SITE_CONFIG_CACHE_KEY);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      if (parsed && parsed.config && typeof parsed.config === 'object') {
+        siteConfigMemory = parsed.config;
+        return siteConfigMemory;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function writeCachedSiteConfig(cfg) {
+    if (!cfg || typeof cfg !== 'object') return;
+    siteConfigMemory = cfg;
+    try {
+      if (global.localStorage) {
+        global.localStorage.setItem(
+          SITE_CONFIG_CACHE_KEY,
+          JSON.stringify({ config: cfg, cachedAt: Date.now() })
+        );
+      }
+      if (cfg.workerApiBaseUrl) {
+        setSiteWorkerBase(cfg.workerApiBaseUrl);
+      }
+    } catch (_) {}
+  }
+
+  function dispatchSiteConfigUpdate(cfg) {
+    try {
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('lingua-site-config-change', { detail: cfg }));
+      }
+    } catch (_) {}
+  }
+
+  function siteConfigFingerprint(cfg) {
+    try {
+      return JSON.stringify(cfg || {});
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function parseIsoMsSafe(raw) {
+    if (!raw) return 0;
+    var n = Date.parse(String(raw).trim());
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  function refreshSiteConfigInBackground(currentCfg, force) {
+    var now = Date.now();
+    if (!force && siteConfigBgPromise) return siteConfigBgPromise;
+    if (!force && now - siteConfigLastRefreshAt < 15000 && currentCfg) {
+      return Promise.resolve(currentCfg);
+    }
+    siteConfigLastRefreshAt = now;
+    var baseCfg = currentCfg || readCachedSiteConfig();
+    var baseMs = parseIsoMsSafe(baseCfg && baseCfg.updatedAt);
+    var baseFp = siteConfigFingerprint(baseCfg);
+
+    siteConfigBgPromise = (async function () {
+      var best = baseCfg;
+      var bestMs = baseMs;
+      var considerCfg = function (cand) {
+        if (!cand || typeof cand !== 'object') return;
+        var cMs = parseIsoMsSafe(cand.updatedAt);
+        if (!best || cMs > bestMs || (cMs > 0 && bestMs === 0)) {
+          best = cand;
+          bestMs = cMs;
+        }
+      };
+
+      // Parallel: single fast same-origin static JSON + non-blocking Cloudflare D1 check
+      var tasks = [
+        fetchWithRetry('data/site-config.json', { cache: 'no-cache' }, { retries: 0, timeoutMs: 2500 })
+          .then(function (r) { return r && r.ok ? r.json() : null; })
+          .then(function (cfg) {
+            if (cfg && typeof cfg === 'object') considerCfg(cfg);
+          })
+          .catch(function () {})
+      ];
+
+      if (hasBackend()) {
+        tasks.push(
+          fetchWithRetry(apiUrl('/api/site-config?t=' + Date.now()), { cache: 'no-store' }, { retries: 0, timeoutMs: 4000 })
+            .then(function (r) { return r && r.ok ? r.json() : null; })
+            .then(function (j) {
+              var remoteCfg = j && j.config ? j.config : null;
+              if (remoteCfg && typeof remoteCfg === 'object') {
+                if (!remoteCfg.updatedAt && j.updatedAt) remoteCfg.updatedAt = j.updatedAt;
+                considerCfg(remoteCfg);
+              }
+            })
+            .catch(function () {})
+        );
+      }
+
+      await Promise.allSettled(tasks);
+
+      if (best) {
+        var nextFp = siteConfigFingerprint(best);
+        writeCachedSiteConfig(best);
+        if (nextFp && nextFp !== baseFp) {
+          dispatchSiteConfigUpdate(best);
+        }
+      }
+      return best;
+    })().finally(function () {
+      siteConfigBgPromise = null;
+    });
+    return siteConfigBgPromise;
+  }
+
+  async function loadSiteConfigFast(options) {
+    var force = Boolean(options && options.force);
+    var cached = !force ? readCachedSiteConfig() : null;
+    if (cached) {
+      void refreshSiteConfigInBackground(cached, false);
+      return cached;
+    }
+
+    // First visit: fetch lightweight 3.5 KB same-origin site-config.json fast (no blocking D1 wait)
+    var staticCfg = null;
+    var staticUrls = [
+      'data/site-config.json',
+      GITHUB_PUBLIC_BASE_URL + '/data/site-config.json',
+      GITHUB_RAW_BASE_URL + '/data/site-config.json'
+    ];
+    for (var i = 0; i < staticUrls.length; i++) {
+      try {
+        var res = await fetchWithRetry(staticUrls[i], { cache: 'no-cache' }, { retries: 0, timeoutMs: 2500 });
+        if (res && res.ok) {
+          var cfg = await res.json().catch(function () { return null; });
+          if (cfg && typeof cfg === 'object') {
+            staticCfg = cfg;
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (staticCfg) {
+      writeCachedSiteConfig(staticCfg);
+      void refreshSiteConfigInBackground(staticCfg, force);
+      return staticCfg;
+    }
+
+    // Fallback only if static JSON completely unreachable
+    return await refreshSiteConfigInBackground(null, true);
+  }
+
   global.LinguaBackend = {
     STORAGE_KEY: STORAGE_KEY,
     DEFAULT_PRODUCTION_BACKEND_URL: DEFAULT_PRODUCTION_BACKEND_URL,
@@ -843,7 +1004,10 @@
     extractRepoMediaPath: extractRepoMediaPath,
     getCloudflareWorkerOrigin: getCloudflareWorkerOrigin,
     fetchWithRetry: fetchWithRetry,
-    testConnection: testConnection
+    testConnection: testConnection,
+    getCachedSiteConfig: readCachedSiteConfig,
+    saveSiteConfigCache: writeCachedSiteConfig,
+    loadSiteConfigFast: loadSiteConfigFast
   };
 
   // =========================================================
@@ -1436,6 +1600,12 @@
       'edu-hub-db',
       { updatedAt: stamp, githubSynced: Boolean(githubSynced) }
     );
+    writePublishedCache(domain, {
+      sheets: serverSheets,
+      source: 'cloudflare-d1',
+      updatedAt: stamp,
+      githubSynced: Boolean(githubSynced)
+    });
   }
 
   async function syncDomainToServer(domain, sheets) {
@@ -1572,64 +1742,146 @@
     };
   }
 
-  async function fetchBestStaticExcelCandidate(domain) {
-    var meta = WORKBOOK_META[domain];
-    var ts = Date.now();
-    var best = null;
+  var PUB_CACHE_KEYS = {
+    lessons: 'linguapath_pub_cache_lessons_v1',
+    stories: 'linguapath_pub_cache_stories_v1',
+    reels: 'linguapath_pub_cache_reels_v1'
+  };
+  var memoryPublishedCache = {};
+  var inFlightStaticLoads = {};
+  var inFlightBgRefresh = {};
+  var lastBgRefreshAt = {};
 
-    var consider = function (candidate) {
-      if (!candidate || !candidate.sheets) return;
-      if (!best) {
-        best = candidate;
-        return;
-      }
-      var curMs = parseTimestampMs(candidate.updatedAt);
-      var bestMs = parseTimestampMs(best.updatedAt);
-      if (curMs > bestMs) {
-        best = candidate;
-      } else if (curMs === bestMs && candidate.source === 'xlsx' && best.source !== 'xlsx') {
-        best = candidate;
-      }
+  function computeSheetsFingerprint(sheets) {
+    try {
+      return JSON.stringify(sheets || {});
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function readPublishedCache(domain) {
+    if (memoryPublishedCache[domain] && memoryPublishedCache[domain].sheets) {
+      return memoryPublishedCache[domain];
+    }
+    var key = PUB_CACHE_KEYS[domain];
+    if (!key) return null;
+    try {
+      if (!global.localStorage) return null;
+      var raw = global.localStorage.getItem(key);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      if (!parsed || !parsed.sheets || typeof parsed.sheets !== 'object') return null;
+      var normalized = {
+        sheets: normalizeSheetsForDomain(domain, parsed.sheets),
+        source: String(parsed.source || 'json'),
+        updatedAt: String(parsed.updatedAt || ''),
+        cachedAt: Number(parsed.cachedAt) || 0,
+        githubSynced: Boolean(parsed.githubSynced !== false)
+      };
+      memoryPublishedCache[domain] = normalized;
+      return normalized;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writePublishedCache(domain, payload) {
+    if (!payload || !payload.sheets) return;
+    var entry = {
+      sheets: normalizeSheetsForDomain(domain, payload.sheets),
+      source: String(payload.source || 'json'),
+      updatedAt: String(payload.updatedAt || ''),
+      cachedAt: Date.now(),
+      githubSynced: Boolean(payload.githubSynced !== false)
     };
+    memoryPublishedCache[domain] = entry;
+    var key = PUB_CACHE_KEYS[domain];
+    if (!key) return;
+    try {
+      if (global.localStorage) {
+        var serialized = JSON.stringify(entry);
+        // Keep browser localStorage lean (skip writing only if payload is unusually huge > 1.8 MB)
+        if (serialized.length < 1800000) {
+          global.localStorage.setItem(key, serialized);
+        }
+      }
+    } catch (_) {}
+  }
 
+  function clearPublishedCache(domain) {
+    delete memoryPublishedCache[domain];
+    delete lastBgRefreshAt[domain];
+    var key = PUB_CACHE_KEYS[domain];
+    if (!key) return;
+    try {
+      if (global.localStorage) global.localStorage.removeItem(key);
+    } catch (_) {}
+  }
+
+  // Fast JSON-first static loader (~2–13 KB, zero 862 KB SheetJS required on normal page loads!)
+  // Falls back to GitHub Pages / GitHub Raw JSON and lazy SheetJS .xlsx only if same-origin JSON fails.
+  async function fetchBestStaticExcelCandidate(domain, options) {
+    var meta = WORKBOOK_META[domain];
+    var forceFresh = Boolean(options && options.forceFresh);
+    var fetchCacheMode = forceFresh ? 'no-store' : 'no-cache';
+    var suffix = forceFresh ? ('?t=' + Date.now()) : '';
+
+    var jsonCandidates = [
+      { url: meta.jsonPath + suffix, originType: 'same-origin' },
+      { url: GITHUB_PUBLIC_BASE_URL + '/' + meta.jsonPath + suffix, originType: 'github-pages' },
+      { url: GITHUB_RAW_BASE_URL + '/' + meta.jsonPath + suffix, originType: 'github-raw' }
+    ];
+    var seenJson = {};
+    for (var ji = 0; ji < jsonCandidates.length; ji++) {
+      var entry = jsonCandidates[ji];
+      if (seenJson[entry.url]) continue;
+      seenJson[entry.url] = true;
+      try {
+        var jsonRes = await fetchWithRetry(entry.url, { cache: fetchCacheMode }, { retries: 0, timeoutMs: 2500 });
+        if (jsonRes && jsonRes.ok) {
+          var jsonData = await jsonRes.json().catch(function () { return null; });
+          if (jsonData && jsonData.sheets && typeof jsonData.sheets === 'object') {
+            var jsonUpdatedAt = String(jsonData.updatedAt || '');
+            return {
+              sheets: normalizeSheetsForDomain(domain, jsonData.sheets),
+              source: 'json',
+              updatedAt: jsonUpdatedAt,
+              hasMetaTimestamp: Boolean(jsonUpdatedAt),
+              originType: entry.originType
+            };
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Fallback ONLY if JSON mirrors were unreachable: lazy-load SheetJS and parse .xlsx
     var xlsxMod = await ensureXlsxLoaded().catch(function () { return null; });
     if (xlsxMod) {
       var xlsxCandidates = [
-        { url: meta.xlsxPath + '?t=' + ts, originType: 'same-origin' },
-        { url: GITHUB_PUBLIC_BASE_URL + '/' + meta.xlsxPath + '?t=' + ts, originType: 'github-pages' },
-        { url: GITHUB_RAW_BASE_URL + '/' + meta.xlsxPath + '?t=' + ts, originType: 'github-raw' }
+        { url: meta.xlsxPath + suffix, originType: 'same-origin' },
+        { url: GITHUB_PUBLIC_BASE_URL + '/' + meta.xlsxPath + suffix, originType: 'github-pages' },
+        { url: GITHUB_RAW_BASE_URL + '/' + meta.xlsxPath + suffix, originType: 'github-raw' }
       ];
       var seenXlsx = {};
       for (var xi = 0; xi < xlsxCandidates.length; xi++) {
-        var entry = xlsxCandidates[xi];
-        if (seenXlsx[entry.url]) continue;
-        seenXlsx[entry.url] = true;
+        var xEntry = xlsxCandidates[xi];
+        if (seenXlsx[xEntry.url]) continue;
+        seenXlsx[xEntry.url] = true;
         try {
-          var xlsxRes = await fetch(entry.url, { cache: 'no-store' });
+          var xlsxRes = await fetchWithRetry(xEntry.url, { cache: fetchCacheMode }, { retries: 0, timeoutMs: 3500 });
           if (xlsxRes && xlsxRes.ok) {
             var buf = await xlsxRes.arrayBuffer();
             if (buf && buf.byteLength > 0) {
               var parsedInfo = parseXlsxBufferWithMeta(domain, buf);
               if (parsedInfo.hasValidSheet) {
-                // CRITICAL: NEVER use HTTP Last-Modified headers as content updatedAt!
-                // GitHub Pages assigns a brand-new Last-Modified timestamp to every file on every code deploy,
-                // which would falsely make an old overwritten workspace Excel file look newer than live Cloudflare D1 edits.
-                var effectiveUpdatedAt = parsedInfo.updatedAt || '';
-                consider({
+                return {
                   sheets: normalizeSheetsForDomain(domain, parsedInfo.sheets),
                   source: 'xlsx',
-                  updatedAt: effectiveUpdatedAt,
+                  updatedAt: parsedInfo.updatedAt || '',
                   hasMetaTimestamp: Boolean(parsedInfo.updatedAt),
-                  originType: entry.originType
-                });
-                // If we got an explicit _Meta timestamp from github-raw (most up-to-date commit), stop probing.
-                if (parsedInfo.updatedAt && entry.originType === 'github-raw') {
-                  break;
-                }
-                // On self-hosted local server, same-origin with explicit _Meta is authoritative.
-                if (!isStaticGithubHost() && entry.originType === 'same-origin' && parsedInfo.updatedAt) {
-                  break;
-                }
+                  originType: xEntry.originType
+                };
               }
             }
           }
@@ -1637,50 +1889,19 @@
       }
     }
 
-    // Check JSON mirror if Excel failed or lacked an explicit _Meta updatedAt timestamp
-    if (!best || !best.hasMetaTimestamp) {
-      var jsonCandidates = [
-        meta.jsonPath + '?t=' + ts,
-        GITHUB_PUBLIC_BASE_URL + '/' + meta.jsonPath + '?t=' + ts,
-        GITHUB_RAW_BASE_URL + '/' + meta.jsonPath + '?t=' + ts
-      ];
-      var seenJson = {};
-      for (var ji = 0; ji < jsonCandidates.length; ji++) {
-        var jsonUrl = jsonCandidates[ji];
-        if (seenJson[jsonUrl]) continue;
-        seenJson[jsonUrl] = true;
-        try {
-          var jsonRes = await fetch(jsonUrl, { cache: 'no-store' });
-          if (jsonRes && jsonRes.ok) {
-            var jsonData = await jsonRes.json();
-            if (jsonData && jsonData.sheets && typeof jsonData.sheets === 'object') {
-              var jsonUpdatedAt = String(jsonData.updatedAt || '');
-              if (best && !best.hasMetaTimestamp && jsonUpdatedAt && parseTimestampMs(jsonUpdatedAt) >= parseTimestampMs(best.updatedAt)) {
-                best.updatedAt = jsonUpdatedAt;
-                best.hasMetaTimestamp = true;
-              }
-              consider({
-                sheets: normalizeSheetsForDomain(domain, jsonData.sheets),
-                source: 'json',
-                updatedAt: jsonUpdatedAt,
-                hasMetaTimestamp: Boolean(jsonUpdatedAt)
-              });
-              break;
-            }
-          }
-        } catch (_) {}
-      }
-    }
-
-    return best;
+    return null;
   }
 
-  async function fetchCloudflareD1Candidate(domain) {
-    await ensureWorkerBaseResolved(1200);
+  async function fetchCloudflareD1Candidate(domain, timeoutMs) {
+    await ensureWorkerBaseResolved(800);
     if (!hasBackend()) return null;
     try {
       var d1Url = apiUrl('/api/database/bundle?domain=' + encodeURIComponent(domain) + '&t=' + Date.now());
-      var d1Res = await fetchWithRetry(d1Url, { cache: 'no-store' }, { retries: 1, timeoutMs: 6000 });
+      var d1Res = await fetchWithRetry(
+        d1Url,
+        { cache: 'no-store' },
+        { retries: 0, timeoutMs: Number(timeoutMs) > 0 ? Number(timeoutMs) : 4500 }
+      );
       var parsedD1 = await safeReadJsonResponse(d1Res);
       var d1Data = parsedD1.data;
       if (d1Res.ok && d1Data && d1Data.success && d1Data.sheets && typeof d1Data.sheets === 'object') {
@@ -1695,118 +1916,231 @@
     return null;
   }
 
-  async function loadRepositoryWorkbook(domain) {
-    var meta = WORKBOOK_META[domain];
-    if (!meta) throw new Error('Unknown content domain: ' + domain);
-
-    // Fetch GitHub Excel and Cloudflare D1 in parallel, then compare timestamps and pick the newest valid source.
-    // If Cloudflare D1 is offline/unreachable, GitHub Excel wins cleanly without errors.
-    var settled = await Promise.all([
-      fetchBestStaticExcelCandidate(domain).catch(function () { return null; }),
-      fetchCloudflareD1Candidate(domain).catch(function () { return null; })
-    ]);
-    var excelCandidate = settled[0];
-    var d1Candidate = settled[1];
-
-    if (excelCandidate && d1Candidate) {
-      var excelMs = parseTimestampMs(excelCandidate.updatedAt);
-      var d1Ms = parseTimestampMs(d1Candidate.updatedAt);
-      var excelHasMeta = Boolean(excelCandidate.hasMetaTimestamp && excelMs > 0);
-
-      // GitHub Excel is primary whenever it has a real embedded timestamp >= D1 (or D1 has no timestamp).
-      // However, if Cloudflare D1 has a strictly newer real edit timestamp (or GitHub Excel lacks a real _Meta timestamp
-      // because an older workspace file overwrote it during a code deploy), serve D1 live and flag Admin to Sync to GitHub.
-      var d1IsAhead = (d1Ms > 0 && d1Ms > excelMs) || (d1Ms > 0 && !excelHasMeta);
+  function pickNewestCandidate(domain, staticCand, d1Cand) {
+    if (staticCand && d1Cand) {
+      var staticMs = parseTimestampMs(staticCand.updatedAt);
+      var d1Ms = parseTimestampMs(d1Cand.updatedAt);
+      var staticHasMeta = Boolean(staticCand.hasMetaTimestamp && staticMs > 0);
+      var d1IsAhead = (d1Ms > 0 && d1Ms > staticMs) || (d1Ms > 0 && !staticHasMeta);
 
       if (d1IsAhead) {
-        setDataSourceStatus(domain, 'cloudflare-d1-ahead', d1Candidate.database || 'edu-hub-db', {
-          updatedAt: d1Candidate.updatedAt,
-          excelUpdatedAt: excelCandidate.updatedAt || '',
-          d1UpdatedAt: d1Candidate.updatedAt || '',
-          excelHasMeta: excelHasMeta,
+        setDataSourceStatus(domain, 'cloudflare-d1-ahead', d1Cand.database || 'edu-hub-db', {
+          updatedAt: d1Cand.updatedAt,
+          excelUpdatedAt: staticCand.updatedAt || '',
+          d1UpdatedAt: d1Cand.updatedAt || '',
+          excelHasMeta: staticHasMeta,
           githubSynced: false
         });
         return {
-          sheets: d1Candidate.sheets,
+          sheets: d1Cand.sheets,
           source: 'cloudflare-d1',
-          database: d1Candidate.database || 'edu-hub-db',
-          updatedAt: d1Candidate.updatedAt,
-          excelUpdatedAt: excelCandidate.updatedAt || '',
-          d1UpdatedAt: d1Candidate.updatedAt || '',
+          database: d1Cand.database || 'edu-hub-db',
+          updatedAt: d1Cand.updatedAt,
+          excelUpdatedAt: staticCand.updatedAt || '',
+          d1UpdatedAt: d1Cand.updatedAt || '',
           githubSynced: false
         };
       }
 
-      // GitHub Excel is primary & up-to-date with (or newer than) D1
-      var syncedMatch = d1Ms > 0 && excelMs >= d1Ms;
-      setDataSourceStatus(domain, syncedMatch ? 'cloudflare-d1' : 'excel', syncedMatch ? (d1Candidate.database || 'edu-hub-db') : 'excel-workbook', {
-        updatedAt: excelCandidate.updatedAt || d1Candidate.updatedAt,
-        excelUpdatedAt: excelCandidate.updatedAt || '',
-        d1UpdatedAt: d1Candidate.updatedAt || '',
-        excelHasMeta: excelHasMeta,
+      var syncedMatch = d1Ms > 0 && staticMs >= d1Ms;
+      setDataSourceStatus(domain, syncedMatch ? 'cloudflare-d1' : staticCand.source, syncedMatch ? (d1Cand.database || 'edu-hub-db') : 'json-mirror', {
+        updatedAt: staticCand.updatedAt || d1Cand.updatedAt,
+        excelUpdatedAt: staticCand.updatedAt || '',
+        d1UpdatedAt: d1Cand.updatedAt || '',
+        excelHasMeta: staticHasMeta,
         githubSynced: true
       });
       return {
-        sheets: excelCandidate.sheets,
-        source: excelCandidate.source,
-        updatedAt: excelCandidate.updatedAt || d1Candidate.updatedAt,
-        excelUpdatedAt: excelCandidate.updatedAt || '',
-        d1UpdatedAt: d1Candidate.updatedAt || '',
+        sheets: staticCand.sheets,
+        source: staticCand.source,
+        updatedAt: staticCand.updatedAt || d1Cand.updatedAt,
+        excelUpdatedAt: staticCand.updatedAt || '',
+        d1UpdatedAt: d1Cand.updatedAt || '',
         githubSynced: true
       };
     }
 
-    if (excelCandidate) {
-      setDataSourceStatus(domain, excelCandidate.source === 'json' ? 'json' : 'excel', 'excel-workbook', {
-        updatedAt: excelCandidate.updatedAt,
-        excelUpdatedAt: excelCandidate.updatedAt || '',
+    if (staticCand) {
+      setDataSourceStatus(domain, staticCand.source === 'json' ? 'json' : 'excel', 'json-mirror', {
+        updatedAt: staticCand.updatedAt,
+        excelUpdatedAt: staticCand.updatedAt || '',
         d1UpdatedAt: '',
-        excelHasMeta: Boolean(excelCandidate.hasMetaTimestamp),
+        excelHasMeta: Boolean(staticCand.hasMetaTimestamp),
         githubSynced: true
       });
       return {
-        sheets: excelCandidate.sheets,
-        source: excelCandidate.source,
-        updatedAt: excelCandidate.updatedAt,
-        excelUpdatedAt: excelCandidate.updatedAt || '',
+        sheets: staticCand.sheets,
+        source: staticCand.source,
+        updatedAt: staticCand.updatedAt,
+        excelUpdatedAt: staticCand.updatedAt || '',
         d1UpdatedAt: '',
         githubSynced: true
       };
     }
 
-    if (d1Candidate) {
-      console.warn('[DATA_FALLBACK] Excel workbook unavailable for "' + domain + '"; loaded from Cloudflare database.');
-      setDataSourceStatus(domain, 'cloudflare-d1-fallback', d1Candidate.database || 'edu-hub-db', {
-        updatedAt: d1Candidate.updatedAt,
+    if (d1Cand) {
+      setDataSourceStatus(domain, 'cloudflare-d1-fallback', d1Cand.database || 'edu-hub-db', {
+        updatedAt: d1Cand.updatedAt,
         excelUpdatedAt: '',
-        d1UpdatedAt: d1Candidate.updatedAt || '',
+        d1UpdatedAt: d1Cand.updatedAt || '',
         excelHasMeta: false,
         githubSynced: false
       });
       return {
-        sheets: d1Candidate.sheets,
+        sheets: d1Cand.sheets,
         source: 'cloudflare-d1',
-        database: d1Candidate.database || 'edu-hub-db',
-        updatedAt: d1Candidate.updatedAt,
+        database: d1Cand.database || 'edu-hub-db',
+        updatedAt: d1Cand.updatedAt,
         excelUpdatedAt: '',
-        d1UpdatedAt: d1Candidate.updatedAt || '',
+        d1UpdatedAt: d1Cand.updatedAt || '',
         githubSynced: false
       };
     }
 
-    setDataSourceStatus(domain, 'empty', 'excel-workbook', {
-      updatedAt: '',
-      excelUpdatedAt: '',
-      d1UpdatedAt: '',
-      excelHasMeta: false,
-      githubSynced: false
+    return null;
+  }
+
+  // Silent non-blocking Stale-While-Revalidate background refresh:
+  // Checks both fresh static JSON and Cloudflare D1 without ever stalling page display,
+  // and emits linguapath-content-change ONLY when strictly newer/changed data arrives.
+  function refreshDomainInBackground(domain, displayedEntry, options) {
+    var force = Boolean(options && options.force);
+    var alsoCheckStatic = Boolean(options && options.alsoCheckStatic);
+    var now = Date.now();
+    if (!force && inFlightBgRefresh[domain]) return inFlightBgRefresh[domain];
+    if (!force && lastBgRefreshAt[domain] && now - lastBgRefreshAt[domain] < 15000) {
+      return Promise.resolve(null);
+    }
+    lastBgRefreshAt[domain] = now;
+
+    var curMs = parseTimestampMs(displayedEntry && displayedEntry.updatedAt);
+    var curFp = computeSheetsFingerprint(displayedEntry && displayedEntry.sheets);
+
+    var job = (async function () {
+      try {
+        var staticPromise = alsoCheckStatic
+          ? fetchBestStaticExcelCandidate(domain, { forceFresh: force }).catch(function () { return null; })
+          : Promise.resolve(
+              displayedEntry
+                ? {
+                    sheets: displayedEntry.sheets,
+                    source: displayedEntry.source || 'json',
+                    updatedAt: displayedEntry.updatedAt || '',
+                    hasMetaTimestamp: Boolean(parseTimestampMs(displayedEntry.updatedAt) > 0)
+                  }
+                : null
+            );
+        var d1Promise = fetchCloudflareD1Candidate(domain, 4500).catch(function () { return null; });
+        var settled = await Promise.all([staticPromise, d1Promise]);
+        var winner = pickNewestCandidate(domain, settled[0], settled[1]);
+        if (!winner || !winner.sheets) return null;
+
+        // Respect any newer unsynced local Admin draft
+        var currentDraft = readDraft(domain);
+        var winnerMs = parseTimestampMs(winner.updatedAt);
+        var draftMs = currentDraft ? parseTimestampMs(currentDraft.updatedAt) : 0;
+        if (currentDraft && currentDraft.pendingSync && draftMs >= winnerMs) {
+          return null;
+        }
+        if (currentDraft && !currentDraft.pendingSync && winnerMs >= draftMs) {
+          try {
+            if (global.localStorage) global.localStorage.removeItem(DRAFT_KEYS[domain]);
+          } catch (_) {}
+        }
+
+        writePublishedCache(domain, winner);
+
+        var nextFp = computeSheetsFingerprint(winner.sheets);
+        var isStrictlyNewer = winnerMs > 0 && winnerMs > curMs;
+        var changedWithoutTimestamp = (!curMs && nextFp && nextFp !== curFp);
+        if (isStrictlyNewer || changedWithoutTimestamp || (winnerMs >= curMs && nextFp && nextFp !== curFp)) {
+          dispatchContentChange(domain, winner.sheets);
+        }
+        return winner;
+      } catch (_) {
+        return null;
+      }
+    })().finally(function () {
+      if (inFlightBgRefresh[domain] === job) {
+        delete inFlightBgRefresh[domain];
+      }
     });
-    return { sheets: createEmptySheets(domain), source: 'empty', updatedAt: '' };
+
+    inFlightBgRefresh[domain] = job;
+    return job;
+  }
+
+  async function loadRepositoryWorkbook(domain, options) {
+    var meta = WORKBOOK_META[domain];
+    if (!meta) throw new Error('Unknown content domain: ' + domain);
+    var forceNetwork = Boolean(options && options.forceNetwork);
+
+    // 1. Force refresh (e.g. explicit Admin Refresh button): race static JSON + capped D1 check (max 3.5s)
+    if (forceNetwork) {
+      var settledForce = await Promise.all([
+        fetchBestStaticExcelCandidate(domain, { forceFresh: true }).catch(function () { return null; }),
+        fetchCloudflareD1Candidate(domain, 3500).catch(function () { return null; })
+      ]);
+      var winnerForce = pickNewestCandidate(domain, settledForce[0], settledForce[1]);
+      if (winnerForce) {
+        writePublishedCache(domain, winnerForce);
+        return winnerForce;
+      }
+      var fallbackCached = readPublishedCache(domain);
+      if (fallbackCached) return fallbackCached;
+      return { sheets: createEmptySheets(domain), source: 'empty', updatedAt: '' };
+    }
+
+    // 2. INSTANT PATH (0ms): Return localStorage / memory published cache immediately, refresh silently in background
+    var cached = readPublishedCache(domain);
+    if (cached && cached.sheets && countRowsInSheets(cached.sheets) > 0) {
+      setDataSourceStatus(domain, cached.source || 'json', cached.source === 'cloudflare-d1' ? 'edu-hub-db' : 'json-mirror', {
+        updatedAt: cached.updatedAt,
+        githubSynced: cached.githubSynced
+      });
+      void refreshDomainInBackground(domain, cached, { alsoCheckStatic: true });
+      return cached;
+    }
+
+    // 3. FIRST VISIT FAST PATH (~50-200ms): Deduplicated tiny JSON fetch, then silent non-blocking D1 refresh
+    if (!inFlightStaticLoads[domain]) {
+      inFlightStaticLoads[domain] = (async function () {
+        var staticCand = await fetchBestStaticExcelCandidate(domain, { forceFresh: false }).catch(function () { return null; });
+        if (staticCand && staticCand.sheets) {
+          var fastEntry = pickNewestCandidate(domain, staticCand, null);
+          if (fastEntry) {
+            writePublishedCache(domain, fastEntry);
+            void refreshDomainInBackground(domain, fastEntry, { alsoCheckStatic: false });
+            return fastEntry;
+          }
+        }
+        // Only await Cloudflare D1 directly if static JSON completely failed
+        var d1Only = await fetchCloudflareD1Candidate(domain, 4500).catch(function () { return null; });
+        var d1Winner = pickNewestCandidate(domain, null, d1Only);
+        if (d1Winner) {
+          writePublishedCache(domain, d1Winner);
+          return d1Winner;
+        }
+        setDataSourceStatus(domain, 'empty', 'json-mirror', {
+          updatedAt: '',
+          excelUpdatedAt: '',
+          d1UpdatedAt: '',
+          excelHasMeta: false,
+          githubSynced: false
+        });
+        return { sheets: createEmptySheets(domain), source: 'empty', updatedAt: '' };
+      })().finally(function () {
+        delete inFlightStaticLoads[domain];
+      });
+    }
+
+    return await inFlightStaticLoads[domain];
   }
 
   async function loadWorkbook(domain, options) {
     var skipDraft = Boolean(options && options.skipDraft);
     var preferDraft = Boolean(options && options.preferDraft);
+    var forceNetwork = Boolean(options && options.forceNetwork);
     var draft = !skipDraft ? readDraft(domain) : null;
 
     if (preferDraft && draft && draft.sheets) {
@@ -1819,11 +2153,32 @@
       };
     }
 
-    var repo = await loadRepositoryWorkbook(domain);
+    // Fast path when a recent local draft exists and user is not forcing a network refresh
+    if (!forceNetwork && draft && draft.sheets) {
+      var cachedPub = readPublishedCache(domain);
+      var draftMsFast = parseTimestampMs(draft.updatedAt);
+      var pubMsFast = parseTimestampMs(cachedPub && cachedPub.updatedAt);
+      if (draft.pendingSync || draftMsFast > pubMsFast) {
+        void refreshDomainInBackground(domain, {
+          sheets: draft.sheets,
+          source: draft.syncedToServer ? 'cloudflare-d1' : 'local-draft',
+          updatedAt: draft.updatedAt || ''
+        }, { alsoCheckStatic: true });
+        return {
+          sheets: draft.sheets,
+          source: draft.pendingSync ? 'local-draft' : 'cloudflare-d1',
+          hasDraft: Boolean(draft.pendingSync),
+          updatedAt: draft.updatedAt || '',
+          githubSynced: Boolean(draft.githubSynced)
+        };
+      }
+    }
+
+    var repo = await loadRepositoryWorkbook(domain, { forceNetwork: forceNetwork });
     var repoMs = parseTimestampMs(repo && repo.updatedAt);
     var draftMs = draft ? parseTimestampMs(draft.updatedAt) : 0;
 
-    // Pick newest across GitHub Excel, Cloudflare D1, and recent local save
+    // Pick newest across GitHub JSON/Excel, Cloudflare D1, and recent local save
     if (draft && draft.sheets) {
       if (draft.pendingSync && (draftMs >= repoMs || repo.source === 'empty')) {
         return {
@@ -1849,7 +2204,6 @@
           githubSynced: Boolean(draft.githubSynced)
         };
       }
-      // Remote (GitHub Excel or Cloudflare D1) is now at least as new as the synced local cache: clean up obsolete cache
       if (!draft.pendingSync && repoMs >= draftMs && repo.source !== 'empty') {
         try {
           if (global.localStorage) global.localStorage.removeItem(DRAFT_KEYS[domain]);
@@ -1977,9 +2331,9 @@
   }
 
   async function exportWorkbook(domain, overrideSheets) {
-    var xlsx = getXlsx();
+    var xlsx = (await ensureXlsxLoaded().catch(function () { return null; })) || getXlsx();
     if (!xlsx) {
-      throw new Error('SheetJS (XLSX) library is not loaded.');
+      throw new Error('SheetJS (XLSX) library could not be loaded.');
     }
     var meta = WORKBOOK_META[domain];
     if (!meta) throw new Error('Unknown content domain: ' + domain);
@@ -2019,6 +2373,7 @@
   async function importWorkbookFile(domain, arrayBuffer) {
     var meta = WORKBOOK_META[domain];
     if (!meta) throw new Error('Unknown content domain: ' + domain);
+    await ensureXlsxLoaded().catch(function () { return null; });
     var parsed = parseXlsxBuffer(domain, arrayBuffer);
     if (countRowsInSheets(parsed) === 0) {
       throw new Error(
@@ -2046,6 +2401,7 @@
   async function clearDraft(domain) {
     var key = DRAFT_KEYS[domain];
     if (!key) throw new Error('Unknown content domain: ' + domain);
+    clearPublishedCache(domain);
     try {
       if (global.localStorage) {
         global.localStorage.removeItem(key);
@@ -2054,7 +2410,7 @@
         });
       }
     } catch (_) {}
-    var repo = await loadRepositoryWorkbook(domain);
+    var repo = await loadRepositoryWorkbook(domain, { forceNetwork: true });
     dispatchContentChange(domain, repo.sheets);
     return {
       success: true,
@@ -2319,6 +2675,7 @@
     clearDraft: clearDraft,
     readFileAsInlineMedia: readFileAsInlineMedia,
     getAuthBearerToken: getAuthBearerToken,
+    ensureXlsxLoaded: ensureXlsxLoaded,
     cloneArray: cloneArray
   };
   global.cloneArray = cloneArray;

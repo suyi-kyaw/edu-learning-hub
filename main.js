@@ -2684,8 +2684,13 @@ function setupReelsInteractions() {
       const previewVideo = card.querySelector(".reel-preview-video");
 
       card.addEventListener("mouseenter", () => {
-        if (previewVideo && previewVideo.paused) {
-          previewVideo.play().catch(() => {});
+        if (previewVideo) {
+          if (!previewVideo.getAttribute("src") && previewVideo.dataset.src) {
+            previewVideo.src = previewVideo.dataset.src;
+          }
+          if (previewVideo.paused) {
+            previewVideo.play().catch(() => {});
+          }
         }
       });
 
@@ -3003,10 +3008,8 @@ function renderHomepageFeaturedReels(cfg) {
       return `
         <article class="reel-card" data-video="${escapeHTML(videoUrl)}" data-raw-video="${escapeHTML(rawVideo)}" data-poster="${escapeHTML(thumbUrl)}" data-raw-poster="${escapeHTML(rawThumb)}" data-title="${escapeHTML(title)}" data-desc="${escapeHTML(enDesc)}">
           <div class="reel-thumbnail-wrap">
-            <img class="reel-preview-poster" src="${escapeHTML(thumbUrl)}" data-raw-src="${escapeHTML(rawThumb)}" alt="${escapeHTML(title)}" loading="lazy" referrerpolicy="no-referrer" onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/story-poster.jpg',this.dataset.rawSrc);}else{this.onerror=null;this.src='assets/images/story-poster.jpg';}" />
-            <video class="reel-preview-video" muted loop playsinline preload="metadata" poster="${escapeHTML(thumbUrl)}">
-              <source src="${escapeHTML(videoUrl)}" type="video/mp4">
-            </video>
+            <img class="reel-preview-poster" src="${escapeHTML(thumbUrl)}" data-raw-src="${escapeHTML(rawThumb)}" alt="${escapeHTML(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/story-poster.jpg',this.dataset.rawSrc);}else{this.onerror=null;this.src='assets/images/story-poster.jpg';}" />
+            <video class="reel-preview-video" muted loop playsinline preload="none" data-src="${escapeHTML(videoUrl)}" poster="${escapeHTML(thumbUrl)}"></video>
             <div class="reel-overlay">
               <div class="reel-meta-top">
                 <span class="reel-badge-pill ${badge.cls}">${escapeHTML(badge.label)}</span>
@@ -3062,7 +3065,7 @@ function renderHomepageFeaturedStories(cfg) {
       return `
         <a href="story.html?id=${encodeURIComponent(sid)}" class="home-featured-story-card">
           <div class="home-featured-story-thumb">
-            <img src="${escapeHTML(poster)}" data-raw-src="${escapeHTML(rawPoster)}" alt="${escapeHTML(title)}" loading="lazy" referrerpolicy="no-referrer" onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/story-poster.jpg',this.dataset.rawSrc);}else{this.onerror=null;this.src='assets/images/story-poster.jpg';}" />
+            <img src="${escapeHTML(poster)}" data-raw-src="${escapeHTML(rawPoster)}" alt="${escapeHTML(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/story-poster.jpg',this.dataset.rawSrc);}else{this.onerror=null;this.src='assets/images/story-poster.jpg';}" />
           </div>
           <div class="home-featured-story-body">
             <span class="home-featured-story-kicker">Featured Story · ${escapeHTML(level)}</span>
@@ -3164,50 +3167,14 @@ async function initHomepageHydration() {
     }
   });
 
-  let workerSyncedHomeOnce = false;
-  window.addEventListener("linguapath-worker-ready", async () => {
-    if (workerSyncedHomeOnce || !window.LinguaContentStore) return;
-    const store = window.LinguaContentStore;
-    const isD1 = (d) => {
-      const s = store.getDataSourceStatus ? String((store.getDataSourceStatus(d) || {}).source || "") : "";
-      return s.indexOf("cloudflare-d1") === 0;
-    };
-    if (isD1("reels") && isD1("stories") && isD1("lessons")) {
-      workerSyncedHomeOnce = true;
-      return;
-    }
-    workerSyncedHomeOnce = true;
-    try {
-      const [reelsRes, storiesRes, lessonsRes] = await Promise.allSettled([
-        isD1("reels") ? Promise.resolve(null) : store.loadReelsWorkbook(),
-        isD1("stories") ? Promise.resolve(null) : store.loadStoriesWorkbook(),
-        isD1("lessons") ? Promise.resolve(null) : store.loadLessonsWorkbook()
-      ]);
-      if (reelsRes.status === "fulfilled" && reelsRes.value?.sheets?.Videos) {
-        cachedHomeReels = reelsRes.value.sheets.Videos;
-      }
-      if (storiesRes.status === "fulfilled" && storiesRes.value?.sheets?.Lessons) {
-        cachedHomeStories = storiesRes.value.sheets.Lessons;
-      }
-      if (lessonsRes.status === "fulfilled" && lessonsRes.value?.sheets?.Games) {
-        cachedHomeGames = lessonsRes.value.sheets.Games;
-      }
-      const cfg = cachedHomeSiteConfig || window.LinguaAuth?.getSiteConfig?.();
-      renderHomepageFeaturedReels(cfg);
-      renderHomepageFeaturedStories(cfg);
-      renderHomepageFeaturedGames(cfg);
-    } catch (_) {}
-  });
-
-  // Load config readiness + dynamic datasets in parallel so we never stick on pre-hydration 3-card defaults
+  // Fast non-blocking hydration: load cached/JSON site-config + datasets in parallel without waiting 4.5s for auth
   try {
-    const authReadyPromise =
-      window.LinguaAuth && typeof window.LinguaAuth.waitUntilReady === "function"
-        ? Promise.race([
-            window.LinguaAuth.waitUntilReady().catch(() => {}),
-            new Promise((resolve) => setTimeout(resolve, 4500))
-          ])
-        : Promise.resolve();
+    const siteCfgPromise =
+      window.LinguaBackend && typeof window.LinguaBackend.loadSiteConfigFast === "function"
+        ? window.LinguaBackend.loadSiteConfigFast().catch(() => null)
+        : fetch("data/site-config.json", { cache: "no-cache" })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
 
     let datasetsPromise;
     if (window.LinguaContentStore) {
@@ -3227,11 +3194,10 @@ async function initHomepageHydration() {
         }
       });
     } else {
-      const stamp = Date.now();
       datasetsPromise = Promise.allSettled([
-        cachedHomeReels.length ? Promise.resolve(null) : fetch("data/reels_stories.json?t=" + stamp).then((r) => (r.ok ? r.json() : null)),
-        cachedHomeStories.length ? Promise.resolve(null) : fetch("data/stories.json?t=" + stamp).then((r) => (r.ok ? r.json() : null)),
-        cachedHomeGames.length ? Promise.resolve(null) : fetch("data/lessons.json?t=" + stamp).then((r) => (r.ok ? r.json() : null))
+        cachedHomeReels.length ? Promise.resolve(null) : fetch("data/reels_stories.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)),
+        cachedHomeStories.length ? Promise.resolve(null) : fetch("data/stories.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)),
+        cachedHomeGames.length ? Promise.resolve(null) : fetch("data/lessons.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null))
       ]).then(([fbReels, fbStories, fbLessons]) => {
         if (!cachedHomeReels.length && fbReels.status === "fulfilled" && fbReels.value?.sheets?.Videos) {
           cachedHomeReels = fbReels.value.sheets.Videos;
@@ -3245,37 +3211,15 @@ async function initHomepageHydration() {
       });
     }
 
-    await Promise.all([authReadyPromise, datasetsPromise]);
+    const [fastCfg] = await Promise.all([siteCfgPromise, datasetsPromise]);
     homeDatasetsLoaded = true;
 
-    let activeCfg =
+    const activeCfg =
+      fastCfg ||
       (window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === "function"
         ? window.LinguaAuth.getSiteConfig()
-        : null) || cachedHomeSiteConfig;
-
-    if (!activeCfg) {
-      let staticMs = 0;
-      try {
-        const res = await fetch("data/site-config.json?t=" + Date.now(), { cache: "no-store" });
-        if (res.ok) {
-          activeCfg = await res.json();
-          staticMs = Date.parse(String(activeCfg?.updatedAt || "")) || 0;
-        }
-      } catch (_) {}
-      try {
-        const apiPath = "/api/site-config?t=" + Date.now();
-        const url = window.LinguaBackend ? window.LinguaBackend.apiUrl(apiPath) : apiPath;
-        const r = await fetch(url, { cache: "no-store" });
-        if (r.ok) {
-          const j = await r.json();
-          const remoteCfg = j && j.config ? j.config : null;
-          const remoteMs = Date.parse(String(remoteCfg?.updatedAt || j?.updatedAt || "")) || 0;
-          if (remoteCfg && (!activeCfg || remoteMs > staticMs || (remoteMs > 0 && staticMs === 0))) {
-            activeCfg = remoteCfg;
-          }
-        }
-      } catch (_) {}
-    }
+        : null) ||
+      cachedHomeSiteConfig;
 
     if (activeCfg) {
       applyHomepageSiteConfig(activeCfg);

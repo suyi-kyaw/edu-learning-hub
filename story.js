@@ -1044,6 +1044,7 @@ function renderStoryImages(
                 english || chinese || `Story scene ${index + 1}`
               )}"
               loading="lazy"
+              decoding="async"
               data-fallback="${fallbackDataUri}"
               onerror="
                 if (window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) {
@@ -1646,7 +1647,7 @@ function renderExercises(
                 src="${escapeHTML(resolvedVideoSrc)}"
                 controls
                 playsinline
-                preload="metadata"
+                preload="none"
                 style="display:block; width:100%; max-height:360px; background:#0f172a;"
                 onerror="${mediaFbGuard}"
               ></video>
@@ -3868,6 +3869,7 @@ function createReelCardElement(item) {
         alt="${escapeHTML(item.title || "Reel thumbnail")}"
         class="reel-card-thumb-img"
         loading="lazy"
+        decoding="async"
         onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/story-poster.jpg',this.dataset.rawSrc);}else{this.onerror=null;this.src='assets/images/story-poster.jpg';}"
       />
 
@@ -4336,23 +4338,6 @@ document.addEventListener(
         if (document.getElementById("reelsVideoGrid")) {
           loadReelsAndStoriesWorkbook();
         }
-      }
-    });
-
-    let workerSyncedStoryOnce = false;
-    window.addEventListener("linguapath-worker-ready", () => {
-      if (workerSyncedStoryOnce || !window.LinguaContentStore?.getDataSourceStatus) return;
-      const storiesSrc = String((window.LinguaContentStore.getDataSourceStatus("stories") || {}).source || "");
-      const reelsSrc = String((window.LinguaContentStore.getDataSourceStatus("reels") || {}).source || "");
-      const needStories = document.getElementById("storyCourseSidebar") && storiesSrc.indexOf("cloudflare-d1") !== 0;
-      const needReels = document.getElementById("reelsVideoGrid") && reelsSrc.indexOf("cloudflare-d1") !== 0;
-      workerSyncedStoryOnce = true;
-      if (needStories) {
-        cachedStoryWorkbook.loaded = false;
-        loadStoryLesson();
-      }
-      if (needReels) {
-        loadReelsAndStoriesWorkbook();
       }
     });
 

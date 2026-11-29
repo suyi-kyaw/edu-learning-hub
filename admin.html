@@ -15,6 +15,10 @@
     rel="stylesheet"
   >
 
+  <link rel="preload" href="data/site-config.json" as="fetch" crossorigin>
+  <link rel="preload" href="data/lessons.json" as="fetch" crossorigin>
+  <link rel="preload" href="data/stories.json" as="fetch" crossorigin>
+  <link rel="preload" href="data/reels_stories.json" as="fetch" crossorigin>
   <link rel="stylesheet" href="style.css?v=excel11">
   <!-- Early theme application to avoid flash of incorrect theme on reload -->
   <script>
@@ -121,21 +125,20 @@
     <div class="admin-modal-dialog" id="adminModalDialog"></div>
   </div>
 
-  <!-- SheetJS for Exercise Spreadsheets & Template Generation -->
-  <script src="vendor/xlsx.full.min.js"></script>
+  <!-- SheetJS loaded lazily on demand when importing/exporting Excel spreadsheets -->
 
   <!-- Runtime Backend URL & Media Asset Resolver -->
-  <script src="backend-config.js?v=excel19"></script>
+  <script src="backend-config.js?v=excel20"></script>
 
   <!-- Excel Auth & Membership Client -->
-  <script src="vendor/firebase-app.js?v=excel19"></script>
-  <script src="fast-auth.js?v=excel19"></script>
+  <script src="vendor/firebase-app.js?v=excel20"></script>
+  <script src="fast-auth.js?v=excel20"></script>
   <script src="auth-ui.js?v=excel8"></script>
 
   <!-- Shared Header Controller -->
-  <script src="header.js?v=excel19" defer></script>
+  <script src="header.js?v=excel20" defer></script>
 
   <!-- Admin CMS Controller -->
-  <script src="admin.js?v=excel19" defer></script>
+  <script src="admin.js?v=excel21" defer></script>
 </body>
 </html>
