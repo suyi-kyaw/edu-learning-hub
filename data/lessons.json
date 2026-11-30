@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-30T18:08:46.502Z",
+  "updatedAt": "2026-11-30T18:08:56.654Z",
   "sheets": {
     "Lessons": [
       {
@@ -1139,6 +1139,7 @@
         "meaning": "She treated us to Peking Duck.",
         "focus": "HSK 2 Treating guests (请…吃…)"
       }
-    ]
+    ],
+    "Bonus": []
   }
 }
