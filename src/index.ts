@@ -331,6 +331,7 @@ function normalizeExerciseRow(r: any, idx = 0) {
   const groupTitle = isSharedBank ? firstNonEmptyStr(r.groupTitle, r.group_title, r.GroupTitle) : '';
   const pinyin = firstNonEmptyStr(r.pinyin, r.Pinyin, r.pinyinHint, r.pinyin_hint);
   const question = firstNonEmptyStr(r.question, r.Question);
+  const imageUrl = firstNonEmptyStr(r.imageUrl, r.image_url, r.ImageUrl, r['Image URL'], r.questionImage, r.question_image);
   const videoUrl = firstNonEmptyStr(r.videoUrl, r.video_url, r.VideoUrl, r.video);
   const audioUrl = firstNonEmptyStr(r.audioUrl, r.audio_url, r.AudioUrl, r.audio);
   const audioText = firstNonEmptyStr(
@@ -367,6 +368,8 @@ function normalizeExerciseRow(r: any, idx = 0) {
     group_title: groupTitle,
     pinyin,
     question,
+    imageUrl,
+    image_url: imageUrl,
     videoUrl,
     video_url: videoUrl,
     audioUrl,
@@ -514,7 +517,7 @@ function normalizeStorySceneRow(s: any, idx = 0) {
 
 const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, course TEXT, category TEXT, categoryKey TEXT, categoryNum TEXT, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, videoUrl TEXT, posterUrl TEXT, fullAudio TEXT, keywords TEXT, pdfUrl TEXT, accessType TEXT, price REAL, practicePrice REAL, updated_at TEXT)`,
-  `CREATE TABLE IF NOT EXISTS exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
+  `CREATE TABLE IF NOT EXISTS exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, imageUrl TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
   `CREATE TABLE IF NOT EXISTS writing_characters (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, strokeCount INTEGER, radical TEXT, strokeAnimationUrl TEXT, svgPath TEXT, strokeOrderSteps TEXT)`,
   `CREATE TABLE IF NOT EXISTS vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT)`,
   `CREATE TABLE IF NOT EXISTS games (id TEXT PRIMARY KEY, "order" INTEGER, title TEXT, category TEXT, badge TEXT, description TEXT, embed_code TEXT, embed_url TEXT, width INTEGER, height INTEGER, active TEXT)`,
@@ -522,7 +525,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS stories_lessons (id TEXT PRIMARY KEY, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, video TEXT, poster TEXT)`,
   `CREATE TABLE IF NOT EXISTS story_scenes (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, chinese TEXT, pinyin TEXT, english TEXT, image TEXT, audio TEXT)`,
   `CREATE TABLE IF NOT EXISTS stories_vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT)`,
-  `CREATE TABLE IF NOT EXISTS stories_exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
+  `CREATE TABLE IF NOT EXISTS stories_exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, imageUrl TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
   `CREATE TABLE IF NOT EXISTS reels_videos (id TEXT PRIMARY KEY, type TEXT, holiday_id TEXT, title TEXT, video_path TEXT, thumbnail_path TEXT, duration_sec INTEGER, status TEXT, text_cn TEXT, text_pinyin TEXT, text_en TEXT, text_my TEXT)`,
   `CREATE TABLE IF NOT EXISTS media_files (id TEXT PRIMARY KEY, filename TEXT, mime_type TEXT, media_type TEXT, size_bytes INTEGER, chunk_size INTEGER, chunk_count INTEGER, storage_mode TEXT DEFAULT 'd1', object_key TEXT DEFAULT '', upload_id TEXT DEFAULT '', status TEXT DEFAULT 'ready', github_path TEXT DEFAULT '', github_url TEXT DEFAULT '', github_synced INTEGER DEFAULT 0, cloudflare_url TEXT DEFAULT '', created_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS media_chunks (media_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, data_b64 TEXT NOT NULL, PRIMARY KEY (media_id, chunk_index))`,
@@ -566,6 +569,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     groupTitle: "TEXT DEFAULT ''",
     pinyin: "TEXT DEFAULT ''",
     question: "TEXT DEFAULT ''",
+    imageUrl: "TEXT DEFAULT ''",
     videoUrl: "TEXT DEFAULT ''",
     audioUrl: "TEXT DEFAULT ''",
     audioText: "TEXT DEFAULT ''",
@@ -659,6 +663,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     groupTitle: "TEXT DEFAULT ''",
     pinyin: "TEXT DEFAULT ''",
     question: "TEXT DEFAULT ''",
+    imageUrl: "TEXT DEFAULT ''",
     videoUrl: "TEXT DEFAULT ''",
     audioUrl: "TEXT DEFAULT ''",
     audioText: "TEXT DEFAULT ''",
@@ -3153,6 +3158,8 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
           group_title: bindStr(ex.groupTitle),
           pinyin: bindStr(ex.pinyin),
           question: bindStr(ex.question),
+          imageUrl: bindStr(ex.imageUrl || ex.image_url),
+          image_url: bindStr(ex.imageUrl || ex.image_url),
           videoUrl: bindStr(ex.videoUrl),
           video_url: bindStr(ex.videoUrl),
           audioUrl: bindStr(ex.audioUrl),
@@ -3483,6 +3490,8 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
           group_title: bindStr(ex.groupTitle),
           pinyin: bindStr(ex.pinyin),
           question: bindStr(ex.question),
+          imageUrl: bindStr(ex.imageUrl || ex.image_url),
+          image_url: bindStr(ex.imageUrl || ex.image_url),
           videoUrl: bindStr(ex.videoUrl),
           video_url: bindStr(ex.videoUrl),
           audioUrl: bindStr(ex.audioUrl),

@@ -1241,7 +1241,7 @@ const DEFAULT_SHEET_HEADERS = {
     'radical', 'strokeAnimationUrl', 'svgPath', 'strokeOrderSteps'
   ],
   Exercises: [
-    'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'audioUrl', 'audioText',
+    'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'imageUrl', 'videoUrl', 'audioUrl', 'audioText',
     'optionA', 'optionB', 'optionC', 'optionD', 'optionE',
     'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage',
     'answer', 'explanation'

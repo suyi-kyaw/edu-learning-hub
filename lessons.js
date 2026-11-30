@@ -205,6 +205,9 @@
     const groupTitle = isSharedBank ? String(r.groupTitle || r.group_title || r.GroupTitle || '').trim() : '';
     const pinyin = String(r.pinyin || r.Pinyin || r.pinyinHint || r.pinyin_hint || '').trim();
     const question = String(r.question || r.Question || '').trim();
+    const imageUrl = String(
+      r.imageUrl || r.image_url || r.ImageUrl || r['Image URL'] || r.questionImage || r.question_image || ''
+    ).trim();
     const videoUrl = String(r.videoUrl || r.video_url || r.VideoUrl || r.video || '').trim();
     const audioUrl = String(r.audioUrl || r.audio_url || r.AudioUrl || r.audio || '').trim();
     const audioText = String(
@@ -250,6 +253,8 @@
       group_title: groupTitle,
       pinyin,
       question,
+      imageUrl,
+      image_url: imageUrl,
       videoUrl,
       video_url: videoUrl,
       audioUrl,
@@ -2003,6 +2008,7 @@
           groupTitle: isSharedBank ? firstNonEmptyVal(raw.groupTitle, raw.group_title, raw.GroupTitle) : '',
           pinyin: firstNonEmptyVal(raw.pinyin, raw.Pinyin, raw.pinyinHint, raw.pinyin_hint),
           question: firstNonEmptyVal(raw.question, raw.Question),
+          imageUrl: firstNonEmptyVal(raw.imageUrl, raw.image_url, raw.ImageUrl, raw['Image URL'], raw.questionImage, raw.question_image),
           videoUrl: firstNonEmptyVal(raw.videoUrl, raw.video_url, raw.VideoUrl, raw.video),
           audioUrl: firstNonEmptyVal(raw.audioUrl, raw.audio_url, raw.AudioUrl, raw.audio),
           audioText: firstNonEmptyVal(
@@ -2114,10 +2120,14 @@
     };
 
     const buildExerciseAudioHTML = (ex, qNum = '') => {
+      const exTypeNorm = String(ex.type || '').trim().toLowerCase();
+      const isFillType =
+        exTypeNorm === 'fill-blank' || exTypeNorm === 'pinyin-write' || exTypeNorm === 'write-hanzi';
       const audioSrc = ex.audioUrl ? backendAssetUrl(ex.audioUrl) : '';
-      const audioSentence = String(ex.audioText || '').trim();
+      // For Fill in Blank, audioText stores the optional Pinyin hint rather than a listening script
+      const audioSentence = isFillType ? '' : String(ex.audioText || '').trim();
       const isListening = isListeningExerciseType(ex.type);
-      const fallbackChinese = /[\u4e00-\u9fa5]/.test(ex.question || '') ? ex.question : '';
+      const fallbackChinese = !isFillType && /[\u4e00-\u9fa5]/.test(ex.question || '') ? ex.question : '';
       const spokenSentence = audioSentence || fallbackChinese;
       const domId = `${sectionKey}-${qNum}`;
 
@@ -2193,11 +2203,68 @@
       `;
     };
 
+    const FILL_BLANK_TOKEN_RE = /(\(\s*\)|（\s*）|\[\s*(?:blank)?\s*\]|_{2,}|＿{2,})/gi;
+
     const formatBlankQuestionHTML = (text, pinyinHint = '') => {
       const escaped = wrapChineseInKaiti(escapeHTML(String(text || '')));
       const shortCue = pinyinHint && String(pinyinHint).trim().length <= 24 ? String(pinyinHint).trim() : '';
       const blankMarkup = `<span class="quiz-inline-blank" style="padding:2px 8px; background:#fef3c7; border:1px solid #f59e0b; border-radius:6px; color:#b45309; font-weight:700;">${shortCue ? `(${escapeHTML(shortCue)})` : '&nbsp;&nbsp;&nbsp;&nbsp;'}</span>`;
-      return escaped.replace(/(\(\s*\)|（\s*）|\[\s*\]|_{2,})/g, blankMarkup);
+      return escaped.replace(FILL_BLANK_TOKEN_RE, blankMarkup);
+    };
+
+    const splitHintPerBlank = (hintRaw, count) => {
+      const clean = String(hintRaw || '').trim();
+      if (!clean) return [];
+      if (count <= 1) return [clean];
+      if (clean.includes(';;')) return clean.split(';;').map((s) => s.trim());
+      if (/[;；]/.test(clean)) return clean.split(/[;；]/).map((s) => s.trim());
+      return [clean];
+    };
+
+    const buildInteractiveBlankSentenceHTML = ({ text, pinyinHint, domId, qNum, answer, explanation }) => {
+      const rawText = String(text || '');
+      const matches = rawText.match(FILL_BLANK_TOKEN_RE);
+      const blankCount = matches ? matches.length : 0;
+      if (blankCount === 0) {
+        return {
+          html: wrapChineseInKaiti(escapeHTML(rawText)),
+          blankCount: 0
+        };
+      }
+      const perBlankHints = splitHintPerBlank(pinyinHint, blankCount);
+      const parts = rawText.split(FILL_BLANK_TOKEN_RE);
+      let blankIdx = 0;
+      const out = [];
+      for (let i = 0; i < parts.length; i++) {
+        const seg = parts[i];
+        if (!seg) continue;
+        if (i % 2 === 1) {
+          const bIdx = blankIdx++;
+          const hint = perBlankHints[bIdx] || '';
+          const ph = hint && hint.length <= 20 ? hint : '输入汉字';
+          out.push(
+            `<span class="quiz-inline-input-wrap">` +
+              `<input type="text" class="quiz-inline-blank-input chinese-kaiti" ` +
+              `id="quizFillInput-${domId}-${bIdx}" ` +
+              `data-question-index="${qNum}" ` +
+              `data-blank-index="${bIdx}" ` +
+              `data-total-blanks="${blankCount}" ` +
+              `data-answer="${escapeHTML(answer || '')}" ` +
+              `data-explanation="${escapeHTML(explanation || '')}" ` +
+              `placeholder="${escapeHTML(ph)}" ` +
+              `aria-label="Blank ${bIdx + 1} for Question ${qNum}" ` +
+              `autocomplete="off" />` +
+              `<span class="quiz-inline-blank-mark" id="quizBlankMark-${domId}-${bIdx}" aria-hidden="true"></span>` +
+              `</span>`
+          );
+        } else {
+          out.push(wrapChineseInKaiti(escapeHTML(seg)));
+        }
+      }
+      return {
+        html: out.join(''),
+        blankCount
+      };
     };
 
     const getExerciseSlots = (ex) => {
@@ -2293,11 +2360,26 @@
         }
         groupObj.items.push({ ex, qNum });
       } else {
-        renderBlocks.push({
-          kind: ex.type,
-          ex,
-          qNum
-        });
+        const isFillEx =
+          ex.type === 'fill-blank' || ex.type === 'pinyin-write' || ex.type === 'write-hanzi';
+        const hasPicture = Boolean(String(ex.imageUrl || ex.image_url || '').trim());
+        if (isFillEx && hasPicture) {
+          const prevBlock = renderBlocks[renderBlocks.length - 1];
+          if (prevBlock && prevBlock.kind === 'picture-fill-grid') {
+            prevBlock.items.push({ ex, qNum });
+          } else {
+            renderBlocks.push({
+              kind: 'picture-fill-grid',
+              items: [{ ex, qNum }]
+            });
+          }
+        } else {
+          renderBlocks.push({
+            kind: ex.type,
+            ex,
+            qNum
+          });
+        }
       }
     });
 
@@ -2478,6 +2560,103 @@
               `;
             }
 
+            if (block.kind === 'picture-fill-grid') {
+              return `
+                <div class="quiz-picture-blank-grid">
+                  ${block.items.map(({ ex, qNum }) => {
+                    const domId = `${sectionKey}-${qNum}`;
+                    const imgSrc = backendAssetUrl(ex.imageUrl || ex.image_url || '');
+                    let displayPinyin = String(ex.pinyin || '').trim();
+                    let displayQuestion = String(ex.question || '').trim();
+                    if (displayPinyin.includes('\n')) {
+                      const parts = displayPinyin.split('\n');
+                      displayPinyin = parts[0].trim();
+                      if (!displayQuestion || displayQuestion === '根据拼音写汉字。') {
+                        displayQuestion = parts.slice(1).join('\n').trim();
+                      }
+                    }
+                    const inlineSentence = buildInteractiveBlankSentenceHTML({
+                      text: displayQuestion,
+                      pinyinHint: ex.audioText || '',
+                      domId,
+                      qNum,
+                      answer: ex.answer || '',
+                      explanation: ex.explanation || ''
+                    });
+                    return `
+                      <div class="quiz-picture-blank-card" id="quizCard-${domId}" data-question-text="${escapeHTML(displayQuestion)}">
+                        <div class="quiz-picture-blank-head">
+                          <span>Question ${qNum} · Fill in Blank</span>
+                          ${inlineSentence.blankCount > 1 ? `<span>${inlineSentence.blankCount} blanks</span>` : ''}
+                        </div>
+                        <div class="quiz-picture-blank-media">
+                          <img
+                            src="${escapeHTML(imgSrc)}"
+                            alt="Picture prompt for Question ${qNum}"
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            onerror="${mediaFbGuard} this.style.display='none'; this.nextElementSibling.style.display='flex';"
+                          />
+                          <div class="quiz-picture-fallback" style="display:none;">Picture ${qNum}</div>
+                        </div>
+                        ${
+                          displayPinyin
+                            ? `
+                          <div class="quiz-pinyin-cue-bar" style="margin:0;">
+                            <span class="quiz-pinyin-cue-label">Pinyin:</span>
+                            <span class="quiz-pinyin-cue-value">${escapeHTML(displayPinyin)}</span>
+                          </div>
+                        `
+                            : ''
+                        }
+                        ${
+                          displayQuestion
+                            ? `<div class="quiz-picture-blank-sentence chinese-kaiti">${inlineSentence.html}</div>`
+                            : ''
+                        }
+                        ${
+                          inlineSentence.blankCount === 0
+                            ? `
+                          <div class="quiz-fill-answer-bar" style="margin:2px 0 0;">
+                            <input
+                              type="text"
+                              class="quiz-fill-input chinese-kaiti"
+                              id="quizFillInput-${domId}"
+                              data-question-index="${qNum}"
+                              data-blank-index="0"
+                              data-total-blanks="1"
+                              data-answer="${escapeHTML(ex.answer || '')}"
+                              data-explanation="${escapeHTML(ex.explanation || '')}"
+                              placeholder="Type Chinese character (汉字)..."
+                              aria-label="Chinese character answer for Question ${qNum}"
+                              autocomplete="off"
+                            />
+                          </div>
+                        `
+                            : ''
+                        }
+                        ${buildExerciseVideoHTML(ex)}
+                        ${buildExerciseAudioHTML(ex, qNum)}
+                        <div class="quiz-picture-blank-actions">
+                          <button
+                            type="button"
+                            class="quiz-fill-submit-btn"
+                            data-question-index="${qNum}"
+                            data-answer="${escapeHTML(ex.answer || '')}"
+                            data-explanation="${escapeHTML(ex.explanation || '')}"
+                          >✓ Check Answer</button>
+                        </div>
+                        <div class="quiz-feedback-box" id="quizFeedback-${domId}">
+                          <div class="quiz-feedback-status" id="feedbackStatus-${domId}"></div>
+                          <p class="quiz-explanation-text" id="feedbackText-${domId}"></p>
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              `;
+            }
+
             const { ex, qNum } = block;
             const domId = `${sectionKey}-${qNum}`;
             const slots = getExerciseSlots(ex);
@@ -2499,16 +2678,24 @@
                   displayQuestion = parts.slice(1).join('\n').trim();
                 }
               }
-              if (!displayQuestion || displayQuestion === '根据拼音写汉字。') {
-                displayQuestion = '他 ( ) 时候 不吃 晚饭。';
-              }
             }
 
+            const inlineFill = isFillBlank
+              ? buildInteractiveBlankSentenceHTML({
+                  text: displayQuestion,
+                  pinyinHint: ex.audioText || '',
+                  domId,
+                  qNum,
+                  answer: ex.answer || '',
+                  explanation: ex.explanation || ''
+                })
+              : null;
+
             return `
-              <div class="quiz-card-item" id="quizCard-${domId}" data-audio-text="${escapeHTML(ex.audioText || '')}">
+              <div class="quiz-card-item" id="quizCard-${domId}" data-audio-text="${escapeHTML(ex.audioText || '')}" data-question-text="${escapeHTML(displayQuestion)}">
                 <div class="quiz-question-number">Question ${qNum} • ${
               isFillBlank
-                ? 'Write Chinese Character (Pinyin)'
+                ? 'Fill in Blank'
                 : isListening && isImageChoice
                 ? 'Listening • Picture Multiple Choice'
                 : isListening
@@ -2529,9 +2716,9 @@
                 }
                 ${
                   displayQuestion
-                    ? `<h4 class="quiz-question-text">${
-                        isFillBlank
-                          ? formatBlankQuestionHTML(displayQuestion, ex.audioText || '')
+                    ? `<h4 class="quiz-question-text" style="${isFillBlank && inlineFill && inlineFill.blankCount > 0 ? 'line-height:2.15;' : ''}">${
+                        isFillBlank && inlineFill
+                          ? inlineFill.html
                           : wrapChineseInKaiti(escapeHTML(displayQuestion))
                       }</h4>`
                     : ''
@@ -2543,17 +2730,25 @@
                   isFillBlank
                     ? `
                   <div class="quiz-fill-answer-bar">
-                    <input
-                      type="text"
-                      class="quiz-fill-input chinese-kaiti"
-                      id="quizFillInput-${domId}"
-                      data-question-index="${qNum}"
-                      data-answer="${escapeHTML(ex.answer || '')}"
-                      data-explanation="${escapeHTML(ex.explanation || '')}"
-                      placeholder="Type Chinese character (汉字)..."
-                      aria-label="Chinese character answer for Question ${qNum}"
-                      autocomplete="off"
-                    />
+                    ${
+                      !inlineFill || inlineFill.blankCount === 0
+                        ? `
+                      <input
+                        type="text"
+                        class="quiz-fill-input chinese-kaiti"
+                        id="quizFillInput-${domId}"
+                        data-question-index="${qNum}"
+                        data-blank-index="0"
+                        data-total-blanks="1"
+                        data-answer="${escapeHTML(ex.answer || '')}"
+                        data-explanation="${escapeHTML(ex.explanation || '')}"
+                        placeholder="Type Chinese character (汉字)..."
+                        aria-label="Chinese character answer for Question ${qNum}"
+                        autocomplete="off"
+                      />
+                    `
+                        : ''
+                    }
                     <button
                       type="button"
                       class="quiz-fill-submit-btn"
@@ -2728,12 +2923,9 @@
     panel.querySelectorAll('.quiz-fill-submit-btn').forEach((btn) => {
       btn.onclick = () => {
         const qNum = btn.dataset.questionIndex;
-        const inputEl = document.getElementById(`quizFillInput-${sectionKey}-${qNum}`);
-        if (!inputEl) return;
         handleFillBlankSubmit(
           sectionKey,
           qNum,
-          inputEl.value,
           btn.dataset.answer || '',
           btn.dataset.explanation || '',
           exercisesList.length
@@ -2741,15 +2933,33 @@
       };
     });
 
-    panel.querySelectorAll('.quiz-fill-input').forEach((inp) => {
+    panel.querySelectorAll('.quiz-fill-input, .quiz-inline-blank-input').forEach((inp) => {
+      inp.addEventListener('compositionstart', () => {
+        inp._isComposing = true;
+      });
+      inp.addEventListener('compositionend', () => {
+        inp._isComposing = false;
+      });
       inp.onkeydown = (e) => {
         if (e.key === 'Enter') {
+          if (e.isComposing || inp._isComposing || e.keyCode === 229) return;
           e.preventDefault();
           const qNum = inp.dataset.questionIndex;
+          const card = document.getElementById(`quizCard-${sectionKey}-${qNum}`);
+          const allCardInputs = card
+            ? Array.from(card.querySelectorAll('.quiz-inline-blank-input, .quiz-fill-input'))
+            : [inp];
+          const myIdx = allCardInputs.indexOf(inp);
+          if (myIdx >= 0 && myIdx < allCardInputs.length - 1) {
+            const nextEmpty = allCardInputs.slice(myIdx + 1).find((el) => !String(el.value || '').trim());
+            if (nextEmpty) {
+              nextEmpty.focus();
+              return;
+            }
+          }
           handleFillBlankSubmit(
             sectionKey,
             qNum,
-            inp.value,
             inp.dataset.answer || '',
             inp.dataset.explanation || '',
             exercisesList.length
@@ -2764,6 +2974,8 @@
         exerciseAnswersState[sectionKey] = {};
         if (sectionKey === 'listening') {
           renderListeningSection(lesson);
+        } else if (String(sectionKey || '').startsWith('writing-')) {
+          renderWritingSection(lesson);
         } else {
           renderReadingSection(lesson);
         }
@@ -2776,27 +2988,95 @@
     }
   }
 
-  function handleFillBlankSubmit(sectionKey, qNum, rawUserInput, correct, explanation, totalQuestions) {
+  function normalizeChineseBlankAnswer(val) {
+    return String(val || '')
+      .replace(/[\s\u3000]+/g, '')
+      .replace(/[，。！？、,.!?]/g, '')
+      .trim()
+      .toLowerCase();
+  }
+
+  function parseFillBlankAnswerSlots(rawCorrect, blankCount) {
+    const raw = String(rawCorrect || '').trim();
+    let rawSlots = [];
+    if (blankCount > 1) {
+      if (raw.includes(';;')) {
+        rawSlots = raw.split(';;');
+      } else if (/[;；]/.test(raw)) {
+        rawSlots = raw.split(/[;；]/);
+      } else {
+        rawSlots = [raw];
+      }
+    } else {
+      rawSlots = [raw];
+    }
+    const perBlank = [];
+    for (let i = 0; i < Math.max(1, blankCount); i++) {
+      const slotRaw = String(rawSlots[i] || '').trim();
+      const accepted = slotRaw
+        .split(blankCount > 1 ? /[/|、]+/ : /[/|;；、]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      perBlank.push(accepted);
+    }
+    return perBlank;
+  }
+
+  function buildCompletedModelSentenceHTML(questionText, perBlankAccepted) {
+    const raw = String(questionText || '');
+    const tokenRe = /(\(\s*\)|（\s*）|\[\s*(?:blank)?\s*\]|_{2,}|＿{2,})/gi;
+    if (!tokenRe.test(raw)) {
+      const primary = perBlankAccepted.map((arr) => arr[0] || '').filter(Boolean).join(' / ');
+      return `<strong>${wrapChineseInKaiti(escapeHTML(primary))}</strong>`;
+    }
+    let idx = 0;
+    const parts = raw.split(/(\(\s*\)|（\s*）|\[\s*(?:blank)?\s*\]|_{2,}|＿{2,})/gi);
+    return parts
+      .map((seg, i) => {
+        if (i % 2 === 1) {
+          const ansList = perBlankAccepted[idx++] || [];
+          const primary = ansList[0] || '___';
+          return `<span class="quiz-fill-model-highlight chinese-kaiti">${escapeHTML(primary)}</span>`;
+        }
+        return wrapChineseInKaiti(escapeHTML(seg));
+      })
+      .join('');
+  }
+
+  function handleFillBlankSubmit(sectionKey, qNum, correct, explanation, totalQuestions) {
     const domId = `${sectionKey}-${qNum}`;
     const card = document.getElementById(`quizCard-${domId}`);
-    const inputEl = document.getElementById(`quizFillInput-${domId}`);
-    if (!card || !inputEl) return;
+    if (!card) return;
 
-    const userClean = String(rawUserInput || '').replace(/\s+/g, '').trim();
-    if (!userClean) {
-      inputEl.focus();
+    const inputEls = Array.from(card.querySelectorAll('.quiz-inline-blank-input, .quiz-fill-input'));
+    if (!inputEls.length) return;
+
+    // Require at least some text in every blank before grading
+    const firstEmpty = inputEls.find((el) => !normalizeChineseBlankAnswer(el.value));
+    if (firstEmpty) {
+      firstEmpty.focus();
       return;
     }
 
-    const acceptedAnswers = String(correct || '')
-      .split(/[/|;、]+/)
-      .map((s) => s.replace(/\s+/g, '').trim())
-      .filter(Boolean);
+    const perBlankAccepted = parseFillBlankAnswerSlots(correct, inputEls.length);
+    let allCorrect = true;
 
-    const isCorrect = acceptedAnswers.some((ans) => ans.toLowerCase() === userClean.toLowerCase());
+    inputEls.forEach((el, idx) => {
+      const userNorm = normalizeChineseBlankAnswer(el.value);
+      const accepted = perBlankAccepted[idx] || [];
+      const blankOk = accepted.some((ans) => normalizeChineseBlankAnswer(ans) === userNorm);
+      if (!blankOk) allCorrect = false;
 
-    inputEl.disabled = true;
-    inputEl.classList.add(isCorrect ? 'correct' : 'incorrect');
+      el.disabled = true;
+      el.classList.remove('correct', 'incorrect');
+      el.classList.add(blankOk ? 'correct' : 'incorrect');
+
+      const markEl = document.getElementById(`quizBlankMark-${domId}-${idx}`);
+      if (markEl) {
+        markEl.className = `quiz-inline-blank-mark ${blankOk ? 'correct' : 'incorrect'}`;
+        markEl.textContent = blankOk ? '✓' : '✗';
+      }
+    });
 
     const submitBtn = card.querySelector('.quiz-fill-submit-btn');
     if (submitBtn) submitBtn.disabled = true;
@@ -2805,23 +3085,25 @@
     const statusEl = document.getElementById(`feedbackStatus-${domId}`);
     const textEl = document.getElementById(`feedbackText-${domId}`);
 
-    const displayCorrect = acceptedAnswers[0] || String(correct || '').trim();
+    const questionText = card.dataset.questionText || '';
+    const modelSentenceHtml = buildCompletedModelSentenceHTML(questionText, perBlankAccepted);
+
     if (feedbackBox) {
       feedbackBox.classList.add('active');
-      if (isCorrect) {
+      if (allCorrect) {
         statusEl.className = 'quiz-feedback-status correct';
         statusEl.innerHTML = '<span>✅ Correct! Great job!</span>';
         playSound('correct');
       } else {
         statusEl.className = 'quiz-feedback-status incorrect';
-        statusEl.innerHTML = `<span>❌ Incorrect. The correct character is: <strong>${wrapChineseInKaiti(escapeHTML(displayCorrect))}</strong></span>`;
+        statusEl.innerHTML = `<span>❌ Incorrect. Model answer: ${modelSentenceHtml}</span>`;
         playSound('incorrect');
       }
-      textEl.innerHTML = wrapChineseInKaiti(escapeHTML(explanation || (isCorrect ? 'Well done!' : 'Keep practicing!')));
+      textEl.innerHTML = wrapChineseInKaiti(escapeHTML(explanation || (allCorrect ? 'Well done!' : 'Keep practicing!')));
     }
 
     if (!exerciseAnswersState[sectionKey]) exerciseAnswersState[sectionKey] = {};
-    exerciseAnswersState[sectionKey][qNum] = isCorrect;
+    exerciseAnswersState[sectionKey][qNum] = allCorrect;
 
     const correctCount = Object.values(exerciseAnswersState[sectionKey]).filter(Boolean).length;
     const scoreBadge = document.getElementById(`quizScoreBadge-${sectionKey}`);
@@ -3100,7 +3382,7 @@
               🖌️ Stroke Writing <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${chars.length})</span>
             </button>
             <button type="button" class="btn ${activeWritingMode === 'pinyin-write' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="pinyin-write" style="text-align:left; justify-content:flex-start; width:100%;">
-              ✍️ Write for Pinyin <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${pinyinWriteEx.length})</span>
+              ✍️ Fill in Blank <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${pinyinWriteEx.length})</span>
             </button>
             <button type="button" class="btn ${activeWritingMode === 'component-match' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="component-match" style="text-align:left; justify-content:flex-start; width:100%;">
               🧩 Component Assembly <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${componentMatchEx.length})</span>
@@ -3128,9 +3410,9 @@
         contentContainer.innerHTML = `
           <div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px; color:#64748b;">
             <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">✍️</div>
-            <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Write Character for Pinyin Exercises</h3>
+            <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Fill in Blank Exercises</h3>
             <p style="margin:0 auto; max-width:460px; font-size:0.95rem; line-height:1.6;">
-              There are currently no Pinyin character writing questions for this lesson. Switch to Stroke Writing or Component Assembly above.
+              There are currently no Fill in Blank writing questions for this lesson. Switch to Stroke Writing or Component Assembly above.
             </p>
           </div>
           <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
@@ -3146,7 +3428,7 @@
       renderQuizSectionIntoPanel({
         panelId: 'writingModeContent',
         sectionKey: 'writing-pinyin',
-        heading: '✍️ Write Character for Pinyin (Questions 28–30)',
+        heading: '✍️ Fill in Blank',
         resetBtnId: 'btnResetWritingPinyinQuiz',
         nextBtnId: 'btnBottomNextToPronunciation',
         nextBtnLabel: 'Continue to Speaking 🎤 →',
@@ -3164,7 +3446,7 @@
             <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">🧩</div>
             <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Component Assembly Exercises</h3>
             <p style="margin:0 auto; max-width:460px; font-size:0.95rem; line-height:1.6;">
-              There are currently no component matching questions for this lesson. Switch to Stroke Writing or Write for Pinyin above.
+              There are currently no component matching questions for this lesson. Switch to Stroke Writing or Fill in Blank above.
             </p>
           </div>
           <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">

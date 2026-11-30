@@ -1305,7 +1305,7 @@
         'radical', 'strokeAnimationUrl', 'svgPath', 'strokeOrderSteps'
       ],
       Exercises: [
-        'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'videoUrl', 'audioUrl', 'audioText',
+        'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'imageUrl', 'videoUrl', 'audioUrl', 'audioText',
         'optionA', 'optionB', 'optionC', 'optionD', 'optionE',
         'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage',
         'answer', 'explanation'
@@ -1318,7 +1318,7 @@
       Story: ['lessonId', 'order', 'chinese', 'pinyin', 'english', 'image', 'audio'],
       Vocabulary: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio'],
       Exercises: [
-        'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'videoUrl', 'audioUrl', 'audioText',
+        'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'imageUrl', 'videoUrl', 'audioUrl', 'audioText',
         'optionA', 'optionB', 'optionC', 'optionD', 'optionE',
         'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage',
         'answer', 'explanation'
@@ -1452,6 +1452,14 @@
     if (pdfVal || row.pdfUrl !== undefined || row.pdf_url !== undefined) {
       out.pdfUrl = pdfVal;
       out.pdf_url = pdfVal;
+    }
+    var qImgUrl = canonicalizeMediaPath(
+      firstNonEmptyStr(row.imageUrl, row.image_url, row.ImageUrl, row['Image URL'], row.questionImage, row.question_image),
+      lid
+    );
+    if (qImgUrl || row.imageUrl !== undefined || row.image_url !== undefined || row.questionImage !== undefined) {
+      out.imageUrl = qImgUrl;
+      out.image_url = qImgUrl;
     }
     if (row.image) {
       out.image = canonicalizeMediaPath(String(row.image).trim(), lid);
@@ -3105,6 +3113,7 @@
         groupTitle: isSharedBank ? firstNonEmptyStr(r.groupTitle, r.group_title, r.GroupTitle) : '',
         pinyin: firstNonEmptyStr(r.pinyin, r.Pinyin, r.pinyinHint, r.pinyin_hint),
         question: firstNonEmptyStr(r.question, r.Question),
+        imageUrl: firstNonEmptyStr(r.imageUrl, r.image_url, r.ImageUrl, r['Image URL'], r.questionImage, r.question_image),
         videoUrl: firstNonEmptyStr(r.videoUrl, r.video_url, r.VideoUrl, r.video),
         audioUrl: firstNonEmptyStr(r.audioUrl, r.audio_url, r.AudioUrl, r.audio),
         audioText: firstNonEmptyStr(

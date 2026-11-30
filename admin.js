@@ -4309,6 +4309,83 @@
     return nextTask;
   }
 
+  // --- Shared Fill-in-Blank Multi-Slot Helpers (Exercises Modal & Writing Editor) ---
+  const ADMIN_FILL_BLANK_RE = /(\(\s*\)|（\s*）|\[\s*(?:blank)?\s*\]|_{2,}|＿{2,})/gi;
+
+  function countAdminFillBlanks(questionText) {
+    const m = String(questionText || '').match(ADMIN_FILL_BLANK_RE);
+    return m ? m.length : 0;
+  }
+
+  function splitAdminAnswerSlots(rawAnswer, slotCount) {
+    const count = Math.max(1, Number(slotCount) || 1);
+    const raw = String(rawAnswer || '').trim();
+    let parts = [];
+    if (count > 1) {
+      if (raw.includes(';;')) {
+        parts = raw.split(';;');
+      } else if (/[;；]/.test(raw)) {
+        parts = raw.split(/[;；]/);
+      } else {
+        parts = [raw];
+      }
+    } else {
+      parts = [raw];
+    }
+    const out = [];
+    for (let i = 0; i < count; i++) {
+      out.push(String(parts[i] || '').trim());
+    }
+    return out;
+  }
+
+  function joinAdminAnswerSlots(slots) {
+    const arr = Array.isArray(slots) ? slots.map((s) => String(s || '').trim()) : [];
+    if (arr.length <= 1) return arr[0] || '';
+    return arr.join(';;');
+  }
+
+  function renderAdminBlankAnswerInputsHTML({ prefixAttr, itemIndex, questionText, rawAnswer }) {
+    const detected = countAdminFillBlanks(questionText);
+    const slotCount = Math.max(1, detected);
+    const slots = splitAdminAnswerSlots(rawAnswer, slotCount);
+    const badgeNote =
+      detected > 1
+        ? `${detected} blanks detected — enter accepted Chinese answer(s) per blank (separate alternate answers with |)`
+        : detected === 1
+        ? '1 blank detected — enter accepted Chinese answer(s) (separate alternate answers with |)'
+        : 'Add ____ or ( ) in the Chinese sentence above to place inline blanks (separate alternate answers with |)';
+    return `
+      <div style="display:flex; flex-direction:column; gap:6px;">
+        <div style="font-size:0.74rem; font-weight:700; color:#475569;">
+          Accepted Chinese Answer(s) · <span style="font-weight:500; color:#64748b;">${escapeHTML(badgeNote)}</span>
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:8px;">
+          ${slots
+            .map(
+              (val, bIdx) => `
+            <div>
+              ${
+                slotCount > 1
+                  ? `<label style="display:block; font-size:0.72rem; font-weight:700; color:#c2410c; margin-bottom:2px;">Blank ${bIdx + 1} Answer(s)</label>`
+                  : ''
+              }
+              <input
+                type="text"
+                class="admin-input"
+                placeholder="${bIdx === 0 ? 'e.g. 去旅游|去旅行' : 'e.g. 做饭|做晚饭'}"
+                ${prefixAttr}="${itemIndex}:${bIdx}"
+                value="${escapeHTML(val)}"
+              />
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
   // --- Reusable Exercise Spreadsheet Importer Modal ---
   function openExerciseSpreadsheetModal(target = 'lessons', presetLessonId = '', initialTab = 'reading') {
     try {
@@ -4354,6 +4431,7 @@
           groupTitle: isSharedBank ? firstNonEmptyEx(r.groupTitle, r.group_title, r.GroupTitle) : '',
           pinyin: firstNonEmptyEx(r.pinyin, r.Pinyin, r.pinyinHint, r.pinyin_hint),
           question: firstNonEmptyEx(r.question, r.Question),
+          imageUrl: firstNonEmptyEx(r.imageUrl, r.image_url, r.ImageUrl, r['Image URL'], r.questionImage, r.question_image),
           videoUrl: firstNonEmptyEx(r.videoUrl, r.video_url, r.VideoUrl, r.video),
           audioUrl: firstNonEmptyEx(r.audioUrl, r.audio_url, r.AudioUrl, r.audio),
           audioText: firstNonEmptyEx(
@@ -4388,6 +4466,7 @@
             (r) =>
               r.question ||
               r.pinyin ||
+              r.imageUrl ||
               r.videoUrl ||
               r.audioUrl ||
               r.audioText ||
@@ -4598,7 +4677,7 @@
           }
           if (activeExEditorTab === 'writing' || isWritingExType(qType)) {
             return `
-              <option value="pinyin-write" ${qType === 'pinyin-write' || qType === 'write-hanzi' ? 'selected' : ''}>Writing: Write Character for Pinyin</option>
+              <option value="pinyin-write" ${qType === 'pinyin-write' || qType === 'write-hanzi' ? 'selected' : ''}>Writing: Fill in Blank</option>
               <option value="component-match" ${qType === 'component-match' ? 'selected' : ''}>Writing: Component Assembly</option>
             `;
           }
@@ -4608,7 +4687,7 @@
               <option value="image-choice" ${qType === 'image-choice' ? 'selected' : ''}>Reading: Image Choice (Per Question)</option>
               <option value="shared-image-match" ${qType === 'shared-image-match' ? 'selected' : ''}>Reading: Shared Top Bank (Images or Text)</option>
               <option value="shared-text-match" ${qType === 'shared-text-match' ? 'selected' : ''}>Reading: Shared Top Text Bank (Words / Sentences)</option>
-              <option value="fill-blank" ${qType === 'fill-blank' ? 'selected' : ''}>Reading: Fill Blank (Pinyin)</option>
+              <option value="fill-blank" ${qType === 'fill-blank' ? 'selected' : ''}>Reading: Fill in Blank</option>
             `;
           }
           return `
@@ -4616,8 +4695,8 @@
             <option value="image-choice" ${qType === 'image-choice' ? 'selected' : ''}>Reading: Image Choice (Per Question)</option>
             <option value="shared-image-match" ${qType === 'shared-image-match' ? 'selected' : ''}>Reading: Shared Top Bank (Images or Text)</option>
             <option value="shared-text-match" ${qType === 'shared-text-match' ? 'selected' : ''}>Reading: Shared Top Text Bank (Words / Sentences)</option>
-            <option value="fill-blank" ${qType === 'fill-blank' ? 'selected' : ''}>Reading: Fill Blank (Pinyin)</option>
-            <option value="pinyin-write" ${qType === 'pinyin-write' || qType === 'write-hanzi' ? 'selected' : ''}>Writing: Write Character for Pinyin</option>
+            <option value="fill-blank" ${qType === 'fill-blank' ? 'selected' : ''}>Reading: Fill in Blank</option>
+            <option value="pinyin-write" ${qType === 'pinyin-write' || qType === 'write-hanzi' ? 'selected' : ''}>Writing: Fill in Blank</option>
             <option value="component-match" ${qType === 'component-match' ? 'selected' : ''}>Writing: Component Assembly</option>
           `;
         };
@@ -4967,7 +5046,7 @@
                      ${!isStories ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddListeningImageBtn">+ Listening: Image Options (A–E)</button>` : ''}
                      <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="exAddListeningBtn">+ Listening: Text Options (A–E)</button>`
                   : activeExEditorTab === 'writing'
-                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddPinyinWriteBtn">+ Write for Pinyin</button>
+                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddPinyinWriteBtn">+ Fill in Blank</button>
                      <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddCompMatchBtn">+ Component Assembly</button>
                      <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="exOpenStrokeEditorBtn">🖌️ Stroke Writing Editor</button>`
                   : `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddImgBtn">+ Image Choice</button>
@@ -5021,6 +5100,7 @@
                           isSharedImage ||
                           isListeningImgChoice ||
                           hasAnyOptionImg);
+                      const imageVal = String(ex.imageUrl || ex.image_url || '').trim();
                       const videoVal = String(ex.videoUrl || ex.video_url || ex.video || '').trim();
                       const audioVal = String(ex.audioUrl || '').trim();
                       const audioTextVal = String(
@@ -5181,41 +5261,89 @@
                               </div>
                             </div>
                           `
+                              : isFillBlank
+                              ? `
+                            <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:10px;">
+                              <div>
+                                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px;">
+                                  <label style="font-size:0.75rem; font-weight:700; color:#9a3412;">Optional Picture (Describe the Picture / Workbook Image)</label>
+                                  ${
+                                    imageVal
+                                      ? `<button type="button" class="admin-btn admin-btn-danger admin-btn-sm" style="padding:2px 8px; font-size:0.72rem;" data-ex-clear-img="${globalIndex}:imageUrl">Remove Image</button>`
+                                      : ''
+                                  }
+                                </div>
+                                <div style="display:flex; gap:6px; align-items:center;">
+                                  <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="Optional image URL or click Upload Image..." data-ex-field="${globalIndex}:imageUrl" value="${escapeHTML(
+                                    imageVal
+                                  )}" />
+                                  <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
+                                    <span>📷 Upload Image</span>
+                                    <input type="file" accept="image/*" data-ex-upload="${globalIndex}:imageUrl" hidden />
+                                  </label>
+                                </div>
+                                ${
+                                  imageVal
+                                    ? `<div style="margin-top:8px;"><img src="${escapeHTML(assetUrl(imageVal))}" alt="Exercise picture preview" style="max-height:136px; max-width:240px; width:auto; border-radius:10px; border:1px solid #fdba74; object-fit:cover; display:block;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;" /></div>`
+                                    : ''
+                                }
+                              </div>
+
+                              <div>
+                                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px;">
+                                  <label style="font-size:0.75rem; font-weight:700; color:#1e293b;">Chinese Sentence with Blank(s) * <span style="font-weight:500; color:#64748b;">(use ____ or ( ) for 1 or multiple blanks)</span></label>
+                                  <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" style="padding:2px 8px; font-size:0.74rem;" data-ex-insert-blank="${globalIndex}">+ Insert Blank (____)</button>
+                                </div>
+                                <input type="text" class="admin-input chinese-kaiti" style="font-size:1rem;" placeholder="e.g. 妈妈 ____ 孩子们 ____。  or  他们是开车 ____。" data-ex-field="${globalIndex}:question" data-ex-blank-question="${globalIndex}" value="${escapeHTML(
+                                  ex.question || ''
+                                )}" />
+                              </div>
+
+                              <div data-ex-blank-answers-wrap="${globalIndex}">
+                                ${renderAdminBlankAnswerInputsHTML({
+                                  prefixAttr: 'data-ex-blank-ans',
+                                  itemIndex: globalIndex,
+                                  questionText: ex.question || '',
+                                  rawAnswer: ansVal
+                                })}
+                              </div>
+
+                              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                                <div>
+                                  <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Sentence Pinyin <span style="font-weight:400; color:#64748b;">(leave empty to hide)</span></label>
+                                  <input type="text" class="admin-input" style="font-size:0.82rem;" placeholder="Optional: e.g. Tā yǒu shíhou bù chī wǎnfàn." data-ex-field="${globalIndex}:pinyin" value="${escapeHTML(
+                                    ex.pinyin || ''
+                                  )}" />
+                                </div>
+                                <div>
+                                  <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Blank Pinyin Hint <span style="font-weight:400; color:#64748b;">(separate multi-blank hints with ;;)</span></label>
+                                  <input type="text" class="admin-input" style="font-size:0.82rem;" placeholder="Optional: e.g. shíhou  or  gěi;;zuòfàn" data-ex-field="${globalIndex}:audioText" value="${escapeHTML(
+                                    audioTextVal
+                                  )}" />
+                                </div>
+                              </div>
+                            </div>
+                          `
                               : `
                             <div style="display:grid; grid-template-columns:1.3fr 1fr; gap:8px; align-items:start;">
                               <div>
-                                <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">${
-                                  isFillBlank
-                                    ? 'Chinese Sentence / Question (e.g. 他 ( ) 时候...)'
-                                    : 'Question Text / Dialogue Prompt'
-                                }</label>
-                                <input type="text" class="admin-input" placeholder="${
-                                  isFillBlank
-                                    ? 'e.g. 他 ( ) 时候 不吃 晚饭。'
-                                    : 'Enter question text or dialogue prompt...'
-                                }" data-ex-field="${globalIndex}:question" value="${escapeHTML(
-                          ex.question || ''
-                        )}" />
+                                <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">Question Text / Dialogue Prompt</label>
+                                <input type="text" class="admin-input" placeholder="Enter question text or dialogue prompt..." data-ex-field="${globalIndex}:question" value="${escapeHTML(
+                                  ex.question || ''
+                                )}" />
                               </div>
                               <div>
-                                <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">${
-                                  qType === 'pinyin-write'
-                                    ? 'Answer Pinyin / Hint (e.g. shíhou)'
-                                    : 'Optional Audio File or Audio Sentence'
-                                }</label>
+                                <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Audio File or Audio Sentence</label>
                                 <div style="display:flex; gap:6px; align-items:center; margin-bottom:4px;">
-                                  <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="${qType === 'pinyin-write' ? 'e.g. shíhou' : 'Optional spoken Chinese sentence...'}" data-ex-field="${globalIndex}:audioText" value="${escapeHTML(
+                                  <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="Optional spoken Chinese sentence..." data-ex-field="${globalIndex}:audioText" value="${escapeHTML(
                                     audioTextVal
                                   )}" />
-                                  ${qType !== 'pinyin-write' ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-speak="${globalIndex}" title="Preview audio" style="white-space:nowrap;">▶</button>` : ''}
+                                  <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-speak="${globalIndex}" title="Preview audio" style="white-space:nowrap;">▶</button>
                                 </div>
-                                ${
-                                  qType !== 'pinyin-write'
-                                    ? `
                                 <div style="display:flex; gap:6px; align-items:center;">
                                   <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="assets/audio/... or https://..." data-ex-field="${globalIndex}:audioUrl" value="${escapeHTML(
-                          audioVal
-                        )}" />
+                                    audioVal
+                                  )}" />
                                   <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
                                     <span>Upload Audio</span>
                                     <input type="file" accept="audio/*" data-ex-upload="${globalIndex}:audioUrl" hidden />
@@ -5224,9 +5352,6 @@
                                 ${
                                   audioVal
                                     ? `<audio src="${escapeHTML(assetUrl(audioVal))}" controls preload="none" style="height:28px; width:100%; margin-top:4px;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></audio>`
-                                    : ''
-                                }
-                                    `
                                     : ''
                                 }
                               </div>
@@ -5262,19 +5387,11 @@
                           </div>
 
                           ${
-                            isFillBlank || isSharedBank || isListening
+                            !isFillBlank && (isSharedBank || isListening)
                               ? `
                             <div>
-                              <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">${
-                                isFillBlank
-                                  ? 'Pinyin Cue for Blank / Full Sentence Pinyin *'
-                                  : 'Optional Pinyin Line (shown above/with question)'
-                              }</label>
-                              <input type="text" class="admin-input" placeholder="${
-                                isFillBlank
-                                  ? 'e.g. yǒu  (or full pinyin: Tā yǒu shíhou bù chī wǎnfàn.)'
-                                  : 'e.g. Nǐ shì lái lǚyóu de ba?'
-                              }" data-ex-field="${globalIndex}:pinyin" value="${escapeHTML(
+                              <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Pinyin Line (shown above/with question)</label>
+                              <input type="text" class="admin-input" placeholder="e.g. Nǐ shì lái lǚyóu de ba?" data-ex-field="${globalIndex}:pinyin" value="${escapeHTML(
                                   ex.pinyin || ''
                                 )}" />
                             </div>
@@ -5284,18 +5401,21 @@
 
                           ${optionsGridBlockHTML}
 
-                          <div style="display:grid; grid-template-columns:280px 1fr; gap:8px; align-items:start;">
+                          ${
+                            isFillBlank
+                              ? `
                             <div>
-                              <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">${
-                                isFillBlank
-                                  ? 'Correct Chinese Character(s) (separate alternatives with /)'
-                                  : 'Correct Answer (Letter A–E or Exact Text)'
-                              }</label>
-                              <div style="display:flex; gap:4px; align-items:center;">
-                                ${
-                                  isFillBlank
-                                    ? ''
-                                    : `
+                              <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">Explanation (Optional — Shown After Answer Check)</label>
+                              <input type="text" class="admin-input" placeholder="Optional grammar note or full model sentence explanation..." data-ex-field="${globalIndex}:explanation" value="${escapeHTML(
+                                ex.explanation || ''
+                              )}" />
+                            </div>
+                          `
+                              : `
+                            <div style="display:grid; grid-template-columns:280px 1fr; gap:8px; align-items:start;">
+                              <div>
+                                <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">Correct Answer (Letter A–E or Exact Text)</label>
+                                <div style="display:flex; gap:4px; align-items:center;">
                                   <select class="admin-select" style="width:82px;" data-ex-ans-letter="${globalIndex}" title="Quick select correct letter A, B, C, D, or E">
                                     <option value="">Pick</option>
                                     <option value="A" ${ansUpper === 'A' ? 'selected' : ''}>A</option>
@@ -5304,22 +5424,20 @@
                                     <option value="D" ${ansUpper === 'D' ? 'selected' : ''}>D</option>
                                     <option value="E" ${ansUpper === 'E' ? 'selected' : ''}>E</option>
                                   </select>
-                                `
-                                }
-                                <input type="text" class="admin-input" placeholder="${
-                                  isFillBlank ? 'e.g. 有' : 'e.g. D or Option text'
-                                }" data-ex-field="${globalIndex}:answer" value="${escapeHTML(
-                        ansVal
-                      )}" />
+                                  <input type="text" class="admin-input" placeholder="e.g. D or Option text" data-ex-field="${globalIndex}:answer" value="${escapeHTML(
+                                    ansVal
+                                  )}" />
+                                </div>
+                              </div>
+                              <div>
+                                <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">Explanation (Shown After Answer Check)</label>
+                                <input type="text" class="admin-input" placeholder="Why is this the correct answer?" data-ex-field="${globalIndex}:explanation" value="${escapeHTML(
+                                  ex.explanation || ''
+                                )}" />
                               </div>
                             </div>
-                            <div>
-                              <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">Explanation (Shown After Answer Check)</label>
-                              <input type="text" class="admin-input" placeholder="Why is this the correct answer?" data-ex-field="${globalIndex}:explanation" value="${escapeHTML(
-                        ex.explanation || ''
-                      )}" />
-                            </div>
-                          </div>
+                          `
+                          }
                         </div>
                       `;
                     })
@@ -5355,8 +5473,8 @@
               : '',
             pinyin: '',
             question:
-              typePreset === 'fill-blank'
-                ? '他 ( ) 时候 不 吃 晚饭。'
+              typePreset === 'fill-blank' || typePreset === 'pinyin-write'
+                ? '他们是开车 ____。'
                 : isListeningSharedPreset
                 ? ''
                 : typePreset === 'listening-image-choice'
@@ -5364,6 +5482,7 @@
                 : isListeningPreset
                 ? 'Listen to the dialogue and choose the correct answer.'
                 : '',
+            imageUrl: '',
             videoUrl: '',
             audioUrl: '',
             audioText: '',
@@ -5811,6 +5930,23 @@
             const nextVal = inp.value;
             row[fieldKey] = nextVal;
 
+            if (fieldKey === 'question' && inp.hasAttribute('data-ex-blank-question')) {
+              const wrap = container.querySelector(`[data-ex-blank-answers-wrap="${gIdx}"]`);
+              if (wrap) {
+                const prevSlots = Math.max(1, countAdminFillBlanks(prevVal));
+                const nextSlots = Math.max(1, countAdminFillBlanks(nextVal));
+                if (prevSlots !== nextSlots) {
+                  wrap.innerHTML = renderAdminBlankAnswerInputsHTML({
+                    prefixAttr: 'data-ex-blank-ans',
+                    itemIndex: gIdx,
+                    questionText: nextVal,
+                    rawAnswer: row.answer || ''
+                  });
+                  bindExBlankAnswerInputs(wrap);
+                }
+              }
+            }
+
             // Keep shared-bank Option A–E text/image/title fields synchronized across sibling rows of the SAME bank type & group
             if (
               isSharedBankExType(row.type) &&
@@ -5834,6 +5970,52 @@
                 }
               });
             }
+          };
+          const [, fk] = inp.getAttribute('data-ex-field').split(':');
+          if (fk === 'imageUrl') {
+            inp.onchange = () => renderEditorBody();
+          }
+        });
+
+        const bindExBlankAnswerInputs = (rootEl) => {
+          (rootEl || container).querySelectorAll('[data-ex-blank-ans]').forEach((ansInp) => {
+            ansInp.oninput = () => {
+              const [gIdxStr] = ansInp.getAttribute('data-ex-blank-ans').split(':');
+              const gIdx = Number(gIdxStr);
+              const row = state.editingExercisesList[gIdx];
+              if (!row) return;
+              const allSlotInputs = Array.from(
+                container.querySelectorAll(`[data-ex-blank-ans^="${gIdx}:"]`)
+              );
+              row.answer = joinAdminAnswerSlots(allSlotInputs.map((el) => el.value));
+            };
+          });
+        };
+        bindExBlankAnswerInputs(container);
+
+        container.querySelectorAll('[data-ex-insert-blank]').forEach((btn) => {
+          btn.onclick = () => {
+            const gIdx = Number(btn.getAttribute('data-ex-insert-blank'));
+            const row = state.editingExercisesList[gIdx];
+            const qInp = container.querySelector(`[data-ex-blank-question="${gIdx}"]`);
+            if (!row || !qInp) return;
+            const cur = String(qInp.value || '');
+            const start = typeof qInp.selectionStart === 'number' ? qInp.selectionStart : cur.length;
+            const end = typeof qInp.selectionEnd === 'number' ? qInp.selectionEnd : cur.length;
+            const nextVal = `${cur.slice(0, start)} ____ ${cur.slice(end)}`.replace(/\s{2,}/g, ' ');
+            qInp.value = nextVal;
+            row.question = nextVal;
+            const wrap = container.querySelector(`[data-ex-blank-answers-wrap="${gIdx}"]`);
+            if (wrap) {
+              wrap.innerHTML = renderAdminBlankAnswerInputsHTML({
+                prefixAttr: 'data-ex-blank-ans',
+                itemIndex: gIdx,
+                questionText: nextVal,
+                rawAnswer: row.answer || ''
+              });
+              bindExBlankAnswerInputs(wrap);
+            }
+            qInp.focus();
           };
         });
 
@@ -5864,7 +6046,11 @@
               });
             }
             renderEditorBody();
-            toast('Removed option image. Click Save All Exercises to persist.');
+            toast(
+              fieldKey === 'imageUrl'
+                ? 'Removed question image. Click Save All Exercises to persist.'
+                : 'Removed option image. Click Save All Exercises to persist.'
+            );
           };
         });
 
@@ -6058,6 +6244,7 @@
                 groupTitle: '',
                 pinyin: '',
                 question: 'Listen to the audio and choose the correct answer.',
+                imageUrl: '',
                 videoUrl: '',
                 audioUrl: '',
                 audioText: '我每天坐公交车去上班。',
@@ -6077,11 +6264,12 @@
               {
                 lessonId: state.editingExercisesLessonId || 'lesson-01',
                 order: 2,
-                type: 'fill-blank',
+                type: 'pinyin-write',
                 groupId: '',
                 groupTitle: '',
-                pinyin: 'yǒu',
-                question: '他 ( ) 时候 不 吃 晚饭。',
+                pinyin: '',
+                question: '妈妈 ____ 孩子们 ____。',
+                imageUrl: '',
                 videoUrl: '',
                 audioUrl: '',
                 audioText: '',
@@ -6095,8 +6283,8 @@
                 optionCImage: '',
                 optionDImage: '',
                 optionEImage: '',
-                answer: '有',
-                explanation: '有时候 (yǒu shíhou) means sometimes.'
+                answer: '给|为;;做饭|做晚饭',
+                explanation: 'Use ;; to separate answers for multiple blanks and | for alternate accepted answers.'
               }
             ];
             const ws = window.XLSX.utils.json_to_sheet(sampleRows);
@@ -8365,7 +8553,7 @@
             🖌️ Stroke Writing (${lessonWriting.length})
           </button>
           <button type="button" class="admin-btn ${activeWritingEditorMode === 'pinyin-write' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="pinyin-write">
-            ✍️ Write for Pinyin (${lessonPinyinWrite.length})
+            ✍️ Fill in Blank (${lessonPinyinWrite.length})
           </button>
           <button type="button" class="admin-btn ${activeWritingEditorMode === 'component-match' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="component-match">
             🧩 Component Assembly (${lessonComponentMatch.length})
@@ -8421,36 +8609,93 @@
         `;
       } else if (activeWritingEditorMode === 'pinyin-write') {
         bodyHtml = `
-          <div style="display:flex; justify-content:flex-end; margin-bottom:10px;">
-            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="wmAddPinyinBtn">+ Add Pinyin Writing Exercise</button>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+            <span style="font-size:0.8rem; color:#64748b;">Picture upload and Pinyin are both optional. Use <code>____</code> or <code>( )</code> for 1 or multiple inline blanks.</span>
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="wmAddPinyinBtn">+ Add Fill in Blank</button>
           </div>
-          <div class="admin-table-wrap" style="max-height:380px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:10px;">
-            <table class="admin-table" style="font-size:0.85rem;">
-              <thead>
-                <tr>
-                  <th style="width:45px;">#</th>
-                  <th style="width:160px;">Chinese Sentence (Question)</th>
-                  <th style="width:140px;">Sentence Pinyin</th>
-                  <th style="width:90px;">Answer Hanzi</th>
-                  <th style="width:110px;">Answer Pinyin / Hint</th>
-                  <th>Explanation</th>
-                  <th style="width:70px;">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${lessonPinyinWrite.length ? lessonPinyinWrite.map((ex, idx) => `
-                  <tr>
-                    <td><input type="number" class="admin-input" style="width:40px;" data-wm-pw="${idx}:order" value="${escapeHTML(ex.order || idx + 1)}" /></td>
-                    <td><input type="text" class="admin-input" data-wm-pw="${idx}:question" value="${escapeHTML(ex.question || '')}" placeholder="e.g. 他 ( ) 时候 不吃 晚饭。" /></td>
-                    <td><input type="text" class="admin-input" data-wm-pw="${idx}:pinyin" value="${escapeHTML(ex.pinyin || '')}" placeholder="e.g. Tā yòu shíhou..." /></td>
-                    <td><input type="text" class="admin-input" style="text-align:center; font-weight:700;" data-wm-pw="${idx}:answer" value="${escapeHTML(ex.answer || '')}" placeholder="e.g. 候" /></td>
-                    <td><input type="text" class="admin-input" data-wm-pw="${idx}:audioText" value="${escapeHTML(ex.audioText || '')}" placeholder="e.g. shíhou" /></td>
-                    <td><input type="text" class="admin-input" data-wm-pw="${idx}:explanation" value="${escapeHTML(ex.explanation || '')}" placeholder="Explanation" /></td>
-                    <td><button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-pw-del="${idx}">Delete</button></td>
-                  </tr>
-                `).join('') : `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No Write for Pinyin exercises. Click "+ Add Pinyin Writing Exercise".</td></tr>`}
-              </tbody>
-            </table>
+          <div style="max-height:430px; overflow-y:auto; display:flex; flex-direction:column; gap:12px; padding-right:4px;">
+            ${lessonPinyinWrite.length ? lessonPinyinWrite.map((ex, idx) => {
+              const imgVal = String(ex.imageUrl || ex.image_url || '').trim();
+              return `
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:12px; display:flex; flex-direction:column; gap:10px;">
+                  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                    <div style="display:flex; align-items:center; gap:8px;">
+                      <strong style="font-size:0.82rem; color:#0f172a;">#${idx + 1} Fill in Blank</strong>
+                      <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.76rem; color:#64748b;">
+                        Order
+                        <input type="number" class="admin-input" style="width:54px; padding:4px 6px;" data-wm-pw="${idx}:order" value="${escapeHTML(ex.order || idx + 1)}" />
+                      </label>
+                    </div>
+                    <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-pw-del="${idx}">Delete</button>
+                  </div>
+
+                  <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:10px; padding:10px; display:flex; flex-direction:column; gap:8px;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                      <label style="font-size:0.75rem; font-weight:700; color:#9a3412;">Optional Picture (Describe the Picture / Workbook Image)</label>
+                      ${
+                        imgVal
+                          ? `<button type="button" class="admin-btn admin-btn-danger admin-btn-sm" style="padding:2px 8px; font-size:0.72rem;" data-wm-pw-clear-img="${idx}">Remove Image</button>`
+                          : ''
+                      }
+                    </div>
+                    <div style="display:flex; gap:6px; align-items:center;">
+                      <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="Optional image URL or click Upload Image..." data-wm-pw="${idx}:imageUrl" value="${escapeHTML(imgVal)}" />
+                      <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
+                        <span>📷 Upload Image</span>
+                        <input type="file" accept="image/*" data-wm-pw-upload="${idx}" hidden />
+                      </label>
+                    </div>
+                    <div class="admin-media-progress" data-wm-pw-progress="${idx}" hidden>
+                      <div class="admin-media-progress-head">
+                        <span class="admin-media-progress-label">Uploading…</span>
+                        <span class="admin-media-progress-pct">0%</span>
+                      </div>
+                      <div class="admin-media-progress-track">
+                        <div class="admin-media-progress-fill" style="width:0%;"></div>
+                      </div>
+                    </div>
+                    ${
+                      imgVal
+                        ? `<div><img src="${escapeHTML(assetUrl(imgVal))}" alt="Fill in Blank picture preview" style="max-height:130px; max-width:220px; width:auto; border-radius:10px; border:1px solid #fdba74; object-fit:cover; display:block;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;" /></div>`
+                        : ''
+                    }
+                  </div>
+
+                  <div>
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px;">
+                      <label style="font-size:0.75rem; font-weight:700; color:#1e293b;">Chinese Sentence with Blank(s) *</label>
+                      <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" style="padding:2px 8px; font-size:0.74rem;" data-wm-pw-insert-blank="${idx}">+ Insert Blank (____)</button>
+                    </div>
+                    <input type="text" class="admin-input chinese-kaiti" style="font-size:1rem;" data-wm-pw="${idx}:question" data-wm-pw-question="${idx}" value="${escapeHTML(ex.question || '')}" placeholder="e.g. 妈妈 ____ 孩子们 ____。  or  他们是开车 ____。" />
+                  </div>
+
+                  <div data-wm-pw-answers-wrap="${idx}">
+                    ${renderAdminBlankAnswerInputsHTML({
+                      prefixAttr: 'data-wm-pw-blank-ans',
+                      itemIndex: idx,
+                      questionText: ex.question || '',
+                      rawAnswer: ex.answer || ''
+                    })}
+                  </div>
+
+                  <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                    <div>
+                      <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Sentence Pinyin <span style="font-weight:400; color:#64748b;">(optional)</span></label>
+                      <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-pw="${idx}:pinyin" value="${escapeHTML(ex.pinyin || '')}" placeholder="Optional: e.g. Tā yǒu shíhou..." />
+                    </div>
+                    <div>
+                      <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Blank Pinyin Hint <span style="font-weight:400; color:#64748b;">(optional)</span></label>
+                      <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-pw="${idx}:audioText" value="${escapeHTML(ex.audioText || '')}" placeholder="Optional: e.g. shíhou  or  gěi;;zuòfàn" />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Explanation (Optional)</label>
+                    <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-pw="${idx}:explanation" value="${escapeHTML(ex.explanation || '')}" placeholder="Optional teacher note shown after Check Answer" />
+                  </div>
+                </div>
+              `;
+            }).join('') : `<div style="text-align:center; color:#64748b; padding:28px; border:1px dashed #cbd5e1; border-radius:12px;">No Fill in Blank exercises yet. Click "+ Add Fill in Blank" above.</div>`}
           </div>
         `;
       } else if (activeWritingEditorMode === 'component-match') {
@@ -8548,15 +8793,130 @@
           };
         }
       } else if (activeWritingEditorMode === 'pinyin-write') {
+        const bindWmBlankAnswerInputs = (rootEl) => {
+          (rootEl || container).querySelectorAll('[data-wm-pw-blank-ans]').forEach((ansInp) => {
+            ansInp.oninput = () => {
+              const [idxStr] = ansInp.getAttribute('data-wm-pw-blank-ans').split(':');
+              const idx = Number(idxStr);
+              if (!lessonPinyinWrite[idx]) return;
+              const allSlotInputs = Array.from(
+                container.querySelectorAll(`[data-wm-pw-blank-ans^="${idx}:"]`)
+              );
+              lessonPinyinWrite[idx].answer = joinAdminAnswerSlots(allSlotInputs.map((el) => el.value));
+            };
+          });
+        };
+        bindWmBlankAnswerInputs(container);
+
         container.querySelectorAll('[data-wm-pw]').forEach((inp) => {
           inp.oninput = () => {
             const [idxStr, fieldKey] = inp.getAttribute('data-wm-pw').split(':');
             const idx = Number(idxStr);
-            if (lessonPinyinWrite[idx]) {
-              lessonPinyinWrite[idx][fieldKey] = inp.value;
+            if (!lessonPinyinWrite[idx]) return;
+            const prevVal = String(lessonPinyinWrite[idx][fieldKey] || '');
+            lessonPinyinWrite[idx][fieldKey] = inp.value;
+            if (fieldKey === 'question') {
+              const prevSlots = Math.max(1, countAdminFillBlanks(prevVal));
+              const nextSlots = Math.max(1, countAdminFillBlanks(inp.value));
+              if (prevSlots !== nextSlots) {
+                const wrap = container.querySelector(`[data-wm-pw-answers-wrap="${idx}"]`);
+                if (wrap) {
+                  wrap.innerHTML = renderAdminBlankAnswerInputsHTML({
+                    prefixAttr: 'data-wm-pw-blank-ans',
+                    itemIndex: idx,
+                    questionText: inp.value,
+                    rawAnswer: lessonPinyinWrite[idx].answer || ''
+                  });
+                  bindWmBlankAnswerInputs(wrap);
+                }
+              }
+            }
+          };
+          const [, fk] = inp.getAttribute('data-wm-pw').split(':');
+          if (fk === 'imageUrl') {
+            inp.onchange = () => renderWritingModalContent();
+          }
+        });
+
+        container.querySelectorAll('[data-wm-pw-insert-blank]').forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.getAttribute('data-wm-pw-insert-blank'));
+            const row = lessonPinyinWrite[idx];
+            const qInp = container.querySelector(`[data-wm-pw-question="${idx}"]`);
+            if (!row || !qInp) return;
+            const cur = String(qInp.value || '');
+            const start = typeof qInp.selectionStart === 'number' ? qInp.selectionStart : cur.length;
+            const end = typeof qInp.selectionEnd === 'number' ? qInp.selectionEnd : cur.length;
+            const nextVal = `${cur.slice(0, start)} ____ ${cur.slice(end)}`.replace(/\s{2,}/g, ' ');
+            qInp.value = nextVal;
+            row.question = nextVal;
+            const wrap = container.querySelector(`[data-wm-pw-answers-wrap="${idx}"]`);
+            if (wrap) {
+              wrap.innerHTML = renderAdminBlankAnswerInputsHTML({
+                prefixAttr: 'data-wm-pw-blank-ans',
+                itemIndex: idx,
+                questionText: nextVal,
+                rawAnswer: row.answer || ''
+              });
+              bindWmBlankAnswerInputs(wrap);
+            }
+            qInp.focus();
+          };
+        });
+
+        container.querySelectorAll('[data-wm-pw-clear-img]').forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.getAttribute('data-wm-pw-clear-img'));
+            if (!lessonPinyinWrite[idx]) return;
+            lessonPinyinWrite[idx].imageUrl = '';
+            lessonPinyinWrite[idx].image_url = '';
+            renderWritingModalContent();
+          };
+        });
+
+        container.querySelectorAll('[data-wm-pw-upload]').forEach((fileInp) => {
+          fileInp.onchange = async () => {
+            const file = fileInp.files && fileInp.files[0];
+            if (!file) return;
+            const idx = Number(fileInp.getAttribute('data-wm-pw-upload'));
+            const progEl = container.querySelector(`[data-wm-pw-progress="${idx}"]`);
+            const progLabelEl = progEl ? progEl.querySelector('.admin-media-progress-label') : null;
+            const progPctEl = progEl ? progEl.querySelector('.admin-media-progress-pct') : null;
+            const progFillEl = progEl ? progEl.querySelector('.admin-media-progress-fill') : null;
+            const setWmProgress = (visible, pct, label) => {
+              if (!progEl) return;
+              progEl.hidden = !visible;
+              if (visible) {
+                const safePct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+                if (progLabelEl && label) progLabelEl.textContent = label;
+                if (progPctEl) progPctEl.textContent = `${safePct}%`;
+                if (progFillEl) progFillEl.style.width = `${safePct}%`;
+              }
+            };
+            try {
+              setSyncStatus(`Uploading ${file.name}…`);
+              setWmProgress(true, 10, `Uploading ${file.name}…`);
+              const result = await uploadAdminMediaFile(file, 'image', ({ percent, label }) => {
+                setWmProgress(true, percent, label);
+                if (label) setSyncStatus(label);
+              });
+              setWmProgress(false);
+              if (lessonPinyinWrite[idx]) {
+                lessonPinyinWrite[idx].imageUrl = result.url;
+                lessonPinyinWrite[idx].image_url = result.url;
+              }
+              renderWritingModalContent();
+              toast(`Uploaded ${file.name} for Fill in Blank #${idx + 1}.`);
+            } catch (err) {
+              setWmProgress(false);
+              setSyncStatus('Media error');
+              toast(err instanceof Error ? err.message : 'Failed to upload image.', 'error');
+            } finally {
+              fileInp.value = '';
             }
           };
         });
+
         container.querySelectorAll('[data-wm-pw-del]').forEach((btn) => {
           btn.onclick = () => {
             const idx = Number(btn.getAttribute('data-wm-pw-del'));
@@ -8564,6 +8924,7 @@
             renderWritingModalContent();
           };
         });
+
         const addPwBtn = document.getElementById('wmAddPinyinBtn');
         if (addPwBtn) {
           addPwBtn.onclick = () => {
@@ -8571,8 +8932,10 @@
               lessonId: currentLessonId,
               order: lessonPinyinWrite.length + 1,
               type: 'pinyin-write',
-              question: '根据拼音写汉字。',
+              imageUrl: '',
+              question: '他们是开车 ____。',
               pinyin: '',
+              audioText: '',
               answer: '',
               explanation: ''
             });
@@ -8622,7 +8985,7 @@
       <div class="admin-panel-head" style="margin-bottom:14px;">
         <div>
           <h2>Writing &amp; Character Practice Management</h2>
-          <p>Configure Stroke Writing characters, Write for Pinyin questions, and Component Assembly exercises for your lessons.</p>
+          <p>Configure Stroke Writing characters, Fill in Blank questions (with optional pictures &amp; Pinyin), and Component Assembly exercises for your lessons.</p>
         </div>
         <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="wmCloseBtn">✕</button>
       </div>
@@ -8661,18 +9024,29 @@
           }));
 
         const cleanedPinyin = lessonPinyinWrite
-          .filter((ex) => String(ex.pinyin || '').trim() || String(ex.answer || '').trim() || String(ex.question || '').trim())
-          .map((ex, i) => ({
-            ...ex,
-            lessonId: currentLessonId,
-            order: Number(ex.order) || i + 1,
-            type: 'pinyin-write',
-            question: String(ex.question || '根据拼音写汉字。').trim(),
-            pinyin: String(ex.pinyin || '').trim(),
-            answer: String(ex.answer || '').trim(),
-            audioText: String(ex.audioText || '').trim(),
-            explanation: String(ex.explanation || '').trim()
-          }));
+          .filter(
+            (ex) =>
+              String(ex.pinyin || '').trim() ||
+              String(ex.answer || '').trim() ||
+              String(ex.question || '').trim() ||
+              String(ex.imageUrl || ex.image_url || '').trim()
+          )
+          .map((ex, i) => {
+            const cleanImg = String(ex.imageUrl || ex.image_url || '').trim();
+            return {
+              ...ex,
+              lessonId: currentLessonId,
+              order: Number(ex.order) || i + 1,
+              type: 'pinyin-write',
+              imageUrl: cleanImg,
+              image_url: cleanImg,
+              question: String(ex.question || '').trim(),
+              pinyin: String(ex.pinyin || '').trim(),
+              answer: String(ex.answer || '').trim(),
+              audioText: String(ex.audioText || '').trim(),
+              explanation: String(ex.explanation || '').trim()
+            };
+          });
 
         const cleanedComp = lessonComponentMatch
           .filter((ex) => String(ex.question || '').trim() || String(ex.answer || '').trim())
