@@ -3072,6 +3072,7 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
       const videoUrl = bindStr(l.videoUrl || l.video_url);
       const posterUrl = bindStr(l.posterUrl || l.poster_url);
       const fullAudio = bindStr(l.fullAudio || l.full_audio);
+      const pdfUrl = bindStr(l.pdfUrl || l.pdf_url || l.PdfUrl || l.pdf);
       const keywords = bindStr(l.keywords);
       const accessType = bindStr(l.accessType || l.access_type, 'paid');
       const price = bindNum(l.price, 0);
@@ -3106,6 +3107,8 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
             poster_url: posterUrl,
             fullAudio,
             full_audio: fullAudio,
+            pdfUrl,
+            pdf_url: pdfUrl,
             keywords,
             accessType,
             access_type: accessType,

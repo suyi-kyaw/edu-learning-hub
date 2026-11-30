@@ -289,6 +289,21 @@ service cloud.firestore {
         data.grantedAt is timestamp;
     }
 
+    function isValidContentWorkbook(data) {
+      return data.keys().hasAll([
+          'domain', 'sheets', 'clientUpdatedAt', 'rowCount', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'domain', 'sheets', 'clientUpdatedAt', 'rowCount', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.domain in ['lessons', 'stories', 'reels'] &&
+        data.sheets is map && data.sheets.size() >= 1 && data.sheets.size() <= 16 &&
+        data.clientUpdatedAt is string && data.clientUpdatedAt.size() >= 1 && data.clientUpdatedAt.size() <= 40 &&
+        data.rowCount is int && data.rowCount >= 0 && data.rowCount <= 50000 &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
     // =========================================================
     // Collection Rules
     // =========================================================
@@ -479,7 +494,40 @@ service cloud.firestore {
       allow delete: if isTokenAdmin() && isValidId(userId);
     }
 
-    // 7. Connection Validation Document
+    // 7. Content Workbooks Cloud Relay (Lessons, Games, Writing, Stories, Reels)
+    // Publicly readable by exact domain ID for non-VPN devices; strictly Admin writable.
+    match /contentWorkbooks/{domain} {
+      allow get: if isValidId(domain) && domain in ['lessons', 'stories', 'reels'];
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(domain) &&
+        domain in ['lessons', 'stories', 'reels'] &&
+        isValidContentWorkbook(incoming()) &&
+        incoming().domain == domain &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isSignedIn() &&
+        isValidId(domain) &&
+        domain in ['lessons', 'stories', 'reels'] &&
+        isValidContentWorkbook(incoming()) &&
+        incoming().domain == existing().domain &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'sheets', 'clientUpdatedAt', 'rowCount', 'updatedBy', 'updatedAt'
+        ]) &&
+        isAdmin();
+
+      allow delete: if isSignedIn() &&
+        isValidId(domain) &&
+        domain in ['lessons', 'stories', 'reels'] &&
+        isAdmin();
+    }
+
+    // 8. Connection Validation Document
     match /test/{docId} {
       allow get: if isValidId(docId);
     }

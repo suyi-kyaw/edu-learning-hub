@@ -15769,3 +15769,326 @@ body.admin-page {
   min-width: 170px;
 }
 
+/* =========================================================
+   START LESSON PDF WORKBOOK DOWNLOAD MODAL (#lessonPdfModal)
+========================================================= */
+
+.lesson-pdf-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(15, 23, 42, 0.68);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.18s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.lesson-pdf-modal-backdrop.is-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.lesson-pdf-modal-card {
+  position: relative;
+  width: min(100%, 490px);
+  background: #ffffff;
+  color: #0f172a;
+  border: 1px solid #e2e8f0;
+  border-radius: 18px;
+  padding: 26px 26px 24px;
+  box-shadow: 0 24px 48px -12px rgba(15, 23, 42, 0.24);
+  transform: translateY(12px) scale(0.98);
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.lesson-pdf-modal-backdrop.is-open .lesson-pdf-modal-card {
+  transform: translateY(0) scale(1);
+}
+
+[data-theme="dark"] .lesson-pdf-modal-card {
+  background: #1e293b;
+  color: #f8fafc;
+  border-color: #334155;
+  box-shadow: 0 24px 48px -12px rgba(2, 6, 23, 0.65);
+}
+
+.lesson-pdf-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.lesson-pdf-modal-meta {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #64748b;
+  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+[data-theme="dark"] .lesson-pdf-modal-meta {
+  color: #94a3b8;
+}
+
+.lesson-pdf-modal-title {
+  margin: 0;
+  font-size: 1.32rem;
+  font-weight: 800;
+  line-height: 1.28;
+  color: #0f172a;
+  text-wrap: balance;
+}
+
+[data-theme="dark"] .lesson-pdf-modal-title {
+  color: #f8fafc;
+}
+
+.lesson-pdf-modal-cn {
+  margin-top: 4px;
+  font-size: 0.98rem;
+  color: #475569;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+[data-theme="dark"] .lesson-pdf-modal-cn {
+  color: #cbd5e1;
+}
+
+.lesson-pdf-modal-close {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: transparent;
+  color: #475569;
+  font-size: 1.15rem;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.lesson-pdf-modal-close:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+[data-theme="dark"] .lesson-pdf-modal-close {
+  border-color: #334155;
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .lesson-pdf-modal-close:hover {
+  background: #334155;
+  color: #ffffff;
+}
+
+.lesson-pdf-file-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  margin: 16px 0 18px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+
+[data-theme="dark"] .lesson-pdf-file-row {
+  background: #0f172a;
+  border-color: #334155;
+}
+
+.lesson-pdf-file-icon {
+  flex-shrink: 0;
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  background: #e0f2fe;
+  color: #0284c7;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+[data-theme="dark"] .lesson-pdf-file-icon {
+  background: rgba(2, 132, 199, 0.2);
+  color: #38bdf8;
+}
+
+.lesson-pdf-file-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.lesson-pdf-file-name {
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-theme="dark"] .lesson-pdf-file-name {
+  color: #f8fafc;
+}
+
+.lesson-pdf-file-sub {
+  font-size: 0.8rem;
+  color: #64748b;
+  margin-top: 2px;
+}
+
+[data-theme="dark"] .lesson-pdf-file-sub {
+  color: #94a3b8;
+}
+
+.lesson-pdf-modal-status {
+  min-height: 20px;
+  margin: 0 0 14px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #475569;
+}
+
+.lesson-pdf-modal-status.is-success {
+  color: #059669;
+}
+
+.lesson-pdf-modal-status.is-error {
+  color: #dc2626;
+}
+
+[data-theme="dark"] .lesson-pdf-modal-status {
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .lesson-pdf-modal-status.is-success {
+  color: #34d399;
+}
+
+[data-theme="dark"] .lesson-pdf-modal-status.is-error {
+  color: #f87171;
+}
+
+.lesson-pdf-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.lesson-pdf-btn-primary,
+.lesson-pdf-btn-secondary {
+  flex: 1;
+  min-width: 170px;
+  min-height: 44px;
+  padding: 11px 18px;
+  border-radius: 10px;
+  font-size: 0.94rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  white-space: nowrap;
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+
+.lesson-pdf-btn-primary {
+  background: #0284c7;
+  color: #ffffff;
+  border: 1px solid #0284c7;
+}
+
+.lesson-pdf-btn-primary:hover:not(:disabled) {
+  background: #0369a1;
+  border-color: #0369a1;
+}
+
+.lesson-pdf-btn-primary:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.lesson-pdf-btn-secondary {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fed7aa;
+}
+
+.lesson-pdf-btn-secondary:hover {
+  background: #ffedd5;
+  border-color: #fdba74;
+}
+
+[data-theme="dark"] .lesson-pdf-btn-secondary {
+  background: rgba(249, 115, 22, 0.14);
+  color: #fdba74;
+  border-color: rgba(249, 115, 22, 0.35);
+}
+
+[data-theme="dark"] .lesson-pdf-btn-secondary:hover {
+  background: rgba(249, 115, 22, 0.22);
+}
+
+.lesson-pdf-modal-footer {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #f1f5f9;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.82rem;
+  color: #64748b;
+}
+
+[data-theme="dark"] .lesson-pdf-modal-footer {
+  border-top-color: #334155;
+  color: #94a3b8;
+}
+
+.lesson-pdf-open-link {
+  color: #0284c7;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.lesson-pdf-open-link:hover {
+  text-decoration: underline;
+}
+
+[data-theme="dark"] .lesson-pdf-open-link {
+  color: #38bdf8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lesson-pdf-modal-backdrop,
+  .lesson-pdf-modal-card {
+    transition: none;
+  }
+}
+
+

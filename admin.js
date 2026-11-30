@@ -274,23 +274,37 @@
         setSyncStatus('Synced to Excel & DB');
         toast(syncedMsg + healedSuffix);
       }
+    } else if (res && res.firebaseSynced) {
+      state.lastSyncNotice = {
+        syncedToServer: false,
+        firebaseSynced: true,
+        reason: 'firebase-cloud-relay',
+        error: res.workerError || ''
+      };
+      setSyncStatus('Synced to Firebase Cloud (GitHub Mirror Pending)');
+      toast(
+        `${syncedMsg.replace(/\.$/, '')} — Published via Firebase Cloud! All browsers and devices can see this immediately. Click Connection → Sync on a connected/VPN browser to mirror to GitHub Excel.`,
+        'success'
+      );
     } else {
       state.lastSyncNotice = {
         syncedToServer: false,
         reason: (res && res.syncReason) || 'local-only',
         error: res && res.syncError
       };
-      const needsAuth = res && res.syncReason === 'auth-required';
+      const needsAuth = res && (res.syncReason === 'auth-required' || res.syncReason === 'firebase-auth-required' || res.needsGoogleAuth);
       const isStaticHost = res && res.syncReason === 'static-host';
       setSyncStatus(
         needsAuth
-          ? 'Sign in again to sync'
+          ? 'Saved locally · Click Upload Local Draft to sign in with Google'
           : isStaticHost
           ? 'Saved locally (Export Excel to publish)'
           : 'Saved locally (pending sync)'
       );
       let msg = localMsg;
-      if (needsAuth) {
+      if (res && (res.syncReason === 'firebase-auth-required' || res.needsGoogleAuth)) {
+        msg = `${localMsg} (Worker offline without VPN — click "Upload Local Draft" to sign in with Google syndkyaw@gmail.com and publish via Firebase Cloud.)`;
+      } else if (needsAuth) {
         msg = `${localMsg} (Sign out & sign back in once to auto-sync to Excel & DB.)`;
       } else if (res && res.syncError) {
         msg = `${localMsg} (${res.syncError})`;
@@ -369,6 +383,27 @@
           ? `Remote Worker ${modeLabel} (${tblSuffix}${limitMb}MB)`
           : `Cloudflare ${modeLabel} & Excel (${tblSuffix}${limitMb}MB)`;
         return;
+      }
+    } catch (_) {}
+
+    // Worker is unreachable (e.g., non-VPN ISP blocking *.workers.dev) — check Firebase Cloud Relay availability
+    try {
+      if (window.LinguaAuth && typeof window.LinguaAuth.checkFirestoreRelayAvailable === 'function') {
+        const fbStatus = await window.LinguaAuth.checkFirestoreRelayAvailable(false);
+        if (fbStatus && fbStatus.reachable) {
+          if (fbStatus.adminReady) {
+            badge.classList.remove('is-warning');
+            badge.classList.add('is-connected');
+            badge.textContent = 'Firebase Cloud Sync Active (Worker Offline · Non-VPN)';
+            badge.title = 'Cloudflare Worker is unreachable on this network, so edits sync live via Firebase Cloud across all browsers and devices.';
+            return;
+          }
+          badge.classList.remove('is-connected');
+          badge.classList.add('is-warning');
+          badge.textContent = 'Firebase Cloud Ready (Worker Offline · Click Upload to Sign in Google)';
+          badge.title = 'Cloudflare Worker is unreachable without VPN. Click Upload Local Draft to sign in with Google (syndkyaw@gmail.com) and sync via Firebase Cloud.';
+          return;
+        }
       }
     } catch (_) {}
 
@@ -1064,17 +1099,24 @@
     const store = window.LinguaContentStore;
     const pending =
       store && typeof store.getPendingDraftSummary === 'function' ? store.getPendingDraftSummary() : [];
+    const unsyncedEverywhere = pending.filter((item) => !item.firebaseSynced);
+    const allCloudSynced = pending.length > 0 && unsyncedEverywhere.length === 0;
     if (topBtn) {
-      if (pending.length > 0) {
-        topBtn.textContent = `Upload Local Draft (${pending.length})`;
+      if (unsyncedEverywhere.length > 0) {
+        topBtn.textContent = `Upload Local Draft (${unsyncedEverywhere.length})`;
         topBtn.classList.remove('admin-btn-secondary');
         topBtn.classList.add('admin-btn-primary');
-        topBtn.title = `Upload ${pending.length} unsynced local draft(s) from this browser to Cloudflare, GitHub, and Excel`;
+        topBtn.title = `Upload ${unsyncedEverywhere.length} unsynced local draft(s) from this browser to Firebase Cloud, Cloudflare, and GitHub Excel`;
+      } else if (allCloudSynced) {
+        topBtn.textContent = `Mirror to GitHub (${pending.length})`;
+        topBtn.classList.remove('admin-btn-primary');
+        topBtn.classList.add('admin-btn-secondary');
+        topBtn.title = `Synced to Firebase Cloud across all devices (${pending.length}). Click to mirror to Cloudflare & GitHub Excel when connected.`;
       } else {
         topBtn.textContent = 'Upload Local Draft';
         topBtn.classList.remove('admin-btn-primary');
         topBtn.classList.add('admin-btn-secondary');
-        topBtn.title = 'Checks this browser for any unsynced local edits and uploads them to Cloudflare, GitHub, and Excel';
+        topBtn.title = 'Checks this browser for any unsynced local edits and uploads them to Firebase Cloud, Cloudflare, and GitHub Excel';
       }
     }
     if (!banner) return;
@@ -1092,10 +1134,61 @@
       .map((item) => `${labels[item.domain] || item.domain} (${item.summaryText})`)
       .join(' • ');
     if (textEl) {
-      textEl.textContent = `${desc} — saved only in this browser. Click "Upload Local Draft" to publish to Cloudflare, GitHub, and Excel so every browser and device sees these updates.`;
+      if (allCloudSynced) {
+        textEl.textContent = `${desc} — synced to Firebase Cloud (live across all browsers & devices). When Cloudflare Worker is reachable, click "Mirror to GitHub" or Connection → Sync to update GitHub Excel.`;
+      } else {
+        textEl.textContent = `${desc} — saved only in this browser. Click "Upload Local Draft" to publish to Firebase Cloud (works without VPN), Cloudflare, and GitHub Excel so every browser and device sees these updates.`;
+      }
     }
     banner.hidden = false;
     banner.style.display = 'flex';
+  }
+
+  async function syncSingleDomainWithCloudFallback(domain, sheets, updatedAt) {
+    const store = getContentStore();
+    if (!store || typeof store.syncDomainToServer !== 'function') {
+      return { syncedToServer: false, firebaseSynced: false, error: 'Content store unavailable.' };
+    }
+    const opts = updatedAt ? { updatedAt } : undefined;
+    let syncRes = await store.syncDomainToServer(domain, sheets, opts);
+    if (
+      syncRes &&
+      !syncRes.syncedToServer &&
+      !syncRes.firebaseSynced &&
+      syncRes.needsGoogleAuth &&
+      window.LinguaAuth &&
+      typeof window.LinguaAuth.verifyAdminWithGoogle === 'function'
+    ) {
+      toast('Sign in with syndkyaw@gmail.com to enable Firebase Cloud Sync (works without VPN)…', 'info');
+      try {
+        await window.LinguaAuth.verifyAdminWithGoogle();
+        syncRes = await store.syncDomainToServer(domain, sheets, opts);
+      } catch (authErr) {
+        return {
+          syncedToServer: false,
+          firebaseSynced: false,
+          needsGoogleAuth: true,
+          syncReason: 'auth-required',
+          error:
+            (authErr && authErr.message) ||
+            'Admin Google verification was cancelled. Sign in as syndkyaw@gmail.com to sync via Firebase Cloud.'
+        };
+      }
+    }
+    if (syncRes && (syncRes.syncedToServer || syncRes.firebaseSynced) && syncRes.sheets) {
+      if (domain === 'stories') state.storiesData = syncRes.sheets;
+      else if (domain === 'reels') state.reelsData = syncRes.sheets;
+      else if (domain === 'lessons') {
+        state.lessonsData = syncRes.sheets;
+        if (window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
+          window.LinguaAuth.syncValidLessonIds(state.lessonsData.Lessons || [], {
+            allowEmpty: true,
+            exercises: state.lessonsData.Exercises || []
+          });
+        }
+      }
+    }
+    return syncRes;
   }
 
   async function uploadAllLocalDrafts(triggerBtn) {
@@ -1116,10 +1209,11 @@
     const origText = triggerBtn ? triggerBtn.textContent : 'Upload Local Draft';
     if (triggerBtn) {
       triggerBtn.disabled = true;
-      triggerBtn.textContent = 'Uploading Local Draft…';
+      triggerBtn.textContent = 'Syncing Draft…';
     }
     try {
-      const succeeded = [];
+      const fullSynced = [];
+      const cloudSynced = [];
       const failed = [];
       for (const item of pending) {
         const sheets =
@@ -1129,20 +1223,11 @@
             : item.domain === 'reels'
             ? state.reelsData
             : state.lessonsData);
-        const syncRes = await store.syncDomainToServer(item.domain, sheets);
+        const syncRes = await syncSingleDomainWithCloudFallback(item.domain, sheets, item.updatedAt);
         if (syncRes && syncRes.syncedToServer) {
-          if (item.domain === 'stories' && syncRes.sheets) state.storiesData = syncRes.sheets;
-          else if (item.domain === 'reels' && syncRes.sheets) state.reelsData = syncRes.sheets;
-          else if (item.domain === 'lessons' && syncRes.sheets) {
-            state.lessonsData = syncRes.sheets;
-            if (window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
-              window.LinguaAuth.syncValidLessonIds(state.lessonsData.Lessons || [], {
-                allowEmpty: true,
-                exercises: state.lessonsData.Exercises || []
-              });
-            }
-          }
-          succeeded.push(item.domain);
+          fullSynced.push(item.domain);
+        } else if (syncRes && syncRes.firebaseSynced) {
+          cloudSynced.push(item.domain);
         } else {
           failed.push({
             domain: item.domain,
@@ -1152,10 +1237,17 @@
         }
       }
 
-      if (failed.length === 0) {
+      if (failed.length === 0 && cloudSynced.length === 0 && fullSynced.length > 0) {
         state.lastSyncNotice = null;
-        setSyncStatus('Local draft uploaded to Cloudflare, GitHub & Excel');
-        toast(`Uploaded local draft (${succeeded.join(', ')}) to Cloudflare, GitHub, and Excel!`);
+        setSyncStatus('Synced to Firebase Cloud, Cloudflare & GitHub Excel');
+        toast(`Uploaded local draft (${fullSynced.join(', ')}) to Cloudflare, GitHub, and Excel!`);
+      } else if (failed.length === 0 && cloudSynced.length > 0) {
+        state.lastSyncNotice = null;
+        setSyncStatus('Synced via Firebase Cloud (All Devices · Worker Offline)');
+        const syncedAll = fullSynced.concat(cloudSynced);
+        toast(
+          `Synced ${syncedAll.join(', ')} to Firebase Cloud! All browsers and devices will now see these updates immediately. GitHub Excel will mirror automatically once Cloudflare Worker is reachable.`
+        );
       } else {
         const firstFail = failed[0];
         state.lastSyncNotice = {
@@ -1165,12 +1257,13 @@
         };
         const authHint =
           /403|401|admin|auth|sign in|token/i.test(String(firstFail.error || ''))
-            ? ' Please sign out and sign in as syndkyaw@gmail.com, then click Upload Local Draft again.'
+            ? ' Please sign in as syndkyaw@gmail.com, then click Upload Local Draft again.'
             : '';
         toast(`Could not upload ${firstFail.domain}: ${firstFail.error}${authHint}`, 'error');
       }
       updateNavCounts();
       refreshLocalDraftBanner();
+      updateBackendBadge();
       renderActiveTab();
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to upload local draft.', 'error');
@@ -1190,8 +1283,11 @@
       hasDraft && store && typeof store.getPendingDraftSummary === 'function'
         ? store.getPendingDraftSummary().filter((item) => item.domain === domain)
         : [];
-    const pendingSummary = pendingList[0] ? pendingList[0].summaryText : '';
+    const pendingItem = pendingList[0] || null;
+    const pendingSummary = pendingItem ? pendingItem.summaryText : '';
+    const isDraftCloudSynced = Boolean(pendingItem && pendingItem.firebaseSynced);
     const dsInfo = store && typeof store.getDataSourceStatus === 'function' ? store.getDataSourceStatus(domain) : { source: 'xlsx-fallback', database: 'edu-hub-db', githubSynced: true };
+    const isFirebaseCloudLive = dsInfo.source === 'firebase-cloud' || isDraftCloudSynced;
     const isD1Protected = dsInfo.source === 'cloudflare-d1-protected';
     const isD1Ahead =
       isD1Protected ||
@@ -1199,20 +1295,27 @@
       (dsInfo.source.indexOf('cloudflare-d1') === 0 && dsInfo.githubSynced === false);
     const isExcelAhead = dsInfo.source === 'excel-ahead';
     const isSynced = !hasDraft && !isD1Ahead && !isExcelAhead && (dsInfo.source === 'cloudflare-d1' || dsInfo.source === 'auto-synced');
-    const isWarningState = hasDraft || isD1Ahead || isExcelAhead;
-    const needsAuthNotice = hasDraft && state.lastSyncNotice && state.lastSyncNotice.reason === 'auth-required';
+    const isLocalOnlyDraft = hasDraft && !isDraftCloudSynced;
+    const isWarningState = isLocalOnlyDraft || isD1Ahead || isExcelAhead;
+    const needsAuthNotice = isLocalOnlyDraft && state.lastSyncNotice && state.lastSyncNotice.reason === 'auth-required';
 
     return `
       <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; background:${
-        hasDraft ? '#fef9c3' : isD1Ahead || isExcelAhead ? '#fffbeb' : '#f0fdf4'
-      }; border:1px solid ${hasDraft ? '#fde047' : isD1Ahead || isExcelAhead ? '#fcd34d' : '#bbf7d0'}; border-radius:12px; padding:10px 14px; margin-bottom:14px;">
-        <div style="font-size:0.84rem; color:${hasDraft ? '#854d0e' : isWarningState ? '#92400e' : '#166534'}; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        isLocalOnlyDraft ? '#fef9c3' : isFirebaseCloudLive ? '#ecfeff' : isD1Ahead || isExcelAhead ? '#fffbeb' : '#f0fdf4'
+      }; border:1px solid ${
+        isLocalOnlyDraft ? '#fde047' : isFirebaseCloudLive ? '#a5f3fc' : isD1Ahead || isExcelAhead ? '#fcd34d' : '#bbf7d0'
+      }; border-radius:12px; padding:10px 14px; margin-bottom:14px;">
+        <div style="font-size:0.84rem; color:${
+          isLocalOnlyDraft ? '#854d0e' : isFirebaseCloudLive ? '#155e75' : isWarningState ? '#92400e' : '#166534'
+        }; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
           <span style="display:inline-flex; align-items:center; gap:5px; font-weight:600; color:${
-            hasDraft ? '#b45309' : isWarningState ? '#d97706' : isSynced ? '#059669' : '#0284c7'
+            isLocalOnlyDraft ? '#b45309' : isFirebaseCloudLive ? '#0e7490' : isWarningState ? '#d97706' : isSynced ? '#059669' : '#0284c7'
           };">
             ${
-              hasDraft
-                ? '● Pending Server Sync (Browser Draft — Protected)'
+              isLocalOnlyDraft
+                ? '● Pending Cloud Sync (Browser Draft — Protected)'
+                : isFirebaseCloudLive
+                ? '● Synced via Firebase Cloud (Live Across All Devices)'
                 : isD1Protected
                 ? '● Live Cloudflare DB Protected (' + escapeHTML(dsInfo.database || 'edu-hub-db') + ')'
                 : isD1Ahead
@@ -1228,11 +1331,13 @@
           <span>
             ${
               needsAuthNotice
-                ? `<strong>Session refresh needed:</strong> Sign in as <code>syndkyaw@gmail.com</code> and click <strong>Upload Local Draft</strong> to publish browser changes into <code>data/${escapeHTML(
+                ? `<strong>Admin Google verification needed:</strong> Sign in as <code>syndkyaw@gmail.com</code> and click <strong>Upload Local Draft</strong> to publish browser changes across all devices.`
+                : isLocalOnlyDraft
+                ? `<strong>Local browser draft active${pendingSummary ? ` (${escapeHTML(pendingSummary)})` : ''}:</strong> Click <strong>Upload Local Draft</strong> to sync to Firebase Cloud (works without VPN), Cloudflare, and GitHub Excel.`
+                : isFirebaseCloudLive
+                ? `Your latest edits${pendingSummary ? ` (${escapeHTML(pendingSummary)})` : ''} are live across every browser and device via Firebase Cloud. GitHub Excel (<code>data/${escapeHTML(
                     fileName
-                  )}</code>.`
-                : hasDraft
-                ? `<strong>Local browser draft active${pendingSummary ? ` (${escapeHTML(pendingSummary)})` : ''}:</strong> Click <strong>Upload Local Draft</strong> to publish to Cloudflare, GitHub, and Excel.`
+                  )}</code>) will mirror automatically when Cloudflare Worker is reachable.`
                 : isD1Protected
                 ? `Your live edits are safely preserved in Cloudflare DB and protected from a newer code-push snapshot on GitHub. Click <strong>Sync All to GitHub</strong> to update GitHub Excel files.`
                 : isD1Ahead
@@ -1250,9 +1355,11 @@
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
           ${
             hasDraft
-              ? `<button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-cms-sync="${escapeHTML(
-                  domain
-                )}">Upload Local Draft</button>`
+              ? `<button type="button" class="admin-btn ${
+                  isLocalOnlyDraft ? 'admin-btn-primary' : 'admin-btn-secondary'
+                } admin-btn-sm" data-cms-sync="${escapeHTML(domain)}">${
+                  isLocalOnlyDraft ? 'Upload Local Draft' : 'Mirror to GitHub'
+                }</button>`
               : ''
           }
           ${
@@ -1289,6 +1396,7 @@
     viewport.querySelectorAll('[data-cms-sync]').forEach((btn) => {
       btn.onclick = async () => {
         const domain = btn.getAttribute('data-cms-sync');
+        const origLabel = btn.textContent || 'Upload Local Draft';
         const sheets =
           domain === 'stories'
             ? state.storiesData
@@ -1296,28 +1404,36 @@
             ? state.reelsData
             : state.lessonsData;
         btn.disabled = true;
-        btn.textContent = 'Uploading Draft…';
+        btn.textContent = 'Syncing Draft…';
         try {
           const store = getContentStore();
-          const syncRes = await store.syncDomainToServer(domain, sheets);
+          const pendingItem =
+            store && typeof store.getPendingDraftSummary === 'function'
+              ? store.getPendingDraftSummary().find((item) => item.domain === domain)
+              : null;
+          const syncRes = await syncSingleDomainWithCloudFallback(
+            domain,
+            sheets,
+            pendingItem && pendingItem.updatedAt
+          );
           if (syncRes && syncRes.syncedToServer) {
-            if (domain === 'stories' && syncRes.sheets) state.storiesData = syncRes.sheets;
-            else if (domain === 'reels' && syncRes.sheets) state.reelsData = syncRes.sheets;
-            else if (domain === 'lessons' && syncRes.sheets) {
-              state.lessonsData = syncRes.sheets;
-              if (window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
-                window.LinguaAuth.syncValidLessonIds(state.lessonsData.Lessons || [], {
-                  allowEmpty: true,
-                  exercises: state.lessonsData.Exercises || []
-                });
-              }
-            }
             state.lastSyncNotice = null;
             updateNavCounts();
             refreshLocalDraftBanner();
+            updateBackendBadge();
             renderActiveTab();
-            setSyncStatus('Uploaded draft to Cloudflare, GitHub & Excel');
-            toast(`Uploaded ${domain} local draft to Cloudflare, GitHub & Excel!`);
+            setSyncStatus('Synced to Firebase Cloud, Cloudflare & GitHub Excel');
+            toast(`Uploaded ${domain} draft to Cloudflare, GitHub & Excel!`);
+          } else if (syncRes && syncRes.firebaseSynced) {
+            state.lastSyncNotice = null;
+            updateNavCounts();
+            refreshLocalDraftBanner();
+            updateBackendBadge();
+            renderActiveTab();
+            setSyncStatus('Synced via Firebase Cloud (All Devices · Worker Offline)');
+            toast(
+              `Synced ${domain} to Firebase Cloud! All browsers and devices now see these updates immediately (GitHub Excel will mirror automatically once Cloudflare Worker is reachable).`
+            );
           } else {
             state.lastSyncNotice = {
               syncedToServer: false,
@@ -1328,7 +1444,7 @@
             renderActiveTab();
             const errMsg = (syncRes && syncRes.error) || 'Could not upload local draft.';
             const authHint = /403|401|admin|auth|sign in|token/i.test(String(errMsg))
-              ? ' Sign out and sign in as syndkyaw@gmail.com, then click Upload Local Draft again.'
+              ? ' Sign in as syndkyaw@gmail.com, then click Upload Local Draft again.'
               : '';
             toast(errMsg + authHint, 'error');
           }
@@ -1336,7 +1452,7 @@
           toast(err instanceof Error ? err.message : 'Sync failed.', 'error');
         } finally {
           btn.disabled = false;
-          btn.textContent = 'Upload Local Draft';
+          btn.textContent = origLabel;
         }
       };
     });
@@ -10151,7 +10267,7 @@
   // --- Tab 7: Connection & Timestamp-Guarded Sync Center ---
   function renderConnectionTab(viewport) {
     const cfg = state.siteConfig || {};
-    const currentWorkerUrl =
+    const rawWorkerUrl =
       (window.LinguaBackend && typeof window.LinguaBackend.getStoredOverride === 'function'
         ? window.LinguaBackend.getStoredOverride()
         : '') ||
@@ -10159,13 +10275,16 @@
       (window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function'
         ? window.LinguaBackend.getApiBase()
         : '');
+    const currentWorkerUrl = /^https?:\/\/api\.jiede-edu\.com(\/|$)/i.test(rawWorkerUrl)
+      ? (window.LinguaBackend && window.LinguaBackend.DEFAULT_WORKER_URL) || 'https://edu-learning-hub.suyi-huper.workers.dev'
+      : rawWorkerUrl;
 
     viewport.innerHTML = `
       <div class="admin-panel-card">
         <div class="admin-panel-head">
           <div>
-            <h2>Cloudflare, GitHub &amp; Excel Connection Center</h2>
-            <p>Live side-by-side timestamp comparison across every page. <strong>Timestamp Lock Active:</strong> only the newest timestamp can sync to the older version—older Excel or GitHub files can never overwrite newer Cloudflare edits.</p>
+            <h2>Cloudflare, Firebase Cloud, GitHub &amp; Excel Connection Center</h2>
+            <p>Live 4-layer timestamp comparison across every page. <strong>Draft-First &amp; Newest-Wins Sync:</strong> uploads pending local browser drafts and strictly newer Firebase Cloud edits first, then syncs Cloudflare D1 and GitHub Excel.</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button type="button" class="admin-btn admin-btn-primary" id="btnMasterConnectionSync">Sync Latest Across All Pages &amp; Media</button>
@@ -10174,7 +10293,12 @@
           </div>
         </div>
 
-        <div id="connHealthCards" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px; margin-top:12px;">
+        <div id="connHealthCards" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:12px; margin-top:12px;">
+          <div style="padding:12px 14px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc;">
+            <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#64748b;">Firebase Cloud Relay</div>
+            <div id="connHealthFbValue" style="font-size:0.96rem; font-weight:700; color:#0f172a; margin-top:4px;">Checking…</div>
+            <div id="connHealthFbSub" style="font-size:0.76rem; color:#64748b; margin-top:2px;">Works without VPN across all devices</div>
+          </div>
           <div style="padding:12px 14px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc;">
             <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#64748b;">Cloudflare D1 Database</div>
             <div id="connHealthCfValue" style="font-size:0.96rem; font-weight:700; color:#0f172a; margin-top:4px;">Checking…</div>
@@ -10188,14 +10312,14 @@
           <div style="padding:12px 14px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc;">
             <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#64748b;">Timestamp Lock Status</div>
             <div id="connHealthSyncValue" style="font-size:0.96rem; font-weight:700; color:#0f172a; margin-top:4px;">Checking…</div>
-            <div id="connHealthSyncSub" style="font-size:0.76rem; color:#64748b; margin-top:2px;">Only latest timestamp → older version</div>
+            <div id="connHealthSyncSub" style="font-size:0.76rem; color:#64748b; margin-top:2px;">Local &amp; Cloud edits promoted first</div>
           </div>
         </div>
 
         <div id="connMasterSyncStatus" style="margin-top:12px; padding:10px 12px; border-radius:8px; background:#f1f5f9; font-size:0.83rem; font-weight:600; color:#334155;" hidden></div>
 
         <div id="connMatrixTableWrap" style="margin-top:14px; font-size:0.83rem; color:#475569;">
-          Loading live Cloudflare D1, GitHub, and Excel timestamps for all pages…
+          Loading live Local Draft, Firebase Cloud, Cloudflare D1, GitHub, and Excel timestamps for all pages…
         </div>
       </div>
 
@@ -10235,9 +10359,33 @@
     const closeGuideBtn = document.getElementById('btnCloseGithubFixGuide');
     const copyCmdBtn = document.getElementById('btnCopyWranglerTokenCmd');
 
-    const getConnEndpoint = (path) => {
+    const resolveConnOverrideBase = () => {
       const candidate = workerInput ? String(workerInput.value || '').trim().replace(/\/+$/, '') : '';
-      return candidate ? `${candidate}${path}` : apiUrl(path);
+      if (!candidate || /^https?:\/\/api\.jiede-edu\.com(\/|$)/i.test(candidate)) return undefined;
+      return candidate;
+    };
+
+    const connFetchJson = async (path, init, options) => {
+      const opts = Object.assign({ retries: 1, timeoutMs: 12000 }, options || {});
+      const explicitBase = resolveConnOverrideBase();
+      if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+        const attempt = await window.LinguaBackend.fetchApiWithFailover(
+          path,
+          init,
+          explicitBase && opts.useExplicitBase ? Object.assign({}, opts, { base: explicitBase }) : opts
+        );
+        return { res: attempt.res, data: attempt.parsed ? attempt.parsed.data : null, error: attempt.parsed ? attempt.parsed.error : '' };
+      }
+      const url = explicitBase ? `${explicitBase}${path}` : apiUrl(path);
+      const res = await fetch(url, init);
+      const data = await res.json().catch(() => null);
+      return { res, data, error: (data && data.error) || '' };
+    };
+
+    const parseTsMsSafe = (iso) => {
+      if (!iso) return 0;
+      const ms = Date.parse(String(iso));
+      return Number.isFinite(ms) ? ms : 0;
     };
 
     const fmtTs = (iso) => {
@@ -10246,7 +10394,36 @@
       return Number.isFinite(ms) ? new Date(ms).toLocaleString() : String(iso);
     };
 
-    const renderDirectionBadge = (item) => {
+    const summarizeWorkbookCounts = (domainKey, sheets) => {
+      if (!sheets || typeof sheets !== 'object') return '—';
+      if (domainKey === 'games') {
+        const g = Array.isArray(sheets.Games) ? sheets.Games.length : 0;
+        return `${g} game(s)`;
+      }
+      if (domainKey === 'lessons') {
+        const l = Array.isArray(sheets.Lessons) ? sheets.Lessons.length : 0;
+        const w = Array.isArray(sheets.Writing) ? sheets.Writing.length : 0;
+        const g = Array.isArray(sheets.Games) ? sheets.Games.length : 0;
+        return `${l} lessons · ${w} writing · ${g} games`;
+      }
+      if (domainKey === 'stories') {
+        const s = Array.isArray(sheets.Lessons) ? sheets.Lessons.length : 0;
+        const ex = Array.isArray(sheets.Exercises) ? sheets.Exercises.length : 0;
+        return `${s} stories · ${ex} exercises`;
+      }
+      if (domainKey === 'reels') {
+        const v = Array.isArray(sheets.Videos) ? sheets.Videos.length : 0;
+        return `${v} reel(s)`;
+      }
+      return '—';
+    };
+
+    const domainKeyToWorkbook = (k) => (k === 'games' ? 'lessons' : k === 'lessons' || k === 'stories' || k === 'reels' ? k : '');
+
+    const renderDirectionBadge = (item, aheadSourceLabel) => {
+      if (aheadSourceLabel) {
+        return `<span style="color:#0e7490; background:#cffafe; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">${escapeHTML(aheadSourceLabel)} Newer → Push to Cloudflare &amp; GitHub</span>`;
+      }
       if (!item) return '';
       if (item.key === 'media') {
         const activeUnsynced = Number(
@@ -10281,46 +10458,122 @@
 
     const loadConnectionMatrix = async () => {
       if (!tableWrap) return;
-      tableWrap.innerHTML = '<span style="color:#64748b;">Inspecting live Cloudflare D1, GitHub main branch, and Excel timestamps across all pages…</span>';
+      tableWrap.innerHTML = '<span style="color:#64748b;">Inspecting Local Drafts, Firebase Cloud Relay, Cloudflare D1, GitHub main branch, and Excel timestamps across all pages…</span>';
+      const store = window.LinguaContentStore;
+      const pendingDrafts = store && typeof store.getPendingDraftSummary === 'function' ? store.getPendingDraftSummary() : [];
+      const draftByDomain = {};
+      pendingDrafts.forEach((d) => { draftByDomain[d.domain] = d; });
+
+      const fbRelayPromise =
+        store && typeof store.getCloudRelaySnapshotAll === 'function'
+          ? store.getCloudRelaySnapshotAll(true).catch(() => ({}))
+          : Promise.resolve({});
+      const fbHealthPromise =
+        window.LinguaAuth && typeof window.LinguaAuth.checkFirestoreRelayAvailable === 'function'
+          ? window.LinguaAuth.checkFirestoreRelayAvailable(true).catch(() => ({ reachable: false, adminReady: false, email: '' }))
+          : Promise.resolve({ reachable: false, adminReady: false, email: '' });
+
+      const [fbSnapshots, fbHealth] = await Promise.all([fbRelayPromise, fbHealthPromise]);
+
+      const fbVal = document.getElementById('connHealthFbValue');
+      const fbSub = document.getElementById('connHealthFbSub');
+      if (fbVal) {
+        fbVal.style.color = fbHealth.reachable ? (fbHealth.adminReady ? '#059669' : '#0284c7') : '#d97706';
+        fbVal.textContent = fbHealth.reachable
+          ? (fbHealth.adminReady ? 'Connected (Admin Write Ready)' : 'Readable (Sign in Google to Write)')
+          : 'Offline / Unreachable';
+      }
+      if (fbSub) {
+        const fbCount = Object.values(fbSnapshots || {}).filter(Boolean).length;
+        fbSub.textContent = fbCount > 0
+          ? `${fbCount} cloud workbook(s) active · Works without VPN`
+          : 'Non-VPN cloud relay ready for Lessons, Games, Writing, Stories, Reels';
+      }
+
       try {
         const authHeaders = await buildAdminAuthHeaders();
-        const res = await fetch(getConnEndpoint('/api/admin/connection-status') + '?t=' + Date.now(), {
-          method: 'GET',
-          headers: authHeaders
-        });
-        const data = await res.json().catch(() => null);
+        const { res, data, error } = await connFetchJson(
+          '/api/admin/connection-status?t=' + Date.now(),
+          { method: 'GET', headers: authHeaders },
+          { retries: 0, timeoutMs: 10000 }
+        );
         if (!res.ok || !data || !data.success) {
-          throw new Error((data && data.error) || `Connection status check failed (HTTP ${res.status}).`);
+          throw new Error(error || (data && data.error) || `Connection status check failed (HTTP ${res.status}).`);
         }
 
         const domains = data.domains || {};
-        const pending = Number(data.pendingCount || 0);
+        let pending = Number(data.pendingCount || 0);
+        const promotedDomainsSeen = new Set();
         const orderedKeys = ['homepage', 'stories', 'reels', 'lessons', 'games', 'users', 'media'];
         const rowsHtml = orderedKeys
           .map((k) => domains[k])
           .filter(Boolean)
           .map((item) => {
+            const wbDomain = domainKeyToWorkbook(item.key);
+            const localDraft = wbDomain ? draftByDomain[wbDomain] || null : null;
+            const fbSnap = wbDomain ? (fbSnapshots && fbSnapshots[wbDomain]) || null : null;
+            const d1Ms = parseTsMsSafe(item.d1UpdatedAt);
+            const ghMs = parseTsMsSafe(item.githubUpdatedAt || item.excelUpdatedAt);
+            const remoteMaxMs = Math.max(d1Ms, ghMs);
+            const localMs = localDraft ? parseTsMsSafe(localDraft.updatedAt) : 0;
+            const fbMs = fbSnap ? parseTsMsSafe(fbSnap.updatedAt) : 0;
+
+            let aheadSourceLabel = '';
+            let aheadReason = '';
+            if (wbDomain) {
+              const localAhead = Boolean(localDraft && (localDraft.pendingSync || !localDraft.githubSynced || localMs > remoteMaxMs + 2000));
+              const fbAhead = Boolean(fbSnap && fbMs > 0 && fbMs > remoteMaxMs + 2000);
+              if (localAhead && (!fbAhead || localMs >= fbMs)) {
+                aheadSourceLabel = 'Local Browser Draft';
+                aheadReason = `Pending browser edits (${summarizeWorkbookCounts(item.key, localDraft.sheets)}) will upload first.`;
+              } else if (fbAhead) {
+                aheadSourceLabel = 'Firebase Cloud Relay';
+                aheadReason = `Newer non-VPN cloud edits (${summarizeWorkbookCounts(item.key, fbSnap.sheets)}) will mirror to Cloudflare & GitHub first.`;
+              }
+              if (aheadSourceLabel && !promotedDomainsSeen.has(wbDomain)) {
+                promotedDomainsSeen.add(wbDomain);
+                if (item.direction === 'in-sync' || !item.direction) {
+                  pending += 1;
+                }
+              }
+            }
+
+            let cloudCellHtml = '<span style="color:#94a3b8;">—</span>';
+            if (wbDomain) {
+              const parts = [];
+              if (localDraft) {
+                parts.push(
+                  `<div style="font-weight:700; color:#b45309;">Draft: ${escapeHTML(summarizeWorkbookCounts(item.key, localDraft.sheets))}</div>` +
+                  `<div style="font-size:0.73rem; color:#92400e; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${escapeHTML(fmtTs(localDraft.updatedAt))}</div>`
+                );
+              }
+              if (fbSnap) {
+                parts.push(
+                  `<div style="font-weight:600; color:#0e7490;${localDraft ? ' margin-top:4px;' : ''}">Cloud: ${escapeHTML(summarizeWorkbookCounts(item.key, fbSnap.sheets))}</div>` +
+                  `<div style="font-size:0.73rem; color:#64748b; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${escapeHTML(fmtTs(fbSnap.updatedAt))}</div>`
+                );
+              }
+              if (parts.length) cloudCellHtml = parts.join('');
+            }
+
             return `
               <tr style="border-top:1px solid #e2e8f0;">
                 <td style="padding:10px 8px; font-weight:700; color:#0f172a;">
                   ${escapeHTML(item.label || item.key)}
                   <div style="font-size:0.74rem; font-weight:500; color:#64748b; margin-top:2px;"><code>${escapeHTML(item.file || '')}</code></div>
                 </td>
+                <td style="padding:10px 8px;">${cloudCellHtml}</td>
                 <td style="padding:10px 8px;">
                   <div style="font-weight:600; color:#0f172a;">${escapeHTML(item.d1CountLabel || '—')}</div>
                   <div style="font-size:0.75rem; color:#64748b; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; margin-top:2px;">${escapeHTML(fmtTs(item.d1UpdatedAt))}</div>
                 </td>
                 <td style="padding:10px 8px;">
-                  <div style="font-size:0.75rem; color:#0f172a; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${escapeHTML(fmtTs(item.githubUpdatedAt))}</div>
-                  <div style="font-size:0.73rem; color:#64748b; margin-top:2px;">GitHub main JSON</div>
-                </td>
-                <td style="padding:10px 8px;">
                   <div style="font-weight:600; color:#0f172a;">${escapeHTML(item.excelCountLabel || '—')}</div>
-                  <div style="font-size:0.75rem; color:#64748b; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; margin-top:2px;">${escapeHTML(fmtTs(item.excelUpdatedAt))}</div>
+                  <div style="font-size:0.75rem; color:#64748b; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; margin-top:2px;">${escapeHTML(fmtTs(item.githubUpdatedAt || item.excelUpdatedAt))}</div>
                 </td>
                 <td style="padding:10px 8px;">
-                  ${renderDirectionBadge(item)}
-                  <div style="font-size:0.73rem; color:#64748b; margin-top:3px;">${escapeHTML(item.reason || '')}</div>
+                  ${renderDirectionBadge(item, aheadSourceLabel)}
+                  <div style="font-size:0.73rem; color:#64748b; margin-top:3px;">${escapeHTML(aheadReason || item.reason || '')}</div>
                 </td>
               </tr>
             `;
@@ -10333,9 +10586,9 @@
               <thead>
                 <tr style="text-align:left; color:#64748b; background:#f8fafc;">
                   <th style="padding:8px;">Page / Domain</th>
+                  <th style="padding:8px;">Local Draft &amp; Firebase Cloud</th>
                   <th style="padding:8px;">Cloudflare D1 (Live)</th>
-                  <th style="padding:8px;">GitHub Live</th>
-                  <th style="padding:8px;">Excel / Static Mirror</th>
+                  <th style="padding:8px;">GitHub / Excel Mirror</th>
                   <th style="padding:8px;">Latest &amp; Sync Direction</th>
                 </tr>
               </thead>
@@ -10343,7 +10596,7 @@
             </table>
           </div>
           <div style="margin-top:8px; font-size:0.76rem; color:#64748b;">
-            Last checked: ${escapeHTML(fmtTs(data.checkedAt))} · Rule: Only the strictly newer timestamp can overwrite the older source (2s clock tolerance).
+            Last checked: ${escapeHTML(fmtTs(data.checkedAt))} · Rule: Pending Local Drafts &amp; strictly newer Firebase Cloud workbooks promote first, then newest timestamp wins across Cloudflare D1 &amp; GitHub Excel.
           </div>
         `;
 
@@ -10379,7 +10632,9 @@
         );
         const unusedSkipped = Number(mediaInfo.unusedUnsyncedCount || 0);
         if (syncSub) {
-          if (activeUnsynced > 0) {
+          if (promotedDomainsSeen.size > 0) {
+            syncSub.textContent = `${promotedDomainsSeen.size} domain(s) with newer Local/Firebase edits ready to mirror to GitHub`;
+          } else if (activeUnsynced > 0) {
             syncSub.textContent =
               unusedSkipped > 0
                 ? `${activeUnsynced} active file(s) pending GitHub migration · ${unusedSkipped} unused duplicates skipped`
@@ -10390,7 +10645,11 @@
             syncSub.textContent = 'Older versions blocked from overwriting newer data';
           }
         }
-        if (activeUnsynced > 0) {
+        if (promotedDomainsSeen.size > 0) {
+          showAdminGithubSyncAlert(
+            `${promotedDomainsSeen.size} domain(s) have newer Local Draft or Firebase Cloud edits. Click "Sync Latest Across All Pages & Media" to publish them to Cloudflare D1 & GitHub Excel.`
+          );
+        } else if (activeUnsynced > 0) {
           showAdminGithubSyncAlert(
             `${activeUnsynced} active uploaded file(s) are on Cloudflare only. Click "Sync to GitHub Now" so non-VPN devices load the exact same videos & images.`
           );
@@ -10412,11 +10671,47 @@
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to reach Cloudflare Worker.';
-        tableWrap.innerHTML = `<div style="padding:12px; border:1px solid #fecaca; background:#fef2f2; color:#991b1b; border-radius:8px;">Could not load live Connection status: ${escapeHTML(msg)}. Make sure you have pushed &amp; run <code>npx wrangler deploy</code> and signed in as Admin.</div>`;
+        const offlineRows = ['lessons', 'stories', 'reels']
+          .map((dKey) => {
+            const dLabel = dKey === 'lessons' ? 'Lessons, Writing & Games' : dKey === 'stories' ? 'Stories' : 'Short Reels';
+            const dDraft = draftByDomain[dKey] || null;
+            const dFb = (fbSnapshots && fbSnapshots[dKey]) || null;
+            return `
+              <tr style="border-top:1px solid #e2e8f0;">
+                <td style="padding:8px; font-weight:700; color:#0f172a;">${escapeHTML(dLabel)}</td>
+                <td style="padding:8px;">${dDraft ? `${escapeHTML(summarizeWorkbookCounts(dKey, dDraft.sheets))} <span style="color:#64748b;">(${escapeHTML(fmtTs(dDraft.updatedAt))})</span>` : '<span style="color:#94a3b8;">None</span>'}</td>
+                <td style="padding:8px;">${dFb ? `<strong style="color:#0e7490;">${escapeHTML(summarizeWorkbookCounts(dKey, dFb.sheets))}</strong> <span style="color:#64748b;">(${escapeHTML(fmtTs(dFb.updatedAt))})</span>` : '<span style="color:#94a3b8;">Not yet mirrored</span>'}</td>
+              </tr>
+            `;
+          })
+          .join('');
+        tableWrap.innerHTML = `
+          <div style="padding:12px; border:1px solid #fde68a; background:#fffbeb; color:#92400e; border-radius:8px; margin-bottom:12px;">
+            <strong>Cloudflare Worker is unreachable on this network (Non-VPN):</strong> ${escapeHTML(msg)}.
+            ${fbHealth.reachable ? ' <strong>Firebase Cloud Relay is active</strong> — click <strong>Upload Local Draft</strong> above to publish edits to all browsers and devices right away, then run Connection → Sync when on a VPN/connected network to mirror to GitHub Excel.' : ''}
+          </div>
+          <div style="overflow-x:auto;">
+            <table style="width:100%; border-collapse:collapse; font-size:0.82rem;">
+              <thead>
+                <tr style="text-align:left; color:#64748b; background:#f8fafc;">
+                  <th style="padding:8px;">Content Domain</th>
+                  <th style="padding:8px;">Local Browser Draft</th>
+                  <th style="padding:8px;">Firebase Cloud Relay (Live Non-VPN)</th>
+                </tr>
+              </thead>
+              <tbody>${offlineRows}</tbody>
+            </table>
+          </div>
+        `;
         const cfVal = document.getElementById('connHealthCfValue');
+        const syncVal = document.getElementById('connHealthSyncValue');
         if (cfVal) {
-          cfVal.style.color = '#dc2626';
-          cfVal.textContent = 'Unavailable';
+          cfVal.style.color = '#d97706';
+          cfVal.textContent = 'Offline (Non-VPN)';
+        }
+        if (syncVal) {
+          syncVal.style.color = fbHealth.reachable ? '#0284c7' : '#d97706';
+          syncVal.textContent = fbHealth.reachable ? 'Firebase Cloud Mode' : 'Local Draft Mode';
         }
       }
     };
@@ -10458,7 +10753,9 @@
         try {
           const check = await window.LinguaBackend.testConnection(candidate);
           if (!check || !check.ok) throw new Error((check && check.error) || 'Worker unreachable.');
-          if (candidate) window.LinguaBackend.setApiBase(candidate);
+          if (candidate && !/^https?:\/\/api\.jiede-edu\.com(\/|$)/i.test(candidate)) {
+            window.LinguaBackend.setApiBase(candidate);
+          }
           updateBackendBadge();
           if (workerStatusEl) {
             workerStatusEl.style.color = '#059669';
@@ -10492,13 +10789,16 @@
         }
         try {
           const authHeaders = await buildAdminAuthHeaders();
-          const res = await fetch(getConnEndpoint('/api/admin/github-test'), {
-            method: 'POST',
-            headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-            body: '{}'
-          });
-          const data = await res.json().catch(() => null);
-          if (!res.ok) throw new Error((data && data.error) || `GitHub test failed (HTTP ${res.status}).`);
+          const { res, data, error } = await connFetchJson(
+            '/api/admin/github-test',
+            {
+              method: 'POST',
+              headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+              body: '{}'
+            },
+            { retries: 1, timeoutMs: 10000 }
+          );
+          if (!res.ok) throw new Error(error || (data && data.error) || `GitHub test failed (HTTP ${res.status}).`);
           if (data && data.ok && data.canWriteCommit) {
             const okMsg = `GitHub Sync Verified on ${data.repo || 'suyi-kyaw/edu-learning-hub'} (${data.branch || 'main'}).`;
             if (githubStatusEl) {
@@ -10541,46 +10841,130 @@
         if (masterStatusEl) {
           masterStatusEl.hidden = false;
           masterStatusEl.style.color = '#334155';
-          masterStatusEl.textContent = 'Step 1/2: Migrating any Cloudflare-only uploaded images/videos to GitHub & rewriting links…';
+          masterStatusEl.textContent = 'Step 1/3: Promoting pending local drafts & newer Firebase Cloud edits to Cloudflare D1 and GitHub Excel…';
         }
 
-        const fetchStepWithRetry = async (url, init, stepLabel) => {
-          let lastErr = null;
-          for (let attempt = 0; attempt < 2; attempt++) {
-            try {
-              return await fetch(url, init);
-            } catch (netErr) {
-              lastErr = netErr;
-              if (attempt === 0) await new Promise((r) => setTimeout(r, 900));
+        try {
+          const store = getContentStore();
+          const authHeaders = await buildAdminAuthHeaders();
+          const failedList = [];
+          let totalPromoted = 0;
+
+          // Step 1/3 (Draft-First & Newest-Cloud-First):
+          // Upload any pending local browser drafts AND push any strictly newer Firebase Cloud workbooks BEFORE D1 <-> GitHub sync
+          const pendingDrafts = store && typeof store.getPendingDraftSummary === 'function' ? store.getPendingDraftSummary() : [];
+          const draftMap = {};
+          pendingDrafts.forEach((d) => { draftMap[d.domain] = d; });
+          const fbSnapshots =
+            store && typeof store.getCloudRelaySnapshotAll === 'function'
+              ? await store.getCloudRelaySnapshotAll(true).catch(() => ({}))
+              : {};
+
+          let preStatusDomains = {};
+          let workerReachable = true;
+          try {
+            const preCheck = await connFetchJson(
+              '/api/admin/connection-status?t=' + Date.now(),
+              { method: 'GET', headers: authHeaders },
+              { retries: 0, timeoutMs: 9000 }
+            );
+            if (preCheck.res.ok && preCheck.data && preCheck.data.success) {
+              preStatusDomains = preCheck.data.domains || {};
+            } else {
+              workerReachable = false;
+            }
+          } catch (_) {
+            workerReachable = false;
+          }
+
+          // If Cloudflare Worker is completely unreachable (non-VPN), upload local drafts to Firebase Cloud Relay right away!
+          if (!workerReachable) {
+            let fbUploaded = 0;
+            for (const d of pendingDrafts) {
+              const resFb = await syncSingleDomainWithCloudFallback(d.domain, d.sheets, d.updatedAt || new Date().toISOString());
+              if (resFb && (resFb.firebaseSynced || resFb.syncedToServer)) {
+                fbUploaded += 1;
+              } else if (resFb && resFb.error) {
+                failedList.push(`${d.domain}: ${resFb.error}`);
+              }
+            }
+            const offlineMsg = fbUploaded > 0
+              ? `Cloudflare Worker is offline (Non-VPN) — uploaded ${fbUploaded} draft(s) to Firebase Cloud! Every browser and device can see these updates now. Run Connection → Sync when on a VPN/connected network to mirror to GitHub Excel.`
+              : failedList.length
+              ? `Cloudflare Worker offline · ${failedList.join('; ')}`
+              : 'Cloudflare Worker is offline (Non-VPN) and no pending local drafts were found in this browser.';
+            if (masterStatusEl) {
+              masterStatusEl.style.color = fbUploaded > 0 ? '#059669' : '#d97706';
+              masterStatusEl.textContent = offlineMsg;
+            }
+            toast(offlineMsg, fbUploaded > 0 ? 'success' : 'info');
+            await loadAllContentData(true);
+            refreshLocalDraftBanner();
+            void updateBackendBadge();
+            await loadConnectionMatrix();
+            return;
+          }
+
+          const workbookDomains = ['lessons', 'stories', 'reels'];
+          for (const wbDomain of workbookDomains) {
+            const dDraft = draftMap[wbDomain] || null;
+            const dFb = (fbSnapshots && fbSnapshots[wbDomain]) || null;
+            const remoteInfo = preStatusDomains[wbDomain] || {};
+            const remoteMaxMs = Math.max(
+              parseTsMsSafe(remoteInfo.d1UpdatedAt),
+              parseTsMsSafe(remoteInfo.githubUpdatedAt || remoteInfo.excelUpdatedAt)
+            );
+            const draftMs = dDraft ? parseTsMsSafe(dDraft.updatedAt) : 0;
+            const fbMs = dFb ? parseTsMsSafe(dFb.updatedAt) : 0;
+
+            let candidateToPromote = null;
+            let candidateSource = '';
+            const draftNeedsPromote = Boolean(dDraft && (dDraft.pendingSync || !dDraft.githubSynced || draftMs > remoteMaxMs + 2000));
+            const fbNeedsPromote = Boolean(dFb && dFb.sheets && fbMs > remoteMaxMs + 2000);
+
+            if (draftNeedsPromote && (!fbNeedsPromote || draftMs >= fbMs)) {
+              candidateToPromote = { sheets: dDraft.sheets, updatedAt: dDraft.updatedAt || new Date().toISOString() };
+              candidateSource = 'Local Browser Draft';
+            } else if (fbNeedsPromote) {
+              candidateToPromote = { sheets: dFb.sheets, updatedAt: dFb.updatedAt || new Date().toISOString() };
+              candidateSource = 'Firebase Cloud Relay';
+            }
+
+            if (candidateToPromote && store && typeof store.syncDomainToServer === 'function') {
+              if (masterStatusEl) {
+                masterStatusEl.textContent = `Step 1/3: Promoting ${candidateSource} (${wbDomain}) to Cloudflare D1 & GitHub Excel…`;
+              }
+              const promoRes = await store.syncDomainToServer(wbDomain, candidateToPromote.sheets, {
+                updatedAt: candidateToPromote.updatedAt,
+                skipFirebaseFallback: true
+              });
+              if (promoRes && promoRes.syncedToServer) {
+                totalPromoted += 1;
+              } else {
+                failedList.push(`Promote ${wbDomain}: ${(promoRes && promoRes.error) || 'failed'}`);
+              }
             }
           }
-          const rawMsg = lastErr instanceof Error ? lastErr.message : 'Failed to fetch';
-          throw new Error(
-            `${stepLabel} could not complete (${rawMsg}). Make sure the latest Worker is deployed with \`npx wrangler deploy\`, then retry — completed files are already saved.`
-          );
-        };
 
-        try {
-          const authHeaders = await buildAdminAuthHeaders();
-          // Step 1: Migrate unsynced Cloudflare-only media 1 file per Worker call (skipWorkbookRebuild: true)
-          // so large images/videos never exceed Cloudflare Worker CPU or memory limits.
+          // Step 2/3: Migrate unsynced Cloudflare-only media 1 file per Worker call (skipWorkbookRebuild: true)
+          if (masterStatusEl) {
+            masterStatusEl.textContent = 'Step 2/3: Checking & migrating any Cloudflare-only uploaded images/videos to GitHub…';
+          }
           let totalMediaSynced = 0;
           let totalLinksRewritten = 0;
           let lastUnusedSkipped = 0;
           let mediaPermBlocked = false;
-          const mediaFailedNotes = [];
 
           for (let round = 0; round < 120; round++) {
-            const mRes = await fetchStepWithRetry(
-              getConnEndpoint('/api/admin/sync-media-to-github'),
+            const { res: mRes, data: mData } = await connFetchJson(
+              '/api/admin/sync-media-to-github',
               {
                 method: 'POST',
                 headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
                 body: JSON.stringify({ batchSize: 1, skipWorkbookRebuild: true, activeOnly: true })
               },
-              `Media migration #${round + 1}`
+              { retries: 1, timeoutMs: 20000 }
             );
-            const mData = await mRes.json().catch(() => null);
             if (!mData) {
               throw new Error(`Media migration #${round + 1} returned an invalid response (HTTP ${mRes.status}).`);
             }
@@ -10609,12 +10993,12 @@
             totalLinksRewritten += Number(mData.rewrittenRefs || 0);
             if (Array.isArray(mData.failedItems) && mData.failedItems.length) {
               mData.failedItems.forEach((f) => {
-                if (f && f.filename) mediaFailedNotes.push(`${f.filename}: ${f.error || 'failed'}`);
+                if (f && f.filename) failedList.push(`${f.filename}: ${f.error || 'failed'}`);
               });
             }
             if (masterStatusEl && (totalMediaSynced > 0 || remaining > 0)) {
               const skipNote = lastUnusedSkipped > 0 ? ` · ${lastUnusedSkipped} unused dup skipped` : '';
-              masterStatusEl.textContent = `Step 1/2: Migrated ${totalMediaSynced} active media file(s) to GitHub (${remaining} active remaining${skipNote})…`;
+              masterStatusEl.textContent = `Step 2/3: Migrated ${totalMediaSynced} active media file(s) to GitHub (${remaining} active remaining${skipNote})…`;
             }
             if (remaining <= 0 || batchSynced <= 0) break;
           }
@@ -10624,38 +11008,35 @@
             return;
           }
 
-          // Step 2: Run timestamp-guarded latest-wins sync ONE domain per Worker call
-          // to stay well within Cloudflare Worker CPU, memory, and subrequest limits.
+          // Step 3/3: Run timestamp-guarded latest-wins sync ONE domain per Worker call
           const domainSteps = [
             { key: 'homepage', label: 'Homepage & Contact' },
             { key: 'stories', label: 'Stories & Exercises' },
             { key: 'reels', label: 'Short Reels' },
-            { key: 'lessons', label: 'Lessons & Games' },
+            { key: 'lessons', label: 'Lessons, Writing & Games' },
             { key: 'users', label: 'Users & Memberships' }
           ];
 
           let totalPushed = 0;
           let totalPulled = 0;
-          const failedList = [...mediaFailedNotes];
           let domainPermBlocked = false;
 
           for (let i = 0; i < domainSteps.length; i++) {
             const step = domainSteps[i];
             if (masterStatusEl) {
-              masterStatusEl.textContent = `Step 2/2: Syncing ${step.label} (${i + 1}/${domainSteps.length})…`;
+              masterStatusEl.textContent = `Step 3/3: Syncing ${step.label} (${i + 1}/${domainSteps.length})…`;
             }
-            const cRes = await fetchStepWithRetry(
-              getConnEndpoint('/api/admin/connection-sync'),
+            const { res: cRes, data: cData, error: cErr } = await connFetchJson(
+              '/api/admin/connection-sync',
               {
                 method: 'POST',
                 headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
                 body: JSON.stringify({ domain: step.key })
               },
-              `Syncing ${step.label}`
+              { retries: 1, timeoutMs: 20000 }
             );
-            const cData = await cRes.json().catch(() => null);
             if (!cRes.ok || !cData) {
-              const errMsg = (cData && cData.error) || `Connection sync failed for ${step.label} (HTTP ${cRes.status}).`;
+              const errMsg = cErr || (cData && cData.error) || `Connection sync failed for ${step.label} (HTTP ${cRes.status}).`;
               failedList.push(`${step.label}: ${errMsg}`);
               if (isGithubTokenPermissionError(errMsg, cData && cData.errorCode)) {
                 setGithubTokenFixGuideVisible(true);
@@ -10684,7 +11065,24 @@
             }
           }
 
+          // Reload Admin state & browser caches so every tab immediately reflects the newest games, writing, stories, and reels
+          await loadAllContentData(true);
+
+          // Mirror final canonical state to Firebase Cloud Relay (if Google admin session is active) so non-VPN devices stay 100% matched
+          if (store && typeof store.mirrorWorkbookToFirebaseCloud === 'function') {
+            const dsAll = typeof store.getAllDataSourceStatuses === 'function' ? store.getAllDataSourceStatuses() : {};
+            const mirrorPairs = [
+              { domain: 'lessons', sheets: state.lessonsData, stamp: (dsAll.lessons && dsAll.lessons.updatedAt) || new Date().toISOString() },
+              { domain: 'stories', sheets: state.storiesData, stamp: (dsAll.stories && dsAll.stories.updatedAt) || new Date().toISOString() },
+              { domain: 'reels', sheets: state.reelsData, stamp: (dsAll.reels && dsAll.reels.updatedAt) || new Date().toISOString() }
+            ];
+            await Promise.allSettled(
+              mirrorPairs.map((p) => store.mirrorWorkbookToFirebaseCloud(p.domain, p.sheets, p.stamp))
+            );
+          }
+
           const summaryParts = [];
+          if (totalPromoted > 0) summaryParts.push(`${totalPromoted} local/cloud edit(s) promoted first`);
           if (totalMediaSynced > 0) summaryParts.push(`${totalMediaSynced} active media file(s) migrated`);
           if (totalLinksRewritten > 0) summaryParts.push(`${totalLinksRewritten} link(s) updated to GitHub paths`);
           if (totalPushed > 0) summaryParts.push(`${totalPushed} domain(s) pushed Cloudflare → GitHub`);
@@ -10706,8 +11104,8 @@
           setSyncStatus(failedList.length ? 'Sync completed with notes' : 'All pages & media synced');
           toast(finalMsg, failedList.length ? 'info' : 'success');
 
-          // Reload Admin state & browser caches so every tab reflects the latest synced timestamps
-          await loadAllContentData(true);
+          updateNavCounts();
+          refreshLocalDraftBanner();
           await loadConnectionMatrix();
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Master sync failed.';

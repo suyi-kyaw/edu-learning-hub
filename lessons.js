@@ -137,6 +137,7 @@
     const videoUrl = String(l.videoUrl || l.video_url || l.video || '').trim();
     const posterUrl = String(l.posterUrl || l.poster_url || l.poster || '').trim();
     const fullAudio = String(l.fullAudio || l.full_audio || l.audio || '').trim();
+    const pdfUrl = String(l.pdfUrl || l.pdf_url || l.PdfUrl || l.pdf || '').trim();
     const keywords = String(l.keywords || l.Keywords || '').trim();
     const accessType = String(l.accessType || l.access_type || 'paid').trim().toLowerCase() === 'free' ? 'free' : 'paid';
     const price = Number(l.price) || (accessType === 'paid' ? 75000 : 0);
@@ -166,6 +167,8 @@
       poster_url: posterUrl,
       fullAudio,
       full_audio: fullAudio,
+      pdfUrl,
+      pdf_url: pdfUrl,
       keywords,
       accessType,
       access_type: accessType,
@@ -1094,13 +1097,15 @@
         ? 'Practice Only (No Video)'
         : `${formattedPrice} Kyat`;
       const accessTagClass = !isPaid ? 'is-free' : isPracticeOnly ? 'is-practice' : isUnlocked ? 'is-unlocked' : 'is-paid';
+      const hasPdf = Boolean(getLessonPdfUrl(lesson));
+      const pdfSuffix = hasPdf ? ' · 📄 PDF Workbook' : '';
       const featuresLine = isPracticeOnly
-        ? '🎧 Listening · 📖 Reading · 🖌️ Writing · 🎤 Speaking (Video Excluded)'
+        ? `🎧 Listening · 📖 Reading · 🖌️ Writing · 🎤 Speaking (Video Excluded)${pdfSuffix}`
         : lessonHasEx
         ? isLocked
-          ? `📺 Video · Practice Only (${formattedPracticePrice} Kyat) · 🎧 Listening · 📖 Reading · 🖌️ Writing · 🎤 Speaking`
-          : '📺 Video · 🎧 Listening · 📖 Reading · 🖌️ Writing · 🎤 Speaking'
-        : '📺 Video · 🎧 Listening · 📖 Reading · 🖌️ Writing · 🎤 Speaking';
+          ? `📺 Video · Practice Only (${formattedPracticePrice} Kyat) · 🎧 Listening · 📖 Reading · 🖌️ Writing · 🎤 Speaking${pdfSuffix}`
+          : `📺 Video · 🎧 Listening · 📖 Reading · 🖌️ Writing · 🎤 Speaking${pdfSuffix}`
+        : `📺 Video · 🎧 Listening · 📖 Reading · 🖌️ Writing · 🎤 Speaking${pdfSuffix}`;
       const btnText = isLocked
         ? `🔒 Unlock (${escapeHTML(formattedPrice)} Kyat) →`
         : isPracticeOnly
@@ -1139,12 +1144,287 @@
     grid.querySelectorAll('.lesson-button').forEach(btn => {
       btn.onclick = () => {
         const lessonId = btn.dataset.lessonId;
-        openLessonWorkspace(lessonId);
+        handleStartLessonClick(lessonId);
       };
     });
   }
 
   let pendingDeepLinkLessonId = null;
+  let lessonPdfModalBound = false;
+
+  function getLessonPdfUrl(lesson) {
+    if (!lesson || typeof lesson !== 'object') return '';
+    return String(lesson.pdfUrl || lesson.pdf_url || lesson.PdfUrl || lesson.pdf || '').trim();
+  }
+
+  function getLessonPdfFilename(lesson, rawPdf) {
+    const cleanRaw = String(rawPdf || getLessonPdfUrl(lesson) || '').trim();
+    let candidate = '';
+    if (cleanRaw && !/^data:/i.test(cleanRaw)) {
+      const noQuery = cleanRaw.split('#')[0].split('?')[0];
+      const parts = noQuery.split('/');
+      const last = decodeURIComponent(parts[parts.length - 1] || '');
+      if (last) {
+        candidate = last.replace(/-[a-z0-9]{6,10}-[a-z0-9]{4}(?=\.pdf$)/i, '');
+      }
+    }
+    if (!candidate) {
+      const baseSlug = String((lesson && (lesson.title || lesson.id)) || 'lesson-workbook')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'lesson-workbook';
+      candidate = `${baseSlug}.pdf`;
+    }
+    if (!/\.pdf$/i.test(candidate)) {
+      candidate += '.pdf';
+    }
+    return candidate;
+  }
+
+  function getLessonPdfCandidateUrls(rawPdf) {
+    const clean = String(rawPdf || '').trim();
+    if (!clean) return [];
+    if (/^data:/i.test(clean)) return [clean];
+    const list = [];
+    const seen = new Set();
+    const push = (u) => {
+      const s = String(u || '').trim();
+      if (!s || seen.has(s)) return;
+      seen.add(s);
+      list.push(s);
+    };
+    if (window.LinguaBackend && typeof window.LinguaBackend.buildMediaFallbackChain === 'function') {
+      const chain = window.LinguaBackend.buildMediaFallbackChain(clean);
+      if (Array.isArray(chain)) {
+        chain.forEach(push);
+      }
+    }
+    push(backendAssetUrl(clean));
+    if (!/^https?:\/\//i.test(clean)) {
+      push(clean.replace(/^\/+/, ''));
+    }
+    return list;
+  }
+
+  function triggerPdfAnchorDownload(href, fileName, openInNewTab) {
+    const a = document.createElement('a');
+    a.href = href;
+    if (!openInNewTab && fileName) {
+      a.download = fileName;
+    }
+    if (openInNewTab) {
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+    }
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      try {
+        document.body.removeChild(a);
+      } catch (_) {}
+    }, 250);
+  }
+
+  async function downloadLessonPdfFile(lesson, onStatus) {
+    const rawPdf = getLessonPdfUrl(lesson);
+    if (!rawPdf) {
+      if (onStatus) onStatus('No PDF workbook is attached to this lesson.', 'error');
+      return false;
+    }
+    const fileName = getLessonPdfFilename(lesson, rawPdf);
+    if (/^data:/i.test(rawPdf)) {
+      triggerPdfAnchorDownload(rawPdf, fileName, false);
+      if (onStatus) onStatus(`Download started (${fileName}).`, 'success');
+      return true;
+    }
+
+    const candidates = getLessonPdfCandidateUrls(rawPdf);
+    if (!candidates.length) {
+      if (onStatus) onStatus('Could not resolve the PDF link for this lesson.', 'error');
+      return false;
+    }
+
+    if (onStatus) onStatus('Preparing PDF download…', 'info');
+
+    for (let i = 0; i < candidates.length; i++) {
+      const candidateUrl = candidates[i];
+      try {
+        const res = await fetch(candidateUrl, { cache: 'no-store' });
+        if (!res.ok) continue;
+        const ct = String(res.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('text/html')) continue;
+        const blob = await res.blob();
+        if (!blob || blob.size === 0) continue;
+        const pdfBlob =
+          blob.type && blob.type.toLowerCase().includes('pdf')
+            ? blob
+            : new Blob([blob], { type: 'application/pdf' });
+        const objectUrl = URL.createObjectURL(pdfBlob);
+        triggerPdfAnchorDownload(objectUrl, fileName, false);
+        setTimeout(() => {
+          try {
+            URL.revokeObjectURL(objectUrl);
+          } catch (_) {}
+        }, 60000);
+        if (onStatus) onStatus(`Download started (${fileName}).`, 'success');
+        return true;
+      } catch (_) {
+        // Try next failover source
+      }
+    }
+
+    // Final fallback when direct fetch is blocked by third-party CORS
+    triggerPdfAnchorDownload(candidates[0], fileName, true);
+    if (onStatus) onStatus(`Opened ${fileName} for download.`, 'success');
+    return true;
+  }
+
+  function closeLessonPdfPopup() {
+    const backdrop = document.getElementById('lessonPdfModal');
+    if (!backdrop) return;
+    backdrop.classList.remove('is-open');
+    backdrop.setAttribute('aria-hidden', 'true');
+  }
+
+  function openLessonPdfPopup(lesson) {
+    const backdrop = document.getElementById('lessonPdfModal');
+    const card = document.getElementById('lessonPdfModalCard');
+    const rawPdf = getLessonPdfUrl(lesson);
+    if (!backdrop || !card || !rawPdf) {
+      openLessonWorkspace(lesson.id);
+      return;
+    }
+
+    const courseName = getLessonCourse(lesson);
+    const fileName = getLessonPdfFilename(lesson, rawPdf);
+    const primaryOpenUrl = getLessonPdfCandidateUrls(rawPdf)[0] || backendAssetUrl(rawPdf);
+    const accessTier = getLessonAccessTier(lesson);
+    const planLabel = accessTier === 'practice' ? 'Practice-Only Plan' : 'Lesson Workbook PDF';
+
+    card.innerHTML = `
+      <div class="lesson-pdf-modal-header">
+        <div>
+          <div class="lesson-pdf-modal-meta">
+            <span>${escapeHTML(courseName)}</span>
+            <span aria-hidden="true">·</span>
+            <span>${escapeHTML(planLabel)}</span>
+          </div>
+          <h2 class="lesson-pdf-modal-title" id="lessonPdfModalTitle">${escapeHTML(lesson.title || lesson.id)}</h2>
+          ${
+            lesson.chineseTitle || lesson.pinyin
+              ? `<div class="lesson-pdf-modal-cn">
+                  ${lesson.chineseTitle ? `<span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif;">${escapeHTML(lesson.chineseTitle)}</span>` : ''}
+                  ${lesson.pinyin ? `<span>${escapeHTML(lesson.pinyin)}</span>` : ''}
+                </div>`
+              : ''
+          }
+        </div>
+        <button type="button" class="lesson-pdf-modal-close" id="btnCloseLessonPdfModal" aria-label="Close PDF popup">&times;</button>
+      </div>
+
+      <div class="lesson-pdf-file-row">
+        <div class="lesson-pdf-file-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="12" y1="18" x2="12" y2="12"></line>
+            <polyline points="9 15 12 18 15 15"></polyline>
+          </svg>
+        </div>
+        <div class="lesson-pdf-file-info">
+          <div class="lesson-pdf-file-name" title="${escapeHTML(fileName)}">${escapeHTML(fileName)}</div>
+          <div class="lesson-pdf-file-sub">Download the PDF workbook to study along with this lesson.</div>
+        </div>
+      </div>
+
+      <p class="lesson-pdf-modal-status" id="lessonPdfModalStatus" role="status" aria-live="polite"></p>
+
+      <div class="lesson-pdf-modal-actions">
+        <button type="button" class="lesson-pdf-btn-primary" id="btnModalDownloadPdf">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          <span>Download PDF</span>
+        </button>
+        <button type="button" class="lesson-pdf-btn-secondary" id="btnModalContinueLesson">
+          Continue to Lesson →
+        </button>
+      </div>
+
+      <div class="lesson-pdf-modal-footer">
+        <span>You can also download this PDF anytime inside the lesson.</span>
+        <a href="${escapeHTML(primaryOpenUrl)}" target="_blank" rel="noopener noreferrer" class="lesson-pdf-open-link">Open PDF ↗</a>
+      </div>
+    `;
+
+    backdrop.classList.add('is-open');
+    backdrop.setAttribute('aria-hidden', 'false');
+
+    const statusEl = document.getElementById('lessonPdfModalStatus');
+    const dlBtn = document.getElementById('btnModalDownloadPdf');
+    const continueBtn = document.getElementById('btnModalContinueLesson');
+    const closeBtn = document.getElementById('btnCloseLessonPdfModal');
+
+    if (closeBtn) {
+      closeBtn.onclick = () => closeLessonPdfPopup();
+    }
+    if (continueBtn) {
+      continueBtn.onclick = () => {
+        closeLessonPdfPopup();
+        openLessonWorkspace(lesson.id);
+      };
+    }
+    if (dlBtn) {
+      dlBtn.onclick = async () => {
+        dlBtn.disabled = true;
+        const labelSpan = dlBtn.querySelector('span');
+        if (labelSpan) labelSpan.textContent = 'Downloading PDF…';
+        try {
+          await downloadLessonPdfFile(lesson, (msg, kind) => {
+            if (!statusEl) return;
+            statusEl.textContent = msg;
+            statusEl.className = `lesson-pdf-modal-status${kind === 'success' ? ' is-success' : kind === 'error' ? ' is-error' : ''}`;
+          });
+        } finally {
+          dlBtn.disabled = false;
+          if (labelSpan) labelSpan.textContent = 'Download PDF';
+        }
+      };
+    }
+
+    if (!lessonPdfModalBound) {
+      lessonPdfModalBound = true;
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) closeLessonPdfPopup();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && backdrop.classList.contains('is-open')) {
+          closeLessonPdfPopup();
+        }
+      });
+    }
+  }
+
+  function handleStartLessonClick(lessonId) {
+    const lesson = allLessons.find(l => isSameLessonId(l.id, lessonId)) || allLessons[0];
+    if (!lesson) return;
+
+    const accessTier = getLessonAccessTier(lesson);
+    if (accessTier === 'none') {
+      openLessonWorkspace(lesson.id);
+      return;
+    }
+
+    if (getLessonPdfUrl(lesson)) {
+      openLessonPdfPopup(lesson);
+      return;
+    }
+
+    openLessonWorkspace(lesson.id);
+  }
 
   function applyWorkspaceVideoTabVisibility(lesson) {
     const allowVideo = getLessonAccessTier(lesson) === 'full';
@@ -1333,9 +1613,9 @@
           : ''
       }
 
-      ${lesson.pdfUrl ? `
+      ${getLessonPdfUrl(lesson) ? `
         <div style="margin-top:12px;">
-          <button type="button" class="btn-workspace-pdf" id="btnDownloadLessonPdf" style="background:#0284c7; color:#fff; border:none; padding:8px 16px; border-radius:8px; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:6px;">
+          <button type="button" class="btn-workspace-pdf" id="btnDownloadLessonPdf" style="background:#0284c7; color:#fff; border:none; padding:10px 18px; border-radius:10px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:8px;">
             📄 Download Lesson PDF
           </button>
         </div>
@@ -1345,17 +1625,30 @@
     document.getElementById('btnBackToCurriculum').onclick = () => closeLessonWorkspace();
     const pdfBtn = document.getElementById('btnDownloadLessonPdf');
     if (pdfBtn) {
-      pdfBtn.onclick = () => {
+      pdfBtn.onclick = async () => {
         const accessTier = getLessonAccessTier(lesson);
         if (accessTier === 'none') {
           if (window.LinguaAuthUI && typeof window.LinguaAuthUI.openSubscribeModal === 'function') {
             window.LinguaAuthUI.openSubscribeModal(lesson);
-          } else {
-            alert('Please unlock this lesson or subscribe to download the Lesson PDF.');
+          } else if (window.LinguaAuthUI && typeof window.LinguaAuthUI.showToast === 'function') {
+            window.LinguaAuthUI.showToast('Please unlock this lesson or subscribe to download the Lesson PDF.', 'error');
           }
-        } else {
-          const pdfUrl = backendAssetUrl(lesson.pdfUrl);
-          window.open(pdfUrl, '_blank');
+          return;
+        }
+        const origLabel = pdfBtn.textContent;
+        pdfBtn.disabled = true;
+        pdfBtn.textContent = 'Downloading PDF…';
+        try {
+          await downloadLessonPdfFile(lesson, (msg, kind) => {
+            if (kind === 'success' || kind === 'error') {
+              if (window.LinguaAuthUI && typeof window.LinguaAuthUI.showToast === 'function') {
+                window.LinguaAuthUI.showToast(msg, kind === 'error' ? 'error' : 'success');
+              }
+            }
+          });
+        } finally {
+          pdfBtn.disabled = false;
+          pdfBtn.textContent = origLabel;
         }
       };
     }

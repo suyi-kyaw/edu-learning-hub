@@ -1690,6 +1690,199 @@ async function syncSiteConfigToFirestore(cfg: SiteConfig): Promise<boolean> {
   }
 }
 
+const VALID_WORKBOOK_DOMAINS = new Set(['lessons', 'stories', 'reels']);
+
+function sanitizeFirestoreCellValue(val: unknown): string | number | boolean | null {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  if (typeof val === 'string') {
+    // Protect against giant inline base64 blobs exceeding Firestore's 1 MB document ceiling
+    if (/^data:/i.test(val) && val.length > 40000) {
+      return '';
+    }
+    return val;
+  }
+  return String(val);
+}
+
+function sanitizeWorkbookSheetsForFirestore(
+  rawSheets: Record<string, unknown>
+): { sheets: Record<string, Record<string, string | number | boolean | null>[]>; rowCount: number } {
+  const cleanSheets: Record<string, Record<string, string | number | boolean | null>[]> = {};
+  let rowCount = 0;
+  const keys = Object.keys(rawSheets || {}).slice(0, 16);
+  for (const sheetName of keys) {
+    const cleanSheetKey = String(sheetName || '').trim().slice(0, 64);
+    if (!cleanSheetKey) continue;
+    const rawRows = rawSheets[sheetName];
+    if (!Array.isArray(rawRows)) {
+      cleanSheets[cleanSheetKey] = [];
+      continue;
+    }
+    const cleanRows: Record<string, string | number | boolean | null>[] = [];
+    for (const row of rawRows) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+      const cleanRow: Record<string, string | number | boolean | null> = {};
+      for (const [col, cellVal] of Object.entries(row as Record<string, unknown>)) {
+        if (!col || col.startsWith('__')) continue;
+        cleanRow[col] = sanitizeFirestoreCellValue(cellVal);
+      }
+      cleanRows.push(cleanRow);
+      rowCount += 1;
+    }
+    cleanSheets[cleanSheetKey] = cleanRows;
+  }
+  return { sheets: cleanSheets, rowCount };
+}
+
+async function checkFirestoreRelayAvailable(
+  force = false
+): Promise<{ reachable: boolean; adminReady: boolean; email: string }> {
+  try {
+    const reachable = await probeFirestoreReachable(Boolean(force));
+    const fbUser = firebaseAuth.currentUser;
+    const email = String(fbUser?.email || '').trim().toLowerCase();
+    const adminReady = reachable ? await canWriteFirestoreAsAdmin().catch(() => false) : false;
+    return { reachable, adminReady, email };
+  } catch {
+    return { reachable: false, adminReady: false, email: '' };
+  }
+}
+
+async function fetchContentWorkbookFromFirestore(
+  domain: string,
+  options: { force?: boolean } = {}
+): Promise<{
+  domain: string;
+  sheets: Record<string, Record<string, unknown>[]>;
+  updatedAt: string;
+  clientUpdatedAt: string;
+  serverUpdatedAt: string;
+  rowCount: number;
+} | null> {
+  const cleanDomain = String(domain || '').trim().toLowerCase();
+  if (!VALID_WORKBOOK_DOMAINS.has(cleanDomain)) return null;
+  try {
+    const ref = doc(firestoreDb, 'contentWorkbooks', cleanDomain);
+    const reachable = await probeFirestoreReachable(Boolean(options.force));
+    let snap: any = null;
+    if (!reachable || firestoreOfflineDetected || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      snap = await getDocFromCache(ref).catch(() => null);
+    } else {
+      let timedOut = false;
+      try {
+        snap = await Promise.race([
+          getDocFromServer(ref),
+          new Promise<null>((resolve) =>
+            setTimeout(() => {
+              timedOut = true;
+              resolve(null);
+            }, 4500)
+          )
+        ]);
+        if (timedOut) {
+          snap = await getDocFromCache(ref).catch(() => null);
+        } else {
+          firestoreOfflineDetected = false;
+        }
+      } catch (serverErr) {
+        const sMsg = serverErr instanceof Error ? serverErr.message : String(serverErr || '');
+        if (/client is offline|unavailable|could not reach/i.test(sMsg)) {
+          await markFirestoreOffline();
+          snap = await getDocFromCache(ref).catch(() => null);
+        } else {
+          snap = await getDoc(ref).catch(() => null);
+        }
+      }
+    }
+    if (!snap || !snap.exists()) return null;
+    const raw = snap.data() as Record<string, unknown>;
+    if (!raw || !raw.sheets || typeof raw.sheets !== 'object') return null;
+    const clientUpdatedAt = String(raw.clientUpdatedAt || '').trim();
+    const serverUpdatedAt = firestoreTimestampToIso(raw.updatedAt);
+    const effectiveUpdatedAt = clientUpdatedAt || serverUpdatedAt;
+    return {
+      domain: cleanDomain,
+      sheets: raw.sheets as Record<string, Record<string, unknown>[]>,
+      updatedAt: effectiveUpdatedAt,
+      clientUpdatedAt,
+      serverUpdatedAt,
+      rowCount: Number(raw.rowCount || 0)
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg && !/offline|unavailable|permission|not-found|no document/i.test(msg)) {
+      console.warn(`Firestore contentWorkbooks/${cleanDomain} read skipped:`, msg);
+    }
+    return null;
+  }
+}
+
+async function saveContentWorkbookToFirestore(
+  domain: string,
+  rawSheets: Record<string, unknown>,
+  clientUpdatedAt?: string
+): Promise<{
+  ok: boolean;
+  updatedAt?: string;
+  rowCount?: number;
+  error?: string;
+  needsGoogleAuth?: boolean;
+}> {
+  const cleanDomain = String(domain || '').trim().toLowerCase();
+  if (!VALID_WORKBOOK_DOMAINS.has(cleanDomain)) {
+    return { ok: false, error: `Invalid content domain: ${cleanDomain}` };
+  }
+  const reachable = await probeFirestoreReachable(true);
+  if (!reachable || firestoreOfflineDetected) {
+    return { ok: false, error: 'Firebase Cloud is currently unreachable.' };
+  }
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser) {
+    return {
+      ok: false,
+      needsGoogleAuth: true,
+      error: 'Sign in with Google (syndkyaw@gmail.com) once to sync via Firebase Cloud without VPN.'
+    };
+  }
+  const allowed = await canWriteFirestoreAsAdmin();
+  if (!allowed) {
+    return {
+      ok: false,
+      needsGoogleAuth: true,
+      error: 'Google account syndkyaw@gmail.com verification is required to publish via Firebase Cloud.'
+    };
+  }
+
+  const { sheets, rowCount } = sanitizeWorkbookSheetsForFirestore(rawSheets);
+  if (Object.keys(sheets).length === 0) {
+    return { ok: false, error: 'Workbook contains no sheets to sync.' };
+  }
+  const stamp = String(clientUpdatedAt || new Date().toISOString()).trim().slice(0, 40);
+  const docPath = `contentWorkbooks/${cleanDomain}`;
+
+  try {
+    await setDoc(doc(firestoreDb, 'contentWorkbooks', cleanDomain), {
+      domain: cleanDomain,
+      sheets,
+      clientUpdatedAt: stamp,
+      rowCount: Math.min(50000, Math.max(0, Math.floor(rowCount))),
+      updatedBy: fbUser.uid,
+      updatedAt: serverTimestamp()
+    });
+    return { ok: true, updatedAt: stamp, rowCount };
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : 'Firebase Cloud write failed.';
+    try {
+      handleFirestoreError(err, OperationType.WRITE, docPath);
+    } catch {
+      // Structured error logged by handleFirestoreError; return clean status to caller
+    }
+    return { ok: false, error: rawMsg };
+  }
+}
+
 async function syncUserProfileToFirestore(
   profile: UserProfile,
   options: { force?: boolean; studentUid?: string } = {}
@@ -7882,6 +8075,9 @@ const LinguaAuth = {
   importSubscriptionRequestFromCode,
   pullFirestoreRequestsAndUsersForAdmin,
   isFirestoreAdminReady,
+  checkFirestoreRelayAvailable,
+  fetchContentWorkbookFromFirestore,
+  saveContentWorkbookToFirestore,
   refreshStudentAccessAndRequests,
   approveSubscriptionRequest,
   rejectSubscriptionRequest,

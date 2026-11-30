@@ -1,7 +1,13 @@
 {
-  "domain": "lessons",
-  "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-30T14:14:59.427Z",
+  "sheetNames": [
+    "Lessons",
+    "Vocabulary",
+    "Writing",
+    "Exercises",
+    "Games",
+    "Pronunciation"
+  ],
+  "updatedAt": "2026-11-30T14:35:00.000Z",
   "sheets": {
     "Lessons": [
       {
@@ -20,10 +26,11 @@
         "posterUrl": "assets/images/story-02.jpg",
         "fullAudio": "assets/audio/lesson-02-full.mp3",
         "keywords": "HSK 2, 北京烤鸭, Peking Duck, 请, 吃了",
-        "pdfUrl": "",
+        "pdfUrl": "assets/images/hsk-2-workbook-mx33vm2j-owj7.pdf",
         "accessType": "paid",
         "price": 75000,
-        "practicePrice": 55000
+        "practicePrice": 55000,
+        "pdf_url": "assets/images/hsk-2-workbook-mx33vm2j-owj7.pdf"
       }
     ],
     "Vocabulary": [

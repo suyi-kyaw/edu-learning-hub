@@ -494,6 +494,55 @@
         "updatedBy",
         "updatedAt"
       ]
+    },
+    "ContentWorkbook": {
+      "title": "Content Workbook Cloud Relay",
+      "description": "Structured curriculum workbook snapshot (lessons, games, writing exercises, stories, and short reels) stored as native maps and arrays for non-VPN cross-device sync.",
+      "type": "object",
+      "properties": {
+        "domain": {
+          "type": "string",
+          "enum": ["lessons", "stories", "reels"],
+          "description": "Content workbook domain identifier",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sheets": {
+          "type": "object",
+          "description": "Native map of sheet names (e.g. Lessons, Games, Writing, Exercises, Videos) to arrays of structured row objects"
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "description": "ISO timestamp of when the content workbook was last edited",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "rowCount": {
+          "type": "integer",
+          "description": "Total number of rows across all sheets in this workbook"
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Authenticated admin UID who published this workbook snapshot",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the cloud relay write"
+        }
+      },
+      "required": [
+        "domain",
+        "sheets",
+        "clientUpdatedAt",
+        "rowCount",
+        "updatedBy",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -516,6 +565,10 @@
     "/siteConfig/{configId}": {
       "schema": { "$ref": "#/entities/SiteConfig" },
       "description": "Publicly readable homepage content, site logo, Worker API URL, courses/pricing, contact us details, and featured showcase configuration."
+    },
+    "/contentWorkbooks/{domain}": {
+      "schema": { "$ref": "#/entities/ContentWorkbook" },
+      "description": "Publicly readable, admin-writable content workbook relay for lessons, games, writing exercises, stories, and reels."
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminUser" },
