@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-30T10:59:56.322Z",
+  "updatedAt": "2026-11-30T11:25:57.900Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -97,6 +97,25 @@
       "mustChangePassword": false,
       "createdAt": "2026-11-19T12:10:14.709Z",
       "updatedAt": "2026-11-27T10:06:52.254Z"
+    },
+    "usr_efc1f711789e32bc": {
+      "uid": "usr_efc1f711789e32bc",
+      "username": "phamking",
+      "email": "kingp.huper@gmail.com",
+      "phoneNumber": "+84876070290",
+      "dob": "1992-04-14",
+      "passwordHash": "sha256$47c4df30cdb0d981739639e0af84f529$77190b21e39e5851afbea8bd6acc24e8c7331b9b5c7cc9ebf88cb798d2822cbd",
+      "role": "student",
+      "membershipStatus": "free",
+      "membershipPlan": "none",
+      "membershipExpiresAt": "",
+      "subscribedLessonIds": [],
+      "subscribedCourses": [],
+      "practiceLessonIds": [],
+      "practiceCourses": [],
+      "mustChangePassword": false,
+      "createdAt": "2026-11-30T11:25:57.434Z",
+      "updatedAt": "2026-11-30T11:25:57.434Z"
     },
     "usr_mwyj1wbg_f04939d8": {
       "uid": "usr_mwyj1wbg_f04939d8",
