@@ -32,7 +32,7 @@
     siteConfig: null,
     storiesData: { Lessons: [], Story: [], Vocabulary: [], Exercises: [] },
     reelsData: { Videos: [] },
-    lessonsData: { Lessons: [], Vocabulary: [], Writing: [], Exercises: [], Games: [], Pronunciation: [] },
+    lessonsData: { Lessons: [], Vocabulary: [], Writing: [], Exercises: [], Games: [], Pronunciation: [], Bonus: [] },
     filters: {
       storySearch: '',
       reelSearch: '',
@@ -1720,7 +1720,8 @@
           Writing: Array.isArray(lessonsRes.sheets.Writing) ? lessonsRes.sheets.Writing : [],
           Exercises: Array.isArray(lessonsRes.sheets.Exercises) ? lessonsRes.sheets.Exercises : [],
           Games: Array.isArray(lessonsRes.sheets.Games) ? lessonsRes.sheets.Games : [],
-          Pronunciation: Array.isArray(lessonsRes.sheets.Pronunciation) ? lessonsRes.sheets.Pronunciation : []
+          Pronunciation: Array.isArray(lessonsRes.sheets.Pronunciation) ? lessonsRes.sheets.Pronunciation : [],
+          Bonus: Array.isArray(lessonsRes.sheets.Bonus) ? lessonsRes.sheets.Bonus : []
         };
         if (window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
           window.LinguaAuth.syncValidLessonIds(state.lessonsData.Lessons || [], {
@@ -7514,6 +7515,7 @@
     const exercises = state.lessonsData.Exercises || [];
     const writings = state.lessonsData.Writing || [];
     const pronunciations = state.lessonsData.Pronunciation || [];
+    const bonusItems = state.lessonsData.Bonus || [];
     const coursesList = getAdminCoursesList();
     const courseFilter = state.filters.lessonCourse || 'all';
     const q = state.filters.lessonSearch.toLowerCase();
@@ -7650,7 +7652,7 @@
         <div class="admin-panel-head">
           <div>
             <h2>Curriculum Lessons (${lessons.length})</h2>
-            <p>Assign lessons to courses, duplicate existing lessons with full child content, configure Free/Paid &amp; Practice-Only pricing (when exercises exist), media, Vocabulary/Writing, Pronunciation, and Exercises.</p>
+            <p>Assign lessons to courses, duplicate existing lessons with full child content, configure Free/Paid &amp; Practice-Only pricing (when exercises exist), media, Vocabulary/Writing, Pronunciation, Bonus materials, and Exercises.</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button type="button" class="admin-btn admin-btn-secondary" id="btnUploadLessonExercises">Upload Exercises (.xlsx)</button>
@@ -7688,6 +7690,7 @@
                 <th class="num">Reading</th>
                 <th class="num">Writing</th>
                 <th class="num">Speaking</th>
+                <th class="num">Bonus</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -7709,6 +7712,7 @@
                           : { accessType: 'free', price: 0, practicePrice: getDefaultPracticePriceAdmin(), hasExercises: exCount > 0 };
                         const writingCount = writings.filter((x) => isSameId(x.lessonId, l.id)).length;
                         const pronCount = pronunciations.filter((x) => isSameId(x.lessonId, l.id)).length;
+                        const bonusCount = bonusItems.filter((x) => isSameId(x.lessonId, l.id)).length;
                         const pracLine =
                           pricing.accessType === 'paid'
                             ? exCount > 0
@@ -7735,6 +7739,7 @@
                           <td class="num">${readingCount}</td>
                           <td class="num">${writingCount}</td>
                           <td class="num">${pronCount}</td>
+                          <td class="num">${bonusCount}</td>
                           <td>
                             <div style="display:flex; gap:6px; flex-wrap:wrap;">
                               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-edit-lesson="${escapeHTML(
@@ -7755,6 +7760,9 @@
                               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-speaking-lesson="${escapeHTML(
                                 l.id
                               )}">Speaking</button>
+                              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-bonus-lesson="${escapeHTML(
+                                l.id
+                              )}">Bonus${bonusCount > 0 ? ` (${bonusCount})` : ''}</button>
                               <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-del-lesson="${escapeHTML(
                                 l.id
                               )}">Delete</button>
@@ -7764,7 +7772,7 @@
                       `;
                       })
                       .join('')
-                  : `<tr><td colspan="9" style="text-align:center; color:#64748b; padding:24px;">No matching lessons found.</td></tr>`
+                  : `<tr><td colspan="10" style="text-align:center; color:#64748b; padding:24px;">No matching lessons found.</td></tr>`
               }
             </tbody>
           </table>
@@ -7948,13 +7956,17 @@
             const copiedPron = (state.lessonsData.Pronunciation || [])
               .filter((r) => isSameId(r.lessonId, src.id))
               .map((r) => ({ ...r, lessonId: newId }));
+            const copiedBonus = (state.lessonsData.Bonus || [])
+              .filter((r) => isSameId(r.lessonId, src.id))
+              .map((r) => ({ ...r, lessonId: newId }));
 
             const res = await getContentStore().saveLessonsSheets({
               Lessons: [...lessons, copiedLesson],
               Vocabulary: [...(state.lessonsData.Vocabulary || []), ...copiedVocab],
               Writing: [...(state.lessonsData.Writing || []), ...copiedWriting],
               Exercises: [...(state.lessonsData.Exercises || []), ...copiedExercises],
-              Pronunciation: [...(state.lessonsData.Pronunciation || []), ...copiedPron]
+              Pronunciation: [...(state.lessonsData.Pronunciation || []), ...copiedPron],
+              Bonus: [...(state.lessonsData.Bonus || []), ...copiedBonus]
             });
             state.lessonsData = { ...state.lessonsData, ...res.sheets };
             if (window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
@@ -8000,12 +8012,15 @@
     viewport.querySelectorAll('[data-speaking-lesson]').forEach((btn) => {
       btn.onclick = () => openPronunciationEditorModal(btn.getAttribute('data-speaking-lesson'));
     });
+    viewport.querySelectorAll('[data-bonus-lesson]').forEach((btn) => {
+      btn.onclick = () => openLessonBonusModal(btn.getAttribute('data-bonus-lesson'));
+    });
     viewport.querySelectorAll('[data-del-lesson]').forEach((btn) => {
       btn.onclick = () => {
         const id = btn.getAttribute('data-del-lesson');
         openConfirmDialog({
           title: `Delete lesson "${id}"?`,
-          message: 'This permanently deletes the lesson, its exercises, vocabulary, writing, and pronunciation entries from Excel, the database, and any user lesson passes.',
+          message: 'This permanently deletes the lesson, its exercises, vocabulary, writing, pronunciation, and bonus entries from Excel, the database, and any user lesson passes.',
           confirmLabel: 'Delete Lesson',
           onConfirm: async () => {
             const nextLessons = lessons.filter((x) => !isSameId(x.id, id));
@@ -8013,13 +8028,15 @@
             const nextWriting = (state.lessonsData.Writing || []).filter((x) => !isSameId(x.lessonId, id));
             const nextExercises = (state.lessonsData.Exercises || []).filter((x) => !isSameId(x.lessonId, id));
             const nextPron = (state.lessonsData.Pronunciation || []).filter((x) => !isSameId(x.lessonId, id));
+            const nextBonus = (state.lessonsData.Bonus || []).filter((x) => !isSameId(x.lessonId, id));
             try {
               const res = await getContentStore().saveLessonsSheets({
                 Lessons: nextLessons,
                 Vocabulary: nextVocab,
                 Writing: nextWriting,
                 Exercises: nextExercises,
-                Pronunciation: nextPron
+                Pronunciation: nextPron,
+                Bonus: nextBonus
               });
               state.lessonsData = { ...state.lessonsData, ...res.sheets };
               if (window.LinguaAuth && typeof window.LinguaAuth.removeLessonCatalogItems === 'function') {
@@ -9616,6 +9633,593 @@
     };
 
     renderPronModalContent();
+  }
+
+  // --- Lesson Bonus Content Editor Modal (Multiple Videos, Images, PDF/Docs/ZIP Files, and Notes) ---
+  const ADMIN_BONUS_ALLOWED_FILE_RE = /\.(pdf|docx?|txt|rtf|odt|zip)$/i;
+
+  function normalizeAdminBonusRow(row, lessonId, idx) {
+    const rawCat = String(row?.category || row?.type || 'note').trim().toLowerCase();
+    const category =
+      rawCat === 'video' || rawCat === 'videos'
+        ? 'video'
+        : rawCat === 'image' || rawCat === 'images'
+        ? 'image'
+        : rawCat === 'file' || rawCat === 'files' || rawCat === 'document'
+        ? 'file'
+        : 'note';
+    return {
+      lessonId: String(row?.lessonId || row?.lesson_id || lessonId || '').trim(),
+      order: Number(row?.order) || idx + 1,
+      category,
+      title: String(row?.title || '').trim(),
+      description: String(row?.description || '').trim(),
+      url: String(row?.url || '').trim(),
+      filename: String(row?.filename || '').trim(),
+      mimeType: String(row?.mimeType || '').trim(),
+      content: String(row?.content || '').trim()
+    };
+  }
+
+  function isValidAdminBonusFileExt(nameOrUrl) {
+    const clean = String(nameOrUrl || '').split('#')[0].split('?')[0].trim();
+    return Boolean(clean && ADMIN_BONUS_ALLOWED_FILE_RE.test(clean));
+  }
+
+  function openLessonBonusModal(lessonId) {
+    const lessons = state.lessonsData.Lessons || [];
+    let currentLessonId = lessonId || (lessons[0] ? lessons[0].id : 'hsk2-01');
+    let activeBonusTab = 'video'; // 'video' | 'image' | 'file' | 'note'
+    let uploadInProgress = false;
+
+    const renderBonusModalContent = () => {
+      const lesson = lessons.find((x) => isSameId(x.id, currentLessonId)) || { id: currentLessonId, title: currentLessonId };
+
+      let lessonBonus = (state.lessonsData.Bonus || [])
+        .filter((b) => isSameId(b.lessonId, currentLessonId))
+        .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0))
+        .map((b, idx) => normalizeAdminBonusRow(b, currentLessonId, idx));
+
+      const setUploadStatus = (msg, isError) => {
+        const el = document.getElementById('bmUploadStatus');
+        if (!el) return;
+        if (!msg) {
+          el.style.display = 'none';
+          el.textContent = '';
+          return;
+        }
+        el.style.display = 'block';
+        el.style.background = isError ? '#fef2f2' : '#eff6ff';
+        el.style.borderColor = isError ? '#fecaca' : '#bfdbfe';
+        el.style.color = isError ? '#b91c1c' : '#1d4ed8';
+        el.textContent = msg;
+      };
+
+      const renderBonusBody = () => {
+        const container = document.getElementById('bmBonusBodyContainer');
+        if (!container) return;
+
+        const counts = {
+          video: lessonBonus.filter((x) => x.category === 'video').length,
+          image: lessonBonus.filter((x) => x.category === 'image').length,
+          file: lessonBonus.filter((x) => x.category === 'file').length,
+          note: lessonBonus.filter((x) => x.category === 'note').length
+        };
+
+        const visibleItems = lessonBonus
+          .map((item, globalIdx) => ({ item, globalIdx }))
+          .filter(({ item }) => item.category === activeBonusTab);
+
+        const moveWithinCategory = (globalIdx, delta) => {
+          const indices = lessonBonus
+            .map((x, idx) => (x.category === activeBonusTab ? idx : -1))
+            .filter((idx) => idx >= 0);
+          const pos = indices.indexOf(globalIdx);
+          const targetPos = pos + delta;
+          if (pos < 0 || targetPos < 0 || targetPos >= indices.length) return;
+          const swapIdx = indices[targetPos];
+          const tmp = lessonBonus[globalIdx];
+          lessonBonus[globalIdx] = lessonBonus[swapIdx];
+          lessonBonus[swapIdx] = tmp;
+          renderBonusBody();
+        };
+
+        let controlsHtml = '';
+        if (activeBonusTab === 'video') {
+          controlsHtml = `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+              <div style="font-size:0.83rem; color:#475569;">
+                Students can watch Bonus Videos online only (downloads disabled). Upload one or multiple videos at once.
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <input type="file" id="bmUploadVideosInput" accept=".mp4,.webm,.mov,.m4v,video/*" multiple hidden />
+                <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="bmUploadVideosBtn">Upload Multiple Videos</button>
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="bmAddVideoUrlBtn">+ Add Video URL</button>
+              </div>
+            </div>
+          `;
+        } else if (activeBonusTab === 'image') {
+          controlsHtml = `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+              <div style="font-size:0.83rem; color:#475569;">
+                Students can view &amp; zoom Bonus Images only (downloads disabled). Images sync to Firebase Cloud + GitHub/Cloudflare.
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <input type="file" id="bmUploadImagesInput" accept=".jpg,.jpeg,.png,.webp,.gif,.svg,image/*" multiple hidden />
+                <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="bmUploadImagesBtn">Upload Multiple Images</button>
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="bmAddImageUrlBtn">+ Add Image URL</button>
+              </div>
+            </div>
+          `;
+        } else if (activeBonusTab === 'file') {
+          controlsHtml = `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+              <div style="font-size:0.83rem; color:#475569;">
+                <strong>Downloadable Files:</strong> Only <strong>PDF, Docs (.doc, .docx, .txt, .rtf, .odt), and ZIP</strong> files are permitted here.
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <input type="file" id="bmUploadFilesInput" accept=".pdf,.doc,.docx,.txt,.rtf,.odt,.zip" multiple hidden />
+                <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="bmUploadFilesBtn">Upload PDF / Docs / ZIP</button>
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="bmAddFileUrlBtn">+ Add File URL</button>
+              </div>
+            </div>
+          `;
+        } else {
+          controlsHtml = `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+              <div style="font-size:0.83rem; color:#475569;">
+                Add cultural notes, grammar explanations, or extra Chinese study text for this lesson.
+              </div>
+              <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="bmAddNoteBtn">+ Add Text Note</button>
+            </div>
+          `;
+        }
+
+        const itemsHtml = visibleItems.length
+          ? visibleItems
+              .map(({ item, globalIdx }, catIdx) => {
+                const headerActions = `
+                  <div style="display:flex; gap:6px; align-items:center;">
+                    <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-bm-move="${globalIdx}:-1" ${catIdx === 0 ? 'disabled' : ''} title="Move Up">↑</button>
+                    <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-bm-move="${globalIdx}:1" ${catIdx === visibleItems.length - 1 ? 'disabled' : ''} title="Move Down">↓</button>
+                    <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-bm-del="${globalIdx}">Remove</button>
+                  </div>
+                `;
+
+                if (item.category === 'video') {
+                  const previewUrl = item.url ? resolveAssetUrl(item.url) : '';
+                  return `
+                    <div style="border:1px solid #e2e8f0; border-radius:12px; padding:14px; background:#fff; margin-bottom:12px;">
+                      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
+                        <strong style="font-size:0.9rem;">Video #${catIdx + 1}</strong>
+                        ${headerActions}
+                      </div>
+                      <div style="display:grid; grid-template-columns: 200px 1fr; gap:14px; align-items:start;">
+                        <div style="background:#0f172a; border-radius:8px; overflow:hidden; aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; color:#94a3b8; font-size:0.78rem;">
+                          ${
+                            previewUrl
+                              ? `<video src="${escapeHTML(previewUrl)}" controls controlsList="nodownload" preload="metadata" style="width:100%; height:100%; object-fit:contain;"></video>`
+                              : '<span>No video yet</span>'
+                          }
+                        </div>
+                        <div style="display:flex; flex-direction:column; gap:8px;">
+                          <input type="text" class="admin-input" data-bm-field="${globalIdx}:title" value="${escapeHTML(item.title)}" placeholder="Video title (e.g. Cultural Context Clip)" />
+                          <input type="text" class="admin-input" data-bm-field="${globalIdx}:url" value="${escapeHTML(item.url)}" placeholder="Video URL (assets/video/... or https://...)" />
+                          <textarea class="admin-textarea" style="height:56px;" data-bm-field="${globalIdx}:description" placeholder="Optional caption or description">${escapeHTML(item.description)}</textarea>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                }
+
+                if (item.category === 'image') {
+                  const previewUrl = item.url ? resolveAssetUrl(item.url) : '';
+                  return `
+                    <div style="border:1px solid #e2e8f0; border-radius:12px; padding:14px; background:#fff; margin-bottom:12px;">
+                      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
+                        <strong style="font-size:0.9rem;">Image #${catIdx + 1}</strong>
+                        ${headerActions}
+                      </div>
+                      <div style="display:grid; grid-template-columns: 160px 1fr; gap:14px; align-items:start;">
+                        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; overflow:hidden; aspect-ratio:4/3; display:flex; align-items:center; justify-content:center; color:#94a3b8; font-size:0.78rem;">
+                          ${
+                            previewUrl
+                              ? `<img src="${escapeHTML(previewUrl)}" data-media-src="${escapeHTML(item.url)}" alt="${escapeHTML(item.title || 'Preview')}" style="width:100%; height:100%; object-fit:cover;" />`
+                              : '<span>No image yet</span>'
+                          }
+                        </div>
+                        <div style="display:flex; flex-direction:column; gap:8px;">
+                          <input type="text" class="admin-input" data-bm-field="${globalIdx}:title" value="${escapeHTML(item.title)}" placeholder="Image title (optional)" />
+                          <input type="text" class="admin-input" data-bm-field="${globalIdx}:url" value="${escapeHTML(item.url)}" placeholder="Image URL (assets/images/... or fb-media://...)" />
+                          <textarea class="admin-textarea" style="height:56px;" data-bm-field="${globalIdx}:description" placeholder="Optional caption or visual explanation">${escapeHTML(item.description)}</textarea>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                }
+
+                if (item.category === 'file') {
+                  return `
+                    <div style="border:1px solid #e2e8f0; border-radius:12px; padding:14px; background:#fff; margin-bottom:12px;">
+                      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
+                        <strong style="font-size:0.9rem;">Downloadable File #${catIdx + 1} ${item.filename ? `<span style="font-weight:500; color:#64748b;">(${escapeHTML(item.filename)})</span>` : ''}</strong>
+                        ${headerActions}
+                      </div>
+                      <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-bottom:8px;">
+                        <input type="text" class="admin-input" data-bm-field="${globalIdx}:title" value="${escapeHTML(item.title)}" placeholder="Display title (e.g. Vocabulary Worksheet PDF)" />
+                        <input type="text" class="admin-input" data-bm-field="${globalIdx}:filename" value="${escapeHTML(item.filename)}" placeholder="Filename (e.g. worksheet.pdf)" />
+                      </div>
+                      <div style="display:flex; flex-direction:column; gap:8px;">
+                        <input type="text" class="admin-input" data-bm-field="${globalIdx}:url" value="${escapeHTML(item.url)}" placeholder="File URL (.pdf, .doc, .docx, .txt, .rtf, .odt, .zip)" />
+                        <input type="text" class="admin-input" data-bm-field="${globalIdx}:description" value="${escapeHTML(item.description)}" placeholder="Optional short description of this download" />
+                      </div>
+                    </div>
+                  `;
+                }
+
+                return `
+                  <div style="border:1px solid #e2e8f0; border-radius:12px; padding:14px; background:#fff; margin-bottom:12px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
+                      <strong style="font-size:0.9rem;">Text Note #${catIdx + 1}</strong>
+                      ${headerActions}
+                    </div>
+                    <div style="display:flex; flex-direction:column; gap:8px;">
+                      <input type="text" class="admin-input" data-bm-field="${globalIdx}:title" value="${escapeHTML(item.title)}" placeholder="Note heading (e.g. Grammar Tip: 是……的)" />
+                      <input type="text" class="admin-input" data-bm-field="${globalIdx}:description" value="${escapeHTML(item.description)}" placeholder="Optional subtitle or summary" />
+                      <textarea class="admin-textarea" style="min-height:110px; font-size:0.94rem; line-height:1.6;" data-bm-field="${globalIdx}:content" placeholder="Enter Chinese text, pinyin, explanations, or extra notes…">${escapeHTML(item.content)}</textarea>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')
+          : `<div style="text-align:center; padding:32px 16px; border:1px dashed #cbd5e1; border-radius:12px; color:#64748b; background:#f8fafc;">
+              No items in this section yet. If all 4 sections are empty, the Bonus tab is automatically hidden on the lesson page.
+            </div>`;
+
+        container.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:10px;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <strong>Lesson:</strong>
+              <select id="bmLessonSwitcher" class="admin-select" style="max-width:290px;">
+                ${lessons
+                  .map(
+                    (l) =>
+                      `<option value="${escapeHTML(l.id)}" ${isSameId(l.id, currentLessonId) ? 'selected' : ''}>${escapeHTML(
+                        l.id
+                      )} — ${escapeHTML(l.title)}</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>
+            <div style="font-size:0.82rem; color:#64748b;">
+              Total items: <strong>${lessonBonus.length}</strong> ${lessonBonus.length === 0 ? '(Bonus tab hidden on lesson page)' : '(Bonus tab visible on lesson page)'}
+            </div>
+          </div>
+
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; border-bottom:1px solid #e2e8f0; padding-bottom:10px;">
+            <button type="button" class="admin-btn ${activeBonusTab === 'video' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-bm-tab="video">Videos (${counts.video})</button>
+            <button type="button" class="admin-btn ${activeBonusTab === 'image' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-bm-tab="image">Images (${counts.image})</button>
+            <button type="button" class="admin-btn ${activeBonusTab === 'file' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-bm-tab="file">Downloadable Files (${counts.file})</button>
+            <button type="button" class="admin-btn ${activeBonusTab === 'note' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-bm-tab="note">Text Notes (${counts.note})</button>
+          </div>
+
+          <div id="bmUploadStatus" style="display:none; padding:10px 12px; border:1px solid #bfdbfe; border-radius:10px; margin-bottom:12px; font-size:0.85rem; font-weight:600;"></div>
+
+          ${controlsHtml}
+
+          <div style="max-height:380px; overflow-y:auto; padding-right:4px;">
+            ${itemsHtml}
+          </div>
+        `;
+
+        if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+          window.LinguaBackend.hydrateMediaElements(container);
+        }
+
+        const switcher = document.getElementById('bmLessonSwitcher');
+        if (switcher) {
+          switcher.onchange = (e) => {
+            currentLessonId = e.target.value;
+            renderBonusModalContent();
+          };
+        }
+
+        container.querySelectorAll('[data-bm-tab]').forEach((btn) => {
+          btn.onclick = () => {
+            if (uploadInProgress) return;
+            activeBonusTab = btn.getAttribute('data-bm-tab') || 'video';
+            renderBonusBody();
+          };
+        });
+
+        container.querySelectorAll('[data-bm-field]').forEach((inp) => {
+          inp.oninput = () => {
+            const [idxStr, fieldKey] = inp.getAttribute('data-bm-field').split(':');
+            const idx = Number(idxStr);
+            if (lessonBonus[idx]) {
+              lessonBonus[idx][fieldKey] = inp.value;
+            }
+          };
+        });
+
+        container.querySelectorAll('[data-bm-move]').forEach((btn) => {
+          btn.onclick = () => {
+            const [idxStr, deltaStr] = btn.getAttribute('data-bm-move').split(':');
+            moveWithinCategory(Number(idxStr), Number(deltaStr));
+          };
+        });
+
+        container.querySelectorAll('[data-bm-del]').forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.getAttribute('data-bm-del'));
+            lessonBonus.splice(idx, 1);
+            renderBonusBody();
+          };
+        });
+
+        const handleBatchUpload = async (fileList, category, kindHint) => {
+          const files = Array.from(fileList || []);
+          if (!files.length || uploadInProgress) return;
+
+          if (category === 'file') {
+            const invalid = files.filter((f) => !isValidAdminBonusFileExt(f.name));
+            if (invalid.length > 0) {
+              const names = invalid.map((f) => f.name).join(', ');
+              toast(
+                `Blocked unsupported file(s): ${names}. Only PDF, Docs (.doc, .docx, .txt, .rtf, .odt), and ZIP files can be uploaded for download.`,
+                'error'
+              );
+              const validOnly = files.filter((f) => isValidAdminBonusFileExt(f.name));
+              if (!validOnly.length) return;
+              files.length = 0;
+              files.push(...validOnly);
+            }
+          }
+
+          uploadInProgress = true;
+          let successCount = 0;
+          let failedCount = 0;
+          try {
+            for (let i = 0; i < files.length; i++) {
+              const f = files[i];
+              setUploadStatus(`Uploading ${i + 1} of ${files.length}: ${f.name}…`, false);
+              try {
+                const uploaded = await uploadAdminMediaFile(f, kindHint, ({ percent, label }) => {
+                  const pct = Number.isFinite(percent) ? ` (${Math.round(percent)}%)` : '';
+                  setUploadStatus(`Uploading ${i + 1} of ${files.length}: ${label || f.name}${pct}`, false);
+                });
+                const cleanTitle = f.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
+                lessonBonus.push({
+                  lessonId: currentLessonId,
+                  order: lessonBonus.length + 1,
+                  category,
+                  title: cleanTitle || f.name,
+                  description: '',
+                  url: uploaded.url,
+                  filename: f.name,
+                  mimeType: f.type || '',
+                  content: ''
+                });
+                successCount += 1;
+              } catch (upErr) {
+                failedCount += 1;
+                toast(`Failed uploading "${f.name}": ${upErr instanceof Error ? upErr.message : String(upErr)}`, 'error');
+              }
+            }
+          } finally {
+            uploadInProgress = false;
+            renderBonusBody();
+            if (successCount > 0) {
+              setUploadStatus(
+                `Uploaded ${successCount} file${successCount === 1 ? '' : 's'}${failedCount ? ` (${failedCount} failed)` : ''}. Click "Save Bonus Content" to publish.`,
+                false
+              );
+            } else if (failedCount > 0) {
+              setUploadStatus(`Upload failed for ${failedCount} file${failedCount === 1 ? '' : 's'}.`, true);
+            }
+          }
+        };
+
+        const upVideosBtn = document.getElementById('bmUploadVideosBtn');
+        const upVideosInp = document.getElementById('bmUploadVideosInput');
+        if (upVideosBtn && upVideosInp) {
+          upVideosBtn.onclick = () => upVideosInp.click();
+          upVideosInp.onchange = () => {
+            const list = upVideosInp.files;
+            handleBatchUpload(list, 'video', 'video');
+            upVideosInp.value = '';
+          };
+        }
+        const addVidUrlBtn = document.getElementById('bmAddVideoUrlBtn');
+        if (addVidUrlBtn) {
+          addVidUrlBtn.onclick = () => {
+            lessonBonus.push({
+              lessonId: currentLessonId,
+              order: lessonBonus.length + 1,
+              category: 'video',
+              title: '',
+              description: '',
+              url: '',
+              filename: '',
+              mimeType: '',
+              content: ''
+            });
+            renderBonusBody();
+          };
+        }
+
+        const upImagesBtn = document.getElementById('bmUploadImagesBtn');
+        const upImagesInp = document.getElementById('bmUploadImagesInput');
+        if (upImagesBtn && upImagesInp) {
+          upImagesBtn.onclick = () => upImagesInp.click();
+          upImagesInp.onchange = () => {
+            const list = upImagesInp.files;
+            handleBatchUpload(list, 'image', 'image');
+            upImagesInp.value = '';
+          };
+        }
+        const addImgUrlBtn = document.getElementById('bmAddImageUrlBtn');
+        if (addImgUrlBtn) {
+          addImgUrlBtn.onclick = () => {
+            lessonBonus.push({
+              lessonId: currentLessonId,
+              order: lessonBonus.length + 1,
+              category: 'image',
+              title: '',
+              description: '',
+              url: '',
+              filename: '',
+              mimeType: '',
+              content: ''
+            });
+            renderBonusBody();
+          };
+        }
+
+        const upFilesBtn = document.getElementById('bmUploadFilesBtn');
+        const upFilesInp = document.getElementById('bmUploadFilesInput');
+        if (upFilesBtn && upFilesInp) {
+          upFilesBtn.onclick = () => upFilesInp.click();
+          upFilesInp.onchange = () => {
+            const list = upFilesInp.files;
+            handleBatchUpload(list, 'file', 'document');
+            upFilesInp.value = '';
+          };
+        }
+        const addFileUrlBtn = document.getElementById('bmAddFileUrlBtn');
+        if (addFileUrlBtn) {
+          addFileUrlBtn.onclick = () => {
+            lessonBonus.push({
+              lessonId: currentLessonId,
+              order: lessonBonus.length + 1,
+              category: 'file',
+              title: '',
+              description: '',
+              url: '',
+              filename: '',
+              mimeType: '',
+              content: ''
+            });
+            renderBonusBody();
+          };
+        }
+
+        const addNoteBtn = document.getElementById('bmAddNoteBtn');
+        if (addNoteBtn) {
+          addNoteBtn.onclick = () => {
+            lessonBonus.push({
+              lessonId: currentLessonId,
+              order: lessonBonus.length + 1,
+              category: 'note',
+              title: '',
+              description: '',
+              url: '',
+              filename: '',
+              mimeType: '',
+              content: ''
+            });
+            renderBonusBody();
+          };
+        }
+      };
+
+      openModal(`
+        <div class="admin-panel-head" style="margin-bottom:14px;">
+          <div>
+            <h2>Bonus Content: ${escapeHTML(lesson.title || currentLessonId)}</h2>
+            <p>Upload multiple view-only videos &amp; images, downloadable PDF/Docs/ZIP files, or text notes for <code>${escapeHTML(
+              currentLessonId
+            )}</code>. Empty sections and empty Bonus tabs are automatically hidden on the lesson page.</p>
+          </div>
+          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="bmCloseBtn">✕</button>
+        </div>
+
+        <div id="bmBonusBodyContainer"></div>
+
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px; border-top:1px solid #e2e8f0; padding-top:14px;">
+          <button type="button" class="admin-btn admin-btn-secondary" id="bmCancelBtn">Cancel</button>
+          <button type="button" class="admin-btn admin-btn-primary" id="bmSaveBtn">Save Bonus Content</button>
+        </div>
+      `);
+
+      renderBonusBody();
+      setModalDirtySnapshot(() => JSON.stringify(lessonBonus || []));
+
+      document.getElementById('bmCloseBtn').onclick = requestCloseModal;
+      document.getElementById('bmCancelBtn').onclick = requestCloseModal;
+
+      document.getElementById('bmSaveBtn').onclick = async () => {
+        if (uploadInProgress) {
+          toast('Please wait for the current upload batch to finish.', 'info');
+          return;
+        }
+        const saveBtn = document.getElementById('bmSaveBtn');
+
+        // Validate downloadable files strictly against PDF / Docs / ZIP allowlist
+        const invalidFiles = lessonBonus.filter(
+          (item) =>
+            item.category === 'file' &&
+            String(item.url || '').trim() &&
+            !isValidAdminBonusFileExt(item.filename) &&
+            !isValidAdminBonusFileExt(item.url)
+        );
+        if (invalidFiles.length > 0) {
+          toast(
+            'Downloadable Files only allow PDF, Docs (.doc, .docx, .txt, .rtf, .odt), and ZIP files. Videos and images cannot be downloadable.',
+            'error'
+          );
+          activeBonusTab = 'file';
+          renderBonusBody();
+          return;
+        }
+
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving…';
+
+        try {
+          const cleaned = lessonBonus
+            .filter((b) => {
+              if (b.category === 'note') {
+                return Boolean(String(b.content || '').trim() || String(b.title || '').trim() || String(b.description || '').trim());
+              }
+              return Boolean(String(b.url || '').trim());
+            })
+            .map((b, i) => ({
+              lessonId: currentLessonId,
+              order: i + 1,
+              category: b.category,
+              title: String(b.title || '').trim(),
+              description: String(b.description || '').trim(),
+              url: b.category === 'note' ? '' : String(b.url || '').trim(),
+              filename: b.category === 'note' ? '' : String(b.filename || '').trim(),
+              mimeType: b.category === 'note' ? '' : String(b.mimeType || '').trim(),
+              content: b.category === 'note' ? String(b.content || '').trim() : ''
+            }));
+
+          const otherBonus = (state.lessonsData.Bonus || []).filter((b) => !isSameId(b.lessonId, currentLessonId));
+          const nextBonus = [...otherBonus, ...cleaned];
+
+          setSyncStatus('Saving Bonus content…');
+          const res = await getContentStore().saveLessonsSheets({
+            Bonus: nextBonus
+          });
+          state.lessonsData = { ...state.lessonsData, ...res.sheets };
+          closeModal();
+          applySyncFeedback(
+            res,
+            `Saved ${cleaned.length} Bonus item(s) for "${lesson.title}" to Firebase Cloud, Excel & DB.`,
+            `Saved ${cleaned.length} Bonus item(s) for "${lesson.title}" locally.`
+          );
+          renderActiveTab();
+        } catch (err) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Save Bonus Content';
+          toast(err instanceof Error ? err.message : 'Failed to save Bonus content.', 'error');
+        }
+      };
+    };
+
+    renderBonusModalContent();
   }
 
   // --- Tab 5: Wordwall Games ---
@@ -12247,7 +12851,8 @@
           Writing: Array.isArray(detail.sheets.Writing) ? detail.sheets.Writing : [],
           Exercises: Array.isArray(detail.sheets.Exercises) ? detail.sheets.Exercises : [],
           Games: Array.isArray(detail.sheets.Games) ? detail.sheets.Games : [],
-          Pronunciation: Array.isArray(detail.sheets.Pronunciation) ? detail.sheets.Pronunciation : []
+          Pronunciation: Array.isArray(detail.sheets.Pronunciation) ? detail.sheets.Pronunciation : [],
+          Bonus: Array.isArray(detail.sheets.Bonus) ? detail.sheets.Bonus : []
         };
       }
       updateNavCounts();

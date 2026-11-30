@@ -475,6 +475,41 @@ function normalizePronunciationRow(p: any, idx = 0) {
   };
 }
 
+function normalizeBonusRow(b: any, idx = 0) {
+  if (!b || typeof b !== 'object') return b;
+  const lessonId = firstNonEmptyStr(b.lessonId, b.lesson_id, b.LessonId, b['Lesson ID']);
+  const order = Number(b.order || b.sort_order || b.order_num || b.Order) || idx + 1;
+  const rawCat = firstNonEmptyStr(b.category, b.Category, b.type, b.Type).toLowerCase();
+  const category =
+    rawCat === 'video' || rawCat === 'videos'
+      ? 'video'
+      : rawCat === 'image' || rawCat === 'images' || rawCat === 'photo'
+      ? 'image'
+      : rawCat === 'file' || rawCat === 'files' || rawCat === 'document' || rawCat === 'doc' || rawCat === 'pdf'
+      ? 'file'
+      : 'note';
+  const title = firstNonEmptyStr(b.title, b.Title);
+  const description = firstNonEmptyStr(b.description, b.Description, b.caption);
+  const rawUrl = firstNonEmptyStr(b.url, b.URL, b.fileUrl, b.file_url, b.mediaUrl, b.media_url);
+  const url = rawUrl ? canonicalizeD1MediaPath(rawUrl, lessonId) : '';
+  const filename = firstNonEmptyStr(b.filename, b.fileName, b.file_name);
+  const mimeType = firstNonEmptyStr(b.mimeType, b.mime_type);
+  const content = firstNonEmptyStr(b.content, b.Content, b.text, b.note);
+  return {
+    ...b,
+    lessonId,
+    lesson_id: lessonId,
+    order,
+    category,
+    title,
+    description,
+    url,
+    filename,
+    mimeType,
+    content
+  };
+}
+
 function normalizeGameRow(g: any, idx = 0) {
   if (!g || typeof g !== 'object') return g;
   const id = firstNonEmptyStr(g.id, g.gameId, g.game_id) || `game-${idx + 1}`;
@@ -522,6 +557,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT)`,
   `CREATE TABLE IF NOT EXISTS games (id TEXT PRIMARY KEY, "order" INTEGER, title TEXT, category TEXT, badge TEXT, description TEXT, embed_code TEXT, embed_url TEXT, width INTEGER, height INTEGER, active TEXT)`,
   `CREATE TABLE IF NOT EXISTS pronunciation (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, chinese TEXT, pinyin TEXT, meaning TEXT, focus TEXT)`,
+  `CREATE TABLE IF NOT EXISTS lesson_bonus (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, category TEXT, title TEXT, description TEXT, url TEXT, filename TEXT, mimeType TEXT, content TEXT)`,
   `CREATE TABLE IF NOT EXISTS stories_lessons (id TEXT PRIMARY KEY, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, video TEXT, poster TEXT)`,
   `CREATE TABLE IF NOT EXISTS story_scenes (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, chinese TEXT, pinyin TEXT, english TEXT, image TEXT, audio TEXT)`,
   `CREATE TABLE IF NOT EXISTS stories_vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT)`,
@@ -626,6 +662,17 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     pinyin: "TEXT DEFAULT ''",
     meaning: "TEXT DEFAULT ''",
     focus: "TEXT DEFAULT ''"
+  },
+  lesson_bonus: {
+    lessonId: "TEXT DEFAULT ''",
+    order: 'INTEGER DEFAULT 1',
+    category: "TEXT DEFAULT 'note'",
+    title: "TEXT DEFAULT ''",
+    description: "TEXT DEFAULT ''",
+    url: "TEXT DEFAULT ''",
+    filename: "TEXT DEFAULT ''",
+    mimeType: "TEXT DEFAULT ''",
+    content: "TEXT DEFAULT ''"
   },
   stories_lessons: {
     id: 'TEXT',
@@ -1849,7 +1896,15 @@ function inferMimeFromFilename(filename: string, fallbackType: string): string {
   if (lower.endsWith('.png')) return 'image/png';
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
   if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
   if (lower.endsWith('.svg')) return 'image/svg+xml';
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.doc')) return 'application/msword';
+  if (lower.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (lower.endsWith('.txt')) return 'text/plain; charset=utf-8';
+  if (lower.endsWith('.rtf')) return 'application/rtf';
+  if (lower.endsWith('.odt')) return 'application/vnd.oasis.opendocument.text';
+  if (lower.endsWith('.zip')) return 'application/zip';
   return 'application/octet-stream';
 }
 
@@ -1868,6 +1923,8 @@ function sanitizeUploadFileMeta(rawNameInput: string, fallbackMime: string) {
       ? 'videos'
       : ext === '.mp3' || ext === '.wav' || ext === '.ogg' || ext === '.m4a'
       ? 'audio'
+      : ext === '.pdf' || ext === '.doc' || ext === '.docx' || ext === '.txt' || ext === '.rtf' || ext === '.odt' || ext === '.zip'
+      ? 'documents'
       : 'images';
   const mimeType = inferMimeFromFilename(safeFilename, fallbackMime);
   const rand = Math.random().toString(36).slice(2, 6);
@@ -1913,7 +1970,7 @@ function validateGitHubRepoPath(repoPath: string): string {
   if (!clean || clean.includes('..') || /[\x00-\x1f\x7f]/.test(clean)) {
     throw new Error('Invalid repository file path.');
   }
-  if (!/^(assets\/(images|video|audio|uploads\/(images|videos|audio))|data)\/[a-zA-Z0-9._\-\/]+$/.test(clean)) {
+  if (!/^(assets\/(images|video|audio|documents|uploads\/(images|videos|audio|documents))|data)\/[a-zA-Z0-9._\-\/]+$/.test(clean)) {
     throw new Error(`Repository path "${clean}" is outside allowed assets/ or data/ directories.`);
   }
   return clean;
@@ -1929,7 +1986,14 @@ function encodeGitHubRepoPath(repoPath: string): string {
 function buildGitHubMediaRepoPath(mediaType: string, mediaId: string, safeFilename: string): string {
   const dotIdx = safeFilename.lastIndexOf('.');
   const ext = dotIdx >= 0 ? safeFilename.slice(dotIdx).toLowerCase().replace(/[^a-z0-9.]/g, '') : '';
-  const folder = mediaType === 'videos' ? 'video' : mediaType === 'audio' ? 'audio' : 'images';
+  const folder =
+    mediaType === 'videos'
+      ? 'video'
+      : mediaType === 'audio'
+      ? 'audio'
+      : mediaType === 'documents'
+      ? 'documents'
+      : 'images';
   const cleanId = String(mediaId || 'media').replace(/[^a-zA-Z0-9._\-]/g, '-').slice(0, 80) || 'media';
   return validateGitHubRepoPath(`assets/${folder}/${cleanId}${ext}`);
 }
@@ -3046,13 +3110,14 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
   if (!db || !sheets) return;
   await ensureD1Tables(db);
 
-  const [lessonsCols, exercisesCols, writingCols, vocabCols, gamesCols, pronCols] = await Promise.all([
+  const [lessonsCols, exercisesCols, writingCols, vocabCols, gamesCols, pronCols, bonusCols] = await Promise.all([
     getD1TableColsMeta(db, 'lessons'),
     getD1TableColsMeta(db, 'exercises'),
     getD1TableColsMeta(db, 'writing_characters'),
     getD1TableColsMeta(db, 'vocabulary'),
     getD1TableColsMeta(db, 'games'),
-    getD1TableColsMeta(db, 'pronunciation')
+    getD1TableColsMeta(db, 'pronunciation'),
+    getD1TableColsMeta(db, 'lesson_bonus')
   ]);
 
   const stmts: D1PreparedStatement[] = [];
@@ -3312,6 +3377,35 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
           pinyin: bindStr(p.pinyin),
           meaning: bindStr(p.meaning),
           focus: bindStr(p.focus)
+        })
+      );
+    }
+  }
+
+  if (Array.isArray(sheets.Bonus)) {
+    const normalizedBonusList = normalizePerLessonOrders(
+      sheets.Bonus
+        .filter((b) => b && typeof b === 'object')
+        .map((b, i) => normalizeBonusRow(b, i))
+    );
+    stmts.push(db.prepare(`DELETE FROM lesson_bonus`));
+    for (let i = 0; i < normalizedBonusList.length; i++) {
+      const b = normalizedBonusList[i];
+      const lessonId = bindStr(b.lessonId, 'hsk2-01');
+      const ord = bindNum(b.order, i + 1);
+      stmts.push(
+        buildSchemaAwareStatement(db, 'lesson_bonus', bonusCols, {
+          lessonId,
+          lesson_id: lessonId,
+          order: ord,
+          sort_order: ord,
+          category: bindStr(b.category, 'note'),
+          title: bindStr(b.title),
+          description: bindStr(b.description),
+          url: bindStr(b.url),
+          filename: bindStr(b.filename),
+          mimeType: bindStr(b.mimeType),
+          content: bindStr(b.content)
         })
       );
     }
@@ -3669,8 +3763,14 @@ async function getLessonDetail(env: Env, id: string, origin: string): Promise<Re
     cleanId
   )).map(normalizePronunciationRow);
 
+  let bonus = (await allStrict<Record<string, unknown>>(
+    env.DB,
+    `SELECT * FROM lesson_bonus WHERE lessonId = ? ORDER BY "order" ASC`,
+    cleanId
+  )).map(normalizeBonusRow);
+
   // If lesson not found OR child collections are empty in D1, load static JSON fallback/enrichment
-  if (!lessonRaw || !exercises.length || !writingCharacters.length || !pronunciation.length) {
+  if (!lessonRaw || !exercises.length || !writingCharacters.length || !pronunciation.length || !bonus.length) {
     try {
       const assetRes = await env.ASSETS.fetch(new Request(new URL('/data/lessons.json', origin)));
       if (assetRes.ok) {
@@ -3681,6 +3781,7 @@ async function getLessonDetail(env: Env, id: string, origin: string): Promise<Re
             Writing?: Record<string, unknown>[];
             Vocabulary?: Record<string, unknown>[];
             Pronunciation?: Record<string, unknown>[];
+            Bonus?: Record<string, unknown>[];
           };
         }>();
 
@@ -3708,6 +3809,9 @@ async function getLessonDetail(env: Env, id: string, origin: string): Promise<Re
           if (!pronunciation.length && data.sheets.Pronunciation) {
             pronunciation = data.sheets.Pronunciation.filter((p) => matchId(String(p.lessonId || p.lesson_id || ''))).map(normalizePronunciationRow);
           }
+          if (!bonus.length && data.sheets.Bonus) {
+            bonus = data.sheets.Bonus.filter((b) => matchId(String(b.lessonId || b.lesson_id || ''))).map(normalizeBonusRow);
+          }
         }
       }
     } catch (_) {}
@@ -3724,7 +3828,8 @@ async function getLessonDetail(env: Env, id: string, origin: string): Promise<Re
     exercises,
     story_segments: [],
     writing_characters: writingCharacters,
-    pronunciation
+    pronunciation,
+    bonus
   });
 }
 
@@ -3736,13 +3841,14 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
   await withD1Retry(() => ensureD1Tables(env.DB), 2);
 
   if (domain === 'lessons') {
-    let [rawLessons, rawExercises, rawWriting, rawVocab, rawGames, rawPron] = await Promise.all([
+    let [rawLessons, rawExercises, rawWriting, rawVocab, rawGames, rawPron, rawBonus] = await Promise.all([
       allStrict<Record<string, unknown>>(env.DB, `SELECT * FROM lessons ORDER BY rowid ASC`),
       allStrict<Record<string, unknown>>(env.DB, `SELECT * FROM exercises ORDER BY "order" ASC`),
       allStrict<Record<string, unknown>>(env.DB, `SELECT * FROM writing_characters ORDER BY "order" ASC`),
       allStrict<Record<string, unknown>>(env.DB, `SELECT * FROM vocabulary ORDER BY "order" ASC`),
       allStrict<Record<string, unknown>>(env.DB, `SELECT * FROM games ORDER BY "order" ASC`),
-      allStrict<Record<string, unknown>>(env.DB, `SELECT * FROM pronunciation ORDER BY "order" ASC`)
+      allStrict<Record<string, unknown>>(env.DB, `SELECT * FROM pronunciation ORDER BY "order" ASC`),
+      allStrict<Record<string, unknown>>(env.DB, `SELECT * FROM lesson_bonus ORDER BY "order" ASC`)
     ]);
 
     const LESSONS_INIT_KEY = 'migration_lessons_initialized_v1';
@@ -3751,7 +3857,7 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
       getDomainUpdatedAtD1(env.DB, 'lessons')
     ]);
 
-    const d1RowCount = rawLessons.length + rawExercises.length + rawWriting.length + rawVocab.length + rawGames.length + rawPron.length;
+    const d1RowCount = rawLessons.length + rawExercises.length + rawWriting.length + rawVocab.length + rawGames.length + rawPron.length + rawBonus.length;
     let syncedFromStatic = false;
 
     // Only bootstrap from static /data/lessons.json on a brand-new empty D1 database.
@@ -3772,7 +3878,8 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
         (staticSheets.Writing?.length || 0) +
         (staticSheets.Vocabulary?.length || 0) +
         (staticSheets.Games?.length || 0) +
-        (staticSheets.Pronunciation?.length || 0);
+        (staticSheets.Pronunciation?.length || 0) +
+        (staticSheets.Bonus?.length || 0);
 
       if (staticRowCount > 0) {
         if (staticSheets.Lessons?.length) rawLessons = staticSheets.Lessons;
@@ -3781,6 +3888,7 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
         if (staticSheets.Vocabulary?.length) rawVocab = staticSheets.Vocabulary;
         if (staticSheets.Games?.length) rawGames = staticSheets.Games;
         if (staticSheets.Pronunciation?.length) rawPron = staticSheets.Pronunciation;
+        if (staticSheets.Bonus?.length) rawBonus = staticSheets.Bonus;
 
         try {
           await syncLessonsSheetsToD1(env.DB, {
@@ -3789,7 +3897,8 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
             Writing: rawWriting,
             Vocabulary: rawVocab,
             Games: rawGames,
-            Pronunciation: rawPron
+            Pronunciation: rawPron,
+            Bonus: rawBonus
           });
           await setD1Meta(env.DB, LESSONS_INIT_KEY, 'applied');
           syncedFromStatic = true;
@@ -3807,6 +3916,7 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
     const Vocabulary = normalizePerLessonOrders(rawVocab.map(normalizeVocabularyRow));
     const Games = rawGames.map(normalizeGameRow);
     const Pronunciation = normalizePerLessonOrders(rawPron.map(normalizePronunciationRow));
+    const Bonus = normalizePerLessonOrders(rawBonus.map(normalizeBonusRow));
 
     return json({
       success: true,
@@ -3822,9 +3932,10 @@ async function getDatabaseBundle(env: Env, url: URL): Promise<Response> {
         writing: Writing.length,
         vocabulary: Vocabulary.length,
         games: Games.length,
-        pronunciation: Pronunciation.length
+        pronunciation: Pronunciation.length,
+        bonus: Bonus.length
       },
-      sheets: { Lessons, Exercises, Writing, Vocabulary, Games, Pronunciation }
+      sheets: { Lessons, Exercises, Writing, Vocabulary, Games, Pronunciation, Bonus }
     });
   }
 
@@ -4006,6 +4117,12 @@ const DOMAIN_WORKBOOK_SPECS: Record<
         table: 'pronunciation',
         orderBy: 'ORDER BY lessonId ASC, "order" ASC',
         headers: ['lessonId', 'order', 'chinese', 'pinyin', 'meaning', 'focus']
+      },
+      {
+        name: 'Bonus',
+        table: 'lesson_bonus',
+        orderBy: 'ORDER BY lessonId ASC, "order" ASC',
+        headers: ['lessonId', 'order', 'category', 'title', 'description', 'url', 'filename', 'mimeType', 'content']
       }
     ]
   },
@@ -4097,6 +4214,8 @@ async function buildDomainWorkbookXlsxWorker(
       preparedRows = normalizePerLessonOrders(rawRows.map((row, idx) => normalizeVocabularyRow(row, idx)));
     } else if (sheetSpec.name === 'Pronunciation') {
       preparedRows = normalizePerLessonOrders(rawRows.map((row, idx) => normalizePronunciationRow(row, idx)));
+    } else if (sheetSpec.name === 'Bonus') {
+      preparedRows = normalizePerLessonOrders(rawRows.map((row, idx) => normalizeBonusRow(row, idx)));
     } else if (sheetSpec.name === 'Games') {
       preparedRows = rawRows.map((row, idx) => normalizeGameRow(row, idx));
     } else if (sheetSpec.name === 'Story') {
@@ -4306,7 +4425,8 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
           writing: sheets.Writing?.length || 0,
           vocabulary: sheets.Vocabulary?.length || 0,
           games: sheets.Games?.length || 0,
-          pronunciation: sheets.Pronunciation?.length || 0
+          pronunciation: sheets.Pronunciation?.length || 0,
+          bonus: sheets.Bonus?.length || 0
         },
         lessonCatalog,
         sheets
@@ -5683,6 +5803,7 @@ const MEDIA_URL_TABLE_COLUMNS: ReadonlyArray<{
     | 'vocabulary'
     | 'writing_characters'
     | 'exercises'
+    | 'lesson_bonus'
     | 'stories_lessons'
     | 'story_scenes'
     | 'stories_vocabulary'
@@ -5699,6 +5820,7 @@ const MEDIA_URL_TABLE_COLUMNS: ReadonlyArray<{
     domain: 'lessons',
     columns: ['imageUrl', 'videoUrl', 'audioUrl', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage']
   },
+  { table: 'lesson_bonus', domain: 'lessons', columns: ['url'] },
   { table: 'stories_lessons', domain: 'stories', columns: ['video', 'poster'] },
   { table: 'story_scenes', domain: 'stories', columns: ['image', 'audio'] },
   { table: 'stories_vocabulary', domain: 'stories', columns: ['audio'] },
@@ -6549,7 +6671,7 @@ async function inspectAllConnectionDomains(
     : { updatedAt: '', sheets: {}, rowCounts: {} };
   const ghLessonsJson = parseJsonSafe(ghLessonsJsonRes);
   const ghLessonsXlsx = want('lessons')
-    ? extractXlsxMetaAndSheetsWorker(ghLessonsXlsxRes.bytes, ['Lessons', 'Vocabulary', 'Writing', 'Exercises', 'Games', 'Pronunciation'], metaOnly)
+    ? extractXlsxMetaAndSheetsWorker(ghLessonsXlsxRes.bytes, ['Lessons', 'Vocabulary', 'Writing', 'Exercises', 'Games', 'Pronunciation', 'Bonus'], metaOnly)
     : { updatedAt: '', sheets: {}, rowCounts: {} };
   const ghSiteCfg = parseJsonSafe(ghSiteCfgRes);
   const ghUsersJson = parseJsonSafe(ghUsersJsonRes);
@@ -8620,7 +8742,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
               writing: sheets.Writing?.length || 0,
               vocabulary: sheets.Vocabulary?.length || 0,
               games: sheets.Games?.length || 0,
-              pronunciation: sheets.Pronunciation?.length || 0
+              pronunciation: sheets.Pronunciation?.length || 0,
+              bonus: sheets.Bonus?.length || 0
             },
             lessonCatalog,
             sheets

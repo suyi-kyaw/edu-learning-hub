@@ -74,6 +74,10 @@ const DOMAIN_SPECS = {
       {
         name: 'Pronunciation',
         headers: ['lessonId', 'order', 'chinese', 'pinyin', 'meaning', 'focus']
+      },
+      {
+        name: 'Bonus',
+        headers: ['lessonId', 'order', 'category', 'title', 'description', 'url', 'filename', 'mimeType', 'content']
       }
     ]
   }

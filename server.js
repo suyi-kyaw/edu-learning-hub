@@ -1248,6 +1248,7 @@ const DEFAULT_SHEET_HEADERS = {
   ],
   Games: ['id', 'order', 'title', 'category', 'badge', 'description', 'embed_code', 'embed_url', 'width', 'height', 'active'],
   Pronunciation: ['lessonId', 'order', 'chinese', 'pinyin', 'meaning', 'focus'],
+  Bonus: ['lessonId', 'order', 'category', 'title', 'description', 'url', 'filename', 'mimeType', 'content'],
   Videos: [
     'id', 'type', 'holiday_id', 'title', 'video_path', 'thumbnail_path',
     'duration_sec', 'status', 'text_cn', 'text_pinyin', 'text_en', 'text_my'
@@ -1631,6 +1632,7 @@ app.get(['/api/database/status', '/api/status'], (req, res) => {
       'vocabulary',
       'writing_characters',
       'pronunciation',
+      'lesson_bonus',
       'stories_lessons',
       'story_scenes',
       'stories_vocabulary',
@@ -1659,6 +1661,9 @@ app.get(['/api/database/bundle', '/api/bundle'], (req, res) => {
       if (!Array.isArray(sheets.Pronunciation)) {
         sheets.Pronunciation = [];
       }
+      if (!Array.isArray(sheets.Bonus)) {
+        sheets.Bonus = [];
+      }
       return res.json({
         success: true,
         source: 'cloudflare-d1',
@@ -1671,7 +1676,8 @@ app.get(['/api/database/bundle', '/api/bundle'], (req, res) => {
           writing: sheets.Writing?.length || 0,
           vocabulary: sheets.Vocabulary?.length || 0,
           games: sheets.Games?.length || 0,
-          pronunciation: sheets.Pronunciation?.length || 0
+          pronunciation: sheets.Pronunciation?.length || 0,
+          bonus: sheets.Bonus?.length || 0
         },
         sheets
       });
@@ -1751,7 +1757,7 @@ app.post('/api/database/sync', requireAdminToken, jsonParser, (req, res) => {
     }
 
     if (domain === 'lessons') {
-      const allowed = ['Lessons', 'Exercises', 'Writing', 'Vocabulary', 'Games', 'Pronunciation'];
+      const allowed = ['Lessons', 'Exercises', 'Writing', 'Vocabulary', 'Games', 'Pronunciation', 'Bonus'];
       const updates = {};
       for (const sName of allowed) {
         if (Array.isArray(sheets[sName])) {
@@ -1779,7 +1785,8 @@ app.post('/api/database/sync', requireAdminToken, jsonParser, (req, res) => {
           writing: updates.Writing?.length || 0,
           vocabulary: updates.Vocabulary?.length || 0,
           games: updates.Games?.length || 0,
-          pronunciation: updates.Pronunciation?.length || 0
+          pronunciation: updates.Pronunciation?.length || 0,
+          bonus: updates.Bonus?.length || 0
         },
         sheets: result.sheets
       });
@@ -1884,7 +1891,7 @@ app.post('/api/database/force-sync', requireAdminToken, jsonParser, (req, res) =
     }
     if (domain === 'lessons') {
       const excelPath = path.join(__dirname, 'data', 'lessons.xlsx');
-      const allowed = ['Lessons', 'Exercises', 'Writing', 'Vocabulary', 'Games', 'Pronunciation'];
+      const allowed = ['Lessons', 'Exercises', 'Writing', 'Vocabulary', 'Games', 'Pronunciation', 'Bonus'];
       if (sheets && typeof sheets === 'object') {
         const updates = {};
         for (const sName of allowed) {
@@ -1937,6 +1944,7 @@ app.get('/api/lessons/:id', (req, res) => {
     const writing_characters = (Array.isArray(sheets.Writing) ? sheets.Writing : []).filter((w) => isSameId(w.lessonId, reqId));
     const vocabulary = (Array.isArray(sheets.Vocabulary) ? sheets.Vocabulary : []).filter((v) => isSameId(v.lessonId, reqId));
     const pronunciation = (Array.isArray(sheets.Pronunciation) ? sheets.Pronunciation : []).filter((p) => isSameId(p.lessonId, reqId));
+    const bonus = (Array.isArray(sheets.Bonus) ? sheets.Bonus : []).filter((b) => isSameId(b.lessonId, reqId));
 
     res.json({
       ok: true,
@@ -1945,7 +1953,8 @@ app.get('/api/lessons/:id', (req, res) => {
       exercises,
       story_segments: [],
       writing_characters,
-      pronunciation
+      pronunciation,
+      bonus
     });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
@@ -3015,7 +3024,7 @@ app.put('/api/admin/courses/:courseName', requireAdminToken, jsonParser, (req, r
         updatedLessonsResult = writeUpdatedWorkbook(
           excelPath,
           { Lessons: nextLessonsRows },
-          ['Lessons', 'Exercises', 'Writing', 'Vocabulary', 'Games', 'Pronunciation']
+          ['Lessons', 'Exercises', 'Writing', 'Vocabulary', 'Games', 'Pronunciation', 'Bonus']
         );
         syncLessonsJson();
       }
@@ -3153,7 +3162,10 @@ const ALLOWED_MEDIA = {
   '.pdf': 'documents',
   '.doc': 'documents',
   '.docx': 'documents',
-  '.txt': 'documents'
+  '.txt': 'documents',
+  '.rtf': 'documents',
+  '.odt': 'documents',
+  '.zip': 'documents'
 };
 
 const mediaStorage = multer.diskStorage({
@@ -3302,7 +3314,14 @@ app.post('/api/admin/upload-media/complete', requireAdminToken, jsonParser, (req
       fs.rmSync(session.stageDir, { recursive: true, force: true });
       expressChunkSessions.delete(mediaId);
       const relativeUrl = `assets/uploads/${session.mediaType}/${session.filename}`;
-      const ghFolder = session.mediaType === 'videos' ? 'video' : session.mediaType === 'audio' ? 'audio' : 'images';
+      const ghFolder =
+        session.mediaType === 'videos'
+          ? 'video'
+          : session.mediaType === 'audio'
+          ? 'audio'
+          : session.mediaType === 'documents'
+          ? 'documents'
+          : 'images';
       const githubPath = `assets/${ghFolder}/${session.filename}`;
       let ghRes = { ok: false, skipped: true };
       if (process.env.GITHUB_TOKEN && session.size <= NODE_MAX_GITHUB_UPLOAD_BYTES) {
@@ -3404,7 +3423,7 @@ app.get('/api/media-by-path/*', (req, res) => {
     }
     // Check assets/uploads/* mirror by filename
     const fname = path.basename(rawRel);
-    for (const sub of ['images', 'videos', 'audio']) {
+    for (const sub of ['images', 'videos', 'audio', 'documents']) {
       const uploadCandidate = path.resolve(assetsRoot, 'uploads', sub, fname);
       if (uploadCandidate.startsWith(assetsRoot + path.sep) && fs.existsSync(uploadCandidate) && fs.statSync(uploadCandidate).isFile()) {
         return res.sendFile(uploadCandidate);
@@ -3541,7 +3560,7 @@ app.put('/api/admin/workbook/:domain', requireAdminToken, jsonParser, (req, res)
 
     if (domain === 'lessons') {
       const updates = {};
-      const allowed = ['Lessons', 'Exercises', 'Writing', 'Vocabulary', 'Games', 'Pronunciation'];
+      const allowed = ['Lessons', 'Exercises', 'Writing', 'Vocabulary', 'Games', 'Pronunciation', 'Bonus'];
       for (const sName of allowed) {
         if (Array.isArray(rawSheets[sName])) {
           updates[sName] = rawSheets[sName];
@@ -3597,10 +3616,10 @@ app.put('/api/admin/workbook/:domain', requireAdminToken, jsonParser, (req, res)
   }
 });
 
-// Save Lessons + Vocabulary + Writing + Exercises + Pronunciation (preserving Games)
+// Save Lessons + Vocabulary + Writing + Exercises + Pronunciation + Bonus (preserving Games)
 app.put('/api/admin/content/lessons', requireAdminToken, jsonParser, (req, res) => {
   try {
-    const { lessons, vocabulary, writing, exercises, pronunciation } = req.body || {};
+    const { lessons, vocabulary, writing, exercises, pronunciation, bonus } = req.body || {};
     if (!Array.isArray(lessons)) {
       return res.status(400).json({ success: false, error: 'Invalid lessons payload.' });
     }
@@ -3609,6 +3628,7 @@ app.put('/api/admin/content/lessons', requireAdminToken, jsonParser, (req, res) 
     if (Array.isArray(writing)) updates.Writing = writing;
     if (Array.isArray(exercises)) updates.Exercises = exercises;
     if (Array.isArray(pronunciation)) updates.Pronunciation = pronunciation;
+    if (Array.isArray(bonus)) updates.Bonus = bonus;
 
     const excelPath = path.join(__dirname, 'data', 'lessons.xlsx');
     const result = writeUpdatedWorkbook(excelPath, updates, [
@@ -3617,7 +3637,8 @@ app.put('/api/admin/content/lessons', requireAdminToken, jsonParser, (req, res) 
       'Writing',
       'Vocabulary',
       'Games',
-      'Pronunciation'
+      'Pronunciation',
+      'Bonus'
     ]);
     syncLessonsJson();
     const lessonCatalog = syncCatalogFromLessonsRows(lessons, req.authUser.uid, updates.Exercises);
@@ -3694,7 +3715,8 @@ app.put('/api/admin/content/games', requireAdminToken, jsonParser, (req, res) =>
       'Writing',
       'Vocabulary',
       'Games',
-      'Pronunciation'
+      'Pronunciation',
+      'Bonus'
     ]);
     syncLessonsJson();
     res.json({ success: true, syncedToServer: true, ...result });
@@ -3825,7 +3847,7 @@ app.post(
       const orderedHints =
         target === 'stories'
           ? ['Lessons', 'Story', 'Vocabulary', 'Exercises']
-          : ['Lessons', 'Exercises', 'Writing', 'Vocabulary', 'Games', 'Pronunciation'];
+          : ['Lessons', 'Exercises', 'Writing', 'Vocabulary', 'Games', 'Pronunciation', 'Bonus'];
 
       writeUpdatedWorkbook(excelPath, { Exercises: nextExercises }, orderedHints);
       if (target === 'stories') {

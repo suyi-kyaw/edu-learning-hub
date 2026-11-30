@@ -17,10 +17,11 @@
   let allWriting = [];
   let allVocabulary = [];
   let allPronunciation = [];
+  let allBonus = [];
 
   let activeCourseName = 'HSK 2'; // 'HSK 2' or custom courses added in Admin
   let activeLesson = null;
-  let activeWorkspaceTab = 'video'; // 'video', 'listening', 'reading', 'writing', 'speaking'
+  let activeWorkspaceTab = 'video'; // 'video', 'listening', 'reading', 'writing', 'speaking', 'bonus'
   let activeWritingCharIndex = 0;
   let activeWritingMode = 'stroke'; // 'stroke' | 'pinyin-write' | 'component-match'
   let exerciseAnswersState = { listening: {}, reading: {} }; // { listening: { qNum: bool }, reading: { qNum: bool } }
@@ -360,6 +361,112 @@
     };
   }
 
+  const BONUS_DOWNLOADABLE_EXT_RE = /\.(pdf|docx?|txt|rtf|odt|zip)$/i;
+
+  function normalizeBonusRow(b, idx) {
+    if (!b || typeof b !== 'object') return b;
+    const lessonId = String(b.lessonId || b.lesson_id || b.LessonId || b['Lesson ID'] || '').trim();
+    const order = Number(b.order || b.Order || b.sort_order || b.order_num) || idx + 1;
+    const rawCat = String(b.category || b.Category || b.type || b.Type || 'note').trim().toLowerCase();
+    const category =
+      rawCat === 'video' || rawCat === 'videos'
+        ? 'video'
+        : rawCat === 'image' || rawCat === 'images' || rawCat === 'photo'
+        ? 'image'
+        : rawCat === 'file' || rawCat === 'files' || rawCat === 'document' || rawCat === 'doc' || rawCat === 'pdf'
+        ? 'file'
+        : 'note';
+    const title = String(b.title || b.Title || '').trim();
+    const description = String(b.description || b.Description || b.caption || '').trim();
+    const url = String(b.url || b.URL || b.fileUrl || b.file_url || b.mediaUrl || b.media_url || '').trim();
+    const filename = String(b.filename || b.fileName || b.file_name || '').trim();
+    const mimeType = String(b.mimeType || b.mime_type || '').trim();
+    const content = String(b.content || b.Content || b.text || b.note || '').trim();
+    return {
+      ...b,
+      lessonId,
+      lesson_id: lessonId,
+      order,
+      category,
+      title,
+      description,
+      url,
+      filename,
+      mimeType,
+      content
+    };
+  }
+
+  function isAllowedBonusDownloadFile(item) {
+    if (!item || item.category !== 'file') return false;
+    const fname = String(item.filename || '').trim();
+    const cleanUrl = String(item.url || '').split('#')[0].split('?')[0].trim();
+    const mime = String(item.mimeType || '').toLowerCase();
+    if (fname && BONUS_DOWNLOADABLE_EXT_RE.test(fname)) return true;
+    if (cleanUrl && BONUS_DOWNLOADABLE_EXT_RE.test(cleanUrl)) return true;
+    if (
+      mime.includes('pdf') ||
+      mime.includes('msword') ||
+      mime.includes('wordprocessingml') ||
+      mime.includes('opendocument.text') ||
+      mime.includes('rtf') ||
+      mime === 'text/plain' ||
+      mime.includes('zip')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function getBonusFileExtensionLabel(item) {
+    const src = String(item?.filename || item?.url || '').split('#')[0].split('?')[0];
+    const m = src.match(/\.([a-z0-9]{2,5})$/i);
+    if (m && m[1]) return m[1].toUpperCase();
+    const mime = String(item?.mimeType || '').toLowerCase();
+    if (mime.includes('pdf')) return 'PDF';
+    if (mime.includes('zip')) return 'ZIP';
+    if (mime.includes('wordprocessingml')) return 'DOCX';
+    if (mime.includes('msword')) return 'DOC';
+    if (mime.includes('rtf')) return 'RTF';
+    if (mime.includes('opendocument')) return 'ODT';
+    if (mime.includes('text/plain')) return 'TXT';
+    return 'DOC';
+  }
+
+  function getLessonBonusItems(lesson) {
+    if (!lesson || !lesson.id) {
+      return { all: [], videos: [], images: [], files: [], notes: [] };
+    }
+    const matched = (allBonus || [])
+      .filter((b) => b && isSameLessonId(b.lessonId, lesson.id))
+      .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+
+    const videos = [];
+    const images = [];
+    const files = [];
+    const notes = [];
+
+    matched.forEach((item) => {
+      if (item.category === 'video' && item.url) {
+        videos.push(item);
+      } else if (item.category === 'image' && item.url) {
+        images.push(item);
+      } else if (item.category === 'file' && item.url && isAllowedBonusDownloadFile(item)) {
+        files.push(item);
+      } else if (item.category === 'note' && (item.content || item.title || item.description)) {
+        notes.push(item);
+      }
+    });
+
+    return {
+      all: [...videos, ...images, ...files, ...notes],
+      videos,
+      images,
+      files,
+      notes
+    };
+  }
+
   function getLessonCourse(lesson) {
     if (!lesson || typeof lesson !== 'object') return 'HSK 2';
     if (window.LinguaAuth && typeof window.LinguaAuth.getLessonCourseName === 'function') {
@@ -636,6 +743,7 @@
           allWriting = Array.isArray(storeRes.sheets.Writing) ? storeRes.sheets.Writing : [];
           allVocabulary = Array.isArray(storeRes.sheets.Vocabulary) ? storeRes.sheets.Vocabulary : [];
           allPronunciation = Array.isArray(storeRes.sheets.Pronunciation) ? storeRes.sheets.Pronunciation : [];
+          allBonus = Array.isArray(storeRes.sheets.Bonus) ? storeRes.sheets.Bonus : [];
           loaded = true;
           loadedFromStoreOrRepo = true;
           if (storeRes.source !== 'local-draft') {
@@ -671,6 +779,9 @@
           allPronunciation = lessonsWorkbook.SheetNames.includes('Pronunciation')
             ? XLSX.utils.sheet_to_json(lessonsWorkbook.Sheets['Pronunciation'], { defval: '' })
             : [];
+          allBonus = lessonsWorkbook.SheetNames.includes('Bonus')
+            ? XLSX.utils.sheet_to_json(lessonsWorkbook.Sheets['Bonus'], { defval: '' })
+            : [];
           loaded = true;
           loadedFromStoreOrRepo = true;
         }
@@ -691,6 +802,7 @@
             allWriting = Array.isArray(data.sheets.Writing) ? data.sheets.Writing : [];
             allVocabulary = Array.isArray(data.sheets.Vocabulary) ? data.sheets.Vocabulary : [];
             allPronunciation = Array.isArray(data.sheets.Pronunciation) ? data.sheets.Pronunciation : [];
+            allBonus = Array.isArray(data.sheets.Bonus) ? data.sheets.Bonus : [];
             loaded = true;
             loadedFromStoreOrRepo = true;
           }
@@ -707,6 +819,7 @@
       allWriting = [];
       allVocabulary = [];
       allPronunciation = [];
+      allBonus = [];
     }
 
     // Normalize all rows to support camelCase, snake_case, and clean IDs
@@ -715,6 +828,7 @@
     allWriting = (allWriting || []).map(normalizeWritingRow);
     allVocabulary = (allVocabulary || []).map(normalizeVocabularyRow);
     allPronunciation = (allPronunciation || []).map(normalizePronunciationRow);
+    allBonus = (allBonus || []).map(normalizeBonusRow);
 
     // Apply any saved local pricing overrides onto in-memory lessons
     applyLocalPricingOverrides(allLessons);
@@ -1456,7 +1570,47 @@
     return allowVideo;
   }
 
-  // --- Open Lesson Workspace (4 Core Sections; 3 Practice Sections for Practice-Only Tier) ---
+  function applyWorkspaceBonusTabVisibility(lesson) {
+    const bonusGroup = getLessonBonusItems(lesson);
+    const hasBonus = bonusGroup.all.length > 0;
+    const bonusTabBtn = document.getElementById('workspaceTabBonus') || document.querySelector('.workspace-tab-btn[data-tab="bonus"]');
+    const bonusPanel = document.getElementById('panel-bonus');
+    if (bonusTabBtn) {
+      bonusTabBtn.hidden = !hasBonus;
+      bonusTabBtn.disabled = !hasBonus;
+      bonusTabBtn.style.display = hasBonus ? '' : 'none';
+      if (!hasBonus) {
+        bonusTabBtn.classList.remove('active');
+        bonusTabBtn.setAttribute('aria-selected', 'false');
+      }
+    }
+    if (bonusPanel) {
+      if (!hasBonus) {
+        pauseBonusVideos();
+        closeBonusImageLightbox();
+        bonusPanel.innerHTML = '';
+        bonusPanel.classList.remove('active');
+        bonusPanel.hidden = true;
+        bonusPanel.style.display = 'none';
+      } else {
+        bonusPanel.hidden = false;
+        bonusPanel.style.display = '';
+      }
+    }
+    return hasBonus;
+  }
+
+  function pauseBonusVideos() {
+    const bonusPanel = document.getElementById('panel-bonus');
+    if (!bonusPanel) return;
+    bonusPanel.querySelectorAll('video').forEach((v) => {
+      if (v && typeof v.pause === 'function') {
+        try { v.pause(); } catch (_) {}
+      }
+    });
+  }
+
+  // --- Open Lesson Workspace (Core Sections + Auto-Hidden Bonus Section) ---
   function openLessonWorkspace(lessonId, updateUrl = true) {
     const lesson = allLessons.find(l => isSameLessonId(l.id, lessonId)) || allLessons[0];
     if (!lesson) return;
@@ -1486,6 +1640,7 @@
     activeLesson = lesson;
     activeCourseName = getLessonCourse(lesson);
     const allowVideo = applyWorkspaceVideoTabVisibility(lesson);
+    const hasBonus = applyWorkspaceBonusTabVisibility(lesson);
     const initialTab = allowVideo ? 'video' : 'listening';
     activeWorkspaceTab = initialTab;
     activeWritingCharIndex = 0;
@@ -1521,6 +1676,9 @@
       renderReadingSection(lesson);
       renderWritingSection(lesson);
       renderPronunciationSection(lesson);
+      if (hasBonus) {
+        renderBonusSection(lesson);
+      }
       switchWorkspaceTab(initialTab);
     } else {
       window.location.href = `lessons.html?lesson=${encodeURIComponent(lesson.id)}`;
@@ -1540,6 +1698,8 @@
     const curriculumSection = document.getElementById('curriculumListSection');
 
     stopPronunciationRecording();
+    pauseBonusVideos();
+    closeBonusImageLightbox();
 
     if (workspace) {
       workspace.classList.remove('active');
@@ -1611,7 +1771,7 @@
         isPracticeOnly
           ? `<div class="practice-only-workspace-banner" role="status">
                <div>
-                 <strong>Practice-Only Plan (${escapeHTML(lessonPracFmt)} Kyat):</strong> You have access to <strong>Listening, Reading, Writing &amp; Speaking</strong>. Video lessons are excluded on this plan.
+                 <strong>Practice-Only Plan (${escapeHTML(lessonPracFmt)} Kyat):</strong> You have access to <strong>${getLessonBonusItems(lesson).all.length > 0 ? 'Listening, Reading, Writing, Speaking &amp; Bonus' : 'Listening, Reading, Writing &amp; Speaking'}</strong>. Main video lessons are excluded on this plan.
                </div>
                <button type="button" class="btn-upgrade-video" id="btnUpgradeFromWorkspaceBanner">Unlock Full Video</button>
              </div>`
@@ -1722,6 +1882,9 @@
     if (tabName === 'video' && activeLesson && getLessonAccessTier(activeLesson) !== 'full') {
       tabName = 'listening';
     }
+    if (tabName === 'bonus' && activeLesson && getLessonBonusItems(activeLesson).all.length === 0) {
+      tabName = 'speaking';
+    }
     activeWorkspaceTab = tabName;
 
     // Pause video player if user leaves the Video tab
@@ -1730,6 +1893,12 @@
       if (vid && typeof vid.pause === 'function') {
         try { vid.pause(); } catch (_) {}
       }
+    }
+
+    // Pause bonus videos and close image lightbox if user leaves the Bonus tab
+    if (tabName !== 'bonus') {
+      pauseBonusVideos();
+      closeBonusImageLightbox();
     }
 
     // Stop active speech recognition recording if user leaves speaking tab
@@ -1751,7 +1920,9 @@
     });
 
     document.querySelectorAll('.workspace-panel').forEach(p => {
-      const shouldShow = p.id === `panel-${tabName}` && !(p.id === 'panel-video' && activeLesson && getLessonAccessTier(activeLesson) !== 'full');
+      const blockedVideo = p.id === 'panel-video' && activeLesson && getLessonAccessTier(activeLesson) !== 'full';
+      const blockedBonus = p.id === 'panel-bonus' && activeLesson && getLessonBonusItems(activeLesson).all.length === 0;
+      const shouldShow = p.id === `panel-${tabName}` && !blockedVideo && !blockedBonus;
       p.classList.toggle('active', shouldShow);
     });
 
@@ -1765,7 +1936,12 @@
       renderPronunciationSection(activeLesson);
     }
 
-    // Scroll to the workspace tabs bar (Video, Listening, Reading, Writing, Speaking sub-menu) right below top navbar
+    // If bonus tab is opened, render Bonus workspace synchronously before scrolling
+    if (tabName === 'bonus' && activeLesson) {
+      renderBonusSection(activeLesson);
+    }
+
+    // Scroll to the workspace tabs bar (Video, Listening, Reading, Writing, Speaking, Bonus sub-menu) right below top navbar
     scrollToWorkspaceTabsBar();
     if (typeof window.requestAnimationFrame === 'function') {
       window.requestAnimationFrame(() => {
@@ -5966,6 +6142,7 @@
     currentPronunciationIndex = 0;
 
     const sentences = activePronunciationSentences;
+    const hasBonus = getLessonBonusItems(lesson).all.length > 0;
     if (!sentences.length) {
       panel.innerHTML = `
         <div class="pronunciation-workspace">
@@ -5973,21 +6150,28 @@
             <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">🎤</div>
             <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Speaking Exercises Yet</h3>
             <p style="margin:0 auto; max-width:460px; color:#64748b; font-size:0.95rem; line-height:1.6;">
-              There are currently no speaking practice sentences added for this lesson. You can mark this lesson complete below.
+              There are currently no speaking practice sentences added for this lesson.${hasBonus ? ' You can explore Bonus materials or mark this lesson complete below.' : ' You can mark this lesson complete below.'}
             </p>
           </div>
 
           <div class="workspace-complete-bar" style="margin-top:24px;">
             <div>
-              <strong>Finished this lesson?</strong>
-              <span>Mark complete and leave a lesson review for our team.</span>
+              <strong>${hasBonus ? 'Ready for Bonus materials?' : 'Finished this lesson?'}</strong>
+              <span>${hasBonus ? 'Continue to the Bonus tab or mark this lesson complete.' : 'Mark complete and leave a lesson review for our team.'}</span>
             </div>
-            <button type="button" class="btn btn-primary" id="btnPronFinishLessonReview">
-              ✓ Finish Lesson &amp; Leave Review
-            </button>
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+              ${hasBonus ? `<button type="button" class="btn btn-secondary" id="btnPronGoToBonusEmpty">Continue to Bonus →</button>` : ''}
+              <button type="button" class="btn btn-primary" id="btnPronFinishLessonReview">
+                ✓ Finish Lesson &amp; Leave Review
+              </button>
+            </div>
           </div>
         </div>
       `;
+      const goBonusEmpty = document.getElementById('btnPronGoToBonusEmpty');
+      if (goBonusEmpty) {
+        goBonusEmpty.onclick = () => switchWorkspaceTab('bonus');
+      }
       const finishLessonBtnEmpty = document.getElementById('btnPronFinishLessonReview');
       if (finishLessonBtnEmpty) {
         finishLessonBtnEmpty.onclick = () => {
@@ -6092,12 +6276,15 @@
 
         <div class="workspace-complete-bar">
           <div>
-            <strong>Finished this lesson?</strong>
-            <span>Mark complete and leave a lesson review for our team.</span>
+            <strong>${hasBonus ? 'Explore Bonus materials or finish up' : 'Finished this lesson?'}</strong>
+            <span>${hasBonus ? 'Check extra videos, images, downloadable docs, and notes in Bonus.' : 'Mark complete and leave a lesson review for our team.'}</span>
           </div>
-          <button type="button" class="btn btn-primary" id="btnPronFinishLessonReview">
-            ✓ Finish Lesson &amp; Leave Review
-          </button>
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            ${hasBonus ? `<button type="button" class="btn btn-secondary" id="btnPronGoToBonus">Continue to Bonus →</button>` : ''}
+            <button type="button" class="btn btn-primary" id="btnPronFinishLessonReview">
+              ✓ Finish Lesson &amp; Leave Review
+            </button>
+          </div>
         </div>
       </div>
     `;
@@ -6157,12 +6344,436 @@
       };
     }
 
+    const goBonusBtn = document.getElementById('btnPronGoToBonus');
+    if (goBonusBtn) {
+      goBonusBtn.onclick = () => switchWorkspaceTab('bonus');
+    }
+
     // Hook Finish Lesson & Review CTA
     const finishLessonBtn = document.getElementById('btnPronFinishLessonReview');
     if (finishLessonBtn) {
       finishLessonBtn.onclick = () => {
         completeCurriculumLesson(lesson, { score: 100 });
       };
+    }
+  }
+
+  // --- SECTION 6: BONUS WORKSPACE (GROUPED VIEW-ONLY VIDEOS & IMAGES + PDF/DOCS/ZIP DOWNLOADS + NOTES) ---
+  let bonusLightboxImages = [];
+  let bonusLightboxIndex = 0;
+  let bonusLightboxKeyBound = false;
+
+  function closeBonusImageLightbox() {
+    const backdrop = document.getElementById('bonusImageLightbox');
+    if (!backdrop) return;
+    backdrop.classList.remove('is-open');
+    backdrop.setAttribute('aria-hidden', 'true');
+  }
+
+  function renderBonusImageLightboxSlide() {
+    const backdrop = document.getElementById('bonusImageLightbox');
+    const dialog = document.getElementById('bonusImageLightboxDialog');
+    if (!backdrop || !dialog || !bonusLightboxImages.length) return;
+
+    const total = bonusLightboxImages.length;
+    const idx = ((bonusLightboxIndex % total) + total) % total;
+    bonusLightboxIndex = idx;
+    const item = bonusLightboxImages[idx];
+    const resolvedSrc = backendAssetUrl(item.url);
+
+    dialog.innerHTML = `
+      <div class="bonus-lightbox-top">
+        <div>
+          <h3 class="bonus-lightbox-title">${escapeHTML(item.title || `Image ${idx + 1}`)}</h3>
+          <div class="bonus-lightbox-counter">${idx + 1} / ${total} · View only</div>
+        </div>
+        <button type="button" class="bonus-lightbox-close" id="btnCloseBonusLightbox" aria-label="Close image viewer">✕</button>
+      </div>
+      <div class="bonus-lightbox-stage" id="bonusLightboxStage">
+        ${total > 1 ? `<button type="button" class="bonus-lightbox-nav prev" id="btnBonusLightboxPrev" aria-label="Previous image">‹</button>` : ''}
+        <img
+          src="${escapeHTML(resolvedSrc)}"
+          data-media-src="${escapeHTML(item.url)}"
+          alt="${escapeHTML(item.title || 'Bonus lesson image')}"
+          class="bonus-lightbox-img"
+          draggable="false"
+        />
+        ${total > 1 ? `<button type="button" class="bonus-lightbox-nav next" id="btnBonusLightboxNext" aria-label="Next image">›</button>` : ''}
+      </div>
+      ${item.description ? `<div class="bonus-lightbox-caption">${wrapChineseInKaiti(escapeHTML(item.description))}</div>` : ''}
+    `;
+
+    const imgEl = dialog.querySelector('img');
+    if (imgEl && window.LinguaBackend && typeof window.LinguaBackend.attachMediaFallback === 'function') {
+      window.LinguaBackend.attachMediaFallback(imgEl, item.url, 'image');
+    }
+    if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+      window.LinguaBackend.hydrateMediaElements(dialog);
+    }
+
+    const stage = document.getElementById('bonusLightboxStage');
+    if (stage) {
+      stage.oncontextmenu = (ev) => {
+        ev.preventDefault();
+        return false;
+      };
+    }
+
+    const closeBtn = document.getElementById('btnCloseBonusLightbox');
+    if (closeBtn) closeBtn.onclick = () => closeBonusImageLightbox();
+
+    const prevBtn = document.getElementById('btnBonusLightboxPrev');
+    if (prevBtn) {
+      prevBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        bonusLightboxIndex -= 1;
+        renderBonusImageLightboxSlide();
+      };
+    }
+
+    const nextBtn = document.getElementById('btnBonusLightboxNext');
+    if (nextBtn) {
+      nextBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        bonusLightboxIndex += 1;
+        renderBonusImageLightboxSlide();
+      };
+    }
+  }
+
+  function openBonusImageLightbox(images, startIndex) {
+    const backdrop = document.getElementById('bonusImageLightbox');
+    if (!backdrop || !Array.isArray(images) || !images.length) return;
+    bonusLightboxImages = images;
+    bonusLightboxIndex = Number(startIndex) || 0;
+    backdrop.classList.add('is-open');
+    backdrop.setAttribute('aria-hidden', 'false');
+    renderBonusImageLightboxSlide();
+
+    backdrop.onclick = (ev) => {
+      if (ev.target === backdrop) closeBonusImageLightbox();
+    };
+
+    if (!bonusLightboxKeyBound) {
+      bonusLightboxKeyBound = true;
+      document.addEventListener('keydown', (ev) => {
+        const lb = document.getElementById('bonusImageLightbox');
+        if (!lb || !lb.classList.contains('is-open')) return;
+        if (ev.key === 'Escape') {
+          closeBonusImageLightbox();
+        } else if (ev.key === 'ArrowLeft' && bonusLightboxImages.length > 1) {
+          bonusLightboxIndex -= 1;
+          renderBonusImageLightboxSlide();
+        } else if (ev.key === 'ArrowRight' && bonusLightboxImages.length > 1) {
+          bonusLightboxIndex += 1;
+          renderBonusImageLightboxSlide();
+        }
+      });
+    }
+  }
+
+  async function downloadBonusDocumentFile(item, btnEl) {
+    if (!item || !item.url || !isAllowedBonusDownloadFile(item)) {
+      if (window.LinguaAuthUI && typeof window.LinguaAuthUI.showToast === 'function') {
+        window.LinguaAuthUI.showToast('Only PDF, Docs, and ZIP files can be downloaded.', 'error');
+      }
+      return false;
+    }
+
+    const rawUrl = String(item.url || '').trim();
+    const cleanFileName = (() => {
+      const explicit = String(item.filename || '').trim();
+      if (explicit && BONUS_DOWNLOADABLE_EXT_RE.test(explicit)) return explicit;
+      const fromUrl = decodeURIComponent(rawUrl.split('#')[0].split('?')[0].split('/').pop() || '');
+      if (fromUrl && BONUS_DOWNLOADABLE_EXT_RE.test(fromUrl)) return fromUrl;
+      const ext = getBonusFileExtensionLabel(item).toLowerCase();
+      const baseSlug = String(item.title || 'bonus-file')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'bonus-file';
+      return `${baseSlug}.${ext}`;
+    })();
+
+    const origText = btnEl ? btnEl.textContent : '';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = 'Downloading…';
+    }
+
+    try {
+      if (/^data:/i.test(rawUrl)) {
+        triggerPdfAnchorDownload(rawUrl, cleanFileName, false);
+        if (window.LinguaAuthUI && typeof window.LinguaAuthUI.showToast === 'function') {
+          window.LinguaAuthUI.showToast(`Download started (${cleanFileName}).`, 'success');
+        }
+        return true;
+      }
+
+      const candidates = getLessonPdfCandidateUrls(rawUrl);
+      for (let i = 0; i < candidates.length; i++) {
+        try {
+          const res = await fetch(candidates[i], { cache: 'no-store' });
+          if (!res.ok) continue;
+          const ct = String(res.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html')) continue;
+          const blob = await res.blob();
+          if (!blob || blob.size === 0) continue;
+          const objectUrl = URL.createObjectURL(blob);
+          triggerPdfAnchorDownload(objectUrl, cleanFileName, false);
+          setTimeout(() => {
+            try { URL.revokeObjectURL(objectUrl); } catch (_) {}
+          }, 60000);
+          if (window.LinguaAuthUI && typeof window.LinguaAuthUI.showToast === 'function') {
+            window.LinguaAuthUI.showToast(`Download started (${cleanFileName}).`, 'success');
+          }
+          return true;
+        } catch (_) {}
+      }
+
+      if (candidates.length > 0) {
+        triggerPdfAnchorDownload(candidates[0], cleanFileName, true);
+        if (window.LinguaAuthUI && typeof window.LinguaAuthUI.showToast === 'function') {
+          window.LinguaAuthUI.showToast(`Opened ${cleanFileName} for download.`, 'success');
+        }
+        return true;
+      }
+
+      if (window.LinguaAuthUI && typeof window.LinguaAuthUI.showToast === 'function') {
+        window.LinguaAuthUI.showToast('Could not download this file right now.', 'error');
+      }
+      return false;
+    } finally {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = origText;
+      }
+    }
+  }
+
+  function renderBonusSection(lesson) {
+    const panel = document.getElementById('panel-bonus');
+    if (!panel || !lesson) return;
+
+    const bonusData = getLessonBonusItems(lesson);
+    if (!bonusData.all.length) {
+      panel.innerHTML = '';
+      return;
+    }
+
+    const sectionsHtml = [];
+
+    if (bonusData.videos.length > 0) {
+      sectionsHtml.push(`
+        <section class="bonus-section-group" aria-label="Bonus Videos">
+          <div class="bonus-section-header">
+            <h3 class="bonus-section-heading">Bonus Videos</h3>
+            <span class="bonus-section-meta">${bonusData.videos.length} ${bonusData.videos.length === 1 ? 'video' : 'videos'} · View only</span>
+          </div>
+          <div class="bonus-videos-grid">
+            ${bonusData.videos
+              .map(
+                (v, idx) => `
+              <article class="bonus-video-card">
+                <div class="bonus-video-stage" data-bonus-protected="1">
+                  <video
+                    class="bonus-video-player"
+                    data-bonus-video-idx="${idx}"
+                    data-media-src="${escapeHTML(v.url)}"
+                    src="${escapeHTML(backendAssetUrl(v.url))}"
+                    controls
+                    controlsList="nodownload noplaybackrate"
+                    disablePictureInPicture
+                    playsinline
+                    preload="metadata"
+                  ></video>
+                </div>
+                ${
+                  v.title || v.description
+                    ? `<div class="bonus-media-body">
+                        ${v.title ? `<h4 class="bonus-item-title">${wrapChineseInKaiti(escapeHTML(v.title))}</h4>` : ''}
+                        ${v.description ? `<p class="bonus-item-desc">${wrapChineseInKaiti(escapeHTML(v.description))}</p>` : ''}
+                      </div>`
+                    : ''
+                }
+              </article>
+            `
+              )
+              .join('')}
+          </div>
+        </section>
+      `);
+    }
+
+    if (bonusData.images.length > 0) {
+      sectionsHtml.push(`
+        <section class="bonus-section-group" aria-label="Bonus Images">
+          <div class="bonus-section-header">
+            <h3 class="bonus-section-heading">Images &amp; Visual Notes</h3>
+            <span class="bonus-section-meta">${bonusData.images.length} ${bonusData.images.length === 1 ? 'image' : 'images'} · View only</span>
+          </div>
+          <div class="bonus-images-grid">
+            ${bonusData.images
+              .map(
+                (img, idx) => `
+              <article class="bonus-image-card" data-bonus-protected="1">
+                <button
+                  type="button"
+                  class="bonus-image-trigger"
+                  data-bonus-img-open="${idx}"
+                  aria-label="View ${escapeHTML(img.title || `Image ${idx + 1}`)} larger"
+                >
+                  <img
+                    class="bonus-image-thumb"
+                    src="${escapeHTML(backendAssetUrl(img.url))}"
+                    data-media-src="${escapeHTML(img.url)}"
+                    alt="${escapeHTML(img.title || `Bonus image ${idx + 1}`)}"
+                    loading="lazy"
+                    draggable="false"
+                  />
+                </button>
+                ${
+                  img.title || img.description
+                    ? `<div class="bonus-media-body">
+                        ${img.title ? `<h4 class="bonus-item-title">${wrapChineseInKaiti(escapeHTML(img.title))}</h4>` : ''}
+                        ${img.description ? `<p class="bonus-item-desc">${wrapChineseInKaiti(escapeHTML(img.description))}</p>` : ''}
+                      </div>`
+                    : ''
+                }
+              </article>
+            `
+              )
+              .join('')}
+          </div>
+        </section>
+      `);
+    }
+
+    if (bonusData.files.length > 0) {
+      sectionsHtml.push(`
+        <section class="bonus-section-group" aria-label="Downloadable Files">
+          <div class="bonus-section-header">
+            <h3 class="bonus-section-heading">Downloadable Files</h3>
+            <span class="bonus-section-meta">${bonusData.files.length} ${bonusData.files.length === 1 ? 'file' : 'files'} · PDF, Docs &amp; ZIP</span>
+          </div>
+          <div class="bonus-files-list">
+            ${bonusData.files
+              .map((f, idx) => {
+                const extBadge = getBonusFileExtensionLabel(f);
+                const displayName = f.title || f.filename || `Study File ${idx + 1}`;
+                const subMeta = [f.filename && f.filename !== displayName ? f.filename : '', f.description || '']
+                  .filter(Boolean)
+                  .join(' · ');
+                return `
+                  <div class="bonus-file-row">
+                    <div class="bonus-file-info">
+                      <span class="bonus-file-ext" aria-hidden="true">${escapeHTML(extBadge)}</span>
+                      <div class="bonus-file-text">
+                        <div class="bonus-file-title">${wrapChineseInKaiti(escapeHTML(displayName))}</div>
+                        ${subMeta ? `<div class="bonus-file-meta">${wrapChineseInKaiti(escapeHTML(subMeta))}</div>` : ''}
+                      </div>
+                    </div>
+                    <button type="button" class="bonus-file-download-btn" data-bonus-file-dl="${idx}">
+                      Download ${escapeHTML(extBadge)}
+                    </button>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        </section>
+      `);
+    }
+
+    if (bonusData.notes.length > 0) {
+      sectionsHtml.push(`
+        <section class="bonus-section-group" aria-label="Study Notes">
+          <div class="bonus-section-header">
+            <h3 class="bonus-section-heading">Notes &amp; Study Text</h3>
+            <span class="bonus-section-meta">${bonusData.notes.length} ${bonusData.notes.length === 1 ? 'note' : 'notes'}</span>
+          </div>
+          <div class="bonus-notes-list">
+            ${bonusData.notes
+              .map(
+                (n) => `
+              <article class="bonus-note-card">
+                ${n.title ? `<h4 class="bonus-note-title">${wrapChineseInKaiti(escapeHTML(n.title))}</h4>` : ''}
+                ${n.description ? `<p class="bonus-note-desc">${wrapChineseInKaiti(escapeHTML(n.description))}</p>` : ''}
+                ${n.content ? `<div class="bonus-note-body">${wrapChineseInKaiti(escapeHTML(n.content))}</div>` : ''}
+              </article>
+            `
+              )
+              .join('')}
+          </div>
+        </section>
+      `);
+    }
+
+    panel.innerHTML = `
+      <div class="bonus-workspace">
+        ${sectionsHtml.join('')}
+
+        <div class="workspace-complete-bar">
+          <div>
+            <strong>Finished this lesson?</strong>
+            <span>Mark complete and leave a lesson review for our team.</span>
+          </div>
+          <button type="button" class="btn btn-primary" id="btnBonusFinishLessonReview">
+            ✓ Finish Lesson &amp; Leave Review
+          </button>
+        </div>
+      </div>
+    `;
+
+    // Strictly block context menus and drag-saving on view-only videos and images
+    panel.querySelectorAll('[data-bonus-protected="1"]').forEach((el) => {
+      el.oncontextmenu = (ev) => {
+        ev.preventDefault();
+        return false;
+      };
+    });
+
+    // Attach media fallback chains to videos and images
+    panel.querySelectorAll('video[data-bonus-video-idx]').forEach((vidEl) => {
+      const idx = Number(vidEl.getAttribute('data-bonus-video-idx'));
+      const item = bonusData.videos[idx];
+      if (item && item.url && window.LinguaBackend && typeof window.LinguaBackend.attachMediaFallback === 'function') {
+        window.LinguaBackend.attachMediaFallback(vidEl, item.url, 'video');
+      }
+    });
+
+    panel.querySelectorAll('img[data-media-src]').forEach((imgEl) => {
+      const rawSrc = imgEl.getAttribute('data-media-src');
+      if (rawSrc && window.LinguaBackend && typeof window.LinguaBackend.attachMediaFallback === 'function') {
+        window.LinguaBackend.attachMediaFallback(imgEl, rawSrc, 'image');
+      }
+    });
+
+    if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+      window.LinguaBackend.hydrateMediaElements(panel);
+    }
+
+    // Wire click-to-zoom lightbox on view-only images
+    panel.querySelectorAll('[data-bonus-img-open]').forEach((btn) => {
+      btn.onclick = () => {
+        const idx = Number(btn.getAttribute('data-bonus-img-open')) || 0;
+        openBonusImageLightbox(bonusData.images, idx);
+      };
+    });
+
+    // Wire strictly PDF / Docs / ZIP downloads
+    panel.querySelectorAll('[data-bonus-file-dl]').forEach((btn) => {
+      btn.onclick = () => {
+        const idx = Number(btn.getAttribute('data-bonus-file-dl'));
+        const item = bonusData.files[idx];
+        if (item) {
+          downloadBonusDocumentFile(item, btn);
+        }
+      };
+    });
+
+    const finishBtn = document.getElementById('btnBonusFinishLessonReview');
+    if (finishBtn) {
+      finishBtn.onclick = () => completeCurriculumLesson(lesson, { score: 100 });
     }
   }
 
@@ -6747,7 +7358,8 @@
               Exercises: allExercises,
               Writing: allWriting,
               Vocabulary: allVocabulary,
-              Pronunciation: allPronunciation
+              Pronunciation: allPronunciation,
+              Bonus: allBonus
             });
           }
         } catch (e) {}
@@ -6840,6 +7452,11 @@
       XLSX.utils.book_append_sheet(wb, pronSheet, 'Pronunciation');
     }
 
+    if (allBonus && allBonus.length) {
+      const bonusSheet = XLSX.utils.json_to_sheet(allBonus);
+      XLSX.utils.book_append_sheet(wb, bonusSheet, 'Bonus');
+    }
+
     if (format === 'csv') {
       const csvContent = XLSX.utils.sheet_to_csv(lessonsSheet);
       const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -6886,6 +7503,7 @@
         const newWriting = workbook.SheetNames.includes('Writing') ? XLSX.utils.sheet_to_json(workbook.Sheets['Writing'], { defval: '' }) : allWriting;
         const newVocabulary = workbook.SheetNames.includes('Vocabulary') ? XLSX.utils.sheet_to_json(workbook.Sheets['Vocabulary'], { defval: '' }) : allVocabulary;
         const newPronunciation = workbook.SheetNames.includes('Pronunciation') ? XLSX.utils.sheet_to_json(workbook.Sheets['Pronunciation'], { defval: '' }) : allPronunciation;
+        const newBonus = workbook.SheetNames.includes('Bonus') ? XLSX.utils.sheet_to_json(workbook.Sheets['Bonus'], { defval: '' }) : allBonus;
 
         allLessons = newLessons.map((l) => {
           const p = resolveLessonPricing(l);
@@ -6895,6 +7513,7 @@
         allWriting = newWriting;
         allVocabulary = newVocabulary;
         allPronunciation = newPronunciation;
+        allBonus = (newBonus || []).map(normalizeBonusRow);
 
         const customPayload = {
           sheets: {
@@ -6902,7 +7521,8 @@
             Exercises: allExercises,
             Writing: allWriting,
             Vocabulary: allVocabulary,
-            Pronunciation: allPronunciation
+            Pronunciation: allPronunciation,
+            Bonus: allBonus
           }
         };
 
@@ -6914,7 +7534,8 @@
               Exercises: allExercises,
               Writing: allWriting,
               Vocabulary: allVocabulary,
-              Pronunciation: allPronunciation
+              Pronunciation: allPronunciation,
+              Bonus: allBonus
             });
             syncOk = Boolean(syncRes && syncRes.syncedToServer);
           } catch (syncErr) {
@@ -7096,6 +7717,7 @@
           if (Array.isArray(e.detail.sheets.Writing)) allWriting = e.detail.sheets.Writing.map(normalizeWritingRow);
           if (Array.isArray(e.detail.sheets.Vocabulary)) allVocabulary = e.detail.sheets.Vocabulary.map(normalizeVocabularyRow);
           if (Array.isArray(e.detail.sheets.Pronunciation)) allPronunciation = e.detail.sheets.Pronunciation.map(normalizePronunciationRow);
+          if (Array.isArray(e.detail.sheets.Bonus)) allBonus = e.detail.sheets.Bonus.map(normalizeBonusRow);
           if (Array.isArray(e.detail.sheets.Exercises)) allExercises = e.detail.sheets.Exercises.map(normalizeExerciseRow);
           if (window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
             window.LinguaAuth.syncValidLessonIds(allLessons, { allowEmpty: true, exercises: allExercises });
@@ -7106,14 +7728,20 @@
             if (fresh) {
               activeLesson = fresh;
               const allowVideo = applyWorkspaceVideoTabVisibility(activeLesson);
+              const hasBonus = applyWorkspaceBonusTabVisibility(activeLesson);
               renderWorkspaceHeader(activeLesson);
               renderVideoSection(activeLesson);
               renderListeningSection(activeLesson);
               renderReadingSection(activeLesson);
               renderWritingSection(activeLesson);
               renderPronunciationSection(activeLesson);
+              if (hasBonus) {
+                renderBonusSection(activeLesson);
+              }
               if (!allowVideo && activeWorkspaceTab === 'video') {
                 switchWorkspaceTab('listening');
+              } else if (!hasBonus && activeWorkspaceTab === 'bonus') {
+                switchWorkspaceTab('speaking');
               }
             } else {
               closeLessonWorkspace(false);

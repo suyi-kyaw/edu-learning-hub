@@ -99,6 +99,19 @@ CREATE TABLE IF NOT EXISTS pronunciation (
   focus TEXT
 );
 
+CREATE TABLE IF NOT EXISTS lesson_bonus (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  lessonId TEXT,
+  "order" INTEGER,
+  category TEXT,
+  title TEXT,
+  description TEXT,
+  url TEXT,
+  filename TEXT,
+  mimeType TEXT,
+  content TEXT
+);
+
 CREATE TABLE IF NOT EXISTS stories_lessons (
   id TEXT PRIMARY KEY,
   title TEXT,

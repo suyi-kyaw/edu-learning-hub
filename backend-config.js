@@ -1416,7 +1416,7 @@
       xlsxPath: 'data/lessons.xlsx',
       jsonPath: 'data/lessons.json',
       fileName: 'lessons.xlsx',
-      sheets: ['Lessons', 'Vocabulary', 'Writing', 'Exercises', 'Games', 'Pronunciation']
+      sheets: ['Lessons', 'Vocabulary', 'Writing', 'Exercises', 'Games', 'Pronunciation', 'Bonus']
     },
     stories: {
       xlsxPath: 'data/stories.xlsx',
@@ -1451,7 +1451,8 @@
         'answer', 'explanation'
       ],
       Games: ['id', 'order', 'title', 'category', 'badge', 'description', 'embed_code', 'embed_url', 'width', 'height', 'active'],
-      Pronunciation: ['lessonId', 'order', 'chinese', 'pinyin', 'meaning', 'focus']
+      Pronunciation: ['lessonId', 'order', 'chinese', 'pinyin', 'meaning', 'focus'],
+      Bonus: ['lessonId', 'order', 'category', 'title', 'description', 'url', 'filename', 'mimeType', 'content']
     },
     stories: {
       Lessons: ['id', 'title', 'chineseTitle', 'pinyin', 'meaning', 'level', 'description', 'video', 'poster'],
@@ -2210,65 +2211,75 @@
   }
 
   // Non-destructive guard: if a lagging Cloudflare Worker / D1 / static mirror omits imageUrl
-  // (or other media fields) that exist in the client save payload or Firebase Cloud, restore them.
+  // (or drops the newly added Bonus sheet) that exists in the client save payload or Firebase Cloud, restore them.
   function reconcileExerciseMediaFields(targetSheets, donorSheets) {
     if (!targetSheets || typeof targetSheets !== 'object' || !donorSheets || typeof donorSheets !== 'object') {
       return { sheets: targetSheets, rescuedCount: 0 };
     }
+    var rescuedCount = 0;
+    var nextSheets = targetSheets;
+
     var targetEx = Array.isArray(targetSheets.Exercises) ? targetSheets.Exercises : null;
     var donorEx = Array.isArray(donorSheets.Exercises) ? donorSheets.Exercises : null;
-    if (!targetEx || !donorEx || !targetEx.length || !donorEx.length) {
-      return { sheets: targetSheets, rescuedCount: 0 };
-    }
+    if (targetEx && donorEx && targetEx.length && donorEx.length) {
+      var byFullKey = {};
+      var byLooseKey = {};
+      var byOrderKey = {};
+      for (var di = 0; di < donorEx.length; di++) {
+        var dRow = donorEx[di];
+        if (!dRow || typeof dRow !== 'object') continue;
+        var fk = normalizeExerciseMatchKey(dRow, true);
+        var lk = normalizeExerciseMatchKey(dRow, false);
+        var ok =
+          String(dRow.lessonId || dRow.lesson_id || '').trim().toLowerCase() +
+          '|' +
+          String(dRow.type || 'multiple-choice').trim().toLowerCase() +
+          '|' +
+          String(Number(dRow.order || dRow.order_num || 0) || 0);
+        if (fk && !byFullKey[fk]) byFullKey[fk] = dRow;
+        if (lk && !byLooseKey[lk]) byLooseKey[lk] = dRow;
+        if (ok && !byOrderKey[ok]) byOrderKey[ok] = dRow;
+      }
 
-    var byFullKey = {};
-    var byLooseKey = {};
-    var byOrderKey = {};
-    for (var di = 0; di < donorEx.length; di++) {
-      var dRow = donorEx[di];
-      if (!dRow || typeof dRow !== 'object') continue;
-      var fk = normalizeExerciseMatchKey(dRow, true);
-      var lk = normalizeExerciseMatchKey(dRow, false);
-      var ok =
-        String(dRow.lessonId || dRow.lesson_id || '').trim().toLowerCase() +
-        '|' +
-        String(dRow.type || 'multiple-choice').trim().toLowerCase() +
-        '|' +
-        String(Number(dRow.order || dRow.order_num || 0) || 0);
-      if (fk && !byFullKey[fk]) byFullKey[fk] = dRow;
-      if (lk && !byLooseKey[lk]) byLooseKey[lk] = dRow;
-      if (ok && !byOrderKey[ok]) byOrderKey[ok] = dRow;
-    }
-
-    var rescuedCount = 0;
-    var nextEx = targetEx.map(function (row) {
-      if (!row || typeof row !== 'object') return row;
-      var curImg = firstNonEmptyStr(row.imageUrl, row.image_url, row.questionImage, row.question_image);
-      if (curImg) return row;
-      var fk = normalizeExerciseMatchKey(row, true);
-      var lk = normalizeExerciseMatchKey(row, false);
-      var ok =
-        String(row.lessonId || row.lesson_id || '').trim().toLowerCase() +
-        '|' +
-        String(row.type || 'multiple-choice').trim().toLowerCase() +
-        '|' +
-        String(Number(row.order || row.order_num || 0) || 0);
-      var match = (fk && byFullKey[fk]) || (lk && byLooseKey[lk]) || (ok && byOrderKey[ok]) || null;
-      if (!match) return row;
-      var donorImg = firstNonEmptyStr(match.imageUrl, match.image_url, match.questionImage, match.question_image);
-      if (!donorImg) return row;
-      rescuedCount += 1;
-      return Object.assign({}, row, {
-        imageUrl: donorImg,
-        image_url: donorImg
+      var rescuedExCount = 0;
+      var nextEx = targetEx.map(function (row) {
+        if (!row || typeof row !== 'object') return row;
+        var curImg = firstNonEmptyStr(row.imageUrl, row.image_url, row.questionImage, row.question_image);
+        if (curImg) return row;
+        var fk = normalizeExerciseMatchKey(row, true);
+        var lk = normalizeExerciseMatchKey(row, false);
+        var ok =
+          String(row.lessonId || row.lesson_id || '').trim().toLowerCase() +
+          '|' +
+          String(row.type || 'multiple-choice').trim().toLowerCase() +
+          '|' +
+          String(Number(row.order || row.order_num || 0) || 0);
+        var match = (fk && byFullKey[fk]) || (lk && byLooseKey[lk]) || (ok && byOrderKey[ok]) || null;
+        if (!match) return row;
+        var donorImg = firstNonEmptyStr(match.imageUrl, match.image_url, match.questionImage, match.question_image);
+        if (!donorImg) return row;
+        rescuedExCount += 1;
+        return Object.assign({}, row, {
+          imageUrl: donorImg,
+          image_url: donorImg
+        });
       });
-    });
 
-    if (rescuedCount === 0) {
-      return { sheets: targetSheets, rescuedCount: 0 };
+      if (rescuedExCount > 0) {
+        rescuedCount += rescuedExCount;
+        nextSheets = Object.assign({}, nextSheets, { Exercises: nextEx });
+      }
     }
+
+    var targetBonus = Array.isArray(nextSheets.Bonus) ? nextSheets.Bonus : [];
+    var donorBonus = Array.isArray(donorSheets.Bonus) ? donorSheets.Bonus : [];
+    if (targetBonus.length === 0 && donorBonus.length > 0) {
+      rescuedCount += donorBonus.length;
+      nextSheets = Object.assign({}, nextSheets, { Bonus: cloneArray(donorBonus) });
+    }
+
     return {
-      sheets: Object.assign({}, targetSheets, { Exercises: nextEx }),
+      sheets: nextSheets,
       rescuedCount: rescuedCount
     };
   }
@@ -3928,7 +3939,7 @@
   }
 
   global.LinguaContentStore = {
-    BUILD_SYNC_VERSION: 'excel43',
+    BUILD_SYNC_VERSION: 'excel44',
     MAX_INLINE_MEDIA_BYTES: MAX_INLINE_MEDIA_BYTES,
     hasDraft: hasDraft,
     getLocalSyncMeta: getLocalSyncMeta,
