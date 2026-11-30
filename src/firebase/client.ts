@@ -24,9 +24,6 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
-  initializeFirestore,
-  disableNetwork,
-  enableNetwork,
   collection,
   doc,
   getDoc,
@@ -48,17 +45,7 @@ const firebaseApp = getApps().length ? getApps()[0] : initializeApp(firebaseConf
 const firebaseAuth = getAuth(firebaseApp);
 
 function createFirestoreClient(): Firestore {
-  try {
-    return initializeFirestore(
-      firebaseApp,
-      {
-        experimentalAutoDetectLongPolling: true
-      },
-      firebaseConfig.firestoreDatabaseId
-    );
-  } catch {
-    return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
-  }
+  return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
 }
 
 const firestoreDb = createFirestoreClient();
@@ -69,10 +56,11 @@ let firestoreLastProbeOk = false;
 const FIRESTORE_PROBE_TTL_MS = 60000;
 
 async function markFirestoreOffline(): Promise<void> {
+  // Never call disableNetwork(firestoreDb) at runtime while onSnapshot / Watch targets
+  // exist; doing so in Firestore 13.x can underflow WatchChangeAggregator (ID: ca9 / b815).
   firestoreOfflineDetected = true;
   firestoreLastProbeOk = false;
   firestoreProbeCheckedAt = Date.now();
-  await disableNetwork(firestoreDb).catch(() => {});
 }
 
 async function probeFirestoreReachable(forceRefresh = false): Promise<boolean> {
@@ -109,7 +97,6 @@ async function probeFirestoreReachable(forceRefresh = false): Promise<boolean> {
         firestoreOfflineDetected = false;
         firestoreLastProbeOk = true;
         firestoreProbeCheckedAt = Date.now();
-        await enableNetwork(firestoreDb).catch(() => {});
         return true;
       }
       await markFirestoreOffline();
@@ -1469,7 +1456,7 @@ async function fetchSiteConfigFromFirestore(): Promise<Partial<SiteConfig> | nul
       let timedOut = false;
       try {
         snap = await Promise.race([
-          getDocFromServer(ref),
+          getDoc(ref),
           new Promise<null>((resolve) =>
             setTimeout(() => {
               timedOut = true;
@@ -1487,10 +1474,8 @@ async function fetchSiteConfigFromFirestore(): Promise<Partial<SiteConfig> | nul
         const sMsg = serverErr instanceof Error ? serverErr.message : String(serverErr || '');
         if (/client is offline|unavailable|could not reach/i.test(sMsg)) {
           await markFirestoreOffline();
-          snap = await getDocFromCache(ref).catch(() => null);
-        } else {
-          snap = await getDoc(ref).catch(() => null);
         }
+        snap = await getDocFromCache(ref).catch(() => null);
       }
     }
     if (!snap || !snap.exists()) return null;
@@ -1776,7 +1761,7 @@ async function fetchContentWorkbookFromFirestore(
       let timedOut = false;
       try {
         snap = await Promise.race([
-          getDocFromServer(ref),
+          getDoc(ref),
           new Promise<null>((resolve) =>
             setTimeout(() => {
               timedOut = true;
@@ -1793,10 +1778,8 @@ async function fetchContentWorkbookFromFirestore(
         const sMsg = serverErr instanceof Error ? serverErr.message : String(serverErr || '');
         if (/client is offline|unavailable|could not reach/i.test(sMsg)) {
           await markFirestoreOffline();
-          snap = await getDocFromCache(ref).catch(() => null);
-        } else {
-          snap = await getDoc(ref).catch(() => null);
         }
+        snap = await getDocFromCache(ref).catch(() => null);
       }
     }
     if (!snap || !snap.exists()) return null;
@@ -1886,117 +1869,162 @@ async function saveContentWorkbookToFirestore(
   }
 }
 
+type WorkbookSnapshotPayload = {
+  domain: string;
+  sheets: Record<string, Record<string, unknown>[]>;
+  updatedAt: string;
+  clientUpdatedAt: string;
+  serverUpdatedAt: string;
+  rowCount: number;
+};
+
 const activeWorkbookUnsubs: Record<string, () => void> = {};
+const workbookSubscriberCallbacks: Record<string, Set<(payload: WorkbookSnapshotPayload) => void>> = {};
+const workbookListenerPending: Record<string, boolean> = {};
+const latestWorkbookSnapshots: Record<string, WorkbookSnapshotPayload> = {};
+
+function attachWorkbookSnapshotListener(cleanDomain: string): void {
+  if (activeWorkbookUnsubs[cleanDomain] || workbookListenerPending[cleanDomain]) return;
+  workbookListenerPending[cleanDomain] = true;
+  void probeFirestoreReachable()
+    .then((reachable) => {
+      workbookListenerPending[cleanDomain] = false;
+      if (!reachable || activeWorkbookUnsubs[cleanDomain]) return;
+      const callbacks = workbookSubscriberCallbacks[cleanDomain];
+      if (!callbacks || callbacks.size === 0) return;
+
+      const docPath = `contentWorkbooks/${cleanDomain}`;
+      const ref = doc(firestoreDb, 'contentWorkbooks', cleanDomain);
+      const unsub = onSnapshot(
+        ref,
+        (snap) => {
+          if (!snap.exists()) return;
+          const raw = snap.data() as Record<string, unknown>;
+          if (!raw || !raw.sheets || typeof raw.sheets !== 'object') return;
+          const clientUpdatedAt = String(raw.clientUpdatedAt || '').trim();
+          const serverUpdatedAt = firestoreTimestampToIso(raw.updatedAt);
+          const effectiveUpdatedAt = clientUpdatedAt || serverUpdatedAt;
+          firestoreOfflineDetected = false;
+          const payload: WorkbookSnapshotPayload = {
+            domain: cleanDomain,
+            sheets: raw.sheets as Record<string, Record<string, unknown>[]>,
+            updatedAt: effectiveUpdatedAt,
+            clientUpdatedAt,
+            serverUpdatedAt,
+            rowCount: Number(raw.rowCount || 0)
+          };
+          latestWorkbookSnapshots[cleanDomain] = payload;
+          const currentCallbacks = workbookSubscriberCallbacks[cleanDomain];
+          if (!currentCallbacks) return;
+          currentCallbacks.forEach((cb) => {
+            try {
+              cb(payload);
+            } catch {}
+          });
+        },
+        (err) => {
+          const msg = err instanceof Error ? err.message : String(err || '');
+          if (/client is offline|unavailable|could not reach/i.test(msg)) {
+            void markFirestoreOffline();
+          } else if (/permission|insufficient/i.test(msg)) {
+            try {
+              handleFirestoreError(err, OperationType.GET, docPath);
+            } catch {}
+          }
+        }
+      );
+      activeWorkbookUnsubs[cleanDomain] = unsub;
+    })
+    .catch(() => {
+      workbookListenerPending[cleanDomain] = false;
+    });
+}
 
 function subscribeContentWorkbookFromFirestore(
   domain: string,
-  onUpdate: (payload: {
-    domain: string;
-    sheets: Record<string, Record<string, unknown>[]>;
-    updatedAt: string;
-    clientUpdatedAt: string;
-    serverUpdatedAt: string;
-    rowCount: number;
-  }) => void
+  onUpdate: (payload: WorkbookSnapshotPayload) => void
 ): () => void {
   const cleanDomain = String(domain || '').trim().toLowerCase();
   if (!VALID_WORKBOOK_DOMAINS.has(cleanDomain) || typeof onUpdate !== 'function') {
     return () => {};
   }
-  if (activeWorkbookUnsubs[cleanDomain]) {
-    try {
-      activeWorkbookUnsubs[cleanDomain]();
-    } catch {}
-    delete activeWorkbookUnsubs[cleanDomain];
+  if (!workbookSubscriberCallbacks[cleanDomain]) {
+    workbookSubscriberCallbacks[cleanDomain] = new Set();
   }
-  const docPath = `contentWorkbooks/${cleanDomain}`;
-  const ref = doc(firestoreDb, 'contentWorkbooks', cleanDomain);
-  const unsub = onSnapshot(
-    ref,
-    (snap) => {
-      if (!snap.exists()) return;
-      const raw = snap.data() as Record<string, unknown>;
-      if (!raw || !raw.sheets || typeof raw.sheets !== 'object') return;
-      const clientUpdatedAt = String(raw.clientUpdatedAt || '').trim();
-      const serverUpdatedAt = firestoreTimestampToIso(raw.updatedAt);
-      const effectiveUpdatedAt = clientUpdatedAt || serverUpdatedAt;
-      firestoreOfflineDetected = false;
-      try {
-        onUpdate({
-          domain: cleanDomain,
-          sheets: raw.sheets as Record<string, Record<string, unknown>[]>,
-          updatedAt: effectiveUpdatedAt,
-          clientUpdatedAt,
-          serverUpdatedAt,
-          rowCount: Number(raw.rowCount || 0)
-        });
-      } catch {}
-    },
-    (err) => {
-      const msg = err instanceof Error ? err.message : String(err || '');
-      if (/client is offline|unavailable|could not reach/i.test(msg)) {
-        void markFirestoreOffline();
-      } else if (/permission|insufficient/i.test(msg)) {
-        try {
-          handleFirestoreError(err, OperationType.GET, docPath);
-        } catch {}
-      }
-    }
-  );
-  activeWorkbookUnsubs[cleanDomain] = unsub;
-  return () => {
+  workbookSubscriberCallbacks[cleanDomain].add(onUpdate);
+
+  // Immediately deliver cached live snapshot if already received
+  if (latestWorkbookSnapshots[cleanDomain]) {
     try {
-      unsub();
+      onUpdate(latestWorkbookSnapshots[cleanDomain]);
     } catch {}
-    if (activeWorkbookUnsubs[cleanDomain] === unsub) {
-      delete activeWorkbookUnsubs[cleanDomain];
+  }
+
+  // Keep a single persistent onSnapshot per domain (never tear down & re-subscribe)
+  attachWorkbookSnapshotListener(cleanDomain);
+
+  return () => {
+    const set = workbookSubscriberCallbacks[cleanDomain];
+    if (set) {
+      set.delete(onUpdate);
     }
   };
 }
 
 let activeSiteConfigUnsub: (() => void) | null = null;
+let siteConfigListenerPending = false;
 
 function subscribeSiteConfigFromFirestore(): () => void {
   if (activeSiteConfigUnsub) return activeSiteConfigUnsub;
-  const docPath = 'siteConfig/main';
-  const ref = doc(firestoreDb, 'siteConfig', 'main');
-  const unsub = onSnapshot(
-    ref,
-    (snap) => {
-      if (!snap.exists()) return;
-      const raw = snap.data() as Record<string, unknown>;
-      if (!raw || typeof raw !== 'object') return;
-      const incoming = normalizeSiteConfig({
-        ...raw,
-        updatedAt: firestoreTimestampToIso(raw.updatedAt) || String(raw.updatedAt || '')
+  if (!siteConfigListenerPending) {
+    siteConfigListenerPending = true;
+    void probeFirestoreReachable()
+      .then((reachable) => {
+        siteConfigListenerPending = false;
+        if (!reachable || activeSiteConfigUnsub) return;
+        const docPath = 'siteConfig/homepage';
+        const ref = doc(firestoreDb, 'siteConfig', 'homepage');
+        activeSiteConfigUnsub = onSnapshot(
+          ref,
+          (snap) => {
+            if (!snap.exists()) return;
+            const raw = snap.data() as Record<string, unknown>;
+            if (!raw || typeof raw !== 'object') return;
+            const incoming = normalizeSiteConfig({
+              ...raw,
+              updatedAt: firestoreTimestampToIso(raw.updatedAt) || String(raw.updatedAt || '')
+            });
+            const currentMs = parseIsoTimestamp(state.siteConfig?.updatedAt);
+            const incomingMs = parseIsoTimestamp(incoming.updatedAt);
+            const overlay = readOverlayStore();
+            const hasPendingLocal = Boolean(overlay.siteConfig && (overlay.siteConfig as any)._pendingServerSync);
+            if (hasPendingLocal && parseIsoTimestamp(overlay.siteConfig?.updatedAt) > incomingMs) {
+              return;
+            }
+            if (incomingMs > currentMs || !currentMs) {
+              state.siteConfig = incoming;
+              persistSiteConfigToCaches(state.siteConfig, false);
+              emitSiteConfigChange(false);
+              emitState();
+            }
+          },
+          (err) => {
+            const msg = err instanceof Error ? err.message : String(err || '');
+            if (/client is offline|unavailable|could not reach/i.test(msg)) {
+              void markFirestoreOffline();
+            } else if (/permission|insufficient/i.test(msg)) {
+              try {
+                handleFirestoreError(err, OperationType.GET, docPath);
+              } catch {}
+            }
+          }
+        );
+      })
+      .catch(() => {
+        siteConfigListenerPending = false;
       });
-      const currentMs = parseIsoTimestamp(state.siteConfig?.updatedAt);
-      const incomingMs = parseIsoTimestamp(incoming.updatedAt);
-      const overlay = readOverlayStore();
-      const hasPendingLocal = Boolean(overlay.siteConfig && (overlay.siteConfig as any)._pendingServerSync);
-      if (hasPendingLocal && parseIsoTimestamp(overlay.siteConfig?.updatedAt) > incomingMs) {
-        return;
-      }
-      if (incomingMs > currentMs || !currentMs) {
-        state.siteConfig = incoming;
-        persistSiteConfigToCaches(state.siteConfig, false);
-        emitSiteConfigChange(false);
-        emitState();
-      }
-    },
-    (err) => {
-      const msg = err instanceof Error ? err.message : String(err || '');
-      if (/client is offline|unavailable|could not reach/i.test(msg)) {
-        void markFirestoreOffline();
-      } else if (/permission|insufficient/i.test(msg)) {
-        try {
-          handleFirestoreError(err, OperationType.GET, docPath);
-        } catch {}
-      }
-    }
-  );
-  activeSiteConfigUnsub = unsub;
-  return unsub;
+  }
+  return () => {};
 }
 
 async function getFirebaseDomainDiagnostics(): Promise<{
