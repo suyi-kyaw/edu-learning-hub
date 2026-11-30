@@ -2056,11 +2056,49 @@
     var normalized = normalizeSheetsForDomain(domain, sheets);
     var requestStamp = String(opts.updatedAt || new Date().toISOString());
 
-    await ensureWorkerBaseResolved(1500);
+    // 1. PRIMARY LIVE WRITE: Write to Firebase Cloud FIRST (~300ms, works with or without VPN across all devices)
+    var fbPrimaryOk = false;
+    var fbPrimaryStamp = requestStamp;
+    var fbNeedsGoogleAuth = false;
+    var fbPrimaryError = '';
+    if (!opts.skipFirebaseFallback && !opts.skipFirebaseMirror) {
+      var fbPrimary = await mirrorWorkbookToFirebaseCloud(domain, normalized, requestStamp);
+      if (fbPrimary && fbPrimary.ok) {
+        fbPrimaryOk = true;
+        fbPrimaryStamp = String(fbPrimary.updatedAt || requestStamp);
+        writeDraft(domain, normalized, {
+          pendingSync: true,
+          syncedToServer: false,
+          githubSynced: false,
+          firebaseSynced: true,
+          updatedAt: fbPrimaryStamp,
+          silent: true
+        });
+        setDataSourceStatus(domain, 'firebase-cloud-ahead', 'firebase-cloud', {
+          updatedAt: fbPrimaryStamp,
+          firebaseUpdatedAt: fbPrimaryStamp,
+          githubSynced: false
+        });
+        writePublishedCache(domain, {
+          sheets: normalized,
+          source: 'firebase-cloud',
+          updatedAt: fbPrimaryStamp,
+          githubSynced: false
+        });
+        dispatchContentChange(domain, normalized);
+      } else if (fbPrimary) {
+        fbNeedsGoogleAuth = Boolean(fbPrimary.needsGoogleAuth);
+        fbPrimaryError = String(fbPrimary.error || '');
+      }
+    }
+
+    await ensureWorkerBaseResolved(fbPrimaryOk ? 900 : 1500);
     var token = hasBackend() ? await getAuthBearerToken() : '';
     var lastServerError = '';
+    var workerTimeoutMs = fbPrimaryOk ? 5500 : 9000;
+    var workerRetries = fbPrimaryOk ? 0 : 1;
 
-    // 1. Try Admin API endpoint with auth token across failover candidates
+    // 2. Mirror to Cloudflare D1 + GitHub Excel via Admin API when reachable
     if (hasBackend() && token) {
       try {
         var adminAttempt = await fetchApiWithFailover(
@@ -2073,7 +2111,7 @@
             },
             body: JSON.stringify({ sheets: normalized })
           },
-          { retries: 1, timeoutMs: 12000 }
+          { retries: workerRetries, timeoutMs: workerTimeoutMs }
         );
         var res = adminAttempt.res;
         var parsedAdmin = adminAttempt.parsed;
@@ -2081,16 +2119,17 @@
         if (res.ok && data && data.success) {
           var serverSheets = data.sheets ? normalizeSheetsForDomain(domain, data.sheets) : normalized;
           var ghOk = Boolean(data.githubSync && data.githubSync.ok);
-          var stamp = String(data.updatedAt || requestStamp);
-          persistSyncedSnapshot(domain, serverSheets, stamp, ghOk, false);
+          var stamp = String(data.updatedAt || fbPrimaryStamp || requestStamp);
+          persistSyncedSnapshot(domain, serverSheets, stamp, ghOk, fbPrimaryOk);
           dispatchContentChange(domain, serverSheets);
-          // Background dual-write to Firebase Cloud Relay so non-VPN devices stay in lockstep
-          if (!opts.skipFirebaseMirror) {
-            void mirrorWorkbookToFirebaseCloud(domain, serverSheets, stamp).then(function (fbMir) {
-              if (fbMir && fbMir.ok) {
-                persistSyncedSnapshot(domain, serverSheets, stamp, ghOk, true);
-              }
-            }).catch(function () {});
+          if (!fbPrimaryOk && !opts.skipFirebaseMirror) {
+            void mirrorWorkbookToFirebaseCloud(domain, serverSheets, stamp)
+              .then(function (fbMir) {
+                if (fbMir && fbMir.ok) {
+                  persistSyncedSnapshot(domain, serverSheets, stamp, ghOk, true);
+                }
+              })
+              .catch(function () {});
           }
           if (domain === 'lessons' && data.lessonCatalog && global.LinguaAuth && typeof global.LinguaAuth.init === 'function') {
             try {
@@ -2106,6 +2145,7 @@
 
           return {
             syncedToServer: true,
+            firebaseSynced: fbPrimaryOk,
             sheets: serverSheets,
             updatedAt: stamp,
             counts: data.counts || {},
@@ -2124,8 +2164,11 @@
       }
     }
 
-    // 2. Direct database sync endpoint (supported by Cloudflare Worker and Node server)
-    if (hasBackend()) {
+    // 3. Direct database sync endpoint fallback (skip second blocked round-trip if Firebase already synced & network failed)
+    var isBlockedNetworkErr = /load failed|failed to fetch|networkerror|timeout|timed out|abort/i.test(
+      String(lastServerError || '')
+    );
+    if (hasBackend() && !(fbPrimaryOk && isBlockedNetworkErr)) {
       try {
         var syncAttempt = await fetchApiWithFailover(
           '/api/database/sync',
@@ -2137,7 +2180,7 @@
             },
             body: JSON.stringify({ domain: domain, sheets: normalized })
           },
-          { retries: 1, timeoutMs: 12000 }
+          { retries: workerRetries, timeoutMs: workerTimeoutMs }
         );
         var syncRes = syncAttempt.res;
         var parsedSync = syncAttempt.parsed;
@@ -2145,15 +2188,17 @@
         if (syncRes.ok && syncData && syncData.success) {
           var syncSheets = syncData.sheets ? normalizeSheetsForDomain(domain, syncData.sheets) : normalized;
           var syncGhOk = Boolean(syncData.githubSync && syncData.githubSync.ok);
-          var syncStamp = String(syncData.updatedAt || requestStamp);
-          persistSyncedSnapshot(domain, syncSheets, syncStamp, syncGhOk, false);
+          var syncStamp = String(syncData.updatedAt || fbPrimaryStamp || requestStamp);
+          persistSyncedSnapshot(domain, syncSheets, syncStamp, syncGhOk, fbPrimaryOk);
           dispatchContentChange(domain, syncSheets);
-          if (!opts.skipFirebaseMirror) {
-            void mirrorWorkbookToFirebaseCloud(domain, syncSheets, syncStamp).then(function (fbMir) {
-              if (fbMir && fbMir.ok) {
-                persistSyncedSnapshot(domain, syncSheets, syncStamp, syncGhOk, true);
-              }
-            }).catch(function () {});
+          if (!fbPrimaryOk && !opts.skipFirebaseMirror) {
+            void mirrorWorkbookToFirebaseCloud(domain, syncSheets, syncStamp)
+              .then(function (fbMir) {
+                if (fbMir && fbMir.ok) {
+                  persistSyncedSnapshot(domain, syncSheets, syncStamp, syncGhOk, true);
+                }
+              })
+              .catch(function () {});
           }
           if (domain === 'lessons' && syncData.lessonCatalog) {
             try {
@@ -2168,6 +2213,7 @@
           }
           return {
             syncedToServer: true,
+            firebaseSynced: fbPrimaryOk,
             sheets: syncSheets,
             updatedAt: syncStamp,
             counts: syncData.counts || {},
@@ -2186,50 +2232,32 @@
       }
     }
 
-    // 3. Non-VPN Failover: Sync through Firebase Cloud Relay so ALL browsers & devices immediately receive updates
-    if (!opts.skipFirebaseFallback) {
-      var fbRes = await mirrorWorkbookToFirebaseCloud(domain, normalized, requestStamp);
-      if (fbRes && fbRes.ok) {
-        var fbStamp = String(fbRes.updatedAt || requestStamp);
-        writeDraft(domain, normalized, {
-          pendingSync: true,
-          syncedToServer: false,
-          githubSynced: false,
-          firebaseSynced: true,
-          updatedAt: fbStamp,
-          silent: true
-        });
-        setDataSourceStatus(domain, 'firebase-cloud-ahead', 'firebase-cloud', {
-          updatedAt: fbStamp,
-          firebaseUpdatedAt: fbStamp,
-          githubSynced: false
-        });
-        writePublishedCache(domain, {
-          sheets: normalized,
-          source: 'firebase-cloud',
-          updatedAt: fbStamp,
-          githubSynced: false
-        });
-        dispatchContentChange(domain, normalized);
-        return {
-          syncedToServer: false,
-          firebaseSynced: true,
-          sheets: normalized,
-          updatedAt: fbStamp,
-          syncReason: 'firebase-cloud-relay',
-          workerError: lastServerError
-        };
-      }
-      if (fbRes && fbRes.needsGoogleAuth) {
-        return {
-          syncedToServer: false,
-          firebaseSynced: false,
-          needsGoogleAuth: true,
-          syncReason: 'firebase-auth-required',
-          error: fbRes.error || 'Sign in with Google (syndkyaw@gmail.com) once to enable non-VPN Firebase Cloud Sync.',
-          workerError: lastServerError
-        };
-      }
+    // 4. Clean Non-VPN Success when Firebase Cloud Primary already published the update
+    if (fbPrimaryOk) {
+      return {
+        syncedToServer: false,
+        firebaseSynced: true,
+        githubSynced: false,
+        source: 'firebase-cloud',
+        sheets: normalized,
+        updatedAt: fbPrimaryStamp,
+        syncReason: 'firebase-cloud-relay',
+        workerError: lastServerError
+      };
+    }
+
+    // 5. Prompt Admin Google verification for Firebase Cloud Sync when Worker is unreachable
+    if (fbNeedsGoogleAuth) {
+      return {
+        syncedToServer: false,
+        firebaseSynced: false,
+        needsGoogleAuth: true,
+        syncReason: 'firebase-auth-required',
+        error:
+          fbPrimaryError ||
+          'Sign in with Google (syndkyaw@gmail.com) once to enable non-VPN Firebase Cloud Sync.',
+        workerError: lastServerError
+      };
     }
 
     if (!hasBackend()) {
@@ -2247,6 +2275,7 @@
       firebaseSynced: false,
       syncReason: lastServerError ? 'server-error' : (token ? 'server-error' : 'auth-required'),
       error:
+        fbPrimaryError ||
         lastServerError ||
         (token
           ? 'Could not sync with Cloudflare Worker or Firebase Cloud.'
@@ -2697,11 +2726,75 @@
   }
 
   var loadedDomains = {};
+  var firebaseLiveUnsubs = {};
+
+  function ensureFirebaseLiveSubscription(domain) {
+    if (firebaseLiveUnsubs[domain]) return;
+    if (
+      !global.LinguaAuth ||
+      typeof global.LinguaAuth.subscribeContentWorkbookFromFirestore !== 'function'
+    ) {
+      return;
+    }
+    try {
+      firebaseLiveUnsubs[domain] = global.LinguaAuth.subscribeContentWorkbookFromFirestore(
+        domain,
+        function (payload) {
+          if (!payload || !payload.sheets) return;
+          var normalized = normalizeSheetsForDomain(domain, payload.sheets);
+          var incomingStamp = String(payload.updatedAt || '');
+          var incomingMs = parseTimestampMs(incomingStamp);
+
+          // Protect strictly newer unsynced local Admin edits from being overwritten
+          var currentDraft = readDraft(domain);
+          var draftMs = currentDraft ? parseTimestampMs(currentDraft.updatedAt) : 0;
+          if (currentDraft && currentDraft.pendingSync && !currentDraft.firebaseSynced && draftMs > incomingMs) {
+            return;
+          }
+
+          var currentPub = readPublishedCache(domain);
+          var curMs = parseTimestampMs(currentPub && currentPub.updatedAt);
+          var curFp = computeSheetsFingerprint(currentPub && currentPub.sheets);
+          var nextFp = computeSheetsFingerprint(normalized);
+          if (curMs > 0 && incomingMs > 0 && incomingMs < curMs) {
+            return;
+          }
+
+          setDataSourceStatus(domain, 'firebase-cloud', 'firebase-cloud', {
+            updatedAt: incomingStamp,
+            firebaseUpdatedAt: incomingStamp,
+            githubSynced: Boolean(currentPub && currentPub.githubSynced && curFp === nextFp)
+          });
+          writePublishedCache(domain, {
+            sheets: normalized,
+            source: 'firebase-cloud',
+            updatedAt: incomingStamp,
+            githubSynced: Boolean(currentPub && currentPub.githubSynced && curFp === nextFp)
+          });
+
+          if ((incomingMs > curMs) || (nextFp && nextFp !== curFp)) {
+            dispatchContentChange(domain, normalized);
+          }
+        }
+      );
+    } catch (_) {}
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('linguapath-firebase-ready', function () {
+      Object.keys(loadedDomains).forEach(function (d) {
+        ensureFirebaseLiveSubscription(d);
+        var cur = readPublishedCache(d);
+        void refreshDomainInBackground(d, cur, { force: true, alsoCheckStatic: false, compareGitHubRaw: false });
+      });
+    });
+  }
 
   // Silent non-blocking Stale-While-Revalidate background refresh:
-  // Checks fresh static JSON/GitHub Raw, Cloudflare D1, AND Firebase Cloud Relay in parallel,
+  // Checks Firebase Cloud Primary, fresh static JSON/GitHub Raw, AND Cloudflare D1 in parallel,
   // and emits linguapath-content-change ONLY when strictly newer/changed data arrives.
   function refreshDomainInBackground(domain, displayedEntry, options) {
+    ensureFirebaseLiveSubscription(domain);
     var force = Boolean(options && options.force);
     var alsoCheckStatic = options && options.alsoCheckStatic !== undefined ? Boolean(options.alsoCheckStatic) : true;
     var compareGitHubRaw =
@@ -2740,8 +2833,7 @@
         var currentDraft = readDraft(domain);
         var winnerMs = parseTimestampMs(winner.updatedAt);
         var draftMs = currentDraft ? parseTimestampMs(currentDraft.updatedAt) : 0;
-        if (currentDraft && currentDraft.pendingSync) {
-          // If the winner is strictly newer than the local draft AND already synced to server/GitHub, allow updating only if non-pending
+        if (currentDraft && currentDraft.pendingSync && !currentDraft.firebaseSynced) {
           return null;
         }
         if (currentDraft && !currentDraft.pendingSync && winnerMs >= draftMs) {
@@ -2776,8 +2868,9 @@
     var meta = WORKBOOK_META[domain];
     if (!meta) throw new Error('Unknown content domain: ' + domain);
     var forceNetwork = Boolean(options && options.forceNetwork);
+    ensureFirebaseLiveSubscription(domain);
 
-    // 1. Force refresh (e.g. explicit Admin Refresh button): race static JSON + D1 + Firebase Cloud Relay in parallel
+    // 1. Force refresh (e.g. explicit Admin Refresh button): race Firebase Cloud Primary + static JSON + D1 in parallel
     if (forceNetwork) {
       var settledForce = await Promise.all([
         fetchBestStaticExcelCandidate(domain, { forceFresh: true }).catch(function () { return null; }),
@@ -2794,10 +2887,10 @@
       return { sheets: createEmptySheets(domain), source: 'empty', updatedAt: '' };
     }
 
-    // 2. INSTANT PATH (0ms): Return localStorage / memory published cache immediately, refresh silently in background
+    // 2. INSTANT PATH (0ms): Return localStorage / memory published cache immediately, refresh silently from Firebase Cloud Primary + GitHub + D1
     var cached = readPublishedCache(domain);
     if (cached && cached.sheets && countRowsInSheets(cached.sheets) > 0) {
-      setDataSourceStatus(domain, cached.source || 'json', cached.source === 'cloudflare-d1' ? 'edu-hub-db' : cached.source === 'firebase-cloud' ? 'firebase-cloud' : 'json-mirror', {
+      setDataSourceStatus(domain, cached.source || 'json', cached.source === 'cloudflare-d1' ? 'edu-hub-db' : cached.source && cached.source.indexOf('firebase-cloud') === 0 ? 'firebase-cloud' : 'json-mirror', {
         updatedAt: cached.updatedAt,
         githubSynced: cached.githubSynced
       });
@@ -2805,22 +2898,27 @@
       return cached;
     }
 
-    // 3. FIRST VISIT FAST PATH (~50-200ms): Deduplicated tiny JSON fetch, then silent non-blocking GitHub Raw + D1 + Firebase Cloud refresh
+    // 3. FIRST VISIT FIREBASE-PRIMARY PATH: Fetch Firebase Cloud Primary AND static JSON in parallel (capped at 3.2s for snappy paint)
     if (!inFlightStaticLoads[domain]) {
       inFlightStaticLoads[domain] = (async function () {
-        var staticCand = await fetchBestStaticExcelCandidate(domain, { forceFresh: false, compareGitHubRaw: true }).catch(function () { return null; });
-        if (staticCand && staticCand.sheets) {
-          var fastEntry = pickNewestCandidate(domain, staticCand, null, null);
-          if (fastEntry) {
-            writePublishedCache(domain, fastEntry);
-            void refreshDomainInBackground(domain, fastEntry, { alsoCheckStatic: true, compareGitHubRaw: true });
-            return fastEntry;
-          }
+        var fbRace = Promise.race([
+          fetchFirebaseCloudCandidate(domain, { force: false }).catch(function () { return null; }),
+          new Promise(function (resolve) { setTimeout(function () { resolve(null); }, 3200); })
+        ]);
+        var firstPair = await Promise.all([
+          fetchBestStaticExcelCandidate(domain, { forceFresh: false, compareGitHubRaw: true }).catch(function () { return null; }),
+          fbRace
+        ]);
+        var fastWinner = pickNewestCandidate(domain, firstPair[0], null, firstPair[1]);
+        if (fastWinner && fastWinner.sheets) {
+          writePublishedCache(domain, fastWinner);
+          void refreshDomainInBackground(domain, fastWinner, { alsoCheckStatic: false, compareGitHubRaw: false });
+          return fastWinner;
         }
-        // Only await Cloudflare D1 + Firebase Cloud directly if static JSON completely failed
+        // Only await Cloudflare D1 + full Firebase Cloud directly if both fast paths returned empty
         var remotePair = await Promise.all([
           fetchCloudflareD1Candidate(domain, 4500).catch(function () { return null; }),
-          fetchFirebaseCloudCandidate(domain, { force: false }).catch(function () { return null; })
+          fetchFirebaseCloudCandidate(domain, { force: true }).catch(function () { return null; })
         ]);
         var remoteWinner = pickNewestCandidate(domain, null, remotePair[0], remotePair[1]);
         if (remoteWinner) {
@@ -3589,6 +3687,7 @@
   }
 
   global.LinguaContentStore = {
+    BUILD_SYNC_VERSION: 'excel40',
     MAX_INLINE_MEDIA_BYTES: MAX_INLINE_MEDIA_BYTES,
     hasDraft: hasDraft,
     getLocalSyncMeta: getLocalSyncMeta,
@@ -3623,6 +3722,7 @@
     fetchFirebaseCloudCandidate: fetchFirebaseCloudCandidate,
     mirrorWorkbookToFirebaseCloud: mirrorWorkbookToFirebaseCloud,
     getCloudRelaySnapshotAll: getCloudRelaySnapshotAll,
+    ensureFirebaseLiveSubscription: ensureFirebaseLiveSubscription,
     forceSyncRepoToD1: forceSyncRepoToD1,
     refreshDomainInBackground: refreshDomainInBackground,
     refreshAllLoadedDomains: refreshAllLoadedDomains,

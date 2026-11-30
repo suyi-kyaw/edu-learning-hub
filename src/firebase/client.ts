@@ -18,7 +18,9 @@ import {
   updateProfile as fbUpdateProfile,
   updatePassword as fbUpdatePassword,
   GoogleAuthProvider,
-  signInWithPopup
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult
 } from 'firebase/auth';
 import {
   getFirestore,
@@ -31,6 +33,7 @@ import {
   getDocs,
   getDocFromCache,
   getDocFromServer,
+  onSnapshot,
   query,
   where,
   setDoc,
@@ -1881,6 +1884,152 @@ async function saveContentWorkbookToFirestore(
     }
     return { ok: false, error: rawMsg };
   }
+}
+
+const activeWorkbookUnsubs: Record<string, () => void> = {};
+
+function subscribeContentWorkbookFromFirestore(
+  domain: string,
+  onUpdate: (payload: {
+    domain: string;
+    sheets: Record<string, Record<string, unknown>[]>;
+    updatedAt: string;
+    clientUpdatedAt: string;
+    serverUpdatedAt: string;
+    rowCount: number;
+  }) => void
+): () => void {
+  const cleanDomain = String(domain || '').trim().toLowerCase();
+  if (!VALID_WORKBOOK_DOMAINS.has(cleanDomain) || typeof onUpdate !== 'function') {
+    return () => {};
+  }
+  if (activeWorkbookUnsubs[cleanDomain]) {
+    try {
+      activeWorkbookUnsubs[cleanDomain]();
+    } catch {}
+    delete activeWorkbookUnsubs[cleanDomain];
+  }
+  const docPath = `contentWorkbooks/${cleanDomain}`;
+  const ref = doc(firestoreDb, 'contentWorkbooks', cleanDomain);
+  const unsub = onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      const raw = snap.data() as Record<string, unknown>;
+      if (!raw || !raw.sheets || typeof raw.sheets !== 'object') return;
+      const clientUpdatedAt = String(raw.clientUpdatedAt || '').trim();
+      const serverUpdatedAt = firestoreTimestampToIso(raw.updatedAt);
+      const effectiveUpdatedAt = clientUpdatedAt || serverUpdatedAt;
+      firestoreOfflineDetected = false;
+      try {
+        onUpdate({
+          domain: cleanDomain,
+          sheets: raw.sheets as Record<string, Record<string, unknown>[]>,
+          updatedAt: effectiveUpdatedAt,
+          clientUpdatedAt,
+          serverUpdatedAt,
+          rowCount: Number(raw.rowCount || 0)
+        });
+      } catch {}
+    },
+    (err) => {
+      const msg = err instanceof Error ? err.message : String(err || '');
+      if (/client is offline|unavailable|could not reach/i.test(msg)) {
+        void markFirestoreOffline();
+      } else if (/permission|insufficient/i.test(msg)) {
+        try {
+          handleFirestoreError(err, OperationType.GET, docPath);
+        } catch {}
+      }
+    }
+  );
+  activeWorkbookUnsubs[cleanDomain] = unsub;
+  return () => {
+    try {
+      unsub();
+    } catch {}
+    if (activeWorkbookUnsubs[cleanDomain] === unsub) {
+      delete activeWorkbookUnsubs[cleanDomain];
+    }
+  };
+}
+
+let activeSiteConfigUnsub: (() => void) | null = null;
+
+function subscribeSiteConfigFromFirestore(): () => void {
+  if (activeSiteConfigUnsub) return activeSiteConfigUnsub;
+  const docPath = 'siteConfig/main';
+  const ref = doc(firestoreDb, 'siteConfig', 'main');
+  const unsub = onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      const raw = snap.data() as Record<string, unknown>;
+      if (!raw || typeof raw !== 'object') return;
+      const incoming = normalizeSiteConfig({
+        ...raw,
+        updatedAt: firestoreTimestampToIso(raw.updatedAt) || String(raw.updatedAt || '')
+      });
+      const currentMs = parseIsoTimestamp(state.siteConfig?.updatedAt);
+      const incomingMs = parseIsoTimestamp(incoming.updatedAt);
+      const overlay = readOverlayStore();
+      const hasPendingLocal = Boolean(overlay.siteConfig && (overlay.siteConfig as any)._pendingServerSync);
+      if (hasPendingLocal && parseIsoTimestamp(overlay.siteConfig?.updatedAt) > incomingMs) {
+        return;
+      }
+      if (incomingMs > currentMs || !currentMs) {
+        state.siteConfig = incoming;
+        persistSiteConfigToCaches(state.siteConfig, false);
+        emitSiteConfigChange(false);
+        emitState();
+      }
+    },
+    (err) => {
+      const msg = err instanceof Error ? err.message : String(err || '');
+      if (/client is offline|unavailable|could not reach/i.test(msg)) {
+        void markFirestoreOffline();
+      } else if (/permission|insufficient/i.test(msg)) {
+        try {
+          handleFirestoreError(err, OperationType.GET, docPath);
+        } catch {}
+      }
+    }
+  );
+  activeSiteConfigUnsub = unsub;
+  return unsub;
+}
+
+async function getFirebaseDomainDiagnostics(): Promise<{
+  currentHost: string;
+  currentOrigin: string;
+  firebaseAuthDomain: string;
+  projectId: string;
+  firestoreDatabaseId: string;
+  firestoreReachable: boolean;
+  firebaseUserEmail: string;
+  firebaseEmailVerified: boolean;
+  isAdminVerified: boolean;
+  isCustomDomain: boolean;
+  apiCustomDomain: string;
+}> {
+  const currentHost = typeof window !== 'undefined' && window.location ? String(window.location.hostname || '') : '';
+  const currentOrigin = typeof window !== 'undefined' && window.location ? String(window.location.origin || '') : '';
+  const reachable = await probeFirestoreReachable(true).catch(() => false);
+  const fbUser = firebaseAuth.currentUser;
+  const isAdminVerified = fbUser ? await canWriteFirestoreAsAdmin().catch(() => false) : false;
+  return {
+    currentHost,
+    currentOrigin,
+    firebaseAuthDomain: String((firebaseConfig as any)?.authDomain || ''),
+    projectId: String((firebaseConfig as any)?.projectId || ''),
+    firestoreDatabaseId: String((firebaseConfig as any)?.firestoreDatabaseId || '(default)'),
+    firestoreReachable: Boolean(reachable && !firestoreOfflineDetected),
+    firebaseUserEmail: String(fbUser?.email || ''),
+    firebaseEmailVerified: Boolean(fbUser?.emailVerified),
+    isAdminVerified,
+    isCustomDomain: /(^|\.)jiede-edu\.com$/i.test(currentHost),
+    apiCustomDomain: 'https://api.jiede-edu.com'
+  };
 }
 
 async function syncUserProfileToFirestore(
@@ -6128,27 +6277,94 @@ async function adminCreateUserAccount(params: {
   };
 }
 
-async function verifyAdminWithGoogle(): Promise<boolean> {
-  try {
-    const provider = new GoogleAuthProvider();
-    const result = await signInWithPopup(firebaseAuth, provider);
-    const user = result.user;
-    if (user && String(user.email || '').trim().toLowerCase() === ADMIN_EMAIL) {
-      const admRef = doc(firestoreDb, 'admins', user.uid);
-      await setDoc(admRef, {
+async function finalizeGoogleAdminUser(user: any): Promise<boolean> {
+  if (user && String(user.email || '').trim().toLowerCase() === ADMIN_EMAIL) {
+    const admRef = doc(firestoreDb, 'admins', user.uid);
+    await setDoc(
+      admRef,
+      {
         uid: user.uid,
         email: ADMIN_EMAIL,
         grantedAt: serverTimestamp()
-      }, { merge: true });
-      await syncSiteConfigToFirestore(state.siteConfig);
-      await syncLocalDataToDatabase({ silent: true });
-      emitState();
-      return true;
+      },
+      { merge: true }
+    );
+    await syncSiteConfigToFirestore(state.siteConfig).catch(() => false);
+    await syncLocalDataToDatabase({ silent: true }).catch(() => {});
+    emitState();
+    return true;
+  }
+  throw new Error('Signed-in Google account is not the designated admin (syndkyaw@gmail.com).');
+}
+
+async function verifyAdminWithGoogle(options?: {
+  allowRedirect?: boolean;
+  resumeKey?: string;
+}): Promise<boolean> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account', login_hint: ADMIN_EMAIL });
+  try {
+    const result = await signInWithPopup(firebaseAuth, provider);
+    return await finalizeGoogleAdminUser(result.user);
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '');
+    const host = typeof window !== 'undefined' && window.location ? window.location.hostname : 'jiede-edu.com';
+
+    if (code === 'auth/unauthorized-domain' || /unauthorized-domain/i.test(msg)) {
+      const domainErr: any = new Error(
+        `Domain "${host}" is not yet authorized in Firebase Auth. Add "${host}" (and "www.jiede-edu.com") under Firebase Console → Authentication → Settings → Authorized domains, then retry.`
+      );
+      domainErr.code = 'auth/unauthorized-domain';
+      domainErr.unauthorizedDomain = host;
+      throw domainErr;
     }
-    throw new Error('Signed-in Google account is not the designated admin (syndkyaw@gmail.com).');
-  } catch (err) {
+
+    const isMobileOrPopupBlocked =
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/cancelled-popup-request' ||
+      (code === 'auth/popup-closed-by-user' &&
+        typeof navigator !== 'undefined' &&
+        /iPad|iPhone|iPod|Macintosh.*Mobile|Safari/i.test(navigator.userAgent || '') &&
+        !/Chrome|CriOS|Edg/i.test(navigator.userAgent || ''));
+
+    if (isMobileOrPopupBlocked && options?.allowRedirect !== false) {
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem('jiede_admin_redirect_pending', String(options?.resumeKey || 'upload_drafts'));
+        }
+      } catch {}
+      await signInWithRedirect(firebaseAuth, provider);
+      return false;
+    }
+
     console.error('Google Admin verification error:', err);
     throw err;
+  }
+}
+
+async function handleAdminGoogleRedirectResult(): Promise<void> {
+  try {
+    const res = await getRedirectResult(firebaseAuth);
+    if (!res || !res.user) return;
+    const ok = await finalizeGoogleAdminUser(res.user);
+    if (ok && typeof window !== 'undefined') {
+      let resumeKey = '';
+      try {
+        resumeKey = sessionStorage.getItem('jiede_admin_redirect_pending') || '';
+        sessionStorage.removeItem('jiede_admin_redirect_pending');
+      } catch {}
+      if (typeof CustomEvent === 'function') {
+        window.dispatchEvent(
+          new CustomEvent('linguapath-admin-verified', {
+            detail: { fromRedirect: true, resumeKey }
+          })
+        );
+      }
+    }
+  } catch (err) {
+    console.warn('Google Admin redirect completion note:', err);
   }
 }
 
@@ -7028,14 +7244,25 @@ async function saveSiteConfig(
   }
   const bearerToken = getApiToken();
 
+  // 1. FIREBASE CLOUD FIRST (works immediately with or without VPN across all devices)
+  const primaryFirestoreSynced = await syncSiteConfigToFirestore(merged).catch(() => false);
+  if (primaryFirestoreSynced) {
+    const cloudOverlay = readOverlayStore();
+    cloudOverlay.siteConfig = { ...merged, _pendingServerSync: true, _firebaseSynced: true } as SiteConfig;
+    writeOverlayStore(cloudOverlay);
+    persistSiteConfigToCaches(state.siteConfig, false);
+  }
+
+  let remoteSavedConfig: SiteConfig | null = null;
+  let remoteGithubSync: any = null;
+  let remoteHealedMediaCount = 0;
+  let remoteUnsyncedMedia: any[] = [];
+
+  // 2. Mirror to Cloudflare D1 + GitHub Excel when reachable (fast timeout if Firebase already succeeded)
   if (hasRemoteBackend && bearerToken) {
     const apiPath = '/api/admin/site-config';
     const apiUrl = lb?.apiUrl ? lb.apiUrl(apiPath) : apiPath;
 
-    let remoteSavedConfig: SiteConfig | null = null;
-    let remoteGithubSync: any = null;
-    let remoteHealedMediaCount = 0;
-    let remoteUnsyncedMedia: any[] = [];
     try {
       const apiRes = await backendApiFetch(
         apiPath,
@@ -7043,7 +7270,7 @@ async function saveSiteConfig(
           method: 'PUT',
           body: JSON.stringify(merged)
         },
-        { retries: 2, timeoutMs: 10000 }
+        { retries: primaryFirestoreSynced ? 0 : 1, timeoutMs: primaryFirestoreSynced ? 6500 : 9000 }
       );
       if (apiRes.ok && apiRes.data && apiRes.data.success !== false) {
         remoteSavedConfig = normalizeSiteConfig(apiRes.data.config || merged);
@@ -7054,10 +7281,10 @@ async function saveSiteConfig(
         const serverErr =
           (apiRes.data && (apiRes.data.error || apiRes.data.message)) ||
           `Server rejected site configuration save (HTTP ${apiRes.status}).`;
-        console.warn('Remote site-config save error, local changes retained:', serverErr);
+        console.warn('Remote site-config save error, cloud/local changes retained:', serverErr);
       }
     } catch (err) {
-      console.warn('Network error saving site-config to backend, local changes retained:', err);
+      console.warn('Network error saving site-config to backend, cloud/local changes retained:', err);
     }
 
     const storedOverride = lb?.getStoredOverride ? lb.getStoredOverride() : '';
@@ -7090,7 +7317,9 @@ async function saveSiteConfig(
       } catch (_) {}
     }
 
-    const firestoreSynced = await syncSiteConfigToFirestore(remoteSavedConfig || merged);
+    const finalFirestoreSynced = remoteSavedConfig
+      ? await syncSiteConfigToFirestore(remoteSavedConfig).catch(() => primaryFirestoreSynced)
+      : primaryFirestoreSynced;
 
     if (remoteSavedConfig) {
       const freshOverlay = readOverlayStore();
@@ -7101,22 +7330,22 @@ async function saveSiteConfig(
       emitSiteConfigChange(true);
       emitState();
       return Object.assign({}, state.siteConfig, {
+        _firebaseSynced: finalFirestoreSynced,
         _githubSync: remoteGithubSync,
         _healedMediaCount: remoteHealedMediaCount,
         _unsyncedMedia: remoteUnsyncedMedia
       });
     }
-
-    if (firestoreSynced) {
-      const freshOverlay = readOverlayStore();
-      freshOverlay.siteConfig = { ...merged };
-      writeOverlayStore(freshOverlay);
-      persistSiteConfigToCaches(state.siteConfig, false);
-      return state.siteConfig;
-    }
   }
 
-  return Object.assign({}, state.siteConfig, { _savedLocallyOnly: true });
+  if (primaryFirestoreSynced) {
+    return Object.assign({}, state.siteConfig, {
+      _firebaseSynced: true,
+      _savedLocallyOnly: false
+    });
+  }
+
+  return Object.assign({}, state.siteConfig, { _savedLocallyOnly: true, _firebaseSynced: false });
 }
 
 function exportSiteConfigJson(): void {
@@ -8078,6 +8307,9 @@ const LinguaAuth = {
   checkFirestoreRelayAvailable,
   fetchContentWorkbookFromFirestore,
   saveContentWorkbookToFirestore,
+  subscribeContentWorkbookFromFirestore,
+  subscribeSiteConfigFromFirestore,
+  getFirebaseDomainDiagnostics,
   refreshStudentAccessAndRequests,
   approveSubscriptionRequest,
   rejectSubscriptionRequest,
@@ -8188,4 +8420,18 @@ if (typeof window !== 'undefined') {
 }
 
 window.LinguaAuth = LinguaAuth;
+
+if (typeof window !== 'undefined') {
+  void handleAdminGoogleRedirectResult();
+  // Subscribe to live SiteConfig updates from Firebase Cloud Primary so all pages stay in sync
+  try {
+    subscribeSiteConfigFromFirestore();
+  } catch {}
+  try {
+    if (typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('linguapath-firebase-ready', { detail: { ready: true } }));
+    }
+  } catch {}
+}
+
 export default LinguaAuth;

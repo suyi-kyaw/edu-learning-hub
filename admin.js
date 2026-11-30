@@ -1161,14 +1161,30 @@
     ) {
       toast('Sign in with syndkyaw@gmail.com to enable Firebase Cloud Sync (works without VPN)…', 'info');
       try {
-        await window.LinguaAuth.verifyAdminWithGoogle();
+        const verifiedNow = await window.LinguaAuth.verifyAdminWithGoogle({
+          allowRedirect: true,
+          resumeKey: 'upload_drafts'
+        });
+        if (!verifiedNow) {
+          return {
+            syncedToServer: false,
+            firebaseSynced: false,
+            redirecting: true,
+            syncReason: 'redirecting',
+            error: 'Redirecting to Google verification for syndkyaw@gmail.com…'
+          };
+        }
         syncRes = await store.syncDomainToServer(domain, sheets, opts);
       } catch (authErr) {
+        const isUnauthorizedDomain = Boolean(
+          authErr && (authErr.code === 'auth/unauthorized-domain' || authErr.unauthorizedDomain)
+        );
         return {
           syncedToServer: false,
           firebaseSynced: false,
           needsGoogleAuth: true,
-          syncReason: 'auth-required',
+          unauthorizedDomain: isUnauthorizedDomain ? authErr.unauthorizedDomain || window.location.hostname : '',
+          syncReason: isUnauthorizedDomain ? 'unauthorized-domain' : 'auth-required',
           error:
             (authErr && authErr.message) ||
             'Admin Google verification was cancelled. Sign in as syndkyaw@gmail.com to sync via Firebase Cloud.'
@@ -1224,6 +1240,10 @@
             ? state.reelsData
             : state.lessonsData);
         const syncRes = await syncSingleDomainWithCloudFallback(item.domain, sheets, item.updatedAt);
+        if (syncRes && syncRes.redirecting) {
+          toast('Continuing Google Admin verification… Your draft upload will resume automatically.', 'info');
+          return;
+        }
         if (syncRes && syncRes.syncedToServer) {
           fullSynced.push(item.domain);
         } else if (syncRes && syncRes.firebaseSynced) {
@@ -1256,7 +1276,9 @@
           error: firstFail.error
         };
         const authHint =
-          /403|401|admin|auth|sign in|token/i.test(String(firstFail.error || ''))
+          firstFail.reason === 'unauthorized-domain'
+            ? ' Open Connection → Non-VPN Domain Checklist for the 1-step Firebase Authorized Domains fix.'
+            : /403|401|admin|auth|sign in|token/i.test(String(firstFail.error || ''))
             ? ' Please sign in as syndkyaw@gmail.com, then click Upload Local Draft again.'
             : '';
         toast(`Could not upload ${firstFail.domain}: ${firstFail.error}${authHint}`, 'error');
@@ -1287,7 +1309,7 @@
     const pendingSummary = pendingItem ? pendingItem.summaryText : '';
     const isDraftCloudSynced = Boolean(pendingItem && pendingItem.firebaseSynced);
     const dsInfo = store && typeof store.getDataSourceStatus === 'function' ? store.getDataSourceStatus(domain) : { source: 'xlsx-fallback', database: 'edu-hub-db', githubSynced: true };
-    const isFirebaseCloudLive = dsInfo.source === 'firebase-cloud' || isDraftCloudSynced;
+    const isFirebaseCloudLive = String(dsInfo.source || '').indexOf('firebase-cloud') === 0 || isDraftCloudSynced;
     const isD1Protected = dsInfo.source === 'cloudflare-d1-protected';
     const isD1Ahead =
       isD1Protected ||
@@ -4142,8 +4164,11 @@
         const ghErr = String((gh && (gh.error || gh.reason)) || '').trim();
         const unsyncedHomeMedia = Array.isArray(saved && saved._unsyncedMedia) ? saved._unsyncedMedia : [];
         if (saved && saved._savedLocallyOnly) {
-          setSyncStatus('Saved locally (Static Host)');
-          toast('Saved in browser storage only — connect Worker URL or Export site-config.json to update visitors.', 'info');
+          setSyncStatus('Saved locally (Sign in with Google for Firebase Cloud)');
+          toast('Saved in browser storage only — verify Google Admin (syndkyaw@gmail.com) or connect Worker URL so all devices update.', 'info');
+        } else if (saved && saved._firebaseSynced && !gh) {
+          setSyncStatus('Saved to Firebase Cloud (Live Across All Devices)');
+          toast('Homepage & Contact saved to Firebase Cloud! All browsers and devices now see this update (GitHub Excel will mirror automatically when connected).');
         } else if (unsyncedHomeMedia.length > 0) {
           setSyncStatus('Saved to Cloudflare (GitHub media sync pending)');
           showAdminGithubSyncAlert(
@@ -10345,6 +10370,65 @@
         <div id="connGithubTestStatus" style="margin-top:6px; font-size:0.82rem; color:#64748b; font-weight:600;" hidden></div>
         ${renderGithubTokenFixGuideHtml()}
       </div>
+
+      <div class="admin-panel" id="connDomainGuidePanel" style="margin-top:16px; border:1px solid #e2e8f0; border-radius:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; margin-bottom:14px;">
+          <div>
+            <h3 style="margin:0; font-size:1.02rem; font-weight:700;">Non-VPN Domain &amp; Cross-Device Sync Checklist</h3>
+            <p class="admin-panel-sub" style="margin:4px 0 0; font-size:0.84rem;">
+              Build <code style="font-variant-numeric:tabular-nums;">${escapeHTML(
+                (window.LinguaContentStore && window.LinguaContentStore.BUILD_SYNC_VERSION) || 'excel40'
+              )}</code> · Primary live database: Firebase Cloud (works with or without VPN) · Backup: Cloudflare D1 &amp; GitHub Excel
+            </p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnConnVerifyGoogleAdmin">Verify Google Admin</button>
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnConnRunDomainDiagnostics">Test Domain &amp; Cloud Sync</button>
+          </div>
+        </div>
+
+        <div id="connDomainDiagGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-bottom:16px; padding-bottom:16px; border-bottom:1px solid #e2e8f0;">
+          <div>
+            <div style="font-size:0.75rem; color:#64748b; font-weight:600; text-transform:uppercase; letter-spacing:0.04em;">Current Host &amp; Build</div>
+            <div id="connDiagHostVal" style="font-size:0.9rem; font-weight:700; margin-top:4px; font-variant-numeric:tabular-nums;">Checking…</div>
+            <div id="connDiagHostSub" style="font-size:0.78rem; color:#64748b; margin-top:2px;">Verify this matches excel40 on every device</div>
+          </div>
+          <div>
+            <div style="font-size:0.75rem; color:#64748b; font-weight:600; text-transform:uppercase; letter-spacing:0.04em;">Firebase Cloud Primary</div>
+            <div id="connDiagFbVal" style="font-size:0.9rem; font-weight:700; margin-top:4px;">Checking…</div>
+            <div id="connDiagFbSub" style="font-size:0.78rem; color:#64748b; margin-top:2px;">Reads &amp; live updates across all browsers</div>
+          </div>
+          <div>
+            <div style="font-size:0.75rem; color:#64748b; font-weight:600; text-transform:uppercase; letter-spacing:0.04em;">Admin Cloud Write Auth</div>
+            <div id="connDiagAuthVal" style="font-size:0.9rem; font-weight:700; margin-top:4px;">Checking…</div>
+            <div id="connDiagAuthSub" style="font-size:0.78rem; color:#64748b; margin-top:2px;">syndkyaw@gmail.com Google verification</div>
+          </div>
+          <div>
+            <div style="font-size:0.75rem; color:#64748b; font-weight:600; text-transform:uppercase; letter-spacing:0.04em;">Custom API (api.jiede-edu.com)</div>
+            <div id="connDiagApiVal" style="font-size:0.9rem; font-weight:700; margin-top:4px;">Checking…</div>
+            <div id="connDiagApiSub" style="font-size:0.78rem; color:#64748b; margin-top:2px;">Enables Cloudflare &amp; GitHub Excel sync without VPN</div>
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:18px; font-size:0.83rem; line-height:1.55;">
+          <div>
+            <div style="font-weight:700; margin-bottom:6px;">01. Enable One-Tap Non-VPN Saves on jiede-edu.com</div>
+            <ol style="margin:0; padding-left:18px; color:#475569;">
+              <li>Open <strong>Firebase Console → Authentication → Settings → Authorized domains</strong>.</li>
+              <li>Click <strong>Add domain</strong> and add both <code>jiede-edu.com</code> and <code>www.jiede-edu.com</code>.</li>
+              <li>Click <strong>Verify Google Admin</strong> above once per browser/iPad (popup or automatic Safari redirect). After that, every save publishes to all devices immediately without VPN.</li>
+            </ol>
+          </div>
+          <div>
+            <div style="font-weight:700; margin-bottom:6px;">02. Fix api.jiede-edu.com (HTTP 403) for Non-VPN GitHub Mirror</div>
+            <ol style="margin:0; padding-left:18px; color:#475569;">
+              <li>Open <strong>Cloudflare Dashboard → Workers &amp; Pages → edu-learning-hub → Settings → Domains &amp; Routes</strong>.</li>
+              <li>Attach <code>api.jiede-edu.com</code> as a <strong>Custom Domain</strong> directly on the Worker (remove any old manual proxied A/CNAME placeholder pointing to an origin that returns 403).</li>
+              <li>In <strong>Cloudflare → Security → WAF / Bots</strong>, ensure Bot Fight Mode does not challenge <code>api.jiede-edu.com/api/*</code>. Once <code>/api/health</code> returns HTTP 200, enter <code>https://api.jiede-edu.com</code> above and save.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
     `;
 
     const workerInput = document.getElementById('connWorkerApiBaseUrl');
@@ -11135,6 +11219,129 @@
       };
     }
 
+    const runDomainDiagnostics = async () => {
+      const hostVal = document.getElementById('connDiagHostVal');
+      const hostSub = document.getElementById('connDiagHostSub');
+      const fbVal = document.getElementById('connDiagFbVal');
+      const fbSub = document.getElementById('connDiagFbSub');
+      const authVal = document.getElementById('connDiagAuthVal');
+      const authSub = document.getElementById('connDiagAuthSub');
+      const apiVal = document.getElementById('connDiagApiVal');
+      const apiSub = document.getElementById('connDiagApiSub');
+
+      const buildVer = (window.LinguaContentStore && window.LinguaContentStore.BUILD_SYNC_VERSION) || 'excel40';
+      if (hostVal) hostVal.textContent = `${window.location.hostname || 'local'} · ${buildVer}`;
+      if (hostSub) hostSub.textContent = window.location.origin || '';
+
+      try {
+        const diag =
+          window.LinguaAuth && typeof window.LinguaAuth.getFirebaseDomainDiagnostics === 'function'
+            ? await window.LinguaAuth.getFirebaseDomainDiagnostics()
+            : null;
+        if (fbVal) {
+          fbVal.style.color = diag && diag.firestoreReachable ? '#16a34a' : '#d97706';
+          fbVal.textContent = diag && diag.firestoreReachable ? 'Connected (Live Primary)' : 'Offline / Retrying';
+        }
+        if (fbSub && diag) {
+          fbSub.textContent = `Project: ${diag.projectId || 'configured'}`;
+        }
+        if (authVal) {
+          authVal.style.color = diag && diag.isAdminVerified ? '#16a34a' : '#d97706';
+          authVal.textContent =
+            diag && diag.isAdminVerified
+              ? 'Verified (syndkyaw@gmail.com)'
+              : 'Click "Verify Google Admin" once';
+        }
+        if (authSub && diag) {
+          authSub.textContent = diag.isAdminVerified
+            ? 'Ready for instant non-VPN saves & draft uploads'
+            : diag.isCustomDomain
+            ? `Ensure ${diag.currentHost} is in Firebase Authorized Domains`
+            : 'Required once per browser to write directly to Firebase Cloud';
+        }
+      } catch (_) {}
+
+      if (apiVal) {
+        apiVal.style.color = '#64748b';
+        apiVal.textContent = 'Testing…';
+      }
+      try {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const tId = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+        const res = await fetch('https://api.jiede-edu.com/api/health', {
+          method: 'GET',
+          mode: 'cors',
+          cache: 'no-store',
+          signal: ctrl ? ctrl.signal : undefined
+        });
+        if (tId) clearTimeout(tId);
+        if (apiVal) {
+          apiVal.style.color = res.ok ? '#16a34a' : '#dc2626';
+          apiVal.textContent = res.ok ? 'HTTP 200 (Ready)' : `HTTP ${res.status} (Blocked / WAF)`;
+        }
+        if (apiSub) {
+          apiSub.textContent = res.ok
+            ? 'Custom domain Worker is healthy for non-VPN GitHub sync'
+            : 'Follow Step 02 below to bind Worker Custom Domain & clear 403';
+        }
+      } catch (_) {
+        if (apiVal) {
+          apiVal.style.color = '#d97706';
+          apiVal.textContent = 'Unreachable / CORS Blocked';
+        }
+        if (apiSub) {
+          apiSub.textContent = 'Follow Step 02 below (Firebase Cloud Primary still works without VPN)';
+        }
+      }
+    };
+
+    const diagBtn = document.getElementById('btnConnRunDomainDiagnostics');
+    if (diagBtn) {
+      diagBtn.onclick = async () => {
+        diagBtn.disabled = true;
+        diagBtn.textContent = 'Testing…';
+        try {
+          await runDomainDiagnostics();
+          await loadConnectionMatrix();
+        } finally {
+          diagBtn.disabled = false;
+          diagBtn.textContent = 'Test Domain & Cloud Sync';
+        }
+      };
+    }
+
+    const verifyGoogleBtn = document.getElementById('btnConnVerifyGoogleAdmin');
+    if (verifyGoogleBtn) {
+      verifyGoogleBtn.onclick = async () => {
+        if (!window.LinguaAuth || typeof window.LinguaAuth.verifyAdminWithGoogle !== 'function') {
+          toast('Google Admin verification helper is unavailable. Reload the page.', 'error');
+          return;
+        }
+        verifyGoogleBtn.disabled = true;
+        verifyGoogleBtn.textContent = 'Verifying…';
+        try {
+          const ok = await window.LinguaAuth.verifyAdminWithGoogle({
+            allowRedirect: true,
+            resumeKey: 'upload_drafts'
+          });
+          if (ok) {
+            toast('Verified syndkyaw@gmail.com for Firebase Cloud Sync! Non-VPN saves are now active.');
+            updateBackendBadge();
+            await runDomainDiagnostics();
+            await loadConnectionMatrix();
+          } else {
+            toast('Continuing Google verification via redirect…', 'info');
+          }
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Google Admin verification failed.', 'error');
+        } finally {
+          verifyGoogleBtn.disabled = false;
+          verifyGoogleBtn.textContent = 'Verify Google Admin';
+        }
+      };
+    }
+
+    void runDomainDiagnostics();
     void loadConnectionMatrix();
   }
 
@@ -11371,6 +11578,17 @@
       if (e.detail) {
         state.siteConfig = e.detail;
         refreshFeaturedCountBadges();
+      }
+    });
+
+    window.addEventListener('linguapath-admin-verified', (e) => {
+      const detail = (e && e.detail) || {};
+      updateBackendBadge();
+      if (detail.fromRedirect && detail.resumeKey === 'upload_drafts') {
+        toast('Google Admin verified (syndkyaw@gmail.com) — uploading pending drafts to Firebase Cloud…', 'info');
+        setTimeout(() => {
+          void uploadAllLocalDrafts(document.getElementById('btnAdminTopUploadDraft'));
+        }, 450);
       }
     });
 
