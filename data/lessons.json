@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-30T04:59:52.138Z",
+  "updatedAt": "2026-11-30T05:12:51.823Z",
   "sheets": {
     "Lessons": [
       {
@@ -79,38 +79,74 @@
       {
         "lessonId": "hsk2-01",
         "order": 1,
-        "character": "请",
-        "pinyin": "qǐng",
-        "meaning": "to treat / invite / please",
-        "strokeCount": 6,
-        "radical": "讠 (Speech)",
+        "character": "扌",
+        "pinyin": "shǒu",
+        "meaning": "hand",
+        "strokeCount": 3,
+        "radical": "扌 (hand)",
         "strokeAnimationUrl": "",
         "svgPath": "",
-        "strokeOrderSteps": "1. Dot (丶), 2. Horizontal-turn-lift (㇊), 3. Horizontal (一), 4. Horizontal (一), 5. Vertical (丨), 6. Horizontal (一), 7. Vertical (丨), 8. Horizontal-turn-hook (𠃌), 9. Horizontal (一), 10. Horizontal (一)"
+        "strokeOrderSteps": ""
       },
       {
         "lessonId": "hsk2-01",
         "order": 2,
-        "character": "鸭",
-        "pinyin": "yā",
-        "meaning": "duck",
-        "strokeCount": 6,
-        "radical": "鸟 (Bird)",
+        "character": "打",
+        "pinyin": "dǎ",
+        "meaning": "hit",
+        "strokeCount": 5,
+        "radical": "扌 (hand)",
         "strokeAnimationUrl": "",
         "svgPath": "",
-        "strokeOrderSteps": "1. Vertical (丨), 2. Horizontal-turn (𠃍), 3. Horizontal (一), 4. Horizontal (一), 5. Vertical (丨), 6. Slant (丿), 7. Horizontal-turn-hook (𠃌), 8. Dot (丶), 9. Vertical-turn-hook (㇉), 10. Horizontal (一)"
+        "strokeOrderSteps": ""
       },
       {
         "lessonId": "hsk2-01",
         "order": 3,
-        "character": "吃",
-        "pinyin": "chī",
-        "meaning": "to eat",
-        "strokeCount": 6,
-        "radical": "口 (Mouth)",
+        "character": "接",
+        "pinyin": "jiē",
+        "meaning": "to receive",
+        "strokeCount": 11,
+        "radical": "扌 (hand)",
         "strokeAnimationUrl": "",
         "svgPath": "",
-        "strokeOrderSteps": "1. Vertical (丨), 2. Horizontal-turn (𠃍), 3. Horizontal (一), 4. Top slant (丿), 5. Horizontal (一), 6. Curved hook (乙)"
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 4,
+        "character": "冫",
+        "pinyin": "bīng",
+        "meaning": "ice",
+        "strokeCount": 2,
+        "radical": "冫(ice)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 5,
+        "character": "冷",
+        "pinyin": "lěng",
+        "meaning": "cold",
+        "strokeCount": 7,
+        "radical": "冫(ice)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 6,
+        "character": "次",
+        "pinyin": "cì",
+        "meaning": "next",
+        "strokeCount": 6,
+        "radical": "冫(ice)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
       }
     ],
     "Exercises": [
