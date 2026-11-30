@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-30T06:01:52.430Z",
+  "updatedAt": "2026-11-30T06:05:57.422Z",
   "sheets": {
     "Lessons": [
       {
@@ -162,7 +162,7 @@
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
-        "optionA": "",
+        "optionA": "卜",
         "optionB": "纟",
         "optionC": "忄",
         "optionD": "十",
@@ -186,7 +186,7 @@
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
-        "optionA": "",
+        "optionA": "卜",
         "optionB": "纟",
         "optionC": "忄",
         "optionD": "十",
@@ -210,7 +210,7 @@
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
-        "optionA": "",
+        "optionA": "卜",
         "optionB": "纟",
         "optionC": "忄",
         "optionD": "十",
