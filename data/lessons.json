@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-30T08:00:33.091Z",
+  "updatedAt": "2026-11-30T08:12:12.914Z",
   "sheets": {
     "Lessons": [
       {
@@ -198,6 +198,30 @@
         "optionEImage": "",
         "answer": "D",
         "explanation": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 2,
+        "type": "pinyin-write",
+        "groupId": "",
+        "groupTitle": "",
+        "pinyin": "Wo xiànzài yi jing dào Běijīng le.",
+        "question": "我现在（     ） 经到北京了。",
+        "videoUrl": "",
+        "audioUrl": "",
+        "audioText": "yi",
+        "optionA": "",
+        "optionB": "",
+        "optionC": "",
+        "optionD": "",
+        "optionE": "",
+        "optionAImage": "",
+        "optionBImage": "",
+        "optionCImage": "",
+        "optionDImage": "",
+        "optionEImage": "",
+        "answer": "已",
+        "explanation": "我现在已经到北京了"
       },
       {
         "lessonId": "hsk2-01",
