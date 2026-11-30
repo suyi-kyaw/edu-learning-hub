@@ -1653,7 +1653,9 @@
     var list = [];
     domains.forEach(function (domain) {
       var draft = readDraft(domain);
-      if (!draft || !draft.pendingSync || !draft.sheets) return;
+      if (!draft || !draft.sheets) return;
+      var needsUpload = Boolean(draft.pendingSync || !draft.syncedToServer || !draft.githubSynced);
+      if (!needsUpload) return;
       var meta = WORKBOOK_META[domain] || { fileName: domain + '.xlsx', sheets: [] };
       var counts = {};
       var parts = [];
@@ -1670,6 +1672,9 @@
         updatedAt: draft.updatedAt || '',
         sheets: draft.sheets,
         counts: counts,
+        pendingSync: Boolean(draft.pendingSync),
+        syncedToServer: Boolean(draft.syncedToServer),
+        githubSynced: Boolean(draft.githubSynced),
         summaryText: parts.join(', ') || 'Pending edits'
       });
     });

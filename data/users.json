@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-30T13:56:52.694Z",
+  "updatedAt": "2026-11-30T14:10:00.000Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -8,7 +8,7 @@
       "phoneNumber": "+95 9 798 123 456",
       "dob": "",
       "passwordHash": "sha256$b0105f8c1c0deeea1c0b92e3f7f9fb06$b203c3444d568c20ebf8a0c0a5354685c8e7e9b65276f180b2a02602d621dbe9",
-      "role": "student",
+      "role": "admin",
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
@@ -18,7 +18,7 @@
       "practiceCourses": [],
       "mustChangePassword": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-11-19T11:03:31.983Z"
+      "updatedAt": "2026-11-30T14:10:00.000Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",

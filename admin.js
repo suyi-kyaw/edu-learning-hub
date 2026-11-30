@@ -1060,10 +1060,24 @@
   function refreshLocalDraftBanner() {
     const banner = document.getElementById('adminLocalDraftBanner');
     const textEl = document.getElementById('adminLocalDraftText');
-    if (!banner) return;
+    const topBtn = document.getElementById('btnAdminTopUploadDraft');
     const store = window.LinguaContentStore;
     const pending =
       store && typeof store.getPendingDraftSummary === 'function' ? store.getPendingDraftSummary() : [];
+    if (topBtn) {
+      if (pending.length > 0) {
+        topBtn.textContent = `Upload Local Draft (${pending.length})`;
+        topBtn.classList.remove('admin-btn-secondary');
+        topBtn.classList.add('admin-btn-primary');
+        topBtn.title = `Upload ${pending.length} unsynced local draft(s) from this browser to Cloudflare, GitHub, and Excel`;
+      } else {
+        topBtn.textContent = 'Upload Local Draft';
+        topBtn.classList.remove('admin-btn-primary');
+        topBtn.classList.add('admin-btn-secondary');
+        topBtn.title = 'Checks this browser for any unsynced local edits and uploads them to Cloudflare, GitHub, and Excel';
+      }
+    }
+    if (!banner) return;
     if (!pending.length) {
       banner.hidden = true;
       banner.style.display = 'none';
@@ -1093,7 +1107,10 @@
     const pending = store.getPendingDraftSummary();
     if (!pending.length) {
       refreshLocalDraftBanner();
-      toast('All local drafts are already uploaded and synced!');
+      toast(
+        'No unsynced local draft found in this browser. Open Admin Portal on the browser where the edits were saved (signed in as syndkyaw@gmail.com) and click Upload Local Draft.',
+        'info'
+      );
       return;
     }
     const origText = triggerBtn ? triggerBtn.textContent : 'Upload Local Draft';
@@ -1162,6 +1179,7 @@
         triggerBtn.disabled = false;
         triggerBtn.textContent = origText;
       }
+      refreshLocalDraftBanner();
     }
   }
 
@@ -10908,6 +10926,12 @@
       alertDismissBtn.onclick = () => clearAdminGithubSyncAlert();
     }
 
+    const topUploadLocalDraftBtn = document.getElementById('btnAdminTopUploadDraft');
+    if (topUploadLocalDraftBtn) {
+      topUploadLocalDraftBtn.onclick = () => {
+        void uploadAllLocalDrafts(topUploadLocalDraftBtn);
+      };
+    }
     const uploadLocalDraftBtn = document.getElementById('btnAdminUploadLocalDraft');
     if (uploadLocalDraftBtn) {
       uploadLocalDraftBtn.onclick = () => {

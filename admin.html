@@ -127,12 +127,13 @@
         <div class="admin-topbar-actions">
           <button type="button" id="adminBackendBadge" class="admin-backend-badge is-connected" title="Jump to Users &amp; Excel Workbook Manager">Excel CMS (data/users.xlsx)</button>
           <span id="adminSyncStatus" style="font-size:0.8rem; color:#64748b; font-weight:600;">Ready</span>
+          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnAdminTopUploadDraft" title="Upload any unsynced local edits saved in this browser to Cloudflare, GitHub, and Excel">Upload Local Draft</button>
           <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="adminRefreshBtn">Refresh Data</button>
           <a href="index.html" class="admin-btn admin-btn-secondary admin-btn-sm">View Public Site ↗</a>
         </div>
       </div>
 
-      <div id="adminGithubSyncAlertBanner" role="alert" hidden style="margin:12px 24px 0; padding:12px 16px; border:1px solid #f59e0b; background:#fffbeb; color:#78350f; border-radius:12px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; box-shadow:0 2px 8px rgba(180,83,9,0.08);">
+      <div id="adminGithubSyncAlertBanner" role="alert" hidden style="margin:12px 24px 0; padding:12px 16px; border:1px solid #f59e0b; background:#fffbeb; color:#78350f; border-radius:12px; display:none; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; box-shadow:0 2px 8px rgba(180,83,9,0.08);">
         <div style="font-size:0.86rem; line-height:1.45; flex:1; min-width:240px;">
           <strong style="color:#92400e;">GitHub Sync Needed for Non-VPN Devices:</strong>
           <span id="adminGithubSyncAlertText">Some uploaded videos/images or updates are saved on Cloudflare only and have not reached GitHub yet.</span>
@@ -144,7 +145,7 @@
         </div>
       </div>
 
-      <div id="adminLocalDraftBanner" role="status" hidden style="margin:12px 24px 0; padding:12px 16px; border:1px solid #d97706; background:#fef3c7; color:#78350f; border-radius:12px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; box-shadow:0 2px 10px rgba(180,83,9,0.12);">
+      <div id="adminLocalDraftBanner" role="status" hidden style="margin:12px 24px 0; padding:12px 16px; border:1px solid #d97706; background:#fef3c7; color:#78350f; border-radius:12px; display:none; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; box-shadow:0 2px 10px rgba(180,83,9,0.12);">
         <div style="font-size:0.87rem; line-height:1.45; flex:1; min-width:240px;">
           <strong style="color:#92400e;">Unsynced Local Draft Detected in This Browser:</strong>
           <span id="adminLocalDraftText">You have local edits saved only on this browser. Click Upload Local Draft to publish them to Cloudflare, GitHub, and Excel for all devices.</span>
@@ -166,7 +167,7 @@
   <!-- SheetJS loaded lazily on demand when importing/exporting Excel spreadsheets -->
 
   <!-- Runtime Backend URL & Media Asset Resolver -->
-  <script src="backend-config.js?v=excel34"></script>
+  <script src="backend-config.js?v=excel35"></script>
 
   <!-- Excel Auth & Membership Client -->
   <script src="vendor/firebase-app.js?v=excel31"></script>
@@ -177,6 +178,6 @@
   <script src="header.js?v=excel21" defer></script>
 
   <!-- Admin CMS Controller -->
-  <script src="admin.js?v=excel37" defer></script>
+  <script src="admin.js?v=excel38" defer></script>
 </body>
 </html>
