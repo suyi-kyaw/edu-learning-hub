@@ -1862,6 +1862,9 @@
       const kindLabel = kind === 'video' ? 'video' : kind === 'audio' ? 'audio' : 'image';
       return `Inline ${subtype} ${kindLabel} (~${sizeLabel})`;
     }
+    if (/^fb-media:\/\//i.test(clean)) {
+      return `Firebase Cloud ${kind || 'image'} (all devices / no VPN)`;
+    }
     return clean;
   }
 
@@ -1911,7 +1914,7 @@
     const labelText = formatMediaPreviewLabel(clean, kind);
     const titleText = /^data:/i.test(clean) ? labelText : clean;
     const blobAttr = localBlobUrl ? ` data-local-blob-url="${escapeHTML(localBlobUrl)}"` : '';
-    const rawAttr = ` data-raw-media-url="${escapeHTML(clean)}"`;
+    const rawAttr = ` data-raw-media-url="${escapeHTML(clean)}" data-lp-media-raw="${escapeHTML(clean)}"`;
     if (kind === 'video') {
       return `
         <video src="${escapeHTML(resolved)}"${rawAttr}${blobAttr} muted playsinline controls preload="none" onloadedmetadata="this.style.opacity='1';" onerror="window.__lpAdminMediaPreviewError && window.__lpAdminMediaPreviewError(this,'video');"></video>
@@ -2132,6 +2135,116 @@
 
   const MAX_ADMIN_UPLOAD_BYTES = 50 * 1024 * 1024;
   const CHUNKED_UPLOAD_THRESHOLD_BYTES = 512 * 1024;
+  const FIREBASE_MEDIA_MAX_DATA_URL_CHARS = 480000;
+  const FIREBASE_MEDIA_MAX_BYTES = 360000;
+  const FIREBASE_MEDIA_ALLOWED_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+
+  function readBlobAsDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read image file.'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function compressImageForFirebaseMedia(file) {
+    if (!file) return null;
+    try {
+      const origMime = String(file.type || '').toLowerCase();
+      const normalizedOrigMime = origMime === 'image/jpg' ? 'image/jpeg' : origMime;
+
+      if (FIREBASE_MEDIA_ALLOWED_MIMES.has(normalizedOrigMime) && file.size <= 320 * 1024) {
+        const directUrl = await readBlobAsDataUrl(file);
+        if (directUrl.startsWith('data:image/') && directUrl.length <= FIREBASE_MEDIA_MAX_DATA_URL_CHARS) {
+          return {
+            dataUrl: directUrl,
+            mimeType: normalizedOrigMime,
+            sizeBytes: file.size,
+            filename: String(file.name || 'image').slice(0, 150)
+          };
+        }
+      }
+
+      if (typeof document === 'undefined' || typeof Image === 'undefined') {
+        return null;
+      }
+      const objectUrl = URL.createObjectURL(file);
+      try {
+        const img = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Image decode failed'));
+          el.src = objectUrl;
+        });
+        const w = img.naturalWidth || img.width || 0;
+        const h = img.naturalHeight || img.height || 0;
+        if (!w || !h) return null;
+
+        const maxDims = [1080, 880, 720, 560, 440];
+        const qualities = [0.82, 0.72, 0.62, 0.5];
+        for (const maxDim of maxDims) {
+          const scale = Math.min(1, maxDim / Math.max(w, h));
+          const tw = Math.max(1, Math.round(w * scale));
+          const th = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = tw;
+          canvas.height = th;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return null;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, tw, th);
+          ctx.drawImage(img, 0, 0, tw, th);
+
+          for (const q of qualities) {
+            const outMime = 'image/jpeg';
+            const blob = await canvasToBlobAsync(canvas, outMime, q);
+            if (!blob || blob.size > FIREBASE_MEDIA_MAX_BYTES) continue;
+            const dataUrl = await readBlobAsDataUrl(blob);
+            if (dataUrl.startsWith('data:image/') && dataUrl.length <= FIREBASE_MEDIA_MAX_DATA_URL_CHARS) {
+              return {
+                dataUrl,
+                mimeType: outMime,
+                sizeBytes: blob.size,
+                filename: String(file.name || 'image.jpg').slice(0, 150)
+              };
+            }
+          }
+        }
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  async function mirrorImageToFirebaseCloud(file, extraMeta) {
+    if (
+      !window.LinguaAuth ||
+      typeof window.LinguaAuth.saveMediaAssetToFirestore !== 'function'
+    ) {
+      return { ok: false, error: 'Firebase Cloud media storage unavailable' };
+    }
+    try {
+      const prepared = await compressImageForFirebaseMedia(file);
+      if (!prepared || !prepared.dataUrl) {
+        return { ok: false, error: 'Image could not be compressed within Firebase Cloud size limit' };
+      }
+      const res = await window.LinguaAuth.saveMediaAssetToFirestore({
+        dataUrl: prepared.dataUrl,
+        mimeType: prepared.mimeType,
+        filename: prepared.filename,
+        githubPath: extraMeta && extraMeta.githubPath ? String(extraMeta.githubPath) : '',
+        cloudflareUrl: extraMeta && extraMeta.cloudflareUrl ? String(extraMeta.cloudflareUrl) : ''
+      });
+      if (res && res.ok && res.mediaId) {
+        return { ok: true, mediaId: String(res.mediaId), sizeBytes: prepared.sizeBytes };
+      }
+      return { ok: false, error: (res && res.error) || 'Firebase Cloud media save failed' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err || 'Firebase Cloud media error') };
+    }
+  }
 
   async function buildAdminAuthHeaders() {
     let token = '';
@@ -2330,8 +2443,35 @@
       );
     }
 
+    const appendFbmHint = (baseUrl, mediaId) => {
+      if (!mediaId) return baseUrl;
+      if (window.LinguaBackend && typeof window.LinguaBackend.appendFirebaseMediaHint === 'function') {
+        return window.LinguaBackend.appendFirebaseMediaHint(baseUrl, mediaId);
+      }
+      return baseUrl;
+    };
+
     const canUseBackend = hasBackend();
     if (!canUseBackend) {
+      if (isImageUpload) {
+        if (typeof onProgress === 'function') {
+          onProgress({ percent: 45, label: `Saving ${file.name} to Firebase Cloud…` });
+        }
+        const fbOnly = await mirrorImageToFirebaseCloud(uploadCandidate);
+        if (fbOnly.ok && fbOnly.mediaId) {
+          if (typeof onProgress === 'function') {
+            onProgress({ percent: 100, label: 'Saved to Firebase Cloud' });
+          }
+          return {
+            url: `fb-media://${fbOnly.mediaId}`,
+            firebaseMediaId: fbOnly.mediaId,
+            firebaseMediaSynced: true,
+            uploadedToServer: false,
+            optimized: uploadCandidate !== file,
+            storage: 'firebase-cloud'
+          };
+        }
+      }
       if (uploadCandidate.size > maxInlineBytes) {
         const existingRepoPath = await probeExistingRepoMedia(file, kindHint);
         if (existingRepoPath) {
@@ -2348,11 +2488,40 @@
       try {
         const chunkedResult = await uploadAdminMediaChunked(uploadCandidate, headers, onProgress);
         chunkedResult.optimized = uploadCandidate !== file;
+        if (isImageUpload) {
+          const fbMirror = await mirrorImageToFirebaseCloud(uploadCandidate, {
+            githubPath: chunkedResult.githubPath,
+            cloudflareUrl: chunkedResult.cloudflareUrl
+          });
+          if (fbMirror.ok && fbMirror.mediaId) {
+            chunkedResult.url = appendFbmHint(chunkedResult.url, fbMirror.mediaId);
+            chunkedResult.firebaseMediaId = fbMirror.mediaId;
+            chunkedResult.firebaseMediaSynced = true;
+          }
+        }
         return chunkedResult;
       } catch (chunkErr) {
         const status = Number(chunkErr && chunkErr.httpStatus) || 0;
         const canTrySingleShot = (status === 404 || status === 405) && uploadCandidate.size <= 4 * 1024 * 1024;
         if (!canTrySingleShot) {
+          if (isImageUpload) {
+            const fbFallback = await mirrorImageToFirebaseCloud(uploadCandidate);
+            if (fbFallback.ok && fbFallback.mediaId) {
+              if (typeof onProgress === 'function') {
+                onProgress({ percent: 100, label: 'Saved to Firebase Cloud' });
+              }
+              return {
+                url: `fb-media://${fbFallback.mediaId}`,
+                firebaseMediaId: fbFallback.mediaId,
+                firebaseMediaSynced: true,
+                uploadedToServer: false,
+                serverFallback: true,
+                optimized: uploadCandidate !== file,
+                storage: 'firebase-cloud',
+                fallbackNotice: chunkErr instanceof Error ? chunkErr.message : ''
+              };
+            }
+          }
           if (isImageUpload && uploadCandidate.size <= maxInlineBytes) {
             const inline = await store.readFileAsInlineMedia(uploadCandidate);
             return {
@@ -2399,7 +2568,7 @@
             });
         const json = uploadAttempt ? uploadAttempt.parsed && uploadAttempt.parsed.data : await res.json().catch(() => null);
         if (res.ok && json && json.success && json.url) {
-          const returnedUrl = String(json.url);
+          let returnedUrl = String(json.url);
           const isInline = /^data:/i.test(returnedUrl);
           if (isInline && returnedUrl.length > 2000000) {
             throw new Error(
@@ -2409,10 +2578,37 @@
           if (json.githubPath && json.cloudflareUrl && window.LinguaBackend && typeof window.LinguaBackend.registerMediaMapping === 'function') {
             window.LinguaBackend.registerMediaMapping(json.githubPath, json.cloudflareUrl);
           }
+
+          let firebaseMediaId = '';
+          let firebaseMediaSynced = false;
+          if (isImageUpload) {
+            if (typeof onProgress === 'function') {
+              onProgress({ percent: 82, label: `Syncing ${uploadCandidate.name} to Firebase Cloud…` });
+            }
+            const fbMirror = await mirrorImageToFirebaseCloud(uploadCandidate, {
+              githubPath: String(json.githubPath || ''),
+              cloudflareUrl: String(json.cloudflareUrl || '')
+            });
+            if (fbMirror.ok && fbMirror.mediaId) {
+              firebaseMediaId = fbMirror.mediaId;
+              firebaseMediaSynced = true;
+              returnedUrl = isInline
+                ? `fb-media://${fbMirror.mediaId}`
+                : appendFbmHint(returnedUrl, fbMirror.mediaId);
+            }
+          }
+
           if (typeof onProgress === 'function') {
             onProgress({
               percent: 100,
-              label: json.storage === 'github+cloudflare' ? 'Saved to GitHub + Cloudflare' : 'Upload complete'
+              label:
+                firebaseMediaSynced && (json.storage === 'github+cloudflare' || json.githubSynced)
+                  ? 'Saved to Firebase Cloud + GitHub/Cloudflare'
+                  : firebaseMediaSynced
+                  ? 'Saved to Firebase Cloud + Server'
+                  : json.storage === 'github+cloudflare'
+                  ? 'Saved to GitHub + Cloudflare'
+                  : 'Upload complete'
             });
           }
           const rawSingleGhErr = String(json.githubError || '').trim();
@@ -2427,9 +2623,11 @@
             githubSkipped: singleGhSkipped,
             overGithubLimit: Boolean(json.overGithubLimit),
             githubError: singleRealGhErr,
+            firebaseMediaId,
+            firebaseMediaSynced,
             uploadedToServer: !isInline,
             optimized: uploadCandidate !== file,
-            storage: json.storage || ''
+            storage: firebaseMediaSynced && json.storage ? `firebase+${json.storage}` : json.storage || ''
           };
         }
 
@@ -2460,6 +2658,28 @@
           fallbackAllowed = true;
         }
         break;
+      }
+    }
+
+    if (isImageUpload) {
+      if (typeof onProgress === 'function') {
+        onProgress({ percent: 75, label: `Saving ${file.name} to Firebase Cloud…` });
+      }
+      const fbFallback = await mirrorImageToFirebaseCloud(uploadCandidate);
+      if (fbFallback.ok && fbFallback.mediaId) {
+        if (typeof onProgress === 'function') {
+          onProgress({ percent: 100, label: 'Saved to Firebase Cloud' });
+        }
+        return {
+          url: `fb-media://${fbFallback.mediaId}`,
+          firebaseMediaId: fbFallback.mediaId,
+          firebaseMediaSynced: true,
+          uploadedToServer: false,
+          serverFallback: Boolean(lastError),
+          optimized: uploadCandidate !== file,
+          storage: 'firebase-cloud',
+          fallbackNotice: lastError ? lastError.message : ''
+        };
       }
     }
 
@@ -2537,6 +2757,9 @@
             return;
           }
           previewEl.innerHTML = renderMediaPreviewInner(getMediaInputValue(textInput), kind);
+          if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+            window.LinguaBackend.hydrateMediaElements(previewEl);
+          }
         });
       }
 
@@ -2612,17 +2835,27 @@
           if (previewEl) {
             delete previewEl.dataset.skipNextInputPreview;
             previewEl.innerHTML = renderMediaPreviewInner(result.url, kind, localBlobUrl);
+            if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+              window.LinguaBackend.hydrateMediaElements(previewEl);
+            }
           }
           if (result.matchedRepoFile) {
             setSyncStatus('Matched repository media');
             toast(`Matched existing repository file (${result.url}). Click Save to keep.`);
           } else if (result.uploadedToServer) {
             if (result.storage === 'github+cloudflare' || result.githubSynced) {
-              setSyncStatus('Saved to GitHub + Cloudflare');
-              toast(`Uploaded ${file.name} to GitHub + Cloudflare storage.`);
+              setSyncStatus(result.firebaseMediaSynced ? 'Saved to Firebase Cloud + GitHub/Cloudflare' : 'Saved to GitHub + Cloudflare');
+              toast(
+                result.firebaseMediaSynced
+                  ? `Uploaded ${file.name} to Firebase Cloud + GitHub/Cloudflare.`
+                  : `Uploaded ${file.name} to GitHub + Cloudflare storage.`
+              );
             } else if (result.overGithubLimit) {
               setSyncStatus('Saved to Cloudflare storage (>25 MB)');
               toast(`Uploaded ${file.name} to Cloudflare storage (>25 MB).`);
+            } else if (result.firebaseMediaSynced) {
+              setSyncStatus('Saved to Firebase Cloud + Server');
+              toast(`Uploaded ${file.name} to Firebase Cloud + Server (loads on all devices without VPN).`);
             } else if (result.githubError && !result.githubSkipped) {
               setSyncStatus('Saved to Cloudflare storage (GitHub retry pending)');
               showAdminGithubSyncAlert(
@@ -2636,6 +2869,9 @@
               );
               toast(`Uploaded ${file.name} to Cloudflare storage (will retry GitHub sync on Save).`, 'info');
             }
+          } else if (result.firebaseMediaSynced) {
+            setSyncStatus('Saved to Firebase Cloud');
+            toast(`Saved ${file.name} to Firebase Cloud (visible across all devices without VPN). Click Save to keep.`);
           } else if (result.serverFallback) {
             setSyncStatus('Attached inline (fallback)');
             toast(
@@ -4714,7 +4950,7 @@
                 ${
                   showImageControls && resolvedImg
                     ? `<div style="display:flex; align-items:center; gap:6px;">
-                         <img src="${escapeHTML(resolvedImg)}" alt="Option ${letter}" style="width:44px; height:32px; object-fit:cover; border-radius:4px; border:1px solid #cbd5e1;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return; this.style.display='none';" />
+                         <img src="${escapeHTML(resolvedImg)}" data-lp-media-raw="${escapeHTML(imgVal)}" alt="Option ${letter}" style="width:44px; height:32px; object-fit:cover; border-radius:4px; border:1px solid #cbd5e1;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return; this.style.display='none';" />
                        </div>`
                     : ''
                 }
@@ -5284,7 +5520,7 @@
                                 </div>
                                 ${
                                   imageVal
-                                    ? `<div style="margin-top:8px;"><img src="${escapeHTML(assetUrl(imageVal))}" alt="Exercise picture preview" style="max-height:136px; max-width:240px; width:auto; border-radius:10px; border:1px solid #fdba74; object-fit:cover; display:block;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;" /></div>`
+                                    ? `<div style="margin-top:8px;"><img src="${escapeHTML(assetUrl(imageVal))}" data-lp-media-raw="${escapeHTML(imageVal)}" alt="Exercise picture preview" style="max-height:136px; max-width:240px; width:auto; border-radius:10px; border:1px solid #fdba74; object-fit:cover; display:block;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return;" /></div>`
                                     : ''
                                 }
                               </div>
@@ -5888,11 +6124,18 @@
               renderEditorBody();
               if (result.uploadedToServer) {
                 if (result.storage === 'github+cloudflare' || result.githubSynced) {
-                  setSyncStatus('Saved to GitHub + Cloudflare');
-                  toast(`Uploaded ${file.name} to GitHub + Cloudflare storage.`);
+                  setSyncStatus(result.firebaseMediaSynced ? 'Saved to Firebase Cloud + GitHub/Cloudflare' : 'Saved to GitHub + Cloudflare');
+                  toast(
+                    result.firebaseMediaSynced
+                      ? `Uploaded ${file.name} to Firebase Cloud + GitHub/Cloudflare.`
+                      : `Uploaded ${file.name} to GitHub + Cloudflare storage.`
+                  );
                 } else if (result.overGithubLimit) {
                   setSyncStatus('Saved to Cloudflare storage (>25 MB)');
                   toast(`Uploaded ${file.name} to Cloudflare storage (>25 MB).`);
+                } else if (result.firebaseMediaSynced) {
+                  setSyncStatus('Saved to Firebase Cloud + Server');
+                  toast(`Uploaded ${file.name} to Firebase Cloud + Server (visible on all devices without VPN).`);
                 } else if (result.githubError && !result.githubSkipped) {
                   setSyncStatus('Saved to Cloudflare storage (GitHub retry pending)');
                   showAdminGithubSyncAlert(
@@ -5906,6 +6149,9 @@
                   );
                   toast(`Uploaded ${file.name} to Cloudflare storage (will retry GitHub sync on Save).`, 'info');
                 }
+              } else if (result.firebaseMediaSynced) {
+                setSyncStatus('Saved to Firebase Cloud');
+                toast(`Saved ${file.name} to Firebase Cloud (loads across all devices without VPN). Click Save All Exercises to keep.`);
               } else {
                 setSyncStatus('Media attached');
                 toast(`Attached ${file.name} successfully.`);
@@ -6293,6 +6539,9 @@
             window.XLSX.writeFile(wb, `jiedeedu-${target}-exercises-template.xlsx`);
             toast('Downloaded exercise template (.xlsx).');
           };
+        }
+        if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+          window.LinguaBackend.hydrateMediaElements(container);
         }
       };
 
@@ -8656,7 +8905,7 @@
                     </div>
                     ${
                       imgVal
-                        ? `<div><img src="${escapeHTML(assetUrl(imgVal))}" alt="Fill in Blank picture preview" style="max-height:130px; max-width:220px; width:auto; border-radius:10px; border:1px solid #fdba74; object-fit:cover; display:block;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;" /></div>`
+                        ? `<div><img src="${escapeHTML(assetUrl(imgVal))}" data-lp-media-raw="${escapeHTML(imgVal)}" alt="Fill in Blank picture preview" style="max-height:130px; max-width:220px; width:auto; border-radius:10px; border:1px solid #fdba74; object-fit:cover; display:block;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return;" /></div>`
                         : ''
                     }
                   </div>
@@ -8739,6 +8988,9 @@
       }
 
       container.innerHTML = tabsHtml + bodyHtml;
+      if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+        window.LinguaBackend.hydrateMediaElements(container);
+      }
 
       const switcher = document.getElementById('wmLessonSwitcher');
       if (switcher) {
@@ -8906,7 +9158,15 @@
                 lessonPinyinWrite[idx].image_url = result.url;
               }
               renderWritingModalContent();
-              toast(`Uploaded ${file.name} for Fill in Blank #${idx + 1}.`);
+              if (result.firebaseMediaSynced && result.uploadedToServer) {
+                setSyncStatus('Saved to Firebase Cloud + GitHub/Cloudflare');
+                toast(`Uploaded ${file.name} to Firebase Cloud + GitHub/Cloudflare for Fill in Blank #${idx + 1}.`);
+              } else if (result.firebaseMediaSynced) {
+                setSyncStatus('Saved to Firebase Cloud');
+                toast(`Saved ${file.name} to Firebase Cloud for Fill in Blank #${idx + 1} (loads across all devices without VPN).`);
+              } else {
+                toast(`Uploaded ${file.name} for Fill in Blank #${idx + 1}.`);
+              }
             } catch (err) {
               setWmProgress(false);
               setSyncStatus('Media error');

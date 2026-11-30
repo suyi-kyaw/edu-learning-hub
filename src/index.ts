@@ -3989,7 +3989,7 @@ const DOMAIN_WORKBOOK_SPECS: Record<
         table: 'exercises',
         orderBy: 'ORDER BY lessonId ASC, "order" ASC',
         headers: [
-          'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'videoUrl', 'audioUrl', 'audioText',
+          'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'imageUrl', 'videoUrl', 'audioUrl', 'audioText',
           'optionA', 'optionB', 'optionC', 'optionD', 'optionE',
           'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage',
           'answer', 'explanation'
@@ -4037,7 +4037,7 @@ const DOMAIN_WORKBOOK_SPECS: Record<
         table: 'stories_exercises',
         orderBy: 'ORDER BY lessonId ASC, "order" ASC',
         headers: [
-          'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'videoUrl', 'audioUrl', 'audioText',
+          'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'imageUrl', 'videoUrl', 'audioUrl', 'audioText',
           'optionA', 'optionB', 'optionC', 'optionD', 'optionE',
           'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage',
           'answer', 'explanation'
@@ -5697,7 +5697,7 @@ const MEDIA_URL_TABLE_COLUMNS: ReadonlyArray<{
   {
     table: 'exercises',
     domain: 'lessons',
-    columns: ['videoUrl', 'audioUrl', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage']
+    columns: ['imageUrl', 'videoUrl', 'audioUrl', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage']
   },
   { table: 'stories_lessons', domain: 'stories', columns: ['video', 'poster'] },
   { table: 'story_scenes', domain: 'stories', columns: ['image', 'audio'] },
@@ -5705,7 +5705,7 @@ const MEDIA_URL_TABLE_COLUMNS: ReadonlyArray<{
   {
     table: 'stories_exercises',
     domain: 'stories',
-    columns: ['videoUrl', 'audioUrl', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage']
+    columns: ['imageUrl', 'videoUrl', 'audioUrl', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage']
   },
   { table: 'reels_videos', domain: 'reels', columns: ['video_path', 'thumbnail_path'] }
 ];

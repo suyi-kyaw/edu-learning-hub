@@ -304,6 +304,31 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll([
+          'mediaId', 'mimeType', 'dataUrl', 'filename',
+          'githubPath', 'cloudflareUrl', 'sizeBytes',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'mediaId', 'mimeType', 'dataUrl', 'filename',
+          'githubPath', 'cloudflareUrl', 'sizeBytes',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(data.mediaId) &&
+        data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] &&
+        data.dataUrl is string &&
+        data.dataUrl.size() >= 20 &&
+        data.dataUrl.size() <= 520000 &&
+        data.dataUrl[0:11] == 'data:image/' &&
+        data.filename is string && data.filename.size() <= 160 &&
+        data.githubPath is string && data.githubPath.size() <= 300 &&
+        data.cloudflareUrl is string && data.cloudflareUrl.size() <= 300 &&
+        data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 400000 &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
     // =========================================================
     // Collection Rules
     // =========================================================
@@ -527,7 +552,37 @@ service cloud.firestore {
         isAdmin();
     }
 
-    // 8. Connection Validation Document
+    // 8. Cloud Image Assets (Public single-doc get by exact ID; strictly Admin writable)
+    match /mediaAssets/{mediaId} {
+      allow get: if isValidId(mediaId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(mediaId) &&
+        isValidMediaAsset(incoming()) &&
+        incoming().mediaId == mediaId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isSignedIn() &&
+        isValidId(mediaId) &&
+        isValidMediaAsset(incoming()) &&
+        incoming().mediaId == existing().mediaId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'mimeType', 'dataUrl', 'filename', 'githubPath', 'cloudflareUrl',
+          'sizeBytes', 'updatedBy', 'updatedAt'
+        ]) &&
+        isAdmin();
+
+      allow delete: if isSignedIn() &&
+        isValidId(mediaId) &&
+        isAdmin();
+    }
+
+    // 9. Connection Validation Document
     match /test/{docId} {
       allow get: if isValidId(docId);
     }

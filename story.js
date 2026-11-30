@@ -1537,7 +1537,7 @@ function renderExercises(
   `;
 
 
-  const mediaFbGuard = "if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;";
+  const mediaFbGuard = "if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw') || '')) return;";
 
   const isStoryTextOnlyExType = (tVal) => {
     const t = String(tVal || "").trim().toLowerCase();
@@ -1686,6 +1686,17 @@ function renderExercises(
           "Explanation"
         );
 
+      const imageUrl =
+        getValue(
+          row,
+          "imageUrl",
+          "image_url",
+          "ImageUrl",
+          "Image URL",
+          "questionImage",
+          "question_image"
+        );
+
       const videoUrl =
         getValue(
           row,
@@ -1720,6 +1731,7 @@ function renderExercises(
         ? (sharedGroupSlots.get(gKey) || extractOptionSlots(row))
         : extractOptionSlots(row);
 
+      const resolvedImageSrc = imageUrl ? backendAssetUrl(imageUrl) : "";
       const resolvedVideoSrc = videoUrl ? backendAssetUrl(videoUrl) : "";
       const resolvedAudioSrc = audioUrl ? backendAssetUrl(audioUrl) : "";
 
@@ -1742,7 +1754,7 @@ function renderExercises(
                           <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:10px; text-align:${hasSharedImages ? "center" : "left"};">
                             ${
                               imgSrc
-                                ? `<img src="${escapeHTML(imgSrc)}" alt="Option ${escapeHTML(slot.letter)}" loading="lazy" style="display:block; width:100%; max-height:110px; object-fit:cover; border-radius:8px; margin-bottom:6px;" onerror="${mediaFbGuard} this.style.display='none';" />`
+                                ? `<img src="${escapeHTML(imgSrc)}" data-lp-media-raw="${escapeHTML(slot.image || "")}" alt="Option ${escapeHTML(slot.letter)}" loading="lazy" style="display:block; width:100%; max-height:110px; object-fit:cover; border-radius:8px; margin-bottom:6px;" onerror="${mediaFbGuard} this.style.display='none';" />`
                                 : ""
                             }
                             <div style="font-size:0.9rem; color:#1e293b;"><strong>${escapeHTML(slot.letter)}.</strong> ${escapeHTML(slot.text || slot.letter)}</div>
@@ -1784,6 +1796,21 @@ function renderExercises(
             </h3>
 
       `;
+
+      if (resolvedImageSrc) {
+        html += `
+            <div class="exercise-image-wrap" style="margin:10px 0 12px; border-radius:12px; overflow:hidden; background:#f8fafc; border:1px solid #e2e8f0; max-width:460px;">
+              <img
+                src="${escapeHTML(resolvedImageSrc)}"
+                data-lp-media-raw="${escapeHTML(imageUrl)}"
+                alt="Question ${index + 1} picture"
+                referrerPolicy="no-referrer"
+                style="display:block; width:100%; max-height:260px; object-fit:cover;"
+                onerror="${mediaFbGuard} this.style.display='none';"
+              />
+            </div>
+        `;
+      }
 
       if (resolvedVideoSrc) {
         html += `
@@ -1857,7 +1884,7 @@ function renderExercises(
               >
                 ${
                   imgSrc
-                    ? `<img src="${escapeHTML(imgSrc)}" alt="Option ${escapeHTML(slot.letter)}" loading="lazy" style="display:block; width:100%; max-height:130px; object-fit:cover; border-radius:8px; margin-bottom:6px;" onerror="${mediaFbGuard} this.style.display='none';" />`
+                    ? `<img src="${escapeHTML(imgSrc)}" data-lp-media-raw="${escapeHTML(slot.image || "")}" alt="Option ${escapeHTML(slot.letter)}" loading="lazy" style="display:block; width:100%; max-height:130px; object-fit:cover; border-radius:8px; margin-bottom:6px;" onerror="${mediaFbGuard} this.style.display='none';" />`
                     : ""
                 }
                 <span>${btnLabel}</span>
@@ -1915,6 +1942,10 @@ function renderExercises(
 
   container.innerHTML =
     html;
+
+  if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === "function") {
+    window.LinguaBackend.hydrateMediaElements(container);
+  }
 
   const finishReviewBtn = document.getElementById("btnFinishStoryReview");
   if (finishReviewBtn) {

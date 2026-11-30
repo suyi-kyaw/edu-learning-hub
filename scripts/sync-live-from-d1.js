@@ -33,7 +33,7 @@ const DOMAIN_SPECS = {
       },
       {
         name: 'Exercises',
-        headers: ['lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'videoUrl', 'audioUrl', 'audioText', 'optionA', 'optionB', 'optionC', 'optionD', 'optionE', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage', 'answer', 'explanation']
+        headers: ['lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'imageUrl', 'videoUrl', 'audioUrl', 'audioText', 'optionA', 'optionB', 'optionC', 'optionD', 'optionE', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage', 'answer', 'explanation']
       }
     ]
   },
@@ -65,7 +65,7 @@ const DOMAIN_SPECS = {
       },
       {
         name: 'Exercises',
-        headers: ['lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'videoUrl', 'audioUrl', 'audioText', 'optionA', 'optionB', 'optionC', 'optionD', 'optionE', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage', 'answer', 'explanation']
+        headers: ['lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'imageUrl', 'videoUrl', 'audioUrl', 'audioText', 'optionA', 'optionB', 'optionC', 'optionD', 'optionE', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage', 'answer', 'explanation']
       },
       {
         name: 'Games',
@@ -95,6 +95,7 @@ const FIELD_ALIASES = {
   audio: ['audio', 'audioUrl', 'audio_url'],
   groupId: ['groupId', 'group_id'],
   groupTitle: ['groupTitle', 'group_title'],
+  imageUrl: ['imageUrl', 'image_url', 'ImageUrl', 'Image URL', 'questionImage', 'question_image'],
   audioUrl: ['audioUrl', 'audio_url', 'audio'],
   audioText: ['audioText', 'audio_text', 'listeningSentence', 'listening_sentence'],
   optionA: ['optionA', 'option_a', 'OptionA', 'Option A'],

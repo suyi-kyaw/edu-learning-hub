@@ -1869,6 +1869,189 @@ async function saveContentWorkbookToFirestore(
   }
 }
 
+const VALID_MEDIA_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const mediaAssetMemoryCache: Record<string, string> = {};
+const mediaAssetInFlight: Record<string, Promise<string | null>> = {};
+
+function sanitizeMediaAssetId(raw: unknown): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_\-]/g, '')
+    .slice(0, 128);
+  return cleaned;
+}
+
+function getCachedMediaAssetFromMemory(mediaId: string): string {
+  const cleanId = sanitizeMediaAssetId(mediaId);
+  if (!cleanId) return '';
+  if (mediaAssetMemoryCache[cleanId]) return mediaAssetMemoryCache[cleanId];
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const cached = sessionStorage.getItem('lp_fb_media_' + cleanId);
+      if (cached && cached.startsWith('data:image/')) {
+        mediaAssetMemoryCache[cleanId] = cached;
+        return cached;
+      }
+    }
+  } catch {}
+  return '';
+}
+
+function cacheMediaAssetInMemory(mediaId: string, dataUrl: string): void {
+  const cleanId = sanitizeMediaAssetId(mediaId);
+  if (!cleanId || !dataUrl || !dataUrl.startsWith('data:image/')) return;
+  mediaAssetMemoryCache[cleanId] = dataUrl;
+  try {
+    if (typeof sessionStorage !== 'undefined' && dataUrl.length <= 260000) {
+      sessionStorage.setItem('lp_fb_media_' + cleanId, dataUrl);
+    }
+  } catch {}
+}
+
+async function fetchMediaAssetFromFirestore(mediaId: string): Promise<string | null> {
+  const cleanId = sanitizeMediaAssetId(mediaId);
+  if (!cleanId) return null;
+  const cached = getCachedMediaAssetFromMemory(cleanId);
+  if (cached) return cached;
+  if (mediaAssetInFlight[cleanId]) return mediaAssetInFlight[cleanId];
+
+  const req = (async (): Promise<string | null> => {
+    try {
+      const ref = doc(firestoreDb, 'mediaAssets', cleanId);
+      const reachable = await probeFirestoreReachable(false);
+      let snap: any = null;
+      if (!reachable || firestoreOfflineDetected || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        snap = await getDocFromCache(ref).catch(() => null);
+      } else {
+        try {
+          snap = await Promise.race([
+            getDoc(ref),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000))
+          ]);
+          if (!snap) {
+            snap = await getDocFromCache(ref).catch(() => null);
+          } else {
+            firestoreOfflineDetected = false;
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err || '');
+          if (/client is offline|unavailable|could not reach/i.test(msg)) {
+            await markFirestoreOffline();
+          }
+          snap = await getDocFromCache(ref).catch(() => null);
+        }
+      }
+      if (!snap || !snap.exists()) return null;
+      const raw = snap.data() as Record<string, unknown>;
+      const dataUrl = typeof raw?.dataUrl === 'string' ? raw.dataUrl.trim() : '';
+      if (!dataUrl || !dataUrl.startsWith('data:image/')) return null;
+      cacheMediaAssetInMemory(cleanId, dataUrl);
+      return dataUrl;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg && !/offline|unavailable|permission|not-found|no document/i.test(msg)) {
+        console.warn(`Firestore mediaAssets/${cleanId} read skipped:`, msg);
+      }
+      return null;
+    } finally {
+      delete mediaAssetInFlight[cleanId];
+    }
+  })();
+
+  mediaAssetInFlight[cleanId] = req;
+  return req;
+}
+
+async function saveMediaAssetToFirestore(payload: {
+  mediaId?: string;
+  dataUrl: string;
+  mimeType?: string;
+  filename?: string;
+  githubPath?: string;
+  cloudflareUrl?: string;
+}): Promise<{
+  ok: boolean;
+  mediaId?: string;
+  url?: string;
+  error?: string;
+  needsGoogleAuth?: boolean;
+}> {
+  const reachable = await probeFirestoreReachable(true);
+  if (!reachable || firestoreOfflineDetected) {
+    return { ok: false, error: 'Firebase Cloud is currently unreachable.' };
+  }
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser) {
+    return {
+      ok: false,
+      needsGoogleAuth: true,
+      error: 'Sign in with Google (syndkyaw@gmail.com) once to store images in Firebase Cloud.'
+    };
+  }
+  const allowed = await canWriteFirestoreAsAdmin();
+  if (!allowed) {
+    return {
+      ok: false,
+      needsGoogleAuth: true,
+      error: 'Google admin verification is required to store images in Firebase Cloud.'
+    };
+  }
+
+  const rawDataUrl = String(payload?.dataUrl || '').trim();
+  if (!rawDataUrl.startsWith('data:image/') || rawDataUrl.length < 20) {
+    return { ok: false, error: 'Invalid image data URI for Firebase Cloud storage.' };
+  }
+  if (rawDataUrl.length > 520000) {
+    return { ok: false, error: 'Compressed image still exceeds 520 KB Firebase Cloud limit.' };
+  }
+
+  const mimeMatch = rawDataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,/i);
+  const detectedMime = String(mimeMatch?.[1] || payload?.mimeType || 'image/jpeg').toLowerCase();
+  const mimeType = VALID_MEDIA_MIME_TYPES.has(detectedMime) ? detectedMime : 'image/jpeg';
+
+  const base64Part = rawDataUrl.slice(rawDataUrl.indexOf(',') + 1);
+  const approxBytes = Math.min(400000, Math.max(1, Math.floor((base64Part.length * 3) / 4)));
+
+  const generatedId =
+    sanitizeMediaAssetId(payload?.mediaId) ||
+    `img_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const filename = String(payload?.filename || 'image.jpg')
+    .trim()
+    .replace(/[^\w.\-\u4e00-\u9fff ]/g, '_')
+    .slice(0, 160);
+  const githubPath = String(payload?.githubPath || '').trim().slice(0, 300);
+  const cloudflareUrl = String(payload?.cloudflareUrl || '').trim().slice(0, 300);
+  const docPath = `mediaAssets/${generatedId}`;
+
+  try {
+    await setDoc(doc(firestoreDb, 'mediaAssets', generatedId), {
+      mediaId: generatedId,
+      mimeType,
+      dataUrl: rawDataUrl,
+      filename,
+      githubPath,
+      cloudflareUrl,
+      sizeBytes: approxBytes,
+      updatedBy: fbUser.uid,
+      updatedAt: serverTimestamp()
+    });
+    cacheMediaAssetInMemory(generatedId, rawDataUrl);
+    return {
+      ok: true,
+      mediaId: generatedId,
+      url: `fb-media://${generatedId}`
+    };
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : 'Firebase Cloud image upload failed.';
+    try {
+      handleFirestoreError(err, OperationType.WRITE, docPath);
+    } catch {
+      // Structured error logged; return clean error to caller
+    }
+    return { ok: false, error: rawMsg };
+  }
+}
+
 type WorkbookSnapshotPayload = {
   domain: string;
   sheets: Record<string, Record<string, unknown>[]>;
@@ -8335,6 +8518,9 @@ const LinguaAuth = {
   checkFirestoreRelayAvailable,
   fetchContentWorkbookFromFirestore,
   saveContentWorkbookToFirestore,
+  saveMediaAssetToFirestore,
+  fetchMediaAssetFromFirestore,
+  getCachedMediaAssetFromMemory,
   subscribeContentWorkbookFromFirestore,
   subscribeSiteConfigFromFirestore,
   getFirebaseDomainDiagnostics,

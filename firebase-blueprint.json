@@ -543,6 +543,73 @@
         "updatedBy",
         "updatedAt"
       ]
+    },
+    "MediaAsset": {
+      "title": "Cloud Image Asset",
+      "description": "Compressed uploaded lesson/exercise image stored in Firebase Cloud for instant non-VPN cross-device delivery alongside GitHub/Cloudflare mirroring.",
+      "type": "object",
+      "properties": {
+        "mediaId": {
+          "type": "string",
+          "description": "Unique media asset identifier",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp", "image/gif"],
+          "description": "Validated image MIME type"
+        },
+        "dataUrl": {
+          "type": "string",
+          "description": "Compressed image data URI (bounded under 520 KB)",
+          "minLength": 20,
+          "maxLength": 520000
+        },
+        "filename": {
+          "type": "string",
+          "description": "Original sanitized filename",
+          "maxLength": 160
+        },
+        "githubPath": {
+          "type": "string",
+          "description": "Optional mirrored GitHub repository path (e.g. assets/images/...)",
+          "maxLength": 300
+        },
+        "cloudflareUrl": {
+          "type": "string",
+          "description": "Optional mirrored Cloudflare Worker media path",
+          "maxLength": 300
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "Approximate decoded image size in bytes (max 400000)"
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Authenticated admin UID who uploaded this image",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the image upload"
+        }
+      },
+      "required": [
+        "mediaId",
+        "mimeType",
+        "dataUrl",
+        "filename",
+        "githubPath",
+        "cloudflareUrl",
+        "sizeBytes",
+        "updatedBy",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -569,6 +636,10 @@
     "/contentWorkbooks/{domain}": {
       "schema": { "$ref": "#/entities/ContentWorkbook" },
       "description": "Publicly readable, admin-writable content workbook relay for lessons, games, writing exercises, stories, and reels."
+    },
+    "/mediaAssets/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Publicly readable (single-doc get only), admin-writable compressed exercise image assets for reliable cross-device non-VPN loading."
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminUser" },

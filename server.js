@@ -3741,6 +3741,9 @@ app.post(
         .map((r, i) => {
           const lid = String(r.lessonId || r.LessonId || r['Lesson ID'] || scopeLessonId || '').trim();
           const question = String(r.question || r.Question || '').trim();
+          const imageUrl = String(
+            r.imageUrl || r.image_url || r.ImageUrl || r['Image URL'] || r.questionImage || r.question_image || ''
+          ).trim();
           const videoUrl = String(r.videoUrl || r.VideoUrl || r.video_url || r.video || '').trim();
           const audioUrl = String(r.audioUrl || r.AudioUrl || r.audio_url || r.audio || '').trim();
           const audioText = String(
@@ -3767,7 +3770,7 @@ app.post(
             exType === 'shared-image-match' ||
             exType === 'shared-text-match' ||
             exType === 'listening-shared-image';
-          if ((!question && !audioText && !audioUrl && !videoUrl) || !lid) return null;
+          if ((!question && !imageUrl && !audioText && !audioUrl && !videoUrl) || !lid) return null;
           return {
             lessonId: lid,
             order: Number(r.order || r.Order) || i + 1,
@@ -3776,6 +3779,7 @@ app.post(
             groupTitle: isSharedBank ? String(r.groupTitle || r.GroupTitle || r.group_title || '').trim() : '',
             pinyin: String(r.pinyin || r.Pinyin || r.pinyinHint || r.pinyin_hint || '').trim(),
             question,
+            imageUrl,
             videoUrl,
             audioUrl,
             audioText,

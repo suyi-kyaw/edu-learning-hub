@@ -2099,7 +2099,7 @@
       exerciseAnswersState[sectionKey] = {};
     }
 
-    const mediaFbGuard = 'if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;';
+    const mediaFbGuard = "if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw') || '')) return;";
 
     const buildExerciseVideoHTML = (ex) => {
       const rawVid = String(ex.videoUrl || ex.video_url || '').trim();
@@ -2473,7 +2473,7 @@
                             <div class="quiz-picture-frame">
                               ${
                                 imgSrc
-                                  ? `<img src="${escapeHTML(imgSrc)}" alt="Choice ${escapeHTML(slot.letter)}" loading="lazy" onerror="${mediaFbGuard} this.style.display='none'; this.nextElementSibling.style.display='flex';" />
+                                  ? `<img src="${escapeHTML(imgSrc)}" data-lp-media-raw="${escapeHTML(slot.image || '')}" alt="Choice ${escapeHTML(slot.letter)}" loading="lazy" onerror="${mediaFbGuard} this.style.display='none'; this.nextElementSibling.style.display='flex';" />
                                      <div class="quiz-picture-fallback" style="display:none;">Picture ${escapeHTML(slot.letter)}</div>`
                                   : `<div class="quiz-picture-fallback">Picture ${escapeHTML(slot.letter)}</div>`
                               }
@@ -2565,7 +2565,8 @@
                 <div class="quiz-picture-blank-grid">
                   ${block.items.map(({ ex, qNum }) => {
                     const domId = `${sectionKey}-${qNum}`;
-                    const imgSrc = backendAssetUrl(ex.imageUrl || ex.image_url || '');
+                    const rawImg = String(ex.imageUrl || ex.image_url || '').trim();
+                    const imgSrc = backendAssetUrl(rawImg);
                     let displayPinyin = String(ex.pinyin || '').trim();
                     let displayQuestion = String(ex.question || '').trim();
                     if (displayPinyin.includes('\n')) {
@@ -2592,8 +2593,8 @@
                         <div class="quiz-picture-blank-media">
                           <img
                             src="${escapeHTML(imgSrc)}"
+                            data-lp-media-raw="${escapeHTML(rawImg)}"
                             alt="Picture prompt for Question ${qNum}"
-                            loading="lazy"
                             referrerPolicy="no-referrer"
                             onerror="${mediaFbGuard} this.style.display='none'; this.nextElementSibling.style.display='flex';"
                           />
@@ -2776,7 +2777,7 @@
                           <div class="quiz-image-option-frame">
                             ${
                               imgSrc
-                                ? `<img src="${escapeHTML(imgSrc)}" alt="Option ${escapeHTML(slot.letter)}" loading="lazy" onerror="${mediaFbGuard} this.style.display='none'; this.nextElementSibling.style.display='flex';" />
+                                ? `<img src="${escapeHTML(imgSrc)}" data-lp-media-raw="${escapeHTML(slot.image || '')}" alt="Option ${escapeHTML(slot.letter)}" loading="lazy" onerror="${mediaFbGuard} this.style.display='none'; this.nextElementSibling.style.display='flex';" />
                                    <div class="quiz-picture-fallback" style="display:none;">Image ${escapeHTML(slot.letter)}</div>`
                                 : `<div class="quiz-picture-fallback">Option ${escapeHTML(slot.letter)}</div>`
                             }
@@ -2835,6 +2836,10 @@
         </div>
       </div>
     `;
+
+    if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+      window.LinguaBackend.hydrateMediaElements(panel);
+    }
 
     // Attach listening play & slow controls (audio file or listening sentence TTS)
     panel.querySelectorAll('[data-listen-play]').forEach((btn) => {

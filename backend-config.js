@@ -404,12 +404,39 @@
     return DEFAULT_WORKER_URL;
   }
 
+  var FB_MEDIA_PLACEHOLDER_SVG =
+    'data:image/svg+xml;charset=utf-8,' +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200"><rect width="320" height="200" fill="#fff7ed"/><text x="160" y="106" text-anchor="middle" fill="#c2410c" font-family="sans-serif" font-size="13">Loading image…</text></svg>'
+    );
+
+  function extractFirebaseMediaId(raw) {
+    var trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    var direct = trimmed.match(/^fb-media:\/\/([a-zA-Z0-9_\-]{1,128})$/i);
+    if (direct && direct[1]) return direct[1];
+    var qMatch = trimmed.match(/[?&]fbm=([a-zA-Z0-9_\-]{1,128})(?:&|#|$)/i);
+    if (qMatch && qMatch[1]) return qMatch[1];
+    return '';
+  }
+
+  function appendFirebaseMediaHint(url, mediaId) {
+    var cleanUrl = String(url || '').trim();
+    var cleanId = String(mediaId || '').trim().replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 128);
+    if (!cleanId) return cleanUrl;
+    if (!cleanUrl) return 'fb-media://' + cleanId;
+    if (/^(data:|blob:|fb-media:\/\/)/i.test(cleanUrl)) return cleanUrl;
+    if (/[?&]fbm=/i.test(cleanUrl)) return cleanUrl;
+    return cleanUrl + (cleanUrl.indexOf('?') === -1 ? '?fbm=' : '&fbm=') + encodeURIComponent(cleanId);
+  }
+
   function buildMediaFallbackChain(rawPath, options) {
     var opts = options || {};
     var version = opts.version || '';
     var trimmed = String(rawPath || '').trim();
     if (!trimmed) return [];
     if (/^(data:|blob:)/i.test(trimmed)) return [trimmed];
+    if (/^fb-media:\/\//i.test(trimmed)) return [];
 
     var candidates = [];
     var seen = {};
@@ -422,10 +449,11 @@
 
     var explicitCf = String(opts.cloudflareUrl || '').trim();
     var cleanedRaw = trimmed.replace(/\\/g, '/').replace(/^\.\//, '');
-    var isApiMedia = /^\/?api\/media\//i.test(cleanedRaw);
+    var cleanedNoQuery = cleanedRaw.split('#')[0].split('?')[0];
+    var isApiMedia = /^\/?api\/media\//i.test(cleanedNoQuery);
 
     if (isApiMedia) {
-      var normalizedApiPath = '/' + cleanedRaw.replace(/^\/+/, '');
+      var normalizedApiPath = '/' + cleanedNoQuery.replace(/^\/+/, '');
       var mappedGh = mediaIndexByCloudflarePath[normalizedApiPath.toLowerCase()];
       if (mappedGh) {
         var encMapped = encodeRepoPathSegments(mappedGh);
@@ -442,6 +470,10 @@
     var repoPath = extractRepoMediaPath(trimmed);
     if (repoPath) {
       var encRepo = encodeRepoPathSegments(repoPath);
+      // Local disk uploads on self-hosted dev server should resolve locally first
+      if (isSelfHostedBackend() && /^assets\/uploads\//i.test(repoPath)) {
+        add(encRepo);
+      }
       // 1. Primary: GitHub custom domain (https://jiede-edu.com/...)
       add(GITHUB_PUBLIC_BASE_URL + '/' + encRepo);
       // 2. Instant GitHub Raw bridge (serves newly committed files before GitHub Pages rebuild completes)
@@ -472,6 +504,14 @@
     var trimmed = String(path || '').trim();
     if (!trimmed) return trimmed;
     if (/^(data:|blob:)/i.test(trimmed)) return trimmed;
+    var directFbId = trimmed.match(/^fb-media:\/\/([a-zA-Z0-9_\-]{1,128})$/i);
+    if (directFbId && directFbId[1]) {
+      if (global.LinguaAuth && typeof global.LinguaAuth.getCachedMediaAssetFromMemory === 'function') {
+        var cached = global.LinguaAuth.getCachedMediaAssetFromMemory(directFbId[1]);
+        if (cached) return cached;
+      }
+      return FB_MEDIA_PLACEHOLDER_SVG;
+    }
     var chain = buildMediaFallbackChain(trimmed, options);
     return chain.length > 0 ? chain[0] : trimmed;
   }
@@ -510,10 +550,88 @@
     return extractRepoMediaPath(trimmed) || trimmed;
   }
 
+  function resolveFirebaseMediaIntoElement(el, mediaId) {
+    if (!el || !mediaId) return false;
+    var cleanId = String(mediaId || '').trim();
+    if (!cleanId) return false;
+    var ds = el.dataset || {};
+    if (ds.lpMediaFbLoading === cleanId || ds.lpMediaFbLoaded === cleanId) return true;
+    if (global.LinguaAuth && typeof global.LinguaAuth.getCachedMediaAssetFromMemory === 'function') {
+      var cached = global.LinguaAuth.getCachedMediaAssetFromMemory(cleanId);
+      if (cached) {
+        if (el.dataset) {
+          el.dataset.lpMediaFbLoaded = cleanId;
+          delete el.dataset.lpMediaExhausted;
+        }
+        el.style.display = '';
+        if (el.nextElementSibling && el.nextElementSibling.classList && el.nextElementSibling.classList.contains('quiz-picture-fallback')) {
+          el.nextElementSibling.style.display = 'none';
+        }
+        applyUrlToMediaElement(el, cached);
+        return true;
+      }
+    }
+    if (!global.LinguaAuth || typeof global.LinguaAuth.fetchMediaAssetFromFirestore !== 'function') {
+      return false;
+    }
+    if (el.dataset) {
+      el.dataset.lpMediaFbLoading = cleanId;
+    }
+    global.LinguaAuth.fetchMediaAssetFromFirestore(cleanId)
+      .then(function (dataUrl) {
+        if (el.dataset) delete el.dataset.lpMediaFbLoading;
+        if (dataUrl) {
+          if (el.dataset) {
+            el.dataset.lpMediaFbLoaded = cleanId;
+            delete el.dataset.lpMediaExhausted;
+          }
+          el.style.display = '';
+          if (el.nextElementSibling && el.nextElementSibling.classList && el.nextElementSibling.classList.contains('quiz-picture-fallback')) {
+            el.nextElementSibling.style.display = 'none';
+          }
+          applyUrlToMediaElement(el, dataUrl);
+        } else {
+          if (el.dataset) el.dataset.lpMediaExhausted = '1';
+          if (el.nextElementSibling && el.nextElementSibling.classList && el.nextElementSibling.classList.contains('quiz-picture-fallback')) {
+            el.style.display = 'none';
+            el.nextElementSibling.style.display = 'flex';
+          }
+        }
+      })
+      .catch(function () {
+        if (el.dataset) {
+          delete el.dataset.lpMediaFbLoading;
+          el.dataset.lpMediaExhausted = '1';
+        }
+        if (el.nextElementSibling && el.nextElementSibling.classList && el.nextElementSibling.classList.contains('quiz-picture-fallback')) {
+          el.style.display = 'none';
+          el.nextElementSibling.style.display = 'flex';
+        }
+      });
+    return true;
+  }
+
+  function hydrateMediaElements(rootEl) {
+    if (typeof document === 'undefined') return;
+    var root = rootEl && typeof rootEl.querySelectorAll === 'function' ? rootEl : document;
+    var imgs = root.querySelectorAll('img[data-lp-media-raw], img[data-fb-media-id]');
+    for (var i = 0; i < imgs.length; i++) {
+      var img = imgs[i];
+      var raw = String(img.getAttribute('data-lp-media-raw') || '').trim();
+      var explicitId = String(img.getAttribute('data-fb-media-id') || '').trim();
+      var isDirectFb = /^fb-media:\/\//i.test(raw);
+      var fbId = explicitId || (isDirectFb ? extractFirebaseMediaId(raw) : '');
+      if (fbId) {
+        resolveFirebaseMediaIntoElement(img, fbId);
+      }
+    }
+  }
+
   function tryNextMediaFallback(el, rawPathHint, options) {
     if (!el) return false;
     var ds = el.dataset || {};
-    var hintStr = String(rawPathHint || '').trim();
+    var attrRaw = String(el.getAttribute && el.getAttribute('data-lp-media-raw') ? el.getAttribute('data-lp-media-raw') : '').trim();
+    var hintStr = String(rawPathHint || attrRaw || '').trim();
     var hintKey = canonicalMediaFallbackKey(hintStr);
     var storedKey = canonicalMediaFallbackKey(ds.lpMediaRaw || '');
     var chain;
@@ -551,7 +669,8 @@
       }
       if (el.dataset) {
         el.dataset.lpMediaChain = JSON.stringify(chain);
-        if (hintKey || currentSrc) el.dataset.lpMediaRaw = hintKey || canonicalMediaFallbackKey(currentSrc);
+        if (hintStr) el.dataset.lpMediaRaw = hintStr;
+        else if (currentSrc) el.dataset.lpMediaRaw = currentSrc;
         delete el.dataset.lpMediaExhausted;
       }
     }
@@ -564,6 +683,20 @@
       var nextUrl = chain[nextStep];
       applyUrlToMediaElement(el, nextUrl);
       return true;
+    }
+
+    // Final non-VPN rescue: check if the raw URL carries a Firebase Cloud mediaId (?fbm=<id> or fb-media://<id>)
+    var fbId =
+      extractFirebaseMediaId(hintStr) ||
+      extractFirebaseMediaId(ds.lpMediaRaw || '') ||
+      extractFirebaseMediaId(el.getAttribute && el.getAttribute('src'));
+    if (fbId && ds.lpMediaFbTried !== '1') {
+      if (el.dataset) {
+        el.dataset.lpMediaFbTried = '1';
+      }
+      if (resolveFirebaseMediaIntoElement(el, fbId)) {
+        return true;
+      }
     }
 
     if (el.dataset) {
@@ -672,13 +805,17 @@
           return;
         }
         var currentSrc = String(target.getAttribute('src') || target.src || '').trim();
-        if (!currentSrc || /^(data:|blob:)/i.test(currentSrc)) return;
-        if (tryNextMediaFallback(target, currentSrc)) {
+        var rawAttr = String(target.getAttribute('data-lp-media-raw') || '').trim();
+        if (!currentSrc || (/^(data:|blob:)/i.test(currentSrc) && !rawAttr)) return;
+        if (tryNextMediaFallback(target, rawAttr || currentSrc)) {
           if (evt.stopImmediatePropagation) evt.stopImmediatePropagation();
         }
       },
       true
     );
+    window.addEventListener('linguapath-firebase-ready', function () {
+      hydrateMediaElements(document);
+    });
   }
 
   // Hydrate client media-index map asynchronously (non-blocking) from static GitHub/domain first, then Cloudflare fallback
@@ -1219,6 +1356,9 @@
     clearApiBase: clearApiBase,
     apiUrl: apiUrl,
     assetUrl: assetUrl,
+    extractFirebaseMediaId: extractFirebaseMediaId,
+    appendFirebaseMediaHint: appendFirebaseMediaHint,
+    hydrateMediaElements: hydrateMediaElements,
     buildMediaFallbackChain: buildMediaFallbackChain,
     resetMediaFallbackState: resetMediaFallbackState,
     tryNextMediaFallback: tryNextMediaFallback,
@@ -2057,6 +2197,82 @@
     });
   }
 
+  function normalizeExerciseMatchKey(row, includeOrder) {
+    if (!row || typeof row !== 'object') return '';
+    var lid = String(row.lessonId || row.lesson_id || '').trim().toLowerCase();
+    var t = String(row.type || 'multiple-choice').trim().toLowerCase();
+    if (t === 'write-hanzi') t = 'pinyin-write';
+    var q = String(row.question || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    var ans = String(row.answer || '').trim().toLowerCase();
+    var ord = Number(row.order || row.order_num || 0) || 0;
+    if (includeOrder) return lid + '|' + t + '|' + ord + '|' + q + '|' + ans;
+    return lid + '|' + t + '|' + q + '|' + ans;
+  }
+
+  // Non-destructive guard: if a lagging Cloudflare Worker / D1 / static mirror omits imageUrl
+  // (or other media fields) that exist in the client save payload or Firebase Cloud, restore them.
+  function reconcileExerciseMediaFields(targetSheets, donorSheets) {
+    if (!targetSheets || typeof targetSheets !== 'object' || !donorSheets || typeof donorSheets !== 'object') {
+      return { sheets: targetSheets, rescuedCount: 0 };
+    }
+    var targetEx = Array.isArray(targetSheets.Exercises) ? targetSheets.Exercises : null;
+    var donorEx = Array.isArray(donorSheets.Exercises) ? donorSheets.Exercises : null;
+    if (!targetEx || !donorEx || !targetEx.length || !donorEx.length) {
+      return { sheets: targetSheets, rescuedCount: 0 };
+    }
+
+    var byFullKey = {};
+    var byLooseKey = {};
+    var byOrderKey = {};
+    for (var di = 0; di < donorEx.length; di++) {
+      var dRow = donorEx[di];
+      if (!dRow || typeof dRow !== 'object') continue;
+      var fk = normalizeExerciseMatchKey(dRow, true);
+      var lk = normalizeExerciseMatchKey(dRow, false);
+      var ok =
+        String(dRow.lessonId || dRow.lesson_id || '').trim().toLowerCase() +
+        '|' +
+        String(dRow.type || 'multiple-choice').trim().toLowerCase() +
+        '|' +
+        String(Number(dRow.order || dRow.order_num || 0) || 0);
+      if (fk && !byFullKey[fk]) byFullKey[fk] = dRow;
+      if (lk && !byLooseKey[lk]) byLooseKey[lk] = dRow;
+      if (ok && !byOrderKey[ok]) byOrderKey[ok] = dRow;
+    }
+
+    var rescuedCount = 0;
+    var nextEx = targetEx.map(function (row) {
+      if (!row || typeof row !== 'object') return row;
+      var curImg = firstNonEmptyStr(row.imageUrl, row.image_url, row.questionImage, row.question_image);
+      if (curImg) return row;
+      var fk = normalizeExerciseMatchKey(row, true);
+      var lk = normalizeExerciseMatchKey(row, false);
+      var ok =
+        String(row.lessonId || row.lesson_id || '').trim().toLowerCase() +
+        '|' +
+        String(row.type || 'multiple-choice').trim().toLowerCase() +
+        '|' +
+        String(Number(row.order || row.order_num || 0) || 0);
+      var match = (fk && byFullKey[fk]) || (lk && byLooseKey[lk]) || (ok && byOrderKey[ok]) || null;
+      if (!match) return row;
+      var donorImg = firstNonEmptyStr(match.imageUrl, match.image_url, match.questionImage, match.question_image);
+      if (!donorImg) return row;
+      rescuedCount += 1;
+      return Object.assign({}, row, {
+        imageUrl: donorImg,
+        image_url: donorImg
+      });
+    });
+
+    if (rescuedCount === 0) {
+      return { sheets: targetSheets, rescuedCount: 0 };
+    }
+    return {
+      sheets: Object.assign({}, targetSheets, { Exercises: nextEx }),
+      rescuedCount: rescuedCount
+    };
+  }
+
   async function syncDomainToServer(domain, sheets, options) {
     var meta = WORKBOOK_META[domain];
     if (!meta) throw new Error('Unknown content domain: ' + domain);
@@ -2125,12 +2341,18 @@
         var parsedAdmin = adminAttempt.parsed;
         var data = parsedAdmin.data || {};
         if (res.ok && data && data.success) {
-          var serverSheets = data.sheets ? normalizeSheetsForDomain(domain, data.sheets) : normalized;
+          var rawServerSheets = data.sheets ? normalizeSheetsForDomain(domain, data.sheets) : normalized;
+          var reconciledAdmin = reconcileExerciseMediaFields(rawServerSheets, normalized);
+          var serverSheets = reconciledAdmin.sheets;
           var ghOk = Boolean(data.githubSync && data.githubSync.ok);
           var stamp = String(data.updatedAt || fbPrimaryStamp || requestStamp);
+          if (reconciledAdmin.rescuedCount > 0) {
+            // Remote Worker dropped imageUrl (older deployment) -> bump Firebase timestamp ahead so Firebase preserves every picture
+            stamp = new Date(Math.max(Date.now(), parseTimestampMs(stamp) + 2000)).toISOString();
+          }
           persistSyncedSnapshot(domain, serverSheets, stamp, ghOk, fbPrimaryOk);
           dispatchContentChange(domain, serverSheets);
-          if (!fbPrimaryOk && !opts.skipFirebaseMirror) {
+          if ((!fbPrimaryOk || reconciledAdmin.rescuedCount > 0) && !opts.skipFirebaseMirror) {
             void mirrorWorkbookToFirebaseCloud(domain, serverSheets, stamp)
               .then(function (fbMir) {
                 if (fbMir && fbMir.ok) {
@@ -2194,12 +2416,17 @@
         var parsedSync = syncAttempt.parsed;
         var syncData = parsedSync.data || {};
         if (syncRes.ok && syncData && syncData.success) {
-          var syncSheets = syncData.sheets ? normalizeSheetsForDomain(domain, syncData.sheets) : normalized;
+          var rawSyncSheets = syncData.sheets ? normalizeSheetsForDomain(domain, syncData.sheets) : normalized;
+          var reconciledSync = reconcileExerciseMediaFields(rawSyncSheets, normalized);
+          var syncSheets = reconciledSync.sheets;
           var syncGhOk = Boolean(syncData.githubSync && syncData.githubSync.ok);
           var syncStamp = String(syncData.updatedAt || fbPrimaryStamp || requestStamp);
+          if (reconciledSync.rescuedCount > 0) {
+            syncStamp = new Date(Math.max(Date.now(), parseTimestampMs(syncStamp) + 2000)).toISOString();
+          }
           persistSyncedSnapshot(domain, syncSheets, syncStamp, syncGhOk, fbPrimaryOk);
           dispatchContentChange(domain, syncSheets);
-          if (!fbPrimaryOk && !opts.skipFirebaseMirror) {
+          if ((!fbPrimaryOk || reconciledSync.rescuedCount > 0) && !opts.skipFirebaseMirror) {
             void mirrorWorkbookToFirebaseCloud(domain, syncSheets, syncStamp)
               .then(function (fbMir) {
                 if (fbMir && fbMir.ok) {
@@ -2576,6 +2803,11 @@
       }
     }
 
+    var withFirebaseMediaBackfill = function (sheetsObj) {
+      if (!fbCand || !fbCand.sheets || !sheetsObj) return sheetsObj;
+      return reconcileExerciseMediaFields(sheetsObj, fbCand.sheets).sheets;
+    };
+
     if (staticCand && d1Cand) {
       var staticHasMeta = Boolean(staticCand.hasMetaTimestamp && staticMs > 0);
       var d1IsAhead = (d1Ms > 0 && d1Ms > staticMs + SYNC_TOLERANCE_MS) || (d1Ms > 0 && !staticHasMeta);
@@ -2591,7 +2823,7 @@
           githubSynced: false
         });
         return {
-          sheets: d1Cand.sheets,
+          sheets: withFirebaseMediaBackfill(d1Cand.sheets),
           source: 'cloudflare-d1',
           database: d1Cand.database || 'edu-hub-db',
           updatedAt: d1Cand.updatedAt,
@@ -2614,7 +2846,7 @@
           githubSynced: true
         });
         return {
-          sheets: d1Cand.sheets,
+          sheets: withFirebaseMediaBackfill(d1Cand.sheets),
           source: 'cloudflare-d1',
           database: d1Cand.database || 'edu-hub-db',
           updatedAt: d1Cand.updatedAt || staticCand.updatedAt,
@@ -2637,7 +2869,7 @@
           githubSynced: false
         });
         return {
-          sheets: staticCand.sheets,
+          sheets: withFirebaseMediaBackfill(staticCand.sheets),
           source: 'excel-ahead',
           database: d1Cand.database || 'edu-hub-db',
           updatedAt: staticCand.updatedAt,
@@ -2658,7 +2890,7 @@
         githubSynced: Boolean(d1Ms > 0 && staticMs > 0)
       });
       return {
-        sheets: d1Cand.sheets || staticCand.sheets,
+        sheets: withFirebaseMediaBackfill(d1Cand.sheets || staticCand.sheets),
         source: d1Ms > 0 ? 'cloudflare-d1' : staticCand.source,
         updatedAt: d1Cand.updatedAt || staticCand.updatedAt,
         excelUpdatedAt: staticUpdatedAt,
@@ -2678,7 +2910,7 @@
         githubSynced: true
       });
       return {
-        sheets: staticCand.sheets,
+        sheets: withFirebaseMediaBackfill(staticCand.sheets),
         source: staticCand.source,
         updatedAt: staticCand.updatedAt,
         excelUpdatedAt: staticUpdatedAt,
@@ -2698,7 +2930,7 @@
         githubSynced: false
       });
       return {
-        sheets: d1Cand.sheets,
+        sheets: withFirebaseMediaBackfill(d1Cand.sheets),
         source: 'cloudflare-d1',
         database: d1Cand.database || 'edu-hub-db',
         updatedAt: d1Cand.updatedAt,
@@ -3696,7 +3928,7 @@
   }
 
   global.LinguaContentStore = {
-    BUILD_SYNC_VERSION: 'excel40',
+    BUILD_SYNC_VERSION: 'excel43',
     MAX_INLINE_MEDIA_BYTES: MAX_INLINE_MEDIA_BYTES,
     hasDraft: hasDraft,
     getLocalSyncMeta: getLocalSyncMeta,
