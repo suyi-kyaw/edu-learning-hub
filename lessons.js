@@ -2192,7 +2192,21 @@
               ex.type === 'write-hanzi';
             const isListeningImgChoice = ex.type === 'listening-image-choice';
             const isImageChoice = !isFillBlank && (ex.type === 'image-choice' || isListeningImgChoice);
-            const questionPrompt = ex.question || (isListening ? 'Listen to the audio and choose the correct answer.' : '');
+
+            let displayPinyin = ex.pinyin || '';
+            let displayQuestion = ex.question || (isListening ? 'Listen to the audio and choose the correct answer.' : '');
+            if (ex.type === 'pinyin-write' || ex.type === 'write-hanzi') {
+              if (displayPinyin.includes('\n')) {
+                const parts = displayPinyin.split('\n');
+                displayPinyin = parts[0].trim();
+                if (!displayQuestion || displayQuestion === '根据拼音写汉字。') {
+                  displayQuestion = parts.slice(1).join('\n').trim();
+                }
+              }
+              if (!displayQuestion || displayQuestion === '根据拼音写汉字。') {
+                displayQuestion = '他 ( ) 时候 不吃 晚饭。';
+              }
+            }
 
             return `
               <div class="quiz-card-item" id="quizCard-${domId}" data-audio-text="${escapeHTML(ex.audioText || '')}">
@@ -2208,21 +2222,21 @@
                 : 'Multiple Choice'
             }</div>
                 ${
-                  ex.pinyin
+                  displayPinyin
                     ? `
                   <div class="quiz-pinyin-cue-bar">
                     <span class="quiz-pinyin-cue-label">Pinyin:</span>
-                    <span class="quiz-pinyin-cue-value">${escapeHTML(ex.pinyin)}</span>
+                    <span class="quiz-pinyin-cue-value">${escapeHTML(displayPinyin)}</span>
                   </div>
                 `
                     : ''
                 }
                 ${
-                  questionPrompt
+                  displayQuestion
                     ? `<h4 class="quiz-question-text">${
                         isFillBlank
-                          ? formatBlankQuestionHTML(questionPrompt, ex.pinyin)
-                          : wrapChineseInKaiti(escapeHTML(questionPrompt))
+                          ? formatBlankQuestionHTML(displayQuestion, ex.audioText || '')
+                          : wrapChineseInKaiti(escapeHTML(displayQuestion))
                       }</h4>`
                     : ''
                 }
