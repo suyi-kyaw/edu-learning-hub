@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-30T12:09:53.202Z",
+  "updatedAt": "2026-11-30T12:10:25.423Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -8,7 +8,7 @@
       "phoneNumber": "+95 9 798 123 456",
       "dob": "",
       "passwordHash": "sha256$b0105f8c1c0deeea1c0b92e3f7f9fb06$b203c3444d568c20ebf8a0c0a5354685c8e7e9b65276f180b2a02602d621dbe9",
-      "role": "admin",
+      "role": "student",
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
