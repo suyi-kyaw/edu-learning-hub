@@ -450,10 +450,22 @@
     return (state.lessonsData.Exercises || []).filter((ex) => isSameId(ex?.lessonId, idKey)).length;
   }
 
+  function getDefaultLessonPriceAdmin() {
+    if (window.LinguaAuth && typeof window.LinguaAuth.getDefaultLessonPrice === 'function') {
+      return window.LinguaAuth.getDefaultLessonPrice();
+    }
+    const cfg = state.siteConfig || {};
+    const p = Number(cfg.lessonPrice);
+    return Number.isFinite(p) && p >= 0 ? Math.round(p) : 75000;
+  }
+
   function getDefaultPracticePriceAdmin() {
+    if (window.LinguaAuth && typeof window.LinguaAuth.getDefaultPracticePrice === 'function') {
+      return window.LinguaAuth.getDefaultPracticePrice();
+    }
     const cfg = state.siteConfig || {};
     const p = Number(cfg.practicePrice);
-    return Number.isFinite(p) && p > 0 ? Math.round(p) : 55000;
+    return Number.isFinite(p) && p >= 0 ? Math.round(p) : 55000;
   }
 
   function getCoursePracticePriceAdmin(courseName) {
@@ -461,7 +473,91 @@
       return window.LinguaAuth.getCoursePracticePrice(courseName);
     }
     const cfg = state.siteConfig || {};
-    return getCoursePriceFromMap(cfg.coursePracticePrices || {}, courseName, getDefaultPracticePriceAdmin()) || getDefaultPracticePriceAdmin();
+    const defCoursePrac = courseSlug(courseName) === 'hsk2' ? 200000 : getDefaultPracticePriceAdmin();
+    return getCoursePriceFromMap(cfg.coursePracticePrices || {}, courseName, defCoursePrac);
+  }
+
+  async function syncPaidLessonsWithDefaultPrices(prevLessonPrice, prevPracticePrice, nextLessonPrice, nextPracticePrice, forceApplyAllPaid = false) {
+    const lessonsArr = Array.isArray(state.lessonsData?.Lessons) ? state.lessonsData.Lessons : [];
+    if (!lessonsArr.length) return;
+    const nowIso = new Date().toISOString();
+    let lessonsChanged = false;
+    const catalogUpdates = [];
+    const nextLessons = lessonsArr.map((l) => {
+      if (!l || typeof l !== 'object') return l;
+      const id = String(l.id || l.lessonId || '').trim();
+      if (!id) return l;
+      const cName = getLessonCourse(l);
+      const exCount = getLessonExerciseCountAdmin(id);
+      const pricing = window.LinguaAuth
+        ? window.LinguaAuth.getLessonPricing({ ...l, course: cName, exerciseCount: exCount })
+        : { accessType: String(l.accessType || 'paid').toLowerCase() === 'free' ? 'free' : 'paid', price: Number(l.price) || prevLessonPrice, practicePrice: Number(l.practicePrice) || 0, hasExercises: exCount > 0 };
+      if (pricing.accessType !== 'paid') return l;
+
+      let curFull = Number(pricing.price) > 0 ? Math.round(Number(pricing.price)) : prevLessonPrice;
+      let curPrac = Number.isFinite(Number(pricing.practicePrice)) && Number(pricing.practicePrice) >= 0 ? Math.round(Number(pricing.practicePrice)) : 0;
+
+      let updatedFull = curFull;
+      let updatedPrac = curPrac;
+
+      if (forceApplyAllPaid || curFull === prevLessonPrice || curFull === 75000 || Number(l.price) <= 0) {
+        updatedFull = nextLessonPrice;
+      }
+      if (exCount > 0 && (forceApplyAllPaid || curPrac === prevPracticePrice || (curPrac === 55000 && prevPracticePrice === 55000))) {
+        updatedPrac = nextPracticePrice;
+      }
+
+      const rowNeedUpdate =
+        Number(l.price) !== updatedFull ||
+        Number(l.practicePrice) !== updatedPrac ||
+        String(l.accessType || '').toLowerCase() !== 'paid';
+
+      const updatedRow = rowNeedUpdate
+        ? {
+            ...l,
+            accessType: 'paid',
+            price: updatedFull,
+            practicePrice: updatedPrac,
+            updatedAt: nowIso
+          }
+        : l;
+      if (rowNeedUpdate) lessonsChanged = true;
+
+      catalogUpdates.push({
+        lessonId: id,
+        title: String(l.title || id).trim(),
+        course: cName,
+        accessType: 'paid',
+        price: updatedFull,
+        practicePrice: updatedPrac,
+        hasExercises: exCount > 0
+      });
+      return updatedRow;
+    });
+
+    if (lessonsChanged) {
+      try {
+        const res = await getContentStore().saveLessonsSheets({
+          ...state.lessonsData,
+          Lessons: nextLessons
+        });
+        if (res && res.sheets) {
+          state.lessonsData = { ...state.lessonsData, ...res.sheets };
+        } else {
+          state.lessonsData.Lessons = nextLessons;
+        }
+      } catch (_) {
+        state.lessonsData.Lessons = nextLessons;
+      }
+    }
+    if (catalogUpdates.length > 0 && window.LinguaAuth && typeof window.LinguaAuth.saveLessonCatalogItems === 'function') {
+      try {
+        await window.LinguaAuth.saveLessonCatalogItems(catalogUpdates);
+      } catch (_) {}
+    }
+    try {
+      localStorage.removeItem('linguapath_local_lesson_pricing');
+    } catch (_) {}
   }
 
   async function doCreateCourse(name, price, lessons, practicePrice) {
@@ -2979,41 +3075,62 @@
             </div>
 
             <div class="admin-subrow">
-              <strong>Course Pass &amp; Practice Pass Pricing (Kyat)</strong>
+              <strong>Single Lesson &amp; Course Pricing (Kyat)</strong>
               <p style="font-size:0.82rem; color:#64748b; margin:4px 0 12px;">
-                Set Full Course and Practice-Only prices in Kyat. Practice Pass editing is enabled whenever a course contains exercises.
+                Configure global Single Lesson Full Access &amp; Practice Only prices, plus per-course Full Course &amp; Course Practice Only prices in Kyat.
               </p>
+              <div class="admin-grid-2" style="margin-bottom:12px; padding-bottom:12px; border-bottom:1px dashed #e2e8f0;">
+                <div class="admin-field" style="margin:0;">
+                  <label for="cfgDefaultLessonPrice">Single Lesson · Full Access (Kyat)</label>
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <input type="text" inputmode="numeric" class="admin-input" id="cfgDefaultLessonPrice" style="text-align:right;" value="${escapeHTML(
+                      Number(getDefaultLessonPriceAdmin()).toLocaleString()
+                    )}" placeholder="75,000" />
+                    <span style="font-size:0.78rem; color:#64748b;">Kyat</span>
+                  </div>
+                </div>
+                <div class="admin-field" style="margin:0;">
+                  <label for="cfgDefaultPracticePrice">Single Lesson · Practice Only (Kyat)</label>
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <input type="text" inputmode="numeric" class="admin-input" id="cfgDefaultPracticePrice" style="text-align:right;" value="${escapeHTML(
+                      Number(getDefaultPracticePriceAdmin()).toLocaleString()
+                    )}" placeholder="55,000" />
+                    <span style="font-size:0.78rem; color:#64748b;">Kyat</span>
+                  </div>
+                </div>
+              </div>
               <div style="display:flex; flex-direction:column; gap:10px;">
                 ${
                   coursesList.length
                     ? coursesList
                         .map((cName) => {
                           const fallbackVal = courseSlug(cName) === 'hsk2' ? 280000 : 100;
+                          const fallbackPracVal = courseSlug(cName) === 'hsk2' ? 200000 : getDefaultPracticePriceAdmin();
                           const curPrice = getCoursePriceFromMap(coursePricesMap, cName, fallbackVal);
                           const curPracticePrice = getCoursePriceFromMap(
                             coursePracticePricesMap,
                             cName,
-                            getDefaultPracticePriceAdmin()
+                            fallbackPracVal
                           );
                           const courseExCount = getCourseExerciseCountAdmin(cName);
                           return `
                       <div class="admin-field" style="display:grid; grid-template-columns: 1fr auto auto; gap:10px; align-items:center;">
                         <label style="margin:0; font-weight:700;">${escapeHTML(cName)}</label>
                         <div style="display:flex; align-items:center; gap:6px;">
-                          <span style="font-size:0.75rem; color:#64748b; font-weight:600;">Full</span>
+                          <span style="font-size:0.75rem; color:#64748b; font-weight:600;">Course Full</span>
                           <input type="text" inputmode="numeric" class="admin-input" style="width:110px; text-align:right;" data-cfg-course-price="${escapeHTML(
                             cName
                           )}" value="${escapeHTML(Number(curPrice).toLocaleString())}" placeholder="0" />
                           <span style="font-size:0.78rem; color:#64748b;">Kyat</span>
                         </div>
                         <div style="display:flex; align-items:center; gap:6px;">
-                          <span style="font-size:0.75rem; color:#64748b; font-weight:600;">Practice</span>
+                          <span style="font-size:0.75rem; color:#64748b; font-weight:600;">Course Practice</span>
                           ${
                             courseExCount > 0
                               ? `<input type="text" inputmode="numeric" class="admin-input" style="width:110px; text-align:right;" data-cfg-course-practice-price="${escapeHTML(
                                   cName
                                 )}" value="${escapeHTML(Number(curPracticePrice).toLocaleString())}" placeholder="${escapeHTML(
-                                  getDefaultPracticePriceAdmin().toLocaleString()
+                                  fallbackPracVal.toLocaleString()
                                 )}" />
                                 <span style="font-size:0.78rem; color:#64748b;">Kyat</span>`
                               : `<span style="font-size:0.78rem; color:#94a3b8; white-space:nowrap;">No exercises yet</span>`
@@ -3616,6 +3733,11 @@
         }
       });
 
+      const prevLessonPrice = getDefaultLessonPriceAdmin();
+      const prevPracticePrice = getDefaultPracticePriceAdmin();
+      const lessonPrice = parsePriceInput(val('cfgDefaultLessonPrice'), prevLessonPrice);
+      const practicePrice = parsePriceInput(val('cfgDefaultPracticePrice'), prevPracticePrice);
+
       const coursePracticePrices = {};
       Object.entries(coursePracticePricesMap).forEach(([k, v]) => {
         coursePracticePrices[k] = parsePriceInput(v);
@@ -3623,8 +3745,9 @@
       form.querySelectorAll('[data-cfg-course-practice-price]').forEach((inp) => {
         const cname = inp.getAttribute('data-cfg-course-practice-price');
         if (cname) {
-          const parsedVal = parsePriceInput(inp.value, 0);
-          coursePracticePrices[cname] = parsedVal > 0 ? parsedVal : getDefaultPracticePriceAdmin();
+          const fallbackCoursePrac = courseSlug(cname) === 'hsk2' ? 200000 : practicePrice;
+          const parsedVal = parsePriceInput(inp.value, fallbackCoursePrac);
+          coursePracticePrices[cname] = parsedVal >= 0 ? parsedVal : fallbackCoursePrac;
         }
       });
 
@@ -3676,6 +3799,8 @@
         lessonsCardDesc: val('cfgLessonsCardDesc'),
         lessonsBullets: lines('cfgLessonsBullets'),
         lessonsCta: val('cfgLessonsCta'),
+        lessonPrice,
+        practicePrice,
         coursePrices,
         coursePracticePrices,
         contactEmail: val('cfgContactEmail'),
@@ -3692,6 +3817,13 @@
         nextPayload.heroBannerUrl = await ensureHostedLogoUrl(nextPayload.heroBannerUrl, 'hero-banner.png');
         const saved = await window.LinguaAuth.saveSiteConfig(nextPayload);
         state.siteConfig = saved;
+        await syncPaidLessonsWithDefaultPrices(
+          prevLessonPrice,
+          prevPracticePrice,
+          lessonPrice,
+          practicePrice,
+          prevLessonPrice !== lessonPrice || prevPracticePrice !== practicePrice
+        );
         if (logoInput) {
           applyMediaInputValue(logoInput, saved.siteLogoUrl || '', 'image');
           syncLogoDualPreview();
@@ -3863,39 +3995,61 @@
         return '';
       };
 
-      const normalizeAdminExerciseItem = (r, idx = 0) => ({
-        lessonId: firstNonEmptyEx(r.lessonId, r.lesson_id, r.LessonId, r['Lesson ID']),
-        order: Number(r.order || r.order_num || r.Order) || idx + 1,
-        type: (firstNonEmptyEx(r.type, r.Type) || 'multiple-choice').toLowerCase(),
-        groupId: firstNonEmptyEx(r.groupId, r.group_id, r.GroupId),
-        groupTitle: firstNonEmptyEx(r.groupTitle, r.group_title, r.GroupTitle),
-        pinyin: firstNonEmptyEx(r.pinyin, r.Pinyin, r.pinyinHint, r.pinyin_hint),
-        question: firstNonEmptyEx(r.question, r.Question),
-        videoUrl: firstNonEmptyEx(r.videoUrl, r.video_url, r.VideoUrl, r.video),
-        audioUrl: firstNonEmptyEx(r.audioUrl, r.audio_url, r.AudioUrl, r.audio),
-        audioText: firstNonEmptyEx(
-          r.audioText,
-          r.audio_text,
-          r.AudioText,
-          r.listeningSentence,
-          r.listening_sentence,
-          r.audioSentence,
-          r['Audio Sentence'],
-          r['Listening Sentence']
-        ),
-        optionA: firstNonEmptyEx(r.optionA, r.OptionA, r['Option A'], r.option_a),
-        optionB: firstNonEmptyEx(r.optionB, r.OptionB, r['Option B'], r.option_b),
-        optionC: firstNonEmptyEx(r.optionC, r.OptionC, r['Option C'], r.option_c),
-        optionD: firstNonEmptyEx(r.optionD, r.OptionD, r['Option D'], r.option_d),
-        optionE: firstNonEmptyEx(r.optionE, r.OptionE, r['Option E'], r.option_e),
-        optionAImage: firstNonEmptyEx(r.optionAImage, r.OptionAImage, r['Option A Image'], r.option_a_image),
-        optionBImage: firstNonEmptyEx(r.optionBImage, r.OptionBImage, r['Option B Image'], r.option_b_image),
-        optionCImage: firstNonEmptyEx(r.optionCImage, r.OptionCImage, r['Option C Image'], r.option_c_image),
-        optionDImage: firstNonEmptyEx(r.optionDImage, r.OptionDImage, r['Option D Image'], r.option_d_image),
-        optionEImage: firstNonEmptyEx(r.optionEImage, r.OptionEImage, r['Option E Image'], r.option_e_image),
-        answer: firstNonEmptyEx(r.answer, r.Answer, r.correct, r.correctAnswer),
-        explanation: firstNonEmptyEx(r.explanation, r.Explanation)
-      });
+      const isTextOnlyExType = (t) => {
+        const v = String(t || '').trim().toLowerCase();
+        return (
+          v === 'listening' ||
+          v === 'multiple-choice' ||
+          v === 'shared-text-match' ||
+          v === 'fill-blank' ||
+          v === 'pinyin-write' ||
+          v === 'write-hanzi'
+        );
+      };
+
+      const isSharedBankExType = (t) => {
+        const v = String(t || '').trim().toLowerCase();
+        return v === 'shared-image-match' || v === 'shared-text-match' || v === 'listening-shared-image';
+      };
+
+      const normalizeAdminExerciseItem = (r, idx = 0) => {
+        const type = (firstNonEmptyEx(r.type, r.Type) || 'multiple-choice').toLowerCase();
+        const isTextOnly = isTextOnlyExType(type);
+        const isSharedBank = isSharedBankExType(type);
+        return {
+          lessonId: firstNonEmptyEx(r.lessonId, r.lesson_id, r.LessonId, r['Lesson ID']),
+          order: Number(r.order || r.order_num || r.Order) || idx + 1,
+          type,
+          groupId: isSharedBank ? firstNonEmptyEx(r.groupId, r.group_id, r.GroupId) : '',
+          groupTitle: isSharedBank ? firstNonEmptyEx(r.groupTitle, r.group_title, r.GroupTitle) : '',
+          pinyin: firstNonEmptyEx(r.pinyin, r.Pinyin, r.pinyinHint, r.pinyin_hint),
+          question: firstNonEmptyEx(r.question, r.Question),
+          videoUrl: firstNonEmptyEx(r.videoUrl, r.video_url, r.VideoUrl, r.video),
+          audioUrl: firstNonEmptyEx(r.audioUrl, r.audio_url, r.AudioUrl, r.audio),
+          audioText: firstNonEmptyEx(
+            r.audioText,
+            r.audio_text,
+            r.AudioText,
+            r.listeningSentence,
+            r.listening_sentence,
+            r.audioSentence,
+            r['Audio Sentence'],
+            r['Listening Sentence']
+          ),
+          optionA: firstNonEmptyEx(r.optionA, r.OptionA, r['Option A'], r.option_a),
+          optionB: firstNonEmptyEx(r.optionB, r.OptionB, r['Option B'], r.option_b),
+          optionC: firstNonEmptyEx(r.optionC, r.OptionC, r['Option C'], r.option_c),
+          optionD: firstNonEmptyEx(r.optionD, r.OptionD, r['Option D'], r.option_d),
+          optionE: firstNonEmptyEx(r.optionE, r.OptionE, r['Option E'], r.option_e),
+          optionAImage: isTextOnly ? '' : firstNonEmptyEx(r.optionAImage, r.OptionAImage, r['Option A Image'], r.option_a_image),
+          optionBImage: isTextOnly ? '' : firstNonEmptyEx(r.optionBImage, r.OptionBImage, r['Option B Image'], r.option_b_image),
+          optionCImage: isTextOnly ? '' : firstNonEmptyEx(r.optionCImage, r.OptionCImage, r['Option C Image'], r.option_c_image),
+          optionDImage: isTextOnly ? '' : firstNonEmptyEx(r.optionDImage, r.OptionDImage, r['Option D Image'], r.option_d_image),
+          optionEImage: isTextOnly ? '' : firstNonEmptyEx(r.optionEImage, r.OptionEImage, r['Option E Image'], r.option_e_image),
+          answer: firstNonEmptyEx(r.answer, r.Answer, r.correct, r.correctAnswer),
+          explanation: firstNonEmptyEx(r.explanation, r.Explanation)
+        };
+      };
 
       const prepareCleanedExercises = (rawList, { strictValidate = false } = {}) => {
         const cleaned = (rawList || [])
@@ -3927,10 +4081,14 @@
         };
         const sharedMap = new Map();
         cleaned.forEach((ex) => {
-          if (ex.type === 'shared-text-match') {
+          if (isTextOnlyExType(ex.type)) {
             ['A', 'B', 'C', 'D', 'E'].forEach((L) => {
               ex[`option${L}Image`] = '';
             });
+          }
+          if (!isSharedBankExType(ex.type)) {
+            ex.groupId = '';
+            ex.groupTitle = '';
           }
           if (
             (ex.type === 'shared-image-match' ||
@@ -4052,11 +4210,6 @@
         return v === 'listening' || v === 'listening-shared-image' || v === 'listening-image-choice';
       };
 
-      const isSharedBankExType = (t) => {
-        const v = String(t || '').trim().toLowerCase();
-        return v === 'shared-image-match' || v === 'shared-text-match' || v === 'listening-shared-image';
-      };
-
       const normalizeMediaBaseSig = (url) => {
         const s = String(url || '').trim();
         if (!s) return '';
@@ -4131,7 +4284,9 @@
                 <strong style="font-size:0.78rem; color:#334155;">Option ${letter}</strong>
                 ${
                   showImageControls && resolvedImg
-                    ? `<img src="${escapeHTML(resolvedImg)}" alt="Option ${letter}" style="width:44px; height:32px; object-fit:cover; border-radius:4px; border:1px solid #cbd5e1;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return; this.style.display='none';" />`
+                    ? `<div style="display:flex; align-items:center; gap:6px;">
+                         <img src="${escapeHTML(resolvedImg)}" alt="Option ${letter}" style="width:44px; height:32px; object-fit:cover; border-radius:4px; border:1px solid #cbd5e1;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return; this.style.display='none';" />
+                       </div>`
                     : ''
                 }
               </div>
@@ -4151,7 +4306,7 @@
                   </label>
                   ${
                     imgVal
-                      ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" ${isGroupField ? 'data-ex-group-clear-img' : 'data-ex-clear-img'}="${escapeHTML(attrPrefix)}:${imgKey}" title="Remove Option ${letter} image" style="white-space:nowrap; color:#b91c1c;">Clear</button>`
+                      ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" ${isGroupField ? 'data-ex-group-clear-img' : 'data-ex-clear-img'}="${escapeHTML(attrPrefix)}:${imgKey}" title="Remove Option ${letter} image" style="white-space:nowrap; color:#b91c1c;">Remove Image</button>`
                       : ''
                   }
                 </div>
@@ -4222,6 +4377,7 @@
             groupObj.members[groupObj.members.length - 1].filteredIdx + 1;
           const rangeLabel =
             groupObj.members.length > 1 ? `Questions #${minOrder}–#${maxOrder}` : `Question #${minOrder}`;
+          const hasAnyGroupImg = ['A', 'B', 'C', 'D', 'E'].some((L) => Boolean(String(repEx[`option${L}Image`] || '').trim()));
 
           return `
             <div style="background:#f8fafc; border:1.5px solid #fb923c; border-radius:12px; padding:14px; display:flex; flex-direction:column; gap:12px;">
@@ -4233,6 +4389,11 @@
                   <span style="font-size:0.76rem; color:#64748b;">Images below are uploaded once at the top for all questions in this group.</span>
                 </div>
                 <div style="display:flex; gap:6px; align-items:center;">
+                  ${
+                    hasAnyGroupImg
+                      ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-group-clear-all-imgs="${escapeHTML(groupKey)}" style="color:#b91c1c;">Clear All Images</button>`
+                      : ''
+                  }
                   <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-ex-group-add="${escapeHTML(groupKey)}">+ Add Question Below</button>
                   <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-ex-group-del="${escapeHTML(groupKey)}">Delete Group</button>
                 </div>
@@ -4252,8 +4413,10 @@
               </div>
 
               <div style="display:flex; flex-direction:column; gap:6px;">
-                <div style="font-size:0.76rem; font-weight:700; color:#1e40af;">
-                  1. Top Uploaded Images (Upload once at the top: A, B, C, D, E — blank slots are hidden)
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                  <div style="font-size:0.76rem; font-weight:700; color:#1e40af;">
+                    1. Top Uploaded Images (Upload once at the top: A, B, C, D, E — blank slots are hidden)
+                  </div>
                 </div>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
                   ${renderOptionCardHTML(repEx, groupKey, 'data-ex-group-field', 'A', true)}
@@ -4490,6 +4653,7 @@
                       const isSharedText = qType === 'shared-text-match';
                       const isSharedBank = isSharedImage || isSharedText;
                       const isFillBlank = qType === 'fill-blank' || qType === 'pinyin-write' || qType === 'write-hanzi';
+                      const isTextOnlyType = isTextOnlyExType(qType);
                       const hasAnyOptionImg = Boolean(
                         ex.optionAImage ||
                           ex.optionBImage ||
@@ -4498,7 +4662,7 @@
                           ex.optionEImage
                       );
                       const showImageControls =
-                        !isSharedText &&
+                        !isTextOnlyType &&
                         (isImageChoice ||
                           isSharedImage ||
                           isListeningImgChoice ||
@@ -4520,33 +4684,28 @@
                         ? ''
                         : `
                           <div style="display:flex; flex-direction:column; gap:6px;">
-                            ${
-                              isListeningText && hasAnyOptionImg
-                                ? `
-                              <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:8px 10px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
-                                <div style="font-size:0.76rem; color:#1e40af;">
-                                  <strong>Option Images Attached:</strong> Because pictures are attached below, this question displays as <strong>Listening • Picture Multiple Choice</strong> on the Lessons page. Edit/replace the images below or clear them to switch to text-only options.
-                                </div>
-                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-all-imgs="${globalIndex}" style="white-space:nowrap; color:#b91c1c;">Clear All Images (Text Only)</button>
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                              <div style="font-size:0.75rem; font-weight:700; color:${isListeningSharedImg ? '#1e40af' : '#475569'};">
+                                ${
+                                  isListeningSharedImg
+                                    ? 'Top Image Options (Upload up to 5 images: A, B, C, D, E — blank slots are hidden)'
+                                    : isListeningImgChoice
+                                    ? 'Picture Options Below (Upload up to 5 images: A, B, C, D, E — optional caption under each)'
+                                    : isListeningText
+                                    ? 'Answer Options Below (Fill in up to 5 text choices: A, B, C, D, E — text only, no images)'
+                                    : isSharedText
+                                    ? 'Shared Top Text Bank (Words / Sentences A–E — displayed at top above questions, no images)'
+                                    : isSharedImage
+                                    ? 'Shared Top Bank Images / Captions (A–E)'
+                                    : isImageChoice
+                                    ? 'Picture & Caption Options (A–E)'
+                                    : 'Answer Options (A–E — text only, no images)'
+                                }
                               </div>
-                            `
-                                : ''
-                            }
-                            <div style="font-size:0.75rem; font-weight:700; color:${isListeningSharedImg ? '#1e40af' : '#475569'};">
                               ${
-                                isListeningSharedImg
-                                  ? 'Top Image Options (Upload up to 5 images: A, B, C, D, E — blank slots are hidden)'
-                                  : isListeningImgChoice
-                                  ? 'Picture Options Below (Upload up to 5 images: A, B, C, D, E — optional caption under each)'
-                                  : isListeningText && hasAnyOptionImg
-                                  ? 'Picture & Caption Options Below (Edit images or clear them for text-only choices)'
-                                  : isListeningText
-                                  ? 'Answer Options Below (Fill in up to 5 text choices: A, B, C, D, E — leave unused options blank)'
-                                  : isSharedText
-                                  ? 'Shared Top Text Bank (Words / Sentences A–E — displayed at top above questions, no images)'
-                                  : isSharedImage
-                                  ? 'Shared Top Bank Images / Captions (A–E)'
-                                  : 'Answer Options (A–E)'
+                                hasAnyOptionImg
+                                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-all-imgs="${globalIndex}" style="white-space:nowrap; color:#b91c1c;">Clear All Images</button>`
+                                  : ''
                               }
                             </div>
                             <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
@@ -4576,6 +4735,11 @@
                               </select>
                             </div>
                             <div style="display:flex; gap:6px; align-items:center;">
+                              ${
+                                hasAnyOptionImg
+                                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-all-imgs="${globalIndex}" style="color:#b91c1c;">Clear All Images</button>`
+                                  : ''
+                              }
                               ${
                                 isSharedBank
                                   ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clone-group="${globalIndex}" title="Add another question below that uses the exact same top A–E choices">+ Question in Group</button>`
@@ -4975,28 +5139,47 @@
             const gIdx = Number(sel.getAttribute('data-ex-type'));
             const row = state.editingExercisesList[gIdx];
             if (row) {
-              row.type = sel.value;
-              if (sel.value === 'shared-text-match') {
+              const prevType = String(row.type || '').trim().toLowerCase();
+              const nextType = String(sel.value || '').trim().toLowerCase();
+              row.type = nextType;
+              const hadImages = ['A', 'B', 'C', 'D', 'E'].some((L) => Boolean(row[`option${L}Image`]));
+              if (isTextOnlyExType(nextType)) {
                 ['A', 'B', 'C', 'D', 'E'].forEach((L) => {
                   row[`option${L}Image`] = '';
                 });
+              }
+              if (!isSharedBankExType(nextType)) {
+                row.groupId = '';
+                row.groupTitle = '';
+                if (prevType === 'listening-shared-image') {
+                  ['A', 'B', 'C', 'D', 'E'].forEach((L) => {
+                    if (!isTextOnlyExType(nextType)) {
+                      // When detaching a listening-shared-image question into a standalone picture choice, clear inherited group images unless explicitly kept
+                    }
+                    row[`option${L}Image`] = '';
+                  });
+                }
+              } else if (nextType === 'shared-text-match') {
                 const curGid = String(row.groupId || '').trim();
                 const conflictWithImage = curGid && state.editingExercisesList.some((other, oIdx) =>
                   oIdx !== gIdx &&
                   isSameId(other.lessonId, row.lessonId) &&
-                  other.type === 'shared-image-match' &&
+                  (other.type === 'shared-image-match' || other.type === 'listening-shared-image') &&
                   String(other.groupId || '').trim().toLowerCase() === curGid.toLowerCase()
                 );
                 if (!curGid || conflictWithImage) {
                   row.groupId = getNextUniqueGroupId(row.lessonId, 'text-bank');
                 }
-              } else if (isSharedBankExType(sel.value) && !row.groupId) {
+              } else if (isSharedBankExType(nextType) && !row.groupId) {
                 row.groupId = getNextUniqueGroupId(
                   row.lessonId,
-                  sel.value === 'listening-shared-image' ? 'listen-part' : 'part'
+                  nextType === 'listening-shared-image' ? 'listen-part' : 'part'
                 );
               }
               renderEditorBody();
+              if (hadImages && isTextOnlyExType(nextType)) {
+                toast('Switched to text-only question type and cleared attached option images.');
+              }
             }
           };
         });
@@ -5181,7 +5364,7 @@
               setExProgress(false);
               if (state.editingExercisesList[gIdx]) {
                 state.editingExercisesList[gIdx][fieldKey] = result.url;
-                // If uploading an image for a shared-bank group (reading or listening), propagate to matching groupId siblings
+                // If uploading an image for a shared-bank group (reading or listening), propagate to matching groupId siblings of the SAME type
                 if (
                   isSharedBankExType(state.editingExercisesList[gIdx].type) &&
                   state.editingExercisesList[gIdx].groupId &&
@@ -5189,10 +5372,11 @@
                 ) {
                   const gId = String(state.editingExercisesList[gIdx].groupId).trim().toLowerCase();
                   const lId = String(state.editingExercisesList[gIdx].lessonId || '').trim().toLowerCase();
+                  const srcType = String(state.editingExercisesList[gIdx].type || '').trim().toLowerCase();
                   state.editingExercisesList.forEach((row, rIdx) => {
                     if (
                       rIdx !== gIdx &&
-                      isSharedBankExType(row.type) &&
+                      String(row.type || '').trim().toLowerCase() === srcType &&
                       String(row.lessonId || '').trim().toLowerCase() === lId &&
                       String(row.groupId || '').trim().toLowerCase() === gId
                     ) {
@@ -5286,10 +5470,11 @@
             ) {
               const gId = String(row.groupId).trim().toLowerCase();
               const lId = String(row.lessonId || '').trim().toLowerCase();
+              const rType = String(row.type || '').trim().toLowerCase();
               state.editingExercisesList.forEach((sib, sIdx) => {
                 if (
                   sIdx !== gIdx &&
-                  isSharedBankExType(sib.type) &&
+                  String(sib.type || '').trim().toLowerCase() === rType &&
                   String(sib.lessonId || '').trim().toLowerCase() === lId &&
                   String(sib.groupId || '').trim().toLowerCase() === gId
                 ) {
@@ -5298,6 +5483,7 @@
               });
             }
             renderEditorBody();
+            toast('Removed option image. Click Save All Exercises to persist.');
           };
         });
 
@@ -5310,6 +5496,22 @@
               m.ex[fieldKey] = '';
             });
             renderEditorBody();
+            toast('Removed group option image. Click Save All Exercises to persist.');
+          };
+        });
+
+        container.querySelectorAll('[data-ex-group-clear-all-imgs]').forEach((btn) => {
+          btn.onclick = () => {
+            const gKey = btn.getAttribute('data-ex-group-clear-all-imgs');
+            const grp = groupLookup.get(gKey);
+            if (!grp) return;
+            grp.members.forEach((m) => {
+              ['A', 'B', 'C', 'D', 'E'].forEach((L) => {
+                m.ex[`option${L}Image`] = '';
+              });
+            });
+            renderEditorBody();
+            toast('Cleared all top images in this group. Click Save All Exercises to persist.');
           };
         });
 
@@ -5321,8 +5523,25 @@
             ['A', 'B', 'C', 'D', 'E'].forEach((L) => {
               row[`option${L}Image`] = '';
             });
+            if (isSharedBankExType(row.type) && row.groupId) {
+              const gId = String(row.groupId).trim().toLowerCase();
+              const lId = String(row.lessonId || '').trim().toLowerCase();
+              const rType = String(row.type || '').trim().toLowerCase();
+              state.editingExercisesList.forEach((sib, sIdx) => {
+                if (
+                  sIdx !== gIdx &&
+                  String(sib.type || '').trim().toLowerCase() === rType &&
+                  String(sib.lessonId || '').trim().toLowerCase() === lId &&
+                  String(sib.groupId || '').trim().toLowerCase() === gId
+                ) {
+                  ['A', 'B', 'C', 'D', 'E'].forEach((L) => {
+                    sib[`option${L}Image`] = '';
+                  });
+                }
+              });
+            }
             renderEditorBody();
-            toast('Cleared all option images on this question. Click Save All Exercises to keep.');
+            toast('Cleared all option images on this question. Click Save All Exercises to persist.');
           };
         });
 
@@ -5457,18 +5676,18 @@
                 groupId: '',
                 groupTitle: '',
                 pinyin: '',
-                question: 'Listen to the sentence and choose the matching picture.',
+                question: 'Listen to the audio and choose the correct answer.',
                 videoUrl: '',
                 audioUrl: '',
                 audioText: '我每天坐公交车去上班。',
-                optionA: 'Bus',
-                optionB: 'Airplane',
-                optionC: 'Bicycle',
+                optionA: '北京',
+                optionB: '上海',
+                optionC: '西安',
                 optionD: '',
                 optionE: '',
-                optionAImage: 'assets/images/bus.jpg',
-                optionBImage: 'assets/images/plane.jpg',
-                optionCImage: 'assets/images/bike.jpg',
+                optionAImage: '',
+                optionBImage: '',
+                optionCImage: '',
                 optionDImage: '',
                 optionEImage: '',
                 answer: 'A',
@@ -6498,12 +6717,37 @@
       <div class="admin-panel-card">
         <div class="admin-panel-head">
           <div>
-            <h2>Courses &amp; Course Pass Pricing (${coursesList.length})</h2>
-            <p>Create or rename courses and configure Full Course Pass &amp; Practice Pass pricing in Kyat. Practice Pass is editable only when a course has at least one exercise.</p>
+            <h2>Courses &amp; 4-Tier Pass Pricing (${coursesList.length})</h2>
+            <p>Configure Single Lesson Full Access, Single Lesson Practice Only, Course Full Access, and Course Practice Only pricing in Kyat. Saving auto-syncs to Cloudflare D1, GitHub JSON &amp; Excel, and Firestore.</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnSaveCoursePricesInline">Save Course Prices</button>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnSaveCoursePricesInline">Save All Prices</button>
             <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnAddCourse">+ New Course</button>
+          </div>
+        </div>
+
+        <div class="admin-subrow" style="margin-bottom:14px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 14px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+            <div>
+              <strong style="font-size:0.9rem; color:#0f172a;">Single-Lesson Default Pricing (Kyat)</strong>
+              <div style="font-size:0.78rem; color:#64748b; margin-top:2px;">Applies as the global default for Single Lesson Full Access &amp; Single Lesson Practice Only (and can be overridden per lesson in the Lesson Editor).</div>
+            </div>
+            <div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap;">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <label for="lsDefaultLessonPrice" style="margin:0; font-size:0.8rem; font-weight:600; color:#334155;">Single Lesson · Full Access</label>
+                <input type="text" inputmode="numeric" class="admin-input" id="lsDefaultLessonPrice" style="width:115px; text-align:right; padding:4px 8px;" value="${escapeHTML(
+                  Number(getDefaultLessonPriceAdmin()).toLocaleString()
+                )}" placeholder="75,000" />
+                <span style="color:#64748b; font-size:0.8rem;">Kyat</span>
+              </div>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <label for="lsDefaultPracticePrice" style="margin:0; font-size:0.8rem; font-weight:600; color:#334155;">Single Lesson · Practice Only</label>
+                <input type="text" inputmode="numeric" class="admin-input" id="lsDefaultPracticePrice" style="width:115px; text-align:right; padding:4px 8px;" value="${escapeHTML(
+                  Number(getDefaultPracticePriceAdmin()).toLocaleString()
+                )}" placeholder="55,000" />
+                <span style="color:#64748b; font-size:0.8rem;">Kyat</span>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -6513,8 +6757,8 @@
               <tr>
                 <th>Course Name</th>
                 <th class="num">Lessons</th>
-                <th class="num">Course Pass (Kyat)</th>
-                <th class="num">Practice Pass (Kyat)</th>
+                <th class="num">Course · Full Access (Kyat)</th>
+                <th class="num">Course · Practice Only (Kyat)</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -6526,11 +6770,12 @@
                         const countInCourse = lessons.filter((l) => courseSlug(getLessonCourse(l)) === courseSlug(cName)).length;
                         const courseExCount = getCourseExerciseCountAdmin(cName);
                         const fallbackPrice = courseSlug(cName) === 'hsk2' ? 280000 : 100;
+                        const fallbackPracPrice = courseSlug(cName) === 'hsk2' ? 200000 : getDefaultPracticePriceAdmin();
                         const priceVal = getCoursePriceFromMap(cfgCoursePrices, cName, fallbackPrice);
                         const pracPriceVal = getCoursePriceFromMap(
                           cfgCoursePracticePrices,
                           cName,
-                          getDefaultPracticePriceAdmin()
+                          fallbackPracPrice
                         );
                         const delDisabledAttr =
                           countInCourse > 0
@@ -6555,7 +6800,7 @@
                                       <input type="text" inputmode="numeric" class="admin-input" style="width:110px; text-align:right; padding:4px 8px;" data-ls-course-practice-price="${escapeHTML(
                                         cName
                                       )}" value="${escapeHTML(Number(pracPriceVal).toLocaleString())}" placeholder="${escapeHTML(
-                                      getDefaultPracticePriceAdmin().toLocaleString()
+                                      fallbackPracPrice.toLocaleString()
                                     )}" />
                                       <span style="color:#64748b; font-size:0.8rem;">Kyat</span>
                                     </div>`
@@ -6649,7 +6894,7 @@
                         const pracLine =
                           pricing.accessType === 'paid'
                             ? exCount > 0
-                              ? `<div style="font-size:0.74rem; color:#64748b; margin-top:2px;">Practice Only: ${Number(pricing.practicePrice || getCoursePracticePriceAdmin(cName)).toLocaleString()} Kyat</div>`
+                              ? `<div style="font-size:0.74rem; color:#64748b; margin-top:2px;">Practice Only: ${Number(pricing.practicePrice ?? 0).toLocaleString()} Kyat</div>`
                               : `<div style="font-size:0.74rem; color:#94a3b8; margin-top:2px;">Practice hidden (0 exercises)</div>`
                             : '';
                         return `
@@ -6711,7 +6956,7 @@
 
     wireWorkbookSyncToolbar(viewport);
 
-    viewport.querySelectorAll('[data-ls-course-price]').forEach((inp) => {
+    viewport.querySelectorAll('[data-ls-course-price], [data-ls-course-practice-price], #lsDefaultLessonPrice, #lsDefaultPracticePrice').forEach((inp) => {
       inp.addEventListener('blur', () => {
         inp.value = formatPriceInput(inp.value);
       });
@@ -6720,6 +6965,17 @@
     const saveCoursePricesBtn = document.getElementById('btnSaveCoursePricesInline');
     if (saveCoursePricesBtn) {
       saveCoursePricesBtn.onclick = async () => {
+        const prevLessonPrice = getDefaultLessonPriceAdmin();
+        const prevPracticePrice = getDefaultPracticePriceAdmin();
+        const nextLessonPrice = parsePriceInput(
+          document.getElementById('lsDefaultLessonPrice')?.value,
+          prevLessonPrice
+        );
+        const nextPracticePrice = parsePriceInput(
+          document.getElementById('lsDefaultPracticePrice')?.value,
+          prevPracticePrice
+        );
+
         const nextPrices = {};
         Object.entries(cfgCoursePrices).forEach(([k, v]) => {
           const kSlug = courseSlug(k);
@@ -6739,27 +6995,37 @@
         viewport.querySelectorAll('[data-ls-course-practice-price]').forEach((inp) => {
           const cname = inp.getAttribute('data-ls-course-practice-price');
           if (cname) {
-            const pVal = parsePriceInput(inp.value, 0);
-            nextPracticePrices[cname] = pVal > 0 ? pVal : getDefaultPracticePriceAdmin();
+            const fallbackCoursePrac = courseSlug(cname) === 'hsk2' ? 200000 : nextPracticePrice;
+            const pVal = parsePriceInput(inp.value, fallbackCoursePrac);
+            nextPracticePrices[cname] = pVal >= 0 ? pVal : fallbackCoursePrac;
           }
         });
 
         saveCoursePricesBtn.disabled = true;
         saveCoursePricesBtn.textContent = 'Saving…';
         try {
-          setSyncStatus('Saving course prices…');
+          setSyncStatus('Saving all pricing tiers…');
           const saved = await window.LinguaAuth.saveSiteConfig({
             courses: coursesList,
+            lessonPrice: nextLessonPrice,
+            practicePrice: nextPracticePrice,
             coursePrices: nextPrices,
             coursePracticePrices: nextPracticePrices
           });
           state.siteConfig = saved;
+          await syncPaidLessonsWithDefaultPrices(
+            prevLessonPrice,
+            prevPracticePrice,
+            nextLessonPrice,
+            nextPracticePrice,
+            prevLessonPrice !== nextLessonPrice || prevPracticePrice !== nextPracticePrice
+          );
           if (saved && saved._savedLocallyOnly) {
             setSyncStatus('Saved locally (Static Host)');
             toast('Saved in browser storage only — connect Worker URL or Export site-config.json to update visitors.', 'info');
           } else {
             setSyncStatus('Saved & Synced');
-            toast('Saved Course Pass & Practice Pass prices in Kyat.');
+            toast('Saved Single Lesson & Course pricing across Cloudflare D1, GitHub & Firestore.');
           }
           renderActiveTab();
         } catch (err) {
@@ -6767,7 +7033,7 @@
           toast(err instanceof Error ? err.message : 'Failed to save course prices.', 'error');
         } finally {
           saveCoursePricesBtn.disabled = false;
-          saveCoursePricesBtn.textContent = 'Save Course Prices';
+          saveCoursePricesBtn.textContent = 'Save All Prices';
         }
       };
     }
@@ -7184,17 +7450,22 @@
     };
     const baseCourse = getLessonCourse(base);
     const lessonExCount = lesson ? getLessonExerciseCountAdmin(lesson.id) : 0;
-    const pricing = window.LinguaAuth
+    const defLessonFull = getDefaultLessonPriceAdmin();
+    const defLessonPrac = getDefaultPracticePriceAdmin();
+    const pricing = isNew
+      ? { accessType: 'paid', price: defLessonFull, practicePrice: defLessonPrac, hasExercises: false }
+      : window.LinguaAuth
       ? window.LinguaAuth.getLessonPricing({ ...base, exerciseCount: lessonExCount })
-      : { accessType: 'free', price: 0, practicePrice: getCoursePracticePriceAdmin(baseCourse), hasExercises: lessonExCount > 0 };
-    const catEntry = (state.authState?.lessonCatalog && lesson && state.authState.lessonCatalog[base.id]) || null;
+      : {
+          accessType: String(base.accessType || 'paid').toLowerCase() === 'free' ? 'free' : 'paid',
+          price: Number(base.price) || defLessonFull,
+          practicePrice: Number.isFinite(Number(base.practicePrice)) && Number(base.practicePrice) >= 0 ? Math.round(Number(base.practicePrice)) : 0,
+          hasExercises: lessonExCount > 0
+        };
     const explicitPracticeVal =
-      Number(catEntry?.practicePrice) > 0
-        ? Math.round(Number(catEntry.practicePrice))
-        : Number(base.practicePrice) > 0
-        ? Math.round(Number(base.practicePrice))
+      Number.isFinite(Number(pricing.practicePrice)) && Number(pricing.practicePrice) > 0
+        ? Math.round(Number(pricing.practicePrice))
         : 0;
-    const coursePracDefault = getCoursePracticePriceAdmin(baseCourse);
 
     state.editingLessonVocab = lesson
       ? state.lessonsData.Vocabulary.filter((r) => isSameId(r.lessonId, lesson.id)).map((r) => ({ ...r }))
@@ -7368,20 +7639,20 @@
             </select>
           </div>
           <div class="admin-field">
-            <label for="lsPrice">Single-Lesson Price (Kyat)</label>
+            <label for="lsPrice">Single Lesson · Full Access (Kyat)</label>
             <input type="text" inputmode="numeric" class="admin-input" id="lsPrice" value="${escapeHTML(
-              Number(pricing.accessType === 'free' ? 0 : (pricing.price ?? 75000)).toLocaleString()
+              Number(pricing.accessType === 'free' ? 0 : (pricing.price ?? defLessonFull)).toLocaleString()
             )}" placeholder="0" />
           </div>
           <div class="admin-field">
-            <label for="lsPracticePrice">Practice Only Price (Kyat)</label>
+            <label for="lsPracticePrice">Single Lesson · Practice Only (Kyat)</label>
             <input type="text" inputmode="numeric" class="admin-input" id="lsPracticePrice" value="${
               lessonExCount > 0 && pricing.accessType === 'paid' && explicitPracticeVal > 0
                 ? escapeHTML(explicitPracticeVal.toLocaleString())
                 : ''
             }" placeholder="${
               lessonExCount > 0
-                ? `Default (${escapeHTML(coursePracDefault.toLocaleString())} Kyat)`
+                ? '0 (Blank or 0 = 0 Kyat)'
                 : 'No exercises yet (Hidden)'
             }" ${lessonExCount === 0 || pricing.accessType === 'free' ? 'disabled' : ''} />
             <div id="lsPracticePriceHint" style="font-size:0.74rem; color:#64748b; margin-top:3px;">
@@ -7390,7 +7661,7 @@
                   ? 'Add at least 1 exercise to set a Practice Only price (hidden on lesson page when 0 exercises).'
                   : pricing.accessType === 'free'
                   ? 'Free lesson includes all sections.'
-                  : `Leave blank or 0 to use ${escapeHTML(baseCourse)} / Default price (${escapeHTML(coursePracDefault.toLocaleString())} Kyat).`
+                  : `Leave blank or 0 for 0 Kyat (Global single-lesson default: ${escapeHTML(defLessonPrac.toLocaleString())} Kyat).`
               }
             </div>
           </div>
@@ -7508,11 +7779,10 @@
       } else if (lessonExCount === 0) {
         lsPracticePriceEl.placeholder = 'No exercises yet (Hidden)';
       } else {
-        const curCourseName = normalizeCourseName(document.getElementById('lsCourse')?.value || baseCourse);
-        const defPrac = getCoursePracticePriceAdmin(curCourseName);
-        lsPracticePriceEl.placeholder = `Default (${defPrac.toLocaleString()} Kyat)`;
+        const defPrac = getDefaultPracticePriceAdmin();
+        lsPracticePriceEl.placeholder = '0 (Blank or 0 = 0 Kyat)';
         if (lsPracticeHintEl) {
-          lsPracticeHintEl.textContent = `Leave blank or 0 to use ${curCourseName} / Default price (${defPrac.toLocaleString()} Kyat).`;
+          lsPracticeHintEl.textContent = `Leave blank or 0 for 0 Kyat (Global single-lesson default: ${defPrac.toLocaleString()} Kyat).`;
         }
       }
     };
@@ -7525,7 +7795,7 @@
         if (lsAccessEl.value === 'free') {
           lsPriceEl.value = '0';
         } else if (parsePriceInput(lsPriceEl.value) === 0) {
-          lsPriceEl.value = '75,000';
+          lsPriceEl.value = getDefaultLessonPriceAdmin().toLocaleString();
         }
         refreshPracticeInputState();
       };
@@ -7543,12 +7813,13 @@
       const id = document.getElementById('lsId').value.trim();
       const courseName = normalizeCourseName(document.getElementById('lsCourse').value);
       const accessType = document.getElementById('lsAccess').value === 'paid' ? 'paid' : 'free';
-      const price = accessType === 'free' ? 0 : parsePriceInput(document.getElementById('lsPrice').value, 75000);
+      const price = accessType === 'free' ? 0 : parsePriceInput(document.getElementById('lsPrice').value, getDefaultLessonPriceAdmin());
       const rawPracStr = String(document.getElementById('lsPracticePrice')?.value || '').trim();
       const practicePrice =
         accessType === 'free' || lessonExCount === 0 || !rawPracStr
           ? 0
           : Math.max(0, parsePriceInput(rawPracStr, 0));
+      const nowIso = new Date().toISOString();
 
       const rec = {
         id,
@@ -7568,7 +7839,8 @@
         keywords: document.getElementById('lsKeywords').value.trim(),
         accessType,
         price,
-        practicePrice
+        practicePrice,
+        updatedAt: nowIso
       };
 
       const nextLessons = [...state.lessonsData.Lessons];
@@ -8518,9 +8790,14 @@
         membershipExpiresAt: document.getElementById('udExpiry').value.trim()
       };
       try {
-        await window.LinguaAuth.adminUpdateUserDetails(user.uid, payload);
+        const res = await window.LinguaAuth.adminUpdateUserDetails(user.uid, payload);
         closeModal();
-        toast(`Updated profile for "${payload.username || payload.email}".`);
+        const suffix = res?._githubSynced
+          ? ' (synced to GitHub & Excel)'
+          : res?._firestoreSynced
+          ? ' (synced to Cloud Queue — Export users.xlsx for GitHub)'
+          : ' (saved locally — Export users.xlsx for GitHub)';
+        toast(`Updated profile for "${payload.username || payload.email}"${suffix}.`);
       } catch (err) {
         toast(err instanceof Error ? err.message : 'Failed to update user profile.', 'error');
       }
@@ -8528,6 +8805,8 @@
   }
 
   // --- Tab 6: Users & Memberships ---
+  let lastAdminQueueAutoPullAt = 0;
+
   function renderUsersTab(viewport) {
     const authState = state.authState || { allRequests: [], allUsers: [] };
     const requests = authState.allRequests || [];
@@ -8541,6 +8820,23 @@
         String(u.email || '').toLowerCase().includes(q) ||
         String(u.phoneNumber || '').toLowerCase().includes(q)
     );
+
+    const cloudQueueReady = Boolean(
+      window.LinguaAuth &&
+        typeof window.LinguaAuth.isFirestoreAdminReady === 'function' &&
+        window.LinguaAuth.isFirestoreAdminReady()
+    );
+
+    const nowMs = Date.now();
+    if (
+      cloudQueueReady &&
+      window.LinguaAuth &&
+      typeof window.LinguaAuth.pullFirestoreRequestsAndUsersForAdmin === 'function' &&
+      nowMs - lastAdminQueueAutoPullAt > 20000
+    ) {
+      lastAdminQueueAutoPullAt = nowMs;
+      void window.LinguaAuth.pullFirestoreRequestsAndUsersForAdmin({ force: false }).catch(() => {});
+    }
 
     const excelSummary = authState.excelSummary || {
       baseUsersCount: 0,
@@ -8563,7 +8859,7 @@
             <button type="button" class="admin-btn admin-btn-primary btn-sm" id="btnAddStudentAccount">+ Add Student Account</button>
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnVerifyAdminGoogle">Verify Admin with Google</button>
             <button type="button" class="admin-btn admin-btn-primary btn-sm" id="btnSyncUsersToDb">Sync Local → DB &amp; Excel</button>
-            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRefreshUsersDb">Refresh DB Users</button>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRefreshUsersDb">Refresh DB &amp; Queue</button>
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnExportUsersXlsx">Export users.xlsx</button>
             <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer;">
               <span>Import users.xlsx</span>
@@ -8572,10 +8868,15 @@
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnReloadRepoUsersXlsx">Reload Repo File</button>
           </div>
         </div>
-        <div class="admin-backend-status is-success" style="margin-top:0;">
+        <div class="admin-backend-status ${cloudQueueReady ? 'is-success' : 'is-info'}" style="margin-top:0;">
           Synced Users: <strong>${excelSummary.totalMergedUsers}</strong>
           · DB / <code>data/users.xlsx</code> Rows: <strong>${excelSummary.baseUsersCount}</strong>
           · Pending Local Accounts: <strong>${excelSummary.overlayDeltaCount}</strong>
+          · Cloud Queue (No-VPN): <strong>${
+            cloudQueueReady
+              ? 'Ready ✓'
+              : 'Not Verified (click Verify Admin with Google once)'
+          }</strong>
         </div>
       </div>
 
@@ -8583,27 +8884,41 @@
         <div class="admin-panel-head">
           <div>
             <h2>Pending QR Payment Subscription Requests (${pendingReqs.length})</h2>
-            <p>Approve verified Viber/Email QR payments (Kyat) to immediately unlock single-lesson or full-course access.</p>
+            <p>Approve verified Viber/Email QR payments (Kyat) to unlock single-lesson or full-course access via GitHub, Excel, and Cloud Queue.</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnPullCloudQueue">Pull Cloud Queue</button>
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnImportReqCode">+ Import Request Code</button>
           </div>
         </div>
 
         ${
           pendingReqs.length === 0
-            ? `<p style="font-size:0.86rem; color:#64748b; margin:0;">No pending subscription requests right now.</p>`
+            ? `<p style="font-size:0.86rem; color:#64748b; margin:0;">No pending subscription requests right now.${
+                cloudQueueReady
+                  ? ''
+                  : ' Click "Verify Admin with Google" above to pull requests sent by non-VPN students, or click "+ Import Request Code".'
+              }</p>`
             : `<div class="admin-table-wrap">
                 <table class="admin-table">
                   <thead>
                     <tr>
                       <th>Learner</th>
                       <th>Requested Plan</th>
-                      <th>Contact Channel</th>
+                      <th>Contact Channel &amp; Source</th>
                       <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     ${pendingReqs
-                      .map(
-                        (r) => `
+                      .map((r) => {
+                        const viaLabel =
+                          r.deliveredVia === 'firestore'
+                            ? 'Cloud Queue (No-VPN)'
+                            : r.deliveredVia === 'local' || r._pendingServerSync
+                            ? 'Local / Imported Code'
+                            : 'GitHub & Excel';
+                        return `
                       <tr>
                         <td>
                           <strong>${escapeHTML(r.username || 'Learner')}</strong>
@@ -8617,10 +8932,11 @@
                         </td>
                         <td>
                           ${escapeHTML((r.contactChannel || 'viber').toUpperCase())}: ${escapeHTML(r.contactHandle || '')}
+                          <div style="font-size:0.75rem; color:#475569; margin-top:2px;">Source: <strong>${viaLabel}</strong></div>
                           ${r.note ? `<div style="font-size:0.78rem; color:#64748b;">"${escapeHTML(r.note)}"</div>` : ''}
                         </td>
                         <td>
-                          <div style="display:flex; gap:6px;">
+                          <div style="display:flex; gap:6px; flex-wrap:wrap;">
                             <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-adm-approve="${escapeHTML(
                               r.requestId
                             )}">Approve &amp; Activate</button>
@@ -8630,8 +8946,8 @@
                           </div>
                         </td>
                       </tr>
-                    `
-                      )
+                    `;
+                      })
                       .join('')}
                   </tbody>
                 </table>
@@ -8752,14 +9068,19 @@
         btnSyncUsersToDb.disabled = true;
         btnSyncUsersToDb.textContent = 'Syncing…';
         try {
-          setSyncStatus('Syncing users & config to DB…');
+          setSyncStatus('Syncing users & requests to DB & GitHub…');
           const out = await window.LinguaAuth.syncLocalDataToDatabase();
           setSyncStatus('Users synced to DB');
           const syncedUsersCount = Number(out?.totalUsers ?? out?.mergedCount ?? state.authState?.allUsers?.length ?? 0);
           const syncedReqsCount = Number(out?.requestsCount ?? state.authState?.allRequests?.length ?? 0);
-          toast(
-            `Synced! ${syncedUsersCount} accounts (${syncedReqsCount} requests) across Database & Excel.`
-          );
+          const ghNote = out?.githubSync?.ok
+            ? ' & committed to GitHub!'
+            : ' (Export users.xlsx if GitHub token is offline).';
+          const qNote =
+            Number(out?.firestorePulledRequests || 0) > 0
+              ? ` Pulled ${out.firestorePulledRequests} Cloud Queue request(s).`
+              : '';
+          toast(`Synced ${syncedUsersCount} accounts (${syncedReqsCount} requests)${ghNote}${qNote}`);
           renderUsersTab(viewport);
         } catch (err) {
           setSyncStatus('User sync failed');
@@ -8908,17 +9229,103 @@
       btnRefreshUsersDb.onclick = async () => {
         btnRefreshUsersDb.disabled = true;
         btnRefreshUsersDb.textContent = 'Refreshing…';
+        let pulledQueue = null;
+        let dbUsers = null;
+        let dbErr = null;
         try {
-          const usersList = await window.LinguaAuth.refreshUsersFromBackend();
-          const count = Array.isArray(usersList) ? usersList.length : (state.authState?.allUsers?.length || 0);
-          toast(`Loaded ${count} accounts from database.`);
+          if (typeof window.LinguaAuth.pullFirestoreRequestsAndUsersForAdmin === 'function') {
+            pulledQueue = await window.LinguaAuth.pullFirestoreRequestsAndUsersForAdmin({ force: true }).catch(() => null);
+          }
+          try {
+            dbUsers = await window.LinguaAuth.refreshUsersFromBackend();
+          } catch (err) {
+            dbErr = err;
+          }
+          const count = Array.isArray(dbUsers) ? dbUsers.length : (state.authState?.allUsers?.length || 0);
+          if (!dbErr) {
+            const qSuffix =
+              pulledQueue && !pulledQueue.skipped
+                ? ` · Cloud Queue: ${pulledQueue.pulledRequests || 0} request(s)`
+                : '';
+            toast(`Loaded ${count} accounts from database${qSuffix}.`);
+          } else if (pulledQueue && !pulledQueue.skipped) {
+            toast(
+              `Worker DB offline; pulled ${pulledQueue.pulledRequests || 0} request(s) & ${pulledQueue.pulledUsers || 0} account(s) from Cloud Queue.`,
+              'info'
+            );
+          } else {
+            toast(dbErr instanceof Error ? dbErr.message : 'Failed to refresh users from database.', 'error');
+          }
           renderUsersTab(viewport);
-        } catch (err) {
-          toast(err instanceof Error ? err.message : 'Failed to refresh users from database.', 'error');
         } finally {
           btnRefreshUsersDb.disabled = false;
-          btnRefreshUsersDb.textContent = 'Refresh DB Users';
+          btnRefreshUsersDb.textContent = 'Refresh DB & Queue';
         }
+      };
+    }
+
+    const btnPullCloudQueue = document.getElementById('btnPullCloudQueue');
+    if (btnPullCloudQueue) {
+      btnPullCloudQueue.onclick = async () => {
+        if (!window.LinguaAuth || typeof window.LinguaAuth.pullFirestoreRequestsAndUsersForAdmin !== 'function') return;
+        btnPullCloudQueue.disabled = true;
+        btnPullCloudQueue.textContent = 'Pulling…';
+        try {
+          const out = await window.LinguaAuth.pullFirestoreRequestsAndUsersForAdmin({ force: true });
+          if (out?.skipped) {
+            toast('Click "Verify Admin with Google" above once to authorize Cloud Queue.', 'info');
+          } else {
+            toast(`Pulled ${out?.pulledRequests || 0} request(s) & ${out?.pulledUsers || 0} user(s) from Cloud Queue.`);
+            renderUsersTab(viewport);
+          }
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Could not pull Cloud Queue.', 'error');
+        } finally {
+          if (document.body.contains(btnPullCloudQueue)) {
+            btnPullCloudQueue.disabled = false;
+            btnPullCloudQueue.textContent = 'Pull Cloud Queue';
+          }
+        }
+      };
+    }
+
+    const btnImportReqCode = document.getElementById('btnImportReqCode');
+    if (btnImportReqCode) {
+      btnImportReqCode.onclick = () => {
+        openModal(`
+          <div class="admin-panel-head" style="margin-bottom:12px;">
+            <div>
+              <h2>Import Student Request Code</h2>
+              <p>Paste a student's <code>JIEDE-REQ1:...</code> code sent via Viber or Email when the server is unreachable without a VPN.</p>
+            </div>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="ircCloseBtn">✕</button>
+          </div>
+          <form id="importReqCodeForm">
+            <div class="admin-field">
+              <label for="importReqCodeInput">Request Code *</label>
+              <textarea id="importReqCodeInput" class="admin-input" rows="4" required placeholder="Paste JIEDE-REQ1:... code here" style="font-family:monospace; font-size:0.8rem;"></textarea>
+            </div>
+            <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+              <button type="button" class="admin-btn admin-btn-secondary" id="ircCancelBtn">Cancel</button>
+              <button type="submit" class="admin-btn admin-btn-primary" id="ircSubmitBtn">Import Request</button>
+            </div>
+          </form>
+        `);
+        document.getElementById('ircCloseBtn').onclick = requestCloseModal;
+        document.getElementById('ircCancelBtn').onclick = requestCloseModal;
+        document.getElementById('importReqCodeForm').onsubmit = async (e) => {
+          e.preventDefault();
+          const code = document.getElementById('importReqCodeInput')?.value?.trim() || '';
+          try {
+            const imported = await window.LinguaAuth.importSubscriptionRequestFromCode(code);
+            resetModalDirtyGuard();
+            closeModal();
+            toast(`Imported request for ${imported.username || imported.userEmail} (${imported.lessonTitle}).`);
+            renderUsersTab(viewport);
+          } catch (err) {
+            toast(err instanceof Error ? err.message : 'Invalid request code.', 'error');
+          }
+        };
       };
     }
 
@@ -8972,11 +9379,21 @@
       btn.onclick = async () => {
         const req = pendingReqs.find((r) => r.requestId === btn.getAttribute('data-adm-approve'));
         if (!req) return;
+        btn.disabled = true;
         try {
-          await window.LinguaAuth.approveSubscriptionRequest(req);
-          toast(`Approved subscription for ${req.username || req.userEmail}.`);
+          const res = await window.LinguaAuth.approveSubscriptionRequest(req);
+          if (res?._githubSynced) {
+            toast(`Approved ${req.username || req.userEmail} & synced to GitHub + Excel!`);
+          } else if (res?._firestoreSynced) {
+            toast(`Approved via Cloud Queue! Click "Export users.xlsx" & upload to GitHub for permanent repo backup.`);
+          } else {
+            toast(`Approved locally! Click "Export users.xlsx" & upload to GitHub when online.`, 'info');
+          }
+          renderUsersTab(viewport);
         } catch (err) {
           toast(err instanceof Error ? err.message : 'Approval failed.', 'error');
+        } finally {
+          if (document.body.contains(btn)) btn.disabled = false;
         }
       };
     });
@@ -8984,11 +9401,19 @@
     viewport.querySelectorAll('[data-adm-reject]').forEach((btn) => {
       btn.onclick = async () => {
         const reqId = btn.getAttribute('data-adm-reject');
+        btn.disabled = true;
         try {
-          await window.LinguaAuth.rejectSubscriptionRequest(reqId);
-          toast('Subscription request rejected.');
+          const res = await window.LinguaAuth.rejectSubscriptionRequest(reqId);
+          toast(
+            res?._githubSynced
+              ? 'Request rejected & synced to GitHub/Excel.'
+              : 'Request marked rejected (Cloud Queue / local). Export users.xlsx if server is offline.'
+          );
+          renderUsersTab(viewport);
         } catch (err) {
           toast(err instanceof Error ? err.message : 'Rejection failed.', 'error');
+        } finally {
+          if (document.body.contains(btn)) btn.disabled = false;
         }
       };
     });
@@ -9008,12 +9433,18 @@
         const plan = viewport.querySelector(`[data-u-plan="${CSS.escape(uid)}"]`)?.value || 'none';
         const expiry = viewport.querySelector(`[data-u-expiry="${CSS.escape(uid)}"]`)?.value || '';
         try {
-          await window.LinguaAuth.updateUserMembershipAdmin(uid, {
+          const res = await window.LinguaAuth.updateUserMembershipAdmin(uid, {
             membershipStatus: status,
             membershipPlan: plan,
             membershipExpiresAt: expiry
           });
-          toast('Updated user membership.');
+          toast(
+            res?._githubSynced
+              ? 'Updated user membership & synced to GitHub/Excel.'
+              : res?._firestoreSynced
+              ? 'Updated via Cloud Queue! Export users.xlsx for GitHub.'
+              : 'Updated locally — click Export users.xlsx for GitHub.'
+          );
         } catch (err) {
           toast(err instanceof Error ? err.message : 'Update failed.', 'error');
         }
@@ -9156,7 +9587,7 @@
           const finalStatus = isAdmUser ? 'active' : hasAny ? 'active' : 'free';
           const finalPlan = hasAny ? (hadValidCurPlan ? user.membershipPlan : nextPlan) : isAdmUser ? 'course' : 'none';
           try {
-            await window.LinguaAuth.updateUserMembershipAdmin(uid, {
+            const res = await window.LinguaAuth.updateUserMembershipAdmin(uid, {
               membershipStatus: finalStatus,
               membershipPlan: finalPlan,
               membershipExpiresAt: user.membershipExpiresAt || '',
@@ -9166,7 +9597,12 @@
               practiceCourses: checkedPracticeCourses
             });
             closeModal();
-            toast(`Saved access (${checkedCourses.length} full courses, ${checkedPracticeCourses.length} practice courses, ${checkedIds.length} full lessons, ${checkedPracticeIds.length} practice lessons).`);
+            const syncTag = res?._githubSynced
+              ? ' (synced to GitHub & Excel)'
+              : res?._firestoreSynced
+              ? ' (Cloud Queue updated — Export users.xlsx for GitHub)'
+              : ' (saved locally — Export users.xlsx for GitHub)';
+            toast(`Saved access (${checkedCourses.length} full courses, ${checkedPracticeCourses.length} practice courses, ${checkedIds.length} full lessons, ${checkedPracticeIds.length} practice lessons)${syncTag}.`);
           } catch (err) {
             toast(err instanceof Error ? err.message : 'Failed to save access.', 'error');
           }

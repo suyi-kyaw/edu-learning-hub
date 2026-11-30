@@ -354,8 +354,129 @@
       }
     }
     const target = String(courseName || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-    const readMap = (map) => {
+    const toMs = (v) => {
+      if (!v) return 0;
+      if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+      if (typeof v === 'object' && typeof v.seconds === 'number') return v.seconds * 1000;
+      const p = Date.parse(String(v));
+      return Number.isFinite(p) ? p : 0;
+    };
+    const readCachedConfigsByNewest = () => {
+      const list = [];
+      try {
+        if (window.__INITIAL_SITE_CONFIG_CACHE__ && typeof window.__INITIAL_SITE_CONFIG_CACHE__ === 'object') {
+          list.push(window.__INITIAL_SITE_CONFIG_CACHE__);
+        }
+        const pubRaw = localStorage.getItem('linguapath_pub_cache_site_config_v1');
+        if (pubRaw) {
+          const p = JSON.parse(pubRaw);
+          if (p?.config && typeof p.config === 'object') list.push(p.config);
+        }
+        const rawCfg = localStorage.getItem('linguapath_site_config_v1');
+        if (rawCfg) {
+          const c = JSON.parse(rawCfg);
+          if (c && typeof c === 'object') list.push(c);
+        }
+        const rawOverlay = localStorage.getItem('linguapath_excel_overlay_v1');
+        if (rawOverlay) {
+          const ov = JSON.parse(rawOverlay);
+          if (ov?.siteConfig && typeof ov.siteConfig === 'object') list.push(ov.siteConfig);
+        }
+      } catch (_) {}
+      return list.sort((a, b) => toMs(b?.updatedAt) - toMs(a?.updatedAt));
+    };
+    const readMap = (map, positiveOnly = false) => {
       if (!map || typeof map !== 'object') return null;
+      for (const [c, p] of Object.entries(map)) {
+        if (String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, '') === target) {
+          const parsed = typeof p === 'string' ? Number(p.replace(/,/g, '').trim()) : Number(p);
+          if (p !== undefined && p !== null && Number.isFinite(parsed) && (positiveOnly ? parsed > 0 : parsed >= 0)) {
+            return Math.round(parsed);
+          }
+        }
+      }
+      return null;
+    };
+    for (const cfg of readCachedConfigsByNewest()) {
+      const found = readMap(cfg?.coursePrices, false);
+      if (found !== null) return found;
+    }
+    return target.includes('hsk2') ? 280000 : 100;
+  }
+
+  function readAllCachedSiteConfigsByNewest() {
+    const toMs = (v) => {
+      if (!v) return 0;
+      if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+      if (typeof v === 'object' && typeof v.seconds === 'number') return v.seconds * 1000;
+      const p = Date.parse(String(v));
+      return Number.isFinite(p) ? p : 0;
+    };
+    const list = [];
+    try {
+      if (window.__INITIAL_SITE_CONFIG_CACHE__ && typeof window.__INITIAL_SITE_CONFIG_CACHE__ === 'object') {
+        list.push(window.__INITIAL_SITE_CONFIG_CACHE__);
+      }
+      const pubRaw = localStorage.getItem('linguapath_pub_cache_site_config_v1');
+      if (pubRaw) {
+        const p = JSON.parse(pubRaw);
+        if (p?.config && typeof p.config === 'object') list.push(p.config);
+      }
+      const rawCfg = localStorage.getItem('linguapath_site_config_v1');
+      if (rawCfg) {
+        const c = JSON.parse(rawCfg);
+        if (c && typeof c === 'object') list.push(c);
+      }
+      const rawOverlay = localStorage.getItem('linguapath_excel_overlay_v1');
+      if (rawOverlay) {
+        const ov = JSON.parse(rawOverlay);
+        if (ov?.siteConfig && typeof ov.siteConfig === 'object') list.push(ov.siteConfig);
+      }
+    } catch (_) {}
+    return list.sort((a, b) => toMs(b?.updatedAt) - toMs(a?.updatedAt));
+  }
+
+  function resolveDefaultLessonPriceKyat() {
+    const api = getAuthApi();
+    if (api && typeof api.getDefaultLessonPrice === 'function') {
+      const p = api.getDefaultLessonPrice();
+      if (p !== undefined && p !== null && Number.isFinite(Number(p)) && Number(p) >= 0) {
+        return Math.round(Number(p));
+      }
+    }
+    for (const cfg of readAllCachedSiteConfigsByNewest()) {
+      const n = Number(String(cfg?.lessonPrice ?? '').replace(/,/g, '').trim());
+      if (cfg?.lessonPrice !== undefined && Number.isFinite(n) && n >= 0) return Math.round(n);
+    }
+    return 75000;
+  }
+
+  function resolveDefaultPracticePriceKyat() {
+    const api = getAuthApi();
+    if (api && typeof api.getDefaultPracticePrice === 'function') {
+      const p = api.getDefaultPracticePrice();
+      if (p !== undefined && p !== null && Number.isFinite(Number(p)) && Number(p) >= 0) {
+        return Math.round(Number(p));
+      }
+    }
+    for (const cfg of readAllCachedSiteConfigsByNewest()) {
+      const n = Number(String(cfg?.practicePrice ?? '').replace(/,/g, '').trim());
+      if (cfg?.practicePrice !== undefined && Number.isFinite(n) && n >= 0) return Math.round(n);
+    }
+    return 55000;
+  }
+
+  function resolveCoursePracticePriceKyat(courseName) {
+    const api = getAuthApi();
+    if (courseName && api && typeof api.getCoursePracticePrice === 'function') {
+      const p = api.getCoursePracticePrice(courseName);
+      if (p !== undefined && p !== null && Number.isFinite(Number(p)) && Number(p) >= 0) {
+        return Math.round(Number(p));
+      }
+    }
+    const target = String(courseName || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const readMap = (map) => {
+      if (!map || typeof map !== 'object' || !target) return null;
       for (const [c, p] of Object.entries(map)) {
         if (String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, '') === target) {
           const parsed = typeof p === 'string' ? Number(p.replace(/,/g, '').trim()) : Number(p);
@@ -366,63 +487,11 @@
       }
       return null;
     };
-    try {
-      const headPrice = readMap(window.__INITIAL_SITE_CONFIG_CACHE__?.coursePrices);
-      if (headPrice !== null) return headPrice;
-      const rawCfg = localStorage.getItem('linguapath_site_config_v1');
-      if (rawCfg) {
-        const lsPrice = readMap(JSON.parse(rawCfg)?.coursePrices);
-        if (lsPrice !== null) return lsPrice;
-      }
-      const rawOverlay = localStorage.getItem('linguapath_excel_overlay_store');
-      if (rawOverlay) {
-        const ovPrice = readMap(JSON.parse(rawOverlay)?.siteConfig?.coursePrices);
-        if (ovPrice !== null) return ovPrice;
-      }
-    } catch (_) {}
-    return target.includes('hsk2') ? 280000 : 100;
-  }
-
-  function resolveCoursePracticePriceKyat(courseName) {
-    const api = getAuthApi();
-    if (courseName && api && typeof api.getCoursePracticePrice === 'function') {
-      const p = api.getCoursePracticePrice(courseName);
-      if (p !== undefined && p !== null && Number.isFinite(Number(p)) && Number(p) > 0) {
-        return Math.round(Number(p));
-      }
+    for (const cfg of readAllCachedSiteConfigsByNewest()) {
+      const found = readMap(cfg?.coursePracticePrices);
+      if (found !== null) return found;
     }
-    const target = String(courseName || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-    const readPositiveMap = (map) => {
-      if (!map || typeof map !== 'object' || !target) return null;
-      for (const [c, p] of Object.entries(map)) {
-        if (String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, '') === target) {
-          const parsed = typeof p === 'string' ? Number(p.replace(/,/g, '').trim()) : Number(p);
-          if (parsed !== undefined && parsed !== null && Number.isFinite(parsed) && parsed > 0) {
-            return Math.round(parsed);
-          }
-        }
-      }
-      return null;
-    };
-    try {
-      const headPrac = readPositiveMap(window.__INITIAL_SITE_CONFIG_CACHE__?.coursePracticePrices);
-      if (headPrac !== null) return headPrac;
-      const rawCfg = localStorage.getItem('linguapath_site_config_v1');
-      if (rawCfg) {
-        const lsPrac = readPositiveMap(JSON.parse(rawCfg)?.coursePracticePrices);
-        if (lsPrac !== null) return lsPrac;
-      }
-      const rawOverlay = localStorage.getItem('linguapath_excel_overlay_store');
-      if (rawOverlay) {
-        const ovPrac = readPositiveMap(JSON.parse(rawOverlay)?.siteConfig?.coursePracticePrices);
-        if (ovPrac !== null) return ovPrac;
-      }
-    } catch (_) {}
-    if (api && typeof api.getPracticePrice === 'function') {
-      const def = api.getPracticePrice();
-      if (Number.isFinite(Number(def)) && Number(def) > 0) return Math.round(Number(def));
-    }
-    return 55000;
+    return target.includes('hsk2') ? 200000 : resolveDefaultPracticePriceKyat();
   }
 
   function resolveLessonPracticePriceKyat(lessonOrOpts, courseName) {
@@ -432,37 +501,94 @@
       (api && typeof api.getLessonCourseName === 'function'
         ? api.getLessonCourseName(lessonOrOpts || {})
         : lessonOrOpts?.course || lessonOrOpts?.category || 'HSK 2');
-    const coursePrac = resolveCoursePracticePriceKyat(fallbackCourse);
     const id = String(lessonOrOpts?.id || lessonOrOpts?.lessonId || '')
       .trim()
       .replace(/[^a-zA-Z0-9_\-]+/g, '-');
+    const legacyCutoff = Date.parse('2026-11-30T00:00:00.000Z');
+    const defaultLessonPrac = resolveDefaultPracticePriceKyat();
+
+    // 1. Check local lesson pricing overrides if present
+    try {
+      const rawLocal = localStorage.getItem('linguapath_local_lesson_pricing');
+      if (rawLocal && id) {
+        const map = JSON.parse(rawLocal);
+        if (map && map[id] && map[id].practicePrice !== undefined && map[id].practicePrice !== null) {
+          const lp = Number(String(map[id].practicePrice).replace(/,/g, '').trim());
+          if (Number.isFinite(lp) && lp >= 0) return Math.round(lp);
+        }
+      }
+    } catch (_) {}
+
+    // 2. Check LinguaAuth lessonCatalog / getLessonPricing when catalog entry or explicit practicePrice exists
+    const st = api && typeof api.getState === 'function' ? api.getState() : null;
+    const catEntry = id && st && st.lessonCatalog ? (st.lessonCatalog[id] || st.lessonCatalog[String(lessonOrOpts?.id || '')]) : null;
+    if (catEntry && catEntry.practicePrice !== undefined && catEntry.practicePrice !== null) {
+      const cp = Number(String(catEntry.practicePrice).replace(/,/g, '').trim());
+      if (Number.isFinite(cp) && cp >= 0) {
+        const catMs = catEntry.updatedAt ? Date.parse(catEntry.updatedAt) : 0;
+        if (cp === 0 && catMs > 0 && catMs < legacyCutoff) {
+          return defaultLessonPrac;
+        }
+        return Math.round(cp);
+      }
+    }
+
+    // 3. Check explicit practicePrice passed on lessonOrOpts
+    if (lessonOrOpts && lessonOrOpts.practicePrice !== undefined && lessonOrOpts.practicePrice !== null && String(lessonOrOpts.practicePrice).trim() !== '') {
+      const dp = Number(String(lessonOrOpts.practicePrice).replace(/,/g, '').trim());
+      if (Number.isFinite(dp) && dp >= 0) {
+        const lesMs = (lessonOrOpts.updatedAt || lessonOrOpts.updated_at) ? Date.parse(lessonOrOpts.updatedAt || lessonOrOpts.updated_at) : 0;
+        if (dp === 0 && lesMs > 0 && lesMs < legacyCutoff) {
+          return defaultLessonPrac;
+        }
+        return Math.round(dp);
+      }
+    }
+
+    // 4. Check published or draft lessons cache in localStorage for this lesson ID
+    if (id) {
+      try {
+        const cacheKeys = ['linguapath_cms_lessons_v2', 'linguapath_pub_cache_lessons_v2'];
+        for (const ck of cacheKeys) {
+          const rawC = localStorage.getItem(ck);
+          if (!rawC) continue;
+          const parsedC = JSON.parse(rawC);
+          const rows = parsedC?.sheets?.Lessons;
+          if (!Array.isArray(rows)) continue;
+          const found = rows.find((r) => String(r?.id || r?.lessonId || '').trim().replace(/[^a-zA-Z0-9_\-]+/g, '-') === id);
+          if (found && (found.practicePrice !== undefined || found.practice_price !== undefined)) {
+            const fp = Number(String(found.practicePrice ?? found.practice_price ?? '').replace(/,/g, '').trim());
+            if (Number.isFinite(fp) && fp >= 0) {
+              const rowMs = Date.parse(found.updatedAt || found.updated_at || parsedC.updatedAt || '') || 0;
+              if (fp === 0 && rowMs > 0 && rowMs < legacyCutoff) {
+                return defaultLessonPrac;
+              }
+              return Math.round(fp);
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 5. Delegate to LinguaAuth.getLessonPricing
     if (api && typeof api.getLessonPricing === 'function') {
       const p = api.getLessonPricing({
         ...(typeof lessonOrOpts === 'object' ? lessonOrOpts : {}),
         id,
         course: fallbackCourse
       });
-      if (p && Number(p.practicePrice) > 0) {
-        return Math.round(Number(p.practicePrice));
+      if (p && typeof p.practicePrice === 'number' && Number.isFinite(p.practicePrice) && p.practicePrice >= 0) {
+        const val = Math.round(p.practicePrice);
+        return val >= 100000 ? defaultLessonPrac : val;
       }
     }
-    try {
-      const rawLocal = localStorage.getItem('linguapath_local_lesson_pricing');
-      if (rawLocal && id) {
-        const map = JSON.parse(rawLocal);
-        const lp = Number(map?.[id]?.practicePrice);
-        if (Number.isFinite(lp) && lp > 0) return Math.round(lp);
-      }
-    } catch (_) {}
-    const directPrac = Number(lessonOrOpts?.practicePrice);
-    if (Number.isFinite(directPrac) && directPrac > 0) return Math.round(directPrac);
-    return coursePrac;
+    return defaultLessonPrac;
   }
 
   function resolvePracticePriceKyat(lessonOrCourse) {
     if (typeof lessonOrCourse === 'string') return resolveCoursePracticePriceKyat(lessonOrCourse);
     if (lessonOrCourse && typeof lessonOrCourse === 'object') return resolveLessonPracticePriceKyat(lessonOrCourse);
-    return resolveCoursePracticePriceKyat('');
+    return resolveDefaultPracticePriceKyat();
   }
 
   function lessonHasExercisesUI(lessonOrId) {
@@ -507,7 +633,8 @@
         contactChannel: subscribeContext.contactChannel || 'viber'
       };
     } else if (lessonOrOpts && (lessonOrOpts.id || lessonOrOpts.lessonId)) {
-      const pricing = api ? api.getLessonPricing(lessonOrOpts) : { accessType: 'paid', price: 75000 };
+      const defFull = resolveDefaultLessonPriceKyat();
+      const pricing = api ? api.getLessonPricing(lessonOrOpts) : { accessType: 'paid', price: defFull };
       const lessonId = String(lessonOrOpts.id || lessonOrOpts.lessonId);
       const baseTitle = String(lessonOrOpts.title || lessonId);
       const cName = api && api.getLessonCourseName
@@ -519,14 +646,16 @@
         exerciseCount: lessonOrOpts.exerciseCount
       });
       const isPracticeLesson = lessonOrOpts.planType === 'practice_lesson' && hasLessonEx;
-      const amtNum = isPracticeLesson
-        ? resolveLessonPracticePriceKyat(lessonOrOpts, cName)
-        : pricing.price || 75000;
+      const fullPriceNum = Number(pricing.price) > 0 ? Math.round(Number(pricing.price)) : (Number(lessonOrOpts.price) > 0 ? Math.round(Number(lessonOrOpts.price)) : defFull);
+      const pracPriceNum = resolveLessonPracticePriceKyat(lessonOrOpts, cName);
+      const amtNum = isPracticeLesson ? pracPriceNum : fullPriceNum;
       subscribeContext = {
         planType: isPracticeLesson ? 'practice_lesson' : 'per_lesson',
         lessonId,
         lessonTitle: baseTitle,
         courseName: cName,
+        lessonPrice: fullPriceNum,
+        lessonPracticePrice: pracPriceNum,
         amountLabel: `${Number(amtNum).toLocaleString('en-US')} Kyat`,
         contactChannel: subscribeContext.contactChannel || 'viber'
       };
@@ -902,18 +1031,29 @@
     const api = getAuthApi();
     const matchedLessonPricing =
       isLessonContext && api && typeof api.getLessonPricing === 'function'
-        ? api.getLessonPricing({ id: subscribeContext.lessonId, course: activeCourse })
+        ? api.getLessonPricing({
+            id: subscribeContext.lessonId,
+            course: activeCourse,
+            ...(subscribeContext.lessonPrice !== undefined ? { price: subscribeContext.lessonPrice } : {}),
+            ...(subscribeContext.lessonPracticePrice !== undefined ? { practicePrice: subscribeContext.lessonPracticePrice } : {})
+          })
         : null;
     const lessonHasEx = isLessonContext ? lessonHasExercisesUI({ id: subscribeContext.lessonId }) : false;
 
     const perLessonPriceNum =
-      subscribeContext.planType === 'per_lesson'
-        ? (Number(String(subscribeContext.amountLabel || '').replace(/[^\d.]/g, '')) || (matchedLessonPricing ? matchedLessonPricing.price : 75000) || 75000)
-        : ((matchedLessonPricing && matchedLessonPricing.price) || 75000);
+      (matchedLessonPricing && matchedLessonPricing.price > 0 ? matchedLessonPricing.price : 0) ||
+      (typeof subscribeContext.lessonPrice === 'number' && subscribeContext.lessonPrice > 0 ? subscribeContext.lessonPrice : 0) ||
+      resolveDefaultLessonPriceKyat();
     const perLessonPrice = `${Number(perLessonPriceNum).toLocaleString('en-US')} Kyat`;
 
     const lessonPracticePriceKyat = isLessonContext
-      ? resolveLessonPracticePriceKyat({ id: subscribeContext.lessonId }, activeCourse)
+      ? resolveLessonPracticePriceKyat(
+          {
+            id: subscribeContext.lessonId,
+            ...(subscribeContext.lessonPracticePrice !== undefined ? { practicePrice: subscribeContext.lessonPracticePrice } : {})
+          },
+          activeCourse
+        )
       : resolveCoursePracticePriceKyat(activeCourse);
     const lessonPracticePriceLabel = `${Number(lessonPracticePriceKyat).toLocaleString('en-US')} Kyat`;
 
@@ -1139,13 +1279,41 @@
 
           ${
             pendingReq
-              ? `<div class="lp-pending-banner">
-                   <strong>Pending Request:</strong> ${escapeHTML(pendingReq.lessonTitle)} (${escapeHTML(
-                  pendingReq.amountLabel
-                )}) via ${escapeHTML(pendingReq.contactChannel.toUpperCase())}. Waiting for admin QR payment verification.${
-                  pendingReq._pendingServerSync ? ' (Saved locally — will sync automatically when connected.)' : ''
-                }
-                 </div>`
+              ? (() => {
+                  const reqCode =
+                    pendingReq.requestCode ||
+                    (api && typeof api.encodeSubscriptionRequestCode === 'function'
+                      ? api.encodeSubscriptionRequestCode(pendingReq)
+                      : '');
+                  const deliveryNote =
+                    pendingReq.deliveredVia === 'firestore'
+                      ? ' Sent to Admin via Cloud Queue (works without VPN).'
+                      : pendingReq._pendingServerSync
+                      ? ' Saved locally — please copy the Request Code below and send it to Admin on Viber or Email.'
+                      : ' Synced to GitHub &amp; Excel.';
+                  return `<div class="lp-pending-banner">
+                   <div>
+                     <strong>Pending Request:</strong> ${escapeHTML(pendingReq.lessonTitle)} (${escapeHTML(
+                    pendingReq.amountLabel
+                  )}) via ${escapeHTML(pendingReq.contactChannel.toUpperCase())}. Waiting for admin QR payment verification.${deliveryNote}
+                   </div>
+                   ${
+                     reqCode
+                       ? `<div style="margin-top:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                            <code style="font-size:0.74rem; padding:4px 8px; background:rgba(15,23,42,0.08); border-radius:6px; word-break:break-all; flex:1; min-width:180px;">${escapeHTML(
+                              reqCode
+                            )}</code>
+                            <button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" data-copy-text="${escapeHTML(
+                              reqCode
+                            )}">Copy Request Code</button>
+                          </div>`
+                       : ''
+                   }
+                   <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
+                     <button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" id="lpSubRefreshAccessBtn">Check Approval Status</button>
+                   </div>
+                 </div>`;
+                })()
               : ''
           }
         </div>
@@ -1235,13 +1403,15 @@
             <h3>${escapeHTML(membershipHeadline)}</h3>
             <p>${escapeHTML(membershipSub)}</p>
           </div>
-          <div class="lp-membership-actions">
+          <div class="lp-membership-actions" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
             ${
               state.isAdmin
                 ? `<a href="admin.html" class="lp-btn lp-btn-primary lp-btn-sm">Open Admin CMS Portal →</a>`
-                : canUpgradeMore
-                ? `<button type="button" class="lp-btn lp-btn-primary lp-btn-sm" id="lpOpenPlansFromProfileBtn">Upgrade / Subscribe</button>`
-                : ''
+                : `${
+                    canUpgradeMore
+                      ? `<button type="button" class="lp-btn lp-btn-primary lp-btn-sm" id="lpOpenPlansFromProfileBtn">Upgrade / Subscribe</button>`
+                      : ''
+                  }<button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" id="lpProfileRefreshAccessBtn">Check Access / Refresh</button>`
             }
           </div>
         </div>
@@ -1332,21 +1502,40 @@
           <strong>Your Subscription Requests</strong>
           <div class="lp-request-list">
             ${myRequests
-              .map(
-                (req) => `
+              .map((req) => {
+                const reqCode =
+                  req.status === 'pending'
+                    ? req.requestCode ||
+                      (api && typeof api.encodeSubscriptionRequestCode === 'function'
+                        ? api.encodeSubscriptionRequestCode(req)
+                        : '')
+                    : '';
+                const syncBadge =
+                  req.deliveredVia === 'firestore'
+                    ? ' · Sent via Cloud Queue (No-VPN)'
+                    : req._pendingServerSync
+                    ? ' · Saved Locally (Copy Code for Viber/Email)'
+                    : ' · Synced to GitHub & Excel';
+                return `
               <div class="lp-request-item">
                 <div>
                   <div class="lp-request-title">${escapeHTML(req.lessonTitle)} · ${escapeHTML(req.amountLabel)}</div>
                   <div class="lp-request-meta">
-                    Via ${escapeHTML(req.contactChannel.toUpperCase())} (${escapeHTML(req.contactHandle)})
-                    ${req._pendingServerSync ? ' · Saved locally (will sync when connected)' : ''}
+                    Via ${escapeHTML(req.contactChannel.toUpperCase())} (${escapeHTML(req.contactHandle)})${syncBadge}
                     ${req.adminNote ? ` · Note: ${escapeHTML(req.adminNote)}` : ''}
                   </div>
                 </div>
                 <div class="lp-request-right">
                   <span class="lp-status-text lp-status-${escapeHTML(req.status)}">${escapeHTML(
-                    req.status.toUpperCase()
-                  )}</span>
+                  req.status.toUpperCase()
+                )}</span>
+                  ${
+                    req.status === 'pending' && reqCode
+                      ? `<button type="button" class="lp-link-btn" data-copy-text="${escapeHTML(
+                          reqCode
+                        )}">Copy Code</button>`
+                      : ''
+                  }
                   ${
                     req.status === 'pending'
                       ? `<button type="button" class="lp-link-btn" data-cancel-req="${escapeHTML(
@@ -1356,8 +1545,8 @@
                   }
                 </div>
               </div>
-            `
-              )
+            `;
+              })
               .join('')}
           </div>
         </div>
@@ -1393,18 +1582,27 @@
       </div>
 
       <div class="lp-admin-section">
-        <h3>Pending QR Payment Requests (${pendingReqs.length})</h3>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+          <h3 style="margin:0;">Pending QR Payment Requests (${pendingReqs.length})</h3>
+          <button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" id="lpAdminPullQueueBtn">Pull Cloud Queue</button>
+        </div>
         ${
           pendingReqs.length === 0
             ? `<p class="lp-muted">No pending subscription requests right now.</p>`
             : `<div class="lp-request-list">
                 ${pendingReqs
-                  .map(
-                    (r) => `
+                  .map((r) => {
+                    const viaTag =
+                      r.deliveredVia === 'firestore'
+                        ? 'Cloud Queue (No-VPN)'
+                        : r.deliveredVia === 'local' || r._pendingServerSync
+                        ? 'Local / Imported Code'
+                        : 'GitHub & Excel';
+                    return `
                   <div class="lp-admin-req-card">
                     <div class="lp-admin-req-info">
                       <strong>${escapeHTML(r.username || r.userEmail)}</strong>
-                      <span>${escapeHTML(r.userEmail)}${r.userPhone ? ` · ${escapeHTML(r.userPhone)}` : ''}</span>
+                      <span>${escapeHTML(r.userEmail)}${r.userPhone ? ` · ${escapeHTML(r.userPhone)}` : ''} · <em>${viaTag}</em></span>
                       <div class="lp-admin-req-plan">
                         Plan: <strong>${escapeHTML(r.lessonTitle)}</strong> (${escapeHTML(r.amountLabel)}) · Contact via ${escapeHTML(
                       r.contactChannel.toUpperCase()
@@ -1421,8 +1619,8 @@
                       )}">Reject</button>
                     </div>
                   </div>
-                `
-                  )
+                `;
+                  })
                   .join('')}
               </div>`
         }
@@ -1940,6 +2138,53 @@
       };
     }
 
+    const handleRefreshStudentAccess = async (btnEl) => {
+      if (!api || typeof api.refreshStudentAccessAndRequests !== 'function') return;
+      const origText = btnEl ? btnEl.textContent : '';
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = 'Checking…';
+      }
+      try {
+        const res = await api.refreshStudentAccessAndRequests({ force: true });
+        if (res && res.profileUpdated) {
+          feedbackBanner = {
+            type: 'success',
+            text: 'Your membership & lesson unlocks have been updated!'
+          };
+          showToast('Access updated!');
+        } else {
+          feedbackBanner = {
+            type: 'info',
+            text: 'Checked GitHub, Excel & Cloud Queue — everything is up to date.'
+          };
+          showToast('Access status checked.', 'info');
+        }
+        renderModal();
+      } catch (err) {
+        feedbackBanner = {
+          type: 'error',
+          text: formatAuthError(err, 'Could not refresh access right now.')
+        };
+        renderModal();
+      } finally {
+        if (btnEl && document.body.contains(btnEl)) {
+          btnEl.disabled = false;
+          btnEl.textContent = origText;
+        }
+      }
+    };
+
+    const profileRefreshAccessBtn = document.getElementById('lpProfileRefreshAccessBtn');
+    if (profileRefreshAccessBtn) {
+      profileRefreshAccessBtn.onclick = () => handleRefreshStudentAccess(profileRefreshAccessBtn);
+    }
+
+    const subRefreshAccessBtn = document.getElementById('lpSubRefreshAccessBtn');
+    if (subRefreshAccessBtn) {
+      subRefreshAccessBtn.onclick = () => handleRefreshStudentAccess(subRefreshAccessBtn);
+    }
+
     const profileForm = document.getElementById('lpProfileForm');
     if (profileForm) {
       profileForm.onsubmit = async (e) => {
@@ -2177,14 +2422,26 @@
             contactHandle,
             note
           });
-          const savedLocallyOnly = Boolean(result && result._savedLocallyOnly);
-          feedbackBanner = {
-            type: 'success',
-            text: savedLocallyOnly
-              ? 'Subscription request saved locally! It will sync automatically once connected to the server. You can also send a message via Email or Viber above to receive your QR code.'
-              : 'Subscription request submitted! Send a message via Email or Viber above to receive your QR code. Your access will unlock once payment is confirmed.'
-          };
-          showToast(savedLocallyOnly ? 'Request saved locally (auto-syncs online).' : 'QR payment request submitted.');
+          const via = result?.deliveredVia || (result?._savedLocallyOnly ? 'local' : 'api');
+          if (via === 'api') {
+            feedbackBanner = {
+              type: 'success',
+              text: 'Subscription request submitted & synced to GitHub/Excel! Send a message via Email or Viber above to complete payment verification.'
+            };
+            showToast('QR payment request synced to GitHub & Excel.');
+          } else if (via === 'firestore') {
+            feedbackBanner = {
+              type: 'success',
+              text: 'Request sent to Admin via Cloud Queue (works without VPN)! You can also copy your Request Code below and message us on Viber/Email.'
+            };
+            showToast('Request sent to Admin Cloud Queue.');
+          } else {
+            feedbackBanner = {
+              type: 'success',
+              text: 'Request saved locally (server unreachable without VPN). Click "Copy Request Code" below and send it to Admin on Viber or Email.'
+            };
+            showToast('Request saved locally — copy Request Code to send.');
+          }
           renderModal();
         } catch (err) {
           feedbackBanner = { type: 'error', text: formatAuthError(err, 'Could not submit request.') };
@@ -2211,6 +2468,38 @@
       };
     }
 
+    const adminPullQueueBtn = document.getElementById('lpAdminPullQueueBtn');
+    if (adminPullQueueBtn) {
+      adminPullQueueBtn.onclick = async () => {
+        if (!api || typeof api.pullFirestoreRequestsAndUsersForAdmin !== 'function') return;
+        adminPullQueueBtn.disabled = true;
+        adminPullQueueBtn.textContent = 'Pulling…';
+        try {
+          const out = await api.pullFirestoreRequestsAndUsersForAdmin({ force: true });
+          if (out?.skipped) {
+            feedbackBanner = {
+              type: 'info',
+              text: 'Open Admin Portal and click "Verify Admin with Google" once to pull Cloud Queue requests from non-VPN students.'
+            };
+          } else {
+            feedbackBanner = {
+              type: 'success',
+              text: `Pulled ${out?.pulledRequests || 0} request(s) and ${out?.pulledUsers || 0} account(s) from Cloud Queue.`
+            };
+          }
+          renderModal();
+        } catch (err) {
+          feedbackBanner = { type: 'error', text: formatAuthError(err, 'Failed to pull Cloud Queue.') };
+          renderModal();
+        } finally {
+          if (document.body.contains(adminPullQueueBtn)) {
+            adminPullQueueBtn.disabled = false;
+            adminPullQueueBtn.textContent = 'Pull Cloud Queue';
+          }
+        }
+      };
+    }
+
     document.querySelectorAll('[data-approve-req]').forEach((btn) => {
       btn.onclick = async () => {
         if (!api) return;
@@ -2219,9 +2508,14 @@
         if (!reqDoc) return;
         btn.disabled = true;
         try {
-          await api.approveSubscriptionRequest(reqDoc, 'QR payment verified by admin');
-          feedbackBanner = { type: 'success', text: `Approved ${reqDoc.lessonTitle} for ${reqDoc.username || reqDoc.userEmail}.` };
-          showToast('Membership activated.');
+          const res = await api.approveSubscriptionRequest(reqDoc, 'QR payment verified by admin');
+          const msg = res?._githubSynced
+            ? `Approved ${reqDoc.lessonTitle} for ${reqDoc.username || reqDoc.userEmail} & synced to GitHub + Excel!`
+            : res?._firestoreSynced
+            ? `Approved ${reqDoc.lessonTitle} via Cloud Queue! Open Admin Portal to Export users.xlsx for GitHub.`
+            : `Approved ${reqDoc.lessonTitle} locally! Open Admin Portal to Export users.xlsx for GitHub.`;
+          feedbackBanner = { type: 'success', text: msg };
+          showToast(res?._githubSynced ? 'Approved & synced to GitHub!' : 'Approved! Export users.xlsx for GitHub.');
           renderModal();
         } catch (err) {
           feedbackBanner = { type: 'error', text: err instanceof Error ? err.message : 'Approval failed.' };
@@ -2236,8 +2530,13 @@
         const reqId = btn.dataset.rejectReq;
         btn.disabled = true;
         try {
-          await api.rejectSubscriptionRequest(reqId, 'Payment not confirmed yet — please reach out on Viber/Email');
-          feedbackBanner = { type: 'info', text: 'Request marked rejected.' };
+          const res = await api.rejectSubscriptionRequest(reqId, 'Payment not confirmed yet — please reach out on Viber/Email');
+          feedbackBanner = {
+            type: 'info',
+            text: res?._githubSynced
+              ? 'Request rejected & synced to GitHub/Excel.'
+              : 'Request marked rejected (Cloud Queue / local). Export users.xlsx if server is offline.'
+          };
           renderModal();
         } catch (err) {
           feedbackBanner = { type: 'error', text: err instanceof Error ? err.message : 'Reject failed.' };
@@ -2898,15 +3197,36 @@
     onAuthChange(e.detail);
   });
 
-  window.addEventListener('lingua-site-config-change', () => {
-    if (modalMode === 'subscribe') {
-      const activeEl = document.activeElement;
-      const isEditingInput = activeEl && activeEl.closest('#linguaAuthModal') && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName);
-      if (!isEditingInput) {
-        renderModal();
+  function refreshSubscribeModalPreservingInputs() {
+    if (modalMode !== 'subscribe') return;
+    const handleInput = document.getElementById('lpSubHandle');
+    const noteInput = document.getElementById('lpSubNotes');
+    const savedHandle = handleInput ? handleInput.value : null;
+    const savedNote = noteInput ? noteInput.value : null;
+    const activeEl = document.activeElement;
+    const activeId = activeEl && activeEl.closest('#linguaAuthModal') ? activeEl.id : '';
+    const selStart = activeEl && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
+    const selEnd = activeEl && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
+
+    renderModal();
+
+    const nextHandle = document.getElementById('lpSubHandle');
+    if (nextHandle && savedHandle !== null) nextHandle.value = savedHandle;
+    const nextNote = document.getElementById('lpSubNotes');
+    if (nextNote && savedNote !== null) nextNote.value = savedNote;
+    if (activeId) {
+      const focusTarget = document.getElementById(activeId);
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        focusTarget.focus();
+        if (selStart !== null && selEnd !== null && typeof focusTarget.setSelectionRange === 'function') {
+          try { focusTarget.setSelectionRange(selStart, selEnd); } catch (_) {}
+        }
       }
     }
-  });
+  }
+
+  window.addEventListener('lingua-site-config-change', refreshSubscribeModalPreservingInputs);
+  window.addEventListener('linguapath-catalog-synced', refreshSubscribeModalPreservingInputs);
 
   // Also re-sync header UI after header.js finishes injecting header.html
   window.addEventListener('lingua-header-ready', () => {

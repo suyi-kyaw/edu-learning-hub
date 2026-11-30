@@ -36,6 +36,18 @@
         if (l) { var p3 = JSON.parse(l); if (p3 && p3.sheets) { window.__INITIAL_LESSONS_CACHE__ = p3.sheets.Lessons || []; window.__INITIAL_GAMES_CACHE__ = p3.sheets.Games || []; } }
         var pr = localStorage.getItem("linguapath_local_lesson_pricing");
         if (pr) { window.__INITIAL_PRICING_CACHE__ = JSON.parse(pr); }
+        var cands = [];
+        try { var pub = localStorage.getItem("linguapath_pub_cache_site_config_v1"); if (pub) { var ppub = JSON.parse(pub); if (ppub && ppub.config) cands.push(ppub.config); } } catch (_) {}
+        try { var cfg = localStorage.getItem("linguapath_site_config_v1"); if (cfg) { var pcfg = JSON.parse(cfg); if (pcfg) cands.push(pcfg); } } catch (_) {}
+        try { var ov = localStorage.getItem("linguapath_excel_overlay_v1"); if (ov) { var pov = JSON.parse(ov); if (pov && pov.siteConfig) cands.push(pov.siteConfig); } } catch (_) {}
+        if (cands.length > 0) {
+          cands.sort(function (a, b) {
+            var ta = a && a.updatedAt ? (Date.parse(String(a.updatedAt)) || 0) : 0;
+            var tb = b && b.updatedAt ? (Date.parse(String(b.updatedAt)) || 0) : 0;
+            return tb - ta;
+          });
+          window.__INITIAL_SITE_CONFIG_CACHE__ = cands[0];
+        }
       } catch (e) {}
     })();
   </script>
@@ -383,12 +395,12 @@
   <!-- SheetJS loaded lazily on demand via LinguaContentStore.ensureXlsxLoaded() -->
 
   <!-- Runtime Static Asset Resolver & Excel Content Store -->
-  <script src="backend-config.js?v=excel29"></script>
+  <script src="backend-config.js?v=excel33"></script>
 
   <!-- Excel-Backed Auth & Membership Client -->
-  <script src="vendor/firebase-app.js?v=excel27"></script>
-  <script src="fast-auth.js?v=excel22"></script>
-  <script src="auth-ui.js?v=excel9"></script>
+  <script src="vendor/firebase-app.js?v=excel30"></script>
+  <script src="fast-auth.js?v=excel23"></script>
+  <script src="auth-ui.js?v=excel12"></script>
 
   <!-- Shared Header Script -->
   <script src="header.js?v=excel21" defer></script>

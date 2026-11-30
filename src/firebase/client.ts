@@ -25,11 +25,16 @@ import {
   initializeFirestore,
   disableNetwork,
   enableNetwork,
+  collection,
   doc,
   getDoc,
+  getDocs,
   getDocFromCache,
   getDocFromServer,
+  query,
+  where,
   setDoc,
+  deleteDoc,
   serverTimestamp,
   Timestamp,
   type Firestore
@@ -219,6 +224,8 @@ export interface AuthUserSummary {
 
 export interface UserProfile {
   uid: string;
+  studentUid?: string;
+  firestoreUid?: string;
   username: string;
   email: string;
   phoneNumber: string;
@@ -248,6 +255,8 @@ export interface UserProfile {
 export interface SubscriptionRequest {
   requestId: string;
   userId: string;
+  studentUid?: string;
+  firestoreUid?: string;
   username: string;
   userEmail: string;
   userPhone: string;
@@ -261,6 +270,10 @@ export interface SubscriptionRequest {
   note: string;
   status: 'pending' | 'approved' | 'rejected';
   adminNote: string;
+  deliveredVia?: 'api' | 'firestore' | 'local';
+  requestCode?: string;
+  _firestoreSynced?: boolean;
+  _pendingServerSync?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -323,6 +336,7 @@ export interface SiteConfig {
   courses?: string[];
   coursePrices?: Record<string, number>;
   coursePracticePrices?: Record<string, number>;
+  lessonPrice?: number;
   practicePrice?: number;
   adultBadge?: string;
   adultTitle?: string;
@@ -407,7 +421,8 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   featuredGameIds: ['game-01'],
   courses: ['HSK 2'],
   coursePrices: { 'HSK 2': 280000 },
-  coursePracticePrices: { 'HSK 2': 55000 },
+  coursePracticePrices: { 'HSK 2': 200000 },
+  lessonPrice: 75000,
   practicePrice: 55000
 };
 
@@ -788,6 +803,7 @@ interface ExcelUserRecord {
   passwordHash: string;
   _syncedToBackend?: boolean;
   _pendingProfileSync?: boolean;
+  _adminEditedLocal?: boolean;
 }
 
 interface CancelledRequestEntry {
@@ -1326,14 +1342,26 @@ async function backendApiFetch(
 ): Promise<{ ok: boolean; status: number; data: any; rawText: string; isHtml: boolean }> {
   let { lb, isStaticHost } = getBackendBridge();
   if (isStaticHost && lb && !lb.getApiBase?.() && typeof lb.ensureWorkerBaseResolved === 'function') {
-    await lb.ensureWorkerBaseResolved(1200).catch(() => {});
+    await lb.ensureWorkerBaseResolved(1000).catch(() => {});
     lb = getBackendBridge().lb;
   }
-  const url = options._retriedDefaultWorker
-    ? `https://edu-learning-hub.suyi-huper.workers.dev${path.startsWith('/') ? path : '/' + path}`
-    : lb && typeof lb.apiUrl === 'function'
-      ? lb.apiUrl(path)
-      : path;
+  const relPath = path.startsWith('/') ? path : `/${path}`;
+  const rawCandidates: string[] =
+    lb && typeof lb.getApiBaseCandidates === 'function'
+      ? lb.getApiBaseCandidates()
+      : [lb && typeof lb.getApiBase === 'function' ? lb.getApiBase() : isStaticHost ? 'https://edu-learning-hub.suyi-huper.workers.dev' : ''];
+  const candidates = Array.from(
+    new Set(
+      (options._retriedDefaultWorker
+        ? [(lb && lb.DEFAULT_WORKER_URL) || 'https://edu-learning-hub.suyi-huper.workers.dev']
+        : rawCandidates
+      ).map((c) => String(c || '').replace(/\/+$/, ''))
+    )
+  );
+  if (candidates.length === 0) {
+    candidates.push(isStaticHost ? 'https://edu-learning-hub.suyi-huper.workers.dev' : '');
+  }
+
   const token = getApiToken();
   const headers: Record<string, string> = {
     ...(init.headers as Record<string, string> | undefined)
@@ -1345,62 +1373,70 @@ async function backendApiFetch(
     headers['Content-Type'] = 'application/json';
   }
   const retries = typeof options.retries === 'number' ? options.retries : 1;
-  const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 15000;
-  const res = await performFetchWithRetry(
-    url,
-    {
-      ...init,
-      cache: 'no-store',
-      headers
-    },
-    retries,
-    timeoutMs
-  );
-  const rawText = await res.text().catch(() => '');
-  const trimmed = rawText.trim();
-  const ctype = String(res.headers.get('content-type') || '').toLowerCase();
-  const isHtml =
-    ctype.includes('text/html') ||
-    /^<(?:!doctype|html)/i.test(trimmed);
-  if (isHtml) {
-    // If a custom or same-origin static URL returned HTML instead of JSON, retry once against the default Cloudflare Worker URL
-    const defaultWorkerOrigin = (lb && lb.DEFAULT_WORKER_URL) || 'https://edu-learning-hub.suyi-huper.workers.dev';
-    if (!options._retriedDefaultWorker && !String(url).startsWith(defaultWorkerOrigin)) {
-      try {
-        if (lb && typeof lb.getStoredOverride === 'function' && lb.getStoredOverride()) {
-          lb.clearApiBase?.();
-        }
-        return await backendApiFetch(path, init, { ...options, retries: 0, _retriedDefaultWorker: true });
-      } catch {
-        // fall through to isHtml response
-      }
-    }
-    return {
-      ok: false,
-      status: res.status || 404,
-      rawText,
-      isHtml: true,
-      data: {
-        success: false,
-        error: 'Cloudflare backend is currently unavailable (received HTML instead of JSON).'
-      }
-    };
-  }
-  let parsed: any = null;
-  if (trimmed) {
+  const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 12000;
+  let lastErr: any = null;
+  let lastHtmlResult: { ok: boolean; status: number; data: any; rawText: string; isHtml: boolean } | null = null;
+
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const baseOrigin = candidates[idx];
+    const url = baseOrigin ? `${baseOrigin}${relPath}` : relPath;
+    const perOriginTimeout = candidates.length > 1 ? Math.min(timeoutMs, idx === 0 ? 5500 : 6500) : timeoutMs;
+    const perOriginRetries = idx === candidates.length - 1 ? retries : 0;
     try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      parsed = null;
+      const res = await performFetchWithRetry(
+        url,
+        {
+          ...init,
+          cache: 'no-store',
+          headers
+        },
+        perOriginRetries,
+        perOriginTimeout
+      );
+      const rawText = await res.text().catch(() => '');
+      const trimmed = rawText.trim();
+      const ctype = String(res.headers.get('content-type') || '').toLowerCase();
+      const isHtml = ctype.includes('text/html') || /^<(?:!doctype|html)/i.test(trimmed);
+      if (isHtml) {
+        lastHtmlResult = {
+          ok: false,
+          status: res.status || 404,
+          rawText,
+          isHtml: true,
+          data: {
+            success: false,
+            error: 'Cloudflare backend is currently unavailable (received HTML instead of JSON).'
+          }
+        };
+        continue;
+      }
+      let parsed: any = null;
+      if (trimmed) {
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          parsed = null;
+        }
+      }
+      if (baseOrigin && lb && typeof lb.markReachableApiOrigin === 'function' && (res.ok || parsed)) {
+        lb.markReachableApiOrigin(baseOrigin);
+      }
+      return {
+        ok: res.ok && Boolean(parsed),
+        status: res.status,
+        rawText,
+        isHtml: false,
+        data: parsed || (!res.ok && trimmed ? { success: false, error: trimmed.slice(0, 300) } : null)
+      };
+    } catch (err) {
+      lastErr = err;
     }
   }
-  return {
-    ok: res.ok && Boolean(parsed),
-    status: res.status,
-    rawText,
-    isHtml: false,
-    data: parsed || (!res.ok && trimmed ? { success: false, error: trimmed.slice(0, 300) } : null)
-  };
+
+  if (lastHtmlResult) {
+    return lastHtmlResult;
+  }
+  throw lastErr || new Error('Cloudflare backend is currently unreachable.');
 }
 
 function firestoreTimestampToIso(val: unknown): string {
@@ -1464,6 +1500,44 @@ async function fetchSiteConfigFromFirestore(): Promise<Partial<SiteConfig> | nul
     if (msg && !/offline|unavailable|permission|not-found|no document/i.test(msg)) {
       console.warn('Firestore siteConfig read skipped:', msg);
     }
+    return null;
+  }
+}
+
+async function fetchLessonCatalogFromFirestore(): Promise<Record<string, LessonCatalogItem> | null> {
+  try {
+    if (firestoreOfflineDetected || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return null;
+    }
+    const reachable = await probeFirestoreReachable();
+    if (!reachable) return null;
+    const snap = await Promise.race([
+      getDocs(collection(firestoreDb, 'lessonCatalog')),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500))
+    ]);
+    if (!snap || typeof (snap as any).forEach !== 'function') return null;
+    const out: Record<string, LessonCatalogItem> = {};
+    (snap as any).forEach((docSnap: any) => {
+      const raw = docSnap?.data ? (docSnap.data() as Record<string, unknown>) : null;
+      if (!raw) return;
+      const lessonId = sanitizeDocId(String(raw.lessonId || docSnap.id || ''));
+      if (!lessonId) return;
+      const rawPrac = Number(raw.practicePrice);
+      out[lessonId] = {
+        lessonId,
+        title: String(raw.title || lessonId).trim(),
+        course: raw.course ? normalizeCourseName(raw.course) : undefined,
+        audience: String(raw.audience || '').trim().toLowerCase() === 'kids' ? 'Kids' : 'Adult',
+        accessType: String(raw.accessType || '').trim().toLowerCase() === 'paid' ? 'paid' : 'free',
+        price: Math.max(0, Number(raw.price) || 0),
+        practicePrice: Number.isFinite(rawPrac) && rawPrac > 0 ? Math.round(rawPrac) : 0,
+        ...(typeof raw.hasExercises === 'boolean' ? { hasExercises: raw.hasExercises } : {}),
+        updatedBy: String(raw.updatedBy || ''),
+        updatedAt: firestoreTimestampToIso(raw.updatedAt)
+      };
+    });
+    return Object.keys(out).length > 0 ? out : null;
+  } catch {
     return null;
   }
 }
@@ -1575,8 +1649,12 @@ async function syncSiteConfigToFirestore(cfg: SiteConfig): Promise<boolean> {
       lessonsCta: cfg.lessonsCta || '',
       courses: Array.isArray(cfg.courses) ? cfg.courses.slice(0, 50) : ['HSK 2'],
       coursePrices: cfg.coursePrices || { 'HSK 2': 280000 },
-      coursePracticePrices: cfg.coursePracticePrices || { 'HSK 2': 55000 },
-      practicePrice: typeof cfg.practicePrice === 'number' ? cfg.practicePrice : 55000,
+      coursePracticePrices:
+        cfg.coursePracticePrices && Object.keys(cfg.coursePracticePrices).length > 0
+          ? cfg.coursePracticePrices
+          : { 'HSK 2': 200000 },
+      lessonPrice: typeof cfg.lessonPrice === 'number' && cfg.lessonPrice >= 0 ? Math.round(cfg.lessonPrice) : 75000,
+      practicePrice: typeof cfg.practicePrice === 'number' && cfg.practicePrice >= 0 ? Math.round(cfg.practicePrice) : 55000,
       adultBadge: cfg.adultBadge || '',
       adultTitle: cfg.adultTitle || '',
       adultSubtitle: cfg.adultSubtitle || '',
@@ -1611,18 +1689,26 @@ async function syncSiteConfigToFirestore(cfg: SiteConfig): Promise<boolean> {
   }
 }
 
-async function syncUserProfileToFirestore(profile: UserProfile): Promise<void> {
+async function syncUserProfileToFirestore(
+  profile: UserProfile,
+  options: { force?: boolean; studentUid?: string } = {}
+): Promise<boolean> {
   const fbUser = firebaseAuth.currentUser;
-  if (!fbUser || !profile?.email) return;
-  if (firestoreOfflineDetected || !(await probeFirestoreReachable())) return;
-  if (String(fbUser.email || '').trim().toLowerCase() !== profile.email.trim().toLowerCase()) return;
+  if (!fbUser || !profile?.email) return false;
+  if (firestoreOfflineDetected || !(await probeFirestoreReachable(Boolean(options.force)))) return false;
+  if (String(fbUser.email || '').trim().toLowerCase() !== profile.email.trim().toLowerCase()) return false;
   const docPath = `users/${fbUser.uid}`;
+  const rawStudentUid = String(options.studentUid || profile.studentUid || profile.uid || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_\-]/g, '_')
+    .slice(0, 128);
   try {
     const ref = doc(firestoreDb, 'users', fbUser.uid);
     const existing = await getDoc(ref);
     if (!existing.exists()) {
       await setDoc(ref, {
         uid: fbUser.uid,
+        ...(rawStudentUid ? { studentUid: rawStudentUid } : {}),
         username: String(profile.username || 'Learner').slice(0, 60),
         email: String(profile.email || '').slice(0, 160),
         phoneNumber: String(profile.phoneNumber || '').slice(0, 32),
@@ -1644,6 +1730,7 @@ async function syncUserProfileToFirestore(profile: UserProfile): Promise<void> {
       await setDoc(
         ref,
         {
+          ...(rawStudentUid ? { studentUid: rawStudentUid } : {}),
           username: String(profile.username || 'Learner').slice(0, 60),
           email: String(profile.email || '').slice(0, 160),
           phoneNumber: String(profile.phoneNumber || '').slice(0, 32),
@@ -1655,13 +1742,980 @@ async function syncUserProfileToFirestore(profile: UserProfile): Promise<void> {
         { merge: true }
       );
     }
+    return true;
   } catch (err) {
     try {
       handleFirestoreError(err, OperationType.WRITE, docPath);
     } catch {
       // Non-fatal mirror
     }
+    return false;
   }
+}
+
+const REQUEST_CODE_PREFIX = 'JIEDE-REQ1:';
+
+function utf8ToBase64Url(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function base64UrlToUtf8(b64u: string): string {
+  const clean = String(b64u || '').trim().replace(/-/g, '+').replace(/_/g, '/');
+  const pad = clean.length % 4 === 0 ? clean : clean + '='.repeat(4 - (clean.length % 4));
+  const bin = atob(pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function encodeSubscriptionRequestCode(req: Partial<SubscriptionRequest>): string {
+  try {
+    const payload = {
+      id: String(req.requestId || ''),
+      uid: String(req.studentUid || req.userId || ''),
+      un: String(req.username || '').slice(0, 60),
+      em: String(req.userEmail || '').trim().toLowerCase().slice(0, 160),
+      ph: String(req.userPhone || '').slice(0, 32),
+      pt: String(req.planType || 'course'),
+      lid: String(req.lessonId || '').slice(0, 128),
+      cn: String(req.courseName || 'HSK 2').slice(0, 80),
+      lt: String(req.lessonTitle || '').slice(0, 160),
+      al: String(req.amountLabel || '').slice(0, 60),
+      cc: req.contactChannel === 'email' ? 'email' : 'viber',
+      ch: String(req.contactHandle || '').slice(0, 120),
+      nt: String(req.note || '').slice(0, 300),
+      ca: String(req.createdAt || new Date().toISOString())
+    };
+    return REQUEST_CODE_PREFIX + utf8ToBase64Url(JSON.stringify(payload));
+  } catch {
+    return '';
+  }
+}
+
+function decodeSubscriptionRequestCode(rawCode: string): SubscriptionRequest | null {
+  const trimmed = String(rawCode || '').trim();
+  const idx = trimmed.indexOf(REQUEST_CODE_PREFIX);
+  if (idx === -1) return null;
+  const tokenPart = trimmed.slice(idx + REQUEST_CODE_PREFIX.length).split(/\s+/)[0];
+  if (!tokenPart) return null;
+  try {
+    const parsed = JSON.parse(base64UrlToUtf8(tokenPart)) as Record<string, unknown>;
+    const requestId = String(parsed.id || '').trim();
+    const userEmail = String(parsed.em || '').trim().toLowerCase();
+    if (!requestId || (!userEmail && !parsed.uid)) return null;
+    const rawPlan = String(parsed.pt || 'course').trim().toLowerCase();
+    const planType: SubscriptionRequest['planType'] =
+      rawPlan === 'annual' ||
+      rawPlan === 'monthly' ||
+      rawPlan === 'per_lesson' ||
+      rawPlan === 'practice_lesson' ||
+      rawPlan === 'practice_course' ||
+      rawPlan === 'course'
+        ? rawPlan
+        : 'course';
+    const createdAt = String(parsed.ca || new Date().toISOString());
+    const cleanUid = String(parsed.uid || `usr_${requestId.replace(/^req_/, '')}`);
+    return {
+      requestId,
+      userId: cleanUid,
+      studentUid: cleanUid,
+      username: String(parsed.un || userEmail.split('@')[0] || 'Learner'),
+      userEmail,
+      userPhone: String(parsed.ph || ''),
+      planType,
+      lessonId: String(parsed.lid || ''),
+      courseName: normalizeCourseName(String(parsed.cn || 'HSK 2')),
+      lessonTitle: String(parsed.lt || 'Course Pass'),
+      amountLabel: String(parsed.al || ''),
+      contactChannel: parsed.cc === 'email' ? 'email' : 'viber',
+      contactHandle: String(parsed.ch || ''),
+      note: String(parsed.nt || ''),
+      status: 'pending',
+      adminNote: '',
+      deliveredVia: 'local',
+      requestCode: REQUEST_CODE_PREFIX + tokenPart,
+      _pendingServerSync: true,
+      createdAt,
+      updatedAt: createdAt
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isProfileEntitled(p?: Partial<UserProfile> | null): boolean {
+  if (!p) return false;
+  if (p.membershipStatus === 'active') return true;
+  if (Array.isArray(p.subscribedCourses) && p.subscribedCourses.length > 0) return true;
+  if (Array.isArray(p.subscribedLessonIds) && p.subscribedLessonIds.length > 0) return true;
+  if (Array.isArray(p.practiceCourses) && p.practiceCourses.length > 0) return true;
+  if (Array.isArray(p.practiceLessonIds) && p.practiceLessonIds.length > 0) return true;
+  if (Array.isArray(p.coursePasses) && p.coursePasses.length > 0) return true;
+  return false;
+}
+
+function mergeProfilesEntitlementSafe(
+  remoteProfile: UserProfile,
+  localProfile: UserProfile,
+  localIsAdminEdited = false
+): UserProfile {
+  if (localIsAdminEdited) {
+    return { ...localProfile };
+  }
+  const remoteTs = parseIsoTimestamp(remoteProfile.updatedAt);
+  const localTs = parseIsoTimestamp(localProfile.updatedAt);
+  const remoteEntitled = isProfileEntitled(remoteProfile);
+  const localEntitled = isProfileEntitled(localProfile);
+
+  // If remote is newer, or remote holds approved/active entitlements while local only had free/older info,
+  // pick the newer personal profile fields while ALWAYS preserving approved remote entitlements.
+  const newerMeta = localTs > remoteTs ? localProfile : remoteProfile;
+  const keepRemoteEntitlements = remoteTs >= localTs || (remoteEntitled && !localEntitled);
+  const entSrc = keepRemoteEntitlements ? remoteProfile : localProfile;
+
+  const unionUnique = (a?: string[], b?: string[]) =>
+    Array.from(new Set([...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])].filter(Boolean)));
+
+  const shouldUnionEntitlements = remoteEntitled && localEntitled;
+
+  return {
+    ...remoteProfile,
+    ...newerMeta,
+    uid: remoteProfile.uid || localProfile.uid,
+    studentUid: remoteProfile.studentUid || localProfile.studentUid,
+    firestoreUid: remoteProfile.firestoreUid || localProfile.firestoreUid,
+    role: remoteProfile.role === 'admin' || localProfile.role === 'admin' ? 'admin' : newerMeta.role,
+    membershipStatus:
+      remoteProfile.membershipStatus === 'active' && keepRemoteEntitlements
+        ? 'active'
+        : entSrc.membershipStatus,
+    membershipPlan: entSrc.membershipPlan,
+    membershipExpiresAt: entSrc.membershipExpiresAt || '',
+    subscribedLessonIds: shouldUnionEntitlements
+      ? unionUnique(remoteProfile.subscribedLessonIds, localProfile.subscribedLessonIds)
+      : [...(entSrc.subscribedLessonIds || [])],
+    subscribedCourses: shouldUnionEntitlements
+      ? unionUnique(remoteProfile.subscribedCourses, localProfile.subscribedCourses)
+      : [...(entSrc.subscribedCourses || [])],
+    practiceLessonIds: shouldUnionEntitlements
+      ? unionUnique(remoteProfile.practiceLessonIds, localProfile.practiceLessonIds)
+      : [...(entSrc.practiceLessonIds || [])],
+    practiceCourses: shouldUnionEntitlements
+      ? unionUnique(remoteProfile.practiceCourses, localProfile.practiceCourses)
+      : [...(entSrc.practiceCourses || [])],
+    coursePasses: shouldUnionEntitlements
+      ? unionUnique(remoteProfile.coursePasses, localProfile.coursePasses)
+      : [...(entSrc.coursePasses || entSrc.subscribedCourses || [])]
+  };
+}
+
+async function waitForFirebaseAuthReady(timeoutMs = 1500): Promise<void> {
+  try {
+    const authAny = firebaseAuth as unknown as { authStateReady?: () => Promise<void> };
+    if (typeof authAny?.authStateReady === 'function') {
+      await Promise.race([
+        authAny.authStateReady(),
+        new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))
+      ]);
+    }
+  } catch {
+    // ignore auth ready timeout
+  }
+}
+
+function isFirestoreAdminReady(): boolean {
+  const fbUser = firebaseAuth.currentUser;
+  return Boolean(
+    fbUser &&
+      String(fbUser.email || '').trim().toLowerCase() === ADMIN_EMAIL &&
+      fbUser.emailVerified
+  );
+}
+
+async function syncSubscriptionRequestToFirestore(
+  reqDoc: SubscriptionRequest,
+  profile: UserProfile
+): Promise<boolean> {
+  if (!reqDoc?.requestId || !profile?.email) return false;
+  if (!(await probeFirestoreReachable(true))) return false;
+  await waitForFirebaseAuthReady(1500);
+  if (!firebaseAuth.currentUser && transientSessionCreds?.email && transientSessionCreds?.password) {
+    if (transientSessionCreds.email.toLowerCase() === profile.email.toLowerCase()) {
+      await ensureFirebaseAuthSession(
+        transientSessionCreds.email,
+        transientSessionCreds.password,
+        profile.username,
+        'login'
+      ).catch(() => {});
+    }
+  }
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser) return false;
+  const studentUid = String(reqDoc.studentUid || profile.studentUid || profile.uid || reqDoc.userId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_\-]/g, '_')
+    .slice(0, 128);
+  const userSynced = await syncUserProfileToFirestore(profile, { force: true, studentUid });
+  if (!userSynced) return false;
+
+  const cleanReqId = sanitizeDocId(reqDoc.requestId);
+  const path = `subscriptionRequests/${cleanReqId}`;
+  try {
+    await setDoc(doc(firestoreDb, 'subscriptionRequests', cleanReqId), {
+      requestId: cleanReqId,
+      userId: fbUser.uid,
+      ...(studentUid ? { studentUid } : {}),
+      username: String(reqDoc.username || profile.username || 'Learner').slice(0, 60),
+      userEmail: String(reqDoc.userEmail || profile.email || '').trim().toLowerCase().slice(0, 160),
+      userPhone: String(reqDoc.userPhone || profile.phoneNumber || '').slice(0, 32),
+      planType: reqDoc.planType,
+      lessonId: String(reqDoc.lessonId || '').slice(0, 128),
+      courseName: normalizeCourseName(reqDoc.courseName || 'HSK 2').slice(0, 80),
+      lessonTitle: String(reqDoc.lessonTitle || reqDoc.planType).slice(0, 160),
+      amountLabel: String(reqDoc.amountLabel || '').slice(0, 40),
+      contactChannel: reqDoc.contactChannel === 'email' ? 'email' : 'viber',
+      contactHandle: String(reqDoc.contactHandle || '').slice(0, 80),
+      note: String(reqDoc.note || '').slice(0, 400),
+      status: 'pending',
+      adminNote: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+    return true;
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    } catch {
+      // non-fatal cloud queue fallback
+    }
+    return false;
+  }
+}
+
+async function cancelSubscriptionRequestInFirestore(requestId: string): Promise<boolean> {
+  const cleanId = sanitizeDocId(requestId);
+  if (!cleanId) return false;
+  await waitForFirebaseAuthReady(1000);
+  if (!firebaseAuth.currentUser) return false;
+  if (firestoreOfflineDetected || !(await probeFirestoreReachable())) return false;
+  const path = `subscriptionRequests/${cleanId}`;
+  try {
+    const reqRef = doc(firestoreDb, 'subscriptionRequests', cleanId);
+    const snap = await getDoc(reqRef).catch(() => null);
+    if (!snap || !snap.exists()) return true;
+    await deleteDoc(reqRef);
+    return true;
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    } catch {
+      // non-fatal fallback
+    }
+    return false;
+  }
+}
+
+function importSubscriptionRequestFromCode(rawCode: string): {
+  request: SubscriptionRequest;
+  userCreated: boolean;
+} {
+  if (!state.user || !getComputedAdmin()) {
+    throw new Error('Administrator access required.');
+  }
+  const decoded = decodeSubscriptionRequestCode(rawCode);
+  if (!decoded) {
+    throw new Error('Invalid Request Code. Please paste the full code starting with JIEDE-REQ1:.');
+  }
+  const overlay = readOverlayStore();
+  const merged = getMergedDataset();
+  const emailLower = String(decoded.userEmail || '').trim().toLowerCase();
+  const existingUserEntry =
+    merged.users[decoded.userId] ||
+    (decoded.studentUid ? merged.users[decoded.studentUid] : undefined) ||
+    Object.values(merged.users).find(
+      (u) => emailLower && String(u?.profile?.email || '').trim().toLowerCase() === emailLower
+    );
+
+  let userCreated = false;
+  const resolvedUid = existingUserEntry?.profile?.uid || decoded.studentUid || decoded.userId;
+  if (!existingUserEntry) {
+    const nowIso = new Date().toISOString();
+    const newProfile: UserProfile = {
+      uid: resolvedUid,
+      studentUid: decoded.studentUid || resolvedUid,
+      username: decoded.username || emailLower.split('@')[0] || 'Learner',
+      email: emailLower,
+      phoneNumber: decoded.userPhone || '',
+      dob: '',
+      role: emailLower === ADMIN_EMAIL ? 'admin' : 'student',
+      membershipStatus: 'free',
+      membershipPlan: 'none',
+      membershipExpiresAt: '',
+      subscribedLessonIds: [],
+      subscribedCourses: [],
+      practiceLessonIds: [],
+      practiceCourses: [],
+      coursePasses: [],
+      linkedProviders: ['password'],
+      mustChangePassword: false,
+      createdAt: decoded.createdAt ? String(decoded.createdAt) : nowIso,
+      updatedAt: nowIso
+    };
+    overlay.users[resolvedUid] = {
+      profile: newProfile,
+      passwordHash: '',
+      _adminEditedLocal: true
+    };
+    userCreated = true;
+  }
+
+  const importedReq: SubscriptionRequest = {
+    ...decoded,
+    userId: resolvedUid,
+    studentUid: decoded.studentUid || resolvedUid,
+    deliveredVia: 'local',
+    _pendingServerSync: true
+  };
+  overlay.requests[importedReq.requestId] = importedReq;
+  if (overlay.cancelledRequestIds?.[importedReq.requestId]) {
+    delete overlay.cancelledRequestIds[importedReq.requestId];
+  }
+  writeOverlayStore(overlay);
+
+  const nextDataset = getMergedDataset();
+  reconcileDatasetWithLessons(nextDataset);
+  syncMemoryFromDataset(nextDataset);
+  emitState();
+  return { request: importedReq, userCreated };
+}
+
+let lastAdminFirestorePullAt = 0;
+let pendingAdminFirestorePull: Promise<{
+  requestsCount: number;
+  usersCount: number;
+  pendingPulledCount: number;
+  firestoreAdminReady: boolean;
+}> | null = null;
+
+async function pullFirestoreRequestsAndUsersForAdmin(
+  options: { force?: boolean } = {}
+): Promise<{
+  requestsCount: number;
+  usersCount: number;
+  pendingPulledCount: number;
+  firestoreAdminReady: boolean;
+}> {
+  if (!getComputedAdmin()) {
+    return { requestsCount: 0, usersCount: 0, pendingPulledCount: 0, firestoreAdminReady: false };
+  }
+  if (!options.force && Date.now() - lastAdminFirestorePullAt < 10000 && pendingAdminFirestorePull) {
+    return pendingAdminFirestorePull;
+  }
+  const run = (async () => {
+    await waitForFirebaseAuthReady(1500);
+    if (!isFirestoreAdminReady()) {
+      return { requestsCount: 0, usersCount: 0, pendingPulledCount: 0, firestoreAdminReady: false };
+    }
+    if (!(await probeFirestoreReachable(Boolean(options.force)))) {
+      return { requestsCount: 0, usersCount: 0, pendingPulledCount: 0, firestoreAdminReady: true };
+    }
+
+    let fsUsersCount = 0;
+    let fsReqsCount = 0;
+    let pendingPulledCount = 0;
+    const overlay = readOverlayStore();
+    const dataset = getMergedDataset();
+    let overlayChanged = false;
+
+    const findMatchingUserKey = (fsUid: string, studentUid: string, email: string): string | null => {
+      const cleanEmail = email.trim().toLowerCase();
+      if (studentUid && (overlay.users[studentUid] || dataset.users[studentUid])) return studentUid;
+      if (fsUid && (overlay.users[fsUid] || dataset.users[fsUid])) return fsUid;
+      for (const [k, rec] of Object.entries(overlay.users)) {
+        if (
+          (rec?.profile?.firestoreUid && rec.profile.firestoreUid === fsUid) ||
+          (cleanEmail && String(rec?.profile?.email || '').trim().toLowerCase() === cleanEmail)
+        ) {
+          return k;
+        }
+      }
+      for (const [k, rec] of Object.entries(dataset.users)) {
+        if (
+          (rec?.profile?.firestoreUid && rec.profile.firestoreUid === fsUid) ||
+          (cleanEmail && String(rec?.profile?.email || '').trim().toLowerCase() === cleanEmail)
+        ) {
+          return k;
+        }
+      }
+      return null;
+    };
+
+    try {
+      const userSnap = await getDocs(collection(firestoreDb, 'users'));
+      fsUsersCount = userSnap.size;
+      userSnap.forEach((docSnap) => {
+        const raw = docSnap.data() as Record<string, unknown>;
+        const fsUid = String(raw.uid || docSnap.id || '').trim();
+        const studentUid = String(raw.studentUid || '').trim();
+        const email = String(raw.email || '').trim().toLowerCase().slice(0, 160);
+        if (!email) return;
+        const createdAt = firestoreTimestampToIso(raw.createdAt);
+        const updatedAt = firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString();
+        const fsProfile: UserProfile = {
+          uid: studentUid || fsUid,
+          studentUid: studentUid || undefined,
+          firestoreUid: fsUid,
+          username: String(raw.username || email.split('@')[0] || 'Learner').slice(0, 60),
+          email,
+          phoneNumber: String(raw.phoneNumber || '').slice(0, 32),
+          dob: normalizeExcelDob(raw.dob),
+          role: String(raw.role || '') === 'admin' || email === ADMIN_EMAIL ? 'admin' : 'student',
+          membershipStatus:
+            raw.membershipStatus === 'active' ||
+            raw.membershipStatus === 'pending' ||
+            raw.membershipStatus === 'expired'
+              ? (raw.membershipStatus as UserProfile['membershipStatus'])
+              : 'free',
+          membershipPlan: normalizePlan(raw.membershipPlan),
+          membershipExpiresAt: normalizeExcelDob(raw.membershipExpiresAt),
+          subscribedLessonIds: Array.isArray(raw.subscribedLessonIds)
+            ? raw.subscribedLessonIds.map((x) => sanitizeDocId(String(x)))
+            : [],
+          subscribedCourses: Array.isArray(raw.subscribedCourses)
+            ? raw.subscribedCourses.map((c) => normalizeCourseName(c))
+            : [],
+          practiceLessonIds: Array.isArray(raw.practiceLessonIds)
+            ? raw.practiceLessonIds.map((x) => sanitizeDocId(String(x)))
+            : [],
+          practiceCourses: Array.isArray(raw.practiceCourses)
+            ? raw.practiceCourses.map((c) => normalizeCourseName(c))
+            : [],
+          linkedProviders: Array.isArray(raw.linkedProviders)
+            ? raw.linkedProviders.map(String)
+            : ['password'],
+          mustChangePassword: Boolean(raw.mustChangePassword),
+          createdAt,
+          updatedAt
+        };
+
+        const existingKey = findMatchingUserKey(fsUid, studentUid, email);
+        if (existingKey) {
+          const curEntry = overlay.users[existingKey] || dataset.users[existingKey];
+          if (curEntry?.profile) {
+            const nextProf: UserProfile = {
+              ...curEntry.profile,
+              firestoreUid: fsUid,
+              studentUid: curEntry.profile.studentUid || studentUid || curEntry.profile.uid
+            };
+            if (isProfileEntitled(fsProfile) && !curEntry._adminEditedLocal) {
+              const mergedProf = mergeProfilesEntitlementSafe(fsProfile, nextProf, false);
+              mergedProf.uid = curEntry.profile.uid;
+              mergedProf.firestoreUid = fsUid;
+              overlay.users[curEntry.profile.uid] = {
+                profile: mergedProf,
+                passwordHash: curEntry.passwordHash || '',
+                _syncedToBackend: Boolean((curEntry as any)._syncedToBackend),
+                _adminEditedLocal: Boolean(curEntry._adminEditedLocal)
+              };
+              overlayChanged = true;
+            } else if (!curEntry.profile.firestoreUid) {
+              overlay.users[curEntry.profile.uid] = {
+                profile: nextProf,
+                passwordHash: curEntry.passwordHash || '',
+                _syncedToBackend: Boolean((curEntry as any)._syncedToBackend),
+                _adminEditedLocal: Boolean(curEntry._adminEditedLocal)
+              };
+              overlayChanged = true;
+            }
+          }
+        } else {
+          const targetUid = studentUid || fsUid;
+          overlay.users[targetUid] = {
+            profile: { ...fsProfile, uid: targetUid },
+            passwordHash: ''
+          };
+          overlayChanged = true;
+        }
+      });
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'users');
+      } catch {
+        // ignore if Firestore unreachable
+      }
+    }
+
+    try {
+      const reqSnap = await getDocs(collection(firestoreDb, 'subscriptionRequests'));
+      fsReqsCount = reqSnap.size;
+      const cancelledMap = overlay.cancelledRequestIds || {};
+      reqSnap.forEach((docSnap) => {
+        const raw = docSnap.data() as Record<string, unknown>;
+        const requestId = String(raw.requestId || docSnap.id || '').trim();
+        if (!requestId) return;
+        const createdAt = firestoreTimestampToIso(raw.createdAt);
+        const updatedAt = firestoreTimestampToIso(raw.updatedAt) || createdAt || new Date().toISOString();
+        const cancelEntry = cancelledMap[requestId];
+        if (cancelEntry && parseIsoTimestamp(cancelEntry.updatedAt) >= parseIsoTimestamp(updatedAt)) {
+          return;
+        }
+        const fsUserId = String(raw.userId || '').trim();
+        const fsStudentUid = String(raw.studentUid || '').trim();
+        const fsEmail = String(raw.userEmail || '').trim().toLowerCase();
+        const matchedKey = findMatchingUserKey(fsUserId, fsStudentUid, fsEmail);
+        const resolvedStudentUid = matchedKey || fsStudentUid || fsUserId;
+        const statusRaw = String(raw.status || 'pending').trim().toLowerCase();
+        const fsStatus: SubscriptionRequest['status'] =
+          statusRaw === 'approved' || statusRaw === 'rejected' ? statusRaw : 'pending';
+        const rawPlan = String(raw.planType || 'course').trim().toLowerCase();
+        const planType: SubscriptionRequest['planType'] =
+          rawPlan === 'annual' ||
+          rawPlan === 'monthly' ||
+          rawPlan === 'per_lesson' ||
+          rawPlan === 'practice_lesson' ||
+          rawPlan === 'practice_course' ||
+          rawPlan === 'course'
+            ? rawPlan
+            : 'course';
+
+        const existingLocal = overlay.requests[requestId] || dataset.requests[requestId];
+        const existingIsProcessed = existingLocal && existingLocal.status !== 'pending';
+        const existingLocalNewer =
+          existingLocal &&
+          (existingIsProcessed || parseIsoTimestamp(existingLocal.updatedAt) > parseIsoTimestamp(updatedAt));
+
+        const baseReq: SubscriptionRequest = {
+          requestId,
+          userId: resolvedStudentUid,
+          studentUid: resolvedStudentUid,
+          firestoreUid: fsUserId,
+          username: String(raw.username || ''),
+          userEmail: fsEmail,
+          userPhone: String(raw.userPhone || ''),
+          planType,
+          lessonId: String(raw.lessonId || ''),
+          courseName: raw.courseName ? normalizeCourseName(raw.courseName) : 'HSK 2',
+          lessonTitle: String(raw.lessonTitle || planType),
+          amountLabel: String(raw.amountLabel || ''),
+          contactChannel: raw.contactChannel === 'email' ? 'email' : 'viber',
+          contactHandle: String(raw.contactHandle || ''),
+          note: String(raw.note || ''),
+          status: fsStatus,
+          adminNote: String(raw.adminNote || ''),
+          deliveredVia: 'firestore',
+          _firestoreSynced: true,
+          _pendingServerSync: !baseWorkbookStore.requests[requestId],
+          createdAt,
+          updatedAt
+        };
+
+        if (existingLocalNewer && existingLocal) {
+          overlay.requests[requestId] = {
+            ...existingLocal,
+            firestoreUid: fsUserId,
+            studentUid: resolvedStudentUid,
+            deliveredVia: existingLocal.deliveredVia || 'firestore',
+            _firestoreSynced: true
+          };
+        } else {
+          overlay.requests[requestId] = baseReq;
+          if (fsStatus === 'pending') pendingPulledCount++;
+        }
+        overlayChanged = true;
+      });
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'subscriptionRequests');
+      } catch {
+        // ignore
+      }
+    }
+
+    lastAdminFirestorePullAt = Date.now();
+    if (overlayChanged) {
+      writeOverlayStore(overlay);
+      const nextMerged = getMergedDataset();
+      reconcileDatasetWithLessons(nextMerged);
+      syncMemoryFromDataset(nextMerged);
+      emitState();
+    }
+    return {
+      requestsCount: fsReqsCount,
+      usersCount: fsUsersCount,
+      pendingPulledCount,
+      firestoreAdminReady: true
+    };
+  })();
+
+  pendingAdminFirestorePull = run;
+  try {
+    return await run;
+  } finally {
+    if (pendingAdminFirestorePull === run) pendingAdminFirestorePull = null;
+  }
+}
+
+async function findFirestoreUidForUser(
+  profile?: Partial<UserProfile> | null,
+  reqDoc?: Partial<SubscriptionRequest> | null
+): Promise<string> {
+  const direct = String(
+    profile?.firestoreUid ||
+      reqDoc?.firestoreUid ||
+      (reqDoc?.deliveredVia === 'firestore' ? reqDoc.userId : '') ||
+      ''
+  ).trim();
+  if (direct) return direct;
+  const email = String(profile?.email || reqDoc?.userEmail || '').trim().toLowerCase();
+  if (!email || !isFirestoreAdminReady()) return '';
+  try {
+    const snap = await getDocs(query(collection(firestoreDb, 'users'), where('email', '==', email)));
+    let found = '';
+    snap.forEach((d) => {
+      if (!found) found = d.id;
+    });
+    return found;
+  } catch {
+    return '';
+  }
+}
+
+async function mirrorAdminApprovalToFirestore(
+  reqDoc: SubscriptionRequest | null,
+  updatedProfile: UserProfile | null,
+  status: 'approved' | 'rejected',
+  adminNote = ''
+): Promise<boolean> {
+  if (!isFirestoreAdminReady()) return false;
+  if (firestoreOfflineDetected || !(await probeFirestoreReachable())) return false;
+  let mirroredAny = false;
+  if (reqDoc?.requestId) {
+    const cleanReqId = sanitizeDocId(reqDoc.requestId);
+    const reqPath = `subscriptionRequests/${cleanReqId}`;
+    try {
+      const reqRef = doc(firestoreDb, 'subscriptionRequests', cleanReqId);
+      const existingReq = await getDoc(reqRef).catch(() => null);
+      if (existingReq && existingReq.exists()) {
+        await setDoc(
+          reqRef,
+          {
+            status,
+            adminNote: String(adminNote || '').slice(0, 300),
+            updatedAt: serverTimestamp()
+          },
+          { merge: true }
+        );
+        mirroredAny = true;
+      }
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, reqPath);
+      } catch {
+        // non-fatal
+      }
+    }
+  }
+
+  if (updatedProfile) {
+    const fsUid = await findFirestoreUidForUser(updatedProfile, reqDoc);
+    if (fsUid) {
+      const cleanUid = sanitizeDocId(fsUid);
+      const userPath = `users/${cleanUid}`;
+      try {
+        const uRef = doc(firestoreDb, 'users', cleanUid);
+        const existingUser = await getDoc(uRef).catch(() => null);
+        if (existingUser && existingUser.exists()) {
+          await setDoc(
+            uRef,
+            {
+              membershipStatus: updatedProfile.membershipStatus || 'free',
+              membershipPlan: normalizePlan(updatedProfile.membershipPlan),
+              membershipExpiresAt: normalizeExcelDob(updatedProfile.membershipExpiresAt),
+              subscribedLessonIds: (updatedProfile.subscribedLessonIds || []).slice(0, 100),
+              subscribedCourses: (updatedProfile.subscribedCourses || []).slice(0, 50),
+              practiceLessonIds: (updatedProfile.practiceLessonIds || []).slice(0, 100),
+              practiceCourses: (updatedProfile.practiceCourses || []).slice(0, 50),
+              updatedAt: serverTimestamp()
+            },
+            { merge: true }
+          );
+          mirroredAny = true;
+        }
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, userPath);
+        } catch {
+          // non-fatal
+        }
+      }
+    }
+  }
+  return mirroredAny;
+}
+
+function applyRequestEntitlementToProfile(
+  profile: UserProfile,
+  reqDoc: SubscriptionRequest
+): UserProfile {
+  const next: UserProfile = {
+    ...profile,
+    subscribedLessonIds: [...(profile.subscribedLessonIds || [])],
+    subscribedCourses: [...(profile.subscribedCourses || [])],
+    practiceLessonIds: [...(profile.practiceLessonIds || [])],
+    practiceCourses: [...(profile.practiceCourses || [])],
+    coursePasses: [...(profile.coursePasses || profile.subscribedCourses || [])]
+  };
+  next.membershipStatus = 'active';
+  const plan = reqDoc.planType;
+  const now = new Date();
+  if (plan === 'monthly' || plan === 'annual') {
+    next.membershipPlan = plan;
+    const exp = new Date(now.getTime() + (plan === 'annual' ? 365 : 30) * 86400000);
+    next.membershipExpiresAt = exp.toISOString().slice(0, 10);
+  } else if (plan === 'per_lesson' && reqDoc.lessonId) {
+    if (
+      next.membershipPlan === 'none' ||
+      next.membershipPlan === 'practice_lesson'
+    ) {
+      next.membershipPlan = 'per_lesson';
+    }
+    const lid = sanitizeDocId(reqDoc.lessonId);
+    if (lid && !next.subscribedLessonIds!.some((x) => normalizeLessonIdKey(x) === normalizeLessonIdKey(lid))) {
+      next.subscribedLessonIds!.push(lid);
+    }
+  } else if (plan === 'practice_lesson' && reqDoc.lessonId) {
+    if (next.membershipPlan === 'none') {
+      next.membershipPlan = 'practice_lesson';
+    }
+    const lid = sanitizeDocId(reqDoc.lessonId);
+    if (lid && !(next.practiceLessonIds || []).some((x) => normalizeLessonIdKey(x) === normalizeLessonIdKey(lid))) {
+      next.practiceLessonIds!.push(lid);
+    }
+  } else if (plan === 'practice_course') {
+    if (next.membershipPlan === 'none' || next.membershipPlan === 'practice_lesson') {
+      next.membershipPlan = 'practice_course';
+    }
+    const cName = normalizeCourseName(reqDoc.courseName || 'HSK 2');
+    if (cName && !(next.practiceCourses || []).some((c) => courseSlug(c) === courseSlug(cName))) {
+      next.practiceCourses!.push(cName);
+    }
+  } else if (plan === 'course') {
+    if (
+      next.membershipPlan !== 'monthly' &&
+      next.membershipPlan !== 'annual'
+    ) {
+      next.membershipPlan = 'course';
+    }
+    const cName = normalizeCourseName(reqDoc.courseName || 'HSK 2');
+    if (cName && !(next.subscribedCourses || []).some((c) => courseSlug(c) === courseSlug(cName))) {
+      next.subscribedCourses!.push(cName);
+    }
+    if (cName && !(next.coursePasses || []).some((c) => courseSlug(c) === courseSlug(cName))) {
+      next.coursePasses!.push(cName);
+    }
+  }
+  next.updatedAt = now.toISOString();
+  return next;
+}
+
+let lastStudentAccessRefreshAt = 0;
+let pendingStudentAccessRefresh: Promise<{
+  upgraded: boolean;
+  profile: UserProfile | null;
+  requests: SubscriptionRequest[];
+}> | null = null;
+
+async function refreshStudentAccessAndRequests(
+  options: { force?: boolean } = {}
+): Promise<{
+  upgraded: boolean;
+  profile: UserProfile | null;
+  requests: SubscriptionRequest[];
+}> {
+  if (!ensureActiveSessionFromBridge() || !state.user || !state.profile) {
+    return { upgraded: false, profile: null, requests: [] };
+  }
+  const now = Date.now();
+  if (!options.force && now - lastStudentAccessRefreshAt < 45000) {
+    return {
+      upgraded: false,
+      profile: state.profile,
+      requests: state.myRequests
+    };
+  }
+  if (pendingStudentAccessRefresh) {
+    return pendingStudentAccessRefresh;
+  }
+
+  pendingStudentAccessRefresh = (async () => {
+    lastStudentAccessRefreshAt = Date.now();
+    const beforeEntitled = isProfileEntitled(state.profile);
+    const beforeCourses = JSON.stringify(state.profile?.subscribedCourses || []);
+    const beforeLessons = JSON.stringify(state.profile?.subscribedLessonIds || []);
+    const beforePracCourses = JSON.stringify(state.profile?.practiceCourses || []);
+    const beforePracLessons = JSON.stringify(state.profile?.practiceLessonIds || []);
+
+    try {
+      // 1. Always fetch cache-busted static data/users.json (& users.xlsx when forced) from GitHub / custom host
+      await loadBaseWorkbookFromExcel(true, Boolean(options.force)).catch(() => {});
+
+      // 2. Opportunistically check Cloudflare Worker if reachable & token exists (or transient creds can obtain token)
+      const { hasBackend } = getBackendBridge();
+      if (hasBackend) {
+        const hasTok = Boolean(getApiToken()) || (transientSessionCreds ? await ensureServerToken().catch(() => false) : false);
+        if (hasTok) {
+          const meRes = await backendApiFetch(
+            '/api/auth/me?t=' + Date.now(),
+            { method: 'GET' },
+            { retries: 0, timeoutMs: 6500 }
+          ).catch(() => null);
+          if (meRes?.ok && meRes.data?.success && meRes.data?.user) {
+            applySessionPayload(meRes.data);
+            syncBaseWorkbookFromServerPayload(meRes.data);
+          }
+        }
+      }
+
+      // 3. Check Firestore for this user's doc & subscriptionRequests (works without VPN!)
+      await waitForFirebaseAuthReady(1200);
+      const fbUser = firebaseAuth.currentUser;
+      if (fbUser && (await probeFirestoreReachable(Boolean(options.force)))) {
+        try {
+          const uSnap = await getDoc(doc(firestoreDb, 'users', fbUser.uid)).catch(() => null);
+          if (uSnap && uSnap.exists()) {
+            const raw = uSnap.data() as Record<string, unknown>;
+            const fsProfile: UserProfile = {
+              uid: state.profile?.uid || fbUser.uid,
+              firestoreUid: fbUser.uid,
+              studentUid: String(raw.studentUid || state.profile?.uid || ''),
+              username: String(raw.username || state.profile?.username || 'Learner').slice(0, 60),
+              email: String(raw.email || state.profile?.email || '').toLowerCase(),
+              phoneNumber: String(raw.phoneNumber || state.profile?.phoneNumber || '').slice(0, 32),
+              dob: normalizeExcelDob(raw.dob) || state.profile?.dob || '',
+              role: String(raw.role || '') === 'admin' ? 'admin' : 'student',
+              membershipStatus:
+                raw.membershipStatus === 'active' ||
+                raw.membershipStatus === 'pending' ||
+                raw.membershipStatus === 'expired'
+                  ? (raw.membershipStatus as UserProfile['membershipStatus'])
+                  : 'free',
+              membershipPlan: normalizePlan(raw.membershipPlan),
+              membershipExpiresAt: normalizeExcelDob(raw.membershipExpiresAt),
+              subscribedLessonIds: Array.isArray(raw.subscribedLessonIds)
+                ? raw.subscribedLessonIds.map((x) => sanitizeDocId(String(x)))
+                : [],
+              subscribedCourses: Array.isArray(raw.subscribedCourses)
+                ? raw.subscribedCourses.map((c) => normalizeCourseName(c))
+                : [],
+              practiceLessonIds: Array.isArray(raw.practiceLessonIds)
+                ? raw.practiceLessonIds.map((x) => sanitizeDocId(String(x)))
+                : [],
+              practiceCourses: Array.isArray(raw.practiceCourses)
+                ? raw.practiceCourses.map((c) => normalizeCourseName(c))
+                : [],
+              linkedProviders: Array.isArray(raw.linkedProviders)
+                ? raw.linkedProviders.map(String)
+                : ['password'],
+              mustChangePassword: Boolean(raw.mustChangePassword),
+              updatedAt: firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString()
+            };
+            // Only apply Firestore entitlements if Admin granted entitlements on the Firestore doc
+            if (isProfileEntitled(fsProfile) && state.profile) {
+              const merged = mergeProfilesEntitlementSafe(fsProfile, state.profile, false);
+              state.profile = merged;
+              const ov = readOverlayStore();
+              const prevOv = ov.users[merged.uid];
+              ov.users[merged.uid] = {
+                profile: merged,
+                passwordHash: prevOv?.passwordHash || '',
+                _syncedToBackend: Boolean(prevOv?._syncedToBackend)
+              };
+              writeOverlayStore(ov);
+            }
+          }
+
+          const reqQ = query(collection(firestoreDb, 'subscriptionRequests'), where('userId', '==', fbUser.uid));
+          const reqSnap = await getDocs(reqQ).catch(() => null);
+          if (reqSnap && !reqSnap.empty) {
+            const ov = readOverlayStore();
+            const cancelledMap = ov.cancelledRequestIds || {};
+            let ovChanged = false;
+            reqSnap.forEach((d) => {
+              const raw = d.data() as Record<string, unknown>;
+              const reqId = String(raw.requestId || d.id || '').trim();
+              if (!reqId || cancelledMap[reqId]) return;
+              const fsStatus =
+                raw.status === 'approved' || raw.status === 'rejected' ? raw.status : 'pending';
+              const createdAt = firestoreTimestampToIso(raw.createdAt);
+              const updatedAt = firestoreTimestampToIso(raw.updatedAt) || createdAt;
+              const cur = ov.requests[reqId];
+              ov.requests[reqId] = {
+                requestId: reqId,
+                userId: state.profile?.uid || fbUser.uid,
+                studentUid: String(raw.studentUid || state.profile?.uid || ''),
+                firestoreUid: fbUser.uid,
+                username: String(raw.username || state.profile?.username || ''),
+                userEmail: String(raw.userEmail || state.profile?.email || '').toLowerCase(),
+                userPhone: String(raw.userPhone || state.profile?.phoneNumber || ''),
+                planType: normalizePlan(raw.planType) === 'none' ? 'course' : (String(raw.planType || 'course') as SubscriptionRequest['planType']),
+                lessonId: String(raw.lessonId || ''),
+                courseName: raw.courseName ? normalizeCourseName(raw.courseName) : 'HSK 2',
+                lessonTitle: String(raw.lessonTitle || ''),
+                amountLabel: String(raw.amountLabel || ''),
+                contactChannel: raw.contactChannel === 'email' ? 'email' : 'viber',
+                contactHandle: String(raw.contactHandle || ''),
+                note: String(raw.note || ''),
+                status: fsStatus,
+                adminNote: String(raw.adminNote || ''),
+                deliveredVia: 'firestore',
+                requestCode: cur?.requestCode,
+                _firestoreSynced: true,
+                _pendingServerSync: fsStatus === 'pending' && !baseWorkbookStore.requests[reqId],
+                createdAt,
+                updatedAt
+              };
+              ovChanged = true;
+            });
+            if (ovChanged) writeOverlayStore(ov);
+          }
+        } catch {
+          // non-fatal Firestore student check
+        }
+      }
+
+      // 4. Re-merge baseWorkbookStore + overlay so newly pulled GitHub users.json entitlements show immediately
+      const nextDataset = getMergedDataset();
+      reconcileDatasetWithLessons(nextDataset);
+      syncMemoryFromDataset(nextDataset);
+      saveSessionCache();
+      emitState();
+    } finally {
+      pendingStudentAccessRefresh = null;
+    }
+
+    const afterEntitled = isProfileEntitled(state.profile);
+    const upgraded =
+      (!beforeEntitled && afterEntitled) ||
+      beforeCourses !== JSON.stringify(state.profile?.subscribedCourses || []) ||
+      beforeLessons !== JSON.stringify(state.profile?.subscribedLessonIds || []) ||
+      beforePracCourses !== JSON.stringify(state.profile?.practiceCourses || []) ||
+      beforePracLessons !== JSON.stringify(state.profile?.practiceLessonIds || []);
+
+    return {
+      upgraded,
+      profile: state.profile,
+      requests: state.myRequests
+    };
+  })();
+
+  return pendingStudentAccessRefresh;
 }
 
 async function syncUserProgressToFirestore(progress: UserProgress): Promise<void> {
@@ -1932,81 +2986,139 @@ async function fetchWithBoundedTimeout(url: string, timeoutMs = 6000): Promise<R
   }
 }
 
-async function loadUsersJsonFallback(ghPublic: string, ghRaw: string, ts: number): Promise<boolean> {
-  const jsonCandidates = [
-    `data/users.json?t=${ts}`,
-    `${ghPublic}/data/users.json?t=${ts}`,
-    `${ghRaw}/data/users.json?t=${ts}`
-  ];
-  for (const jsonUrl of jsonCandidates) {
+async function loadUsersJsonFallback(
+  ghPublic: string,
+  ghRaw: string,
+  ts: number,
+  preferLatestMirror = false
+): Promise<boolean> {
+  const fetchCandidateJson = async (jsonUrl: string, timeoutMs = 4000): Promise<{ data: Record<string, any>; updatedMs: number } | null> => {
     try {
-      const res = await fetchWithBoundedTimeout(jsonUrl, 5000);
-      if (!res.ok) continue;
+      const res = await fetchWithBoundedTimeout(jsonUrl, timeoutMs);
+      if (!res.ok) return null;
       const ct = String(res.headers.get('content-type') || '').toLowerCase();
-      if (ct.includes('text/html')) continue;
+      if (ct.includes('text/html')) return null;
       const data = await res.json().catch(() => null);
-      if (!data || !data.users || typeof data.users !== 'object') continue;
-      const usersMap: ExcelDataset['users'] = {};
-      for (const [k, rawU] of Object.entries(data.users as Record<string, any>)) {
-        const email = String(rawU?.email || '').trim().toLowerCase().slice(0, 160);
-        if (!email) continue;
-        const uid = String(rawU?.uid || k || '').trim() || `usr_${email.replace(/[^a-z0-9]/g, '_')}`;
-        const rawRole = String(rawU?.role || 'student').trim().toLowerCase();
-        const role: 'admin' | 'student' = rawRole === 'admin' || email === ADMIN_EMAIL ? 'admin' : 'student';
-        const rawStatus = String(rawU?.membershipStatus || 'free').trim().toLowerCase();
-        const membershipStatus: UserProfile['membershipStatus'] =
-          rawStatus === 'active' || rawStatus === 'pending' || rawStatus === 'expired' ? rawStatus : 'free';
-        const pwHash = String(rawU?.passwordHash || '').trim();
-        const pwSalt = String(rawU?.passwordSalt || '').trim();
-        const effectiveCredential =
-          pwHash.startsWith('sha256$') ? pwHash : pwSalt && pwHash ? `sha256$${pwSalt}$${pwHash}` : pwHash;
-        usersMap[uid] = {
-          profile: {
-            uid,
-            username: String(rawU?.username || email.split('@')[0] || 'Learner').trim().slice(0, 60),
-            email,
-            phoneNumber: String(rawU?.phoneNumber || '').trim().slice(0, 32),
-            dob: normalizeExcelDob(rawU?.dob),
-            role,
-            membershipStatus,
-            membershipPlan: normalizePlan(rawU?.membershipPlan),
-            membershipExpiresAt: normalizeExcelDob(rawU?.membershipExpiresAt),
-            subscribedLessonIds: Array.isArray(rawU?.subscribedLessonIds) ? rawU.subscribedLessonIds : [],
-            subscribedCourses: Array.isArray(rawU?.subscribedCourses) ? rawU.subscribedCourses : [],
-            practiceLessonIds: Array.isArray(rawU?.practiceLessonIds) ? rawU.practiceLessonIds : [],
-            practiceCourses: Array.isArray(rawU?.practiceCourses) ? rawU.practiceCourses : [],
-            linkedProviders: ['password'],
-            mustChangePassword: Boolean(rawU?.mustChangePassword),
-            createdAt: String(rawU?.createdAt || ''),
-            updatedAt: String(rawU?.updatedAt || '')
-          },
-          passwordHash: effectiveCredential
-        };
-      }
-      if (Object.keys(usersMap).length > 0) {
-        baseWorkbookStore.users = usersMap;
-        baseWorkbookStore.loaded = true;
-        baseWorkbookStore.lastLoadedAt = new Date().toISOString();
-        baseWorkbookStore.lastError = '';
-        return true;
-      }
+      if (!data || !data.users || typeof data.users !== 'object') return null;
+      return { data, updatedMs: parseIsoTimestamp(data.updatedAt) };
     } catch {
-      // Try next JSON mirror
+      return null;
     }
+  };
+
+  let bestData: Record<string, any> | null = null;
+  let bestUpdatedMs = -1;
+
+  // Race same-origin and live GitHub raw in parallel so non-VPN devices always get newest users + lessonCatalog
+  const parallelUrls = preferLatestMirror
+    ? [`${ghRaw}/data/users.json?t=${ts}`, `data/users.json?t=${ts}`, `${ghPublic}/data/users.json?t=${ts}`]
+    : [`data/users.json?t=${ts}`, `${ghRaw}/data/users.json?t=${ts}`, `${ghPublic}/data/users.json?t=${ts}`];
+
+  const settled = await Promise.allSettled(parallelUrls.map((u) => fetchCandidateJson(u, 3800)));
+  for (const s of settled) {
+    if (s.status !== 'fulfilled' || !s.value) continue;
+    if (!bestData || s.value.updatedMs > bestUpdatedMs) {
+      bestData = s.value.data;
+      bestUpdatedMs = s.value.updatedMs;
+    }
+  }
+
+  if (!bestData) return false;
+  const usersMap: ExcelDataset['users'] = {};
+  for (const [k, rawU] of Object.entries(bestData.users as Record<string, any>)) {
+    const email = String(rawU?.email || '').trim().toLowerCase().slice(0, 160);
+    if (!email) continue;
+    const uid = String(rawU?.uid || k || '').trim() || `usr_${email.replace(/[^a-z0-9]/g, '_')}`;
+    const rawRole = String(rawU?.role || 'student').trim().toLowerCase();
+    const role: 'admin' | 'student' = rawRole === 'admin' || email === ADMIN_EMAIL ? 'admin' : 'student';
+    const rawStatus = String(rawU?.membershipStatus || 'free').trim().toLowerCase();
+    const membershipStatus: UserProfile['membershipStatus'] =
+      rawStatus === 'active' || rawStatus === 'pending' || rawStatus === 'expired' ? rawStatus : 'free';
+    const pwHash = String(rawU?.passwordHash || '').trim();
+    const pwSalt = String(rawU?.passwordSalt || '').trim();
+    const effectiveCredential =
+      pwHash.startsWith('sha256$') ? pwHash : pwSalt && pwHash ? `sha256$${pwSalt}$${pwHash}` : pwHash;
+    usersMap[uid] = {
+      profile: {
+        uid,
+        username: String(rawU?.username || email.split('@')[0] || 'Learner').trim().slice(0, 60),
+        email,
+        phoneNumber: String(rawU?.phoneNumber || '').trim().slice(0, 32),
+        dob: normalizeExcelDob(rawU?.dob),
+        role,
+        membershipStatus,
+        membershipPlan: normalizePlan(rawU?.membershipPlan),
+        membershipExpiresAt: normalizeExcelDob(rawU?.membershipExpiresAt),
+        subscribedLessonIds: Array.isArray(rawU?.subscribedLessonIds) ? rawU.subscribedLessonIds : [],
+        subscribedCourses: Array.isArray(rawU?.subscribedCourses) ? rawU.subscribedCourses : [],
+        practiceLessonIds: Array.isArray(rawU?.practiceLessonIds) ? rawU.practiceLessonIds : [],
+        practiceCourses: Array.isArray(rawU?.practiceCourses) ? rawU.practiceCourses : [],
+        linkedProviders: ['password'],
+        mustChangePassword: Boolean(rawU?.mustChangePassword),
+        createdAt: String(rawU?.createdAt || ''),
+        updatedAt: String(rawU?.updatedAt || '')
+      },
+      passwordHash: effectiveCredential
+    };
+  }
+  if (Object.keys(usersMap).length > 0) {
+    baseWorkbookStore.users = usersMap;
+    if (Array.isArray(bestData.subscriptionRequests)) {
+      const reqMap: ExcelDataset['requests'] = {};
+      for (const r of bestData.subscriptionRequests) {
+        if (r?.requestId) reqMap[String(r.requestId)] = { ...r };
+      }
+      baseWorkbookStore.requests = reqMap;
+    }
+    for (const s of settled) {
+      if (s.status !== 'fulfilled' || !s.value?.data) continue;
+      const candData = s.value.data;
+      if (candData.lessonCatalog && typeof candData.lessonCatalog === 'object') {
+        const catEntries = Array.isArray(candData.lessonCatalog)
+          ? (candData.lessonCatalog as Record<string, any>[])
+          : Object.values(candData.lessonCatalog as Record<string, any>);
+        for (const rawC of catEntries) {
+          if (!rawC || typeof rawC !== 'object') continue;
+          const lessonId = sanitizeDocId(String(rawC.lessonId || rawC.id || ''));
+          if (!lessonId) continue;
+          const rawPrac = Number(String(rawC.practicePrice ?? '').replace(/,/g, '').trim());
+          const item: LessonCatalogItem = {
+            lessonId,
+            title: String(rawC.title || lessonId).trim(),
+            course: rawC.course ? normalizeCourseName(rawC.course) : undefined,
+            audience: String(rawC.audience || '').trim().toLowerCase() === 'kids' ? 'Kids' : 'Adult',
+            accessType: String(rawC.accessType || '').trim().toLowerCase() === 'paid' ? 'paid' : 'free',
+            price: Math.max(0, Number(rawC.price) || 0),
+            practicePrice: Number.isFinite(rawPrac) && rawPrac >= 0 ? Math.round(rawPrac) : 0,
+            ...(typeof rawC.hasExercises === 'boolean' ? { hasExercises: rawC.hasExercises } : {}),
+            updatedBy: String(rawC.updatedBy || ''),
+            updatedAt: String(rawC.updatedAt || candData.updatedAt || '')
+          };
+          const existing = baseWorkbookStore.lessonCatalog[lessonId];
+          if (!existing || parseIsoTimestamp(item.updatedAt) >= parseIsoTimestamp(existing.updatedAt)) {
+            baseWorkbookStore.lessonCatalog[lessonId] = item;
+          }
+        }
+      }
+    }
+    baseWorkbookStore.loaded = true;
+    baseWorkbookStore.lastLoadedAt = new Date().toISOString();
+    baseWorkbookStore.lastError = '';
+    return true;
   }
   return false;
 }
 
-async function loadBaseWorkbookFromExcel(forceReload = false): Promise<void> {
+async function loadBaseWorkbookFromExcel(forceReload = false, bypassTtl = false): Promise<void> {
   const loadedAgeMs = baseWorkbookStore.lastLoadedAt ? Date.now() - Date.parse(baseWorkbookStore.lastLoadedAt) : Infinity;
-  if (baseWorkbookStore.loaded && (!forceReload || loadedAgeMs < 60000)) return;
+  if (baseWorkbookStore.loaded && !bypassTtl && (!forceReload || loadedAgeMs < 60000)) return;
   const lb = typeof window !== 'undefined' ? (window as any).LinguaBackend : null;
   const ghPublic = (lb && lb.GITHUB_PUBLIC_BASE_URL) || 'https://www.jiede-edu.com';
   const ghRaw = (lb && lb.GITHUB_RAW_BASE_URL) || 'https://raw.githubusercontent.com/suyi-kyaw/edu-learning-hub/main';
   const ts = Date.now();
   try {
     // FAST PATH (< 200ms): Load lightweight data/users.json (~3.6 KB, zero 900 KB SheetJS download needed!)
-    const okJsonFast = await loadUsersJsonFallback(ghPublic, ghRaw, ts);
+    const okJsonFast = await loadUsersJsonFallback(ghPublic, ghRaw, ts, bypassTtl);
     if (okJsonFast && Object.keys(baseWorkbookStore.users).length > 0) {
       return;
     }
@@ -2016,11 +3128,17 @@ async function loadBaseWorkbookFromExcel(forceReload = false): Promise<void> {
       baseWorkbookStore.lastError = 'Excel reader (SheetJS) failed to load.';
       return;
     }
-    const candidates = [
-      `${USERS_EXCEL_PATH}?t=${ts}`,
-      `${ghPublic}/${USERS_EXCEL_PATH}?t=${ts}`,
-      `${ghRaw}/${USERS_EXCEL_PATH}?t=${ts}`
-    ];
+    const candidates = bypassTtl
+      ? [
+          `${ghRaw}/${USERS_EXCEL_PATH}?t=${ts}`,
+          `${USERS_EXCEL_PATH}?t=${ts}`,
+          `${ghPublic}/${USERS_EXCEL_PATH}?t=${ts}`
+        ]
+      : [
+          `${USERS_EXCEL_PATH}?t=${ts}`,
+          `${ghPublic}/${USERS_EXCEL_PATH}?t=${ts}`,
+          `${ghRaw}/${USERS_EXCEL_PATH}?t=${ts}`
+        ];
     let buf: ArrayBuffer | null = null;
     let lastStatus = 0;
     for (const candidateUrl of candidates) {
@@ -2063,7 +3181,7 @@ function getMergedDataset(): ExcelDataset {
   const overlay = readOverlayStore();
   const merged = createEmptyDataset();
 
-  // Merge Users (newer timestamp wins; ties favor Excel unless overlay was created by local registration)
+  // Merge Users (entitlement-preserving merge so approved GitHub/Excel/Firestore unlocks are never hidden by stale free local cache)
   for (const [uid, rec] of Object.entries(baseWorkbookStore.users)) {
     merged.users[uid] = { profile: { ...rec.profile }, passwordHash: rec.passwordHash };
   }
@@ -2078,11 +3196,14 @@ function getMergedDataset(): ExcelDataset {
     if (!baseTarget) {
       merged.users[targetKey] = { profile: { ...ovRec.profile }, passwordHash: ovRec.passwordHash };
     } else {
-      const ovTime = parseIsoTimestamp(ovRec.profile.updatedAt);
-      const baseTime = parseIsoTimestamp(baseTarget.profile.updatedAt);
-      if (ovTime >= baseTime) {
-        merged.users[targetKey] = { profile: { ...ovRec.profile }, passwordHash: ovRec.passwordHash };
-      }
+      merged.users[targetKey] = {
+        profile: mergeProfilesEntitlementSafe(
+          baseTarget.profile,
+          ovRec.profile,
+          Boolean(ovRec._adminEditedLocal)
+        ),
+        passwordHash: ovRec.passwordHash || baseTarget.passwordHash
+      };
     }
   }
 
@@ -2191,11 +3312,12 @@ function buildSessionPayload(dataset: ExcelDataset, uid: string): Record<string,
   if (!entry || !entry.profile) return null;
   let profile = { ...entry.profile };
   if (cached?.profile && cached.profile.email.toLowerCase() === profile.email.toLowerCase()) {
-    const cachedTs = parseIsoTimestamp(cached.profile.updatedAt);
-    const entryTs = parseIsoTimestamp(profile.updatedAt);
-    if (cachedTs > entryTs) {
-      profile = { ...profile, ...cached.profile, uid: profile.uid };
-    }
+    const ovMatch = readOverlayStore().users?.[profile.uid];
+    profile = mergeProfilesEntitlementSafe(
+      profile,
+      cached.profile,
+      Boolean(ovMatch?._adminEditedLocal)
+    );
   }
   const resolvedUid = profile.uid || uid;
   const isAdm = profile.role === 'admin' || String(profile.email || '').trim().toLowerCase() === ADMIN_EMAIL;
@@ -2270,6 +3392,103 @@ export interface AuthState {
   lastError: string | null;
 }
 
+function readAllCachedSiteConfigs(): Partial<SiteConfig>[] {
+  const candidates: Partial<SiteConfig>[] = [];
+  if (typeof window !== 'undefined') {
+    const winCfg = (window as any).__INITIAL_SITE_CONFIG_CACHE__;
+    if (winCfg && typeof winCfg === 'object') candidates.push(winCfg);
+    const lb = (window as any).LinguaBackend;
+    if (lb && typeof lb.getCachedSiteConfig === 'function') {
+      try {
+        const lbCfg = lb.getCachedSiteConfig();
+        if (lbCfg && typeof lbCfg === 'object') candidates.push(lbCfg);
+      } catch {}
+    }
+  }
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const pubRaw = localStorage.getItem('linguapath_pub_cache_site_config_v1');
+      if (pubRaw) {
+        const parsedPub = JSON.parse(pubRaw);
+        if (parsedPub?.config && typeof parsedPub.config === 'object') candidates.push(parsedPub.config);
+      }
+    } catch {}
+    try {
+      const directRaw = localStorage.getItem(SITE_CONFIG_STORAGE_KEY);
+      if (directRaw) {
+        const parsedDirect = JSON.parse(directRaw);
+        if (parsedDirect && typeof parsedDirect === 'object') candidates.push(parsedDirect);
+      }
+    } catch {}
+    try {
+      const ov = readOverlayStore();
+      if (ov?.siteConfig && typeof ov.siteConfig === 'object') candidates.push(ov.siteConfig);
+    } catch {}
+  }
+  return candidates;
+}
+
+function pickNewestSiteConfigCandidate(candidates: Array<Partial<SiteConfig> | null | undefined>): Partial<SiteConfig> | null {
+  let best: Partial<SiteConfig> | null = null;
+  let bestMs = -1;
+  let bestPending = false;
+  for (const cand of candidates) {
+    if (!cand || typeof cand !== 'object') continue;
+    const ms = parseIsoTimestamp(cand.updatedAt);
+    const isPending = Boolean((cand as any)._pendingServerSync);
+    if (!best || (isPending && ms >= bestMs) || (ms > bestMs && (!bestPending || ms > bestMs))) {
+      best = cand;
+      bestMs = ms;
+      bestPending = isPending;
+    }
+  }
+  return best;
+}
+
+function readBootCachedSiteConfigRaw(): Partial<SiteConfig> | null {
+  return pickNewestSiteConfigCandidate(readAllCachedSiteConfigs());
+}
+
+function persistSiteConfigToCaches(cfg: SiteConfig, syncOverlay = false): void {
+  const cleanCfg: SiteConfig = { ...cfg };
+  delete (cleanCfg as any)._pendingServerSync;
+  delete (cleanCfg as any)._savedLocallyOnly;
+
+  if (typeof window !== 'undefined') {
+    (window as any).__INITIAL_SITE_CONFIG_CACHE__ = cleanCfg;
+    const lb = (window as any).LinguaBackend;
+    if (lb && typeof lb.saveSiteConfigCache === 'function') {
+      try {
+        lb.saveSiteConfigCache(cleanCfg);
+      } catch {}
+    }
+  }
+  if (typeof localStorage !== 'undefined') {
+    try {
+      safeLocalStorageSetItem(SITE_CONFIG_STORAGE_KEY, JSON.stringify(cleanCfg));
+    } catch {}
+    try {
+      safeLocalStorageSetItem(
+        'linguapath_pub_cache_site_config_v1',
+        JSON.stringify({ config: cleanCfg, cachedAt: Date.now() })
+      );
+    } catch {}
+  }
+  if (syncOverlay) {
+    try {
+      const ov = readOverlayStore();
+      const ovMs = parseIsoTimestamp(ov.siteConfig?.updatedAt);
+      const cfgMs = parseIsoTimestamp(cleanCfg.updatedAt);
+      if (!ov.siteConfig || !(ov.siteConfig as any)?._pendingServerSync || cfgMs > ovMs) {
+        ov.siteConfig = { ...cleanCfg };
+        writeOverlayStore(ov);
+      }
+    } catch {}
+  }
+}
+
+const initialBootCfg = readBootCachedSiteConfigRaw();
+
 const state: AuthState = {
   ready: false,
   user: null,
@@ -2288,7 +3507,7 @@ const state: AuthState = {
   allRequests: [],
   allUsers: [],
   lessonCatalog: {},
-  siteConfig: { ...DEFAULT_SITE_CONFIG },
+  siteConfig: initialBootCfg ? { ...DEFAULT_SITE_CONFIG, ...initialBootCfg } : { ...DEFAULT_SITE_CONFIG },
   lastError: null
 };
 
@@ -2328,8 +3547,8 @@ try {
     linguaSyncChannel = new BroadcastChannel('lingua-sync');
     linguaSyncChannel.onmessage = (event) => {
       if (event?.data?.type === 'site-config' && event?.data?.config) {
-        state.siteConfig = normalizeSiteConfig(event.data.config);
-        (window as any).__INITIAL_SITE_CONFIG_CACHE__ = state.siteConfig;
+        state.siteConfig = { ...state.siteConfig, ...event.data.config };
+        persistSiteConfigToCaches(state.siteConfig, false);
         emitSiteConfigChange(false);
       }
     };
@@ -2456,14 +3675,10 @@ function normalizeSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteC
       return Object.keys(cleanMap).length > 0 ? cleanMap : { ...(DEFAULT_SITE_CONFIG.coursePrices || { 'HSK 2': 280000 }) };
     })(),
     coursePracticePrices: (() => {
-      const defaultPrac =
-        typeof raw?.practicePrice === 'number' && Number.isFinite(raw.practicePrice) && raw.practicePrice > 0
-          ? Math.round(raw.practicePrice)
-          : DEFAULT_SITE_CONFIG.practicePrice || 55000;
       const rawMap =
         raw?.coursePracticePrices && typeof raw.coursePracticePrices === 'object'
           ? raw.coursePracticePrices
-          : DEFAULT_SITE_CONFIG.coursePracticePrices || { 'HSK 2': defaultPrac };
+          : DEFAULT_SITE_CONFIG.coursePracticePrices || { 'HSK 2': 200000 };
       const cleanMap: Record<string, number> = {};
       const slugToKey: Record<string, string> = {};
       for (const [k, v] of Object.entries(rawMap)) {
@@ -2478,9 +3693,16 @@ function normalizeSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteC
         if (slug) slugToKey[slug] = key;
         cleanMap[key] = Math.round(cleanVal);
       }
-      return cleanMap;
+      return Object.keys(cleanMap).length > 0 ? cleanMap : { ...(DEFAULT_SITE_CONFIG.coursePracticePrices || { 'HSK 2': 200000 }) };
     })(),
-    practicePrice: typeof raw?.practicePrice === 'number' && Number.isFinite(raw.practicePrice) ? Math.round(raw.practicePrice) : 55000,
+    lessonPrice: (() => {
+      const n = typeof raw?.lessonPrice === 'string' ? Number(String(raw.lessonPrice).replace(/,/g, '').trim()) : Number(raw?.lessonPrice);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n) : 75000;
+    })(),
+    practicePrice: (() => {
+      const n = typeof raw?.practicePrice === 'string' ? Number(String(raw.practicePrice).replace(/,/g, '').trim()) : Number(raw?.practicePrice);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n) : 55000;
+    })(),
     adultBadge: s(raw?.adultBadge, 80, DEFAULT_SITE_CONFIG.adultBadge || 'Adults • Comprehensive'),
     adultTitle: s(raw?.adultTitle, 140, DEFAULT_SITE_CONFIG.adultTitle || 'Mandarin for Adults & Professionals'),
     adultSubtitle: s(raw?.adultSubtitle, 140, DEFAULT_SITE_CONFIG.adultSubtitle || ''),
@@ -2999,7 +4221,21 @@ function updateActiveLessonsRegistry(
       const key = normalizeLessonIdKey(rawId);
       if (key) nextIdMap.set(key, rawId);
     } else if (entry && typeof entry === 'object') {
-      const obj = entry as { id?: string; lessonId?: string; title?: string; course?: string; category?: string };
+      const obj = entry as {
+        id?: string;
+        lessonId?: string;
+        title?: string;
+        course?: string;
+        category?: string;
+        audience?: string;
+        accessType?: string;
+        access_type?: string;
+        price?: unknown;
+        practicePrice?: unknown;
+        practice_price?: unknown;
+        updatedAt?: string;
+        updated_at?: string;
+      };
       const rawId = String(obj.id || obj.lessonId || '').trim();
       const key = normalizeLessonIdKey(rawId);
       if (key) {
@@ -3010,6 +4246,37 @@ function updateActiveLessonsRegistry(
         const cName = getLessonCourseName(obj);
         if (cName) {
           nextCourseMap.set(key, cName);
+        }
+        const cleanId = sanitizeDocId(rawId);
+        const hasPricingProps =
+          obj.accessType !== undefined ||
+          obj.access_type !== undefined ||
+          obj.price !== undefined ||
+          obj.practicePrice !== undefined ||
+          obj.practice_price !== undefined;
+        if (cleanId && hasPricingProps) {
+          const rawAccess = String(obj.accessType || obj.access_type || '').trim().toLowerCase();
+          const accessType: 'free' | 'paid' = rawAccess === 'free' ? 'free' : 'paid';
+          const pNum = Number(String(obj.price ?? '').replace(/,/g, '').trim());
+          const pracRaw = obj.practicePrice ?? obj.practice_price;
+          const pracNum = Number(String(pracRaw ?? '').replace(/,/g, '').trim());
+          const itemUpdatedAt = String(obj.updatedAt || obj.updated_at || '');
+          const existingCat = baseWorkbookStore.lessonCatalog[cleanId];
+          const itemMs = parseIsoTimestamp(itemUpdatedAt);
+          const existMs = parseIsoTimestamp(existingCat?.updatedAt);
+          if (!existingCat || (itemMs > 0 && itemMs >= existMs)) {
+            baseWorkbookStore.lessonCatalog[cleanId] = {
+              lessonId: cleanId,
+              title: String(obj.title || existingCat?.title || cleanId).trim(),
+              course: cName || existingCat?.course || 'HSK 2',
+              audience: String(obj.audience || existingCat?.audience || '').toLowerCase() === 'kids' ? 'Kids' : 'Adult',
+              accessType,
+              price: accessType === 'free' ? 0 : Number.isFinite(pNum) && pNum > 0 ? Math.round(pNum) : getDefaultLessonPrice(),
+              practicePrice: accessType === 'free' ? 0 : Number.isFinite(pracNum) && pracNum >= 0 ? Math.round(pracNum) : 0,
+              updatedBy: existingCat?.updatedBy || '',
+              updatedAt: itemUpdatedAt || existingCat?.updatedAt || ''
+            };
+          }
         }
       }
     }
@@ -3212,14 +4479,17 @@ function syncBaseWorkbookFromServerPayload(data: Record<string, unknown>): void 
     baseWorkbookStore.requests = nextReqs;
   }
   if (data.lessonCatalog && typeof data.lessonCatalog === 'object') {
-    if (Array.isArray(data.lessonCatalog)) {
-      const nextCat: Record<string, LessonCatalogItem> = {};
-      for (const c of data.lessonCatalog as LessonCatalogItem[]) {
-        if (c?.lessonId) nextCat[c.lessonId] = { ...c };
+    const entries = Array.isArray(data.lessonCatalog)
+      ? (data.lessonCatalog as LessonCatalogItem[])
+      : Object.values(data.lessonCatalog as Record<string, LessonCatalogItem>);
+    for (const c of entries) {
+      if (!c || typeof c !== 'object') continue;
+      const cid = sanitizeDocId(String(c.lessonId || (c as any).id || ''));
+      if (!cid) continue;
+      const existing = baseWorkbookStore.lessonCatalog[cid];
+      if (!existing || parseIsoTimestamp(c.updatedAt) >= parseIsoTimestamp(existing.updatedAt)) {
+        baseWorkbookStore.lessonCatalog[cid] = { ...c, lessonId: cid };
       }
-      baseWorkbookStore.lessonCatalog = nextCat;
-    } else {
-      baseWorkbookStore.lessonCatalog = { ...(data.lessonCatalog as Record<string, LessonCatalogItem>) };
     }
   }
 }
@@ -3271,15 +4541,20 @@ function applySessionPayload(data: Record<string, unknown>): void {
     );
   }
   if (data.lessonCatalog && typeof data.lessonCatalog === 'object') {
-    if (Array.isArray(data.lessonCatalog)) {
-      const catMap: Record<string, LessonCatalogItem> = {};
-      for (const item of data.lessonCatalog as LessonCatalogItem[]) {
-        if (item?.lessonId) catMap[item.lessonId] = item;
+    const entries = Array.isArray(data.lessonCatalog)
+      ? (data.lessonCatalog as LessonCatalogItem[])
+      : Object.values(data.lessonCatalog as Record<string, LessonCatalogItem>);
+    const nextMap: Record<string, LessonCatalogItem> = { ...(state.lessonCatalog || {}) };
+    for (const item of entries) {
+      if (!item || typeof item !== 'object') continue;
+      const cid = sanitizeDocId(String(item.lessonId || (item as any).id || ''));
+      if (!cid) continue;
+      const existing = nextMap[cid];
+      if (!existing || parseIsoTimestamp(item.updatedAt) >= parseIsoTimestamp(existing.updatedAt)) {
+        nextMap[cid] = { ...item, lessonId: cid };
       }
-      state.lessonCatalog = catMap;
-    } else {
-      state.lessonCatalog = data.lessonCatalog as Record<string, LessonCatalogItem>;
     }
+    state.lessonCatalog = nextMap;
   }
   if (typeof data.adminClaimed === 'boolean') {
     state.adminClaimed = data.adminClaimed;
@@ -3460,9 +4735,13 @@ function syncSessionFromExternal(externalPayload: Record<string, unknown>, creds
   }
   state.ready = true;
   emitState();
+  if (creds?.email && creds?.password) {
+    void ensureFirebaseAuthSession(creds.email, creds.password, prof?.username || usr?.displayName, 'login').catch(() => {});
+  }
   if (getBackendBridge().hasBackend && getApiToken()) {
     void syncPendingLocalActionsToBackend().catch(() => {});
   }
+  void refreshStudentAccessAndRequests({ force: false }).catch(() => {});
 }
 
 function ensureActiveSessionFromBridge(): boolean {
@@ -3783,10 +5062,23 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
   requestsCount: number;
   totalUsers: number;
   siteConfigSynced: boolean;
+  firestorePulledCount?: number;
+  firestoreAdminReady?: boolean;
+  githubSync?: any;
 }> {
+  // Always pull any pending no-VPN Firestore Cloud Queue requests & students first when Admin is verified
+  const fsPull = getComputedAdmin()
+    ? await pullFirestoreRequestsAndUsersForAdmin({ force: !options.silent }).catch(() => ({
+        requestsCount: 0,
+        usersCount: 0,
+        pendingPulledCount: 0,
+        firestoreAdminReady: false
+      }))
+    : { requestsCount: 0, usersCount: 0, pendingPulledCount: 0, firestoreAdminReady: false };
+
   const { hasBackend } = getBackendBridge();
   if (!hasBackend) {
-    if (!options.silent) {
+    if (!options.silent && !fsPull.firestoreAdminReady) {
       throw new Error('Connect a Cloudflare Worker URL or start the Node server to sync local data.');
     }
     return {
@@ -3794,7 +5086,9 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
       mergedCount: state.allUsers.length,
       requestsCount: state.allRequests.length,
       totalUsers: state.allUsers.length,
-      siteConfigSynced: false
+      siteConfigSynced: false,
+      firestorePulledCount: fsPull.requestsCount,
+      firestoreAdminReady: fsPull.firestoreAdminReady
     };
   }
 
@@ -3826,14 +5120,16 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
   }
 
   let siteConfigSynced = false;
+  let githubSync: any = null;
   if (getApiToken() && getComputedAdmin()) {
-    const overlayUsersPayload = Object.values(overlay.users || {}).map((rec) => ({
+    const freshOv = readOverlayStore();
+    const overlayUsersPayload = Object.values(freshOv.users || {}).map((rec) => ({
       ...rec.profile,
       passwordHash: rec.passwordHash || ''
     }));
-    const overlayRequestsPayload = Object.values(overlay.requests || {});
-    const overlayProgressPayload = Object.values(overlay.progress || {});
-    const overlayCatalogPayload = Object.values(overlay.lessonCatalog || {});
+    const overlayRequestsPayload = Object.values(freshOv.requests || {});
+    const overlayProgressPayload = Object.values(freshOv.progress || {});
+    const overlayCatalogPayload = Object.values(freshOv.lessonCatalog || {});
 
     const syncRes = await backendApiFetch('/api/admin/users/sync', {
       method: 'POST',
@@ -3843,12 +5139,13 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
         progress: overlayProgressPayload,
         lessonCatalog: overlayCatalogPayload
       })
-    });
-    if (!syncRes.ok || !syncRes.data?.success) {
-      if (!options.silent) {
-        throw new Error((syncRes.data && syncRes.data.error) || 'Could not push local users to database & Excel.');
+    }).catch(() => null);
+    if (!syncRes || !syncRes.ok || !syncRes.data?.success) {
+      if (!options.silent && !fsPull.firestoreAdminReady) {
+        throw new Error((syncRes?.data && syncRes.data.error) || 'Could not reach database & GitHub server. Verify Admin with Google or export users.xlsx.');
       }
     } else {
+      githubSync = syncRes.data.githubSync || null;
       applySessionPayload(syncRes.data);
       syncBaseWorkbookFromServerPayload(syncRes.data);
       const cleanOverlay = readOverlayStore();
@@ -3859,9 +5156,9 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
       writeOverlayStore(cleanOverlay);
     }
 
-    if ((overlay.siteConfig as any)?._pendingServerSync && overlay.siteConfig) {
+    if ((freshOv.siteConfig as any)?._pendingServerSync && freshOv.siteConfig) {
       try {
-        await saveSiteConfig(overlay.siteConfig);
+        await saveSiteConfig(freshOv.siteConfig);
         siteConfigSynced = true;
       } catch {
         // ignore if offline
@@ -3869,7 +5166,7 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
     }
 
     await refreshUsersFromBackend().catch(() => {});
-  } else if (!options.silent) {
+  } else if (!options.silent && !fsPull.firestoreAdminReady) {
     throw new Error('Sign in as Admin to sync all users and site settings to the database & Excel.');
   }
 
@@ -3879,13 +5176,16 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
     mergedCount: state.allUsers.length,
     requestsCount: state.allRequests.length,
     totalUsers: state.allUsers.length,
-    siteConfigSynced
+    siteConfigSynced,
+    firestorePulledCount: fsPull.requestsCount,
+    firestoreAdminReady: fsPull.firestoreAdminReady,
+    githubSync
   };
 }
 
 async function hydratePublicAndSession(forceExcelReload = false): Promise<void> {
-  // 1. EXCEL/STATIC FIRST: Load data/site-config.json (same-origin -> www.jiede-edu.com -> Raw GitHub)
-  //    and data/users.xlsx before attempting any Cloudflare fallback
+  // 1. EXCEL/STATIC FIRST: Race data/site-config.json (same-origin, www.jiede-edu.com, Raw GitHub)
+  //    in parallel with data/users.json/.xlsx and Firestore mirrors using strict newest updatedAt arbitration.
   let baseCfg: Partial<SiteConfig> = {};
   let firestoreCfg: Partial<SiteConfig> | null = null;
   let serverCfg: Partial<SiteConfig> | null = null;
@@ -3896,54 +5196,72 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
 
   const fetchStaticSiteCfg = async (): Promise<Partial<SiteConfig>> => {
     const ts = Date.now();
-    const urls = [
-      `data/site-config.json?t=${ts}`,
-      `${ghPublicBase}/data/site-config.json?t=${ts}`,
-      `${ghRawBase}/data/site-config.json?t=${ts}`
+    const candidates = [
+      { url: `data/site-config.json?t=${ts}`, prio: 1 },
+      { url: `${ghRawBase}/data/site-config.json?t=${ts}`, prio: 2 },
+      { url: `${ghPublicBase}/data/site-config.json?t=${ts}`, prio: 1 }
     ];
     let bestCfg: Partial<SiteConfig> | null = null;
-    let bestMs = 0;
-    for (const u of urls) {
-      try {
-        const r = await fetch(u, { cache: 'no-store' });
-        if (r && r.ok) {
+    let bestMs = -1;
+    let bestPrio = 0;
+    await Promise.allSettled(
+      candidates.map(async (entry) => {
+        try {
+          const r = await fetchWithBoundedTimeout(entry.url, 3400);
+          if (!r || !r.ok) return;
           const parsed = (await r.json().catch(() => null)) as Partial<SiteConfig> | null;
-          if (parsed && typeof parsed === 'object') {
-            const parsedMs = parseIsoTimestamp(parsed.updatedAt);
-            if (!bestCfg || parsedMs > bestMs) {
-              bestCfg = parsed;
-              bestMs = parsedMs;
-            }
-            if (parsedMs > 0 && u.includes('raw.githubusercontent.com')) break;
+          if (!parsed || typeof parsed !== 'object') return;
+          const parsedMs = parseIsoTimestamp(parsed.updatedAt);
+          if (!bestCfg || parsedMs > bestMs || (parsedMs > 0 && bestMs === 0) || (parsedMs === bestMs && entry.prio > bestPrio)) {
+            bestCfg = parsed;
+            bestMs = parsedMs;
+            bestPrio = entry.prio;
           }
-        }
-      } catch (_) {}
-    }
+        } catch {}
+      })
+    );
     return bestCfg || {};
   };
 
-  const [staticCfgLoaded, , fsCfgRes] = await Promise.all([
+  const [staticCfgLoaded, , fsCfgRes, fsCatalogRes] = await Promise.all([
     fetchStaticSiteCfg().catch(() => ({})),
-    loadBaseWorkbookFromExcel(forceExcelReload),
+    loadBaseWorkbookFromExcel(forceExcelReload, forceExcelReload),
     Promise.race([
       fetchSiteConfigFromFirestore().catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800))
+    ]),
+    Promise.race([
+      fetchLessonCatalogFromFirestore().catch(() => null),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800))
     ])
   ]);
   baseCfg = staticCfgLoaded || {};
   if (excelFallbackSiteConfig && Object.keys(excelFallbackSiteConfig).length > 0) {
-    baseCfg = { ...baseCfg, ...excelFallbackSiteConfig };
+    const exMs = parseIsoTimestamp(excelFallbackSiteConfig.updatedAt);
+    const stMs = parseIsoTimestamp(baseCfg.updatedAt);
+    if (exMs > stMs || Object.keys(baseCfg).length === 0) {
+      baseCfg = { ...baseCfg, ...excelFallbackSiteConfig };
+    }
   }
   if (fsCfgRes) {
     firestoreCfg = fsCfgRes;
   }
+  if (fsCatalogRes && Object.keys(fsCatalogRes).length > 0) {
+    for (const [catId, catItem] of Object.entries(fsCatalogRes)) {
+      const existingCat = baseWorkbookStore.lessonCatalog[catId];
+      if (!existingCat || parseIsoTimestamp(catItem.updatedAt) > parseIsoTimestamp(existingCat.updatedAt)) {
+        baseWorkbookStore.lessonCatalog[catId] = catItem;
+      }
+    }
+  }
 
   const initialOverlay = readOverlayStore();
+  const cachedBrowserCfg = readBootCachedSiteConfigRaw();
   const { lb, isStaticHost } = getBackendBridge();
   const storedWorkerOverride = lb && typeof lb.getStoredOverride === 'function' ? String(lb.getStoredOverride() || '').trim() : '';
   const candidateWorkerBase = String(
     storedWorkerOverride ||
-      (isStaticHost ? initialOverlay.siteConfig?.workerApiBaseUrl || firestoreCfg?.workerApiBaseUrl || baseCfg?.workerApiBaseUrl : '') ||
+      (isStaticHost ? initialOverlay.siteConfig?.workerApiBaseUrl || cachedBrowserCfg?.workerApiBaseUrl || firestoreCfg?.workerApiBaseUrl || baseCfg?.workerApiBaseUrl : '') ||
       ''
   ).trim();
   if (isStaticHost && candidateWorkerBase && lb && typeof lb.setSiteWorkerBase === 'function') {
@@ -3953,25 +5271,39 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   const canReachBackend = getBackendBridge().hasBackend;
   const hasStaticSiteCfg = Object.keys(baseCfg).length > 0;
 
-  // 2. Resolve active lessons catalog and fetch Cloudflare /api/site-config in parallel (fast timeout)
-  //    so we can compare updatedAt timestamps and always pick the newest site configuration.
+  // 2. Resolve active lessons catalog and fetch Cloudflare /api/site-config + /api/catalog in parallel
+  //    so we can compare updatedAt timestamps and always pick the newest site & lesson prices.
   const curriculumPromise = resolveActiveCurriculumForHydration().catch(() => {});
   const siteConfigPromise = canReachBackend
     ? backendApiFetch('/api/site-config?t=' + Date.now(), { method: 'GET' }, { retries: 0, timeoutMs: 6500 }).catch(() => null)
     : Promise.resolve(null);
+  const catalogPromise = canReachBackend
+    ? backendApiFetch('/api/catalog?t=' + Date.now(), { method: 'GET' }, { retries: 0, timeoutMs: 4500 }).catch(() => null)
+    : Promise.resolve(null);
 
-  const [, siteApiRes] = await Promise.all([curriculumPromise, siteConfigPromise]);
+  const [, siteApiRes, catalogApiRes] = await Promise.all([curriculumPromise, siteConfigPromise, catalogPromise]);
   if (siteApiRes && siteApiRes.ok && siteApiRes.data?.success && siteApiRes.data?.config) {
     serverCfg = siteApiRes.data.config as Partial<SiteConfig>;
     if (!serverCfg.updatedAt && siteApiRes.data.updatedAt) {
       serverCfg.updatedAt = siteApiRes.data.updatedAt;
     }
   }
+  if (catalogApiRes && catalogApiRes.ok && catalogApiRes.data?.success && catalogApiRes.data?.lessonCatalog) {
+    const apiCat = catalogApiRes.data.lessonCatalog as Record<string, LessonCatalogItem>;
+    for (const [cid, item] of Object.entries(apiCat)) {
+      if (!item || typeof item !== 'object') continue;
+      const cleanId = sanitizeDocId(String(item.lessonId || cid));
+      const existingCat = baseWorkbookStore.lessonCatalog[cleanId];
+      if (!existingCat || parseIsoTimestamp(item.updatedAt) >= parseIsoTimestamp(existingCat.updatedAt)) {
+        baseWorkbookStore.lessonCatalog[cleanId] = { ...item, lessonId: cleanId };
+      }
+    }
+  }
 
   const dataset = getMergedDataset();
   reconcileDatasetWithLessons(dataset);
 
-  // Merge SiteConfig by picking the newest updatedAt across static JSON, Cloudflare D1, Firestore, and local save
+  // Merge SiteConfig strictly by newest updatedAt across static JSON, Cloudflare D1, Firestore, and local save
   let bestRemoteCfg: Partial<SiteConfig> | null = serverCfg || firestoreCfg || null;
   if (serverCfg && firestoreCfg) {
     bestRemoteCfg =
@@ -3984,22 +5316,24 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   const localTime = parseIsoTimestamp(initialOverlay.siteConfig?.updatedAt);
   const baseTime = parseIsoTimestamp(baseCfg?.updatedAt);
   const remoteTime = parseIsoTimestamp(bestRemoteCfg?.updatedAt);
+  const cachedTime = parseIsoTimestamp(cachedBrowserCfg?.updatedAt);
+  const newestNetworkTime = Math.max(baseTime, remoteTime);
 
   let effectiveCfg: Partial<SiteConfig>;
-  if (initialOverlay.siteConfig && (localPending ? localTime >= Math.max(baseTime, remoteTime) : localTime > Math.max(baseTime, remoteTime))) {
+  if (initialOverlay.siteConfig && (localPending ? localTime >= newestNetworkTime : localTime > newestNetworkTime)) {
     effectiveCfg = { ...baseCfg, ...(bestRemoteCfg || {}), ...initialOverlay.siteConfig };
-  } else if (bestRemoteCfg && (remoteTime > baseTime || !hasStaticSiteCfg)) {
+  } else if (bestRemoteCfg && (remoteTime >= baseTime || !hasStaticSiteCfg)) {
     effectiveCfg = { ...baseCfg, ...bestRemoteCfg };
   } else if (hasStaticSiteCfg) {
-    effectiveCfg = baseCfg;
+    effectiveCfg = { ...(bestRemoteCfg || {}), ...baseCfg };
+  } else if (cachedBrowserCfg && cachedTime >= Math.max(localTime, newestNetworkTime)) {
+    effectiveCfg = cachedBrowserCfg;
   } else {
     effectiveCfg = initialOverlay.siteConfig ? { ...baseCfg, ...initialOverlay.siteConfig } : baseCfg;
   }
 
   state.siteConfig = normalizeSiteConfig(effectiveCfg);
-  if (typeof window !== 'undefined') {
-    (window as any).__INITIAL_SITE_CONFIG_CACHE__ = state.siteConfig;
-  }
+  persistSiteConfigToCaches(state.siteConfig, !localPending || newestNetworkTime > localTime);
   if (state.siteConfig.workerApiBaseUrl && lb && typeof lb.setSiteWorkerBase === 'function') {
     lb.setSiteWorkerBase(state.siteConfig.workerApiBaseUrl);
   }
@@ -4009,6 +5343,38 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   //    or recover automatically from IndexedDB mirror if iPad WebKit evicted localStorage while tab was suspended
   await recoverAuthFromMirrorsIfNeeded().catch(() => false);
   syncMemoryFromDataset(dataset);
+  // Prune stale local lesson pricing overrides if synced lessonCatalog holds an entry whose updatedAt is >= local entry (or local has no timestamp)
+  if (typeof localStorage !== 'undefined' && Object.keys(state.lessonCatalog || {}).length > 0) {
+    try {
+      const lpRaw = localStorage.getItem('linguapath_local_lesson_pricing');
+      if (lpRaw) {
+        const lpMap = JSON.parse(lpRaw) as Record<string, { updatedAt?: string; _pendingServerSync?: boolean }>;
+        if (lpMap && typeof lpMap === 'object') {
+          let lpChanged = false;
+          for (const [lid, lval] of Object.entries(lpMap)) {
+            const catItem = state.lessonCatalog[sanitizeDocId(lid)] || state.lessonCatalog[lid];
+            if (!catItem) continue;
+            const localMs = parseIsoTimestamp(lval?.updatedAt);
+            const catMs = parseIsoTimestamp(catItem.updatedAt);
+            if (!lval?._pendingServerSync || catMs > localMs) {
+              delete lpMap[lid];
+              lpChanged = true;
+            }
+          }
+          if (lpChanged) {
+            if (Object.keys(lpMap).length === 0) {
+              localStorage.removeItem('linguapath_local_lesson_pricing');
+            } else {
+              safeLocalStorageSetItem('linguapath_local_lesson_pricing', JSON.stringify(lpMap));
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+  if (Object.keys(state.lessonCatalog || {}).length > 0 && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('linguapath-catalog-synced', { detail: { lessonCatalog: state.lessonCatalog } }));
+  }
 
   // 4. Opportunistic background Cloudflare sync/verification ONLY when a live token exists or pending overlay accounts exist
   if (canReachBackend) {
@@ -4309,7 +5675,9 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
         })();
       }
 
-      void ensureFirebaseAuthSession(cleanEmail, rawPassword, state.profile?.username, 'login').catch(() => {});
+      void ensureFirebaseAuthSession(cleanEmail, rawPassword, state.profile?.username, 'login')
+        .then(() => refreshStudentAccessAndRequests({ force: false }))
+        .catch(() => {});
       return state.user as AuthUserSummary;
     }
   }
@@ -4602,28 +5970,84 @@ async function adminUpdateUserDetails(
     practiceLessonIds?: string[];
     practiceCourses?: string[];
   }
-): Promise<void> {
+): Promise<{ _githubSynced?: boolean; githubSync?: any; _firestoreSynced?: boolean; _savedLocallyOnly?: boolean }> {
   if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
   const { hasBackend } = getBackendBridge();
-  if (!hasBackend || !getApiToken()) {
-    throw new Error('Administrator server session required. Please sign out and sign in again.');
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+
+  if (hasBackend && hasToken) {
+    try {
+      const res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(updates)
+      });
+      if (res.ok && res.data?.success) {
+        applySessionPayload(res.data);
+        syncBaseWorkbookFromServerPayload(res.data);
+        const overlay = readOverlayStore();
+        if (overlay.users[userId]) {
+          delete overlay.users[userId];
+          writeOverlayStore(overlay);
+        }
+        const matchedProf = (res.data.user ||
+          (res.data.allUsers || []).find((u: UserProfile) => u.uid === userId)) as UserProfile | null;
+        const fsMirrored = matchedProf
+          ? await mirrorAdminApprovalToFirestore(null, matchedProf, 'approved', '').catch(() => false)
+          : false;
+        emitState();
+        return {
+          _githubSynced: Boolean(res.data.githubSync?.ok),
+          githubSync: res.data.githubSync || null,
+          _firestoreSynced: fsMirrored,
+          _savedLocallyOnly: false
+        };
+      }
+      if (!res.isHtml && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 408 && res.status !== 429) {
+        throw new Error((res.data && res.data.error) || 'Failed to update user details in database & Excel.');
+      }
+    } catch (err: any) {
+      if (err?.message && !err?.isTimeout && !isAbortLikeError(err) && !/fetch|network|timeout|timed out|abort|html|unavailable/i.test(String(err.message))) {
+        throw err;
+      }
+    }
   }
 
-  const res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
-    method: 'PUT',
-    body: JSON.stringify(updates)
-  });
-  if (!res.ok || !res.data?.success) {
-    throw new Error((res.data && res.data.error) || 'Failed to update user details in database & Excel.');
+  // Fallback without VPN / offline: update local store + mirror to Firestore so changes persist & export cleanly
+  const dataset = getMergedDataset();
+  const existingEntry = dataset.users[userId];
+  if (!existingEntry?.profile) {
+    throw new Error('Could not find target user account locally.');
   }
-  applySessionPayload(res.data);
-  syncBaseWorkbookFromServerPayload(res.data);
-  const overlay = readOverlayStore();
-  if (overlay.users[userId]) {
-    delete overlay.users[userId];
-    writeOverlayStore(overlay);
+  const updatedProf: UserProfile = {
+    ...existingEntry.profile,
+    ...(updates.username !== undefined ? { username: String(updates.username).trim().slice(0, 60) } : {}),
+    ...(updates.email !== undefined ? { email: String(updates.email).trim().toLowerCase().slice(0, 160) } : {}),
+    ...(updates.phoneNumber !== undefined ? { phoneNumber: String(updates.phoneNumber).trim().slice(0, 32) } : {}),
+    ...(updates.dob !== undefined ? { dob: normalizeExcelDob(updates.dob) } : {}),
+    ...(updates.role !== undefined ? { role: updates.role } : {}),
+    ...(updates.membershipStatus !== undefined ? { membershipStatus: updates.membershipStatus } : {}),
+    ...(updates.membershipPlan !== undefined ? { membershipPlan: updates.membershipPlan } : {}),
+    ...(updates.membershipExpiresAt !== undefined ? { membershipExpiresAt: normalizeExcelDob(updates.membershipExpiresAt) } : {}),
+    ...(updates.subscribedLessonIds !== undefined ? { subscribedLessonIds: updates.subscribedLessonIds } : {}),
+    ...(updates.subscribedCourses !== undefined ? { subscribedCourses: updates.subscribedCourses } : {}),
+    ...(updates.practiceLessonIds !== undefined ? { practiceLessonIds: updates.practiceLessonIds } : {}),
+    ...(updates.practiceCourses !== undefined ? { practiceCourses: updates.practiceCourses } : {}),
+    updatedAt: new Date().toISOString()
+  };
+  const ov = readOverlayStore();
+  ov.users[userId] = {
+    profile: updatedProf,
+    passwordHash: existingEntry.passwordHash || ov.users[userId]?.passwordHash || '',
+    _adminEditedLocal: true
+  };
+  writeOverlayStore(ov);
+  if (baseWorkbookStore.users[userId]) {
+    baseWorkbookStore.users[userId].profile = { ...updatedProf };
   }
+  const fsMirrored = await mirrorAdminApprovalToFirestore(null, updatedProf, 'approved', '').catch(() => false);
+  syncMemoryFromDataset(getMergedDataset());
   emitState();
+  return { _githubSynced: false, _firestoreSynced: fsMirrored, _savedLocallyOnly: !fsMirrored };
 }
 
 async function updateProfileDetails(params: {
@@ -4703,6 +6127,7 @@ async function updateProfileDetails(params: {
   state.profile = updatedLocalProfile;
   if (state.user) state.user.displayName = updatedLocalProfile.username;
   saveSessionCache();
+  void syncUserProfileToFirestore(updatedLocalProfile);
   emitState();
   return { profile: updatedLocalProfile, _savedLocallyOnly: true };
 }
@@ -4716,7 +6141,7 @@ async function submitSubscriptionRequest(params: {
   contactChannel: 'email' | 'viber';
   contactHandle: string;
   note?: string;
-}): Promise<SubscriptionRequest & { _savedLocallyOnly?: boolean }> {
+}): Promise<SubscriptionRequest & { _savedLocallyOnly?: boolean; githubSynced?: boolean }> {
   if (!ensureActiveSessionFromBridge() || !state.user || !state.profile) {
     throw new Error('Please sign in first.');
   }
@@ -4744,7 +6169,7 @@ async function submitSubscriptionRequest(params: {
     planType === 'practice_lesson'
       ? resolvedLessonPricing
         ? resolvedLessonPricing.practicePrice
-        : getCoursePracticePrice(cleanCourse)
+        : getDefaultPracticePrice()
       : getCoursePracticePrice(cleanCourse);
   const defaultTitle =
     planType === 'course'
@@ -4764,7 +6189,7 @@ async function submitSubscriptionRequest(params: {
       : planType === 'practice_course' || planType === 'practice_lesson'
       ? `${Number(resolvedPracticeAmt).toLocaleString('en-US')} Kyat`
       : planType === 'per_lesson'
-      ? `${Number(resolvedLessonPricing?.price || 75000).toLocaleString('en-US')} Kyat`
+      ? `${Number(resolvedLessonPricing?.price || getDefaultLessonPrice()).toLocaleString('en-US')} Kyat`
       : planType === 'annual'
       ? '$149 / yr'
       : '$19 / mo';
@@ -4781,6 +6206,29 @@ async function submitSubscriptionRequest(params: {
 
   const requestId = `req_${generateRandomHex(6)}`;
   const nowIso = new Date().toISOString();
+  const studentUid = state.profile.uid || state.user.uid;
+  const baseDraft: SubscriptionRequest = {
+    requestId,
+    userId: studentUid,
+    studentUid,
+    username: state.profile.username || state.user.displayName || 'Learner',
+    userEmail: state.profile.email || state.user.email || '',
+    userPhone: state.profile.phoneNumber || '',
+    planType,
+    lessonId: cleanLessonId,
+    courseName: cleanCourse,
+    lessonTitle: cleanLessonTitle,
+    amountLabel: cleanAmountLabel,
+    contactChannel: cleanChannel,
+    contactHandle: cleanHandle,
+    note: cleanNote,
+    status: 'pending',
+    adminNote: '',
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+  const requestCode = encodeSubscriptionRequestCode(baseDraft);
+
   const { hasBackend } = getBackendBridge();
   const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken() : false);
 
@@ -4806,8 +6254,17 @@ async function submitSubscriptionRequest(params: {
       );
       if (res.ok && res.data?.success && res.data?.request) {
         applySessionPayload(res.data);
+        const enrichedReq: SubscriptionRequest & { _savedLocallyOnly?: boolean; githubSynced?: boolean } = {
+          ...(res.data.request as SubscriptionRequest),
+          deliveredVia: 'api',
+          requestCode,
+          githubSynced: Boolean(res.data?.githubSync?.ok),
+          _savedLocallyOnly: false
+        };
+        state.myRequests = state.myRequests.map((r) => (r.requestId === requestId ? enrichedReq : r));
+        saveSessionCache();
         emitState();
-        return res.data.request as SubscriptionRequest;
+        return enrichedReq;
       }
       if (!res.isHtml && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 408 && res.status !== 429) {
         throw new Error((res.data && res.data.error) || 'Could not submit subscription request.');
@@ -4819,25 +6276,15 @@ async function submitSubscriptionRequest(params: {
     }
   }
 
-  // Fallback without VPN / offline: save locally in overlay and sync automatically when cloud server is reachable
+  // Fallback without VPN / offline: save to Firestore Cloud Queue + local overlay + portable Request Code
+  const fsSynced = await syncSubscriptionRequestToFirestore(baseDraft, state.profile).catch(() => false);
+  const deliveredVia: 'firestore' | 'local' = fsSynced ? 'firestore' : 'local';
   const localReq: SubscriptionRequest & { _pendingServerSync?: boolean; _savedLocallyOnly?: boolean } = {
-    requestId,
-    userId: state.profile.uid || state.user.uid,
-    username: state.profile.username || state.user.displayName || 'Learner',
-    userEmail: state.profile.email || state.user.email || '',
-    userPhone: state.profile.phoneNumber || '',
-    planType,
-    lessonId: cleanLessonId,
-    courseName: cleanCourse,
-    lessonTitle: cleanLessonTitle,
-    amountLabel: cleanAmountLabel,
-    contactChannel: cleanChannel,
-    contactHandle: cleanHandle,
-    note: cleanNote,
-    status: 'pending',
-    adminNote: '',
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    ...baseDraft,
+    firestoreUid: fsSynced ? firebaseAuth.currentUser?.uid || '' : undefined,
+    deliveredVia,
+    requestCode,
+    _firestoreSynced: fsSynced,
     _pendingServerSync: true
   };
 
@@ -4851,7 +6298,7 @@ async function submitSubscriptionRequest(params: {
   }
   saveSessionCache();
   emitState();
-  return { ...localReq, _savedLocallyOnly: true };
+  return { ...localReq, _savedLocallyOnly: !fsSynced };
 }
 
 async function cancelPendingRequest(requestId: string): Promise<{ _savedLocallyOnly?: boolean }> {
@@ -4860,6 +6307,8 @@ async function cancelPendingRequest(requestId: string): Promise<{ _savedLocallyO
   const overlayBefore = readOverlayStore();
   const localTarget = overlayBefore.requests[cleanId];
   const wasUnsyncedLocalOnly = Boolean(localTarget && localTarget._pendingServerSync);
+
+  void cancelSubscriptionRequestInFirestore(cleanId).catch(() => {});
 
   if (wasUnsyncedLocalOnly) {
     delete overlayBefore.requests[cleanId];
@@ -4923,43 +6372,202 @@ async function cancelPendingRequest(requestId: string): Promise<{ _savedLocallyO
 async function approveSubscriptionRequest(
   reqDoc: SubscriptionRequest,
   adminNote = 'Verified via QR payment'
-): Promise<void> {
+): Promise<{ _githubSynced?: boolean; githubSync?: any; _firestoreSynced?: boolean; _savedLocallyOnly?: boolean }> {
   if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
   const { hasBackend } = getBackendBridge();
-  if (!hasBackend || !getApiToken()) {
-    throw new Error('Administrator server session required. Please sign out and sign in again.');
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+  const dataset = getMergedDataset();
+  const emailLower = String(reqDoc.userEmail || '').trim().toLowerCase();
+  const matchedEntry =
+    dataset.users[reqDoc.userId] ||
+    (reqDoc.studentUid ? dataset.users[reqDoc.studentUid] : undefined) ||
+    Object.values(dataset.users).find((u) => emailLower && u.profile.email.toLowerCase() === emailLower);
+
+  if (hasBackend && hasToken) {
+    try {
+      const res = await backendApiFetch(`/api/admin/requests/${encodeURIComponent(reqDoc.requestId)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({
+          adminNote,
+          request: reqDoc,
+          user: matchedEntry?.profile || null
+        })
+      });
+      if (res.ok && res.data?.success) {
+        const cleanOv = readOverlayStore();
+        delete cleanOv.requests[reqDoc.requestId];
+        if (matchedEntry?.profile?.uid && cleanOv.users[matchedEntry.profile.uid]) {
+          delete cleanOv.users[matchedEntry.profile.uid];
+        }
+        writeOverlayStore(cleanOv);
+        applySessionPayload(res.data);
+        syncBaseWorkbookFromServerPayload(res.data);
+        const approvedUser =
+          (res.data.allUsers || []).find(
+            (u: UserProfile) =>
+              u.uid === reqDoc.userId ||
+              u.uid === reqDoc.studentUid ||
+              (emailLower && String(u.email || '').toLowerCase() === emailLower)
+          ) || matchedEntry?.profile || null;
+        const fsMirrored = await mirrorAdminApprovalToFirestore(
+          reqDoc,
+          approvedUser,
+          'approved',
+          adminNote
+        ).catch(() => false);
+        emitState();
+        return {
+          _githubSynced: Boolean(res.data.githubSync?.ok),
+          githubSync: res.data.githubSync || null,
+          _firestoreSynced: fsMirrored,
+          _savedLocallyOnly: false
+        };
+      }
+      if (!res.isHtml && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 408 && res.status !== 429) {
+        throw new Error((res.data && res.data.error) || 'Failed to approve request.');
+      }
+    } catch (err: any) {
+      if (err?.message && !err?.isTimeout && !isAbortLikeError(err) && !/fetch|network|timeout|timed out|abort|html|unavailable/i.test(String(err.message))) {
+        throw err;
+      }
+    }
   }
-  const res = await backendApiFetch(`/api/admin/requests/${encodeURIComponent(reqDoc.requestId)}/approve`, {
-    method: 'POST',
-    body: JSON.stringify({ adminNote })
-  });
-  if (!res.ok || !res.data?.success) {
-    throw new Error((res.data && res.data.error) || 'Failed to approve request.');
+
+  // Fallback without VPN / offline: update local Excel dataset + mirror to Firestore so Admin can export users.xlsx or push when reachable
+  const nowIso = new Date().toISOString();
+  const targetUid = matchedEntry?.profile?.uid || reqDoc.studentUid || reqDoc.userId;
+  const baseProfile: UserProfile = matchedEntry?.profile || {
+    uid: targetUid,
+    studentUid: reqDoc.studentUid || targetUid,
+    firestoreUid: reqDoc.firestoreUid || undefined,
+    username: reqDoc.username || emailLower.split('@')[0] || 'Learner',
+    email: emailLower,
+    phoneNumber: reqDoc.userPhone || '',
+    dob: '',
+    role: 'student',
+    membershipStatus: 'free',
+    membershipPlan: 'none',
+    membershipExpiresAt: '',
+    subscribedLessonIds: [],
+    subscribedCourses: [],
+    practiceLessonIds: [],
+    practiceCourses: [],
+    coursePasses: [],
+    linkedProviders: ['password'],
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+  const updatedProfile = applyRequestEntitlementToProfile(baseProfile, reqDoc);
+  const updatedReq: SubscriptionRequest = {
+    ...reqDoc,
+    userId: targetUid,
+    studentUid: reqDoc.studentUid || targetUid,
+    status: 'approved',
+    adminNote,
+    _pendingServerSync: true,
+    updatedAt: nowIso
+  };
+  const overlay = readOverlayStore();
+  overlay.users[targetUid] = {
+    profile: updatedProfile,
+    passwordHash: matchedEntry?.passwordHash || overlay.users[targetUid]?.passwordHash || '',
+    _adminEditedLocal: true
+  };
+  overlay.requests[reqDoc.requestId] = updatedReq;
+  writeOverlayStore(overlay);
+  if (baseWorkbookStore.users[targetUid]) {
+    baseWorkbookStore.users[targetUid].profile = { ...updatedProfile };
   }
-  applySessionPayload(res.data);
-  syncBaseWorkbookFromServerPayload(res.data);
+  if (baseWorkbookStore.requests[reqDoc.requestId]) {
+    baseWorkbookStore.requests[reqDoc.requestId] = { ...updatedReq };
+  }
+  const fsMirrored = await mirrorAdminApprovalToFirestore(
+    reqDoc,
+    updatedProfile,
+    'approved',
+    adminNote
+  ).catch(() => false);
+  syncMemoryFromDataset(getMergedDataset());
   emitState();
+  return {
+    _githubSynced: false,
+    _firestoreSynced: fsMirrored,
+    _savedLocallyOnly: !fsMirrored
+  };
 }
 
 async function rejectSubscriptionRequest(
   requestId: string,
   adminNote = 'Payment could not be verified'
-): Promise<void> {
+): Promise<{ _githubSynced?: boolean; githubSync?: any; _firestoreSynced?: boolean; _savedLocallyOnly?: boolean }> {
   if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
   const { hasBackend } = getBackendBridge();
-  if (!hasBackend || !getApiToken()) {
-    throw new Error('Administrator server session required. Please sign out and sign in again.');
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+  const dataset = getMergedDataset();
+  const existingReq = dataset.requests[requestId] || (state.allRequests || []).find((r) => r.requestId === requestId) || null;
+
+  if (hasBackend && hasToken) {
+    try {
+      const res = await backendApiFetch(`/api/admin/requests/${encodeURIComponent(requestId)}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ adminNote, request: existingReq })
+      });
+      if (res.ok && res.data?.success) {
+        const cleanOv = readOverlayStore();
+        delete cleanOv.requests[requestId];
+        writeOverlayStore(cleanOv);
+        applySessionPayload(res.data);
+        syncBaseWorkbookFromServerPayload(res.data);
+        const fsMirrored = existingReq
+          ? await mirrorAdminApprovalToFirestore(existingReq, null, 'rejected', adminNote).catch(() => false)
+          : false;
+        emitState();
+        return {
+          _githubSynced: Boolean(res.data.githubSync?.ok),
+          githubSync: res.data.githubSync || null,
+          _firestoreSynced: fsMirrored,
+          _savedLocallyOnly: false
+        };
+      }
+      if (!res.isHtml && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 408 && res.status !== 429) {
+        throw new Error((res.data && res.data.error) || 'Failed to reject request.');
+      }
+    } catch (err: any) {
+      if (err?.message && !err?.isTimeout && !isAbortLikeError(err) && !/fetch|network|timeout|timed out|abort|html|unavailable/i.test(String(err.message))) {
+        throw err;
+      }
+    }
   }
-  const res = await backendApiFetch(`/api/admin/requests/${encodeURIComponent(requestId)}/reject`, {
-    method: 'POST',
-    body: JSON.stringify({ adminNote })
-  });
-  if (!res.ok || !res.data?.success) {
-    throw new Error((res.data && res.data.error) || 'Failed to reject request.');
+
+  if (!existingReq) {
+    throw new Error('Could not find request to reject locally.');
   }
-  applySessionPayload(res.data);
-  syncBaseWorkbookFromServerPayload(res.data);
+  const updatedReq: SubscriptionRequest = {
+    ...existingReq,
+    status: 'rejected',
+    adminNote,
+    _pendingServerSync: true,
+    updatedAt: new Date().toISOString()
+  };
+  const overlay = readOverlayStore();
+  overlay.requests[requestId] = updatedReq;
+  writeOverlayStore(overlay);
+  if (baseWorkbookStore.requests[requestId]) {
+    baseWorkbookStore.requests[requestId] = { ...updatedReq };
+  }
+  const fsMirrored = await mirrorAdminApprovalToFirestore(
+    existingReq,
+    null,
+    'rejected',
+    adminNote
+  ).catch(() => false);
+  syncMemoryFromDataset(getMergedDataset());
   emitState();
+  return {
+    _githubSynced: false,
+    _firestoreSynced: fsMirrored,
+    _savedLocallyOnly: !fsMirrored
+  };
 }
 
 async function updateUserMembershipAdmin(
@@ -4973,29 +6581,83 @@ async function updateUserMembershipAdmin(
     practiceLessonIds?: string[];
     practiceCourses?: string[];
   }
-): Promise<void> {
+): Promise<{ _githubSynced?: boolean; githubSync?: any; _firestoreSynced?: boolean; _savedLocallyOnly?: boolean }> {
   if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
   const { hasBackend } = getBackendBridge();
-  if (!hasBackend || !getApiToken()) {
-    throw new Error('Administrator server session required. Please sign out and sign in again.');
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+
+  if (hasBackend && hasToken) {
+    try {
+      const res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(userId)}/membership`, {
+        method: 'PUT',
+        body: JSON.stringify(updates)
+      });
+      if (res.ok && res.data?.success) {
+        applySessionPayload(res.data);
+        syncBaseWorkbookFromServerPayload(res.data);
+        const overlay = readOverlayStore();
+        if (overlay.users[userId]) {
+          delete overlay.users[userId];
+          writeOverlayStore(overlay);
+        }
+        const matchedProf = (res.data.user ||
+          (res.data.allUsers || []).find((u: UserProfile) => u.uid === userId)) as UserProfile | null;
+        const fsMirrored = matchedProf
+          ? await mirrorAdminApprovalToFirestore(null, matchedProf, 'approved', '').catch(() => false)
+          : false;
+        emitState();
+        return {
+          _githubSynced: Boolean(res.data.githubSync?.ok),
+          githubSync: res.data.githubSync || null,
+          _firestoreSynced: fsMirrored,
+          _savedLocallyOnly: false
+        };
+      }
+      if (!res.isHtml && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 408 && res.status !== 429) {
+        throw new Error((res.data && res.data.error) || 'Failed to update user membership in database & Excel.');
+      }
+    } catch (err: any) {
+      if (err?.message && !err?.isTimeout && !isAbortLikeError(err) && !/fetch|network|timeout|timed out|abort|html|unavailable/i.test(String(err.message))) {
+        throw err;
+      }
+    }
   }
 
-  const res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(userId)}/membership`, {
-    method: 'PUT',
-    body: JSON.stringify(updates)
-  });
-  if (!res.ok || !res.data?.success) {
-    throw new Error((res.data && res.data.error) || 'Failed to update user membership in database & Excel.');
+  // Fallback without VPN / offline
+  const dataset = getMergedDataset();
+  const existingEntry = dataset.users[userId];
+  if (!existingEntry?.profile) {
+    throw new Error('Could not find user account locally.');
   }
-
-  applySessionPayload(res.data);
-  syncBaseWorkbookFromServerPayload(res.data);
+  const updatedProf: UserProfile = {
+    ...existingEntry.profile,
+    membershipStatus: updates.membershipStatus,
+    membershipPlan: updates.membershipPlan,
+    membershipExpiresAt: normalizeExcelDob(updates.membershipExpiresAt),
+    ...(updates.subscribedLessonIds !== undefined ? { subscribedLessonIds: updates.subscribedLessonIds } : {}),
+    ...(updates.subscribedCourses !== undefined ? { subscribedCourses: updates.subscribedCourses } : {}),
+    ...(updates.practiceLessonIds !== undefined ? { practiceLessonIds: updates.practiceLessonIds } : {}),
+    ...(updates.practiceCourses !== undefined ? { practiceCourses: updates.practiceCourses } : {}),
+    updatedAt: new Date().toISOString()
+  };
   const overlay = readOverlayStore();
-  if (overlay.users[userId]) {
-    delete overlay.users[userId];
-    writeOverlayStore(overlay);
+  overlay.users[userId] = {
+    profile: updatedProf,
+    passwordHash: existingEntry.passwordHash || overlay.users[userId]?.passwordHash || '',
+    _adminEditedLocal: true
+  };
+  writeOverlayStore(overlay);
+  if (baseWorkbookStore.users[userId]) {
+    baseWorkbookStore.users[userId].profile = { ...updatedProf };
   }
+  const fsMirrored = await mirrorAdminApprovalToFirestore(null, updatedProf, 'approved', '').catch(() => false);
+  syncMemoryFromDataset(getMergedDataset());
   emitState();
+  return {
+    _githubSynced: false,
+    _firestoreSynced: fsMirrored,
+    _savedLocallyOnly: !fsMirrored
+  };
 }
 
 async function adminResetUserPassword(
@@ -5027,10 +6689,24 @@ async function adminResetUserPassword(
 async function syncCatalogToBackend(
   payload: { items?: LessonCatalogItem[]; removeIds?: string[] }
 ): Promise<void> {
-  const { hasBackend } = getBackendBridge();
-  if (!hasBackend || !getApiToken()) {
-    throw new Error('Administrator server session required to sync lesson catalog.');
+  if (Array.isArray(payload.items) && payload.items.length > 0) {
+    const ov = readOverlayStore();
+    for (const it of payload.items) {
+      if (it?.lessonId) {
+        baseWorkbookStore.lessonCatalog[it.lessonId] = { ...it };
+        ov.lessonCatalog[it.lessonId] = { ...it };
+        state.lessonCatalog[it.lessonId] = { ...it };
+      }
+    }
+    writeOverlayStore(ov);
+    void syncCatalogToFirestore(payload.items);
   }
+  const { hasBackend } = getBackendBridge();
+  if (!hasBackend) return;
+  if (!getApiToken()) {
+    await ensureServerToken().catch(() => false);
+  }
+  if (!getApiToken()) return;
   const res = await backendApiFetch('/api/admin/catalog', {
     method: 'PUT',
     body: JSON.stringify(payload)
@@ -5041,9 +6717,6 @@ async function syncCatalogToBackend(
   if (res.data.lessonCatalog) {
     state.lessonCatalog = res.data.lessonCatalog as Record<string, LessonCatalogItem>;
     syncBaseWorkbookFromServerPayload({ lessonCatalog: res.data.lessonCatalog });
-  }
-  if (Array.isArray(payload.items) && payload.items.length > 0) {
-    void syncCatalogToFirestore(payload.items);
   }
 }
 
@@ -5072,7 +6745,7 @@ async function saveLessonCatalogItems(
       audience: item.audience === 'Kids' ? 'Kids' : 'Adult',
       accessType: item.accessType === 'paid' ? 'paid' : 'free',
       price: Math.max(0, Number(item.price) || 0),
-      practicePrice: Number.isFinite(rawPrac) && rawPrac > 0 ? Math.round(rawPrac) : 0,
+      practicePrice: Number.isFinite(rawPrac) && rawPrac >= 0 ? Math.round(rawPrac) : 0,
       ...(typeof item.hasExercises === 'boolean' ? { hasExercises: item.hasExercises } : {}),
       updatedBy: state.user.email,
       updatedAt: nowIso
@@ -5129,8 +6802,13 @@ async function saveSiteConfig(
   await waitUntilReady().catch(() => {});
 
   const nowIso = new Date().toISOString();
+  const latestCached = readBootCachedSiteConfigRaw();
+  const baseForSave =
+    latestCached && parseIsoTimestamp(latestCached.updatedAt) > parseIsoTimestamp(state.siteConfig.updatedAt)
+      ? { ...state.siteConfig, ...latestCached }
+      : state.siteConfig;
   const merged = normalizeSiteConfig({
-    ...state.siteConfig,
+    ...baseForSave,
     ...partial,
     updatedBy: state.user.email,
     updatedAt: nowIso
@@ -5141,13 +6819,8 @@ async function saveSiteConfig(
   overlay.siteConfig = { ...merged, _pendingServerSync: true } as SiteConfig;
   writeOverlayStore(overlay);
   state.siteConfig = merged;
-  if (typeof window !== 'undefined') {
-    (window as any).__INITIAL_SITE_CONFIG_CACHE__ = state.siteConfig;
-  }
+  persistSiteConfigToCaches(state.siteConfig, false);
   const { lb, hasBackend: hasRemoteBackend, isStaticHost } = getBackendBridge();
-  if (lb && typeof lb.saveSiteConfigCache === 'function') {
-    lb.saveSiteConfigCache(merged);
-  }
   emitSiteConfigChange(true);
   emitState();
 
@@ -5225,12 +6898,7 @@ async function saveSiteConfig(
       freshOverlay.siteConfig = { ...remoteSavedConfig };
       writeOverlayStore(freshOverlay);
       state.siteConfig = remoteSavedConfig;
-      if (typeof window !== 'undefined') {
-        (window as any).__INITIAL_SITE_CONFIG_CACHE__ = state.siteConfig;
-      }
-      if (lb && typeof lb.saveSiteConfigCache === 'function') {
-        lb.saveSiteConfigCache(state.siteConfig);
-      }
+      persistSiteConfigToCaches(state.siteConfig, false);
       emitSiteConfigChange(true);
       emitState();
       return Object.assign({}, state.siteConfig, {
@@ -5244,6 +6912,7 @@ async function saveSiteConfig(
       const freshOverlay = readOverlayStore();
       freshOverlay.siteConfig = { ...merged };
       writeOverlayStore(freshOverlay);
+      persistSiteConfigToCaches(state.siteConfig, false);
       return state.siteConfig;
     }
   }
@@ -5266,82 +6935,85 @@ function exportSiteConfigJson(): void {
   }, 150);
 }
 
-function getCoursePrice(courseName: string): number {
-  const cfg = getSiteConfig();
-  const target = String(courseName || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-  for (const [c, p] of Object.entries(cfg.coursePrices || {})) {
-    const cSlug = String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-    if (cSlug === target) {
-      const n = Number(p);
-      if (p !== undefined && p !== null && Number.isFinite(n)) return Math.max(0, n);
-    }
+function resolveLatestConfigForPricingRead(): SiteConfig {
+  if (state.ready) return getSiteConfig();
+  const cachedNewest = readBootCachedSiteConfigRaw();
+  if (cachedNewest && parseIsoTimestamp(cachedNewest.updatedAt) >= parseIsoTimestamp(state.siteConfig.updatedAt)) {
+    return normalizeSiteConfig({ ...state.siteConfig, ...cachedNewest });
   }
-  // Secondary check: look directly in head cache or localStorage in case state.siteConfig was not yet hydrated
-  try {
-    const winCache = typeof window !== 'undefined' ? (window as any).__INITIAL_SITE_CONFIG_CACHE__ : null;
-    if (winCache?.coursePrices && typeof winCache.coursePrices === 'object') {
-      for (const [c, p] of Object.entries(winCache.coursePrices)) {
-        const cSlug = String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-        if (cSlug === target) {
-          const n = Number(p);
-          if (p !== undefined && p !== null && Number.isFinite(n)) return Math.max(0, n);
+  return getSiteConfig();
+}
+
+function getCoursePrice(courseName: string): number {
+  const cfg = resolveLatestConfigForPricingRead();
+  const target = String(courseName || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const readNumFromMap = (map: unknown): number | null => {
+    if (!map || typeof map !== 'object') return null;
+    for (const [c, p] of Object.entries(map as Record<string, unknown>)) {
+      const cSlug = String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+      if (cSlug === target) {
+        const cleaned = typeof p === 'string' ? Number(String(p).replace(/,/g, '').trim()) : Number(p);
+        if (p !== undefined && p !== null && Number.isFinite(cleaned) && cleaned >= 0) {
+          return Math.round(cleaned);
         }
       }
     }
-    if (typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem(SITE_CONFIG_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed?.coursePrices && typeof parsed.coursePrices === 'object') {
-          for (const [c, p] of Object.entries(parsed.coursePrices)) {
-            const cSlug = String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-            if (cSlug === target) {
-              const n = Number(p);
-              if (p !== undefined && p !== null && Number.isFinite(n)) return Math.max(0, n);
-            }
-          }
-        }
-      }
-    }
-  } catch (_) {}
+    return null;
+  };
+  const fromEffective = readNumFromMap(cfg.coursePrices);
+  if (fromEffective !== null) return fromEffective;
+  for (const cand of readAllCachedSiteConfigs()) {
+    const found = readNumFromMap(cand?.coursePrices);
+    if (found !== null) return found;
+  }
   return target.includes('hsk2') ? 280000 : 100;
 }
 
+function getDefaultLessonPrice(): number {
+  const cfg = resolveLatestConfigForPricingRead();
+  if (typeof cfg.lessonPrice === 'number' && Number.isFinite(cfg.lessonPrice) && cfg.lessonPrice >= 0) {
+    return Math.round(cfg.lessonPrice);
+  }
+  for (const cand of readAllCachedSiteConfigs()) {
+    const n = Number(cand?.lessonPrice);
+    if (cand?.lessonPrice !== undefined && Number.isFinite(n) && n >= 0) return Math.round(n);
+  }
+  return 75000;
+}
+
 function getDefaultPracticePrice(): number {
-  const cfg = getSiteConfig();
-  return typeof cfg.practicePrice === 'number' && cfg.practicePrice > 0 ? Math.round(cfg.practicePrice) : 55000;
+  const cfg = resolveLatestConfigForPricingRead();
+  if (typeof cfg.practicePrice === 'number' && Number.isFinite(cfg.practicePrice) && cfg.practicePrice >= 0) {
+    return Math.round(cfg.practicePrice);
+  }
+  for (const cand of readAllCachedSiteConfigs()) {
+    const n = Number(cand?.practicePrice);
+    if (cand?.practicePrice !== undefined && Number.isFinite(n) && n >= 0) return Math.round(n);
+  }
+  return 55000;
 }
 
 function getCoursePracticePrice(courseName: string): number {
-  const cfg = getSiteConfig();
+  const cfg = resolveLatestConfigForPricingRead();
   const target = String(courseName || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-  const readPositiveFromMap = (map: unknown): number | null => {
+  const readNumFromMap = (map: unknown): number | null => {
     if (!map || typeof map !== 'object') return null;
     for (const [c, p] of Object.entries(map as Record<string, unknown>)) {
       const cSlug = String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
       if (cSlug === target) {
         const n = typeof p === 'string' ? Number(String(p).replace(/,/g, '').trim()) : Number(p);
-        if (Number.isFinite(n) && n > 0) return Math.round(n);
+        if (p !== undefined && p !== null && Number.isFinite(n) && n >= 0) return Math.round(n);
       }
     }
     return null;
   };
-  const fromState = readPositiveFromMap(cfg.coursePracticePrices);
-  if (fromState !== null) return fromState;
-  try {
-    const winCache = typeof window !== 'undefined' ? (window as any).__INITIAL_SITE_CONFIG_CACHE__ : null;
-    const fromCache = readPositiveFromMap(winCache?.coursePracticePrices);
-    if (fromCache !== null) return fromCache;
-    if (typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem(SITE_CONFIG_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        const fromStorage = readPositiveFromMap(parsed?.coursePracticePrices);
-        if (fromStorage !== null) return fromStorage;
-      }
-    }
-  } catch (_) {}
-  return getDefaultPracticePrice();
+  const fromEffective = readNumFromMap(cfg.coursePracticePrices);
+  if (fromEffective !== null) return fromEffective;
+  for (const cand of readAllCachedSiteConfigs()) {
+    const found = readNumFromMap(cand?.coursePracticePrices);
+    if (found !== null) return found;
+  }
+  return target.includes('hsk2') ? 200000 : getDefaultPracticePrice();
 }
 
 function getPracticePrice(lessonOrCourse?: string | { id?: string; lessonId?: string; course?: string; category?: string; practicePrice?: unknown }): number {
@@ -5766,7 +7438,7 @@ async function importUsersWorkbook(arrayBuffer: ArrayBuffer): Promise<{
 }
 
 async function reloadUsersWorkbookFromRepo(): Promise<ExcelSyncSummary> {
-  await loadBaseWorkbookFromExcel(true);
+  await loadBaseWorkbookFromExcel(true, true);
   const merged = getMergedDataset();
   reconcileDatasetWithLessons(merged);
   syncMemoryFromDataset(merged);
@@ -5789,18 +7461,20 @@ function getLessonPricing(lesson: {
   practicePrice?: unknown;
   hasExercises?: unknown;
   exerciseCount?: unknown;
+  updatedAt?: string;
+  updated_at?: string;
 }): { accessType: 'free' | 'paid'; price: number; practicePrice: number; hasExercises: boolean } {
   const id = sanitizeDocId(lesson?.id || lesson?.lessonId || '');
-  const catalogEntry = state.lessonCatalog[id];
-  const courseName = getLessonCourseName({
-    course: lesson?.course || catalogEntry?.course || '',
-    category: lesson?.category || ''
-  });
-  const coursePracticeDefault = getCoursePracticePrice(courseName);
+  const catalogEntry = state.lessonCatalog[id] || baseWorkbookStore.lessonCatalog[id];
+  const defaultLessonFull = getDefaultLessonPrice();
+  const defaultLessonPrac = getDefaultPracticePrice();
+  const LEGACY_ZERO_CUTOFF_MS = Date.parse('2026-11-30T00:00:00.000Z');
 
-  const parsePositive = (val: unknown): number => {
+  const parseNonNegativeOrNull = (val: unknown): number | null => {
+    if (val === undefined || val === null) return null;
+    if (typeof val === 'string' && val.trim() === '') return 0;
     const cleaned = typeof val === 'string' ? Number(val.replace(/,/g, '').trim()) : Number(val);
-    return Number.isFinite(cleaned) && cleaned > 0 ? Math.round(cleaned) : 0;
+    return Number.isFinite(cleaned) && cleaned >= 0 ? Math.round(cleaned) : null;
   };
 
   const hasEx = lessonHasExercises({
@@ -5810,34 +7484,64 @@ function getLessonPricing(lesson: {
     exerciseCount: typeof lesson?.exerciseCount === 'number' ? lesson.exerciseCount : undefined
   });
 
-  const catPrac = parsePositive(catalogEntry?.practicePrice);
-  const lessonPrac = parsePositive(lesson?.practicePrice);
-  const resolvedPracticePrice = catPrac || lessonPrac || coursePracticeDefault;
+  const lessonPracVal = parseNonNegativeOrNull(lesson?.practicePrice);
+  const catPracVal = parseNonNegativeOrNull(catalogEntry?.practicePrice);
+
+  let resolvedPracticePrice = 0;
+  if (catPracVal !== null) {
+    const catMs = parseIsoTimestamp(catalogEntry?.updatedAt);
+    if (catPracVal === 0 && catMs > 0 && catMs < LEGACY_ZERO_CUTOFF_MS) {
+      resolvedPracticePrice = lessonPracVal !== null && lessonPracVal > 0 ? lessonPracVal : defaultLessonPrac;
+    } else {
+      resolvedPracticePrice = catPracVal;
+    }
+  } else if (lessonPracVal !== null) {
+    const lesMs = parseIsoTimestamp(lesson?.updatedAt || lesson?.updated_at);
+    if (lessonPracVal === 0 && lesMs > 0 && lesMs < LEGACY_ZERO_CUTOFF_MS) {
+      resolvedPracticePrice = defaultLessonPrac;
+    } else {
+      resolvedPracticePrice = lessonPracVal;
+    }
+  } else {
+    resolvedPracticePrice = 0;
+  }
 
   if (catalogEntry) {
+    const isPaid = catalogEntry.accessType === 'paid';
+    const catPriceNum = parseNonNegativeOrNull(catalogEntry.price);
     return {
-      accessType: catalogEntry.accessType === 'paid' ? 'paid' : 'free',
-      price: Number(catalogEntry.price) || (catalogEntry.accessType === 'paid' ? 75000 : 0),
-      practicePrice: resolvedPracticePrice,
+      accessType: isPaid ? 'paid' : 'free',
+      price: isPaid ? (catPriceNum !== null && catPriceNum > 0 ? catPriceNum : defaultLessonFull) : 0,
+      practicePrice: isPaid ? resolvedPracticePrice : 0,
       hasExercises: hasEx
     };
   }
 
   const rawAccess = String(lesson?.accessType || lesson?.access || '').trim().toLowerCase();
   if (rawAccess === 'free' || lesson?.isFree === true || String(lesson?.isFree).toLowerCase() === 'true') {
-    return { accessType: 'free', price: 0, practicePrice: resolvedPracticePrice, hasExercises: hasEx };
+    return { accessType: 'free', price: 0, practicePrice: 0, hasExercises: hasEx };
   }
   if (rawAccess === 'paid' || rawAccess === 'premium' || lesson?.isFree === false || String(lesson?.isFree).toLowerCase() === 'false') {
-    const p = parsePositive(lesson?.price);
-    return { accessType: 'paid', price: p > 0 ? p : 75000, practicePrice: resolvedPracticePrice, hasExercises: hasEx };
+    const p = parseNonNegativeOrNull(lesson?.price);
+    return {
+      accessType: 'paid',
+      price: p !== null && p > 0 ? p : defaultLessonFull,
+      practicePrice: resolvedPracticePrice,
+      hasExercises: hasEx
+    };
   }
 
   const cat = String(lesson?.categoryKey || '').toLowerCase();
   if (cat === 'basics' || cat === 'pinyin' || id.includes('basics') || id.includes('pinyin')) {
-    return { accessType: 'free', price: 0, practicePrice: resolvedPracticePrice, hasExercises: hasEx };
+    return { accessType: 'free', price: 0, practicePrice: 0, hasExercises: hasEx };
   }
-  const parsedPrice = parsePositive(lesson?.price);
-  return { accessType: 'paid', price: parsedPrice > 0 ? parsedPrice : 75000, practicePrice: resolvedPracticePrice, hasExercises: hasEx };
+  const parsedPrice = parseNonNegativeOrNull(lesson?.price);
+  return {
+    accessType: 'paid',
+    price: parsedPrice !== null && parsedPrice > 0 ? parsedPrice : defaultLessonFull,
+    practicePrice: resolvedPracticePrice,
+    hasExercises: hasEx
+  };
 }
 
 function hasActiveMembership(): boolean {
@@ -6167,6 +7871,12 @@ const LinguaAuth = {
   updateProfileDetails,
   submitSubscriptionRequest,
   cancelPendingRequest,
+  encodeSubscriptionRequestCode,
+  decodeSubscriptionRequestCode,
+  importSubscriptionRequestFromCode,
+  pullFirestoreRequestsAndUsersForAdmin,
+  isFirestoreAdminReady,
+  refreshStudentAccessAndRequests,
   approveSubscriptionRequest,
   rejectSubscriptionRequest,
   updateUserMembershipAdmin,
@@ -6190,6 +7900,8 @@ const LinguaAuth = {
   getCoursePrice,
   getCoursePracticePrice,
   getPracticePrice,
+  getDefaultLessonPrice,
+  getDefaultPracticePrice,
   lessonHasExercises,
   courseHasExercises,
   getLessonExerciseCount,
@@ -6238,6 +7950,10 @@ if (typeof window !== 'undefined') {
         if (getBackendBridge().hasBackend && getApiToken()) {
           void syncPendingLocalActionsToBackend().catch(() => {});
         }
+        void refreshStudentAccessAndRequests({ force: false }).catch(() => {});
+        if (getComputedAdmin()) {
+          void pullFirestoreRequestsAndUsersForAdmin({ force: false }).catch(() => {});
+        }
       }
     })();
   };
@@ -6263,6 +7979,7 @@ if (typeof window !== 'undefined') {
         if (hasToken) {
           await syncPendingLocalActionsToBackend().catch(() => {});
         }
+        await refreshStudentAccessAndRequests({ force: true }).catch(() => {});
       })();
     }
   });

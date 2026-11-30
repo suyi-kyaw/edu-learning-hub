@@ -301,13 +301,32 @@ function normalizePerLessonOrders<T extends Record<string, any>>(rows: T[], less
   return rows;
 }
 
+function isTextOnlyExerciseType(typeVal: string): boolean {
+  const t = String(typeVal || '').trim().toLowerCase();
+  return (
+    t === 'listening' ||
+    t === 'multiple-choice' ||
+    t === 'shared-text-match' ||
+    t === 'fill-blank' ||
+    t === 'pinyin-write' ||
+    t === 'write-hanzi'
+  );
+}
+
+function isSharedBankExerciseType(typeVal: string): boolean {
+  const t = String(typeVal || '').trim().toLowerCase();
+  return t === 'shared-image-match' || t === 'shared-text-match' || t === 'listening-shared-image';
+}
+
 function normalizeExerciseRow(r: any, idx = 0) {
   if (!r || typeof r !== 'object') return r;
   const lessonId = firstNonEmptyStr(r.lessonId, r.lesson_id, r.LessonId, r['Lesson ID']);
   const order = Number(r.order || r.sort_order || r.order_num || r.Order) || idx + 1;
   const type = (firstNonEmptyStr(r.type, r.Type) || 'multiple-choice').toLowerCase();
-  const groupId = firstNonEmptyStr(r.groupId, r.group_id, r.GroupId);
-  const groupTitle = firstNonEmptyStr(r.groupTitle, r.group_title, r.GroupTitle);
+  const isTextOnly = isTextOnlyExerciseType(type);
+  const isSharedBank = isSharedBankExerciseType(type);
+  const groupId = isSharedBank ? firstNonEmptyStr(r.groupId, r.group_id, r.GroupId) : '';
+  const groupTitle = isSharedBank ? firstNonEmptyStr(r.groupTitle, r.group_title, r.GroupTitle) : '';
   const pinyin = firstNonEmptyStr(r.pinyin, r.Pinyin, r.pinyinHint, r.pinyin_hint);
   const question = firstNonEmptyStr(r.question, r.Question);
   const videoUrl = firstNonEmptyStr(r.videoUrl, r.video_url, r.VideoUrl, r.video);
@@ -327,11 +346,11 @@ function normalizeExerciseRow(r: any, idx = 0) {
   const optionC = firstNonEmptyStr(r.optionC, r.OptionC, r['Option C'], r.option_c);
   const optionD = firstNonEmptyStr(r.optionD, r.OptionD, r['Option D'], r.option_d);
   const optionE = firstNonEmptyStr(r.optionE, r.OptionE, r['Option E'], r.option_e);
-  const optionAImage = firstNonEmptyStr(r.optionAImage, r.OptionAImage, r['Option A Image'], r.option_a_image);
-  const optionBImage = firstNonEmptyStr(r.optionBImage, r.OptionBImage, r['Option B Image'], r.option_b_image);
-  const optionCImage = firstNonEmptyStr(r.optionCImage, r.OptionCImage, r['Option C Image'], r.option_c_image);
-  const optionDImage = firstNonEmptyStr(r.optionDImage, r.OptionDImage, r['Option D Image'], r.option_d_image);
-  const optionEImage = firstNonEmptyStr(r.optionEImage, r.OptionEImage, r['Option E Image'], r.option_e_image);
+  const optionAImage = isTextOnly ? '' : firstNonEmptyStr(r.optionAImage, r.OptionAImage, r['Option A Image'], r.option_a_image);
+  const optionBImage = isTextOnly ? '' : firstNonEmptyStr(r.optionBImage, r.OptionBImage, r['Option B Image'], r.option_b_image);
+  const optionCImage = isTextOnly ? '' : firstNonEmptyStr(r.optionCImage, r.OptionCImage, r['Option C Image'], r.option_c_image);
+  const optionDImage = isTextOnly ? '' : firstNonEmptyStr(r.optionDImage, r.OptionDImage, r['Option D Image'], r.option_d_image);
+  const optionEImage = isTextOnly ? '' : firstNonEmptyStr(r.optionEImage, r.OptionEImage, r['Option E Image'], r.option_e_image);
   const answer = firstNonEmptyStr(r.answer, r.Answer, r.correct, r.correctAnswer);
   const explanation = firstNonEmptyStr(r.explanation, r.Explanation);
   return {
@@ -3067,6 +3086,7 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
             access_type: accessType,
             price,
             practicePrice,
+            practice_price: practicePrice,
             updated_at: nowIso
           },
           'id'
@@ -4191,12 +4211,43 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
     if (domain === 'lessons') {
       await syncLessonsSheetsToD1(env.DB, sheets);
       await setD1Meta(env.DB, 'migration_lessons_initialized_v1', 'applied');
-      const wbSync = await rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch((e: any) => ({
-        fileName: 'lessons.xlsx',
-        rowCount: 0,
-        updatedAt: new Date().toISOString(),
-        githubSync: { ok: false, error: e?.message || 'Excel sync failed' }
-      }));
+      const nowIsoSync = new Date().toISOString();
+      if (Array.isArray(sheets.Lessons) && sheets.Lessons.length > 0) {
+        const exList = Array.isArray(sheets.Exercises) ? sheets.Exercises : [];
+        for (const l of sheets.Lessons) {
+          if (!l || typeof l !== 'object') continue;
+          const lid = String(l.id || l.lessonId || '').trim();
+          if (!lid) continue;
+          const hasEx = exList.some((ex: any) => String(ex?.lessonId || ex?.lesson_id || '').trim().toLowerCase() === lid.toLowerCase());
+          const rawAccess = String(l.accessType || l.access_type || 'paid').trim().toLowerCase() === 'free' ? 'free' : 'paid';
+          const pNum = Number(String(l.price ?? '').replace(/,/g, '').trim());
+          const pracNum = Number(String(l.practicePrice ?? l.practice_price ?? '').replace(/,/g, '').trim());
+          await upsertD1CatalogRow(
+            env.DB,
+            {
+              lessonId: lid,
+              title: String(l.title || lid).trim(),
+              course: String(l.course || l.category || 'HSK 2').trim(),
+              audience: String(l.audience || '').trim().toLowerCase() === 'kids' ? 'Kids' : 'Adult',
+              accessType: rawAccess,
+              price: rawAccess === 'free' ? 0 : Number.isFinite(pNum) && pNum >= 0 ? Math.round(pNum) : 75000,
+              practicePrice: rawAccess === 'free' ? 0 : Number.isFinite(pracNum) && pracNum >= 0 ? Math.round(pracNum) : 0,
+              hasExercises: hasEx,
+              updatedAt: nowIsoSync
+            },
+            { overwriteExisting: true }
+          ).catch(() => {});
+        }
+      }
+      const [wbSync] = await Promise.all([
+        rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch((e: any) => ({
+          fileName: 'lessons.xlsx',
+          rowCount: 0,
+          updatedAt: nowIsoSync,
+          githubSync: { ok: false, error: e?.message || 'Excel sync failed' }
+        })),
+        rebuildAndPersistUsersWorkbookD1(env).catch(() => null)
+      ]);
       const catRows = await selectAllD1Catalog(env.DB);
       const lessonCatalog: Record<string, any> = {};
       for (const c of catRows) {
@@ -4435,39 +4486,97 @@ async function handleWorkerGetSiteConfig(request: Request, env: Env, url: URL): 
   if (!env.DB) {
     return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
   }
-  const row = await withD1TableRepair(env.DB, () =>
-    oneStrict<{ config_json: string; updated_at: string }>(
-      env.DB,
-      `SELECT config_json, updated_at FROM site_config WHERE id = 'homepage'`
-    )
-  );
+  const ghCfg = getGitHubConfig(env);
+  const normalizeOutCfg = (raw: any, fallbackTs = ''): Record<string, any> | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const out = { ...raw };
+    if (Array.isArray(out.featuredReelIds)) {
+      out.featuredReelIds = normalizeWorkerFeaturedIdList(out.featuredReelIds);
+    }
+    if (Array.isArray(out.featuredStoryIds)) {
+      out.featuredStoryIds = normalizeWorkerFeaturedIdList(out.featuredStoryIds);
+    }
+    if (Array.isArray(out.featuredGameIds)) {
+      out.featuredGameIds = normalizeWorkerFeaturedIdList(out.featuredGameIds);
+    }
+    if (!out.updatedAt && fallbackTs) {
+      out.updatedAt = fallbackTs;
+    }
+    return out;
+  };
+
+  const [row, ghRawResult] = await Promise.all([
+    withD1TableRepair(env.DB, () =>
+      oneStrict<{ config_json: string; updated_at: string }>(
+        env.DB,
+        `SELECT config_json, updated_at FROM site_config WHERE id = 'homepage'`
+      )
+    ),
+    Promise.race([
+      fetchLiveGitHubRawText(ghCfg, 'data/site-config.json'),
+      new Promise<{ ok: false; text: string; status: number }>((resolve) =>
+        setTimeout(() => resolve({ ok: false, text: '', status: 0 }), 2200)
+      )
+    ]).catch(() => ({ ok: false, text: '', status: 0 }))
+  ]);
+
+  let d1Config: Record<string, any> | null = null;
+  let d1Ts = '';
   if (row && row.config_json) {
     try {
-      const parsed = JSON.parse(row.config_json);
-      if (parsed && typeof parsed === 'object') {
-        if (Array.isArray(parsed.featuredReelIds)) {
-          parsed.featuredReelIds = normalizeWorkerFeaturedIdList(parsed.featuredReelIds);
-        }
-        if (Array.isArray(parsed.featuredStoryIds)) {
-          parsed.featuredStoryIds = normalizeWorkerFeaturedIdList(parsed.featuredStoryIds);
-        }
-        if (Array.isArray(parsed.featuredGameIds)) {
-          parsed.featuredGameIds = normalizeWorkerFeaturedIdList(parsed.featuredGameIds);
-        }
-        if (!parsed.updatedAt && row.updated_at) {
-          parsed.updatedAt = row.updated_at;
-        }
-      }
-      return json({ success: true, config: parsed, source: 'cloudflare-d1', updatedAt: row.updated_at });
-    } catch (_) {}
+      d1Config = normalizeOutCfg(JSON.parse(row.config_json), String(row.updated_at || ''));
+      d1Ts = String(d1Config?.updatedAt || row.updated_at || '');
+    } catch (_) {
+      d1Config = null;
+    }
   }
 
-  // Seed from static /data/site-config.json if available
+  let ghConfig: Record<string, any> | null = null;
+  let ghTs = '';
+  if (ghRawResult && ghRawResult.ok && ghRawResult.text) {
+    try {
+      ghConfig = normalizeOutCfg(JSON.parse(ghRawResult.text));
+      ghTs = String(ghConfig?.updatedAt || '');
+    } catch (_) {
+      ghConfig = null;
+    }
+  }
+
+  const d1Ms = parseIsoMsWorker(d1Ts);
+  const ghMs = parseIsoMsWorker(ghTs);
+
+  // If GitHub holds a strictly newer timestamp (or D1 has no row yet), heal D1 automatically
+  if (ghConfig && (!d1Config || (ghMs > 0 && (d1Ms === 0 || ghMs > d1Ms + 2000)))) {
+    const adoptedTs = ghTs || new Date().toISOString();
+    ghConfig.updatedAt = adoptedTs;
+    try {
+      await withD1TableRepair(env.DB, () =>
+        env.DB.prepare(
+          `INSERT INTO site_config (id, config_json, updated_at) VALUES ('homepage', ?, ?)
+           ON CONFLICT(id) DO UPDATE SET config_json=excluded.config_json, updated_at=excluded.updated_at`
+        )
+          .bind(JSON.stringify(ghConfig), adoptedTs)
+          .run()
+      );
+    } catch (_) {}
+    return json({
+      success: true,
+      config: ghConfig,
+      source: d1Config ? 'github-healed-d1' : 'seed-github',
+      updatedAt: adoptedTs
+    });
+  }
+
+  if (d1Config) {
+    return json({ success: true, config: d1Config, source: 'cloudflare-d1', updatedAt: d1Ts });
+  }
+
+  // Fallback seed from static /data/site-config.json if both D1 and GitHub Raw were unavailable
   let staticConfig: any = null;
   try {
     const assetRes = await env.ASSETS.fetch(new Request(new URL('/data/site-config.json', url.origin)));
     if (assetRes.ok) {
-      staticConfig = await assetRes.json();
+      staticConfig = normalizeOutCfg(await assetRes.json());
     }
   } catch (_) {}
 
@@ -4488,7 +4597,7 @@ async function handleWorkerGetSiteConfig(request: Request, env: Env, url: URL): 
         };
 
   try {
-    const nowIso = new Date().toISOString();
+    const nowIso = String(finalConfig.updatedAt || new Date().toISOString());
     await withD1TableRepair(env.DB, () =>
       env.DB.prepare(
         `INSERT INTO site_config (id, config_json, updated_at) VALUES ('homepage', ?, ?)
@@ -4499,7 +4608,7 @@ async function handleWorkerGetSiteConfig(request: Request, env: Env, url: URL): 
     );
   } catch (_) {}
 
-  return json({ success: true, config: finalConfig, source: 'seed-static' });
+  return json({ success: true, config: finalConfig, source: 'seed-static', updatedAt: String(finalConfig.updatedAt || '') });
 }
 
 async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<Response> {
@@ -4543,6 +4652,18 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
       if (typeof body.workerApiBaseUrl === 'string') {
         const cleanW = body.workerApiBaseUrl.trim().replace(/\/+$/, '').slice(0, 300);
         nextCfg.workerApiBaseUrl = /^https?:\/\/[^/\s]+/i.test(cleanW) ? cleanW : '';
+      }
+      if (nextCfg.lessonPrice !== undefined) {
+        const lp = Number(String(nextCfg.lessonPrice).replace(/,/g, '').trim());
+        nextCfg.lessonPrice = Number.isFinite(lp) && lp >= 0 ? Math.round(lp) : 75000;
+      } else {
+        nextCfg.lessonPrice = 75000;
+      }
+      if (nextCfg.practicePrice !== undefined) {
+        const pp = Number(String(nextCfg.practicePrice).replace(/,/g, '').trim());
+        nextCfg.practicePrice = Number.isFinite(pp) && pp >= 0 ? Math.round(pp) : 55000;
+      } else {
+        nextCfg.practicePrice = 55000;
       }
       const nowIso = new Date().toISOString();
       nextCfg.updatedAt = nowIso;
@@ -5160,13 +5281,30 @@ async function buildUsersWorkbookXlsxWorker(
       };
     }
   }
+  const lessonCatalogJsonObj: Record<string, any> = {};
+  for (const c of catSheetRows) {
+    if (c && c.lessonId) {
+      lessonCatalogJsonObj[c.lessonId] = {
+        lessonId: c.lessonId,
+        title: c.title,
+        course: c.course,
+        audience: c.audience,
+        accessType: c.accessType,
+        price: c.price,
+        practicePrice: c.practicePrice,
+        hasExercises: c.hasExercises !== 'false',
+        updatedBy: c.updatedBy,
+        updatedAt: c.updatedAt
+      };
+    }
+  }
   const usersJsonText = JSON.stringify(
     {
       updatedAt: stamp,
       users: usersJsonObj,
       userProgress: {},
       subscriptionRequests: reqSheetRows,
-      lessonCatalog: {}
+      lessonCatalog: lessonCatalogJsonObj
     },
     null,
     2
@@ -7646,12 +7784,12 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }, { overwriteExisting: false })
     );
 
-    await rebuildAndPersistUsersWorkbookD1(env);
+    const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
     const [created, myRequests] = await Promise.all([
       selectD1RequestById(env.DB, requestId),
       selectD1RequestsByUserId(env.DB, String(auth.user.uid))
     ]);
-    return json({ success: true, request: created, myRequests }, 201);
+    return json({ success: true, request: created, myRequests, githubSync: wbMeta.githubSync }, 201);
   }
 
   const reqDeleteMatch = path.match(/^\/api\/requests\/([^/]+)$/);
@@ -7822,6 +7960,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         excelRowCount: wbMeta.userCount,
         excelUpdatedAt: wbMeta.updatedAt,
         storage: 'cloudflare-d1+excel',
+        githubSync: wbMeta.githubSync,
         allUsers: cleanUsers,
         allRequests: allReqRows,
         lessonCatalog
@@ -7981,7 +8120,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       await stmt.run();
     });
 
-    await rebuildAndPersistUsersWorkbookD1(env);
+    const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
     const [updated, allUserRows] = await Promise.all([
       oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid),
       allStrict<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`)
@@ -7989,20 +8128,58 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     return json({
       success: true,
       user: sanitizeWorkerUserRow(updated),
-      allUsers: allUserRows.map(sanitizeWorkerUserRow).filter(Boolean)
+      allUsers: allUserRows.map(sanitizeWorkerUserRow).filter(Boolean),
+      githubSync: wbMeta.githubSync
     });
   }
 
   const adminReqMatch = path.match(/^\/api\/admin\/requests\/([^/]+)\/(approve|reject)$/);
   if (adminReqMatch && method === 'POST') {
+    await ensureD1UsersSeeded(env, url.origin);
     const admin = await requireAdminWorker(request, env);
     if (admin instanceof Response) return admin;
     const requestId = decodeURIComponent(adminReqMatch[1]);
     const action = adminReqMatch[2];
     const body = (await request.json().catch(() => ({}))) as any;
-    const reqDoc = await withD1TableRepair(env.DB, () => selectD1RequestById(env.DB, requestId));
-    if (!reqDoc) return fail('Subscription request not found.', 404);
+    const incomingReq = body.request && typeof body.request === 'object' ? body.request : null;
+    const incomingUser = body.user && typeof body.user === 'object' ? body.user : null;
     const nowIso = new Date().toISOString();
+
+    let reqDoc = await withD1TableRepair(env.DB, () => selectD1RequestById(env.DB, requestId));
+    if (!reqDoc && incomingReq) {
+      const seedUserId = bindStr(incomingReq.studentUid || incomingReq.userId || incomingUser?.uid, `usr_${randomHexWorker(6)}`);
+      const rawSeedPlan = String(incomingReq.planType || 'course').trim().toLowerCase();
+      const seedPlan = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'monthly', 'annual'].includes(rawSeedPlan)
+        ? rawSeedPlan
+        : 'course';
+      await withD1TableRepair(env.DB, () =>
+        upsertD1RequestRow(
+          env.DB,
+          {
+            requestId,
+            userId: seedUserId,
+            username: String(incomingReq.username || incomingUser?.username || 'Learner').trim().slice(0, 60),
+            userEmail: String(incomingReq.userEmail || incomingUser?.email || '').trim().toLowerCase().slice(0, 160),
+            userPhone: String(incomingReq.userPhone || incomingUser?.phoneNumber || '').trim().slice(0, 32),
+            planType: seedPlan,
+            lessonId: String(incomingReq.lessonId || '').trim().slice(0, 128),
+            courseName: normalizeWorkerCourseName(incomingReq.courseName || 'HSK 2'),
+            lessonTitle: String(incomingReq.lessonTitle || seedPlan).trim().slice(0, 160),
+            amountLabel: String(incomingReq.amountLabel || '').trim().slice(0, 60),
+            contactChannel: incomingReq.contactChannel === 'email' ? 'email' : 'viber',
+            contactHandle: String(incomingReq.contactHandle || '').trim().slice(0, 120),
+            note: String(incomingReq.note || '').trim().slice(0, 400),
+            status: 'pending',
+            adminNote: '',
+            createdAt: bindStr(incomingReq.createdAt, nowIso),
+            updatedAt: nowIso
+          },
+          { overwriteExisting: false }
+        )
+      );
+      reqDoc = await withD1TableRepair(env.DB, () => selectD1RequestById(env.DB, requestId));
+    }
+    if (!reqDoc) return fail('Subscription request not found.', 404);
 
     if (action === 'reject') {
       const adminNote = String(body.adminNote || 'Payment could not be verified').trim().slice(0, 300);
@@ -8010,22 +8187,64 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         const stmt = await prepareUpdateD1RequestStatusStmt(env.DB, requestId, 'rejected', adminNote, nowIso);
         await stmt.run();
       });
-      await rebuildAndPersistUsersWorkbookD1(env);
+      const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
       const [updatedReq, allRequests] = await Promise.all([
         selectD1RequestById(env.DB, requestId),
         selectAllD1Requests(env.DB)
       ]);
-      return json({ success: true, request: updatedReq, allRequests });
+      return json({ success: true, request: updatedReq, allRequests, githubSync: wbMeta.githubSync });
     }
 
-    const reqEmail = String(reqDoc.userEmail || '').trim().toLowerCase();
-    const targetUser = await one<any>(
+    const reqEmail = String(reqDoc.userEmail || incomingUser?.email || '').trim().toLowerCase();
+    const studentUidCandidate = String(incomingReq?.studentUid || incomingUser?.uid || reqDoc.userId || '').trim();
+    let targetUser = await one<any>(
       env.DB,
-      `SELECT * FROM users WHERE uid = ? OR (LOWER(email) = ? AND ? != '') LIMIT 1`,
+      `SELECT * FROM users WHERE uid = ? OR (uid = ? AND ? != '') OR (LOWER(email) = ? AND ? != '') LIMIT 1`,
       String(reqDoc.userId),
+      studentUidCandidate,
+      studentUidCandidate,
       reqEmail,
       reqEmail
     );
+    if (!targetUser) {
+      const fallbackEmail = reqEmail || (studentUidCandidate ? `${studentUidCandidate}@learner.local` : '');
+      const fallbackUid = studentUidCandidate || String(reqDoc.userId || `usr_${randomHexWorker(8)}`);
+      const fallbackUsername = String(
+        incomingUser?.username || reqDoc.username || (fallbackEmail ? fallbackEmail.split('@')[0] : 'Learner')
+      ).trim().slice(0, 60);
+      const fallbackPhone = String(incomingUser?.phoneNumber || reqDoc.userPhone || '').trim().slice(0, 32);
+      const { salt, hash } = await createSaltedHashWorker(randomHexWorker(8));
+      const pwHash = bindStr(incomingUser?.passwordHash, hash);
+      const pwSalt = bindStr(
+        incomingUser?.passwordSalt,
+        pwHash.startsWith('sha256$') ? pwHash.split('$')[1] || salt : salt
+      );
+      await withD1TableRepair(env.DB, async () => {
+        const insertStmt = await prepareInsertD1User(env.DB, {
+          uid: fallbackUid,
+          email: fallbackEmail,
+          username: fallbackUsername,
+          phoneNumber: fallbackPhone,
+          dob: bindStr(incomingUser?.dob),
+          role: 'student',
+          membershipStatus: 'free',
+          membershipPlan: 'none',
+          membershipExpiresAt: '',
+          subscribedLessonIds: parseJsonStrArray(incomingUser?.subscribedLessonIds),
+          subscribedCourses: parseJsonStrArray(incomingUser?.subscribedCourses).map(normalizeWorkerCourseName),
+          practiceLessonIds: parseJsonStrArray(incomingUser?.practiceLessonIds),
+          practiceCourses: parseJsonStrArray(incomingUser?.practiceCourses).map(normalizeWorkerCourseName),
+          mustChangePassword: 0,
+          passwordSalt: pwSalt,
+          passwordHash: pwHash,
+          createdAt: bindStr(incomingUser?.createdAt, nowIso),
+          updatedAt: nowIso
+        });
+        await insertStmt.run();
+        await upsertD1ProgressRow(env.DB, { uid: fallbackUid, updatedAt: nowIso }, fallbackUid, { overwriteExisting: false });
+      });
+      targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ? LIMIT 1`, fallbackUid);
+    }
     if (!targetUser) return fail('Target user profile could not be found.', 404);
     const nextLessons = parseJsonStrArray(getRowField(targetUser, 'subscribedLessonIds', 'subscribed_lesson_ids'));
     const nextCourses = parseJsonStrArray(getRowField(targetUser, 'subscribedCourses', 'subscribed_courses')).map(normalizeWorkerCourseName);
@@ -8063,7 +8282,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       const updateReqStmt = await prepareUpdateD1RequestStatusStmt(env.DB, requestId, 'approved', adminNote, nowIso);
       await env.DB.batch([updateReqStmt, updateUserStmt]);
     });
-    await rebuildAndPersistUsersWorkbookD1(env);
+    const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
     const [updatedReq, updatedUser, allRequests, allUsers] = await Promise.all([
       selectD1RequestById(env.DB, requestId),
       oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, String(targetUser.uid)),
@@ -8075,7 +8294,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       request: updatedReq,
       user: sanitizeWorkerUserRow(updatedUser),
       allRequests,
-      allUsers: allUsers.map(sanitizeWorkerUserRow).filter(Boolean)
+      allUsers: allUsers.map(sanitizeWorkerUserRow).filter(Boolean),
+      githubSync: wbMeta.githubSync
     });
   }
 
@@ -8086,9 +8306,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     await ensureD1Tables(env.DB);
     const catRows = await selectAllD1Catalog(env.DB);
     const lessonCatalog: Record<string, any> = {};
+    const legacyCutoffMs = Date.parse('2026-11-30T00:00:00.000Z');
     for (const c of catRows) {
       if (c?.lessonId) {
-        lessonCatalog[c.lessonId] = c;
+        const rowMs = parseIsoMsWorker(c.updatedAt);
+        const pracNum = Number(c.practicePrice) || 0;
+        const healedPrac = c.accessType === 'paid' && pracNum === 0 && rowMs > 0 && rowMs < legacyCutoffMs ? 55000 : pracNum;
+        lessonCatalog[c.lessonId] = {
+          ...c,
+          practicePrice: healedPrac
+        };
       }
     }
     return json({ success: true, lessonCatalog });
@@ -8101,6 +8328,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const items = Array.isArray(body.items) ? body.items : [];
     const removeIds = Array.isArray(body.removeIds) ? body.removeIds : [];
     const nowIso = new Date().toISOString();
+    let lessonsUpdated = false;
 
     await withD1TableRepair(env.DB, async () => {
       if (body.replaceAll) {
@@ -8110,22 +8338,67 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         const cleanRid = String(rid || '').trim();
         if (cleanRid) await deleteD1CatalogById(env.DB, cleanRid);
       }
+      const lessonsCols = await getTableColumnMap(env.DB, 'lessons');
       for (const it of items) {
         const lessonId = String(it?.lessonId || '').trim();
         if (!lessonId) continue;
+        const accessType = String(it?.accessType || 'paid').trim().toLowerCase() === 'free' ? 'free' : 'paid';
+        const price = accessType === 'free' ? 0 : Math.max(0, Math.round(Number(it?.price) || 0));
+        const rawPrac = Number(it?.practicePrice);
+        const practicePrice = accessType === 'free' ? 0 : Number.isFinite(rawPrac) && rawPrac >= 0 ? Math.round(rawPrac) : 0;
         await upsertD1CatalogRow(
           env.DB,
           {
             ...it,
             lessonId,
+            accessType,
+            price,
+            practicePrice,
             updatedBy: String(admin.user.uid),
             updatedAt: nowIso
           },
           { overwriteExisting: true }
         );
+        // Also keep matching lesson row in D1 lessons table synchronized
+        try {
+          const setClauses: string[] = [];
+          const bindVals: any[] = [];
+          if (lessonsCols['accesstype']) {
+            setClauses.push(`${lessonsCols['accesstype']} = ?`);
+            bindVals.push(accessType);
+          }
+          if (lessonsCols['access_type'] && lessonsCols['access_type'] !== lessonsCols['accesstype']) {
+            setClauses.push(`${lessonsCols['access_type']} = ?`);
+            bindVals.push(accessType);
+          }
+          if (lessonsCols['price']) {
+            setClauses.push(`${lessonsCols['price']} = ?`);
+            bindVals.push(price);
+          }
+          if (lessonsCols['practiceprice']) {
+            setClauses.push(`${lessonsCols['practiceprice']} = ?`);
+            bindVals.push(practicePrice);
+          }
+          if (lessonsCols['practice_price'] && lessonsCols['practice_price'] !== lessonsCols['practiceprice']) {
+            setClauses.push(`${lessonsCols['practice_price']} = ?`);
+            bindVals.push(practicePrice);
+          }
+          if (lessonsCols['updated_at']) {
+            setClauses.push(`${lessonsCols['updated_at']} = ?`);
+            bindVals.push(nowIso);
+          }
+          if (setClauses.length > 0) {
+            bindVals.push(lessonId);
+            await env.DB.prepare(`UPDATE lessons SET ${setClauses.join(', ')} WHERE id = ?`).bind(...bindVals).run();
+            lessonsUpdated = true;
+          }
+        } catch (_) {}
       }
     });
-    await rebuildAndPersistUsersWorkbookD1(env);
+    await Promise.all([
+      rebuildAndPersistUsersWorkbookD1(env),
+      lessonsUpdated ? rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch(() => null) : Promise.resolve(null)
+    ]);
     const catRows = await selectAllD1Catalog(env.DB);
     const lessonCatalog: Record<string, any> = {};
     for (const c of catRows) lessonCatalog[c.lessonId] = c;

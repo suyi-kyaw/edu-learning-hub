@@ -180,7 +180,8 @@
     return {
       uid: uid,
       profile: profile,
-      passwordHash: effectiveHash
+      passwordHash: effectiveHash,
+      _adminEditedLocal: Boolean(rawU._adminEditedLocal)
     };
   }
 
@@ -501,6 +502,17 @@
     }
   }
 
+  function isEntitledFast(p) {
+    if (!p) return false;
+    if (p.membershipStatus === 'active') return true;
+    return (
+      (Array.isArray(p.subscribedCourses) && p.subscribedCourses.length > 0) ||
+      (Array.isArray(p.subscribedLessonIds) && p.subscribedLessonIds.length > 0) ||
+      (Array.isArray(p.practiceCourses) && p.practiceCourses.length > 0) ||
+      (Array.isArray(p.practiceLessonIds) && p.practiceLessonIds.length > 0)
+    );
+  }
+
   function findCandidateRecord(email, staticStore) {
     var clean = String(email || '').trim().toLowerCase();
     var ov = readLocalOverlaySafe();
@@ -513,40 +525,89 @@
     });
     var staticMatch = staticStore && staticStore.byEmail ? staticStore.byEmail[clean] || null : null;
     if (ovMatch && staticMatch) {
+      if (ovMatch._adminEditedLocal) return ovMatch;
       var ovTs = Date.parse(String(ovMatch.profile.updatedAt || '')) || 0;
       var stTs = Date.parse(String(staticMatch.profile.updatedAt || '')) || 0;
+      if (isEntitledFast(staticMatch.profile) && !isEntitledFast(ovMatch.profile)) {
+        var metaSrc = ovTs > stTs ? ovMatch.profile : staticMatch.profile;
+        return {
+          uid: staticMatch.uid || ovMatch.uid,
+          passwordHash: ovMatch.passwordHash || staticMatch.passwordHash,
+          profile: Object.assign({}, staticMatch.profile, {
+            username: metaSrc.username,
+            phoneNumber: metaSrc.phoneNumber,
+            dob: metaSrc.dob,
+            membershipStatus: staticMatch.profile.membershipStatus,
+            membershipPlan: staticMatch.profile.membershipPlan,
+            membershipExpiresAt: staticMatch.profile.membershipExpiresAt,
+            subscribedLessonIds: staticMatch.profile.subscribedLessonIds,
+            subscribedCourses: staticMatch.profile.subscribedCourses,
+            practiceLessonIds: staticMatch.profile.practiceLessonIds,
+            practiceCourses: staticMatch.profile.practiceCourses
+          })
+        };
+      }
       return ovTs >= stTs ? ovMatch : staticMatch;
     }
     return ovMatch || staticMatch || null;
   }
 
-  function resolveWorkerLoginUrl() {
+  function resolveWorkerLoginCandidates() {
     var lb = global.LinguaBackend || null;
-    if (lb && typeof lb.apiUrl === 'function') {
-      return lb.apiUrl('/api/auth/login');
+    if (lb && typeof lb.getApiBaseCandidates === 'function') {
+      var list = lb.getApiBaseCandidates();
+      if (Array.isArray(list) && list.length > 0) {
+        return list.map(function (base) {
+          var clean = String(base || '').replace(/\/+$/, '');
+          return { base: clean, url: (clean ? clean : '') + '/api/auth/login' };
+        });
+      }
     }
-    return 'https://edu-learning-hub.suyi-huper.workers.dev/api/auth/login';
+    if (lb && typeof lb.apiUrl === 'function') {
+      return [{ base: '', url: lb.apiUrl('/api/auth/login') }];
+    }
+    return [{ base: 'https://edu-learning-hub.suyi-huper.workers.dev', url: 'https://edu-learning-hub.suyi-huper.workers.dev/api/auth/login' }];
   }
 
   async function fastWorkerLoginRequest(email, password, timeoutMs) {
-    var url = resolveWorkerLoginUrl();
-    var res = await fetchWithFastTimeout(
-      url,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email, password: password })
-      },
-      timeoutMs || 5000
-    );
-    var rawText = await res.text().catch(function () { return ''; });
-    var data = null;
-    try {
-      data = rawText ? JSON.parse(rawText) : null;
-    } catch (_) {
-      data = null;
+    var lb = global.LinguaBackend || null;
+    var candidates = resolveWorkerLoginCandidates();
+    var lastErr = null;
+    for (var i = 0; i < candidates.length; i++) {
+      var cand = candidates[i];
+      var perMs = candidates.length > 1 ? Math.min(timeoutMs || 5000, i === 0 ? 3500 : 4000) : (timeoutMs || 5000);
+      try {
+        var res = await fetchWithFastTimeout(
+          cand.url,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: email, password: password })
+          },
+          perMs
+        );
+        var rawText = await res.text().catch(function () { return ''; });
+        var ctype = String(res.headers && res.headers.get ? res.headers.get('content-type') : '').toLowerCase();
+        var trimmed = rawText.trim();
+        if (ctype.indexOf('text/html') !== -1 || /^<(?:!doctype|html)/i.test(trimmed)) {
+          continue;
+        }
+        var data = null;
+        try {
+          data = trimmed ? JSON.parse(trimmed) : null;
+        } catch (_) {
+          data = null;
+        }
+        if (cand.base && lb && typeof lb.markReachableApiOrigin === 'function' && (res.ok || data)) {
+          lb.markReachableApiOrigin(cand.base);
+        }
+        return { ok: Boolean(res.ok), status: res.status, data: data };
+      } catch (err) {
+        lastErr = err;
+      }
     }
-    return { ok: Boolean(res.ok), status: res.status, data: data };
+    if (lastErr) throw lastErr;
+    return { ok: false, status: 503, data: null };
   }
 
   function buildAuthSummary(profile) {
@@ -685,6 +746,7 @@
     void recoverFastSessionFromIdb();
     if (typeof global.addEventListener === 'function') {
       var lastResumeCheckAt = 0;
+      var lastAccessRefreshAt = 0;
       var onResumeCheck = function () {
         var now = Date.now();
         if (now - lastResumeCheckAt < 1500) return;
@@ -692,6 +754,10 @@
         void recoverFastSessionFromIdb();
         if (fastSessionOverride && fastSessionOverride.user) {
           notifyAllListeners();
+          if (now - lastAccessRefreshAt > 45000 && typeof api.refreshStudentAccessAndRequests === 'function') {
+            lastAccessRefreshAt = now;
+            void api.refreshStudentAccessAndRequests({ force: false }).catch(function () {});
+          }
         }
       };
       global.addEventListener('pageshow', onResumeCheck);

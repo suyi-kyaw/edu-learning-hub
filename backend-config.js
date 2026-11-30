@@ -36,7 +36,9 @@
   var GITHUB_BRANCH = 'main';
   var GITHUB_PUBLIC_BASE_URL = 'https://www.jiede-edu.com';
   var GITHUB_RAW_BASE_URL = 'https://raw.githubusercontent.com/' + GITHUB_REPO + '/' + GITHUB_BRANCH;
+  var CUSTOM_WORKER_API_URL = 'https://api.jiede-edu.com';
   var DEFAULT_WORKER_URL = 'https://edu-learning-hub.suyi-huper.workers.dev';
+  var LAST_REACHABLE_ORIGIN_KEY = 'linguapath_reachable_api_origin_v1';
 
   function isStaticGithubHostname(host) {
     var h = String(host || '').trim().toLowerCase();
@@ -67,6 +69,7 @@
   }
 
   var SITE_WORKER_BASE = '';
+  var LAST_REACHABLE_ORIGIN = '';
   var workerDiscoveryPromise = null;
 
   function dispatchWorkerReady(baseUrl) {
@@ -143,6 +146,38 @@
     return '';
   }
 
+  function readLastReachableOrigin() {
+    if (LAST_REACHABLE_ORIGIN) return LAST_REACHABLE_ORIGIN;
+    try {
+      if (global.sessionStorage) {
+        var s = normalizeBaseUrl(global.sessionStorage.getItem(LAST_REACHABLE_ORIGIN_KEY) || '');
+        if (s && isValidHttpUrl(s) && !isMixedContentUrl(s) && !isStaticGithubUrl(s)) {
+          LAST_REACHABLE_ORIGIN = s;
+          return s;
+        }
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  function markReachableApiOrigin(rawBase) {
+    var clean = normalizeBaseUrl(rawBase);
+    if (!clean) {
+      LAST_REACHABLE_ORIGIN = '';
+      return '';
+    }
+    if (isValidHttpUrl(clean) && !isMixedContentUrl(clean) && !isStaticGithubUrl(clean)) {
+      LAST_REACHABLE_ORIGIN = clean;
+      try {
+        if (global.sessionStorage) {
+          global.sessionStorage.setItem(LAST_REACHABLE_ORIGIN_KEY, clean);
+        }
+      } catch (_) {}
+      return clean;
+    }
+    return '';
+  }
+
   function getApiBase() {
     var stored = getStoredOverride();
     if (stored) return stored;
@@ -153,17 +188,42 @@
       return '';
     }
 
-    // On GitHub Pages / www.jiede-edu.com, use configured Cloudflare Worker URL
+    // On GitHub Pages / www.jiede-edu.com, prefer sticky verified origin, configured custom domain / Worker URL, then candidates
     return (
+      readLastReachableOrigin() ||
       SITE_WORKER_BASE ||
       readCachedSiteConfigWorkerUrl() ||
+      CUSTOM_WORKER_API_URL ||
       DEFAULT_WORKER_URL
     );
   }
 
+  function getApiBaseCandidates() {
+    var stored = getStoredOverride();
+    if (isSelfHostedBackend() && !stored) {
+      return [''];
+    }
+    var list = [];
+    var seen = {};
+    var push = function (raw) {
+      var clean = normalizeBaseUrl(raw);
+      if (!clean || seen[clean]) return;
+      if (!isValidHttpUrl(clean) || isMixedContentUrl(clean) || isStaticGithubUrl(clean)) return;
+      seen[clean] = true;
+      list.push(clean);
+    };
+    push(stored);
+    push(readLastReachableOrigin());
+    push(SITE_WORKER_BASE);
+    push(readCachedSiteConfigWorkerUrl());
+    push(CUSTOM_WORKER_API_URL);
+    push(DEFAULT_WORKER_URL);
+    return list;
+  }
+
   function hasBackend() {
     if (!isStaticGithubHost()) return true;
-    return Boolean(getApiBase());
+    return getApiBaseCandidates().length > 0;
   }
 
   function ensureWorkerBaseResolved(timeoutMs) {
@@ -811,39 +871,102 @@
     }
   }
 
-  // Unified fast site-config cache & deduplicated background refresh (shared by Header, Footer, Homepage, Admin)
+  // Unified fast site-config cache & deduplicated background refresh (shared by Header, Footer, Homepage, Lessons, Checkout, Admin)
   var SITE_CONFIG_CACHE_KEY = 'linguapath_pub_cache_site_config_v1';
+  var SITE_CONFIG_DIRECT_KEY = 'linguapath_site_config_v1';
+  var OVERLAY_STORE_KEY = 'linguapath_excel_overlay_v1';
   var siteConfigMemory = null;
   var siteConfigBgPromise = null;
   var siteConfigLastRefreshAt = 0;
 
+  function parseIsoMsSafe(raw) {
+    if (!raw) return 0;
+    var n = Date.parse(String(raw).trim());
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  function cleanSiteConfigForPublicCache(cfg) {
+    if (!cfg || typeof cfg !== 'object') return null;
+    var copy = Object.assign({}, cfg);
+    delete copy._pendingServerSync;
+    delete copy._savedLocallyOnly;
+    return copy;
+  }
+
   function readCachedSiteConfig() {
-    if (siteConfigMemory) return siteConfigMemory;
+    var candidates = [];
+    if (siteConfigMemory && typeof siteConfigMemory === 'object') {
+      candidates.push(siteConfigMemory);
+    }
     try {
-      if (!global.localStorage) return null;
-      var raw = global.localStorage.getItem(SITE_CONFIG_CACHE_KEY);
-      if (!raw) return null;
-      var parsed = JSON.parse(raw);
-      if (parsed && parsed.config && typeof parsed.config === 'object') {
-        siteConfigMemory = parsed.config;
-        return siteConfigMemory;
+      if (global.__INITIAL_SITE_CONFIG_CACHE__ && typeof global.__INITIAL_SITE_CONFIG_CACHE__ === 'object') {
+        candidates.push(global.__INITIAL_SITE_CONFIG_CACHE__);
       }
     } catch (_) {}
-    return null;
+    try {
+      if (global.localStorage) {
+        var rawPub = global.localStorage.getItem(SITE_CONFIG_CACHE_KEY);
+        if (rawPub) {
+          var parsedPub = JSON.parse(rawPub);
+          if (parsedPub && parsedPub.config && typeof parsedPub.config === 'object') {
+            candidates.push(parsedPub.config);
+          }
+        }
+        var rawDirect = global.localStorage.getItem(SITE_CONFIG_DIRECT_KEY);
+        if (rawDirect) {
+          var parsedDirect = JSON.parse(rawDirect);
+          if (parsedDirect && typeof parsedDirect === 'object') {
+            candidates.push(parsedDirect);
+          }
+        }
+        var rawOverlay = global.localStorage.getItem(OVERLAY_STORE_KEY);
+        if (rawOverlay) {
+          var parsedOverlay = JSON.parse(rawOverlay);
+          if (parsedOverlay && parsedOverlay.siteConfig && typeof parsedOverlay.siteConfig === 'object') {
+            candidates.push(parsedOverlay.siteConfig);
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (!candidates.length) return null;
+    var best = null;
+    var bestMs = -1;
+    var bestPending = false;
+    for (var i = 0; i < candidates.length; i++) {
+      var cand = candidates[i];
+      var ms = parseIsoMsSafe(cand.updatedAt);
+      var isPending = Boolean(cand._pendingServerSync);
+      if (!best || (isPending && ms >= bestMs) || (ms > bestMs && (!bestPending || ms > bestMs))) {
+        best = cand;
+        bestMs = ms;
+        bestPending = isPending;
+      }
+    }
+    if (best) {
+      siteConfigMemory = best;
+    }
+    return best;
   }
 
   function writeCachedSiteConfig(cfg) {
     if (!cfg || typeof cfg !== 'object') return;
-    siteConfigMemory = cfg;
+    var cleanCfg = cleanSiteConfigForPublicCache(cfg);
+    siteConfigMemory = cleanCfg;
+    try {
+      global.__INITIAL_SITE_CONFIG_CACHE__ = cleanCfg;
+    } catch (_) {}
     try {
       if (global.localStorage) {
+        var serializedDirect = JSON.stringify(cleanCfg);
+        global.localStorage.setItem(SITE_CONFIG_DIRECT_KEY, serializedDirect);
         global.localStorage.setItem(
           SITE_CONFIG_CACHE_KEY,
-          JSON.stringify({ config: cfg, cachedAt: Date.now() })
+          JSON.stringify({ config: cleanCfg, cachedAt: Date.now() })
         );
       }
-      if (cfg.workerApiBaseUrl) {
-        setSiteWorkerBase(cfg.workerApiBaseUrl);
+      if (cleanCfg.workerApiBaseUrl) {
+        setSiteWorkerBase(cleanCfg.workerApiBaseUrl);
       }
     } catch (_) {}
   }
@@ -858,69 +981,67 @@
 
   function siteConfigFingerprint(cfg) {
     try {
-      return JSON.stringify(cfg || {});
+      return JSON.stringify(cleanSiteConfigForPublicCache(cfg) || {});
     } catch (_) {
       return '';
     }
   }
 
-  function parseIsoMsSafe(raw) {
-    if (!raw) return 0;
-    var n = Date.parse(String(raw).trim());
-    return Number.isFinite(n) ? n : 0;
-  }
-
   function refreshSiteConfigInBackground(currentCfg, force) {
     var now = Date.now();
     if (!force && siteConfigBgPromise) return siteConfigBgPromise;
-    if (!force && now - siteConfigLastRefreshAt < 15000 && currentCfg) {
+    if (!force && now - siteConfigLastRefreshAt < 10000 && currentCfg) {
       return Promise.resolve(currentCfg);
     }
     siteConfigLastRefreshAt = now;
     var baseCfg = currentCfg || readCachedSiteConfig();
     var baseMs = parseIsoMsSafe(baseCfg && baseCfg.updatedAt);
     var baseFp = siteConfigFingerprint(baseCfg);
+    var basePending = Boolean(baseCfg && baseCfg._pendingServerSync);
 
     siteConfigBgPromise = (async function () {
       var best = baseCfg;
       var bestMs = baseMs;
-      var considerCfg = function (cand) {
+      var bestPriority = 0; // higher prefers live D1 > GitHub raw > same-origin static on exact timestamp ties
+      var considerCfg = function (cand, sourcePriority) {
         if (!cand || typeof cand !== 'object') return;
         var cMs = parseIsoMsSafe(cand.updatedAt);
-        if (!best || cMs > bestMs || (cMs > 0 && bestMs === 0)) {
+        var prio = Number(sourcePriority) || 0;
+        if (basePending && baseMs > 0 && cMs <= baseMs) return;
+        if (!best || cMs > bestMs || (cMs > 0 && bestMs === 0) || (cMs === bestMs && prio > bestPriority && siteConfigFingerprint(cand) !== siteConfigFingerprint(best))) {
           best = cand;
           bestMs = cMs;
+          bestPriority = prio;
         }
       };
 
-      // Parallel: check same-origin static JSON, live GitHub raw JSON (so non-VPN devices bypass 10-min Pages CDN cache), and Cloudflare D1
+      // Parallel cache-busted probe: same-origin static JSON + live GitHub raw JSON + custom/Cloudflare D1 API
+      // Ensures non-VPN iPads always bypass browser HTTP cache and 10-minute GitHub Pages CDN caches.
       var rawTs = '?t=' + Date.now();
-      var suffix = force ? rawTs : '';
-      var cacheMode = force ? 'no-store' : 'no-cache';
       var tasks = [
-        fetchWithRetry('data/site-config.json' + suffix, { cache: cacheMode }, { retries: 0, timeoutMs: 2500 })
+        fetchWithRetry('data/site-config.json' + rawTs, { cache: 'no-store' }, { retries: 0, timeoutMs: 2800 })
           .then(function (r) { return r && r.ok ? r.json() : null; })
           .then(function (cfg) {
-            if (cfg && typeof cfg === 'object') considerCfg(cfg);
+            if (cfg && typeof cfg === 'object') considerCfg(cfg, 1);
           })
           .catch(function () {}),
         fetchWithRetry(GITHUB_RAW_BASE_URL + '/data/site-config.json' + rawTs, { cache: 'no-store' }, { retries: 0, timeoutMs: 3200 })
           .then(function (r) { return r && r.ok ? r.json() : null; })
           .then(function (cfg) {
-            if (cfg && typeof cfg === 'object') considerCfg(cfg);
+            if (cfg && typeof cfg === 'object') considerCfg(cfg, 2);
           })
           .catch(function () {})
       ];
 
       if (hasBackend()) {
         tasks.push(
-          fetchWithRetry(apiUrl('/api/site-config?t=' + Date.now()), { cache: 'no-store' }, { retries: 0, timeoutMs: 4500 })
+          fetchWithRetry(apiUrl('/api/site-config' + rawTs), { cache: 'no-store' }, { retries: 0, timeoutMs: 4500 })
             .then(function (r) { return r && r.ok ? r.json() : null; })
             .then(function (j) {
               var remoteCfg = j && j.config ? j.config : null;
               if (remoteCfg && typeof remoteCfg === 'object') {
                 if (!remoteCfg.updatedAt && j.updatedAt) remoteCfg.updatedAt = j.updatedAt;
-                considerCfg(remoteCfg);
+                considerCfg(remoteCfg, 3);
               }
             })
             .catch(function () {})
@@ -958,33 +1079,43 @@
       return cached;
     }
 
-    // First visit: fetch lightweight 3.5 KB same-origin site-config.json fast (no blocking D1 wait)
-    var staticCfg = null;
-    var staticUrls = [
-      'data/site-config.json',
-      GITHUB_PUBLIC_BASE_URL + '/data/site-config.json',
-      GITHUB_RAW_BASE_URL + '/data/site-config.json'
+    // First visit: race cache-busted same-origin static JSON & live GitHub raw JSON in parallel
+    // so non-VPN first visits never lock onto a stale CDN copy of 55,000 Kyats.
+    var ts = '?t=' + Date.now();
+    var fastUrls = [
+      { url: 'data/site-config.json' + ts, prio: 1 },
+      { url: GITHUB_RAW_BASE_URL + '/data/site-config.json' + ts, prio: 2 },
+      { url: GITHUB_PUBLIC_BASE_URL + '/data/site-config.json' + ts, prio: 1 }
     ];
-    for (var i = 0; i < staticUrls.length; i++) {
-      try {
-        var res = await fetchWithRetry(staticUrls[i], { cache: 'no-cache' }, { retries: 0, timeoutMs: 2500 });
-        if (res && res.ok) {
-          var cfg = await res.json().catch(function () { return null; });
-          if (cfg && typeof cfg === 'object') {
-            staticCfg = cfg;
-            break;
-          }
-        }
-      } catch (_) {}
+    var bestStatic = null;
+    var bestStaticMs = -1;
+    var bestStaticPrio = 0;
+
+    await Promise.allSettled(
+      fastUrls.map(function (entry) {
+        return fetchWithRetry(entry.url, { cache: 'no-store' }, { retries: 0, timeoutMs: 2800 })
+          .then(function (res) { return res && res.ok ? res.json().catch(function () { return null; }) : null; })
+          .then(function (cfg) {
+            if (!cfg || typeof cfg !== 'object') return;
+            var cMs = parseIsoMsSafe(cfg.updatedAt);
+            if (!bestStatic || cMs > bestStaticMs || (cMs > 0 && bestStaticMs === 0) || (cMs === bestStaticMs && entry.prio > bestStaticPrio)) {
+              bestStatic = cfg;
+              bestStaticMs = cMs;
+              bestStaticPrio = entry.prio;
+            }
+          })
+          .catch(function () {});
+      })
+    );
+
+    if (bestStatic) {
+      writeCachedSiteConfig(bestStatic);
+      dispatchSiteConfigUpdate(bestStatic);
+      void refreshSiteConfigInBackground(bestStatic, force);
+      return bestStatic;
     }
 
-    if (staticCfg) {
-      writeCachedSiteConfig(staticCfg);
-      void refreshSiteConfigInBackground(staticCfg, force);
-      return staticCfg;
-    }
-
-    // Fallback only if static JSON completely unreachable
+    // Fallback only if static & GitHub raw JSON were completely unreachable
     return await refreshSiteConfigInBackground(null, true);
   }
 
@@ -995,6 +1126,7 @@
     GITHUB_BRANCH: GITHUB_BRANCH,
     GITHUB_PUBLIC_BASE_URL: GITHUB_PUBLIC_BASE_URL,
     GITHUB_RAW_BASE_URL: GITHUB_RAW_BASE_URL,
+    CUSTOM_WORKER_API_URL: CUSTOM_WORKER_API_URL,
     DEFAULT_WORKER_URL: DEFAULT_WORKER_URL,
     isStaticGithubHost: isStaticGithubHost,
     isStaticGithubUrl: isStaticGithubUrl,
@@ -1002,6 +1134,8 @@
     isMixedContentUrl: isMixedContentUrl,
     setSiteWorkerBase: setSiteWorkerBase,
     getApiBase: getApiBase,
+    getApiBaseCandidates: getApiBaseCandidates,
+    markReachableApiOrigin: markReachableApiOrigin,
     getStoredOverride: getStoredOverride,
     hasBackend: hasBackend,
     ensureWorkerBaseResolved: ensureWorkerBaseResolved,
@@ -1248,19 +1382,37 @@
       row.audioText !== undefined ||
       row.audio_text !== undefined
     ) {
+      var exTypeVal = String(firstNonEmptyStr(row.type, row.Type) || 'multiple-choice').trim().toLowerCase();
+      var isTextOnlyEx =
+        exTypeVal === 'listening' ||
+        exTypeVal === 'multiple-choice' ||
+        exTypeVal === 'shared-text-match' ||
+        exTypeVal === 'fill-blank' ||
+        exTypeVal === 'pinyin-write' ||
+        exTypeVal === 'write-hanzi';
+      var isSharedBankEx =
+        exTypeVal === 'shared-image-match' ||
+        exTypeVal === 'shared-text-match' ||
+        exTypeVal === 'listening-shared-image';
       var letters = ['A', 'B', 'C', 'D', 'E'];
       for (var li = 0; li < letters.length; li++) {
         var L = letters[li];
         var low = L.toLowerCase();
         var optVal = firstNonEmptyStr(row['option' + L], row['Option' + L], row['Option ' + L], row['option_' + low]);
         out['option' + L] = optVal;
-        var imgRaw = firstNonEmptyStr(
-          row['option' + L + 'Image'],
-          row['Option' + L + 'Image'],
-          row['Option ' + L + ' Image'],
-          row['option_' + low + '_image']
-        );
-        out['option' + L + 'Image'] = imgRaw ? canonicalizeMediaPath(imgRaw, lid) : '';
+        var imgRaw = isTextOnlyEx
+          ? ''
+          : firstNonEmptyStr(
+              row['option' + L + 'Image'],
+              row['Option' + L + 'Image'],
+              row['Option ' + L + ' Image'],
+              row['option_' + low + '_image']
+            );
+        var cleanImg = imgRaw ? canonicalizeMediaPath(imgRaw, lid) : '';
+        out['option' + L + 'Image'] = cleanImg;
+        if (out['option_' + low + '_image'] !== undefined) {
+          out['option_' + low + '_image'] = cleanImg;
+        }
       }
       var atVal = firstNonEmptyStr(
         row.audioText,
@@ -1276,10 +1428,12 @@
         out.audioText = atVal;
       }
       if (row.groupId !== undefined || row.group_id !== undefined || row.GroupId !== undefined) {
-        out.groupId = firstNonEmptyStr(row.groupId, row.group_id, row.GroupId);
+        out.groupId = isSharedBankEx ? firstNonEmptyStr(row.groupId, row.group_id, row.GroupId) : '';
+        if (out.group_id !== undefined) out.group_id = out.groupId;
       }
       if (row.groupTitle !== undefined || row.group_title !== undefined || row.GroupTitle !== undefined) {
-        out.groupTitle = firstNonEmptyStr(row.groupTitle, row.group_title, row.GroupTitle);
+        out.groupTitle = isSharedBankEx ? firstNonEmptyStr(row.groupTitle, row.group_title, row.GroupTitle) : '';
+        if (out.group_title !== undefined) out.group_title = out.groupTitle;
       }
       if (row.question !== undefined || row.Question !== undefined) {
         out.question = firstNonEmptyStr(row.question, row.Question);
@@ -2138,35 +2292,9 @@
         };
       }
 
-      // 3. GitHub Excel/JSON timestamp is newer than Cloudflare DB by >5s
+      // 3. GitHub Excel/JSON timestamp is newer than Cloudflare DB by >5s -> Newest timestamp wins
       var staticIsAhead = staticHasMeta && (d1Ms === 0 || staticMs > d1Ms + SYNC_TOLERANCE_MS);
       if (staticIsAhead) {
-        // Protect live Cloudflare DB from unapproved / accidental code-push snapshots that re-stamped repo files
-        var isAuthoritativeRepoUpdate =
-          staticOrigin === 'admin-d1' ||
-          staticOrigin === 'repo-sync-approved' ||
-          d1Ms === 0;
-
-        if (!isAuthoritativeRepoUpdate && d1Ms > 0) {
-          setDataSourceStatus(domain, 'cloudflare-d1-protected', d1Cand.database || 'edu-hub-db', {
-            updatedAt: d1Cand.updatedAt,
-            excelUpdatedAt: staticCand.updatedAt || '',
-            d1UpdatedAt: d1Cand.updatedAt || '',
-            excelHasMeta: staticHasMeta,
-            githubSynced: false
-          });
-          return {
-            sheets: d1Cand.sheets,
-            source: 'cloudflare-d1',
-            database: d1Cand.database || 'edu-hub-db',
-            updatedAt: d1Cand.updatedAt,
-            excelUpdatedAt: staticCand.updatedAt || '',
-            d1UpdatedAt: d1Cand.updatedAt || '',
-            githubSynced: false
-          };
-        }
-
-        // Authoritative newer GitHub Excel/JSON not yet synced into Cloudflare D1 -> Amber excel-ahead banner (NEVER fake green!)
         setDataSourceStatus(domain, 'excel-ahead', d1Cand.database || 'edu-hub-db', {
           updatedAt: staticCand.updatedAt,
           excelUpdatedAt: staticCand.updatedAt || '',
@@ -2350,7 +2478,7 @@
     // 3. FIRST VISIT FAST PATH (~50-200ms): Deduplicated tiny JSON fetch, then silent non-blocking GitHub Raw + D1 refresh
     if (!inFlightStaticLoads[domain]) {
       inFlightStaticLoads[domain] = (async function () {
-        var staticCand = await fetchBestStaticExcelCandidate(domain, { forceFresh: false }).catch(function () { return null; });
+        var staticCand = await fetchBestStaticExcelCandidate(domain, { forceFresh: false, compareGitHubRaw: true }).catch(function () { return null; });
         if (staticCand && staticCand.sheets) {
           var fastEntry = pickNewestCandidate(domain, staticCand, null);
           if (fastEntry) {
@@ -2517,6 +2645,17 @@
     var cleanIncoming = incomingRows.map(function (r, idx) {
       var resolvedLessonId = firstNonEmptyStr(r.lessonId, r.lesson_id, r.LessonId, r['Lesson ID'], selectedLessonId);
       var exType = (firstNonEmptyStr(r.type, r.Type) || 'multiple-choice').toLowerCase();
+      var isTextOnly =
+        exType === 'listening' ||
+        exType === 'multiple-choice' ||
+        exType === 'shared-text-match' ||
+        exType === 'fill-blank' ||
+        exType === 'pinyin-write' ||
+        exType === 'write-hanzi';
+      var isSharedBank =
+        exType === 'shared-image-match' ||
+        exType === 'shared-text-match' ||
+        exType === 'listening-shared-image';
       var optA = firstNonEmptyStr(r.optionA, r.OptionA, r['Option A'], r.option_a);
       var explicitAnswer = firstNonEmptyStr(r.answer, r.Answer, r.correctAnswer, r.correct);
       var resolvedAnswer = explicitAnswer || (exType === 'multiple-choice' && optA ? optA : '');
@@ -2525,8 +2664,8 @@
         lessonId: resolvedLessonId,
         order: Number.isFinite(rawOrd) && rawOrd > 0 ? rawOrd : 0,
         type: exType,
-        groupId: firstNonEmptyStr(r.groupId, r.group_id, r.GroupId),
-        groupTitle: firstNonEmptyStr(r.groupTitle, r.group_title, r.GroupTitle),
+        groupId: isSharedBank ? firstNonEmptyStr(r.groupId, r.group_id, r.GroupId) : '',
+        groupTitle: isSharedBank ? firstNonEmptyStr(r.groupTitle, r.group_title, r.GroupTitle) : '',
         pinyin: firstNonEmptyStr(r.pinyin, r.Pinyin, r.pinyinHint, r.pinyin_hint),
         question: firstNonEmptyStr(r.question, r.Question),
         videoUrl: firstNonEmptyStr(r.videoUrl, r.video_url, r.VideoUrl, r.video),
@@ -2546,17 +2685,17 @@
         optionC: firstNonEmptyStr(r.optionC, r.OptionC, r['Option C'], r.option_c),
         optionD: firstNonEmptyStr(r.optionD, r.OptionD, r['Option D'], r.option_d),
         optionE: firstNonEmptyStr(r.optionE, r.OptionE, r['Option E'], r.option_e),
-        optionAImage: firstNonEmptyStr(r.optionAImage, r.OptionAImage, r['Option A Image'], r.option_a_image),
-        optionBImage: firstNonEmptyStr(r.optionBImage, r.OptionBImage, r['Option B Image'], r.option_b_image),
-        optionCImage: firstNonEmptyStr(r.optionCImage, r.OptionCImage, r['Option C Image'], r.option_c_image),
-        optionDImage: firstNonEmptyStr(r.optionDImage, r.OptionDImage, r['Option D Image'], r.option_d_image),
-        optionEImage: firstNonEmptyStr(r.optionEImage, r.OptionEImage, r['Option E Image'], r.option_e_image),
+        optionAImage: isTextOnly ? '' : firstNonEmptyStr(r.optionAImage, r.OptionAImage, r['Option A Image'], r.option_a_image),
+        optionBImage: isTextOnly ? '' : firstNonEmptyStr(r.optionBImage, r.OptionBImage, r['Option B Image'], r.option_b_image),
+        optionCImage: isTextOnly ? '' : firstNonEmptyStr(r.optionCImage, r.OptionCImage, r['Option C Image'], r.option_c_image),
+        optionDImage: isTextOnly ? '' : firstNonEmptyStr(r.optionDImage, r.OptionDImage, r['Option D Image'], r.option_d_image),
+        optionEImage: isTextOnly ? '' : firstNonEmptyStr(r.optionEImage, r.OptionEImage, r['Option E Image'], r.option_e_image),
         answer: resolvedAnswer,
         explanation: firstNonEmptyStr(r.explanation, r.Explanation)
       };
     });
 
-    // Propagate shared-bank options across sibling rows sharing (lessonId, groupId)
+    // Propagate shared-bank options across sibling rows sharing (lessonId, type, groupId)
     var sharedBankMap = {};
     cleanIncoming.forEach(function (ex) {
       if (
@@ -2565,13 +2704,13 @@
           ex.type === 'listening-shared-image') &&
         ex.groupId
       ) {
-        var key = String(ex.lessonId || '').toLowerCase() + '::' + ex.groupId.toLowerCase();
+        var key = String(ex.lessonId || '').toLowerCase() + '::' + ex.type + '::' + ex.groupId.toLowerCase();
         if (!sharedBankMap[key]) sharedBankMap[key] = {};
         ['A', 'B', 'C', 'D', 'E'].forEach(function (L) {
           if (!sharedBankMap[key]['option' + L] && ex['option' + L]) {
             sharedBankMap[key]['option' + L] = ex['option' + L];
           }
-          if (!sharedBankMap[key]['option' + L + 'Image'] && ex['option' + L + 'Image']) {
+          if (ex.type !== 'shared-text-match' && !sharedBankMap[key]['option' + L + 'Image'] && ex['option' + L + 'Image']) {
             sharedBankMap[key]['option' + L + 'Image'] = ex['option' + L + 'Image'];
           }
         });
@@ -2584,12 +2723,14 @@
           ex.type === 'listening-shared-image') &&
         ex.groupId
       ) {
-        var key = String(ex.lessonId || '').toLowerCase() + '::' + ex.groupId.toLowerCase();
+        var key = String(ex.lessonId || '').toLowerCase() + '::' + ex.type + '::' + ex.groupId.toLowerCase();
         var shared = sharedBankMap[key];
         if (!shared) return;
         ['A', 'B', 'C', 'D', 'E'].forEach(function (L) {
           if (!ex['option' + L] && shared['option' + L]) ex['option' + L] = shared['option' + L];
-          if (!ex['option' + L + 'Image'] && shared['option' + L + 'Image']) ex['option' + L + 'Image'] = shared['option' + L + 'Image'];
+          if (ex.type !== 'shared-text-match' && !ex['option' + L + 'Image'] && shared['option' + L + 'Image']) {
+            ex['option' + L + 'Image'] = shared['option' + L + 'Image'];
+          }
         });
       }
     });

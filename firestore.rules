@@ -76,13 +76,14 @@ service cloud.firestore {
           'linkedProviders', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'username', 'email', 'phoneNumber', 'dob',
+          'uid', 'studentUid', 'username', 'email', 'phoneNumber', 'dob',
           'role', 'membershipStatus', 'membershipPlan',
           'membershipExpiresAt', 'subscribedLessonIds',
           'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
           'linkedProviders', 'mustChangePassword', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
+        (!('studentUid' in data) || (data.studentUid is string && data.studentUid.size() <= 128 && data.studentUid.matches('^([a-zA-Z0-9_\\-]+)?$'))) &&
         data.username is string && data.username.size() >= 1 && data.username.size() <= 60 &&
         data.email is string && data.email.size() <= 160 &&
         data.phoneNumber is string && data.phoneNumber.size() <= 32 &&
@@ -133,13 +134,14 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'requestId', 'userId', 'username', 'userEmail', 'userPhone',
+          'requestId', 'userId', 'studentUid', 'username', 'userEmail', 'userPhone',
           'planType', 'lessonId', 'courseName', 'lessonTitle', 'amountLabel',
           'contactChannel', 'contactHandle', 'note', 'status', 'adminNote',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.requestId) &&
         isValidId(data.userId) &&
+        (!('studentUid' in data) || (data.studentUid is string && data.studentUid.size() <= 128 && data.studentUid.matches('^([a-zA-Z0-9_\\-]+)?$'))) &&
         data.username is string && data.username.size() <= 60 &&
         data.userEmail is string && data.userEmail.size() <= 160 &&
         data.userPhone is string && data.userPhone.size() <= 32 &&
@@ -196,7 +198,7 @@ service cloud.firestore {
           'gamesLabel', 'gamesTitle', 'gamesSubtitle',
           'lessonsLabel', 'lessonsTitle', 'lessonsSubtitle',
           'lessonsBadge', 'lessonsCardTitle', 'lessonsCardSubtitle', 'lessonsCardDesc', 'lessonsBullets', 'lessonsCta',
-          'courses', 'coursePrices', 'coursePracticePrices', 'practicePrice',
+          'courses', 'coursePrices', 'coursePracticePrices', 'lessonPrice', 'practicePrice',
           'adultBadge', 'adultTitle', 'adultSubtitle', 'adultDesc', 'adultBullets', 'adultCta',
           'kidsBadge', 'kidsTitle', 'kidsSubtitle', 'kidsDesc', 'kidsBullets', 'kidsCta',
           'contactEmail', 'contactPhone', 'contactViber',
@@ -241,6 +243,7 @@ service cloud.firestore {
         (!('courses' in data) || (data.courses is list && data.courses.size() <= 50)) &&
         (!('coursePrices' in data) || (data.coursePrices is map && data.coursePrices.size() <= 50)) &&
         (!('coursePracticePrices' in data) || (data.coursePracticePrices is map && data.coursePracticePrices.size() <= 50)) &&
+        (!('lessonPrice' in data) || (data.lessonPrice is number && data.lessonPrice >= 0 && data.lessonPrice <= 10000000)) &&
         (!('practicePrice' in data) || (data.practicePrice is number && data.practicePrice >= 0 && data.practicePrice <= 10000000)) &&
         (!('adultBadge' in data) || (data.adultBadge is string && data.adultBadge.size() <= 80)) &&
         (!('adultTitle' in data) || (data.adultTitle is string && data.adultTitle.size() <= 140)) &&
@@ -326,7 +329,7 @@ service cloud.firestore {
           (
             isOwner(userId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'username', 'email', 'phoneNumber', 'dob', 'linkedProviders', 'mustChangePassword', 'updatedAt'
+              'studentUid', 'username', 'email', 'phoneNumber', 'dob', 'linkedProviders', 'mustChangePassword', 'updatedAt'
             ]) &&
             incoming().role == existing().role &&
             incoming().membershipStatus == existing().membershipStatus &&

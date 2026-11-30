@@ -1539,7 +1539,21 @@ function renderExercises(
 
   const mediaFbGuard = "if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;";
 
+  const isStoryTextOnlyExType = (tVal) => {
+    const t = String(tVal || "").trim().toLowerCase();
+    return (
+      t === "listening" ||
+      t === "multiple-choice" ||
+      t === "shared-text-match" ||
+      t === "fill-blank" ||
+      t === "pinyin-write" ||
+      t === "write-hanzi"
+    );
+  };
+
   const extractOptionSlots = (row) => {
+    const rowType = normalizeAnswer(getValue(row, "type", "Type")) || "multiple-choice";
+    const isTextOnly = isStoryTextOnlyExType(rowType);
     return ["A", "B", "C", "D", "E"]
       .map((letter) => {
         const text = getValue(
@@ -1549,13 +1563,15 @@ function renderExercises(
           `Option ${letter}`,
           `option_${letter.toLowerCase()}`
         );
-        const image = getValue(
-          row,
-          `option${letter}Image`,
-          `Option${letter}Image`,
-          `Option ${letter} Image`,
-          `option_${letter.toLowerCase()}_image`
-        );
+        const image = isTextOnly
+          ? ""
+          : getValue(
+              row,
+              `option${letter}Image`,
+              `Option${letter}Image`,
+              `Option ${letter} Image`,
+              `option_${letter.toLowerCase()}_image`
+            );
         return {
           letter,
           text: String(text || "").trim(),
@@ -1826,7 +1842,7 @@ function renderExercises(
 
         optionSlots.forEach(
           slot => {
-            const imgSrc = !isSharedMatch && slot.image ? backendAssetUrl(slot.image) : "";
+            const imgSrc = !isSharedMatch && !isStoryTextOnlyExType(type) && slot.image ? backendAssetUrl(slot.image) : "";
             const valText = slot.text || slot.letter;
             const btnLabel = isSharedMatch
               ? `<strong>${escapeHTML(slot.letter)}</strong>`

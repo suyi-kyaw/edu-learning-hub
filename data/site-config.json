@@ -36,6 +36,7 @@
   "coursePrices": {
     "HSK 2": 280000
   },
+  "lessonPrice": 75000,
   "practicePrice": 55000,
   "contactEmail": "syndkyaw@gmail.com",
   "contactPhone": "+95 9 798 123 456",
@@ -50,7 +51,7 @@
   "featuredGameIds": [
     "game-01"
   ],
-  "updatedAt": "2026-11-29T09:17:03.227Z",
+  "updatedAt": "2026-11-30T03:00:00.000Z",
   "adultBadge": "Adults • Comprehensive",
   "adultTitle": "Mandarin for Adults & Professionals",
   "adultSubtitle": "实用成人汉语 • Practical Proficiency",

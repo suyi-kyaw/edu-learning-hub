@@ -173,13 +173,32 @@
     };
   }
 
+  function isTextOnlyExerciseType(typeVal) {
+    const t = String(typeVal || '').trim().toLowerCase();
+    return (
+      t === 'listening' ||
+      t === 'multiple-choice' ||
+      t === 'shared-text-match' ||
+      t === 'fill-blank' ||
+      t === 'pinyin-write' ||
+      t === 'write-hanzi'
+    );
+  }
+
+  function isSharedBankExerciseType(typeVal) {
+    const t = String(typeVal || '').trim().toLowerCase();
+    return t === 'shared-image-match' || t === 'shared-text-match' || t === 'listening-shared-image';
+  }
+
   function normalizeExerciseRow(r, idx) {
     if (!r || typeof r !== 'object') return r;
     const lessonId = String(r.lessonId || r.lesson_id || r.LessonId || r['Lesson ID'] || '').trim();
     const order = Number(r.order || r.Order || r.sort_order || r.order_num) || idx + 1;
     const type = String(r.type || r.Type || 'multiple-choice').trim().toLowerCase() || 'multiple-choice';
-    const groupId = String(r.groupId || r.group_id || r.GroupId || '').trim();
-    const groupTitle = String(r.groupTitle || r.group_title || r.GroupTitle || '').trim();
+    const isTextOnly = isTextOnlyExerciseType(type);
+    const isSharedBank = isSharedBankExerciseType(type);
+    const groupId = isSharedBank ? String(r.groupId || r.group_id || r.GroupId || '').trim() : '';
+    const groupTitle = isSharedBank ? String(r.groupTitle || r.group_title || r.GroupTitle || '').trim() : '';
     const pinyin = String(r.pinyin || r.Pinyin || r.pinyinHint || r.pinyin_hint || '').trim();
     const question = String(r.question || r.Question || '').trim();
     const videoUrl = String(r.videoUrl || r.video_url || r.VideoUrl || r.video || '').trim();
@@ -208,11 +227,11 @@
     const optionC = pickNonEmpty(r.optionC, r.option_c, r.OptionC, r['Option C']);
     const optionD = pickNonEmpty(r.optionD, r.option_d, r.OptionD, r['Option D']);
     const optionE = pickNonEmpty(r.optionE, r.option_e, r.OptionE, r['Option E']);
-    const optionAImage = pickNonEmpty(r.optionAImage, r.option_a_image, r.OptionAImage, r['Option A Image']);
-    const optionBImage = pickNonEmpty(r.optionBImage, r.option_b_image, r.OptionBImage, r['Option B Image']);
-    const optionCImage = pickNonEmpty(r.optionCImage, r.option_c_image, r.OptionCImage, r['Option C Image']);
-    const optionDImage = pickNonEmpty(r.optionDImage, r.option_d_image, r.OptionDImage, r['Option D Image']);
-    const optionEImage = pickNonEmpty(r.optionEImage, r.option_e_image, r.OptionEImage, r['Option E Image']);
+    const optionAImage = isTextOnly ? '' : pickNonEmpty(r.optionAImage, r.option_a_image, r.OptionAImage, r['Option A Image']);
+    const optionBImage = isTextOnly ? '' : pickNonEmpty(r.optionBImage, r.option_b_image, r.OptionBImage, r['Option B Image']);
+    const optionCImage = isTextOnly ? '' : pickNonEmpty(r.optionCImage, r.option_c_image, r.OptionCImage, r['Option C Image']);
+    const optionDImage = isTextOnly ? '' : pickNonEmpty(r.optionDImage, r.option_d_image, r.OptionDImage, r['Option D Image']);
+    const optionEImage = isTextOnly ? '' : pickNonEmpty(r.optionEImage, r.option_e_image, r.OptionEImage, r['Option E Image']);
     const answer = pickNonEmpty(r.answer, r.Answer, r.correct, r.correctAnswer);
     const explanation = pickNonEmpty(r.explanation, r.Explanation);
     return {
@@ -439,24 +458,48 @@
       return null;
     };
 
-    if (price === null) {
+    const readCachedConfigsByNewest = () => {
+      const list = [];
       try {
-        const headCache = typeof window !== 'undefined' ? window.__INITIAL_SITE_CONFIG_CACHE__ : null;
-        price = readPriceFromMap(headCache?.coursePrices, false);
-
-        if (price === null && typeof localStorage !== 'undefined') {
+        if (typeof window !== 'undefined' && window.__INITIAL_SITE_CONFIG_CACHE__ && typeof window.__INITIAL_SITE_CONFIG_CACHE__ === 'object') {
+          list.push(window.__INITIAL_SITE_CONFIG_CACHE__);
+        }
+        if (typeof localStorage !== 'undefined') {
+          const pubRaw = localStorage.getItem('linguapath_pub_cache_site_config_v1');
+          if (pubRaw) {
+            const p = JSON.parse(pubRaw);
+            if (p?.config && typeof p.config === 'object') list.push(p.config);
+          }
           const rawCfg = localStorage.getItem('linguapath_site_config_v1');
           if (rawCfg) {
-            price = readPriceFromMap(JSON.parse(rawCfg)?.coursePrices, false);
+            const c = JSON.parse(rawCfg);
+            if (c && typeof c === 'object') list.push(c);
           }
-        }
-        if (price === null && typeof localStorage !== 'undefined') {
-          const rawOverlay = localStorage.getItem('linguapath_excel_overlay_store');
+          const rawOverlay = localStorage.getItem('linguapath_excel_overlay_v1');
           if (rawOverlay) {
-            price = readPriceFromMap(JSON.parse(rawOverlay)?.siteConfig?.coursePrices, false);
+            const ov = JSON.parse(rawOverlay);
+            if (ov?.siteConfig && typeof ov.siteConfig === 'object') list.push(ov.siteConfig);
           }
         }
       } catch (_) {}
+      const toMs = (v) => {
+        if (!v) return 0;
+        if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+        if (typeof v === 'object' && typeof v.seconds === 'number') return v.seconds * 1000;
+        const p = Date.parse(String(v));
+        return Number.isFinite(p) ? p : 0;
+      };
+      return list.sort((a, b) => toMs(b?.updatedAt) - toMs(a?.updatedAt));
+    };
+
+    if (price === null) {
+      for (const cfg of readCachedConfigsByNewest()) {
+        const candidate = readPriceFromMap(cfg?.coursePrices, false);
+        if (candidate !== null) {
+          price = candidate;
+          break;
+        }
+      }
     }
 
     if (price === null) {
@@ -471,22 +514,13 @@
       }
     }
     if (practicePrice === null) {
-      try {
-        const headCache = typeof window !== 'undefined' ? window.__INITIAL_SITE_CONFIG_CACHE__ : null;
-        practicePrice = readPriceFromMap(headCache?.coursePracticePrices, true);
-        if (practicePrice === null && typeof localStorage !== 'undefined') {
-          const rawCfg = localStorage.getItem('linguapath_site_config_v1');
-          if (rawCfg) {
-            practicePrice = readPriceFromMap(JSON.parse(rawCfg)?.coursePracticePrices, true);
-          }
+      for (const cfg of readCachedConfigsByNewest()) {
+        const candidate = readPriceFromMap(cfg?.coursePracticePrices, true);
+        if (candidate !== null) {
+          practicePrice = candidate;
+          break;
         }
-        if (practicePrice === null && typeof localStorage !== 'undefined') {
-          const rawOverlay = localStorage.getItem('linguapath_excel_overlay_store');
-          if (rawOverlay) {
-            practicePrice = readPriceFromMap(JSON.parse(rawOverlay)?.siteConfig?.coursePracticePrices, true);
-          }
-        }
-      } catch (_) {}
+      }
     }
     if (practicePrice === null) {
       const fallbackPrac =
@@ -691,14 +725,29 @@
   function applyLocalPricingOverrides(list) {
     const localMap = getLocalPricingOverrides();
     if (!Array.isArray(list)) return;
+    const catMap = window.LinguaAuth?.getState?.()?.lessonCatalog || null;
+    const defLessonPrice = window.LinguaAuth?.getDefaultLessonPrice?.() || 75000;
+    const defPracPrice = window.LinguaAuth?.getDefaultPracticePrice?.() || 55000;
+    const legacyCutoff = Date.parse('2026-11-30T00:00:00.000Z');
     list.forEach((l) => {
       const id = String(l.id || '').trim();
+      const catEntry = id && catMap ? (catMap[id] || catMap[id.replace(/[^a-zA-Z0-9_\-]+/g, '-')]) : null;
+      if (catEntry) {
+        l.accessType = catEntry.accessType === 'paid' ? 'paid' : 'free';
+        l.price = Number(catEntry.price) || (l.accessType === 'paid' ? defLessonPrice : 0);
+        const cp = Number(catEntry.practicePrice);
+        const catMs = catEntry.updatedAt ? Date.parse(catEntry.updatedAt) : 0;
+        if (Number.isFinite(cp) && cp >= 0) {
+          l.practicePrice = cp === 0 && catMs > 0 && catMs < legacyCutoff ? defPracPrice : Math.round(cp);
+        }
+        return;
+      }
       if (id && localMap[id]) {
         l.accessType = localMap[id].accessType;
         l.price = localMap[id].price;
         if (localMap[id].practicePrice !== undefined) {
           const rp = Number(localMap[id].practicePrice);
-          l.practicePrice = Number.isFinite(rp) && rp > 0 ? Math.round(rp) : 0;
+          l.practicePrice = Number.isFinite(rp) && rp >= 0 ? Math.round(rp) : 0;
         }
       }
     });
@@ -709,8 +758,20 @@
     const courseName = getLessonCourse(lesson);
     const hasExercises = lessonHasExercisesLocal(lesson);
     const exCount = getLessonExerciseCountLocal(id);
-    const coursePracticeFallback = getCoursePricingInfo(courseName).practicePrice || 55000;
-    const rawLessonPrac = Number(lesson?.practicePrice) || 0;
+    const defaultLessonFull = window.LinguaAuth?.getDefaultLessonPrice?.() || 75000;
+    const defaultLessonPrac = window.LinguaAuth?.getDefaultPracticePrice?.() || 55000;
+    const legacyCutoff = Date.parse('2026-11-30T00:00:00.000Z');
+    const rawLessonPracNum =
+      lesson?.practicePrice !== undefined && lesson?.practicePrice !== null && String(lesson.practicePrice).trim() !== ''
+        ? Number(String(lesson.practicePrice).replace(/,/g, '').trim())
+        : 0;
+    const lesMs = (lesson?.updatedAt || lesson?.updated_at) ? Date.parse(lesson.updatedAt || lesson.updated_at) : 0;
+    const cleanLessonPrac =
+      Number.isFinite(rawLessonPracNum) && rawLessonPracNum >= 0
+        ? rawLessonPracNum === 0 && lesMs > 0 && lesMs < legacyCutoff
+          ? defaultLessonPrac
+          : Math.round(rawLessonPracNum)
+        : 0;
 
     if (window.LinguaAuth && typeof window.LinguaAuth.getLessonPricing === 'function') {
       const state = window.LinguaAuth.getState();
@@ -720,39 +781,41 @@
         hasExercises,
         exerciseCount: exCount
       };
-      // If lessonCatalog has an entry, it takes highest priority
       if (state.lessonCatalog && state.lessonCatalog[id]) {
         const res = window.LinguaAuth.getLessonPricing(enriched);
+        const resPrac = Number(res.practicePrice);
+        const pVal = Number.isFinite(resPrac) && resPrac >= 0 ? Math.round(resPrac) : cleanLessonPrac;
         return {
           ...res,
           hasExercises,
-          practicePrice: Number(res.practicePrice) > 0 ? res.practicePrice : coursePracticeFallback
+          practicePrice: pVal >= 100000 ? defaultLessonPrac : pVal
         };
       }
-      // Next check local override map if set
       const localMap = getLocalPricingOverrides();
       if (localMap[id]) {
-        const localPrac = Number(localMap[id].practicePrice) || 0;
+        const localPrac = Number(localMap[id].practicePrice);
+        const pVal = Number.isFinite(localPrac) && localPrac >= 0 ? Math.round(localPrac) : cleanLessonPrac;
         return {
           accessType: localMap[id].accessType === 'paid' ? 'paid' : 'free',
-          price: Number(localMap[id].price) || (localMap[id].accessType === 'paid' ? 75000 : 0),
-          practicePrice: localPrac > 0 ? Math.round(localPrac) : rawLessonPrac > 0 ? Math.round(rawLessonPrac) : coursePracticeFallback,
+          price: Number(localMap[id].price) || (localMap[id].accessType === 'paid' ? defaultLessonFull : 0),
+          practicePrice: pVal >= 100000 ? defaultLessonPrac : pVal,
           hasExercises
         };
       }
       const res = window.LinguaAuth.getLessonPricing(enriched);
+      const resPrac = Number(res.practicePrice);
+      const pVal = Number.isFinite(resPrac) && resPrac >= 0 ? Math.round(resPrac) : cleanLessonPrac;
       return {
         ...res,
         hasExercises,
-        practicePrice: Number(res.practicePrice) > 0 ? res.practicePrice : coursePracticeFallback
+        practicePrice: pVal >= 100000 ? defaultLessonPrac : pVal
       };
     }
 
-    const fallbackPractice = rawLessonPrac > 0 ? Math.round(rawLessonPrac) : coursePracticeFallback;
     const rawAccess = String(lesson?.accessType || lesson?.access || '').trim().toLowerCase();
-    if (rawAccess === 'free') return { accessType: 'free', price: 0, practicePrice: fallbackPractice, hasExercises };
-    if (rawAccess === 'paid') return { accessType: 'paid', price: Number(lesson?.price) || 75000, practicePrice: fallbackPractice, hasExercises };
-    return { accessType: 'paid', price: Number(lesson?.price) || 75000, practicePrice: fallbackPractice, hasExercises };
+    if (rawAccess === 'free') return { accessType: 'free', price: 0, practicePrice: 0, hasExercises };
+    if (rawAccess === 'paid') return { accessType: 'paid', price: Number(lesson?.price) || defaultLessonFull, practicePrice: cleanLessonPrac, hasExercises };
+    return { accessType: 'paid', price: Number(lesson?.price) || defaultLessonFull, practicePrice: cleanLessonPrac, hasExercises };
   }
 
   function getLessonAccessTier(lesson) {
@@ -1016,8 +1079,8 @@
       const isPracticeOnly = accessTier === 'practice';
       const isLocked = isPaid && !isUnlocked;
 
-      const formattedPrice = Number(pricing.price || 0).toLocaleString('en-US');
-      const formattedPracticePrice = Number(pricing.practicePrice || 55000).toLocaleString('en-US');
+      const formattedPrice = Number(pricing.price ?? 0).toLocaleString('en-US');
+      const formattedPracticePrice = Number(pricing.practicePrice ?? 0).toLocaleString('en-US');
       const lessonHasEx = Boolean(pricing.hasExercises);
       const accessMetaText = !isPaid
         ? 'Free Lesson'
@@ -1170,8 +1233,6 @@
       renderWritingSection(lesson);
       renderPronunciationSection(lesson);
       switchWorkspaceTab(initialTab);
-
-      workspace.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } else {
       window.location.href = `lessons.html?lesson=${encodeURIComponent(lesson.id)}`;
       return;
@@ -1218,7 +1279,7 @@
     const courseName = getLessonCourse(lesson);
     const catName = lesson.category || courseName || 'HSK 2';
     const isPracticeOnly = getLessonAccessTier(lesson) === 'practice';
-    const lessonPracFmt = Number(resolveLessonPricing(lesson).practicePrice || 55000).toLocaleString('en-US');
+    const lessonPracFmt = Number(resolveLessonPricing(lesson).practicePrice ?? 0).toLocaleString('en-US');
 
     hero.innerHTML = `
       <div class="workspace-top-bar">
@@ -1305,6 +1366,30 @@
     });
   }
 
+  function scrollToWorkspaceTabsBar() {
+    const tabsBarEl = document.querySelector('.workspace-tabs-bar');
+    if (!tabsBarEl) return;
+
+    const navEl = document.querySelector('.navbar');
+    const navHeight = navEl ? navEl.getBoundingClientRect().height : (window.innerWidth <= 768 ? 64 : 72);
+    const stickyOffset = Math.round(navHeight + 8);
+
+    // Temporarily disable sticky positioning synchronously so getBoundingClientRect()
+    // reports the true document-flow Y coordinate of .workspace-tabs-bar rather than its stuck viewport top
+    const prevPosition = tabsBarEl.style.position;
+    tabsBarEl.style.position = 'static';
+    const currentScrollY = window.pageYOffset || document.documentElement.scrollTop || document.body.scrollTop || 0;
+    const naturalTop = currentScrollY + tabsBarEl.getBoundingClientRect().top;
+    tabsBarEl.style.position = prevPosition;
+
+    const targetScroll = Math.max(0, Math.round(naturalTop - stickyOffset));
+    try {
+      window.scrollTo({ top: targetScroll, left: 0, behavior: 'smooth' });
+    } catch (_) {
+      window.scrollTo(0, targetScroll);
+    }
+  }
+
   function switchWorkspaceTab(tabName) {
     if (tabName === 'exercises') tabName = 'listening';
     if (tabName === 'pronunciation') tabName = 'speaking';
@@ -1313,18 +1398,28 @@
     }
     activeWorkspaceTab = tabName;
 
+    // Pause video player if user leaves the Video tab
+    if (tabName !== 'video') {
+      const vid = document.getElementById('workspaceVideoPlayer');
+      if (vid && typeof vid.pause === 'function') {
+        try { vid.pause(); } catch (_) {}
+      }
+    }
+
     // Stop active speech recognition recording if user leaves speaking tab
     if (tabName !== 'speaking') {
       stopPronunciationRecording();
     }
 
+    const tabsBarEl = document.querySelector('.workspace-tabs-bar');
     document.querySelectorAll('.workspace-tab-btn').forEach(b => {
       const isActive = b.dataset.tab === tabName && !b.disabled;
       b.classList.toggle('active', isActive);
       b.setAttribute('aria-selected', isActive ? 'true' : 'false');
-      if (isActive) {
+      if (isActive && tabsBarEl && tabsBarEl.scrollWidth > tabsBarEl.clientWidth) {
         try {
-          b.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+          const targetLeft = Math.max(0, b.offsetLeft - (tabsBarEl.clientWidth / 2) + (b.clientWidth / 2));
+          tabsBarEl.scrollTo({ left: targetLeft, behavior: 'smooth' });
         } catch (_) {}
       }
     });
@@ -1334,23 +1429,22 @@
       p.classList.toggle('active', shouldShow);
     });
 
-    // Smooth scroll to the workspace tabs bar (practice exercise menu header) with sticky offset
-    const tabsBarEl = document.querySelector('.workspace-tabs-bar');
-    if (tabsBarEl) {
-      const rect = tabsBarEl.getBoundingClientRect();
-      const stickyOffset = window.innerWidth <= 768 ? 72 : 82;
-      const targetScroll = window.pageYOffset + rect.top - stickyOffset;
-      window.scrollTo({ top: Math.max(0, targetScroll), behavior: 'smooth' });
-    }
-
-    // If writing tab is opened, initialize canvas and writing section
+    // If writing tab is opened, initialize canvas and writing section synchronously before scrolling
     if (tabName === 'writing' && activeLesson) {
-      setTimeout(() => renderWritingSection(activeLesson), 50);
+      renderWritingSection(activeLesson);
     }
 
-    // If speaking tab is opened, render and initialize speaking / pronunciation workspace
+    // If speaking tab is opened, render and initialize speaking / pronunciation workspace synchronously before scrolling
     if (tabName === 'speaking' && activeLesson) {
-      setTimeout(() => renderPronunciationSection(activeLesson), 50);
+      renderPronunciationSection(activeLesson);
+    }
+
+    // Scroll to the workspace tabs bar (Video, Listening, Reading, Writing, Speaking sub-menu) right below top navbar
+    scrollToWorkspaceTabsBar();
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        scrollToWorkspaceTabsBar();
+      });
     }
   }
 
@@ -1575,40 +1669,45 @@
 
   function normalizeLessonExercises(lesson, rawList) {
     return (Array.isArray(rawList) ? rawList : [])
-      .map((raw, idx) => ({
-        _idx: idx,
-        lessonId: firstNonEmptyVal(raw.lessonId, raw.lesson_id, raw.LessonId, raw['Lesson ID'], lesson && lesson.id),
-        order: Number(raw.order || raw.order_num || raw.Order) || idx + 1,
-        type: (firstNonEmptyVal(raw.type, raw.Type) || 'multiple-choice').toLowerCase(),
-        groupId: firstNonEmptyVal(raw.groupId, raw.group_id, raw.GroupId),
-        groupTitle: firstNonEmptyVal(raw.groupTitle, raw.group_title, raw.GroupTitle),
-        pinyin: firstNonEmptyVal(raw.pinyin, raw.Pinyin, raw.pinyinHint, raw.pinyin_hint),
-        question: firstNonEmptyVal(raw.question, raw.Question),
-        videoUrl: firstNonEmptyVal(raw.videoUrl, raw.video_url, raw.VideoUrl, raw.video),
-        audioUrl: firstNonEmptyVal(raw.audioUrl, raw.audio_url, raw.AudioUrl, raw.audio),
-        audioText: firstNonEmptyVal(
-          raw.audioText,
-          raw.audio_text,
-          raw.AudioText,
-          raw.listeningSentence,
-          raw.listening_sentence,
-          raw.audioSentence,
-          raw['Audio Sentence'],
-          raw['Listening Sentence']
-        ),
-        optionA: firstNonEmptyVal(raw.optionA, raw.OptionA, raw['Option A'], raw.option_a),
-        optionB: firstNonEmptyVal(raw.optionB, raw.OptionB, raw['Option B'], raw.option_b),
-        optionC: firstNonEmptyVal(raw.optionC, raw.OptionC, raw['Option C'], raw.option_c),
-        optionD: firstNonEmptyVal(raw.optionD, raw.OptionD, raw['Option D'], raw.option_d),
-        optionE: firstNonEmptyVal(raw.optionE, raw.OptionE, raw['Option E'], raw.option_e),
-        optionAImage: firstNonEmptyVal(raw.optionAImage, raw.OptionAImage, raw['Option A Image'], raw.option_a_image),
-        optionBImage: firstNonEmptyVal(raw.optionBImage, raw.OptionBImage, raw['Option B Image'], raw.option_b_image),
-        optionCImage: firstNonEmptyVal(raw.optionCImage, raw.OptionCImage, raw['Option C Image'], raw.option_c_image),
-        optionDImage: firstNonEmptyVal(raw.optionDImage, raw.OptionDImage, raw['Option D Image'], raw.option_d_image),
-        optionEImage: firstNonEmptyVal(raw.optionEImage, raw.OptionEImage, raw['Option E Image'], raw.option_e_image),
-        answer: firstNonEmptyVal(raw.answer, raw.Answer, raw.correct, raw.correctAnswer),
-        explanation: firstNonEmptyVal(raw.explanation, raw.Explanation)
-      }))
+      .map((raw, idx) => {
+        const type = (firstNonEmptyVal(raw.type, raw.Type) || 'multiple-choice').toLowerCase();
+        const isTextOnly = isTextOnlyExerciseType(type);
+        const isSharedBank = isSharedBankExerciseType(type);
+        return {
+          _idx: idx,
+          lessonId: firstNonEmptyVal(raw.lessonId, raw.lesson_id, raw.LessonId, raw['Lesson ID'], lesson && lesson.id),
+          order: Number(raw.order || raw.order_num || raw.Order) || idx + 1,
+          type,
+          groupId: isSharedBank ? firstNonEmptyVal(raw.groupId, raw.group_id, raw.GroupId) : '',
+          groupTitle: isSharedBank ? firstNonEmptyVal(raw.groupTitle, raw.group_title, raw.GroupTitle) : '',
+          pinyin: firstNonEmptyVal(raw.pinyin, raw.Pinyin, raw.pinyinHint, raw.pinyin_hint),
+          question: firstNonEmptyVal(raw.question, raw.Question),
+          videoUrl: firstNonEmptyVal(raw.videoUrl, raw.video_url, raw.VideoUrl, raw.video),
+          audioUrl: firstNonEmptyVal(raw.audioUrl, raw.audio_url, raw.AudioUrl, raw.audio),
+          audioText: firstNonEmptyVal(
+            raw.audioText,
+            raw.audio_text,
+            raw.AudioText,
+            raw.listeningSentence,
+            raw.listening_sentence,
+            raw.audioSentence,
+            raw['Audio Sentence'],
+            raw['Listening Sentence']
+          ),
+          optionA: firstNonEmptyVal(raw.optionA, raw.OptionA, raw['Option A'], raw.option_a),
+          optionB: firstNonEmptyVal(raw.optionB, raw.OptionB, raw['Option B'], raw.option_b),
+          optionC: firstNonEmptyVal(raw.optionC, raw.OptionC, raw['Option C'], raw.option_c),
+          optionD: firstNonEmptyVal(raw.optionD, raw.OptionD, raw['Option D'], raw.option_d),
+          optionE: firstNonEmptyVal(raw.optionE, raw.OptionE, raw['Option E'], raw.option_e),
+          optionAImage: isTextOnly ? '' : firstNonEmptyVal(raw.optionAImage, raw.OptionAImage, raw['Option A Image'], raw.option_a_image),
+          optionBImage: isTextOnly ? '' : firstNonEmptyVal(raw.optionBImage, raw.OptionBImage, raw['Option B Image'], raw.option_b_image),
+          optionCImage: isTextOnly ? '' : firstNonEmptyVal(raw.optionCImage, raw.OptionCImage, raw['Option C Image'], raw.option_c_image),
+          optionDImage: isTextOnly ? '' : firstNonEmptyVal(raw.optionDImage, raw.OptionDImage, raw['Option D Image'], raw.option_d_image),
+          optionEImage: isTextOnly ? '' : firstNonEmptyVal(raw.optionEImage, raw.OptionEImage, raw['Option E Image'], raw.option_e_image),
+          answer: firstNonEmptyVal(raw.answer, raw.Answer, raw.correct, raw.correctAnswer),
+          explanation: firstNonEmptyVal(raw.explanation, raw.Explanation)
+        };
+      })
       .sort((a, b) => (a.order - b.order) || (a._idx - b._idx));
   }
 
@@ -1628,7 +1727,7 @@
       heading: '🎧 Listening Comprehension Practice',
       resetBtnId: 'btnResetListeningQuiz',
       nextBtnId: 'btnNextToReading',
-      nextBtnLabel: 'Go to Reading 📖 →',
+      nextBtnLabel: 'Continue to Reading 📖 →',
       nextTab: 'reading',
       exercisesList: normalizeLessonExercises(lesson, listeningEx),
       lesson
@@ -1645,7 +1744,7 @@
       heading: '📖 Reading & Character Exercises',
       resetBtnId: 'btnResetReadingQuiz',
       nextBtnId: 'btnNextToWriting',
-      nextBtnLabel: 'Go to Writing 🖌️ →',
+      nextBtnLabel: 'Continue to Writing 🖌️ →',
       nextTab: 'writing',
       exercisesList: normalizeLessonExercises(lesson, readingEx),
       lesson
@@ -1778,11 +1877,12 @@
     };
 
     const getExerciseSlots = (ex) => {
+      const textOnly = isTextOnlyExerciseType(ex.type);
       return ['A', 'B', 'C', 'D', 'E']
         .map((letter) => ({
           letter,
           text: ex[`option${letter}`] || '',
-          image: ex[`option${letter}Image`] || ''
+          image: textOnly ? '' : (ex[`option${letter}Image`] || '')
         }))
         .filter((slot) => slot.text || slot.image);
     };
@@ -2057,14 +2157,13 @@
             const { ex, qNum } = block;
             const domId = `${sectionKey}-${qNum}`;
             const slots = getExerciseSlots(ex);
-            const hasOptionImages = slots.some((s) => Boolean(s.image));
             const isListening = isListeningExerciseType(ex.type);
             const isFillBlank =
               ex.type === 'fill-blank' ||
               ex.type === 'pinyin-write' ||
               ex.type === 'write-hanzi';
             const isListeningImgChoice = ex.type === 'listening-image-choice';
-            const isImageChoice = !isFillBlank && (ex.type === 'image-choice' || isListeningImgChoice || hasOptionImages);
+            const isImageChoice = !isFillBlank && (ex.type === 'image-choice' || isListeningImgChoice);
             const questionPrompt = ex.question || (isListening ? 'Listen to the audio and choose the correct answer.' : '');
 
             return `
@@ -2660,7 +2759,7 @@
           </div>
           <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
             <button type="button" class="btn btn-primary btn-lg" id="btnBottomNextToPronunciation">
-              Go to Speaking 🎤 →
+              Continue to Speaking 🎤 →
             </button>
           </div>
         </div>
@@ -2772,7 +2871,7 @@
 
         <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 32px;">
           <button type="button" class="btn btn-primary btn-lg" id="btnBottomNextToPronunciation">
-            Go to Speaking 🎤 →
+            Continue to Speaking 🎤 →
           </button>
         </div>
       </div>
@@ -5675,8 +5774,7 @@
         const courseName = getLessonCourse(l);
         const exCount = getLessonExerciseCountLocal(id);
         const hasEx = exCount > 0;
-        const explicitPracticeNum = Number(l.practicePrice) > 0 ? Math.round(Number(l.practicePrice)) : 0;
-        const coursePracticeFmt = Number(getCoursePricingInfo(courseName).practicePrice || 55000).toLocaleString('en-US');
+        const explicitPracticeNum = Number(pricing.practicePrice) >= 0 ? Math.round(Number(pricing.practicePrice)) : 0;
         const disablePractice = pricing.accessType === 'free' || !hasEx;
         return `
           <div class="excel-pricing-row" data-pricing-row="${escapeHTML(id)}" data-has-ex="${hasEx ? '1' : '0'}">
@@ -5702,7 +5800,7 @@
                   placeholder="0"
                 />
               </div>
-              <div class="excel-price-input-wrap" title="${hasEx ? 'Practice Only price (blank/0 = course/default rate)' : 'No exercises in this lesson'}">
+              <div class="excel-price-input-wrap" title="${hasEx ? 'Practice Only price (blank/0 = 0 Kyat)' : 'No exercises in this lesson'}">
                 <span>Practice</span>
                 <input
                   type="text"
@@ -5712,7 +5810,7 @@
                   value="${!disablePractice && explicitPracticeNum > 0 ? explicitPracticeNum.toLocaleString() : ''}"
                   ${disablePractice ? 'disabled' : ''}
                   aria-label="Practice Only price in Kyat for ${escapeHTML(l.title || id)}"
-                  placeholder="${hasEx ? (pricing.accessType === 'free' ? 'Free' : `Auto (${coursePracticeFmt})`) : '0 exercises'}"
+                  placeholder="${hasEx ? (pricing.accessType === 'free' ? 'Free' : '0') : '0 exercises'}"
                 />
               </div>
             </div>
@@ -5889,7 +5987,8 @@
           const hasEx = getLessonExerciseCountLocal(lid) > 0;
           const rawPracStr = String(practiceInput?.value || '').replace(/,/g, '').replace(/[^0-9.]/g, '');
           const practicePrice = accessType === 'free' || !hasEx ? 0 : Math.max(0, Number(rawPracStr) || 0);
-          localMap[lid] = { accessType, price, practicePrice };
+          const nowIso = new Date().toISOString();
+          localMap[lid] = { accessType, price, practicePrice, updatedAt: nowIso, _pendingServerSync: true };
 
           const lessonObj = allLessons.find((l) => String(l.id || '').trim() === lid);
           if (lessonObj) {
@@ -5929,6 +6028,7 @@
           savePricingBtn.textContent = 'Publishing…';
           try {
             await window.LinguaAuth.saveLessonCatalogItems(catalogItems);
+            try { localStorage.removeItem('linguapath_local_lesson_pricing'); } catch (_) {}
             setExcelStatusBanner('Saved & published Free/Paid settings live to Excel & Database!', 'success');
             if (window.LinguaAuthUI) window.LinguaAuthUI.showToast('Lesson Free/Paid pricing synced to Excel & DB.');
           } catch (err) {
@@ -6180,6 +6280,7 @@
       lessonsListenersBound = true;
 
       const refreshPricingViews = () => {
+        applyLocalPricingOverrides(allLessons);
         renderCourseSidebar();
         renderLessonGrid();
         renderContinueLessonBanner();
@@ -6189,6 +6290,7 @@
       };
 
       window.addEventListener('lingua-site-config-change', refreshPricingViews);
+      window.addEventListener('linguapath-catalog-synced', refreshPricingViews);
 
       try {
         if ('BroadcastChannel' in window) {
@@ -6205,14 +6307,31 @@
       } catch (_) {}
 
       window.addEventListener('storage', (e) => {
-        if (e.key === 'linguapath_site_config_v1' || e.key === 'linguapath_sync_timestamp' || e.key === 'linguapath_local_lesson_pricing' || e.key === 'linguapath_excel_overlay_store') {
+        if (
+          e.key === 'linguapath_site_config_v1' ||
+          e.key === 'linguapath_pub_cache_site_config_v1' ||
+          e.key === 'linguapath_sync_timestamp' ||
+          e.key === 'linguapath_local_lesson_pricing' ||
+          e.key === 'linguapath_excel_overlay_v1'
+        ) {
           try {
+            const toMs = (v) => {
+              if (!v) return 0;
+              if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+              if (typeof v === 'object' && typeof v.seconds === 'number') return v.seconds * 1000;
+              const p = Date.parse(String(v));
+              return Number.isFinite(p) ? p : 0;
+            };
+            const cands = [];
+            const pubRaw = localStorage.getItem('linguapath_pub_cache_site_config_v1');
+            if (pubRaw) { const p = JSON.parse(pubRaw); if (p?.config) cands.push(p.config); }
             const freshRaw = localStorage.getItem('linguapath_site_config_v1');
-            if (freshRaw) {
-              const parsed = JSON.parse(freshRaw);
-              if (parsed && typeof parsed === 'object') {
-                window.__INITIAL_SITE_CONFIG_CACHE__ = parsed;
-              }
+            if (freshRaw) { const c = JSON.parse(freshRaw); if (c) cands.push(c); }
+            const ovRaw = localStorage.getItem('linguapath_excel_overlay_v1');
+            if (ovRaw) { const ov = JSON.parse(ovRaw); if (ov?.siteConfig) cands.push(ov.siteConfig); }
+            cands.sort((a, b) => toMs(b?.updatedAt) - toMs(a?.updatedAt));
+            if (cands[0]) {
+              window.__INITIAL_SITE_CONFIG_CACHE__ = cands[0];
             }
           } catch (_) {}
           refreshPricingViews();

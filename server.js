@@ -1038,8 +1038,9 @@ const DEFAULT_SITE_CONFIG = {
     'HSK 2': 280000
   },
   coursePracticePrices: {
-    'HSK 2': 55000
+    'HSK 2': 200000
   },
+  lessonPrice: 75000,
   practicePrice: 55000,
   contactEmail: 'syndkyaw@gmail.com',
   contactPhone: '+95 9 798 123 456',
@@ -1316,11 +1317,17 @@ function writeJsonMirrorIfChanged(jsonFilePath, data) {
   }
   const nextData = {
     ...data,
-    updatedAt: String(data?.updatedAt || existingParsed?.updatedAt || '')
+    updatedAt: String(data?.updatedAt || existingParsed?.updatedAt || new Date().toISOString())
   };
   const serialized = JSON.stringify(nextData, null, 2);
   if (serialized === existingRaw) return;
   fs.writeFileSync(jsonFilePath, serialized, 'utf8');
+  if (process.env.GITHUB_TOKEN) {
+    const relFromRoot = path.relative(__dirname, jsonFilePath).replace(/\\/g, '/');
+    if (relFromRoot.startsWith('data/')) {
+      commitBufferToGitHubNode(relFromRoot, Buffer.from(serialized, 'utf8'), `Sync ${relFromRoot} JSON mirror from Node server`).catch(() => {});
+    }
+  }
 }
 
 function syncLessonsJson() {
@@ -1515,8 +1522,13 @@ function sanitizeSiteConfigInput(raw) {
     input.coursePrices
   );
 
+  const lessonDefault =
+    Number.isFinite(Number(input.lessonPrice)) && Number(input.lessonPrice) >= 0
+      ? Math.round(Number(input.lessonPrice))
+      : DEFAULT_SITE_CONFIG.lessonPrice;
+
   const practiceDefault =
-    Number.isFinite(Number(input.practicePrice)) && Number(input.practicePrice) > 0
+    Number.isFinite(Number(input.practicePrice)) && Number(input.practicePrice) >= 0
       ? Math.round(Number(input.practicePrice))
       : DEFAULT_SITE_CONFIG.practicePrice;
 
@@ -1550,7 +1562,8 @@ function sanitizeSiteConfigInput(raw) {
     lessonsCta: str('lessonsCta', 80),
     courses,
     coursePrices: normalizeCoursePricesServer(input.coursePrices, courses),
-    coursePracticePrices: normalizeCoursePracticePricesServer(input.coursePracticePrices, courses, practiceDefault),
+    coursePracticePrices: normalizeCoursePracticePricesServer(input.coursePracticePrices, courses, 200000),
+    lessonPrice: lessonDefault,
     practicePrice: practiceDefault,
     contactEmail: str('contactEmail', 160),
     contactPhone: str('contactPhone', 40),
@@ -3734,13 +3747,25 @@ app.post(
               ''
           ).trim();
           const answer = String(r.answer || r.Answer || r.correct || '').trim();
+          const exType = String(r.type || r.Type || 'multiple-choice').trim().toLowerCase() || 'multiple-choice';
+          const isTextOnly =
+            exType === 'listening' ||
+            exType === 'multiple-choice' ||
+            exType === 'shared-text-match' ||
+            exType === 'fill-blank' ||
+            exType === 'pinyin-write' ||
+            exType === 'write-hanzi';
+          const isSharedBank =
+            exType === 'shared-image-match' ||
+            exType === 'shared-text-match' ||
+            exType === 'listening-shared-image';
           if ((!question && !audioText && !audioUrl && !videoUrl) || !lid) return null;
           return {
             lessonId: lid,
             order: Number(r.order || r.Order) || i + 1,
-            type: String(r.type || r.Type || 'multiple-choice').trim().toLowerCase() || 'multiple-choice',
-            groupId: String(r.groupId || r.GroupId || r.group_id || '').trim(),
-            groupTitle: String(r.groupTitle || r.GroupTitle || r.group_title || '').trim(),
+            type: exType,
+            groupId: isSharedBank ? String(r.groupId || r.GroupId || r.group_id || '').trim() : '',
+            groupTitle: isSharedBank ? String(r.groupTitle || r.GroupTitle || r.group_title || '').trim() : '',
             pinyin: String(r.pinyin || r.Pinyin || r.pinyinHint || r.pinyin_hint || '').trim(),
             question,
             videoUrl,
@@ -3751,11 +3776,11 @@ app.post(
             optionC: String(r.optionC ?? r.OptionC ?? '').trim(),
             optionD: String(r.optionD ?? r.OptionD ?? '').trim(),
             optionE: String(r.optionE ?? r.OptionE ?? '').trim(),
-            optionAImage: String(r.optionAImage || r.option_a_image || '').trim(),
-            optionBImage: String(r.optionBImage || r.option_b_image || '').trim(),
-            optionCImage: String(r.optionCImage || r.option_c_image || '').trim(),
-            optionDImage: String(r.optionDImage || r.option_d_image || '').trim(),
-            optionEImage: String(r.optionEImage || r.option_e_image || '').trim(),
+            optionAImage: isTextOnly ? '' : String(r.optionAImage || r.option_a_image || '').trim(),
+            optionBImage: isTextOnly ? '' : String(r.optionBImage || r.option_b_image || '').trim(),
+            optionCImage: isTextOnly ? '' : String(r.optionCImage || r.option_c_image || '').trim(),
+            optionDImage: isTextOnly ? '' : String(r.optionDImage || r.option_d_image || '').trim(),
+            optionEImage: isTextOnly ? '' : String(r.optionEImage || r.option_e_image || '').trim(),
             answer: answer || String(r.optionA ?? '').trim(),
             explanation: String(r.explanation || r.Explanation || '').trim()
           };
@@ -3818,14 +3843,65 @@ app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser
   try {
     const requestId = String(req.params.requestId || '').trim();
     const adminNote = String(req.body?.adminNote || 'Verified via QR payment').trim().slice(0, 300);
+    const incomingReq = req.body?.request && typeof req.body.request === 'object' ? req.body.request : null;
+    const incomingUser = req.body?.user && typeof req.body.user === 'object' ? req.body.user : null;
     const store = readAuthStore();
-    const reqDoc = store.subscriptionRequests.find((r) => r.requestId === requestId);
+    const nowIso = new Date().toISOString();
+    let reqDoc = store.subscriptionRequests.find((r) => r.requestId === requestId);
+    if (!reqDoc && incomingReq) {
+      reqDoc = {
+        requestId,
+        userId: String(incomingReq.studentUid || incomingReq.userId || incomingUser?.uid || `usr_${Date.now()}`),
+        username: String(incomingReq.username || incomingUser?.username || 'Learner').slice(0, 60),
+        userEmail: String(incomingReq.userEmail || incomingUser?.email || '').trim().toLowerCase().slice(0, 160),
+        userPhone: String(incomingReq.userPhone || incomingUser?.phoneNumber || '').slice(0, 32),
+        planType: normalizeServerPlan(incomingReq.planType || 'course'),
+        lessonId: String(incomingReq.lessonId || '').slice(0, 128),
+        courseName: normalizeCourseNameServer(incomingReq.courseName || 'HSK 2'),
+        lessonTitle: String(incomingReq.lessonTitle || 'Course Pass').slice(0, 160),
+        amountLabel: String(incomingReq.amountLabel || '').slice(0, 60),
+        contactChannel: incomingReq.contactChannel === 'email' ? 'email' : 'viber',
+        contactHandle: String(incomingReq.contactHandle || '').slice(0, 120),
+        note: String(incomingReq.note || '').slice(0, 400),
+        status: 'pending',
+        adminNote: '',
+        createdAt: String(incomingReq.createdAt || nowIso),
+        updatedAt: nowIso
+      };
+      store.subscriptionRequests.unshift(reqDoc);
+    }
     if (!reqDoc) {
       return res.status(404).json({ success: false, error: 'Subscription request not found.' });
     }
-    const targetUser = store.users[reqDoc.userId];
+    const reqEmail = String(reqDoc.userEmail || incomingUser?.email || '').trim().toLowerCase();
+    const candidateUid = String(incomingReq?.studentUid || incomingUser?.uid || reqDoc.userId || '').trim();
+    let targetUser =
+      store.users[reqDoc.userId] ||
+      store.users[candidateUid] ||
+      Object.values(store.users).find((u) => reqEmail && String(u?.email || '').trim().toLowerCase() === reqEmail);
     if (!targetUser) {
-      return res.status(404).json({ success: false, error: 'Target user profile could not be found.' });
+      const uid = candidateUid || reqDoc.userId;
+      targetUser = {
+        uid,
+        username: String(incomingUser?.username || reqDoc.username || (reqEmail ? reqEmail.split('@')[0] : 'Learner')).slice(0, 60),
+        email: reqEmail || `${uid}@learner.local`,
+        phoneNumber: String(incomingUser?.phoneNumber || reqDoc.userPhone || '').slice(0, 32),
+        dob: String(incomingUser?.dob || '').slice(0, 16),
+        role: 'student',
+        membershipStatus: 'free',
+        membershipPlan: 'none',
+        membershipExpiresAt: '',
+        subscribedLessonIds: Array.isArray(incomingUser?.subscribedLessonIds) ? [...incomingUser.subscribedLessonIds] : [],
+        subscribedCourses: Array.isArray(incomingUser?.subscribedCourses) ? [...incomingUser.subscribedCourses] : [],
+        practiceLessonIds: Array.isArray(incomingUser?.practiceLessonIds) ? [...incomingUser.practiceLessonIds] : [],
+        practiceCourses: Array.isArray(incomingUser?.practiceCourses) ? [...incomingUser.practiceCourses] : [],
+        linkedProviders: ['password'],
+        mustChangePassword: false,
+        passwordHash: String(incomingUser?.passwordHash || ''),
+        createdAt: String(incomingUser?.createdAt || nowIso),
+        updatedAt: nowIso
+      };
+      store.users[uid] = targetUser;
     }
 
     let nextPlan = normalizeServerPlan(targetUser.membershipPlan || 'none');
@@ -3869,7 +3945,6 @@ app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser
       nextPlan = 'course';
     }
 
-    const nowIso = new Date().toISOString();
     reqDoc.status = 'approved';
     reqDoc.adminNote = adminNote;
     reqDoc.updatedAt = nowIso;
@@ -3898,14 +3973,38 @@ app.post('/api/admin/requests/:requestId/reject', requireAdminToken, jsonParser,
   try {
     const requestId = String(req.params.requestId || '').trim();
     const adminNote = String(req.body?.adminNote || 'Payment could not be verified').trim().slice(0, 300);
+    const incomingReq = req.body?.request && typeof req.body.request === 'object' ? req.body.request : null;
     const store = readAuthStore();
-    const reqDoc = store.subscriptionRequests.find((r) => r.requestId === requestId);
+    const nowIso = new Date().toISOString();
+    let reqDoc = store.subscriptionRequests.find((r) => r.requestId === requestId);
+    if (!reqDoc && incomingReq) {
+      reqDoc = {
+        requestId,
+        userId: String(incomingReq.studentUid || incomingReq.userId || `usr_${Date.now()}`),
+        username: String(incomingReq.username || 'Learner').slice(0, 60),
+        userEmail: String(incomingReq.userEmail || '').trim().toLowerCase().slice(0, 160),
+        userPhone: String(incomingReq.userPhone || '').slice(0, 32),
+        planType: normalizeServerPlan(incomingReq.planType || 'course'),
+        lessonId: String(incomingReq.lessonId || '').slice(0, 128),
+        courseName: normalizeCourseNameServer(incomingReq.courseName || 'HSK 2'),
+        lessonTitle: String(incomingReq.lessonTitle || 'Course Pass').slice(0, 160),
+        amountLabel: String(incomingReq.amountLabel || '').slice(0, 60),
+        contactChannel: incomingReq.contactChannel === 'email' ? 'email' : 'viber',
+        contactHandle: String(incomingReq.contactHandle || '').slice(0, 120),
+        note: String(incomingReq.note || '').slice(0, 400),
+        status: 'pending',
+        adminNote: '',
+        createdAt: String(incomingReq.createdAt || nowIso),
+        updatedAt: nowIso
+      };
+      store.subscriptionRequests.unshift(reqDoc);
+    }
     if (!reqDoc) {
       return res.status(404).json({ success: false, error: 'Subscription request not found.' });
     }
     reqDoc.status = 'rejected';
     reqDoc.adminNote = adminNote;
-    reqDoc.updatedAt = new Date().toISOString();
+    reqDoc.updatedAt = nowIso;
     writeAuthStore(store);
 
     res.json({ success: true, request: reqDoc, allRequests: [...store.subscriptionRequests] });
@@ -4303,7 +4402,7 @@ app.put('/api/admin/catalog', requireAdminToken, jsonParser, (req, res) => {
       const practicePrice =
         accessType === 'free'
           ? 0
-          : Math.min(10000000, Math.max(0, Number.isFinite(rawPrac) && rawPrac > 0 ? Math.round(rawPrac) : 0));
+          : Math.min(10000000, Math.max(0, Number.isFinite(rawPrac) && rawPrac >= 0 ? Math.round(rawPrac) : 0));
       const prevEntry = store.lessonCatalog[lessonId];
       const hasExercises =
         typeof item.hasExercises === 'boolean'
@@ -4327,6 +4426,33 @@ app.put('/api/admin/catalog', requireAdminToken, jsonParser, (req, res) => {
 
     reconcileAuthStoreWithLessons(store, null, null, removeIds);
     writeAuthStore(store);
+
+    // Also update matching lesson pricing in data/lessons.xlsx and data/lessons.json
+    try {
+      if (items.length > 0) {
+        const lSheets = readDomainWorkbookFromDisk('lessons');
+        if (lSheets && Array.isArray(lSheets.Lessons)) {
+          let lessonsDirty = false;
+          for (const l of lSheets.Lessons) {
+            const lid = String(l?.id || l?.lessonId || '').trim().replace(/[^a-zA-Z0-9_\-]+/g, '-');
+            const cat = lid ? store.lessonCatalog[lid] : null;
+            if (cat) {
+              if (l.accessType !== cat.accessType || Number(l.price) !== Number(cat.price) || Number(l.practicePrice) !== Number(cat.practicePrice)) {
+                l.accessType = cat.accessType;
+                l.price = cat.price;
+                l.practicePrice = cat.practicePrice;
+                l.updatedAt = nowIso;
+                lessonsDirty = true;
+              }
+            }
+          }
+          if (lessonsDirty) {
+            writeDomainWorkbookToDisk('lessons', lSheets);
+          }
+        }
+      }
+    } catch (_) {}
+
     res.json({ success: true, lessonCatalog: store.lessonCatalog });
   } catch (err) {
     console.error('PUT /api/admin/catalog error:', err);
