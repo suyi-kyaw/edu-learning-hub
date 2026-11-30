@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-30T16:38:11.449Z",
+  "updatedAt": "2026-11-30T16:43:59.690Z",
   "sheets": {
     "Lessons": [
       {
@@ -317,6 +317,30 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "去度假",
+        "explanation": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 5,
+        "type": "pinyin-write",
+        "groupId": "",
+        "groupTitle": "",
+        "pinyin": "",
+        "question": "妈妈 _____ 孩子们 _____ 。",
+        "videoUrl": "",
+        "audioUrl": "",
+        "audioText": "",
+        "optionA": "",
+        "optionB": "",
+        "optionC": "",
+        "optionD": "",
+        "optionE": "",
+        "optionAImage": "",
+        "optionBImage": "",
+        "optionCImage": "",
+        "optionDImage": "",
+        "optionEImage": "",
+        "answer": "给 | 饭菜;;",
         "explanation": ""
       },
       {
