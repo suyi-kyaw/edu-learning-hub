@@ -618,7 +618,10 @@
       try {
         const storeRes = await window.LinguaContentStore.loadLessonsWorkbook();
         const src = String(storeRes?.source || '');
-        const validSource = src.indexOf('cloudflare-d1') === 0 || ['local-draft', 'xlsx', 'json'].includes(src);
+        const validSource =
+          window.LinguaContentStore && typeof window.LinguaContentStore.isValidContentSource === 'function'
+            ? window.LinguaContentStore.isValidContentSource(src)
+            : src.indexOf('cloudflare-d1') === 0 || ['local-draft', 'xlsx', 'json', 'excel-ahead', 'excel'].includes(src);
         if (storeRes && storeRes.sheets && validSource) {
           allLessons = Array.isArray(storeRes.sheets.Lessons) ? storeRes.sheets.Lessons : [];
           allExercises = Array.isArray(storeRes.sheets.Exercises) ? storeRes.sheets.Exercises : [];

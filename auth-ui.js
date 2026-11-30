@@ -3100,7 +3100,7 @@
           commentVal
         ].join('\n');
 
-        const targetEmail = getSiteContact().contactEmail || 'syndkyaw@gmail.com';
+        const targetEmail = getSiteContact().contactEmail || 'jiedeedu@gmail.com';
         const mailtoHref = `mailto:${encodeURIComponent(targetEmail)}?subject=${encodeURIComponent(subjectText)}&body=${encodeURIComponent(bodyText)}`;
         reviewState.mailtoUrl = mailtoHref;
         reviewState.submitted = true;

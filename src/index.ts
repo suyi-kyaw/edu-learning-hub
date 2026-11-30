@@ -51,7 +51,7 @@ export interface Env {
   GITHUB_PUBLIC_BASE_URL?: string;
 }
 
-const ADMIN_EMAIL = 'jiedeedu@gmail.com';
+const ADMIN_EMAIL = 'syndkyaw@gmail.com';
 const TOKEN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const DEFAULT_GITHUB_REPO = 'suyi-kyaw/edu-learning-hub';
 const DEFAULT_GITHUB_BRANCH = 'main';
@@ -1223,8 +1223,8 @@ function buildD1RequestColumnMap(fields: Record<string, unknown>): Record<string
   const courseName = String(fields.courseName ?? fields.course_name ?? 'HSK 2').trim().slice(0, 80);
   const lessonTitle = String(fields.lessonTitle ?? fields.lesson_title ?? planType).trim().slice(0, 160);
   const amountLabel = String(fields.amountLabel ?? fields.amount_label ?? '').trim().slice(0, 60);
-  const rawChan = String(fields.contactChannel ?? fields.contact_channel ?? 'viber').trim().toLowerCase();
-  const contactChannel = rawChan === 'email' ? 'email' : 'viber';
+  const rawChan = String(fields.contactChannel ?? fields.contact_channel ?? 'telegram').trim().toLowerCase();
+  const contactChannel = rawChan === 'email' ? 'email' : rawChan === 'viber' ? 'viber' : 'telegram';
   const contactHandle = String(fields.contactHandle ?? fields.contact_handle ?? '').trim().slice(0, 120);
   const note = String(fields.note ?? '').trim().slice(0, 400);
   const rawStatus = String(fields.status ?? 'pending').trim().toLowerCase();
@@ -1281,7 +1281,7 @@ function sanitizeWorkerRequestRow(row: any) {
   const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'monthly', 'annual'].includes(rawPlan)
     ? rawPlan
     : 'course';
-  const rawChan = String(getRowField(row, 'contactChannel', 'contact_channel') || 'viber').trim().toLowerCase();
+  const rawChan = String(getRowField(row, 'contactChannel', 'contact_channel') || 'telegram').trim().toLowerCase();
   const rawStatus = String(getRowField(row, 'status') || 'pending').trim().toLowerCase();
   return {
     requestId,
@@ -1294,7 +1294,7 @@ function sanitizeWorkerRequestRow(row: any) {
     courseName: String(getRowField(row, 'courseName', 'course_name') || ''),
     lessonTitle: String(getRowField(row, 'lessonTitle', 'lesson_title') || ''),
     amountLabel: String(getRowField(row, 'amountLabel', 'amount_label') || ''),
-    contactChannel: rawChan === 'email' ? 'email' : 'viber',
+    contactChannel: rawChan === 'email' ? 'email' : rawChan === 'viber' ? 'viber' : 'telegram',
     contactHandle: String(getRowField(row, 'contactHandle', 'contact_handle') || ''),
     note: String(getRowField(row, 'note') || ''),
     status: ['pending', 'approved', 'rejected'].includes(rawStatus) ? rawStatus : 'pending',
@@ -7799,7 +7799,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         courseName: String(body.courseName || 'HSK 2').trim().slice(0, 80),
         lessonTitle: String(body.lessonTitle || planType).trim().slice(0, 160),
         amountLabel: String(body.amountLabel || '').trim().slice(0, 60),
-        contactChannel: body.contactChannel === 'email' ? 'email' : 'viber',
+        contactChannel: body.contactChannel === 'email' ? 'email' : body.contactChannel === 'viber' ? 'viber' : 'telegram',
         contactHandle: String(body.contactHandle || '').trim().slice(0, 120),
         note: String(body.note || '').trim().slice(0, 400),
         status: 'pending',
@@ -8191,7 +8191,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             courseName: normalizeWorkerCourseName(incomingReq.courseName || 'HSK 2'),
             lessonTitle: String(incomingReq.lessonTitle || seedPlan).trim().slice(0, 160),
             amountLabel: String(incomingReq.amountLabel || '').trim().slice(0, 60),
-            contactChannel: incomingReq.contactChannel === 'email' ? 'email' : 'viber',
+            contactChannel: incomingReq.contactChannel === 'email' ? 'email' : incomingReq.contactChannel === 'viber' ? 'viber' : 'telegram',
             contactHandle: String(incomingReq.contactHandle || '').trim().slice(0, 120),
             note: String(incomingReq.note || '').trim().slice(0, 400),
             status: 'pending',

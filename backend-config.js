@@ -188,13 +188,13 @@
       return '';
     }
 
-    // On GitHub Pages / www.jiede-edu.com, prefer sticky verified origin, configured custom domain / Worker URL, then candidates
+    // On GitHub Pages / www.jiede-edu.com, prefer sticky verified origin, configured Worker URL, default Worker URL, then custom API domain fallback
     return (
       readLastReachableOrigin() ||
       SITE_WORKER_BASE ||
       readCachedSiteConfigWorkerUrl() ||
-      CUSTOM_WORKER_API_URL ||
-      DEFAULT_WORKER_URL
+      DEFAULT_WORKER_URL ||
+      CUSTOM_WORKER_API_URL
     );
   }
 
@@ -216,8 +216,8 @@
     push(readLastReachableOrigin());
     push(SITE_WORKER_BASE);
     push(readCachedSiteConfigWorkerUrl());
-    push(CUSTOM_WORKER_API_URL);
     push(DEFAULT_WORKER_URL);
+    push(CUSTOM_WORKER_API_URL);
     return list;
   }
 
@@ -817,12 +817,67 @@
     throw lastErr || new Error('Network request failed.');
   }
 
+  async function fetchApiWithFailover(path, init, options) {
+    var raw = String(path || '').trim();
+    if (!raw) throw new Error('API path is required.');
+    var opts = options || {};
+    var explicitBase = opts.base !== undefined ? normalizeBaseUrl(opts.base) : null;
+    var rel = /^https?:\/\//i.test(raw) ? raw : raw.charAt(0) === '/' ? raw : '/' + raw;
+    var candidates = /^https?:\/\//i.test(raw)
+      ? ['']
+      : explicitBase !== null
+      ? [explicitBase]
+      : getApiBaseCandidates();
+    if (!candidates.length) candidates = [''];
+
+    var lastResult = null;
+    var lastError = null;
+
+    for (var i = 0; i < candidates.length; i++) {
+      var base = candidates[i];
+      var endpoint = /^https?:\/\//i.test(rel) ? rel : (base ? base : '') + rel;
+      try {
+        var res = await fetchWithRetry(endpoint, init, {
+          retries: i < candidates.length - 1 ? 0 : typeof opts.retries === 'number' ? opts.retries : 1,
+          baseDelayMs: opts.baseDelayMs,
+          timeoutMs: opts.timeoutMs
+        });
+        var parsed = await safeReadJsonResponse(res);
+        lastResult = { res: res, parsed: parsed, base: base, url: endpoint };
+
+        // Fail over if this hostname returned an HTML challenge/error page (e.g. Cloudflare 403 block) or 5xx
+        if (parsed.isHtml) {
+          lastError = new Error(parsed.error || 'Received HTML page instead of JSON API.');
+          continue;
+        }
+        if (res.status >= 500 || res.status === 408 || res.status === 429) {
+          lastError = new Error(parsed.error || 'HTTP ' + res.status);
+          continue;
+        }
+        if (res.status === 403 && (!parsed.data || typeof parsed.data !== 'object' || (!parsed.data.error && !parsed.data.message))) {
+          lastError = new Error(parsed.error || 'HTTP 403');
+          continue;
+        }
+        // Valid JSON API response received from this Worker origin -> remember it
+        if (base) {
+          markReachableApiOrigin(base);
+        }
+        return lastResult;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+
+    if (lastResult) return lastResult;
+    throw lastError || new Error('Could not reach any Cloudflare Worker API endpoint.');
+  }
+
   async function testConnection(candidateUrl) {
     if (!candidateUrl) {
       await ensureWorkerBaseResolved(1200);
     }
-    var base = candidateUrl ? normalizeBaseUrl(candidateUrl) : getApiBase();
-    if (!base && isStaticGithubHost()) {
+    var base = candidateUrl ? normalizeBaseUrl(candidateUrl) : '';
+    if (!candidateUrl && !hasBackend()) {
       return {
         ok: false,
         status: 'disconnected',
@@ -835,10 +890,14 @@
     if (candidateUrl && isMixedContentUrl(base)) {
       return { ok: false, status: 'disconnected', error: 'HTTPS pages require an https:// Worker URL.' };
     }
-    var endpoint = (base ? base : '') + '/api/database/status?t=' + Date.now();
     try {
-      var res = await fetchWithRetry(endpoint, { cache: 'no-store' }, { retries: 0, timeoutMs: 4500 });
-      var parsed = await safeReadJsonResponse(res);
+      var attempt = await fetchApiWithFailover(
+        '/api/database/status?t=' + Date.now(),
+        { cache: 'no-store' },
+        candidateUrl ? { base: base, retries: 0, timeoutMs: 4500 } : { retries: 0, timeoutMs: 4500 }
+      );
+      var res = attempt.res;
+      var parsed = attempt.parsed;
       var data = parsed.data;
       if (!res.ok || !data || !data.success || data.status === 'disconnected') {
         return {
@@ -853,7 +912,7 @@
         ok: true,
         status: data.status || 'connected',
         binding: data.binding || 'DB',
-        url: base || '',
+        url: attempt.base || base || '',
         database: data.database || 'edu-hub-db',
         tables: tables,
         tableCount: Number(data.tableCount || tables.length || 0),
@@ -1035,9 +1094,9 @@
 
       if (hasBackend()) {
         tasks.push(
-          fetchWithRetry(apiUrl('/api/site-config' + rawTs), { cache: 'no-store' }, { retries: 0, timeoutMs: 4500 })
-            .then(function (r) { return r && r.ok ? r.json() : null; })
-            .then(function (j) {
+          fetchApiWithFailover('/api/site-config' + rawTs, { cache: 'no-store' }, { retries: 0, timeoutMs: 4500 })
+            .then(function (attempt) {
+              var j = attempt && attempt.res && attempt.res.ok && attempt.parsed ? attempt.parsed.data : null;
               var remoteCfg = j && j.config ? j.config : null;
               if (remoteCfg && typeof remoteCfg === 'object') {
                 if (!remoteCfg.updatedAt && j.updatedAt) remoteCfg.updatedAt = j.updatedAt;
@@ -1154,10 +1213,13 @@
     extractRepoMediaPath: extractRepoMediaPath,
     getCloudflareWorkerOrigin: getCloudflareWorkerOrigin,
     fetchWithRetry: fetchWithRetry,
+    fetchApiWithFailover: fetchApiWithFailover,
+    safeReadJsonResponse: safeReadJsonResponse,
     testConnection: testConnection,
     getCachedSiteConfig: readCachedSiteConfig,
     saveSiteConfigCache: writeCachedSiteConfig,
-    loadSiteConfigFast: loadSiteConfigFast
+    loadSiteConfigFast: loadSiteConfigFast,
+    refreshSiteConfigInBackground: refreshSiteConfigInBackground
   };
 
   // =========================================================
@@ -1572,6 +1634,48 @@
     };
   }
 
+  function isValidContentSource(src) {
+    var s = String(src || '').trim().toLowerCase();
+    if (!s || s === 'empty' || s === 'pending') return false;
+    return (
+      s.indexOf('cloudflare-d1') === 0 ||
+      s === 'local-draft' ||
+      s === 'xlsx' ||
+      s === 'json' ||
+      s === 'excel' ||
+      s === 'excel-ahead' ||
+      s === 'auto-synced'
+    );
+  }
+
+  function getPendingDraftSummary() {
+    var domains = ['lessons', 'stories', 'reels'];
+    var list = [];
+    domains.forEach(function (domain) {
+      var draft = readDraft(domain);
+      if (!draft || !draft.pendingSync || !draft.sheets) return;
+      var meta = WORKBOOK_META[domain] || { fileName: domain + '.xlsx', sheets: [] };
+      var counts = {};
+      var parts = [];
+      (meta.sheets || []).forEach(function (sheetName) {
+        var len = Array.isArray(draft.sheets[sheetName]) ? draft.sheets[sheetName].length : 0;
+        counts[sheetName] = len;
+        if (len > 0) {
+          parts.push(len + ' ' + sheetName);
+        }
+      });
+      list.push({
+        domain: domain,
+        fileName: meta.fileName,
+        updatedAt: draft.updatedAt || '',
+        sheets: draft.sheets,
+        counts: counts,
+        summaryText: parts.join(', ') || 'Pending edits'
+      });
+    });
+    return list;
+  }
+
   function dispatchContentChange(domain, sheets) {
     try {
       if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
@@ -1808,9 +1912,9 @@
       var token = await getAuthBearerToken();
       if (!token) return;
       var headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token };
-      var syncEndpoint = apiUrl(forceFlag ? '/api/database/sync?force=1' : '/api/database/sync');
-      await fetchWithRetry(
-        syncEndpoint,
+      var syncPath = forceFlag ? '/api/database/sync?force=1' : '/api/database/sync';
+      await fetchApiWithFailover(
+        syncPath,
         {
           method: 'POST',
           headers: headers,
@@ -1874,11 +1978,11 @@
     var token = await getAuthBearerToken();
     var lastServerError = '';
 
-    // 1. Try Admin API endpoint with auth token (auto-retry transient D1/network errors)
+    // 1. Try Admin API endpoint with auth token across failover candidates
     if (token) {
       try {
-        var res = await fetchWithRetry(
-          apiUrl('/api/admin/workbook/' + encodeURIComponent(domain)),
+        var adminAttempt = await fetchApiWithFailover(
+          '/api/admin/workbook/' + encodeURIComponent(domain),
           {
             method: 'PUT',
             headers: {
@@ -1889,7 +1993,8 @@
           },
           { retries: 2, timeoutMs: 12000 }
         );
-        var parsedAdmin = await safeReadJsonResponse(res);
+        var res = adminAttempt.res;
+        var parsedAdmin = adminAttempt.parsed;
         var data = parsedAdmin.data || {};
         if (res.ok && data && data.success) {
           var serverSheets = data.sheets ? normalizeSheetsForDomain(domain, data.sheets) : normalized;
@@ -1931,8 +2036,8 @@
 
     // 2. Direct database sync endpoint (supported by Cloudflare Worker and Node server)
     try {
-      var syncRes = await fetchWithRetry(
-        apiUrl('/api/database/sync'),
+      var syncAttempt = await fetchApiWithFailover(
+        '/api/database/sync',
         {
           method: 'POST',
           headers: {
@@ -1943,7 +2048,8 @@
         },
         { retries: 2, timeoutMs: 12000 }
       );
-      var parsedSync = await safeReadJsonResponse(syncRes);
+      var syncRes = syncAttempt.res;
+      var parsedSync = syncAttempt.parsed;
       var syncData = parsedSync.data || {};
       if (syncRes.ok && syncData && syncData.success) {
         var syncSheets = syncData.sheets ? normalizeSheetsForDomain(domain, syncData.sheets) : normalized;
@@ -2221,13 +2327,13 @@
     await ensureWorkerBaseResolved(800);
     if (!hasBackend()) return null;
     try {
-      var d1Url = apiUrl('/api/database/bundle?domain=' + encodeURIComponent(domain) + '&t=' + Date.now());
-      var d1Res = await fetchWithRetry(
-        d1Url,
+      var attempt = await fetchApiWithFailover(
+        '/api/database/bundle?domain=' + encodeURIComponent(domain) + '&t=' + Date.now(),
         { cache: 'no-store' },
         { retries: 0, timeoutMs: Number(timeoutMs) > 0 ? Number(timeoutMs) : 4500 }
       );
-      var parsedD1 = await safeReadJsonResponse(d1Res);
+      var d1Res = attempt.res;
+      var parsedD1 = attempt.parsed;
       var d1Data = parsedD1.data;
       if (d1Res.ok && d1Data && d1Data.success && d1Data.sheets && typeof d1Data.sheets === 'object') {
         return {
@@ -2371,17 +2477,19 @@
     return null;
   }
 
+  var loadedDomains = {};
+
   // Silent non-blocking Stale-While-Revalidate background refresh:
-  // Checks both fresh static JSON and Cloudflare D1 without ever stalling page display,
+  // Checks both fresh static JSON/GitHub Raw and Cloudflare D1 without ever stalling page display,
   // and emits linguapath-content-change ONLY when strictly newer/changed data arrives.
   function refreshDomainInBackground(domain, displayedEntry, options) {
     var force = Boolean(options && options.force);
-    var alsoCheckStatic = Boolean(options && options.alsoCheckStatic);
+    var alsoCheckStatic = options && options.alsoCheckStatic !== undefined ? Boolean(options.alsoCheckStatic) : true;
     var compareGitHubRaw =
       options && options.compareGitHubRaw !== undefined ? Boolean(options.compareGitHubRaw) : alsoCheckStatic;
     var now = Date.now();
     if (!force && inFlightBgRefresh[domain]) return inFlightBgRefresh[domain];
-    if (!force && lastBgRefreshAt[domain] && now - lastBgRefreshAt[domain] < 15000) {
+    if (!force && lastBgRefreshAt[domain] && now - lastBgRefreshAt[domain] < 4000) {
       return Promise.resolve(null);
     }
     lastBgRefreshAt[domain] = now;
@@ -2511,6 +2619,7 @@
   }
 
   async function loadWorkbook(domain, options) {
+    loadedDomains[domain] = true;
     var skipDraft = Boolean(options && options.skipDraft);
     var preferDraft = Boolean(options && options.preferDraft);
     var forceNetwork = Boolean(options && options.forceNetwork);
@@ -3008,8 +3117,8 @@
     var headers = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = 'Bearer ' + token;
 
-    var forceRes = await fetchWithRetry(
-      apiUrl('/api/database/force-sync'),
+    var forceAttempt = await fetchApiWithFailover(
+      '/api/database/force-sync',
       {
         method: 'POST',
         headers: headers,
@@ -3022,7 +3131,8 @@
       },
       { retries: 1, timeoutMs: 12000 }
     );
-    var parsedForce = await safeReadJsonResponse(forceRes);
+    var forceRes = forceAttempt.res;
+    var parsedForce = forceAttempt.parsed;
     var forceData = parsedForce.data || {};
 
     if (forceRes.status === 409 || forceData.blockedByTimestamp) {
@@ -3179,11 +3289,82 @@
     });
   }
 
+  function refreshAllLoadedDomains(force) {
+    var domains = Object.keys(loadedDomains);
+    var tasks = domains.map(function (domain) {
+      var cur = readPublishedCache(domain);
+      return refreshDomainInBackground(domain, cur, {
+        force: Boolean(force),
+        alsoCheckStatic: true,
+        compareGitHubRaw: true
+      }).catch(function () {
+        return null;
+      });
+    });
+    tasks.push(
+      refreshSiteConfigInBackground(readCachedSiteConfig(), Boolean(force)).catch(function () {
+        return null;
+      })
+    );
+    return Promise.allSettled(tasks);
+  }
+
+  // Automatic cross-device & cross-tab freshness sync on tab focus, reconnect, and storage events
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    var autoSyncTimer = null;
+    var scheduleAutoSync = function (force) {
+      if (autoSyncTimer) clearTimeout(autoSyncTimer);
+      autoSyncTimer = setTimeout(function () {
+        autoSyncTimer = null;
+        void refreshAllLoadedDomains(Boolean(force));
+      }, 250);
+    };
+
+    window.addEventListener('focus', function () {
+      scheduleAutoSync(false);
+    });
+    window.addEventListener('online', function () {
+      scheduleAutoSync(true);
+    });
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') {
+          scheduleAutoSync(false);
+        }
+      });
+    }
+    window.addEventListener('storage', function (evt) {
+      if (!evt || !evt.key) return;
+      if (evt.key === SITE_CONFIG_DIRECT_KEY || evt.key === SITE_CONFIG_CACHE_KEY) {
+        siteConfigMemory = null;
+        var freshCfg = readCachedSiteConfig();
+        if (freshCfg) dispatchSiteConfigUpdate(freshCfg);
+        return;
+      }
+      var domains = ['lessons', 'stories', 'reels'];
+      for (var di = 0; di < domains.length; di++) {
+        var d = domains[di];
+        if (evt.key === DRAFT_KEYS[d] || evt.key === PUB_CACHE_KEYS[d]) {
+          delete memoryPublishedCache[d];
+          var draft = readDraft(d);
+          var pub = readPublishedCache(d);
+          var sheets = (draft && draft.sheets) || (pub && pub.sheets) || null;
+          if (sheets) {
+            dispatchContentChange(d, sheets);
+          }
+          break;
+        }
+      }
+    });
+  }
+
   global.LinguaContentStore = {
     MAX_INLINE_MEDIA_BYTES: MAX_INLINE_MEDIA_BYTES,
     hasDraft: hasDraft,
     getLocalSyncMeta: getLocalSyncMeta,
     getDraftStatusSummary: getDraftStatusSummary,
+    getPendingDraftSummary: getPendingDraftSummary,
+    isValidContentSource: isValidContentSource,
     getDataSourceStatus: getDataSourceStatus,
     getAllDataSourceStatuses: getAllDataSourceStatuses,
     loadWorkbook: loadWorkbook,
@@ -3210,6 +3391,8 @@
     importWorkbookFile: importWorkbookFile,
     syncDomainToServer: syncDomainToServer,
     forceSyncRepoToD1: forceSyncRepoToD1,
+    refreshDomainInBackground: refreshDomainInBackground,
+    refreshAllLoadedDomains: refreshAllLoadedDomains,
     clearDraft: clearDraft,
     readFileAsInlineMedia: readFileAsInlineMedia,
     getAuthBearerToken: getAuthBearerToken,

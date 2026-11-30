@@ -2198,7 +2198,10 @@ async function loadStoryLesson() {
       try {
         const storeRes = await window.LinguaContentStore.loadStoriesWorkbook();
         const src = String(storeRes?.source || "");
-        const validSource = src.indexOf("cloudflare-d1") === 0 || ["local-draft", "xlsx", "json"].includes(src);
+        const validSource =
+          window.LinguaContentStore && typeof window.LinguaContentStore.isValidContentSource === "function"
+            ? window.LinguaContentStore.isValidContentSource(src)
+            : src.indexOf("cloudflare-d1") === 0 || ["local-draft", "xlsx", "json", "excel-ahead", "excel"].includes(src);
         if (storeRes && storeRes.sheets && validSource) {
           lessons = Array.isArray(storeRes.sheets["Lessons"]) ? storeRes.sheets["Lessons"] : [];
           allStoryRows = Array.isArray(storeRes.sheets["Story"]) ? storeRes.sheets["Story"] : [];
@@ -4307,7 +4310,10 @@ async function loadReelsAndStoriesWorkbook() {
     try {
       const storeRes = await window.LinguaContentStore.loadReelsWorkbook();
       const src = String(storeRes?.source || "");
-      const validSource = src.indexOf("cloudflare-d1") === 0 || ["local-draft", "xlsx", "json"].includes(src);
+      const validSource =
+        window.LinguaContentStore && typeof window.LinguaContentStore.isValidContentSource === "function"
+          ? window.LinguaContentStore.isValidContentSource(src)
+          : src.indexOf("cloudflare-d1") === 0 || ["local-draft", "xlsx", "json", "excel-ahead", "excel"].includes(src);
       if (storeRes && storeRes.sheets && Array.isArray(storeRes.sheets.Videos) && validSource) {
         allLoadedVideos = storeRes.sheets.Videos;
         loaded = true;

@@ -265,7 +265,7 @@ export interface SubscriptionRequest {
   courseName?: string;
   lessonTitle: string;
   amountLabel: string;
-  contactChannel: 'email' | 'viber';
+  contactChannel: 'email' | 'viber' | 'telegram';
   contactHandle: string;
   note: string;
   status: 'pending' | 'approved' | 'rejected';
@@ -464,7 +464,7 @@ const LEGACY_LOCAL_STORE_KEY = 'linguapath_local_auth_store_v1';
 const SESSION_UID_STORAGE_KEY = 'linguapath_local_session_uid';
 const SESSION_CACHE_KEY = 'linguapath_session_profile_cache_v1';
 const API_TOKEN_STORAGE_KEY = 'linguapath_api_token';
-const ADMIN_EMAIL = 'jiedeedu@gmail.com';
+const ADMIN_EMAIL = 'syndkyaw@gmail.com';
 
 // Transient credentials kept strictly in module memory for active session on-demand token recovery (never stored in localStorage)
 let transientSessionCreds: { email: string; password: string } | null = null;
@@ -1789,7 +1789,7 @@ function encodeSubscriptionRequestCode(req: Partial<SubscriptionRequest>): strin
       cn: String(req.courseName || 'HSK 2').slice(0, 80),
       lt: String(req.lessonTitle || '').slice(0, 160),
       al: String(req.amountLabel || '').slice(0, 60),
-      cc: req.contactChannel === 'email' ? 'email' : 'viber',
+      cc: req.contactChannel === 'email' ? 'email' : req.contactChannel === 'viber' ? 'viber' : 'telegram',
       ch: String(req.contactHandle || '').slice(0, 120),
       nt: String(req.note || '').slice(0, 300),
       ca: String(req.createdAt || new Date().toISOString())
@@ -1835,7 +1835,7 @@ function decodeSubscriptionRequestCode(rawCode: string): SubscriptionRequest | n
       courseName: normalizeCourseName(String(parsed.cn || 'HSK 2')),
       lessonTitle: String(parsed.lt || 'Course Pass'),
       amountLabel: String(parsed.al || ''),
-      contactChannel: parsed.cc === 'email' ? 'email' : 'viber',
+      contactChannel: parsed.cc === 'email' ? 'email' : parsed.cc === 'viber' ? 'viber' : 'telegram',
       contactHandle: String(parsed.ch || ''),
       note: String(parsed.nt || ''),
       status: 'pending',
@@ -1981,7 +1981,7 @@ async function syncSubscriptionRequestToFirestore(
       courseName: normalizeCourseName(reqDoc.courseName || 'HSK 2').slice(0, 80),
       lessonTitle: String(reqDoc.lessonTitle || reqDoc.planType).slice(0, 160),
       amountLabel: String(reqDoc.amountLabel || '').slice(0, 40),
-      contactChannel: reqDoc.contactChannel === 'email' ? 'email' : 'viber',
+      contactChannel: reqDoc.contactChannel === 'email' ? 'email' : reqDoc.contactChannel === 'viber' ? 'viber' : 'telegram',
       contactHandle: String(reqDoc.contactHandle || '').slice(0, 80),
       note: String(reqDoc.note || '').slice(0, 400),
       status: 'pending',
@@ -2305,7 +2305,7 @@ async function pullFirestoreRequestsAndUsersForAdmin(
           courseName: raw.courseName ? normalizeCourseName(raw.courseName) : 'HSK 2',
           lessonTitle: String(raw.lessonTitle || planType),
           amountLabel: String(raw.amountLabel || ''),
-          contactChannel: raw.contactChannel === 'email' ? 'email' : 'viber',
+          contactChannel: raw.contactChannel === 'email' ? 'email' : raw.contactChannel === 'viber' ? 'viber' : 'telegram',
           contactHandle: String(raw.contactHandle || ''),
           note: String(raw.note || ''),
           status: fsStatus,
@@ -2670,7 +2670,7 @@ async function refreshStudentAccessAndRequests(
                 courseName: raw.courseName ? normalizeCourseName(raw.courseName) : 'HSK 2',
                 lessonTitle: String(raw.lessonTitle || ''),
                 amountLabel: String(raw.amountLabel || ''),
-                contactChannel: raw.contactChannel === 'email' ? 'email' : 'viber',
+                contactChannel: raw.contactChannel === 'email' ? 'email' : raw.contactChannel === 'viber' ? 'viber' : 'telegram',
                 contactHandle: String(raw.contactHandle || ''),
                 note: String(raw.note || ''),
                 status: fsStatus,
@@ -2859,7 +2859,10 @@ function parseWorkbookToDataset(wb: { SheetNames: string[]; Sheets: Record<strin
         courseName: row.courseName ? normalizeCourseName(row.courseName) : '',
         lessonTitle: String(row.lessonTitle || '').trim(),
         amountLabel: String(row.amountLabel || '').trim(),
-        contactChannel: String(row.contactChannel || '').trim().toLowerCase() === 'email' ? 'email' : 'viber',
+        contactChannel: (function () {
+          const ch = String(row.contactChannel || '').trim().toLowerCase();
+          return ch === 'email' ? 'email' : ch === 'viber' ? 'viber' : 'telegram';
+        })(),
         contactHandle: String(row.contactHandle || '').trim(),
         note: String(row.note || '').trim(),
         status,
@@ -3516,7 +3519,7 @@ const subscribers = new Set<(s: AuthState) => void>();
 
 function getComputedAdmin(): boolean {
   const email = String(state.user?.email || state.profile?.email || '').trim().toLowerCase();
-  if (email === 'jiedeedu@gmail.com') return true;
+  if (email === ADMIN_EMAIL) return true;
   return Boolean(state.user?.role === 'admin' || state.profile?.role === 'admin');
 }
 
@@ -3718,7 +3721,8 @@ function normalizeSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteC
     kidsCta: s(raw?.kidsCta, 80, DEFAULT_SITE_CONFIG.kidsCta || 'Start Learning →'),
     contactEmail: s(raw?.contactEmail, 160, DEFAULT_SITE_CONFIG.contactEmail),
     contactPhone: s(raw?.contactPhone, 40, DEFAULT_SITE_CONFIG.contactPhone),
-    contactViber: s(raw?.contactViber, 40, DEFAULT_SITE_CONFIG.contactViber),
+    contactTelegram: s(raw?.contactTelegram || raw?.contactViber || raw?.contactPhone, 40, DEFAULT_SITE_CONFIG.contactTelegram || DEFAULT_SITE_CONFIG.contactPhone),
+    contactViber: s(raw?.contactViber || raw?.contactTelegram || raw?.contactPhone, 40, DEFAULT_SITE_CONFIG.contactViber),
     featuredReelIds: Array.isArray(raw?.featuredReelIds)
       ? normalizeStrList(raw.featuredReelIds, 24, 128, [], true)
       : [...DEFAULT_SITE_CONFIG.featuredReelIds],
@@ -4882,7 +4886,7 @@ async function syncPendingLocalActionsToBackend(): Promise<void> {
               courseName: reqItem.courseName || 'HSK 2',
               lessonTitle: reqItem.lessonTitle || reqItem.planType,
               amountLabel: reqItem.amountLabel || '',
-              contactChannel: reqItem.contactChannel === 'email' ? 'email' : 'viber',
+              contactChannel: reqItem.contactChannel === 'email' ? 'email' : reqItem.contactChannel === 'viber' ? 'viber' : 'telegram',
               contactHandle: reqItem.contactHandle || '',
               note: reqItem.note || ''
             })
@@ -5948,7 +5952,7 @@ async function verifyAdminWithGoogle(): Promise<boolean> {
       emitState();
       return true;
     }
-    throw new Error('Signed-in Google account is not the designated admin (jiedeedu@gmail.com).');
+    throw new Error('Signed-in Google account is not the designated admin (syndkyaw@gmail.com).');
   } catch (err) {
     console.error('Google Admin verification error:', err);
     throw err;
@@ -6139,7 +6143,7 @@ async function submitSubscriptionRequest(params: {
   courseName?: string;
   lessonTitle?: string;
   amountLabel?: string;
-  contactChannel: 'email' | 'viber';
+  contactChannel: 'email' | 'viber' | 'telegram';
   contactHandle: string;
   note?: string;
 }): Promise<SubscriptionRequest & { _savedLocallyOnly?: boolean; githubSynced?: boolean }> {
@@ -6198,11 +6202,12 @@ async function submitSubscriptionRequest(params: {
   const cleanLessonId = params.lessonId ? sanitizeDocId(params.lessonId) : '';
   const cleanLessonTitle = String(params.lessonTitle || '').trim() || defaultTitle;
   const cleanAmountLabel = String(params.amountLabel || '').trim() || defaultAmt;
-  const cleanChannel: 'email' | 'viber' = params.contactChannel === 'email' ? 'email' : 'viber';
+  const cleanChannel: 'email' | 'viber' | 'telegram' =
+    params.contactChannel === 'email' ? 'email' : params.contactChannel === 'viber' ? 'viber' : 'telegram';
   const cleanHandle = String(params.contactHandle || '').trim();
   const cleanNote = String(params.note || '').trim().slice(0, 400);
   if (!cleanHandle) {
-    throw new Error('Please provide your email or Viber contact handle.');
+    throw new Error('Please provide your email or Telegram contact handle.');
   }
 
   const requestId = `req_${generateRandomHex(6)}`;

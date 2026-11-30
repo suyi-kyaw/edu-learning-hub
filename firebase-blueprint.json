@@ -180,7 +180,7 @@
         },
         "contactChannel": {
           "type": "string",
-          "enum": ["email", "viber"],
+          "enum": ["email", "viber", "telegram"],
           "description": "Preferred channel for receiving QR payment details"
         },
         "contactHandle": {
@@ -451,6 +451,7 @@
         "contactEmail": { "type": "string", "maxLength": 160 },
         "contactPhone": { "type": "string", "maxLength": 40 },
         "contactViber": { "type": "string", "maxLength": 40 },
+        "contactTelegram": { "type": "string", "maxLength": 40 },
         "featuredReelIds": { "type": "array", "description": "Up to 24 reel IDs featured on homepage" },
         "featuredStoryIds": { "type": "array", "description": "Up to 24 story IDs featured on homepage" },
         "featuredGameIds": { "type": "array", "description": "Up to 24 Wordwall game IDs featured on homepage" },

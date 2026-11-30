@@ -150,7 +150,7 @@ service cloud.firestore {
         (!('courseName' in data) || (data.courseName is string && data.courseName.size() <= 80)) &&
         data.lessonTitle is string && data.lessonTitle.size() <= 160 &&
         data.amountLabel is string && data.amountLabel.size() <= 40 &&
-        data.contactChannel in ['email', 'viber'] &&
+        data.contactChannel in ['email', 'viber', 'telegram'] &&
         data.contactHandle is string && data.contactHandle.size() <= 80 &&
         data.note is string && data.note.size() <= 400 &&
         data.status in ['pending', 'approved', 'rejected'] &&
@@ -201,7 +201,7 @@ service cloud.firestore {
           'courses', 'coursePrices', 'coursePracticePrices', 'lessonPrice', 'practicePrice',
           'adultBadge', 'adultTitle', 'adultSubtitle', 'adultDesc', 'adultBullets', 'adultCta',
           'kidsBadge', 'kidsTitle', 'kidsSubtitle', 'kidsDesc', 'kidsBullets', 'kidsCta',
-          'contactEmail', 'contactPhone', 'contactViber',
+          'contactEmail', 'contactPhone', 'contactViber', 'contactTelegram',
           'featuredReelIds', 'featuredStoryIds', 'featuredGameIds',
           'updatedBy', 'updatedAt'
         ]);
@@ -263,6 +263,7 @@ service cloud.firestore {
       return data.contactEmail is string && data.contactEmail.size() <= 160 &&
         data.contactPhone is string && data.contactPhone.size() <= 40 &&
         data.contactViber is string && data.contactViber.size() <= 40 &&
+        (!('contactTelegram' in data) || (data.contactTelegram is string && data.contactTelegram.size() <= 40)) &&
         data.featuredReelIds is list && data.featuredReelIds.size() <= 24 &&
         (data.featuredReelIds.size() == 0 || (data.featuredReelIds[0] is string && data.featuredReelIds[0].size() <= 128)) &&
         data.featuredStoryIds is list && data.featuredStoryIds.size() <= 24 &&

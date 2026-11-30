@@ -16,7 +16,7 @@
   var SESSION_UID_STORAGE_KEY = 'linguapath_local_session_uid';
   var SESSION_CACHE_KEY = 'linguapath_session_profile_cache_v1';
   var API_TOKEN_STORAGE_KEY = 'linguapath_api_token';
-  var ADMIN_EMAIL = 'jiedeedu@gmail.com';
+  var ADMIN_EMAIL = 'syndkyaw@gmail.com';
   var STATIC_CACHE_TTL_MS = 60000;
 
   var staticUsersCache = null;

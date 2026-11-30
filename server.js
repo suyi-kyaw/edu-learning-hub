@@ -8,7 +8,7 @@ const nodemailer = require('nodemailer');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
-const ADMIN_EMAIL = 'jiedeedu@gmail.com';
+const ADMIN_EMAIL = 'syndkyaw@gmail.com';
 const TOKEN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 // Lightweight .env loader (only fills keys missing from process.env)
@@ -2690,7 +2690,7 @@ app.post('/api/requests', requireAuthToken, jsonParser, (req, res) => {
           .slice(0, 160)
       : String(body.lessonTitle || planMeta.name).trim().slice(0, 160);
     const amountLabel = String(body.amountLabel || planMeta.amountLabel).trim().slice(0, 40);
-    const contactChannel = body.contactChannel === 'email' ? 'email' : 'viber';
+    const contactChannel = body.contactChannel === 'email' ? 'email' : body.contactChannel === 'viber' ? 'viber' : 'telegram';
     const contactHandle = String(body.contactHandle || user.phoneNumber || user.email || '').trim().slice(0, 80);
     const note = String(body.note || '').trim().slice(0, 400);
 
@@ -3868,7 +3868,7 @@ app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser
         courseName: normalizeCourseNameServer(incomingReq.courseName || 'HSK 2'),
         lessonTitle: String(incomingReq.lessonTitle || 'Course Pass').slice(0, 160),
         amountLabel: String(incomingReq.amountLabel || '').slice(0, 60),
-        contactChannel: incomingReq.contactChannel === 'email' ? 'email' : 'viber',
+        contactChannel: incomingReq.contactChannel === 'email' ? 'email' : incomingReq.contactChannel === 'viber' ? 'viber' : 'telegram',
         contactHandle: String(incomingReq.contactHandle || '').slice(0, 120),
         note: String(incomingReq.note || '').slice(0, 400),
         status: 'pending',
@@ -3997,7 +3997,7 @@ app.post('/api/admin/requests/:requestId/reject', requireAdminToken, jsonParser,
         courseName: normalizeCourseNameServer(incomingReq.courseName || 'HSK 2'),
         lessonTitle: String(incomingReq.lessonTitle || 'Course Pass').slice(0, 160),
         amountLabel: String(incomingReq.amountLabel || '').slice(0, 60),
-        contactChannel: incomingReq.contactChannel === 'email' ? 'email' : 'viber',
+        contactChannel: incomingReq.contactChannel === 'email' ? 'email' : incomingReq.contactChannel === 'viber' ? 'viber' : 'telegram',
         contactHandle: String(incomingReq.contactHandle || '').slice(0, 120),
         note: String(incomingReq.note || '').slice(0, 400),
         status: 'pending',

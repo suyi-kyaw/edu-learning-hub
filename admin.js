@@ -193,12 +193,21 @@
     bgConnectionCheckInFlight = true;
     try {
       const authHeaders = await buildAdminAuthHeaders();
-      const res = await fetch(apiUrl('/api/admin/connection-status') + '?t=' + Date.now(), {
-        method: 'GET',
-        headers: authHeaders
-      });
+      const attempt =
+        window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function'
+          ? await window.LinguaBackend.fetchApiWithFailover('/api/admin/connection-status?t=' + Date.now(), {
+              method: 'GET',
+              headers: authHeaders
+            }, { retries: 0, timeoutMs: 6000 })
+          : null;
+      const res = attempt
+        ? attempt.res
+        : await fetch(apiUrl('/api/admin/connection-status') + '?t=' + Date.now(), {
+            method: 'GET',
+            headers: authHeaders
+          });
       if (!res.ok) return;
-      const data = await res.json().catch(() => null);
+      const data = attempt ? attempt.parsed && attempt.parsed.data : await res.json().catch(() => null);
       if (!data || !data.success || !data.domains) return;
       const pending = Number(data.pendingCount || 0);
       const mediaInfo = data.domains.media || {};
@@ -1048,9 +1057,122 @@
     }
   }
 
+  function refreshLocalDraftBanner() {
+    const banner = document.getElementById('adminLocalDraftBanner');
+    const textEl = document.getElementById('adminLocalDraftText');
+    if (!banner) return;
+    const store = window.LinguaContentStore;
+    const pending =
+      store && typeof store.getPendingDraftSummary === 'function' ? store.getPendingDraftSummary() : [];
+    if (!pending.length) {
+      banner.hidden = true;
+      banner.style.display = 'none';
+      return;
+    }
+    const labels = {
+      lessons: 'Lessons, Writing & Games',
+      stories: 'Stories',
+      reels: 'Short Reels'
+    };
+    const desc = pending
+      .map((item) => `${labels[item.domain] || item.domain} (${item.summaryText})`)
+      .join(' • ');
+    if (textEl) {
+      textEl.textContent = `${desc} — saved only in this browser. Click "Upload Local Draft" to publish to Cloudflare, GitHub, and Excel so every browser and device sees these updates.`;
+    }
+    banner.hidden = false;
+    banner.style.display = 'flex';
+  }
+
+  async function uploadAllLocalDrafts(triggerBtn) {
+    const store = getContentStore();
+    if (!store || typeof store.getPendingDraftSummary !== 'function') {
+      toast('Local draft sync helper is unavailable. Please reload the page.', 'error');
+      return;
+    }
+    const pending = store.getPendingDraftSummary();
+    if (!pending.length) {
+      refreshLocalDraftBanner();
+      toast('All local drafts are already uploaded and synced!');
+      return;
+    }
+    const origText = triggerBtn ? triggerBtn.textContent : 'Upload Local Draft';
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = 'Uploading Local Draft…';
+    }
+    try {
+      const succeeded = [];
+      const failed = [];
+      for (const item of pending) {
+        const sheets =
+          item.sheets ||
+          (item.domain === 'stories'
+            ? state.storiesData
+            : item.domain === 'reels'
+            ? state.reelsData
+            : state.lessonsData);
+        const syncRes = await store.syncDomainToServer(item.domain, sheets);
+        if (syncRes && syncRes.syncedToServer) {
+          if (item.domain === 'stories' && syncRes.sheets) state.storiesData = syncRes.sheets;
+          else if (item.domain === 'reels' && syncRes.sheets) state.reelsData = syncRes.sheets;
+          else if (item.domain === 'lessons' && syncRes.sheets) {
+            state.lessonsData = syncRes.sheets;
+            if (window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
+              window.LinguaAuth.syncValidLessonIds(state.lessonsData.Lessons || [], {
+                allowEmpty: true,
+                exercises: state.lessonsData.Exercises || []
+              });
+            }
+          }
+          succeeded.push(item.domain);
+        } else {
+          failed.push({
+            domain: item.domain,
+            reason: (syncRes && syncRes.syncReason) || 'error',
+            error: (syncRes && syncRes.error) || 'Upload failed'
+          });
+        }
+      }
+
+      if (failed.length === 0) {
+        state.lastSyncNotice = null;
+        setSyncStatus('Local draft uploaded to Cloudflare, GitHub & Excel');
+        toast(`Uploaded local draft (${succeeded.join(', ')}) to Cloudflare, GitHub, and Excel!`);
+      } else {
+        const firstFail = failed[0];
+        state.lastSyncNotice = {
+          syncedToServer: false,
+          reason: firstFail.reason,
+          error: firstFail.error
+        };
+        const authHint =
+          /403|401|admin|auth|sign in|token/i.test(String(firstFail.error || ''))
+            ? ' Please sign out and sign in as syndkyaw@gmail.com, then click Upload Local Draft again.'
+            : '';
+        toast(`Could not upload ${firstFail.domain}: ${firstFail.error}${authHint}`, 'error');
+      }
+      updateNavCounts();
+      refreshLocalDraftBanner();
+      renderActiveTab();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to upload local draft.', 'error');
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origText;
+      }
+    }
+  }
+
   function renderWorkbookSyncToolbar(domain, fileName) {
     const store = window.LinguaContentStore;
     const hasDraft = store && typeof store.hasDraft === 'function' ? store.hasDraft(domain) : false;
+    const pendingList =
+      hasDraft && store && typeof store.getPendingDraftSummary === 'function'
+        ? store.getPendingDraftSummary().filter((item) => item.domain === domain)
+        : [];
+    const pendingSummary = pendingList[0] ? pendingList[0].summaryText : '';
     const dsInfo = store && typeof store.getDataSourceStatus === 'function' ? store.getDataSourceStatus(domain) : { source: 'xlsx-fallback', database: 'edu-hub-db', githubSynced: true };
     const isD1Protected = dsInfo.source === 'cloudflare-d1-protected';
     const isD1Ahead =
@@ -1088,13 +1210,11 @@
           <span>
             ${
               needsAuthNotice
-                ? `<strong>Session refresh needed:</strong> Sign out &amp; sign in once (or click <strong>Sync to Excel &amp; DB</strong>) to save browser changes into <code>data/${escapeHTML(
+                ? `<strong>Session refresh needed:</strong> Sign in as <code>syndkyaw@gmail.com</code> and click <strong>Upload Local Draft</strong> to publish browser changes into <code>data/${escapeHTML(
                     fileName
                   )}</code>.`
                 : hasDraft
-                ? `<strong>Local browser draft active &amp; protected:</strong> Click <strong>Sync to Excel &amp; DB</strong> or <strong>Export ${escapeHTML(
-                    fileName
-                  )}</strong> to publish.`
+                ? `<strong>Local browser draft active${pendingSummary ? ` (${escapeHTML(pendingSummary)})` : ''}:</strong> Click <strong>Upload Local Draft</strong> to publish to Cloudflare, GitHub, and Excel.`
                 : isD1Protected
                 ? `Your live edits are safely preserved in Cloudflare DB and protected from a newer code-push snapshot on GitHub. Click <strong>Sync All to GitHub</strong> to update GitHub Excel files.`
                 : isD1Ahead
@@ -1114,7 +1234,7 @@
             hasDraft
               ? `<button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-cms-sync="${escapeHTML(
                   domain
-                )}">Sync to Excel &amp; DB</button>`
+                )}">Upload Local Draft</button>`
               : ''
           }
           ${
@@ -1158,36 +1278,47 @@
             ? state.reelsData
             : state.lessonsData;
         btn.disabled = true;
-        btn.textContent = 'Syncing…';
+        btn.textContent = 'Uploading Draft…';
         try {
           const store = getContentStore();
           const syncRes = await store.syncDomainToServer(domain, sheets);
           if (syncRes && syncRes.syncedToServer) {
             if (domain === 'stories' && syncRes.sheets) state.storiesData = syncRes.sheets;
             else if (domain === 'reels' && syncRes.sheets) state.reelsData = syncRes.sheets;
-            else if (domain === 'lessons' && syncRes.sheets) state.lessonsData = syncRes.sheets;
+            else if (domain === 'lessons' && syncRes.sheets) {
+              state.lessonsData = syncRes.sheets;
+              if (window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
+                window.LinguaAuth.syncValidLessonIds(state.lessonsData.Lessons || [], {
+                  allowEmpty: true,
+                  exercises: state.lessonsData.Exercises || []
+                });
+              }
+            }
             state.lastSyncNotice = null;
             updateNavCounts();
+            refreshLocalDraftBanner();
             renderActiveTab();
-            setSyncStatus('Synced to Excel & DB');
-            toast(`Synced ${domain} workbook with Excel & Database!`);
+            setSyncStatus('Uploaded draft to Cloudflare, GitHub & Excel');
+            toast(`Uploaded ${domain} local draft to Cloudflare, GitHub & Excel!`);
           } else {
             state.lastSyncNotice = {
               syncedToServer: false,
               reason: (syncRes && syncRes.syncReason) || 'error',
               error: syncRes && syncRes.error
             };
+            refreshLocalDraftBanner();
             renderActiveTab();
-            toast(
-              (syncRes && syncRes.error) || 'Could not sync with server. Please sign out and sign in as Admin.',
-              'error'
-            );
+            const errMsg = (syncRes && syncRes.error) || 'Could not upload local draft.';
+            const authHint = /403|401|admin|auth|sign in|token/i.test(String(errMsg))
+              ? ' Sign out and sign in as syndkyaw@gmail.com, then click Upload Local Draft again.'
+              : '';
+            toast(errMsg + authHint, 'error');
           }
         } catch (err) {
           toast(err instanceof Error ? err.message : 'Sync failed.', 'error');
         } finally {
           btn.disabled = false;
-          btn.textContent = 'Sync to Excel & DB';
+          btn.textContent = 'Upload Local Draft';
         }
       };
     });
@@ -1693,8 +1824,12 @@
     };
 
     try {
-      const res = await fetch(apiUrl('/api/admin/media-library'), { cache: 'no-store' });
-      const data = await res.json().catch(() => null);
+      const attempt =
+        window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function'
+          ? await window.LinguaBackend.fetchApiWithFailover('/api/admin/media-library', { cache: 'no-store' }, { retries: 0, timeoutMs: 6000 })
+          : null;
+      const res = attempt ? attempt.res : await fetch(apiUrl('/api/admin/media-library'), { cache: 'no-store' });
+      const data = attempt ? attempt.parsed && attempt.parsed.data : await res.json().catch(() => null);
       if (res.ok && data && Array.isArray(data.items)) {
         data.items.forEach((it) => {
           if (!kind || !it.kind || it.kind === kind) add(it.url, it.name);
@@ -1878,18 +2013,40 @@
       onProgress({ percent: 2, label: `Preparing ${file.name} (${totalMb} MB)…` });
     }
 
-    const initRes = await fetch(apiUrl('/api/admin/upload-media/init'), {
-      method: 'POST',
-      headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
-      body: JSON.stringify({
-        filename: file.name || 'media',
-        mimeType: file.type || 'application/octet-stream',
-        size: file.size
-      })
-    });
-    const initJson = await initRes.json().catch(() => null);
+    const initAttempt =
+      window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function'
+        ? await window.LinguaBackend.fetchApiWithFailover(
+            '/api/admin/upload-media/init',
+            {
+              method: 'POST',
+              headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
+              body: JSON.stringify({
+                filename: file.name || 'media',
+                mimeType: file.type || 'application/octet-stream',
+                size: file.size
+              })
+            },
+            { retries: 1, timeoutMs: 12000 }
+          )
+        : null;
+    const initRes = initAttempt
+      ? initAttempt.res
+      : await fetch(apiUrl('/api/admin/upload-media/init'), {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
+          body: JSON.stringify({
+            filename: file.name || 'media',
+            mimeType: file.type || 'application/octet-stream',
+            size: file.size
+          })
+        });
+    const initJson = initAttempt ? initAttempt.parsed && initAttempt.parsed.data : await initRes.json().catch(() => null);
     if (!initRes.ok || !initJson || !initJson.success || !initJson.mediaId) {
-      const initErr = new Error((initJson && initJson.error) || `Chunk init failed (HTTP ${initRes.status})`);
+      const initErr = new Error(
+        (initJson && initJson.error) ||
+          (initAttempt && initAttempt.parsed && initAttempt.parsed.error) ||
+          `Chunk init failed (HTTP ${initRes.status})`
+      );
       initErr.httpStatus = initRes.status;
       throw initErr;
     }
@@ -2065,12 +2222,26 @@
       try {
         const formData = new FormData();
         formData.append('file', uploadCandidate);
-        const res = await fetch(apiUrl('/api/admin/upload-media'), {
-          method: 'POST',
-          headers: headers,
-          body: formData
-        });
-        const json = await res.json().catch(() => null);
+        const uploadAttempt =
+          window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function'
+            ? await window.LinguaBackend.fetchApiWithFailover(
+                '/api/admin/upload-media',
+                {
+                  method: 'POST',
+                  headers: headers,
+                  body: formData
+                },
+                { retries: 0, timeoutMs: 25000 }
+              )
+            : null;
+        const res = uploadAttempt
+          ? uploadAttempt.res
+          : await fetch(apiUrl('/api/admin/upload-media'), {
+              method: 'POST',
+              headers: headers,
+              body: formData
+            });
+        const json = uploadAttempt ? uploadAttempt.parsed && uploadAttempt.parsed.data : await res.json().catch(() => null);
         if (res.ok && json && json.success && json.url) {
           const returnedUrl = String(json.url);
           const isInline = /^data:/i.test(returnedUrl);
@@ -10567,6 +10738,8 @@
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
 
+    refreshLocalDraftBanner();
+
     if (state.activeTab === 'home') renderHomeTab(viewport);
     else if (state.activeTab === 'stories') renderStoriesTab(viewport);
     else if (state.activeTab === 'reels') renderReelsTab(viewport);
@@ -10734,6 +10907,14 @@
     if (alertDismissBtn) {
       alertDismissBtn.onclick = () => clearAdminGithubSyncAlert();
     }
+
+    const uploadLocalDraftBtn = document.getElementById('btnAdminUploadLocalDraft');
+    if (uploadLocalDraftBtn) {
+      uploadLocalDraftBtn.onclick = () => {
+        void uploadAllLocalDrafts(uploadLocalDraftBtn);
+      };
+    }
+    refreshLocalDraftBanner();
 
     updateBackendBadge();
 
