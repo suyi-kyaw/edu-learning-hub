@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-30T06:07:58.546Z",
+  "updatedAt": "2026-11-30T08:00:33.091Z",
   "sheets": {
     "Lessons": [
       {
@@ -157,11 +157,11 @@
         "type": "pinyin-write",
         "groupId": "",
         "groupTitle": "",
-        "pinyin": "Tã you shíhou bù chĩ wănfàn.\n他( ) 时候不吃晚饭。",
+        "pinyin": "Tã you shíhou bù chĩ wănfàn.",
         "question": "根据拼音写汉字。",
         "videoUrl": "",
         "audioUrl": "",
-        "audioText": "",
+        "audioText": "you",
         "optionA": "",
         "optionB": "",
         "optionC": "",
