@@ -47,7 +47,7 @@
     lessonTitle: '',
     courseName: 'HSK 2',
     amountLabel: '280,000 Kyat',
-    contactChannel: 'viber'
+    contactChannel: 'telegram'
   };
   let pendingPostAuthSubscribe = null;
   let feedbackBanner = null; // { type: 'success' | 'error' | 'info', text: string }
@@ -96,12 +96,11 @@
   function getSiteContact() {
     const api = getAuthApi();
     const cfg = api && typeof api.getSiteConfig === 'function' ? api.getSiteConfig() : null;
-    const contactEmail = (cfg && cfg.contactEmail) || 'syndkyaw@gmail.com';
-    const contactPhone = (cfg && cfg.contactPhone) || '+95 9 798 123 456';
-    const contactViber = (cfg && cfg.contactViber) || contactPhone || '+95 9 798 123 456';
-    const cleanVib = String(contactViber).replace(/[^+\d]/g, '') || '+959798123456';
-    const viberHref = `viber://chat?number=${encodeURIComponent(cleanVib)}`;
-    return { contactEmail, contactPhone, contactViber, viberHref };
+    const contactEmail = (cfg && cfg.contactEmail) || 'jiedeedu@gmail.com';
+    const contactPhone = (cfg && cfg.contactPhone) || '+95 95 9 773 914 087';
+    const contactTelegram = (cfg && cfg.contactTelegram) || (cfg && cfg.contactViber) || contactPhone || '+95 95 9 773 914 087';
+    const telegramHref = 'https://t.me/95959773914087';
+    return { contactEmail, contactPhone, contactTelegram, telegramHref };
   }
 
   function getAgeLabel(dob) {
@@ -630,7 +629,7 @@
         lessonTitle: isPracticeCourse ? `${cName} Course (Practice Only)` : `${cName} Full Course`,
         courseName: cName,
         amountLabel: `${Number(cPrice).toLocaleString('en-US')} Kyat`,
-        contactChannel: subscribeContext.contactChannel || 'viber'
+        contactChannel: subscribeContext.contactChannel || 'telegram'
       };
     } else if (lessonOrOpts && (lessonOrOpts.id || lessonOrOpts.lessonId)) {
       const defFull = resolveDefaultLessonPriceKyat();
@@ -657,7 +656,7 @@
         lessonPrice: fullPriceNum,
         lessonPracticePrice: pracPriceNum,
         amountLabel: `${Number(amtNum).toLocaleString('en-US')} Kyat`,
-        contactChannel: subscribeContext.contactChannel || 'viber'
+        contactChannel: subscribeContext.contactChannel || 'telegram'
       };
     } else {
       const firstCourse = getAvailableCoursesList()[0] || 'HSK 2';
@@ -668,7 +667,7 @@
         lessonTitle: `${firstCourse} Full Course`,
         courseName: firstCourse,
         amountLabel: `${Number(cPrice).toLocaleString('en-US')} Kyat`,
-        contactChannel: subscribeContext.contactChannel || 'viber'
+        contactChannel: subscribeContext.contactChannel || 'telegram'
       };
     }
 
@@ -776,7 +775,7 @@
         authTab === 'reset'
           ? `
         <div class="lp-context-callout" style="margin-bottom:14px;">
-          Verify your registered <strong>Date of Birth</strong> and <strong>Phone / Viber Number</strong> to set a new password right away, or ask the site Admin to update it in <code>users.xlsx</code>.
+          Verify your registered <strong>Date of Birth</strong> and <strong>Phone / Telegram Number</strong> to set a new password right away, or ask the site Admin to update it in <code>users.xlsx</code>.
         </div>
         <form id="lpVerifyResetForm" class="lp-form" novalidate>
           <div class="lp-field">
@@ -791,7 +790,7 @@
               <input type="date" id="lpResetDob" max="${todayIso}" required />
             </div>
             <div class="lp-field">
-              <label for="lpResetPhone">Registered Phone / Viber *</label>
+              <label for="lpResetPhone">Registered Phone / Telegram *</label>
               <input type="tel" id="lpResetPhone" maxlength="32" placeholder="+95 9 xxx xxx xxx" required />
             </div>
           </div>
@@ -845,7 +844,7 @@
 
           <div class="lp-form-grid-2">
             <div class="lp-field">
-              <label for="lpRegPhone">Phone / Viber Number *</label>
+              <label for="lpRegPhone">Phone / Telegram Number *</label>
               <input type="tel" id="lpRegPhone" maxlength="32" autocomplete="tel" value="${escapeHTML(registrationState.draftMeta?.phoneNumber || '')}" placeholder="+95 9 xxx xxx xxx" required />
             </div>
             <div class="lp-field">
@@ -1101,10 +1100,10 @@
 
     subscribeContext.amountLabel = selectedAmount;
 
-    const { contactEmail, contactViber, viberHref } = getSiteContact();
-    const channel = subscribeContext.contactChannel === 'email' ? 'email' : 'viber';
+    const { contactEmail, contactTelegram, telegramHref } = getSiteContact();
+    const channel = subscribeContext.contactChannel === 'email' ? 'email' : 'telegram';
     const prefilledHandle =
-      channel === 'viber'
+      channel === 'telegram'
         ? profile?.phoneNumber || ''
         : profile?.email || state?.user?.email || '';
 
@@ -1112,7 +1111,7 @@
     const body = encodeURIComponent(
       `Hello JiedeEdu Team,\n\nI would like to subscribe to: ${selectedLabel}\nUsername: ${
         profile?.username || ''
-      }\nEmail: ${profile?.email || state?.user?.email || ''}\nPhone/Viber: ${
+      }\nEmail: ${profile?.email || state?.user?.email || ''}\nPhone/Telegram: ${
         profile?.phoneNumber || ''
       }\n\nPlease share the QR code for payment so my access can be activated.\n\nThank you!`
     );
@@ -1226,9 +1225,9 @@
       `
           : `
         <div class="lp-qr-box">
-          <h3>Request QR Code via Email or Viber</h3>
+          <h3>Request QR Code via Email or Telegram</h3>
           <p class="lp-muted">
-            Selected: <strong>${escapeHTML(selectedLabel)}</strong> · Contact us via Email or Viber to receive our payment QR code. After payment is confirmed, access unlocks on your profile.
+            Selected: <strong>${escapeHTML(selectedLabel)}</strong> · Contact us via Email or Telegram to receive our payment QR code. After payment is confirmed, access unlocks on your profile.
           </p>
 
           <div class="lp-contact-cards">
@@ -1241,11 +1240,11 @@
               </div>
             </div>
             <div class="lp-contact-card">
-              <span class="lp-contact-kicker">Viber (Myanmar)</span>
-              <strong>${escapeHTML(contactViber)}</strong>
+              <span class="lp-contact-kicker">Telegram (Myanmar)</span>
+              <strong>${escapeHTML(contactTelegram)}</strong>
               <div class="lp-contact-actions">
-                <a class="lp-link-btn" href="${escapeHTML(viberHref)}">Chat on Viber</a>
-                <button type="button" class="lp-link-btn" data-copy-text="${escapeHTML(contactViber)}">Copy Number</button>
+                <a class="lp-link-btn" href="${escapeHTML(telegramHref)}" target="_blank" rel="noopener">Chat on Telegram</a>
+                <button type="button" class="lp-link-btn" data-copy-text="${escapeHTML(contactTelegram)}">Copy Number</button>
               </div>
             </div>
           </div>
@@ -1255,21 +1254,21 @@
               <div class="lp-field">
                 <label for="lpSubChannel">Preferred QR Contact Channel</label>
                 <select id="lpSubChannel">
-                  <option value="viber" ${channel === 'viber' ? 'selected' : ''}>Viber (${escapeHTML(contactViber)})</option>
+                  <option value="telegram" ${channel === 'telegram' ? 'selected' : ''}>Telegram (${escapeHTML(contactTelegram)})</option>
                   <option value="email" ${channel === 'email' ? 'selected' : ''}>Email (${escapeHTML(contactEmail)})</option>
                 </select>
               </div>
               <div class="lp-field">
-                <label for="lpSubHandle">Your ${channel === 'viber' ? 'Viber / Phone Number' : 'Email Address'} *</label>
+                <label for="lpSubHandle">Your ${channel === 'telegram' ? 'Telegram / Phone Number' : 'Email Address'} *</label>
                 <input type="text" id="lpSubHandle" maxlength="80" value="${escapeHTML(prefilledHandle)}" placeholder="${
-                  channel === 'viber' ? '+95 9 xxx xxx xxx' : 'you@example.com'
+                  channel === 'telegram' ? '+95 9 xxx xxx xxx' : 'you@example.com'
                 }" required />
               </div>
             </div>
 
             <div class="lp-field">
               <label for="lpSubNote">Message or Payment Reference (Optional)</label>
-              <input type="text" id="lpSubNote" maxlength="400" placeholder="e.g. Sent message on Viber — please share KBZPay/WavePay QR" />
+              <input type="text" id="lpSubNote" maxlength="400" placeholder="e.g. Sent message on Telegram — please share KBZPay/WavePay QR" />
             </div>
 
             <button type="submit" class="lp-btn lp-btn-primary lp-btn-full" id="lpSubmitSubReqBtn">
@@ -1289,7 +1288,7 @@
                     pendingReq.deliveredVia === 'firestore'
                       ? ' Sent to Admin via Cloud Queue (works without VPN).'
                       : pendingReq._pendingServerSync
-                      ? ' Saved locally — please copy the Request Code below and send it to Admin on Viber or Email.'
+                      ? ' Saved locally — please copy the Request Code below and send it to Admin on Telegram or Email.'
                       : ' Synced to GitHub &amp; Excel.';
                   return `<div class="lp-pending-banner">
                    <div>
@@ -1448,7 +1447,7 @@
 
         <div class="lp-form-grid-2">
           <div class="lp-field">
-            <label for="lpProfPhone">Phone / Viber Number</label>
+            <label for="lpProfPhone">Phone / Telegram Number</label>
             <input type="tel" id="lpProfPhone" maxlength="32" value="${escapeHTML(
               profile?.phoneNumber || ''
             )}" placeholder="+95 9 xxx xxx xxx" />
@@ -1514,7 +1513,7 @@
                   req.deliveredVia === 'firestore'
                     ? ' · Sent via Cloud Queue (No-VPN)'
                     : req._pendingServerSync
-                    ? ' · Saved Locally (Copy Code for Viber/Email)'
+                    ? ' · Saved Locally (Copy Code for Telegram/Email)'
                     : ' · Synced to GitHub & Excel';
                 return `
               <div class="lp-request-item">
@@ -1947,7 +1946,7 @@
         resetPrefillEmail = email;
 
         if (!email || !dob || !phoneNumber) {
-          feedbackBanner = { type: 'error', text: 'Please fill in Email, Date of Birth, and Phone / Viber Number.' };
+          feedbackBanner = { type: 'error', text: 'Please fill in Email, Date of Birth, and Phone / Telegram Number.' };
           renderModal();
           return;
         }

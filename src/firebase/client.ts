@@ -413,9 +413,10 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
     'Reward Badges & Interactive Quizzes'
   ],
   kidsCta: 'Start Learning (Kids) →',
-  contactEmail: 'syndkyaw@gmail.com',
-  contactPhone: '+95 9 798 123 456',
-  contactViber: '+95 9 798 123 456',
+  contactEmail: 'jiedeedu@gmail.com',
+  contactPhone: '+95 95 9 773 914 087',
+  contactTelegram: '+95 95 9 773 914 087',
+  contactViber: '+95 95 9 773 914 087',
   featuredReelIds: ['cny_01', 'daily_01', 'kids_01'],
   featuredStoryIds: ['lesson-01'],
   featuredGameIds: ['game-01'],
@@ -427,9 +428,9 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
 };
 
 export const CONTACT_INFO = {
-  email: 'syndkyaw@gmail.com',
-  viber: '+95 9 798 123 456',
-  viberUri: 'viber://chat?number=%2B959798123456'
+  email: 'jiedeedu@gmail.com',
+  telegram: '+95 95 9 773 914 087',
+  telegramUri: 'https://t.me/95959773914087'
 };
 
 export const MEMBERSHIP_PLANS = {
@@ -463,7 +464,7 @@ const LEGACY_LOCAL_STORE_KEY = 'linguapath_local_auth_store_v1';
 const SESSION_UID_STORAGE_KEY = 'linguapath_local_session_uid';
 const SESSION_CACHE_KEY = 'linguapath_session_profile_cache_v1';
 const API_TOKEN_STORAGE_KEY = 'linguapath_api_token';
-const ADMIN_EMAIL = 'syndkyaw@gmail.com';
+const ADMIN_EMAIL = 'jiedeedu@gmail.com';
 
 // Transient credentials kept strictly in module memory for active session on-demand token recovery (never stored in localStorage)
 let transientSessionCreds: { email: string; password: string } | null = null;
@@ -3515,7 +3516,7 @@ const subscribers = new Set<(s: AuthState) => void>();
 
 function getComputedAdmin(): boolean {
   const email = String(state.user?.email || state.profile?.email || '').trim().toLowerCase();
-  if (email === 'syndkyaw@gmail.com') return true;
+  if (email === 'jiedeedu@gmail.com') return true;
   return Boolean(state.user?.role === 'admin' || state.profile?.role === 'admin');
 }
 
@@ -5947,7 +5948,7 @@ async function verifyAdminWithGoogle(): Promise<boolean> {
       emitState();
       return true;
     }
-    throw new Error('Signed-in Google account is not the designated admin (syndkyaw@gmail.com).');
+    throw new Error('Signed-in Google account is not the designated admin (jiedeedu@gmail.com).');
   } catch (err) {
     console.error('Google Admin verification error:', err);
     throw err;

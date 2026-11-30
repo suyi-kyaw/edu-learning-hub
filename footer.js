@@ -32,29 +32,29 @@
         <h4 class="footer-title">Contact Us</h4>
         <ul class="contact-list" style="list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px;">
           <li>
-            <a href="mailto:syndkyaw@gmail.com" data-footer-contact="email-link" class="contact-item" style="display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none;">
+            <a href="mailto:jiedeedu@gmail.com" data-footer-contact="email-link" class="contact-item" style="display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none;">
               <span class="contact-icon" aria-hidden="true">✉️</span>
               <div class="contact-details">
                 <span class="contact-label" style="display: block; font-size: 0.75rem; color: #64748b;">Email</span>
-                <span class="contact-value" data-footer-contact="email-value" style="font-weight: 600; font-size: 0.9rem;">syndkyaw@gmail.com</span>
+                <span class="contact-value" data-footer-contact="email-value" style="font-weight: 600; font-size: 0.9rem;">jiedeedu@gmail.com</span>
               </div>
             </a>
           </li>
           <li>
-            <a href="tel:+959798123456" data-footer-contact="phone-link" class="contact-item" style="display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none;">
+            <a href="tel:+95959773914087" data-footer-contact="phone-link" class="contact-item" style="display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none;">
               <span class="contact-icon" aria-hidden="true">📞</span>
               <div class="contact-details">
                 <span class="contact-label" style="display: block; font-size: 0.75rem; color: #64748b;">Phone (Myanmar)</span>
-                <span class="contact-value" data-footer-contact="phone-value" style="font-weight: 600; font-size: 0.9rem;">+95 9 798 123 456</span>
+                <span class="contact-value" data-footer-contact="phone-value" style="font-weight: 600; font-size: 0.9rem;">+95 95 9 773 914 087</span>
               </div>
             </a>
           </li>
           <li>
-            <a href="viber://chat?number=%2B959798123456" data-footer-contact="viber-link" class="contact-item" title="Chat on Viber" style="display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none;">
-              <span class="contact-icon" aria-hidden="true">💬</span>
+            <a href="https://t.me/95959773914087" data-footer-contact="telegram-link" class="contact-item" title="Chat on Telegram" style="display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none;" target="_blank" rel="noopener">
+              <span class="contact-icon" aria-hidden="true">✈️</span>
               <div class="contact-details">
-                <span class="contact-label" style="display: block; font-size: 0.75rem; color: #64748b;">Viber (Myanmar)</span>
-                <span class="contact-value" data-footer-contact="viber-value" style="font-weight: 600; font-size: 0.9rem;">+95 9 798 123 456</span>
+                <span class="contact-label" style="display: block; font-size: 0.75rem; color: #64748b;">Telegram (Myanmar)</span>
+                <span class="contact-value" data-footer-contact="telegram-value" style="font-weight: 600; font-size: 0.9rem;">+95 95 9 773 914 087</span>
               </div>
             </a>
           </li>
@@ -125,14 +125,14 @@
       }
     }
 
-    const email = String(cfg.contactEmail || 'syndkyaw@gmail.com').trim();
-    const phone = String(cfg.contactPhone || '+95 9 798 123 456').trim();
-    const viber = String(cfg.contactViber || phone || '+95 9 798 123 456').trim();
+    const email = String(cfg.contactEmail || 'jiedeedu@gmail.com').trim();
+    const phone = String(cfg.contactPhone || '+95 95 9 773 914 087').trim();
+    const telegram = String(cfg.contactTelegram || cfg.contactViber || phone || '+95 95 9 773 914 087').trim();
 
     const items = footer.querySelectorAll('.contact-list a.contact-item');
     const emailLink = footer.querySelector('[data-footer-contact="email-link"]') || items[0];
     const phoneLink = footer.querySelector('[data-footer-contact="phone-link"]') || items[1];
-    const viberLink = footer.querySelector('[data-footer-contact="viber-link"]') || items[2];
+    const telegramLink = footer.querySelector('[data-footer-contact="telegram-link"]') || items[2];
 
     if (emailLink) {
       emailLink.setAttribute('href', `mailto:${email}`);
@@ -140,16 +140,15 @@
       if (valEl) valEl.textContent = email;
     }
     if (phoneLink) {
-      const tel = cleanTel(phone) || '+959798123456';
+      const tel = cleanTel(phone) || '+95959773914087';
       phoneLink.setAttribute('href', `tel:${tel}`);
       const valEl = phoneLink.querySelector('.contact-value');
       if (valEl) valEl.textContent = phone;
     }
-    if (viberLink) {
-      const vib = cleanTel(viber) || '+959798123456';
-      viberLink.setAttribute('href', `viber://chat?number=${encodeURIComponent(vib)}`);
-      const valEl = viberLink.querySelector('.contact-value');
-      if (valEl) valEl.textContent = viber;
+    if (telegramLink) {
+      telegramLink.setAttribute('href', `https://t.me/95959773914087`);
+      const valEl = telegramLink.querySelector('.contact-value');
+      if (valEl) valEl.textContent = telegram;
     }
   }
 

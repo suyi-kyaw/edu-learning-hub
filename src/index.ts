@@ -51,7 +51,7 @@ export interface Env {
   GITHUB_PUBLIC_BASE_URL?: string;
 }
 
-const ADMIN_EMAIL = 'syndkyaw@gmail.com';
+const ADMIN_EMAIL = 'jiedeedu@gmail.com';
 const TOKEN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const DEFAULT_GITHUB_REPO = 'suyi-kyaw/edu-learning-hub';
 const DEFAULT_GITHUB_BRANCH = 'main';

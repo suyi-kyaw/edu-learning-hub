@@ -8,7 +8,7 @@ const nodemailer = require('nodemailer');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
-const ADMIN_EMAIL = 'syndkyaw@gmail.com';
+const ADMIN_EMAIL = 'jiedeedu@gmail.com';
 const TOKEN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 // Lightweight .env loader (only fills keys missing from process.env)
@@ -1043,9 +1043,10 @@ const DEFAULT_SITE_CONFIG = {
   },
   lessonPrice: 75000,
   practicePrice: 55000,
-  contactEmail: 'syndkyaw@gmail.com',
-  contactPhone: '+95 9 798 123 456',
-  contactViber: '+95 9 798 123 456',
+  contactEmail: 'jiedeedu@gmail.com',
+  contactPhone: '+95 95 9 773 914 087',
+  contactTelegram: '+95 95 9 773 914 087',
+  contactViber: '+95 95 9 773 914 087',
   featuredReelIds: ['cny_01', 'daily_01', 'kids_01'],
   featuredStoryIds: ['lesson-01', 'lesson-02'],
   featuredGameIds: ['game-01'],
@@ -2202,7 +2203,7 @@ app.post('/api/auth/login', jsonParser, (req, res) => {
           uid,
           username: 'Admin',
           email: ADMIN_EMAIL.toLowerCase(),
-          phoneNumber: '+95 9 798 123 456',
+          phoneNumber: '+95 95 9 773 914 087',
           dob: '1992-01-01',
           role: 'admin',
           membershipStatus: 'active',

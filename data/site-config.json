@@ -38,9 +38,10 @@
   },
   "lessonPrice": 75000,
   "practicePrice": 55000,
-  "contactEmail": "syndkyaw@gmail.com",
-  "contactPhone": "+95 9 798 123 456",
-  "contactViber": "+95 9 798 123 456",
+  "contactEmail": "jiedeedu@gmail.com",
+  "contactPhone": "+95 95 9 773 914 087",
+  "contactViber": "+95 95 9 773 914 087",
+  "contactTelegram": "+95 95 9 773 914 087",
   "featuredReelIds": [
     "cny_01",
     "grammar_01"
@@ -72,7 +73,7 @@
     "Reward Badges & Interactive Quizzes"
   ],
   "kidsCta": "Start Learning (Kids) →",
-  "updatedBy": "syndkyaw@gmail.com",
+  "updatedBy": "jiedeedu@gmail.com",
   "workerApiBaseUrl": "",
   "coursePracticePrices": {
     "HSK 2": 200000
