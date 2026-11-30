@@ -988,7 +988,8 @@ const UPLOADS_ROOT = path.join(__dirname, 'assets', 'uploads');
 const UPLOAD_SUBDIRS = {
   images: path.join(UPLOADS_ROOT, 'images'),
   videos: path.join(UPLOADS_ROOT, 'videos'),
-  audio: path.join(UPLOADS_ROOT, 'audio')
+  audio: path.join(UPLOADS_ROOT, 'audio'),
+  documents: path.join(UPLOADS_ROOT, 'documents')
 };
 for (const dir of Object.values(UPLOAD_SUBDIRS)) {
   fs.mkdirSync(dir, { recursive: true });
@@ -3147,7 +3148,11 @@ const ALLOWED_MEDIA = {
   '.mp3': 'audio',
   '.wav': 'audio',
   '.ogg': 'audio',
-  '.m4a': 'audio'
+  '.m4a': 'audio',
+  '.pdf': 'documents',
+  '.doc': 'documents',
+  '.docx': 'documents',
+  '.txt': 'documents'
 };
 
 const mediaStorage = multer.diskStorage({
@@ -3356,7 +3361,7 @@ app.post('/api/admin/upload-media', requireAdminToken, (req, res) => {
     const ext = path.extname(req.file.originalname || '').toLowerCase();
     const mediaType = ALLOWED_MEDIA[ext] || 'images';
     const relativeUrl = `assets/uploads/${mediaType}/${req.file.filename}`;
-    const ghFolder = mediaType === 'videos' ? 'video' : mediaType === 'audio' ? 'audio' : 'images';
+    const ghFolder = mediaType === 'videos' ? 'video' : mediaType === 'audio' ? 'audio' : mediaType === 'documents' ? 'documents' : 'images';
     const githubPath = `assets/${ghFolder}/${req.file.filename}`;
     let ghRes = { ok: false, skipped: true };
     if (process.env.GITHUB_TOKEN && req.file.size <= NODE_MAX_GITHUB_UPLOAD_BYTES) {
@@ -3437,7 +3442,7 @@ app.get('/api/admin/media-library', (req, res) => {
         const ext = path.extname(entry).toLowerCase();
         const mediaBucket = ALLOWED_MEDIA[ext];
         if (!mediaBucket) continue;
-        const kind = kindOverride || (mediaBucket === 'videos' ? 'video' : mediaBucket === 'audio' ? 'audio' : 'image');
+        const kind = kindOverride || (mediaBucket === 'videos' ? 'video' : mediaBucket === 'audio' ? 'audio' : mediaBucket === 'documents' ? 'document' : 'image');
         items.push({
           url: `${urlPrefix}/${entry}`,
           name: entry,
@@ -3450,9 +3455,11 @@ app.get('/api/admin/media-library', (req, res) => {
     scanDir(path.join(__dirname, 'assets', 'video'), 'assets/video', 'video');
     scanDir(path.join(__dirname, 'assets', 'images'), 'assets/images', 'image');
     scanDir(path.join(__dirname, 'assets', 'audio'), 'assets/audio', 'audio');
+    scanDir(path.join(__dirname, 'assets', 'documents'), 'assets/documents', 'document');
     scanDir(UPLOAD_SUBDIRS.videos, 'assets/uploads/videos', 'video');
     scanDir(UPLOAD_SUBDIRS.images, 'assets/uploads/images', 'image');
     scanDir(UPLOAD_SUBDIRS.audio, 'assets/uploads/audio', 'audio');
+    scanDir(UPLOAD_SUBDIRS.documents, 'assets/uploads/documents', 'document');
     res.json({ success: true, items });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
