@@ -1900,7 +1900,7 @@
     const formatBlankQuestionHTML = (text, pinyinHint = '') => {
       const escaped = wrapChineseInKaiti(escapeHTML(String(text || '')));
       const shortCue = pinyinHint && String(pinyinHint).trim().length <= 24 ? String(pinyinHint).trim() : '';
-      const blankMarkup = `<span class="quiz-inline-blank">${shortCue ? escapeHTML(shortCue) : '&nbsp;&nbsp;&nbsp;&nbsp;'}</span>`;
+      const blankMarkup = `<span class="quiz-inline-blank" style="padding:2px 8px; background:#fef3c7; border:1px solid #f59e0b; border-radius:6px; color:#b45309; font-weight:700;">${shortCue ? `(${escapeHTML(shortCue)})` : '&nbsp;&nbsp;&nbsp;&nbsp;'}</span>`;
       return escaped.replace(/(\(\s*\)|（\s*）|\[\s*\]|_{2,})/g, blankMarkup);
     };
 
