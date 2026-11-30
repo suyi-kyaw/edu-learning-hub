@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-30T15:09:53.418Z",
+  "updatedAt": "2026-11-30T15:22:09.618Z",
   "sheets": {
     "Lessons": [
       {
@@ -949,8 +949,8 @@
         "type": "shared-text-match",
         "groupId": "text-bank-3",
         "groupTitle": "Choose the proper words to fill in the blanks",
-        "pinyin": "A: 今天的工作太多了! B:那你找个人来 ____ 吧。",
-        "question": "",
+        "pinyin": "",
+        "question": "A: 今天的工作太多了! B:那你找个人来 ____ 吧。",
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
