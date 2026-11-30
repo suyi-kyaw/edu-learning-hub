@@ -762,6 +762,8 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     price: 'REAL DEFAULT 0',
     practicePrice: 'REAL DEFAULT 0',
     hasExercises: 'INTEGER DEFAULT 1',
+    pdfUrl: "TEXT DEFAULT ''",
+    pdf_url: "TEXT DEFAULT ''",
     updatedBy: "TEXT DEFAULT ''",
     updatedAt: "TEXT DEFAULT ''"
   },
@@ -915,6 +917,22 @@ async function getD1TableColumns(db: D1Database, tableName: string): Promise<D1C
   if (!db || !ALLOWED_D1_TABLES.has(tableName)) return [];
   const info = await db.prepare(`PRAGMA table_info("${tableName}")`).all<D1ColumnMeta>();
   return (info?.results || []).filter((col) => /^[a-zA-Z0-9_]+$/.test(String(col?.name || '')));
+}
+
+async function getTableColumnMap(db: D1Database, tableName: string): Promise<Record<string, string>> {
+  try {
+    const cols = await getD1TableColumns(db, tableName).catch(() => [] as D1ColumnMeta[]);
+    const map: Record<string, string> = {};
+    for (const c of cols) {
+      if (c && c.name) {
+        const rawName = String(c.name);
+        map[rawName.toLowerCase()] = rawName;
+      }
+    }
+    return map;
+  } catch {
+    return {};
+  }
 }
 
 function getRowField(row: any, ...keys: string[]): unknown {
@@ -1575,6 +1593,7 @@ function sanitizeWorkerCatalogRow(row: any) {
     price: Number(getRowField(row, 'price')) || 0,
     practicePrice: Number(getRowField(row, 'practicePrice', 'practice_price')) || 0,
     hasExercises: hasExRaw === undefined ? true : Boolean(Number(hasExRaw ?? 1)) && hasExRaw !== false && String(hasExRaw).toLowerCase() !== 'false',
+    pdfUrl: String(getRowField(row, 'pdfUrl', 'pdf_url') || ''),
     updatedBy: String(getRowField(row, 'updatedBy', 'updated_by') || ''),
     updatedAt: String(getRowField(row, 'updatedAt', 'updated_at') || '')
   };
@@ -1591,6 +1610,7 @@ function buildD1CatalogColumnMap(fields: Record<string, unknown>): Record<string
   const practicePrice = bindNum(fields.practicePrice ?? fields.practice_price, 0);
   const rawHasEx = fields.hasExercises ?? fields.has_exercises;
   const hasExercises = rawHasEx === false || Number(rawHasEx) === 0 || String(rawHasEx).toLowerCase() === 'false' ? 0 : 1;
+  const pdfUrl = bindStr(fields.pdfUrl ?? fields.pdf_url, '');
   const updatedBy = bindStr(fields.updatedBy ?? fields.updated_by, '');
   const updatedAt = bindStr(fields.updatedAt ?? fields.updated_at, nowIso);
   return {
@@ -1606,6 +1626,8 @@ function buildD1CatalogColumnMap(fields: Record<string, unknown>): Record<string
     practice_price: practicePrice,
     hasexercises: hasExercises,
     has_exercises: hasExercises,
+    pdfurl: pdfUrl,
+    pdf_url: pdfUrl,
     updatedby: updatedBy,
     updated_by: updatedBy,
     updatedat: updatedAt,
