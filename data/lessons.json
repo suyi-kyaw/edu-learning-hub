@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-30T17:17:21.227Z",
+  "updatedAt": "2026-11-30T18:08:46.502Z",
   "sheets": {
     "Lessons": [
       {
@@ -407,12 +407,12 @@
         "type": "listening-shared-image",
         "groupId": "listen-img-1",
         "groupTitle": "第1题：听对话,选择最匹配的图片 (Listen to each dialogue and choose the correct picture).",
-        "pinyin": "Zuótiān wǒ zuò huǒchē qù Běijīng kàn péngyou.",
+        "pinyin": "",
         "question": "听对话,选择最匹配的图片 (Listen to each dialogue and choose the correct picture)",
         "imageUrl": "",
         "videoUrl": "",
-        "audioUrl": "",
-        "audioText": "昨天我坐火车去北京看朋友。",
+        "audioUrl": "assets/audio/hsk02-01-01-mx3l0ei1-rawe.mp3",
+        "audioText": "",
         "optionA": "",
         "optionB": "",
         "optionC": "",
