@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-30T03:43:33.425Z",
+  "updatedAt": "2026-11-30T04:28:34.139Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -101,5 +101,18 @@
   },
   "userProgress": {},
   "subscriptionRequests": [],
-  "lessonCatalog": {}
+  "lessonCatalog": {
+    "hsk2-01": {
+      "lessonId": "hsk2-01",
+      "title": "She treated us to Peking Duck",
+      "course": "HSK 2",
+      "audience": "Adult",
+      "accessType": "paid",
+      "price": 75000,
+      "practicePrice": 55000,
+      "hasExercises": true,
+      "updatedBy": "usr_99505b831dfb2780349f",
+      "updatedAt": "2026-11-30T03:35:49.998Z"
+    }
+  }
 }
