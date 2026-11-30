@@ -4210,6 +4210,16 @@
         return v === 'listening' || v === 'listening-shared-image' || v === 'listening-image-choice';
       };
 
+      const isWritingExType = (t) => {
+        const v = String(t || '').trim().toLowerCase();
+        return v === 'pinyin-write' || v === 'write-hanzi' || v === 'component-match';
+      };
+
+      const isReadingExType = (t) => {
+        const v = String(t || '').trim().toLowerCase();
+        return !isListeningExType(v) && !isWritingExType(v);
+      };
+
       const normalizeMediaBaseSig = (url) => {
         const s = String(url || '').trim();
         if (!s) return '';
@@ -4229,15 +4239,20 @@
         const lessonExercises = (state.editingExercisesList || []).filter(
           (e) => !activeLessonId || isSameId(e.lessonId, activeLessonId)
         );
-        const readingExercises = lessonExercises.filter((e) => !isListeningExType(e.type));
+        const readingExercises = lessonExercises.filter((e) => isReadingExType(e.type));
         const listeningExercises = lessonExercises.filter((e) => isListeningExType(e.type));
-        const filtered = activeExEditorTab === 'listening' ? listeningExercises : readingExercises;
+        const writingExercises = lessonExercises.filter((e) => isWritingExType(e.type));
+        const filtered =
+          activeExEditorTab === 'listening'
+            ? listeningExercises
+            : activeExEditorTab === 'writing'
+            ? writingExercises
+            : readingExercises;
 
         const container = document.getElementById('exEditorContent');
         if (!container) return;
 
         const renderTypeSelectOptionsHTML = (qType) => {
-          const isFillBlank = qType === 'fill-blank' || qType === 'pinyin-write' || qType === 'write-hanzi';
           const isListeningSharedImg = qType === 'listening-shared-image';
           const isListeningImgChoice = qType === 'listening-image-choice';
           const isListeningText = qType === 'listening';
@@ -4251,24 +4266,29 @@
               <option value="listening" ${isListeningText ? 'selected' : ''}>Listening: Question + Audio Line + Text Options (A–E)</option>
             `;
           }
-          if (lockedTab === 'reading') {
+          if (activeExEditorTab === 'writing' || isWritingExType(qType)) {
+            return `
+              <option value="pinyin-write" ${qType === 'pinyin-write' || qType === 'write-hanzi' ? 'selected' : ''}>Writing: Write Character for Pinyin</option>
+              <option value="component-match" ${qType === 'component-match' ? 'selected' : ''}>Writing: Component Assembly</option>
+            `;
+          }
+          if (lockedTab === 'reading' || activeExEditorTab === 'reading') {
             return `
               <option value="multiple-choice" ${qType === 'multiple-choice' ? 'selected' : ''}>Reading: Multiple Choice (Text)</option>
               <option value="image-choice" ${qType === 'image-choice' ? 'selected' : ''}>Reading: Image Choice (Per Question)</option>
               <option value="shared-image-match" ${qType === 'shared-image-match' ? 'selected' : ''}>Reading: Shared Top Bank (Images or Text)</option>
               <option value="shared-text-match" ${qType === 'shared-text-match' ? 'selected' : ''}>Reading: Shared Top Text Bank (Words / Sentences)</option>
-              <option value="fill-blank" ${isFillBlank ? 'selected' : ''}>Reading: Write Chinese / Fill Blank (Pinyin)</option>
+              <option value="fill-blank" ${qType === 'fill-blank' ? 'selected' : ''}>Reading: Fill Blank (Pinyin)</option>
             `;
           }
           return `
             <option value="multiple-choice" ${qType === 'multiple-choice' ? 'selected' : ''}>Reading: Multiple Choice (Text)</option>
-            <option value="listening-shared-image" ${isListeningSharedImg ? 'selected' : ''}>Listening: Top Uploaded Images (A–E) + Listening Questions Below</option>
-            ${listeningImgOptHTML}
-            <option value="listening" ${isListeningText ? 'selected' : ''}>Listening: Question + Audio Line + Text Options (A–E)</option>
             <option value="image-choice" ${qType === 'image-choice' ? 'selected' : ''}>Reading: Image Choice (Per Question)</option>
             <option value="shared-image-match" ${qType === 'shared-image-match' ? 'selected' : ''}>Reading: Shared Top Bank (Images or Text)</option>
             <option value="shared-text-match" ${qType === 'shared-text-match' ? 'selected' : ''}>Reading: Shared Top Text Bank (Words / Sentences)</option>
-            <option value="fill-blank" ${isFillBlank ? 'selected' : ''}>Reading: Write Chinese / Fill Blank (Pinyin)</option>
+            <option value="fill-blank" ${qType === 'fill-blank' ? 'selected' : ''}>Reading: Fill Blank (Pinyin)</option>
+            <option value="pinyin-write" ${qType === 'pinyin-write' || qType === 'write-hanzi' ? 'selected' : ''}>Writing: Write Character for Pinyin</option>
+            <option value="component-match" ${qType === 'component-match' ? 'selected' : ''}>Writing: Component Assembly</option>
           `;
         };
 
@@ -4589,6 +4609,7 @@
               : `
           <div class="admin-ex-tabs">
             <button type="button" class="admin-ex-tab ${activeExEditorTab === 'reading' ? 'active' : ''}" data-ex-tab="reading">📖 Reading Exercises (${readingExercises.length})</button>
+            <button type="button" class="admin-ex-tab ${activeExEditorTab === 'writing' ? 'active' : ''}" data-ex-tab="writing">✍️ Writing Exercises (${writingExercises.length})</button>
             <button type="button" class="admin-ex-tab ${activeExEditorTab === 'listening' ? 'active' : ''}" data-ex-tab="listening">🎧 Listening Exercises (${listeningExercises.length})</button>
           </div>
           `
@@ -4615,10 +4636,13 @@
                   ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddListeningSharedBtn">+ Listening: Top Images (A–E)</button>
                      ${!isStories ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddListeningImageBtn">+ Listening: Image Options (A–E)</button>` : ''}
                      <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="exAddListeningBtn">+ Listening: Text Options (A–E)</button>`
+                  : activeExEditorTab === 'writing'
+                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddPinyinWriteBtn">+ Write for Pinyin</button>
+                     <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddCompMatchBtn">+ Component Assembly</button>
+                     <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="exOpenStrokeEditorBtn">🖌️ Stroke Writing Editor</button>`
                   : `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddImgBtn">+ Image Choice</button>
                      <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddSharedBtn">+ Shared Image Bank</button>
                      <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddSharedTextBtn">+ Shared Text Bank</button>
-                     <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddFillBtn">+ Write Character (Pinyin)</button>
                      <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="exAddRowBtn">+ Add Reading Exercise</button>`
               }
             </div>
@@ -5082,8 +5106,25 @@
           };
         }
 
-        const addFillBtn = document.getElementById('exAddFillBtn');
-        if (addFillBtn) addFillBtn.onclick = () => pushNewExercise('fill-blank');
+        const addPinyinWriteBtn = document.getElementById('exAddPinyinWriteBtn');
+        if (addPinyinWriteBtn) addPinyinWriteBtn.onclick = () => pushNewExercise('pinyin-write');
+
+        const addCompMatchBtn = document.getElementById('exAddCompMatchBtn');
+        if (addCompMatchBtn) {
+          addCompMatchBtn.onclick = () => {
+            pushNewExercise('component-match', {
+              groupTitle: 'Form Chinese characters using the given components.'
+            });
+          };
+        }
+
+        const openStrokeEditorBtn = document.getElementById('exOpenStrokeEditorBtn');
+        if (openStrokeEditorBtn) {
+          openStrokeEditorBtn.onclick = () => {
+            closeModal();
+            openWritingEditorModal(state.editingExercisesLessonId);
+          };
+        }
 
         container.querySelectorAll('[data-ex-speak]').forEach((btn) => {
           btn.onclick = () => {

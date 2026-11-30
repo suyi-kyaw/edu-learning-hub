@@ -2758,20 +2758,22 @@
       .sort((a, b) => (Number(a.order || a.order_num) || 0) - (Number(b.order || b.order_num) || 0));
 
     const switcherHtml = `
-      <div class="writing-workspace">
-        <div class="writing-mode-switcher" style="display:flex; gap:10px; margin-bottom:20px; flex-wrap:wrap; align-items:center; background:#f8fafc; padding:12px 16px; border-radius:14px; border:1px solid #e2e8f0; box-shadow:0 1px 3px rgba(0,0,0,0.02);">
-          <span style="font-size:0.85rem; font-weight:700; color:#334155; margin-right:4px;">Writing Options (3):</span>
-          <button type="button" class="btn ${activeWritingMode === 'stroke' ? 'btn-primary' : 'btn-secondary'} btn-sm" data-writing-mode="stroke">
-            🖌️ Stroke Writing (${chars.length})
-          </button>
-          <button type="button" class="btn ${activeWritingMode === 'pinyin-write' ? 'btn-primary' : 'btn-secondary'} btn-sm" data-writing-mode="pinyin-write">
-            ✍️ Write for Pinyin (${pinyinWriteEx.length})
-          </button>
-          <button type="button" class="btn ${activeWritingMode === 'component-match' ? 'btn-primary' : 'btn-secondary'} btn-sm" data-writing-mode="component-match">
-            🧩 Component Assembly (${componentMatchEx.length})
-          </button>
+      <div class="writing-workspace" style="display:flex; gap:24px; align-items:flex-start; flex-wrap:wrap;">
+        <div class="writing-sidebar-menu" style="width:260px; flex-shrink:0; background:#f8fafc; border:1px solid #e2e8f0; border-radius:14px; padding:16px; box-shadow:0 1px 3px rgba(0,0,0,0.02);">
+          <div style="font-size:0.85rem; font-weight:800; color:#1e293b; margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid #e2e8f0;">Writing Modes (3)</div>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            <button type="button" class="btn ${activeWritingMode === 'stroke' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="stroke" style="text-align:left; justify-content:flex-start; width:100%;">
+              🖌️ Stroke Writing <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${chars.length})</span>
+            </button>
+            <button type="button" class="btn ${activeWritingMode === 'pinyin-write' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="pinyin-write" style="text-align:left; justify-content:flex-start; width:100%;">
+              ✍️ Write for Pinyin <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${pinyinWriteEx.length})</span>
+            </button>
+            <button type="button" class="btn ${activeWritingMode === 'component-match' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="component-match" style="text-align:left; justify-content:flex-start; width:100%;">
+              🧩 Component Assembly <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${componentMatchEx.length})</span>
+            </button>
+          </div>
         </div>
-        <div id="writingModeContent"></div>
+        <div style="flex:1; min-width:0;" id="writingModeContent"></div>
       </div>
     `;
 
