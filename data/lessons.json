@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-30T15:22:09.618Z",
+  "updatedAt": "2026-11-30T15:24:29.212Z",
   "sheets": {
     "Lessons": [
       {
@@ -158,11 +158,11 @@
         "groupId": "",
         "groupTitle": "",
         "pinyin": "",
-        "question": "不董",
+        "question": "不 \"董\"",
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
-        "optionA": "卜",
+        "optionA": "冫",
         "optionB": "纟",
         "optionC": "忄",
         "optionD": "十",
@@ -172,7 +172,7 @@
         "optionCImage": "",
         "optionDImage": "",
         "optionEImage": "",
-        "answer": "D",
+        "answer": "C",
         "explanation": ""
       },
       {
@@ -182,11 +182,11 @@
         "groupId": "",
         "groupTitle": "",
         "pinyin": "",
-        "question": "合他",
+        "question": "\"合\" 他",
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
-        "optionA": "卜",
+        "optionA": "冫",
         "optionB": "纟",
         "optionC": "忄",
         "optionD": "十",
@@ -196,7 +196,7 @@
         "optionCImage": "",
         "optionDImage": "",
         "optionEImage": "",
-        "answer": "D",
+        "answer": "B",
         "explanation": ""
       },
       {
@@ -254,11 +254,11 @@
         "groupId": "",
         "groupTitle": "",
         "pinyin": "",
-        "question": "两欠",
+        "question": "两 \"欠\"",
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
-        "optionA": "卜",
+        "optionA": "冫",
         "optionB": "纟",
         "optionC": "忄",
         "optionD": "十",
@@ -268,7 +268,7 @@
         "optionCImage": "",
         "optionDImage": "",
         "optionEImage": "",
-        "answer": "D",
+        "answer": "A",
         "explanation": ""
       },
       {
