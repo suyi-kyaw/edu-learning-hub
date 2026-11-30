@@ -7748,6 +7748,16 @@
           })}
         </div>
 
+        <div style="margin-top:10px;">
+          ${renderMediaPickerField({
+            id: 'lsPdf',
+            label: 'Lesson PDF Document (Upload or URL)',
+            value: base.pdfUrl || '',
+            accept: 'application/pdf',
+            kind: 'document'
+          })}
+        </div>
+
         <div style="margin:14px 0;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
             <strong>Vocabulary (${state.editingLessonVocab.length})</strong>
@@ -7851,55 +7861,62 @@
 
     document.getElementById('lessonEditForm').onsubmit = async (e) => {
       e.preventDefault();
-      const id = document.getElementById('lsId').value.trim();
-      const courseName = normalizeCourseName(document.getElementById('lsCourse').value);
-      const accessType = document.getElementById('lsAccess').value === 'paid' ? 'paid' : 'free';
-      const price = accessType === 'free' ? 0 : parsePriceInput(document.getElementById('lsPrice').value, getDefaultLessonPriceAdmin());
-      const rawPracStr = String(document.getElementById('lsPracticePrice')?.value || '').trim();
-      const practicePrice =
-        accessType === 'free' || lessonExCount === 0 || !rawPracStr
-          ? 0
-          : Math.max(0, parsePriceInput(rawPracStr, 0));
-      const nowIso = new Date().toISOString();
-
-      const rec = {
-        id,
-        course: courseName,
-        category: courseName,
-        categoryKey: courseSlug(courseName) || 'hsk2',
-        categoryNum: courseName,
-        title: document.getElementById('lsTitle').value.trim(),
-        chineseTitle: document.getElementById('lsCn').value.trim(),
-        pinyin: document.getElementById('lsPinyin').value.trim(),
-        meaning: document.getElementById('lsMeaning').value.trim(),
-        level: document.getElementById('lsLevel').value.trim() || courseName,
-        description: document.getElementById('lsDesc').value.trim(),
-        videoUrl: getMediaInputValue(document.getElementById('lsVideo')),
-        posterUrl: getMediaInputValue(document.getElementById('lsPoster')),
-        fullAudio: getMediaInputValue(document.getElementById('lsAudio')),
-        keywords: document.getElementById('lsKeywords').value.trim(),
-        accessType,
-        price,
-        practicePrice,
-        updatedAt: nowIso
-      };
-
-      const nextLessons = [...state.lessonsData.Lessons];
-      const idx = nextLessons.findIndex((x) => isSameId(x.id, id));
-      if (idx >= 0) nextLessons[idx] = rec;
-      else nextLessons.push(rec);
-
-      const keptVocab = state.lessonsData.Vocabulary.filter((x) => !isSameId(x.lessonId, id));
-      const cleanVocab = state.editingLessonVocab
-        .filter((v) => v.character || v.meaning)
-        .map((v, i) => ({ ...v, lessonId: id, order: i + 1 }));
-
-      const keptWriting = state.lessonsData.Writing.filter((x) => !isSameId(x.lessonId, id));
-      const cleanWriting = state.editingLessonWriting
-        .filter((w) => w.character)
-        .map((w, i) => ({ ...w, lessonId: id, order: i + 1 }));
-
+      const submitBtn = e.target.querySelector('button[type="submit"]');
+      const origText = submitBtn ? submitBtn.textContent : 'Save Lesson';
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Saving... ⏳';
+      }
       try {
+        const id = document.getElementById('lsId').value.trim();
+        const courseName = normalizeCourseName(document.getElementById('lsCourse').value);
+        const accessType = document.getElementById('lsAccess').value === 'paid' ? 'paid' : 'free';
+        const price = accessType === 'free' ? 0 : parsePriceInput(document.getElementById('lsPrice').value, getDefaultLessonPriceAdmin());
+        const rawPracStr = String(document.getElementById('lsPracticePrice')?.value || '').trim();
+        const practicePrice =
+          accessType === 'free' || lessonExCount === 0 || !rawPracStr
+            ? 0
+            : Math.max(0, parsePriceInput(rawPracStr, 0));
+        const nowIso = new Date().toISOString();
+
+        const rec = {
+          id,
+          course: courseName,
+          category: courseName,
+          categoryKey: courseSlug(courseName) || 'hsk2',
+          categoryNum: courseName,
+          title: document.getElementById('lsTitle').value.trim(),
+          chineseTitle: document.getElementById('lsCn').value.trim(),
+          pinyin: document.getElementById('lsPinyin').value.trim(),
+          meaning: document.getElementById('lsMeaning').value.trim(),
+          level: document.getElementById('lsLevel').value.trim() || courseName,
+          description: document.getElementById('lsDesc').value.trim(),
+          videoUrl: getMediaInputValue(document.getElementById('lsVideo')),
+          posterUrl: getMediaInputValue(document.getElementById('lsPoster')),
+          fullAudio: getMediaInputValue(document.getElementById('lsAudio')),
+          pdfUrl: getMediaInputValue(document.getElementById('lsPdf')),
+          keywords: document.getElementById('lsKeywords').value.trim(),
+          accessType,
+          price,
+          practicePrice,
+          updatedAt: nowIso
+        };
+
+        const nextLessons = [...state.lessonsData.Lessons];
+        const idx = nextLessons.findIndex((x) => isSameId(x.id, id));
+        if (idx >= 0) nextLessons[idx] = rec;
+        else nextLessons.push(rec);
+
+        const keptVocab = state.lessonsData.Vocabulary.filter((x) => !isSameId(x.lessonId, id));
+        const cleanVocab = state.editingLessonVocab
+          .filter((v) => v.character || v.meaning)
+          .map((v, i) => ({ ...v, lessonId: id, order: i + 1 }));
+
+        const keptWriting = state.lessonsData.Writing.filter((x) => !isSameId(x.lessonId, id));
+        const cleanWriting = state.editingLessonWriting
+          .filter((w) => w.character)
+          .map((w, i) => ({ ...w, lessonId: id, order: i + 1 }));
+
         setSyncStatus('Saving lesson…');
         const res = await getContentStore().saveLessonsSheets({
           Lessons: nextLessons,
@@ -7957,44 +7974,78 @@
       } catch (err) {
         setSyncStatus('Save failed');
         toast(err instanceof Error ? err.message : 'Failed to save lesson.', 'error');
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = origText;
+        }
       }
     };
   }
 
-  // --- Writing & Stroke Order Editor Modal ---
+  // --- Writing & Character Practice Management Modal (3 Modes) ---
   function openWritingEditorModal(lessonId) {
     const lessons = state.lessonsData.Lessons || [];
     let currentLessonId = lessonId || (lessons[0] ? lessons[0].id : 'hsk2-01');
+    let activeWritingEditorMode = 'stroke'; // 'stroke' | 'pinyin-write' | 'component-match'
+
+    let lessonWriting = (state.lessonsData.Writing || [])
+      .filter((w) => isSameId(w.lessonId, currentLessonId))
+      .map((w) => ({ ...w }));
+
+    let lessonPinyinWrite = (state.lessonsData.Exercises || [])
+      .filter((ex) => isSameId(ex.lessonId, currentLessonId) && (String(ex.type || '').trim().toLowerCase() === 'pinyin-write' || String(ex.type || '').trim().toLowerCase() === 'write-hanzi'))
+      .map((ex) => ({ ...ex }));
+
+    let lessonComponentMatch = (state.lessonsData.Exercises || [])
+      .filter((ex) => isSameId(ex.lessonId, currentLessonId) && String(ex.type || '').trim().toLowerCase() === 'component-match')
+      .map((ex) => ({ ...ex }));
+
+    const reloadLessonArrays = (lid) => {
+      currentLessonId = lid;
+      lessonWriting = (state.lessonsData.Writing || [])
+        .filter((w) => isSameId(w.lessonId, currentLessonId))
+        .map((w) => ({ ...w }));
+      lessonPinyinWrite = (state.lessonsData.Exercises || [])
+        .filter((ex) => isSameId(ex.lessonId, currentLessonId) && (String(ex.type || '').trim().toLowerCase() === 'pinyin-write' || String(ex.type || '').trim().toLowerCase() === 'write-hanzi'))
+        .map((ex) => ({ ...ex }));
+      lessonComponentMatch = (state.lessonsData.Exercises || [])
+        .filter((ex) => isSameId(ex.lessonId, currentLessonId) && String(ex.type || '').trim().toLowerCase() === 'component-match')
+        .map((ex) => ({ ...ex }));
+    };
 
     const renderWritingModalContent = () => {
       const lesson = lessons.find((x) => isSameId(x.id, currentLessonId)) || { id: currentLessonId, title: currentLessonId };
-      let lessonWriting = (state.lessonsData.Writing || [])
-        .filter((w) => isSameId(w.lessonId, currentLessonId))
-        .map((w) => ({ ...w }));
+      const container = document.getElementById('wmWritingTableContainer');
+      if (!container) return;
 
-      const renderWritingList = () => {
-        const container = document.getElementById('wmWritingTableContainer');
-        if (!container) return;
+      const tabsHtml = `
+        <div style="display:flex; gap:8px; margin-bottom:14px; border-bottom:1px solid #e2e8f0; padding-bottom:10px; flex-wrap:wrap; align-items:center;">
+          <button type="button" class="admin-btn ${activeWritingEditorMode === 'stroke' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="stroke">
+            🖌️ Stroke Writing (${lessonWriting.length})
+          </button>
+          <button type="button" class="admin-btn ${activeWritingEditorMode === 'pinyin-write' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="pinyin-write">
+            ✍️ Write for Pinyin (${lessonPinyinWrite.length})
+          </button>
+          <button type="button" class="admin-btn ${activeWritingEditorMode === 'component-match' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="component-match">
+            🧩 Component Assembly (${lessonComponentMatch.length})
+          </button>
+          <div style="margin-left:auto; display:flex; align-items:center; gap:8px;">
+            <strong>Lesson:</strong>
+            <select id="wmLessonSwitcher" class="admin-select" style="max-width:220px;">
+              ${lessons.map((l) => `<option value="${escapeHTML(l.id)}" ${isSameId(l.id, currentLessonId) ? 'selected' : ''}>${escapeHTML(l.id)} — ${escapeHTML(l.title)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+      `;
 
-        container.innerHTML = `
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:10px;">
-            <div style="display:flex; align-items:center; gap:8px;">
-              <strong>Lesson:</strong>
-              <select id="wmLessonSwitcher" class="admin-select" style="max-width:280px;">
-                ${lessons
-                  .map(
-                    (l) =>
-                      `<option value="${escapeHTML(l.id)}" ${isSameId(l.id, currentLessonId) ? 'selected' : ''}>${escapeHTML(
-                        l.id
-                      )} — ${escapeHTML(l.title)}</option>`
-                  )
-                  .join('')}
-              </select>
-            </div>
+      let bodyHtml = '';
+      if (activeWritingEditorMode === 'stroke') {
+        bodyHtml = `
+          <div style="display:flex; justify-content:flex-end; margin-bottom:10px;">
             <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="wmAddCharBtn">+ Add Character</button>
           </div>
-
-          <div class="admin-table-wrap" style="max-height:420px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:10px;">
+          <div class="admin-table-wrap" style="max-height:380px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:10px;">
             <table class="admin-table" style="font-size:0.85rem;">
               <thead>
                 <tr>
@@ -8008,69 +8059,114 @@
                 </tr>
               </thead>
               <tbody>
-                ${
-                  lessonWriting.length
-                    ? lessonWriting
-                        .map(
-                          (w, idx) => `
-                        <tr>
-                          <td>
-                            <input type="number" class="admin-input" style="width:48px;" data-wm-field="${idx}:order" value="${escapeHTML(
-                            w.order || idx + 1
-                          )}" />
-                          </td>
-                          <td>
-                            <div style="display:flex; align-items:center; gap:6px;">
-                              <input type="text" class="admin-input" style="width:55px; text-align:center; font-size:1.15rem; font-weight:700;" data-wm-field="${idx}:character" value="${escapeHTML(
-                            w.character || ''
-                          )}" placeholder="字" />
-                              <span class="chinese-kaiti" style="font-size:1.35rem; min-width:24px; color:#1e293b;">${escapeHTML(
-                            w.character || ''
-                          )}</span>
-                            </div>
-                          </td>
-                          <td>
-                            <input type="text" class="admin-input" data-wm-field="${idx}:pinyin" value="${escapeHTML(
-                            w.pinyin || ''
-                          )}" placeholder="e.g. zǎo" />
-                          </td>
-                          <td>
-                            <input type="text" class="admin-input" data-wm-field="${idx}:meaning" value="${escapeHTML(
-                            w.meaning || ''
-                          )}" placeholder="e.g. morning / early" />
-                          </td>
-                          <td>
-                            <input type="number" class="admin-input" style="width:65px;" data-wm-field="${idx}:strokeCount" value="${escapeHTML(
-                            w.strokeCount || 6
-                          )}" min="1" max="64" />
-                          </td>
-                          <td>
-                            <input type="text" class="admin-input" data-wm-field="${idx}:radical" value="${escapeHTML(
-                            w.radical || ''
-                          )}" placeholder="e.g. 日 (Sun)" />
-                          </td>
-                          <td>
-                            <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-del="${idx}">Delete</button>
-                          </td>
-                        </tr>
-                      `
-                        )
-                        .join('')
-                    : `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No characters configured for this lesson yet. Click "+ Add Character" to add one.</td></tr>`
-                }
+                ${lessonWriting.length ? lessonWriting.map((w, idx) => `
+                  <tr>
+                    <td><input type="number" class="admin-input" style="width:48px;" data-wm-field="${idx}:order" value="${escapeHTML(w.order || idx + 1)}" /></td>
+                    <td>
+                      <div style="display:flex; align-items:center; gap:6px;">
+                        <input type="text" class="admin-input" style="width:55px; text-align:center; font-size:1.15rem; font-weight:700;" data-wm-field="${idx}:character" value="${escapeHTML(w.character || '')}" placeholder="字" />
+                        <span class="chinese-kaiti" style="font-size:1.35rem; min-width:24px; color:#1e293b;">${escapeHTML(w.character || '')}</span>
+                      </div>
+                    </td>
+                    <td><input type="text" class="admin-input" data-wm-field="${idx}:pinyin" value="${escapeHTML(w.pinyin || '')}" placeholder="e.g. zǎo" /></td>
+                    <td><input type="text" class="admin-input" data-wm-field="${idx}:meaning" value="${escapeHTML(w.meaning || '')}" placeholder="e.g. morning" /></td>
+                    <td><input type="number" class="admin-input" style="width:65px;" data-wm-field="${idx}:strokeCount" value="${escapeHTML(w.strokeCount || 6)}" min="1" max="64" /></td>
+                    <td><input type="text" class="admin-input" data-wm-field="${idx}:radical" value="${escapeHTML(w.radical || '')}" placeholder="e.g. 日" /></td>
+                    <td><button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-del="${idx}">Delete</button></td>
+                  </tr>
+                `).join('') : `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No characters configured. Click "+ Add Character".</td></tr>`}
               </tbody>
             </table>
           </div>
         `;
+      } else if (activeWritingEditorMode === 'pinyin-write') {
+        bodyHtml = `
+          <div style="display:flex; justify-content:flex-end; margin-bottom:10px;">
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="wmAddPinyinBtn">+ Add Pinyin Writing Exercise</button>
+          </div>
+          <div class="admin-table-wrap" style="max-height:380px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:10px;">
+            <table class="admin-table" style="font-size:0.85rem;">
+              <thead>
+                <tr>
+                  <th style="width:55px;">#</th>
+                  <th style="width:180px;">Pinyin / Sentence Prompt</th>
+                  <th style="width:110px;">Correct Answer (Hanzi)</th>
+                  <th>Explanation / Hint</th>
+                  <th style="width:70px;">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${lessonPinyinWrite.length ? lessonPinyinWrite.map((ex, idx) => `
+                  <tr>
+                    <td><input type="number" class="admin-input" style="width:48px;" data-wm-pw="${idx}:order" value="${escapeHTML(ex.order || idx + 1)}" /></td>
+                    <td><textarea class="admin-textarea" style="height:55px;" data-wm-pw="${idx}:pinyin" placeholder="e.g. Tā yòu shíhou bù chī wǎnfàn.">${escapeHTML(ex.pinyin || '')}</textarea></td>
+                    <td><input type="text" class="admin-input" style="text-align:center; font-weight:700;" data-wm-pw="${idx}:answer" value="${escapeHTML(ex.answer || '')}" placeholder="e.g. 候" /></td>
+                    <td><textarea class="admin-textarea" style="height:55px;" data-wm-pw="${idx}:explanation" placeholder="Explanation or translation">${escapeHTML(ex.explanation || '')}</textarea></td>
+                    <td><button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-pw-del="${idx}">Delete</button></td>
+                  </tr>
+                `).join('') : `<tr><td colspan="5" style="text-align:center; color:#64748b; padding:24px;">No Write for Pinyin exercises. Click "+ Add Pinyin Writing Exercise".</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        `;
+      } else if (activeWritingEditorMode === 'component-match') {
+        bodyHtml = `
+          <div style="display:flex; justify-content:flex-end; margin-bottom:10px;">
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="wmAddCompBtn">+ Add Component Assembly Exercise</button>
+          </div>
+          <div class="admin-table-wrap" style="max-height:380px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:10px;">
+            <table class="admin-table" style="font-size:0.85rem;">
+              <thead>
+                <tr>
+                  <th style="width:45px;">#</th>
+                  <th style="width:130px;">Question / Prompt</th>
+                  <th style="width:70px;">Opt A</th>
+                  <th style="width:70px;">Opt B</th>
+                  <th style="width:70px;">Opt C</th>
+                  <th style="width:70px;">Opt D</th>
+                  <th style="width:75px;">Answer (A/B/C/D)</th>
+                  <th>Explanation</th>
+                  <th style="width:70px;">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${lessonComponentMatch.length ? lessonComponentMatch.map((ex, idx) => `
+                  <tr>
+                    <td><input type="number" class="admin-input" style="width:40px;" data-wm-cm="${idx}:order" value="${escapeHTML(ex.order || idx + 1)}" /></td>
+                    <td><input type="text" class="admin-input" data-wm-cm="${idx}:question" value="${escapeHTML(ex.question || '')}" placeholder="e.g. 不 + 懂" /></td>
+                    <td><input type="text" class="admin-input" data-wm-cm="${idx}:optionA" value="${escapeHTML(ex.optionA || '')}" placeholder="Opt A" /></td>
+                    <td><input type="text" class="admin-input" data-wm-cm="${idx}:optionB" value="${escapeHTML(ex.optionB || '')}" placeholder="Opt B" /></td>
+                    <td><input type="text" class="admin-input" data-wm-cm="${idx}:optionC" value="${escapeHTML(ex.optionC || '')}" placeholder="Opt C" /></td>
+                    <td><input type="text" class="admin-input" data-wm-cm="${idx}:optionD" value="${escapeHTML(ex.optionD || '')}" placeholder="Opt D" /></td>
+                    <td><input type="text" class="admin-input" style="text-align:center; font-weight:700;" data-wm-cm="${idx}:answer" value="${escapeHTML(ex.answer || '')}" placeholder="D" /></td>
+                    <td><input type="text" class="admin-input" data-wm-cm="${idx}:explanation" value="${escapeHTML(ex.explanation || '')}" placeholder="Explanation" /></td>
+                    <td><button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-cm-del="${idx}">Delete</button></td>
+                  </tr>
+                `).join('') : `<tr><td colspan="9" style="text-align:center; color:#64748b; padding:24px;">No Component Assembly exercises. Click "+ Add Component Assembly Exercise".</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
 
-        const switcher = document.getElementById('wmLessonSwitcher');
-        if (switcher) {
-          switcher.onchange = (e) => {
-            currentLessonId = e.target.value;
-            renderWritingModalContent();
-          };
-        }
+      container.innerHTML = tabsHtml + bodyHtml;
 
+      const switcher = document.getElementById('wmLessonSwitcher');
+      if (switcher) {
+        switcher.onchange = (e) => {
+          reloadLessonArrays(e.target.value);
+          renderWritingModalContent();
+        };
+      }
+
+      container.querySelectorAll('[data-wm-mode]').forEach((btn) => {
+        btn.onclick = () => {
+          activeWritingEditorMode = btn.getAttribute('data-wm-mode') || 'stroke';
+          renderWritingModalContent();
+        };
+      });
+
+      if (activeWritingEditorMode === 'stroke') {
         container.querySelectorAll('[data-wm-field]').forEach((inp) => {
           inp.oninput = () => {
             const [idxStr, fieldKey] = inp.getAttribute('data-wm-field').split(':');
@@ -8085,15 +8181,13 @@
             }
           };
         });
-
         container.querySelectorAll('[data-wm-del]').forEach((btn) => {
           btn.onclick = () => {
             const idx = Number(btn.getAttribute('data-wm-del'));
             lessonWriting.splice(idx, 1);
-            renderWritingList();
+            renderWritingModalContent();
           };
         });
-
         const addBtn = document.getElementById('wmAddCharBtn');
         if (addBtn) {
           addBtn.onclick = () => {
@@ -8106,78 +8200,188 @@
               strokeCount: 6,
               radical: ''
             });
-            renderWritingList();
+            renderWritingModalContent();
           };
         }
-      };
-
-      openModal(`
-        <div class="admin-panel-head" style="margin-bottom:14px;">
-          <div>
-            <h2>Writing &amp; Stroke Order Characters: ${escapeHTML(lesson.title || currentLessonId)}</h2>
-            <p>Add and edit which Hanzi characters learners practice writing with animated stroke order for lesson <code>${escapeHTML(
-              currentLessonId
-            )}</code>.</p>
-          </div>
-          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="wmCloseBtn">✕</button>
-        </div>
-
-        <div id="wmWritingTableContainer"></div>
-
-        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px; border-top:1px solid #e2e8f0; padding-top:14px;">
-          <button type="button" class="admin-btn admin-btn-secondary" id="wmCancelBtn">Cancel</button>
-          <button type="button" class="admin-btn admin-btn-primary" id="wmSaveBtn">💾 Save Writing Characters</button>
-        </div>
-      `);
-
-      renderWritingList();
-      setModalDirtySnapshot(() => JSON.stringify(lessonWriting || []));
-
-      document.getElementById('wmCloseBtn').onclick = requestCloseModal;
-      document.getElementById('wmCancelBtn').onclick = requestCloseModal;
-
-      document.getElementById('wmSaveBtn').onclick = async () => {
-        const saveBtn = document.getElementById('wmSaveBtn');
-        saveBtn.disabled = true;
-        saveBtn.textContent = 'Saving…';
-
-        try {
-          const cleaned = lessonWriting
-            .filter((w) => String(w.character || '').trim())
-            .map((w, i) => ({
+      } else if (activeWritingEditorMode === 'pinyin-write') {
+        container.querySelectorAll('[data-wm-pw]').forEach((inp) => {
+          inp.oninput = () => {
+            const [idxStr, fieldKey] = inp.getAttribute('data-wm-pw').split(':');
+            const idx = Number(idxStr);
+            if (lessonPinyinWrite[idx]) {
+              lessonPinyinWrite[idx][fieldKey] = inp.value;
+            }
+          };
+        });
+        container.querySelectorAll('[data-wm-pw-del]').forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.getAttribute('data-wm-pw-del'));
+            lessonPinyinWrite.splice(idx, 1);
+            renderWritingModalContent();
+          };
+        });
+        const addPwBtn = document.getElementById('wmAddPinyinBtn');
+        if (addPwBtn) {
+          addPwBtn.onclick = () => {
+            lessonPinyinWrite.push({
               lessonId: currentLessonId,
-              order: Number(w.order) || i + 1,
-              character: String(w.character || '').trim(),
-              pinyin: String(w.pinyin || '').trim(),
-              meaning: String(w.meaning || '').trim(),
-              strokeCount: Number(w.strokeCount) || 6,
-              radical: String(w.radical || '').trim()
-            }));
-
-          const otherWriting = (state.lessonsData.Writing || []).filter((w) => !isSameId(w.lessonId, currentLessonId));
-          const nextWriting = [...otherWriting, ...cleaned];
-
-          setSyncStatus('Saving writing characters…');
-          const res = await getContentStore().saveLessonsSheets({
-            Writing: nextWriting
-          });
-          state.lessonsData = { ...state.lessonsData, ...res.sheets };
-          closeModal();
-          applySyncFeedback(
-            res,
-            `Saved ${cleaned.length} writing character(s) for "${lesson.title}" to Excel & DB.`,
-            `Saved ${cleaned.length} writing character(s) for "${lesson.title}" locally.`
-          );
-          renderActiveTab();
-        } catch (err) {
-          saveBtn.disabled = false;
-          saveBtn.textContent = '💾 Save Writing Characters';
-          toast(err instanceof Error ? err.message : 'Failed to save writing characters.', 'error');
+              order: lessonPinyinWrite.length + 1,
+              type: 'pinyin-write',
+              question: '根据拼音写汉字。',
+              pinyin: '',
+              answer: '',
+              explanation: ''
+            });
+            renderWritingModalContent();
+          };
         }
-      };
+      } else if (activeWritingEditorMode === 'component-match') {
+        container.querySelectorAll('[data-wm-cm]').forEach((inp) => {
+          inp.oninput = () => {
+            const [idxStr, fieldKey] = inp.getAttribute('data-wm-cm').split(':');
+            const idx = Number(idxStr);
+            if (lessonComponentMatch[idx]) {
+              lessonComponentMatch[idx][fieldKey] = inp.value;
+            }
+          };
+        });
+        container.querySelectorAll('[data-wm-cm-del]').forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.getAttribute('data-wm-cm-del'));
+            lessonComponentMatch.splice(idx, 1);
+            renderWritingModalContent();
+          };
+        });
+        const addCmBtn = document.getElementById('wmAddCompBtn');
+        if (addCmBtn) {
+          addCmBtn.onclick = () => {
+            lessonComponentMatch.push({
+              lessonId: currentLessonId,
+              order: lessonComponentMatch.length + 1,
+              type: 'component-match',
+              groupTitle: '根据部件组字。',
+              question: '',
+              optionA: '',
+              optionB: '',
+              optionC: '',
+              optionD: '',
+              answer: 'D',
+              explanation: ''
+            });
+            renderWritingModalContent();
+          };
+        }
+      }
     };
 
+    openModal(`
+      <div class="admin-panel-head" style="margin-bottom:14px;">
+        <div>
+          <h2>Writing &amp; Character Practice Management</h2>
+          <p>Configure Stroke Writing characters, Write for Pinyin questions, and Component Assembly exercises for your lessons.</p>
+        </div>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="wmCloseBtn">✕</button>
+      </div>
+
+      <div id="wmWritingTableContainer"></div>
+
+      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px; border-top:1px solid #e2e8f0; padding-top:14px;">
+        <button type="button" class="admin-btn admin-btn-secondary" id="wmCancelBtn">Cancel</button>
+        <button type="button" class="admin-btn admin-btn-primary" id="wmSaveBtn">💾 Save Writing Data</button>
+      </div>
+    `);
+
     renderWritingModalContent();
+    setModalDirtySnapshot(() => JSON.stringify({ writing: lessonWriting, pinyinWrite: lessonPinyinWrite, compMatch: lessonComponentMatch }));
+
+    document.getElementById('wmCloseBtn').onclick = requestCloseModal;
+    document.getElementById('wmCancelBtn').onclick = requestCloseModal;
+
+    document.getElementById('wmSaveBtn').onclick = async () => {
+      const saveBtn = document.getElementById('wmSaveBtn');
+      const origText = saveBtn.textContent;
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving... ⏳';
+
+      try {
+        const cleanedWriting = lessonWriting
+          .filter((w) => String(w.character || '').trim())
+          .map((w, i) => ({
+            lessonId: currentLessonId,
+            order: Number(w.order) || i + 1,
+            character: String(w.character || '').trim(),
+            pinyin: String(w.pinyin || '').trim(),
+            meaning: String(w.meaning || '').trim(),
+            strokeCount: Number(w.strokeCount) || 6,
+            radical: String(w.radical || '').trim()
+          }));
+
+        const cleanedPinyin = lessonPinyinWrite
+          .filter((ex) => String(ex.pinyin || '').trim() || String(ex.answer || '').trim())
+          .map((ex, i) => ({
+            ...ex,
+            lessonId: currentLessonId,
+            order: Number(ex.order) || i + 1,
+            type: 'pinyin-write',
+            question: String(ex.question || '根据拼音写汉字。').trim(),
+            pinyin: String(ex.pinyin || '').trim(),
+            answer: String(ex.answer || '').trim(),
+            explanation: String(ex.explanation || '').trim()
+          }));
+
+        const cleanedComp = lessonComponentMatch
+          .filter((ex) => String(ex.question || '').trim() || String(ex.answer || '').trim())
+          .map((ex, i) => ({
+            ...ex,
+            lessonId: currentLessonId,
+            order: Number(ex.order) || i + 1,
+            type: 'component-match',
+            groupTitle: String(ex.groupTitle || '根据部件组字。').trim(),
+            question: String(ex.question || '').trim(),
+            optionA: String(ex.optionA || '').trim(),
+            optionB: String(ex.optionB || '').trim(),
+            optionC: String(ex.optionC || '').trim(),
+            optionD: String(ex.optionD || '').trim(),
+            answer: String(ex.answer || 'D').trim(),
+            explanation: String(ex.explanation || '').trim()
+          }));
+
+        const otherWriting = (state.lessonsData.Writing || []).filter((w) => !isSameId(w.lessonId, currentLessonId));
+        const nextWriting = [...otherWriting, ...cleanedWriting];
+
+        const otherExercises = (state.lessonsData.Exercises || []).filter((ex) => {
+          if (!isSameId(ex.lessonId, currentLessonId)) return true;
+          const t = String(ex.type || '').trim().toLowerCase();
+          return t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match';
+        });
+        const nextExercises = [...otherExercises, ...cleanedPinyin, ...cleanedComp];
+
+        setSyncStatus('Saving writing data & exercises…');
+        const res = await getContentStore().saveLessonsSheets({
+          Writing: nextWriting,
+          Exercises: nextExercises
+        });
+        state.lessonsData = { ...state.lessonsData, ...res.sheets };
+        if (window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
+          window.LinguaAuth.syncValidLessonIds(state.lessonsData.Lessons || [], {
+            allowEmpty: true,
+            exercises: state.lessonsData.Exercises || []
+          });
+        }
+        closeModal();
+        applySyncFeedback(
+          res,
+          `Saved writing data and exercises for lesson ${currentLessonId} to Excel & DB.`,
+          `Saved writing data and exercises for lesson ${currentLessonId} locally.`
+        );
+        renderActiveTab();
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Failed to save writing data.', 'error');
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = origText;
+      }
+    };
   }
 
   // --- Pronunciation Check Practice Lines Editor Modal ---

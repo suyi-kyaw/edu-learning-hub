@@ -1329,9 +1329,33 @@
              </div>`
           : ''
       }
+
+      ${lesson.pdfUrl ? `
+        <div style="margin-top:12px;">
+          <button type="button" class="btn-workspace-pdf" id="btnDownloadLessonPdf" style="background:#0284c7; color:#fff; border:none; padding:8px 16px; border-radius:8px; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:6px;">
+            📄 Download Lesson PDF
+          </button>
+        </div>
+      ` : ''}
     `;
 
     document.getElementById('btnBackToCurriculum').onclick = () => closeLessonWorkspace();
+    const pdfBtn = document.getElementById('btnDownloadLessonPdf');
+    if (pdfBtn) {
+      pdfBtn.onclick = () => {
+        const accessTier = getLessonAccessTier(lesson);
+        if (accessTier === 'none') {
+          if (window.LinguaAuthUI && typeof window.LinguaAuthUI.openSubscribeModal === 'function') {
+            window.LinguaAuthUI.openSubscribeModal(lesson);
+          } else {
+            alert('Please unlock this lesson or subscribe to download the Lesson PDF.');
+          }
+        } else {
+          const pdfUrl = backendAssetUrl(lesson.pdfUrl);
+          window.open(pdfUrl, '_blank');
+        }
+      };
+    }
     const heroFinishBtn = document.getElementById('btnHeroFinishReview');
     if (heroFinishBtn) {
       heroFinishBtn.onclick = () => completeCurriculumLesson(lesson, { score: 100 });

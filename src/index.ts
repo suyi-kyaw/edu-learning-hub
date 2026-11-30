@@ -255,6 +255,8 @@ function normalizeLessonRow(l: any) {
     fullAudio,
     full_audio: fullAudio,
     keywords,
+    pdfUrl: String(l.pdfUrl || l.pdf_url || l.pdf || '').trim(),
+    pdf_url: String(l.pdfUrl || l.pdf_url || l.pdf || '').trim(),
     accessType,
     access_type: accessType,
     price,
@@ -511,7 +513,7 @@ function normalizeStorySceneRow(s: any, idx = 0) {
 }
 
 const D1_TABLE_STATEMENTS: readonly string[] = [
-  `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, course TEXT, category TEXT, categoryKey TEXT, categoryNum TEXT, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, videoUrl TEXT, posterUrl TEXT, fullAudio TEXT, keywords TEXT, accessType TEXT, price REAL, practicePrice REAL, updated_at TEXT)`,
+  `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, course TEXT, category TEXT, categoryKey TEXT, categoryNum TEXT, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, videoUrl TEXT, posterUrl TEXT, fullAudio TEXT, keywords TEXT, pdfUrl TEXT, accessType TEXT, price REAL, practicePrice REAL, updated_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
   `CREATE TABLE IF NOT EXISTS writing_characters (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, strokeCount INTEGER, radical TEXT, strokeAnimationUrl TEXT, svgPath TEXT, strokeOrderSteps TEXT)`,
   `CREATE TABLE IF NOT EXISTS vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT)`,
@@ -550,6 +552,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     posterUrl: "TEXT DEFAULT ''",
     fullAudio: "TEXT DEFAULT ''",
     keywords: "TEXT DEFAULT ''",
+    pdfUrl: "TEXT DEFAULT ''",
     accessType: "TEXT DEFAULT 'paid'",
     price: 'REAL DEFAULT 0',
     practicePrice: 'REAL DEFAULT 0',
@@ -3929,7 +3932,7 @@ const DOMAIN_WORKBOOK_SPECS: Record<
         headers: [
           'id', 'course', 'category', 'categoryKey', 'categoryNum', 'title',
           'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
-          'videoUrl', 'posterUrl', 'fullAudio', 'keywords', 'accessType', 'price', 'practicePrice'
+          'videoUrl', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'accessType', 'price', 'practicePrice'
         ]
       },
       {
@@ -5654,7 +5657,7 @@ const MEDIA_URL_TABLE_COLUMNS: ReadonlyArray<{
   domain: 'lessons' | 'stories' | 'reels';
   columns: readonly string[];
 }> = [
-  { table: 'lessons', domain: 'lessons', columns: ['videoUrl', 'posterUrl', 'fullAudio'] },
+  { table: 'lessons', domain: 'lessons', columns: ['videoUrl', 'posterUrl', 'fullAudio', 'pdfUrl'] },
   { table: 'vocabulary', domain: 'lessons', columns: ['audio'] },
   { table: 'writing_characters', domain: 'lessons', columns: ['strokeAnimationUrl', 'svgPath'] },
   {
