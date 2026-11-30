@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-30T15:24:29.212Z",
+  "updatedAt": "2026-11-30T15:30:43.067Z",
   "sheets": {
     "Lessons": [
       {
@@ -206,7 +206,7 @@
         "groupId": "",
         "groupTitle": "",
         "pinyin": "Wo xiànzài yi jing dào Běijīng le.",
-        "question": "我现在（     ）经到北京了。",
+        "question": "我现在 ____ 经到北京了。",
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "yi",
@@ -230,7 +230,7 @@
         "groupId": "",
         "groupTitle": "",
         "pinyin": "Zhège bú tài guì, nà women măi zhège ba.",
-        "question": "这个不太贵, (     ）我们 买这个吧。",
+        "question": "这个不太贵,  ____ 我们 买这个吧。",
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "nà",
@@ -422,7 +422,7 @@
         "groupId": "",
         "groupTitle": "",
         "pinyin": "Tã you shíhou bù chĩ wănfàn.",
-        "question": "他（     ）时候不吃晚饭。",
+        "question": "他 ____ 时候不吃晚饭。",
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "you",
