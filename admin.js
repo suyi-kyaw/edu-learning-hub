@@ -4856,25 +4856,32 @@
                               <div>
                                 <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">${
                                   isFillBlank
-                                    ? 'Sentence with Blank (use ( ) or ____ where character goes)'
+                                    ? 'Chinese Sentence / Question (e.g. 他 ( ) 时候...)'
                                     : 'Question Text / Dialogue Prompt'
                                 }</label>
                                 <input type="text" class="admin-input" placeholder="${
                                   isFillBlank
-                                    ? 'e.g. 他 ( ) 时候 不 吃 晚饭。'
+                                    ? 'e.g. 他 ( ) 时候 不吃 晚饭。'
                                     : 'Enter question text or dialogue prompt...'
                                 }" data-ex-field="${globalIndex}:question" value="${escapeHTML(
                           ex.question || ''
                         )}" />
                               </div>
                               <div>
-                                <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Audio File or Audio Sentence</label>
+                                <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">${
+                                  qType === 'pinyin-write'
+                                    ? 'Answer Pinyin / Hint (e.g. shíhou)'
+                                    : 'Optional Audio File or Audio Sentence'
+                                }</label>
                                 <div style="display:flex; gap:6px; align-items:center; margin-bottom:4px;">
-                                  <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="Optional spoken Chinese sentence..." data-ex-field="${globalIndex}:audioText" value="${escapeHTML(
+                                  <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="${qType === 'pinyin-write' ? 'e.g. shíhou' : 'Optional spoken Chinese sentence...'}" data-ex-field="${globalIndex}:audioText" value="${escapeHTML(
                                     audioTextVal
                                   )}" />
-                                  <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-speak="${globalIndex}" title="Preview audio" style="white-space:nowrap;">▶</button>
+                                  ${qType !== 'pinyin-write' ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-speak="${globalIndex}" title="Preview audio" style="white-space:nowrap;">▶</button>` : ''}
                                 </div>
+                                ${
+                                  qType !== 'pinyin-write'
+                                    ? `
                                 <div style="display:flex; gap:6px; align-items:center;">
                                   <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="assets/audio/... or https://..." data-ex-field="${globalIndex}:audioUrl" value="${escapeHTML(
                           audioVal
@@ -4887,6 +4894,9 @@
                                 ${
                                   audioVal
                                     ? `<audio src="${escapeHTML(assetUrl(audioVal))}" controls preload="none" style="height:28px; width:100%; margin-top:4px;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></audio>`
+                                    : ''
+                                }
+                                    `
                                     : ''
                                 }
                               </div>
@@ -8088,23 +8098,27 @@
             <table class="admin-table" style="font-size:0.85rem;">
               <thead>
                 <tr>
-                  <th style="width:55px;">#</th>
-                  <th style="width:180px;">Pinyin / Sentence Prompt</th>
-                  <th style="width:110px;">Correct Answer (Hanzi)</th>
-                  <th>Explanation / Hint</th>
+                  <th style="width:45px;">#</th>
+                  <th style="width:160px;">Chinese Sentence (Question)</th>
+                  <th style="width:140px;">Sentence Pinyin</th>
+                  <th style="width:90px;">Answer Hanzi</th>
+                  <th style="width:110px;">Answer Pinyin / Hint</th>
+                  <th>Explanation</th>
                   <th style="width:70px;">Action</th>
                 </tr>
               </thead>
               <tbody>
                 ${lessonPinyinWrite.length ? lessonPinyinWrite.map((ex, idx) => `
                   <tr>
-                    <td><input type="number" class="admin-input" style="width:48px;" data-wm-pw="${idx}:order" value="${escapeHTML(ex.order || idx + 1)}" /></td>
-                    <td><textarea class="admin-textarea" style="height:55px;" data-wm-pw="${idx}:pinyin" placeholder="e.g. Tā yòu shíhou bù chī wǎnfàn.">${escapeHTML(ex.pinyin || '')}</textarea></td>
+                    <td><input type="number" class="admin-input" style="width:40px;" data-wm-pw="${idx}:order" value="${escapeHTML(ex.order || idx + 1)}" /></td>
+                    <td><input type="text" class="admin-input" data-wm-pw="${idx}:question" value="${escapeHTML(ex.question || '')}" placeholder="e.g. 他 ( ) 时候 不吃 晚饭。" /></td>
+                    <td><input type="text" class="admin-input" data-wm-pw="${idx}:pinyin" value="${escapeHTML(ex.pinyin || '')}" placeholder="e.g. Tā yòu shíhou..." /></td>
                     <td><input type="text" class="admin-input" style="text-align:center; font-weight:700;" data-wm-pw="${idx}:answer" value="${escapeHTML(ex.answer || '')}" placeholder="e.g. 候" /></td>
-                    <td><textarea class="admin-textarea" style="height:55px;" data-wm-pw="${idx}:explanation" placeholder="Explanation or translation">${escapeHTML(ex.explanation || '')}</textarea></td>
+                    <td><input type="text" class="admin-input" data-wm-pw="${idx}:audioText" value="${escapeHTML(ex.audioText || '')}" placeholder="e.g. shíhou" /></td>
+                    <td><input type="text" class="admin-input" data-wm-pw="${idx}:explanation" value="${escapeHTML(ex.explanation || '')}" placeholder="Explanation" /></td>
                     <td><button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-pw-del="${idx}">Delete</button></td>
                   </tr>
-                `).join('') : `<tr><td colspan="5" style="text-align:center; color:#64748b; padding:24px;">No Write for Pinyin exercises. Click "+ Add Pinyin Writing Exercise".</td></tr>`}
+                `).join('') : `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No Write for Pinyin exercises. Click "+ Add Pinyin Writing Exercise".</td></tr>`}
               </tbody>
             </table>
           </div>
@@ -8317,7 +8331,7 @@
           }));
 
         const cleanedPinyin = lessonPinyinWrite
-          .filter((ex) => String(ex.pinyin || '').trim() || String(ex.answer || '').trim())
+          .filter((ex) => String(ex.pinyin || '').trim() || String(ex.answer || '').trim() || String(ex.question || '').trim())
           .map((ex, i) => ({
             ...ex,
             lessonId: currentLessonId,
@@ -8326,6 +8340,7 @@
             question: String(ex.question || '根据拼音写汉字。').trim(),
             pinyin: String(ex.pinyin || '').trim(),
             answer: String(ex.answer || '').trim(),
+            audioText: String(ex.audioText || '').trim(),
             explanation: String(ex.explanation || '').trim()
           }));
 
