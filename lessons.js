@@ -1601,6 +1601,9 @@
   }
 
   function pauseBonusVideos() {
+    if (window.LinguaBackend && typeof window.LinguaBackend.closeVideoFullscreen === 'function') {
+      try { window.LinguaBackend.closeVideoFullscreen(); } catch (_) {}
+    }
     const bonusPanel = document.getElementById('panel-bonus');
     if (!bonusPanel) return;
     bonusPanel.querySelectorAll('video').forEach((v) => {
@@ -1877,6 +1880,9 @@
   }
 
   function switchWorkspaceTab(tabName) {
+    if (window.LinguaBackend && typeof window.LinguaBackend.closeVideoFullscreen === 'function') {
+      try { window.LinguaBackend.closeVideoFullscreen(); } catch (_) {}
+    }
     if (tabName === 'exercises') tabName = 'listening';
     if (tabName === 'pronunciation') tabName = 'speaking';
     if (tabName === 'video' && activeLesson && getLessonAccessTier(activeLesson) !== 'full') {
@@ -1998,6 +2004,15 @@
             <div class="video-quick-buttons">
               <button type="button" class="btn-video-control" id="btnReplayVideo">↺ Replay</button>
               <button type="button" class="btn-video-control" id="btnTogglePlaybackSpeed">⚡ Speed: 1.0x</button>
+              <button
+                type="button"
+                class="btn-video-control"
+                id="btnFullscreenVideo"
+                data-lp-video-fs
+                data-lp-video-target="#workspaceVideoPlayer"
+                data-lp-video-title="${escapeHTML(lesson.title || lesson.chineseTitle || 'Lesson Video')}"
+                aria-label="View Lesson Video Fullscreen"
+              >⛶ Fullscreen</button>
             </div>
             <div class="video-quick-buttons">
               <button type="button" class="btn-video-control" id="btnNextToQuiz">Continue to Listening 🎧 →</button>
@@ -2288,9 +2303,13 @@
             controls
             playsinline
             preload="none"
+            data-fs-title="Exercise Video"
             style="display:block; width:100%; max-height:360px; background:#0f172a;"
             onerror="${mediaFbGuard}"
           ></video>
+          <div class="lp-video-fs-inline-bar">
+            <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-title="Exercise Video" aria-label="View Exercise Video Fullscreen">⛶ Fullscreen</button>
+          </div>
         </div>
       `;
     };
@@ -6573,12 +6592,13 @@
             ${bonusData.videos
               .map(
                 (v, idx) => `
-              <article class="bonus-video-card">
+              <article class="bonus-video-card" data-bonus-protected="1">
                 <div class="bonus-video-stage" data-bonus-protected="1">
                   <video
                     class="bonus-video-player"
                     data-bonus-video-idx="${idx}"
                     data-media-src="${escapeHTML(v.url)}"
+                    data-fs-title="${escapeHTML(v.title || `Bonus Video ${idx + 1}`)}"
                     src="${escapeHTML(backendAssetUrl(v.url))}"
                     controls
                     controlsList="nodownload noplaybackrate"
@@ -6586,6 +6606,17 @@
                     playsinline
                     preload="metadata"
                   ></video>
+                </div>
+                <div class="bonus-video-actions">
+                  <span class="bonus-video-view-label">View only</span>
+                  <button
+                    type="button"
+                    class="bonus-video-fs-btn"
+                    data-lp-video-fs
+                    data-lp-video-protected="1"
+                    data-lp-video-title="${escapeHTML(v.title || `Bonus Video ${idx + 1}`)}"
+                    aria-label="View ${escapeHTML(v.title || `Bonus Video ${idx + 1}`)} Fullscreen"
+                  >⛶ Fullscreen</button>
                 </div>
                 ${
                   v.title || v.description

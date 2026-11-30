@@ -2755,6 +2755,8 @@ function setupReelsInteractions() {
 
           if (modalTitle) modalTitle.textContent = title;
           if (modalDesc) modalDesc.textContent = desc;
+          const modalFsBtn = document.getElementById("homeReelModalFullscreenBtn");
+          if (modalFsBtn) modalFsBtn.setAttribute("data-lp-video-title", title);
 
           modal.classList.add("active");
           modal.setAttribute("aria-hidden", "false");
@@ -2770,6 +2772,9 @@ function setupReelsInteractions() {
   reelModalBound = true;
 
   function closeReelModal() {
+    if (window.LinguaBackend && typeof window.LinguaBackend.closeVideoFullscreen === "function") {
+      try { window.LinguaBackend.closeVideoFullscreen(); } catch (_) {}
+    }
     if (!modal) return;
     modal.classList.remove("active");
     modal.setAttribute("aria-hidden", "true");

@@ -16,7 +16,11 @@
         <div class="footer-logo has-custom-logo">
           <img src="assets/images/logo.jpeg" alt="JiedeEdu" class="footer-brand-logo-img" />
         </div>
-        <p>A practical path to learning Chinese.</p>
+        <div class="footer-brand-desc">
+          <p>杰德浯玉 — 用短片、故事、词汇和互动游戏，轻松快乐学中文。</p>
+          <p>Jiede Education — Learn Chinese step by step through short reels, stories, vocabulary, and interactive games.</p>
+          <p>Jiede Education — တိုတောင်းသော ဗီဒီယိုများ၊ ပုံပြင်များ၊ ဝေါဟာရများနှင့် ဂိမ်းများဖြင့် တရုတ်စာကို လွယ်ကူပျော်ရွှင်စွာ လေ့လာပါ။</p>
+        </div>
       </div>
 
       <div class="footer-links">
@@ -184,7 +188,7 @@
   async function injectFooter() {
     let htmlContent = FALLBACK_FOOTER_HTML;
     try {
-      const res = await fetch('footer.html', { cache: 'no-cache' });
+      const res = await fetch('footer.html?v=excel21', { cache: 'no-cache' });
       if (res.ok) {
         const text = await res.text();
         if (text && text.trim().startsWith('<footer')) {

@@ -1920,6 +1920,7 @@
       return `
         <video src="${escapeHTML(resolved)}"${rawAttr}${blobAttr} muted playsinline controls preload="none" onloadedmetadata="this.style.opacity='1';" onerror="window.__lpAdminMediaPreviewError && window.__lpAdminMediaPreviewError(this,'video');"></video>
         <span class="admin-media-preview-label" title="${escapeHTML(titleText)}">${escapeHTML(labelText)}</span>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-lp-video-fs data-lp-video-title="${escapeHTML(labelText)}" style="margin-left:auto; flex-shrink:0;">⛶ Fullscreen</button>
       `;
     }
     if (kind === 'audio') {
@@ -5203,7 +5204,12 @@
                             </div>
                             ${
                               videoVal
-                                ? `<video src="${escapeHTML(assetUrl(videoVal))}" muted playsinline controls preload="metadata" style="max-height:110px; width:100%; border-radius:6px; background:#0f172a; margin-top:4px;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></video>`
+                                ? `<div class="lp-video-fs-host" style="margin-top:4px; border-radius:6px; overflow:hidden; background:#0f172a;">
+                                     <video src="${escapeHTML(assetUrl(videoVal))}" muted playsinline controls preload="metadata" style="max-height:110px; width:100%; display:block; background:#0f172a;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></video>
+                                     <div class="lp-video-fs-inline-bar" style="padding:4px 8px;">
+                                       <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-title="Exercise Video Preview" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">⛶ Fullscreen</button>
+                                     </div>
+                                   </div>`
                                 : ''
                             }
                           </div>
@@ -5618,7 +5624,12 @@
                             </div>
                             ${
                               videoVal
-                                ? `<video src="${escapeHTML(assetUrl(videoVal))}" muted playsinline controls preload="metadata" style="max-height:150px; width:100%; border-radius:8px; background:#0f172a;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></video>`
+                                ? `<div class="lp-video-fs-host" style="border-radius:8px; overflow:hidden; background:#0f172a;">
+                                     <video src="${escapeHTML(assetUrl(videoVal))}" muted playsinline controls preload="metadata" style="max-height:150px; width:100%; display:block; background:#0f172a;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></video>
+                                     <div class="lp-video-fs-inline-bar" style="padding:4px 8px;">
+                                       <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-title="Exercise Video Preview" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">⛶ Fullscreen</button>
+                                     </div>
+                                   </div>`
                                 : ''
                             }
                           </div>
@@ -9795,11 +9806,20 @@
                         ${headerActions}
                       </div>
                       <div style="display:grid; grid-template-columns: 200px 1fr; gap:14px; align-items:start;">
-                        <div style="background:#0f172a; border-radius:8px; overflow:hidden; aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; color:#94a3b8; font-size:0.78rem;">
+                        <div class="lp-video-fs-host" style="background:#0f172a; border-radius:8px; overflow:hidden; display:flex; flex-direction:column;">
+                          <div style="aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; color:#94a3b8; font-size:0.78rem;">
+                            ${
+                              previewUrl
+                                ? `<video src="${escapeHTML(previewUrl)}" controls controlsList="nodownload" preload="metadata" style="width:100%; height:100%; object-fit:contain;"></video>`
+                                : '<span>No video yet</span>'
+                            }
+                          </div>
                           ${
                             previewUrl
-                              ? `<video src="${escapeHTML(previewUrl)}" controls controlsList="nodownload" preload="metadata" style="width:100%; height:100%; object-fit:contain;"></video>`
-                              : '<span>No video yet</span>'
+                              ? `<div class="lp-video-fs-inline-bar" style="padding:4px 8px;">
+                                   <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-protected="1" data-lp-video-title="${escapeHTML(item.title || `Bonus Video #${catIdx + 1}`)}" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">⛶ Fullscreen</button>
+                                 </div>`
+                              : ''
                           }
                         </div>
                         <div style="display:flex; flex-direction:column; gap:8px;">

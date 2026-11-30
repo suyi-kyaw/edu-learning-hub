@@ -909,6 +909,12 @@ function renderVideo(
   }
 
 
+  const storyFsBtn = document.getElementById("btnStoryVideoFullscreen");
+  if (storyFsBtn) {
+    storyFsBtn.hidden = !normalizedVideo;
+    storyFsBtn.setAttribute("data-lp-video-title", title || chineseTitle || "Story Video");
+  }
+
   if (videoTitle) {
 
     videoTitle.textContent =
@@ -1820,9 +1826,13 @@ function renderExercises(
                 controls
                 playsinline
                 preload="none"
+                data-fs-title="Story Exercise Video"
                 style="display:block; width:100%; max-height:360px; background:#0f172a;"
                 onerror="${mediaFbGuard}"
               ></video>
+              <div class="lp-video-fs-inline-bar">
+                <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-title="Story Exercise Video" aria-label="View Exercise Video Fullscreen">⛶ Fullscreen</button>
+              </div>
             </div>
         `;
       }
@@ -4219,6 +4229,10 @@ function openReelModalPlayer(item) {
 
   const catInfo = getHolidayCategoryInfo(item.holiday_id);
   if (title) title.textContent = item.title || "Mandarin Short Reel";
+  const reelFsBtn = document.getElementById("reelModalFullscreenBtn");
+  if (reelFsBtn) {
+    reelFsBtn.setAttribute("data-lp-video-title", item.title || "Mandarin Short Reel");
+  }
   if (badge) {
     badge.textContent = catInfo.badgeText;
     badge.className = `reel-badge-pill ${catInfo.bgClass}`;
@@ -4290,6 +4304,9 @@ function openReelModalPlayer(item) {
 }
 
 function closeReelModalPlayer() {
+  if (window.LinguaBackend && typeof window.LinguaBackend.closeVideoFullscreen === "function") {
+    try { window.LinguaBackend.closeVideoFullscreen(); } catch (_) {}
+  }
   const modal = document.getElementById("reelPlayerModal");
   const video = document.getElementById("reelModalVideo");
   const statusEl = document.getElementById("reelPlayerStatus");
