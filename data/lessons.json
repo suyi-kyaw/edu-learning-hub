@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-30T18:10:14.325Z",
+  "updatedAt": "2026-11-30T18:16:12.560Z",
   "sheets": {
     "Lessons": [
       {
@@ -411,7 +411,7 @@
         "question": "",
         "imageUrl": "",
         "videoUrl": "",
-        "audioUrl": "assets/audio/hsk02-01-01-mx3l0ei1-rawe.mp3",
+        "audioUrl": "assets/audio/hsk02-01-04-mx3l5h6e-v3if.mp3",
         "audioText": "",
         "optionA": "",
         "optionB": "",
@@ -424,7 +424,7 @@
         "optionDImage": "assets/images/ex-04-d-mx1stdqi-utcj.png",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "坐火车 (zuò huǒchē) means taking a train, which matches Picture A."
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -457,12 +457,12 @@
         "type": "listening-shared-image",
         "groupId": "listen-img-1",
         "groupTitle": "第2题：听对话,选择最匹配的图片 (Listen to each dialogue and choose the correct picture).",
-        "pinyin": "Jīntiān wǎnshang tā qǐng wǒmen dàjiā yìqǐ chī wǎnfàn, dàjiā dōu fēicháng kāixīn.",
-        "question": "听句子，选择与内容相符的图片。(Listen and choose the matching picture.)",
+        "pinyin": "",
+        "question": "",
         "imageUrl": "",
         "videoUrl": "",
-        "audioUrl": "",
-        "audioText": "今天晚上她请我们大家一起吃晚饭，大家都非常开心。",
+        "audioUrl": "assets/audio/hsk02-01-05-mx3l6c7e-nloz.mp3",
+        "audioText": "",
         "optionA": "",
         "optionB": "",
         "optionC": "",
@@ -474,7 +474,7 @@
         "optionDImage": "assets/images/ex-04-d-mx1sw6gg-qmgv.png",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "请我们大家一起吃晚饭 (treating everyone to dinner together) matches Picture A."
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -507,12 +507,12 @@
         "type": "listening-shared-image",
         "groupId": "listen-img-1",
         "groupTitle": "第3题：听对话,选择最匹配的图片 (Listen to each dialogue and choose the correct picture).",
-        "pinyin": "Zhōumò tiānqì hěn hǎo, wǒmen hé péngyou yìqǐ qù qí zìxíngchē.",
-        "question": "听句子，选择周末活动的图片。(Listen and choose the matching picture.)",
+        "pinyin": "",
+        "question": "",
         "imageUrl": "",
         "videoUrl": "",
-        "audioUrl": "",
-        "audioText": "周末天气很好，我们和朋友一起去骑自行车。",
+        "audioUrl": "assets/audio/hsk02-01-06-mx3l6un6-35tf.mp3",
+        "audioText": "",
         "optionA": "",
         "optionB": "",
         "optionC": "",
@@ -524,7 +524,7 @@
         "optionDImage": "assets/images/ex-04-d-mx1sypff-czrw.png",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "骑自行车 (qí zìxíngchē) means riding bicycles, which matches Picture A."
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -561,8 +561,8 @@
         "question": "Listen and choose the correct answer.",
         "imageUrl": "",
         "videoUrl": "",
-        "audioUrl": "",
-        "audioText": "给您笔,请在这儿写一下您的姓名。好的,是这儿吗? 女的要写什么?",
+        "audioUrl": "assets/audio/hsk02-01-07-mx3l8fsk-kp5t.mp3",
+        "audioText": "",
         "optionA": "饭店",
         "optionB": "超市",
         "optionC": "学校",
@@ -574,7 +574,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "我 每天坐 公交车去 上班 means \"I take the bus to work every day.\""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -611,8 +611,8 @@
         "question": "Listen to the audio and choose the correct answer.",
         "imageUrl": "",
         "videoUrl": "",
-        "audioUrl": "",
-        "audioText": "给您笔,请在这儿写一下您的姓名。好的,是这儿吗? 女的要写什么?",
+        "audioUrl": "assets/audio/hsk02-01-08-mx3l976q-atkv.mp3",
+        "audioText": "",
         "optionA": "北京",
         "optionB": "上海",
         "optionC": "西安",
@@ -624,7 +624,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "我 每天坐 公交车去 上班 means \"I take the bus to work every day.\""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -661,8 +661,8 @@
         "question": "Listen to the audio and choose the correct answer.",
         "imageUrl": "",
         "videoUrl": "",
-        "audioUrl": "",
-        "audioText": "给您笔,请在这儿写一下您的姓名。好的,是这儿吗? 女的要写什么?",
+        "audioUrl": "assets/audio/hsk02-01-09-mx3l9sw8-jtzs.mp3",
+        "audioText": "",
         "optionA": "学习",
         "optionB": "下班",
         "optionC": "买菜",
@@ -674,7 +674,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "我 每天坐 公交车去 上班 means \"I take the bus to work every day.\""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
