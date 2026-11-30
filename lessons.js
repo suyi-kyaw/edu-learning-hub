@@ -22,6 +22,7 @@
   let activeLesson = null;
   let activeWorkspaceTab = 'video'; // 'video', 'listening', 'reading', 'writing', 'speaking'
   let activeWritingCharIndex = 0;
+  let activeWritingMode = 'stroke'; // 'stroke' | 'pinyin-write' | 'component-match'
   let exerciseAnswersState = { listening: {}, reading: {} }; // { listening: { qNum: bool }, reading: { qNum: bool } }
   const autoReviewedLessons = new Set();
 
@@ -1736,7 +1737,10 @@
 
   function renderReadingSection(lesson) {
     const lessonEx = allExercises.filter(ex => isSameLessonId(ex.lessonId || ex.lesson_id, lesson.id));
-    const readingEx = lessonEx.filter(ex => !isListeningExerciseType(ex.type));
+    const readingEx = lessonEx.filter(ex => {
+      const t = String(ex.type || '').trim().toLowerCase();
+      return !isListeningExerciseType(t) && t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match';
+    });
 
     renderQuizSectionIntoPanel({
       panelId: 'panel-reading',
@@ -2738,17 +2742,122 @@
     strokeScores = [];
     currentStrokePoints = [];
 
+    const lessonEx = allExercises.filter(ex => isSameLessonId(ex.lessonId || ex.lesson_id, lesson.id));
+    const pinyinWriteEx = lessonEx.filter(ex => {
+      const t = String(ex.type || '').trim().toLowerCase();
+      return t === 'pinyin-write' || t === 'write-hanzi';
+    });
+    const componentMatchEx = lessonEx.filter(ex => {
+      const t = String(ex.type || '').trim().toLowerCase();
+      return t === 'component-match';
+    });
+
     const chars = allWriting
       .filter(w => isSameLessonId(w.lessonId || w.lesson_id, lesson.id) && String(w.character || '').trim())
       .slice()
       .sort((a, b) => (Number(a.order || a.order_num) || 0) - (Number(b.order || b.order_num) || 0));
 
+    const switcherHtml = `
+      <div class="writing-workspace">
+        <div class="writing-mode-switcher" style="display:flex; gap:10px; margin-bottom:20px; flex-wrap:wrap; align-items:center; background:#f8fafc; padding:12px 16px; border-radius:14px; border:1px solid #e2e8f0; box-shadow:0 1px 3px rgba(0,0,0,0.02);">
+          <span style="font-size:0.85rem; font-weight:700; color:#334155; margin-right:4px;">Writing Options (3):</span>
+          <button type="button" class="btn ${activeWritingMode === 'stroke' ? 'btn-primary' : 'btn-secondary'} btn-sm" data-writing-mode="stroke">
+            🖌️ Stroke Writing (${chars.length})
+          </button>
+          <button type="button" class="btn ${activeWritingMode === 'pinyin-write' ? 'btn-primary' : 'btn-secondary'} btn-sm" data-writing-mode="pinyin-write">
+            ✍️ Write for Pinyin (${pinyinWriteEx.length})
+          </button>
+          <button type="button" class="btn ${activeWritingMode === 'component-match' ? 'btn-primary' : 'btn-secondary'} btn-sm" data-writing-mode="component-match">
+            🧩 Component Assembly (${componentMatchEx.length})
+          </button>
+        </div>
+        <div id="writingModeContent"></div>
+      </div>
+    `;
+
+    panel.innerHTML = switcherHtml;
+
+    panel.querySelectorAll('[data-writing-mode]').forEach(btn => {
+      btn.onclick = () => {
+        activeWritingMode = btn.dataset.writingMode || 'stroke';
+        renderWritingSection(lesson);
+      };
+    });
+
+    const contentContainer = document.getElementById('writingModeContent');
+    if (!contentContainer) return;
+
+    if (activeWritingMode === 'pinyin-write') {
+      if (!pinyinWriteEx.length) {
+        contentContainer.innerHTML = `
+          <div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px; color:#64748b;">
+            <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">✍️</div>
+            <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Write Character for Pinyin Exercises</h3>
+            <p style="margin:0 auto; max-width:460px; font-size:0.95rem; line-height:1.6;">
+              There are currently no Pinyin character writing questions for this lesson. Switch to Stroke Writing or Component Assembly above.
+            </p>
+          </div>
+          <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
+            <button type="button" class="btn btn-primary btn-lg" id="btnBottomNextToPronunciation">
+              Continue to Speaking 🎤 →
+            </button>
+          </div>
+        `;
+        const btnNext = document.getElementById('btnBottomNextToPronunciation');
+        if (btnNext) btnNext.onclick = () => switchWorkspaceTab('speaking');
+        return;
+      }
+      renderQuizSectionIntoPanel({
+        panelId: 'writingModeContent',
+        sectionKey: 'writing-pinyin',
+        heading: '✍️ Write Character for Pinyin (Questions 28–30)',
+        resetBtnId: 'btnResetWritingPinyinQuiz',
+        nextBtnId: 'btnBottomNextToPronunciation',
+        nextBtnLabel: 'Continue to Speaking 🎤 →',
+        nextTab: 'speaking',
+        exercisesList: normalizeLessonExercises(lesson, pinyinWriteEx),
+        lesson
+      });
+      return;
+    }
+
+    if (activeWritingMode === 'component-match') {
+      if (!componentMatchEx.length) {
+        contentContainer.innerHTML = `
+          <div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px; color:#64748b;">
+            <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">🧩</div>
+            <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Component Assembly Exercises</h3>
+            <p style="margin:0 auto; max-width:460px; font-size:0.95rem; line-height:1.6;">
+              There are currently no component matching questions for this lesson. Switch to Stroke Writing or Write for Pinyin above.
+            </p>
+          </div>
+          <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
+            <button type="button" class="btn btn-primary btn-lg" id="btnBottomNextToPronunciation">
+              Continue to Speaking 🎤 →
+            </button>
+          </div>
+        `;
+        const btnNext = document.getElementById('btnBottomNextToPronunciation');
+        if (btnNext) btnNext.onclick = () => switchWorkspaceTab('speaking');
+        return;
+      }
+      renderQuizSectionIntoPanel({
+        panelId: 'writingModeContent',
+        sectionKey: 'writing-comp',
+        heading: '🧩 Form Chinese Characters from Components (Questions 25–27)',
+        resetBtnId: 'btnResetWritingCompQuiz',
+        nextBtnId: 'btnBottomNextToPronunciation',
+        nextBtnLabel: 'Continue to Speaking 🎤 →',
+        nextTab: 'speaking',
+        exercisesList: normalizeLessonExercises(lesson, componentMatchEx),
+        lesson
+      });
+      return;
+    }
+
+    // Default: 'stroke' mode
     if (!chars.length) {
-      activeWritingChar = null;
-      activeWritingLesson = lesson;
-      activeWritingChars = [];
-      activeWritingCharIndex = 0;
-      panel.innerHTML = `
+      contentContainer.innerHTML = `
         <div class="writing-workspace">
           <div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px;">
             <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">🖌️</div>
@@ -2783,7 +2892,7 @@
     const initialVectors = getCharacterStrokeVectors(currentChar);
     const initialStrokeCount = getAuthoritativeStrokeCount(currentChar, initialVectors);
 
-    panel.innerHTML = `
+    contentContainer.innerHTML = `
       <div class="writing-workspace">
         <div class="writing-char-picker">
           <span class="writing-char-picker-label">Select Character to Practice:</span>
@@ -2878,7 +2987,7 @@
     `;
 
     // Character selector chips
-    panel.querySelectorAll('.writing-char-chip').forEach(btn => {
+    contentContainer.querySelectorAll('.writing-char-chip').forEach(btn => {
       btn.onclick = () => {
         activeWritingCharIndex = parseInt(btn.dataset.index, 10) || 0;
         renderWritingSection(lesson);
