@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-30T03:29:36.222Z",
+  "updatedAt": "2026-11-30T03:35:18.370Z",
   "sheets": {
     "Lessons": [
       {
@@ -9,7 +9,7 @@
         "course": "HSK 2",
         "category": "HSK 2",
         "categoryKey": "hsk2",
-        "categoryNum": "Course 1",
+        "categoryNum": "HSK 2",
         "title": "She treated us to Peking Duck",
         "chineseTitle": "她请我们吃了北京烤鸭",
         "pinyin": "Tā qǐng wǒmen chī le Běijīng kǎoyā",
@@ -22,7 +22,7 @@
         "keywords": "HSK 2, 北京烤鸭, Peking Duck, 请, 吃了",
         "accessType": "paid",
         "price": 75000,
-        "practicePrice": 0
+        "practicePrice": 55000
       }
     ],
     "Vocabulary": [
