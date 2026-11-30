@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-30T14:10:00.000Z",
+  "updatedAt": "2026-11-30T14:13:12.825Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -18,7 +18,7 @@
       "practiceCourses": [],
       "mustChangePassword": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-11-30T14:10:00.000Z"
+      "updatedAt": "2026-11-19T11:03:31.983Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -38,6 +38,25 @@
       "mustChangePassword": false,
       "createdAt": "2026-11-30T10:56:03.847Z",
       "updatedAt": "2026-11-30T10:56:03.847Z"
+    },
+    "user-4fd58521c657a818": {
+      "uid": "user-4fd58521c657a818",
+      "username": "Mei Lin",
+      "email": "meilin@gmail.com",
+      "phoneNumber": "+2109398430490",
+      "dob": "1999-12-01",
+      "passwordHash": "sha256$1291ae4562681ed81e9ddff7582c5718$acfbf42c0d9e21632f6e7451d4fe2189798c589beac45ba63a087e0f24faa7bb",
+      "role": "student",
+      "membershipStatus": "free",
+      "membershipPlan": "none",
+      "membershipExpiresAt": "",
+      "subscribedLessonIds": [],
+      "subscribedCourses": [],
+      "practiceLessonIds": [],
+      "practiceCourses": [],
+      "mustChangePassword": false,
+      "createdAt": "2026-11-30T10:42:36.028Z",
+      "updatedAt": "2026-11-30T10:42:36.028Z"
     },
     "usr_291bc2134e9ff105": {
       "uid": "usr_291bc2134e9ff105",
