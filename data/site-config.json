@@ -6,7 +6,7 @@
   "heroSubtitle": "Build your Chinese skills through pronunciation, everyday expressions, conversations, vocabulary, and practical exercises.",
   "heroPrimaryCta": "Explore Stories",
   "heroSecondaryCta": "Explore Lessons",
-  "heroBannerUrl": "assets/images/img-01-mx4bupah-lbpl.jpg?fbm=img_mx4busax_0xkqin",
+  "heroBannerUrl": "assets/images/img-01-mx4bupah-lbpl.jpg",
   "siteLogoUrl": "assets/images/site-logo-mx0eb7ff-zxz5.jpeg",
   "storiesLabel": "Interactive Reading",
   "storiesTitle": "Featured Stories",
@@ -52,7 +52,7 @@
   "featuredGameIds": [
     "game-01"
   ],
-  "updatedAt": "2026-12-01T06:40:07.957Z",
+  "updatedAt": "2026-12-01T15:01:47.794Z",
   "adultBadge": "Adults • Comprehensive",
   "adultTitle": "Mandarin for Adults & Professionals",
   "adultSubtitle": "实用成人汉语 • Practical Proficiency",
@@ -77,5 +77,8 @@
   "workerApiBaseUrl": "",
   "coursePracticePrices": {
     "HSK 2": 200000
+  },
+  "courseIntroVideos": {
+    "HSK 2": "https://drive.google.com/file/d/1QdwcSfBD8gj0FWDRUt7Vr2sy7ICwjJnN/view?usp=sharing"
   }
 }
