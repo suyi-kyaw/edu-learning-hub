@@ -57,6 +57,8 @@ const DEFAULT_GITHUB_REPO = 'suyi-kyaw/edu-learning-hub';
 const DEFAULT_GITHUB_BRANCH = 'main';
 const DEFAULT_GITHUB_PUBLIC_BASE_URL = 'https://www.jiede-edu.com';
 const MAX_GITHUB_UPLOAD_BYTES = 25 * 1024 * 1024;
+const MAX_GITHUB_RELEASE_BYTES = 100 * 1024 * 1024;
+const GITHUB_MEDIA_RELEASE_TAG = 'media-assets';
 
 const CORS_HEADERS = {
   'access-control-allow-origin': '*',
@@ -1877,7 +1879,7 @@ async function setDomainUpdatedAtD1(db: D1Database, domain: 'lessons' | 'stories
 const WORKER_MEDIA_CHUNK_BYTES = 716100;
 const MAX_D1_RANGE_WINDOW_BYTES = 1536 * 1024;
 const R2_MULTIPART_CHUNK_BYTES = 5 * 1024 * 1024;
-const MAX_WORKER_UPLOAD_BYTES = 50 * 1024 * 1024;
+const MAX_WORKER_UPLOAD_BYTES = 100 * 1024 * 1024;
 const MAX_SINGLE_SHOT_UPLOAD_BYTES = 4 * 1024 * 1024;
 
 function uint8ToBase64(bytes: Uint8Array): string {
@@ -2379,6 +2381,223 @@ async function assembleCloudflareMediaBase64(
   return uint8ToBase64(bytes);
 }
 
+function buildGitHubReleaseAssetName(mediaId: string, safeFilename: string): string {
+  const dotIdx = safeFilename.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? safeFilename.slice(dotIdx).toLowerCase().replace(/[^a-z0-9.]/g, '') : '';
+  const cleanId = String(mediaId || 'media').replace(/[^a-zA-Z0-9._\-]/g, '-').slice(0, 80) || 'media';
+  return `${cleanId}${ext}`;
+}
+
+async function ensureGitHubMediaRelease(env: Env): Promise<{
+  ok: boolean;
+  skipped?: boolean;
+  id?: number;
+  assets?: Array<{ id: number; name: string; size: number; browser_download_url?: string }>;
+  httpStatus?: number;
+  error?: string;
+}> {
+  const cfg = getGitHubConfig(env);
+  if (!cfg.configured) {
+    return { ok: false, skipped: true, error: 'GITHUB_TOKEN is not configured.' };
+  }
+  const baseHeaders: Record<string, string> = {
+    Authorization: `Bearer ${cfg.token}`,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'JiedeEdu-Cloudflare-Worker/1.0',
+    'X-GitHub-Api-Version': '2022-11-28'
+  };
+  const tagUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/releases/tags/${encodeURIComponent(GITHUB_MEDIA_RELEASE_TAG)}`;
+  try {
+    const getRes = await fetch(tagUrl, { method: 'GET', headers: baseHeaders });
+    if (getRes.ok) {
+      const data = (await getRes.json().catch(() => null)) as any;
+      if (data && data.id) {
+        return { ok: true, id: Number(data.id), assets: Array.isArray(data.assets) ? data.assets : [], httpStatus: getRes.status };
+      }
+    }
+    if (getRes.status !== 404) {
+      const errData = (await getRes.json().catch(() => null)) as any;
+      return {
+        ok: false,
+        httpStatus: getRes.status,
+        error: String(errData?.message || `GitHub release lookup failed (HTTP ${getRes.status})`)
+      };
+    }
+
+    const createUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/releases`;
+    const createRes = await fetch(createUrl, {
+      method: 'POST',
+      headers: { ...baseHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tag_name: GITHUB_MEDIA_RELEASE_TAG,
+        target_commitish: cfg.branch,
+        name: 'Media Assets CDN (>25 MB)',
+        body: 'Auto-managed GitHub Releases storage for >25 MB lesson and bonus videos so students can stream without VPN.',
+        draft: false,
+        prerelease: false
+      })
+    });
+    if (createRes.ok) {
+      const created = (await createRes.json().catch(() => null)) as any;
+      if (created && created.id) {
+        return { ok: true, id: Number(created.id), assets: [], httpStatus: createRes.status };
+      }
+    }
+    if (createRes.status === 422) {
+      const retryGet = await fetch(tagUrl, { method: 'GET', headers: baseHeaders });
+      if (retryGet.ok) {
+        const retryData = (await retryGet.json().catch(() => null)) as any;
+        if (retryData && retryData.id) {
+          return { ok: true, id: Number(retryData.id), assets: Array.isArray(retryData.assets) ? retryData.assets : [], httpStatus: retryGet.status };
+        }
+      }
+    }
+    const errCreated = (await createRes.json().catch(() => null)) as any;
+    return {
+      ok: false,
+      httpStatus: createRes.status,
+      error: String(errCreated?.message || `Could not create GitHub media release (HTTP ${createRes.status})`)
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'GitHub release request failed.' };
+  }
+}
+
+async function createCloudflareMediaReadableStream(
+  env: Env,
+  meta: { id: string; storage_mode: string; object_key: string; chunk_count: number; size_bytes: number }
+): Promise<{ stream: ReadableStream<Uint8Array>; contentLength: number } | null> {
+  const totalSize = Number(meta.size_bytes) || 0;
+  if (totalSize <= 0 || totalSize > MAX_GITHUB_RELEASE_BYTES) return null;
+
+  if (meta.storage_mode === 'r2' && env.MEDIA_BUCKET && meta.object_key) {
+    const obj = await env.MEDIA_BUCKET.get(meta.object_key);
+    if (!obj) return null;
+    return {
+      stream: obj.body,
+      contentLength: Number(obj.size || totalSize)
+    };
+  }
+
+  const chunkCount = Number(meta.chunk_count) || 0;
+  if (chunkCount <= 0) return null;
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        for (let idx = 0; idx < chunkCount; idx++) {
+          const row = await one<{ data_b64: string }>(
+            env.DB,
+            `SELECT data_b64 FROM media_chunks WHERE media_id = ? AND chunk_index = ?`,
+            meta.id,
+            idx
+          );
+          if (!row?.data_b64) {
+            throw new Error(`Missing Cloudflare media chunk #${idx} for ${meta.id}.`);
+          }
+          controller.enqueue(base64ToUint8(row.data_b64));
+        }
+        controller.close();
+      } catch (err) {
+        controller.error(err);
+      }
+    }
+  });
+  return { stream, contentLength: totalSize };
+}
+
+async function uploadCloudflareMediaToGitHubRelease(
+  env: Env,
+  meta: {
+    id: string;
+    filename: string;
+    mime_type?: string;
+    media_type: string;
+    size_bytes: number;
+    chunk_count: number;
+    storage_mode: string;
+    object_key: string;
+  }
+): Promise<GitHubCommitResult & { httpStatus?: number }> {
+  const cfg = getGitHubConfig(env);
+  if (!cfg.configured) {
+    return { ok: false, skipped: true };
+  }
+  const sizeBytes = Number(meta.size_bytes) || 0;
+  if (sizeBytes <= 0 || sizeBytes > MAX_GITHUB_RELEASE_BYTES) {
+    return {
+      ok: false,
+      skipped: true,
+      overLimit: true,
+      reason: `File exceeds the ${Math.round(MAX_GITHUB_RELEASE_BYTES / (1024 * 1024))} MB GitHub Release upload limit.`
+    };
+  }
+
+  const rel = await ensureGitHubMediaRelease(env);
+  if (!rel.ok || !rel.id) {
+    return { ok: false, skipped: rel.skipped, httpStatus: rel.httpStatus, error: rel.error || 'GitHub media release unavailable.' };
+  }
+
+  const assetName = buildGitHubReleaseAssetName(meta.id, meta.filename);
+  const baseHeaders: Record<string, string> = {
+    Authorization: `Bearer ${cfg.token}`,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'JiedeEdu-Cloudflare-Worker/1.0',
+    'X-GitHub-Api-Version': '2022-11-28'
+  };
+
+  const existingAsset = (rel.assets || []).find((a) => String(a?.name || '') === assetName);
+  if (existingAsset) {
+    if (Number(existingAsset.size) === sizeBytes && existingAsset.browser_download_url) {
+      const existingUrl = String(existingAsset.browser_download_url);
+      return { ok: true, repoPath: existingUrl, githubUrl: existingUrl, rawUrl: existingUrl, httpStatus: 200 };
+    }
+    if (existingAsset.id) {
+      await fetch(
+        `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/releases/assets/${existingAsset.id}`,
+        { method: 'DELETE', headers: baseHeaders }
+      ).catch(() => {});
+    }
+  }
+
+  const source = await createCloudflareMediaReadableStream(env, meta);
+  if (!source) {
+    return { ok: false, error: 'Could not open Cloudflare media stream for GitHub Release upload.' };
+  }
+
+  const contentType = meta.mime_type || inferMimeFromFilename(meta.filename, 'application/octet-stream');
+  const uploadUrl = `https://uploads.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/releases/${rel.id}/assets?name=${encodeURIComponent(assetName)}`;
+  const upRes = await fetch(uploadUrl, {
+    method: 'POST',
+    headers: {
+      ...baseHeaders,
+      'Content-Type': contentType,
+      'Content-Length': String(source.contentLength)
+    },
+    body: source.stream
+  });
+
+  if (!upRes.ok) {
+    const errData = (await upRes.json().catch(() => null)) as any;
+    return {
+      ok: false,
+      httpStatus: upRes.status,
+      error: String(errData?.message || `GitHub Release upload returned HTTP ${upRes.status}`)
+    };
+  }
+
+  const assetData = (await upRes.json().catch(() => null)) as any;
+  const downloadUrl =
+    String(assetData?.browser_download_url || '').trim() ||
+    `https://github.com/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/releases/download/${encodeURIComponent(GITHUB_MEDIA_RELEASE_TAG)}/${encodeURIComponent(assetName)}`;
+  return {
+    ok: true,
+    repoPath: downloadUrl,
+    githubUrl: downloadUrl,
+    rawUrl: downloadUrl,
+    httpStatus: upRes.status
+  };
+}
+
 async function syncMediaIndexToGitHub(env: Env): Promise<GitHubCommitResult> {
   if (!env.DB) return { ok: false, skipped: true, reason: 'D1 not configured.' };
   const cfg = getGitHubConfig(env);
@@ -2402,13 +2621,15 @@ async function syncMediaIndexToGitHub(env: Env): Promise<GitHubCommitResult> {
     );
     const items = rows.map((r) => {
       const cfUrl = r.cloudflare_url || `/api/media/${encodeURIComponent(r.id)}/${encodeURIComponent(r.filename)}`;
+      const rawGhPath = String(r.github_path || '').trim();
+      const computedGhUrl = r.github_url || (/^https?:\/\//i.test(rawGhPath) ? rawGhPath : rawGhPath ? `${cfg.publicBaseUrl}/${rawGhPath}` : '');
       return {
         id: r.id,
         filename: r.filename,
         mediaType: r.media_type,
         size: Number(r.size_bytes) || 0,
-        githubPath: r.github_path || '',
-        githubUrl: r.github_url || (r.github_path ? `${cfg.publicBaseUrl}/${r.github_path}` : ''),
+        githubPath: rawGhPath,
+        githubUrl: computedGhUrl,
         cloudflareUrl: cfUrl,
         githubSynced: Number(r.github_synced) === 1,
         storage: Number(r.github_synced) === 1 ? 'github+cloudflare' : 'cloudflare-only',
@@ -2447,7 +2668,7 @@ async function handleWorkerChunkUploadInit(request: Request, env: Env): Promise<
   if (size > MAX_WORKER_UPLOAD_BYTES) {
     const mb = (size / (1024 * 1024)).toFixed(2);
     return fail(
-      `File "${filename}" (${mb} MB) exceeds the 50 MB Cloudflare upload limit. Compress the video under 50 MB or paste a hosted https:// URL.`,
+      `File "${filename}" (${mb} MB) exceeds the 100 MB upload limit. Compress the video under 100 MB or paste a hosted https:// URL.`,
       413
     );
   }
@@ -2629,18 +2850,33 @@ async function handleWorkerChunkUploadComplete(request: Request, env: Env): Prom
     await env.DB.prepare(`DELETE FROM media_chunks WHERE media_id = ?`).bind(mediaId).run().catch(() => {});
   }
 
+  const metaFull = await withD1TableRepair(env.DB, () =>
+    one<{ mime_type: string }>(env.DB, `SELECT mime_type FROM media_files WHERE id = ?`, mediaId)
+  ).catch(() => null);
+
   const cloudflareUrl = `/api/media/${encodeURIComponent(mediaId)}/${encodeURIComponent(meta.filename)}`;
   const githubPath = buildGitHubMediaRepoPath(meta.media_type, meta.id, meta.filename);
   const sizeBytes = Number(meta.size_bytes) || 0;
   let ghRes: GitHubCommitResult;
 
-  if (sizeBytes > MAX_GITHUB_UPLOAD_BYTES) {
+  if (sizeBytes > MAX_GITHUB_RELEASE_BYTES) {
     ghRes = {
       ok: false,
       skipped: true,
       overLimit: true,
-      reason: `File exceeds the ${Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024))} MB GitHub API limit; saved to Cloudflare only.`
+      reason: `File exceeds the ${Math.round(MAX_GITHUB_RELEASE_BYTES / (1024 * 1024))} MB GitHub upload limit; saved to Cloudflare only.`
     };
+  } else if (sizeBytes > MAX_GITHUB_UPLOAD_BYTES) {
+    ghRes = await uploadCloudflareMediaToGitHubRelease(env, {
+      id: meta.id,
+      filename: meta.filename,
+      mime_type: metaFull?.mime_type || inferMimeFromFilename(meta.filename, 'application/octet-stream'),
+      media_type: meta.media_type,
+      size_bytes: sizeBytes,
+      chunk_count: Number(meta.chunk_count) || 0,
+      storage_mode: meta.storage_mode,
+      object_key: meta.object_key
+    });
   } else {
     const cfg = getGitHubConfig(env);
     if (!cfg.configured) {
@@ -2659,7 +2895,7 @@ async function handleWorkerChunkUploadComplete(request: Request, env: Env): Prom
     }
   }
 
-  const savedGithubPath = ghRes.ok ? githubPath : '';
+  const savedGithubPath = ghRes.ok ? String(ghRes.repoPath || githubPath) : '';
   const savedGithubUrl = ghRes.ok ? String(ghRes.githubUrl || '') : '';
   const githubSyncedInt = ghRes.ok ? 1 : 0;
 
@@ -2675,7 +2911,7 @@ async function handleWorkerChunkUploadComplete(request: Request, env: Env): Prom
 
   // Avoid un-awaited background GitHub commits on individual file uploads so rapid
   // multi-image Story uploads never collide with HTTP 409 branch SHA conflicts.
-  const primaryUrl = ghRes.ok ? githubPath : cloudflareUrl;
+  const primaryUrl = ghRes.ok ? savedGithubPath : cloudflareUrl;
   return json({
     success: true,
     url: primaryUrl,
@@ -5652,7 +5888,7 @@ async function handleAdminSyncStatus(env: Env): Promise<Response> {
     const sizeBytes = Number(m.size_bytes) || 0;
     if (isSynced) {
       mediaSyncedCount++;
-    } else if (sizeBytes > MAX_GITHUB_UPLOAD_BYTES) {
+    } else if (sizeBytes > MAX_GITHUB_RELEASE_BYTES) {
       mediaOversizedCount++;
     } else if (sizeBytes > 0) {
       mediaUnsyncedCount++;
@@ -5681,7 +5917,7 @@ async function handleAdminSyncStatus(env: Env): Promise<Response> {
       syncedCount: mediaSyncedCount,
       unsyncedCount: mediaUnsyncedCount,
       oversizedCount: mediaOversizedCount,
-      maxGithubMb: Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024)),
+      maxGithubMb: Math.round(MAX_GITHUB_RELEASE_BYTES / (1024 * 1024)),
       updatedAt: mediaLatestUpdatedAt,
       unsyncedItems
     },
@@ -6057,11 +6293,11 @@ async function healMediaUrlsInPayload<T>(
       unsyncedMedia.push({ id: row.id, filename: row.filename, error: 'GITHUB_TOKEN is not configured.' });
       continue;
     }
-    if (sz <= 0 || sz > MAX_GITHUB_UPLOAD_BYTES) {
+    if (sz <= 0 || sz > MAX_GITHUB_RELEASE_BYTES) {
       unsyncedMedia.push({
         id: row.id,
         filename: row.filename,
-        error: `Exceeds ${Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024))} MB GitHub upload limit.`
+        error: `Exceeds ${Math.round(MAX_GITHUB_RELEASE_BYTES / (1024 * 1024))} MB GitHub upload limit.`
       });
       continue;
     }
@@ -6080,26 +6316,40 @@ async function healMediaUrlsInPayload<T>(
       const cfUrl =
         String(row.cloudflare_url || '').trim() ||
         `/api/media/${encodeURIComponent(row.id)}/${encodeURIComponent(row.filename)}`;
-      const b64 = await assembleCloudflareMediaBase64(env, row);
-      if (!b64) {
-        unsyncedMedia.push({ id: row.id, filename: row.filename, error: 'Could not read media chunks from Cloudflare.' });
-        continue;
+      let ghRes: GitHubCommitResult;
+      if (sz > MAX_GITHUB_UPLOAD_BYTES) {
+        ghRes = await uploadCloudflareMediaToGitHubRelease(env, {
+          id: row.id,
+          filename: row.filename,
+          media_type: row.media_type,
+          size_bytes: sz,
+          chunk_count: row.chunk_count,
+          storage_mode: row.storage_mode,
+          object_key: row.object_key
+        });
+      } else {
+        const b64 = await assembleCloudflareMediaBase64(env, row);
+        if (!b64) {
+          unsyncedMedia.push({ id: row.id, filename: row.filename, error: 'Could not read media chunks from Cloudflare.' });
+          continue;
+        }
+        ghRes = await commitBase64ToGitHub(
+          env,
+          githubPath,
+          b64,
+          sz,
+          `Auto-sync active media on save: ${githubPath}`
+        );
       }
-      const ghRes = await commitBase64ToGitHub(
-        env,
-        githubPath,
-        b64,
-        sz,
-        `Auto-sync active media on save: ${githubPath}`
-      );
       if (ghRes.ok) {
-        const savedGhUrl = String(ghRes.githubUrl || `${ghCfg.publicBaseUrl}/${githubPath}`);
+        const savedPath = String(ghRes.repoPath || githubPath);
+        const savedGhUrl = String(ghRes.githubUrl || (/^https?:\/\//i.test(savedPath) ? savedPath : `${ghCfg.publicBaseUrl}/${savedPath}`));
         await env.DB.prepare(
           `UPDATE media_files SET github_path = ?, github_url = ?, github_synced = 1, cloudflare_url = ? WHERE id = ?`
         )
-          .bind(githubPath, savedGhUrl, cfUrl, row.id)
+          .bind(savedPath, savedGhUrl, cfUrl, row.id)
           .run();
-        resolvedMap.set(mediaId, githubPath);
+        resolvedMap.set(mediaId, savedPath);
       } else {
         unsyncedMedia.push({
           id: row.id,
@@ -6379,9 +6629,9 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
        AND (COALESCE(github_synced, 0) = 0 OR COALESCE(github_path, '') = '')
        AND COALESCE(size_bytes, 0) > 0
        AND COALESCE(size_bytes, 0) <= ?
-     ORDER BY size_bytes ASC, created_at DESC
-     LIMIT 500`,
-    MAX_GITHUB_UPLOAD_BYTES
+      ORDER BY size_bytes ASC, created_at DESC
+      LIMIT 500`,
+    MAX_GITHUB_RELEASE_BYTES
   );
 
   const activeUnsyncedQueue = allEligibleUnsynced.filter((r) => activeMediaIds.has(String(r.id || '').trim()));
@@ -6403,38 +6653,55 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
       `/api/media/${encodeURIComponent(item.id)}/${encodeURIComponent(item.filename)}`;
 
     try {
-      const assembledB64 = await assembleCloudflareMediaBase64(env, item);
-      if (!assembledB64 || !assembledB64.length) {
-        failedItems.push({
+      let ghRes: GitHubCommitResult & { httpStatus?: number };
+      if (sizeBytes > MAX_GITHUB_UPLOAD_BYTES) {
+        ghRes = await uploadCloudflareMediaToGitHubRelease(env, {
           id: item.id,
           filename: item.filename,
-          error: 'Could not read media chunks from Cloudflare storage.'
+          mime_type: item.mime_type,
+          media_type: item.media_type,
+          size_bytes: sizeBytes,
+          chunk_count: item.chunk_count,
+          storage_mode: item.storage_mode,
+          object_key: item.object_key
         });
-        continue;
+      } else {
+        const assembledB64 = await assembleCloudflareMediaBase64(env, item);
+        if (!assembledB64 || !assembledB64.length) {
+          failedItems.push({
+            id: item.id,
+            filename: item.filename,
+            error: 'Could not read media chunks from Cloudflare storage.'
+          });
+          continue;
+        }
+
+        ghRes = await commitBase64ToGitHub(
+          env,
+          githubPath,
+          assembledB64,
+          sizeBytes,
+          `Migrate Cloudflare media to GitHub: ${githubPath}`
+        );
       }
 
-      const ghRes = await commitBase64ToGitHub(
-        env,
-        githubPath,
-        assembledB64,
-        sizeBytes,
-        `Migrate Cloudflare media to GitHub: ${githubPath}`
-      );
-
       if (ghRes.ok) {
-        const savedGithubUrl = String(ghRes.githubUrl || `${ghCfg.publicBaseUrl}/${githubPath}`);
+        const savedPath = String(ghRes.repoPath || githubPath);
+        const savedGithubUrl = String(
+          ghRes.githubUrl || (/^https?:\/\//i.test(savedPath) ? savedPath : `${ghCfg.publicBaseUrl}/${savedPath}`)
+        );
         await env.DB
           .prepare(
             `UPDATE media_files
              SET github_path = ?, github_url = ?, github_synced = 1, cloudflare_url = ?
              WHERE id = ?`
           )
-          .bind(githubPath, savedGithubUrl, cloudflareUrl, item.id)
+          .bind(savedPath, savedGithubUrl, cloudflareUrl, item.id)
           .run();
         syncedItems.push({
           id: item.id,
           filename: item.filename,
-          githubPath,
+          githubPath: savedPath,
           githubUrl: savedGithubUrl
         });
       } else {
@@ -6579,7 +6846,7 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
      WHERE (status IS NULL OR status = 'ready')
        AND COALESCE(github_synced, 0) = 0
        AND COALESCE(size_bytes, 0) > ?`,
-    MAX_GITHUB_UPLOAD_BYTES
+    MAX_GITHUB_RELEASE_BYTES
   );
 
   if (
@@ -6926,7 +7193,7 @@ async function inspectAllConnectionDomains(
     const isActive = activeMediaIds.has(String(m.id || '').trim());
     if (synced) {
       mediaSynced++;
-    } else if (sz > MAX_GITHUB_UPLOAD_BYTES) {
+    } else if (sz > MAX_GITHUB_RELEASE_BYTES) {
       if (isActive) mediaOversized++;
       else unusedUnsynced++;
     } else if (sz > 0) {
@@ -7029,11 +7296,11 @@ async function inspectAllConnectionDomains(
         activeUnsyncedCount: activeUnsynced,
         unusedUnsyncedCount: unusedUnsynced,
         oversizedCount: mediaOversized,
-        maxGithubMb: Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024)),
+        maxGithubMb: Math.round(MAX_GITHUB_RELEASE_BYTES / (1024 * 1024)),
         d1CountLabel:
           (mediaRows || []).length === 0
             ? 'No uploads yet'
-            : `${mediaSynced} synced${activeUnsynced > 0 ? ` · ${activeUnsynced} active CF-only` : ''}${unusedUnsynced > 0 ? ` · ${unusedUnsynced} unused duplicates skipped` : ''}${mediaOversized > 0 ? ` · ${mediaOversized} >${Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024))} MB` : ''}`,
+            : `${mediaSynced} synced${activeUnsynced > 0 ? ` · ${activeUnsynced} active CF-only` : ''}${unusedUnsynced > 0 ? ` · ${unusedUnsynced} unused duplicates skipped` : ''}${mediaOversized > 0 ? ` · ${mediaOversized} >${Math.round(MAX_GITHUB_RELEASE_BYTES / (1024 * 1024))} MB` : ''}`,
         d1UpdatedAt: mediaLatestTs,
         githubUpdatedAt: String(ghMediaIdx?.updatedAt || ''),
         excelUpdatedAt: String(ghMediaIdx?.updatedAt || ''),
@@ -9149,7 +9416,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           repo: ghCfg.fullRepo,
           branch: ghCfg.branch,
           publicBaseUrl: ghCfg.publicBaseUrl,
-          maxUploadBytes: MAX_GITHUB_UPLOAD_BYTES
+          maxUploadBytes: MAX_GITHUB_RELEASE_BYTES
         },
         timestamp: new Date().toISOString()
       });
@@ -9232,7 +9499,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           repo: ghCfg.fullRepo,
           branch: ghCfg.branch,
           publicBaseUrl: ghCfg.publicBaseUrl,
-          maxUploadBytes: MAX_GITHUB_UPLOAD_BYTES
+          maxUploadBytes: MAX_GITHUB_RELEASE_BYTES
         },
         tableCount: tables.length,
         tables,

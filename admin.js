@@ -971,7 +971,7 @@
       const rewriteNote = totalRewritten > 0 ? `, updated ${totalRewritten} content link(s)` : '';
       const domainNote = rebuiltList.length ? ` and refreshed ${rebuiltList.join(', ')}` : '';
       const unusedNote = lastUnusedSkipped > 0 ? ` (${lastUnusedSkipped} old unused duplicate(s) skipped)` : '';
-      const oversizedNote = lastOversized > 0 ? ` (${lastOversized} large file(s) >25 MB stay on Cloudflare)` : '';
+      const oversizedNote = lastOversized > 0 ? ` (${lastOversized} large file(s) >100 MB stay on Cloudflare)` : '';
       const failedNote = failedNotes.length ? ` · ${failedNotes.length} file(s) skipped (${failedNotes[0]})` : '';
 
       const doneMsg =
@@ -2141,11 +2141,55 @@
     }
   }
 
-  const MAX_ADMIN_UPLOAD_BYTES = 50 * 1024 * 1024;
+  const MAX_ADMIN_UPLOAD_BYTES = 100 * 1024 * 1024;
   const CHUNKED_UPLOAD_THRESHOLD_BYTES = 512 * 1024;
   const FIREBASE_MEDIA_MAX_DATA_URL_CHARS = 480000;
   const FIREBASE_MEDIA_MAX_BYTES = 360000;
   const FIREBASE_MEDIA_ALLOWED_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+
+  async function checkMp4FastStartHint(file) {
+    if (!file || !/(\.mp4|\.m4v|\.mov)$/i.test(String(file.name || '')) && !/video\/(mp4|quicktime)/i.test(String(file.type || ''))) {
+      return;
+    }
+    try {
+      const headSlice = file.slice(0, Math.min(file.size, 131072));
+      const buf = await headSlice.arrayBuffer();
+      if (!buf || buf.byteLength < 16) return;
+      const view = new DataView(buf);
+      let offset = 0;
+      let sawMoov = false;
+      let sawMdat = false;
+      while (offset + 8 <= buf.byteLength) {
+        let boxSize = view.getUint32(offset, false);
+        const type =
+          String.fromCharCode(view.getUint8(offset + 4)) +
+          String.fromCharCode(view.getUint8(offset + 5)) +
+          String.fromCharCode(view.getUint8(offset + 6)) +
+          String.fromCharCode(view.getUint8(offset + 7));
+        if (type === 'moov') {
+          sawMoov = true;
+          break;
+        }
+        if (type === 'mdat') {
+          sawMdat = true;
+          break;
+        }
+        if (boxSize === 1 && offset + 16 <= buf.byteLength) {
+          const high = view.getUint32(offset + 8, false);
+          const low = view.getUint32(offset + 12, false);
+          boxSize = high * 4294967296 + low;
+        }
+        if (!boxSize || boxSize < 8) break;
+        offset += boxSize;
+      }
+      if (sawMdat && !sawMoov) {
+        toast(
+          `Tip: "${file.name}" has its MP4 index at the end of the file. Re-exporting with Fast-Start (moov atom first) helps students start playback sooner.`,
+          'info'
+        );
+      }
+    } catch (_) {}
+  }
 
   function readBlobAsDataUrl(blob) {
     return new Promise((resolve, reject) => {
@@ -2407,7 +2451,7 @@
         completeJson.storage === 'github+cloudflare'
           ? 'Saved to GitHub + Cloudflare'
           : completeJson.overGithubLimit
-          ? 'Saved to Cloudflare (>25 MB)'
+          ? 'Saved to Cloudflare (>100 MB)'
           : `Completed (${storageLabel})`;
       if (typeof onProgress === 'function') {
         onProgress({ percent: 100, label: doneLabel });
@@ -2447,7 +2491,7 @@
     if (uploadCandidate.size > MAX_ADMIN_UPLOAD_BYTES) {
       const mb = (uploadCandidate.size / (1024 * 1024)).toFixed(2);
       throw new Error(
-        `File "${file.name}" (${mb} MB) exceeds the 50 MB upload limit. Compress the video under 50 MB or paste a hosted https:// URL.`
+        `File "${file.name}" (${mb} MB) exceeds the 100 MB upload limit. Compress the video under 100 MB or paste a hosted https:// URL.`
       );
     }
 
@@ -2806,6 +2850,9 @@
       }
 
       const executeUpload = async (file) => {
+        if (kind === 'video' || /^video\//i.test(String(file && file.type ? file.type : ''))) {
+          checkMp4FastStartHint(file).catch(() => {});
+        }
         setUploadBusy(true);
         setSyncStatus(`Uploading ${file.name}…`);
         if (file.size > CHUNKED_UPLOAD_THRESHOLD_BYTES && hasBackend()) {
@@ -2859,8 +2906,8 @@
                   : `Uploaded ${file.name} to GitHub + Cloudflare storage.`
               );
             } else if (result.overGithubLimit) {
-              setSyncStatus('Saved to Cloudflare storage (>25 MB)');
-              toast(`Uploaded ${file.name} to Cloudflare storage (>25 MB).`);
+              setSyncStatus('Saved to Cloudflare storage (>100 MB)');
+              toast(`Uploaded ${file.name} to Cloudflare storage (>100 MB).`);
             } else if (result.firebaseMediaSynced) {
               setSyncStatus('Saved to Firebase Cloud + Server');
               toast(`Uploaded ${file.name} to Firebase Cloud + Server (loads on all devices without VPN).`);
@@ -2909,7 +2956,7 @@
                   <br/>Option 1: Click <strong>Use Repo Path</strong>, save &amp; export <code>${escapeHTML(
                     activeWorkbook
                   )}</code>, then commit <code>${escapeHTML(suggested)}</code> to your repository (works on both GitHub &amp; Cloudflare).
-                  <br/>Option 2: Connect your Cloudflare Worker URL below to upload up to 50 MB directly from GitHub Pages, or paste a hosted <code>https://</code> URL above.
+                  <br/>Option 2: Connect your Cloudflare Worker URL below to upload up to 100 MB directly from GitHub Pages, or paste a hosted <code>https://</code> URL above.
                 </div>
                 <div class="admin-media-recovery-connect">
                   <input type="url" class="admin-input admin-input-sm" data-worker-connect-input placeholder="https://your-worker.workers.dev" value="${escapeHTML(
@@ -3391,7 +3438,7 @@
           <div class="admin-panel-head">
             <div>
               <h2>Cloudflare Worker Media &amp; DB Connection</h2>
-              <p>Connect GitHub Pages Admin to your live Cloudflare Worker URL to upload videos up to 50 MB directly to Cloudflare D1 / R2.</p>
+              <p>Connect GitHub Pages Admin to your live Cloudflare Worker URL to upload videos up to 100 MB (synced to GitHub / GitHub Releases for VPN-free playback).</p>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnTestWorkerConnect">Test &amp; Connect</button>
@@ -3411,7 +3458,7 @@
               currentWorkerUrl
                 ? `Configured: ${escapeHTML(currentWorkerUrl)}`
                 : hasBackend()
-                ? 'Using same-origin server backend (up to 50 MB chunked uploads enabled).'
+                ? 'Using same-origin server backend (up to 100 MB chunked uploads enabled).'
                 : 'Not connected — uploads on GitHub Pages are limited to 1.5 MB browser storage.'
             }
           </div>
@@ -4133,7 +4180,7 @@
           const syncedCount = Number(mediaInfo.syncedCount || 0);
           const unsyncedCount = Number(mediaInfo.unsyncedCount || 0);
           const oversizedCount = Number(mediaInfo.oversizedCount || 0);
-          const maxGithubMb = Number(mediaInfo.maxGithubMb || 25);
+          const maxGithubMb = Number(mediaInfo.maxGithubMb || 100);
           const mediaParts = [];
           if (totalCount === 0) {
             mediaParts.push('No uploads yet');
@@ -5609,7 +5656,7 @@
                           }
 
                           <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; display:flex; flex-direction:column; gap:6px;">
-                            <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569;">Optional Exercise Video (MP4 / WebM up to 50 MB)</label>
+                            <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569;">Optional Exercise Video (MP4 / WebM up to 100 MB)</label>
                             <div style="display:flex; gap:6px; align-items:center;">
                               <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="assets/video/... or /api/media/... or https://... (optional)" data-ex-field="${globalIndex}:videoUrl" value="${escapeHTML(
                                 videoVal
@@ -6149,8 +6196,8 @@
                       : `Uploaded ${file.name} to GitHub + Cloudflare storage.`
                   );
                 } else if (result.overGithubLimit) {
-                  setSyncStatus('Saved to Cloudflare storage (>25 MB)');
-                  toast(`Uploaded ${file.name} to Cloudflare storage (>25 MB).`);
+                  setSyncStatus('Saved to Cloudflare storage (>100 MB)');
+                  toast(`Uploaded ${file.name} to Cloudflare storage (>100 MB).`);
                 } else if (result.firebaseMediaSynced) {
                   setSyncStatus('Saved to Firebase Cloud + Server');
                   toast(`Uploaded ${file.name} to Firebase Cloud + Server (visible on all devices without VPN).`);
@@ -11779,7 +11826,7 @@
         );
         const unusedSkipped = Number(item.unusedUnsyncedCount || 0);
         const oversized = Number(item.oversizedCount || 0);
-        const maxMb = Number(item.maxGithubMb || 25);
+        const maxMb = Number(item.maxGithubMb || 100);
         if (activeUnsynced > 0) {
           const skipSuffix = unusedSkipped > 0 ? ` (${unusedSkipped} unused dup skipped)` : '';
           return `<span style="color:#b45309; background:#fef3c7; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">${activeUnsynced} Active Unsynced → Migrate to GitHub${skipSuffix}</span>`;

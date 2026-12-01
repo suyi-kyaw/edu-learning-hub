@@ -329,11 +329,13 @@
     return base ? base + rel : rel;
   }
 
+  var MEDIA_INDEX_CACHE_KEY = 'linguapath_media_index_v1';
   var mediaIndexByGithubPath = {};
   var mediaIndexByCloudflarePath = {};
 
   function registerMediaMapping(githubPath, cloudflareUrl) {
-    var gp = String(githubPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    var rawGp = String(githubPath || '').trim().replace(/\\/g, '/');
+    var gp = /^https?:\/\//i.test(rawGp) ? rawGp : rawGp.replace(/^\/+/, '');
     var cf = String(cloudflareUrl || '').trim();
     if (gp && cf) {
       mediaIndexByGithubPath[gp.toLowerCase()] = cf;
@@ -456,9 +458,13 @@
       var normalizedApiPath = '/' + cleanedNoQuery.replace(/^\/+/, '');
       var mappedGh = mediaIndexByCloudflarePath[normalizedApiPath.toLowerCase()];
       if (mappedGh) {
-        var encMapped = encodeRepoPathSegments(mappedGh);
-        add(GITHUB_PUBLIC_BASE_URL + '/' + encMapped);
-        add(GITHUB_RAW_BASE_URL + '/' + encMapped);
+        if (/^https?:\/\//i.test(mappedGh)) {
+          add(mappedGh);
+        } else {
+          var encMapped = encodeRepoPathSegments(mappedGh);
+          add(GITHUB_PUBLIC_BASE_URL + '/' + encMapped);
+          add(GITHUB_RAW_BASE_URL + '/' + encMapped);
+        }
       }
       add(apiUrl(normalizedApiPath));
       if (DEFAULT_WORKER_URL && apiUrl(normalizedApiPath).indexOf(DEFAULT_WORKER_URL) === -1) {
@@ -492,10 +498,11 @@
       return candidates;
     }
 
-    // External URL: try as-is, plus explicit Cloudflare fallback if provided
+    // External URL (including GitHub Releases CDN): try as-is first, plus Cloudflare fallback if mapped
     add(trimmed);
-    if (explicitCf) {
-      add(/^https?:\/\//i.test(explicitCf) ? explicitCf : apiUrl(explicitCf));
+    var mappedExtCf = explicitCf || mediaIndexByGithubPath[trimmed.toLowerCase()] || '';
+    if (mappedExtCf) {
+      add(/^https?:\/\//i.test(mappedExtCf) ? mappedExtCf : apiUrl(mappedExtCf));
     }
     return candidates;
   }
@@ -707,7 +714,7 @@
 
   function attachMediaFallback(el, rawPath, options) {
     if (!el) return '';
-    var opts = options || {};
+    var opts = options && typeof options === 'object' ? options : {};
     var chain = buildMediaFallbackChain(rawPath, opts);
     if (!chain.length) return '';
     if (el.dataset) {
@@ -723,7 +730,10 @@
         opts.onFinalError(el);
       }
     };
-    applyUrlToMediaElement(el, chain[0]);
+    var currentAttrSrc = String((el.getAttribute && el.getAttribute('src')) || '').trim();
+    if (!opts.deferLoad && currentAttrSrc !== chain[0]) {
+      applyUrlToMediaElement(el, chain[0]);
+    }
     return chain[0];
   }
 
@@ -818,39 +828,68 @@
     });
   }
 
-  // Hydrate client media-index map asynchronously (non-blocking) from static GitHub/domain first, then Cloudflare fallback
+  // Hydrate client media-index map synchronously from cache first, then refresh asynchronously from GitHub/Cloudflare
   (function hydrateMediaIndexMap() {
+    var applyItems = function (items, persistCache) {
+      if (!Array.isArray(items)) return false;
+      var compact = [];
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        var gp = it && (it.githubPath || it.gp || '');
+        var cf = it && (it.cloudflareUrl || it.cf || '');
+        if (gp && cf) {
+          registerMediaMapping(gp, cf);
+          if (persistCache && compact.length < 500) {
+            compact.push({ gp: gp, cf: cf });
+          }
+        }
+      }
+      if (persistCache) {
+        try {
+          if (global.localStorage) {
+            global.localStorage.setItem(MEDIA_INDEX_CACHE_KEY, JSON.stringify({ items: compact, ts: Date.now() }));
+          }
+        } catch (_) {}
+      }
+      return true;
+    };
+
+    try {
+      if (global.localStorage) {
+        var cachedRaw = global.localStorage.getItem(MEDIA_INDEX_CACHE_KEY);
+        if (cachedRaw) {
+          var cachedObj = JSON.parse(cachedRaw);
+          if (cachedObj && Array.isArray(cachedObj.items)) {
+            applyItems(cachedObj.items, false);
+          }
+        }
+      }
+    } catch (_) {}
+
     if (typeof fetch !== 'function') return;
-    setTimeout(function () {
-      var loadFromJson = function (url) {
-        return fetch(url, { cache: 'no-store' })
-          .then(function (r) {
-            return r && r.ok ? r.json() : null;
-          })
-          .then(function (data) {
-            if (data && Array.isArray(data.items)) {
-              data.items.forEach(function (it) {
-                if (it && it.githubPath && it.cloudflareUrl) {
-                  registerMediaMapping(it.githubPath, it.cloudflareUrl);
-                }
-              });
-              return true;
-            }
-            return false;
-          })
-          .catch(function () {
-            return false;
-          });
-      };
-      var ts = Date.now();
-      loadFromJson('data/media-index.json?t=' + ts).then(function (okLocal) {
-        if (okLocal) return;
-        loadFromJson(GITHUB_PUBLIC_BASE_URL + '/data/media-index.json?t=' + ts).then(function (okGh) {
-          if (okGh) return;
-          loadFromJson(apiUrl('/api/media-index?t=' + ts));
+    var loadFromJson = function (url) {
+      return fetch(url, { cache: 'no-store' })
+        .then(function (r) {
+          return r && r.ok ? r.json() : null;
+        })
+        .then(function (data) {
+          if (data && Array.isArray(data.items)) {
+            return applyItems(data.items, true);
+          }
+          return false;
+        })
+        .catch(function () {
+          return false;
         });
+    };
+    var ts = Date.now();
+    loadFromJson('data/media-index.json?t=' + ts).then(function (okLocal) {
+      if (okLocal) return;
+      loadFromJson(GITHUB_PUBLIC_BASE_URL + '/data/media-index.json?t=' + ts).then(function (okGh) {
+        if (okGh) return;
+        loadFromJson(apiUrl('/api/media-index?t=' + ts));
       });
-    }, 400);
+    });
   })();
 
   async function safeReadJsonResponse(res) {
@@ -4328,6 +4367,16 @@
       return false;
     }
 
+    if (videoEl.dataset && videoEl.dataset.deferredSrc && !videoEl.getAttribute('src')) {
+      videoEl.setAttribute('src', videoEl.dataset.deferredSrc);
+      delete videoEl.dataset.deferredSrc;
+      videoEl.preload = 'auto';
+      if (typeof videoEl.load === 'function') {
+        try { videoEl.load(); } catch (_) {}
+      }
+    } else if (videoEl.preload === 'none') {
+      videoEl.preload = 'auto';
+    }
     videoEl.controls = true;
 
     var canTryStandardFs =
@@ -4442,7 +4491,7 @@
   }
 
   global.LinguaContentStore = {
-    BUILD_SYNC_VERSION: 'excel46',
+    BUILD_SYNC_VERSION: 'excel47',
     MAX_INLINE_MEDIA_BYTES: MAX_INLINE_MEDIA_BYTES,
     hasDraft: hasDraft,
     getLocalSyncMeta: getLocalSyncMeta,

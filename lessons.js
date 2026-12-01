@@ -1600,6 +1600,15 @@
     return hasBonus;
   }
 
+  let bonusVideoObserver = null;
+
+  function disconnectBonusVideoObserver() {
+    if (bonusVideoObserver && typeof bonusVideoObserver.disconnect === 'function') {
+      try { bonusVideoObserver.disconnect(); } catch (_) {}
+    }
+    bonusVideoObserver = null;
+  }
+
   function pauseBonusVideos() {
     if (window.LinguaBackend && typeof window.LinguaBackend.closeVideoFullscreen === 'function') {
       try { window.LinguaBackend.closeVideoFullscreen(); } catch (_) {}
@@ -1611,6 +1620,132 @@
         try { v.pause(); } catch (_) {}
       }
     });
+  }
+
+  function pauseOtherLessonVideos(activeVideo) {
+    const ws = document.getElementById('lessonWorkspace');
+    if (!ws) return;
+    ws.querySelectorAll('video').forEach((v) => {
+      if (v && v !== activeVideo && !v.paused && typeof v.pause === 'function') {
+        try { v.pause(); } catch (_) {}
+      }
+    });
+  }
+
+  function activateDeferredVideoElement(videoEl, preloadMode = 'auto') {
+    if (!videoEl) return false;
+    const mode = preloadMode || 'auto';
+    const deferred = videoEl.dataset ? String(videoEl.dataset.deferredSrc || '').trim() : '';
+    if (deferred) {
+      videoEl.preload = mode;
+      if (!videoEl.getAttribute('src')) {
+        videoEl.setAttribute('src', deferred);
+      }
+      delete videoEl.dataset.deferredSrc;
+      return true;
+    }
+    if (mode === 'auto' && videoEl.preload !== 'auto') {
+      videoEl.preload = 'auto';
+    }
+    return false;
+  }
+
+  function attachVideoBufferingUi(videoEl, stageWrap) {
+    if (!videoEl || !stageWrap) return null;
+    let overlay = stageWrap.querySelector('.lp-video-loading-overlay');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.className = 'lp-video-loading-overlay';
+      overlay.setAttribute('aria-hidden', 'true');
+      overlay.innerHTML =
+        '<div class="lp-video-spinner" role="progressbar" aria-label="Loading video"></div>' +
+        '<span class="lp-video-loading-pill">Loading video…</span>';
+      stageWrap.appendChild(overlay);
+    }
+
+    const setBuffering = (show) => {
+      const visible = Boolean(show);
+      overlay.classList.toggle('is-visible', visible);
+      overlay.setAttribute('aria-hidden', visible ? 'false' : 'true');
+    };
+    videoEl._lpSetBuffering = setBuffering;
+
+    videoEl.addEventListener('loadstart', () => {
+      if (videoEl._lpUserInitiatedPlay && videoEl.readyState < 3) {
+        setBuffering(true);
+      }
+    });
+    videoEl.addEventListener('play', () => {
+      videoEl._lpUserInitiatedPlay = true;
+      pauseOtherLessonVideos(videoEl);
+      activateDeferredVideoElement(videoEl, 'auto');
+      if (videoEl.readyState < 3) {
+        setBuffering(true);
+      }
+    });
+    videoEl.addEventListener('waiting', () => {
+      if (videoEl._lpUserInitiatedPlay || !videoEl.paused) {
+        setBuffering(true);
+      }
+    });
+    videoEl.addEventListener('stalled', () => {
+      if ((videoEl._lpUserInitiatedPlay || !videoEl.paused) && videoEl.readyState < 3) {
+        setBuffering(true);
+      }
+    });
+    videoEl.addEventListener('seeking', () => {
+      if (videoEl.readyState < 3) {
+        setBuffering(true);
+      }
+    });
+    videoEl.addEventListener('canplay', () => setBuffering(false));
+    videoEl.addEventListener('canplaythrough', () => setBuffering(false));
+    videoEl.addEventListener('playing', () => setBuffering(false));
+    videoEl.addEventListener('pause', () => {
+      videoEl._lpUserInitiatedPlay = false;
+      setBuffering(false);
+    });
+    videoEl.addEventListener('ended', () => {
+      videoEl._lpUserInitiatedPlay = false;
+      setBuffering(false);
+    });
+    videoEl.addEventListener('error', () => {
+      videoEl._lpUserInitiatedPlay = false;
+      setBuffering(false);
+    });
+
+    return setBuffering;
+  }
+
+  function activateBonusTabVideos() {
+    const bonusPanel = document.getElementById('panel-bonus');
+    if (!bonusPanel) return;
+    disconnectBonusVideoObserver();
+    const vids = Array.from(bonusPanel.querySelectorAll('video[data-bonus-video-idx]'));
+    if (!vids.length) return;
+
+    // Preload active/first bonus video immediately
+    activateDeferredVideoElement(vids[0], 'auto');
+
+    // Lazy-load extra bonus videos near viewport with metadata preload
+    if (vids.length > 1 && typeof window.IntersectionObserver === 'function') {
+      bonusVideoObserver = new window.IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (!entry.isIntersecting) return;
+            const targetVid = entry.target;
+            activateDeferredVideoElement(targetVid, 'metadata');
+            if (bonusVideoObserver) bonusVideoObserver.unobserve(targetVid);
+          });
+        },
+        { rootMargin: '250px 0px', threshold: 0.01 }
+      );
+      vids.slice(1).forEach((v) => {
+        if (v.dataset && v.dataset.deferredSrc) {
+          bonusVideoObserver.observe(v);
+        }
+      });
+    }
   }
 
   // --- Open Lesson Workspace (Core Sections + Auto-Hidden Bonus Section) ---
@@ -1680,7 +1815,7 @@
       renderWritingSection(lesson);
       renderPronunciationSection(lesson);
       if (hasBonus) {
-        renderBonusSection(lesson);
+        renderBonusSection(lesson, { force: true });
       }
       switchWorkspaceTab(initialTab);
     } else {
@@ -1932,6 +2067,11 @@
       p.classList.toggle('active', shouldShow);
     });
 
+    if (tabName === 'video') {
+      const vid = document.getElementById('workspaceVideoPlayer');
+      if (vid) activateDeferredVideoElement(vid, 'auto');
+    }
+
     // If writing tab is opened, initialize canvas and writing section synchronously before scrolling
     if (tabName === 'writing' && activeLesson) {
       renderWritingSection(activeLesson);
@@ -1942,9 +2082,13 @@
       renderPronunciationSection(activeLesson);
     }
 
-    // If bonus tab is opened, render Bonus workspace synchronously before scrolling
+    // If bonus tab is opened, render (if needed) and activate Bonus videos synchronously before scrolling
     if (tabName === 'bonus' && activeLesson) {
-      renderBonusSection(activeLesson);
+      const bonusPanel = document.getElementById('panel-bonus');
+      if (!bonusPanel || bonusPanel.dataset.renderedLessonId !== String(activeLesson.id || '')) {
+        renderBonusSection(activeLesson);
+      }
+      activateBonusTabVideos();
     }
 
     // Scroll to the workspace tabs bar (Video, Listening, Reading, Writing, Speaking, Bonus sub-menu) right below top navbar
@@ -1983,13 +2127,18 @@
     // Find vocabulary or story lines for this lesson
     const vocabItems = allVocabulary.filter(v => isSameLessonId(v.lessonId || v.lesson_id, lesson.id));
 
+    const videoPreloadMode = activeWorkspaceTab === 'video' ? 'auto' : 'none';
     panel.innerHTML = `
       <div class="video-lesson-grid">
         <div class="video-player-card">
           <div class="video-frame-wrap">
-            <video id="workspaceVideoPlayer" src="${escapeHTML(videoUrl)}" controls playsinline poster="${escapeHTML(poster)}" preload="metadata">
+            <video id="workspaceVideoPlayer" src="${escapeHTML(videoUrl)}" controls playsinline poster="${escapeHTML(poster)}" preload="${videoPreloadMode}">
               Your browser does not support the video tag.
             </video>
+            <div class="lp-video-loading-overlay" aria-hidden="true">
+              <div class="lp-video-spinner" role="progressbar" aria-label="Loading video"></div>
+              <span class="lp-video-loading-pill">Loading video…</span>
+            </div>
             <div class="story-video-cover" id="lessonWorkspaceVideoCover" role="button" tabindex="0" aria-label="Play lesson video">
               <img id="lessonWorkspaceVideoCoverImg" class="story-video-cover-img" src="${escapeHTML(poster)}" alt="${escapeHTML(lesson.title || 'Lesson video cover')}" referrerpolicy="no-referrer">
               <div class="story-video-cover-scrim" aria-hidden="true"></div>
@@ -2094,10 +2243,20 @@
       }
     };
 
+    const frameWrap = panel.querySelector('.video-frame-wrap');
+    const setLessonBuffering = video && frameWrap ? attachVideoBufferingUi(video, frameWrap) : null;
+
     if (cover && video) {
       const startPlay = () => {
         hideLessonCover();
-        video.play().catch(() => {});
+        video._lpUserInitiatedPlay = true;
+        activateDeferredVideoElement(video, 'auto');
+        if (setLessonBuffering && video.readyState < 3) {
+          setLessonBuffering(true);
+        }
+        video.play().catch(() => {
+          if (setLessonBuffering) setLessonBuffering(false);
+        });
       };
       cover.onclick = startPlay;
       cover.onkeydown = (e) => {
@@ -2115,20 +2274,8 @@
       if (window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === 'function' && rawPoster) {
         window.LinguaBackend.resolvePosterWithFallback(video, rawPoster, 'assets/images/story-poster.jpg');
       }
-      video.onloadedmetadata = () => {
-        if (statusBanner) {
-          statusBanner.hidden = true;
-          statusBanner.textContent = '';
-        }
-      };
-      video.onplay = hideLessonCover;
-      video.onplaying = hideLessonCover;
-      video.onerror = () => {
-        if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === 'function') {
-          if (window.LinguaBackend.tryNextMediaFallback(video, resolvedRawVideo)) {
-            return;
-          }
-        }
+      const handleFinalVideoErr = () => {
+        if (setLessonBuffering) setLessonBuffering(false);
         hideLessonCover();
         if (statusBanner) {
           const mediaErrCode = video.error && video.error.code;
@@ -2140,14 +2287,37 @@
           statusBanner.textContent = `Video could not be loaded (${resolvedRawVideo}). ${reasonHint}`;
         }
       };
+      if (window.LinguaBackend && typeof window.LinguaBackend.attachMediaFallback === 'function') {
+        window.LinguaBackend.attachMediaFallback(video, resolvedRawVideo, {
+          deferLoad: true,
+          onFinalError: handleFinalVideoErr
+        });
+      } else {
+        video.onerror = handleFinalVideoErr;
+      }
+      video.addEventListener('loadedmetadata', () => {
+        if (statusBanner) {
+          statusBanner.hidden = true;
+          statusBanner.textContent = '';
+        }
+      });
+      video.addEventListener('play', hideLessonCover);
+      video.addEventListener('playing', hideLessonCover);
     }
 
     const replayBtn = document.getElementById('btnReplayVideo');
     if (replayBtn && video) {
       replayBtn.onclick = () => {
         hideLessonCover();
+        video._lpUserInitiatedPlay = true;
+        activateDeferredVideoElement(video, 'auto');
+        if (setLessonBuffering && video.readyState < 3) {
+          setLessonBuffering(true);
+        }
         video.currentTime = 0;
-        video.play().catch(() => {});
+        video.play().catch(() => {
+          if (setLessonBuffering) setLessonBuffering(false);
+        });
       };
     }
 
@@ -6569,15 +6739,29 @@
     }
   }
 
-  function renderBonusSection(lesson) {
+  function renderBonusSection(lesson, opts) {
     const panel = document.getElementById('panel-bonus');
     if (!panel || !lesson) return;
+    const force = Boolean(opts && opts.force);
+    const lessonKey = String(lesson.id || '');
+    if (!force && panel.dataset.renderedLessonId === lessonKey && panel.innerHTML) {
+      return;
+    }
 
+    disconnectBonusVideoObserver();
     const bonusData = getLessonBonusItems(lesson);
     if (!bonusData.all.length) {
       panel.innerHTML = '';
+      delete panel.dataset.renderedLessonId;
       return;
     }
+
+    const rawLessonPoster = String(lesson.posterUrl || lesson.poster_url || lesson.poster || '').trim();
+    const defaultBonusPosterUrl = backendAssetUrl(rawLessonPoster || 'assets/images/story-poster.jpg');
+    const buildBonusPosterSvg = (titleText) =>
+      `data:image/svg+xml;utf8,${encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" width="100%" height="100%"><defs><linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#431407"/></linearGradient></defs><rect width="800" height="450" fill="url(#bg)"/><text x="400" y="215" font-family="'Noto Serif SC', serif" font-weight="700" font-size="38" fill="#fed7aa" text-anchor="middle">${escapeHTML(titleText || lesson.chineseTitle || lesson.title || 'Bonus Video')}</text><text x="400" y="262" font-family="system-ui, sans-serif" font-size="18" fill="#fdba74" text-anchor="middle">${escapeHTML(lesson.title || 'Click Play to Watch')}</text></svg>`
+      )}`;
 
     const sectionsHtml = [];
 
@@ -6590,22 +6774,40 @@
           </div>
           <div class="bonus-videos-grid">
             ${bonusData.videos
-              .map(
-                (v, idx) => `
+              .map((v, idx) => {
+                const rawItemPoster = String(v.poster || v.posterUrl || v.poster_url || '').trim() || rawLessonPoster;
+                const itemPoster = rawItemPoster ? backendAssetUrl(rawItemPoster) : defaultBonusPosterUrl;
+                const videoTitle = v.title || `Bonus Video ${idx + 1}`;
+                const resolvedVideoUrl = backendAssetUrl(v.url);
+                return `
               <article class="bonus-video-card" data-bonus-protected="1">
                 <div class="bonus-video-stage" data-bonus-protected="1">
                   <video
                     class="bonus-video-player"
                     data-bonus-video-idx="${idx}"
+                    data-bonus-raw-poster="${escapeHTML(rawItemPoster)}"
                     data-media-src="${escapeHTML(v.url)}"
-                    data-fs-title="${escapeHTML(v.title || `Bonus Video ${idx + 1}`)}"
-                    src="${escapeHTML(backendAssetUrl(v.url))}"
+                    data-fs-title="${escapeHTML(videoTitle)}"
+                    data-deferred-src="${escapeHTML(resolvedVideoUrl)}"
+                    poster="${escapeHTML(itemPoster)}"
                     controls
                     controlsList="nodownload noplaybackrate"
                     disablePictureInPicture
                     playsinline
-                    preload="metadata"
+                    preload="none"
                   ></video>
+                  <div class="lp-video-loading-overlay" aria-hidden="true">
+                    <div class="lp-video-spinner" role="progressbar" aria-label="Loading bonus video"></div>
+                    <span class="lp-video-loading-pill">Loading video…</span>
+                  </div>
+                  <div class="story-video-cover bonus-video-cover" role="button" tabindex="0" aria-label="Play ${escapeHTML(videoTitle)}">
+                    <img class="story-video-cover-img" src="${escapeHTML(itemPoster)}" alt="${escapeHTML(videoTitle)}" referrerpolicy="no-referrer" loading="lazy">
+                    <div class="story-video-cover-scrim" aria-hidden="true"></div>
+                    <div class="story-video-cover-play">
+                      <span class="story-video-cover-play-btn" aria-hidden="true">▶</span>
+                      <span class="story-video-cover-label">${escapeHTML(videoTitle)}</span>
+                    </div>
+                  </div>
                 </div>
                 <div class="bonus-video-actions">
                   <span class="bonus-video-view-label">View only</span>
@@ -6614,8 +6816,8 @@
                     class="bonus-video-fs-btn"
                     data-lp-video-fs
                     data-lp-video-protected="1"
-                    data-lp-video-title="${escapeHTML(v.title || `Bonus Video ${idx + 1}`)}"
-                    aria-label="View ${escapeHTML(v.title || `Bonus Video ${idx + 1}`)} Fullscreen"
+                    data-lp-video-title="${escapeHTML(videoTitle)}"
+                    aria-label="View ${escapeHTML(videoTitle)} Fullscreen"
                   >⛶ Fullscreen</button>
                 </div>
                 ${
@@ -6627,8 +6829,8 @@
                     : ''
                 }
               </article>
-            `
-              )
+            `;
+              })
               .join('')}
           </div>
         </section>
@@ -6755,6 +6957,8 @@
       </div>
     `;
 
+    panel.dataset.renderedLessonId = lessonKey;
+
     // Strictly block context menus and drag-saving on view-only videos and images
     panel.querySelectorAll('[data-bonus-protected="1"]').forEach((el) => {
       el.oncontextmenu = (ev) => {
@@ -6763,19 +6967,91 @@
       };
     });
 
-    // Attach media fallback chains to videos and images
+    // Attach media fallback chains, poster fallbacks, buffering spinner & play cover to bonus videos
     panel.querySelectorAll('video[data-bonus-video-idx]').forEach((vidEl) => {
       const idx = Number(vidEl.getAttribute('data-bonus-video-idx'));
       const item = bonusData.videos[idx];
+      const stageEl = vidEl.closest('.bonus-video-stage');
+      const coverEl = stageEl ? stageEl.querySelector('.bonus-video-cover') : null;
+      const coverImgEl = coverEl ? coverEl.querySelector('.story-video-cover-img') : null;
+      const rawItemPoster = String(vidEl.getAttribute('data-bonus-raw-poster') || '').trim();
+      const itemFallbackSvg = buildBonusPosterSvg((item && item.title) || `Bonus Video ${idx + 1}`);
+
+      if (coverImgEl) {
+        let pStep = 0;
+        coverImgEl.onerror = () => {
+          if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === 'function' && rawItemPoster) {
+            if (window.LinguaBackend.tryNextMediaFallback(coverImgEl, rawItemPoster)) {
+              return;
+            }
+          }
+          if (pStep === 0) {
+            pStep = 1;
+            coverImgEl.src = 'assets/images/story-poster.jpg';
+            return;
+          }
+          coverImgEl.onerror = null;
+          coverImgEl.src = itemFallbackSvg;
+        };
+      }
+
+      if (window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === 'function' && rawItemPoster) {
+        window.LinguaBackend.resolvePosterWithFallback(vidEl, rawItemPoster, itemFallbackSvg);
+      }
+
+      const setBonusBuffering = stageEl ? attachVideoBufferingUi(vidEl, stageEl) : null;
+      const hideCover = () => {
+        if (coverEl) {
+          coverEl.classList.add('is-hidden');
+          coverEl.setAttribute('aria-hidden', 'true');
+        }
+      };
+
+      const startBonusPlay = () => {
+        hideCover();
+        vidEl._lpUserInitiatedPlay = true;
+        activateDeferredVideoElement(vidEl, 'auto');
+        if (setBonusBuffering && vidEl.readyState < 3) {
+          setBonusBuffering(true);
+        }
+        vidEl.play().catch(() => {
+          if (setBonusBuffering) setBonusBuffering(false);
+        });
+      };
+
+      if (coverEl) {
+        coverEl.onclick = startBonusPlay;
+        coverEl.onkeydown = (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            startBonusPlay();
+          }
+        };
+      }
+
+      vidEl.addEventListener('pointerdown', () => activateDeferredVideoElement(vidEl, 'auto'), { passive: true, once: true });
+      vidEl.addEventListener('play', hideCover);
+      vidEl.addEventListener('playing', hideCover);
+
       if (item && item.url && window.LinguaBackend && typeof window.LinguaBackend.attachMediaFallback === 'function') {
-        window.LinguaBackend.attachMediaFallback(vidEl, item.url, 'video');
+        window.LinguaBackend.attachMediaFallback(vidEl, item.url, {
+          deferLoad: true,
+          onFinalError: () => {
+            if (setBonusBuffering) setBonusBuffering(false);
+            hideCover();
+          }
+        });
       }
     });
+
+    if (activeWorkspaceTab === 'bonus') {
+      activateBonusTabVideos();
+    }
 
     panel.querySelectorAll('img[data-media-src]').forEach((imgEl) => {
       const rawSrc = imgEl.getAttribute('data-media-src');
       if (rawSrc && window.LinguaBackend && typeof window.LinguaBackend.attachMediaFallback === 'function') {
-        window.LinguaBackend.attachMediaFallback(imgEl, rawSrc, 'image');
+        window.LinguaBackend.attachMediaFallback(imgEl, rawSrc, { deferLoad: true });
       }
     });
 
