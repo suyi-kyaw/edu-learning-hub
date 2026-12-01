@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-11-30T19:23:45.484Z",
+  "updatedAt": "2026-12-01T01:25:47.060Z",
   "sheets": {
     "Lessons": [
       {
@@ -1139,11 +1139,11 @@
         "embed_url": "https://wordwall.net/embed/9dfb097b6b4a405ca39a08514e805030?themeId=27&templateId=82&fontStackId=0",
         "width": 500,
         "height": 380,
-        "active": 1
+        "active": "TRUE"
       },
       {
         "id": "game-02",
-        "order": 1,
+        "order": 2,
         "title": "Word Speed Quiz — Vocabulary Match",
         "category": "Rapid Recall",
         "badge": "Wordwall Challenge 2",
@@ -1152,7 +1152,20 @@
         "embed_url": "https://wordwall.net/embed/9dfb097b6b4a405ca39a08514e805030?themeId=23&templateId=49&fontStackId=0",
         "width": 500,
         "height": 380,
-        "active": 1
+        "active": "TRUE"
+      },
+      {
+        "id": "game-03",
+        "order": 3,
+        "title": "HSK 01",
+        "category": "HSK 01",
+        "badge": "Wordwall Challenge",
+        "description": "HSK 01",
+        "embed_code": "<iframe style=\"max-width:100%\" src=\"https://wordwall.net/embed/132a6190812641dc8f5a031e99264806?themeId=6&templateId=3&fontStackId=0\" width=\"500\" height=\"380\" frameborder=\"0\" allowfullscreen></iframe>",
+        "embed_url": "https://wordwall.net/embed/132a6190812641dc8f5a031e99264806?themeId=6&templateId=3&fontStackId=0",
+        "width": 500,
+        "height": 380,
+        "active": "TRUE"
       }
     ],
     "Pronunciation": [
