@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-01T13:07:49.784Z",
+  "updatedAt": "2026-12-01T13:17:35.495Z",
   "sheets": {
     "Lessons": [
       {
@@ -1183,11 +1183,11 @@
         "lessonId": "hsk2-01",
         "order": 1,
         "category": "video",
-        "title": "HSK02 01",
+        "title": "HSK 02 - Lesson 1 - She treated us to Peking Duck (Bonus Video)",
         "description": "",
-        "url": "assets/video/hsk02-01-mx3m2vfq-ebuv.mp4",
-        "filename": "HSK02-01.mp4",
-        "mimeType": "video/mp4",
+        "url": "https://drive.google.com/file/d/1smH5j2ADCKp11z1QjVWUPhCVlOmKi7q1/view?usp=sharing",
+        "filename": "",
+        "mimeType": "",
         "content": ""
       }
     ]
