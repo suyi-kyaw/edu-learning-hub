@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-01T10:39:42.970Z",
+  "updatedAt": "2026-12-01T10:40:59.407Z",
   "sheets": {
     "Lessons": [
       {
@@ -468,10 +468,10 @@
         "optionC": "",
         "optionD": "",
         "optionE": "",
-        "optionAImage": "assets/images/ex-04-a-mx1svg9v-pn2v.png",
-        "optionBImage": "assets/images/ex-04-b-mx1svmv9-d3x0.png",
-        "optionCImage": "assets/images/ex-04-c-mx1swjes-1qfj.png",
-        "optionDImage": "assets/images/ex-04-d-mx1sw6gg-qmgv.png",
+        "optionAImage": "assets/images/ex-04-a-mx1sstc8-mqxj.png",
+        "optionBImage": "assets/images/ex-04-b-mx1st1yg-vkty.png",
+        "optionCImage": "assets/images/ex-04-c-mx1svvgv-xbm4.png",
+        "optionDImage": "assets/images/ex-04-d-mx1stdqi-utcj.png",
         "optionEImage": "",
         "answer": "A",
         "explanation": ""
@@ -518,10 +518,10 @@
         "optionC": "",
         "optionD": "",
         "optionE": "",
-        "optionAImage": "assets/images/ex-04-a-mx1sxwqj-er0w.png",
-        "optionBImage": "assets/images/ex-04-b-mx1sy7j0-a0l3.png",
-        "optionCImage": "assets/images/ex-04-c-mx1syl2o-wqe6.png",
-        "optionDImage": "assets/images/ex-04-d-mx1sypff-czrw.png",
+        "optionAImage": "assets/images/ex-04-a-mx1sstc8-mqxj.png",
+        "optionBImage": "assets/images/ex-04-b-mx1st1yg-vkty.png",
+        "optionCImage": "assets/images/ex-04-c-mx1svvgv-xbm4.png",
+        "optionDImage": "assets/images/ex-04-d-mx1stdqi-utcj.png",
         "optionEImage": "",
         "answer": "B",
         "explanation": ""
