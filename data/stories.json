@@ -1,11 +1,7 @@
 {
-  "sheetNames": [
-    "Lessons",
-    "Story",
-    "Vocabulary",
-    "Exercises"
-  ],
-  "updatedAt": "2026-11-29T09:58:07.215Z",
+  "domain": "stories",
+  "sourceOrigin": "admin-d1",
+  "updatedAt": "2026-12-01T06:39:17.039Z",
   "sheets": {
     "Lessons": [
       {
@@ -17,12 +13,7 @@
         "level": "Beginner",
         "description": "Learn Chinese through a simple story about Xiaoming's daily routine.",
         "video": "assets/video/story-01-mx1f0puh-re52.mp4",
-        "poster": "assets/images/story-01-cover-mx1lzo87-kjr0.jpg",
-        "chinese_title": "小明的一天",
-        "videoUrl": "assets/video/story-01-mx1f0puh-re52.mp4",
-        "video_url": "assets/video/story-01-mx1f0puh-re52.mp4",
-        "posterUrl": "assets/images/story-01-cover-mx1lzo87-kjr0.jpg",
-        "poster_url": "assets/images/story-01-cover-mx1lzo87-kjr0.jpg"
+        "poster": "assets/images/story-01-cover-mx1lzo87-kjr0.jpg"
       },
       {
         "id": "lesson-02",
@@ -33,227 +24,169 @@
         "level": "Beginner",
         "description": "Follow Xiaoming to the lively fruit market as he buys fresh sweet apples.",
         "video": "assets/video/story-02-mx1m2kuq-974q.mp4",
-        "poster": "/api/media/story-02-cover-mx1m2p1a-t0gs/story-02-cover.jpg",
-        "chinese_title": "小明买水果",
-        "videoUrl": "assets/video/story-02-mx1m2kuq-974q.mp4",
-        "video_url": "assets/video/story-02-mx1m2kuq-974q.mp4",
-        "posterUrl": "/api/media/story-02-cover-mx1m2p1a-t0gs/story-02-cover.jpg",
-        "poster_url": "/api/media/story-02-cover-mx1m2p1a-t0gs/story-02-cover.jpg"
+        "poster": "assets/images/story-02-cover-mx1m2p1a-t0gs.jpg"
       }
     ],
     "Story": [
       {
-        "id": 181,
         "lessonId": "lesson-01",
         "order": 1,
         "chinese": "早上好！",
         "pinyin": "Zǎoshang hǎo!",
         "english": "Good morning!",
         "image": "assets/images/s01-01-mx1lzwyi-d8nu.jpg",
-        "audio": "assets/audio/story-01.mp3",
-        "lesson_id": "lesson-01"
+        "audio": "assets/audio/story-01.mp3"
       },
       {
-        "id": 186,
-        "lessonId": "lesson-02",
-        "order": 1,
-        "chinese": "今天天气真好！",
-        "pinyin": "Jīntiān tiānqì zhēn hǎo!",
-        "english": "The weather is really nice today!",
-        "image": "/api/media/s02-01-mx1m2tje-3iti/s02-01.jpg",
-        "audio": "assets/audio/story2-01.mp3",
-        "lesson_id": "lesson-02"
-      },
-      {
-        "id": 182,
         "lessonId": "lesson-01",
         "order": 2,
         "chinese": "小明起床了。",
         "pinyin": "Xiǎomíng qǐchuáng le.",
         "english": "Xiaoming gets up.",
         "image": "assets/images/s01-02-mx1m06vq-m9lc.jpg",
-        "audio": "assets/audio/story-02.mp3",
-        "lesson_id": "lesson-01"
+        "audio": "assets/audio/story-02.mp3"
       },
       {
-        "id": 187,
-        "lessonId": "lesson-02",
-        "order": 2,
-        "chinese": "小明去水果市场。",
-        "pinyin": "Xiǎomíng qù shuǐguǒ shìchǎng.",
-        "english": "Xiaoming goes to the fruit market.",
-        "image": "/api/media/s02-02-mx1m2z9u-9lnj/s02-02.jpg",
-        "audio": "assets/audio/story2-02.mp3",
-        "lesson_id": "lesson-02"
-      },
-      {
-        "id": 183,
         "lessonId": "lesson-01",
         "order": 3,
         "chinese": "他吃早饭。",
         "pinyin": "Tā chī zǎofàn.",
         "english": "He eats breakfast.",
         "image": "assets/images/s01-03-mx1m0c6e-0tgd.jpg",
-        "audio": "assets/audio/story-03.mp3",
-        "lesson_id": "lesson-01"
+        "audio": "assets/audio/story-03.mp3"
       },
       {
-        "id": 188,
-        "lessonId": "lesson-02",
-        "order": 3,
-        "chinese": "市场里有很多新鲜的红苹果。",
-        "pinyin": "Shìchǎng lǐ yǒu hěn duō xīnxiān de hóng píngguǒ.",
-        "english": "There are many fresh red apples in the market.",
-        "image": "/api/media/s02-03-mx1m34d0-aqkk/s02-03.jpg",
-        "audio": "assets/audio/story2-03.mp3",
-        "lesson_id": "lesson-02"
-      },
-      {
-        "id": 184,
         "lessonId": "lesson-01",
         "order": 4,
         "chinese": "然后，他去学校。",
         "pinyin": "Ránhòu, tā qù xuéxiào.",
         "english": "Then, he goes to school.",
         "image": "assets/images/s01-04-mx1m0ms7-5qxh.jpg",
-        "audio": "assets/audio/story-04.mp3",
-        "lesson_id": "lesson-01"
+        "audio": "assets/audio/story-04.mp3"
       },
       {
-        "id": 189,
-        "lessonId": "lesson-02",
-        "order": 4,
-        "chinese": "他买了三个大苹果。",
-        "pinyin": "Tā mǎi le sān gè dà píngguǒ.",
-        "english": "He bought three big apples.",
-        "image": "/api/media/s02-04-mx1m38tb-exdx/s02-04.jpg",
-        "audio": "assets/audio/story2-04.mp3",
-        "lesson_id": "lesson-02"
-      },
-      {
-        "id": 185,
         "lessonId": "lesson-01",
         "order": 5,
         "chinese": "他很开心。",
         "pinyin": "Tā hěn kāixīn.",
         "english": "He is very happy.",
         "image": "assets/images/s01-05-mx1m0s0a-irca.jpg",
-        "audio": "assets/audio/story-05.mp3",
-        "lesson_id": "lesson-01"
+        "audio": "assets/audio/story-05.mp3"
       },
       {
-        "id": 190,
+        "lessonId": "lesson-02",
+        "order": 1,
+        "chinese": "今天天气真好！",
+        "pinyin": "Jīntiān tiānqì zhēn hǎo!",
+        "english": "The weather is really nice today!",
+        "image": "assets/images/s02-01-mx1m2tje-3iti.jpg",
+        "audio": "assets/audio/story2-01.mp3"
+      },
+      {
+        "lessonId": "lesson-02",
+        "order": 2,
+        "chinese": "小明去水果市场。",
+        "pinyin": "Xiǎomíng qù shuǐguǒ shìchǎng.",
+        "english": "Xiaoming goes to the fruit market.",
+        "image": "assets/images/s02-02-mx1m2z9u-9lnj.jpg",
+        "audio": "assets/audio/story2-02.mp3"
+      },
+      {
+        "lessonId": "lesson-02",
+        "order": 3,
+        "chinese": "市场里有很多新鲜的红苹果。",
+        "pinyin": "Shìchǎng lǐ yǒu hěn duō xīnxiān de hóng píngguǒ.",
+        "english": "There are many fresh red apples in the market.",
+        "image": "assets/images/s02-03-mx1m34d0-aqkk.jpg",
+        "audio": "assets/audio/story2-03.mp3"
+      },
+      {
+        "lessonId": "lesson-02",
+        "order": 4,
+        "chinese": "他买了三个大苹果。",
+        "pinyin": "Tā mǎi le sān gè dà píngguǒ.",
+        "english": "He bought three big apples.",
+        "image": "assets/images/s02-04-mx1m38tb-exdx.jpg",
+        "audio": "assets/audio/story2-04.mp3"
+      },
+      {
         "lessonId": "lesson-02",
         "order": 5,
         "chinese": "苹果又甜又好吃，他真开心！",
         "pinyin": "Píngguǒ yòu tián yòu hǎochī, tā zhēn kāixīn!",
         "english": "The apples are sweet and delicious, he is really happy!",
-        "image": "/api/media/s02-05-mx1m3ej3-n5rh/s02-05.jpg",
-        "audio": "assets/audio/story2-05.mp3",
-        "lesson_id": "lesson-02"
+        "image": "assets/images/s02-05-mx1m3ej3-n5rh.jpg",
+        "audio": "assets/audio/story2-05.mp3"
       }
     ],
     "Vocabulary": [
       {
-        "id": 145,
         "lessonId": "lesson-01",
         "order": 1,
         "character": "早上",
         "pinyin": "zǎoshang",
         "meaning": "morning",
-        "audio": "assets/audio/zaoshang.mp3",
-        "lesson_id": "lesson-01",
-        "audioUrl": "assets/audio/zaoshang.mp3",
-        "audio_url": "assets/audio/zaoshang.mp3"
+        "audio": "assets/audio/zaoshang.mp3"
       },
       {
-        "id": 149,
-        "lessonId": "lesson-02",
-        "order": 1,
-        "character": "水果",
-        "pinyin": "shuǐguǒ",
-        "meaning": "fruit",
-        "audio": "assets/audio/shuiguo.mp3",
-        "lesson_id": "lesson-02",
-        "audioUrl": "assets/audio/shuiguo.mp3",
-        "audio_url": "assets/audio/shuiguo.mp3"
-      },
-      {
-        "id": 146,
         "lessonId": "lesson-01",
         "order": 2,
         "character": "起床",
         "pinyin": "qǐchuáng",
         "meaning": "get up",
-        "audio": "assets/audio/qichuang.mp3",
-        "lesson_id": "lesson-01",
-        "audioUrl": "assets/audio/qichuang.mp3",
-        "audio_url": "assets/audio/qichuang.mp3"
+        "audio": "assets/audio/qichuang.mp3"
       },
       {
-        "id": 150,
-        "lessonId": "lesson-02",
-        "order": 2,
-        "character": "市场",
-        "pinyin": "shìchǎng",
-        "meaning": "market",
-        "audio": "assets/audio/shichang.mp3",
-        "lesson_id": "lesson-02",
-        "audioUrl": "assets/audio/shichang.mp3",
-        "audio_url": "assets/audio/shichang.mp3"
-      },
-      {
-        "id": 147,
         "lessonId": "lesson-01",
         "order": 3,
         "character": "学校",
         "pinyin": "xuéxiào",
         "meaning": "school",
-        "audio": "assets/audio/xuexiao.mp3",
-        "lesson_id": "lesson-01",
-        "audioUrl": "assets/audio/xuexiao.mp3",
-        "audio_url": "assets/audio/xuexiao.mp3"
+        "audio": "assets/audio/xuexiao.mp3"
       },
       {
-        "id": 151,
-        "lessonId": "lesson-02",
-        "order": 3,
-        "character": "苹果",
-        "pinyin": "píngguǒ",
-        "meaning": "apple",
-        "audio": "assets/audio/pingguo.mp3",
-        "lesson_id": "lesson-02",
-        "audioUrl": "assets/audio/pingguo.mp3",
-        "audio_url": "assets/audio/pingguo.mp3"
-      },
-      {
-        "id": 148,
         "lessonId": "lesson-01",
         "order": 4,
         "character": "开心",
         "pinyin": "kāixīn",
         "meaning": "happy",
-        "audio": "assets/audio/kaixin.mp3",
-        "lesson_id": "lesson-01",
-        "audioUrl": "assets/audio/kaixin.mp3",
-        "audio_url": "assets/audio/kaixin.mp3"
+        "audio": "assets/audio/kaixin.mp3"
       },
       {
-        "id": 152,
+        "lessonId": "lesson-02",
+        "order": 1,
+        "character": "水果",
+        "pinyin": "shuǐguǒ",
+        "meaning": "fruit",
+        "audio": "assets/audio/shuiguo.mp3"
+      },
+      {
+        "lessonId": "lesson-02",
+        "order": 2,
+        "character": "市场",
+        "pinyin": "shìchǎng",
+        "meaning": "market",
+        "audio": "assets/audio/shichang.mp3"
+      },
+      {
+        "lessonId": "lesson-02",
+        "order": 3,
+        "character": "苹果",
+        "pinyin": "píngguǒ",
+        "meaning": "apple",
+        "audio": "assets/audio/pingguo.mp3"
+      },
+      {
         "lessonId": "lesson-02",
         "order": 4,
         "character": "新鲜",
         "pinyin": "xīnxiān",
         "meaning": "fresh",
-        "audio": "assets/audio/xinxian.mp3",
-        "lesson_id": "lesson-02",
-        "audioUrl": "assets/audio/xinxian.mp3",
-        "audio_url": "assets/audio/xinxian.mp3"
+        "audio": "assets/audio/xinxian.mp3"
       }
     ],
     "Exercises": [
       {
-        "id": 73,
         "lessonId": "lesson-01",
         "order": 1,
         "type": "multiple-choice",
@@ -261,7 +194,10 @@
         "groupTitle": "",
         "pinyin": "",
         "question": "Where does Xiaoming go?",
+        "imageUrl": "",
+        "videoUrl": "",
         "audioUrl": "",
+        "audioText": "",
         "optionA": "家 — Home",
         "optionB": "学校 — School",
         "optionC": "商店 — Shop",
@@ -273,28 +209,9 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "学校 — School",
-        "explanation": "",
-        "audioText": "",
-        "videoUrl": "",
-        "lesson_id": "lesson-01",
-        "group_id": "",
-        "group_title": "",
-        "video_url": "",
-        "audio_url": "",
-        "audio_text": "",
-        "option_a": "家 — Home",
-        "option_b": "学校 — School",
-        "option_c": "商店 — Shop",
-        "option_d": "",
-        "option_e": "",
-        "option_a_image": "",
-        "option_b_image": "",
-        "option_c_image": "",
-        "option_d_image": "",
-        "option_e_image": ""
+        "explanation": ""
       },
       {
-        "id": 74,
         "lessonId": "lesson-02",
         "order": 1,
         "type": "multiple-choice",
@@ -302,7 +219,10 @@
         "groupTitle": "",
         "pinyin": "",
         "question": "Where does Xiaoming go today?",
+        "imageUrl": "",
+        "videoUrl": "",
         "audioUrl": "",
+        "audioText": "",
         "optionA": "水果市场 — Fruit market",
         "optionB": "学校 — School",
         "optionC": "电影院 — Cinema",
@@ -314,28 +234,9 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "水果市场 — Fruit market",
-        "explanation": "",
-        "audioText": "",
-        "videoUrl": "",
-        "lesson_id": "lesson-02",
-        "group_id": "",
-        "group_title": "",
-        "video_url": "",
-        "audio_url": "",
-        "audio_text": "",
-        "option_a": "水果市场 — Fruit market",
-        "option_b": "学校 — School",
-        "option_c": "电影院 — Cinema",
-        "option_d": "",
-        "option_e": "",
-        "option_a_image": "",
-        "option_b_image": "",
-        "option_c_image": "",
-        "option_d_image": "",
-        "option_e_image": ""
+        "explanation": ""
       },
       {
-        "id": 75,
         "lessonId": "lesson-02",
         "order": 2,
         "type": "multiple-choice",
@@ -343,7 +244,10 @@
         "groupTitle": "",
         "pinyin": "",
         "question": "What fruit did Xiaoming buy?",
+        "imageUrl": "",
+        "videoUrl": "",
         "audioUrl": "",
+        "audioText": "",
         "optionA": "苹果 — Apples",
         "optionB": "香蕉 — Bananas",
         "optionC": "西瓜 — Watermelon",
@@ -355,28 +259,9 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "苹果 — Apples",
-        "explanation": "",
-        "audioText": "",
-        "videoUrl": "",
-        "lesson_id": "lesson-02",
-        "group_id": "",
-        "group_title": "",
-        "video_url": "",
-        "audio_url": "",
-        "audio_text": "",
-        "option_a": "苹果 — Apples",
-        "option_b": "香蕉 — Bananas",
-        "option_c": "西瓜 — Watermelon",
-        "option_d": "",
-        "option_e": "",
-        "option_a_image": "",
-        "option_b_image": "",
-        "option_c_image": "",
-        "option_d_image": "",
-        "option_e_image": ""
+        "explanation": ""
       },
       {
-        "id": 76,
         "lessonId": "lesson-02",
         "order": 3,
         "type": "multiple-choice",
@@ -384,7 +269,10 @@
         "groupTitle": "",
         "pinyin": "",
         "question": "How do the apples taste?",
+        "imageUrl": "",
+        "videoUrl": "",
         "audioUrl": "",
+        "audioText": "",
         "optionA": "又甜又好吃 — Sweet and delicious",
         "optionB": "很酸 — Very sour",
         "optionC": "不新鲜 — Not fresh",
@@ -396,25 +284,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "又甜又好吃 — Sweet and delicious",
-        "explanation": "",
-        "audioText": "",
-        "videoUrl": "",
-        "lesson_id": "lesson-02",
-        "group_id": "",
-        "group_title": "",
-        "video_url": "",
-        "audio_url": "",
-        "audio_text": "",
-        "option_a": "又甜又好吃 — Sweet and delicious",
-        "option_b": "很酸 — Very sour",
-        "option_c": "不新鲜 — Not fresh",
-        "option_d": "",
-        "option_e": "",
-        "option_a_image": "",
-        "option_b_image": "",
-        "option_c_image": "",
-        "option_d_image": "",
-        "option_e_image": ""
+        "explanation": ""
       }
     ]
   }
