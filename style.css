@@ -8369,12 +8369,14 @@ a {
   overflow: hidden;
 }
 
-.video-frame-wrap video {
+.video-frame-wrap video,
+.video-frame-wrap iframe {
   width: 100%;
   height: 100%;
   max-height: min(520px, 68vh);
   object-fit: contain;
   display: block;
+  border: 0;
 }
 
 .video-controls-toolbar {
@@ -14510,12 +14512,99 @@ body.admin-page {
   border-color: #334155;
 }
 
-.admin-media-preview video {
-  width: 88px;
-  height: 50px;
+.admin-media-preview video,
+.admin-media-preview iframe {
+  width: 96px;
+  height: 54px;
   flex-shrink: 0;
   border-radius: 6px;
   background: #000000;
+  border: 0;
+}
+
+.admin-video-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  width: fit-content;
+}
+
+.admin-video-mode-tab {
+  border: 0;
+  background: transparent;
+  color: #475569;
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 5px 11px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.admin-video-mode-tab:hover {
+  color: #0f172a;
+}
+
+.admin-video-mode-tab.is-active {
+  background: #ffffff;
+  color: #ea580c;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+}
+
+[data-theme="dark"] .admin-video-mode-tabs {
+  background: #0f172a;
+  border-color: #334155;
+}
+
+[data-theme="dark"] .admin-video-mode-tab {
+  color: #94a3b8;
+}
+
+[data-theme="dark"] .admin-video-mode-tab:hover {
+  color: #f8fafc;
+}
+
+[data-theme="dark"] .admin-video-mode-tab.is-active {
+  background: #1e293b;
+  color: #fb923c;
+}
+
+.admin-media-provider-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.admin-media-provider-badge.is-youtube {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.admin-media-provider-badge.is-gdrive {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.admin-media-provider-badge.is-gcs {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.admin-media-provider-badge.is-direct {
+  background: #fef3c7;
+  color: #b45309;
 }
 
 .admin-media-preview-label {
@@ -16556,12 +16645,14 @@ body.admin-page {
   overflow: hidden;
 }
 
-.bonus-video-player {
+.bonus-video-player,
+.bonus-video-embed {
   width: 100%;
   height: 100%;
   display: block;
   object-fit: contain;
   background: #0f172a;
+  border: 0;
 }
 
 .bonus-media-body {
@@ -17096,6 +17187,7 @@ video:-moz-full-screen {
   max-height: 100% !important;
   object-fit: contain !important;
   background: #000000 !important;
+  border: 0 !important;
   border-radius: 6px;
 }
 

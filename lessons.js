@@ -41,6 +41,25 @@
     return path;
   }
 
+  function parseLessonVideoSource(rawUrl) {
+    const clean = String(rawUrl || '').trim();
+    if (window.LinguaBackend && typeof window.LinguaBackend.parseExternalVideoSource === 'function') {
+      return window.LinguaBackend.parseExternalVideoSource(clean);
+    }
+    return {
+      raw: clean,
+      mode: 'video',
+      provider: /^https?:\/\//i.test(clean) ? 'direct' : 'uploaded',
+      label: /^https?:\/\//i.test(clean) ? 'External Video URL' : 'Uploaded Video',
+      streamUrl: backendAssetUrl(clean),
+      embedUrl: '',
+      autoplayEmbedUrl: '',
+      thumbnailUrl: '',
+      isExternal: false,
+      isEmbed: false
+    };
+  }
+
   function backendAvailable() {
     if (window.LinguaBackend && typeof window.LinguaBackend.hasBackend === 'function') {
       return window.LinguaBackend.hasBackend();
@@ -1559,8 +1578,7 @@
       }
     }
     if (videoPanel && !allowVideo) {
-      const vid = videoPanel.querySelector('#workspaceVideoPlayer');
-      if (vid && typeof vid.pause === 'function') vid.pause();
+      pauseWorkspaceVideo();
       videoPanel.innerHTML = '';
       videoPanel.classList.remove('active');
       videoPanel.style.display = 'none';
@@ -1609,6 +1627,30 @@
     bonusVideoObserver = null;
   }
 
+  function stopVideoEmbedIframe(iframeEl) {
+    if (!iframeEl) return;
+    if (iframeEl.getAttribute('src')) {
+      iframeEl.removeAttribute('src');
+    }
+    const wrap = iframeEl.closest('.video-frame-wrap, .bonus-video-stage');
+    const cover = wrap ? wrap.querySelector('.story-video-cover') : null;
+    if (cover) {
+      cover.classList.remove('is-hidden');
+      cover.removeAttribute('aria-hidden');
+    }
+  }
+
+  function pauseWorkspaceVideo() {
+    const vid = document.getElementById('workspaceVideoPlayer');
+    if (vid && typeof vid.pause === 'function') {
+      try { vid.pause(); } catch (_) {}
+    }
+    const embed = document.getElementById('workspaceVideoEmbed');
+    if (embed) {
+      stopVideoEmbedIframe(embed);
+    }
+  }
+
   function pauseBonusVideos() {
     if (window.LinguaBackend && typeof window.LinguaBackend.closeVideoFullscreen === 'function') {
       try { window.LinguaBackend.closeVideoFullscreen(); } catch (_) {}
@@ -1620,14 +1662,22 @@
         try { v.pause(); } catch (_) {}
       }
     });
+    bonusPanel.querySelectorAll('iframe[data-embed-src]').forEach((ifr) => {
+      stopVideoEmbedIframe(ifr);
+    });
   }
 
-  function pauseOtherLessonVideos(activeVideo) {
+  function pauseOtherLessonVideos(activeEl) {
     const ws = document.getElementById('lessonWorkspace');
     if (!ws) return;
     ws.querySelectorAll('video').forEach((v) => {
-      if (v && v !== activeVideo && !v.paused && typeof v.pause === 'function') {
+      if (v && v !== activeEl && !v.paused && typeof v.pause === 'function') {
         try { v.pause(); } catch (_) {}
+      }
+    });
+    ws.querySelectorAll('iframe[data-embed-src]').forEach((ifr) => {
+      if (ifr && ifr !== activeEl) {
+        stopVideoEmbedIframe(ifr);
       }
     });
   }
@@ -1867,8 +1917,7 @@
 
     if (curriculumSection) curriculumSection.style.display = 'block';
 
-    const video = document.getElementById('workspaceVideoPlayer');
-    if (video) video.pause();
+    pauseWorkspaceVideo();
 
     activeLesson = null;
 
@@ -2049,12 +2098,9 @@
     }
     activeWorkspaceTab = tabName;
 
-    // Pause video player if user leaves the Video tab
+    // Pause video player or iframe embed if user leaves the Video tab
     if (tabName !== 'video') {
-      const vid = document.getElementById('workspaceVideoPlayer');
-      if (vid && typeof vid.pause === 'function') {
-        try { vid.pause(); } catch (_) {}
-      }
+      pauseWorkspaceVideo();
     }
 
     // Pause bonus videos and close image lightbox if user leaves the Bonus tab
@@ -2127,8 +2173,7 @@
     if (!panel) return;
 
     if (getLessonAccessTier(lesson) !== 'full') {
-      const vid = panel.querySelector('#workspaceVideoPlayer');
-      if (vid && typeof vid.pause === 'function') vid.pause();
+      pauseWorkspaceVideo();
       panel.innerHTML = '';
       panel.classList.remove('active');
       panel.style.display = 'none';
@@ -2138,9 +2183,19 @@
 
     const rawVideo = String(lesson.videoUrl || lesson.video_url || lesson.video || '').trim();
     const resolvedRawVideo = rawVideo || 'assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4';
-    const videoUrl = backendAssetUrl(resolvedRawVideo);
+    const videoSource = parseLessonVideoSource(resolvedRawVideo);
+    const isEmbed = Boolean(videoSource.isEmbed && videoSource.embedUrl);
+    const videoUrl = isEmbed
+      ? videoSource.embedUrl
+      : videoSource.isExternal && videoSource.streamUrl
+      ? videoSource.streamUrl
+      : backendAssetUrl(resolvedRawVideo);
+    const mediaFallbackRaw = !isEmbed && videoSource.isExternal && videoSource.streamUrl ? videoSource.streamUrl : resolvedRawVideo;
+
     const rawPoster = String(lesson.posterUrl || lesson.poster_url || lesson.poster || '').trim();
-    const poster = backendAssetUrl(rawPoster || 'assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg');
+    const poster = rawPoster
+      ? backendAssetUrl(rawPoster)
+      : videoSource.thumbnailUrl || backendAssetUrl('assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg');
     const fallbackLessonSvg = `data:image/svg+xml;utf8,${encodeURIComponent(
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" width="100%" height="100%"><defs><linearGradient id="lg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#fff7ed"/><stop offset="100%" stop-color="#fed7aa"/></linearGradient></defs><rect width="800" height="450" fill="url(#lg)"/><text x="400" y="210" font-family="'Noto Serif SC', serif" font-weight="700" font-size="44" fill="#9a3412" text-anchor="middle">${escapeHTML(lesson.chineseTitle || lesson.title || '汉语课程')}</text><text x="400" y="265" font-family="system-ui, sans-serif" font-size="22" fill="#ea580c" text-anchor="middle">${escapeHTML(lesson.title || 'Mandarin Video Lesson')}</text></svg>`
     )}`;
@@ -2149,17 +2204,31 @@
     const vocabItems = allVocabulary.filter(v => isSameLessonId(v.lessonId || v.lesson_id, lesson.id));
 
     const videoPreloadMode = activeWorkspaceTab === 'video' ? 'metadata' : 'none';
+    const videoStageElHtml = isEmbed
+      ? `<iframe
+          id="workspaceVideoEmbed"
+          class="workspace-video-embed"
+          data-embed-src="${escapeHTML(videoSource.embedUrl)}"
+          data-autoplay-embed-src="${escapeHTML(videoSource.autoplayEmbedUrl || videoSource.embedUrl)}"
+          data-fs-title="${escapeHTML(lesson.title || lesson.chineseTitle || 'Lesson Video')}"
+          title="${escapeHTML(lesson.title || lesson.chineseTitle || 'Lesson Video')}"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+          allowfullscreen
+          referrerpolicy="strict-origin-when-cross-origin"
+        ></iframe>`
+      : `<video id="workspaceVideoPlayer" src="${escapeHTML(videoUrl)}" controls playsinline poster="${escapeHTML(poster)}" preload="${videoPreloadMode}">
+          Your browser does not support the video tag.
+        </video>
+        <div class="lp-video-loading-overlay" aria-hidden="true">
+          <div class="lp-video-spinner" role="progressbar" aria-label="Loading video"></div>
+          <span class="lp-video-loading-pill">Loading video…</span>
+        </div>`;
+
     panel.innerHTML = `
       <div class="video-lesson-grid">
         <div class="video-player-card">
           <div class="video-frame-wrap">
-            <video id="workspaceVideoPlayer" src="${escapeHTML(videoUrl)}" controls playsinline poster="${escapeHTML(poster)}" preload="${videoPreloadMode}">
-              Your browser does not support the video tag.
-            </video>
-            <div class="lp-video-loading-overlay" aria-hidden="true">
-              <div class="lp-video-spinner" role="progressbar" aria-label="Loading video"></div>
-              <span class="lp-video-loading-pill">Loading video…</span>
-            </div>
+            ${videoStageElHtml}
             <div class="story-video-cover" id="lessonWorkspaceVideoCover" role="button" tabindex="0" aria-label="Play lesson video">
               <img id="lessonWorkspaceVideoCoverImg" class="story-video-cover-img" src="${escapeHTML(poster)}" alt="${escapeHTML(lesson.title || 'Lesson video cover')}" referrerpolicy="no-referrer">
               <div class="story-video-cover-scrim" aria-hidden="true"></div>
@@ -2173,13 +2242,13 @@
           <div class="video-controls-toolbar">
             <div class="video-quick-buttons">
               <button type="button" class="btn-video-control" id="btnReplayVideo">↺ Replay</button>
-              <button type="button" class="btn-video-control" id="btnTogglePlaybackSpeed">⚡ Speed: 1.0x</button>
+              <button type="button" class="btn-video-control" id="btnTogglePlaybackSpeed" ${isEmbed ? 'hidden' : ''}>⚡ Speed: 1.0x</button>
               <button
                 type="button"
                 class="btn-video-control"
                 id="btnFullscreenVideo"
                 data-lp-video-fs
-                data-lp-video-target="#workspaceVideoPlayer"
+                data-lp-video-target="${isEmbed ? '#workspaceVideoEmbed' : '#workspaceVideoPlayer'}"
                 data-lp-video-title="${escapeHTML(lesson.title || lesson.chineseTitle || 'Lesson Video')}"
                 aria-label="View Lesson Video Fullscreen"
               >⛶ Fullscreen</button>
@@ -2230,6 +2299,7 @@
 
     // Attach video cover & control listeners
     const video = document.getElementById('workspaceVideoPlayer');
+    const embed = document.getElementById('workspaceVideoEmbed');
     const cover = document.getElementById('lessonWorkspaceVideoCover');
     const coverImg = document.getElementById('lessonWorkspaceVideoCoverImg');
     const statusBanner = document.getElementById('workspaceVideoStatusBanner');
@@ -2237,8 +2307,8 @@
     if (coverImg) {
       let fallbackStep = 0;
       coverImg.onerror = () => {
-        if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === 'function') {
-          if (window.LinguaBackend.tryNextMediaFallback(coverImg, rawPoster || '')) {
+        if (rawPoster && window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === 'function') {
+          if (window.LinguaBackend.tryNextMediaFallback(coverImg, rawPoster)) {
             return;
           }
         }
@@ -2267,9 +2337,17 @@
     const frameWrap = panel.querySelector('.video-frame-wrap');
     const setLessonBuffering = video && frameWrap ? attachVideoBufferingUi(video, frameWrap) : null;
 
-    if (cover && video) {
+    if (cover && (video || embed)) {
       const startPlay = () => {
         hideLessonCover();
+        if (embed) {
+          pauseOtherLessonVideos(embed);
+          const nextSrc = embed.dataset.autoplayEmbedSrc || embed.dataset.embedSrc || '';
+          if (nextSrc && embed.getAttribute('src') !== nextSrc) {
+            embed.setAttribute('src', nextSrc);
+          }
+          return;
+        }
         video._lpUserInitiatedPlay = true;
         activateDeferredVideoElement(video, 'auto');
         if (setLessonBuffering && video.readyState < 2) {
@@ -2308,13 +2386,15 @@
           const reasonHint =
             mediaErrCode === 3
               ? 'The video codec could not be decoded by this browser. Re-export as H.264/AAC MP4.'
+              : videoSource.isExternal
+              ? 'Confirm the external video link is publicly accessible and directly playable.'
               : 'Confirm the asset file exists on GitHub/Cloudflare or check its hosted URL.';
           statusBanner.hidden = false;
           statusBanner.textContent = `Video could not be loaded (${resolvedRawVideo}). ${reasonHint}`;
         }
       };
       if (window.LinguaBackend && typeof window.LinguaBackend.attachMediaFallback === 'function') {
-        window.LinguaBackend.attachMediaFallback(video, resolvedRawVideo, {
+        window.LinguaBackend.attachMediaFallback(video, mediaFallbackRaw, {
           deferLoad: true,
           onFinalError: handleFinalVideoErr
         });
@@ -2332,9 +2412,18 @@
     }
 
     const replayBtn = document.getElementById('btnReplayVideo');
-    if (replayBtn && video) {
+    if (replayBtn && (video || embed)) {
       replayBtn.onclick = () => {
         hideLessonCover();
+        if (embed) {
+          pauseOtherLessonVideos(embed);
+          const replaySrc = embed.dataset.autoplayEmbedSrc || embed.dataset.embedSrc || '';
+          embed.removeAttribute('src');
+          if (replaySrc) {
+            embed.setAttribute('src', replaySrc);
+          }
+          return;
+        }
         video._lpUserInitiatedPlay = true;
         activateDeferredVideoElement(video, 'auto');
         if (setLessonBuffering && video.readyState < 3) {
@@ -6801,31 +6890,51 @@
           <div class="bonus-videos-grid">
             ${bonusData.videos
               .map((v, idx) => {
+                const vSource = parseLessonVideoSource(v.url);
+                const isEmbed = Boolean(vSource.isEmbed && vSource.embedUrl);
                 const rawItemPoster = String(v.poster || v.posterUrl || v.poster_url || '').trim() || rawLessonPoster;
-                const itemPoster = rawItemPoster ? backendAssetUrl(rawItemPoster) : defaultBonusPosterUrl;
+                const itemPoster = rawItemPoster
+                  ? backendAssetUrl(rawItemPoster)
+                  : vSource.thumbnailUrl || defaultBonusPosterUrl;
                 const videoTitle = v.title || `Bonus Video ${idx + 1}`;
-                const resolvedVideoUrl = backendAssetUrl(v.url);
+                const resolvedVideoUrl = !isEmbed && vSource.isExternal && vSource.streamUrl
+                  ? vSource.streamUrl
+                  : backendAssetUrl(v.url);
+                const stagePlayerHtml = isEmbed
+                  ? `<iframe
+                      class="bonus-video-embed"
+                      data-bonus-embed-idx="${idx}"
+                      data-bonus-raw-poster="${escapeHTML(rawItemPoster)}"
+                      data-embed-src="${escapeHTML(vSource.embedUrl)}"
+                      data-autoplay-embed-src="${escapeHTML(vSource.autoplayEmbedUrl || vSource.embedUrl)}"
+                      data-fs-title="${escapeHTML(videoTitle)}"
+                      title="${escapeHTML(videoTitle)}"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                      allowfullscreen
+                      referrerpolicy="strict-origin-when-cross-origin"
+                    ></iframe>`
+                  : `<video
+                      class="bonus-video-player"
+                      data-bonus-video-idx="${idx}"
+                      data-bonus-raw-poster="${escapeHTML(rawItemPoster)}"
+                      data-media-src="${escapeHTML(vSource.isExternal && vSource.streamUrl ? vSource.streamUrl : v.url)}"
+                      data-fs-title="${escapeHTML(videoTitle)}"
+                      data-deferred-src="${escapeHTML(resolvedVideoUrl)}"
+                      poster="${escapeHTML(itemPoster)}"
+                      controls
+                      controlsList="nodownload noplaybackrate"
+                      disablePictureInPicture
+                      playsinline
+                      preload="none"
+                    ></video>
+                    <div class="lp-video-loading-overlay" aria-hidden="true">
+                      <div class="lp-video-spinner" role="progressbar" aria-label="Loading bonus video"></div>
+                      <span class="lp-video-loading-pill">Loading video…</span>
+                    </div>`;
                 return `
               <article class="bonus-video-card" data-bonus-protected="1">
                 <div class="bonus-video-stage" data-bonus-protected="1">
-                  <video
-                    class="bonus-video-player"
-                    data-bonus-video-idx="${idx}"
-                    data-bonus-raw-poster="${escapeHTML(rawItemPoster)}"
-                    data-media-src="${escapeHTML(v.url)}"
-                    data-fs-title="${escapeHTML(videoTitle)}"
-                    data-deferred-src="${escapeHTML(resolvedVideoUrl)}"
-                    poster="${escapeHTML(itemPoster)}"
-                    controls
-                    controlsList="nodownload noplaybackrate"
-                    disablePictureInPicture
-                    playsinline
-                    preload="none"
-                  ></video>
-                  <div class="lp-video-loading-overlay" aria-hidden="true">
-                    <div class="lp-video-spinner" role="progressbar" aria-label="Loading bonus video"></div>
-                    <span class="lp-video-loading-pill">Loading video…</span>
-                  </div>
+                  ${stagePlayerHtml}
                   <div class="story-video-cover bonus-video-cover" role="button" tabindex="0" aria-label="Play ${escapeHTML(videoTitle)}">
                     <img class="story-video-cover-img" src="${escapeHTML(itemPoster)}" alt="${escapeHTML(videoTitle)}" referrerpolicy="no-referrer" loading="lazy">
                     <div class="story-video-cover-scrim" aria-hidden="true"></div>
@@ -7065,13 +7174,63 @@
       vidEl.addEventListener('playing', hideCover);
 
       if (item && item.url && window.LinguaBackend && typeof window.LinguaBackend.attachMediaFallback === 'function') {
-        window.LinguaBackend.attachMediaFallback(vidEl, item.url, {
+        const mediaSource = parseLessonVideoSource(item.url);
+        const fallbackTarget = mediaSource.isExternal && mediaSource.streamUrl ? mediaSource.streamUrl : item.url;
+        window.LinguaBackend.attachMediaFallback(vidEl, fallbackTarget, {
           deferLoad: true,
           onFinalError: () => {
             if (setBonusBuffering) setBonusBuffering(false);
             hideCover();
           }
         });
+      }
+    });
+
+    // Attach poster fallbacks & click-to-play cover listeners for embedded Bonus videos (YouTube / Google Drive)
+    panel.querySelectorAll('iframe[data-bonus-embed-idx]').forEach((embedEl) => {
+      const idx = Number(embedEl.getAttribute('data-bonus-embed-idx'));
+      const item = bonusData.videos[idx];
+      const stageEl = embedEl.closest('.bonus-video-stage');
+      const coverEl = stageEl ? stageEl.querySelector('.bonus-video-cover') : null;
+      const coverImgEl = coverEl ? coverEl.querySelector('.story-video-cover-img') : null;
+      const rawItemPoster = String(embedEl.getAttribute('data-bonus-raw-poster') || '').trim();
+      const itemFallbackSvg = buildBonusPosterSvg((item && item.title) || `Bonus Video ${idx + 1}`);
+
+      if (coverImgEl) {
+        let pStep = 0;
+        coverImgEl.onerror = () => {
+          if (rawItemPoster && window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === 'function') {
+            if (window.LinguaBackend.tryNextMediaFallback(coverImgEl, rawItemPoster)) {
+              return;
+            }
+          }
+          if (pStep === 0) {
+            pStep = 1;
+            coverImgEl.src = 'assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg';
+            return;
+          }
+          coverImgEl.onerror = null;
+          coverImgEl.src = itemFallbackSvg;
+        };
+      }
+
+      if (coverEl) {
+        const startEmbedPlay = () => {
+          coverEl.classList.add('is-hidden');
+          coverEl.setAttribute('aria-hidden', 'true');
+          pauseOtherLessonVideos(embedEl);
+          const nextSrc = embedEl.dataset.autoplayEmbedSrc || embedEl.dataset.embedSrc || '';
+          if (nextSrc && embedEl.getAttribute('src') !== nextSrc) {
+            embedEl.setAttribute('src', nextSrc);
+          }
+        };
+        coverEl.onclick = startEmbedPlay;
+        coverEl.onkeydown = (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            startEmbedPlay();
+          }
+        };
       }
     });
 

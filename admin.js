@@ -333,6 +333,8 @@
     return url;
   }
 
+  const resolveAssetUrl = assetUrl;
+
   function hasBackend() {
     if (window.LinguaBackend && typeof window.LinguaBackend.hasBackend === 'function') {
       return window.LinguaBackend.hasBackend();
@@ -2092,22 +2094,72 @@
     }
   }
 
+  function parseAdminVideoSource(url) {
+    const clean = String(url || '').trim();
+    if (window.LinguaBackend && typeof window.LinguaBackend.parseExternalVideoSource === 'function') {
+      return window.LinguaBackend.parseExternalVideoSource(clean);
+    }
+    if (!clean) {
+      return {
+        raw: '',
+        mode: 'video',
+        provider: 'none',
+        label: '',
+        streamUrl: '',
+        embedUrl: '',
+        autoplayEmbedUrl: '',
+        isExternal: false,
+        isEmbed: false
+      };
+    }
+    return {
+      raw: clean,
+      mode: 'video',
+      provider: /^https?:\/\//i.test(clean) ? 'direct' : 'uploaded',
+      label: /^https?:\/\//i.test(clean) ? 'External Video URL' : 'Uploaded Video',
+      streamUrl: assetUrl(clean),
+      embedUrl: '',
+      autoplayEmbedUrl: '',
+      isExternal: false,
+      isEmbed: false
+    };
+  }
+
   function renderMediaPickerField(opts) {
-    const { id, label, value, accept, kind, placeholder } = opts;
+    const { id, label, value, accept, kind, placeholder, videoModeToggle } = opts;
     const val = String(value || '').trim();
     const isData = /^data:/i.test(val);
     const displayVal = isData ? formatMediaPreviewLabel(val, kind) : val;
+    const useVideoToggle = Boolean(videoModeToggle && kind === 'video');
+    const parsedVid = useVideoToggle ? parseAdminVideoSource(val) : null;
+    const initialMode = useVideoToggle && val && parsedVid && parsedVid.isExternal ? 'link' : 'upload';
+    const uploadPlaceholder = useVideoToggle
+      ? 'assets/video/... (click Upload or Browse)'
+      : placeholder || 'assets/... or https://...';
+    const linkPlaceholder = 'https://youtube.com/..., drive.google.com/..., gs://..., or .mp4 URL';
     return `
       <div class="admin-field">
         <label for="${escapeHTML(id)}">${escapeHTML(label)}</label>
-        <div class="admin-media-picker" data-picker-root="${escapeHTML(id)}">
+        <div class="admin-media-picker" data-picker-root="${escapeHTML(id)}" ${
+          useVideoToggle ? `data-video-mode-toggle="1" data-video-input-mode="${initialMode}"` : ''
+        }>
+          ${
+            useVideoToggle
+              ? `<div class="admin-video-mode-tabs" role="tablist" aria-label="Video source type">
+                  <button type="button" class="admin-video-mode-tab ${initialMode === 'upload' ? 'is-active' : ''}" data-video-mode-btn="upload" role="tab" aria-selected="${initialMode === 'upload'}">Upload File</button>
+                  <button type="button" class="admin-video-mode-tab ${initialMode === 'link' ? 'is-active' : ''}" data-video-mode-btn="link" role="tab" aria-selected="${initialMode === 'link'}">Paste Link</button>
+                </div>`
+              : ''
+          }
           <div class="admin-media-row">
             <input type="text" class="admin-input" id="${escapeHTML(id)}" value="${escapeHTML(displayVal)}" ${
               isData ? `data-inline-value="${escapeHTML(val)}"` : ''
             } placeholder="${escapeHTML(
-              placeholder || 'assets/... or https://...'
-            )}" />
-            <label class="admin-btn admin-btn-secondary admin-btn-sm" data-media-upload-btn-for="${escapeHTML(id)}" style="margin:0; cursor:pointer;">
+              useVideoToggle ? (initialMode === 'link' ? linkPlaceholder : uploadPlaceholder) : placeholder || 'assets/... or https://...'
+            )}" data-upload-placeholder="${escapeHTML(uploadPlaceholder)}" data-link-placeholder="${escapeHTML(linkPlaceholder)}" />
+            <label class="admin-btn admin-btn-secondary admin-btn-sm" data-media-upload-btn-for="${escapeHTML(id)}" ${
+              useVideoToggle ? 'data-upload-only-control="1"' : ''
+            } ${useVideoToggle && initialMode === 'link' ? 'hidden' : ''} style="margin:0; cursor:pointer;">
               <span>Upload</span>
               <input type="file" accept="${escapeHTML(accept)}" data-media-upload-for="${escapeHTML(id)}" data-media-kind="${escapeHTML(
                 kind
@@ -2115,7 +2167,16 @@
             </label>
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-media-browse-for="${escapeHTML(
               id
-            )}" data-media-kind="${escapeHTML(kind)}">Browse</button>
+            )}" data-media-kind="${escapeHTML(kind)}" ${useVideoToggle ? 'data-upload-only-control="1"' : ''} ${
+              useVideoToggle && initialMode === 'link' ? 'hidden' : ''
+            }>Browse</button>
+            ${
+              useVideoToggle
+                ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-media-clear-for="${escapeHTML(
+                    id
+                  )}" ${val ? '' : 'hidden'} title="Clear video">Clear</button>`
+                : ''
+            }
           </div>
           <div class="admin-media-progress" id="${escapeHTML(id)}Progress" hidden>
             <div class="admin-media-progress-head">
@@ -2126,7 +2187,16 @@
               <div class="admin-media-progress-fill" style="width:0%;"></div>
             </div>
           </div>
-          <div class="admin-media-hint" style="font-size:0.73rem; color:#64748b; margin-top:4px;">Max 100 MB (≤25 MB GitHub repo + Cloudflare · 25–100 MB GitHub Releases + Cloudflare)</div>
+          <div class="admin-media-hint" ${
+            useVideoToggle ? 'data-upload-only-control="1"' : ''
+          } ${useVideoToggle && initialMode === 'link' ? 'hidden' : ''} style="font-size:0.73rem; color:#64748b; margin-top:4px;">Max 100 MB (≤25 MB GitHub repo + Cloudflare · 25–100 MB GitHub Releases + Cloudflare)</div>
+          ${
+            useVideoToggle
+              ? `<div class="admin-media-hint" data-link-only-control="1" ${
+                  initialMode === 'link' ? '' : 'hidden'
+                } style="font-size:0.73rem; color:#64748b; margin-top:4px;">Supports YouTube, Google Drive share links, Google Cloud Storage (gs:// or storage.googleapis.com), or direct .mp4/.webm URLs.</div>`
+              : ''
+          }
           <div class="admin-media-library" id="${escapeHTML(id)}Library" hidden></div>
           <div class="admin-media-preview" id="${escapeHTML(id)}Preview">
             ${renderMediaPreviewInner(val, kind)}
@@ -2189,7 +2259,7 @@
         el.nextElementSibling.textContent =
           code === 3
             ? 'Browser could not decode this video codec (re-export as H.264/AAC MP4)'
-            : 'Video could not be loaded from GitHub or Cloudflare — check URL or re-upload';
+            : 'Video could not be loaded — check URL or re-upload';
       } else if (kind === 'audio') {
         el.nextElementSibling.textContent = 'Audio could not be loaded from GitHub or Cloudflare — check URL or re-upload';
       } else {
@@ -2210,9 +2280,28 @@
     const blobAttr = localBlobUrl ? ` data-local-blob-url="${escapeHTML(localBlobUrl)}"` : '';
     const rawAttr = ` data-raw-media-url="${escapeHTML(clean)}" data-lp-media-raw="${escapeHTML(clean)}"`;
     if (kind === 'video') {
+      const parsed = parseAdminVideoSource(clean);
+      if (parsed.isEmbed && parsed.embedUrl) {
+        return `
+          <iframe src="${escapeHTML(parsed.embedUrl)}" title="${escapeHTML(parsed.label)} Preview" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen loading="lazy"></iframe>
+          <div style="display:flex; flex-direction:column; gap:2px; min-width:0; flex:1;">
+            <span class="admin-media-provider-badge is-${escapeHTML(parsed.provider)}">${escapeHTML(parsed.label)}</span>
+            <span class="admin-media-preview-label" title="${escapeHTML(titleText)}">${escapeHTML(labelText)}</span>
+          </div>
+          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-lp-video-fs data-lp-video-title="${escapeHTML(parsed.label + ' Preview')}" style="margin-left:auto; flex-shrink:0;">⛶ Fullscreen</button>
+        `;
+      }
+      const streamSrc = parsed.isExternal && parsed.streamUrl ? parsed.streamUrl : resolved;
       return `
-        <video src="${escapeHTML(resolved)}"${rawAttr}${blobAttr} muted playsinline controls preload="none" onloadedmetadata="this.style.opacity='1';" onerror="window.__lpAdminMediaPreviewError && window.__lpAdminMediaPreviewError(this,'video');"></video>
-        <span class="admin-media-preview-label" title="${escapeHTML(titleText)}">${escapeHTML(labelText)}</span>
+        <video src="${escapeHTML(streamSrc)}"${rawAttr}${blobAttr} muted playsinline controls preload="none" onloadedmetadata="this.style.opacity='1';" onerror="window.__lpAdminMediaPreviewError && window.__lpAdminMediaPreviewError(this,'video');"></video>
+        <div style="display:flex; flex-direction:column; gap:2px; min-width:0; flex:1;">
+          ${
+            parsed.isExternal
+              ? `<span class="admin-media-provider-badge is-${escapeHTML(parsed.provider)}">${escapeHTML(parsed.label)}</span>`
+              : ''
+          }
+          <span class="admin-media-preview-label" title="${escapeHTML(titleText)}">${escapeHTML(labelText)}</span>
+        </div>
         <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-lp-video-fs data-lp-video-title="${escapeHTML(labelText)}" style="margin-left:auto; flex-shrink:0;">⛶ Fullscreen</button>
       `;
     }
@@ -3242,6 +3331,91 @@
       const previewEl = root.querySelector(`#${CSS.escape(targetId)}Preview`);
       const kind = (fileInput || browseBtn)?.getAttribute('data-media-kind') || 'image';
 
+      const clearBtn = root.querySelector(`[data-media-clear-for="${CSS.escape(targetId)}"]`);
+      const modeButtons = root.querySelectorAll('[data-video-mode-btn]');
+      const hasVideoToggle = root.getAttribute('data-video-mode-toggle') === '1';
+
+      const syncClearBtn = () => {
+        if (!clearBtn || !textInput) return;
+        clearBtn.hidden = !getMediaInputValue(textInput);
+      };
+
+      const applyVideoModeUi = (nextMode, options = {}) => {
+        if (!hasVideoToggle) return;
+        const mode = nextMode === 'link' ? 'link' : 'upload';
+        root.setAttribute('data-video-input-mode', mode);
+        modeButtons.forEach((btn) => {
+          const active = btn.getAttribute('data-video-mode-btn') === mode;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        root.querySelectorAll('[data-upload-only-control="1"]').forEach((el) => {
+          el.hidden = mode === 'link';
+        });
+        root.querySelectorAll('[data-link-only-control="1"]').forEach((el) => {
+          el.hidden = mode !== 'link';
+        });
+        if (mode === 'link' && libraryEl) {
+          libraryEl.hidden = true;
+        }
+        if (textInput) {
+          const nextPh =
+            mode === 'link'
+              ? textInput.getAttribute('data-link-placeholder') || 'https://...'
+              : textInput.getAttribute('data-upload-placeholder') || 'assets/video/...';
+          textInput.setAttribute('placeholder', nextPh);
+
+          if (options.swapStashedValue) {
+            const curVal = getMediaInputValue(textInput);
+            const curParsed = parseAdminVideoSource(curVal);
+            if (mode === 'link') {
+              if (curVal && !curParsed.isExternal) {
+                root._lastUploadVal = curVal;
+                applyMediaInputValue(textInput, root._lastLinkVal || '', kind);
+              }
+            } else {
+              if (curVal && curParsed.isExternal) {
+                root._lastLinkVal = curVal;
+                applyMediaInputValue(textInput, root._lastUploadVal || '', kind);
+              }
+            }
+            if (previewEl) {
+              previewEl.innerHTML = renderMediaPreviewInner(getMediaInputValue(textInput), kind);
+              if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+                window.LinguaBackend.hydrateMediaElements(previewEl);
+              }
+            }
+          }
+          if (options.focusInput && mode === 'link') {
+            try {
+              textInput.focus();
+            } catch (_) {}
+          }
+        }
+        syncClearBtn();
+      };
+
+      if (hasVideoToggle) {
+        modeButtons.forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const targetMode = btn.getAttribute('data-video-mode-btn') || 'upload';
+            if (root.getAttribute('data-video-input-mode') === targetMode) return;
+            applyVideoModeUi(targetMode, { swapStashedValue: true, focusInput: targetMode === 'link' });
+          });
+        });
+      }
+
+      if (clearBtn && textInput) {
+        clearBtn.addEventListener('click', () => {
+          if (textInput.dataset && textInput.dataset.inlineValue) {
+            delete textInput.dataset.inlineValue;
+          }
+          textInput.value = '';
+          textInput.dispatchEvent(new Event('input', { bubbles: true }));
+          syncClearBtn();
+        });
+      }
+
       const setProgressUi = (visible, pct, label) => {
         if (!progressEl) return;
         progressEl.hidden = !visible;
@@ -3263,11 +3437,19 @@
           if (e && e.isTrusted && textInput.dataset && textInput.dataset.inlineValue) {
             delete textInput.dataset.inlineValue;
           }
+          const nextVal = getMediaInputValue(textInput);
+          if (hasVideoToggle && nextVal) {
+            const parsedVal = parseAdminVideoSource(nextVal);
+            if (parsedVal.isExternal && root.getAttribute('data-video-input-mode') !== 'link') {
+              applyVideoModeUi('link');
+            }
+          }
+          syncClearBtn();
           if (previewEl.dataset && previewEl.dataset.skipNextInputPreview === '1') {
             delete previewEl.dataset.skipNextInputPreview;
             return;
           }
-          previewEl.innerHTML = renderMediaPreviewInner(getMediaInputValue(textInput), kind);
+          previewEl.innerHTML = renderMediaPreviewInner(nextVal, kind);
           if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
             window.LinguaBackend.hydrateMediaElements(previewEl);
           }
@@ -3344,6 +3526,9 @@
           }
           if (textInput) {
             applyMediaInputValue(textInput, result.url, kind, file.name);
+            if (hasVideoToggle) {
+              applyVideoModeUi('upload');
+            }
             textInput.dispatchEvent(new Event('input', { bubbles: true }));
           }
           if (previewEl) {
@@ -3353,6 +3538,7 @@
               window.LinguaBackend.hydrateMediaElements(previewEl);
             }
           }
+          syncClearBtn();
           if (result.matchedRepoFile) {
             setSyncStatus('Matched repository media');
             toast(`Matched existing repository file (${result.url}). Click Save to keep.`);
@@ -9098,10 +9284,11 @@
         <div class="admin-grid-3" style="margin-top:10px;">
           ${renderMediaPickerField({
             id: 'lsVideo',
-            label: 'Video (Upload or URL)',
+            label: 'Video Lesson (Upload or Paste Link)',
             value: base.videoUrl || '',
             accept: 'video/*',
-            kind: 'video'
+            kind: 'video',
+            videoModeToggle: true
           })}
           ${renderMediaPickerField({
             id: 'lsPoster',
@@ -10302,16 +10489,43 @@
         };
 
         let controlsHtml = '';
+        const renderBonusVideoPreviewHtml = (item, catIdx) => {
+          const rawUrl = String((item && item.url) || '').trim();
+          if (!rawUrl) {
+            return {
+              stageHtml: '<span>No video yet</span>',
+              showFs: false,
+              badgeHtml: ''
+            };
+          }
+          const parsed = parseAdminVideoSource(rawUrl);
+          if (parsed.isEmbed && parsed.embedUrl) {
+            return {
+              stageHtml: `<iframe src="${escapeHTML(parsed.embedUrl)}" title="${escapeHTML(item.title || `Bonus Video #${catIdx + 1}`)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen loading="lazy" style="width:100%; height:100%; border:0; display:block;"></iframe>`,
+              showFs: true,
+              badgeHtml: `<span class="admin-media-provider-badge is-${escapeHTML(parsed.provider)}">${escapeHTML(parsed.label)}</span>`
+            };
+          }
+          const previewUrl = parsed.isExternal && parsed.streamUrl ? parsed.streamUrl : assetUrl(rawUrl);
+          return {
+            stageHtml: `<video src="${escapeHTML(previewUrl)}" controls controlsList="nodownload" preload="metadata" style="width:100%; height:100%; object-fit:contain;"></video>`,
+            showFs: true,
+            badgeHtml: parsed.isExternal
+              ? `<span class="admin-media-provider-badge is-${escapeHTML(parsed.provider)}">${escapeHTML(parsed.label)}</span>`
+              : ''
+          };
+        };
+
         if (activeBonusTab === 'video') {
           controlsHtml = `
             <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
               <div style="font-size:0.83rem; color:#475569;">
-                Students can watch Bonus Videos online only (downloads disabled). Upload one or multiple videos at once.
+                Students can watch Bonus Videos online only. Upload videos or paste YouTube, Google Drive, Google Cloud Storage, or direct MP4 links.
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <input type="file" id="bmUploadVideosInput" accept=".mp4,.webm,.mov,.m4v,video/*" multiple hidden />
                 <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="bmUploadVideosBtn">Upload Multiple Videos</button>
-                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="bmAddVideoUrlBtn">+ Add Video URL</button>
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="bmAddVideoUrlBtn">+ Add Video Link</button>
               </div>
             </div>
           `;
@@ -10364,24 +10578,25 @@
                 `;
 
                 if (item.category === 'video') {
-                  const previewUrl = item.url ? resolveAssetUrl(item.url) : '';
+                  const parsedItemVid = parseAdminVideoSource(item.url);
+                  const vidMode = item._inputMode || (item.url && parsedItemVid.isExternal ? 'link' : 'upload');
+                  const previewMeta = renderBonusVideoPreviewHtml(item, catIdx);
                   return `
                     <div style="border:1px solid #e2e8f0; border-radius:12px; padding:14px; background:#fff; margin-bottom:12px;">
-                      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
-                        <strong style="font-size:0.9rem;">Video #${catIdx + 1}</strong>
+                      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px; flex-wrap:wrap;">
+                        <div style="display:flex; align-items:center; gap:8px;">
+                          <strong style="font-size:0.9rem;">Video #${catIdx + 1}</strong>
+                          <span data-bm-video-badge="${globalIdx}">${previewMeta.badgeHtml}</span>
+                        </div>
                         ${headerActions}
                       </div>
-                      <div style="display:grid; grid-template-columns: 200px 1fr; gap:14px; align-items:start;">
-                        <div class="lp-video-fs-host" style="background:#0f172a; border-radius:8px; overflow:hidden; display:flex; flex-direction:column;">
+                      <div style="display:grid; grid-template-columns: 220px 1fr; gap:14px; align-items:start;">
+                        <div class="lp-video-fs-host" data-bm-video-preview="${globalIdx}" style="background:#0f172a; border-radius:8px; overflow:hidden; display:flex; flex-direction:column;">
                           <div style="aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; color:#94a3b8; font-size:0.78rem;">
-                            ${
-                              previewUrl
-                                ? `<video src="${escapeHTML(previewUrl)}" controls controlsList="nodownload" preload="metadata" style="width:100%; height:100%; object-fit:contain;"></video>`
-                                : '<span>No video yet</span>'
-                            }
+                            ${previewMeta.stageHtml}
                           </div>
                           ${
-                            previewUrl
+                            previewMeta.showFs
                               ? `<div class="lp-video-fs-inline-bar" style="padding:4px 8px;">
                                    <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-protected="1" data-lp-video-title="${escapeHTML(item.title || `Bonus Video #${catIdx + 1}`)}" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">⛶ Fullscreen</button>
                                  </div>`
@@ -10390,7 +10605,30 @@
                         </div>
                         <div style="display:flex; flex-direction:column; gap:8px;">
                           <input type="text" class="admin-input" data-bm-field="${globalIdx}:title" value="${escapeHTML(item.title)}" placeholder="Video title (e.g. Cultural Context Clip)" />
-                          <input type="text" class="admin-input" data-bm-field="${globalIdx}:url" value="${escapeHTML(item.url)}" placeholder="Video URL (assets/video/... or https://...)" />
+                          <div class="admin-video-mode-tabs" role="tablist" aria-label="Bonus video source type">
+                            <button type="button" class="admin-video-mode-tab ${vidMode === 'upload' ? 'is-active' : ''}" data-bm-video-mode="${globalIdx}:upload" role="tab" aria-selected="${vidMode === 'upload'}">Upload File</button>
+                            <button type="button" class="admin-video-mode-tab ${vidMode === 'link' ? 'is-active' : ''}" data-bm-video-mode="${globalIdx}:link" role="tab" aria-selected="${vidMode === 'link'}">Paste Link</button>
+                          </div>
+                          <div style="display:flex; gap:8px; align-items:center;">
+                            <input type="text" class="admin-input" data-bm-field="${globalIdx}:url" value="${escapeHTML(item.url)}" placeholder="${
+                              vidMode === 'link'
+                                ? 'https://youtube.com/..., drive.google.com/..., gs://..., or .mp4 URL'
+                                : 'assets/video/... (or upload below)'
+                            }" />
+                            ${
+                              vidMode === 'upload'
+                                ? `<label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; flex-shrink:0;">
+                                     <span>Upload</span>
+                                     <input type="file" accept=".mp4,.webm,.mov,.m4v,video/*" data-bm-single-upload="${globalIdx}" hidden />
+                                   </label>`
+                                : ''
+                            }
+                          </div>
+                          ${
+                            vidMode === 'link'
+                              ? '<div style="font-size:0.73rem; color:#64748b;">Supports YouTube, Google Drive share links, Google Cloud Storage (gs:// or storage.googleapis.com), or direct MP4 URLs.</div>'
+                              : ''
+                          }
                           <textarea class="admin-textarea" style="height:56px;" data-bm-field="${globalIdx}:description" placeholder="Optional caption or description">${escapeHTML(item.description)}</textarea>
                         </div>
                       </div>
@@ -10399,7 +10637,7 @@
                 }
 
                 if (item.category === 'image') {
-                  const previewUrl = item.url ? resolveAssetUrl(item.url) : '';
+                  const previewUrl = item.url ? assetUrl(item.url) : '';
                   return `
                     <div style="border:1px solid #e2e8f0; border-radius:12px; padding:14px; background:#fff; margin-bottom:12px;">
                       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
@@ -10524,6 +10762,68 @@
             const idx = Number(idxStr);
             if (lessonBonus[idx]) {
               lessonBonus[idx][fieldKey] = inp.value;
+              if (lessonBonus[idx].category === 'video' && fieldKey === 'url') {
+                const previewHost = container.querySelector(`[data-bm-video-preview="${idx}"]`);
+                const badgeHost = container.querySelector(`[data-bm-video-badge="${idx}"]`);
+                const catIndex = visibleItems.findIndex((x) => x.globalIdx === idx);
+                const meta = renderBonusVideoPreviewHtml(lessonBonus[idx], catIndex >= 0 ? catIndex : idx);
+                if (badgeHost) badgeHost.innerHTML = meta.badgeHtml;
+                if (previewHost) {
+                  previewHost.innerHTML = `
+                    <div style="aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; color:#94a3b8; font-size:0.78rem;">
+                      ${meta.stageHtml}
+                    </div>
+                    ${
+                      meta.showFs
+                        ? `<div class="lp-video-fs-inline-bar" style="padding:4px 8px;">
+                             <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-protected="1" data-lp-video-title="${escapeHTML(lessonBonus[idx].title || `Bonus Video #${(catIndex >= 0 ? catIndex : idx) + 1}`)}" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">⛶ Fullscreen</button>
+                           </div>`
+                        : ''
+                    }
+                  `;
+                }
+              }
+            }
+          };
+        });
+
+        container.querySelectorAll('[data-bm-video-mode]').forEach((btn) => {
+          btn.onclick = () => {
+            const [idxStr, mode] = btn.getAttribute('data-bm-video-mode').split(':');
+            const idx = Number(idxStr);
+            if (!lessonBonus[idx]) return;
+            lessonBonus[idx]._inputMode = mode === 'link' ? 'link' : 'upload';
+            renderBonusBody();
+          };
+        });
+
+        container.querySelectorAll('[data-bm-single-upload]').forEach((inp) => {
+          inp.onchange = async () => {
+            const idx = Number(inp.getAttribute('data-bm-single-upload'));
+            const f = inp.files && inp.files[0];
+            inp.value = '';
+            if (!f || !lessonBonus[idx] || uploadInProgress) return;
+            uploadInProgress = true;
+            setUploadStatus(`Uploading ${f.name}…`, false);
+            try {
+              const uploaded = await uploadAdminMediaFile(f, 'video', ({ percent, label }) => {
+                const pct = Number.isFinite(percent) ? ` (${Math.round(percent)}%)` : '';
+                setUploadStatus(`Uploading ${label || f.name}${pct}`, false);
+              });
+              lessonBonus[idx].url = uploaded.url;
+              lessonBonus[idx].filename = f.name;
+              lessonBonus[idx].mimeType = f.type || '';
+              lessonBonus[idx]._inputMode = 'upload';
+              if (!lessonBonus[idx].title) {
+                lessonBonus[idx].title = f.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim() || f.name;
+              }
+              setUploadStatus(`Uploaded ${f.name}. Click "Save Bonus Content" to publish.`, false);
+            } catch (upErr) {
+              setUploadStatus(`Upload failed for ${f.name}.`, true);
+              toast(`Failed uploading "${f.name}": ${upErr instanceof Error ? upErr.message : String(upErr)}`, 'error');
+            } finally {
+              uploadInProgress = false;
+              renderBonusBody();
             }
           };
         });
@@ -10628,7 +10928,8 @@
               url: '',
               filename: '',
               mimeType: '',
-              content: ''
+              content: '',
+              _inputMode: 'link'
             });
             renderBonusBody();
           };
