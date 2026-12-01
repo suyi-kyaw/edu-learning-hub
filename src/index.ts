@@ -64,7 +64,7 @@ const GITHUB_MEDIA_RELEASE_TAG = 'media-assets';
 const CORS_HEADERS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
-  'access-control-allow-headers': 'Content-Type, Authorization, Range, X-Admin-Uid, X-User-Uid',
+  'access-control-allow-headers': 'Content-Type, Authorization, Range, X-Admin-Uid, X-User-Uid, X-Admin-Password-Hash',
   'access-control-expose-headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, X-User-Count, X-Request-Count, X-Progress-Count, X-Catalog-Count',
   'access-control-max-age': '86400',
 };

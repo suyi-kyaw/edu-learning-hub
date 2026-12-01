@@ -2704,6 +2704,11 @@
         });
       } catch (_) {}
     }
+    if (!token && opts.interactive) {
+      try {
+        token = (await promptAdminWorkerTokenOnce(opts.explicitBase)) || '';
+      } catch (_) {}
+    }
     const headers = {};
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
@@ -2713,14 +2718,6 @@
     if (currentUser && currentUser.uid) {
       headers['X-Admin-Uid'] = currentUser.uid;
       headers['X-User-Uid'] = currentUser.uid;
-    }
-    if (window.LinguaAuth && typeof window.LinguaAuth.getActiveUserPasswordHash === 'function') {
-      try {
-        const pwHash = await window.LinguaAuth.getActiveUserPasswordHash(currentUser && currentUser.email);
-        if (pwHash) {
-          headers['X-Admin-Password-Hash'] = pwHash;
-        }
-      } catch (_) {}
     }
     return headers;
   }
@@ -12753,7 +12750,10 @@
           githubStatusEl.textContent = 'Verifying GITHUB_TOKEN read & write commit permissions…';
         }
         try {
-          const authHeaders = await buildAdminAuthHeaders();
+          const authHeaders = await buildAdminAuthHeaders({
+            interactive: true,
+            explicitBase: resolveConnOverrideBase()
+          });
           const { res, data, error } = await connFetchJson(
             '/api/admin/github-test',
             {
@@ -12761,7 +12761,7 @@
               headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
               body: '{}'
             },
-            { retries: 1, timeoutMs: 10000 }
+            { retries: 1, timeoutMs: 12000 }
           );
           if (!res.ok) throw new Error(error || (data && data.error) || `GitHub test failed (HTTP ${res.status}).`);
           if (data && data.ok && data.canWriteCommit) {
@@ -12784,13 +12784,36 @@
             toast(failMsg, 'error');
           }
         } catch (err) {
-          const msg = err instanceof Error ? err.message : 'GitHub test failed.';
-          if (githubStatusEl) {
-            githubStatusEl.style.color = '#dc2626';
-            githubStatusEl.textContent = `GitHub Sync Check Error: ${msg}`;
+          const rawMsg = err instanceof Error ? err.message : 'GitHub test failed.';
+          if (/failed to fetch|networkerror|load failed/i.test(rawMsg)) {
+            let ghReachable = false;
+            let latestSha = '';
+            try {
+              const ghCheck = await fetch('https://api.github.com/repos/suyi-kyaw/edu-learning-hub/branches/main', {
+                headers: { Accept: 'application/vnd.github+json' }
+              });
+              if (ghCheck.ok) {
+                const ghJson = await ghCheck.json().catch(() => null);
+                ghReachable = true;
+                latestSha = ghJson && ghJson.commit && ghJson.commit.sha ? String(ghJson.commit.sha).slice(0, 7) : '';
+              }
+            } catch (_) {}
+            const friendlyMsg = ghReachable
+              ? `GitHub repo suyi-kyaw/edu-learning-hub (main${latestSha ? ' @ ' + latestSha : ''}) is online, but the Cloudflare Worker endpoint is unreachable on this network (turn on VPN or connect to the Worker to test Worker→GitHub commits).`
+              : 'Could not reach Cloudflare Worker or GitHub API on this network. Check your internet/VPN connection and Worker URL.';
+            if (githubStatusEl) {
+              githubStatusEl.style.color = ghReachable ? '#d97706' : '#dc2626';
+              githubStatusEl.textContent = friendlyMsg;
+            }
+            toast(friendlyMsg, ghReachable ? 'info' : 'error');
+          } else {
+            if (githubStatusEl) {
+              githubStatusEl.style.color = '#dc2626';
+              githubStatusEl.textContent = `GitHub Sync Check Error: ${rawMsg}`;
+            }
+            if (isGithubTokenPermissionError(rawMsg)) setGithubTokenFixGuideVisible(true);
+            toast(rawMsg, 'error');
           }
-          if (isGithubTokenPermissionError(msg)) setGithubTokenFixGuideVisible(true);
-          toast(msg, 'error');
         } finally {
           testGithubBtn.disabled = false;
           testGithubBtn.textContent = 'Test GitHub Sync';

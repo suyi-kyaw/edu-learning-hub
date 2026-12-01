@@ -1057,7 +1057,7 @@ const DEFAULT_SITE_CONFIG = {
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, X-Admin-Uid, X-User-Uid');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, X-Admin-Uid, X-User-Uid, X-Admin-Password-Hash');
   res.header('Access-Control-Max-Age', '86400');
   res.header('Cross-Origin-Resource-Policy', 'cross-origin');
   if (req.method === 'OPTIONS') {
