@@ -326,6 +326,7 @@ export interface SiteConfig {
   courses?: string[];
   coursePrices?: Record<string, number>;
   coursePracticePrices?: Record<string, number>;
+  courseIntroVideos?: Record<string, string>;
   lessonPrice?: number;
   practicePrice?: number;
   adultBadge?: string;
@@ -413,6 +414,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   courses: ['HSK 2'],
   coursePrices: { 'HSK 2': 280000 },
   coursePracticePrices: { 'HSK 2': 200000 },
+  courseIntroVideos: {},
   lessonPrice: 75000,
   practicePrice: 55000
 };
@@ -1642,6 +1644,10 @@ async function syncSiteConfigToFirestore(cfg: SiteConfig): Promise<boolean> {
         cfg.coursePracticePrices && Object.keys(cfg.coursePracticePrices).length > 0
           ? cfg.coursePracticePrices
           : { 'HSK 2': 200000 },
+      courseIntroVideos:
+        cfg.courseIntroVideos && typeof cfg.courseIntroVideos === 'object'
+          ? cfg.courseIntroVideos
+          : {},
       lessonPrice: typeof cfg.lessonPrice === 'number' && cfg.lessonPrice >= 0 ? Math.round(cfg.lessonPrice) : 75000,
       practicePrice: typeof cfg.practicePrice === 'number' && cfg.practicePrice >= 0 ? Math.round(cfg.practicePrice) : 55000,
       adultBadge: cfg.adultBadge || '',
@@ -4258,6 +4264,26 @@ function normalizeSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteC
         cleanMap[key] = Math.round(cleanVal);
       }
       return Object.keys(cleanMap).length > 0 ? cleanMap : { ...(DEFAULT_SITE_CONFIG.coursePracticePrices || { 'HSK 2': 200000 }) };
+    })(),
+    courseIntroVideos: (() => {
+      const rawMap =
+        raw?.courseIntroVideos && typeof raw.courseIntroVideos === 'object'
+          ? raw.courseIntroVideos
+          : {};
+      const cleanMap: Record<string, string> = {};
+      const slugToKey: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawMap)) {
+        const key = String(k || '').trim();
+        const url = typeof v === 'string' ? v.trim().slice(0, 1000) : '';
+        if (!key || !url) continue;
+        const slug = key.toLowerCase().replace(/[^a-z0-9]+/g, '');
+        if (slug && slugToKey[slug] && slugToKey[slug] !== key) {
+          delete cleanMap[slugToKey[slug]];
+        }
+        if (slug) slugToKey[slug] = key;
+        cleanMap[key] = url;
+      }
+      return cleanMap;
     })(),
     lessonPrice: (() => {
       const n = typeof raw?.lessonPrice === 'string' ? Number(String(raw.lessonPrice).replace(/,/g, '').trim()) : Number(raw?.lessonPrice);
@@ -7700,6 +7726,33 @@ function getCoursePracticePrice(courseName: string): number {
   return target.includes('hsk2') ? 200000 : getDefaultPracticePrice();
 }
 
+function getCourseIntroVideo(courseName: string): string {
+  const cfg = resolveLatestConfigForPricingRead();
+  const target = String(courseName || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (!target) return '';
+  const readUrlFromMap = (map: unknown): string | null => {
+    if (!map || typeof map !== 'object') return null;
+    for (const [c, u] of Object.entries(map as Record<string, unknown>)) {
+      const cSlug = String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+      if (cSlug === target && typeof u === 'string') {
+        const clean = u.trim();
+        if (clean) return clean;
+      }
+    }
+    return null;
+  };
+  const fromEffective = readUrlFromMap(cfg.courseIntroVideos);
+  if (fromEffective !== null) return fromEffective;
+  if (cfg.courseIntroVideos && typeof cfg.courseIntroVideos === 'object') {
+    return '';
+  }
+  for (const cand of readAllCachedSiteConfigs()) {
+    const found = readUrlFromMap(cand?.courseIntroVideos);
+    if (found !== null) return found;
+  }
+  return '';
+}
+
 function getPracticePrice(lessonOrCourse?: string | { id?: string; lessonId?: string; course?: string; category?: string; practicePrice?: unknown }): number {
   if (!lessonOrCourse) return getDefaultPracticePrice();
   if (typeof lessonOrCourse === 'string') return getCoursePracticePrice(lessonOrCourse);
@@ -7710,7 +7763,8 @@ async function createCourseAdmin(
   courseName: string,
   price: number,
   _lessons?: any[],
-  practicePrice?: number
+  practicePrice?: number,
+  introVideoUrl?: string
 ): Promise<{ config: SiteConfig }> {
   if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
   const trimmed = String(courseName || '').trim();
@@ -7740,10 +7794,22 @@ async function createCourseAdmin(
     nextPracticePrices[trimmed] = getDefaultPracticePrice();
   }
 
+  const nextIntroVideos: Record<string, string> = {};
+  Object.entries(cfg.courseIntroVideos || {}).forEach(([k, v]) => {
+    if (k.toLowerCase().replace(/[^a-z0-9]+/g, '') !== newSlug && typeof v === 'string' && v.trim()) {
+      nextIntroVideos[k] = v.trim().slice(0, 1000);
+    }
+  });
+  const cleanIntro = typeof introVideoUrl === 'string' ? introVideoUrl.trim().slice(0, 1000) : '';
+  if (cleanIntro) {
+    nextIntroVideos[trimmed] = cleanIntro;
+  }
+
   const updatedConfig = await saveSiteConfig({
     courses: nextCourses,
     coursePrices: nextPrices,
-    coursePracticePrices: nextPracticePrices
+    coursePracticePrices: nextPracticePrices,
+    courseIntroVideos: nextIntroVideos
   });
   return { config: updatedConfig };
 }
@@ -7753,7 +7819,8 @@ async function renameCourseAdmin(
   newCourseName: string,
   price: number,
   lessons?: any[],
-  practicePrice?: number
+  practicePrice?: number,
+  introVideoUrl?: string
 ): Promise<{ config: SiteConfig; lessonsSheets?: { Lessons: any[] } }> {
   if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
   const oldTrimmed = String(oldCourseName || '').trim();
@@ -7790,6 +7857,28 @@ async function renameCourseAdmin(
     nextPracticePrices[newTrimmed] = Math.round(practicePrice);
   } else if (existingCoursePrac > 0) {
     nextPracticePrices[newTrimmed] = existingCoursePrac;
+  }
+
+  let existingIntro = '';
+  const nextIntroVideos: Record<string, string> = {};
+  Object.entries(cfg.courseIntroVideos || {}).forEach(([k, v]) => {
+    const kSlug = k.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const cleanVal = typeof v === 'string' ? v.trim().slice(0, 1000) : '';
+    if (kSlug === oldSlug) {
+      if (cleanVal) existingIntro = cleanVal;
+      return;
+    }
+    if (kSlug === newSlug) return;
+    if (cleanVal) {
+      nextIntroVideos[k] = cleanVal;
+    }
+  });
+  const resolvedIntro =
+    introVideoUrl !== undefined
+      ? String(introVideoUrl || '').trim().slice(0, 1000)
+      : existingIntro;
+  if (resolvedIntro) {
+    nextIntroVideos[newTrimmed] = resolvedIntro;
   }
 
   // If overlay user subscriptions or course passes have oldCourseName, rename them as well
@@ -7840,7 +7929,8 @@ async function renameCourseAdmin(
   const updatedConfig = await saveSiteConfig({
     courses: nextCourses,
     coursePrices: nextPrices,
-    coursePracticePrices: nextPracticePrices
+    coursePracticePrices: nextPracticePrices,
+    courseIntroVideos: nextIntroVideos
   });
 
   return {
@@ -7871,11 +7961,18 @@ async function deleteCourseAdmin(
       delete nextPracticePrices[k];
     }
   });
+  const nextIntroVideos: Record<string, string> = {};
+  Object.entries(cfg.courseIntroVideos || {}).forEach(([k, v]) => {
+    if (k.toLowerCase().replace(/[^a-z0-9]+/g, '') !== delSlug && typeof v === 'string' && v.trim()) {
+      nextIntroVideos[k] = v.trim().slice(0, 1000);
+    }
+  });
 
   const updatedConfig = await saveSiteConfig({
     courses: nextCourses,
     coursePrices: nextPrices,
-    coursePracticePrices: nextPracticePrices
+    coursePracticePrices: nextPracticePrices,
+    courseIntroVideos: nextIntroVideos
   });
   return { config: updatedConfig };
 }
@@ -8594,6 +8691,7 @@ const LinguaAuth = {
   getLessonPricing,
   getCoursePrice,
   getCoursePracticePrice,
+  getCourseIntroVideo,
   getPracticePrice,
   getDefaultLessonPrice,
   getDefaultPracticePrice,

@@ -665,6 +665,41 @@
       practicePrice = Number.isFinite(Number(fallbackPrac)) && Number(fallbackPrac) > 0 ? Math.round(Number(fallbackPrac)) : 55000;
     }
 
+    const readIntroVideoFromMap = (map) => {
+      if (!map || typeof map !== 'object') return null;
+      for (const [c, u] of Object.entries(map)) {
+        if (courseKeySlug(c) === targetSlug && typeof u === 'string') {
+          const clean = u.trim();
+          if (clean) return clean;
+        }
+      }
+      return null;
+    };
+
+    let introVideoUrl = '';
+    if (window.LinguaAuth && typeof window.LinguaAuth.getCourseIntroVideo === 'function') {
+      introVideoUrl = String(window.LinguaAuth.getCourseIntroVideo(norm) || '').trim();
+    } else if (window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === 'function') {
+      const sc = window.LinguaAuth.getSiteConfig();
+      introVideoUrl = readIntroVideoFromMap(sc?.courseIntroVideos) || '';
+    }
+    if (!introVideoUrl) {
+      const authHasMap =
+        window.LinguaAuth &&
+        typeof window.LinguaAuth.getSiteConfig === 'function' &&
+        window.LinguaAuth.getSiteConfig()?.courseIntroVideos &&
+        typeof window.LinguaAuth.getSiteConfig().courseIntroVideos === 'object';
+      if (!authHasMap) {
+        for (const cfg of readCachedConfigsByNewest()) {
+          const cand = readIntroVideoFromMap(cfg?.courseIntroVideos);
+          if (cand !== null) {
+            introVideoUrl = cand;
+            break;
+          }
+        }
+      }
+    }
+
     const hasExercises = courseHasExercisesLocal(norm);
     const accessMode = window.LinguaAuth && typeof window.LinguaAuth.getCourseAccessMode === 'function'
       ? window.LinguaAuth.getCourseAccessMode(norm)
@@ -673,6 +708,7 @@
       courseName: norm,
       price,
       practicePrice,
+      introVideoUrl,
       hasExercises,
       accessMode,
       unlocked: accessMode === 'full',
@@ -1101,9 +1137,156 @@
         }
       };
     }
+
+    renderActiveCourseIntroVideo(info);
+  }
+
+  function pauseCourseIntroVideo() {
+    const card = document.getElementById('activeCourseIntroVideo');
+    if (!card) return;
+    card.querySelectorAll('video').forEach((v) => {
+      if (v && !v.paused && typeof v.pause === 'function') {
+        try { v.pause(); } catch (_) {}
+      }
+    });
+    card.querySelectorAll('iframe[data-embed-src]').forEach((ifr) => {
+      const baseSrc = String(ifr.getAttribute('data-embed-src') || '').trim();
+      if (baseSrc && ifr.getAttribute('src') && ifr.getAttribute('src') !== baseSrc) {
+        ifr.setAttribute('src', baseSrc);
+      } else if (baseSrc && ifr.getAttribute('src')) {
+        // Reload iframe to stop playing audio/video when leaving course view
+        ifr.setAttribute('src', baseSrc);
+      }
+    });
+  }
+
+  function renderActiveCourseIntroVideo(info) {
+    const header = document.getElementById('activeCourseHeader');
+    if (!header) return;
+
+    let card = document.getElementById('activeCourseIntroVideo');
+    if (!card) {
+      card = document.createElement('div');
+      card.id = 'activeCourseIntroVideo';
+      card.className = 'course-intro-video-card';
+      header.insertAdjacentElement('afterend', card);
+    }
+
+    const rawUrl = String(info?.introVideoUrl || '').trim();
+    const courseLabel = String(info?.courseName || activeCourseName || 'Course').trim();
+    const renderKey = `${courseKeySlug(courseLabel)}::${rawUrl}`;
+
+    if (!rawUrl) {
+      pauseCourseIntroVideo();
+      card.dataset.introRenderKey = '';
+      card.innerHTML = '';
+      card.hidden = true;
+      return;
+    }
+
+    if (card.dataset.introRenderKey === renderKey && !card.hidden) {
+      return;
+    }
+
+    card.dataset.introRenderKey = renderKey;
+    card.hidden = false;
+
+    const parsed = parseLessonVideoSource(rawUrl);
+    const isEmbed = Boolean(parsed.isEmbed && parsed.embedUrl);
+    const streamSrc = isEmbed
+      ? parsed.embedUrl
+      : parsed.isExternal && parsed.streamUrl
+      ? parsed.streamUrl
+      : backendAssetUrl(rawUrl);
+    const fallbackRaw = !isEmbed && parsed.isExternal && parsed.streamUrl ? parsed.streamUrl : rawUrl;
+    const videoTitle = `${courseLabel} — Course Intro Video`;
+    const providerBadgeHtml =
+      parsed.isExternal && parsed.label
+        ? `<span class="course-intro-video-provider">${escapeHTML(parsed.label)}</span>`
+        : '';
+
+    const mediaStageHtml = isEmbed
+      ? `<iframe
+          id="courseIntroVideoEmbed"
+          class="course-intro-video-embed"
+          src="${escapeHTML(parsed.embedUrl)}"
+          data-embed-src="${escapeHTML(parsed.embedUrl)}"
+          data-fs-title="${escapeHTML(videoTitle)}"
+          title="${escapeHTML(videoTitle)}"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+          allowfullscreen
+          loading="lazy"
+          referrerpolicy="strict-origin-when-cross-origin"
+        ></iframe>`
+      : `<video
+          id="courseIntroVideoPlayer"
+          class="course-intro-video-player"
+          src="${escapeHTML(streamSrc)}"
+          data-lp-media-raw="${escapeHTML(fallbackRaw)}"
+          controls
+          playsinline
+          preload="metadata"
+        >
+          Your browser does not support the video tag.
+        </video>
+        <div class="lp-video-loading-overlay" aria-hidden="true">
+          <div class="lp-video-spinner" role="progressbar" aria-label="Loading intro video"></div>
+          <span class="lp-video-loading-pill">Loading intro video…</span>
+        </div>`;
+
+    card.innerHTML = `
+      <div class="course-intro-video-head">
+        <div class="course-intro-video-meta">
+          <span class="course-intro-video-kicker">Course Introduction</span>
+          <h3 class="course-intro-video-title">${escapeHTML(courseLabel)} Intro Video</h3>
+        </div>
+        <div class="course-intro-video-actions">
+          ${providerBadgeHtml}
+          <button
+            type="button"
+            class="btn-video-control"
+            data-lp-video-fs
+            data-lp-video-target="${isEmbed ? '#courseIntroVideoEmbed' : '#courseIntroVideoPlayer'}"
+            data-lp-video-title="${escapeHTML(videoTitle)}"
+            aria-label="View Course Intro Video Fullscreen"
+          >⛶ Fullscreen</button>
+        </div>
+      </div>
+      <div class="course-intro-video-stage">
+        ${mediaStageHtml}
+      </div>
+      <div id="courseIntroVideoStatus" class="course-intro-video-status" hidden></div>
+    `;
+
+    if (!isEmbed) {
+      const videoEl = card.querySelector('#courseIntroVideoPlayer');
+      const stageWrap = card.querySelector('.course-intro-video-stage');
+      const statusEl = card.querySelector('#courseIntroVideoStatus');
+      if (videoEl && stageWrap) {
+        attachVideoBufferingUi(videoEl, stageWrap);
+        videoEl.addEventListener('error', () => {
+          if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === 'function') {
+            if (window.LinguaBackend.tryNextMediaFallback(videoEl, fallbackRaw)) {
+              return;
+            }
+          }
+          if (statusEl) {
+            statusEl.hidden = false;
+            statusEl.textContent = 'Intro video could not be loaded. Please check the video file or link.';
+          }
+        });
+        videoEl.addEventListener('loadeddata', () => {
+          if (statusEl) {
+            statusEl.hidden = true;
+            statusEl.textContent = '';
+          }
+        });
+      }
+    }
   }
 
   function switchCourse(courseName, updateUrl = true) {
+    pauseCourseIntroVideo();
     activeCourseName = normalizeCourseName(courseName);
     renderCourseSidebar();
     renderLessonGrid();
@@ -1845,6 +2028,7 @@
       return;
     }
 
+    pauseCourseIntroVideo();
     pendingDeepLinkLessonId = null;
     activeLesson = lesson;
     activeCourseName = getLessonCourse(lesson);

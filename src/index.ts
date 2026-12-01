@@ -6607,6 +6607,43 @@ async function handleForceDatabaseSync(request: Request, env: Env, url: URL): Pr
   }
 }
 
+function workerCourseSlug(val: unknown): string {
+  return normalizeWorkerCourseName(val).toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+function normalizeWorkerCourseIntroVideos(rawMap: unknown, coursesList?: unknown[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  const slugToKey: Record<string, string> = {};
+  if (rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap)) {
+    for (const [k, v] of Object.entries(rawMap as Record<string, unknown>)) {
+      if (!String(k || '').trim()) continue;
+      const name = normalizeWorkerCourseName(k);
+      const url = typeof v === 'string' ? v.trim().slice(0, 1000) : '';
+      if (!name || !url) continue;
+      const slug = workerCourseSlug(name);
+      if (slug && slugToKey[slug] && slugToKey[slug] !== name) {
+        delete out[slugToKey[slug]];
+      }
+      if (slug) slugToKey[slug] = name;
+      out[name] = url;
+    }
+  }
+  if (Array.isArray(coursesList)) {
+    for (const rawCourse of coursesList) {
+      if (!String(rawCourse || '').trim()) continue;
+      const cName = normalizeWorkerCourseName(rawCourse);
+      if (!cName) continue;
+      const slug = workerCourseSlug(cName);
+      const existingKey = Object.keys(out).find((k) => workerCourseSlug(k) === slug);
+      if (existingKey && existingKey !== cName) {
+        out[cName] = out[existingKey];
+        delete out[existingKey];
+      }
+    }
+  }
+  return out;
+}
+
 function normalizeWorkerFeaturedIdList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const out: string[] = [];
@@ -6640,6 +6677,10 @@ async function handleWorkerGetSiteConfig(request: Request, env: Env, url: URL): 
     if (Array.isArray(out.featuredGameIds)) {
       out.featuredGameIds = normalizeWorkerFeaturedIdList(out.featuredGameIds);
     }
+    out.courseIntroVideos = normalizeWorkerCourseIntroVideos(
+      out.courseIntroVideos,
+      Array.isArray(out.courses) ? out.courses : undefined
+    );
     if (!out.updatedAt && fallbackTs) {
       out.updatedAt = fallbackTs;
     }
@@ -6734,7 +6775,8 @@ async function handleWorkerGetSiteConfig(request: Request, env: Env, url: URL): 
           heroPrimaryCta: 'Explore Stories',
           heroSecondaryCta: 'Explore Lessons',
           heroBannerUrl: 'assets/hero-banner.png',
-          siteLogoUrl: 'assets/images/logo.jpeg'
+          siteLogoUrl: 'assets/images/logo.jpeg',
+          courseIntroVideos: {}
         };
 
   try {
@@ -6806,6 +6848,10 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
       } else {
         nextCfg.practicePrice = 55000;
       }
+      nextCfg.courseIntroVideos = normalizeWorkerCourseIntroVideos(
+        nextCfg.courseIntroVideos,
+        Array.isArray(nextCfg.courses) ? nextCfg.courses : undefined
+      );
       const nowIso = new Date().toISOString();
       nextCfg.updatedAt = nowIso;
       nextCfg.configId = 'homepage';

@@ -612,9 +612,22 @@
     } catch (_) {}
   }
 
-  async function doCreateCourse(name, price, lessons, practicePrice) {
+  function getCourseIntroVideoAdmin(courseName) {
+    const slug = courseSlug(courseName);
+    if (!slug) return '';
+    const cfg = state.siteConfig || (window.LinguaAuth && window.LinguaAuth.getSiteConfig ? window.LinguaAuth.getSiteConfig() : {});
+    const map = cfg && cfg.courseIntroVideos && typeof cfg.courseIntroVideos === 'object' ? cfg.courseIntroVideos : {};
+    for (const [k, v] of Object.entries(map)) {
+      if (courseSlug(k) === slug && typeof v === 'string' && v.trim()) {
+        return v.trim();
+      }
+    }
+    return '';
+  }
+
+  async function doCreateCourse(name, price, lessons, practicePrice, introVideoUrl) {
     if (window.LinguaAuth && typeof window.LinguaAuth.createCourseAdmin === 'function') {
-      return await window.LinguaAuth.createCourseAdmin(name, price, lessons, practicePrice);
+      return await window.LinguaAuth.createCourseAdmin(name, price, lessons, practicePrice, introVideoUrl);
     }
     const cfg = state.siteConfig || (window.LinguaAuth && window.LinguaAuth.getSiteConfig ? window.LinguaAuth.getSiteConfig() : {});
     const currentCourses = Array.isArray(cfg.courses) ? [...cfg.courses] : ['HSK 2'];
@@ -627,63 +640,86 @@
     const nextPracticePrices = Object.assign({}, cfg.coursePracticePrices || {});
     nextPracticePrices[trimmed] =
       Number(practicePrice) > 0 ? Math.round(Number(practicePrice)) : getDefaultPracticePriceAdmin();
+    const nextIntroVideos = Object.assign({}, cfg.courseIntroVideos || {});
+    const cleanIntro = typeof introVideoUrl === 'string' ? introVideoUrl.trim().slice(0, 1000) : '';
+    if (cleanIntro) {
+      nextIntroVideos[trimmed] = cleanIntro;
+    }
 
     let updatedConfig = Object.assign({}, cfg, {
       courses: nextCourses,
       coursePrices: nextPrices,
-      coursePracticePrices: nextPracticePrices
+      coursePracticePrices: nextPracticePrices,
+      courseIntroVideos: nextIntroVideos
     });
     if (window.LinguaAuth && typeof window.LinguaAuth.saveSiteConfig === 'function') {
       updatedConfig = await window.LinguaAuth.saveSiteConfig({
         courses: nextCourses,
         coursePrices: nextPrices,
-        coursePracticePrices: nextPracticePrices
+        coursePracticePrices: nextPracticePrices,
+        courseIntroVideos: nextIntroVideos
       });
     }
     return { config: updatedConfig };
   }
 
-  async function doRenameCourse(oldName, newName, price, lessons, practicePrice) {
+  async function doRenameCourse(oldName, newName, price, lessons, practicePrice, introVideoUrl) {
     if (window.LinguaAuth && typeof window.LinguaAuth.renameCourseAdmin === 'function') {
-      return await window.LinguaAuth.renameCourseAdmin(oldName, newName, price, lessons, practicePrice);
+      return await window.LinguaAuth.renameCourseAdmin(oldName, newName, price, lessons, practicePrice, introVideoUrl);
     }
     const cfg = state.siteConfig || (window.LinguaAuth && window.LinguaAuth.getSiteConfig ? window.LinguaAuth.getSiteConfig() : {});
     const currentCourses = Array.isArray(cfg.courses) ? [...cfg.courses] : ['HSK 2'];
     const oldTrimmed = String(oldName || '').trim();
     const newTrimmed = normalizeCourseName(newName);
-    const nextCourses = currentCourses.map((c) => (courseSlug(c) === courseSlug(oldTrimmed) ? newTrimmed : c));
-    if (!nextCourses.some((c) => courseSlug(c) === courseSlug(newTrimmed))) {
+    const oldSlug = courseSlug(oldTrimmed);
+    const newSlug = courseSlug(newTrimmed);
+    const nextCourses = currentCourses.map((c) => (courseSlug(c) === oldSlug ? newTrimmed : c));
+    if (!nextCourses.some((c) => courseSlug(c) === newSlug)) {
       nextCourses.push(newTrimmed);
     }
     const nextPrices = Object.assign({}, cfg.coursePrices || {});
-    if (courseSlug(oldTrimmed) !== courseSlug(newTrimmed) && nextPrices[oldTrimmed] !== undefined) {
+    if (oldSlug !== newSlug && nextPrices[oldTrimmed] !== undefined) {
       delete nextPrices[oldTrimmed];
     }
     nextPrices[newTrimmed] = Math.max(0, Number(price) || 0);
 
     const prevPrac = getCoursePracticePriceAdmin(oldTrimmed);
     const nextPracticePrices = Object.assign({}, cfg.coursePracticePrices || {});
-    if (courseSlug(oldTrimmed) !== courseSlug(newTrimmed) && nextPracticePrices[oldTrimmed] !== undefined) {
+    if (oldSlug !== newSlug && nextPracticePrices[oldTrimmed] !== undefined) {
       delete nextPracticePrices[oldTrimmed];
     }
     nextPracticePrices[newTrimmed] =
       Number(practicePrice) > 0 ? Math.round(Number(practicePrice)) : prevPrac;
 
+    const prevIntro = getCourseIntroVideoAdmin(oldTrimmed);
+    const nextIntroVideos = {};
+    Object.entries(cfg.courseIntroVideos || {}).forEach(([k, v]) => {
+      const kSlug = courseSlug(k);
+      if (kSlug !== oldSlug && kSlug !== newSlug && typeof v === 'string' && v.trim()) {
+        nextIntroVideos[k] = v.trim().slice(0, 1000);
+      }
+    });
+    const resolvedIntro =
+      introVideoUrl !== undefined ? String(introVideoUrl || '').trim().slice(0, 1000) : prevIntro;
+    if (resolvedIntro) {
+      nextIntroVideos[newTrimmed] = resolvedIntro;
+    }
+
     let updatedConfig = Object.assign({}, cfg, {
       courses: nextCourses,
       coursePrices: nextPrices,
-      coursePracticePrices: nextPracticePrices
+      coursePracticePrices: nextPracticePrices,
+      courseIntroVideos: nextIntroVideos
     });
     if (window.LinguaAuth && typeof window.LinguaAuth.saveSiteConfig === 'function') {
       updatedConfig = await window.LinguaAuth.saveSiteConfig({
         courses: nextCourses,
         coursePrices: nextPrices,
-        coursePracticePrices: nextPracticePrices
+        coursePracticePrices: nextPracticePrices,
+        courseIntroVideos: nextIntroVideos
       });
     }
 
-    const oldSlug = courseSlug(oldTrimmed);
-    const newSlug = courseSlug(newTrimmed);
     let updatedLessons;
     if (Array.isArray(lessons) && oldSlug !== newSlug) {
       updatedLessons = lessons.map((l) => {
@@ -708,22 +744,31 @@
     const cfg = state.siteConfig || (window.LinguaAuth && window.LinguaAuth.getSiteConfig ? window.LinguaAuth.getSiteConfig() : {});
     const currentCourses = Array.isArray(cfg.courses) ? [...cfg.courses] : ['HSK 2'];
     const trimmed = String(courseName || '').trim();
-    const nextCourses = currentCourses.filter((c) => courseSlug(c) !== courseSlug(trimmed));
+    const delSlug = courseSlug(trimmed);
+    const nextCourses = currentCourses.filter((c) => courseSlug(c) !== delSlug);
     const nextPrices = Object.assign({}, cfg.coursePrices || {});
     delete nextPrices[trimmed];
     const nextPracticePrices = Object.assign({}, cfg.coursePracticePrices || {});
     delete nextPracticePrices[trimmed];
+    const nextIntroVideos = {};
+    Object.entries(cfg.courseIntroVideos || {}).forEach(([k, v]) => {
+      if (courseSlug(k) !== delSlug && typeof v === 'string' && v.trim()) {
+        nextIntroVideos[k] = v.trim().slice(0, 1000);
+      }
+    });
 
     let updatedConfig = Object.assign({}, cfg, {
       courses: nextCourses,
       coursePrices: nextPrices,
-      coursePracticePrices: nextPracticePrices
+      coursePracticePrices: nextPracticePrices,
+      courseIntroVideos: nextIntroVideos
     });
     if (window.LinguaAuth && typeof window.LinguaAuth.saveSiteConfig === 'function') {
       updatedConfig = await window.LinguaAuth.saveSiteConfig({
         courses: nextCourses,
         coursePrices: nextPrices,
-        coursePracticePrices: nextPracticePrices
+        coursePracticePrices: nextPracticePrices,
+        courseIntroVideos: nextIntroVideos
       });
     }
     return { config: updatedConfig };
@@ -2381,6 +2426,7 @@
       (state.reelsData?.Videos || []).forEach((r) => add(r.video_path));
       (state.lessonsData?.Lessons || []).forEach((l) => add(l.videoUrl));
       (state.lessonsData?.Bonus || []).forEach((b) => add(b.url || b.videoUrl));
+      Object.values(state.siteConfig?.courseIntroVideos || {}).forEach((u) => add(u));
     } else if (kind === 'audio') {
       (state.storiesData?.Story || []).forEach((s) => add(s.audio));
       (state.storiesData?.Vocabulary || []).forEach((v) => add(v.audio));
@@ -5118,6 +5164,7 @@
         practicePrice,
         coursePrices,
         coursePracticePrices,
+        courseIntroVideos: state.siteConfig?.courseIntroVideos || {},
         contactEmail: val('cfgContactEmail'),
         contactPhone: val('cfgContactPhone'),
         contactViber: val('cfgContactViber'),
@@ -8387,13 +8434,21 @@
                           cName,
                           fallbackPracPrice
                         );
+                        const introVidUrl = getCourseIntroVideoAdmin(cName);
                         const delDisabledAttr =
                           countInCourse > 0
                             ? `disabled title="Cannot delete '${escapeHTML(cName)}' while ${countInCourse} lesson(s) belong to it. Move or delete those lessons first."`
                             : '';
                         return `
                           <tr>
-                            <td><strong>${escapeHTML(cName)}</strong></td>
+                            <td>
+                              <strong>${escapeHTML(cName)}</strong>
+                              ${
+                                introVidUrl
+                                  ? `<div style="font-size:0.74rem; color:#0f766e; margin-top:2px; font-weight:600;">🎬 Intro video attached</div>`
+                                  : ''
+                              }
+                            </td>
                             <td class="num">${countInCourse}</td>
                             <td class="num">
                               <div style="display:inline-flex; align-items:center; justify-content:flex-end; gap:6px;">
@@ -8626,7 +8681,8 @@
             lessonPrice: nextLessonPrice,
             practicePrice: nextPracticePrice,
             coursePrices: nextPrices,
-            coursePracticePrices: nextPracticePrices
+            coursePracticePrices: nextPracticePrices,
+            courseIntroVideos: state.siteConfig?.courseIntroVideos || {}
           });
           state.siteConfig = saved;
           await syncPaidLessonsWithDefaultPrices(
@@ -8671,7 +8727,8 @@
           getDefaultPracticePriceAdmin()
         );
         const courseExCount = getCourseExerciseCountAdmin(cname);
-        openEditCourseModal(cname, curPrice, countInCourse, curPracPrice, courseExCount);
+        const curIntroVideo = getCourseIntroVideoAdmin(cname);
+        openEditCourseModal(cname, curPrice, countInCourse, curPracPrice, courseExCount, curIntroVideo);
       };
     });
 
@@ -8876,7 +8933,7 @@
       <div class="admin-panel-head" style="margin-bottom:12px;">
         <div>
           <h2>Create New Course</h2>
-          <p>Add a new course name and set its full Course Pass price in Kyat. Practice Pass price unlocks once exercises are added to a lesson in this course.</p>
+          <p>Add a new course name, set its full Course Pass price in Kyat, and optionally attach a Course Intro Video shown on the Lessons page.</p>
         </div>
         <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="ccCloseBtn">✕</button>
       </div>
@@ -8890,6 +8947,16 @@
             <label for="ccPrice">Course Pass Price (Kyat) *</label>
             <input type="text" inputmode="numeric" class="admin-input" id="ccPrice" value="120,000" placeholder="e.g. 120,000" required />
           </div>
+        </div>
+        <div style="margin-top:12px;">
+          ${renderMediaPickerField({
+            id: 'ccIntroVideo',
+            label: 'Course Intro Video (Optional — Upload File or Paste Link)',
+            value: '',
+            accept: 'video/*',
+            kind: 'video',
+            videoModeToggle: true
+          })}
         </div>
         <div class="admin-backend-status is-info" style="margin-top:10px;">
           Practice Pass pricing is hidden until at least one lesson under this course has exercises (defaults to ${getDefaultPracticePriceAdmin().toLocaleString()} Kyat once enabled).
@@ -8913,11 +8980,12 @@
       const submitBtn = document.getElementById('ccSubmitBtn');
       const name = (document.getElementById('ccName').value || '').trim();
       const price = parsePriceInput(document.getElementById('ccPrice').value);
+      const introVideoUrl = getMediaInputValue(document.getElementById('ccIntroVideo'));
       submitBtn.disabled = true;
       submitBtn.textContent = 'Creating…';
       errBox.hidden = true;
       try {
-        const out = await doCreateCourse(name, price, state.lessonsData.Lessons || []);
+        const out = await doCreateCourse(name, price, state.lessonsData.Lessons || [], undefined, introVideoUrl);
         state.siteConfig = out.config;
         closeModal();
         toast(`Created course "${normalizeCourseName(name)}" (${price.toLocaleString()} Kyat).`);
@@ -8931,17 +8999,18 @@
     };
   }
 
-  function openEditCourseModal(courseName, curPrice, lessonCount, curPracticePrice, courseExCount) {
+  function openEditCourseModal(courseName, curPrice, lessonCount, curPracticePrice, courseExCount, curIntroVideo = '') {
     const hasEx = Number(courseExCount) > 0;
     const pracVal = Number(curPracticePrice) > 0 ? Number(curPracticePrice) : getDefaultPracticePriceAdmin();
+    const introVal = String(curIntroVideo || getCourseIntroVideoAdmin(courseName) || '').trim();
     openModal(`
       <div class="admin-panel-head" style="margin-bottom:12px;">
         <div>
           <h2>Edit Course: ${escapeHTML(courseName)}</h2>
           <p>${
             lessonCount > 0
-              ? `Renaming this course automatically updates ${lessonCount} linked lesson(s), catalog items, and active learner course passes.`
-              : 'Update the course name and pricing in Kyat.'
+              ? `Update pricing, Course Intro Video, or rename this course (automatically updates ${lessonCount} linked lesson(s), catalog items, and active learner course passes).`
+              : 'Update the course name, pricing in Kyat, and optional Course Intro Video shown on the Lessons page.'
           }</p>
         </div>
         <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="ecCloseBtn">✕</button>
@@ -8970,6 +9039,16 @@
             ? `<div style="font-size:0.8rem; color:#64748b; margin-top:6px;">Practice Pass price is only editable when at least one lesson in this course has exercises.</div>`
             : ''
         }
+        <div style="margin-top:14px;">
+          ${renderMediaPickerField({
+            id: 'ecIntroVideo',
+            label: 'Course Intro Video (Upload File or Paste YouTube / Google Drive / MP4 Link)',
+            value: introVal,
+            accept: 'video/*',
+            kind: 'video',
+            videoModeToggle: true
+          })}
+        </div>
         <div id="ecErrorBox" class="admin-backend-status is-error" hidden style="margin-top:10px;"></div>
         <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:18px;">
           <button type="button" class="admin-btn admin-btn-secondary" id="ecCancelBtn">Cancel</button>
@@ -9002,6 +9081,7 @@
         hasEx && pracPriceInputEl
           ? parsePriceInput(pracPriceInputEl.value, 0) || getDefaultPracticePriceAdmin()
           : undefined;
+      const introVideoUrl = getMediaInputValue(document.getElementById('ecIntroVideo'));
       submitBtn.disabled = true;
       submitBtn.textContent = 'Saving…';
       errBox.hidden = true;
@@ -9013,7 +9093,8 @@
           newName,
           price,
           state.lessonsData.Lessons || [],
-          practicePrice
+          practicePrice,
+          introVideoUrl
         );
         state.siteConfig = out.config;
         if (out.lessonsSheets && Array.isArray(out.lessonsSheets.Lessons)) {

@@ -1041,6 +1041,7 @@ const DEFAULT_SITE_CONFIG = {
   coursePracticePrices: {
     'HSK 2': 200000
   },
+  courseIntroVideos: {},
   lessonPrice: 75000,
   practicePrice: 55000,
   contactEmail: 'jiedeedu@gmail.com',
@@ -1494,6 +1495,36 @@ function normalizeCoursePracticePricesServer(rawPrices, coursesList, defaultPrac
   return out;
 }
 
+function normalizeCourseIntroVideosServer(rawMap, coursesList) {
+  const out = {};
+  const slugToKey = {};
+  if (rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap)) {
+    for (const [k, v] of Object.entries(rawMap)) {
+      const name = normalizeCourseNameServer(k);
+      const url = typeof v === 'string' ? v.trim().slice(0, 1000) : '';
+      if (!name || !url) continue;
+      const slug = courseSlugServer(name);
+      if (slug && slugToKey[slug] && slugToKey[slug] !== name) {
+        delete out[slugToKey[slug]];
+      }
+      if (slug) slugToKey[slug] = name;
+      out[name] = url;
+    }
+  }
+  if (Array.isArray(coursesList)) {
+    for (const cName of coursesList) {
+      if (!cName) continue;
+      const slug = courseSlugServer(cName);
+      const existingKey = Object.keys(out).find((k) => courseSlugServer(k) === slug);
+      if (existingKey && existingKey !== cName) {
+        out[cName] = out[existingKey];
+        delete out[existingKey];
+      }
+    }
+  }
+  return out;
+}
+
 function sanitizeLogoUrlServer(val) {
   if (typeof val !== 'string') return '';
   let clean = val.trim();
@@ -1583,6 +1614,7 @@ function sanitizeSiteConfigInput(raw) {
     courses,
     coursePrices: normalizeCoursePricesServer(input.coursePrices, courses),
     coursePracticePrices: normalizeCoursePracticePricesServer(input.coursePracticePrices, courses, 200000),
+    courseIntroVideos: normalizeCourseIntroVideosServer(input.courseIntroVideos, courses),
     lessonPrice: lessonDefault,
     practicePrice: practiceDefault,
     contactEmail: str('contactEmail', 160),
@@ -2904,14 +2936,20 @@ app.post('/api/admin/courses', requireAdminToken, jsonParser, (req, res) => {
     const nextCourses = [...(currentCfg.courses || []), normName];
     const nextPrices = { ...(currentCfg.coursePrices || {}), [normName]: price };
     const nextPracticePrices = { ...(currentCfg.coursePracticePrices || {}), [normName]: practicePrice };
+    const nextIntroVideos = { ...(currentCfg.courseIntroVideos || {}) };
+    const cleanIntroVideo = typeof req.body?.introVideoUrl === 'string' ? req.body.introVideoUrl.trim().slice(0, 1000) : '';
+    if (cleanIntroVideo) {
+      nextIntroVideos[normName] = cleanIntroVideo;
+    }
     const cleanCfg = sanitizeSiteConfigInput({
       ...currentCfg,
       courses: nextCourses,
       coursePrices: nextPrices,
-      coursePracticePrices: nextPracticePrices
+      coursePracticePrices: nextPracticePrices,
+      courseIntroVideos: nextIntroVideos
     });
     fs.writeFileSync(SITE_CONFIG_PATH, JSON.stringify(cleanCfg, null, 2), 'utf8');
-    res.status(201).json({ success: true, course: { name: normName, price, practicePrice, lessonCount: 0 }, config: cleanCfg });
+    res.status(201).json({ success: true, course: { name: normName, price, practicePrice, introVideoUrl: cleanIntroVideo, lessonCount: 0 }, config: cleanCfg });
   } catch (err) {
     console.error('POST /api/admin/courses error:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -3014,11 +3052,32 @@ app.put('/api/admin/courses/:courseName', requireAdminToken, jsonParser, (req, r
     });
     nextPracticePrices[newNorm] = nextPracticePrice;
 
+    let prevIntroVideo = '';
+    const nextIntroVideos = {};
+    Object.entries(currentCfg.courseIntroVideos || {}).forEach(([k, v]) => {
+      const kSlug = courseSlugServer(k);
+      const cleanVal = typeof v === 'string' ? v.trim().slice(0, 1000) : '';
+      if (kSlug === oldSlug) {
+        if (cleanVal) prevIntroVideo = cleanVal;
+        return;
+      }
+      if (kSlug === newSlug) return;
+      if (cleanVal) nextIntroVideos[k] = cleanVal;
+    });
+    const resolvedIntroVideo =
+      req.body && Object.prototype.hasOwnProperty.call(req.body, 'introVideoUrl')
+        ? String(req.body.introVideoUrl || '').trim().slice(0, 1000)
+        : prevIntroVideo;
+    if (resolvedIntroVideo) {
+      nextIntroVideos[newNorm] = resolvedIntroVideo;
+    }
+
     const cleanCfg = sanitizeSiteConfigInput({
       ...currentCfg,
       courses: updatedCourses,
       coursePrices: nextPrices,
-      coursePracticePrices: nextPracticePrices
+      coursePracticePrices: nextPracticePrices,
+      courseIntroVideos: nextIntroVideos
     });
     fs.writeFileSync(SITE_CONFIG_PATH, JSON.stringify(cleanCfg, null, 2), 'utf8');
 
@@ -3149,12 +3208,19 @@ app.delete('/api/admin/courses/:courseName', requireAdminToken, (req, res) => {
         nextPracticePrices[k] = v;
       }
     });
+    const nextIntroVideos = {};
+    Object.entries(currentCfg.courseIntroVideos || {}).forEach(([k, v]) => {
+      if (courseSlugServer(k) !== targetSlug && typeof v === 'string' && v.trim()) {
+        nextIntroVideos[k] = v.trim().slice(0, 1000);
+      }
+    });
 
     const cleanCfg = sanitizeSiteConfigInput({
       ...currentCfg,
       courses: nextCourses,
       coursePrices: nextPrices,
-      coursePracticePrices: nextPracticePrices
+      coursePracticePrices: nextPracticePrices,
+      courseIntroVideos: nextIntroVideos
     });
     fs.writeFileSync(SITE_CONFIG_PATH, JSON.stringify(cleanCfg, null, 2), 'utf8');
     res.json({ success: true, config: cleanCfg });
