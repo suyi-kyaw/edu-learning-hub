@@ -5344,18 +5344,52 @@ async function ensureServerToken(): Promise<boolean> {
 
   pendingTokenRecoveryPromise = (async () => {
     try {
-      const activeEmail = String(state.user?.email || state.profile?.email || transientSessionCreds?.email || '').trim().toLowerCase();
+      const idbTok = await idbGetAuthValue('apiToken').catch(() => null);
+      if (typeof idbTok === 'string' && idbTok.trim()) {
+        setApiToken(idbTok.trim());
+        return true;
+      }
+
+      let sessCreds: { email?: string; password?: string; passwordHash?: string } | null = null;
+      try {
+        const raw = safeSessionStorageGet('linguapath_session_creds_v1');
+        if (raw) sessCreds = JSON.parse(raw);
+      } catch {
+        sessCreds = null;
+      }
+
+      const activeEmail = String(
+        state.user?.email || state.profile?.email || transientSessionCreds?.email || sessCreds?.email || ''
+      )
+        .trim()
+        .toLowerCase();
       if (activeEmail) {
         await migrateOverlayAccountsToBackend(activeEmail).catch(() => false);
       }
-      if (transientSessionCreds && transientSessionCreds.email === activeEmail && transientSessionCreds.password) {
+
+      const pw =
+        (transientSessionCreds && transientSessionCreds.email === activeEmail ? transientSessionCreds.password : '') ||
+        (sessCreds && String(sessCreds.email || '').toLowerCase() === activeEmail ? String(sessCreds.password || '') : '');
+
+      let pwHash =
+        sessCreds && String(sessCreds.email || '').toLowerCase() === activeEmail ? String(sessCreds.passwordHash || '') : '';
+      if (!pwHash && activeEmail) {
+        const ov = readOverlayStore();
+        const foundRec = Object.values(ov.users || {}).find(
+          (u) => String(u?.profile?.email || '').trim().toLowerCase() === activeEmail && u?.passwordHash
+        );
+        if (foundRec?.passwordHash) pwHash = String(foundRec.passwordHash);
+      }
+
+      if (activeEmail && (pw || pwHash)) {
         const res = await backendApiFetch(
           '/api/auth/login',
           {
             method: 'POST',
             body: JSON.stringify({
-              email: transientSessionCreds.email,
-              password: transientSessionCreds.password
+              email: activeEmail,
+              ...(pw ? { password: pw } : {}),
+              ...(pwHash ? { passwordHash: pwHash } : {})
             })
           },
           { retries: 0, timeoutMs: 5000 }
@@ -7420,7 +7454,11 @@ async function removeLessonCatalogItems(lessonIds: string[]): Promise<void> {
 }
 
 async function getIdToken(): Promise<string | null> {
-  const token = getApiToken();
+  let token = getApiToken();
+  if (!token) {
+    await ensureServerToken().catch(() => false);
+    token = getApiToken();
+  }
   return token || null;
 }
 

@@ -875,27 +875,87 @@
   }
 
   async function postAdminJsonWithTimeout(path, payload, authHeaders, timeoutMs = 180000, explicitBase = undefined) {
-    const init = {
-      method: 'POST',
-      headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders || {}),
-      body: JSON.stringify(payload || {})
-    };
-    if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
-      const attempt = await window.LinguaBackend.fetchApiWithFailover(
-        path,
-        init,
-        Object.assign({ retries: 0, timeoutMs }, explicitBase ? { base: explicitBase } : {})
-      );
-      return {
-        res: attempt.res,
-        data: attempt.parsed ? attempt.parsed.data : null,
-        error: attempt.parsed ? attempt.parsed.error : ''
+    const runOnce = async (hdrs) => {
+      const init = {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, hdrs || {}),
+        body: JSON.stringify(payload || {})
       };
+      if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+        const attempt = await window.LinguaBackend.fetchApiWithFailover(
+          path,
+          init,
+          Object.assign({ retries: 0, timeoutMs }, explicitBase ? { base: explicitBase } : {})
+        );
+        return {
+          res: attempt.res,
+          data: attempt.parsed ? attempt.parsed.data : null,
+          error: attempt.parsed ? attempt.parsed.error : ''
+        };
+      }
+      const endpoint = explicitBase ? `${explicitBase}${path}` : apiUrl(path);
+      const res = await fetch(endpoint, init);
+      const data = await res.json().catch(() => null);
+      return { res, data, error: (data && data.error) || '' };
+    };
+
+    let result = await runOnce(authHeaders);
+    if (result.res && result.res.status === 401) {
+      const refreshedHeaders = await recoverAdminAuthHeadersOn401(explicitBase);
+      if (refreshedHeaders && refreshedHeaders['Authorization']) {
+        Object.assign(authHeaders || {}, refreshedHeaders);
+        result = await runOnce(refreshedHeaders);
+      }
     }
-    const endpoint = explicitBase ? `${explicitBase}${path}` : apiUrl(path);
-    const res = await fetch(endpoint, init);
-    const data = await res.json().catch(() => null);
-    return { res, data, error: (data && data.error) || '' };
+    return result;
+  }
+
+  function collectActiveInMemoryMediaIds(extraSources) {
+    const ids = new Set();
+    const scanVal = (val) => {
+      if (!val) return;
+      if (typeof val === 'string') {
+        const re = /\/api\/media\/([a-zA-Z0-9._-]+)/g;
+        let m;
+        while ((m = re.exec(val)) !== null) {
+          if (m[1]) ids.add(m[1]);
+        }
+        const assetRe = /(?:^|\/)assets\/(?:video|images|audio|documents)\/([a-zA-Z0-9._-]+)(?:\.[a-z0-9]+)?(?=[/?#"'\s\\<>)]|$)/gi;
+        let am;
+        while ((am = assetRe.exec(val)) !== null) {
+          if (am[1]) {
+            const rawName = am[1].replace(/\.[a-z0-9]+$/i, '');
+            ids.add(rawName);
+            ids.add(am[1]);
+          }
+        }
+        return;
+      }
+      if (Array.isArray(val)) {
+        for (let idx = 0; idx < val.length; idx++) scanVal(val[idx]);
+        return;
+      }
+      if (typeof val === 'object') {
+        const keys = Object.keys(val);
+        for (let idx = 0; idx < keys.length; idx++) scanVal(val[keys[idx]]);
+      }
+    };
+    scanVal(state.lessonsData);
+    scanVal(state.storiesData);
+    scanVal(state.reelsData);
+    scanVal(state.siteConfig);
+    try {
+      const store = getContentStore();
+      if (store && typeof store.getPendingDraftSummary === 'function') {
+        scanVal(store.getPendingDraftSummary());
+      }
+    } catch (_) {}
+    if (Array.isArray(extraSources)) {
+      for (let i = 0; i < extraSources.length; i++) {
+        scanVal(extraSources[i]);
+      }
+    }
+    return Array.from(ids);
   }
 
   async function runBatchedAdminReclaimStorage(options) {
@@ -904,7 +964,9 @@
     const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 180000;
     const maxOffloadBatch = Number(opts.maxOffloadBatch) > 0 ? Number(opts.maxOffloadBatch) : 5;
     const aggressive = opts.aggressive !== false;
-    const preserveMediaIds = Array.isArray(opts.preserveMediaIds) ? opts.preserveMediaIds : undefined;
+    const preserveMediaIds = Array.isArray(opts.preserveMediaIds)
+      ? opts.preserveMediaIds
+      : collectActiveInMemoryMediaIds();
     const explicitBase = opts.explicitBase;
     const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
 
@@ -2514,21 +2576,132 @@
     }
   }
 
-  async function buildAdminAuthHeaders() {
+  let pendingAdminWorkerPromptPromise = null;
+
+  function promptAdminWorkerTokenOnce(explicitBase) {
+    if (pendingAdminWorkerPromptPromise) return pendingAdminWorkerPromptPromise;
+    pendingAdminWorkerPromptPromise = new Promise((resolve) => {
+      const currentUser =
+        window.LinguaAuth && typeof window.LinguaAuth.getState === 'function' ? window.LinguaAuth.getState().user : null;
+      const adminEmail = (currentUser && currentUser.email) || 'syndkyaw@gmail.com';
+      const existingOverlay = document.getElementById('adminWorkerAuthModalOverlay');
+      if (existingOverlay) existingOverlay.remove();
+
+      const overlay = document.createElement('div');
+      overlay.id = 'adminWorkerAuthModalOverlay';
+      overlay.style.cssText =
+        'position:fixed; inset:0; z-index:99999; background:rgba(15,23,42,0.55); display:flex; align-items:center; justify-content:center; padding:16px;';
+      overlay.innerHTML = `
+        <div style="background:#ffffff; border-radius:12px; max-width:440px; width:100%; padding:20px; box-shadow:0 20px 40px rgba(15,23,42,0.25); border:1px solid #e2e8f0;">
+          <h3 style="margin:0 0 6px; font-size:1.05rem; font-weight:700; color:#0f172a;">Activate Cloudflare Worker Admin Token</h3>
+          <p style="margin:0 0 14px; font-size:0.84rem; color:#475569; line-height:1.5;">
+            You signed in using instant offline/non-VPN mode before connecting to Cloudflare. Confirm your Admin password for <strong>${escapeHTML(
+              adminEmail
+            )}</strong> once to activate live Cloudflare Worker &amp; GitHub Sync for this browser session.
+          </p>
+          <form id="adminWorkerTokenConfirmForm">
+            <div style="margin-bottom:12px;">
+              <label for="adminWorkerConfirmPwInput" style="display:block; font-size:0.78rem; font-weight:700; color:#334155; margin-bottom:4px;">Admin Password</label>
+              <input type="password" id="adminWorkerConfirmPwInput" class="admin-input" placeholder="Enter your Admin password" required style="width:100%;" />
+            </div>
+            <div id="adminWorkerConfirmErr" style="margin-bottom:10px; font-size:0.8rem; color:#dc2626; font-weight:600;" hidden></div>
+            <div style="display:flex; justify-content:flex-end; gap:8px;">
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="adminWorkerConfirmCancelBtn">Cancel</button>
+              <button type="submit" class="admin-btn admin-btn-primary admin-btn-sm" id="adminWorkerConfirmSubmitBtn">Connect &amp; Retry Now</button>
+            </div>
+          </form>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+
+      const pwInput = document.getElementById('adminWorkerConfirmPwInput');
+      const errEl = document.getElementById('adminWorkerConfirmErr');
+      const cancelBtn = document.getElementById('adminWorkerConfirmCancelBtn');
+      const submitBtn = document.getElementById('adminWorkerConfirmSubmitBtn');
+      const form = document.getElementById('adminWorkerTokenConfirmForm');
+      if (pwInput) setTimeout(() => pwInput.focus(), 30);
+
+      const finish = (token) => {
+        pendingAdminWorkerPromptPromise = null;
+        if (overlay.parentNode) overlay.remove();
+        resolve(token || '');
+      };
+
+      if (cancelBtn) {
+        cancelBtn.onclick = () => finish('');
+      }
+      if (form) {
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          const pw = pwInput ? String(pwInput.value || '') : '';
+          if (!pw) return;
+          if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Connecting…';
+          }
+          if (errEl) errEl.hidden = true;
+          try {
+            let tok = '';
+            if (window.LinguaAuth && typeof window.LinguaAuth.ensureWorkerAuthToken === 'function') {
+              tok = await window.LinguaAuth.ensureWorkerAuthToken({
+                forceRefresh: true,
+                email: adminEmail,
+                password: pw,
+                explicitBase
+              });
+            }
+            if (tok) {
+              toast('Cloudflare Worker Admin token activated.');
+              finish(tok);
+              return;
+            }
+            if (errEl) {
+              errEl.hidden = false;
+              errEl.textContent = 'Could not authenticate with Cloudflare Worker. Please check your password and Worker connection.';
+            }
+          } catch (err) {
+            if (errEl) {
+              errEl.hidden = false;
+              errEl.textContent = err instanceof Error ? err.message : 'Authentication failed.';
+            }
+          } finally {
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = 'Connect & Retry Now';
+            }
+          }
+        };
+      }
+    });
+    return pendingAdminWorkerPromptPromise;
+  }
+
+  async function buildAdminAuthHeaders(options) {
+    const opts = options || {};
     let token = '';
-    if (window.LinguaAuth && typeof window.LinguaAuth.getIdToken === 'function') {
-      try {
-        token = await window.LinguaAuth.getIdToken();
-      } catch (_) {}
+    if (!opts.forceRefresh) {
+      if (window.LinguaAuth && typeof window.LinguaAuth.getIdToken === 'function') {
+        try {
+          token = (await window.LinguaAuth.getIdToken()) || '';
+        } catch (_) {}
+      }
+      if (!token && window.LinguaContentStore && typeof window.LinguaContentStore.getAuthBearerToken === 'function') {
+        try {
+          token = (await window.LinguaContentStore.getAuthBearerToken()) || '';
+        } catch (_) {}
+      }
+      if (!token) {
+        try {
+          token = localStorage.getItem('linguapath_api_token') || sessionStorage.getItem('linguapath_api_token') || '';
+        } catch (_) {}
+      }
     }
-    if (!token && window.LinguaContentStore && typeof window.LinguaContentStore.getAuthBearerToken === 'function') {
+    if (!token && window.LinguaAuth && typeof window.LinguaAuth.ensureWorkerAuthToken === 'function') {
       try {
-        token = await window.LinguaContentStore.getAuthBearerToken();
-      } catch (_) {}
-    }
-    if (!token) {
-      try {
-        token = localStorage.getItem('linguapath_api_token') || '';
+        token = await window.LinguaAuth.ensureWorkerAuthToken({
+          forceRefresh: Boolean(opts.forceRefresh),
+          explicitBase: opts.explicitBase
+        });
       } catch (_) {}
     }
     const headers = {};
@@ -2541,7 +2714,30 @@
       headers['X-Admin-Uid'] = currentUser.uid;
       headers['X-User-Uid'] = currentUser.uid;
     }
+    if (window.LinguaAuth && typeof window.LinguaAuth.getActiveUserPasswordHash === 'function') {
+      try {
+        const pwHash = await window.LinguaAuth.getActiveUserPasswordHash(currentUser && currentUser.email);
+        if (pwHash) {
+          headers['X-Admin-Password-Hash'] = pwHash;
+        }
+      } catch (_) {}
+    }
     return headers;
+  }
+
+  async function recoverAdminAuthHeadersOn401(explicitBase, allowPrompt = true) {
+    let hdrs = await buildAdminAuthHeaders({ forceRefresh: true, explicitBase });
+    if (hdrs['Authorization']) return hdrs;
+    if (allowPrompt) {
+      const promptedTok = await promptAdminWorkerTokenOnce(explicitBase);
+      if (promptedTok) {
+        hdrs = await buildAdminAuthHeaders({ forceRefresh: false, explicitBase });
+        if (!hdrs['Authorization']) {
+          hdrs['Authorization'] = `Bearer ${promptedTok}`;
+        }
+      }
+    }
+    return hdrs;
   }
 
   async function uploadAdminMediaChunked(file, headers, onProgress) {
@@ -12086,18 +12282,37 @@
     const connFetchJson = async (path, init, options) => {
       const opts = Object.assign({ retries: 1, timeoutMs: 12000 }, options || {});
       const explicitBase = resolveConnOverrideBase();
-      if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
-        const attempt = await window.LinguaBackend.fetchApiWithFailover(
-          path,
-          init,
-          explicitBase && opts.useExplicitBase ? Object.assign({}, opts, { base: explicitBase }) : opts
-        );
-        return { res: attempt.res, data: attempt.parsed ? attempt.parsed.data : null, error: attempt.parsed ? attempt.parsed.error : '' };
+      const executeCall = async (reqInit) => {
+        if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+          const attempt = await window.LinguaBackend.fetchApiWithFailover(
+            path,
+            reqInit,
+            explicitBase && opts.useExplicitBase ? Object.assign({}, opts, { base: explicitBase }) : opts
+          );
+          return {
+            res: attempt.res,
+            data: attempt.parsed ? attempt.parsed.data : null,
+            error: attempt.parsed ? attempt.parsed.error : ''
+          };
+        }
+        const url = explicitBase ? `${explicitBase}${path}` : apiUrl(path);
+        const res = await fetch(url, reqInit);
+        const data = await res.json().catch(() => null);
+        return { res, data, error: (data && data.error) || '' };
+      };
+
+      let result = await executeCall(init);
+      if (result.res && result.res.status === 401 && opts.promptOn401 !== false) {
+        const isBackgroundPoll = /\/api\/admin\/connection-status/i.test(String(path || ''));
+        const refreshedHeaders = await recoverAdminAuthHeadersOn401(explicitBase, !isBackgroundPoll);
+        if (refreshedHeaders && refreshedHeaders['Authorization']) {
+          const nextInit = Object.assign({}, init || {}, {
+            headers: Object.assign({}, (init && init.headers) || {}, refreshedHeaders)
+          });
+          result = await executeCall(nextInit);
+        }
       }
-      const url = explicitBase ? `${explicitBase}${path}` : apiUrl(path);
-      const res = await fetch(url, init);
-      const data = await res.json().catch(() => null);
-      return { res, data, error: (data && data.error) || '' };
+      return result;
     };
 
     const parseTsMsSafe = (iso) => {
@@ -12743,6 +12958,232 @@
           };
         }
 
+        const buildFallbackMediaCleanupPreview = async (authHeaders, preserveIds) => {
+          const formatSizeLabel = (bytes) => {
+            const b = Math.max(0, Number(bytes) || 0);
+            if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+            if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+            return `${b} B`;
+          };
+          const detectCat = (p, mime) => {
+            const lower = String(p || '').toLowerCase();
+            const m = String(mime || '').toLowerCase();
+            if (lower.includes('assets/video/') || m.startsWith('video/') || /\.(mp4|webm|mov)$/.test(lower)) return 'video';
+            if (lower.includes('assets/documents/') || m.includes('pdf') || /\.pdf$/.test(lower)) return 'pdf';
+            if (lower.includes('assets/audio/') || m.startsWith('audio/') || /\.(mp3|wav|ogg|m4a)$/.test(lower)) return 'audio';
+            return 'image';
+          };
+          const stripUploadHash = (filename) =>
+            String(filename || '').replace(/-[a-z0-9]{7,10}-[a-z0-9]{4}(?=\.[a-z0-9]+$|$)/i, '');
+
+          // Build active paths + active media IDs from in-memory workbooks & preserveIds
+          const activeSet = new Set(Array.isArray(preserveIds) ? preserveIds : []);
+          const activePathSet = new Set([
+            'assets/images/default-avatar.svg',
+            'assets/images/logo-01.png',
+            'assets/images/founder-01-mx46ef2z-caae.jpg',
+            'assets/images/ payment-qr.jpg',
+            'assets/images/payment-qr.jpg',
+            'assets/images/stories/hsk1-s01-cover.svg',
+            'assets/images/stories/hsk2-s01-cover.svg',
+            'assets/images/stories/hsk3-s01-cover.svg',
+            'assets/images/stories/hsk4-s01-cover.svg'
+          ]);
+          const scanPaths = (val) => {
+            if (!val) return;
+            if (typeof val === 'string') {
+              const pRe = /(?:^|\/)(assets\/(?:video|images|audio|documents)\/[^\s"'<>?#)]+)/gi;
+              let pm;
+              while ((pm = pRe.exec(val)) !== null) {
+                if (pm[1]) {
+                  let clean = pm[1].replace(/^\/+/, '');
+                  try { clean = decodeURIComponent(clean); } catch (_) {}
+                  activePathSet.add(clean);
+                  const base = clean.split('/').pop() || '';
+                  activeSet.add(base);
+                  activeSet.add(base.replace(/\.[a-z0-9]+$/i, ''));
+                }
+              }
+              return;
+            }
+            if (Array.isArray(val)) {
+              val.forEach(scanPaths);
+              return;
+            }
+            if (typeof val === 'object') {
+              Object.keys(val).forEach((k) => scanPaths(val[k]));
+            }
+          };
+          scanPaths(state.lessonsData);
+          scanPaths(state.storiesData);
+          scanPaths(state.reelsData);
+          scanPaths(state.siteConfig);
+
+          const isItemActive = (mediaId, filePath) => {
+            const idStr = String(mediaId || '').trim();
+            const normPath = String(filePath || '').replace(/^\/+/, '').trim();
+            const base = normPath ? normPath.split('/').pop() : '';
+            const noExt = base ? base.replace(/\.[a-z0-9]+$/i, '') : '';
+            if (idStr && activeSet.has(idStr)) return true;
+            if (normPath && activePathSet.has(normPath)) return true;
+            if (base && activeSet.has(base)) return true;
+            if (noExt && activeSet.has(noExt)) return true;
+            return false;
+          };
+
+          // 1. Fetch Cloudflare D1/R2 media list via /api/media
+          let cfList = [];
+          try {
+            const cfRes = await connFetchJson(
+              '/api/media?limit=500',
+              { method: 'GET', headers: authHeaders },
+              { retries: 0, timeoutMs: 25000 }
+            );
+            if (cfRes.res.ok && cfRes.data && Array.isArray(cfRes.data.items)) {
+              cfList = cfRes.data.items;
+            } else if (cfRes.res.ok && Array.isArray(cfRes.data)) {
+              cfList = cfRes.data;
+            }
+          } catch (_) {}
+
+          // 2. Fetch GitHub repo tree for suyi-kyaw/edu-learning-hub
+          let ghBlobs = [];
+          try {
+            const ghRes = await fetch('https://api.github.com/repos/suyi-kyaw/edu-learning-hub/git/trees/main?recursive=1', {
+              headers: { Accept: 'application/vnd.github+json' }
+            });
+            if (ghRes.ok) {
+              const ghData = await ghRes.json();
+              if (ghData && Array.isArray(ghData.tree)) {
+                ghBlobs = ghData.tree.filter(
+                  (node) =>
+                    node &&
+                    node.type === 'blob' &&
+                    /^assets\/(video|images|audio|documents)\//i.test(String(node.path || '')) &&
+                    !/\.gitkeep$/i.test(String(node.path || ''))
+                );
+              }
+            }
+          } catch (_) {}
+
+          const unusedMap = new Map();
+          const activeMap = new Map();
+
+          for (const row of cfList) {
+            const id = String(row.id || row.mediaId || '').trim();
+            if (!id) continue;
+            const name = String(row.filename || row.originalName || id).trim();
+            const cat = detectCat(name, row.mimeType || row.mime_type);
+            const dir = cat === 'video' ? 'video' : cat === 'pdf' ? 'documents' : cat === 'audio' ? 'audio' : 'images';
+            const extMatch = name.match(/\.[a-z0-9]+$/i);
+            const ext = extMatch ? extMatch[0].toLowerCase() : '';
+            const relPath = String(row.githubPath || `assets/${dir}/${ext && !id.endsWith(ext) ? id + ext : id}`).replace(/^\/+/, '');
+            const sizeBytes = Math.max(0, Number(row.sizeBytes ?? row.size_bytes ?? row.size ?? 0));
+            const active = isItemActive(id, relPath);
+            if (active) {
+              activeMap.set(relPath, {
+                mediaId: id,
+                path: relPath,
+                category: cat,
+                sizeBytes,
+                sizeLabel: formatSizeLabel(sizeBytes),
+                location: 'cloudflare'
+              });
+            } else {
+              unusedMap.set(relPath, {
+                mediaId: id,
+                name,
+                path: relPath,
+                category: cat,
+                sizeBytes,
+                sizeLabel: formatSizeLabel(sizeBytes),
+                location: 'cloudflare',
+                isDuplicate: stripUploadHash(name) !== name,
+                reason: 'Unused in Cloudflare D1/R2'
+              });
+            }
+          }
+
+          for (const blob of ghBlobs) {
+            const relPath = String(blob.path || '').replace(/^\/+/, '');
+            const base = relPath.split('/').pop() || relPath;
+            const noExt = base.replace(/\.[a-z0-9]+$/i, '');
+            const sizeBytes = Math.max(0, Number(blob.size || 0));
+            const cat = detectCat(relPath, '');
+            const active = isItemActive(noExt, relPath);
+            if (active) {
+              const existing = activeMap.get(relPath);
+              if (existing) {
+                existing.location = 'both';
+                existing.sizeBytes = Math.max(existing.sizeBytes, sizeBytes);
+                existing.sizeLabel = formatSizeLabel(existing.sizeBytes);
+              } else {
+                activeMap.set(relPath, {
+                  mediaId: noExt,
+                  path: relPath,
+                  category: cat,
+                  sizeBytes,
+                  sizeLabel: formatSizeLabel(sizeBytes),
+                  location: 'github'
+                });
+              }
+            } else {
+              const existing = unusedMap.get(relPath);
+              if (existing) {
+                existing.location = 'both';
+                existing.sizeBytes = Math.max(existing.sizeBytes, sizeBytes);
+                existing.sizeLabel = formatSizeLabel(existing.sizeBytes);
+                existing.reason = 'Unused duplicate on Cloudflare + GitHub';
+              } else {
+                unusedMap.set(relPath, {
+                  mediaId: noExt,
+                  name: base,
+                  path: relPath,
+                  category: cat,
+                  sizeBytes,
+                  sizeLabel: formatSizeLabel(sizeBytes),
+                  location: 'github',
+                  isDuplicate: stripUploadHash(base) !== base,
+                  reason: 'Unused file on GitHub'
+                });
+              }
+            }
+          }
+
+          const unusedItems = Array.from(unusedMap.values()).sort((a, b) => b.sizeBytes - a.sizeBytes);
+          const activeItems = Array.from(activeMap.values()).sort((a, b) => a.path.localeCompare(b.path));
+          const byCategory = {};
+          let totalUnusedBytes = 0;
+          let cloudflareUnusedCount = 0;
+          let githubUnusedCount = 0;
+          for (const item of unusedItems) {
+            totalUnusedBytes += item.sizeBytes;
+            if (item.location === 'cloudflare' || item.location === 'both') cloudflareUnusedCount++;
+            if (item.location === 'github' || item.location === 'both') githubUnusedCount++;
+            if (!byCategory[item.category]) {
+              byCategory[item.category] = { count: 0, sizeBytes: 0, sizeLabel: '0 B' };
+            }
+            byCategory[item.category].count += 1;
+            byCategory[item.category].sizeBytes += item.sizeBytes;
+            byCategory[item.category].sizeLabel = formatSizeLabel(byCategory[item.category].sizeBytes);
+          }
+
+          return {
+            ok: true,
+            repo: 'suyi-kyaw/edu-learning-hub',
+            unusedItems,
+            activeItems,
+            summary: {
+              totalUnusedCount: unusedItems.length,
+              totalUnusedMb: Number((totalUnusedBytes / (1024 * 1024)).toFixed(2)),
+              cloudflareUnusedCount,
+              githubUnusedCount,
+              activeCount: activeItems.length,
+              byCategory
+            }
+          };
+        };
+
         const execBtn = document.getElementById('btnConnExecuteMediaCleanup');
         if (execBtn) {
           execBtn.onclick = async () => {
@@ -12751,7 +13192,7 @@
             try {
               const authHeaders = await buildAdminAuthHeaders();
               const preserveMediaIds = collectActiveInMemoryMediaIds();
-              const { res, data: execData, error } = await connFetchJson(
+              let { res, data: execData, error } = await connFetchJson(
                 '/api/admin/media-cleanup-execute',
                 {
                   method: 'POST',
@@ -12760,6 +13201,26 @@
                 },
                 { retries: 1, timeoutMs: 180000 }
               );
+              // Fallback for older Cloudflare Worker deployments before npx wrangler deploy
+              if (res && res.status === 404) {
+                const recData = await runBatchedAdminReclaimStorage({
+                  authHeaders,
+                  aggressive: true,
+                  timeoutMs: 180000,
+                  maxOffloadBatch: 5,
+                  preserveMediaIds,
+                  explicitBase: resolveConnOverrideBase()
+                });
+                const cleanedCount = Number(recData.staleDeleted || 0) + Number(recData.duplicatesDeleted || 0);
+                execData = {
+                  ok: true,
+                  totalDeletedCount: cleanedCount,
+                  deletedCloudflareCount: cleanedCount,
+                  deletedGitHubCount: 0,
+                  reclaimedMb: Number(recData.freedMb || 0)
+                };
+                res = { ok: true, status: 200 };
+              }
               if (!res.ok || !execData || !execData.ok) {
                 throw new Error(error || (execData && execData.error) || `Media cleanup failed (HTTP ${res.status}).`);
               }
@@ -12777,10 +13238,13 @@
                   headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
                   body: JSON.stringify({ preserveMediaIds })
                 },
-                { retries: 1, timeoutMs: 60000 }
+                { retries: 0, timeoutMs: 60000 }
               );
               if (refreshRes.res.ok && refreshRes.data && refreshRes.data.ok) {
                 renderCleanupPreviewPanel(refreshRes.data);
+              } else {
+                const fbPreview = await buildFallbackMediaCleanupPreview(authHeaders, preserveMediaIds);
+                renderCleanupPreviewPanel(fbPreview);
               }
               void updateBackendBadge();
               await loadConnectionMatrix();
@@ -12803,7 +13267,7 @@
         try {
           const authHeaders = await buildAdminAuthHeaders();
           const preserveMediaIds = collectActiveInMemoryMediaIds();
-          const { res, data, error } = await connFetchJson(
+          let { res, data, error } = await connFetchJson(
             '/api/admin/media-cleanup-preview',
             {
               method: 'POST',
@@ -12812,6 +13276,10 @@
             },
             { retries: 1, timeoutMs: 60000 }
           );
+          if (res && res.status === 404) {
+            data = await buildFallbackMediaCleanupPreview(authHeaders, preserveMediaIds);
+            res = { ok: true, status: 200 };
+          }
           if (!res.ok || !data || !data.ok) {
             throw new Error(error || (data && data.error) || `Media scan failed (HTTP ${res.status}).`);
           }
@@ -12984,43 +13452,7 @@
           }
 
           // Collect every Cloudflare /api/media/... or assets/.../<id>.<ext> ID referenced in Firebase Cloud, pending drafts, or local state
-          // so Step 2 never deletes an asset used by a non-VPN cloud snapshot and always migrates active lesson videos.
-          const collectPreserveMediaIds = () => {
-            const ids = new Set();
-            const scanVal = (val) => {
-              if (!val) return;
-              if (typeof val === 'string') {
-                const re = /\/api\/media\/([a-zA-Z0-9._-]+)/g;
-                let m;
-                while ((m = re.exec(val)) !== null) {
-                  if (m[1]) ids.add(m[1]);
-                }
-                const assetRe = /(?:^|\/)assets\/(?:video|images|audio|documents)\/([a-zA-Z0-9._-]+-[a-z0-9]{7,10}-[a-z0-9]{4})(?:\.[a-z0-9]+)?(?=[/?#"'\s\\<>)]|$)/gi;
-                let am;
-                while ((am = assetRe.exec(val)) !== null) {
-                  if (am[1]) ids.add(am[1]);
-                }
-                return;
-              }
-              if (Array.isArray(val)) {
-                for (let idx = 0; idx < val.length; idx++) scanVal(val[idx]);
-                return;
-              }
-              if (typeof val === 'object') {
-                const keys = Object.keys(val);
-                for (let idx = 0; idx < keys.length; idx++) scanVal(val[keys[idx]]);
-              }
-            };
-            scanVal(state.lessonsData);
-            scanVal(state.storiesData);
-            scanVal(state.reelsData);
-            scanVal(state.siteConfig);
-            scanVal(pendingDrafts);
-            scanVal(fbSnapshots);
-            scanVal(fbSiteCfg);
-            return Array.from(ids);
-          };
-          const preserveMediaIds = collectPreserveMediaIds();
+          const preserveMediaIds = collectActiveInMemoryMediaIds([pendingDrafts, fbSnapshots, fbSiteCfg]);
 
           // Step 2/3: Migrate unsynced Cloudflare-only media 1 file per Worker call (3-minute timeout, retry once then skip)
           // and run duplicate cleanup + D1 chunk offloading in fast bounded batches

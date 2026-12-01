@@ -16,6 +16,7 @@
   var SESSION_UID_STORAGE_KEY = 'linguapath_local_session_uid';
   var SESSION_CACHE_KEY = 'linguapath_session_profile_cache_v1';
   var API_TOKEN_STORAGE_KEY = 'linguapath_api_token';
+  var SESSION_CREDS_KEY = 'linguapath_session_creds_v1';
   var ADMIN_EMAIL = 'syndkyaw@gmail.com';
   var STATIC_CACHE_TTL_MS = 60000;
 
@@ -355,6 +356,7 @@
     safeStorageRemove(SESSION_UID_STORAGE_KEY);
     safeStorageRemove(SESSION_CACHE_KEY);
     safeStorageRemove(API_TOKEN_STORAGE_KEY);
+    safeStorageRemove(SESSION_CREDS_KEY);
     void idbPutAuthValue('sessionUid', null);
     void idbPutAuthValue('sessionCache', null);
     void idbPutAuthValue('apiToken', null);
@@ -569,20 +571,29 @@
     return [{ base: 'https://edu-learning-hub.suyi-huper.workers.dev', url: 'https://edu-learning-hub.suyi-huper.workers.dev/api/auth/login' }];
   }
 
-  async function fastWorkerLoginRequest(email, password, timeoutMs) {
+  async function fastWorkerLoginRequest(email, password, timeoutMs, passwordHash, explicitBase) {
     var lb = global.LinguaBackend || null;
     var candidates = resolveWorkerLoginCandidates();
+    if (explicitBase) {
+      var cleanBase = String(explicitBase || '').trim().replace(/\/+$/, '');
+      if (cleanBase) {
+        candidates = [{ url: cleanBase + '/api/auth/login', base: cleanBase }].concat(candidates);
+      }
+    }
     var lastErr = null;
     for (var i = 0; i < candidates.length; i++) {
       var cand = candidates[i];
       var perMs = candidates.length > 1 ? Math.min(timeoutMs || 5000, i === 0 ? 3500 : 4000) : (timeoutMs || 5000);
       try {
+        var payload = { email: email };
+        if (password) payload.password = password;
+        if (passwordHash) payload.passwordHash = passwordHash;
         var res = await fetchWithFastTimeout(
           cand.url,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email: email, password: password })
+            body: JSON.stringify(payload)
           },
           perMs
         );
@@ -700,7 +711,8 @@
       if (explicitLoggedOut) return false;
       var curBase = origGetState ? origGetState() : null;
       var curSyncUid = String(safeStorageGet(SESSION_UID_STORAGE_KEY) || '').trim();
-      if (fastSessionOverride && fastSessionOverride.user && curBase && curBase.user && curSyncUid) {
+      var curApiTok = String(safeStorageGet(API_TOKEN_STORAGE_KEY) || '').trim();
+      if (fastSessionOverride && fastSessionOverride.user && curBase && curBase.user && curSyncUid && curApiTok) {
         return false;
       }
       try {
@@ -897,55 +909,68 @@
             allUsers: isAdmin ? staticAllUsers : (existingBase.allUsers || []),
             allRequests: isAdmin ? (staticStore && Array.isArray(staticStore.requests) ? staticStore.requests : (existingBase.allRequests || [])) : (existingBase.allRequests || [])
           };
+          try {
+            if (global.sessionStorage) {
+              global.sessionStorage.setItem(
+                SESSION_CREDS_KEY,
+                JSON.stringify({ email: cleanEmail, password: rawPassword, passwordHash: matchedRecord.passwordHash })
+              );
+            }
+          } catch (_) {}
           if (typeof api.syncSessionFromExternal === 'function') {
             api.syncSessionFromExternal(fastSessionOverride, { email: cleanEmail, password: rawPassword });
           }
           notifyAllListeners();
 
-          // Non-blocking background Cloudflare Worker token acquisition (fast 5s timeout, never blocks sign-in!)
-          (function syncTokenInBackground() {
-            fastWorkerLoginRequest(cleanEmail, rawPassword, 5000)
-              .then(function (cfRes) {
-                if (explicitLoggedOut) return;
-                if (cfRes && cfRes.ok && cfRes.data && cfRes.data.success && cfRes.data.token) {
-                  var syncedUid = (cfRes.data.user && cfRes.data.user.uid) || matchedRecord.profile.uid;
-                  safeStorageSet(API_TOKEN_STORAGE_KEY, String(cfRes.data.token), true);
-                  if (syncedUid) {
-                    safeStorageSet(SESSION_UID_STORAGE_KEY, String(syncedUid), true);
-                  }
-                  if (cfRes.data.profile) {
-                    var syncedRecord = {
-                      uid: String(syncedUid),
-                      profile: cfRes.data.profile,
-                      passwordHash: matchedRecord.passwordHash,
-                      _syncedToBackend: true
-                    };
-                    upsertUserInOverlay(syncedRecord);
-                    mirrorFastAuthToIdb(String(syncedUid), cfRes.data.profile, cfRes.data.user || summary, String(cfRes.data.token), syncedRecord);
-                    var workerPayload = {
-                      user: cfRes.data.user || (fastSessionOverride && fastSessionOverride.user),
-                      profile: cfRes.data.profile,
-                      isAdmin: Boolean(cfRes.data.user && cfRes.data.user.role === 'admin') || isAdmin,
-                      allUsers: Array.isArray(cfRes.data.allUsers) && cfRes.data.allUsers.length > 0 ? cfRes.data.allUsers : (fastSessionOverride && fastSessionOverride.allUsers),
-                      allRequests: Array.isArray(cfRes.data.allRequests) ? cfRes.data.allRequests : (fastSessionOverride && fastSessionOverride.allRequests),
-                      userProgress: cfRes.data.userProgress || (fastSessionOverride && fastSessionOverride.userProgress)
-                    };
-                    if (fastSessionOverride) {
-                      fastSessionOverride = Object.assign({}, fastSessionOverride, workerPayload);
-                    }
-                    if (typeof api.syncSessionFromExternal === 'function') {
-                      api.syncSessionFromExternal(workerPayload, { email: cleanEmail, password: rawPassword });
-                    }
-                    notifyAllListeners();
-                  } else {
-                    mirrorFastAuthToIdb(String(syncedUid), null, null, String(cfRes.data.token), null);
-                  }
+          // Acquire Cloudflare Worker token (wait up to 1.8s so token is saved before login.html redirects!)
+          var tokenPromise = fastWorkerLoginRequest(cleanEmail, rawPassword, 4500, matchedRecord.passwordHash)
+            .then(function (cfRes) {
+              if (explicitLoggedOut) return null;
+              if (cfRes && cfRes.ok && cfRes.data && cfRes.data.success && cfRes.data.token) {
+                var syncedUid = (cfRes.data.user && cfRes.data.user.uid) || matchedRecord.profile.uid;
+                safeStorageSet(API_TOKEN_STORAGE_KEY, String(cfRes.data.token), true);
+                if (syncedUid) {
+                  safeStorageSet(SESSION_UID_STORAGE_KEY, String(syncedUid), true);
                 }
-              })
-              .catch(function () {
-                // Silent background failure — user is already signed in instantaneously from static JSON/Excel!
-              });
-          })();
+                if (cfRes.data.profile) {
+                  var syncedRecord = {
+                    uid: String(syncedUid),
+                    profile: cfRes.data.profile,
+                    passwordHash: matchedRecord.passwordHash,
+                    _syncedToBackend: true
+                  };
+                  upsertUserInOverlay(syncedRecord);
+                  mirrorFastAuthToIdb(String(syncedUid), cfRes.data.profile, cfRes.data.user || summary, String(cfRes.data.token), syncedRecord);
+                  var workerPayload = {
+                    user: cfRes.data.user || (fastSessionOverride && fastSessionOverride.user),
+                    profile: cfRes.data.profile,
+                    isAdmin: Boolean(cfRes.data.user && cfRes.data.user.role === 'admin') || isAdmin,
+                    allUsers: Array.isArray(cfRes.data.allUsers) && cfRes.data.allUsers.length > 0 ? cfRes.data.allUsers : (fastSessionOverride && fastSessionOverride.allUsers),
+                    allRequests: Array.isArray(cfRes.data.allRequests) ? cfRes.data.allRequests : (fastSessionOverride && fastSessionOverride.allRequests),
+                    userProgress: cfRes.data.userProgress || (fastSessionOverride && fastSessionOverride.userProgress)
+                  };
+                  if (fastSessionOverride) {
+                    fastSessionOverride = Object.assign({}, fastSessionOverride, workerPayload);
+                  }
+                  if (typeof api.syncSessionFromExternal === 'function') {
+                    api.syncSessionFromExternal(workerPayload, { email: cleanEmail, password: rawPassword });
+                  }
+                  notifyAllListeners();
+                } else {
+                  mirrorFastAuthToIdb(String(syncedUid), null, null, String(cfRes.data.token), null);
+                }
+                return String(cfRes.data.token);
+              }
+              return null;
+            })
+            .catch(function () {
+              return null;
+            });
+
+          await Promise.race([
+            tokenPromise,
+            new Promise(function (resolve) { setTimeout(resolve, 1800); })
+          ]);
 
           return summary;
         }
@@ -1016,6 +1041,100 @@
         throw new Error('Could not reach the cloud backup server quickly (5s). Check your internet connection or try again.');
       }
       throw new Error('No account found for ' + cleanEmail + '. Please register first or check your email.');
+    };
+
+    // Silent or password-assisted Worker Bearer token acquisition & recovery
+    api.getActiveUserPasswordHash = async function (emailHint) {
+      var snap = computeMergedState();
+      var targetEmail = String(emailHint || (snap && snap.user && snap.user.email) || (snap && snap.profile && snap.profile.email) || '').trim().toLowerCase();
+      if (!targetEmail) return '';
+      var staticStore = await loadFastStaticUsers(false).catch(function () { return null; });
+      var rec = findCandidateRecord(targetEmail, staticStore);
+      return rec && rec.passwordHash ? String(rec.passwordHash) : '';
+    };
+
+    api.ensureWorkerAuthToken = async function (opts) {
+      var options = opts || {};
+      var forceRefresh = Boolean(options.forceRefresh);
+      var explicitPassword = options.password ? String(options.password) : '';
+      var explicitBase = options.explicitBase ? String(options.explicitBase) : '';
+
+      if (!forceRefresh && !explicitPassword) {
+        var existingTok = String(safeStorageGet(API_TOKEN_STORAGE_KEY) || '').trim();
+        if (existingTok) return existingTok;
+        var idbTok = await idbGetAuthValue('apiToken').catch(function () { return null; });
+        if (typeof idbTok === 'string' && idbTok.trim()) {
+          safeStorageSet(API_TOKEN_STORAGE_KEY, idbTok.trim(), true);
+          return idbTok.trim();
+        }
+      }
+
+      var snap = computeMergedState();
+      var activeEmail = String(
+        options.email ||
+          (snap && snap.user && snap.user.email) ||
+          (snap && snap.profile && snap.profile.email) ||
+          ''
+      ).trim().toLowerCase();
+
+      var sessCreds = null;
+      try {
+        if (global.sessionStorage) {
+          var rawCreds = global.sessionStorage.getItem(SESSION_CREDS_KEY);
+          if (rawCreds) sessCreds = JSON.parse(rawCreds);
+        }
+      } catch (_) {}
+
+      if (!activeEmail && sessCreds && sessCreds.email) {
+        activeEmail = String(sessCreds.email).trim().toLowerCase();
+      }
+      if (!activeEmail) return '';
+
+      var pwToUse = explicitPassword || (sessCreds && sessCreds.email === activeEmail ? String(sessCreds.password || '') : '');
+      var hashToUse =
+        (sessCreds && sessCreds.email === activeEmail && sessCreds.passwordHash ? String(sessCreds.passwordHash) : '') ||
+        (await api.getActiveUserPasswordHash(activeEmail));
+
+      if (!pwToUse && !hashToUse) return '';
+
+      try {
+        var cfRes = await fastWorkerLoginRequest(activeEmail, pwToUse, 7000, hashToUse, explicitBase);
+        if (cfRes && cfRes.ok && cfRes.data && cfRes.data.success && cfRes.data.token) {
+          var newTok = String(cfRes.data.token).trim();
+          safeStorageSet(API_TOKEN_STORAGE_KEY, newTok, true);
+          var syncedUid = (cfRes.data.user && cfRes.data.user.uid) || (snap && snap.user && snap.user.uid) || '';
+          if (syncedUid) {
+            safeStorageSet(SESSION_UID_STORAGE_KEY, String(syncedUid), true);
+            void idbPutAuthValue('apiToken', newTok);
+          }
+          if (explicitPassword) {
+            try {
+              if (global.sessionStorage) {
+                global.sessionStorage.setItem(
+                  SESSION_CREDS_KEY,
+                  JSON.stringify({ email: activeEmail, password: explicitPassword, passwordHash: hashToUse })
+                );
+              }
+            } catch (_) {}
+          }
+          return newTok;
+        }
+      } catch (_) {}
+      return '';
+    };
+
+    var origGetIdToken = typeof api.getIdToken === 'function' ? api.getIdToken.bind(api) : null;
+    api.getIdToken = async function () {
+      var tok = String(safeStorageGet(API_TOKEN_STORAGE_KEY) || '').trim();
+      if (tok) return tok;
+      if (origGetIdToken) {
+        try {
+          var baseTok = await origGetIdToken();
+          if (baseTok && String(baseTok).trim()) return String(baseTok).trim();
+        } catch (_) {}
+      }
+      var recovered = await api.ensureWorkerAuthToken({ forceRefresh: false });
+      return recovered || null;
     };
 
     // Expose pre-warm helper for diagnostics
