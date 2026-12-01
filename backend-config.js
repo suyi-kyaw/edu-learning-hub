@@ -432,6 +432,34 @@
     return cleanUrl + (cleanUrl.indexOf('?') === -1 ? '?fbm=' : '&fbm=') + encodeURIComponent(cleanId);
   }
 
+  function deriveDeterministicGitHubRepoPathFromApiMedia(normalizedApiPath) {
+    var m = String(normalizedApiPath || '').match(/^\/api\/media\/([^/?#]+)(?:\/([^/?#]+))?/i);
+    if (!m || !m[1]) return '';
+    var mediaId = '';
+    var filename = '';
+    try {
+      mediaId = decodeURIComponent(m[1]).trim();
+    } catch (_) {
+      mediaId = m[1].trim();
+    }
+    if (m[2]) {
+      try {
+        filename = decodeURIComponent(m[2]).trim();
+      } catch (_) {
+        filename = m[2].trim();
+      }
+    }
+    if (!mediaId) return '';
+    var extMatch = (filename || mediaId).match(/\.([a-z0-9]{1,8})$/i);
+    var ext = extMatch && extMatch[1] ? extMatch[1].toLowerCase() : 'bin';
+    var folder = 'images';
+    if (/^(mp4|webm|mov|m4v|ogv)$/i.test(ext)) folder = 'video';
+    else if (/^(mp3|wav|ogg|m4a|aac|flac)$/i.test(ext)) folder = 'audio';
+    else if (/^(pdf|doc|docx|txt|rtf|odt|zip|xlsx|xls|ppt|pptx)$/i.test(ext)) folder = 'documents';
+    var safeId = mediaId.replace(/[^a-zA-Z0-9._\-]/g, '-');
+    return 'assets/' + folder + '/' + safeId + '.' + ext;
+  }
+
   function buildMediaFallbackChain(rawPath, options) {
     var opts = options || {};
     var version = opts.version || '';
@@ -464,11 +492,26 @@
           var encMapped = encodeRepoPathSegments(mappedGh);
           add(GITHUB_PUBLIC_BASE_URL + '/' + encMapped);
           add(GITHUB_RAW_BASE_URL + '/' + encMapped);
+          add(encMapped);
         }
+      }
+      var derivedRepoPath = deriveDeterministicGitHubRepoPathFromApiMedia(normalizedApiPath);
+      if (derivedRepoPath) {
+        var encDerived = encodeRepoPathSegments(derivedRepoPath);
+        add(GITHUB_PUBLIC_BASE_URL + '/' + encDerived);
+        add(GITHUB_RAW_BASE_URL + '/' + encDerived);
+        add(encDerived);
       }
       add(apiUrl(normalizedApiPath));
       if (DEFAULT_WORKER_URL && apiUrl(normalizedApiPath).indexOf(DEFAULT_WORKER_URL) === -1) {
         add(DEFAULT_WORKER_URL + normalizedApiPath);
+      }
+      if (derivedRepoPath) {
+        var encDerivedFallback = encodeRepoPathSegments(derivedRepoPath);
+        add(apiUrl('/api/media-by-path/' + encDerivedFallback));
+        if (DEFAULT_WORKER_URL) {
+          add(DEFAULT_WORKER_URL + '/api/media-by-path/' + encDerivedFallback);
+        }
       }
       return candidates;
     }
@@ -503,6 +546,21 @@
     var mappedExtCf = explicitCf || mediaIndexByGithubPath[trimmed.toLowerCase()] || '';
     if (mappedExtCf) {
       add(/^https?:\/\//i.test(mappedExtCf) ? mappedExtCf : apiUrl(mappedExtCf));
+    }
+    var relMatch = trimmed.match(/\/releases\/download\/media-assets\/([^/?#]+)/i);
+    if (relMatch && relMatch[1]) {
+      var assetFile = relMatch[1];
+      try {
+        assetFile = decodeURIComponent(assetFile);
+      } catch (_) {}
+      var derivedId = assetFile.replace(/\.[a-z0-9]+$/i, '');
+      if (derivedId) {
+        var derivedCfPath = '/api/media/' + encodeURIComponent(derivedId) + '/' + encodeURIComponent(assetFile);
+        add(apiUrl(derivedCfPath));
+        if (DEFAULT_WORKER_URL && apiUrl(derivedCfPath).indexOf(DEFAULT_WORKER_URL) === -1) {
+          add(DEFAULT_WORKER_URL + derivedCfPath);
+        }
+      }
     }
     return candidates;
   }
@@ -712,6 +770,71 @@
     return false;
   }
 
+  function attachVideoStallWatchdog(videoEl, rawPath, opts) {
+    if (!videoEl || String(videoEl.tagName || '').toUpperCase() !== 'VIDEO') return;
+    videoEl._lpStallRawPath = rawPath;
+    videoEl._lpStallOpts = opts;
+    if (videoEl._lpStallWatchdogBound) return;
+    videoEl._lpStallWatchdogBound = true;
+
+    var clearWatchdog = function () {
+      if (videoEl._lpStallTimer) {
+        clearTimeout(videoEl._lpStallTimer);
+        videoEl._lpStallTimer = null;
+      }
+    };
+
+    var armWatchdog = function (timeoutMs) {
+      clearWatchdog();
+      if (videoEl.readyState >= 2) return;
+      if (videoEl.dataset && videoEl.dataset.lpMediaExhausted === '1') return;
+      var waitMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : 6000;
+      videoEl._lpStallTimer = setTimeout(function () {
+        videoEl._lpStallTimer = null;
+        if (videoEl.readyState >= 2) return;
+        var wantsPlay = !videoEl.paused || Boolean(videoEl._lpUserInitiatedPlay);
+        var preloadMode = String(videoEl.getAttribute('preload') || '').toLowerCase();
+        if (!wantsPlay && preloadMode === 'none') return;
+        var advanced = tryNextMediaFallback(videoEl, videoEl._lpStallRawPath, videoEl._lpStallOpts);
+        if (advanced) {
+          if (wantsPlay) {
+            try {
+              var p = videoEl.play();
+              if (p && typeof p.catch === 'function') p.catch(function () {});
+            } catch (_) {}
+          }
+          armWatchdog(6500);
+        }
+      }, waitMs);
+    };
+
+    videoEl.addEventListener('play', function () {
+      videoEl._lpUserInitiatedPlay = true;
+      if (videoEl.readyState < 2) armWatchdog(6000);
+    });
+    videoEl.addEventListener('waiting', function () {
+      if ((!videoEl.paused || videoEl._lpUserInitiatedPlay) && videoEl.readyState < 2) {
+        armWatchdog(6000);
+      }
+    });
+    videoEl.addEventListener('stalled', function () {
+      if ((!videoEl.paused || videoEl._lpUserInitiatedPlay) && videoEl.readyState < 2) {
+        armWatchdog(5000);
+      }
+    });
+    videoEl.addEventListener('loadeddata', clearWatchdog);
+    videoEl.addEventListener('canplay', clearWatchdog);
+    videoEl.addEventListener('canplaythrough', clearWatchdog);
+    videoEl.addEventListener('playing', clearWatchdog);
+    videoEl.addEventListener('timeupdate', function () {
+      if (videoEl.currentTime > 0 && !videoEl.paused) clearWatchdog();
+    });
+    videoEl.addEventListener('pause', function () {
+      if (videoEl.readyState >= 2) clearWatchdog();
+    });
+    videoEl.addEventListener('ended', clearWatchdog);
+  }
+
   function attachMediaFallback(el, rawPath, options) {
     if (!el) return '';
     var opts = options && typeof options === 'object' ? options : {};
@@ -724,12 +847,24 @@
       el.dataset.lpMediaStep = '0';
       delete el.dataset.lpMediaExhausted;
     }
+    var isVideo = String(el.tagName || '').toUpperCase() === 'VIDEO';
     el.onerror = function () {
+      var wantsPlay = isVideo && (!el.paused || Boolean(el._lpUserInitiatedPlay));
       var advanced = tryNextMediaFallback(el, rawPath, opts);
-      if (!advanced && typeof opts.onFinalError === 'function') {
+      if (advanced) {
+        if (wantsPlay) {
+          try {
+            var p = el.play();
+            if (p && typeof p.catch === 'function') p.catch(function () {});
+          } catch (_) {}
+        }
+      } else if (typeof opts.onFinalError === 'function') {
         opts.onFinalError(el);
       }
     };
+    if (isVideo) {
+      attachVideoStallWatchdog(el, rawPath, opts);
+    }
     var currentAttrSrc = String((el.getAttribute && el.getAttribute('src')) || '').trim();
     if (!opts.deferLoad && currentAttrSrc !== chain[0]) {
       applyUrlToMediaElement(el, chain[0]);
@@ -947,7 +1082,8 @@
 
   function makeFriendlyTimeoutError(timeoutMs) {
     var sec = Math.max(1, Math.round((Number(timeoutMs) || 7000) / 1000));
-    var err = new Error('Server request timed out after ' + sec + 's. Please check your internet connection and try again.');
+    var durLabel = sec >= 60 && sec % 60 === 0 ? Math.round(sec / 60) + ' minutes' : sec + 's';
+    var err = new Error('Server request timed out after ' + durLabel + '. Please check your internet connection and try again.');
     err.code = 'TIMEOUT';
     err.isTimeout = true;
     return err;
@@ -2401,8 +2537,9 @@
     await ensureWorkerBaseResolved(fbPrimaryOk ? 900 : 1500);
     var token = hasBackend() ? await getAuthBearerToken() : '';
     var lastServerError = '';
-    var workerTimeoutMs = fbPrimaryOk ? 5500 : 9000;
-    var workerRetries = fbPrimaryOk ? 0 : 1;
+    var customTimeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 0;
+    var workerTimeoutMs = customTimeoutMs > 0 ? customTimeoutMs : opts.skipFirebaseFallback ? 180000 : fbPrimaryOk ? 25000 : 60000;
+    var workerRetries = typeof opts.retries === 'number' ? Math.max(0, opts.retries) : fbPrimaryOk ? 0 : 1;
 
     // 2. Mirror to Cloudflare D1 + GitHub Excel via Admin API when reachable
     if (hasBackend() && token) {
@@ -3780,7 +3917,7 @@
           force: true
         })
       },
-      { retries: 1, timeoutMs: 12000 }
+      { retries: 1, timeoutMs: 180000 }
     );
     var forceRes = forceAttempt.res;
     var parsedForce = forceAttempt.parsed;
@@ -4491,7 +4628,7 @@
   }
 
   global.LinguaContentStore = {
-    BUILD_SYNC_VERSION: 'excel47',
+    BUILD_SYNC_VERSION: 'excel50',
     MAX_INLINE_MEDIA_BYTES: MAX_INLINE_MEDIA_BYTES,
     hasDraft: hasDraft,
     getLocalSyncMeta: getLocalSyncMeta,
@@ -4537,11 +4674,187 @@
     evictNonCriticalCaches: evictNonCriticalLocalCaches,
     cloneArray: cloneArray
   };
+  /**
+   * Lossless in-browser MP4 Fast-Start (moov-to-front) optimizer.
+   * Relocates the MP4 'moov' metadata box before 'mdat' and updates 'stco' / 'co64'
+   * chunk offset tables so HTML5 <video> starts streaming immediately via HTTP Range requests
+   * instead of downloading the entire file first.
+   */
+  async function optimizeMp4ForFastStart(file) {
+    try {
+      if (!file || typeof file.arrayBuffer !== 'function') return file;
+      var name = String(file.name || '').toLowerCase();
+      var type = String(file.type || '').toLowerCase();
+      if (type !== 'video/mp4' && !/\.mp4$/i.test(name)) return file;
+      var size = Number(file.size) || 0;
+      if (size <= 1024 || size > 100 * 1024 * 1024) return file;
+
+      var buf = await file.arrayBuffer();
+      var bytes = new Uint8Array(buf);
+      var view = new DataView(buf);
+      var totalLen = bytes.length;
+
+      var readAscii4 = function (dv, off) {
+        return String.fromCharCode(
+          dv.getUint8(off),
+          dv.getUint8(off + 1),
+          dv.getUint8(off + 2),
+          dv.getUint8(off + 3)
+        );
+      };
+
+      var parseBoxHeader = function (dv, pos, limit) {
+        if (pos + 8 > limit) return null;
+        var sz = dv.getUint32(pos, false);
+        var boxType = readAscii4(dv, pos + 4);
+        var hdrSize = 8;
+        if (sz === 1) {
+          if (pos + 16 > limit) return null;
+          var hi = dv.getUint32(pos + 8, false);
+          var lo = dv.getUint32(pos + 12, false);
+          sz = hi * 4294967296 + lo;
+          hdrSize = 16;
+        } else if (sz === 0) {
+          sz = limit - pos;
+        }
+        if (sz < hdrSize || pos + sz > limit) return null;
+        return { type: boxType, offset: pos, size: sz, headerSize: hdrSize };
+      };
+
+      var topBoxes = [];
+      var cursor = 0;
+      while (cursor < totalLen) {
+        var b = parseBoxHeader(view, cursor, totalLen);
+        if (!b) return file;
+        topBoxes.push(b);
+        cursor += b.size;
+      }
+
+      var ftypBox = null;
+      var moovBox = null;
+      var mdatBox = null;
+      for (var i = 0; i < topBoxes.length; i++) {
+        var tb = topBoxes[i];
+        if (tb.type === 'ftyp' && !ftypBox) ftypBox = tb;
+        else if (tb.type === 'moov' && !moovBox) moovBox = tb;
+        else if (tb.type === 'mdat' && !mdatBox) mdatBox = tb;
+      }
+
+      // Already fast-start if moov is before mdat
+      if (!moovBox || !mdatBox || moovBox.offset < mdatBox.offset) {
+        return file;
+      }
+
+      var insertOffset = ftypBox ? ftypBox.offset + ftypBox.size : 0;
+      if (moovBox.offset <= insertOffset) return file;
+
+      var moovCopy = new Uint8Array(moovBox.size);
+      moovCopy.set(bytes.subarray(moovBox.offset, moovBox.offset + moovBox.size));
+      var moovView = new DataView(moovCopy.buffer, moovCopy.byteOffset, moovCopy.byteLength);
+      var delta = moovBox.size;
+      var aborted = false;
+      var patchedTables = 0;
+      var containerTypes = { moov: 1, trak: 1, mdia: 1, minf: 1, stbl: 1 };
+
+      var patchRecursive = function (startPos, endPos) {
+        var p = startPos;
+        while (p < endPos && !aborted) {
+          var child = parseBoxHeader(moovView, p, endPos);
+          if (!child) {
+            aborted = true;
+            return;
+          }
+          var cType = child.type;
+          var cStart = child.offset + child.headerSize;
+          var cEnd = child.offset + child.size;
+          if (containerTypes[cType]) {
+            patchRecursive(cStart, cEnd);
+          } else if (cType === 'stco') {
+            if (cStart + 8 > cEnd) {
+              aborted = true;
+              return;
+            }
+            var count32 = moovView.getUint32(cStart + 4, false);
+            if (cStart + 8 + count32 * 4 > cEnd) {
+              aborted = true;
+              return;
+            }
+            for (var k = 0; k < count32; k++) {
+              var entryOff = cStart + 8 + k * 4;
+              var oldVal = moovView.getUint32(entryOff, false);
+              if (oldVal >= insertOffset && oldVal < moovBox.offset) {
+                var nextVal = oldVal + delta;
+                if (nextVal > 0xffffffff) {
+                  aborted = true;
+                  return;
+                }
+                moovView.setUint32(entryOff, nextVal, false);
+              }
+            }
+            patchedTables++;
+          } else if (cType === 'co64') {
+            if (cStart + 8 > cEnd) {
+              aborted = true;
+              return;
+            }
+            var count64 = moovView.getUint32(cStart + 4, false);
+            if (cStart + 8 + count64 * 8 > cEnd) {
+              aborted = true;
+              return;
+            }
+            for (var j = 0; j < count64; j++) {
+              var entryOff64 = cStart + 8 + j * 8;
+              var hi64 = moovView.getUint32(entryOff64, false);
+              var lo64 = moovView.getUint32(entryOff64 + 4, false);
+              var oldVal64 = hi64 * 4294967296 + lo64;
+              if (oldVal64 >= insertOffset && oldVal64 < moovBox.offset) {
+                var nextVal64 = oldVal64 + delta;
+                var nextHi = Math.floor(nextVal64 / 4294967296);
+                var nextLo = nextVal64 >>> 0;
+                moovView.setUint32(entryOff64, nextHi, false);
+                moovView.setUint32(entryOff64 + 4, nextLo, false);
+              }
+            }
+            patchedTables++;
+          }
+          p += child.size;
+        }
+      };
+
+      patchRecursive(moovBox.headerSize, moovBox.size);
+      if (aborted || patchedTables === 0) {
+        return file;
+      }
+
+      var parts = [];
+      if (insertOffset > 0) {
+        parts.push(bytes.subarray(0, insertOffset));
+      }
+      parts.push(moovCopy);
+      parts.push(bytes.subarray(insertOffset, moovBox.offset));
+      if (moovBox.offset + moovBox.size < totalLen) {
+        parts.push(bytes.subarray(moovBox.offset + moovBox.size, totalLen));
+      }
+
+      var optimizedFile = new File(parts, file.name, {
+        type: file.type || 'video/mp4',
+        lastModified: file.lastModified || Date.now()
+      });
+      if (optimizedFile.size !== file.size) {
+        return file;
+      }
+      return optimizedFile;
+    } catch (_) {
+      return file;
+    }
+  }
+
   if (global.LinguaBackend && typeof global.LinguaBackend === 'object') {
     global.LinguaBackend.evictNonCriticalCaches = evictNonCriticalLocalCaches;
     global.LinguaBackend.openVideoFullscreen = openVideoFullscreen;
     global.LinguaBackend.closeVideoFullscreen = closeVideoFullscreen;
     global.LinguaBackend.toggleVideoFullscreen = toggleVideoFullscreen;
+    global.LinguaBackend.optimizeMp4ForFastStart = optimizeMp4ForFastStart;
   }
   global.cloneArray = cloneArray;
 })(typeof window !== 'undefined' ? window : globalThis);

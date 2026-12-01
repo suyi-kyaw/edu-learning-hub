@@ -17,6 +17,12 @@
       "database_id": "9b171f7c-905a-4acd-994f-a98e0fa0c670"
     }
   ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA_BUCKET",
+      "bucket_name": "edu-hub-media"
+    }
+  ],
   "vars": {
     "GITHUB_REPO": "suyi-kyaw/edu-learning-hub",
     "GITHUB_BRANCH": "main",

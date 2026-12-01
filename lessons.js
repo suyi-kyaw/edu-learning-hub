@@ -1196,7 +1196,7 @@
       const desc = lesson.description || '';
       const courseName = getLessonCourse(lesson);
       const level = lesson.level || courseName;
-      const rawPoster = String(lesson.posterUrl || lesson.poster || `assets/images/story-0${(idx % 5) + 1}.jpg`);
+      const rawPoster = String(lesson.posterUrl || lesson.poster || 'assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg');
       const poster = backendAssetUrl(rawPoster);
       const pricing = resolveLessonPricing(lesson);
       const isPaid = pricing.accessType === 'paid';
@@ -1234,7 +1234,7 @@
       return `
         <article class="lesson-card ${isLocked ? 'lesson-card-locked' : ''}" id="card-${escapeHTML(lessonId)}">
           <div class="lesson-card-image">
-            <img src="${escapeHTML(poster)}" data-raw-src="${escapeHTML(rawPoster)}" alt="${escapeHTML(title)}" onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/story-poster.jpg',this.dataset.rawSrc);}else{this.onerror=null; this.src='assets/images/story-poster.jpg';}" loading="lazy" decoding="async">
+            <img src="${escapeHTML(poster)}" data-raw-src="${escapeHTML(rawPoster)}" alt="${escapeHTML(title)}" onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg',this.dataset.rawSrc);}else{this.onerror=null; this.src='assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg';}" loading="lazy" decoding="async">
           </div>
           <div class="lesson-card-content">
             <div class="lesson-meta-line">
@@ -1632,20 +1632,28 @@
     });
   }
 
-  function activateDeferredVideoElement(videoEl, preloadMode = 'auto') {
+  function activateDeferredVideoElement(videoEl, preloadMode = 'metadata') {
     if (!videoEl) return false;
-    const mode = preloadMode || 'auto';
+    const mode = preloadMode || 'metadata';
     const deferred = videoEl.dataset ? String(videoEl.dataset.deferredSrc || '').trim() : '';
     if (deferred) {
       videoEl.preload = mode;
+      videoEl.setAttribute('preload', mode);
       if (!videoEl.getAttribute('src')) {
         videoEl.setAttribute('src', deferred);
+        if (typeof videoEl.load === 'function') {
+          try { videoEl.load(); } catch (_) {}
+        }
       }
       delete videoEl.dataset.deferredSrc;
       return true;
     }
     if (mode === 'auto' && videoEl.preload !== 'auto') {
       videoEl.preload = 'auto';
+      videoEl.setAttribute('preload', 'auto');
+    } else if (mode === 'metadata' && (!videoEl.preload || videoEl.preload === 'none')) {
+      videoEl.preload = 'metadata';
+      videoEl.setAttribute('preload', 'metadata');
     }
     return false;
   }
@@ -1671,7 +1679,7 @@
     videoEl._lpSetBuffering = setBuffering;
 
     videoEl.addEventListener('loadstart', () => {
-      if (videoEl._lpUserInitiatedPlay && videoEl.readyState < 3) {
+      if (videoEl._lpUserInitiatedPlay && videoEl.readyState < 2) {
         setBuffering(true);
       }
     });
@@ -1679,39 +1687,52 @@
       videoEl._lpUserInitiatedPlay = true;
       pauseOtherLessonVideos(videoEl);
       activateDeferredVideoElement(videoEl, 'auto');
-      if (videoEl.readyState < 3) {
+      if (videoEl.readyState < 2) {
         setBuffering(true);
       }
     });
     videoEl.addEventListener('waiting', () => {
-      if (videoEl._lpUserInitiatedPlay || !videoEl.paused) {
-        setBuffering(true);
-      }
-    });
-    videoEl.addEventListener('stalled', () => {
       if ((videoEl._lpUserInitiatedPlay || !videoEl.paused) && videoEl.readyState < 3) {
         setBuffering(true);
       }
     });
-    videoEl.addEventListener('seeking', () => {
-      if (videoEl.readyState < 3) {
+    videoEl.addEventListener('stalled', () => {
+      if ((videoEl._lpUserInitiatedPlay || !videoEl.paused) && videoEl.readyState < 2) {
         setBuffering(true);
       }
+    });
+    videoEl.addEventListener('seeking', () => {
+      if (videoEl.readyState < 2) {
+        setBuffering(true);
+      }
+    });
+    videoEl.addEventListener('loadeddata', () => {
+      if (videoEl.readyState >= 2) setBuffering(false);
     });
     videoEl.addEventListener('canplay', () => setBuffering(false));
     videoEl.addEventListener('canplaythrough', () => setBuffering(false));
     videoEl.addEventListener('playing', () => setBuffering(false));
+    videoEl.addEventListener('timeupdate', () => {
+      if (videoEl.currentTime > 0 && !videoEl.paused) {
+        setBuffering(false);
+      }
+    });
     videoEl.addEventListener('pause', () => {
-      videoEl._lpUserInitiatedPlay = false;
-      setBuffering(false);
+      if (videoEl.readyState >= 2) {
+        videoEl._lpUserInitiatedPlay = false;
+        setBuffering(false);
+      }
     });
     videoEl.addEventListener('ended', () => {
       videoEl._lpUserInitiatedPlay = false;
       setBuffering(false);
     });
     videoEl.addEventListener('error', () => {
-      videoEl._lpUserInitiatedPlay = false;
-      setBuffering(false);
+      const exhausted = videoEl.dataset && videoEl.dataset.lpMediaExhausted === '1';
+      if (exhausted) {
+        videoEl._lpUserInitiatedPlay = false;
+        setBuffering(false);
+      }
     });
 
     return setBuffering;
@@ -1724,8 +1745,8 @@
     const vids = Array.from(bonusPanel.querySelectorAll('video[data-bonus-video-idx]'));
     if (!vids.length) return;
 
-    // Preload active/first bonus video immediately
-    activateDeferredVideoElement(vids[0], 'auto');
+    // Preload metadata for active/first bonus video first; stream full video on click
+    activateDeferredVideoElement(vids[0], 'metadata');
 
     // Lazy-load extra bonus videos near viewport with metadata preload
     if (vids.length > 1 && typeof window.IntersectionObserver === 'function') {
@@ -2069,7 +2090,7 @@
 
     if (tabName === 'video') {
       const vid = document.getElementById('workspaceVideoPlayer');
-      if (vid) activateDeferredVideoElement(vid, 'auto');
+      if (vid) activateDeferredVideoElement(vid, 'metadata');
     }
 
     // If writing tab is opened, initialize canvas and writing section synchronously before scrolling
@@ -2116,10 +2137,10 @@
     panel.style.display = '';
 
     const rawVideo = String(lesson.videoUrl || lesson.video_url || lesson.video || '').trim();
-    const resolvedRawVideo = rawVideo || 'assets/video/lesson-01.mp4';
+    const resolvedRawVideo = rawVideo || 'assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4';
     const videoUrl = backendAssetUrl(resolvedRawVideo);
     const rawPoster = String(lesson.posterUrl || lesson.poster_url || lesson.poster || '').trim();
-    const poster = backendAssetUrl(rawPoster || 'assets/images/story-poster.jpg');
+    const poster = backendAssetUrl(rawPoster || 'assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg');
     const fallbackLessonSvg = `data:image/svg+xml;utf8,${encodeURIComponent(
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" width="100%" height="100%"><defs><linearGradient id="lg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#fff7ed"/><stop offset="100%" stop-color="#fed7aa"/></linearGradient></defs><rect width="800" height="450" fill="url(#lg)"/><text x="400" y="210" font-family="'Noto Serif SC', serif" font-weight="700" font-size="44" fill="#9a3412" text-anchor="middle">${escapeHTML(lesson.chineseTitle || lesson.title || '汉语课程')}</text><text x="400" y="265" font-family="system-ui, sans-serif" font-size="22" fill="#ea580c" text-anchor="middle">${escapeHTML(lesson.title || 'Mandarin Video Lesson')}</text></svg>`
     )}`;
@@ -2127,7 +2148,7 @@
     // Find vocabulary or story lines for this lesson
     const vocabItems = allVocabulary.filter(v => isSameLessonId(v.lessonId || v.lesson_id, lesson.id));
 
-    const videoPreloadMode = activeWorkspaceTab === 'video' ? 'auto' : 'none';
+    const videoPreloadMode = activeWorkspaceTab === 'video' ? 'metadata' : 'none';
     panel.innerHTML = `
       <div class="video-lesson-grid">
         <div class="video-player-card">
@@ -2228,7 +2249,7 @@
         }
         if (fallbackStep <= 1) {
           fallbackStep = 2;
-          coverImg.src = 'assets/images/story-poster.jpg';
+          coverImg.src = 'assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg';
           return;
         }
         coverImg.onerror = null;
@@ -2251,11 +2272,16 @@
         hideLessonCover();
         video._lpUserInitiatedPlay = true;
         activateDeferredVideoElement(video, 'auto');
-        if (setLessonBuffering && video.readyState < 3) {
+        if (setLessonBuffering && video.readyState < 2) {
           setLessonBuffering(true);
         }
-        video.play().catch(() => {
-          if (setLessonBuffering) setLessonBuffering(false);
+        video.play().catch((err) => {
+          const exhausted = video.dataset && video.dataset.lpMediaExhausted === '1';
+          if (exhausted && setLessonBuffering) {
+            setLessonBuffering(false);
+          } else if (err && err.name === 'NotAllowedError' && setLessonBuffering) {
+            setLessonBuffering(false);
+          }
         });
       };
       cover.onclick = startPlay;
@@ -2272,7 +2298,7 @@
         window.LinguaBackend.resetMediaFallbackState(video);
       }
       if (window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === 'function' && rawPoster) {
-        window.LinguaBackend.resolvePosterWithFallback(video, rawPoster, 'assets/images/story-poster.jpg');
+        window.LinguaBackend.resolvePosterWithFallback(video, rawPoster, 'assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg');
       }
       const handleFinalVideoErr = () => {
         if (setLessonBuffering) setLessonBuffering(false);
@@ -6757,7 +6783,7 @@
     }
 
     const rawLessonPoster = String(lesson.posterUrl || lesson.poster_url || lesson.poster || '').trim();
-    const defaultBonusPosterUrl = backendAssetUrl(rawLessonPoster || 'assets/images/story-poster.jpg');
+    const defaultBonusPosterUrl = backendAssetUrl(rawLessonPoster || 'assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg');
     const buildBonusPosterSvg = (titleText) =>
       `data:image/svg+xml;utf8,${encodeURIComponent(
         `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" width="100%" height="100%"><defs><linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#431407"/></linearGradient></defs><rect width="800" height="450" fill="url(#bg)"/><text x="400" y="215" font-family="'Noto Serif SC', serif" font-weight="700" font-size="38" fill="#fed7aa" text-anchor="middle">${escapeHTML(titleText || lesson.chineseTitle || lesson.title || 'Bonus Video')}</text><text x="400" y="262" font-family="system-ui, sans-serif" font-size="18" fill="#fdba74" text-anchor="middle">${escapeHTML(lesson.title || 'Click Play to Watch')}</text></svg>`
@@ -6987,7 +7013,7 @@
           }
           if (pStep === 0) {
             pStep = 1;
-            coverImgEl.src = 'assets/images/story-poster.jpg';
+            coverImgEl.src = 'assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg';
             return;
           }
           coverImgEl.onerror = null;
@@ -7011,11 +7037,16 @@
         hideCover();
         vidEl._lpUserInitiatedPlay = true;
         activateDeferredVideoElement(vidEl, 'auto');
-        if (setBonusBuffering && vidEl.readyState < 3) {
+        if (setBonusBuffering && vidEl.readyState < 2) {
           setBonusBuffering(true);
         }
-        vidEl.play().catch(() => {
-          if (setBonusBuffering) setBonusBuffering(false);
+        vidEl.play().catch((err) => {
+          const exhausted = vidEl.dataset && vidEl.dataset.lpMediaExhausted === '1';
+          if (exhausted && setBonusBuffering) {
+            setBonusBuffering(false);
+          } else if (err && err.name === 'NotAllowedError' && setBonusBuffering) {
+            setBonusBuffering(false);
+          }
         });
       };
 
@@ -7029,7 +7060,7 @@
         };
       }
 
-      vidEl.addEventListener('pointerdown', () => activateDeferredVideoElement(vidEl, 'auto'), { passive: true, once: true });
+      vidEl.addEventListener('pointerdown', () => activateDeferredVideoElement(vidEl, 'metadata'), { passive: true, once: true });
       vidEl.addEventListener('play', hideCover);
       vidEl.addEventListener('playing', hideCover);
 

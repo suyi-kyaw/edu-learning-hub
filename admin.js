@@ -786,14 +786,31 @@
     try {
       const workerInp = document.getElementById('cfgWorkerApiBaseUrl');
       const candidate = workerInp ? String(workerInp.value || '').trim().replace(/\/+$/, '') : '';
-      const endpoint = candidate ? `${candidate}/api/admin/sync-all-to-github` : apiUrl('/api/admin/sync-all-to-github');
+      const explicitBase = candidate && !/^https?:\/\/api\.jiede-edu\.com(\/|$)/i.test(candidate) ? candidate : undefined;
       const authHeaders = await buildAdminAuthHeaders();
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-        body: '{}'
-      });
-      const data = await res.json().catch(() => null);
+      let res = null;
+      let data = null;
+      if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+        const attempt = await window.LinguaBackend.fetchApiWithFailover(
+          '/api/admin/sync-all-to-github',
+          {
+            method: 'POST',
+            headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+            body: '{}'
+          },
+          Object.assign({ retries: 1, timeoutMs: 180000 }, explicitBase ? { base: explicitBase } : {})
+        );
+        res = attempt.res;
+        data = attempt.parsed ? attempt.parsed.data : null;
+      } else {
+        const endpoint = candidate ? `${candidate}/api/admin/sync-all-to-github` : apiUrl('/api/admin/sync-all-to-github');
+        res = await fetch(endpoint, {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+          body: '{}'
+        });
+        data = await res.json().catch(() => null);
+      }
       if (!res.ok || !data) {
         throw new Error((data && data.error) || `GitHub bulk sync failed (HTTP ${res.status}).`);
       }
@@ -857,6 +874,113 @@
     }
   }
 
+  async function postAdminJsonWithTimeout(path, payload, authHeaders, timeoutMs = 180000, explicitBase = undefined) {
+    const init = {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders || {}),
+      body: JSON.stringify(payload || {})
+    };
+    if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+      const attempt = await window.LinguaBackend.fetchApiWithFailover(
+        path,
+        init,
+        Object.assign({ retries: 0, timeoutMs }, explicitBase ? { base: explicitBase } : {})
+      );
+      return {
+        res: attempt.res,
+        data: attempt.parsed ? attempt.parsed.data : null,
+        error: attempt.parsed ? attempt.parsed.error : ''
+      };
+    }
+    const endpoint = explicitBase ? `${explicitBase}${path}` : apiUrl(path);
+    const res = await fetch(endpoint, init);
+    const data = await res.json().catch(() => null);
+    return { res, data, error: (data && data.error) || '' };
+  }
+
+  async function runBatchedAdminReclaimStorage(options) {
+    const opts = options || {};
+    const authHeaders = opts.authHeaders || (await buildAdminAuthHeaders());
+    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 180000;
+    const maxOffloadBatch = Number(opts.maxOffloadBatch) > 0 ? Number(opts.maxOffloadBatch) : 5;
+    const aggressive = opts.aggressive !== false;
+    const preserveMediaIds = Array.isArray(opts.preserveMediaIds) ? opts.preserveMediaIds : undefined;
+    const explicitBase = opts.explicitBase;
+    const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+
+    let totalFreedMb = 0;
+    let totalStaleDeleted = 0;
+    let totalDuplicatesDeleted = 0;
+    let totalOffloadedCount = 0;
+    let totalMigratedToR2Count = 0;
+    let lastAfterStats = null;
+    let lastBeforeStats = null;
+
+    for (let batchIdx = 0; batchIdx < 40; batchIdx++) {
+      const { res, data, error } = await postAdminJsonWithTimeout(
+        '/api/admin/reclaim-storage',
+        {
+          aggressive,
+          offloadSynced: true,
+          migrateToR2: true,
+          cleanupUnusedDuplicates: batchIdx === 0,
+          maxOffloadBatch,
+          preserveMediaIds
+        },
+        authHeaders,
+        timeoutMs,
+        explicitBase
+      );
+      if (!res.ok || !data || !data.success) {
+        if (batchIdx > 0) break;
+        const err = new Error(error || (data && data.error) || `Reclaim failed (HTTP ${res.status}).`);
+        err.httpStatus = res.status;
+        throw err;
+      }
+      if (!lastBeforeStats && data.before) lastBeforeStats = data.before;
+      if (data.after) lastAfterStats = data.after;
+      totalFreedMb = Number((totalFreedMb + Number(data.freedMb || 0)).toFixed(2));
+      totalStaleDeleted += Number(data.staleDeleted || 0);
+      totalDuplicatesDeleted += Number(data.duplicatesDeleted || 0);
+      totalOffloadedCount += Number(data.offloadedCount || 0);
+      totalMigratedToR2Count += Number(data.migratedToR2Count || 0);
+
+      const remainingToOffload = Number(data.remainingToOffload || 0);
+      const batchMoved = Number(data.offloadedCount || 0) + Number(data.migratedToR2Count || 0);
+      if (onProgress) {
+        onProgress({
+          batchIdx: batchIdx + 1,
+          freedMb: totalFreedMb,
+          staleDeleted: totalStaleDeleted,
+          duplicatesDeleted: totalDuplicatesDeleted,
+          offloadedCount: totalOffloadedCount,
+          migratedToR2Count: totalMigratedToR2Count,
+          remainingToOffload
+        });
+      }
+      if (remainingToOffload <= 0 || batchMoved <= 0) {
+        break;
+      }
+    }
+
+    if (lastBeforeStats && lastAfterStats && Number.isFinite(lastBeforeStats.d1ChunkBytes) && Number.isFinite(lastAfterStats.d1ChunkBytes)) {
+      const netBytes = Math.max(0, lastBeforeStats.d1ChunkBytes - lastAfterStats.d1ChunkBytes);
+      const netMb = Number((netBytes / (1024 * 1024)).toFixed(2));
+      if (netMb > totalFreedMb) totalFreedMb = netMb;
+    }
+
+    return {
+      success: true,
+      freedMb: totalFreedMb,
+      staleDeleted: totalStaleDeleted,
+      duplicatesDeleted: totalDuplicatesDeleted,
+      offloadedCount: totalOffloadedCount,
+      migratedToR2Count: totalMigratedToR2Count,
+      before: lastBeforeStats,
+      after: lastAfterStats
+    };
+  }
+
   async function runAdminSyncMediaToGitHub(btn, statusEl) {
     const origText = btn ? btn.textContent : 'Sync Unsynced Media to GitHub';
     if (btn) {
@@ -866,7 +990,7 @@
     if (statusEl) {
       statusEl.hidden = false;
       statusEl.style.color = '#64748b';
-      statusEl.textContent = 'Scanning Cloudflare D1 for unsynced media files and migrating to GitHub…';
+      statusEl.textContent = 'Scanning Cloudflare storage for active unsynced media files…';
     }
 
     let totalSynced = 0;
@@ -876,59 +1000,16 @@
     let lastUnusedSkipped = 0;
     const rebuiltDomainsSet = new Set();
     const failedNotes = [];
+    const skippedMediaIds = new Set();
 
     try {
       const workerInp = document.getElementById('cfgWorkerApiBaseUrl');
       const candidate = workerInp ? String(workerInp.value || '').trim().replace(/\/+$/, '') : '';
-      const endpoint = candidate ? `${candidate}/api/admin/sync-media-to-github` : apiUrl('/api/admin/sync-media-to-github');
+      const explicitBase = candidate && !/^https?:\/\/api\.jiede-edu\.com(\/|$)/i.test(candidate) ? candidate : undefined;
       const authHeaders = await buildAdminAuthHeaders();
 
-      for (let round = 0; round < 120; round++) {
-        let res = null;
-        let lastNetErr = null;
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            res = await fetch(endpoint, {
-              method: 'POST',
-              headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-              body: JSON.stringify({ batchSize: 1, activeOnly: true })
-            });
-            lastNetErr = null;
-            break;
-          } catch (netErr) {
-            lastNetErr = netErr;
-            if (attempt === 0) await new Promise((r) => setTimeout(r, 900));
-          }
-        }
-        if (lastNetErr || !res) {
-          throw new Error(`Cloudflare Worker connection interrupted during media batch #${round + 1} (${lastNetErr ? lastNetErr.message : 'Failed to fetch'}). Click Sync again to continue from where it left off.`);
-        }
-        const data = await res.json().catch(() => null);
-        if (!data) {
-          throw new Error(`Media sync failed (HTTP ${res.status}).`);
-        }
-
-        const errText = String(data.error || '').trim();
-        if (isGithubTokenPermissionError(errText, data.errorCode)) {
-          setGithubTokenFixGuideVisible(true);
-          const isBadCreds = data.errorCode === 'invalid_token' || /bad credentials|401/i.test(errText);
-          const permMsg = isBadCreds
-            ? `GitHub rejected GITHUB_TOKEN (${errText || 'Bad credentials'}). Paste the raw github_pat_... token in Cloudflare Secrets and Save & Deploy.`
-            : errText || 'GitHub token lacks Contents: Read and write permission. Follow the Token Fix Guide above, then retry.';
-          if (statusEl) {
-            statusEl.hidden = false;
-            statusEl.style.color = '#dc2626';
-            statusEl.textContent = isBadCreds ? `GitHub Token Invalid: ${permMsg}` : `GitHub Token Permission Needed: ${permMsg}`;
-          }
-          setSyncStatus(isBadCreds ? 'GitHub token invalid' : 'GitHub token permission needed');
-          toast(permMsg, 'error');
-          return { ok: false, permissionError: true, totalSynced };
-        }
-
-        if (!res.ok) {
-          throw new Error(errText || `Media sync failed (HTTP ${res.status}).`);
-        }
-
+      const applyBatchResponse = (data) => {
+        if (!data) return 0;
         const batchSynced = Number(data.syncedCount || 0);
         const batchRewritten = Number(data.rewrittenRefs || 0);
         lastRemaining = Number(data.remainingCount || 0);
@@ -936,7 +1017,6 @@
         lastUnusedSkipped = Number(data.unusedSkippedCount || 0);
         totalSynced += batchSynced;
         totalRewritten += batchRewritten;
-
         if (Array.isArray(data.rebuiltDomains)) {
           data.rebuiltDomains.forEach((d) => {
             if (d) rebuiltDomainsSet.add(String(d));
@@ -947,15 +1027,159 @@
             if (f && f.filename) failedNotes.push(`${f.filename}: ${f.error || 'failed'}`);
           });
         }
+        return batchSynced;
+      };
 
-        if (statusEl) {
-          statusEl.hidden = false;
-          statusEl.style.color = '#64748b';
-          statusEl.textContent = `Migrating active unsynced media to GitHub… (${totalSynced} synced, ${lastRemaining} active remaining)`;
+      const checkTokenPermissionStop = (res, data, errMsg) => {
+        const errText = String((data && data.error) || errMsg || '').trim();
+        if (isGithubTokenPermissionError(errText, data && data.errorCode)) {
+          setGithubTokenFixGuideVisible(true);
+          const isBadCreds = (data && data.errorCode === 'invalid_token') || /bad credentials|401/i.test(errText);
+          const permMsg = isBadCreds
+            ? `GitHub rejected GITHUB_TOKEN (${errText || 'Bad credentials'}). Paste the raw github_pat_... token in Cloudflare Secrets and Save & Deploy.`
+            : errText || 'GitHub token lacks Contents: Read and write permission. Follow the Token Fix Guide above, then retry.';
+          if (statusEl) {
+            statusEl.hidden = false;
+            statusEl.style.color = '#dc2626';
+            statusEl.textContent = isBadCreds ? `GitHub Token Invalid: ${permMsg}` : `GitHub Token Permission Needed: ${permMsg}`;
+          }
+          setSyncStatus(isBadCreds ? 'GitHub token invalid' : 'GitHub token permission needed');
+          toast(permMsg, 'error');
+          return true;
         }
+        return false;
+      };
 
-        if (lastRemaining <= 0 || batchSynced <= 0) {
-          break;
+      // Step A: Plan active queue (or execute first item if running against an older Worker)
+      let plannedQueue = null;
+      try {
+        const planCall = await postAdminJsonWithTimeout(
+          '/api/admin/sync-media-to-github',
+          { planOnly: true, batchSize: 1, activeOnly: true, skipReclaim: true },
+          authHeaders,
+          180000,
+          explicitBase
+        );
+        if (checkTokenPermissionStop(planCall.res, planCall.data, planCall.error)) {
+          return { ok: false, permissionError: true, totalSynced };
+        }
+        if (planCall.res.ok && planCall.data) {
+          applyBatchResponse(planCall.data);
+          if (Array.isArray(planCall.data.plannedQueue)) {
+            plannedQueue = planCall.data.plannedQueue;
+          }
+        }
+      } catch (_) {}
+
+      if (Array.isArray(plannedQueue)) {
+        for (let idx = 0; idx < plannedQueue.length; idx++) {
+          const item = plannedQueue[idx];
+          const fileLabel = item && item.filename ? item.filename : `file #${idx + 1}`;
+          const sizeMb = item && item.sizeBytes ? `${(Number(item.sizeBytes) / (1024 * 1024)).toFixed(1)} MB` : '';
+          let itemDone = false;
+          let lastItemErr = '';
+
+          for (let attempt = 0; attempt < 2; attempt++) {
+            if (statusEl) {
+              statusEl.hidden = false;
+              statusEl.style.color = '#64748b';
+              statusEl.textContent =
+                attempt === 0
+                  ? `Migrating "${fileLabel}"${sizeMb ? ` (${sizeMb})` : ''} to GitHub (${idx + 1}/${plannedQueue.length})…`
+                  : `Retrying "${fileLabel}" (attempt 2/2)…`;
+            }
+            try {
+              const stepCall = await postAdminJsonWithTimeout(
+                '/api/admin/sync-media-to-github',
+                {
+                  targetMediaId: item.id,
+                  batchSize: 1,
+                  activeOnly: true,
+                  skipReclaim: true,
+                  skipMediaIds: Array.from(skippedMediaIds)
+                },
+                authHeaders,
+                180000,
+                explicitBase
+              );
+              if (checkTokenPermissionStop(stepCall.res, stepCall.data, stepCall.error)) {
+                return { ok: false, permissionError: true, totalSynced };
+              }
+              if (stepCall.res.ok && stepCall.data) {
+                const failedInStep = Array.isArray(stepCall.data.failedItems) && stepCall.data.failedItems.length > 0;
+                if (!failedInStep) {
+                  applyBatchResponse(stepCall.data);
+                  itemDone = true;
+                  break;
+                }
+                lastItemErr = String(stepCall.data.failedItems[0].error || stepCall.data.error || 'GitHub upload failed');
+              } else {
+                lastItemErr = String(stepCall.error || (stepCall.data && stepCall.data.error) || `HTTP ${stepCall.res.status}`);
+              }
+            } catch (stepErr) {
+              lastItemErr = stepErr instanceof Error ? stepErr.message : 'Request timed out';
+            }
+            if (attempt === 0) {
+              await new Promise((r) => setTimeout(r, 1200));
+            }
+          }
+
+          if (!itemDone) {
+            if (item && item.id) skippedMediaIds.add(String(item.id));
+            failedNotes.push(`${fileLabel}: ${lastItemErr || 'Skipped after retry'}`);
+          }
+        }
+      } else {
+        // Fallback sequential loop when Worker does not yet return plannedQueue
+        for (let round = 0; round < 120; round++) {
+          if (lastRemaining <= 0 && round > 0) break;
+          let roundDone = false;
+          let lastRoundErr = '';
+          for (let attempt = 0; attempt < 2; attempt++) {
+            if (statusEl && attempt === 1) {
+              statusEl.hidden = false;
+              statusEl.style.color = '#64748b';
+              statusEl.textContent = `Retrying active media migration batch #${round + 1} (attempt 2/2)…`;
+            }
+            try {
+              const call = await postAdminJsonWithTimeout(
+                '/api/admin/sync-media-to-github',
+                {
+                  batchSize: 1,
+                  activeOnly: true,
+                  skipReclaim: true,
+                  skipMediaIds: Array.from(skippedMediaIds)
+                },
+                authHeaders,
+                180000,
+                explicitBase
+              );
+              if (checkTokenPermissionStop(call.res, call.data, call.error)) {
+                return { ok: false, permissionError: true, totalSynced };
+              }
+              if (call.res.ok && call.data) {
+                const batchSynced = applyBatchResponse(call.data);
+                roundDone = true;
+                if (statusEl) {
+                  statusEl.hidden = false;
+                  statusEl.style.color = '#64748b';
+                  statusEl.textContent = `Migrating active unsynced media to GitHub… (${totalSynced} synced, ${lastRemaining} active remaining)`;
+                }
+                if (lastRemaining <= 0 || batchSynced <= 0) {
+                  round = 999;
+                }
+                break;
+              }
+              lastRoundErr = String(call.error || (call.data && call.data.error) || `HTTP ${call.res.status}`);
+            } catch (netErr) {
+              lastRoundErr = netErr instanceof Error ? netErr.message : 'Request timed out';
+            }
+            if (attempt === 0) await new Promise((r) => setTimeout(r, 1200));
+          }
+          if (!roundDone) {
+            failedNotes.push(`Batch #${round + 1}: ${lastRoundErr || 'Skipped after retry'}`);
+            break;
+          }
         }
       }
 
@@ -1155,7 +1379,7 @@
     if (!store || typeof store.syncDomainToServer !== 'function') {
       return { syncedToServer: false, firebaseSynced: false, error: 'Content store unavailable.' };
     }
-    const opts = updatedAt ? { updatedAt } : undefined;
+    const opts = Object.assign({ timeoutMs: 180000 }, updatedAt ? { updatedAt } : {});
     let syncRes = await store.syncDomainToServer(domain, sheets, opts);
     if (
       syncRes &&
@@ -1840,6 +2064,7 @@
               <div class="admin-media-progress-fill" style="width:0%;"></div>
             </div>
           </div>
+          <div class="admin-media-hint" style="font-size:0.73rem; color:#64748b; margin-top:4px;">Max 100 MB (≤25 MB GitHub repo + Cloudflare · 25–100 MB GitHub Releases + Cloudflare)</div>
           <div class="admin-media-library" id="${escapeHTML(id)}Library" hidden></div>
           <div class="admin-media-preview" id="${escapeHTML(id)}Preview">
             ${renderMediaPreviewInner(val, kind)}
@@ -2005,19 +2230,10 @@
     } catch (_) {}
 
     if (kind === 'video') {
-      [
-        'assets/video/story-01.mp4',
-        'assets/video/story-02.mp4',
-        'assets/video/lesson-01.mp4',
-        'assets/video/CNY01.mp4',
-        'assets/video/Qixi01.mp4',
-        'assets/video/culture01.mp4',
-        'assets/video/midautumn01.mp4',
-        'assets/video/Reels Red Envelope.mp4'
-      ].forEach((p) => add(p));
       (state.storiesData?.Lessons || []).forEach((s) => add(s.video || s.videoUrl || s.video_url));
       (state.reelsData?.Videos || []).forEach((r) => add(r.video_path));
       (state.lessonsData?.Lessons || []).forEach((l) => add(l.videoUrl));
+      (state.lessonsData?.Bonus || []).forEach((b) => add(b.url || b.videoUrl));
     } else if (kind === 'audio') {
       (state.storiesData?.Story || []).forEach((s) => add(s.audio));
       (state.storiesData?.Vocabulary || []).forEach((v) => add(v.audio));
@@ -2347,7 +2563,7 @@
                 size: file.size
               })
             },
-            { retries: 1, timeoutMs: 12000 }
+            { retries: 1, timeoutMs: 60000 }
           )
         : null;
     const initRes = initAttempt
@@ -2363,12 +2579,20 @@
         });
     const initJson = initAttempt ? initAttempt.parsed && initAttempt.parsed.data : await initRes.json().catch(() => null);
     if (!initRes.ok || !initJson || !initJson.success || !initJson.mediaId) {
-      const initErr = new Error(
+      const initMsg =
         (initJson && initJson.error) ||
-          (initAttempt && initAttempt.parsed && initAttempt.parsed.error) ||
-          `Chunk init failed (HTTP ${initRes.status})`
-      );
+        (initAttempt && initAttempt.parsed && initAttempt.parsed.error) ||
+        `Chunk init failed (HTTP ${initRes.status})`;
+      const initErr = new Error(initMsg);
       initErr.httpStatus = initRes.status;
+      if (
+        initRes.status === 507 ||
+        (initJson && initJson.errorCode === 'd1_quota_exceeded') ||
+        /exceeded maximum db size|500 mb.*limit|database or disk is full/i.test(initMsg)
+      ) {
+        initErr.code = 'D1_QUOTA_EXCEEDED';
+        initErr.mediaStorage = (initJson && initJson.mediaStorage) || null;
+      }
       throw initErr;
     }
 
@@ -2411,6 +2635,15 @@
             const msg = (putJson && putJson.error) || `HTTP ${putRes.status}`;
             partError = new Error(msg);
             partError.httpStatus = putRes.status;
+            const isQuotaHit =
+              putRes.status === 507 ||
+              (putJson && putJson.errorCode === 'd1_quota_exceeded') ||
+              /exceeded maximum db size|500 mb.*limit|database or disk is full/i.test(msg);
+            if (isQuotaHit) {
+              partError.code = 'D1_QUOTA_EXCEEDED';
+              partError.mediaStorage = (putJson && putJson.mediaStorage) || null;
+              break;
+            }
             if (putRes.status >= 400 && putRes.status < 500 && putRes.status !== 408 && putRes.status !== 429) {
               break;
             }
@@ -2435,14 +2668,16 @@
       if (typeof onProgress === 'function') {
         onProgress({ percent: 98, label: `Finalizing ${file.name}…` });
       }
-      const completeRes = await fetch(apiUrl('/api/admin/upload-media/complete'), {
-        method: 'POST',
-        headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
-        body: JSON.stringify({ mediaId })
-      });
-      const completeJson = await completeRes.json().catch(() => null);
+      const completeCall = await postAdminJsonWithTimeout(
+        '/api/admin/upload-media/complete',
+        { mediaId },
+        headers,
+        180000
+      );
+      const completeRes = completeCall.res;
+      const completeJson = completeCall.data;
       if (!completeRes.ok || !completeJson || !completeJson.success || !completeJson.url) {
-        throw new Error((completeJson && completeJson.error) || `Upload finalization failed (HTTP ${completeRes.status})`);
+        throw new Error(completeCall.error || (completeJson && completeJson.error) || `Upload finalization failed (HTTP ${completeRes.status})`);
       }
       if (completeJson.githubPath && completeJson.cloudflareUrl && window.LinguaBackend && typeof window.LinguaBackend.registerMediaMapping === 'function') {
         window.LinguaBackend.registerMediaMapping(completeJson.githubPath, completeJson.cloudflareUrl);
@@ -2486,7 +2721,24 @@
     const maxInlineBytes = store.MAX_INLINE_MEDIA_BYTES || Math.round(1.5 * 1024 * 1024);
     const isImageUpload =
       kindHint === 'image' || /^image\//i.test(String(file && file.type ? file.type : ''));
-    const uploadCandidate = isImageUpload ? await optimizeImageFileForUpload(file) : file;
+    const isMp4VideoUpload =
+      !isImageUpload &&
+      (kindHint === 'video' ||
+        /^video\/mp4$/i.test(String(file && file.type ? file.type : '')) ||
+        /\.mp4$/i.test(String(file && file.name ? file.name : '')));
+    let uploadCandidate = file;
+    if (isImageUpload) {
+      uploadCandidate = await optimizeImageFileForUpload(file);
+    } else if (
+      isMp4VideoUpload &&
+      window.LinguaBackend &&
+      typeof window.LinguaBackend.optimizeMp4ForFastStart === 'function'
+    ) {
+      if (typeof onProgress === 'function') {
+        onProgress({ percent: 2, label: `Optimizing ${file.name} for fast web streaming…` });
+      }
+      uploadCandidate = await window.LinguaBackend.optimizeMp4ForFastStart(file);
+    }
 
     if (uploadCandidate.size > MAX_ADMIN_UPLOAD_BYTES) {
       const mb = (uploadCandidate.size / (1024 * 1024)).toFixed(2);
@@ -2608,7 +2860,7 @@
                   headers: headers,
                   body: formData
                 },
-                { retries: 0, timeoutMs: 25000 }
+                { retries: 0, timeoutMs: 180000 }
               )
             : null;
         const res = uploadAttempt
@@ -2685,6 +2937,17 @@
 
         const errMsg =
           (json && json.error) || `Upload server responded with HTTP ${res.status}`;
+        const isQuotaErr =
+          res.status === 507 ||
+          (json && json.errorCode === 'd1_quota_exceeded') ||
+          /exceeded maximum db size|500 mb.*limit|database or disk is full/i.test(errMsg);
+        if (isQuotaErr) {
+          const qErr = new Error(errMsg);
+          qErr.code = 'D1_QUOTA_EXCEEDED';
+          qErr.httpStatus = res.status;
+          qErr.mediaStorage = (json && json.mediaStorage) || null;
+          throw qErr;
+        }
         const isTransientOrSchemaErr =
           res.status >= 500 ||
           /no such table|sqlite_error|d1_error|database|timeout/i.test(errMsg);
@@ -2698,6 +2961,9 @@
         throw new Error(errMsg);
       } catch (uploadErr) {
         lastError = uploadErr;
+        if (uploadErr && uploadErr.code === 'D1_QUOTA_EXCEEDED') {
+          break;
+        }
         const msg = uploadErr instanceof Error ? uploadErr.message : String(uploadErr || '');
         const isTransient =
           uploadErr?.name === 'TypeError' ||
@@ -2942,7 +3208,61 @@
           setSyncStatus('Upload error');
           const errMsg = err instanceof Error ? err.message : 'Could not attach media file.';
           toast(errMsg, 'error');
-          if (previewEl && err && (err.code === 'STATIC_LARGE_MEDIA' || err.suggestedRepoPath)) {
+          if (
+            previewEl &&
+            err &&
+            (err.code === 'D1_QUOTA_EXCEEDED' || /exceeded maximum db size|500 mb.*limit|d1_quota_exceeded/i.test(errMsg))
+          ) {
+            const ms = err.mediaStorage || {};
+            const usedLabel = ms && ms.d1ChunkMb !== undefined ? `${ms.d1ChunkMb} MB / ${ms.d1LimitMb || 500} MB` : '500 MB limit reached';
+            previewEl.innerHTML = `
+              <div class="admin-media-recovery">
+                <div>
+                  <strong>Cloudflare D1 Database Full (${escapeHTML(usedLabel)})</strong>
+                  <br/>Cloudflare D1's free plan caps total database size at 500 MB (+33% Base64 overhead). Click <strong>Free Up Cloudflare Space &amp; Retry</strong> below to delete unused duplicate uploads and offload already GitHub-synced videos out of D1.
+                  <br/><span style="color:#64748b; font-size:0.78rem;">Long-term fix: run <code>npx wrangler r2 bucket create edu-hub-media</code> then <code>npx wrangler deploy</code> to enable 10 GB R2 storage (supports up to 100 MB per video in both Cloudflare and GitHub Releases).</span>
+                </div>
+                <div class="admin-media-recovery-actions">
+                  <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-reclaim-retry-btn>Free Up Cloudflare Space &amp; Retry Upload</button>
+                  <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-open-browse>Browse Existing Media</button>
+                </div>
+              </div>
+            `;
+            const reclaimRetryBtn = previewEl.querySelector('[data-reclaim-retry-btn]');
+            if (reclaimRetryBtn) {
+              reclaimRetryBtn.addEventListener('click', async () => {
+                reclaimRetryBtn.disabled = true;
+                reclaimRetryBtn.textContent = 'Cleaning D1 & Migrating…';
+                try {
+                  const authHdrs = await buildAdminAuthHeaders();
+                  const recJson = await runBatchedAdminReclaimStorage({
+                    authHeaders: authHdrs,
+                    aggressive: true,
+                    timeoutMs: 180000,
+                    maxOffloadBatch: 5,
+                    onProgress: (p) => {
+                      if (document.body.contains(reclaimRetryBtn)) {
+                        reclaimRetryBtn.textContent = `Cleaning D1 & Offloading (${p.freedMb} MB freed)…`;
+                      }
+                    }
+                  });
+                  const freedText = recJson.freedMb ? `${recJson.freedMb} MB freed` : 'Cleanup finished';
+                  toast(`${freedText} (${recJson.duplicatesDeleted || 0} duplicates cleaned, ${(recJson.offloadedCount || 0) + (recJson.migratedToR2Count || 0)} synced files offloaded). Retrying ${file.name}…`);
+                  await executeUpload(file);
+                } catch (recErr) {
+                  toast(recErr instanceof Error ? recErr.message : 'Could not reclaim D1 space.', 'error');
+                  if (document.body.contains(reclaimRetryBtn)) {
+                    reclaimRetryBtn.disabled = false;
+                    reclaimRetryBtn.textContent = 'Free Up Cloudflare Space & Retry Upload';
+                  }
+                }
+              });
+            }
+            const openBrowseD1Btn = previewEl.querySelector('[data-open-browse]');
+            if (openBrowseD1Btn && browseBtn) {
+              openBrowseD1Btn.addEventListener('click', () => browseBtn.click());
+            }
+          } else if (previewEl && err && (err.code === 'STATIC_LARGE_MEDIA' || err.suggestedRepoPath)) {
             const suggested = err.suggestedRepoPath || getSuggestedRepoPath(file.name, kind);
             const activeWorkbook = getActiveWorkbookFileName();
             const currentWorkerBase =
@@ -3569,7 +3889,7 @@
             ${renderMediaPickerField({
               id: 'cfgHeroBannerUrl',
               label: 'Hero Banner Image (Upload File or Paste URL)',
-              value: cfg.heroBannerUrl || 'assets/hero-banner.png',
+              value: cfg.heroBannerUrl || 'assets/images/img-01-mx4bupah-lbpl.jpg',
               accept: 'image/*',
               kind: 'image'
             })}
@@ -6904,12 +7224,12 @@
           level: 'Beginner',
           description: '',
           video: '',
-          poster: 'assets/images/story-poster.jpg'
+          poster: 'assets/images/story-01-cover-mx1lzo87-kjr0.jpg'
         };
 
     state.editingStoryScenes = story
       ? state.storiesData.Story.filter((r) => isSameId(r.lessonId, story.id)).map((r) => ({ ...r }))
-      : [{ lessonId: base.id, order: 1, chinese: '', pinyin: '', english: '', image: 'assets/images/story-01.jpg', audio: '' }];
+      : [{ lessonId: base.id, order: 1, chinese: '', pinyin: '', english: '', image: 'assets/images/s01-01-mx1lzwyi-d8nu.jpg', audio: '' }];
 
     state.editingStoryVocab = story
       ? state.storiesData.Vocabulary.filter((r) => isSameId(r.lessonId, story.id)).map((r) => ({ ...r }))
@@ -7418,7 +7738,7 @@
       holiday_id: 'daily',
       title: '',
       video_path: '',
-      thumbnail_path: 'assets/images/story-poster.jpg',
+      thumbnail_path: 'assets/images/reel-01-cover-mx1bhupi-8mg4.jpg',
       duration_sec: 15,
       status: 'active',
       text_cn: '',
@@ -8342,8 +8662,8 @@
       meaning: '',
       level: defaultCourse,
       description: '',
-      videoUrl: 'assets/video/lesson-01.mp4',
-      posterUrl: 'assets/images/story-01.jpg',
+      videoUrl: 'assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4',
+      posterUrl: 'assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg',
       fullAudio: '',
       keywords: ''
     };
@@ -11667,6 +11987,8 @@
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnConnTestWorker">Test &amp; Connect</button>
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnConnScanUnusedMedia" title="Scan Cloudflare D1/R2 and GitHub repository to preview and delete unused &amp; duplicate media files">Scan &amp; Clean Unused Media</button>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnConnReclaimStorage" title="Remove unreferenced duplicates &amp; offload already GitHub-synced video blobs from D1">Reclaim D1 Space</button>
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnConnTestGithub">Test GitHub Sync</button>
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnToggleGithubFixGuide">How to Fix Token</button>
           </div>
@@ -11679,6 +12001,7 @@
           ${currentWorkerUrl ? `Configured: ${escapeHTML(currentWorkerUrl)}` : 'Using same-origin server backend.'}
         </div>
         <div id="connGithubTestStatus" style="margin-top:6px; font-size:0.82rem; color:#64748b; font-weight:600;" hidden></div>
+        <div id="connMediaCleanupPreviewWrap" style="margin-top:14px;" hidden></div>
         ${renderGithubTokenFixGuideHtml()}
       </div>
 
@@ -12020,11 +12343,26 @@
         const syncSub = document.getElementById('connHealthSyncSub');
         const navBadge = document.getElementById('countConnection');
 
+        const hasR2 = Boolean(data.storage && data.storage.r2);
+        const ms = data.mediaStorage || null;
         if (cfVal) {
-          cfVal.style.color = '#059669';
-          cfVal.textContent = 'Connected';
+          if (!hasR2 && ms && Number(ms.d1ChunkMb) > 350) {
+            cfVal.style.color = '#b45309';
+            cfVal.textContent = `Connected (${ms.d1ChunkMb} MB D1 Used)`;
+          } else {
+            cfVal.style.color = '#059669';
+            cfVal.textContent = hasR2 ? 'Connected (D1 + R2 10GB)' : 'Connected';
+          }
         }
-        if (cfSub) cfSub.textContent = `Database: ${data.database || 'edu-hub-db'}`;
+        if (cfSub) {
+          if (hasR2) {
+            cfSub.textContent = `Database: ${data.database || 'edu-hub-db'} · R2 Active (${ms ? ms.r2FilesCount : 0} R2 · ${ms ? ms.d1ChunkMb : 0} MB D1)`;
+          } else if (ms) {
+            cfSub.textContent = `Database: ${data.database || 'edu-hub-db'} · D1 chunks: ${ms.d1ChunkMb} / ${ms.d1LimitMb || 500} MB · Proxy: ${ms.proxyFilesCount || 0}`;
+          } else {
+            cfSub.textContent = `Database: ${data.database || 'edu-hub-db'}`;
+          }
+        }
 
         if (ghVal) {
           ghVal.style.color = data.github && data.github.configured ? '#059669' : '#d97706';
@@ -12245,6 +12583,250 @@
       };
     }
 
+    const reclaimBtn = document.getElementById('btnConnReclaimStorage');
+    if (reclaimBtn) {
+      reclaimBtn.onclick = async () => {
+        const origLabel = reclaimBtn.textContent;
+        reclaimBtn.disabled = true;
+        reclaimBtn.textContent = 'Reclaiming…';
+        try {
+          const authHeaders = await buildAdminAuthHeaders();
+          const data = await runBatchedAdminReclaimStorage({
+            authHeaders,
+            aggressive: true,
+            timeoutMs: 180000,
+            maxOffloadBatch: 5,
+            explicitBase: resolveConnOverrideBase(),
+            onProgress: (p) => {
+              reclaimBtn.textContent = p.remainingToOffload > 0
+                ? `Reclaiming (${p.freedMb} MB freed, ${p.remainingToOffload} left)…`
+                : 'Finishing Reclaim…';
+              if (workerStatusEl) {
+                workerStatusEl.style.color = '#64748b';
+                workerStatusEl.textContent = `Reclaiming Cloudflare D1 space (batch #${p.batchIdx}: ${p.freedMb} MB freed, ${p.remainingToOffload} synced file(s) remaining to offload)…`;
+              }
+            }
+          });
+          const freed = Number(data.freedMb || 0);
+          const msg = `Reclaimed ${freed} MB in D1 (${data.staleDeleted || 0} stale, ${data.duplicatesDeleted || 0} unused duplicates, ${data.offloadedCount || 0} synced proxy-offloaded, ${data.migratedToR2Count || 0} moved to R2). Remaining D1 chunks: ${data.after ? data.after.d1ChunkMb : 0} MB.`;
+          if (workerStatusEl) {
+            workerStatusEl.style.color = '#059669';
+            workerStatusEl.textContent = msg;
+          }
+          toast(msg);
+          void updateBackendBadge();
+          await loadConnectionMatrix();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to reclaim Cloudflare space.';
+          toast(msg, 'error');
+        } finally {
+          reclaimBtn.disabled = false;
+          reclaimBtn.textContent = origLabel || 'Reclaim D1 Space';
+        }
+      };
+    }
+
+    const scanUnusedBtn = document.getElementById('btnConnScanUnusedMedia');
+    const cleanupPreviewWrap = document.getElementById('connMediaCleanupPreviewWrap');
+    if (scanUnusedBtn && cleanupPreviewWrap) {
+      const renderCleanupPreviewPanel = (data) => {
+        const unusedItems = Array.isArray(data && data.unusedItems) ? data.unusedItems : [];
+        const activeItems = Array.isArray(data && data.activeItems) ? data.activeItems : [];
+        const summary = (data && data.summary) || {
+          totalUnusedCount: unusedItems.length,
+          totalUnusedMb: 0,
+          cloudflareUnusedCount: 0,
+          githubUnusedCount: 0,
+          activeCount: activeItems.length,
+          byCategory: {}
+        };
+        const byCat = summary.byCategory || {};
+        const catBadges = ['video', 'pdf', 'image', 'audio']
+          .map((cat) => {
+            const cInfo = byCat[cat];
+            if (!cInfo || !cInfo.count) return '';
+            const label = cat === 'video' ? 'Videos' : cat === 'pdf' ? 'PDFs' : cat === 'image' ? 'Images' : 'Audio';
+            return `<span style="background:#f1f5f9; color:#334155; padding:3px 9px; border-radius:6px; font-size:0.76rem; font-weight:700;">${escapeHTML(label)}: ${cInfo.count} (${escapeHTML(cInfo.sizeLabel || '0 B')})</span>`;
+          })
+          .filter(Boolean)
+          .join(' ');
+
+        const locBadgeHtml = (loc) => {
+          if (loc === 'both') {
+            return '<span style="background:#fef3c7; color:#b45309; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700;">Cloudflare + GitHub</span>';
+          }
+          if (loc === 'cloudflare') {
+            return '<span style="background:#e0f2fe; color:#0369a1; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700;">Cloudflare Only</span>';
+          }
+          return '<span style="background:#ede9fe; color:#5b21b6; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700;">GitHub Only</span>';
+        };
+
+        const rowsHtml = unusedItems
+          .map(
+            (item, idx) => `
+            <tr style="border-top:1px solid #e2e8f0;">
+              <td style="padding:7px 8px; color:#64748b; font-variant-numeric:tabular-nums;">${idx + 1}</td>
+              <td style="padding:7px 8px; font-weight:700; text-transform:uppercase; font-size:0.72rem; color:#475569;">${escapeHTML(item.category || 'file')}</td>
+              <td style="padding:7px 8px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:0.76rem; color:#0f172a; word-break:break-all;">${escapeHTML(item.path || item.name || item.mediaId)}</td>
+              <td style="padding:7px 8px; white-space:nowrap; font-weight:600; font-variant-numeric:tabular-nums; color:#0f172a;">${escapeHTML(item.sizeLabel || '0 B')}</td>
+              <td style="padding:7px 8px; white-space:nowrap;">${locBadgeHtml(item.location)}</td>
+              <td style="padding:7px 8px; font-size:0.75rem; color:${item.isDuplicate ? '#b45309' : '#64748b'};">${escapeHTML(item.reason || 'Unused media file')}</td>
+            </tr>`
+          )
+          .join('');
+
+        const activeListHtml = activeItems
+          .map(
+            (a) =>
+              `<li style="padding:3px 0; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:0.74rem; color:#047857;"><code>${escapeHTML(a.path)}</code> <span style="color:#64748b;">(${escapeHTML(a.sizeLabel || '')})</span></li>`
+          )
+          .join('');
+
+        cleanupPreviewWrap.hidden = false;
+        cleanupPreviewWrap.innerHTML = `
+          <div style="border:1px solid #cbd5e1; border-radius:10px; background:#ffffff; padding:14px;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">
+              <div>
+                <h3 style="margin:0; font-size:0.96rem; font-weight:700; color:#0f172a;">
+                  Unused &amp; Duplicate Media Audit (${summary.totalUnusedCount} Unused · ${summary.totalUnusedMb} MB)
+                </h3>
+                <p style="margin:4px 0 0; font-size:0.8rem; color:#475569;">
+                  Cloudflare D1/R2 unused: <strong>${summary.cloudflareUnusedCount}</strong> · GitHub (<code>${escapeHTML((data && data.repo) || 'suyi-kyaw/edu-learning-hub')}</code>) unused: <strong>${summary.githubUnusedCount}</strong> · Protected active media: <strong style="color:#047857;">${summary.activeCount} kept safe</strong>
+                </p>
+                ${catBadges ? `<div style="margin-top:8px; display:flex; gap:6px; flex-wrap:wrap;">${catBadges}</div>` : ''}
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                ${
+                  unusedItems.length > 0
+                    ? `<button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnConnExecuteMediaCleanup" style="background:#dc2626; border-color:#dc2626;">Clean &amp; Delete All ${summary.totalUnusedCount} Unused Files (${summary.totalUnusedMb} MB)</button>`
+                    : `<span style="background:#d1fae5; color:#047857; padding:6px 12px; border-radius:6px; font-size:0.8rem; font-weight:700;">All Cloudflare &amp; GitHub Media Clean</span>`
+                }
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnConnCloseCleanupPreview">Close</button>
+              </div>
+            </div>
+
+            ${
+              unusedItems.length > 0
+                ? `<div style="max-height:360px; overflow-y:auto; margin-top:12px; border:1px solid #e2e8f0; border-radius:8px;">
+                    <table style="width:100%; border-collapse:collapse; font-size:0.78rem;">
+                      <thead>
+                        <tr style="text-align:left; background:#f8fafc; color:#475569; position:sticky; top:0;">
+                          <th style="padding:8px;">#</th>
+                          <th style="padding:8px;">Type</th>
+                          <th style="padding:8px;">File Path / Media ID</th>
+                          <th style="padding:8px;">Size</th>
+                          <th style="padding:8px;">Location</th>
+                          <th style="padding:8px;">Status / Duplicate Info</th>
+                        </tr>
+                      </thead>
+                      <tbody>${rowsHtml}</tbody>
+                    </table>
+                  </div>`
+                : ''
+            }
+
+            <details style="margin-top:10px; font-size:0.79rem; color:#334155;">
+              <summary style="cursor:pointer; font-weight:700; color:#047857;">
+                View Protected Active Media Files (${summary.activeCount} files kept safe)
+              </summary>
+              <ul style="max-height:200px; overflow-y:auto; margin:8px 0 0; padding-left:20px;">
+                ${activeListHtml || '<li>No active files listed</li>'}
+              </ul>
+            </details>
+          </div>
+        `;
+
+        const closeBtn = document.getElementById('btnConnCloseCleanupPreview');
+        if (closeBtn) {
+          closeBtn.onclick = () => {
+            cleanupPreviewWrap.hidden = true;
+          };
+        }
+
+        const execBtn = document.getElementById('btnConnExecuteMediaCleanup');
+        if (execBtn) {
+          execBtn.onclick = async () => {
+            execBtn.disabled = true;
+            execBtn.textContent = `Cleaning ${summary.totalUnusedCount} Unused Files across Cloudflare & GitHub…`;
+            try {
+              const authHeaders = await buildAdminAuthHeaders();
+              const preserveMediaIds = collectActiveInMemoryMediaIds();
+              const { res, data: execData, error } = await connFetchJson(
+                '/api/admin/media-cleanup-execute',
+                {
+                  method: 'POST',
+                  headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+                  body: JSON.stringify({ preserveMediaIds })
+                },
+                { retries: 1, timeoutMs: 180000 }
+              );
+              if (!res.ok || !execData || !execData.ok) {
+                throw new Error(error || (execData && execData.error) || `Media cleanup failed (HTTP ${res.status}).`);
+              }
+              const doneMsg = `Cleaned ${execData.totalDeletedCount || 0} unused/duplicate media file(s) (${execData.reclaimedMb || 0} MB reclaimed: ${execData.deletedCloudflareCount || 0} removed from Cloudflare D1/R2, ${execData.deletedGitHubCount || 0} deleted from GitHub).`;
+              if (workerStatusEl) {
+                workerStatusEl.style.color = '#059669';
+                workerStatusEl.textContent = doneMsg;
+              }
+              toast(doneMsg);
+              // Re-scan to show the clean post-deletion state
+              const refreshRes = await connFetchJson(
+                '/api/admin/media-cleanup-preview',
+                {
+                  method: 'POST',
+                  headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+                  body: JSON.stringify({ preserveMediaIds })
+                },
+                { retries: 1, timeoutMs: 60000 }
+              );
+              if (refreshRes.res.ok && refreshRes.data && refreshRes.data.ok) {
+                renderCleanupPreviewPanel(refreshRes.data);
+              }
+              void updateBackendBadge();
+              await loadConnectionMatrix();
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Failed to clean unused media.';
+              toast(msg, 'error');
+              execBtn.disabled = false;
+              execBtn.textContent = `Retry Clean (${summary.totalUnusedCount} Files)`;
+            }
+          };
+        }
+      };
+
+      scanUnusedBtn.onclick = async () => {
+        const origText = scanUnusedBtn.textContent;
+        scanUnusedBtn.disabled = true;
+        scanUnusedBtn.textContent = 'Scanning Cloudflare & GitHub…';
+        cleanupPreviewWrap.hidden = false;
+        cleanupPreviewWrap.innerHTML = '<div style="padding:12px; border:1px solid #e2e8f0; border-radius:8px; background:#f8fafc; font-size:0.82rem; color:#475569;">Scanning Cloudflare D1/R2 and GitHub repository (<code>suyi-kyaw/edu-learning-hub</code>) for unused and duplicate media files…</div>';
+        try {
+          const authHeaders = await buildAdminAuthHeaders();
+          const preserveMediaIds = collectActiveInMemoryMediaIds();
+          const { res, data, error } = await connFetchJson(
+            '/api/admin/media-cleanup-preview',
+            {
+              method: 'POST',
+              headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+              body: JSON.stringify({ preserveMediaIds })
+            },
+            { retries: 1, timeoutMs: 60000 }
+          );
+          if (!res.ok || !data || !data.ok) {
+            throw new Error(error || (data && data.error) || `Media scan failed (HTTP ${res.status}).`);
+          }
+          renderCleanupPreviewPanel(data);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Could not scan unused media.';
+          cleanupPreviewWrap.innerHTML = `<div style="padding:12px; border:1px solid #fecaca; border-radius:8px; background:#fef2f2; font-size:0.82rem; color:#dc2626;"><strong>Media Scan Failed:</strong> ${escapeHTML(msg)}</div>`;
+          toast(msg, 'error');
+        } finally {
+          scanUnusedBtn.disabled = false;
+          scanUnusedBtn.textContent = origText || 'Scan & Clean Unused Media';
+        }
+      };
+    }
+
     if (masterSyncBtn) {
       masterSyncBtn.onclick = async () => {
         const origText = masterSyncBtn.textContent;
@@ -12350,7 +12932,7 @@
                 headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
                 body: JSON.stringify(siteCfgToPromote)
               },
-              { retries: 1, timeoutMs: 12000 }
+              { retries: 1, timeoutMs: 180000 }
             );
             if (scPromo.res.ok && scPromo.data && scPromo.data.success !== false) {
               totalPromoted += 1;
@@ -12390,7 +12972,8 @@
               }
               const promoRes = await store.syncDomainToServer(wbDomain, candidateToPromote.sheets, {
                 updatedAt: candidateToPromote.updatedAt,
-                skipFirebaseFallback: true
+                skipFirebaseFallback: true,
+                timeoutMs: 180000
               });
               if (promoRes && promoRes.syncedToServer) {
                 totalPromoted += 1;
@@ -12400,8 +12983,8 @@
             }
           }
 
-          // Collect every Cloudflare /api/media/... ID referenced in Firebase Cloud, pending drafts, or local state
-          // so Step 2 never deletes an asset used by a non-VPN cloud snapshot.
+          // Collect every Cloudflare /api/media/... or assets/.../<id>.<ext> ID referenced in Firebase Cloud, pending drafts, or local state
+          // so Step 2 never deletes an asset used by a non-VPN cloud snapshot and always migrates active lesson videos.
           const collectPreserveMediaIds = () => {
             const ids = new Set();
             const scanVal = (val) => {
@@ -12411,6 +12994,11 @@
                 let m;
                 while ((m = re.exec(val)) !== null) {
                   if (m[1]) ids.add(m[1]);
+                }
+                const assetRe = /(?:^|\/)assets\/(?:video|images|audio|documents)\/([a-zA-Z0-9._-]+-[a-z0-9]{7,10}-[a-z0-9]{4})(?:\.[a-z0-9]+)?(?=[/?#"'\s\\<>)]|$)/gi;
+                let am;
+                while ((am = assetRe.exec(val)) !== null) {
+                  if (am[1]) ids.add(am[1]);
                 }
                 return;
               }
@@ -12434,40 +13022,25 @@
           };
           const preserveMediaIds = collectPreserveMediaIds();
 
-          // Step 2/3: Migrate unsynced Cloudflare-only media 1 file per Worker call & clean up unreferenced duplicates
+          // Step 2/3: Migrate unsynced Cloudflare-only media 1 file per Worker call (3-minute timeout, retry once then skip)
+          // and run duplicate cleanup + D1 chunk offloading in fast bounded batches
           if (masterStatusEl) {
-            masterStatusEl.textContent = 'Step 2/3: Migrating active Cloudflare media to GitHub & cleaning unused duplicates…';
+            masterStatusEl.textContent = 'Step 2/3: Planning active Cloudflare media migration to GitHub…';
           }
           let totalMediaSynced = 0;
           let totalLinksRewritten = 0;
           let totalCleanedUnused = 0;
+          let totalFreedMb = 0;
           let lastUnusedSkipped = 0;
           let mediaPermBlocked = false;
+          const skippedMediaIds = new Set();
 
-          for (let round = 0; round < 120; round++) {
-            const { res: mRes, data: mData } = await connFetchJson(
-              '/api/admin/sync-media-to-github',
-              {
-                method: 'POST',
-                headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-                body: JSON.stringify({
-                  batchSize: 1,
-                  skipWorkbookRebuild: true,
-                  activeOnly: true,
-                  cleanupUnusedDuplicates: true,
-                  preserveMediaIds
-                })
-              },
-              { retries: 1, timeoutMs: 20000 }
-            );
-            if (!mData) {
-              throw new Error(`Media migration #${round + 1} returned an invalid response (HTTP ${mRes.status}).`);
-            }
-            const mErr = String(mData.error || '').trim();
-            if (isGithubTokenPermissionError(mErr, mData.errorCode)) {
+          const handleStep2PermCheck = (mData, rawErr) => {
+            const mErr = String((mData && mData.error) || rawErr || '').trim();
+            if (isGithubTokenPermissionError(mErr, mData && mData.errorCode)) {
               mediaPermBlocked = true;
               setGithubTokenFixGuideVisible(true);
-              const isBadCreds = mData.errorCode === 'invalid_token' || /bad credentials|401/i.test(mErr);
+              const isBadCreds = (mData && mData.errorCode === 'invalid_token') || /bad credentials|401/i.test(mErr);
               const msgText = isBadCreds
                 ? `Stopped: GitHub rejected GITHUB_TOKEN (${mErr || 'Bad credentials'}). Paste only the raw github_pat_... token in Cloudflare Secrets and click Save & Deploy.`
                 : `Stopped: GitHub token needs "Contents: Read and write" permission (${mErr || '403'}). Follow the Token Fix Guide below, then retry.`;
@@ -12476,27 +13049,190 @@
                 masterStatusEl.textContent = msgText;
               }
               toast(msgText, 'error');
-              break;
+              return true;
             }
-            if (!mRes.ok) {
-              throw new Error(mErr || `Media sync failed (HTTP ${mRes.status}).`);
-            }
+            return false;
+          };
+
+          const recordStep2BatchMetrics = (mData) => {
+            if (!mData) return 0;
             const batchSynced = Number(mData.syncedCount || 0);
-            const remaining = Number(mData.remainingCount || 0);
             totalCleanedUnused += Number(mData.cleanedUnusedCount || 0);
+            totalFreedMb = Number((totalFreedMb + Number(mData.freedMb || 0)).toFixed(2));
             lastUnusedSkipped = Number(mData.unusedSkippedCount || 0);
             totalMediaSynced += batchSynced;
             totalLinksRewritten += Number(mData.rewrittenRefs || 0);
-            if (Array.isArray(mData.failedItems) && mData.failedItems.length) {
-              mData.failedItems.forEach((f) => {
-                if (f && f.filename) failedList.push(`${f.filename}: ${f.error || 'failed'}`);
-              });
+            return batchSynced;
+          };
+
+          // Phase 2A: Request lightweight active queue plan (and rewrite any already-synced active media links)
+          let plannedQueue = null;
+          let initialRemaining = 0;
+          try {
+            const planCall = await connFetchJson(
+              '/api/admin/sync-media-to-github',
+              {
+                method: 'POST',
+                headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+                body: JSON.stringify({
+                  planOnly: true,
+                  batchSize: 1,
+                  skipWorkbookRebuild: true,
+                  activeOnly: true,
+                  cleanupUnusedDuplicates: false,
+                  skipReclaim: true,
+                  preserveMediaIds
+                })
+              },
+              { retries: 0, timeoutMs: 180000 }
+            );
+            if (handleStep2PermCheck(planCall.data, planCall.error)) {
+              await loadConnectionMatrix();
+              return;
             }
-            if (masterStatusEl && (totalMediaSynced > 0 || remaining > 0 || totalCleanedUnused > 0)) {
-              const cleanNote = totalCleanedUnused > 0 ? ` · ${totalCleanedUnused} unused duplicate(s) cleaned` : '';
-              masterStatusEl.textContent = `Step 2/3: Migrated ${totalMediaSynced} active media file(s) to GitHub (${remaining} active remaining${cleanNote})…`;
+            if (planCall.res.ok && planCall.data) {
+              recordStep2BatchMetrics(planCall.data);
+              initialRemaining = Number(planCall.data.remainingCount || 0);
+              if (Array.isArray(planCall.data.plannedQueue)) {
+                plannedQueue = planCall.data.plannedQueue;
+              }
             }
-            if (remaining <= 0 || batchSynced <= 0) break;
+          } catch (_) {
+            // If planning call fails on an older Worker or transient glitch, fall back to sequential loop below
+          }
+
+          // Phase 2B: Migrate active unsynced files 1 by 1 with 3-minute timeout and retry-once-then-skip resilience
+          if (Array.isArray(plannedQueue)) {
+            for (let idx = 0; idx < plannedQueue.length; idx++) {
+              const item = plannedQueue[idx];
+              const fileLabel = item && item.filename ? item.filename : `file #${idx + 1}`;
+              const sizeMb = item && item.sizeBytes ? `${(Number(item.sizeBytes) / (1024 * 1024)).toFixed(1)} MB` : '';
+              let fileMigrated = false;
+              let lastFileErr = '';
+
+              for (let attempt = 0; attempt < 2; attempt++) {
+                if (masterStatusEl) {
+                  masterStatusEl.textContent =
+                    attempt === 0
+                      ? `Step 2/3: Migrating "${fileLabel}"${sizeMb ? ` (${sizeMb})` : ''} to GitHub (${idx + 1}/${plannedQueue.length})…`
+                      : `Step 2/3: Retrying "${fileLabel}"${sizeMb ? ` (${sizeMb})` : ''} (attempt 2/2)…`;
+                }
+                try {
+                  const { res: mRes, data: mData, error: mCallErr } = await connFetchJson(
+                    '/api/admin/sync-media-to-github',
+                    {
+                      method: 'POST',
+                      headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+                      body: JSON.stringify({
+                        targetMediaId: item.id,
+                        batchSize: 1,
+                        skipWorkbookRebuild: true,
+                        activeOnly: true,
+                        cleanupUnusedDuplicates: false,
+                        skipReclaim: true,
+                        skipMediaIds: Array.from(skippedMediaIds),
+                        preserveMediaIds
+                      })
+                    },
+                    { retries: 0, timeoutMs: 180000 }
+                  );
+                  if (handleStep2PermCheck(mData, mCallErr)) {
+                    break;
+                  }
+                  if (mRes.ok && mData) {
+                    const failedInCall = Array.isArray(mData.failedItems) && mData.failedItems.length > 0;
+                    if (!failedInCall) {
+                      recordStep2BatchMetrics(mData);
+                      fileMigrated = true;
+                      break;
+                    }
+                    lastFileErr = String(mData.failedItems[0].error || mData.error || 'GitHub migration failed');
+                  } else {
+                    lastFileErr = String(mCallErr || (mData && mData.error) || `HTTP ${mRes.status}`);
+                  }
+                } catch (stepErr) {
+                  lastFileErr = stepErr instanceof Error ? stepErr.message : 'Request timed out';
+                }
+                if (mediaPermBlocked) break;
+                if (attempt === 0) {
+                  await new Promise((r) => setTimeout(r, 1200));
+                }
+              }
+
+              if (mediaPermBlocked) break;
+              if (!fileMigrated) {
+                if (item && item.id) skippedMediaIds.add(String(item.id));
+                failedList.push(`Media ${fileLabel}: ${lastFileErr || 'skipped after retry'}`);
+              }
+            }
+          } else if (initialRemaining > 0 || plannedQueue === null) {
+            // Backward-compatible sequential fallback if remote Worker does not yet return plannedQueue
+            for (let round = 0; round < 120; round++) {
+              let roundOk = false;
+              let lastRoundErr = '';
+              let shouldStopLoop = false;
+
+              for (let attempt = 0; attempt < 2; attempt++) {
+                if (masterStatusEl) {
+                  masterStatusEl.textContent =
+                    attempt === 0
+                      ? `Step 2/3: Migrating active Cloudflare media to GitHub (batch #${round + 1})…`
+                      : `Step 2/3: Retrying active media batch #${round + 1} (attempt 2/2)…`;
+                }
+                try {
+                  const { res: mRes, data: mData, error: mCallErr } = await connFetchJson(
+                    '/api/admin/sync-media-to-github',
+                    {
+                      method: 'POST',
+                      headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+                      body: JSON.stringify({
+                        batchSize: 1,
+                        skipWorkbookRebuild: true,
+                        activeOnly: true,
+                        cleanupUnusedDuplicates: false,
+                        skipReclaim: true,
+                        skipMediaIds: Array.from(skippedMediaIds),
+                        preserveMediaIds
+                      })
+                    },
+                    { retries: 0, timeoutMs: 180000 }
+                  );
+                  if (handleStep2PermCheck(mData, mCallErr)) {
+                    break;
+                  }
+                  if (mRes.ok && mData) {
+                    const batchSynced = recordStep2BatchMetrics(mData);
+                    const remaining = Number(mData.remainingCount || 0);
+                    if (Array.isArray(mData.failedItems) && mData.failedItems.length) {
+                      mData.failedItems.forEach((f) => {
+                        if (f && f.filename) failedList.push(`${f.filename}: ${f.error || 'failed'}`);
+                      });
+                    }
+                    if (masterStatusEl && (totalMediaSynced > 0 || remaining > 0)) {
+                      masterStatusEl.textContent = `Step 2/3: Migrated ${totalMediaSynced} active media file(s) to GitHub (${remaining} active remaining)…`;
+                    }
+                    roundOk = true;
+                    if (remaining <= 0 || batchSynced <= 0) {
+                      shouldStopLoop = true;
+                    }
+                    break;
+                  }
+                  lastRoundErr = String(mCallErr || (mData && mData.error) || `HTTP ${mRes.status}`);
+                } catch (roundErr) {
+                  lastRoundErr = roundErr instanceof Error ? roundErr.message : 'Request timed out';
+                }
+                if (mediaPermBlocked) break;
+                if (attempt === 0) {
+                  await new Promise((r) => setTimeout(r, 1200));
+                }
+              }
+
+              if (mediaPermBlocked || shouldStopLoop) break;
+              if (!roundOk) {
+                failedList.push(`Step 2 media batch #${round + 1}: ${lastRoundErr || 'skipped after retry'}`);
+                break;
+              }
+            }
           }
 
           if (mediaPermBlocked) {
@@ -12504,7 +13240,39 @@
             return;
           }
 
-          // Step 3/3: Run timestamp-guarded latest-wins sync ONE domain per Worker call
+          // Phase 2C: Batched duplicate cleanup & D1 synced-chunk offloading (<=5 files per Worker call, 3-minute timeout)
+          if (masterStatusEl) {
+            masterStatusEl.textContent = 'Step 2/3: Cleaning unused duplicates & offloading synced D1 storage in batches…';
+          }
+          try {
+            const reclaimData = await runBatchedAdminReclaimStorage({
+              authHeaders,
+              aggressive: false,
+              timeoutMs: 180000,
+              maxOffloadBatch: 5,
+              preserveMediaIds,
+              explicitBase: resolveConnOverrideBase(),
+              onProgress: (p) => {
+                if (masterStatusEl) {
+                  const cleanNote = (p.staleDeleted + p.duplicatesDeleted) > 0
+                    ? ` · ${p.staleDeleted + p.duplicatesDeleted} duplicate(s) cleaned`
+                    : '';
+                  const freeNote = p.freedMb > 0 ? ` · ${p.freedMb} MB D1 freed` : '';
+                  const leftNote = p.remainingToOffload > 0 ? ` (${p.remainingToOffload} synced file(s) left to offload)` : '';
+                  masterStatusEl.textContent = `Step 2/3: Cleaning duplicates & offloading D1 storage${cleanNote}${freeNote}${leftNote}…`;
+                }
+              }
+            });
+            if (reclaimData) {
+              totalCleanedUnused += Number(reclaimData.staleDeleted || 0) + Number(reclaimData.duplicatesDeleted || 0);
+              totalFreedMb = Number((totalFreedMb + Number(reclaimData.freedMb || 0)).toFixed(2));
+              lastUnusedSkipped = 0;
+            }
+          } catch (_) {
+            // Non-fatal if older Worker deployment lacks /api/admin/reclaim-storage
+          }
+
+          // Step 3/3: Run timestamp-guarded latest-wins sync ONE domain per Worker call (3-minute timeout)
           const domainSteps = [
             { key: 'homepage', label: 'Homepage & Contact' },
             { key: 'stories', label: 'Stories & Exercises' },
@@ -12529,7 +13297,7 @@
                 headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
                 body: JSON.stringify({ domain: step.key })
               },
-              { retries: 1, timeoutMs: 20000 }
+              { retries: 1, timeoutMs: 180000 }
             );
             if (!cRes.ok || !cData) {
               const errMsg = cErr || (cData && cData.error) || `Connection sync failed for ${step.label} (HTTP ${cRes.status}).`;
@@ -12587,6 +13355,7 @@
           if (totalMediaSynced > 0) summaryParts.push(`${totalMediaSynced} active media file(s) migrated`);
           if (totalLinksRewritten > 0) summaryParts.push(`${totalLinksRewritten} link(s) updated to GitHub paths`);
           if (totalCleanedUnused > 0) summaryParts.push(`${totalCleanedUnused} old unused duplicate(s) cleaned up`);
+          if (totalFreedMb > 0) summaryParts.push(`${totalFreedMb} MB D1 storage freed`);
           if (totalPushed > 0) summaryParts.push(`${totalPushed} domain(s) pushed Cloudflare → GitHub`);
           if (totalPulled > 0) summaryParts.push(`${totalPulled} domain(s) pulled GitHub → Cloudflare`);
           if (lastUnusedSkipped > 0) summaryParts.push(`${lastUnusedSkipped} old unused duplicate(s) skipped`);

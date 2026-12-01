@@ -682,23 +682,124 @@
     openSubscribeModal({ mode: 'course', courseName: courseName || 'HSK 2', planType: planType || 'course' });
   }
 
-  function showToast(message, type = 'success') {
+  const TOAST_ICONS = {
+    success: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
+    error: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
+    warning: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+    info: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>'
+  };
+
+  function getToastContainer() {
     let container = document.getElementById('lpToastContainer');
     if (!container) {
       container = document.createElement('div');
       container.id = 'lpToastContainer';
       container.className = 'lp-toast-container';
       container.setAttribute('aria-live', 'polite');
+
+      const bulkBar = document.createElement('div');
+      bulkBar.className = 'lp-toast-bulk-bar';
+      bulkBar.hidden = true;
+
+      const countSpan = document.createElement('span');
+      countSpan.className = 'lp-toast-count';
+      countSpan.textContent = '0 notifications';
+
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'lp-toast-clear-all';
+      clearBtn.setAttribute('aria-label', 'Clear all notifications');
+      clearBtn.textContent = 'Clear all';
+      clearBtn.addEventListener('click', () => {
+        clearAllToasts();
+      });
+
+      bulkBar.appendChild(countSpan);
+      bulkBar.appendChild(clearBtn);
+
+      const list = document.createElement('div');
+      list.id = 'lpToastList';
+      list.className = 'lp-toast-list';
+
+      container.appendChild(bulkBar);
+      container.appendChild(list);
       document.body.appendChild(container);
     }
-    const toast = document.createElement('div');
-    toast.className = `lp-toast lp-toast-${type}`;
-    toast.textContent = message;
-    container.appendChild(toast);
+    return container;
+  }
+
+  function syncToastBulkBar(container) {
+    if (!container) return;
+    const bulkBar = container.querySelector('.lp-toast-bulk-bar');
+    const countSpan = container.querySelector('.lp-toast-count');
+    const activeToasts = container.querySelectorAll('.lp-toast:not([data-closing="1"])');
+    const count = activeToasts.length;
+    if (countSpan) {
+      countSpan.textContent = `${count} notification${count === 1 ? '' : 's'}`;
+    }
+    if (bulkBar) {
+      bulkBar.hidden = count < 2;
+    }
+  }
+
+  function dismissToast(toast) {
+    if (!toast || toast.dataset.closing === '1') return;
+    toast.dataset.closing = '1';
+    const container = document.getElementById('lpToastContainer');
+    syncToastBulkBar(container);
+    const reducedMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    toast.classList.add('is-hiding');
     setTimeout(() => {
-      toast.classList.add('is-hiding');
-      setTimeout(() => toast.remove(), 260);
-    }, 3600);
+      toast.remove();
+      syncToastBulkBar(container);
+    }, reducedMotion ? 0 : 210);
+  }
+
+  function clearAllToasts() {
+    const container = document.getElementById('lpToastContainer');
+    if (!container) return;
+    const activeToasts = container.querySelectorAll('.lp-toast:not([data-closing="1"])');
+    activeToasts.forEach((toast) => dismissToast(toast));
+  }
+
+  function showToast(message, type = 'success') {
+    const text = message === undefined || message === null ? '' : String(message).trim();
+    if (!text) return;
+
+    const normalizedType = ['success', 'error', 'warning', 'info'].includes(type) ? type : 'info';
+    const container = getToastContainer();
+    const list = container.querySelector('.lp-toast-list') || container;
+
+    const toast = document.createElement('div');
+    toast.className = `lp-toast lp-toast-${normalizedType}`;
+    toast.setAttribute('role', normalizedType === 'error' || normalizedType === 'warning' ? 'alert' : 'status');
+
+    const iconSpan = document.createElement('span');
+    iconSpan.className = 'lp-toast-icon';
+    iconSpan.setAttribute('aria-hidden', 'true');
+    iconSpan.innerHTML = TOAST_ICONS[normalizedType] || TOAST_ICONS.info;
+
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'lp-toast-message';
+    msgSpan.textContent = text;
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'lp-toast-close';
+    closeBtn.setAttribute('aria-label', 'Close notification');
+    closeBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    closeBtn.addEventListener('click', () => {
+      dismissToast(toast);
+    });
+
+    toast.appendChild(iconSpan);
+    toast.appendChild(msgSpan);
+    toast.appendChild(closeBtn);
+
+    list.prepend(toast);
+    syncToastBulkBar(container);
   }
 
   function copyToClipboard(text, buttonEl) {
@@ -3252,7 +3353,8 @@
     updateHeaderAccountUI,
     syncMemberMenuTools,
     openLessonReviewModal,
-    showToast
+    showToast,
+    clearAllToasts
   };
 })();
 

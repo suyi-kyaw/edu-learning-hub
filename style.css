@@ -13360,35 +13360,219 @@ body.lp-modal-open {
   min-width: 84px;
 }
 
-/* Toast Notifications */
+/* Toast Notifications (Admin & Auth — persistent top-right stack) */
 .lp-toast-container {
   position: fixed;
+  top: 20px;
   right: 20px;
-  bottom: 20px;
-  z-index: 10050;
+  z-index: 10090;
+  width: min(400px, calc(100vw - 24px));
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+  padding: 2px;
+  pointer-events: none;
+}
+
+.lp-toast-bulk-bar {
+  pointer-events: auto;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  backdrop-filter: blur(8px);
+}
+
+.lp-toast-bulk-bar[hidden] {
+  display: none !important;
+}
+
+[data-theme="dark"] .lp-toast-bulk-bar {
+  background: rgba(15, 23, 42, 0.96);
+  border-color: #334155;
+  color: #cbd5e1;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.lp-toast-count {
+  font-size: 0.8rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.lp-toast-clear-all {
+  appearance: none;
+  background: #f1f5f9;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  padding: 5px 12px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.lp-toast-clear-all:hover {
+  background: #e2e8f0;
+  border-color: #94a3b8;
+}
+
+.lp-toast-clear-all:focus-visible {
+  outline: 2px solid #ea580c;
+  outline-offset: 2px;
+}
+
+[data-theme="dark"] .lp-toast-clear-all {
+  background: #1e293b;
+  color: #f8fafc;
+  border-color: #475569;
+}
+
+[data-theme="dark"] .lp-toast-clear-all:hover {
+  background: #334155;
+  border-color: #64748b;
+}
+
+.lp-toast-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .lp-toast {
-  padding: 12px 16px;
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 12px 12px 14px;
   border-radius: 12px;
+  border: 1px solid #334155;
   background: #0f172a;
-  color: #ffffff;
+  color: #f8fafc;
   font-size: 0.88rem;
   font-weight: 600;
-  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.25);
-  transition: opacity 0.25s ease, transform 0.25s ease;
+  line-height: 1.45;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.24);
+  animation: lpToastSlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+[data-theme="dark"] .lp-toast-info {
+  background: #1e293b;
+  border-color: #475569;
+  color: #f8fafc;
 }
 
 .lp-toast-success {
-  background: #059669;
+  background: #065f46;
+  border-color: #10b981;
+  color: #ffffff;
+}
+
+.lp-toast-error {
+  background: #991b1b;
+  border-color: #f87171;
+  color: #ffffff;
+}
+
+.lp-toast-warning {
+  background: #92400e;
+  border-color: #fbbf24;
+  color: #ffffff;
+}
+
+.lp-toast-icon {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lp-toast-message {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.lp-toast-close {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  margin: -4px -4px -4px 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.lp-toast-close:hover {
+  background: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.48);
+}
+
+.lp-toast-close:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
 }
 
 .lp-toast.is-hiding {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateX(18px);
+}
+
+@keyframes lpToastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (max-width: 600px) {
+  .lp-toast-container {
+    top: 12px;
+    right: 12px;
+    width: calc(100vw - 24px);
+    max-height: calc(100vh - 24px);
+  }
+  .lp-toast-close {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-toast {
+    animation: none;
+    transition: none;
+  }
 }
 
 @media (max-width: 600px) {

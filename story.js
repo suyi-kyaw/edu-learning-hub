@@ -650,8 +650,8 @@ function renderVideo(
     let clean = String(rawVideo || "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
     if (!clean) return "";
     if (/^\/?public\/assets\/aistudio\//i.test(clean)) {
-      if (/story[-_]?0?1/i.test(clean)) return "assets/video/story-01.mp4";
-      if (/story[-_]?0?2/i.test(clean)) return "assets/video/story-02.mp4";
+      if (/story[-_]?0?1/i.test(clean)) return "assets/video/story-01-mx1f0puh-re52.mp4";
+      if (/story[-_]?0?2/i.test(clean)) return "assets/video/story-02-mx1m2kuq-974q.mp4";
     }
     if (!/[/:]/.test(clean) && /\.(mp4|webm|mov|m4v)$/i.test(clean)) {
       return `assets/video/${clean}`;
@@ -731,20 +731,14 @@ function renderVideo(
     if (resolved && !coverCandidates.includes(resolved)) {
       coverCandidates.push(resolved);
     }
-    if (/\.(jpg|jpeg|png)$/i.test(resolved) && !/^data:/i.test(resolved)) {
-      const svgAlt = resolved.replace(/\.(jpg|jpeg|png)$/i, ".svg");
-      if (!coverCandidates.includes(svgAlt)) {
-        coverCandidates.push(svgAlt);
-      }
-    }
   };
 
   pushCoverCandidate(rawPoster);
   pushCoverCandidate(firstSceneImage);
   if (rawId === "lesson-02" || rawId === "story_02" || rawId === "story-02") {
-    pushCoverCandidate("assets/images/story2-poster.svg");
+    pushCoverCandidate("assets/images/story-02-cover-mx1m2p1a-t0gs.jpg");
   }
-  pushCoverCandidate("assets/images/story-poster.jpg");
+  pushCoverCandidate("assets/images/story-01-cover-mx1lzo87-kjr0.jpg");
   coverCandidates.push(fallbackCoverSvg);
 
 
@@ -832,7 +826,7 @@ function renderVideo(
     const resolvedPoster = coverCandidates[0] || "";
     if (resolvedPoster && !/^data:image\/svg\+xml/i.test(resolvedPoster)) {
       if (window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === "function") {
-        window.LinguaBackend.resolvePosterWithFallback(videoElement, rawPoster || resolvedPoster, "assets/images/story-poster.jpg");
+        window.LinguaBackend.resolvePosterWithFallback(videoElement, rawPoster || resolvedPoster, "assets/images/story-01-cover-mx1lzo87-kjr0.jpg");
       } else {
         videoElement.poster = resolvedPoster;
       }
@@ -937,7 +931,7 @@ function renderVideo(
       getValue(lesson, "fullAudio", "FullAudio") ||
       (lessonId === "lesson-02"
         ? "assets/audio/lesson-02-full.mp3"
-        : "assets/audio/lesson-01-full.mp3");
+        : "assets/audio/story-01.mp3");
 
     const fullStoryText =
       getValue(lesson, "chineseTitle", "ChineseTitle", "title") ||
@@ -2311,8 +2305,8 @@ async function loadStoryLesson() {
           meaning: "Xiaoming's Day",
           level: "Beginner",
           description: "Learn Chinese through a simple story.",
-          video: "assets/video/story-01.mp4",
-          poster: "assets/images/story-poster.jpg"
+          video: "assets/video/story-01-mx1f0puh-re52.mp4",
+          poster: "assets/images/story-01-cover-mx1lzo87-kjr0.jpg"
         },
         {
           id: "lesson-02",
@@ -2322,22 +2316,22 @@ async function loadStoryLesson() {
           meaning: "Xiaoming Buys Fruit",
           level: "Beginner",
           description: "Follow Xiaoming to the lively fruit market as he buys fresh sweet apples.",
-          video: "assets/video/story-02.mp4",
-          poster: "assets/images/story2-poster.svg"
+          video: "assets/video/story-02-mx1m2kuq-974q.mp4",
+          poster: "assets/images/story-02-cover-mx1m2p1a-t0gs.jpg"
         }
       ];
       allStoryRows = [
-        { lessonId: "lesson-01", order: 1, chinese: "早上好！", pinyin: "Zǎoshang hǎo!", english: "Good morning!", image: "assets/images/story-01.jpg", audio: "assets/audio/story-01.mp3" },
-        { lessonId: "lesson-01", order: 2, chinese: "小明起床了。", pinyin: "Xiǎomíng qǐchuáng le.", english: "Xiaoming gets up.", image: "assets/images/story-02.jpg", audio: "assets/audio/story-02.mp3" },
-        { lessonId: "lesson-01", order: 3, chinese: "他吃早饭。", pinyin: "Tā chī zǎofàn.", english: "He eats breakfast.", image: "assets/images/story-03.jpg", audio: "assets/audio/story-03.mp3" },
-        { lessonId: "lesson-01", order: 4, chinese: "然后，他去学校。", pinyin: "Ránhòu, tā qù xuéxiào.", english: "Then, he goes to school.", image: "assets/images/story-04.jpg", audio: "assets/audio/story-04.mp3" },
-        { lessonId: "lesson-01", order: 5, chinese: "他很开心。", pinyin: "Tā hěn kāixīn.", english: "He is very happy.", image: "assets/images/story-05.jpg", audio: "assets/audio/story-05.mp3" },
+        { lessonId: "lesson-01", order: 1, chinese: "早上好！", pinyin: "Zǎoshang hǎo!", english: "Good morning!", image: "assets/images/s01-01-mx1lzwyi-d8nu.jpg", audio: "assets/audio/story-01.mp3" },
+        { lessonId: "lesson-01", order: 2, chinese: "小明起床了。", pinyin: "Xiǎomíng qǐchuáng le.", english: "Xiaoming gets up.", image: "assets/images/s01-02-mx1m06vq-m9lc.jpg", audio: "assets/audio/story-02.mp3" },
+        { lessonId: "lesson-01", order: 3, chinese: "他吃早饭。", pinyin: "Tā chī zǎofàn.", english: "He eats breakfast.", image: "assets/images/s01-03-mx1m0c6e-0tgd.jpg", audio: "assets/audio/story-03.mp3" },
+        { lessonId: "lesson-01", order: 4, chinese: "然后，他去学校。", pinyin: "Ránhòu, tā qù xuéxiào.", english: "Then, he goes to school.", image: "assets/images/s01-04-mx1m0ms7-5qxh.jpg", audio: "assets/audio/story-04.mp3" },
+        { lessonId: "lesson-01", order: 5, chinese: "他很开心。", pinyin: "Tā hěn kāixīn.", english: "He is very happy.", image: "assets/images/s01-05-mx1m0s0a-irca.jpg", audio: "assets/audio/story-05.mp3" },
 
-        { lessonId: "lesson-02", order: 1, chinese: "今天天气真好！", pinyin: "Jīntiān tiānqì zhēn hǎo!", english: "The weather is really nice today!", image: "assets/images/story2-01.svg", audio: "assets/audio/story2-01.mp3" },
-        { lessonId: "lesson-02", order: 2, chinese: "小明去水果市场。", pinyin: "Xiǎomíng qù shuǐguǒ shìchǎng.", english: "Xiaoming goes to the fruit market.", image: "assets/images/story2-02.svg", audio: "assets/audio/story2-02.mp3" },
-        { lessonId: "lesson-02", order: 3, chinese: "市场里有很多新鲜的红苹果。", pinyin: "Shìchǎng lǐ yǒu hěn duō xīnxiān de hóng píngguǒ.", english: "There are many fresh red apples in the market.", image: "assets/images/story2-03.svg", audio: "assets/audio/story2-03.mp3" },
-        { lessonId: "lesson-02", order: 4, chinese: "他买了三个大苹果。", pinyin: "Tā mǎi le sān gè dà píngguǒ.", english: "He bought three big apples.", image: "assets/images/story2-04.svg", audio: "assets/audio/story2-04.mp3" },
-        { lessonId: "lesson-02", order: 5, chinese: "苹果又甜又好吃，他真开心！", pinyin: "Píngguǒ yòu tián yòu hǎochī, tā zhēn kāixīn!", english: "The apples are sweet and delicious, he is really happy!", image: "assets/images/story2-05.svg", audio: "assets/audio/story2-05.mp3" }
+        { lessonId: "lesson-02", order: 1, chinese: "今天天气真好！", pinyin: "Jīntiān tiānqì zhēn hǎo!", english: "The weather is really nice today!", image: "assets/images/s02-01-mx1m2tje-3iti.jpg", audio: "assets/audio/story2-01.mp3" },
+        { lessonId: "lesson-02", order: 2, chinese: "小明去水果市场。", pinyin: "Xiǎomíng qù shuǐguǒ shìchǎng.", english: "Xiaoming goes to the fruit market.", image: "assets/images/s02-02-mx1m2z9u-9lnj.jpg", audio: "assets/audio/story2-02.mp3" },
+        { lessonId: "lesson-02", order: 3, chinese: "市场里有很多新鲜的红苹果。", pinyin: "Shìchǎng lǐ yǒu hěn duō xīnxiān de hóng píngguǒ.", english: "There are many fresh red apples in the market.", image: "assets/images/s02-03-mx1m34d0-aqkk.jpg", audio: "assets/audio/story2-03.mp3" },
+        { lessonId: "lesson-02", order: 4, chinese: "他买了三个大苹果。", pinyin: "Tā mǎi le sān gè dà píngguǒ.", english: "He bought three big apples.", image: "assets/images/s02-04-mx1m38tb-exdx.jpg", audio: "assets/audio/story2-04.mp3" },
+        { lessonId: "lesson-02", order: 5, chinese: "苹果又甜又好吃，他真开心！", pinyin: "Píngguǒ yòu tián yòu hǎochī, tā zhēn kāixīn!", english: "The apples are sweet and delicious, he is really happy!", image: "assets/images/s02-05-mx1m3ej3-n5rh.jpg", audio: "assets/audio/story2-05.mp3" }
       ];
       allVocabularyRows = [
         { lessonId: "lesson-01", order: 1, character: "早上", pinyin: "zǎoshang", meaning: "morning", audio: "assets/audio/zaoshang.mp3" },
@@ -3729,8 +3723,8 @@ const FALLBACK_REELS_DATA = [
     type: "reel",
     holiday_id: "cny",
     title: "红包拿来 - Red Packet Tradition",
-    video_path: "assets/video/Reels Red Envelope.mp4",
-    thumbnail_path: "assets/images/story-poster.jpg",
+    video_path: "assets/video/reel-01-mx1bhpp5-qhvj.mp4",
+    thumbnail_path: "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg",
     duration_sec: 15,
     status: "active",
     text_cn: "过年好！恭喜发财，红包拿来！祝你新年快乐，身体健康，万事如意！",
@@ -3739,82 +3733,12 @@ const FALLBACK_REELS_DATA = [
     text_my: "နှစ်သစ်မှာ မင်္ဂလာပါ! စီးပွားဥစ္စာ တိုးတက်ပါစေ၊ အင်ပါအိုနီပေးပါ! နှစ်သစ်မှာ ပျော်ရွှင်ပါစေ၊ ကျန်းမာပါစေ၊ လိုအင်ဆန္ဒ ပြည့်ဝပါစေ!"
   },
   {
-    id: "lantern_01",
-    type: "reel",
-    holiday_id: "lantern",
-    title: "元宵吃汤圆 - Lantern Festival Sweet Dumplings",
-    video_path: "assets/video/lesson-01.mp4",
-    thumbnail_path: "assets/images/story-01.jpg",
-    duration_sec: 12,
-    status: "active",
-    text_cn: "元宵节快乐！我们要吃甜甜的汤圆，猜灯谜，赏花灯，团团圆圆！",
-    text_pinyin: "Yuánxiāojié kuàilè! Wǒmen yào chī tiántián de tāngyuán, cāi dēngmí, shǎng huādēng, tuántuán yuányuán!",
-    text_en: "Happy Lantern Festival! We eat sweet rice balls, guess lantern riddles, and enjoy colorful lanterns with family!",
-    text_my: "မီးထွန်းပွဲတော် မင်္ဂလာပါ! အချိုလုံးစားကြမယ်၊ မီးပဟေဠိ ဖြေကြမယ်၊ မိသားစု စုံစုံလင်လင် ဆုံကြမယ်!"
-  },
-  {
-    id: "dragonboat_01",
-    type: "reel",
-    holiday_id: "dragonboat",
-    title: "端午安康 - Dragon Boat & Zongzi",
-    video_path: "assets/video/Reels Red Envelope.mp4",
-    thumbnail_path: "assets/images/story2-poster.svg",
-    duration_sec: 18,
-    status: "active",
-    text_cn: "端午节安康！划龙舟，吃香甜的粽子，佩香囊，平平安安！",
-    text_pinyin: "Duānwǔjié ānkāng! Huá lóngzhōu, chī xiāngtián de zòngzi, pèi xiāngnáng, píngpíng ān'ān!",
-    text_en: "Wishing you health on Dragon Boat Festival! Row dragon boats, eat delicious sticky rice dumplings, and stay safe!",
-    text_my: "နဂါးလှေပွဲတော် ကျန်းမာပါစေ! နဂါးလှေပြိုင်ကြမယ်၊ ကောက်ညှင်းထုပ် စားကြမယ်၊ အေးချမ်းသာယာပါစေ!"
-  },
-  {
-    id: "midautumn_01",
-    type: "reel",
-    holiday_id: "midautumn",
-    title: "中秋赏月 - Mid-Autumn Moon Festival",
-    video_path: "assets/video/lesson-01.mp4",
-    thumbnail_path: "assets/images/story2-01.svg",
-    duration_sec: 15,
-    status: "active",
-    text_cn: "中秋节快乐！但愿人长久，千里共婵娟。一起吃月饼，看明亮的满月。",
-    text_pinyin: "Zhōngqiūjié kuàilè! Dànyuàn rén chángjiǔ, qiānlǐ gòng chánjuān. Yìqǐ chī yuèbǐng, kàn míngliàng de mǎnyuè.",
-    text_en: "Happy Mid-Autumn Festival! May we share the moon's beauty across miles. Let's eat mooncakes and admire the full moon.",
-    text_my: "လပြည့်ညပွဲတော် မင်္ဂလာပါ! လမုန့်စားရင်း လပြည့်ဝန်းကို အတူကြည့်ကြမယ်။ အဝေးရောက် ချစ်ခင်သူများနဲ့အတူ ကြည်နူးရပါစေ။"
-  },
-  {
-    id: "daily_01",
-    type: "reel",
-    holiday_id: "daily",
-    title: "早安打招呼 - Morning Greetings",
-    video_path: "assets/video/lesson-01.mp4",
-    thumbnail_path: "assets/images/story-02.jpg",
-    duration_sec: 10,
-    status: "active",
-    text_cn: "早上好！今天天气真好，你吃早饭了吗？祝你有美好的一天！",
-    text_pinyin: "Zǎoshang hǎo! Jīntiān tiānqì zhēn hǎo, nǐ chī zǎofàn le ma? Zhù nǐ yǒu měihǎo de yì tiān!",
-    text_en: "Good morning! The weather is lovely today, have you eaten breakfast? Have a wonderful day!",
-    text_my: "မင်္ဂလာနံနက်ခင်းပါ! ဒီနေ့ ရာသီဥတု သိပ်ကောင်းတယ်၊ မနက်စာ စားပြီးပြီလား? ကောင်းသောနေ့လေး ဖြစ်ပါစေ!"
-  },
-  {
-    id: "kids_01",
-    type: "reel",
-    holiday_id: "kids",
-    title: "动物朋友 - Animal Names for Kids",
-    video_path: "assets/video/Reels Red Envelope.mp4",
-    thumbnail_path: "assets/images/story-03.jpg",
-    duration_sec: 14,
-    status: "active",
-    text_cn: "小猫喵喵叫，小狗汪汪叫，大熊猫爱吃竹子，小兔子跳呀跳！",
-    text_pinyin: "Xiǎomāo miāomiāo jiào, xiǎogǒu wāngwāng jiào, dàxióngmāo ài chī zhúzi, xiǎotùzi tiào ya tiào!",
-    text_en: "Kittens meow, puppies bark, giant pandas love eating bamboo, and bunnies hop around!",
-    text_my: "ကြောင်ကလေး မြောင်မြောင်အော်၊ ခွေးကလေး ဝုတ်ဝုတ်ဟောင်၊ ပန်ဒါဝက်ဝံ ဝါးပင်စား၊ ယုန်ကလေး ခုန်ဆွခုန်ဆွ!"
-  },
-  {
     id: "grammar_01",
     type: "reel",
     holiday_id: "grammar",
     title: "四声歌 - Mastering the 4 Chinese Tones",
-    video_path: "assets/video/lesson-01.mp4",
-    thumbnail_path: "assets/images/story2-03.svg",
+    video_path: "assets/video/reel-02-mx1bje5c-i2n4.mp4",
+    thumbnail_path: "assets/images/reel-02-cover-mx1bjifo-azpd.jpg",
     duration_sec: 20,
     status: "active",
     text_cn: "一声高高平又平，二声由低往上升，三声先降然后再扬起，四声重重从高降到低！",
@@ -3823,12 +3747,26 @@ const FALLBACK_REELS_DATA = [
     text_my: "အသံထွက် ၁ က မြင့်ပြီးညီတယ်၊ အသံ ၂ က အောက်ကနေ အပေါ်တက်တယ်၊ အသံ ၃ က ဆင်းပြီးမှ ပြန်တက်တယ်၊ အသံ ၄ က အမြင့်ကနေ ပြတ်ပြတ်ဆင်းတယ်!"
   },
   {
+    id: "daily_01",
+    type: "reel",
+    holiday_id: "daily",
+    title: "早安打招呼 - Morning Greetings",
+    video_path: "assets/video/reel-03-mx1blndi-lehx.mp4",
+    thumbnail_path: "assets/images/reel-03-cover-mx1bltof-8js7.jpg",
+    duration_sec: 10,
+    status: "active",
+    text_cn: "早上好！今天天气真好，你吃早饭了吗？祝你有美好的一天！",
+    text_pinyin: "Zǎoshang hǎo! Jīntiān tiānqì zhēn hǎo, nǐ chī zǎofàn le ma? Zhù nǐ yǒu měihǎo de yì tiān!",
+    text_en: "Good morning! The weather is lovely today, have you eaten breakfast? Have a wonderful day!",
+    text_my: "မင်္ဂလာနံနက်ခင်းပါ! ဒီနေ့ ရာသီဥတု သိပ်ကောင်းတယ်၊ မနက်စာ စားပြီးပြီလား? ကောင်းသောနေ့လေး ဖြစ်ပါစေ!"
+  },
+  {
     id: "culture_01",
     type: "reel",
     holiday_id: "culture",
     title: "中国茶道 - Chinese Tea Etiquette",
-    video_path: "assets/video/Reels Red Envelope.mp4",
-    thumbnail_path: "assets/images/story-04.jpg",
+    video_path: "assets/video/reel-04-mx1bkk52-yx0f.mp4",
+    thumbnail_path: "assets/images/reel-04-cover-mx1bkoei-knap.jpg",
     duration_sec: 16,
     status: "active",
     text_cn: "客来敬茶是中国的传统礼节。双手端茶，轻道一声请用茶，充满温情与敬意。",
@@ -3841,8 +3779,8 @@ const FALLBACK_REELS_DATA = [
     type: "story",
     holiday_id: "daily",
     title: "小明的一天 - Xiaoming's Day",
-    video_path: "assets/video/story-01.mp4",
-    thumbnail_path: "assets/images/story-poster.jpg",
+    video_path: "assets/video/story-01-mx1f0puh-re52.mp4",
+    thumbnail_path: "assets/images/story-01-cover-mx1lzo87-kjr0.jpg",
     duration_sec: 45,
     status: "active",
     text_cn: "小明早上七点起床。他洗脸刷牙。他吃早饭。然后，他去学校。他很开心。",
@@ -3855,8 +3793,8 @@ const FALLBACK_REELS_DATA = [
     type: "story",
     holiday_id: "daily",
     title: "小明买水果 - Xiaoming Buys Fruit",
-    video_path: "assets/video/story-02.mp4",
-    thumbnail_path: "assets/images/story2-poster.svg",
+    video_path: "assets/video/story-02-mx1m2kuq-974q.mp4",
+    thumbnail_path: "assets/images/story-02-cover-mx1m2p1a-t0gs.jpg",
     duration_sec: 50,
     status: "active",
     text_cn: "今天天气真好！小明去水果市场。市场里有很多新鲜的红苹果。他买了三个大苹果。苹果又甜又好吃，他真开心！",
@@ -4102,7 +4040,7 @@ function createReelCardElement(item) {
   const durationText = item.duration_sec ? `${item.duration_sec}s` : "15s";
   const isFav = isReelFavorited(item.id);
 
-  const rawThumb = String(item.thumbnail_path || "assets/images/story-poster.jpg");
+  const rawThumb = String(item.thumbnail_path || "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg");
   const thumbSrc = backendAssetUrl(rawThumb);
 
   card.innerHTML = `
@@ -4114,7 +4052,7 @@ function createReelCardElement(item) {
         class="reel-card-thumb-img"
         loading="lazy"
         decoding="async"
-        onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/story-poster.jpg',this.dataset.rawSrc);}else{this.onerror=null;this.src='assets/images/story-poster.jpg';}"
+        onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/reel-01-cover-mx1bhupi-8mg4.jpg',this.dataset.rawSrc);}else{this.onerror=null;this.src='assets/images/reel-01-cover-mx1bhupi-8mg4.jpg';}"
       />
 
       <div class="reel-card-overlay-gradient"></div>
@@ -4256,8 +4194,8 @@ function openReelModalPlayer(item) {
   }
 
   // Set video source and play (GitHub first -> automatic Cloudflare fallback)
-  const rawVideoPath = String(item.video_path || "assets/video/lesson-01.mp4");
-  const rawPosterPath = String(item.thumbnail_path || "assets/images/story-poster.jpg");
+  const rawVideoPath = String(item.video_path || "assets/video/reel-01-mx1bhpp5-qhvj.mp4");
+  const rawPosterPath = String(item.thumbnail_path || "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg");
   const videoSrc = backendAssetUrl(rawVideoPath);
   const posterSrc = backendAssetUrl(rawPosterPath);
   const statusEl = document.getElementById("reelPlayerStatus");
@@ -4272,7 +4210,7 @@ function openReelModalPlayer(item) {
     window.LinguaBackend.resetMediaFallbackState(video);
   }
   if (window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === "function") {
-    window.LinguaBackend.resolvePosterWithFallback(video, rawPosterPath, "assets/images/story-poster.jpg");
+    window.LinguaBackend.resolvePosterWithFallback(video, rawPosterPath, "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg");
   } else {
     video.poster = posterSrc;
   }

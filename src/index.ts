@@ -56,7 +56,8 @@ const TOKEN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const DEFAULT_GITHUB_REPO = 'suyi-kyaw/edu-learning-hub';
 const DEFAULT_GITHUB_BRANCH = 'main';
 const DEFAULT_GITHUB_PUBLIC_BASE_URL = 'https://www.jiede-edu.com';
-const MAX_GITHUB_UPLOAD_BYTES = 25 * 1024 * 1024;
+const MAX_GITHUB_CONTENTS_API_BYTES = 20 * 1024 * 1024;
+const MAX_GITHUB_UPLOAD_BYTES = 95 * 1024 * 1024;
 const MAX_GITHUB_RELEASE_BYTES = 100 * 1024 * 1024;
 const GITHUB_MEDIA_RELEASE_TAG = 'media-assets';
 
@@ -91,10 +92,20 @@ function isMissingTableError(err: unknown): boolean {
   );
 }
 
+function isD1QuotaError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    msg.includes('exceeded maximum db size') ||
+    msg.includes('database or disk is full') ||
+    msg.includes('sqlite_full')
+  );
+}
+
 function isTransientD1Error(err: unknown): boolean {
   const msg = String((err as any)?.message || err || '').toLowerCase();
   if (!msg) return false;
   if (
+    isD1QuotaError(err) ||
     msg.includes('sqlite_constraint') ||
     msg.includes('constraint failed') ||
     msg.includes('unique constraint') ||
@@ -2016,6 +2027,217 @@ function buildGitHubMediaRepoPath(mediaType: string, mediaId: string, safeFilena
   return validateGitHubRepoPath(`assets/${folder}/${cleanId}${ext}`);
 }
 
+async function commitLargeBase64ToGitHubViaGitData(
+  env: Env,
+  repoPath: string,
+  b64Content: string,
+  commitMessage: string
+): Promise<GitHubCommitResult & { httpStatus?: number }> {
+  const cfg = getGitHubConfig(env);
+  if (!cfg.configured) {
+    return { ok: false, skipped: true };
+  }
+  const repoBaseUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}`;
+  const baseHeaders: Record<string, string> = {
+    Authorization: `Bearer ${cfg.token}`,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'JiedeEdu-Cloudflare-Worker/1.0',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'Content-Type': 'application/json'
+  };
+
+  // Step 1: Upload blob once (independent of branch HEAD so fast-forward retries never re-upload the video)
+  let blobSha = '';
+  const blobRetryDelays = [500, 1400];
+  for (let bAttempt = 0; bAttempt <= blobRetryDelays.length; bAttempt++) {
+    try {
+      const blobRes = await fetch(`${repoBaseUrl}/git/blobs`, {
+        method: 'POST',
+        headers: baseHeaders,
+        body: `{"encoding":"base64","content":"${b64Content}"}`
+      });
+      if (blobRes.ok) {
+        const blobData = (await blobRes.json().catch(() => null)) as any;
+        blobSha = String(blobData?.sha || '').trim();
+        if (blobSha) break;
+      }
+      const isTransient = blobRes.status === 502 || blobRes.status === 503 || blobRes.status === 504;
+      if (isTransient && bAttempt < blobRetryDelays.length) {
+        await new Promise((r) => setTimeout(r, blobRetryDelays[bAttempt]));
+        continue;
+      }
+      const errData = (await blobRes.json().catch(() => null)) as any;
+      return {
+        ok: false,
+        repoPath,
+        httpStatus: blobRes.status,
+        error: String(errData?.message || `GitHub Git Blob upload returned HTTP ${blobRes.status}`)
+      };
+    } catch (err: any) {
+      if (bAttempt < blobRetryDelays.length) {
+        await new Promise((r) => setTimeout(r, blobRetryDelays[bAttempt]));
+        continue;
+      }
+      return { ok: false, repoPath, error: err?.message || 'GitHub Git Blob network error.' };
+    }
+  }
+
+  if (!blobSha) {
+    return { ok: false, repoPath, error: 'Failed to create GitHub Git Blob SHA.' };
+  }
+
+  // Step 2: Attach blobSha to branch tree, create commit, and fast-forward branch ref
+  const refRetryDelays = [300, 700, 1400];
+  const encodedBranch = encodeURIComponent(cfg.branch);
+  for (let attempt = 0; attempt <= refRetryDelays.length; attempt++) {
+    try {
+      const refRes = await fetch(`${repoBaseUrl}/git/ref/heads/${encodedBranch}`, {
+        method: 'GET',
+        headers: baseHeaders
+      });
+      if (!refRes.ok) {
+        const errData = (await refRes.json().catch(() => null)) as any;
+        return {
+          ok: false,
+          repoPath,
+          httpStatus: refRes.status,
+          error: String(errData?.message || `GitHub branch ref lookup failed (HTTP ${refRes.status})`)
+        };
+      }
+      const refData = (await refRes.json().catch(() => null)) as any;
+      const headCommitSha = String(refData?.object?.sha || '').trim();
+      if (!headCommitSha) {
+        return { ok: false, repoPath, error: 'Could not read current branch HEAD commit SHA.' };
+      }
+
+      const commitGetRes = await fetch(`${repoBaseUrl}/git/commits/${encodeURIComponent(headCommitSha)}`, {
+        method: 'GET',
+        headers: baseHeaders
+      });
+      if (!commitGetRes.ok) {
+        const errData = (await commitGetRes.json().catch(() => null)) as any;
+        return {
+          ok: false,
+          repoPath,
+          httpStatus: commitGetRes.status,
+          error: String(errData?.message || `GitHub commit tree lookup failed (HTTP ${commitGetRes.status})`)
+        };
+      }
+      const commitGetData = (await commitGetRes.json().catch(() => null)) as any;
+      const baseTreeSha = String(commitGetData?.tree?.sha || '').trim();
+      if (!baseTreeSha) {
+        return { ok: false, repoPath, error: 'Could not read base tree SHA from HEAD commit.' };
+      }
+
+      const treeRes = await fetch(`${repoBaseUrl}/git/trees`, {
+        method: 'POST',
+        headers: baseHeaders,
+        body: JSON.stringify({
+          base_tree: baseTreeSha,
+          tree: [
+            {
+              path: repoPath,
+              mode: '100644',
+              type: 'blob',
+              sha: blobSha
+            }
+          ]
+        })
+      });
+      if (!treeRes.ok) {
+        const errData = (await treeRes.json().catch(() => null)) as any;
+        return {
+          ok: false,
+          repoPath,
+          httpStatus: treeRes.status,
+          error: String(errData?.message || `GitHub tree creation failed (HTTP ${treeRes.status})`)
+        };
+      }
+      const treeData = (await treeRes.json().catch(() => null)) as any;
+      const newTreeSha = String(treeData?.sha || '').trim();
+
+      // If the tree SHA is identical to baseTreeSha, the exact file bytes are already in the branch HEAD!
+      if (newTreeSha && newTreeSha === baseTreeSha) {
+        return {
+          ok: true,
+          repoPath,
+          githubUrl: `${cfg.publicBaseUrl}/${repoPath}`,
+          rawUrl: `https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch}/${repoPath}`,
+          commitSha: headCommitSha,
+          httpStatus: 200
+        };
+      }
+
+      const newCommitRes = await fetch(`${repoBaseUrl}/git/commits`, {
+        method: 'POST',
+        headers: baseHeaders,
+        body: JSON.stringify({
+          message: String(commitMessage || `Update ${repoPath}`).slice(0, 200),
+          tree: newTreeSha,
+          parents: [headCommitSha]
+        })
+      });
+      if (!newCommitRes.ok) {
+        const errData = (await newCommitRes.json().catch(() => null)) as any;
+        return {
+          ok: false,
+          repoPath,
+          httpStatus: newCommitRes.status,
+          error: String(errData?.message || `GitHub commit creation failed (HTTP ${newCommitRes.status})`)
+        };
+      }
+      const newCommitData = (await newCommitRes.json().catch(() => null)) as any;
+      const newCommitSha = String(newCommitData?.sha || '').trim();
+
+      const updateRefRes = await fetch(`${repoBaseUrl}/git/refs/heads/${encodedBranch}`, {
+        method: 'PATCH',
+        headers: baseHeaders,
+        body: JSON.stringify({
+          sha: newCommitSha,
+          force: false
+        })
+      });
+      if (updateRefRes.ok) {
+        return {
+          ok: true,
+          repoPath,
+          githubUrl: `${cfg.publicBaseUrl}/${repoPath}`,
+          rawUrl: `https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch}/${repoPath}`,
+          commitSha: newCommitSha,
+          httpStatus: updateRefRes.status
+        };
+      }
+
+      const isConflictOrTransient =
+        updateRefRes.status === 409 ||
+        updateRefRes.status === 422 ||
+        updateRefRes.status === 502 ||
+        updateRefRes.status === 503 ||
+        updateRefRes.status === 504;
+      if (isConflictOrTransient && attempt < refRetryDelays.length) {
+        const jitter = Math.floor(Math.random() * 180);
+        await new Promise((r) => setTimeout(r, refRetryDelays[attempt] + jitter));
+        continue;
+      }
+
+      const errData = (await updateRefRes.json().catch(() => null)) as any;
+      return {
+        ok: false,
+        repoPath,
+        httpStatus: updateRefRes.status,
+        error: String(errData?.message || `GitHub branch ref update returned HTTP ${updateRefRes.status}`)
+      };
+    } catch (err: any) {
+      if (attempt < refRetryDelays.length) {
+        await new Promise((r) => setTimeout(r, refRetryDelays[attempt]));
+        continue;
+      }
+      return { ok: false, repoPath, error: err?.message || 'GitHub Git Data commit error.' };
+    }
+  }
+  return { ok: false, repoPath, error: 'GitHub Git Data commit failed after retries.' };
+}
+
 async function commitBase64ToGitHub(
   env: Env,
   rawRepoPath: string,
@@ -2032,7 +2254,7 @@ async function commitBase64ToGitHub(
       ok: false,
       skipped: true,
       overLimit: true,
-      reason: `File exceeds the ${Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024))} MB GitHub API limit.`
+      reason: `File exceeds the ${Math.round(MAX_GITHUB_UPLOAD_BYTES / (1024 * 1024))} MB GitHub repository commit limit.`
     };
   }
 
@@ -2041,6 +2263,11 @@ async function commitBase64ToGitHub(
     repoPath = validateGitHubRepoPath(rawRepoPath);
   } catch (err: any) {
     return { ok: false, error: err?.message || 'Invalid repository path.' };
+  }
+
+  // For files > 20 MB (e.g. 27.8 MB and 36.0 MB lesson videos), commit directly to the repo branch via Git Data Blobs/Trees API
+  if (approxByteLength > MAX_GITHUB_CONTENTS_API_BYTES) {
+    return commitLargeBase64ToGitHubViaGitData(env, repoPath, b64Content, commitMessage);
   }
 
   const encodedPath = encodeGitHubRepoPath(repoPath);
@@ -2095,6 +2322,11 @@ async function commitBase64ToGitHub(
           commitSha: String(putData?.commit?.sha || ''),
           httpStatus: putRes.status
         };
+      }
+
+      // If Contents API rejects payload size (413 or 422 too large), escalate to Git Data Blob commit
+      if (putRes.status === 413 || (putRes.status === 422 && approxByteLength > 1024 * 1024)) {
+        return commitLargeBase64ToGitHubViaGitData(env, repoPath, b64Content, commitMessage);
       }
 
       const isTransientStatus = putRes.status === 409 || putRes.status === 502 || putRes.status === 503 || putRes.status === 504;
@@ -2316,6 +2548,8 @@ async function handleAdminGitHubTest(_request: Request, env: Env): Promise<Respo
   }
 }
 
+const D1_CHUNK_READ_BATCH_SIZE = 12;
+
 async function assembleCloudflareMediaBytes(
   env: Env,
   meta: { id: string; storage_mode: string; object_key: string; chunk_count: number; size_bytes: number }
@@ -2330,27 +2564,48 @@ async function assembleCloudflareMediaBytes(
     return new Uint8Array(ab);
   }
 
-  const rows = await all<{ chunk_index: number; data_b64: string }>(
-    env.DB,
-    `SELECT chunk_index, data_b64 FROM media_chunks WHERE media_id = ? ORDER BY chunk_index ASC`,
-    meta.id
-  );
-  if (!rows.length) return null;
-  const decodedParts: Uint8Array[] = [];
-  let sumLen = 0;
-  for (const row of rows) {
-    if (!row.data_b64) continue;
-    const part = base64ToUint8(row.data_b64);
-    decodedParts.push(part);
-    sumLen += part.byteLength;
-  }
-  const out = new Uint8Array(sumLen);
+  const chunkCount = Math.max(1, Number(meta.chunk_count) || 0);
+  const out = new Uint8Array(totalSize);
   let offset = 0;
-  for (const part of decodedParts) {
-    out.set(part, offset);
-    offset += part.byteLength;
+  let extraParts: Uint8Array[] | null = null;
+
+  for (let startIdx = 0; startIdx < chunkCount; startIdx += D1_CHUNK_READ_BATCH_SIZE) {
+    const endIdx = Math.min(chunkCount, startIdx + D1_CHUNK_READ_BATCH_SIZE);
+    const rows = await all<{ chunk_index: number; data_b64: string }>(
+      env.DB,
+      `SELECT chunk_index, data_b64 FROM media_chunks WHERE media_id = ? AND chunk_index >= ? AND chunk_index < ? ORDER BY chunk_index ASC`,
+      meta.id,
+      startIdx,
+      endIdx
+    );
+    if (!rows.length && startIdx === 0) return null;
+    for (const row of rows) {
+      if (!row.data_b64) continue;
+      const part = base64ToUint8(row.data_b64);
+      if (!extraParts && offset + part.byteLength <= out.byteLength) {
+        out.set(part, offset);
+        offset += part.byteLength;
+      } else {
+        if (!extraParts) {
+          extraParts = [out.subarray(0, offset)];
+        }
+        extraParts.push(part);
+        offset += part.byteLength;
+      }
+    }
   }
-  return out;
+
+  if (offset === 0) return null;
+  if (extraParts) {
+    const resized = new Uint8Array(offset);
+    let pos = 0;
+    for (const p of extraParts) {
+      resized.set(p, pos);
+      pos += p.byteLength;
+    }
+    return resized;
+  }
+  return offset === out.byteLength ? out : out.subarray(0, offset);
 }
 
 async function assembleCloudflareMediaBase64(
@@ -2360,25 +2615,80 @@ async function assembleCloudflareMediaBase64(
   const totalSize = Number(meta.size_bytes) || 0;
   if (totalSize <= 0 || totalSize > MAX_GITHUB_UPLOAD_BYTES) return null;
 
-  const chunkSize = Number(meta.chunk_size) || 0;
-  if (meta.storage_mode !== 'r2' && chunkSize > 0 && chunkSize % 3 === 0) {
+  // Streaming 3-byte-aligned base64 encoder: keeps memory footprint minimal (~1x base64 string)
+  // even for 30-45 MB videos without allocating a full decoded Uint8Array in Worker RAM.
+  const b64Segments: string[] = [];
+  let carry = new Uint8Array(0);
+
+  const pushBinaryChunk = (part: Uint8Array) => {
+    if (!part || !part.byteLength) return;
+    let combined: Uint8Array;
+    if (carry.byteLength > 0) {
+      combined = new Uint8Array(carry.byteLength + part.byteLength);
+      combined.set(carry, 0);
+      combined.set(part, carry.byteLength);
+    } else {
+      combined = part;
+    }
+    const rem = combined.byteLength % 3;
+    const alignedLen = combined.byteLength - rem;
+    if (alignedLen > 0) {
+      b64Segments.push(uint8ToBase64(combined.subarray(0, alignedLen)));
+    }
+    carry = rem > 0 ? combined.slice(alignedLen) : new Uint8Array(0);
+  };
+
+  if (meta.storage_mode === 'r2' && env.MEDIA_BUCKET && meta.object_key) {
+    const obj = await env.MEDIA_BUCKET.get(meta.object_key);
+    if (!obj || !obj.body) return null;
+    const reader = obj.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength) {
+        pushBinaryChunk(value);
+      }
+    }
+    if (carry.byteLength > 0) {
+      b64Segments.push(uint8ToBase64(carry));
+      carry = new Uint8Array(0);
+    }
+    return b64Segments.length ? b64Segments.join('') : null;
+  }
+
+  const chunkCount = Math.max(1, Number(meta.chunk_count) || 0);
+  let sawAnyRow = false;
+
+  for (let startIdx = 0; startIdx < chunkCount; startIdx += D1_CHUNK_READ_BATCH_SIZE) {
+    const endIdx = Math.min(chunkCount, startIdx + D1_CHUNK_READ_BATCH_SIZE);
     const rows = await all<{ chunk_index: number; data_b64: string }>(
       env.DB,
-      `SELECT chunk_index, data_b64 FROM media_chunks WHERE media_id = ? ORDER BY chunk_index ASC`,
-      meta.id
+      `SELECT chunk_index, data_b64 FROM media_chunks WHERE media_id = ? AND chunk_index >= ? AND chunk_index < ? ORDER BY chunk_index ASC`,
+      meta.id,
+      startIdx,
+      endIdx
     );
-    if (!rows.length) return null;
-    const nonFinalAligned =
-      rows.length === 1 ||
-      rows.slice(0, -1).every((r) => Boolean(r.data_b64) && !r.data_b64.endsWith('='));
-    if (nonFinalAligned) {
-      return rows.map((r) => r.data_b64 || '').join('');
+    if (!rows.length && startIdx === 0) return null;
+    for (const row of rows) {
+      const rawB64 = row.data_b64 || '';
+      if (!rawB64) continue;
+      sawAnyRow = true;
+      const isFinalChunk = Number(row.chunk_index) === chunkCount - 1;
+      // Fast zero-decode path when carry is empty and this chunk's base64 has no intermediate '=' padding
+      if (carry.byteLength === 0 && (!rawB64.endsWith('=') || isFinalChunk)) {
+        b64Segments.push(rawB64);
+      } else {
+        pushBinaryChunk(base64ToUint8(rawB64));
+      }
     }
   }
 
-  const bytes = await assembleCloudflareMediaBytes(env, meta);
-  if (!bytes || !bytes.byteLength) return null;
-  return uint8ToBase64(bytes);
+  if (!sawAnyRow) return null;
+  if (carry.byteLength > 0) {
+    b64Segments.push(uint8ToBase64(carry));
+    carry = new Uint8Array(0);
+  }
+  return b64Segments.join('');
 }
 
 function buildGitHubReleaseAssetName(mediaId: string, safeFilename: string): string {
@@ -2481,22 +2791,35 @@ async function createCloudflareMediaReadableStream(
 
   const chunkCount = Number(meta.chunk_count) || 0;
   if (chunkCount <= 0) return null;
+  let nextStartIdx = 0;
   const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
+    async pull(controller) {
       try {
-        for (let idx = 0; idx < chunkCount; idx++) {
-          const row = await one<{ data_b64: string }>(
-            env.DB,
-            `SELECT data_b64 FROM media_chunks WHERE media_id = ? AND chunk_index = ?`,
-            meta.id,
-            idx
-          );
+        if (nextStartIdx >= chunkCount) {
+          controller.close();
+          return;
+        }
+        const endIdx = Math.min(chunkCount, nextStartIdx + D1_CHUNK_READ_BATCH_SIZE);
+        const rows = await all<{ chunk_index: number; data_b64: string }>(
+          env.DB,
+          `SELECT chunk_index, data_b64 FROM media_chunks WHERE media_id = ? AND chunk_index >= ? AND chunk_index < ? ORDER BY chunk_index ASC`,
+          meta.id,
+          nextStartIdx,
+          endIdx
+        );
+        if (!rows.length) {
+          throw new Error(`Missing Cloudflare media chunks #${nextStartIdx}..#${endIdx - 1} for ${meta.id}.`);
+        }
+        nextStartIdx = endIdx;
+        for (const row of rows) {
           if (!row?.data_b64) {
-            throw new Error(`Missing Cloudflare media chunk #${idx} for ${meta.id}.`);
+            throw new Error(`Empty Cloudflare media chunk #${row?.chunk_index} for ${meta.id}.`);
           }
           controller.enqueue(base64ToUint8(row.data_b64));
         }
-        controller.close();
+        if (nextStartIdx >= chunkCount) {
+          controller.close();
+        }
       } catch (err) {
         controller.error(err);
       }
@@ -2653,6 +2976,1150 @@ async function syncMediaIndexToGitHub(env: Env): Promise<GitHubCommitResult> {
   }
 }
 
+const D1_SOFT_OFFLOAD_THRESHOLD_BYTES = 140 * 1024 * 1024;
+const D1_MAX_DATABASE_MB = 500;
+
+interface D1MediaStorageStats {
+  r2Enabled: boolean;
+  d1ChunkBytes: number;
+  d1ChunkMb: number;
+  d1ChunkRows: number;
+  d1LimitMb: number;
+  d1FilesCount: number;
+  r2FilesCount: number;
+  proxyFilesCount: number;
+  uploadingCount: number;
+}
+
+async function getD1MediaStorageStats(env: Env): Promise<D1MediaStorageStats> {
+  const r2Enabled = Boolean(env.MEDIA_BUCKET);
+  if (!env.DB) {
+    return {
+      r2Enabled,
+      d1ChunkBytes: 0,
+      d1ChunkMb: 0,
+      d1ChunkRows: 0,
+      d1LimitMb: D1_MAX_DATABASE_MB,
+      d1FilesCount: 0,
+      r2FilesCount: 0,
+      proxyFilesCount: 0,
+      uploadingCount: 0,
+    };
+  }
+  const [chunkAgg, fileAgg] = await Promise.all([
+    one<{ totalBytes: number; totalRows: number }>(
+      env.DB,
+      `SELECT COALESCE(SUM(LENGTH(data_b64)), 0) AS totalBytes, COUNT(*) AS totalRows FROM media_chunks`
+    ).catch(() => null),
+    all<{ storage_mode: string; status: string; c: number }>(
+      env.DB,
+      `SELECT COALESCE(storage_mode, 'd1') AS storage_mode, COALESCE(status, 'ready') AS status, COUNT(*) AS c
+       FROM media_files GROUP BY COALESCE(storage_mode, 'd1'), COALESCE(status, 'ready')`
+    ).catch(() => []),
+  ]);
+  const d1ChunkBytes = Number(chunkAgg?.totalBytes || 0);
+  const d1ChunkRows = Number(chunkAgg?.totalRows || 0);
+  let d1FilesCount = 0;
+  let r2FilesCount = 0;
+  let proxyFilesCount = 0;
+  let uploadingCount = 0;
+  for (const row of fileAgg || []) {
+    const cnt = Number(row.c || 0);
+    if (row.status === 'uploading') {
+      uploadingCount += cnt;
+      continue;
+    }
+    if (row.status === 'deleted') continue;
+    if (row.storage_mode === 'r2') r2FilesCount += cnt;
+    else if (row.storage_mode === 'github-proxy') proxyFilesCount += cnt;
+    else d1FilesCount += cnt;
+  }
+  return {
+    r2Enabled,
+    d1ChunkBytes,
+    d1ChunkMb: Number((d1ChunkBytes / (1024 * 1024)).toFixed(2)),
+    d1ChunkRows,
+    d1LimitMb: D1_MAX_DATABASE_MB,
+    d1FilesCount,
+    r2FilesCount,
+    proxyFilesCount,
+    uploadingCount,
+  };
+}
+
+async function migrateSingleD1MediaToR2(
+  env: Env,
+  meta: { id: string; filename: string; mime_type?: string; size_bytes: number; chunk_count: number; object_key?: string }
+): Promise<{ ok: boolean; objectKey: string }> {
+  if (!env.MEDIA_BUCKET || !env.DB) return { ok: false, objectKey: '' };
+  const objectKey = String(meta.object_key || '').trim() || `media/${meta.id}/${meta.filename}`;
+  const mimeType = String(meta.mime_type || '').trim() || inferMimeFromFilename(meta.filename, 'application/octet-stream');
+  const chunkCount = Number(meta.chunk_count) || 0;
+  if (chunkCount <= 0) return { ok: false, objectKey: '' };
+
+  try {
+    const totalSize = Number(meta.size_bytes) || 0;
+    if (totalSize <= R2_MULTIPART_CHUNK_BYTES) {
+      const bytes = await assembleCloudflareMediaBytes(env, {
+        id: meta.id,
+        storage_mode: 'd1',
+        object_key: '',
+        chunk_count: chunkCount,
+        size_bytes: totalSize,
+      });
+      if (!bytes || !bytes.byteLength) return { ok: false, objectKey: '' };
+      await env.MEDIA_BUCKET.put(objectKey, bytes, { httpMetadata: { contentType: mimeType } });
+    } else {
+      const multipart = await env.MEDIA_BUCKET.createMultipartUpload(objectKey, {
+        httpMetadata: { contentType: mimeType },
+      });
+      try {
+        const uploadedParts: Array<{ partNumber: number; etag: string }> = [];
+        let pendingChunks: Uint8Array[] = [];
+        let pendingBytes = 0;
+        let partNum = 1;
+
+        const flushPart = async () => {
+          if (!pendingBytes) return;
+          const combined = new Uint8Array(pendingBytes);
+          let off = 0;
+          for (const c of pendingChunks) {
+            combined.set(c, off);
+            off += c.byteLength;
+          }
+          pendingChunks = [];
+          pendingBytes = 0;
+          const res = await multipart.uploadPart(partNum, combined);
+          uploadedParts.push({ partNumber: res.partNumber || partNum, etag: res.etag });
+          partNum++;
+        };
+
+        for (let startIdx = 0; startIdx < chunkCount; startIdx += D1_CHUNK_READ_BATCH_SIZE) {
+          const endIdx = Math.min(chunkCount, startIdx + D1_CHUNK_READ_BATCH_SIZE);
+          const rows = await all<{ chunk_index: number; data_b64: string }>(
+            env.DB,
+            `SELECT chunk_index, data_b64 FROM media_chunks WHERE media_id = ? AND chunk_index >= ? AND chunk_index < ? ORDER BY chunk_index ASC`,
+            meta.id,
+            startIdx,
+            endIdx
+          );
+          if (!rows.length) {
+            throw new Error(`Missing chunks #${startIdx}..#${endIdx - 1} during R2 migration`);
+          }
+          for (const row of rows) {
+            if (!row?.data_b64) {
+              throw new Error(`Missing chunk #${row?.chunk_index} during R2 migration`);
+            }
+            const bytes = base64ToUint8(row.data_b64);
+            pendingChunks.push(bytes);
+            pendingBytes += bytes.byteLength;
+            if (pendingBytes >= R2_MULTIPART_CHUNK_BYTES) {
+              await flushPart();
+            }
+          }
+        }
+        await flushPart();
+        await multipart.complete(uploadedParts);
+      } catch (mpErr) {
+        await multipart.abort().catch(() => {});
+        throw mpErr;
+      }
+    }
+
+    await env.DB
+      .prepare(`UPDATE media_files SET storage_mode = 'r2', object_key = ?, chunk_count = 0 WHERE id = ?`)
+      .bind(objectKey, meta.id)
+      .run();
+    await env.DB.prepare(`DELETE FROM media_chunks WHERE media_id = ?`).bind(meta.id).run();
+    return { ok: true, objectKey };
+  } catch (err) {
+    console.warn(`[migrateSingleD1MediaToR2] Failed for ${meta.id}:`, (err as any)?.message || err);
+    return { ok: false, objectKey: '' };
+  }
+}
+
+async function offloadSyncedMediaFromD1(
+  env: Env,
+  meta: {
+    id: string;
+    filename: string;
+    mime_type?: string;
+    size_bytes: number;
+    chunk_count: number;
+    storage_mode: string;
+    object_key?: string;
+    github_synced?: number;
+    github_path?: string;
+    github_url?: string;
+  }
+): Promise<'r2' | 'github-proxy' | 'unchanged'> {
+  if (!env.DB || meta.storage_mode !== 'd1') return 'unchanged';
+  const hasGithub = Boolean(String(meta.github_path || '').trim() || String(meta.github_url || '').trim());
+  if (!hasGithub) return 'unchanged';
+
+  if (env.MEDIA_BUCKET) {
+    const mig = await migrateSingleD1MediaToR2(env, meta);
+    if (mig.ok) return 'r2';
+  }
+
+  await env.DB
+    .prepare(`UPDATE media_files SET storage_mode = 'github-proxy', chunk_count = 0 WHERE id = ?`)
+    .bind(meta.id)
+    .run();
+  await env.DB.prepare(`DELETE FROM media_chunks WHERE media_id = ?`).bind(meta.id).run();
+  return 'github-proxy';
+}
+
+async function collectAllReferencedMediaTokens(
+  db: D1Database,
+  preserveIdsInput?: string[]
+): Promise<{
+  mediaIds: Set<string>;
+  urlStrings: Set<string>;
+}> {
+  const mediaIds = new Set<string>(await collectActiveCloudflareMediaIds(db));
+  const urlStrings = new Set<string>();
+
+  for (const rawItem of preserveIdsInput || []) {
+    const s = String(rawItem || '').trim();
+    if (!s) continue;
+    urlStrings.add(s.toLowerCase());
+    if (s.includes('/api/media/')) {
+      for (const id of extractAllCloudflareMediaIds(s)) mediaIds.add(id);
+    } else {
+      mediaIds.add(s);
+    }
+  }
+
+  const recordRawString = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (!trimmed || /^(data:|blob:)/i.test(trimmed)) return;
+    urlStrings.add(trimmed.toLowerCase());
+    for (const id of extractAllCloudflareMediaIds(trimmed)) mediaIds.add(id);
+    const relMatch = trimmed.match(/\/releases\/download\/[^/]+\/([^/?#]+)/i);
+    if (relMatch && relMatch[1]) {
+      const assetBase = decodeURIComponent(relMatch[1]).replace(/\.[a-z0-9]+$/i, '').toLowerCase();
+      if (assetBase) urlStrings.add(assetBase);
+    }
+  };
+
+  for (const spec of MEDIA_URL_TABLE_COLUMNS) {
+    try {
+      const { cols } = await resolveExistingMediaColumnsForTable(db, spec.table, spec.columns);
+      if (!cols.length) continue;
+      const selectCols = cols.map((c) => `"${c}"`).join(', ');
+      const rows = await all<Record<string, any>>(db, `SELECT ${selectCols} FROM "${spec.table}"`);
+      for (const row of rows) {
+        for (const col of cols) {
+          recordRawString(row[col]);
+        }
+      }
+    } catch (_) {}
+  }
+
+  try {
+    const siteRows = await all<{ config_json: string }>(db, `SELECT config_json FROM site_config`);
+    const scanNode = (node: any) => {
+      if (typeof node === 'string') {
+        recordRawString(node);
+      } else if (Array.isArray(node)) {
+        for (const x of node) scanNode(x);
+      } else if (node && typeof node === 'object') {
+        for (const k of Object.keys(node)) scanNode(node[k]);
+      }
+    };
+    for (const sRow of siteRows) {
+      try {
+        if (sRow.config_json) scanNode(JSON.parse(sRow.config_json));
+      } catch (_) {}
+    }
+  } catch (_) {}
+
+  for (const protectedPath of PROTECTED_STATIC_ASSET_PATHS) {
+    urlStrings.add(protectedPath.toLowerCase());
+  }
+
+  return { mediaIds, urlStrings };
+}
+
+const PROTECTED_STATIC_ASSET_PATHS = [
+  'assets/images/favicon.jpg',
+  'assets/images/logo.jpeg',
+];
+
+const DUPLICATE_EX04_CANONICAL_MAP: Record<string, string> = {
+  'assets/images/ex-04-a-mx1svg9v-pn2v.png': 'assets/images/ex-04-a-mx1sstc8-mqxj.png',
+  'assets/images/ex-04-a-mx1sxwqj-er0w.png': 'assets/images/ex-04-a-mx1sstc8-mqxj.png',
+  'assets/images/ex-04-b-mx1svmv9-d3x0.png': 'assets/images/ex-04-b-mx1st1yg-vkty.png',
+  'assets/images/ex-04-b-mx1sy7j0-a0l3.png': 'assets/images/ex-04-b-mx1st1yg-vkty.png',
+  'assets/images/ex-04-c-mx1swjes-1qfj.png': 'assets/images/ex-04-c-mx1svvgv-xbm4.png',
+  'assets/images/ex-04-c-mx1syl2o-wqe6.png': 'assets/images/ex-04-c-mx1svvgv-xbm4.png',
+  'assets/images/ex-04-d-mx1sw6gg-qmgv.png': 'assets/images/ex-04-d-mx1stdqi-utcj.png',
+  'assets/images/ex-04-d-mx1sypff-czrw.png': 'assets/images/ex-04-d-mx1stdqi-utcj.png',
+};
+
+async function normalizeDuplicateExerciseMediaInD1(db: D1Database): Promise<number> {
+  if (!db) return 0;
+  let updatedCount = 0;
+  try {
+    const { cols } = await resolveExistingMediaColumnsForTable(db, 'exercises', [
+      'optionAImage', 'option_a_image',
+      'optionBImage', 'option_b_image',
+      'optionCImage', 'option_c_image',
+      'optionDImage', 'option_d_image',
+    ]);
+    if (!cols.length) return 0;
+    const stmts: D1PreparedStatement[] = [];
+    for (const [dupPath, canonicalPath] of Object.entries(DUPLICATE_EX04_CANONICAL_MAP)) {
+      const dupMediaId = dupPath.replace(/^assets\/images\//i, '').replace(/\.png$/i, '');
+      for (const col of cols) {
+        stmts.push(
+          db.prepare(`UPDATE "exercises" SET "${col}" = ? WHERE "${col}" = ? OR "${col}" LIKE ?`).bind(
+            canonicalPath,
+            dupPath,
+            `%/api/media/${dupMediaId}%`
+          )
+        );
+      }
+    }
+    if (stmts.length > 0) {
+      await executeD1Batch(db, stmts).catch(() => {});
+      updatedCount = stmts.length;
+    }
+  } catch (_) {}
+  return updatedCount;
+}
+
+function normalizeMediaBaseStem(filenameOrPath: string): string {
+  const base = String(filenameOrPath || '')
+    .trim()
+    .split('/')
+    .pop() || '';
+  if (!base) return '';
+  return base
+    .replace(/-[a-z0-9]{7,10}-[a-z0-9]{4}(?=\.[a-z0-9]+$)/i, '')
+    .toLowerCase();
+}
+
+function classifyMediaCategory(pathOrFilename: string, mediaType?: string): 'video' | 'pdf' | 'image' | 'audio' {
+  const lower = String(pathOrFilename || '').toLowerCase();
+  const mt = String(mediaType || '').toLowerCase();
+  if (lower.endsWith('.pdf') || lower.startsWith('assets/documents/')) return 'pdf';
+  if (mt === 'videos' || mt === 'video' || /\.(mp4|webm|mov|m4v)$/i.test(lower) || lower.startsWith('assets/video/')) {
+    return 'video';
+  }
+  if (mt === 'audio' || /\.(mp3|wav|ogg|m4a|aac)$/i.test(lower) || lower.startsWith('assets/audio/')) {
+    return 'audio';
+  }
+  return 'image';
+}
+
+function isMediaRowReferenced(
+  row: { id: string; github_path?: string; github_url?: string; cloudflare_url?: string },
+  refs: { mediaIds: Set<string>; urlStrings: Set<string> }
+): boolean {
+  const id = String(row.id || '').trim();
+  if (!id) return false;
+  if (refs.mediaIds.has(id)) return true;
+  const ghPath = String(row.github_path || '').trim().toLowerCase();
+  const ghUrl = String(row.github_url || '').trim().toLowerCase();
+  const cfUrl = String(row.cloudflare_url || '').trim().toLowerCase();
+  if (ghPath && refs.urlStrings.has(ghPath)) return true;
+  if (ghUrl && refs.urlStrings.has(ghUrl)) return true;
+  if (cfUrl && refs.urlStrings.has(cfUrl)) return true;
+  if (refs.urlStrings.has(id.toLowerCase())) return true;
+  for (const val of refs.urlStrings) {
+    if (ghPath && val.includes(ghPath)) return true;
+    if (val.includes(id.toLowerCase())) return true;
+  }
+  return false;
+}
+
+function isGitHubAssetPathReferenced(
+  repoPath: string,
+  refs: { mediaIds: Set<string>; urlStrings: Set<string> },
+  activeGitHubPathsFromCf: Set<string>
+): boolean {
+  const clean = String(repoPath || '').trim().replace(/^\/+/, '');
+  if (!clean) return false;
+  const lower = clean.toLowerCase();
+  if (PROTECTED_STATIC_ASSET_PATHS.some((p) => p.toLowerCase() === lower)) return true;
+  if (activeGitHubPathsFromCf.has(lower)) return true;
+  if (refs.urlStrings.has(lower)) return true;
+  for (const id of extractAllCloudflareMediaIds(clean)) {
+    if (refs.mediaIds.has(id)) return true;
+  }
+  for (const val of refs.urlStrings) {
+    if (val === lower || val.endsWith('/' + lower)) return true;
+  }
+  return false;
+}
+
+interface UnusedMediaAuditItem {
+  key: string;
+  mediaId: string;
+  name: string;
+  path: string;
+  category: 'video' | 'pdf' | 'image' | 'audio';
+  sizeBytes: number;
+  sizeLabel: string;
+  location: 'both' | 'cloudflare' | 'github';
+  isDuplicate: boolean;
+  duplicateOf: string;
+  reason: string;
+}
+
+function formatAuditBytes(bytes: number): string {
+  const b = Number(bytes) || 0;
+  if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${b} B`;
+}
+
+async function fetchGitHubAssetsBlobs(
+  env: Env
+): Promise<{
+  ok: boolean;
+  commitSha: string;
+  baseTreeSha: string;
+  allBlobs: Array<{ path: string; mode: string; type: string; sha: string; size: number }>;
+  assetBlobs: Array<{ path: string; mode: string; type: string; sha: string; size: number }>;
+  error?: string;
+}> {
+  const cfg = getGitHubConfig(env);
+  if (!cfg.configured) {
+    return { ok: false, commitSha: '', baseTreeSha: '', allBlobs: [], assetBlobs: [], error: 'GitHub not configured' };
+  }
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${cfg.token}`,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'JiedeEdu-Cloudflare-Worker/1.0',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  const ownerEnc = encodeURIComponent(cfg.owner);
+  const repoEnc = encodeURIComponent(cfg.repo);
+  const branchEnc = encodeURIComponent(cfg.branch);
+
+  try {
+    const refRes = await fetch(`https://api.github.com/repos/${ownerEnc}/${repoEnc}/git/ref/heads/${branchEnc}`, { headers });
+    if (!refRes.ok) {
+      return { ok: false, commitSha: '', baseTreeSha: '', allBlobs: [], assetBlobs: [], error: `GitHub ref HTTP ${refRes.status}` };
+    }
+    const refData = (await refRes.json().catch(() => ({}))) as any;
+    const commitSha = String(refData?.object?.sha || '').trim();
+    if (!commitSha) {
+      return { ok: false, commitSha: '', baseTreeSha: '', allBlobs: [], assetBlobs: [], error: 'Missing GitHub branch commit SHA' };
+    }
+
+    const commitRes = await fetch(`https://api.github.com/repos/${ownerEnc}/${repoEnc}/git/commits/${commitSha}`, { headers });
+    if (!commitRes.ok) {
+      return { ok: false, commitSha, baseTreeSha: '', allBlobs: [], assetBlobs: [], error: `GitHub commit HTTP ${commitRes.status}` };
+    }
+    const commitData = (await commitRes.json().catch(() => ({}))) as any;
+    const baseTreeSha = String(commitData?.tree?.sha || '').trim();
+    if (!baseTreeSha) {
+      return { ok: false, commitSha, baseTreeSha: '', allBlobs: [], assetBlobs: [], error: 'Missing GitHub base tree SHA' };
+    }
+
+    const treeRes = await fetch(`https://api.github.com/repos/${ownerEnc}/${repoEnc}/git/trees/${baseTreeSha}?recursive=1`, { headers });
+    if (!treeRes.ok) {
+      return { ok: false, commitSha, baseTreeSha, allBlobs: [], assetBlobs: [], error: `GitHub tree HTTP ${treeRes.status}` };
+    }
+    const treeData = (await treeRes.json().catch(() => ({}))) as any;
+    const rawTree = Array.isArray(treeData?.tree) ? treeData.tree : [];
+    const allBlobs = rawTree
+      .filter((t: any) => t && t.type === 'blob' && typeof t.path === 'string')
+      .map((t: any) => ({
+        path: String(t.path),
+        mode: String(t.mode || '100644'),
+        type: 'blob',
+        sha: String(t.sha || ''),
+        size: Number(t.size) || 0,
+      }));
+    const assetBlobs = allBlobs.filter(
+      (b) => b.path.startsWith('assets/') && !b.path.endsWith('/.gitkeep') && !b.path.endsWith('.DS_Store')
+    );
+    return { ok: true, commitSha, baseTreeSha, allBlobs, assetBlobs };
+  } catch (err: any) {
+    return {
+      ok: false,
+      commitSha: '',
+      baseTreeSha: '',
+      allBlobs: [],
+      assetBlobs: [],
+      error: err?.message || 'GitHub tree inspection failed',
+    };
+  }
+}
+
+async function deleteUnusedGitHubAssetPaths(
+  env: Env,
+  pathsToDeleteInput: string[]
+): Promise<{ ok: boolean; deletedCount: number; deletedPaths: string[]; commitSha?: string; error?: string }> {
+  const cfg = getGitHubConfig(env);
+  const cleanTargets = Array.from(
+    new Set(
+      (pathsToDeleteInput || [])
+        .map((p) => String(p || '').trim().replace(/^\/+/, ''))
+        .filter((p) => p.startsWith('assets/') && !PROTECTED_STATIC_ASSET_PATHS.includes(p))
+    )
+  );
+  if (!cfg.configured || cleanTargets.length === 0) {
+    return { ok: true, deletedCount: 0, deletedPaths: [] };
+  }
+
+  const treeInfo = await fetchGitHubAssetsBlobs(env);
+  if (!treeInfo.ok || !treeInfo.commitSha || !treeInfo.baseTreeSha) {
+    return { ok: false, deletedCount: 0, deletedPaths: [], error: treeInfo.error || 'Could not inspect GitHub tree' };
+  }
+
+  const existingAssetSet = new Set(treeInfo.assetBlobs.map((b) => b.path));
+  const validToDelete = cleanTargets.filter((p) => existingAssetSet.has(p));
+  if (validToDelete.length === 0) {
+    return { ok: true, deletedCount: 0, deletedPaths: [] };
+  }
+
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${cfg.token}`,
+    Accept: 'application/vnd.github+json',
+    'Content-Type': 'application/json',
+    'User-Agent': 'JiedeEdu-Cloudflare-Worker/1.0',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  const ownerEnc = encodeURIComponent(cfg.owner);
+  const repoEnc = encodeURIComponent(cfg.repo);
+  const branchEnc = encodeURIComponent(cfg.branch);
+
+  let newTreeSha = '';
+  // Primary approach: base_tree with sha: null for deleted paths
+  try {
+    const nullTreeEntries = validToDelete.map((p) => ({
+      path: p,
+      mode: '100644',
+      type: 'blob',
+      sha: null,
+    }));
+    const createTreeRes = await fetch(`https://api.github.com/repos/${ownerEnc}/${repoEnc}/git/trees`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        base_tree: treeInfo.baseTreeSha,
+        tree: nullTreeEntries,
+      }),
+    });
+    if (createTreeRes.ok) {
+      const treeJson = (await createTreeRes.json().catch(() => ({}))) as any;
+      newTreeSha = String(treeJson?.sha || '').trim();
+    }
+  } catch (_) {}
+
+  // Fallback approach: build full root blob tree excluding deleted paths (handles emptied subdirectories cleanly)
+  if (!newTreeSha && treeInfo.allBlobs.length > 0) {
+    const delSet = new Set(validToDelete);
+    const keptTree = treeInfo.allBlobs
+      .filter((b) => !delSet.has(b.path))
+      .map((b) => ({
+        path: b.path,
+        mode: b.mode || '100644',
+        type: 'blob',
+        sha: b.sha,
+      }));
+    const fallbackTreeRes = await fetch(`https://api.github.com/repos/${ownerEnc}/${repoEnc}/git/trees`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ tree: keptTree }),
+    });
+    if (!fallbackTreeRes.ok) {
+      const errText = await fallbackTreeRes.text().catch(() => '');
+      return {
+        ok: false,
+        deletedCount: 0,
+        deletedPaths: [],
+        error: `GitHub tree creation failed (HTTP ${fallbackTreeRes.status}): ${errText.slice(0, 180)}`,
+      };
+    }
+    const fallbackJson = (await fallbackTreeRes.json().catch(() => ({}))) as any;
+    newTreeSha = String(fallbackJson?.sha || '').trim();
+  }
+
+  if (!newTreeSha) {
+    return { ok: false, deletedCount: 0, deletedPaths: [], error: 'Failed to create cleaned GitHub tree' };
+  }
+
+  const newCommitRes = await fetch(`https://api.github.com/repos/${ownerEnc}/${repoEnc}/git/commits`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      message: `chore(media): clean ${validToDelete.length} unused and duplicate media file(s)`,
+      tree: newTreeSha,
+      parents: [treeInfo.commitSha],
+    }),
+  });
+  if (!newCommitRes.ok) {
+    const errText = await newCommitRes.text().catch(() => '');
+    return {
+      ok: false,
+      deletedCount: 0,
+      deletedPaths: [],
+      error: `GitHub commit failed (HTTP ${newCommitRes.status}): ${errText.slice(0, 180)}`,
+    };
+  }
+  const newCommitJson = (await newCommitRes.json().catch(() => ({}))) as any;
+  const newCommitSha = String(newCommitJson?.sha || '').trim();
+
+  const updateRefRes = await fetch(`https://api.github.com/repos/${ownerEnc}/${repoEnc}/git/refs/heads/${branchEnc}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ sha: newCommitSha, force: false }),
+  });
+  if (!updateRefRes.ok) {
+    const errText = await updateRefRes.text().catch(() => '');
+    return {
+      ok: false,
+      deletedCount: 0,
+      deletedPaths: [],
+      error: `GitHub ref update failed (HTTP ${updateRefRes.status}): ${errText.slice(0, 180)}`,
+    };
+  }
+
+  return {
+    ok: true,
+    deletedCount: validToDelete.length,
+    deletedPaths: validToDelete,
+    commitSha: newCommitSha,
+  };
+}
+
+async function buildMediaCleanupAudit(
+  env: Env,
+  preserveIdsInput?: string[]
+): Promise<{
+  unusedItems: UnusedMediaAuditItem[];
+  activeItems: Array<{ path: string; category: 'video' | 'pdf' | 'image' | 'audio'; sizeBytes: number; sizeLabel: string }>;
+  cfUnusedRows: Array<{
+    id: string;
+    filename: string;
+    media_type: string;
+    storage_mode: string;
+    object_key: string;
+    github_synced: number;
+    github_path: string;
+    size_bytes: number;
+  }>;
+  ghUnusedPaths: string[];
+  summary: {
+    totalUnusedCount: number;
+    totalUnusedBytes: number;
+    totalUnusedMb: number;
+    cloudflareUnusedCount: number;
+    githubUnusedCount: number;
+    activeCount: number;
+    byCategory: Record<'video' | 'pdf' | 'image' | 'audio', { count: number; bytes: number; sizeLabel: string }>;
+  };
+}> {
+  if (env.DB) {
+    await normalizeDuplicateExerciseMediaInD1(env.DB).catch(() => {});
+  }
+  const refs = env.DB
+    ? await collectAllReferencedMediaTokens(env.DB, preserveIdsInput)
+    : { mediaIds: new Set<string>(), urlStrings: new Set<string>(PROTECTED_STATIC_ASSET_PATHS.map((p) => p.toLowerCase())) };
+
+  const cfRows = env.DB
+    ? await all<{
+        id: string;
+        filename: string;
+        media_type: string;
+        storage_mode: string;
+        object_key: string;
+        github_synced: number;
+        github_path: string;
+        github_url: string;
+        cloudflare_url: string;
+        size_bytes: number;
+        created_at: string;
+      }>(
+        env.DB,
+        `SELECT id, filename, media_type, storage_mode, object_key, github_synced, github_path, github_url, cloudflare_url, size_bytes, created_at
+         FROM media_files
+         WHERE (status IS NULL OR status != 'deleted')
+           AND status != 'uploading'
+         ORDER BY size_bytes DESC`
+      ).catch(() => [])
+    : [];
+
+  const activeGitHubPathsFromCf = new Set<string>();
+  const activeStemMap = new Map<string, string>();
+
+  for (const val of refs.urlStrings) {
+    if (val.startsWith('assets/')) {
+      const stem = normalizeMediaBaseStem(val);
+      if (stem && !activeStemMap.has(stem)) activeStemMap.set(stem, val);
+    }
+  }
+
+  const cfUnusedRows: Array<{
+    id: string;
+    filename: string;
+    media_type: string;
+    storage_mode: string;
+    object_key: string;
+    github_synced: number;
+    github_path: string;
+    size_bytes: number;
+  }> = [];
+
+  for (const row of cfRows) {
+    const rid = String(row.id || '').trim();
+    if (!rid) continue;
+    if (isMediaRowReferenced(row, refs)) {
+      const ghPath = String(row.github_path || '').trim();
+      if (ghPath) {
+        activeGitHubPathsFromCf.add(ghPath.toLowerCase());
+        const stem = normalizeMediaBaseStem(ghPath);
+        if (stem && !activeStemMap.has(stem)) activeStemMap.set(stem, ghPath);
+      }
+      const fnStem = normalizeMediaBaseStem(row.filename || rid);
+      if (fnStem && !activeStemMap.has(fnStem)) activeStemMap.set(fnStem, ghPath || row.filename || rid);
+    } else {
+      cfUnusedRows.push(row);
+    }
+  }
+
+  const ghTree = await fetchGitHubAssetsBlobs(env);
+  const ghBlobByLowerPath = new Map<string, { path: string; size: number }>();
+  for (const blob of ghTree.assetBlobs) {
+    ghBlobByLowerPath.set(blob.path.toLowerCase(), { path: blob.path, size: blob.size });
+  }
+
+  const activeItemsMap = new Map<string, { path: string; category: 'video' | 'pdf' | 'image' | 'audio'; sizeBytes: number; sizeLabel: string }>();
+  for (const blob of ghTree.assetBlobs) {
+    if (isGitHubAssetPathReferenced(blob.path, refs, activeGitHubPathsFromCf)) {
+      const cat = classifyMediaCategory(blob.path);
+      activeItemsMap.set(blob.path.toLowerCase(), {
+        path: blob.path,
+        category: cat,
+        sizeBytes: blob.size,
+        sizeLabel: formatAuditBytes(blob.size),
+      });
+      const stem = normalizeMediaBaseStem(blob.path);
+      if (stem && !activeStemMap.has(stem)) activeStemMap.set(stem, blob.path);
+    }
+  }
+  for (const row of cfRows) {
+    if (isMediaRowReferenced(row, refs)) {
+      const p = String(row.github_path || `/api/media/${row.id}/${row.filename}`).trim();
+      const key = p.toLowerCase();
+      if (!activeItemsMap.has(key)) {
+        const sizeBytes = Number(row.size_bytes) || 0;
+        activeItemsMap.set(key, {
+          path: p,
+          category: classifyMediaCategory(p, row.media_type),
+          sizeBytes,
+          sizeLabel: formatAuditBytes(sizeBytes),
+        });
+      }
+    }
+  }
+
+  const mergedUnused = new Map<string, UnusedMediaAuditItem>();
+  const matchedGhLowerPaths = new Set<string>();
+
+  for (const row of cfUnusedRows) {
+    const rid = String(row.id || '').trim();
+    const ghPath = String(row.github_path || '').trim().replace(/^\/+/, '');
+    const ghLower = ghPath.toLowerCase();
+    const ghMatch = ghLower ? ghBlobByLowerPath.get(ghLower) : undefined;
+    if (ghMatch && !isGitHubAssetPathReferenced(ghMatch.path, refs, activeGitHubPathsFromCf)) {
+      matchedGhLowerPaths.add(ghLower);
+    }
+    const displayPath = ghMatch?.path || ghPath || `/api/media/${rid}/${row.filename}`;
+    const sizeBytes = Math.max(Number(row.size_bytes) || 0, ghMatch?.size || 0);
+    const stem = normalizeMediaBaseStem(ghPath || row.filename || rid);
+    const activeMatch = stem ? activeStemMap.get(stem) || '' : '';
+    const isDuplicate = Boolean(activeMatch);
+    const category = classifyMediaCategory(displayPath, row.media_type);
+    const location: 'both' | 'cloudflare' | 'github' = ghMatch ? 'both' : 'cloudflare';
+    const key = ghLower || `cf:${rid}`;
+
+    mergedUnused.set(key, {
+      key,
+      mediaId: rid,
+      name: String(row.filename || displayPath.split('/').pop() || rid),
+      path: displayPath,
+      category,
+      sizeBytes,
+      sizeLabel: formatAuditBytes(sizeBytes),
+      location,
+      isDuplicate,
+      duplicateOf: activeMatch,
+      reason: isDuplicate ? `Duplicate of ${activeMatch}` : 'Unused media file',
+    });
+  }
+
+  const ghUnusedPaths: string[] = [];
+  for (const blob of ghTree.assetBlobs) {
+    if (isGitHubAssetPathReferenced(blob.path, refs, activeGitHubPathsFromCf)) continue;
+    ghUnusedPaths.push(blob.path);
+    const lower = blob.path.toLowerCase();
+    if (matchedGhLowerPaths.has(lower)) continue;
+
+    const stem = normalizeMediaBaseStem(blob.path);
+    const activeMatch = stem ? activeStemMap.get(stem) || '' : '';
+    const isDuplicate = Boolean(activeMatch);
+    const category = classifyMediaCategory(blob.path);
+
+    mergedUnused.set(lower, {
+      key: lower,
+      mediaId: '',
+      name: blob.path.split('/').pop() || blob.path,
+      path: blob.path,
+      category,
+      sizeBytes: blob.size,
+      sizeLabel: formatAuditBytes(blob.size),
+      location: 'github',
+      isDuplicate,
+      duplicateOf: activeMatch,
+      reason: isDuplicate ? `Duplicate of ${activeMatch}` : 'Unused media file',
+    });
+  }
+
+  const categoryRank: Record<'video' | 'pdf' | 'image' | 'audio', number> = {
+    video: 1,
+    pdf: 2,
+    image: 3,
+    audio: 4,
+  };
+
+  const unusedItems = Array.from(mergedUnused.values()).sort((a, b) => {
+    const rankDiff = categoryRank[a.category] - categoryRank[b.category];
+    if (rankDiff !== 0) return rankDiff;
+    return b.sizeBytes - a.sizeBytes;
+  });
+
+  const byCategory: Record<'video' | 'pdf' | 'image' | 'audio', { count: number; bytes: number; sizeLabel: string }> = {
+    video: { count: 0, bytes: 0, sizeLabel: '0 B' },
+    pdf: { count: 0, bytes: 0, sizeLabel: '0 B' },
+    image: { count: 0, bytes: 0, sizeLabel: '0 B' },
+    audio: { count: 0, bytes: 0, sizeLabel: '0 B' },
+  };
+
+  let totalUnusedBytes = 0;
+  for (const item of unusedItems) {
+    totalUnusedBytes += item.sizeBytes;
+    byCategory[item.category].count++;
+    byCategory[item.category].bytes += item.sizeBytes;
+  }
+  for (const cat of ['video', 'pdf', 'image', 'audio'] as const) {
+    byCategory[cat].sizeLabel = formatAuditBytes(byCategory[cat].bytes);
+  }
+
+  const activeItems = Array.from(activeItemsMap.values()).sort((a, b) => a.path.localeCompare(b.path));
+
+  return {
+    unusedItems,
+    activeItems,
+    cfUnusedRows,
+    ghUnusedPaths,
+    summary: {
+      totalUnusedCount: unusedItems.length,
+      totalUnusedBytes,
+      totalUnusedMb: Number((totalUnusedBytes / (1024 * 1024)).toFixed(2)),
+      cloudflareUnusedCount: cfUnusedRows.length,
+      githubUnusedCount: ghUnusedPaths.length,
+      activeCount: activeItems.length,
+      byCategory,
+    },
+  };
+}
+
+async function executeMediaCleanup(
+  env: Env,
+  options?: { preserveMediaIds?: string[] }
+): Promise<{
+  ok: boolean;
+  deletedCloudflareCount: number;
+  deletedGitHubCount: number;
+  totalDeletedCount: number;
+  reclaimedBytes: number;
+  reclaimedMb: number;
+  deletedItems: UnusedMediaAuditItem[];
+  githubCommitSha: string;
+  githubError?: string;
+  reclaimStats: Awaited<ReturnType<typeof reclaimD1MediaStorage>>;
+}> {
+  const audit = await buildMediaCleanupAudit(env, options?.preserveMediaIds);
+
+  // 1. Delete unused/duplicate rows from Cloudflare R2 & D1
+  let deletedCloudflareCount = 0;
+  if (env.DB && audit.cfUnusedRows.length > 0) {
+    const delStmts: D1PreparedStatement[] = [];
+    for (const row of audit.cfUnusedRows) {
+      const rid = String(row.id || '').trim();
+      if (!rid) continue;
+      if (row.storage_mode === 'r2' && row.object_key && env.MEDIA_BUCKET) {
+        await env.MEDIA_BUCKET.delete(row.object_key).catch(() => {});
+      }
+      delStmts.push(env.DB.prepare(`DELETE FROM media_chunks WHERE media_id = ?`).bind(rid));
+      delStmts.push(env.DB.prepare(`DELETE FROM media_files WHERE id = ?`).bind(rid));
+    }
+    if (delStmts.length > 0) {
+      await executeD1Batch(env.DB, delStmts).catch(() => {});
+      deletedCloudflareCount = audit.cfUnusedRows.length;
+    }
+  }
+
+  // 2. Delete unused/duplicate asset paths from GitHub repository in a single atomic commit
+  const ghDelRes = await deleteUnusedGitHubAssetPaths(env, audit.ghUnusedPaths);
+
+  // 3. Reclaim remaining D1 chunks (offload synced active files, sweep orphan chunks)
+  const reclaimStats = await reclaimD1MediaStorage(env, {
+    aggressive: true,
+    offloadSynced: true,
+    migrateToR2: true,
+    cleanupUnusedDuplicates: true,
+    preserveMediaIds: options?.preserveMediaIds,
+    maxOffloadBatch: 15,
+  });
+
+  // 4. Rebuild lessons workbook (with deduplicated ex-04 images) and sync MediaIndex
+  if (env.DB) {
+    await rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch(() => {});
+    await syncMediaIndexToGitHub(env).catch(() => {});
+  }
+
+  return {
+    ok: true,
+    deletedCloudflareCount,
+    deletedGitHubCount: ghDelRes.deletedCount,
+    totalDeletedCount: audit.unusedItems.length,
+    reclaimedBytes: audit.summary.totalUnusedBytes,
+    reclaimedMb: audit.summary.totalUnusedMb,
+    deletedItems: audit.unusedItems,
+    githubCommitSha: ghDelRes.commitSha || '',
+    githubError: ghDelRes.ok ? undefined : ghDelRes.error,
+    reclaimStats,
+  };
+}
+
+async function reclaimD1MediaStorage(
+  env: Env,
+  options?: {
+    aggressive?: boolean;
+    offloadSynced?: boolean;
+    migrateToR2?: boolean;
+    cleanupUnusedDuplicates?: boolean;
+    excludeMediaId?: string;
+    preserveMediaIds?: string[];
+    maxOffloadBatch?: number;
+  }
+): Promise<{
+  before: D1MediaStorageStats;
+  after: D1MediaStorageStats;
+  freedBytes: number;
+  freedMb: number;
+  staleDeleted: number;
+  duplicatesDeleted: number;
+  offloadedCount: number;
+  migratedToR2Count: number;
+  remainingToOffload: number;
+}> {
+  const before = await getD1MediaStorageStats(env);
+  if (!env.DB) {
+    return {
+      before,
+      after: before,
+      freedBytes: 0,
+      freedMb: 0,
+      staleDeleted: 0,
+      duplicatesDeleted: 0,
+      offloadedCount: 0,
+      migratedToR2Count: 0,
+      remainingToOffload: 0,
+    };
+  }
+
+  const aggressive = Boolean(options?.aggressive);
+  const offloadSynced = options?.offloadSynced !== false;
+  const migrateToR2 = options?.migrateToR2 !== false;
+  const cleanupUnusedDuplicates = options?.cleanupUnusedDuplicates !== false;
+  const excludeMediaId = String(options?.excludeMediaId || '').trim();
+  const rawMaxOffload = Number(options?.maxOffloadBatch);
+  const maxOffloadBatch = Number.isFinite(rawMaxOffload) && rawMaxOffload > 0
+    ? Math.max(1, Math.min(50, Math.floor(rawMaxOffload)))
+    : 5;
+
+  let staleDeleted = 0;
+  let duplicatesDeleted = 0;
+  let offloadedCount = 0;
+  let migratedToR2Count = 0;
+  let remainingToOffload = 0;
+
+  // Step 1: Sweep stale incomplete 'uploading' sessions + orphaned chunks
+  const staleThresholdMs = aggressive ? 3 * 60 * 1000 : 15 * 60 * 1000;
+  const nowMs = Date.now();
+  const staleRows = await all<{
+    id: string;
+    storage_mode: string;
+    object_key: string;
+    upload_id: string;
+    created_at: string;
+  }>(
+    env.DB,
+    `SELECT id, storage_mode, object_key, upload_id, created_at
+     FROM media_files WHERE status = 'uploading' LIMIT 300`
+  ).catch(() => []);
+
+  const staleIds: string[] = [];
+  for (const sr of staleRows) {
+    const rid = String(sr.id || '').trim();
+    if (!rid || rid === excludeMediaId) continue;
+    const createdMs = parseIsoMsWorker(sr.created_at);
+    if (createdMs > 0 && nowMs - createdMs < staleThresholdMs) continue;
+    if (sr.storage_mode === 'r2' && env.MEDIA_BUCKET && sr.object_key) {
+      if (sr.upload_id) {
+        await env.MEDIA_BUCKET.resumeMultipartUpload(sr.object_key, sr.upload_id).abort().catch(() => {});
+      } else {
+        await env.MEDIA_BUCKET.delete(sr.object_key).catch(() => {});
+      }
+    }
+    staleIds.push(rid);
+  }
+  if (staleIds.length > 0) {
+    const stmts: D1PreparedStatement[] = [];
+    for (const rid of staleIds) {
+      stmts.push(env.DB.prepare(`DELETE FROM media_chunks WHERE media_id = ?`).bind(rid));
+      stmts.push(env.DB.prepare(`DELETE FROM media_files WHERE id = ?`).bind(rid));
+    }
+    await executeD1Batch(env.DB, stmts).catch(() => {});
+    staleDeleted = staleIds.length;
+  }
+
+  // Sweep any orphan media_chunks that have no parent row in media_files
+  await env.DB
+    .prepare(`DELETE FROM media_chunks WHERE media_id NOT IN (SELECT id FROM media_files)`)
+    .run()
+    .catch(() => {});
+
+  // Step 2: Clean up unreferenced duplicate/unsynced uploads
+  let refsCache: { mediaIds: Set<string>; urlStrings: Set<string> } | null = null;
+  if (cleanupUnusedDuplicates) {
+    if (aggressive) {
+      await normalizeDuplicateExerciseMediaInD1(env.DB).catch(() => {});
+    }
+    refsCache = await collectAllReferencedMediaTokens(env.DB, options?.preserveMediaIds);
+    const graceMs = aggressive ? 30 * 1000 : 120 * 1000;
+    const candidates = await all<{
+      id: string;
+      filename: string;
+      storage_mode: string;
+      object_key: string;
+      github_synced: number;
+      github_path: string;
+      github_url: string;
+      cloudflare_url: string;
+      size_bytes: number;
+      created_at: string;
+    }>(
+      env.DB,
+      `SELECT id, filename, storage_mode, object_key, github_synced, github_path, github_url, cloudflare_url, size_bytes, created_at
+       FROM media_files
+       WHERE (status IS NULL OR status != 'deleted')
+         AND status != 'uploading'
+       ORDER BY created_at DESC
+       LIMIT 500`
+    ).catch(() => []);
+
+    const dupIds: string[] = [];
+    const dupGhPaths: string[] = [];
+    for (const row of candidates) {
+      const rid = String(row.id || '').trim();
+      if (!rid || rid === excludeMediaId) continue;
+      if (isMediaRowReferenced(row, refsCache)) continue;
+      const createdMs = parseIsoMsWorker(row.created_at);
+      if (createdMs > 0 && nowMs - createdMs < graceMs) continue;
+      const ghPath = String(row.github_path || '').trim();
+      const isUnsynced = Number(row.github_synced) === 0 || !ghPath;
+      // Always prune unreferenced CF-only uploads; when aggressive or stale duplicate (>10m), also prune unreferenced synced duplicates
+      if (!isUnsynced && !aggressive && row.storage_mode !== 'd1') continue;
+      if (row.storage_mode === 'r2' && row.object_key && env.MEDIA_BUCKET) {
+        await env.MEDIA_BUCKET.delete(row.object_key).catch(() => {});
+      }
+      if (ghPath && aggressive) {
+        dupGhPaths.push(ghPath);
+      }
+      dupIds.push(rid);
+    }
+
+    if (dupIds.length > 0) {
+      const delStmts: D1PreparedStatement[] = [];
+      for (const rid of dupIds) {
+        delStmts.push(env.DB.prepare(`DELETE FROM media_chunks WHERE media_id = ?`).bind(rid));
+        delStmts.push(env.DB.prepare(`DELETE FROM media_files WHERE id = ?`).bind(rid));
+      }
+      await executeD1Batch(env.DB, delStmts).catch(() => {});
+      duplicatesDeleted = dupIds.length;
+    }
+    if (dupGhPaths.length > 0 && aggressive) {
+      await deleteUnusedGitHubAssetPaths(env, dupGhPaths).catch(() => {});
+    }
+  }
+
+  // Step 3: Offload D1 media_chunks for items already synced to GitHub (migrate to R2 if bound, else switch to github-proxy)
+  if (offloadSynced) {
+    const syncedD1Rows = await all<{
+      id: string;
+      filename: string;
+      mime_type: string;
+      size_bytes: number;
+      chunk_count: number;
+      storage_mode: string;
+      object_key: string;
+      github_synced: number;
+      github_path: string;
+      github_url: string;
+    }>(
+      env.DB,
+      `SELECT id, filename, mime_type, size_bytes, chunk_count, storage_mode, object_key, github_synced, github_path, github_url
+       FROM media_files
+       WHERE COALESCE(storage_mode, 'd1') = 'd1'
+         AND COALESCE(github_synced, 0) = 1
+         AND (COALESCE(github_path, '') != '' OR COALESCE(github_url, '') != '')
+         AND (status IS NULL OR status = 'ready')
+       ORDER BY size_bytes DESC
+       LIMIT 200`
+    ).catch(() => []);
+
+    const eligibleRows = syncedD1Rows.filter((row) => row.id && row.id !== excludeMediaId);
+    const batchToOffload = eligibleRows.slice(0, maxOffloadBatch);
+    let attemptedCount = 0;
+    for (const row of batchToOffload) {
+      attemptedCount++;
+      const modeRes = await offloadSyncedMediaFromD1(env, {
+        ...row,
+        storage_mode: migrateToR2 ? row.storage_mode : 'd1',
+      }).catch(() => 'unchanged' as const);
+      if (modeRes === 'r2') migratedToR2Count++;
+      else if (modeRes === 'github-proxy') offloadedCount++;
+    }
+    remainingToOffload = Math.max(0, eligibleRows.length - attemptedCount);
+  }
+
+  const after = await getD1MediaStorageStats(env);
+  const freedBytes = Math.max(0, before.d1ChunkBytes - after.d1ChunkBytes);
+  return {
+    before,
+    after,
+    freedBytes,
+    freedMb: Number((freedBytes / (1024 * 1024)).toFixed(2)),
+    staleDeleted,
+    duplicatesDeleted,
+    offloadedCount,
+    migratedToR2Count,
+    remainingToOffload,
+  };
+}
+
 async function handleWorkerChunkUploadInit(request: Request, env: Env): Promise<Response> {
   if (!env.DB) {
     return fail('Cloudflare D1 database binding (DB) is not configured.', 500);
@@ -2681,6 +4148,21 @@ async function handleWorkerChunkUploadInit(request: Request, env: Env): Promise<
   const objectKey = useR2 ? `media/${mediaId}/${safeFilename}` : '';
   let uploadId = '';
 
+  // Sweep stale incomplete sessions and proactively reclaim D1 space before large D1-mode uploads
+  if (useR2) {
+    await reclaimD1MediaStorage(env, { aggressive: false, offloadSynced: false, cleanupUnusedDuplicates: false }).catch(() => {});
+  } else {
+    const stats = await getD1MediaStorageStats(env).catch(() => null);
+    const estIncomingB64 = Math.ceil(size * 1.38);
+    if (!stats || stats.uploadingCount > 0 || stats.d1ChunkBytes + estIncomingB64 > D1_SOFT_OFFLOAD_THRESHOLD_BYTES || size > 4 * 1024 * 1024) {
+      await reclaimD1MediaStorage(env, {
+        aggressive: true,
+        offloadSynced: true,
+        cleanupUnusedDuplicates: true,
+      }).catch(() => {});
+    }
+  }
+
   if (useR2 && env.MEDIA_BUCKET && chunkCount > 1) {
     const multipart = await env.MEDIA_BUCKET.createMultipartUpload(objectKey, {
       httpMetadata: { contentType: mimeType },
@@ -2689,14 +4171,43 @@ async function handleWorkerChunkUploadInit(request: Request, env: Env): Promise<
   }
 
   const nowIso = new Date().toISOString();
-  await withD1TableRepair(env.DB, () =>
-    env.DB.prepare(
-      `INSERT INTO media_files (id, filename, mime_type, media_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, upload_id, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?)`
-    )
-      .bind(mediaId, safeFilename, mimeType, mediaType, size, chunkSize, chunkCount, storageMode, objectKey, uploadId, nowIso)
-      .run()
-  );
+  const insertSession = () =>
+    withD1TableRepair(env.DB, () =>
+      env.DB.prepare(
+        `INSERT INTO media_files (id, filename, mime_type, media_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, upload_id, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?)`
+      )
+        .bind(mediaId, safeFilename, mimeType, mediaType, size, chunkSize, chunkCount, storageMode, objectKey, uploadId, nowIso)
+        .run()
+    );
+
+  try {
+    await insertSession();
+  } catch (err) {
+    if (isD1QuotaError(err)) {
+      await reclaimD1MediaStorage(env, {
+        aggressive: true,
+        offloadSynced: true,
+        cleanupUnusedDuplicates: true,
+        excludeMediaId: mediaId,
+      }).catch(() => {});
+      try {
+        await insertSession();
+      } catch (retryErr) {
+        if (isD1QuotaError(retryErr)) {
+          const stats = await getD1MediaStorageStats(env).catch(() => null);
+          return fail(
+            `Cloudflare D1 database reached its 500 MB free limit (${stats ? stats.d1ChunkMb : 'high'} MB used in D1 chunks). Free up D1 space or enable Cloudflare R2 (edu-hub-media).`,
+            507,
+            { errorCode: 'd1_quota_exceeded', mediaStorage: stats }
+          );
+        }
+        throw retryErr;
+      }
+    } else {
+      throw err;
+    }
+  }
 
   return json({
     success: true,
@@ -2774,11 +4285,40 @@ async function handleWorkerChunkUploadPart(request: Request, env: Env, url: URL)
     return fail('D1 chunk size exceeds 1 MB limit.', 413);
   }
   const b64 = uint8ToBase64(new Uint8Array(ab));
-  await withD1TableRepair(env.DB, () =>
-    env.DB.prepare(`INSERT OR REPLACE INTO media_chunks (media_id, chunk_index, data_b64) VALUES (?, ?, ?)`)
-      .bind(mediaId, chunkIndex, b64)
-      .run()
-  );
+  const writeD1Chunk = () =>
+    withD1TableRepair(env.DB, () =>
+      env.DB.prepare(`INSERT OR REPLACE INTO media_chunks (media_id, chunk_index, data_b64) VALUES (?, ?, ?)`)
+        .bind(mediaId, chunkIndex, b64)
+        .run()
+    );
+
+  try {
+    await writeD1Chunk();
+  } catch (err) {
+    if (isD1QuotaError(err)) {
+      await reclaimD1MediaStorage(env, {
+        aggressive: true,
+        offloadSynced: true,
+        cleanupUnusedDuplicates: true,
+        excludeMediaId: mediaId,
+      }).catch(() => {});
+      try {
+        await writeD1Chunk();
+      } catch (retryErr) {
+        if (isD1QuotaError(retryErr)) {
+          const stats = await getD1MediaStorageStats(env).catch(() => null);
+          return fail(
+            `Cloudflare D1 500 MB database limit reached (${stats ? stats.d1ChunkMb : 'full'} MB used by stored chunks). Click "Free Up Cloudflare Space" or enable Cloudflare R2 (edu-hub-media).`,
+            507,
+            { errorCode: 'd1_quota_exceeded', mediaStorage: stats }
+          );
+        }
+        throw retryErr;
+      }
+    } else {
+      throw err;
+    }
+  }
 
   return json({ success: true, mediaId, index: chunkIndex, receivedBytes: ab.byteLength, storage: 'cloudflare-d1' });
 }
@@ -2909,6 +4449,25 @@ async function handleWorkerChunkUploadComplete(request: Request, env: Env): Prom
       .run()
   );
 
+  let effectiveStorageMode = meta.storage_mode;
+  // In D1-only mode (no R2), automatically offload >1 MB files from D1 chunks once safely committed to GitHub/Releases;
+  // Cloudflare Worker still streams & caches Range requests transparently via /api/media/... for non-VPN learners.
+  if (ghRes.ok && meta.storage_mode === 'd1' && !env.MEDIA_BUCKET && sizeBytes > 1024 * 1024) {
+    const offloadRes = await offloadSyncedMediaFromD1(env, {
+      id: meta.id,
+      filename: meta.filename,
+      mime_type: metaFull?.mime_type || '',
+      size_bytes: sizeBytes,
+      chunk_count: expectedCount,
+      storage_mode: meta.storage_mode,
+      object_key: meta.object_key,
+      github_synced: 1,
+      github_path: savedGithubPath,
+      github_url: savedGithubUrl,
+    }).catch(() => 'unchanged' as const);
+    if (offloadRes !== 'unchanged') effectiveStorageMode = offloadRes;
+  }
+
   // Avoid un-awaited background GitHub commits on individual file uploads so rapid
   // multi-image Story uploads never collide with HTTP 409 branch SHA conflicts.
   const primaryUrl = ghRes.ok ? savedGithubPath : cloudflareUrl;
@@ -2925,7 +4484,12 @@ async function handleWorkerChunkUploadComplete(request: Request, env: Env): Prom
     githubSkipped: Boolean(ghRes.skipped),
     overGithubLimit: Boolean(ghRes.overLimit),
     githubError: ghRes.ok || ghRes.skipped ? '' : String(ghRes.error || ''),
-    cloudflareStorage: meta.storage_mode === 'r2' ? 'cloudflare-r2' : 'cloudflare-d1',
+    cloudflareStorage:
+      effectiveStorageMode === 'r2'
+        ? 'cloudflare-r2'
+        : effectiveStorageMode === 'github-proxy'
+        ? 'cloudflare-github-proxy'
+        : 'cloudflare-d1',
     storage: ghRes.ok ? 'github+cloudflare' : 'cloudflare-only',
   });
 }
@@ -3001,37 +4565,66 @@ async function handleWorkerMediaUpload(request: Request, env: Env): Promise<Resp
     const chunkSize = WORKER_MEDIA_CHUNK_BYTES;
     const chunkCount = Math.max(1, Math.ceil(bytes.byteLength / chunkSize));
 
-    await withD1TableRepair(env.DB, async () => {
-      await env.DB.prepare(
-        `INSERT INTO media_files (id, filename, mime_type, media_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, upload_id, status, cloudflare_url, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'd1', '', '', 'ready', ?, ?)`
-      )
-        .bind(mediaId, safeFilename, mimeType, mediaType, bytes.byteLength, chunkSize, chunkCount, cloudflareUrl, nowIso)
-        .run();
+    const writeSingleD1 = () =>
+      withD1TableRepair(env.DB, async () => {
+        await env.DB.prepare(
+          `INSERT INTO media_files (id, filename, mime_type, media_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, upload_id, status, cloudflare_url, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'd1', '', '', 'ready', ?, ?)`
+        )
+          .bind(mediaId, safeFilename, mimeType, mediaType, bytes.byteLength, chunkSize, chunkCount, cloudflareUrl, nowIso)
+          .run();
 
-      try {
-        const chunkStmts: D1PreparedStatement[] = [];
-        for (let idx = 0; idx < chunkCount; idx++) {
-          const start = idx * chunkSize;
-          const end = Math.min(bytes.byteLength, start + chunkSize);
-          const b64 = uint8ToBase64(bytes.subarray(start, end));
-          chunkStmts.push(
-            env.DB.prepare(`INSERT INTO media_chunks (media_id, chunk_index, data_b64) VALUES (?, ?, ?)`).bind(
-              mediaId,
-              idx,
-              b64
-            )
-          );
-          if (chunkStmts.length >= 2 || idx === chunkCount - 1) {
-            await env.DB.batch(chunkStmts.splice(0, chunkStmts.length));
+        try {
+          const chunkStmts: D1PreparedStatement[] = [];
+          for (let idx = 0; idx < chunkCount; idx++) {
+            const start = idx * chunkSize;
+            const end = Math.min(bytes.byteLength, start + chunkSize);
+            const b64 = uint8ToBase64(bytes.subarray(start, end));
+            chunkStmts.push(
+              env.DB.prepare(`INSERT INTO media_chunks (media_id, chunk_index, data_b64) VALUES (?, ?, ?)`).bind(
+                mediaId,
+                idx,
+                b64
+              )
+            );
+            if (chunkStmts.length >= 2 || idx === chunkCount - 1) {
+              await env.DB.batch(chunkStmts.splice(0, chunkStmts.length));
+            }
           }
+        } catch (err) {
+          await env.DB.prepare(`DELETE FROM media_chunks WHERE media_id = ?`).bind(mediaId).run().catch(() => {});
+          await env.DB.prepare(`DELETE FROM media_files WHERE id = ?`).bind(mediaId).run().catch(() => {});
+          throw err;
         }
-      } catch (err) {
-        await env.DB.prepare(`DELETE FROM media_chunks WHERE media_id = ?`).bind(mediaId).run().catch(() => {});
-        await env.DB.prepare(`DELETE FROM media_files WHERE id = ?`).bind(mediaId).run().catch(() => {});
+      });
+
+    try {
+      await writeSingleD1();
+    } catch (err) {
+      if (isD1QuotaError(err)) {
+        await reclaimD1MediaStorage(env, {
+          aggressive: true,
+          offloadSynced: true,
+          cleanupUnusedDuplicates: true,
+          excludeMediaId: mediaId,
+        }).catch(() => {});
+        try {
+          await writeSingleD1();
+        } catch (retryErr) {
+          if (isD1QuotaError(retryErr)) {
+            const stats = await getD1MediaStorageStats(env).catch(() => null);
+            return fail(
+              `Cloudflare D1 500 MB database limit reached (${stats ? stats.d1ChunkMb : 'full'} MB used by stored chunks). Free up D1 space or enable Cloudflare R2 (edu-hub-media).`,
+              507,
+              { errorCode: 'd1_quota_exceeded', mediaStorage: stats }
+            );
+          }
+          throw retryErr;
+        }
+      } else {
         throw err;
       }
-    });
+    }
   }
 
   const ghRes = await commitFileToGitHub(env, githubPath, bytes, `Upload media: ${githubPath}`);
@@ -3046,6 +4639,21 @@ async function handleWorkerMediaUpload(request: Request, env: Env): Promise<Resp
       .bind(savedGithubPath, savedGithubUrl, githubSyncedInt, cloudflareUrl, mediaId)
       .run()
   );
+
+  if (ghRes.ok && cloudflareStorage === 'cloudflare-d1' && !env.MEDIA_BUCKET && bytes.byteLength > 1024 * 1024) {
+    const offloadRes = await offloadSyncedMediaFromD1(env, {
+      id: mediaId,
+      filename: safeFilename,
+      mime_type: mimeType,
+      size_bytes: bytes.byteLength,
+      chunk_count: Math.max(1, Math.ceil(bytes.byteLength / WORKER_MEDIA_CHUNK_BYTES)),
+      storage_mode: 'd1',
+      github_synced: 1,
+      github_path: savedGithubPath,
+      github_url: savedGithubUrl,
+    }).catch(() => 'unchanged' as const);
+    if (offloadRes === 'github-proxy') cloudflareStorage = 'cloudflare-github-proxy';
+  }
 
   // Avoid un-awaited background GitHub commits on individual file uploads so rapid
   // multi-image uploads never collide with HTTP 409 branch SHA conflicts.
@@ -3066,6 +4674,74 @@ async function handleWorkerMediaUpload(request: Request, env: Env): Promise<Resp
     cloudflareStorage,
     storage: ghRes.ok ? 'github+cloudflare' : 'cloudflare-only',
   });
+}
+
+async function proxyGitHubMediaResponse(
+  request: Request,
+  env: Env,
+  origin: string,
+  candidates: Array<{ type: 'assets'; repoPath: string } | { type: 'remote'; url: string }>,
+  fallbackMime: string
+): Promise<Response | null> {
+  const reqMethod = request.method === 'HEAD' ? 'HEAD' : 'GET';
+  const rangeHdr = request.headers.get('range');
+
+  for (const cand of candidates) {
+    try {
+      if (cand.type === 'assets') {
+        if (!env.ASSETS) continue;
+        const assetHeaders = new Headers();
+        if (rangeHdr) assetHeaders.set('range', rangeHdr);
+        const assetRes = await env.ASSETS.fetch(
+          new Request(new URL('/' + cand.repoPath.replace(/^\/+/, ''), origin), {
+            method: reqMethod,
+            headers: assetHeaders,
+          })
+        );
+        if (assetRes.ok || assetRes.status === 206) {
+          const outHeaders = new Headers(assetRes.headers);
+          if (!outHeaders.has('content-type')) outHeaders.set('content-type', fallbackMime);
+          if (!outHeaders.has('accept-ranges')) outHeaders.set('accept-ranges', 'bytes');
+          if (!outHeaders.has('cache-control')) outHeaders.set('cache-control', 'public, max-age=31536000, immutable');
+          Object.entries(CORS_HEADERS).forEach(([k, v]) => outHeaders.set(k, v));
+          return new Response(reqMethod === 'HEAD' ? null : assetRes.body, {
+            status: assetRes.status,
+            headers: outHeaders,
+          });
+        }
+        continue;
+      }
+
+      const targetUrl = String(cand.url || '').trim();
+      if (!/^https?:\/\//i.test(targetUrl)) continue;
+      const fwdHeaders = new Headers({ 'User-Agent': 'JiedeEdu-Cloudflare-Worker/1.0' });
+      if (rangeHdr) fwdHeaders.set('range', rangeHdr);
+      const upRes = await fetch(targetUrl, {
+        method: reqMethod,
+        headers: fwdHeaders,
+        redirect: 'follow',
+      });
+      if (upRes.ok || upRes.status === 206 || upRes.status === 416) {
+        const outHeaders = new Headers();
+        const copyHdrs = ['content-type', 'content-length', 'content-range', 'etag', 'last-modified', 'accept-ranges'];
+        for (const h of copyHdrs) {
+          const v = upRes.headers.get(h);
+          if (v) outHeaders.set(h, v);
+        }
+        if (!outHeaders.has('content-type') || outHeaders.get('content-type') === 'application/octet-stream') {
+          outHeaders.set('content-type', fallbackMime);
+        }
+        if (!outHeaders.has('accept-ranges')) outHeaders.set('accept-ranges', 'bytes');
+        outHeaders.set('cache-control', 'public, max-age=31536000, immutable');
+        Object.entries(CORS_HEADERS).forEach(([k, v]) => outHeaders.set(k, v));
+        return new Response(reqMethod === 'HEAD' ? null : upRes.body, {
+          status: upRes.status,
+          headers: outHeaders,
+        });
+      }
+    } catch (_) {}
+  }
+  return null;
 }
 
 async function serveWorkerMediaByPath(
@@ -3090,21 +4766,20 @@ async function serveWorkerMediaByPath(
       return serveWorkerMedia(request, env, row.id);
     }
   }
-  // Fallback to Worker static ASSETS binding if the path is a bundled repository asset
-  try {
-    const forwardHeaders = new Headers();
-    const rangeHdr = request.headers.get('range');
-    if (rangeHdr) forwardHeaders.set('range', rangeHdr);
-    const assetRes = await env.ASSETS.fetch(
-      new Request(new URL('/' + cleanPath, origin), { method: request.method, headers: forwardHeaders })
-    );
-    if (assetRes.ok || assetRes.status === 206) {
-      const headers = new Headers(assetRes.headers);
-      if (!headers.has('accept-ranges')) headers.set('accept-ranges', 'bytes');
-      Object.entries(CORS_HEADERS).forEach(([k, v]) => headers.set(k, v));
-      return new Response(assetRes.body, { status: assetRes.status, headers });
-    }
-  } catch (_) {}
+  const ghCfg = getGitHubConfig(env);
+  const encPath = cleanPath.split('/').map(encodeURIComponent).join('/');
+  const mime = inferMimeFromFilename(cleanPath, 'application/octet-stream');
+  const proxied = await proxyGitHubMediaResponse(
+    request,
+    env,
+    origin,
+    [
+      { type: 'assets', repoPath: cleanPath },
+      { type: 'remote', url: `https://raw.githubusercontent.com/${ghCfg.owner}/${ghCfg.repo}/${ghCfg.branch}/${encPath}` },
+    ],
+    mime
+  );
+  if (proxied) return proxied;
   return fail('Media file not found in Cloudflare fallback.', 404);
 }
 
@@ -3120,9 +4795,13 @@ async function serveWorkerMedia(request: Request, env: Env, mediaId: string): Pr
       storage_mode: string;
       object_key: string;
       status: string;
+      github_path: string;
+      github_url: string;
+      github_synced: number;
     }>(
       env.DB,
-      `SELECT id, filename, mime_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, status FROM media_files WHERE id = ?`,
+      `SELECT id, filename, mime_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, status, github_path, github_url, github_synced
+       FROM media_files WHERE id = ?`,
       mediaId
     )
   );
@@ -3195,6 +4874,42 @@ async function serveWorkerMedia(request: Request, env: Env, mediaId: string): Pr
     });
   }
 
+  const tryGithubProxy = async (): Promise<Response | null> => {
+    const ghPath = String(meta.github_path || '').trim();
+    const ghUrl = String(meta.github_url || '').trim();
+    if (!ghPath && !ghUrl) return null;
+    const ghCfg = getGitHubConfig(env);
+    const reqOrigin = new URL(request.url).origin;
+    const candidates: Array<{ type: 'assets'; repoPath: string } | { type: 'remote'; url: string }> = [];
+    if (ghPath && !/^https?:\/\//i.test(ghPath)) {
+      const clean = ghPath.replace(/^\/+/, '');
+      const enc = clean.split('/').map(encodeURIComponent).join('/');
+      candidates.push({ type: 'assets', repoPath: clean });
+      candidates.push({
+        type: 'remote',
+        url: `https://raw.githubusercontent.com/${ghCfg.owner}/${ghCfg.repo}/${ghCfg.branch}/${enc}`,
+      });
+    } else if (/^https?:\/\//i.test(ghPath)) {
+      candidates.push({ type: 'remote', url: ghPath });
+    }
+    if (ghUrl && /^https?:\/\//i.test(ghUrl)) {
+      candidates.push({ type: 'remote', url: ghUrl });
+    }
+    return proxyGitHubMediaResponse(
+      request,
+      env,
+      reqOrigin,
+      candidates,
+      meta.mime_type || inferMimeFromFilename(meta.filename, 'application/octet-stream')
+    );
+  };
+
+  if (meta.storage_mode === 'github-proxy' || chunkCount <= 0) {
+    const proxied = await tryGithubProxy();
+    if (proxied) return proxied;
+    return fail('Media content unavailable.', 404);
+  }
+
   if (rangeHeader && totalSize > 0) {
     const match = rangeHeader.match(/bytes=(\d*)-(\d*)/i);
     if (!match) {
@@ -3230,6 +4945,11 @@ async function serveWorkerMedia(request: Request, env: Env, mediaId: string): Pr
       endChunk
     );
 
+    if (!rows.length) {
+      const proxied = await tryGithubProxy();
+      if (proxied) return proxied;
+    }
+
     const sliceLen = end - start + 1;
     const out = new Uint8Array(sliceLen);
     let writePos = 0;
@@ -3255,16 +4975,28 @@ async function serveWorkerMedia(request: Request, env: Env, mediaId: string): Pr
     });
   }
 
+  const firstChunkRow = await one<{ data_b64: string }>(
+    env.DB,
+    `SELECT data_b64 FROM media_chunks WHERE media_id = ? AND chunk_index = 0`,
+    mediaId
+  ).catch(() => null);
+  if (!firstChunkRow?.data_b64) {
+    const proxied = await tryGithubProxy();
+    if (proxied) return proxied;
+  }
+
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       try {
         for (let idx = 0; idx < chunkCount; idx++) {
-          const row = await one<{ data_b64: string }>(
-            env.DB,
-            `SELECT data_b64 FROM media_chunks WHERE media_id = ? AND chunk_index = ?`,
-            mediaId,
-            idx
-          );
+          const row = idx === 0 && firstChunkRow
+            ? firstChunkRow
+            : await one<{ data_b64: string }>(
+                env.DB,
+                `SELECT data_b64 FROM media_chunks WHERE media_id = ? AND chunk_index = ?`,
+                mediaId,
+                idx
+              );
           if (row?.data_b64) {
             controller.enqueue(base64ToUint8(row.data_b64));
           }
@@ -6135,18 +7867,27 @@ function buildInlineMediaIdMatcher(mediaId: string): RegExp {
 function extractAllCloudflareMediaIds(rawVal: unknown): string[] {
   if (typeof rawVal !== 'string') return [];
   const trimmed = rawVal.trim();
-  if (!trimmed || !trimmed.includes('/api/media/')) return [];
+  if (!trimmed) return [];
   const ids: string[] = [];
-  const re = /(?:^|\/)api\/media\/([^/?#"'\s\\<>)]+)/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(trimmed)) !== null) {
-    if (!m[1]) continue;
-    try {
-      const dec = decodeURIComponent(m[1]).trim();
-      if (dec) ids.push(dec);
-    } catch (_) {
-      const rawId = m[1].trim();
-      if (rawId) ids.push(rawId);
+  if (trimmed.includes('/api/media/')) {
+    const re = /(?:^|\/)api\/media\/([^/?#"'\s\\<>)]+)/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(trimmed)) !== null) {
+      if (!m[1]) continue;
+      try {
+        const dec = decodeURIComponent(m[1]).trim();
+        if (dec) ids.push(dec);
+      } catch (_) {
+        const rawId = m[1].trim();
+        if (rawId) ids.push(rawId);
+      }
+    }
+  }
+  if (trimmed.includes('assets/')) {
+    const assetRe = /(?:^|\/)assets\/(?:video|images|audio|documents)\/([a-zA-Z0-9._\-]+-[a-z0-9]{7,10}-[a-z0-9]{4})(?:\.[a-z0-9]+)?(?=[/?#"'\s\\<>)]|$)/gi;
+    let am: RegExpExecArray | null;
+    while ((am = assetRe.exec(trimmed)) !== null) {
+      if (am[1]) ids.push(am[1].trim());
     }
   }
   return ids;
@@ -6188,8 +7929,11 @@ async function collectActiveCloudflareMediaIds(db: D1Database): Promise<Set<stri
       const { cols } = await resolveExistingMediaColumnsForTable(db, spec.table, spec.columns);
       if (!cols.length) continue;
       const selectCols = cols.map((c) => `"${c}"`).join(', ');
-      const whereClause = cols.map((col) => `"${col}" LIKE ?`).join(' OR ');
-      const likeParams = cols.map(() => '%/api/media/%');
+      const whereClause = cols.map((col) => `("${col}" LIKE ? OR "${col}" LIKE ?)`).join(' OR ');
+      const likeParams: string[] = [];
+      for (let i = 0; i < cols.length; i++) {
+        likeParams.push('%/api/media/%', '%assets/%');
+      }
       const rows = await all<Record<string, any>>(
         db,
         `SELECT ${selectCols} FROM "${spec.table}" WHERE ${whereClause}`,
@@ -6210,8 +7954,9 @@ async function collectActiveCloudflareMediaIds(db: D1Database): Promise<Set<stri
   try {
     const siteRows = await all<{ config_json: string }>(
       db,
-      `SELECT config_json FROM site_config WHERE config_json LIKE ?`,
-      '%/api/media/%'
+      `SELECT config_json FROM site_config WHERE config_json LIKE ? OR config_json LIKE ?`,
+      '%/api/media/%',
+      '%assets/%'
     );
     for (const sRow of siteRows) {
       for (const id of extractAllCloudflareMediaIds(sRow.config_json)) {
@@ -6375,8 +8120,11 @@ async function healMediaUrlsInPayload<T>(
     if (typeof node === 'string') {
       const id = extractCloudflareMediaId(node);
       if (id && resolvedMap.has(id)) {
-        healedCount++;
-        return resolvedMap.get(id)!;
+        const targetPath = resolvedMap.get(id)!;
+        if (node.trim() !== targetPath) {
+          healedCount++;
+        }
+        return targetPath;
       }
       return node;
     }
@@ -6565,14 +8313,30 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
   const skipWorkbookRebuild = Boolean(body?.skipWorkbookRebuild);
   const activeOnly = body?.activeOnly !== false;
   const cleanupUnusedDuplicates = Boolean(body?.cleanupUnusedDuplicates);
+  const planOnly = Boolean(body?.planOnly);
+  const skipReclaim = Boolean(body?.skipReclaim);
+  const targetMediaId = String(body?.targetMediaId || '').trim();
+  const rawMaxOffload = Number(body?.maxOffloadBatch);
+  const maxOffloadBatch = Number.isFinite(rawMaxOffload) && rawMaxOffload > 0
+    ? Math.max(1, Math.min(25, Math.floor(rawMaxOffload)))
+    : 5;
+
+  const skipMediaIds = new Set<string>();
+  if (Array.isArray(body?.skipMediaIds)) {
+    for (const rawSkip of body.skipMediaIds) {
+      const sid = String(rawSkip || '').trim();
+      if (sid) skipMediaIds.add(sid);
+    }
+  }
 
   const preserveMediaIds = new Set<string>();
   if (Array.isArray(body?.preserveMediaIds)) {
     for (const rawItem of body.preserveMediaIds) {
       const s = String(rawItem || '').trim();
       if (!s) continue;
-      if (s.includes('/api/media/')) {
-        for (const id of extractAllCloudflareMediaIds(s)) preserveMediaIds.add(id);
+      const extracted = extractAllCloudflareMediaIds(s);
+      if (extracted.length > 0) {
+        for (const id of extracted) preserveMediaIds.add(id);
       } else {
         preserveMediaIds.add(s);
       }
@@ -6581,6 +8345,9 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
 
   // Compute all media IDs currently referenced by active pages (Stories, Exercises, Reels, Lessons, Bonus, Games, Homepage)
   const activeMediaIds = await collectActiveCloudflareMediaIds(env.DB);
+  for (const pid of Array.from(preserveMediaIds)) {
+    if (pid) activeMediaIds.add(pid);
+  }
   const allActiveMediaIds = new Set<string>(activeMediaIds);
 
   // First, instantly rewrite any active D1 /api/media/... links whose files are ALREADY synced on GitHub
@@ -6634,11 +8401,20 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
     MAX_GITHUB_RELEASE_BYTES
   );
 
-  const activeUnsyncedQueue = allEligibleUnsynced.filter((r) => activeMediaIds.has(String(r.id || '').trim()));
-  const unusedUnsyncedQueue = allEligibleUnsynced.filter(
-    (r) => !allActiveMediaIds.has(String(r.id || '').trim())
-  );
-  const unsyncedRows = (activeOnly ? activeUnsyncedQueue : [...activeUnsyncedQueue, ...unusedUnsyncedQueue]).slice(0, batchSize);
+  const activeUnsyncedQueue = allEligibleUnsynced.filter((r) => {
+    const rid = String(r.id || '').trim();
+    return rid && activeMediaIds.has(rid) && !skipMediaIds.has(rid);
+  });
+  const unusedUnsyncedQueue = allEligibleUnsynced.filter((r) => {
+    const rid = String(r.id || '').trim();
+    return rid && !allActiveMediaIds.has(rid) && !skipMediaIds.has(rid);
+  });
+  const candidatePool = activeOnly ? activeUnsyncedQueue : [...activeUnsyncedQueue, ...unusedUnsyncedQueue];
+  const unsyncedRows = planOnly
+    ? []
+    : targetMediaId
+    ? allEligibleUnsynced.filter((r) => String(r.id || '').trim() === targetMediaId).slice(0, 1)
+    : candidatePool.slice(0, batchSize);
 
   const syncedItems: Array<{ id: string; filename: string; githubPath: string; githubUrl: string }> = [];
   const failedItems: Array<{ id: string; filename: string; error: string; httpStatus?: number }> = [];
@@ -6698,6 +8474,20 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
           )
           .bind(savedPath, savedGithubUrl, cloudflareUrl, item.id)
           .run();
+        if (item.storage_mode === 'd1' && (env.MEDIA_BUCKET || sizeBytes > 1024 * 1024)) {
+          await offloadSyncedMediaFromD1(env, {
+            id: item.id,
+            filename: item.filename,
+            mime_type: item.mime_type,
+            size_bytes: sizeBytes,
+            chunk_count: Number(item.chunk_count) || 0,
+            storage_mode: item.storage_mode,
+            object_key: item.object_key,
+            github_synced: 1,
+            github_path: savedPath,
+            github_url: savedGithubUrl,
+          }).catch(() => {});
+        }
         syncedItems.push({
           id: item.id,
           filename: item.filename,
@@ -6781,60 +8571,40 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
   }
 
   const syncedIdSet = new Set(syncedItems.map((s) => s.id));
+  const remainingQueueItems = candidatePool
+    .filter((r) => !syncedIdSet.has(r.id))
+    .map((r) => ({
+      id: r.id,
+      filename: r.filename,
+      sizeBytes: Number(r.size_bytes) || 0,
+      mediaType: r.media_type,
+      storageMode: r.storage_mode || 'd1'
+    }));
   const activeRemainingCount = activeUnsyncedQueue.filter((r) => !syncedIdSet.has(r.id)).length;
   let unusedSkippedCount = unusedUnsyncedQueue.filter((r) => !syncedIdSet.has(r.id)).length;
   let cleanedUnusedCount = 0;
+  let offloadedSyncedCount = 0;
+  let migratedToR2Count = 0;
+  let remainingToOffload = 0;
+  let freedMb = 0;
 
-  // Safe orphaned duplicate cleanup when Connection Sync finishes migrating active files (or immediately when no active queue remains)
-  if (cleanupUnusedDuplicates && !fatalAuthError && activeRemainingCount === 0) {
-    const protectedMediaIds = new Set<string>([...allActiveMediaIds, ...preserveMediaIds]);
-    const unreferencedCandidates = await all<{
-      id: string;
-      filename: string;
-      storage_mode: string;
-      object_key: string;
-      github_synced: number;
-      created_at: string;
-    }>(
-      env.DB,
-      `SELECT id, filename, storage_mode, object_key, github_synced, created_at
-       FROM media_files
-       WHERE (status IS NULL OR status != 'deleted')
-         AND COALESCE(github_synced, 0) = 0
-       LIMIT 500`
-    );
-
-    const nowMs = Date.now();
-    const RECENT_GRACE_MS = 120 * 1000;
-    const toDeleteIds: string[] = [];
-    const deletedSet = new Set<string>();
-
-    for (const row of unreferencedCandidates) {
-      const rid = String(row.id || '').trim();
-      if (!rid || protectedMediaIds.has(rid) || syncedIdSet.has(rid)) continue;
-      const createdMs = parseIsoMsWorker(row.created_at);
-      // Protect uploads created < 120s ago in case an admin is editing in another tab and hasn't clicked Save yet
-      if (createdMs > 0 && nowMs - createdMs < RECENT_GRACE_MS) {
-        continue;
-      }
-      if (row.storage_mode === 'r2' && row.object_key && env.MEDIA_BUCKET) {
-        await env.MEDIA_BUCKET.delete(row.object_key).catch(() => {});
-      }
-      toDeleteIds.push(rid);
-      deletedSet.add(rid);
-    }
-
-    if (toDeleteIds.length > 0) {
-      const delStmts: D1PreparedStatement[] = [];
-      for (const delId of toDeleteIds) {
-        delStmts.push(env.DB.prepare(`DELETE FROM media_chunks WHERE media_id = ?`).bind(delId));
-        delStmts.push(env.DB.prepare(`DELETE FROM media_files WHERE id = ?`).bind(delId));
-      }
-      await executeD1Batch(env.DB, delStmts);
-      cleanedUnusedCount = toDeleteIds.length;
-      unusedSkippedCount = unusedUnsyncedQueue.filter(
-        (r) => !syncedIdSet.has(r.id) && !deletedSet.has(String(r.id || '').trim())
-      ).length;
+  // Safe orphaned duplicate cleanup & D1 chunk offloading when Connection Sync finishes active migrations
+  if (cleanupUnusedDuplicates && !skipReclaim && !planOnly && !fatalAuthError && activeRemainingCount === 0) {
+    const reclaimRes = await reclaimD1MediaStorage(env, {
+      aggressive: false,
+      offloadSynced: true,
+      migrateToR2: true,
+      cleanupUnusedDuplicates: true,
+      maxOffloadBatch,
+      preserveMediaIds: Array.from(new Set([...Array.from(allActiveMediaIds), ...Array.from(preserveMediaIds)])),
+    }).catch(() => null);
+    if (reclaimRes) {
+      cleanedUnusedCount = reclaimRes.staleDeleted + reclaimRes.duplicatesDeleted;
+      offloadedSyncedCount = reclaimRes.offloadedCount;
+      migratedToR2Count = reclaimRes.migratedToR2Count;
+      remainingToOffload = reclaimRes.remainingToOffload;
+      freedMb = reclaimRes.freedMb;
+      unusedSkippedCount = 0;
     }
   }
 
@@ -6850,7 +8620,8 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
   );
 
   if (
-    (syncedItems.length > 0 || preRewrittenRefs > 0 || cleanedUnusedCount > 0) &&
+    !planOnly &&
+    (syncedItems.length > 0 || preRewrittenRefs > 0 || cleanedUnusedCount > 0 || offloadedSyncedCount > 0 || migratedToR2Count > 0) &&
     (remainingCount === 0 || !skipWorkbookRebuild)
   ) {
     await syncMediaIndexToGitHub(env).catch(() => {});
@@ -6865,6 +8636,7 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
   return json({
     ok,
     success: ok,
+    planOnly,
     errorCode: errorCode || (failedItems.length > 0 ? 'write_failed' : ''),
     error: fatalAuthError || (failedItems.length > 0 ? failedItems[0].error : ''),
     activeOnly,
@@ -6874,9 +8646,14 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
     activeRemainingCount,
     unusedSkippedCount,
     cleanedUnusedCount,
+    offloadedSyncedCount,
+    migratedToR2Count,
+    remainingToOffload,
+    freedMb,
     oversizedCount,
     rewrittenRefs,
     rebuiltDomains,
+    plannedQueue: remainingQueueItems,
     syncedItems,
     failedItems,
     repo: ghCfg.fullRepo,
@@ -7318,11 +9095,91 @@ async function inspectAllConnectionDomains(
   };
 }
 
+async function handleAdminReclaimStorage(request: Request, env: Env): Promise<Response> {
+  if (!env.DB) {
+    return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
+  }
+  await ensureD1Tables(env.DB);
+  const body = (await request.json().catch(() => ({}))) as any;
+  const preserveIds = Array.isArray(body?.preserveMediaIds) ? body.preserveMediaIds.map(String) : [];
+  const rawMaxOffload = Number(body?.maxOffloadBatch);
+  const maxOffloadBatch = Number.isFinite(rawMaxOffload) && rawMaxOffload > 0
+    ? Math.max(1, Math.min(50, Math.floor(rawMaxOffload)))
+    : 5;
+  const res = await reclaimD1MediaStorage(env, {
+    aggressive: body?.aggressive !== false,
+    offloadSynced: body?.offloadSynced !== false,
+    migrateToR2: body?.migrateToR2 !== false,
+    cleanupUnusedDuplicates: body?.cleanupUnusedDuplicates !== false,
+    preserveMediaIds: preserveIds,
+    maxOffloadBatch,
+  });
+  if (
+    res.remainingToOffload === 0 &&
+    (res.staleDeleted > 0 || res.duplicatesDeleted > 0 || res.offloadedCount > 0 || res.migratedToR2Count > 0)
+  ) {
+    await syncMediaIndexToGitHub(env).catch(() => {});
+  }
+  return json({
+    success: true,
+    ok: true,
+    r2Enabled: Boolean(env.MEDIA_BUCKET),
+    ...res,
+    timestamp: new Date().toISOString(),
+  });
+}
+
+async function handleAdminMediaCleanupPreview(request: Request, env: Env): Promise<Response> {
+  if (!env.DB) {
+    return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
+  }
+  await ensureD1Tables(env.DB);
+  let preserveIds: string[] = [];
+  if (request.method === 'POST') {
+    const body = (await request.json().catch(() => ({}))) as any;
+    if (Array.isArray(body?.preserveMediaIds)) {
+      preserveIds = body.preserveMediaIds.map(String);
+    }
+  }
+  const audit = await buildMediaCleanupAudit(env, preserveIds);
+  const ghCfg = getGitHubConfig(env);
+  return json({
+    success: true,
+    ok: true,
+    githubConfigured: ghCfg.configured,
+    repo: ghCfg.fullRepo,
+    branch: ghCfg.branch,
+    unusedItems: audit.unusedItems,
+    activeItems: audit.activeItems,
+    summary: audit.summary,
+    timestamp: new Date().toISOString(),
+  });
+}
+
+async function handleAdminMediaCleanupExecute(request: Request, env: Env): Promise<Response> {
+  if (!env.DB) {
+    return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
+  }
+  await ensureD1Tables(env.DB);
+  const body = (await request.json().catch(() => ({}))) as any;
+  const preserveIds = Array.isArray(body?.preserveMediaIds) ? body.preserveMediaIds.map(String) : [];
+  const res = await executeMediaCleanup(env, { preserveMediaIds: preserveIds });
+  return json({
+    success: true,
+    ok: true,
+    ...res,
+    timestamp: new Date().toISOString(),
+  });
+}
+
 async function handleAdminConnectionStatus(env: Env): Promise<Response> {
   if (!env.DB) {
     return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
   }
-  const inspected = await inspectAllConnectionDomains(env, { metaOnly: true });
+  const [inspected, mediaStorage] = await Promise.all([
+    inspectAllConnectionDomains(env, { metaOnly: true }),
+    getD1MediaStorageStats(env).catch(() => null),
+  ]);
   const domainOrder = ['homepage', 'stories', 'reels', 'lessons', 'games', 'users', 'media'] as const;
   const pendingCount = domainOrder.filter((k) => {
     const d = inspected.domains[k];
@@ -7334,6 +9191,8 @@ async function handleAdminConnectionStatus(env: Env): Promise<Response> {
     success: true,
     ok: true,
     database: 'edu-hub-db',
+    storage: { d1: true, r2: Boolean(env.MEDIA_BUCKET), github: inspected.ghCfg.configured },
+    mediaStorage,
     github: {
       configured: inspected.ghCfg.configured,
       repo: inspected.ghCfg.fullRepo,
@@ -9037,6 +10896,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }
   }
 
+  if (path === '/api/admin/media-cleanup-preview' && method === 'GET') {
+    const admin = await requireAdminWorker(request, env);
+    if (admin instanceof Response) return admin;
+    try {
+      return await handleAdminMediaCleanupPreview(request, env);
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to scan unused and duplicate media files.', 500);
+    }
+  }
+
   // Live write and sync routes
   if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
     if (path === '/api/admin/upload-media/chunk') {
@@ -9113,6 +10982,33 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         return await handleAdminSyncAllToGitHub(env);
       } catch (err: any) {
         return fail(err?.message || 'Failed to sync live data to GitHub.', 500);
+      }
+    }
+    if (path === '/api/admin/reclaim-storage') {
+      const admin = await requireAdminWorker(request, env);
+      if (admin instanceof Response) return admin;
+      try {
+        return await handleAdminReclaimStorage(request, env);
+      } catch (err: any) {
+        return fail(err?.message || 'Failed to reclaim D1 storage.', 500);
+      }
+    }
+    if (path === '/api/admin/media-cleanup-preview') {
+      const admin = await requireAdminWorker(request, env);
+      if (admin instanceof Response) return admin;
+      try {
+        return await handleAdminMediaCleanupPreview(request, env);
+      } catch (err: any) {
+        return fail(err?.message || 'Failed to scan unused and duplicate media files.', 500);
+      }
+    }
+    if (path === '/api/admin/media-cleanup-execute') {
+      const admin = await requireAdminWorker(request, env);
+      if (admin instanceof Response) return admin;
+      try {
+        return await handleAdminMediaCleanupExecute(request, env);
+      } catch (err: any) {
+        return fail(err?.message || 'Failed to clean unused and duplicate media files.', 500);
       }
     }
     if (path === '/api/admin/sync-media-to-github') {
@@ -9397,9 +11293,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }
     try {
       await ensureD1Tables(env.DB);
-      const [lessonsRow, usersRow] = await Promise.all([
+      const [lessonsRow, usersRow, mediaStorage] = await Promise.all([
         oneStrict<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM lessons`),
-        oneStrict<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM users`)
+        oneStrict<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM users`),
+        getD1MediaStorageStats(env).catch(() => null),
       ]);
       return json({
         ok: true,
@@ -9411,6 +11308,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         users: Number(usersRow?.c || 0),
         maxUploadBytes: MAX_WORKER_UPLOAD_BYTES,
         storage: { d1: true, r2: Boolean(env.MEDIA_BUCKET), github: ghCfg.configured },
+        mediaStorage,
         github: {
           configured: ghCfg.configured,
           repo: ghCfg.fullRepo,
@@ -9465,7 +11363,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         gamesCnt,
         usersCnt,
         requestsCnt,
-        workbooksCnt
+        workbooksCnt,
+        mediaStorage
       ] = await Promise.all([
         oneStrict<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM lessons`),
         oneStrict<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM exercises`),
@@ -9474,7 +11373,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         oneStrict<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM games`),
         oneStrict<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM users`),
         oneStrict<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM subscription_requests`),
-        oneStrict<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM d1_workbooks`)
+        oneStrict<{ c: number }>(env.DB, `SELECT COUNT(*) AS c FROM d1_workbooks`),
+        getD1MediaStorageStats(env).catch(() => null),
       ]);
       const rowCounts = {
         lessons: Number(lessonsCnt?.c || 0),
@@ -9494,6 +11394,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         status: 'connected',
         maxUploadBytes: MAX_WORKER_UPLOAD_BYTES,
         storage: { d1: true, r2: Boolean(env.MEDIA_BUCKET), github: ghCfg.configured },
+        mediaStorage,
         github: {
           configured: ghCfg.configured,
           repo: ghCfg.fullRepo,

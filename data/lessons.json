@@ -8,7 +8,7 @@
     "Pronunciation",
     "Bonus"
   ],
-  "updatedAt": "2026-12-01T06:50:45.586Z",
+  "updatedAt": "2026-12-01T07:17:00.000Z",
   "sheets": {
     "Lessons": [
       {
@@ -23,7 +23,7 @@
         "meaning": "She treated us to Peking Duck",
         "level": "HSK 2",
         "description": "Practice HSK 2 expressions with 请 (to treat someone), completed-action 了 (le), and talking about Chinese dishes featuring Peking Duck (北京烤鸭).",
-        "videoUrl": "/api/media/hsk01-ppt-01_04-mx4by40v-g1fo/hsk01-ppt-01_04.mp4",
+        "videoUrl": "assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4",
         "posterUrl": "assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg",
         "fullAudio": "assets/audio/lesson-02-full.mp3",
         "keywords": "HSK 2, 北京烤鸭, Peking Duck, 请, 吃了",
@@ -475,10 +475,10 @@
         "optionC": "",
         "optionD": "",
         "optionE": "",
-        "optionAImage": "assets/images/ex-04-a-mx1svg9v-pn2v.png",
-        "optionBImage": "assets/images/ex-04-b-mx1svmv9-d3x0.png",
-        "optionCImage": "assets/images/ex-04-c-mx1swjes-1qfj.png",
-        "optionDImage": "assets/images/ex-04-d-mx1sw6gg-qmgv.png",
+        "optionAImage": "assets/images/ex-04-a-mx1sstc8-mqxj.png",
+        "optionBImage": "assets/images/ex-04-b-mx1st1yg-vkty.png",
+        "optionCImage": "assets/images/ex-04-c-mx1svvgv-xbm4.png",
+        "optionDImage": "assets/images/ex-04-d-mx1stdqi-utcj.png",
         "optionEImage": "",
         "answer": "A",
         "explanation": ""
@@ -525,10 +525,10 @@
         "optionC": "",
         "optionD": "",
         "optionE": "",
-        "optionAImage": "assets/images/ex-04-a-mx1sxwqj-er0w.png",
-        "optionBImage": "assets/images/ex-04-b-mx1sy7j0-a0l3.png",
-        "optionCImage": "assets/images/ex-04-c-mx1syl2o-wqe6.png",
-        "optionDImage": "assets/images/ex-04-d-mx1sypff-czrw.png",
+        "optionAImage": "assets/images/ex-04-a-mx1sstc8-mqxj.png",
+        "optionBImage": "assets/images/ex-04-b-mx1st1yg-vkty.png",
+        "optionCImage": "assets/images/ex-04-c-mx1svvgv-xbm4.png",
+        "optionDImage": "assets/images/ex-04-d-mx1stdqi-utcj.png",
         "optionEImage": "",
         "answer": "B",
         "explanation": ""
@@ -1192,7 +1192,7 @@
         "category": "video",
         "title": "HSK02 01",
         "description": "",
-        "url": "/api/media/hsk02-01-mx3m2vfq-ebuv/hsk02-01.mp4",
+        "url": "assets/video/hsk02-01-mx3m2vfq-ebuv.mp4",
         "filename": "HSK02-01.mp4",
         "mimeType": "video/mp4",
         "content": ""

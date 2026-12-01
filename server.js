@@ -4645,6 +4645,128 @@ app.post('/api/admin/github-test', requireAdminToken, jsonParser, async (_req, r
   }
 });
 
+function scanLocalMediaCleanupAudit() {
+  const dataFiles = ['data/site-config.json', 'data/reels_stories.json', 'data/stories.json', 'data/lessons.json'];
+  const activeUrls = new Set(['assets/images/favicon.jpg', 'assets/images/logo.jpeg']);
+  const collectUrls = (obj) => {
+    if (!obj) return;
+    if (typeof obj === 'string') {
+      const matches = obj.match(/(?:assets\/[a-zA-Z0-9_.\-/]+|\/api\/media\/[a-zA-Z0-9_.\-]+)/g);
+      if (matches) matches.forEach((m) => activeUrls.add(m));
+    } else if (Array.isArray(obj)) obj.forEach(collectUrls);
+    else if (typeof obj === 'object') Object.values(obj).forEach(collectUrls);
+  };
+  for (const f of dataFiles) {
+    const full = path.join(__dirname, f);
+    if (fs.existsSync(full)) {
+      try {
+        collectUrls(JSON.parse(fs.readFileSync(full, 'utf8')));
+      } catch (_) {}
+    }
+  }
+  const walkDir = (dir) => {
+    let out = [];
+    const fullDir = path.join(__dirname, dir);
+    if (!fs.existsSync(fullDir)) return out;
+    for (const entry of fs.readdirSync(fullDir, { withFileTypes: true })) {
+      const rel = path.posix.join(dir, entry.name);
+      if (entry.isDirectory()) out = out.concat(walkDir(rel));
+      else if (!rel.endsWith('/.gitkeep') && !rel.endsWith('.DS_Store')) out.push(rel);
+    }
+    return out;
+  };
+  const fmtBytes = (b) => (b >= 1024 * 1024 ? `${(b / (1024 * 1024)).toFixed(2)} MB` : b >= 1024 ? `${(b / 1024).toFixed(1)} KB` : `${b} B`);
+  const catOf = (p) => (p.endsWith('.pdf') ? 'pdf' : /\.(mp4|webm|mov)$/i.test(p) ? 'video' : /\.(mp3|wav|ogg|m4a)$/i.test(p) ? 'audio' : 'image');
+  const unusedItems = [];
+  const activeItems = [];
+  const byCategory = {
+    video: { count: 0, bytes: 0, sizeLabel: '0 B' },
+    pdf: { count: 0, bytes: 0, sizeLabel: '0 B' },
+    image: { count: 0, bytes: 0, sizeLabel: '0 B' },
+    audio: { count: 0, bytes: 0, sizeLabel: '0 B' }
+  };
+  let totalUnusedBytes = 0;
+  for (const rel of walkDir('assets')) {
+    const st = fs.statSync(path.join(__dirname, rel));
+    const category = catOf(rel);
+    if (activeUrls.has(rel)) {
+      activeItems.push({ path: rel, category, sizeBytes: st.size, sizeLabel: fmtBytes(st.size) });
+    } else {
+      unusedItems.push({
+        key: rel.toLowerCase(),
+        mediaId: '',
+        name: rel.split('/').pop() || rel,
+        path: rel,
+        category,
+        sizeBytes: st.size,
+        sizeLabel: fmtBytes(st.size),
+        location: 'both',
+        isDuplicate: false,
+        duplicateOf: '',
+        reason: 'Unused media file'
+      });
+      totalUnusedBytes += st.size;
+      byCategory[category].count++;
+      byCategory[category].bytes += st.size;
+    }
+  }
+  for (const k of ['video', 'pdf', 'image', 'audio']) {
+    byCategory[k].sizeLabel = fmtBytes(byCategory[k].bytes);
+  }
+  return {
+    unusedItems,
+    activeItems,
+    summary: {
+      totalUnusedCount: unusedItems.length,
+      totalUnusedBytes,
+      totalUnusedMb: Number((totalUnusedBytes / (1024 * 1024)).toFixed(2)),
+      cloudflareUnusedCount: unusedItems.length,
+      githubUnusedCount: unusedItems.length,
+      activeCount: activeItems.length,
+      byCategory
+    }
+  };
+}
+
+app.all('/api/admin/media-cleanup-preview', requireAdminToken, jsonParser, (_req, res) => {
+  const audit = scanLocalMediaCleanupAudit();
+  return res.json({
+    success: true,
+    ok: true,
+    githubConfigured: Boolean(process.env.GITHUB_TOKEN),
+    repo: NODE_GITHUB_REPO,
+    branch: NODE_GITHUB_BRANCH,
+    ...audit,
+    timestamp: new Date().toISOString()
+  });
+});
+
+app.post('/api/admin/media-cleanup-execute', requireAdminToken, jsonParser, (_req, res) => {
+  const audit = scanLocalMediaCleanupAudit();
+  let deleted = 0;
+  for (const item of audit.unusedItems) {
+    const full = path.join(__dirname, item.path);
+    if (fs.existsSync(full)) {
+      try {
+        fs.unlinkSync(full);
+        deleted++;
+      } catch (_) {}
+    }
+  }
+  return res.json({
+    success: true,
+    ok: true,
+    deletedCloudflareCount: deleted,
+    deletedGitHubCount: deleted,
+    totalDeletedCount: deleted,
+    reclaimedBytes: audit.summary.totalUnusedBytes,
+    reclaimedMb: audit.summary.totalUnusedMb,
+    deletedItems: audit.unusedItems,
+    githubCommitSha: '',
+    timestamp: new Date().toISOString()
+  });
+});
+
 // Block HTTP static access to sensitive server files, auth data stores, secrets, and backend source
 app.use((req, res, next) => {
   const norm = String(req.path || '').toLowerCase();
