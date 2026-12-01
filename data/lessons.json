@@ -1,14 +1,14 @@
 {
   "sheetNames": [
     "Lessons",
-    "Exercises",
-    "Writing",
     "Vocabulary",
+    "Writing",
+    "Exercises",
     "Games",
     "Pronunciation",
     "Bonus"
   ],
-  "updatedAt": "2026-12-01T14:07:13.568Z",
+  "updatedAt": "2026-12-01T14:16:42.292Z",
   "sheets": {
     "Lessons": [
       {
@@ -23,22 +23,138 @@
         "meaning": "She treated us to Peking Duck",
         "level": "HSK 2",
         "description": "Practice HSK 2 expressions with 请 (to treat someone), completed-action 了 (le), and talking about Chinese dishes featuring Peking Duck (北京烤鸭).",
-        "videoUrl": "assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4",
+        "videoUrl": "https://drive.google.com/file/d/1SzmQuH1Z3u5u51fYOlO9-CPAqR9Qo5H4/view?usp=sharing",
         "posterUrl": "assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg",
         "fullAudio": "assets/audio/lesson-02-full.mp3",
         "keywords": "HSK 2, 北京烤鸭, Peking Duck, 请, 吃了",
         "pdfUrl": "assets/documents/hsk-2-workbook-mx3nllju-mna5.pdf",
         "accessType": "paid",
         "price": 75000,
-        "practicePrice": 55000,
+        "practicePrice": 55000
+      }
+    ],
+    "Vocabulary": [
+      {
         "lessonId": "hsk2-01",
-        "lesson_id": "hsk2-01",
-        "chinese_title": "她请我们吃了北京烤鸭",
-        "video_url": "assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4",
-        "video": "assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4",
-        "poster_url": "assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg",
-        "poster": "assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg",
-        "pdf_url": "assets/documents/hsk-2-workbook-mx3nllju-mna5.pdf"
+        "order": 1,
+        "character": "请",
+        "pinyin": "qǐng",
+        "meaning": "to treat / invite someone",
+        "audio": "assets/audio/tian-haochi.mp3"
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 2,
+        "character": "我们",
+        "pinyin": "wǒmen",
+        "meaning": "we / us",
+        "audio": "assets/audio/tian-haochi.mp3"
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 3,
+        "character": "吃",
+        "pinyin": "chī",
+        "meaning": "to eat",
+        "audio": "assets/audio/tian-haochi.mp3"
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 4,
+        "character": "了",
+        "pinyin": "le",
+        "meaning": "completed action marker",
+        "audio": "assets/audio/tian-haochi.mp3"
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 5,
+        "character": "北京烤鸭",
+        "pinyin": "Běijīng kǎoyā",
+        "meaning": "Peking Duck",
+        "audio": "assets/audio/shichang.mp3"
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 6,
+        "character": "买单",
+        "pinyin": "mǎidān",
+        "meaning": "pay the bill",
+        "audio": "assets/audio/dianyingyuan.mp3"
+      }
+    ],
+    "Writing": [
+      {
+        "lessonId": "hsk2-01",
+        "order": 1,
+        "character": "扌",
+        "pinyin": "shǒu",
+        "meaning": "hand",
+        "strokeCount": 3,
+        "radical": "扌 (hand)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 2,
+        "character": "打",
+        "pinyin": "dǎ",
+        "meaning": "hit",
+        "strokeCount": 5,
+        "radical": "扌 (hand)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 3,
+        "character": "接",
+        "pinyin": "jiē",
+        "meaning": "to receive",
+        "strokeCount": 11,
+        "radical": "扌 (hand)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 4,
+        "character": "冫",
+        "pinyin": "bīng",
+        "meaning": "ice",
+        "strokeCount": 2,
+        "radical": "冫(ice)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 5,
+        "character": "冷",
+        "pinyin": "lěng",
+        "meaning": "cold",
+        "strokeCount": 7,
+        "radical": "冫(ice)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 6,
+        "character": "次",
+        "pinyin": "cì",
+        "meaning": "next",
+        "strokeCount": 6,
+        "radical": "冫(ice)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
       }
     ],
     "Exercises": [
@@ -65,12 +181,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "已",
-        "explanation": "我现在已经到北京了",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 1,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "我现在已经到北京了"
       },
       {
         "lessonId": "hsk2-01",
@@ -95,12 +206,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "C",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 1,
-        "audio_url": "",
-        "audio": ""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -125,12 +231,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 1,
-        "audio_url": "assets/audio/hsk02-01-01-mx3lfcv8-ve12.mp3",
-        "audio": "assets/audio/hsk02-01-01-mx3lfcv8-ve12.mp3"
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -155,12 +256,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "那",
-        "explanation": "这个不太贵，那我们买这个吧。",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 2,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "这个不太贵，那我们买这个吧。"
       },
       {
         "lessonId": "hsk2-01",
@@ -185,12 +281,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 2,
-        "audio_url": "",
-        "audio": ""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -215,12 +306,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 2,
-        "audio_url": "assets/audio/hsk02-01-02-mx3lg2zd-gcom.mp3",
-        "audio": "assets/audio/hsk02-01-02-mx3lg2zd-gcom.mp3"
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -245,12 +331,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "有",
-        "explanation": "他有时候不吃晚饭",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 3,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "他有时候不吃晚饭"
       },
       {
         "lessonId": "hsk2-01",
@@ -275,12 +356,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 3,
-        "audio_url": "",
-        "audio": ""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -305,12 +381,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 3,
-        "audio_url": "assets/audio/hsk02-01-03-mx3lgkoc-mzzu.mp3",
-        "audio": "assets/audio/hsk02-01-03-mx3lgkoc-mzzu.mp3"
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -335,12 +406,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "去度假",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "assets/images/ex-06-mx3j6b57-gjuy.png",
-        "order_num": 4,
-        "audio_url": "",
-        "audio": ""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -365,12 +431,7 @@
         "optionDImage": "assets/images/ex-04-d-mx1stdqi-utcj.png",
         "optionEImage": "",
         "answer": "C",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 4,
-        "audio_url": "assets/audio/hsk02-01-04-mx3l5h6e-v3if.mp3",
-        "audio": "assets/audio/hsk02-01-04-mx3l5h6e-v3if.mp3"
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -395,12 +456,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "给;;饭菜",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "assets/images/ex-07-mx3j5uty-4hqs.png",
-        "order_num": 5,
-        "audio_url": "",
-        "audio": ""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -425,12 +481,7 @@
         "optionDImage": "assets/images/ex-04-d-mx1stdqi-utcj.png",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 5,
-        "audio_url": "assets/audio/hsk02-01-05-mx3l6c7e-nloz.mp3",
-        "audio": "assets/audio/hsk02-01-05-mx3l6c7e-nloz.mp3"
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -455,12 +506,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "是坐飞机",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "assets/images/ex-08-mx3j5dwm-zq1i.png",
-        "order_num": 6,
-        "audio_url": "",
-        "audio": ""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -485,12 +531,7 @@
         "optionDImage": "assets/images/ex-04-d-mx1stdqi-utcj.png",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 6,
-        "audio_url": "assets/audio/hsk02-01-06-mx3l6un6-35tf.mp3",
-        "audio": "assets/audio/hsk02-01-06-mx3l6un6-35tf.mp3"
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -515,12 +556,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "是;;起床的",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "assets/images/ex-09-mx3j4l6j-p1yu.png",
-        "order_num": 7,
-        "audio_url": "",
-        "audio": ""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -545,12 +581,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 7,
-        "audio_url": "assets/audio/hsk02-01-07-mx3l8fsk-kp5t.mp3",
-        "audio": "assets/audio/hsk02-01-07-mx3l8fsk-kp5t.mp3"
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -575,12 +606,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 8,
-        "audio_url": "assets/audio/hsk02-01-08-mx3l976q-atkv.mp3",
-        "audio": "assets/audio/hsk02-01-08-mx3l976q-atkv.mp3"
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -605,12 +631,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "C",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 9,
-        "audio_url": "assets/audio/hsk02-01-09-mx3l9sw8-jtzs.mp3",
-        "audio": "assets/audio/hsk02-01-09-mx3l9sw8-jtzs.mp3"
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -635,12 +656,7 @@
         "optionDImage": "assets/images/ex-05-d-mx2s39x6-id4u.png",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "We are here for a trip.",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 10,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "We are here for a trip."
       },
       {
         "lessonId": "hsk2-01",
@@ -665,12 +681,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "C",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 10,
-        "audio_url": "assets/audio/hsk02-01-10-mx3lp0vv-gyq3.mp3",
-        "audio": "assets/audio/hsk02-01-10-mx3lp0vv-gyq3.mp3"
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -695,12 +706,7 @@
         "optionDImage": "assets/images/ex-05-d-mx2s39x6-id4u.png",
         "optionEImage": "",
         "answer": "C",
-        "explanation": "Let me introduce you to a few new friends.",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 11,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "Let me introduce you to a few new friends."
       },
       {
         "lessonId": "hsk2-01",
@@ -725,12 +731,7 @@
         "optionDImage": "assets/images/ex-05-d-mx2s39x6-id4u.png",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "Tianzhong, could you please explain the meaning of this character?",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 12,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "Tianzhong, could you please explain the meaning of this character?"
       },
       {
         "lessonId": "hsk2-01",
@@ -755,12 +756,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "C",
-        "explanation": "我是 昨天给妈妈打的电话。I called my mother yesterday.",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 13,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "我是 昨天给妈妈打的电话。I called my mother yesterday."
       },
       {
         "lessonId": "hsk2-01",
@@ -785,12 +781,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "这已经是我第三次来 西安旅游了。This is already my third time visiting Xi'an.",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 14,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "这已经是我第三次来 西安旅游了。This is already my third time visiting Xi'an."
       },
       {
         "lessonId": "hsk2-01",
@@ -815,12 +806,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "女: 这几个字的意思我都不懂.  男:我们去找老师 问一下吧。Woman: I don’t understand the meaning of any of these words. Man: Let’s go ask the teacher.",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 15,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "女: 这几个字的意思我都不懂.  男:我们去找老师 问一下吧。Woman: I don’t understand the meaning of any of these words. Man: Let’s go ask the teacher."
       },
       {
         "lessonId": "hsk2-01",
@@ -845,12 +831,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "D",
-        "explanation": "男: 不好意思, 我家里有点儿事,今天不能去了。女: 好的,那你就明天再来吧。Man: I’m sorry, something has come up at home, so I won’t be able to make it today. Woman: Alright, then just come by tomorrow instead.",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 16,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "男: 不好意思, 我家里有点儿事,今天不能去了。女: 好的,那你就明天再来吧。Man: I’m sorry, something has come up at home, so I won’t be able to make it today. Woman: Alright, then just come by tomorrow instead."
       },
       {
         "lessonId": "hsk2-01",
@@ -875,12 +856,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "Are you here for a visit? No, I’m here to study.",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 17,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "Are you here for a visit? No, I’m here to study."
       },
       {
         "lessonId": "hsk2-01",
@@ -905,12 +881,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "Who recommended this restaurant to you? Teacher Wang—she said the dumplings here are delicious.",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 18,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "Who recommended this restaurant to you? Teacher Wang—she said the dumplings here are delicious."
       },
       {
         "lessonId": "hsk2-01",
@@ -935,12 +906,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "Thank you for coming to help over the past few days. You're welcome—just give me a call if you need anything.",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 19,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "Thank you for coming to help over the past few days. You're welcome—just give me a call if you need anything."
       },
       {
         "lessonId": "hsk2-01",
@@ -965,12 +931,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "Who made you learn Chinese? My dad; he is Chinese.",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 20,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "Who made you learn Chinese? My dad; he is Chinese."
       },
       {
         "lessonId": "hsk2-01",
@@ -995,12 +956,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "When we arrived in Xi'an, a friend met us and recommended a restaurant. We drove there, and the food was delicious.",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 21,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "When we arrived in Xi'an, a friend met us and recommended a restaurant. We drove there, and the food was delicious."
       },
       {
         "lessonId": "hsk2-01",
@@ -1025,12 +981,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "When I was traveling in Beijing, Yixue treated me to Peking duck and introduced me to many other things. We are now good friends.",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 22,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "When I was traveling in Beijing, Yixue treated me to Peking duck and introduced me to many other things. We are now good friends."
       },
       {
         "lessonId": "hsk2-01",
@@ -1055,12 +1006,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "My home is in Beijing, and my father is currently working in Shanghai. He has asked my mother and me to take the train to Shanghai this Saturday to visit him. Dad says he will meet us there.",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 23,
-        "audio_url": "",
-        "audio": ""
+        "explanation": "My home is in Beijing, and my father is currently working in Shanghai. He has asked my mother and me to take the train to Shanghai this Saturday to visit him. Dad says he will meet us there."
       },
       {
         "lessonId": "hsk2-01",
@@ -1085,12 +1031,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "E",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 30,
-        "audio_url": "",
-        "audio": ""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -1115,12 +1056,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "C",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 31,
-        "audio_url": "",
-        "audio": ""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -1145,12 +1081,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 32,
-        "audio_url": "",
-        "audio": ""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -1175,12 +1106,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "D",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 33,
-        "audio_url": "",
-        "audio": ""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -1205,172 +1131,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "",
-        "lesson_id": "hsk2-01",
-        "image_url": "",
-        "order_num": 34,
-        "audio_url": "",
-        "audio": ""
-      }
-    ],
-    "Writing": [
-      {
-        "lessonId": "hsk2-01",
-        "order": 1,
-        "character": "扌",
-        "pinyin": "shǒu",
-        "meaning": "hand",
-        "strokeCount": 3,
-        "radical": "扌 (hand)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": "",
-        "lesson_id": "hsk2-01",
-        "order_num": 1
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 2,
-        "character": "打",
-        "pinyin": "dǎ",
-        "meaning": "hit",
-        "strokeCount": 5,
-        "radical": "扌 (hand)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": "",
-        "lesson_id": "hsk2-01",
-        "order_num": 2
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 3,
-        "character": "接",
-        "pinyin": "jiē",
-        "meaning": "to receive",
-        "strokeCount": 11,
-        "radical": "扌 (hand)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": "",
-        "lesson_id": "hsk2-01",
-        "order_num": 3
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 4,
-        "character": "冫",
-        "pinyin": "bīng",
-        "meaning": "ice",
-        "strokeCount": 2,
-        "radical": "冫(ice)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": "",
-        "lesson_id": "hsk2-01",
-        "order_num": 4
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 5,
-        "character": "冷",
-        "pinyin": "lěng",
-        "meaning": "cold",
-        "strokeCount": 7,
-        "radical": "冫(ice)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": "",
-        "lesson_id": "hsk2-01",
-        "order_num": 5
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 6,
-        "character": "次",
-        "pinyin": "cì",
-        "meaning": "next",
-        "strokeCount": 6,
-        "radical": "冫(ice)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": "",
-        "lesson_id": "hsk2-01",
-        "order_num": 6
-      }
-    ],
-    "Vocabulary": [
-      {
-        "lessonId": "hsk2-01",
-        "order": 1,
-        "character": "请",
-        "pinyin": "qǐng",
-        "meaning": "to treat / invite someone",
-        "audio": "assets/audio/tian-haochi.mp3",
-        "lesson_id": "hsk2-01",
-        "audioUrl": "assets/audio/tian-haochi.mp3",
-        "audio_url": "assets/audio/tian-haochi.mp3",
-        "order_num": 1
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 2,
-        "character": "我们",
-        "pinyin": "wǒmen",
-        "meaning": "we / us",
-        "audio": "assets/audio/tian-haochi.mp3",
-        "lesson_id": "hsk2-01",
-        "audioUrl": "assets/audio/tian-haochi.mp3",
-        "audio_url": "assets/audio/tian-haochi.mp3",
-        "order_num": 2
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 3,
-        "character": "吃",
-        "pinyin": "chī",
-        "meaning": "to eat",
-        "audio": "assets/audio/tian-haochi.mp3",
-        "lesson_id": "hsk2-01",
-        "audioUrl": "assets/audio/tian-haochi.mp3",
-        "audio_url": "assets/audio/tian-haochi.mp3",
-        "order_num": 3
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 4,
-        "character": "了",
-        "pinyin": "le",
-        "meaning": "completed action marker",
-        "audio": "assets/audio/tian-haochi.mp3",
-        "lesson_id": "hsk2-01",
-        "audioUrl": "assets/audio/tian-haochi.mp3",
-        "audio_url": "assets/audio/tian-haochi.mp3",
-        "order_num": 4
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 5,
-        "character": "北京烤鸭",
-        "pinyin": "Běijīng kǎoyā",
-        "meaning": "Peking Duck",
-        "audio": "assets/audio/shichang.mp3",
-        "lesson_id": "hsk2-01",
-        "audioUrl": "assets/audio/shichang.mp3",
-        "audio_url": "assets/audio/shichang.mp3",
-        "order_num": 5
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 6,
-        "character": "买单",
-        "pinyin": "mǎidān",
-        "meaning": "pay the bill",
-        "audio": "assets/audio/dianyingyuan.mp3",
-        "lesson_id": "hsk2-01",
-        "audioUrl": "assets/audio/dianyingyuan.mp3",
-        "audio_url": "assets/audio/dianyingyuan.mp3",
-        "order_num": 6
+        "explanation": ""
       }
     ],
     "Games": [
@@ -1385,10 +1146,7 @@
         "embed_url": "https://wordwall.net/embed/9dfb097b6b4a405ca39a08514e805030?themeId=27&templateId=82&fontStackId=0",
         "width": 500,
         "height": 380,
-        "active": "TRUE",
-        "lessonId": "game-01",
-        "lesson_id": "game-01",
-        "order_num": 1
+        "active": "TRUE"
       },
       {
         "id": "game-02",
@@ -1401,10 +1159,7 @@
         "embed_url": "https://wordwall.net/embed/9dfb097b6b4a405ca39a08514e805030?themeId=23&templateId=49&fontStackId=0",
         "width": 500,
         "height": 380,
-        "active": "TRUE",
-        "lessonId": "game-02",
-        "lesson_id": "game-02",
-        "order_num": 2
+        "active": "TRUE"
       },
       {
         "id": "game-03",
@@ -1417,10 +1172,7 @@
         "embed_url": "https://wordwall.net/embed/132a6190812641dc8f5a031e99264806?themeId=6&templateId=3&fontStackId=0",
         "width": 500,
         "height": 380,
-        "active": "TRUE",
-        "lessonId": "game-03",
-        "lesson_id": "game-03",
-        "order_num": 3
+        "active": "TRUE"
       }
     ],
     "Pronunciation": [
@@ -1430,11 +1182,7 @@
         "chinese": "她请我们吃了北京烤鸭。",
         "pinyin": "Tā qǐng wǒmen chī le Běijīng kǎoyā.",
         "meaning": "She treated us to Peking Duck.",
-        "focus": "HSK 2 Treating guests (请…吃…)",
-        "lesson_id": "hsk2-01",
-        "chineseTitle": "她请我们吃了北京烤鸭。",
-        "chinese_title": "她请我们吃了北京烤鸭。",
-        "order_num": 1
+        "focus": "HSK 2 Treating guests (请…吃…)"
       }
     ],
     "Bonus": [
@@ -1447,22 +1195,7 @@
         "url": "https://drive.google.com/file/d/1smH5j2ADCKp11z1QjVWUPhCVlOmKi7q1/view?usp=sharing",
         "filename": "",
         "mimeType": "",
-        "content": "",
-        "lesson_id": "hsk2-01",
-        "order_num": 1
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 2,
-        "category": "video",
-        "title": "HSK02 01",
-        "description": "",
-        "url": "assets/video/hsk02-01-mx3m2vfq-ebuv.mp4",
-        "filename": "HSK02-01.mp4",
-        "mimeType": "video/mp4",
-        "content": "",
-        "lesson_id": "hsk2-01",
-        "order_num": 2
+        "content": ""
       }
     ]
   }
