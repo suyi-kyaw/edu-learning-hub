@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-01T09:31:00.599Z",
+  "updatedAt": "2026-12-01T09:51:17.350Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -170,34 +170,6 @@
       "hasExercises": true,
       "updatedBy": "syndkyaw@gmail.com",
       "updatedAt": "2026-12-01T06:45:55.169Z"
-    }
-  },
-  "mediaIndex": {
-    "hsk01-ppt-01_04-mx4by40v-g1fo": {
-      "id": "hsk01-ppt-01_04-mx4by40v-g1fo",
-      "filename": "hsk01-ppt-01_04.mp4",
-      "mimeType": "video/mp4",
-      "mediaType": "video",
-      "sizeBytes": 27832281,
-      "storageMode": "d1",
-      "cloudflareUrl": "/api/media/hsk01-ppt-01_04-mx4by40v-g1fo/hsk01-ppt-01_04.mp4",
-      "githubPath": "assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4",
-      "githubUrl": "https://www.jiede-edu.com/assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4",
-      "githubSynced": 1,
-      "createdAt": "2026-12-01T06:45:51.908Z"
-    },
-    "hsk02-01-mx3m2vfq-ebuv": {
-      "id": "hsk02-01-mx3m2vfq-ebuv",
-      "filename": "hsk02-01.mp4",
-      "mimeType": "video/mp4",
-      "mediaType": "video",
-      "sizeBytes": 36018462,
-      "storageMode": "d1",
-      "cloudflareUrl": "/api/media/hsk02-01-mx3m2vfq-ebuv/hsk02-01.mp4",
-      "githubPath": "assets/video/hsk02-01-mx3m2vfq-ebuv.mp4",
-      "githubUrl": "https://www.jiede-edu.com/assets/video/hsk02-01-mx3m2vfq-ebuv.mp4",
-      "githubSynced": 1,
-      "createdAt": "2026-11-30T17:30:40.484Z"
     }
   }
 }
