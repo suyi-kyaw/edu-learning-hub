@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-01T06:40:24.448Z",
+  "updatedAt": "2026-12-01T06:45:56.380Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -169,7 +169,7 @@
       "practicePrice": 55000,
       "hasExercises": true,
       "updatedBy": "usr_99505b831dfb2780349f",
-      "updatedAt": "2026-12-01T06:40:23.801Z"
+      "updatedAt": "2026-12-01T06:45:55.742Z"
     }
   }
 }
