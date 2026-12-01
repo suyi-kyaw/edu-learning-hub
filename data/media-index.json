@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-01T10:41:06.111Z",
+  "updatedAt": "2026-12-01T10:42:36.908Z",
   "repo": "suyi-kyaw/edu-learning-hub",
   "branch": "main",
   "publicBaseUrl": "https://www.jiede-edu.com",
@@ -389,78 +389,6 @@
       "createdAt": "2026-11-29T12:46:13.350Z"
     },
     {
-      "id": "ex-04-d-mx1sypff-czrw",
-      "filename": "ex-04-d.png",
-      "mediaType": "images",
-      "size": 25428,
-      "githubPath": "assets/images/ex-04-d-mx1sypff-czrw.png",
-      "githubUrl": "https://www.jiede-edu.com/assets/images/ex-04-d-mx1sypff-czrw.png",
-      "cloudflareUrl": "/api/media/ex-04-d-mx1sypff-czrw/ex-04-d.png",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T12:15:41.883Z"
-    },
-    {
-      "id": "ex-04-c-mx1syl2o-wqe6",
-      "filename": "ex-04-c.png",
-      "mediaType": "images",
-      "size": 85056,
-      "githubPath": "assets/images/ex-04-c-mx1syl2o-wqe6.png",
-      "githubUrl": "https://www.jiede-edu.com/assets/images/ex-04-c-mx1syl2o-wqe6.png",
-      "cloudflareUrl": "/api/media/ex-04-c-mx1syl2o-wqe6/ex-04-c.png",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T12:15:36.240Z"
-    },
-    {
-      "id": "ex-04-b-mx1sy7j0-a0l3",
-      "filename": "ex-04-b.png",
-      "mediaType": "images",
-      "size": 82906,
-      "githubPath": "assets/images/ex-04-b-mx1sy7j0-a0l3.png",
-      "githubUrl": "https://www.jiede-edu.com/assets/images/ex-04-b-mx1sy7j0-a0l3.png",
-      "cloudflareUrl": "/api/media/ex-04-b-mx1sy7j0-a0l3/ex-04-b.png",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T12:15:18.684Z"
-    },
-    {
-      "id": "ex-04-a-mx1sxwqj-er0w",
-      "filename": "ex-04-a.png",
-      "mediaType": "images",
-      "size": 80751,
-      "githubPath": "assets/images/ex-04-a-mx1sxwqj-er0w.png",
-      "githubUrl": "https://www.jiede-edu.com/assets/images/ex-04-a-mx1sxwqj-er0w.png",
-      "cloudflareUrl": "/api/media/ex-04-a-mx1sxwqj-er0w/ex-04-a.png",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T12:15:04.699Z"
-    },
-    {
-      "id": "ex-04-c-mx1swjes-1qfj",
-      "filename": "ex-04-c.png",
-      "mediaType": "images",
-      "size": 85056,
-      "githubPath": "assets/images/ex-04-c-mx1swjes-1qfj.png",
-      "githubUrl": "https://www.jiede-edu.com/assets/images/ex-04-c-mx1swjes-1qfj.png",
-      "cloudflareUrl": "/api/media/ex-04-c-mx1swjes-1qfj/ex-04-c.png",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T12:14:00.772Z"
-    },
-    {
-      "id": "ex-04-d-mx1sw6gg-qmgv",
-      "filename": "ex-04-d.png",
-      "mediaType": "images",
-      "size": 25428,
-      "githubPath": "assets/images/ex-04-d-mx1sw6gg-qmgv.png",
-      "githubUrl": "https://www.jiede-edu.com/assets/images/ex-04-d-mx1sw6gg-qmgv.png",
-      "cloudflareUrl": "/api/media/ex-04-d-mx1sw6gg-qmgv/ex-04-d.png",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T12:13:43.984Z"
-    },
-    {
       "id": "ex-04-c-mx1svvgv-xbm4",
       "filename": "ex-04-c.png",
       "mediaType": "images",
@@ -471,30 +399,6 @@
       "githubSynced": true,
       "storage": "github+cloudflare",
       "createdAt": "2026-11-29T12:13:29.743Z"
-    },
-    {
-      "id": "ex-04-b-mx1svmv9-d3x0",
-      "filename": "ex-04-b.png",
-      "mediaType": "images",
-      "size": 82906,
-      "githubPath": "assets/images/ex-04-b-mx1svmv9-d3x0.png",
-      "githubUrl": "https://www.jiede-edu.com/assets/images/ex-04-b-mx1svmv9-d3x0.png",
-      "cloudflareUrl": "/api/media/ex-04-b-mx1svmv9-d3x0/ex-04-b.png",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T12:13:18.597Z"
-    },
-    {
-      "id": "ex-04-a-mx1svg9v-pn2v",
-      "filename": "ex-04-a.png",
-      "mediaType": "images",
-      "size": 80751,
-      "githubPath": "assets/images/ex-04-a-mx1svg9v-pn2v.png",
-      "githubUrl": "https://www.jiede-edu.com/assets/images/ex-04-a-mx1svg9v-pn2v.png",
-      "cloudflareUrl": "/api/media/ex-04-a-mx1svg9v-pn2v/ex-04-a.png",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T12:13:10.051Z"
     },
     {
       "id": "ex-04-d-mx1stdqi-utcj",
