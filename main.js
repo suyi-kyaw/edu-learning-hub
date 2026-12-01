@@ -3089,7 +3089,12 @@ function renderHomepageFeaturedGames(cfg) {
   if (!container || !homeDatasetsLoaded) return;
 
   const activeGames = cachedHomeGames
-    .filter((g) => String(g.active || "TRUE").toUpperCase() !== "FALSE")
+    .filter((g) => {
+      const v = g && g.active;
+      if (v === false || v === 0) return false;
+      const s = String(v ?? "TRUE").trim().toLowerCase();
+      return s !== "false" && s !== "0" && s !== "hidden" && s !== "inactive";
+    })
     .sort((a, b) => (Number(a.order) || 999) - (Number(b.order) || 999));
 
   const { hasExplicitList, picked } = pickExactFeaturedItems(activeGames, cfg?.featuredGameIds, 1);

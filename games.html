@@ -395,10 +395,10 @@
   <!-- SheetJS loaded lazily on demand via LinguaContentStore.ensureXlsxLoaded() -->
 
   <!-- Runtime Static Asset Resolver & Excel Content Store -->
-  <script src="backend-config.js?v=excel45"></script>
+  <script src="backend-config.js?v=excel46"></script>
 
   <!-- Excel-Backed Auth & Membership Client -->
-  <script src="vendor/firebase-app.js?v=excel45"></script>
+  <script src="vendor/firebase-app.js?v=excel46"></script>
   <script src="fast-auth.js?v=excel24"></script>
   <script src="auth-ui.js?v=excel13"></script>
 
@@ -473,8 +473,10 @@
 
       const activeGames = gamesList
         .filter(g => {
-          const act = String(g.active || g.Active || 'TRUE').toUpperCase();
-          return act !== 'FALSE' && act !== '0';
+          const raw = g && g.active !== undefined ? g.active : g && g.Active;
+          if (raw === false || raw === 0) return false;
+          const act = String(raw ?? 'TRUE').trim().toUpperCase();
+          return act !== 'FALSE' && act !== '0' && act !== 'HIDDEN' && act !== 'INACTIVE';
         })
         .sort((a, b) => (Number(a.order || a.Order) || 999) - (Number(b.order || b.Order) || 999));
 

@@ -1658,6 +1658,7 @@ async function syncSiteConfigToFirestore(cfg: SiteConfig): Promise<boolean> {
       kidsCta: cfg.kidsCta || '',
       contactEmail: cfg.contactEmail,
       contactPhone: cfg.contactPhone,
+      contactTelegram: String(cfg.contactTelegram || cfg.contactViber || cfg.contactPhone || '').slice(0, 40),
       contactViber: cfg.contactViber,
       featuredReelIds: Array.isArray(cfg.featuredReelIds) ? cfg.featuredReelIds.slice(0, 24) : [],
       featuredStoryIds: Array.isArray(cfg.featuredStoryIds) ? cfg.featuredStoryIds.slice(0, 24) : [],
@@ -1676,6 +1677,12 @@ async function syncSiteConfigToFirestore(cfg: SiteConfig): Promise<boolean> {
     }
     return false;
   }
+}
+
+async function mirrorSiteConfigToFirestore(rawCfg: Partial<SiteConfig> | null | undefined): Promise<boolean> {
+  if (!rawCfg || typeof rawCfg !== 'object') return false;
+  const normalized = normalizeSiteConfig(rawCfg);
+  return syncSiteConfigToFirestore(normalized);
 }
 
 const VALID_WORKBOOK_DOMAINS = new Set(['lessons', 'stories', 'reels']);
@@ -8518,6 +8525,8 @@ const LinguaAuth = {
   checkFirestoreRelayAvailable,
   fetchContentWorkbookFromFirestore,
   saveContentWorkbookToFirestore,
+  fetchSiteConfigFromFirestore,
+  mirrorSiteConfigToFirestore,
   saveMediaAssetToFirestore,
   fetchMediaAssetFromFirestore,
   getCachedMediaAssetFromMemory,

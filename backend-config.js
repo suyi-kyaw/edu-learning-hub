@@ -1261,6 +1261,18 @@
         );
       }
 
+      if (global.LinguaAuth && typeof global.LinguaAuth.fetchSiteConfigFromFirestore === 'function') {
+        tasks.push(
+          global.LinguaAuth.fetchSiteConfigFromFirestore()
+            .then(function (fbCfg) {
+              if (fbCfg && typeof fbCfg === 'object') {
+                considerCfg(fbCfg, 2.5);
+              }
+            })
+            .catch(function () {})
+        );
+      }
+
       await Promise.allSettled(tasks);
 
       if (best) {
@@ -1546,6 +1558,14 @@
     return '';
   }
 
+  function isGameActiveVal(v) {
+    if (v === false || v === 0) return false;
+    if (v === true || v === 1 || v === null || v === undefined) return true;
+    var s = String(v).trim().toLowerCase();
+    if (!s) return true;
+    return s !== 'false' && s !== '0' && s !== 'no' && s !== 'off' && s !== 'hidden' && s !== 'inactive';
+  }
+
   function normalizeRecordRow(row) {
     if (!row || typeof row !== 'object') return row;
     var out = Object.assign({}, row);
@@ -1682,6 +1702,16 @@
       var ord = Number(row.order || row.sort_order || row.order_num || row.Order) || 1;
       out.order = ord;
       out.order_num = ord;
+    }
+    if (
+      row.active !== undefined ||
+      row.Active !== undefined ||
+      row.embed_code !== undefined ||
+      row.embed_url !== undefined ||
+      row.embedUrl !== undefined
+    ) {
+      var rawAct = row.active !== undefined ? row.active : row.Active;
+      out.active = isGameActiveVal(rawAct) ? 'TRUE' : 'FALSE';
     }
     return out;
   }
@@ -2211,8 +2241,8 @@
   }
 
   // Non-destructive guard: if a lagging Cloudflare Worker / D1 / static mirror omits imageUrl
-  // (or drops the newly added Bonus sheet) that exists in the client save payload or Firebase Cloud, restore them.
-  function reconcileExerciseMediaFields(targetSheets, donorSheets) {
+  // (or drops the newly added Bonus sheet during an active Admin save) that exists in the client save payload, restore them.
+  function reconcileExerciseMediaFields(targetSheets, donorSheets, opts) {
     if (!targetSheets || typeof targetSheets !== 'object' || !donorSheets || typeof donorSheets !== 'object') {
       return { sheets: targetSheets, rescuedCount: 0 };
     }
@@ -2271,11 +2301,13 @@
       }
     }
 
-    var targetBonus = Array.isArray(nextSheets.Bonus) ? nextSheets.Bonus : [];
-    var donorBonus = Array.isArray(donorSheets.Bonus) ? donorSheets.Bonus : [];
-    if (targetBonus.length === 0 && donorBonus.length > 0) {
-      rescuedCount += donorBonus.length;
-      nextSheets = Object.assign({}, nextSheets, { Bonus: cloneArray(donorBonus) });
+    if (opts && opts.allowBonusBackfill === true) {
+      var targetBonus = Array.isArray(nextSheets.Bonus) ? nextSheets.Bonus : [];
+      var donorBonus = Array.isArray(donorSheets.Bonus) ? donorSheets.Bonus : [];
+      if (targetBonus.length === 0 && donorBonus.length > 0) {
+        rescuedCount += donorBonus.length;
+        nextSheets = Object.assign({}, nextSheets, { Bonus: cloneArray(donorBonus) });
+      }
     }
 
     return {
@@ -2353,7 +2385,7 @@
         var data = parsedAdmin.data || {};
         if (res.ok && data && data.success) {
           var rawServerSheets = data.sheets ? normalizeSheetsForDomain(domain, data.sheets) : normalized;
-          var reconciledAdmin = reconcileExerciseMediaFields(rawServerSheets, normalized);
+          var reconciledAdmin = reconcileExerciseMediaFields(rawServerSheets, normalized, { allowBonusBackfill: true });
           var serverSheets = reconciledAdmin.sheets;
           var ghOk = Boolean(data.githubSync && data.githubSync.ok);
           var stamp = String(data.updatedAt || fbPrimaryStamp || requestStamp);
@@ -2428,7 +2460,7 @@
         var syncData = parsedSync.data || {};
         if (syncRes.ok && syncData && syncData.success) {
           var rawSyncSheets = syncData.sheets ? normalizeSheetsForDomain(domain, syncData.sheets) : normalized;
-          var reconciledSync = reconcileExerciseMediaFields(rawSyncSheets, normalized);
+          var reconciledSync = reconcileExerciseMediaFields(rawSyncSheets, normalized, { allowBonusBackfill: true });
           var syncSheets = reconciledSync.sheets;
           var syncGhOk = Boolean(syncData.githubSync && syncData.githubSync.ok);
           var syncStamp = String(syncData.updatedAt || fbPrimaryStamp || requestStamp);
@@ -2780,7 +2812,7 @@
   }
 
   function pickNewestCandidate(domain, staticCand, d1Cand, fbCand) {
-    var SYNC_TOLERANCE_MS = 5000;
+    var SYNC_TOLERANCE_MS = 2000;
     var staticMs = staticCand ? parseTimestampMs(staticCand.updatedAt) : 0;
     var d1Ms = d1Cand ? parseTimestampMs(d1Cand.updatedAt) : 0;
     var fbMs = fbCand ? parseTimestampMs(fbCand.updatedAt) : 0;
@@ -2792,7 +2824,7 @@
     // Firebase Cloud Relay wins across ALL browsers and devices (e.g., non-VPN admin edits waiting for GitHub mirror).
     if (fbCand && fbCand.sheets && fbMs > 0) {
       var newestOtherMs = Math.max(staticMs, d1Ms);
-      if (newestOtherMs === 0 || fbMs > newestOtherMs + 2000) {
+      if (newestOtherMs === 0 || fbMs > newestOtherMs + SYNC_TOLERANCE_MS) {
         setDataSourceStatus(domain, 'firebase-cloud-ahead', 'firebase-cloud', {
           updatedAt: fbUpdatedAt,
           excelUpdatedAt: staticUpdatedAt,
@@ -2816,7 +2848,7 @@
 
     var withFirebaseMediaBackfill = function (sheetsObj) {
       if (!fbCand || !fbCand.sheets || !sheetsObj) return sheetsObj;
-      return reconcileExerciseMediaFields(sheetsObj, fbCand.sheets).sheets;
+      return reconcileExerciseMediaFields(sheetsObj, fbCand.sheets, { allowBonusBackfill: false }).sheets;
     };
 
     if (staticCand && d1Cand) {
@@ -3163,7 +3195,7 @@
         var fastWinner = pickNewestCandidate(domain, firstPair[0], null, firstPair[1]);
         if (fastWinner && fastWinner.sheets) {
           writePublishedCache(domain, fastWinner);
-          void refreshDomainInBackground(domain, fastWinner, { alsoCheckStatic: false, compareGitHubRaw: false });
+          void refreshDomainInBackground(domain, fastWinner, { alsoCheckStatic: true, compareGitHubRaw: true });
           return fastWinner;
         }
         // Only await Cloudflare D1 + full Firebase Cloud directly if both fast paths returned empty
@@ -3889,19 +3921,29 @@
     return Promise.allSettled(tasks);
   }
 
-  // Automatic cross-device & cross-tab freshness sync on tab focus, reconnect, and storage events
+  // Automatic cross-device & cross-tab freshness sync on tab focus, resume, reconnect, and storage events
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     var autoSyncTimer = null;
+    var lastAutoResumeSyncAt = 0;
     var scheduleAutoSync = function (force) {
+      if (!force && Date.now() - lastAutoResumeSyncAt < 15000) {
+        return;
+      }
       if (autoSyncTimer) clearTimeout(autoSyncTimer);
       autoSyncTimer = setTimeout(function () {
         autoSyncTimer = null;
+        lastAutoResumeSyncAt = Date.now();
         void refreshAllLoadedDomains(Boolean(force));
       }, 250);
     };
 
     window.addEventListener('focus', function () {
       scheduleAutoSync(false);
+    });
+    window.addEventListener('pageshow', function (evt) {
+      if (evt && evt.persisted) {
+        scheduleAutoSync(false);
+      }
     });
     window.addEventListener('online', function () {
       scheduleAutoSync(true);
@@ -4400,7 +4442,7 @@
   }
 
   global.LinguaContentStore = {
-    BUILD_SYNC_VERSION: 'excel45',
+    BUILD_SYNC_VERSION: 'excel46',
     MAX_INLINE_MEDIA_BYTES: MAX_INLINE_MEDIA_BYTES,
     hasDraft: hasDraft,
     getLocalSyncMeta: getLocalSyncMeta,

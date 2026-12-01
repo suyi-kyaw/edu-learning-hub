@@ -67,6 +67,12 @@
       .replace(/'/g, '&#39;');
   }
 
+  function isGameActiveFlag(val) {
+    if (val === false || val === 0) return false;
+    const s = String(val ?? 'TRUE').trim().toLowerCase();
+    return s !== 'false' && s !== '0' && s !== 'hidden' && s !== 'inactive';
+  }
+
   function parsePriceInput(val, defaultVal = 0) {
     if (typeof val === 'number') return Math.max(0, val);
     const clean = String(val || '').replace(/,/g, '').replace(/[^0-9.]/g, '').trim();
@@ -3806,7 +3812,7 @@
                 games.length
                   ? games
                       .map((g) => {
-                        const isHidden = String(g.active || 'TRUE').toUpperCase() === 'FALSE';
+                        const isHidden = !isGameActiveFlag(g.active);
                         return `
                   <label class="admin-featured-item">
                     <input type="checkbox" name="featGame" value="${escapeHTML(g.id)}" ${
@@ -4514,7 +4520,7 @@
             }
           } else if (checked && listKey === 'featuredGameIds') {
             const game = (state.lessonsData.Games || []).find((g) => isSameId(g.id, cleanId));
-            if (game && String(game.active || 'TRUE').toUpperCase() === 'FALSE') {
+            if (game && !isGameActiveFlag(game.active)) {
               inactiveWarning = ' (Note: this Game is currently Hidden — set it Active to show on Homepage.)';
             }
           }
@@ -10280,7 +10286,7 @@
                   ? games
                       .map((g, idx) => {
                         const isFeat = featSet.has(String(g.id || '').toLowerCase());
-                        const isActive = String(g.active || 'TRUE').toUpperCase() !== 'FALSE';
+                        const isActive = isGameActiveFlag(g.active);
                         return `
                         <tr>
                           <td>
@@ -10479,8 +10485,8 @@
           <div class="admin-field">
             <label for="gmActive">Visibility</label>
             <select class="admin-select" id="gmActive">
-              <option value="TRUE" ${String(base.active || 'TRUE').toUpperCase() !== 'FALSE' ? 'selected' : ''}>Active</option>
-              <option value="FALSE" ${String(base.active || 'TRUE').toUpperCase() === 'FALSE' ? 'selected' : ''}>Hidden</option>
+              <option value="TRUE" ${isGameActiveFlag(base.active) ? 'selected' : ''}>Active</option>
+              <option value="FALSE" ${!isGameActiveFlag(base.active) ? 'selected' : ''}>Hidden</option>
             </select>
           </div>
         </div>
@@ -11810,12 +11816,16 @@
         store && typeof store.getCloudRelaySnapshotAll === 'function'
           ? store.getCloudRelaySnapshotAll(true).catch(() => ({}))
           : Promise.resolve({});
+      const fbSiteConfigPromise =
+        window.LinguaAuth && typeof window.LinguaAuth.fetchSiteConfigFromFirestore === 'function'
+          ? window.LinguaAuth.fetchSiteConfigFromFirestore().catch(() => null)
+          : Promise.resolve(null);
       const fbHealthPromise =
         window.LinguaAuth && typeof window.LinguaAuth.checkFirestoreRelayAvailable === 'function'
           ? window.LinguaAuth.checkFirestoreRelayAvailable(true).catch(() => ({ reachable: false, adminReady: false, email: '' }))
           : Promise.resolve({ reachable: false, adminReady: false, email: '' });
 
-      const [fbSnapshots, fbHealth] = await Promise.all([fbRelayPromise, fbHealthPromise]);
+      const [fbSnapshots, fbSiteConfig, fbHealth] = await Promise.all([fbRelayPromise, fbSiteConfigPromise, fbHealthPromise]);
 
       const fbVal = document.getElementById('connHealthFbValue');
       const fbSub = document.getElementById('connHealthFbSub');
@@ -11826,10 +11836,10 @@
           : 'Offline / Unreachable';
       }
       if (fbSub) {
-        const fbCount = Object.values(fbSnapshots || {}).filter(Boolean).length;
+        const fbCount = Object.values(fbSnapshots || {}).filter(Boolean).length + (fbSiteConfig ? 1 : 0);
         fbSub.textContent = fbCount > 0
-          ? `${fbCount} cloud workbook(s) active · Works without VPN`
-          : 'Non-VPN cloud relay ready for Lessons, Games, Writing, Stories, Reels';
+          ? `${fbCount} cloud snapshot(s) active · Works without VPN`
+          : 'Non-VPN cloud relay ready for Homepage, Lessons, Games, Writing, Stories, Reels';
       }
 
       try {
@@ -11878,6 +11888,15 @@
                   pending += 1;
                 }
               }
+            } else if (item.key === 'homepage' && fbSiteConfig) {
+              const fbCfgMs = parseTsMsSafe(fbSiteConfig.updatedAt);
+              if (fbCfgMs > 0 && fbCfgMs > remoteMaxMs + 2000) {
+                aheadSourceLabel = 'Firebase Cloud Relay';
+                aheadReason = 'Newer non-VPN Homepage & Contact config in Firebase Cloud will promote first.';
+                if (item.direction === 'in-sync' || !item.direction) {
+                  pending += 1;
+                }
+              }
             }
 
             let cloudCellHtml = '<span style="color:#94a3b8;">—</span>';
@@ -11896,6 +11915,10 @@
                 );
               }
               if (parts.length) cloudCellHtml = parts.join('');
+            } else if (item.key === 'homepage' && fbSiteConfig) {
+              cloudCellHtml =
+                '<div style="font-weight:600; color:#0e7490;">Cloud: Homepage config</div>' +
+                `<div style="font-size:0.73rem; color:#64748b; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${escapeHTML(fmtTs(fbSiteConfig.updatedAt))}</div>`;
             }
 
             return `
@@ -12201,6 +12224,10 @@
             store && typeof store.getCloudRelaySnapshotAll === 'function'
               ? await store.getCloudRelaySnapshotAll(true).catch(() => ({}))
               : {};
+          const fbSiteCfg =
+            window.LinguaAuth && typeof window.LinguaAuth.fetchSiteConfigFromFirestore === 'function'
+              ? await window.LinguaAuth.fetchSiteConfigFromFirestore().catch(() => null)
+              : null;
 
           let preStatusDomains = {};
           let workerReachable = true;
@@ -12247,6 +12274,44 @@
             return;
           }
 
+          // Promote strictly newer Firebase Cloud / local pending Homepage siteConfig before syncing domains
+          const homeRemoteInfo = preStatusDomains.homepage || {};
+          const homeRemoteMaxMs = Math.max(
+            parseTsMsSafe(homeRemoteInfo.d1UpdatedAt),
+            parseTsMsSafe(homeRemoteInfo.githubUpdatedAt || homeRemoteInfo.excelUpdatedAt)
+          );
+          const localCfg = state.siteConfig || (window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === 'function' ? window.LinguaAuth.getSiteConfig() : null);
+          const localCfgMs = localCfg ? parseTsMsSafe(localCfg.updatedAt) : 0;
+          const fbCfgMs = fbSiteCfg ? parseTsMsSafe(fbSiteCfg.updatedAt) : 0;
+          let siteCfgToPromote = null;
+          let siteCfgSource = '';
+          if (localCfg && localCfg._pendingServerSync && localCfgMs > homeRemoteMaxMs + 2000 && (!fbSiteCfg || localCfgMs >= fbCfgMs)) {
+            siteCfgToPromote = localCfg;
+            siteCfgSource = 'Local Browser Draft';
+          } else if (fbSiteCfg && fbCfgMs > homeRemoteMaxMs + 2000) {
+            siteCfgToPromote = fbSiteCfg;
+            siteCfgSource = 'Firebase Cloud Relay';
+          }
+          if (siteCfgToPromote) {
+            if (masterStatusEl) {
+              masterStatusEl.textContent = `Step 1/3: Promoting ${siteCfgSource} (homepage) to Cloudflare D1 & GitHub…`;
+            }
+            const scPromo = await connFetchJson(
+              '/api/admin/site-config',
+              {
+                method: 'PUT',
+                headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+                body: JSON.stringify(siteCfgToPromote)
+              },
+              { retries: 1, timeoutMs: 12000 }
+            );
+            if (scPromo.res.ok && scPromo.data && scPromo.data.success !== false) {
+              totalPromoted += 1;
+            } else {
+              failedList.push(`Promote homepage: ${scPromo.error || (scPromo.data && scPromo.data.error) || 'failed'}`);
+            }
+          }
+
           const workbookDomains = ['lessons', 'stories', 'reels'];
           for (const wbDomain of workbookDomains) {
             const dDraft = draftMap[wbDomain] || null;
@@ -12288,12 +12353,47 @@
             }
           }
 
-          // Step 2/3: Migrate unsynced Cloudflare-only media 1 file per Worker call (skipWorkbookRebuild: true)
+          // Collect every Cloudflare /api/media/... ID referenced in Firebase Cloud, pending drafts, or local state
+          // so Step 2 never deletes an asset used by a non-VPN cloud snapshot.
+          const collectPreserveMediaIds = () => {
+            const ids = new Set();
+            const scanVal = (val) => {
+              if (!val) return;
+              if (typeof val === 'string') {
+                const re = /\/api\/media\/([a-zA-Z0-9._-]+)/g;
+                let m;
+                while ((m = re.exec(val)) !== null) {
+                  if (m[1]) ids.add(m[1]);
+                }
+                return;
+              }
+              if (Array.isArray(val)) {
+                for (let idx = 0; idx < val.length; idx++) scanVal(val[idx]);
+                return;
+              }
+              if (typeof val === 'object') {
+                const keys = Object.keys(val);
+                for (let idx = 0; idx < keys.length; idx++) scanVal(val[keys[idx]]);
+              }
+            };
+            scanVal(state.lessonsData);
+            scanVal(state.storiesData);
+            scanVal(state.reelsData);
+            scanVal(state.siteConfig);
+            scanVal(pendingDrafts);
+            scanVal(fbSnapshots);
+            scanVal(fbSiteCfg);
+            return Array.from(ids);
+          };
+          const preserveMediaIds = collectPreserveMediaIds();
+
+          // Step 2/3: Migrate unsynced Cloudflare-only media 1 file per Worker call & clean up unreferenced duplicates
           if (masterStatusEl) {
-            masterStatusEl.textContent = 'Step 2/3: Checking & migrating any Cloudflare-only uploaded images/videos to GitHub…';
+            masterStatusEl.textContent = 'Step 2/3: Migrating active Cloudflare media to GitHub & cleaning unused duplicates…';
           }
           let totalMediaSynced = 0;
           let totalLinksRewritten = 0;
+          let totalCleanedUnused = 0;
           let lastUnusedSkipped = 0;
           let mediaPermBlocked = false;
 
@@ -12303,7 +12403,13 @@
               {
                 method: 'POST',
                 headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-                body: JSON.stringify({ batchSize: 1, skipWorkbookRebuild: true, activeOnly: true })
+                body: JSON.stringify({
+                  batchSize: 1,
+                  skipWorkbookRebuild: true,
+                  activeOnly: true,
+                  cleanupUnusedDuplicates: true,
+                  preserveMediaIds
+                })
               },
               { retries: 1, timeoutMs: 20000 }
             );
@@ -12330,6 +12436,7 @@
             }
             const batchSynced = Number(mData.syncedCount || 0);
             const remaining = Number(mData.remainingCount || 0);
+            totalCleanedUnused += Number(mData.cleanedUnusedCount || 0);
             lastUnusedSkipped = Number(mData.unusedSkippedCount || 0);
             totalMediaSynced += batchSynced;
             totalLinksRewritten += Number(mData.rewrittenRefs || 0);
@@ -12338,9 +12445,9 @@
                 if (f && f.filename) failedList.push(`${f.filename}: ${f.error || 'failed'}`);
               });
             }
-            if (masterStatusEl && (totalMediaSynced > 0 || remaining > 0)) {
-              const skipNote = lastUnusedSkipped > 0 ? ` · ${lastUnusedSkipped} unused dup skipped` : '';
-              masterStatusEl.textContent = `Step 2/3: Migrated ${totalMediaSynced} active media file(s) to GitHub (${remaining} active remaining${skipNote})…`;
+            if (masterStatusEl && (totalMediaSynced > 0 || remaining > 0 || totalCleanedUnused > 0)) {
+              const cleanNote = totalCleanedUnused > 0 ? ` · ${totalCleanedUnused} unused duplicate(s) cleaned` : '';
+              masterStatusEl.textContent = `Step 2/3: Migrated ${totalMediaSynced} active media file(s) to GitHub (${remaining} active remaining${cleanNote})…`;
             }
             if (remaining <= 0 || batchSynced <= 0) break;
           }
@@ -12411,6 +12518,7 @@
           await loadAllContentData(true);
 
           // Mirror final canonical state to Firebase Cloud Relay (if Google admin session is active) so non-VPN devices stay 100% matched
+          const mirrorTasks = [];
           if (store && typeof store.mirrorWorkbookToFirebaseCloud === 'function') {
             const dsAll = typeof store.getAllDataSourceStatuses === 'function' ? store.getAllDataSourceStatuses() : {};
             const mirrorPairs = [
@@ -12418,15 +12526,20 @@
               { domain: 'stories', sheets: state.storiesData, stamp: (dsAll.stories && dsAll.stories.updatedAt) || new Date().toISOString() },
               { domain: 'reels', sheets: state.reelsData, stamp: (dsAll.reels && dsAll.reels.updatedAt) || new Date().toISOString() }
             ];
-            await Promise.allSettled(
-              mirrorPairs.map((p) => store.mirrorWorkbookToFirebaseCloud(p.domain, p.sheets, p.stamp))
-            );
+            mirrorPairs.forEach((p) => mirrorTasks.push(store.mirrorWorkbookToFirebaseCloud(p.domain, p.sheets, p.stamp)));
+          }
+          if (window.LinguaAuth && typeof window.LinguaAuth.mirrorSiteConfigToFirestore === 'function' && state.siteConfig) {
+            mirrorTasks.push(window.LinguaAuth.mirrorSiteConfigToFirestore(state.siteConfig));
+          }
+          if (mirrorTasks.length) {
+            await Promise.allSettled(mirrorTasks);
           }
 
           const summaryParts = [];
           if (totalPromoted > 0) summaryParts.push(`${totalPromoted} local/cloud edit(s) promoted first`);
           if (totalMediaSynced > 0) summaryParts.push(`${totalMediaSynced} active media file(s) migrated`);
           if (totalLinksRewritten > 0) summaryParts.push(`${totalLinksRewritten} link(s) updated to GitHub paths`);
+          if (totalCleanedUnused > 0) summaryParts.push(`${totalCleanedUnused} old unused duplicate(s) cleaned up`);
           if (totalPushed > 0) summaryParts.push(`${totalPushed} domain(s) pushed Cloudflare → GitHub`);
           if (totalPulled > 0) summaryParts.push(`${totalPulled} domain(s) pulled GitHub → Cloudflare`);
           if (lastUnusedSkipped > 0) summaryParts.push(`${lastUnusedSkipped} old unused duplicate(s) skipped`);

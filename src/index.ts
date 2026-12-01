@@ -510,6 +510,22 @@ function normalizeBonusRow(b: any, idx = 0) {
   };
 }
 
+function parseGameActiveBool(v: unknown, defaultActive = true): boolean {
+  if (v === undefined || v === null) return defaultActive;
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') return v !== 0;
+  const s = String(v).trim().toLowerCase();
+  if (!s) return defaultActive;
+  if (s === 'false' || s === '0' || s === 'no' || s === 'off' || s === 'hidden' || s === 'inactive') {
+    return false;
+  }
+  return true;
+}
+
+function toSqliteBit(v: unknown, defaultBit = 1): number {
+  return parseGameActiveBool(v, defaultBit !== 0) ? 1 : 0;
+}
+
 function normalizeGameRow(g: any, idx = 0) {
   if (!g || typeof g !== 'object') return g;
   const id = firstNonEmptyStr(g.id, g.gameId, g.game_id) || `game-${idx + 1}`;
@@ -526,7 +542,7 @@ function normalizeGameRow(g: any, idx = 0) {
     embed_url: firstNonEmptyStr(g.embed_url, g.embedUrl),
     width: Number(g.width) || 800,
     height: Number(g.height) || 600,
-    active: g.active !== undefined && g.active !== null && String(g.active).trim() !== '' ? g.active : 'true'
+    active: parseGameActiveBool(g.active, true) ? 'TRUE' : 'FALSE'
   };
 }
 
@@ -3342,7 +3358,7 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
             embed_url: bindStr(g.embed_url),
             width: bindNum(g.width, 800),
             height: bindNum(g.height, 600),
-            active: bindStr(g.active, 'true')
+            active: toSqliteBit(g.active, 1)
           },
           'id'
         )
@@ -5812,24 +5828,42 @@ const MEDIA_URL_TABLE_COLUMNS: ReadonlyArray<{
   domain: 'lessons' | 'stories' | 'reels';
   columns: readonly string[];
 }> = [
-  { table: 'lessons', domain: 'lessons', columns: ['videoUrl', 'posterUrl', 'fullAudio', 'pdfUrl'] },
-  { table: 'vocabulary', domain: 'lessons', columns: ['audio'] },
-  { table: 'writing_characters', domain: 'lessons', columns: ['strokeAnimationUrl', 'svgPath'] },
+  {
+    table: 'lessons',
+    domain: 'lessons',
+    columns: ['videoUrl', 'video_url', 'posterUrl', 'poster_url', 'fullAudio', 'full_audio', 'pdfUrl', 'pdf_url']
+  },
+  { table: 'vocabulary', domain: 'lessons', columns: ['audio', 'audio_url', 'audioUrl'] },
+  {
+    table: 'writing_characters',
+    domain: 'lessons',
+    columns: ['strokeAnimationUrl', 'stroke_animation_url', 'svgPath', 'svg_path']
+  },
   {
     table: 'exercises',
     domain: 'lessons',
-    columns: ['imageUrl', 'videoUrl', 'audioUrl', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage']
+    columns: [
+      'imageUrl', 'image_url', 'videoUrl', 'video_url', 'audioUrl', 'audio_url',
+      'optionAImage', 'option_a_image', 'optionBImage', 'option_b_image',
+      'optionCImage', 'option_c_image', 'optionDImage', 'option_d_image',
+      'optionEImage', 'option_e_image'
+    ]
   },
-  { table: 'lesson_bonus', domain: 'lessons', columns: ['url'] },
-  { table: 'stories_lessons', domain: 'stories', columns: ['video', 'poster'] },
-  { table: 'story_scenes', domain: 'stories', columns: ['image', 'audio'] },
-  { table: 'stories_vocabulary', domain: 'stories', columns: ['audio'] },
+  { table: 'lesson_bonus', domain: 'lessons', columns: ['url', 'fileUrl', 'file_url', 'content'] },
+  { table: 'stories_lessons', domain: 'stories', columns: ['video', 'videoUrl', 'video_url', 'poster', 'posterUrl', 'poster_url'] },
+  { table: 'story_scenes', domain: 'stories', columns: ['image', 'imageUrl', 'image_url', 'audio', 'audioUrl', 'audio_url'] },
+  { table: 'stories_vocabulary', domain: 'stories', columns: ['audio', 'audio_url', 'audioUrl'] },
   {
     table: 'stories_exercises',
     domain: 'stories',
-    columns: ['imageUrl', 'videoUrl', 'audioUrl', 'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage']
+    columns: [
+      'imageUrl', 'image_url', 'videoUrl', 'video_url', 'audioUrl', 'audio_url',
+      'optionAImage', 'option_a_image', 'optionBImage', 'option_b_image',
+      'optionCImage', 'option_c_image', 'optionDImage', 'option_d_image',
+      'optionEImage', 'option_e_image'
+    ]
   },
-  { table: 'reels_videos', domain: 'reels', columns: ['video_path', 'thumbnail_path'] }
+  { table: 'reels_videos', domain: 'reels', columns: ['video_path', 'videoPath', 'thumbnail_path', 'thumbnailPath'] }
 ];
 
 function escapeRegexChars(value: string): string {
@@ -5849,38 +5883,92 @@ function buildMediaIdMatcher(mediaId: string): RegExp {
   );
 }
 
-function extractCloudflareMediaId(rawVal: unknown): string {
-  if (typeof rawVal !== 'string') return '';
+function buildInlineMediaIdMatcher(mediaId: string): RegExp {
+  const raw = String(mediaId || '').trim();
+  const encoded = encodeURIComponent(raw);
+  const idPattern =
+    raw === encoded
+      ? escapeRegexChars(raw)
+      : `(?:${escapeRegexChars(raw)}|${escapeRegexChars(encoded)})`;
+  return new RegExp(
+    `(?:https?:\\/\\/[^\\s"'/]+)?\\/api\\/media\\/${idPattern}(?:\\/[^\\s"'?#<)]*)?(?:\\?[^\\s"'#<)]*)?`,
+    'gi'
+  );
+}
+
+function extractAllCloudflareMediaIds(rawVal: unknown): string[] {
+  if (typeof rawVal !== 'string') return [];
   const trimmed = rawVal.trim();
-  if (!trimmed || !trimmed.includes('/api/media/')) return '';
-  const m = trimmed.match(/(?:^|\/)api\/media\/([^/?#"'\\s]+)/i);
-  if (!m || !m[1]) return '';
-  try {
-    return decodeURIComponent(m[1]).trim();
-  } catch (_) {
-    return m[1].trim();
+  if (!trimmed || !trimmed.includes('/api/media/')) return [];
+  const ids: string[] = [];
+  const re = /(?:^|\/)api\/media\/([^/?#"'\s\\<>)]+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(trimmed)) !== null) {
+    if (!m[1]) continue;
+    try {
+      const dec = decodeURIComponent(m[1]).trim();
+      if (dec) ids.push(dec);
+    } catch (_) {
+      const rawId = m[1].trim();
+      if (rawId) ids.push(rawId);
+    }
   }
+  return ids;
+}
+
+function extractCloudflareMediaId(rawVal: unknown): string {
+  const list = extractAllCloudflareMediaIds(rawVal);
+  return list.length > 0 ? list[0] : '';
+}
+
+async function resolveExistingMediaColumnsForTable(
+  db: D1Database,
+  tableName: string,
+  candidateCols: readonly string[]
+): Promise<{ pkCol: string; cols: string[] }> {
+  const colsMeta = await getD1TableColsMeta(db, tableName);
+  if (!colsMeta.length) return { pkCol: 'rowid', cols: [] };
+  const exactByLower = new Map<string, string>();
+  for (const m of colsMeta) {
+    if (m?.name) exactByLower.set(String(m.name).toLowerCase(), String(m.name));
+  }
+  const pkCol = exactByLower.has('id') ? exactByLower.get('id')! : 'rowid';
+  const resolved: string[] = [];
+  const seen = new Set<string>();
+  for (const cand of candidateCols) {
+    const exact = exactByLower.get(String(cand).toLowerCase());
+    if (exact && !seen.has(exact)) {
+      seen.add(exact);
+      resolved.push(exact);
+    }
+  }
+  return { pkCol, cols: resolved };
 }
 
 async function collectActiveCloudflareMediaIds(db: D1Database): Promise<Set<string>> {
   const activeIds = new Set<string>();
   for (const spec of MEDIA_URL_TABLE_COLUMNS) {
-    const selectCols = spec.columns.join(', ');
-    const whereClause = spec.columns.map((col) => `${col} LIKE ?`).join(' OR ');
-    const likeParams = spec.columns.map(() => '%/api/media/%');
     try {
+      const { cols } = await resolveExistingMediaColumnsForTable(db, spec.table, spec.columns);
+      if (!cols.length) continue;
+      const selectCols = cols.map((c) => `"${c}"`).join(', ');
+      const whereClause = cols.map((col) => `"${col}" LIKE ?`).join(' OR ');
+      const likeParams = cols.map(() => '%/api/media/%');
       const rows = await all<Record<string, any>>(
         db,
-        `SELECT ${selectCols} FROM ${spec.table} WHERE ${whereClause}`,
+        `SELECT ${selectCols} FROM "${spec.table}" WHERE ${whereClause}`,
         ...likeParams
       );
       for (const row of rows) {
-        for (const col of spec.columns) {
-          const id = extractCloudflareMediaId(row[col]);
-          if (id) activeIds.add(id);
+        for (const col of cols) {
+          for (const id of extractAllCloudflareMediaIds(row[col])) {
+            activeIds.add(id);
+          }
         }
       }
-    } catch (_) {}
+    } catch (err) {
+      console.warn(`[collectActiveCloudflareMediaIds] Table scan note (${spec.table}):`, (err as any)?.message || err);
+    }
   }
 
   try {
@@ -5889,21 +5977,14 @@ async function collectActiveCloudflareMediaIds(db: D1Database): Promise<Set<stri
       `SELECT config_json FROM site_config WHERE config_json LIKE ?`,
       '%/api/media/%'
     );
-    const re = /\/api\/media\/([^/?#"'\s\\]+)/gi;
     for (const sRow of siteRows) {
-      const txt = String(sRow.config_json || '');
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(txt)) !== null) {
-        if (m[1]) {
-          try {
-            activeIds.add(decodeURIComponent(m[1]).trim());
-          } catch (_) {
-            activeIds.add(m[1].trim());
-          }
-        }
+      for (const id of extractAllCloudflareMediaIds(sRow.config_json)) {
+        activeIds.add(id);
       }
     }
-  } catch (_) {}
+  } catch (err) {
+    console.warn('[collectActiveCloudflareMediaIds] site_config scan note:', (err as any)?.message || err);
+  }
 
   return activeIds;
 }
@@ -6081,6 +6162,7 @@ async function rewriteMigratedMediaUrlsInD1(
     .filter((p) => p && String(p.id || '').trim() && String(p.githubPath || '').trim())
     .map((p) => ({
       regex: buildMediaIdMatcher(p.id),
+      inlineRegex: buildInlineMediaIdMatcher(p.id),
       githubPath: String(p.githubPath).trim()
     }));
 
@@ -6088,7 +6170,7 @@ async function rewriteMigratedMediaUrlsInD1(
     return { rewrittenRefs, touchedDomains, touchedSiteConfig };
   }
 
-  const rewriteValue = (rawVal: unknown): { changed: boolean; next: string } => {
+  const rewriteValue = (rawVal: unknown, allowInline = false): { changed: boolean; next: string } => {
     if (typeof rawVal !== 'string') return { changed: false, next: '' };
     const trimmed = rawVal.trim();
     if (!trimmed || !trimmed.includes('/api/media/')) {
@@ -6099,34 +6181,50 @@ async function rewriteMigratedMediaUrlsInD1(
         return { changed: true, next: m.githubPath };
       }
     }
+    if (allowInline) {
+      let nextStr = rawVal;
+      let anyReplaced = false;
+      for (const m of matchers) {
+        m.inlineRegex.lastIndex = 0;
+        if (m.inlineRegex.test(nextStr)) {
+          m.inlineRegex.lastIndex = 0;
+          nextStr = nextStr.replace(m.inlineRegex, m.githubPath);
+          anyReplaced = true;
+        }
+      }
+      if (anyReplaced) return { changed: true, next: nextStr };
+    }
     return { changed: false, next: rawVal };
   };
 
   for (const spec of MEDIA_URL_TABLE_COLUMNS) {
-    const selectCols = ['id', ...spec.columns].join(', ');
-    const whereClause = spec.columns.map((col) => `${col} LIKE ?`).join(' OR ');
-    const likeParams = spec.columns.map(() => '%/api/media/%');
+    const { pkCol, cols } = await resolveExistingMediaColumnsForTable(env.DB, spec.table, spec.columns);
+    if (!cols.length) continue;
+    const pkSelect = pkCol === 'rowid' ? 'rowid AS _row_pk' : `"${pkCol}" AS _row_pk`;
+    const selectCols = [pkSelect, ...cols.map((c) => `"${c}"`)].join(', ');
+    const whereClause = cols.map((col) => `"${col}" LIKE ?`).join(' OR ');
+    const likeParams = cols.map(() => '%/api/media/%');
     const rows = await all<Record<string, any>>(
       env.DB,
-      `SELECT ${selectCols} FROM ${spec.table} WHERE ${whereClause}`,
+      `SELECT ${selectCols} FROM "${spec.table}" WHERE ${whereClause}`,
       ...likeParams
     );
 
     for (const row of rows) {
       const updates: string[] = [];
       const values: unknown[] = [];
-      for (const col of spec.columns) {
-        const res = rewriteValue(row[col]);
+      for (const col of cols) {
+        const res = rewriteValue(row[col], col.toLowerCase() === 'content');
         if (res.changed) {
-          updates.push(`${col} = ?`);
+          updates.push(`"${col}" = ?`);
           values.push(res.next);
           rewrittenRefs++;
         }
       }
-      if (updates.length > 0) {
-        values.push(row.id);
+      if (updates.length > 0 && row._row_pk !== undefined && row._row_pk !== null) {
+        values.push(row._row_pk);
         await env.DB
-          .prepare(`UPDATE ${spec.table} SET ${updates.join(', ')} WHERE id = ?`)
+          .prepare(`UPDATE "${spec.table}" SET ${updates.join(', ')} WHERE "${pkCol}" = ?`)
           .bind(...values)
           .run();
         touchedDomains.add(spec.domain);
@@ -6216,9 +6314,24 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
   const batchSize = Number.isFinite(requestedBatch) ? Math.max(1, Math.min(4, Math.floor(requestedBatch))) : 1;
   const skipWorkbookRebuild = Boolean(body?.skipWorkbookRebuild);
   const activeOnly = body?.activeOnly !== false;
+  const cleanupUnusedDuplicates = Boolean(body?.cleanupUnusedDuplicates);
 
-  // Compute all media IDs currently referenced by active pages (Stories, Exercises, Reels, Lessons, Games, Homepage)
+  const preserveMediaIds = new Set<string>();
+  if (Array.isArray(body?.preserveMediaIds)) {
+    for (const rawItem of body.preserveMediaIds) {
+      const s = String(rawItem || '').trim();
+      if (!s) continue;
+      if (s.includes('/api/media/')) {
+        for (const id of extractAllCloudflareMediaIds(s)) preserveMediaIds.add(id);
+      } else {
+        preserveMediaIds.add(s);
+      }
+    }
+  }
+
+  // Compute all media IDs currently referenced by active pages (Stories, Exercises, Reels, Lessons, Bonus, Games, Homepage)
   const activeMediaIds = await collectActiveCloudflareMediaIds(env.DB);
+  const allActiveMediaIds = new Set<string>(activeMediaIds);
 
   // First, instantly rewrite any active D1 /api/media/... links whose files are ALREADY synced on GitHub
   let preRewrittenRefs = 0;
@@ -6272,7 +6385,9 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
   );
 
   const activeUnsyncedQueue = allEligibleUnsynced.filter((r) => activeMediaIds.has(String(r.id || '').trim()));
-  const unusedUnsyncedQueue = allEligibleUnsynced.filter((r) => !activeMediaIds.has(String(r.id || '').trim()));
+  const unusedUnsyncedQueue = allEligibleUnsynced.filter(
+    (r) => !allActiveMediaIds.has(String(r.id || '').trim())
+  );
   const unsyncedRows = (activeOnly ? activeUnsyncedQueue : [...activeUnsyncedQueue, ...unusedUnsyncedQueue]).slice(0, batchSize);
 
   const syncedItems: Array<{ id: string; filename: string; githubPath: string; githubUrl: string }> = [];
@@ -6400,7 +6515,62 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
 
   const syncedIdSet = new Set(syncedItems.map((s) => s.id));
   const activeRemainingCount = activeUnsyncedQueue.filter((r) => !syncedIdSet.has(r.id)).length;
-  const unusedSkippedCount = unusedUnsyncedQueue.filter((r) => !syncedIdSet.has(r.id)).length;
+  let unusedSkippedCount = unusedUnsyncedQueue.filter((r) => !syncedIdSet.has(r.id)).length;
+  let cleanedUnusedCount = 0;
+
+  // Safe orphaned duplicate cleanup when Connection Sync finishes migrating active files (or immediately when no active queue remains)
+  if (cleanupUnusedDuplicates && !fatalAuthError && activeRemainingCount === 0) {
+    const protectedMediaIds = new Set<string>([...allActiveMediaIds, ...preserveMediaIds]);
+    const unreferencedCandidates = await all<{
+      id: string;
+      filename: string;
+      storage_mode: string;
+      object_key: string;
+      github_synced: number;
+      created_at: string;
+    }>(
+      env.DB,
+      `SELECT id, filename, storage_mode, object_key, github_synced, created_at
+       FROM media_files
+       WHERE (status IS NULL OR status != 'deleted')
+         AND COALESCE(github_synced, 0) = 0
+       LIMIT 500`
+    );
+
+    const nowMs = Date.now();
+    const RECENT_GRACE_MS = 120 * 1000;
+    const toDeleteIds: string[] = [];
+    const deletedSet = new Set<string>();
+
+    for (const row of unreferencedCandidates) {
+      const rid = String(row.id || '').trim();
+      if (!rid || protectedMediaIds.has(rid) || syncedIdSet.has(rid)) continue;
+      const createdMs = parseIsoMsWorker(row.created_at);
+      // Protect uploads created < 120s ago in case an admin is editing in another tab and hasn't clicked Save yet
+      if (createdMs > 0 && nowMs - createdMs < RECENT_GRACE_MS) {
+        continue;
+      }
+      if (row.storage_mode === 'r2' && row.object_key && env.MEDIA_BUCKET) {
+        await env.MEDIA_BUCKET.delete(row.object_key).catch(() => {});
+      }
+      toDeleteIds.push(rid);
+      deletedSet.add(rid);
+    }
+
+    if (toDeleteIds.length > 0) {
+      const delStmts: D1PreparedStatement[] = [];
+      for (const delId of toDeleteIds) {
+        delStmts.push(env.DB.prepare(`DELETE FROM media_chunks WHERE media_id = ?`).bind(delId));
+        delStmts.push(env.DB.prepare(`DELETE FROM media_files WHERE id = ?`).bind(delId));
+      }
+      await executeD1Batch(env.DB, delStmts);
+      cleanedUnusedCount = toDeleteIds.length;
+      unusedSkippedCount = unusedUnsyncedQueue.filter(
+        (r) => !syncedIdSet.has(r.id) && !deletedSet.has(String(r.id || '').trim())
+      ).length;
+    }
+  }
+
   const remainingCount = activeOnly ? activeRemainingCount : activeRemainingCount + unusedSkippedCount;
 
   const oversizedRow = await one<{ c: number }>(
@@ -6412,9 +6582,12 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
     MAX_GITHUB_UPLOAD_BYTES
   );
 
-  if (syncedItems.length > 0 && (remainingCount === 0 || !skipWorkbookRebuild)) {
+  if (
+    (syncedItems.length > 0 || preRewrittenRefs > 0 || cleanedUnusedCount > 0) &&
+    (remainingCount === 0 || !skipWorkbookRebuild)
+  ) {
     await syncMediaIndexToGitHub(env).catch(() => {});
-    if (!skipWorkbookRebuild) {
+    if (!skipWorkbookRebuild && syncedItems.length > 0) {
       await rebuildAndPersistUsersWorkbookD1(env).catch(() => {});
     }
   }
@@ -6433,6 +6606,7 @@ async function handleAdminSyncMediaToGitHub(request: Request, env: Env): Promise
     remainingCount,
     activeRemainingCount,
     unusedSkippedCount,
+    cleanedUnusedCount,
     oversizedCount,
     rewrittenRefs,
     rebuiltDomains,
@@ -6749,12 +6923,14 @@ async function inspectAllConnectionDomains(
     if (!mediaLatestTs && m.created_at) mediaLatestTs = String(m.created_at);
     const synced = Number(m.github_synced) === 1 && Boolean(String(m.github_path || '').trim());
     const sz = Number(m.size_bytes) || 0;
+    const isActive = activeMediaIds.has(String(m.id || '').trim());
     if (synced) {
       mediaSynced++;
     } else if (sz > MAX_GITHUB_UPLOAD_BYTES) {
-      mediaOversized++;
+      if (isActive) mediaOversized++;
+      else unusedUnsynced++;
     } else if (sz > 0) {
-      if (activeMediaIds.has(String(m.id || '').trim())) activeUnsynced++;
+      if (isActive) activeUnsynced++;
       else unusedUnsynced++;
     }
   }

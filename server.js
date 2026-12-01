@@ -3705,7 +3705,7 @@ app.put('/api/admin/content/games', requireAdminToken, jsonParser, (req, res) =>
       embed_url: String(g.embed_url || '').trim(),
       width: Number(g.width) || 500,
       height: Number(g.height) || 380,
-      active: String(g.active || 'TRUE').toUpperCase() === 'FALSE' ? 'FALSE' : 'TRUE'
+      active: (g.active === false || g.active === 0 || ['false', '0', 'hidden', 'inactive'].includes(String(g.active ?? 'TRUE').trim().toLowerCase())) ? 'FALSE' : 'TRUE'
     }));
 
     const excelPath = path.join(__dirname, 'data', 'lessons.xlsx');
