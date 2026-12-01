@@ -2170,13 +2170,9 @@
             )}" data-media-kind="${escapeHTML(kind)}" ${useVideoToggle ? 'data-upload-only-control="1"' : ''} ${
               useVideoToggle && initialMode === 'link' ? 'hidden' : ''
             }>Browse</button>
-            ${
-              useVideoToggle
-                ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-media-clear-for="${escapeHTML(
-                    id
-                  )}" ${val ? '' : 'hidden'} title="Clear video">Clear</button>`
-                : ''
-            }
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-media-clear-for="${escapeHTML(
+              id
+            )}" ${val ? '' : 'hidden'} title="Clear / detach ${escapeHTML(kind || 'media')}" style="color:#b91c1c;">Clear</button>
           </div>
           <div class="admin-media-progress" id="${escapeHTML(id)}Progress" hidden>
             <div class="admin-media-progress-head">
@@ -3410,6 +3406,8 @@
           if (textInput.dataset && textInput.dataset.inlineValue) {
             delete textInput.dataset.inlineValue;
           }
+          root._lastUploadVal = '';
+          root._lastLinkVal = '';
           textInput.value = '';
           textInput.dispatchEvent(new Event('input', { bubbles: true }));
           syncClearBtn();
@@ -5938,6 +5936,11 @@
                                 <span>Upload Audio</span>
                                 <input type="file" accept="audio/*" data-ex-upload="${gIdx}:audioUrl" hidden />
                               </label>
+                              ${
+                                audioVal
+                                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-img="${gIdx}:audioUrl" title="Clear audio" style="white-space:nowrap; color:#b91c1c;">Clear</button>`
+                                  : ''
+                              }
                             </div>
                             ${
                               audioVal
@@ -5953,6 +5956,11 @@
                                 <span>Upload Video</span>
                                 <input type="file" accept="video/*" data-ex-upload="${gIdx}:videoUrl" hidden />
                               </label>
+                              ${
+                                videoVal
+                                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-img="${gIdx}:videoUrl" title="Clear video" style="white-space:nowrap; color:#b91c1c;">Clear</button>`
+                                  : ''
+                              }
                             </div>
                             ${
                               videoVal
@@ -6247,6 +6255,11 @@
                                     <span>Upload Audio</span>
                                     <input type="file" accept="audio/*" data-ex-upload="${globalIndex}:audioUrl" hidden />
                                   </label>
+                                  ${
+                                    audioVal
+                                      ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-img="${globalIndex}:audioUrl" title="Clear audio" style="white-space:nowrap; color:#b91c1c;">Clear</button>`
+                                      : ''
+                                  }
                                 </div>
                                 ${
                                   audioVal
@@ -6343,6 +6356,11 @@
                                     <span>Upload Audio</span>
                                     <input type="file" accept="audio/*" data-ex-upload="${globalIndex}:audioUrl" hidden />
                                   </label>
+                                  ${
+                                    audioVal
+                                      ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-img="${globalIndex}:audioUrl" title="Clear audio" style="white-space:nowrap; color:#b91c1c;">Clear</button>`
+                                      : ''
+                                  }
                                 </div>
                                 ${
                                   audioVal
@@ -6364,6 +6382,11 @@
                                 <span>Upload Video</span>
                                 <input type="file" accept="video/*" data-ex-upload="${globalIndex}:videoUrl" hidden />
                               </label>
+                              ${
+                                videoVal
+                                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-img="${globalIndex}:videoUrl" title="Clear video" style="white-space:nowrap; color:#b91c1c;">Clear</button>`
+                                  : ''
+                              }
                             </div>
                             <div class="admin-media-progress" data-ex-progress="${globalIndex}" hidden>
                               <div class="admin-media-progress-head">
@@ -6982,7 +7005,7 @@
             }
           };
           const [, fk] = inp.getAttribute('data-ex-field').split(':');
-          if (fk === 'imageUrl') {
+          if (fk === 'imageUrl' || fk === 'audioUrl' || fk === 'videoUrl') {
             inp.onchange = () => renderEditorBody();
           }
         });
@@ -7057,7 +7080,11 @@
             }
             renderEditorBody();
             toast(
-              fieldKey === 'imageUrl'
+              fieldKey === 'audioUrl'
+                ? 'Cleared question audio. Click Save All Exercises to persist.'
+                : fieldKey === 'videoUrl'
+                ? 'Cleared question video. Click Save All Exercises to persist.'
+                : fieldKey === 'imageUrl'
                 ? 'Removed question image. Click Save All Exercises to persist.'
                 : 'Removed option image. Click Save All Exercises to persist.'
             );
@@ -10444,6 +10471,20 @@
         .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0))
         .map((b, idx) => normalizeAdminBonusRow(b, currentLessonId, idx));
 
+      // Auto-select the first populated category tab if the currently active tab has 0 items
+      const initialCounts = {
+        video: lessonBonus.filter((x) => x.category === 'video').length,
+        image: lessonBonus.filter((x) => x.category === 'image').length,
+        file: lessonBonus.filter((x) => x.category === 'file').length,
+        note: lessonBonus.filter((x) => x.category === 'note').length
+      };
+      if (!initialCounts[activeBonusTab]) {
+        const firstPopulated = ['video', 'image', 'file', 'note'].find((t) => initialCounts[t] > 0);
+        if (firstPopulated) {
+          activeBonusTab = firstPopulated;
+        }
+      }
+
       const setUploadStatus = (msg, isError) => {
         const el = document.getElementById('bmUploadStatus');
         if (!el) return;
@@ -10493,7 +10534,7 @@
           const rawUrl = String((item && item.url) || '').trim();
           if (!rawUrl) {
             return {
-              stageHtml: '<span>No video yet</span>',
+              stageHtml: '<span>No video attached</span>',
               showFs: false,
               badgeHtml: ''
             };
@@ -10525,7 +10566,7 @@
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <input type="file" id="bmUploadVideosInput" accept=".mp4,.webm,.mov,.m4v,video/*" multiple hidden />
                 <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="bmUploadVideosBtn">Upload Multiple Videos</button>
-                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="bmAddVideoUrlBtn">+ Add Video Link</button>
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="bmAddVideoUrlBtn">+ Add Video / Link</button>
               </div>
             </div>
           `;
@@ -10533,12 +10574,12 @@
           controlsHtml = `
             <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
               <div style="font-size:0.83rem; color:#475569;">
-                Students can view &amp; zoom Bonus Images only (downloads disabled). Images sync to Firebase Cloud + GitHub/Cloudflare.
+                Students can view &amp; zoom Bonus Images only (downloads disabled). Upload images or paste image URLs.
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <input type="file" id="bmUploadImagesInput" accept=".jpg,.jpeg,.png,.webp,.gif,.svg,image/*" multiple hidden />
                 <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="bmUploadImagesBtn">Upload Multiple Images</button>
-                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="bmAddImageUrlBtn">+ Add Image URL</button>
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="bmAddImageUrlBtn">+ Add Image / Link</button>
               </div>
             </div>
           `;
@@ -10551,7 +10592,7 @@
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <input type="file" id="bmUploadFilesInput" accept=".pdf,.doc,.docx,.txt,.rtf,.odt,.zip" multiple hidden />
                 <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="bmUploadFilesBtn">Upload PDF / Docs / ZIP</button>
-                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="bmAddFileUrlBtn">+ Add File URL</button>
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="bmAddFileUrlBtn">+ Add File / Link</button>
               </div>
             </div>
           `;
@@ -10565,6 +10606,26 @@
             </div>
           `;
         }
+
+        const emptySectionActionHtml =
+          activeBonusTab === 'video'
+            ? `<div style="display:flex; justify-content:center; gap:8px; flex-wrap:wrap; margin-top:12px;">
+                 <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-bm-empty-upload="video">Upload Video File</button>
+                 <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-bm-empty-add="video">+ Paste Video Link</button>
+               </div>`
+            : activeBonusTab === 'image'
+            ? `<div style="display:flex; justify-content:center; gap:8px; flex-wrap:wrap; margin-top:12px;">
+                 <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-bm-empty-upload="image">Upload Image File</button>
+                 <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-bm-empty-add="image">+ Paste Image Link</button>
+               </div>`
+            : activeBonusTab === 'file'
+            ? `<div style="display:flex; justify-content:center; gap:8px; flex-wrap:wrap; margin-top:12px;">
+                 <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-bm-empty-upload="file">Upload PDF / Doc / ZIP</button>
+                 <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-bm-empty-add="file">+ Paste File Link</button>
+               </div>`
+            : `<div style="display:flex; justify-content:center; gap:8px; flex-wrap:wrap; margin-top:12px;">
+                 <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-bm-empty-add="note">+ Add Text Note</button>
+               </div>`;
 
         const itemsHtml = visibleItems.length
           ? visibleItems
@@ -10609,20 +10670,23 @@
                             <button type="button" class="admin-video-mode-tab ${vidMode === 'upload' ? 'is-active' : ''}" data-bm-video-mode="${globalIdx}:upload" role="tab" aria-selected="${vidMode === 'upload'}">Upload File</button>
                             <button type="button" class="admin-video-mode-tab ${vidMode === 'link' ? 'is-active' : ''}" data-bm-video-mode="${globalIdx}:link" role="tab" aria-selected="${vidMode === 'link'}">Paste Link</button>
                           </div>
-                          <div style="display:flex; gap:8px; align-items:center;">
+                          <div style="display:flex; gap:6px; align-items:center;">
                             <input type="text" class="admin-input" data-bm-field="${globalIdx}:url" value="${escapeHTML(item.url)}" placeholder="${
                               vidMode === 'link'
                                 ? 'https://youtube.com/..., drive.google.com/..., gs://..., or .mp4 URL'
-                                : 'assets/video/... (or upload below)'
+                                : 'assets/video/... (or click Upload)'
                             }" />
                             ${
                               vidMode === 'upload'
                                 ? `<label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; flex-shrink:0;">
                                      <span>Upload</span>
-                                     <input type="file" accept=".mp4,.webm,.mov,.m4v,video/*" data-bm-single-upload="${globalIdx}" hidden />
+                                     <input type="file" accept=".mp4,.webm,.mov,.m4v,video/*" data-bm-single-upload="${globalIdx}:video" hidden />
                                    </label>`
                                 : ''
                             }
+                            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-bm-clear-url="${globalIdx}" ${
+                              item.url ? '' : 'hidden'
+                            } title="Clear / detach video file or link" style="flex-shrink:0; color:#b91c1c;">Clear</button>
                           </div>
                           ${
                             vidMode === 'link'
@@ -10638,6 +10702,7 @@
 
                 if (item.category === 'image') {
                   const previewUrl = item.url ? assetUrl(item.url) : '';
+                  const imgMode = item._inputMode || (item.url && /^https?:\/\//i.test(String(item.url || '')) ? 'link' : 'upload');
                   return `
                     <div style="border:1px solid #e2e8f0; border-radius:12px; padding:14px; background:#fff; margin-bottom:12px;">
                       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
@@ -10645,16 +10710,37 @@
                         ${headerActions}
                       </div>
                       <div style="display:grid; grid-template-columns: 160px 1fr; gap:14px; align-items:start;">
-                        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; overflow:hidden; aspect-ratio:4/3; display:flex; align-items:center; justify-content:center; color:#94a3b8; font-size:0.78rem;">
+                        <div data-bm-image-preview="${globalIdx}" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; overflow:hidden; aspect-ratio:4/3; display:flex; align-items:center; justify-content:center; color:#94a3b8; font-size:0.78rem;">
                           ${
                             previewUrl
                               ? `<img src="${escapeHTML(previewUrl)}" data-media-src="${escapeHTML(item.url)}" alt="${escapeHTML(item.title || 'Preview')}" style="width:100%; height:100%; object-fit:cover;" />`
-                              : '<span>No image yet</span>'
+                              : '<span>No image attached</span>'
                           }
                         </div>
                         <div style="display:flex; flex-direction:column; gap:8px;">
                           <input type="text" class="admin-input" data-bm-field="${globalIdx}:title" value="${escapeHTML(item.title)}" placeholder="Image title (optional)" />
-                          <input type="text" class="admin-input" data-bm-field="${globalIdx}:url" value="${escapeHTML(item.url)}" placeholder="Image URL (assets/images/... or fb-media://...)" />
+                          <div class="admin-video-mode-tabs" role="tablist" aria-label="Bonus image source type">
+                            <button type="button" class="admin-video-mode-tab ${imgMode === 'upload' ? 'is-active' : ''}" data-bm-video-mode="${globalIdx}:upload" role="tab" aria-selected="${imgMode === 'upload'}">Upload File</button>
+                            <button type="button" class="admin-video-mode-tab ${imgMode === 'link' ? 'is-active' : ''}" data-bm-video-mode="${globalIdx}:link" role="tab" aria-selected="${imgMode === 'link'}">Paste Link</button>
+                          </div>
+                          <div style="display:flex; gap:6px; align-items:center;">
+                            <input type="text" class="admin-input" data-bm-field="${globalIdx}:url" value="${escapeHTML(item.url)}" placeholder="${
+                              imgMode === 'link'
+                                ? 'https://... image link or Google Cloud Storage URL'
+                                : 'assets/images/... or fb-media://... (or click Upload)'
+                            }" />
+                            ${
+                              imgMode === 'upload'
+                                ? `<label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; flex-shrink:0;">
+                                     <span>Upload</span>
+                                     <input type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.svg,image/*" data-bm-single-upload="${globalIdx}:image" hidden />
+                                   </label>`
+                                : ''
+                            }
+                            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-bm-clear-url="${globalIdx}" ${
+                              item.url ? '' : 'hidden'
+                            } title="Clear / detach image file or link" style="flex-shrink:0; color:#b91c1c;">Clear</button>
+                          </div>
                           <textarea class="admin-textarea" style="height:56px;" data-bm-field="${globalIdx}:description" placeholder="Optional caption or visual explanation">${escapeHTML(item.description)}</textarea>
                         </div>
                       </div>
@@ -10663,6 +10749,7 @@
                 }
 
                 if (item.category === 'file') {
+                  const fileMode = item._inputMode || (item.url && /^https?:\/\//i.test(String(item.url || '')) ? 'link' : 'upload');
                   return `
                     <div style="border:1px solid #e2e8f0; border-radius:12px; padding:14px; background:#fff; margin-bottom:12px;">
                       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
@@ -10674,7 +10761,28 @@
                         <input type="text" class="admin-input" data-bm-field="${globalIdx}:filename" value="${escapeHTML(item.filename)}" placeholder="Filename (e.g. worksheet.pdf)" />
                       </div>
                       <div style="display:flex; flex-direction:column; gap:8px;">
-                        <input type="text" class="admin-input" data-bm-field="${globalIdx}:url" value="${escapeHTML(item.url)}" placeholder="File URL (.pdf, .doc, .docx, .txt, .rtf, .odt, .zip)" />
+                        <div class="admin-video-mode-tabs" role="tablist" aria-label="Bonus file source type">
+                          <button type="button" class="admin-video-mode-tab ${fileMode === 'upload' ? 'is-active' : ''}" data-bm-video-mode="${globalIdx}:upload" role="tab" aria-selected="${fileMode === 'upload'}">Upload File</button>
+                          <button type="button" class="admin-video-mode-tab ${fileMode === 'link' ? 'is-active' : ''}" data-bm-video-mode="${globalIdx}:link" role="tab" aria-selected="${fileMode === 'link'}">Paste Link</button>
+                        </div>
+                        <div style="display:flex; gap:6px; align-items:center;">
+                          <input type="text" class="admin-input" data-bm-field="${globalIdx}:url" value="${escapeHTML(item.url)}" placeholder="${
+                            fileMode === 'link'
+                              ? 'https://... link to .pdf, .doc, .docx, .txt, .rtf, .odt, or .zip'
+                              : 'assets/documents/... (or click Upload)'
+                          }" />
+                          ${
+                            fileMode === 'upload'
+                              ? `<label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; flex-shrink:0;">
+                                   <span>Upload</span>
+                                   <input type="file" accept=".pdf,.doc,.docx,.txt,.rtf,.odt,.zip" data-bm-single-upload="${globalIdx}:file" hidden />
+                                 </label>`
+                              : ''
+                          }
+                          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-bm-clear-url="${globalIdx}" ${
+                            item.url ? '' : 'hidden'
+                          } title="Clear / detach downloadable file or link" style="flex-shrink:0; color:#b91c1c;">Clear</button>
+                        </div>
                         <input type="text" class="admin-input" data-bm-field="${globalIdx}:description" value="${escapeHTML(item.description)}" placeholder="Optional short description of this download" />
                       </div>
                     </div>
@@ -10685,7 +10793,10 @@
                   <div style="border:1px solid #e2e8f0; border-radius:12px; padding:14px; background:#fff; margin-bottom:12px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
                       <strong style="font-size:0.9rem;">Text Note #${catIdx + 1}</strong>
-                      ${headerActions}
+                      <div style="display:flex; gap:6px; align-items:center;">
+                        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-bm-clear-note="${globalIdx}" title="Clear note text" style="color:#b91c1c;">Clear Text</button>
+                        ${headerActions}
+                      </div>
                     </div>
                     <div style="display:flex; flex-direction:column; gap:8px;">
                       <input type="text" class="admin-input" data-bm-field="${globalIdx}:title" value="${escapeHTML(item.title)}" placeholder="Note heading (e.g. Grammar Tip: 是……的)" />
@@ -10696,8 +10807,10 @@
                 `;
               })
               .join('')
-          : `<div style="text-align:center; padding:32px 16px; border:1px dashed #cbd5e1; border-radius:12px; color:#64748b; background:#f8fafc;">
-              No items in this section yet. If all 4 sections are empty, the Bonus tab is automatically hidden on the lesson page.
+          : `<div style="text-align:center; padding:28px 16px; border:1px dashed #cbd5e1; border-radius:12px; color:#64748b; background:#f8fafc;">
+              <div>No ${escapeHTML(activeBonusTab === 'video' ? 'Bonus Videos' : activeBonusTab === 'image' ? 'Bonus Images' : activeBonusTab === 'file' ? 'Downloadable Files' : 'Text Notes')} in this section yet.</div>
+              <div style="font-size:0.78rem; margin-top:4px;">Use the buttons below or above to upload files, paste a link, or add notes. (If all 4 sections are empty, the Bonus tab is hidden on the lesson page.)</div>
+              ${emptySectionActionHtml}
             </div>`;
 
         container.innerHTML = `
@@ -10762,6 +10875,12 @@
             const idx = Number(idxStr);
             if (lessonBonus[idx]) {
               lessonBonus[idx][fieldKey] = inp.value;
+              if (fieldKey === 'url') {
+                const rowClearBtn = container.querySelector(`[data-bm-clear-url="${idx}"]`);
+                if (rowClearBtn) {
+                  rowClearBtn.hidden = !String(inp.value || '').trim();
+                }
+              }
               if (lessonBonus[idx].category === 'video' && fieldKey === 'url') {
                 const previewHost = container.querySelector(`[data-bm-video-preview="${idx}"]`);
                 const badgeHost = container.querySelector(`[data-bm-video-badge="${idx}"]`);
@@ -10782,6 +10901,17 @@
                     }
                   `;
                 }
+              } else if (lessonBonus[idx].category === 'image' && fieldKey === 'url') {
+                const imgHost = container.querySelector(`[data-bm-image-preview="${idx}"]`);
+                if (imgHost) {
+                  const nextUrl = String(inp.value || '').trim();
+                  imgHost.innerHTML = nextUrl
+                    ? `<img src="${escapeHTML(assetUrl(nextUrl))}" data-media-src="${escapeHTML(nextUrl)}" alt="${escapeHTML(lessonBonus[idx].title || 'Preview')}" style="width:100%; height:100%; object-fit:cover;" />`
+                    : '<span>No image attached</span>';
+                  if (nextUrl && window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+                    window.LinguaBackend.hydrateMediaElements(imgHost);
+                  }
+                }
               }
             }
           };
@@ -10797,16 +10927,49 @@
           };
         });
 
+        container.querySelectorAll('[data-bm-clear-url]').forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.getAttribute('data-bm-clear-url'));
+            if (!lessonBonus[idx]) return;
+            lessonBonus[idx].url = '';
+            lessonBonus[idx].filename = '';
+            lessonBonus[idx].mimeType = '';
+            renderBonusBody();
+            setUploadStatus('Detached media URL from this item. Paste/upload a new file or click "Save Bonus Content" to detach it (unattached files appear in Connection → Scan & Clean Unused Media).', false);
+          };
+        });
+
+        container.querySelectorAll('[data-bm-clear-note]').forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.getAttribute('data-bm-clear-note'));
+            if (!lessonBonus[idx]) return;
+            lessonBonus[idx].title = '';
+            lessonBonus[idx].description = '';
+            lessonBonus[idx].content = '';
+            renderBonusBody();
+          };
+        });
+
         container.querySelectorAll('[data-bm-single-upload]').forEach((inp) => {
           inp.onchange = async () => {
-            const idx = Number(inp.getAttribute('data-bm-single-upload'));
+            const [idxStr, catHint] = String(inp.getAttribute('data-bm-single-upload') || '').split(':');
+            const idx = Number(idxStr);
             const f = inp.files && inp.files[0];
             inp.value = '';
             if (!f || !lessonBonus[idx] || uploadInProgress) return;
+            const itemCat = catHint || lessonBonus[idx].category || 'video';
+            if (itemCat === 'file' && !isValidAdminBonusFileExt(f.name)) {
+              toast(
+                `Blocked unsupported file "${f.name}". Only PDF, Docs (.doc, .docx, .txt, .rtf, .odt), and ZIP files can be uploaded for download.`,
+                'error'
+              );
+              return;
+            }
+            const kindHint = itemCat === 'video' ? 'video' : itemCat === 'image' ? 'image' : 'document';
             uploadInProgress = true;
             setUploadStatus(`Uploading ${f.name}…`, false);
             try {
-              const uploaded = await uploadAdminMediaFile(f, 'video', ({ percent, label }) => {
+              const uploaded = await uploadAdminMediaFile(f, kindHint, ({ percent, label }) => {
                 const pct = Number.isFinite(percent) ? ` (${Math.round(percent)}%)` : '';
                 setUploadStatus(`Uploading ${label || f.name}${pct}`, false);
               });
@@ -10825,6 +10988,25 @@
               uploadInProgress = false;
               renderBonusBody();
             }
+          };
+        });
+
+        container.querySelectorAll('[data-bm-empty-upload]').forEach((btn) => {
+          btn.onclick = () => {
+            const cat = btn.getAttribute('data-bm-empty-upload');
+            if (cat === 'video') document.getElementById('bmUploadVideosBtn')?.click();
+            else if (cat === 'image') document.getElementById('bmUploadImagesBtn')?.click();
+            else if (cat === 'file') document.getElementById('bmUploadFilesBtn')?.click();
+          };
+        });
+
+        container.querySelectorAll('[data-bm-empty-add]').forEach((btn) => {
+          btn.onclick = () => {
+            const cat = btn.getAttribute('data-bm-empty-add');
+            if (cat === 'video') document.getElementById('bmAddVideoUrlBtn')?.click();
+            else if (cat === 'image') document.getElementById('bmAddImageUrlBtn')?.click();
+            else if (cat === 'file') document.getElementById('bmAddFileUrlBtn')?.click();
+            else if (cat === 'note') document.getElementById('bmAddNoteBtn')?.click();
           };
         });
 
@@ -13168,7 +13350,347 @@
     const scanUnusedBtn = document.getElementById('btnConnScanUnusedMedia');
     const cleanupPreviewWrap = document.getElementById('connMediaCleanupPreviewWrap');
     if (scanUnusedBtn && cleanupPreviewWrap) {
-      const renderCleanupPreviewPanel = (data) => {
+      const formatCleanupSizeLabel = (bytes) => {
+        const b = Math.max(0, Number(bytes) || 0);
+        if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+        if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+        return `${b} B`;
+      };
+
+      const detectCleanupCategory = (p, mime) => {
+        const lower = String(p || '').toLowerCase();
+        const m = String(mime || '').toLowerCase();
+        if (lower.includes('assets/video/') || m.startsWith('video/') || /\.(mp4|webm|mov)$/.test(lower)) return 'video';
+        if (lower.includes('assets/documents/') || m.includes('pdf') || /\.pdf$/.test(lower)) return 'pdf';
+        if (lower.includes('assets/audio/') || m.startsWith('audio/') || /\.(mp3|wav|ogg|m4a)$/.test(lower)) return 'audio';
+        return 'image';
+      };
+
+      const stripUploadHash = (filename) =>
+        String(filename || '').replace(/-[a-z0-9]{7,10}-[a-z0-9]{4}(?=\.[a-z0-9]+$|$)/i, '');
+
+      const collectAuthoritativeClientActiveSet = (extraPreserveIds) => {
+        const activeSet = new Set(Array.isArray(extraPreserveIds) ? extraPreserveIds : collectActiveInMemoryMediaIds());
+        const activePathSet = new Set([
+          'assets/images/favicon.jpg',
+          'assets/images/logo.jpeg',
+          'assets/images/logo-01.png',
+          'assets/images/default-avatar.svg'
+        ]);
+        const scanPaths = (val) => {
+          if (!val) return;
+          if (typeof val === 'string') {
+            const pRe = /(?:^|\/)(assets\/(?:video|images|audio|documents)\/[^\s"'<>?#)]+)/gi;
+            let pm;
+            while ((pm = pRe.exec(val)) !== null) {
+              if (pm[1]) {
+                let clean = pm[1].replace(/^\/+/, '');
+                try { clean = decodeURIComponent(clean); } catch (_) {}
+                activePathSet.add(clean);
+                const base = clean.split('/').pop() || '';
+                if (base) {
+                  activeSet.add(base);
+                  activeSet.add(base.replace(/\.[a-z0-9]+$/i, ''));
+                }
+              }
+            }
+            const mRe = /\/api\/media\/([a-z0-9][a-z0-9._-]{2,140})/gi;
+            let mm;
+            while ((mm = mRe.exec(val)) !== null) {
+              if (mm[1]) {
+                const raw = mm[1];
+                activeSet.add(raw);
+                activeSet.add(raw.replace(/\.[a-z0-9]+$/i, ''));
+              }
+            }
+            return;
+          }
+          if (Array.isArray(val)) {
+            val.forEach(scanPaths);
+            return;
+          }
+          if (typeof val === 'object') {
+            Object.keys(val).forEach((k) => scanPaths(val[k]));
+          }
+        };
+        scanPaths(state.lessonsData);
+        scanPaths(state.storiesData);
+        scanPaths(state.reelsData);
+        scanPaths(state.siteConfig);
+
+        const isItemActive = (mediaId, filePath) => {
+          const idStr = String(mediaId || '').trim();
+          let normPath = String(filePath || '').replace(/^\/+/, '').trim();
+          try { normPath = decodeURIComponent(normPath); } catch (_) {}
+          const base = normPath ? normPath.split('/').pop() : '';
+          const noExt = base ? base.replace(/\.[a-z0-9]+$/i, '') : '';
+          if (normPath && activePathSet.has(normPath)) return true;
+          if (idStr && activeSet.has(idStr)) return true;
+          if (base && activeSet.has(base)) return true;
+          if (noExt && activeSet.has(noExt)) return true;
+          return false;
+        };
+
+        return {
+          activeSet,
+          activePathSet,
+          authoritativeActivePaths: Array.from(activePathSet),
+          isItemActive
+        };
+      };
+
+      const reconcileCleanupAuditWithClientState = (serverData, extraPreserveIds) => {
+        if (!serverData || typeof serverData !== 'object' || !state.loadedOnce) return serverData;
+        const { isItemActive } = collectAuthoritativeClientActiveSet(extraPreserveIds);
+        const rawUnused = Array.isArray(serverData.unusedItems) ? serverData.unusedItems.slice() : [];
+        const rawActive = Array.isArray(serverData.activeItems) ? serverData.activeItems : [];
+        const seenUnusedKeys = new Set(
+          rawUnused.map((u) => String(u.path || u.mediaId || u.name || '').toLowerCase()).filter(Boolean)
+        );
+        const keptActive = [];
+        for (const item of rawActive) {
+          const itemPath = String(item.path || '').replace(/^\/+/, '').trim();
+          const itemMediaId = String(item.mediaId || '').trim();
+          if (isItemActive(itemMediaId, itemPath)) {
+            keptActive.push(item);
+          } else {
+            const key = (itemPath || itemMediaId).toLowerCase();
+            if (key && !seenUnusedKeys.has(key)) {
+              seenUnusedKeys.add(key);
+              const sizeBytes = Math.max(0, Number(item.sizeBytes || 0));
+              const name = itemPath ? itemPath.split('/').pop() || itemPath : itemMediaId;
+              const category = item.category || detectCleanupCategory(itemPath || name, '');
+              rawUnused.push({
+                key,
+                mediaId: itemMediaId || name.replace(/\.[a-z0-9]+$/i, ''),
+                name,
+                path: itemPath || itemMediaId,
+                category,
+                sizeBytes,
+                sizeLabel: item.sizeLabel || formatCleanupSizeLabel(sizeBytes),
+                location: item.location || 'both',
+                isDuplicate: stripUploadHash(name) !== name,
+                reason: 'Unattached media (cleared from content)'
+              });
+            }
+          }
+        }
+
+        rawUnused.sort((a, b) => Number(b.sizeBytes || 0) - Number(a.sizeBytes || 0));
+        const byCategory = {};
+        let totalUnusedBytes = 0;
+        let cloudflareUnusedCount = 0;
+        let githubUnusedCount = 0;
+        for (const item of rawUnused) {
+          const sb = Math.max(0, Number(item.sizeBytes || 0));
+          totalUnusedBytes += sb;
+          const loc = item.location || 'both';
+          if (loc === 'cloudflare' || loc === 'both') cloudflareUnusedCount++;
+          if (loc === 'github' || loc === 'both') githubUnusedCount++;
+          const cat = item.category || detectCleanupCategory(item.path || item.name, '');
+          if (!byCategory[cat]) {
+            byCategory[cat] = { count: 0, sizeBytes: 0, sizeLabel: '0 B' };
+          }
+          byCategory[cat].count += 1;
+          byCategory[cat].sizeBytes += sb;
+          byCategory[cat].sizeLabel = formatCleanupSizeLabel(byCategory[cat].sizeBytes);
+        }
+
+        return Object.assign({}, serverData, {
+          unusedItems: rawUnused,
+          activeItems: keptActive,
+          summary: {
+            totalUnusedCount: rawUnused.length,
+            totalUnusedBytes,
+            totalUnusedMb: Number((totalUnusedBytes / (1024 * 1024)).toFixed(2)),
+            cloudflareUnusedCount,
+            githubUnusedCount,
+            activeCount: keptActive.length,
+            byCategory
+          }
+        });
+      };
+
+      const promotePendingLocalDraftsBeforeScan = async () => {
+        try {
+          const store = getContentStore();
+          if (!store || typeof store.getPendingDraftSummary !== 'function' || typeof store.syncDomainToServer !== 'function') {
+            return;
+          }
+          const pending = store.getPendingDraftSummary();
+          if (!Array.isArray(pending) || pending.length === 0) return;
+          for (const d of pending) {
+            if (d && d.domain && d.sheets && typeof d.sheets === 'object') {
+              const totalRows = Object.keys(d.sheets).reduce(
+                (sum, k) => sum + (Array.isArray(d.sheets[k]) ? d.sheets[k].length : 0),
+                0
+              );
+              if (totalRows > 0) {
+                await store.syncDomainToServer(d.domain, d.sheets, { updatedAt: d.updatedAt }).catch(() => {});
+              }
+            }
+          }
+        } catch (_) {}
+      };
+
+      const buildFallbackMediaCleanupPreview = async (authHeaders, preserveIds) => {
+        const { isItemActive } = collectAuthoritativeClientActiveSet(preserveIds);
+
+        // 1. Fetch Cloudflare D1/R2 media list via /api/media
+        let cfList = [];
+        try {
+          const cfRes = await connFetchJson(
+            '/api/media?limit=500',
+            { method: 'GET', headers: authHeaders },
+            { retries: 0, timeoutMs: 25000 }
+          );
+          if (cfRes.res.ok && cfRes.data && Array.isArray(cfRes.data.items)) {
+            cfList = cfRes.data.items;
+          } else if (cfRes.res.ok && Array.isArray(cfRes.data)) {
+            cfList = cfRes.data;
+          }
+        } catch (_) {}
+
+        // 2. Fetch GitHub repo tree for suyi-kyaw/edu-learning-hub
+        let ghBlobs = [];
+        try {
+          const ghRes = await fetch('https://api.github.com/repos/suyi-kyaw/edu-learning-hub/git/trees/main?recursive=1', {
+            headers: { Accept: 'application/vnd.github+json' }
+          });
+          if (ghRes.ok) {
+            const ghData = await ghRes.json();
+            if (ghData && Array.isArray(ghData.tree)) {
+              ghBlobs = ghData.tree.filter(
+                (node) =>
+                  node &&
+                  node.type === 'blob' &&
+                  /^assets\/(video|images|audio|documents)\//i.test(String(node.path || '')) &&
+                  !/\.gitkeep$/i.test(String(node.path || ''))
+              );
+            }
+          }
+        } catch (_) {}
+
+        const unusedMap = new Map();
+        const activeMap = new Map();
+
+        for (const row of cfList) {
+          const id = String(row.id || row.mediaId || '').trim();
+          if (!id) continue;
+          const name = String(row.filename || row.originalName || id).trim();
+          const cat = detectCleanupCategory(name, row.mimeType || row.mime_type);
+          const dir = cat === 'video' ? 'video' : cat === 'pdf' ? 'documents' : cat === 'audio' ? 'audio' : 'images';
+          const extMatch = name.match(/\.[a-z0-9]+$/i);
+          const ext = extMatch ? extMatch[0].toLowerCase() : '';
+          const relPath = String(row.githubPath || `assets/${dir}/${ext && !id.endsWith(ext) ? id + ext : id}`).replace(/^\/+/, '');
+          const sizeBytes = Math.max(0, Number(row.sizeBytes ?? row.size_bytes ?? row.size ?? 0));
+          const active = isItemActive(id, relPath);
+          if (active) {
+            activeMap.set(relPath, {
+              mediaId: id,
+              path: relPath,
+              category: cat,
+              sizeBytes,
+              sizeLabel: formatCleanupSizeLabel(sizeBytes),
+              location: 'cloudflare'
+            });
+          } else {
+            unusedMap.set(relPath, {
+              mediaId: id,
+              name,
+              path: relPath,
+              category: cat,
+              sizeBytes,
+              sizeLabel: formatCleanupSizeLabel(sizeBytes),
+              location: 'cloudflare',
+              isDuplicate: stripUploadHash(name) !== name,
+              reason: 'Unattached in Cloudflare D1/R2'
+            });
+          }
+        }
+
+        for (const blob of ghBlobs) {
+          const relPath = String(blob.path || '').replace(/^\/+/, '');
+          const base = relPath.split('/').pop() || relPath;
+          const noExt = base.replace(/\.[a-z0-9]+$/i, '');
+          const sizeBytes = Math.max(0, Number(blob.size || 0));
+          const cat = detectCleanupCategory(relPath, '');
+          const active = isItemActive(noExt, relPath);
+          if (active) {
+            const existing = activeMap.get(relPath);
+            if (existing) {
+              existing.location = 'both';
+              existing.sizeBytes = Math.max(existing.sizeBytes, sizeBytes);
+              existing.sizeLabel = formatCleanupSizeLabel(existing.sizeBytes);
+            } else {
+              activeMap.set(relPath, {
+                mediaId: noExt,
+                path: relPath,
+                category: cat,
+                sizeBytes,
+                sizeLabel: formatCleanupSizeLabel(sizeBytes),
+                location: 'github'
+              });
+            }
+          } else {
+            const existing = unusedMap.get(relPath);
+            if (existing) {
+              existing.location = 'both';
+              existing.sizeBytes = Math.max(existing.sizeBytes, sizeBytes);
+              existing.sizeLabel = formatCleanupSizeLabel(existing.sizeBytes);
+              existing.reason = 'Unattached file on Cloudflare + GitHub';
+            } else {
+              unusedMap.set(relPath, {
+                mediaId: noExt,
+                name: base,
+                path: relPath,
+                category: cat,
+                sizeBytes,
+                sizeLabel: formatCleanupSizeLabel(sizeBytes),
+                location: 'github',
+                isDuplicate: stripUploadHash(base) !== base,
+                reason: 'Unattached file on GitHub'
+              });
+            }
+          }
+        }
+
+        const unusedItems = Array.from(unusedMap.values()).sort((a, b) => b.sizeBytes - a.sizeBytes);
+        const activeItems = Array.from(activeMap.values()).sort((a, b) => a.path.localeCompare(b.path));
+        const byCategory = {};
+        let totalUnusedBytes = 0;
+        let cloudflareUnusedCount = 0;
+        let githubUnusedCount = 0;
+        for (const item of unusedItems) {
+          totalUnusedBytes += item.sizeBytes;
+          if (item.location === 'cloudflare' || item.location === 'both') cloudflareUnusedCount++;
+          if (item.location === 'github' || item.location === 'both') githubUnusedCount++;
+          if (!byCategory[item.category]) {
+            byCategory[item.category] = { count: 0, sizeBytes: 0, sizeLabel: '0 B' };
+          }
+          byCategory[item.category].count += 1;
+          byCategory[item.category].sizeBytes += item.sizeBytes;
+          byCategory[item.category].sizeLabel = formatCleanupSizeLabel(byCategory[item.category].sizeBytes);
+        }
+
+        return {
+          ok: true,
+          repo: 'suyi-kyaw/edu-learning-hub',
+          unusedItems,
+          activeItems,
+          summary: {
+            totalUnusedCount: unusedItems.length,
+            totalUnusedMb: Number((totalUnusedBytes / (1024 * 1024)).toFixed(2)),
+            cloudflareUnusedCount,
+            githubUnusedCount,
+            activeCount: activeItems.length,
+            byCategory
+          }
+        };
+      };
+
+      const renderCleanupPreviewPanel = (rawData) => {
+        const data = reconcileCleanupAuditWithClientState(rawData);
         const unusedItems = Array.isArray(data && data.unusedItems) ? data.unusedItems : [];
         const activeItems = Array.isArray(data && data.activeItems) ? data.activeItems : [];
         const summary = (data && data.summary) || {
@@ -13282,246 +13804,23 @@
           };
         }
 
-        const buildFallbackMediaCleanupPreview = async (authHeaders, preserveIds) => {
-          const formatSizeLabel = (bytes) => {
-            const b = Math.max(0, Number(bytes) || 0);
-            if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
-            if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
-            return `${b} B`;
-          };
-          const detectCat = (p, mime) => {
-            const lower = String(p || '').toLowerCase();
-            const m = String(mime || '').toLowerCase();
-            if (lower.includes('assets/video/') || m.startsWith('video/') || /\.(mp4|webm|mov)$/.test(lower)) return 'video';
-            if (lower.includes('assets/documents/') || m.includes('pdf') || /\.pdf$/.test(lower)) return 'pdf';
-            if (lower.includes('assets/audio/') || m.startsWith('audio/') || /\.(mp3|wav|ogg|m4a)$/.test(lower)) return 'audio';
-            return 'image';
-          };
-          const stripUploadHash = (filename) =>
-            String(filename || '').replace(/-[a-z0-9]{7,10}-[a-z0-9]{4}(?=\.[a-z0-9]+$|$)/i, '');
-
-          // Build active paths + active media IDs from in-memory workbooks & preserveIds
-          const activeSet = new Set(Array.isArray(preserveIds) ? preserveIds : []);
-          const activePathSet = new Set([
-            'assets/images/default-avatar.svg',
-            'assets/images/logo-01.png',
-            'assets/images/founder-01-mx46ef2z-caae.jpg',
-            'assets/images/ payment-qr.jpg',
-            'assets/images/payment-qr.jpg',
-            'assets/images/stories/hsk1-s01-cover.svg',
-            'assets/images/stories/hsk2-s01-cover.svg',
-            'assets/images/stories/hsk3-s01-cover.svg',
-            'assets/images/stories/hsk4-s01-cover.svg'
-          ]);
-          const scanPaths = (val) => {
-            if (!val) return;
-            if (typeof val === 'string') {
-              const pRe = /(?:^|\/)(assets\/(?:video|images|audio|documents)\/[^\s"'<>?#)]+)/gi;
-              let pm;
-              while ((pm = pRe.exec(val)) !== null) {
-                if (pm[1]) {
-                  let clean = pm[1].replace(/^\/+/, '');
-                  try { clean = decodeURIComponent(clean); } catch (_) {}
-                  activePathSet.add(clean);
-                  const base = clean.split('/').pop() || '';
-                  activeSet.add(base);
-                  activeSet.add(base.replace(/\.[a-z0-9]+$/i, ''));
-                }
-              }
-              return;
-            }
-            if (Array.isArray(val)) {
-              val.forEach(scanPaths);
-              return;
-            }
-            if (typeof val === 'object') {
-              Object.keys(val).forEach((k) => scanPaths(val[k]));
-            }
-          };
-          scanPaths(state.lessonsData);
-          scanPaths(state.storiesData);
-          scanPaths(state.reelsData);
-          scanPaths(state.siteConfig);
-
-          const isItemActive = (mediaId, filePath) => {
-            const idStr = String(mediaId || '').trim();
-            const normPath = String(filePath || '').replace(/^\/+/, '').trim();
-            const base = normPath ? normPath.split('/').pop() : '';
-            const noExt = base ? base.replace(/\.[a-z0-9]+$/i, '') : '';
-            if (idStr && activeSet.has(idStr)) return true;
-            if (normPath && activePathSet.has(normPath)) return true;
-            if (base && activeSet.has(base)) return true;
-            if (noExt && activeSet.has(noExt)) return true;
-            return false;
-          };
-
-          // 1. Fetch Cloudflare D1/R2 media list via /api/media
-          let cfList = [];
-          try {
-            const cfRes = await connFetchJson(
-              '/api/media?limit=500',
-              { method: 'GET', headers: authHeaders },
-              { retries: 0, timeoutMs: 25000 }
-            );
-            if (cfRes.res.ok && cfRes.data && Array.isArray(cfRes.data.items)) {
-              cfList = cfRes.data.items;
-            } else if (cfRes.res.ok && Array.isArray(cfRes.data)) {
-              cfList = cfRes.data;
-            }
-          } catch (_) {}
-
-          // 2. Fetch GitHub repo tree for suyi-kyaw/edu-learning-hub
-          let ghBlobs = [];
-          try {
-            const ghRes = await fetch('https://api.github.com/repos/suyi-kyaw/edu-learning-hub/git/trees/main?recursive=1', {
-              headers: { Accept: 'application/vnd.github+json' }
-            });
-            if (ghRes.ok) {
-              const ghData = await ghRes.json();
-              if (ghData && Array.isArray(ghData.tree)) {
-                ghBlobs = ghData.tree.filter(
-                  (node) =>
-                    node &&
-                    node.type === 'blob' &&
-                    /^assets\/(video|images|audio|documents)\//i.test(String(node.path || '')) &&
-                    !/\.gitkeep$/i.test(String(node.path || ''))
-                );
-              }
-            }
-          } catch (_) {}
-
-          const unusedMap = new Map();
-          const activeMap = new Map();
-
-          for (const row of cfList) {
-            const id = String(row.id || row.mediaId || '').trim();
-            if (!id) continue;
-            const name = String(row.filename || row.originalName || id).trim();
-            const cat = detectCat(name, row.mimeType || row.mime_type);
-            const dir = cat === 'video' ? 'video' : cat === 'pdf' ? 'documents' : cat === 'audio' ? 'audio' : 'images';
-            const extMatch = name.match(/\.[a-z0-9]+$/i);
-            const ext = extMatch ? extMatch[0].toLowerCase() : '';
-            const relPath = String(row.githubPath || `assets/${dir}/${ext && !id.endsWith(ext) ? id + ext : id}`).replace(/^\/+/, '');
-            const sizeBytes = Math.max(0, Number(row.sizeBytes ?? row.size_bytes ?? row.size ?? 0));
-            const active = isItemActive(id, relPath);
-            if (active) {
-              activeMap.set(relPath, {
-                mediaId: id,
-                path: relPath,
-                category: cat,
-                sizeBytes,
-                sizeLabel: formatSizeLabel(sizeBytes),
-                location: 'cloudflare'
-              });
-            } else {
-              unusedMap.set(relPath, {
-                mediaId: id,
-                name,
-                path: relPath,
-                category: cat,
-                sizeBytes,
-                sizeLabel: formatSizeLabel(sizeBytes),
-                location: 'cloudflare',
-                isDuplicate: stripUploadHash(name) !== name,
-                reason: 'Unused in Cloudflare D1/R2'
-              });
-            }
-          }
-
-          for (const blob of ghBlobs) {
-            const relPath = String(blob.path || '').replace(/^\/+/, '');
-            const base = relPath.split('/').pop() || relPath;
-            const noExt = base.replace(/\.[a-z0-9]+$/i, '');
-            const sizeBytes = Math.max(0, Number(blob.size || 0));
-            const cat = detectCat(relPath, '');
-            const active = isItemActive(noExt, relPath);
-            if (active) {
-              const existing = activeMap.get(relPath);
-              if (existing) {
-                existing.location = 'both';
-                existing.sizeBytes = Math.max(existing.sizeBytes, sizeBytes);
-                existing.sizeLabel = formatSizeLabel(existing.sizeBytes);
-              } else {
-                activeMap.set(relPath, {
-                  mediaId: noExt,
-                  path: relPath,
-                  category: cat,
-                  sizeBytes,
-                  sizeLabel: formatSizeLabel(sizeBytes),
-                  location: 'github'
-                });
-              }
-            } else {
-              const existing = unusedMap.get(relPath);
-              if (existing) {
-                existing.location = 'both';
-                existing.sizeBytes = Math.max(existing.sizeBytes, sizeBytes);
-                existing.sizeLabel = formatSizeLabel(existing.sizeBytes);
-                existing.reason = 'Unused duplicate on Cloudflare + GitHub';
-              } else {
-                unusedMap.set(relPath, {
-                  mediaId: noExt,
-                  name: base,
-                  path: relPath,
-                  category: cat,
-                  sizeBytes,
-                  sizeLabel: formatSizeLabel(sizeBytes),
-                  location: 'github',
-                  isDuplicate: stripUploadHash(base) !== base,
-                  reason: 'Unused file on GitHub'
-                });
-              }
-            }
-          }
-
-          const unusedItems = Array.from(unusedMap.values()).sort((a, b) => b.sizeBytes - a.sizeBytes);
-          const activeItems = Array.from(activeMap.values()).sort((a, b) => a.path.localeCompare(b.path));
-          const byCategory = {};
-          let totalUnusedBytes = 0;
-          let cloudflareUnusedCount = 0;
-          let githubUnusedCount = 0;
-          for (const item of unusedItems) {
-            totalUnusedBytes += item.sizeBytes;
-            if (item.location === 'cloudflare' || item.location === 'both') cloudflareUnusedCount++;
-            if (item.location === 'github' || item.location === 'both') githubUnusedCount++;
-            if (!byCategory[item.category]) {
-              byCategory[item.category] = { count: 0, sizeBytes: 0, sizeLabel: '0 B' };
-            }
-            byCategory[item.category].count += 1;
-            byCategory[item.category].sizeBytes += item.sizeBytes;
-            byCategory[item.category].sizeLabel = formatSizeLabel(byCategory[item.category].sizeBytes);
-          }
-
-          return {
-            ok: true,
-            repo: 'suyi-kyaw/edu-learning-hub',
-            unusedItems,
-            activeItems,
-            summary: {
-              totalUnusedCount: unusedItems.length,
-              totalUnusedMb: Number((totalUnusedBytes / (1024 * 1024)).toFixed(2)),
-              cloudflareUnusedCount,
-              githubUnusedCount,
-              activeCount: activeItems.length,
-              byCategory
-            }
-          };
-        };
-
         const execBtn = document.getElementById('btnConnExecuteMediaCleanup');
         if (execBtn) {
           execBtn.onclick = async () => {
             execBtn.disabled = true;
             execBtn.textContent = `Cleaning ${summary.totalUnusedCount} Unused Files across Cloudflare & GitHub…`;
             try {
+              await promotePendingLocalDraftsBeforeScan();
               const authHeaders = await buildAdminAuthHeaders();
               const preserveMediaIds = collectActiveInMemoryMediaIds();
+              const { authoritativeActivePaths } = collectAuthoritativeClientActiveSet(preserveMediaIds);
+              const unusedPaths = unusedItems.map((u) => u.path || u.mediaId).filter(Boolean);
               let { res, data: execData, error } = await connFetchJson(
                 '/api/admin/media-cleanup-execute',
                 {
                   method: 'POST',
                   headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-                  body: JSON.stringify({ preserveMediaIds })
+                  body: JSON.stringify({ preserveMediaIds, authoritativeActivePaths, unusedPaths })
                 },
                 { retries: 1, timeoutMs: 180000 }
               );
@@ -13560,7 +13859,7 @@
                 {
                   method: 'POST',
                   headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-                  body: JSON.stringify({ preserveMediaIds })
+                  body: JSON.stringify({ preserveMediaIds, authoritativeActivePaths })
                 },
                 { retries: 0, timeoutMs: 60000 }
               );
@@ -13589,14 +13888,16 @@
         cleanupPreviewWrap.hidden = false;
         cleanupPreviewWrap.innerHTML = '<div style="padding:12px; border:1px solid #e2e8f0; border-radius:8px; background:#f8fafc; font-size:0.82rem; color:#475569;">Scanning Cloudflare D1/R2 and GitHub repository (<code>suyi-kyaw/edu-learning-hub</code>) for unused and duplicate media files…</div>';
         try {
+          await promotePendingLocalDraftsBeforeScan();
           const authHeaders = await buildAdminAuthHeaders();
           const preserveMediaIds = collectActiveInMemoryMediaIds();
+          const { authoritativeActivePaths } = collectAuthoritativeClientActiveSet(preserveMediaIds);
           let { res, data, error } = await connFetchJson(
             '/api/admin/media-cleanup-preview',
             {
               method: 'POST',
               headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-              body: JSON.stringify({ preserveMediaIds })
+              body: JSON.stringify({ preserveMediaIds, authoritativeActivePaths })
             },
             { retries: 1, timeoutMs: 60000 }
           );

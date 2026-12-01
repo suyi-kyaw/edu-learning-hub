@@ -1943,6 +1943,59 @@
     return false;
   }
 
+  function isCorruptedSeedFallbackLessonsSheets(sheets) {
+    if (!sheets || typeof sheets !== 'object') return false;
+    var lessons = Array.isArray(sheets.Lessons) ? sheets.Lessons : [];
+    var exercises = Array.isArray(sheets.Exercises) ? sheets.Exercises : [];
+    var bonus = Array.isArray(sheets.Bonus) ? sheets.Bonus : [];
+    if (lessons.length === 0 && exercises.length === 0) return true;
+    var firstLesson = lessons[0];
+    var firstVid = firstLesson
+      ? String(firstLesson.videoUrl || firstLesson.video_url || firstLesson.video || '').trim()
+      : '';
+    if (firstVid === 'assets/video/lesson-02.mp4') return true;
+    var listeningRows = exercises.filter(function (e) {
+      return e && String(e.type || '').toLowerCase().indexOf('listening') === 0;
+    });
+    var listeningWithAudio = listeningRows.filter(function (e) {
+      return Boolean(String(e.audioUrl || e.audio_url || e.audio || '').trim());
+    });
+    if (listeningRows.length > 0 && listeningWithAudio.length === 0 && bonus.length === 0) {
+      return true;
+    }
+    return false;
+  }
+
+  var corruptedRemoteLessonsDetected = false;
+  var remoteLessonsAutoHealStarted = false;
+
+  // Immediate startup purge of any cached 13:33-13:34 UTC seed-fallback snapshot in localStorage or window hydration globals
+  (function purgeCorruptedLessonsCacheOnBoot() {
+    try {
+      if (global.localStorage) {
+        ['linguapath_cms_lessons_v3', 'linguapath_pub_cache_lessons_v2'].forEach(function (k) {
+          var raw = global.localStorage.getItem(k);
+          if (!raw) return;
+          var parsed = JSON.parse(raw);
+          if (parsed && parsed.sheets && isCorruptedSeedFallbackLessonsSheets(parsed.sheets)) {
+            global.localStorage.removeItem(k);
+            if (typeof window !== 'undefined') {
+              delete window.__INITIAL_LESSONS_CACHE__;
+            }
+          }
+        });
+      }
+      if (
+        typeof window !== 'undefined' &&
+        Array.isArray(window.__INITIAL_LESSONS_CACHE__) &&
+        window.__INITIAL_LESSONS_CACHE__[0] &&
+        String(window.__INITIAL_LESSONS_CACHE__[0].videoUrl || window.__INITIAL_LESSONS_CACHE__[0].video || '').trim() === 'assets/video/lesson-02.mp4'
+      ) {
+        delete window.__INITIAL_LESSONS_CACHE__;
+      }
+    } catch (_) {}
+  })();
+
   function firstNonEmptyStr() {
     for (var i = 0; i < arguments.length; i++) {
       var v = arguments[i];
@@ -2129,7 +2182,10 @@
       if (!raw) return null;
       var parsed = JSON.parse(raw);
       if (!parsed || !parsed.sheets) return null;
-      if (sheetsHaveDeprecatedMedia(parsed.sheets)) {
+      if (
+        sheetsHaveDeprecatedMedia(parsed.sheets) ||
+        (domain === 'lessons' && isCorruptedSeedFallbackLessonsSheets(parsed.sheets))
+      ) {
         global.localStorage.removeItem(key);
         return null;
       }
@@ -2542,6 +2598,10 @@
       var fbDoc = await authApi.fetchContentWorkbookFromFirestore(domain, options || {});
       if (!fbDoc || !fbDoc.sheets || typeof fbDoc.sheets !== 'object') return null;
       var normalized = normalizeSheetsForDomain(domain, fbDoc.sheets);
+      if (domain === 'lessons' && isCorruptedSeedFallbackLessonsSheets(normalized)) {
+        corruptedRemoteLessonsDetected = true;
+        return null;
+      }
       if (countRowsInSheets(normalized) === 0 && !fbDoc.updatedAt) return null;
       return {
         sheets: normalized,
@@ -2670,7 +2730,9 @@
       var nextEx = targetEx.map(function (row) {
         if (!row || typeof row !== 'object') return row;
         var curImg = firstNonEmptyStr(row.imageUrl, row.image_url, row.questionImage, row.question_image);
-        if (curImg) return row;
+        var curAud = firstNonEmptyStr(row.audioUrl, row.audio_url, row.audio);
+        var curVid = firstNonEmptyStr(row.videoUrl, row.video_url, row.video);
+        if (curImg && curAud && curVid) return row;
         var fk = normalizeExerciseMatchKey(row, true);
         var lk = normalizeExerciseMatchKey(row, false);
         var ok =
@@ -2681,13 +2743,26 @@
           String(Number(row.order || row.order_num || 0) || 0);
         var match = (fk && byFullKey[fk]) || (lk && byLooseKey[lk]) || (ok && byOrderKey[ok]) || null;
         if (!match) return row;
-        var donorImg = firstNonEmptyStr(match.imageUrl, match.image_url, match.questionImage, match.question_image);
-        if (!donorImg) return row;
+        var donorImg = !curImg ? firstNonEmptyStr(match.imageUrl, match.image_url, match.questionImage, match.question_image) : '';
+        var donorAud = !curAud ? firstNonEmptyStr(match.audioUrl, match.audio_url, match.audio) : '';
+        var donorVid = !curVid ? firstNonEmptyStr(match.videoUrl, match.video_url, match.video) : '';
+        if (!donorImg && !donorAud && !donorVid) return row;
         rescuedExCount += 1;
-        return Object.assign({}, row, {
-          imageUrl: donorImg,
-          image_url: donorImg
-        });
+        var patched = Object.assign({}, row);
+        if (donorImg) {
+          patched.imageUrl = donorImg;
+          patched.image_url = donorImg;
+        }
+        if (donorAud) {
+          patched.audioUrl = donorAud;
+          patched.audio_url = donorAud;
+          patched.audio = donorAud;
+        }
+        if (donorVid) {
+          patched.videoUrl = donorVid;
+          patched.video_url = donorVid;
+        }
+        return patched;
       });
 
       if (rescuedExCount > 0) {
@@ -2715,7 +2790,26 @@
     var meta = WORKBOOK_META[domain];
     if (!meta) throw new Error('Unknown content domain: ' + domain);
     var opts = options || {};
-    var normalized = normalizeSheetsForDomain(domain, sheets);
+    var inputSheets = sheets;
+    if (!inputSheets || typeof inputSheets !== 'object') {
+      var fallbackDraft = readDraft(domain);
+      inputSheets = fallbackDraft && fallbackDraft.sheets ? fallbackDraft.sheets : null;
+    }
+    var normalized = normalizeSheetsForDomain(domain, inputSheets);
+    if (countRowsInSheets(normalized) === 0 && !opts.allowEmptyWorkbook) {
+      return {
+        syncedToServer: false,
+        firebaseSynced: false,
+        error: 'Skipped syncing empty workbook payload.'
+      };
+    }
+    if (domain === 'lessons' && isCorruptedSeedFallbackLessonsSheets(normalized)) {
+      return {
+        syncedToServer: false,
+        firebaseSynced: false,
+        error: 'Blocked syncing corrupted seed fallback lessons payload.'
+      };
+    }
     var requestStamp = String(opts.updatedAt || new Date().toISOString());
 
     // 1. PRIMARY LIVE WRITE: Write to Firebase Cloud FIRST (~300ms, works with or without VPN across all devices)
@@ -2977,7 +3071,11 @@
 
   function readPublishedCache(domain) {
     if (memoryPublishedCache[domain] && memoryPublishedCache[domain].sheets) {
-      return memoryPublishedCache[domain];
+      if (domain === 'lessons' && isCorruptedSeedFallbackLessonsSheets(memoryPublishedCache[domain].sheets)) {
+        delete memoryPublishedCache[domain];
+      } else {
+        return memoryPublishedCache[domain];
+      }
     }
     var key = PUB_CACHE_KEYS[domain];
     if (!key) return null;
@@ -2987,6 +3085,10 @@
       if (!raw) return null;
       var parsed = JSON.parse(raw);
       if (!parsed || !parsed.sheets || typeof parsed.sheets !== 'object') return null;
+      if (domain === 'lessons' && isCorruptedSeedFallbackLessonsSheets(parsed.sheets)) {
+        global.localStorage.removeItem(key);
+        return null;
+      }
       var normalized = {
         sheets: normalizeSheetsForDomain(domain, parsed.sheets),
         source: String(parsed.source || 'json'),
@@ -3095,9 +3197,14 @@
             if (res && res.ok) {
               var data = await res.json().catch(function () { return null; });
               if (data && data.sheets && typeof data.sheets === 'object') {
+                var normFresh = normalizeSheetsForDomain(domain, data.sheets);
+                if (domain === 'lessons' && isCorruptedSeedFallbackLessonsSheets(normFresh)) {
+                  if (entry.originType !== 'same-origin') corruptedRemoteLessonsDetected = true;
+                  return null;
+                }
                 var tsStr = String(data.updatedAt || '');
                 return {
-                  sheets: normalizeSheetsForDomain(domain, data.sheets),
+                  sheets: normFresh,
                   source: 'json',
                   sourceOrigin: String(data.sourceOrigin || ''),
                   updatedAt: tsStr,
@@ -3131,9 +3238,14 @@
         if (jsonRes && jsonRes.ok) {
           var jsonData = await jsonRes.json().catch(function () { return null; });
           if (jsonData && jsonData.sheets && typeof jsonData.sheets === 'object') {
+            var normJson = normalizeSheetsForDomain(domain, jsonData.sheets);
+            if (domain === 'lessons' && isCorruptedSeedFallbackLessonsSheets(normJson)) {
+              if (entry.originType !== 'same-origin') corruptedRemoteLessonsDetected = true;
+              continue;
+            }
             var jsonUpdatedAt = String(jsonData.updatedAt || '');
             return {
-              sheets: normalizeSheetsForDomain(domain, jsonData.sheets),
+              sheets: normJson,
               source: 'json',
               sourceOrigin: String(jsonData.sourceOrigin || ''),
               updatedAt: jsonUpdatedAt,
@@ -3165,8 +3277,12 @@
             if (buf && buf.byteLength > 0) {
               var parsedInfo = parseXlsxBufferWithMeta(domain, buf);
               if (parsedInfo.hasValidSheet) {
+                var normXlsx = normalizeSheetsForDomain(domain, parsedInfo.sheets);
+                if (domain === 'lessons' && isCorruptedSeedFallbackLessonsSheets(normXlsx)) {
+                  continue;
+                }
                 return {
-                  sheets: normalizeSheetsForDomain(domain, parsedInfo.sheets),
+                  sheets: normXlsx,
                   source: 'xlsx',
                   updatedAt: parsedInfo.updatedAt || '',
                   hasMetaTimestamp: Boolean(parsedInfo.updatedAt),
@@ -3195,8 +3311,13 @@
       var parsedD1 = attempt.parsed;
       var d1Data = parsedD1.data;
       if (d1Res.ok && d1Data && d1Data.success && d1Data.sheets && typeof d1Data.sheets === 'object') {
+        var normD1 = normalizeSheetsForDomain(domain, d1Data.sheets);
+        if (domain === 'lessons' && isCorruptedSeedFallbackLessonsSheets(normD1)) {
+          corruptedRemoteLessonsDetected = true;
+          return null;
+        }
         return {
-          sheets: normalizeSheetsForDomain(domain, d1Data.sheets),
+          sheets: normD1,
           source: 'cloudflare-d1',
           sourceOrigin: String(d1Data.sourceOrigin || (d1Data.updatedAt ? 'admin-d1' : 'd1-seed')),
           database: d1Data.database || 'edu-hub-db',
@@ -3421,6 +3542,10 @@
         function (payload) {
           if (!payload || !payload.sheets) return;
           var normalized = normalizeSheetsForDomain(domain, payload.sheets);
+          if (domain === 'lessons' && isCorruptedSeedFallbackLessonsSheets(normalized)) {
+            corruptedRemoteLessonsDetected = true;
+            return;
+          }
           var incomingStamp = String(payload.updatedAt || '');
           var incomingMs = parseTimestampMs(incomingStamp);
 
@@ -3523,6 +3648,18 @@
 
         writePublishedCache(domain, winner);
 
+        if (
+          domain === 'lessons' &&
+          corruptedRemoteLessonsDetected &&
+          !remoteLessonsAutoHealStarted &&
+          !isCorruptedSeedFallbackLessonsSheets(winner.sheets)
+        ) {
+          remoteLessonsAutoHealStarted = true;
+          var healStamp = new Date().toISOString();
+          void mirrorWorkbookToFirebaseCloud('lessons', winner.sheets, healStamp).catch(function () {});
+          void autoSyncToServerIfPossible('lessons', winner.sheets, true).catch(function () {});
+        }
+
         var nextFp = computeSheetsFingerprint(winner.sheets);
         var isStrictlyNewer = winnerMs > 0 && winnerMs > curMs;
         var changedWithoutTimestamp = (!curMs && nextFp && nextFp !== curFp);
@@ -3559,6 +3696,16 @@
       var winnerForce = pickNewestCandidate(domain, settledForce[0], settledForce[1], settledForce[2]);
       if (winnerForce) {
         writePublishedCache(domain, winnerForce);
+        if (
+          domain === 'lessons' &&
+          corruptedRemoteLessonsDetected &&
+          !isCorruptedSeedFallbackLessonsSheets(winnerForce.sheets)
+        ) {
+          remoteLessonsAutoHealStarted = true;
+          var healForceStamp = new Date().toISOString();
+          void mirrorWorkbookToFirebaseCloud('lessons', winnerForce.sheets, healForceStamp).catch(function () {});
+          void autoSyncToServerIfPossible('lessons', winnerForce.sheets, true).catch(function () {});
+        }
         return winnerForce;
       }
       var fallbackCached = readPublishedCache(domain);

@@ -4666,25 +4666,55 @@ app.post('/api/admin/github-test', requireAdminToken, jsonParser, async (_req, r
   }
 });
 
-function scanLocalMediaCleanupAudit() {
+function scanLocalMediaCleanupAudit(opts = {}) {
   const dataFiles = ['data/site-config.json', 'data/reels_stories.json', 'data/stories.json', 'data/lessons.json'];
-  const activeUrls = new Set(['assets/images/favicon.jpg', 'assets/images/logo.jpeg']);
-  const collectUrls = (obj) => {
-    if (!obj) return;
-    if (typeof obj === 'string') {
-      const matches = obj.match(/(?:assets\/[a-zA-Z0-9_.\-/]+|\/api\/media\/[a-zA-Z0-9_.\-]+)/g);
-      if (matches) matches.forEach((m) => activeUrls.add(m));
-    } else if (Array.isArray(obj)) obj.forEach(collectUrls);
-    else if (typeof obj === 'object') Object.values(obj).forEach(collectUrls);
+  const activeUrls = new Set([
+    'assets/images/favicon.jpg',
+    'assets/images/logo.jpeg',
+    'assets/images/logo-01.png',
+    'assets/images/default-avatar.svg'
+  ]);
+  const activeIds = new Set();
+
+  const addActiveRef = (rawVal) => {
+    const str = String(rawVal || '').trim().replace(/^\/+/, '');
+    if (!str) return;
+    activeUrls.add(str);
+    try { activeUrls.add(decodeURIComponent(str)); } catch (_) {}
+    const base = str.split('/').pop() || '';
+    if (base) {
+      activeIds.add(base);
+      activeIds.add(base.replace(/\.[a-z0-9]+$/i, ''));
+    }
   };
-  for (const f of dataFiles) {
-    const full = path.join(__dirname, f);
-    if (fs.existsSync(full)) {
-      try {
-        collectUrls(JSON.parse(fs.readFileSync(full, 'utf8')));
-      } catch (_) {}
+
+  if (Array.isArray(opts.authoritativeActivePaths) && opts.authoritativeActivePaths.length > 0) {
+    opts.authoritativeActivePaths.forEach(addActiveRef);
+    if (Array.isArray(opts.preserveMediaIds)) {
+      opts.preserveMediaIds.forEach(addActiveRef);
+    }
+  } else {
+    const collectUrls = (obj) => {
+      if (!obj) return;
+      if (typeof obj === 'string') {
+        const matches = obj.match(/(?:assets\/[^\s"'<>?#)]+|\/api\/media\/[a-zA-Z0-9_.\-]+)/g);
+        if (matches) matches.forEach(addActiveRef);
+      } else if (Array.isArray(obj)) obj.forEach(collectUrls);
+      else if (typeof obj === 'object') Object.values(obj).forEach(collectUrls);
+    };
+    for (const f of dataFiles) {
+      const full = path.join(__dirname, f);
+      if (fs.existsSync(full)) {
+        try {
+          collectUrls(JSON.parse(fs.readFileSync(full, 'utf8')));
+        } catch (_) {}
+      }
+    }
+    if (Array.isArray(opts.preserveMediaIds)) {
+      opts.preserveMediaIds.forEach(addActiveRef);
     }
   }
+
   const walkDir = (dir) => {
     let out = [];
     const fullDir = path.join(__dirname, dir);
@@ -4700,6 +4730,7 @@ function scanLocalMediaCleanupAudit() {
   const catOf = (p) => (p.endsWith('.pdf') ? 'pdf' : /\.(mp4|webm|mov)$/i.test(p) ? 'video' : /\.(mp3|wav|ogg|m4a)$/i.test(p) ? 'audio' : 'image');
   const unusedItems = [];
   const activeItems = [];
+  const seenPaths = new Set();
   const byCategory = {
     video: { count: 0, bytes: 0, sizeLabel: '0 B' },
     pdf: { count: 0, bytes: 0, sizeLabel: '0 B' },
@@ -4707,16 +4738,31 @@ function scanLocalMediaCleanupAudit() {
     audio: { count: 0, bytes: 0, sizeLabel: '0 B' }
   };
   let totalUnusedBytes = 0;
+
+  const isRelActive = (rel, mediaId = '') => {
+    const norm = String(rel || '').replace(/^\/+/, '');
+    const base = norm.split('/').pop() || '';
+    const noExt = base.replace(/\.[a-z0-9]+$/i, '');
+    if (activeUrls.has(norm)) return true;
+    if (mediaId && activeIds.has(mediaId)) return true;
+    if (base && activeIds.has(base)) return true;
+    if (noExt && activeIds.has(noExt)) return true;
+    return false;
+  };
+
   for (const rel of walkDir('assets')) {
+    seenPaths.add(rel);
     const st = fs.statSync(path.join(__dirname, rel));
     const category = catOf(rel);
-    if (activeUrls.has(rel)) {
-      activeItems.push({ path: rel, category, sizeBytes: st.size, sizeLabel: fmtBytes(st.size) });
+    const base = rel.split('/').pop() || rel;
+    const noExt = base.replace(/\.[a-z0-9]+$/i, '');
+    if (isRelActive(rel, noExt)) {
+      activeItems.push({ mediaId: noExt, path: rel, category, sizeBytes: st.size, sizeLabel: fmtBytes(st.size) });
     } else {
       unusedItems.push({
         key: rel.toLowerCase(),
-        mediaId: '',
-        name: rel.split('/').pop() || rel,
+        mediaId: noExt,
+        name: base,
         path: rel,
         category,
         sizeBytes: st.size,
@@ -4724,13 +4770,52 @@ function scanLocalMediaCleanupAudit() {
         location: 'both',
         isDuplicate: false,
         duplicateOf: '',
-        reason: 'Unused media file'
+        reason: 'Unattached media file'
       });
       totalUnusedBytes += st.size;
       byCategory[category].count++;
       byCategory[category].bytes += st.size;
     }
   }
+
+  // Also check data/media-index.json entries that may not be on local disk or are tracked by mediaId
+  const mediaIdxFile = path.join(__dirname, 'data', 'media-index.json');
+  if (fs.existsSync(mediaIdxFile)) {
+    try {
+      const idxJson = JSON.parse(fs.readFileSync(mediaIdxFile, 'utf8'));
+      const items = Array.isArray(idxJson && idxJson.items) ? idxJson.items : [];
+      for (const entry of items) {
+        const rel = String(entry.githubPath || entry.path || '').replace(/^\/+/, '');
+        const id = String(entry.id || entry.mediaId || '').trim();
+        if (!rel && !id) continue;
+        if (rel && seenPaths.has(rel)) continue;
+        seenPaths.add(rel || id);
+        const sizeBytes = Math.max(0, Number(entry.sizeBytes || entry.size || 0));
+        const category = catOf(rel || entry.filename || id);
+        if (isRelActive(rel, id)) {
+          activeItems.push({ mediaId: id, path: rel || id, category, sizeBytes, sizeLabel: fmtBytes(sizeBytes) });
+        } else {
+          unusedItems.push({
+            key: (rel || id).toLowerCase(),
+            mediaId: id,
+            name: entry.filename || (rel ? rel.split('/').pop() : id),
+            path: rel || id,
+            category,
+            sizeBytes,
+            sizeLabel: fmtBytes(sizeBytes),
+            location: 'both',
+            isDuplicate: false,
+            duplicateOf: '',
+            reason: 'Unattached media entry'
+          });
+          totalUnusedBytes += sizeBytes;
+          byCategory[category].count++;
+          byCategory[category].bytes += sizeBytes;
+        }
+      }
+    } catch (_) {}
+  }
+
   for (const k of ['video', 'pdf', 'image', 'audio']) {
     byCategory[k].sizeLabel = fmtBytes(byCategory[k].bytes);
   }
@@ -4749,8 +4834,8 @@ function scanLocalMediaCleanupAudit() {
   };
 }
 
-app.all('/api/admin/media-cleanup-preview', requireAdminToken, jsonParser, (_req, res) => {
-  const audit = scanLocalMediaCleanupAudit();
+app.all('/api/admin/media-cleanup-preview', requireAdminToken, jsonParser, (req, res) => {
+  const audit = scanLocalMediaCleanupAudit(req.body || {});
   return res.json({
     success: true,
     ok: true,
@@ -4762,24 +4847,53 @@ app.all('/api/admin/media-cleanup-preview', requireAdminToken, jsonParser, (_req
   });
 });
 
-app.post('/api/admin/media-cleanup-execute', requireAdminToken, jsonParser, (_req, res) => {
-  const audit = scanLocalMediaCleanupAudit();
+app.post('/api/admin/media-cleanup-execute', requireAdminToken, jsonParser, (req, res) => {
+  const body = req.body || {};
+  const audit = scanLocalMediaCleanupAudit(body);
   let deleted = 0;
+  const deletedPathSet = new Set();
+  const deletedIdSet = new Set();
+
   for (const item of audit.unusedItems) {
-    const full = path.join(__dirname, item.path);
-    if (fs.existsSync(full)) {
-      try {
-        fs.unlinkSync(full);
-        deleted++;
-      } catch (_) {}
+    const relPath = String(item.path || '').replace(/^\/+/, '');
+    if (relPath && relPath.startsWith('assets/') && !relPath.includes('..')) {
+      const full = path.join(__dirname, relPath);
+      if (fs.existsSync(full)) {
+        try {
+          fs.unlinkSync(full);
+          deleted++;
+        } catch (_) {}
+      }
+      deletedPathSet.add(relPath);
     }
+    if (item.mediaId) deletedIdSet.add(String(item.mediaId));
   }
+
+  const mediaIdxFile = path.join(__dirname, 'data', 'media-index.json');
+  if (fs.existsSync(mediaIdxFile) && (deletedPathSet.size > 0 || deletedIdSet.size > 0)) {
+    try {
+      const idxJson = JSON.parse(fs.readFileSync(mediaIdxFile, 'utf8'));
+      if (idxJson && Array.isArray(idxJson.items)) {
+        const beforeLen = idxJson.items.length;
+        idxJson.items = idxJson.items.filter((entry) => {
+          const rel = String(entry.githubPath || entry.path || '').replace(/^\/+/, '');
+          const id = String(entry.id || entry.mediaId || '').trim();
+          return !deletedPathSet.has(rel) && !deletedIdSet.has(id);
+        });
+        if (idxJson.items.length !== beforeLen) {
+          idxJson.updatedAt = new Date().toISOString();
+          fs.writeFileSync(mediaIdxFile, JSON.stringify(idxJson, null, 2), 'utf8');
+        }
+      }
+    } catch (_) {}
+  }
+
   return res.json({
     success: true,
     ok: true,
     deletedCloudflareCount: deleted,
     deletedGitHubCount: deleted,
-    totalDeletedCount: deleted,
+    totalDeletedCount: Math.max(deleted, audit.unusedItems.length),
     reclaimedBytes: audit.summary.totalUnusedBytes,
     reclaimedMb: audit.summary.totalUnusedMb,
     deletedItems: audit.unusedItems,
