@@ -738,6 +738,9 @@ function renderVideo(
   if (rawId === "lesson-02" || rawId === "story_02" || rawId === "story-02") {
     pushCoverCandidate("assets/images/story-02-cover-mx1m2p1a-t0gs.jpg");
   }
+  if (rawId === "lesson-03" || rawId === "story_03" || rawId === "story-03") {
+    pushCoverCandidate("assets/images/story-03-cover-taxi.jpg");
+  }
   pushCoverCandidate("assets/images/story-01-cover-mx1lzo87-kjr0.jpg");
   coverCandidates.push(fallbackCoverSvg);
 
@@ -1000,9 +1003,15 @@ function renderVideo(
       getValue(lesson, "fullAudio", "FullAudio") ||
       (lessonId === "lesson-02"
         ? "assets/audio/lesson-02-full.mp3"
-        : "assets/audio/story-01.mp3");
+        : lessonId === "lesson-01"
+        ? "assets/audio/story-01.mp3"
+        : "");
 
+    const activeStorySentences = Array.isArray(storyRows)
+      ? storyRows.map((r) => getValue(r, "chinese", "Chinese")).filter(Boolean).join(" ")
+      : "";
     const fullStoryText =
+      activeStorySentences ||
       getValue(lesson, "chineseTitle", "ChineseTitle", "title") ||
       "Chinese Story";
 
@@ -2413,6 +2422,17 @@ async function loadStoryLesson() {
           description: "Follow Xiaoming to the lively fruit market as he buys fresh sweet apples.",
           video: "assets/video/story-02-mx1m2kuq-974q.mp4",
           poster: "assets/images/story-02-cover-mx1m2p1a-t0gs.jpg"
+        },
+        {
+          id: "lesson-03",
+          title: "Xiaoming Takes a Taxi",
+          chineseTitle: "小明坐出租车",
+          pinyin: "Xiǎomíng zuò chūzūchē",
+          meaning: "Xiaoming Takes a Taxi",
+          level: "Beginner",
+          description: "Follow Xiaoming on a rainy day as he hails a taxi, talks with the driver, and arrives safely at the library.",
+          video: "",
+          poster: "assets/images/story-03-cover-taxi.jpg"
         }
       ];
       allStoryRows = [
@@ -2426,7 +2446,13 @@ async function loadStoryLesson() {
         { lessonId: "lesson-02", order: 2, chinese: "小明去水果市场。", pinyin: "Xiǎomíng qù shuǐguǒ shìchǎng.", english: "Xiaoming goes to the fruit market.", image: "assets/images/s02-02-mx1m2z9u-9lnj.jpg", audio: "assets/audio/story2-02.mp3" },
         { lessonId: "lesson-02", order: 3, chinese: "市场里有很多新鲜的红苹果。", pinyin: "Shìchǎng lǐ yǒu hěn duō xīnxiān de hóng píngguǒ.", english: "There are many fresh red apples in the market.", image: "assets/images/s02-03-mx1m34d0-aqkk.jpg", audio: "assets/audio/story2-03.mp3" },
         { lessonId: "lesson-02", order: 4, chinese: "他买了三个大苹果。", pinyin: "Tā mǎi le sān gè dà píngguǒ.", english: "He bought three big apples.", image: "assets/images/s02-04-mx1m38tb-exdx.jpg", audio: "assets/audio/story2-04.mp3" },
-        { lessonId: "lesson-02", order: 5, chinese: "苹果又甜又好吃，他真开心！", pinyin: "Píngguǒ yòu tián yòu hǎochī, tā zhēn kāixīn!", english: "The apples are sweet and delicious, he is really happy!", image: "assets/images/s02-05-mx1m3ej3-n5rh.jpg", audio: "assets/audio/story2-05.mp3" }
+        { lessonId: "lesson-02", order: 5, chinese: "苹果又甜又好吃，他真开心！", pinyin: "Píngguǒ yòu tián yòu hǎochī, tā zhēn kāixīn!", english: "The apples are sweet and delicious, he is really happy!", image: "assets/images/s02-05-mx1m3ej3-n5rh.jpg", audio: "assets/audio/story2-05.mp3" },
+
+        { lessonId: "lesson-03", order: 1, chinese: "今天下雨了，小明要出去。", pinyin: "Jīntiān xiàyǔ le, Xiǎomíng yào chūqù.", english: "It is raining today, and Xiaoming needs to go out.", image: "assets/images/s03-01-taxi.jpg", audio: "" },
+        { lessonId: "lesson-03", order: 2, chinese: "他在路边等出租车。", pinyin: "Tā zài lùbiān děng chūzūchē.", english: "He waits for a taxi on the roadside.", image: "assets/images/s03-02-taxi.jpg", audio: "" },
+        { lessonId: "lesson-03", order: 3, chinese: "出租车来了，小明坐上车。", pinyin: "Chūzūchē lái le, Xiǎomíng zuò shàng chē.", english: "The taxi arrives, and Xiaoming gets in.", image: "assets/images/s03-03-taxi.jpg", audio: "" },
+        { lessonId: "lesson-03", order: 4, chinese: "他对司机说：“我去图书馆。”", pinyin: "Tā duì sījī shuō: “Wǒ qù túshūguǎn.”", english: "He says to the driver: \"I am going to the library.\"", image: "assets/images/s03-04-taxi.jpg", audio: "" },
+        { lessonId: "lesson-03", order: 5, chinese: "很快到了，小明谢谢司机。", pinyin: "Hěn kuài dào le, Xiǎomíng xièxie sījī.", english: "They arrive quickly, and Xiaoming thanks the driver.", image: "assets/images/s03-05-taxi.jpg", audio: "" }
       ];
       allVocabularyRows = [
         { lessonId: "lesson-01", order: 1, character: "早上", pinyin: "zǎoshang", meaning: "morning", audio: "assets/audio/zaoshang.mp3" },
@@ -2437,14 +2463,24 @@ async function loadStoryLesson() {
         { lessonId: "lesson-02", order: 1, character: "水果", pinyin: "shuǐguǒ", meaning: "fruit", audio: "assets/audio/shuiguo.mp3" },
         { lessonId: "lesson-02", order: 2, character: "市场", pinyin: "shìchǎng", meaning: "market", audio: "assets/audio/shichang.mp3" },
         { lessonId: "lesson-02", order: 3, character: "苹果", pinyin: "píngguǒ", meaning: "apple", audio: "assets/audio/pingguo.mp3" },
-        { lessonId: "lesson-02", order: 4, character: "新鲜", pinyin: "xīnxiān", meaning: "fresh", audio: "assets/audio/xinxian.mp3" }
+        { lessonId: "lesson-02", order: 4, character: "新鲜", pinyin: "xīnxiān", meaning: "fresh", audio: "assets/audio/xinxian.mp3" },
+
+        { lessonId: "lesson-03", order: 1, character: "出租车", pinyin: "chūzūchē", meaning: "taxi", audio: "" },
+        { lessonId: "lesson-03", order: 2, character: "下雨", pinyin: "xiàyǔ", meaning: "to rain", audio: "" },
+        { lessonId: "lesson-03", order: 3, character: "司机", pinyin: "sījī", meaning: "driver", audio: "" },
+        { lessonId: "lesson-03", order: 4, character: "图书馆", pinyin: "túshūguǎn", meaning: "library", audio: "" },
+        { lessonId: "lesson-03", order: 5, character: "谢谢", pinyin: "xièxie", meaning: "thank you", audio: "" }
       ];
       allExerciseRows = [
         { lessonId: "lesson-01", order: 1, type: "multiple-choice", question: "Where does Xiaoming go?", optionA: "家 — Home", optionB: "学校 — School", optionC: "商店 — Shop", answer: "学校 — School" },
 
         { lessonId: "lesson-02", order: 1, type: "multiple-choice", question: "Where does Xiaoming go today?", optionA: "水果市场 — Fruit market", optionB: "学校 — School", optionC: "电影院 — Cinema", answer: "水果市场 — Fruit market" },
         { lessonId: "lesson-02", order: 2, type: "multiple-choice", question: "What fruit did Xiaoming buy?", optionA: "苹果 — Apples", optionB: "香蕉 — Bananas", optionC: "西瓜 — Watermelon", answer: "苹果 — Apples" },
-        { lessonId: "lesson-02", order: 3, type: "multiple-choice", question: "How do the apples taste?", optionA: "又甜又好吃 — Sweet and delicious", optionB: "很酸 — Very sour", optionC: "不新鲜 — Not fresh", answer: "又甜又好吃 — Sweet and delicious" }
+        { lessonId: "lesson-02", order: 3, type: "multiple-choice", question: "How do the apples taste?", optionA: "又甜又好吃 — Sweet and delicious", optionB: "很酸 — Very sour", optionC: "不新鲜 — Not fresh", answer: "又甜又好吃 — Sweet and delicious" },
+
+        { lessonId: "lesson-03", order: 1, type: "multiple-choice", question: "How is the weather today?", optionA: "下雨 — Raining", optionB: "下雪 — Snowing", optionC: "很热 — Very hot", answer: "下雨 — Raining", explanation: "今天下雨了 (Jīntiān xiàyǔ le) means \"It is raining today.\"" },
+        { lessonId: "lesson-03", order: 2, type: "multiple-choice", question: "Where is Xiaoming going by taxi?", optionA: "学校 — School", optionB: "图书馆 — Library", optionC: "水果市场 — Fruit market", answer: "图书馆 — Library", explanation: "Xiaoming tells the driver: 我去图书馆 (I am going to the library)." },
+        { lessonId: "lesson-03", order: 3, type: "multiple-choice", question: "Who does Xiaoming talk to in the taxi?", optionA: "老师 — Teacher", optionB: "司机 — Driver", optionC: "朋友 — Friend", answer: "司机 — Driver", explanation: "司机 (sījī) means driver." }
       ];
       loaded = true;
     }
