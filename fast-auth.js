@@ -18,7 +18,50 @@
   var API_TOKEN_STORAGE_KEY = 'linguapath_api_token';
   var SESSION_CREDS_KEY = 'linguapath_session_creds_v1';
   var ADMIN_EMAIL = 'syndkyaw@gmail.com';
+  var ACCOUNT_DISABLED_MSG = 'Your account has been deactivated by an administrator. Please contact support for assistance.';
   var STATIC_CACHE_TTL_MS = 60000;
+
+  function normalizeAccountStatusFast(rawStatus, email) {
+    if (String(email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase()) return 'active';
+    var s = String(rawStatus || '').trim().toLowerCase();
+    return (s === 'inactive' || s === 'disabled' || s === 'suspended') ? 'inactive' : 'active';
+  }
+
+  function normalizeMembershipStatusFast(rawStatus) {
+    var s = String(rawStatus || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (s === 'active') return 'active';
+    if (s === 'pending') return 'pending';
+    if (s === 'grace_period' || s === 'grace' || s === 'expiring_soon') return 'grace_period';
+    if (s === 'inactive' || s === 'expired') return 'inactive';
+    return 'free';
+  }
+
+  function getDaysUntilExpiryFast(expiresAtStr) {
+    var s = String(expiresAtStr || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+    var parts = s.split('-').map(Number);
+    var now = new Date();
+    var todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    var targetUtc = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+    return Math.round((targetUtc - todayUtc) / 86400000);
+  }
+
+  function evaluateMembershipLifecycleFast(rawStatus, expiresAtStr) {
+    var base = normalizeMembershipStatusFast(rawStatus);
+    var days = getDaysUntilExpiryFast(expiresAtStr);
+    if (base === 'free' || base === 'pending' || base === 'inactive') {
+      return { status: base, daysRemaining: days };
+    }
+    if (base === 'grace_period') {
+      if (days !== null && days < 0) return { status: 'inactive', daysRemaining: days };
+      return { status: 'grace_period', daysRemaining: days };
+    }
+    if (days !== null) {
+      if (days < 0) return { status: 'inactive', daysRemaining: days };
+      if (days <= 3) return { status: 'grace_period', daysRemaining: days };
+    }
+    return { status: 'active', daysRemaining: days };
+  }
 
   var staticUsersCache = null;
   var staticUsersLoadedAt = 0;
@@ -148,9 +191,12 @@
       rawHash && !/^sha256\$/i.test(rawHash) && rawSalt
         ? 'sha256$' + rawSalt + '$' + rawHash
         : rawHash;
+    var rawRoleStr = String(profSrc.role || '').trim().toLowerCase();
     var role =
-      String(profSrc.role || '').toLowerCase() === 'admin' || email === ADMIN_EMAIL.toLowerCase()
+      rawRoleStr === 'admin' || email === ADMIN_EMAIL.toLowerCase()
         ? 'admin'
+        : rawRoleStr === 'teacher'
+        ? 'teacher'
         : 'student';
     var toList = function (v) {
       if (Array.isArray(v)) return v.map(String).filter(Boolean);
@@ -159,6 +205,9 @@
       }
       return [];
     };
+    var accStatus = normalizeAccountStatusFast(profSrc.accountStatus, email);
+    var expStr = String(profSrc.membershipExpiresAt || '');
+    var life = evaluateMembershipLifecycleFast(profSrc.membershipStatus, expStr);
     var profile = {
       uid: uid,
       username: String(profSrc.username || profSrc.displayName || email.split('@')[0] || 'Learner'),
@@ -166,9 +215,11 @@
       phoneNumber: String(profSrc.phoneNumber || ''),
       dob: String(profSrc.dob || ''),
       role: role,
-      membershipStatus: String(profSrc.membershipStatus || 'free'),
+      accountStatus: accStatus,
+      membershipStatus: life.status,
+      daysUntilExpiry: life.daysRemaining,
       membershipPlan: String(profSrc.membershipPlan || 'none'),
-      membershipExpiresAt: String(profSrc.membershipExpiresAt || ''),
+      membershipExpiresAt: expStr,
       subscribedLessonIds: toList(profSrc.subscribedLessonIds),
       subscribedCourses: toList(profSrc.subscribedCourses),
       practiceLessonIds: toList(profSrc.practiceLessonIds),
@@ -506,7 +557,10 @@
 
   function isEntitledFast(p) {
     if (!p) return false;
-    if (p.membershipStatus === 'active') return true;
+    if (normalizeAccountStatusFast(p.accountStatus, p.email) === 'inactive') return false;
+    var life = evaluateMembershipLifecycleFast(p.membershipStatus, p.membershipExpiresAt);
+    if (life.status === 'inactive') return false;
+    if (life.status === 'active' || life.status === 'grace_period') return true;
     return (
       (Array.isArray(p.subscribedCourses) && p.subscribedCourses.length > 0) ||
       (Array.isArray(p.subscribedLessonIds) && p.subscribedLessonIds.length > 0) ||
@@ -621,12 +675,22 @@
     return { ok: false, status: 503, data: null };
   }
 
+  function normalizeClientRole(rawRole, email) {
+    var cleanEmail = String(email || '').trim().toLowerCase();
+    if (cleanEmail === ADMIN_EMAIL.toLowerCase()) return 'admin';
+    var r = String(rawRole || '').trim().toLowerCase();
+    if (r === 'admin') return 'admin';
+    if (r === 'teacher') return 'teacher';
+    return 'student';
+  }
+
   function buildAuthSummary(profile) {
     return {
       uid: profile.uid,
       email: profile.email,
       displayName: profile.username,
-      role: profile.role === 'admin' || profile.email === ADMIN_EMAIL.toLowerCase() ? 'admin' : 'student',
+      role: normalizeClientRole(profile.role, profile.email),
+      accountStatus: normalizeAccountStatusFast(profile.accountStatus, profile.email),
       mustChangePassword: Boolean(profile.mustChangePassword)
     };
   }
@@ -660,27 +724,50 @@
         if (ovEmailMatch) {
           var ovTs = Date.parse(String(ovEmailMatch.updatedAt || '')) || 0;
           var cTs = Date.parse(String(cachedSnap.profile.updatedAt || '')) || 0;
-          return cTs > ovTs ? cachedSnap.profile : ovEmailMatch;
+          if (cTs > ovTs) {
+            var normSnap = normalizeUserRecord(cachedSnap.profile);
+            return normSnap ? normSnap.profile : cachedSnap.profile;
+          }
+          return ovEmailMatch;
         }
-        return cachedSnap.profile;
+        var normCached = normalizeUserRecord(cachedSnap.profile);
+        return normCached ? normCached.profile : cachedSnap.profile;
       }
       return null;
     }
 
     function applyHydratedSessionSnapshot(hydratedProfile, ov, cachedSnap) {
       if (!hydratedProfile || !hydratedProfile.uid || !hydratedProfile.email) return false;
-      var savedSummary = buildAuthSummary(hydratedProfile);
+      var accStatus = normalizeAccountStatusFast(hydratedProfile.accountStatus, hydratedProfile.email);
+      if (accStatus === 'inactive') {
+        fastSessionOverride = null;
+        clearAllFastAuthStores();
+        if (typeof api.forceSignOutDisabledAccount === 'function') {
+          void api.forceSignOutDisabledAccount(ACCOUNT_DISABLED_MSG);
+        }
+        return false;
+      }
+      var life = evaluateMembershipLifecycleFast(hydratedProfile.membershipStatus, hydratedProfile.membershipExpiresAt);
+      var normalizedHydrated = Object.assign({}, hydratedProfile, {
+        role: normalizeClientRole(hydratedProfile.role, hydratedProfile.email),
+        accountStatus: accStatus,
+        membershipStatus: life.status,
+        daysUntilExpiry: life.daysRemaining
+      });
+      var savedSummary = buildAuthSummary(normalizedHydrated);
       var savedIsAdmin = savedSummary.role === 'admin';
+      var savedIsTeacher = savedIsAdmin || savedSummary.role === 'teacher';
       var ovProfiles = Object.values((ov && ov.users) || {})
         .map(normalizeUserRecord)
         .filter(Boolean)
         .map(function (r) { return r.profile; });
-      safeStorageSet(SESSION_UID_STORAGE_KEY, hydratedProfile.uid, true);
+      safeStorageSet(SESSION_UID_STORAGE_KEY, normalizedHydrated.uid, true);
       fastSessionOverride = {
         ready: true,
         user: savedSummary,
-        profile: hydratedProfile,
+        profile: normalizedHydrated,
         isAdmin: savedIsAdmin,
+        isTeacher: savedIsTeacher,
         adminClaimed: savedIsAdmin,
         myRequests: cachedSnap && Array.isArray(cachedSnap.myRequests) ? cachedSnap.myRequests : undefined,
         userProgress: cachedSnap && cachedSnap.userProgress ? cachedSnap.userProgress : undefined,
@@ -782,8 +869,35 @@
     }
 
     function computeMergedState() {
-      var base = origGetState ? origGetState() : { ready: true, user: null, profile: null, isAdmin: false };
+      var base = origGetState ? origGetState() : { ready: true, user: null, profile: null, isAdmin: false, isTeacher: false };
       if (!fastSessionOverride) return base;
+      var fastEmail = (fastSessionOverride.profile && fastSessionOverride.profile.email) || (fastSessionOverride.user && fastSessionOverride.user.email) || '';
+      var baseEmail = (base.profile && base.profile.email) || (base.user && base.user.email) || '';
+      var fastAcc = normalizeAccountStatusFast(
+        (fastSessionOverride.profile && fastSessionOverride.profile.accountStatus) || (fastSessionOverride.user && fastSessionOverride.user.accountStatus),
+        fastEmail
+      );
+      var baseAcc = normalizeAccountStatusFast(
+        (base.profile && base.profile.accountStatus) || (base.user && base.user.accountStatus),
+        baseEmail
+      );
+      if (fastAcc === 'inactive' || baseAcc === 'inactive') {
+        return {
+          ready: true,
+          user: null,
+          profile: null,
+          userProgress: null,
+          isAdmin: false,
+          isTeacher: false,
+          adminClaimed: Boolean(base && base.adminClaimed),
+          myRequests: [],
+          allRequests: [],
+          allUsers: [],
+          lessonCatalog: (base && base.lessonCatalog) || {},
+          siteConfig: base && base.siteConfig,
+          lastError: (base && base.lastError) || ACCOUNT_DISABLED_MSG
+        };
+      }
       var sameUser = Boolean(
         base &&
         base.user &&
@@ -791,9 +905,18 @@
         (base.user.uid === fastSessionOverride.user.uid ||
           String(base.user.email || '').toLowerCase() === String(fastSessionOverride.user.email || '').toLowerCase())
       );
+      var mergedAdmin = Boolean(fastSessionOverride.isAdmin || base.isAdmin);
+      var mergedRole = normalizeClientRole(
+        (fastSessionOverride.profile && fastSessionOverride.profile.role) ||
+          (fastSessionOverride.user && fastSessionOverride.user.role) ||
+          (base.profile && base.profile.role) ||
+          (base.user && base.user.role),
+        fastEmail || baseEmail
+      );
       var merged = Object.assign({}, base, fastSessionOverride, {
         ready: true,
-        isAdmin: Boolean(fastSessionOverride.isAdmin || base.isAdmin)
+        isAdmin: mergedAdmin,
+        isTeacher: Boolean(mergedAdmin || fastSessionOverride.isTeacher || base.isTeacher || mergedRole === 'teacher')
       });
       if (sameUser && base.profile) {
         var baseProfTs = Date.parse(String(base.profile.updatedAt || '')) || 0;
@@ -801,6 +924,14 @@
         if (baseProfTs >= fastProfTs) {
           merged.profile = base.profile;
         }
+      }
+      if (merged.profile) {
+        var life = evaluateMembershipLifecycleFast(merged.profile.membershipStatus, merged.profile.membershipExpiresAt);
+        merged.profile = Object.assign({}, merged.profile, {
+          accountStatus: normalizeAccountStatusFast(merged.profile.accountStatus, merged.profile.email),
+          membershipStatus: life.status,
+          daysUntilExpiry: life.daysRemaining
+        });
       }
       if (sameUser && Array.isArray(base.myRequests)) {
         merged.myRequests = base.myRequests;
@@ -891,9 +1022,22 @@
       if (matchedRecord && matchedRecord.passwordHash) {
         var validLocal = await verifyCredentialFast(rawPassword, matchedRecord.passwordHash);
         if (validLocal) {
+          if (normalizeAccountStatusFast(matchedRecord.profile.accountStatus, cleanEmail) === 'inactive') {
+            var recheck = await fastWorkerLoginRequest(cleanEmail, rawPassword, 4500, matchedRecord.passwordHash).catch(function () { return null; });
+            if (recheck && recheck.ok && recheck.data && recheck.data.success && recheck.data.token && recheck.data.user) {
+              var activeProf = recheck.data.profile || matchedRecord.profile;
+              var activeNorm = normalizeUserRecord({ uid: recheck.data.user.uid, profile: activeProf, passwordHash: matchedRecord.passwordHash, _syncedToBackend: true });
+              matchedRecord = activeNorm || matchedRecord;
+              safeStorageSet(API_TOKEN_STORAGE_KEY, String(recheck.data.token), true);
+            } else {
+              var disabledMsg = (recheck && recheck.data && recheck.data.error) ? String(recheck.data.error) : ACCOUNT_DISABLED_MSG;
+              throw new Error(disabledMsg);
+            }
+          }
           explicitLoggedOut = false;
           var summary = buildAuthSummary(matchedRecord.profile);
           var isAdmin = summary.role === 'admin';
+          var isTeacher = isAdmin || summary.role === 'teacher';
           safeStorageSet(SESSION_UID_STORAGE_KEY, matchedRecord.profile.uid, true);
           upsertUserInOverlay(matchedRecord);
           mirrorFastAuthToIdb(matchedRecord.profile.uid, matchedRecord.profile, summary, null, matchedRecord);
@@ -905,6 +1049,7 @@
             user: summary,
             profile: matchedRecord.profile,
             isAdmin: isAdmin,
+            isTeacher: isTeacher,
             adminClaimed: isAdmin || Boolean(existingBase.adminClaimed),
             allUsers: isAdmin ? staticAllUsers : (existingBase.allUsers || []),
             allRequests: isAdmin ? (staticStore && Array.isArray(staticStore.requests) ? staticStore.requests : (existingBase.allRequests || [])) : (existingBase.allRequests || [])
@@ -926,6 +1071,18 @@
           var tokenPromise = fastWorkerLoginRequest(cleanEmail, rawPassword, 4500, matchedRecord.passwordHash)
             .then(function (cfRes) {
               if (explicitLoggedOut) return null;
+              if (cfRes && cfRes.status === 403 && cfRes.data && cfRes.data.code === 'account-inactive') {
+                var inactiveErr = String(cfRes.data.error || ACCOUNT_DISABLED_MSG);
+                fastSessionOverride = null;
+                clearAllFastAuthStores();
+                if (typeof api.forceSignOutDisabledAccount === 'function') {
+                  void api.forceSignOutDisabledAccount(inactiveErr);
+                } else if (origLogout) {
+                  void origLogout();
+                }
+                notifyAllListeners();
+                return null;
+              }
               if (cfRes && cfRes.ok && cfRes.data && cfRes.data.success && cfRes.data.token) {
                 var syncedUid = (cfRes.data.user && cfRes.data.user.uid) || matchedRecord.profile.uid;
                 safeStorageSet(API_TOKEN_STORAGE_KEY, String(cfRes.data.token), true);
@@ -941,10 +1098,15 @@
                   };
                   upsertUserInOverlay(syncedRecord);
                   mirrorFastAuthToIdb(String(syncedUid), cfRes.data.profile, cfRes.data.user || summary, String(cfRes.data.token), syncedRecord);
+                  var cfRole = normalizeClientRole(
+                    (cfRes.data.user && cfRes.data.user.role) || cfRes.data.profile.role,
+                    (cfRes.data.user && cfRes.data.user.email) || cfRes.data.profile.email
+                  );
                   var workerPayload = {
                     user: cfRes.data.user || (fastSessionOverride && fastSessionOverride.user),
                     profile: cfRes.data.profile,
-                    isAdmin: Boolean(cfRes.data.user && cfRes.data.user.role === 'admin') || isAdmin,
+                    isAdmin: cfRole === 'admin' || isAdmin,
+                    isTeacher: cfRole === 'admin' || cfRole === 'teacher' || isTeacher,
                     allUsers: Array.isArray(cfRes.data.allUsers) && cfRes.data.allUsers.length > 0 ? cfRes.data.allUsers : (fastSessionOverride && fastSessionOverride.allUsers),
                     allRequests: Array.isArray(cfRes.data.allRequests) ? cfRes.data.allRequests : (fastSessionOverride && fastSessionOverride.allRequests),
                     userProgress: cfRes.data.userProgress || (fastSessionOverride && fastSessionOverride.userProgress)
@@ -987,6 +1149,7 @@
               username: cf.data.user.displayName || cleanEmail.split('@')[0],
               email: cleanEmail,
               role: cf.data.user.role || 'student',
+              accountStatus: 'active',
               membershipStatus: 'free',
               membershipPlan: 'none',
               membershipExpiresAt: '',
@@ -998,6 +1161,7 @@
             };
             var liveSummary = buildAuthSummary(liveProfile);
             var liveIsAdmin = liveSummary.role === 'admin';
+            var liveIsTeacher = liveIsAdmin || liveSummary.role === 'teacher';
             explicitLoggedOut = false;
             safeStorageSet(API_TOKEN_STORAGE_KEY, String(cf.data.token), true);
             safeStorageSet(SESSION_UID_STORAGE_KEY, String(liveSummary.uid), true);
@@ -1011,6 +1175,7 @@
               user: liveSummary,
               profile: liveProfile,
               isAdmin: liveIsAdmin,
+              isTeacher: liveIsTeacher,
               adminClaimed: liveIsAdmin,
               allUsers: Array.isArray(cf.data.allUsers) ? cf.data.allUsers : [liveProfile],
               allRequests: Array.isArray(cf.data.allRequests) ? cf.data.allRequests : [],
@@ -1023,11 +1188,13 @@
             return liveSummary;
           }
           if (cf.status === 401 || cf.status === 403) {
-            throw new Error((cf.data && cf.data.error) || 'Incorrect email or password.');
+            var authReject = new Error((cf.data && cf.data.error) || 'Incorrect email or password.');
+            authReject.__isExplicitAuthReject = true;
+            throw authReject;
           }
           cfAttemptErr = new Error((cf.data && cf.data.error) || ('Server error (' + cf.status + ')'));
         } catch (err) {
-          if (err && /incorrect email or password|invalid email or password/i.test(String(err.message || ''))) {
+          if (err && (err.__isExplicitAuthReject || /incorrect email or password|invalid email or password|deactivated|disabled|contact support/i.test(String(err.message || '')))) {
             throw err;
           }
           cfAttemptErr = err;
@@ -1040,7 +1207,7 @@
       if (cfAttemptErr) {
         throw new Error('Could not reach the cloud backup server quickly (5s). Check your internet connection or try again.');
       }
-      throw new Error('No account found for ' + cleanEmail + '. Please register first or check your email.');
+      throw new Error('No account found for ' + cleanEmail + '. Please register first or check your email address.');
     };
 
     // Silent or password-assisted Worker Bearer token acquisition & recovery

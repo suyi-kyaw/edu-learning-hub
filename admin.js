@@ -39,7 +39,10 @@
       reelStatus: 'all',
       lessonCourse: 'all',
       lessonSearch: '',
-      userSearch: ''
+      userSearch: '',
+      userRole: 'all',
+      userAccountStatus: 'all',
+      userMembershipStatus: 'all'
     },
     editingStoryScenes: [],
     editingStoryVocab: [],
@@ -8750,6 +8753,12 @@
                             : l.videoUrl
                             ? [{ order: 1, title: l.title || 'Lesson Video', url: l.videoUrl }]
                             : [];
+                        const lessonPdfs =
+                          window.LinguaBackend && typeof window.LinguaBackend.parseLessonPdfItems === 'function'
+                            ? window.LinguaBackend.parseLessonPdfItems(l)
+                            : l.pdfUrl
+                            ? [{ order: 1, title: l.title || 'Lesson PDF', url: l.pdfUrl }]
+                            : [];
                         return `
                         <tr>
                           <td><code>${escapeHTML(l.id)}</code></td>
@@ -8758,7 +8767,7 @@
                             <strong>${escapeHTML(l.title || '')}</strong>
                             <div style="font-size:0.78rem; color:#64748b;">${escapeHTML(l.chineseTitle || '')} · ${escapeHTML(
                           l.level || cName
-                        )}${lessonVideos.length > 1 ? ` · ${lessonVideos.length} videos` : ''}</div>
+                        )}${lessonVideos.length > 1 ? ` · ${lessonVideos.length} videos` : ''}${lessonPdfs.length > 0 ? ` · 📄 ${lessonPdfs.length} PDF${lessonPdfs.length === 1 ? '' : 's'}` : ''}</div>
                           </td>
                           <td>
                             <span class="${pricing.accessType === 'paid' ? 'admin-status-pending' : 'admin-status-active'}">
@@ -9392,6 +9401,77 @@
     };
 
     state.editingLessonVideos = parseInitialLessonVideos();
+
+    const MAX_LESSON_PDFS = 20;
+    const derivePdfTitleFromUrl = (rawUrl, fallbackIdx = 0) => {
+      const clean = String(rawUrl || '').trim();
+      if (clean && !/^data:/i.test(clean)) {
+        const last = clean.split('#')[0].split('?')[0].split('/').pop() || '';
+        let decoded = last;
+        try {
+          decoded = decodeURIComponent(last);
+        } catch (_) {}
+        const stripped = decoded
+          .replace(/-[a-z0-9]{6,10}-[a-z0-9]{4}(?=\.pdf$)/i, '')
+          .replace(/\.pdf$/i, '')
+          .replace(/[-_]+/g, ' ')
+          .trim();
+        if (stripped) return stripped.slice(0, 140);
+      }
+      return `Lesson PDF ${fallbackIdx + 1}`;
+    };
+    const derivePdfFilenameAdmin = (rawUrl, titleHint, fallbackIdx = 0) => {
+      const clean = String(rawUrl || '').trim();
+      if (clean && !/^data:/i.test(clean)) {
+        const last = clean.split('#')[0].split('?')[0].split('/').pop() || '';
+        let decoded = last;
+        try {
+          decoded = decodeURIComponent(last);
+        } catch (_) {}
+        if (decoded) {
+          const cleaned = decoded.replace(/-[a-z0-9]{6,10}-[a-z0-9]{4}(?=\.pdf$)/i, '');
+          return /\.pdf$/i.test(cleaned) ? cleaned : `${cleaned}.pdf`;
+        }
+      }
+      const slug =
+        String(titleHint || `lesson-pdf-${fallbackIdx + 1}`)
+          .toLowerCase()
+          .replace(/[^a-z0-9\u4e00-\u9fff]+/gi, '-')
+          .replace(/^-+|-+$/g, '') || `lesson-pdf-${fallbackIdx + 1}`;
+      return /\.pdf$/i.test(slug) ? slug : `${slug}.pdf`;
+    };
+    const parseInitialLessonPdfs = () => {
+      if (isNew) return [];
+      if (window.LinguaBackend && typeof window.LinguaBackend.parseLessonPdfItems === 'function') {
+        const parsed = window.LinguaBackend.parseLessonPdfItems(
+          base,
+          base.pdfUrl || '',
+          base.title || base.chineseTitle || 'Lesson PDF',
+          base.id
+        );
+        if (parsed.length > 0) {
+          return parsed.slice(0, MAX_LESSON_PDFS).map((item, idx) => ({
+            order: idx + 1,
+            title: String(item.title || '').trim(),
+            url: String(item.url || '').trim(),
+            filename: String(item.filename || '').trim()
+          }));
+        }
+      }
+      if (base.pdfUrl) {
+        const u = String(base.pdfUrl).trim();
+        return [
+          {
+            order: 1,
+            title: derivePdfTitleFromUrl(u, 0),
+            url: u,
+            filename: derivePdfFilenameAdmin(u, base.title || '', 0)
+          }
+        ];
+      }
+      return [];
+    };
+    state.editingLessonPdfs = parseInitialLessonPdfs();
     state.editingLessonVocab = lesson
       ? state.lessonsData.Vocabulary.filter((r) => isSameId(r.lessonId, lesson.id)).map((r) => ({ ...r }))
       : [];
@@ -9673,6 +9753,183 @@
       });
     };
 
+    const syncPdfsFromDom = () => {
+      const pdfsBox = document.getElementById('lsPdfsList');
+      if (!pdfsBox) return;
+      (state.editingLessonPdfs || []).forEach((item, i) => {
+        const titleEl = pdfsBox.querySelector(`[data-lpdf-title="${i}"]`);
+        const seqEl = pdfsBox.querySelector(`[data-lpdf-seq="${i}"]`);
+        const urlEl = pdfsBox.querySelector(`#lsPdf_${i}`);
+        if (titleEl) item.title = titleEl.value;
+        if (seqEl) {
+          const parsedOrd = Number(seqEl.value);
+          if (Number.isFinite(parsedOrd) && parsedOrd >= 1) {
+            item.order = Math.min(MAX_LESSON_PDFS, Math.round(parsedOrd));
+          }
+        }
+        if (urlEl) {
+          item.url = getMediaInputValue(urlEl);
+          if (item.url && !item.filename) {
+            item.filename = derivePdfFilenameAdmin(item.url, item.title, i);
+          }
+        }
+      });
+    };
+
+    const sortAndNormalizeEditingPdfs = () => {
+      const list = (state.editingLessonPdfs || []).slice(0, MAX_LESSON_PDFS).map((it, idx) => ({
+        ...it,
+        _origIdx: idx,
+        order: Number.isFinite(Number(it.order)) && Number(it.order) >= 1 ? Math.min(MAX_LESSON_PDFS, Math.round(Number(it.order))) : idx + 1
+      }));
+      list.sort((a, b) => (a.order !== b.order ? a.order - b.order : a._origIdx - b._origIdx));
+      state.editingLessonPdfs = list.map((it, idx) => ({
+        order: idx + 1,
+        title: String(it.title || ''),
+        url: String(it.url || ''),
+        filename: String(it.filename || '')
+      }));
+    };
+
+    const renderPdfSlots = () => {
+      const pdfsBox = document.getElementById('lsPdfsList');
+      const countEl = document.getElementById('lsPdfsCountLabel');
+      const addBtn = document.getElementById('btnAddLessonPdf');
+      const batchBtn = document.getElementById('btnBatchUploadLessonPdfs');
+      const list = state.editingLessonPdfs || [];
+      if (countEl) {
+        countEl.textContent = `Lesson PDFs (${list.length} / ${MAX_LESSON_PDFS})`;
+      }
+      if (addBtn) {
+        addBtn.disabled = list.length >= MAX_LESSON_PDFS;
+        addBtn.title = list.length >= MAX_LESSON_PDFS ? `Maximum ${MAX_LESSON_PDFS} PDFs per lesson` : 'Add another PDF slot';
+      }
+      if (batchBtn) {
+        batchBtn.disabled = list.length >= MAX_LESSON_PDFS;
+      }
+      if (!pdfsBox) return;
+      pdfsBox.innerHTML = list.length
+        ? list
+            .map(
+              (p, i) => `
+          <div class="admin-subrow admin-lesson-pdf-row" data-lpdf-row="${i}">
+            <div class="admin-lesson-video-row-head">
+              <div class="admin-field admin-lv-seq-field">
+                <label for="lsPdfSeq_${i}">Order</label>
+                <div class="admin-lv-seq-controls">
+                  <input type="number" min="1" max="${MAX_LESSON_PDFS}" step="1" class="admin-input admin-lv-seq-input" id="lsPdfSeq_${i}" data-lpdf-seq="${i}" value="${Number(p.order) || i + 1}" />
+                  <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-lpdf-up="${i}" ${i === 0 ? 'disabled' : ''} title="Move earlier">↑</button>
+                  <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-lpdf-down="${i}" ${i === list.length - 1 ? 'disabled' : ''} title="Move later">↓</button>
+                </div>
+              </div>
+              <div class="admin-field" style="flex:1; min-width:200px;">
+                <label for="lsPdfTitle_${i}">Display Title * (Shown to Students)</label>
+                <input type="text" class="admin-input" id="lsPdfTitle_${i}" data-lpdf-title="${i}" value="${escapeHTML(
+                  p.title || ''
+                )}" placeholder="e.g. Lesson Workbook PDF" maxlength="140" />
+              </div>
+              <div class="admin-lv-remove-wrap">
+                <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-lpdf-rm="${i}">Remove</button>
+              </div>
+            </div>
+            <div>
+              ${renderMediaPickerField({
+                id: `lsPdf_${i}`,
+                label: `PDF #${i + 1} File or Link`,
+                value: p.url || '',
+                accept: 'application/pdf,.pdf',
+                kind: 'document'
+              })}
+            </div>
+          </div>
+        `
+            )
+            .join('')
+        : `<span style="font-size:0.82rem; color:#64748b;">No lesson PDFs uploaded yet. Click <strong>+ Upload Multiple PDFs</strong> to select several files at once, or <strong>+ Add PDF Slot</strong> to upload or paste a URL.</span>`;
+
+      wireMediaPickers(pdfsBox);
+      pdfsBox.querySelectorAll('[data-lpdf-title]').forEach((inp) => {
+        inp.addEventListener('input', () => {
+          const idx = Number(inp.getAttribute('data-lpdf-title'));
+          if (state.editingLessonPdfs[idx]) {
+            state.editingLessonPdfs[idx].title = inp.value;
+          }
+        });
+      });
+      pdfsBox.querySelectorAll('[data-lpdf-seq]').forEach((inp) => {
+        inp.addEventListener('input', () => {
+          const idx = Number(inp.getAttribute('data-lpdf-seq'));
+          const valNum = Number(inp.value);
+          if (state.editingLessonPdfs[idx] && Number.isFinite(valNum) && valNum >= 1) {
+            state.editingLessonPdfs[idx].order = Math.min(MAX_LESSON_PDFS, Math.round(valNum));
+          }
+        });
+        inp.addEventListener('change', () => {
+          syncPdfsFromDom();
+          sortAndNormalizeEditingPdfs();
+          renderPdfSlots();
+        });
+      });
+      pdfsBox.querySelectorAll('[id^="lsPdf_"]').forEach((inp) => {
+        if (!/^lsPdf_\d+$/.test(inp.id)) return;
+        inp.addEventListener('input', () => {
+          const idx = Number(inp.id.split('_')[1]);
+          const item = state.editingLessonPdfs[idx];
+          if (!item) return;
+          const nextUrl = getMediaInputValue(inp);
+          item.url = nextUrl;
+          if (nextUrl) {
+            item.filename = derivePdfFilenameAdmin(nextUrl, item.title, idx);
+            const titleEl = pdfsBox.querySelector(`[data-lpdf-title="${idx}"]`);
+            if (titleEl && !String(titleEl.value || '').trim()) {
+              const autoTitle = derivePdfTitleFromUrl(nextUrl, idx);
+              titleEl.value = autoTitle;
+              item.title = autoTitle;
+            }
+          }
+        });
+      });
+      pdfsBox.querySelectorAll('[data-lpdf-up]').forEach((btn) => {
+        btn.onclick = () => {
+          syncPdfsFromDom();
+          const idx = Number(btn.getAttribute('data-lpdf-up'));
+          if (idx <= 0 || idx >= state.editingLessonPdfs.length) return;
+          const tmp = state.editingLessonPdfs[idx - 1];
+          state.editingLessonPdfs[idx - 1] = state.editingLessonPdfs[idx];
+          state.editingLessonPdfs[idx] = tmp;
+          state.editingLessonPdfs.forEach((it, pos) => {
+            it.order = pos + 1;
+          });
+          renderPdfSlots();
+        };
+      });
+      pdfsBox.querySelectorAll('[data-lpdf-down]').forEach((btn) => {
+        btn.onclick = () => {
+          syncPdfsFromDom();
+          const idx = Number(btn.getAttribute('data-lpdf-down'));
+          if (idx < 0 || idx >= state.editingLessonPdfs.length - 1) return;
+          const tmp = state.editingLessonPdfs[idx + 1];
+          state.editingLessonPdfs[idx + 1] = state.editingLessonPdfs[idx];
+          state.editingLessonPdfs[idx] = tmp;
+          state.editingLessonPdfs.forEach((it, pos) => {
+            it.order = pos + 1;
+          });
+          renderPdfSlots();
+        };
+      });
+      pdfsBox.querySelectorAll('[data-lpdf-rm]').forEach((btn) => {
+        btn.onclick = () => {
+          syncPdfsFromDom();
+          const idx = Number(btn.getAttribute('data-lpdf-rm'));
+          state.editingLessonPdfs.splice(idx, 1);
+          state.editingLessonPdfs.forEach((it, pos) => {
+            it.order = pos + 1;
+          });
+          renderPdfSlots();
+        };
+      });
+    };
+
     openModal(`
       <div class="admin-panel-head" style="margin-bottom:14px;">
         <div>
@@ -9777,7 +10034,7 @@
           <div id="lsVideosList" class="admin-sublist-box"></div>
         </div>
 
-        <div class="admin-grid-3" style="margin-top:10px;">
+        <div class="admin-grid-2" style="margin-top:10px;">
           ${renderMediaPickerField({
             id: 'lsPoster',
             label: 'Poster Image (Upload or URL)',
@@ -9792,13 +10049,22 @@
             accept: 'audio/*',
             kind: 'audio'
           })}
-          ${renderMediaPickerField({
-            id: 'lsPdf',
-            label: 'Lesson PDF Document (Upload or URL)',
-            value: base.pdfUrl || '',
-            accept: 'application/pdf',
-            kind: 'document'
-          })}
+        </div>
+
+        <div style="margin:14px 0;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+            <div>
+              <strong id="lsPdfsCountLabel">Lesson PDFs (${state.editingLessonPdfs.length} / ${MAX_LESSON_PDFS})</strong>
+              <div style="font-size:0.76rem; color:#64748b;">Upload multiple PDFs at once or paste PDF URLs with custom display titles. All PDFs appear in the Start Lesson popup and Lesson Detail page.</div>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <input type="file" id="lsBatchPdfInput" accept="application/pdf,.pdf" multiple hidden />
+              <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnBatchUploadLessonPdfs">+ Upload Multiple PDFs</button>
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnAddLessonPdf">+ Add PDF Slot</button>
+            </div>
+          </div>
+          <div id="lsBatchPdfStatus" style="font-size:0.78rem; color:#0284c7; margin-bottom:6px; display:none;"></div>
+          <div id="lsPdfsList" class="admin-sublist-box"></div>
         </div>
 
         <div style="margin:14px 0;">
@@ -9825,11 +10091,13 @@
     `);
 
     renderVideoSlots();
+    renderPdfSlots();
     renderSubLists();
     setModalDirtySnapshot(() =>
       JSON.stringify({
         form: serializeModalFormSnapshot(document.getElementById('adminModalDialog')),
         videos: state.editingLessonVideos || [],
+        pdfs: state.editingLessonPdfs || [],
         vocab: state.editingLessonVocab || [],
         writing: state.editingLessonWriting || []
       })
@@ -9856,6 +10124,110 @@
           try {
             newTitleEl.focus();
           } catch (_) {}
+        }
+      };
+    }
+    const addPdfBtn = document.getElementById('btnAddLessonPdf');
+    if (addPdfBtn) {
+      addPdfBtn.onclick = () => {
+        syncPdfsFromDom();
+        if ((state.editingLessonPdfs || []).length >= MAX_LESSON_PDFS) {
+          toast(`Maximum ${MAX_LESSON_PDFS} PDFs reached for one lesson.`, 'info');
+          return;
+        }
+        const nextOrder = (state.editingLessonPdfs || []).length + 1;
+        state.editingLessonPdfs.push({
+          order: nextOrder,
+          title: '',
+          url: '',
+          filename: ''
+        });
+        renderPdfSlots();
+        const newTitleEl = document.querySelector(`[data-lpdf-title="${nextOrder - 1}"]`);
+        if (newTitleEl && typeof newTitleEl.focus === 'function') {
+          try {
+            newTitleEl.focus();
+          } catch (_) {}
+        }
+      };
+    }
+    const batchPdfBtn = document.getElementById('btnBatchUploadLessonPdfs');
+    const batchPdfInput = document.getElementById('lsBatchPdfInput');
+    const batchPdfStatus = document.getElementById('lsBatchPdfStatus');
+    if (batchPdfBtn && batchPdfInput) {
+      batchPdfBtn.onclick = () => {
+        if ((state.editingLessonPdfs || []).length >= MAX_LESSON_PDFS) {
+          toast(`Maximum ${MAX_LESSON_PDFS} PDFs reached for one lesson.`, 'info');
+          return;
+        }
+        batchPdfInput.value = '';
+        batchPdfInput.click();
+      };
+      batchPdfInput.onchange = async () => {
+        const files = Array.from(batchPdfInput.files || []);
+        if (!files.length) return;
+        syncPdfsFromDom();
+        const remaining = MAX_LESSON_PDFS - (state.editingLessonPdfs || []).length;
+        if (remaining <= 0) {
+          toast(`Maximum ${MAX_LESSON_PDFS} PDFs reached for one lesson.`, 'info');
+          return;
+        }
+        const validFiles = [];
+        const skippedNames = [];
+        for (const f of files) {
+          const isPdf = /\.pdf$/i.test(String(f.name || '')) || /pdf/i.test(String(f.type || ''));
+          if (isPdf) validFiles.push(f);
+          else skippedNames.push(f.name);
+        }
+        if (skippedNames.length) {
+          toast(`Skipped non-PDF file(s): ${skippedNames.join(', ')}`, 'error');
+        }
+        if (!validFiles.length) return;
+        const queue = validFiles.slice(0, remaining);
+        if (validFiles.length > remaining) {
+          toast(`Only the first ${remaining} PDF(s) fit within the ${MAX_LESSON_PDFS}-PDF limit.`, 'info');
+        }
+        batchPdfBtn.disabled = true;
+        if (addPdfBtn) addPdfBtn.disabled = true;
+        let uploadedCount = 0;
+        if (batchPdfStatus) {
+          batchPdfStatus.style.display = 'block';
+        }
+        try {
+          for (let qi = 0; qi < queue.length; qi++) {
+            const file = queue[qi];
+            if (batchPdfStatus) {
+              batchPdfStatus.textContent = `Uploading PDF ${qi + 1} / ${queue.length}: ${file.name}…`;
+            }
+            const res = await uploadAdminMediaFile(file, 'document', ({ percent, label }) => {
+              if (batchPdfStatus) {
+                batchPdfStatus.textContent = label || `Uploading PDF ${qi + 1} / ${queue.length} (${Math.round(percent || 0)}%)…`;
+              }
+            });
+            const cleanName = String(file.name || `lesson-pdf-${state.editingLessonPdfs.length + 1}.pdf`).trim();
+            const cleanTitle = cleanName.replace(/\.pdf$/i, '').replace(/[-_]+/g, ' ').trim().slice(0, 140) || `Lesson PDF ${state.editingLessonPdfs.length + 1}`;
+            state.editingLessonPdfs.push({
+              order: state.editingLessonPdfs.length + 1,
+              title: cleanTitle,
+              url: String(res.url || '').trim(),
+              filename: cleanName
+            });
+            uploadedCount += 1;
+            renderPdfSlots();
+          }
+          if (uploadedCount > 0) {
+            toast(`Uploaded ${uploadedCount} PDF${uploadedCount === 1 ? '' : 's'}. Review titles & click Save Lesson.`);
+          }
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'PDF upload failed.', 'error');
+        } finally {
+          batchPdfBtn.disabled = (state.editingLessonPdfs || []).length >= MAX_LESSON_PDFS;
+          if (addPdfBtn) addPdfBtn.disabled = (state.editingLessonPdfs || []).length >= MAX_LESSON_PDFS;
+          if (batchPdfStatus) {
+            batchPdfStatus.style.display = 'none';
+            batchPdfStatus.textContent = '';
+          }
+          batchPdfInput.value = '';
         }
       };
     }
@@ -9990,6 +10362,41 @@
         const primaryVideoUrl = populatedVideos[0] ? populatedVideos[0].url : '';
         const videosJson = populatedVideos.length ? JSON.stringify(populatedVideos) : '';
 
+        syncPdfsFromDom();
+        const rawPdfEntries = (state.editingLessonPdfs || []).slice(0, MAX_LESSON_PDFS).map((p, idx) => ({
+          _idx: idx,
+          order: Number.isFinite(Number(p.order)) && Number(p.order) >= 1 ? Math.min(MAX_LESSON_PDFS, Math.round(Number(p.order))) : idx + 1,
+          title: String(p.title || '').trim(),
+          url: String(p.url || '').trim(),
+          filename: String(p.filename || '').trim()
+        }));
+        for (let pi = 0; pi < rawPdfEntries.length; pi++) {
+          const pEntry = rawPdfEntries[pi];
+          if (!pEntry.title && !pEntry.url) continue;
+          if (pEntry.title && !pEntry.url) {
+            toast(`Please upload a PDF file or paste a PDF link for "${pEntry.title}", or remove that slot.`, 'error');
+            const urlInput = document.getElementById(`lsPdf_${pi}`);
+            if (urlInput && typeof urlInput.focus === 'function') urlInput.focus();
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = origText;
+            }
+            return;
+          }
+        }
+        const populatedPdfs = rawPdfEntries
+          .filter((p) => Boolean(p.url))
+          .sort((a, b) => (a.order !== b.order ? a.order - b.order : a._idx - b._idx))
+          .slice(0, MAX_LESSON_PDFS)
+          .map((p, idx) => ({
+            order: idx + 1,
+            title: (p.title || derivePdfTitleFromUrl(p.url, idx)).slice(0, 140),
+            url: p.url,
+            filename: p.filename || derivePdfFilenameAdmin(p.url, p.title, idx)
+          }));
+        const primaryPdfUrl = populatedPdfs[0] ? populatedPdfs[0].url : '';
+        const pdfsJson = populatedPdfs.length ? JSON.stringify(populatedPdfs) : '';
+
         const rec = {
           id,
           course: courseName,
@@ -10006,7 +10413,8 @@
           videosJson,
           posterUrl: getMediaInputValue(document.getElementById('lsPoster')),
           fullAudio: getMediaInputValue(document.getElementById('lsAudio')),
-          pdfUrl: getMediaInputValue(document.getElementById('lsPdf')),
+          pdfUrl: primaryPdfUrl,
+          pdfsJson,
           keywords: document.getElementById('lsKeywords').value.trim(),
           accessType,
           price,
@@ -12154,13 +12562,106 @@
     };
   }
 
-  function openUserDetailModal(user) {
+  function normalizeAccountStatusAdmin(rawStatus, email) {
+    if (String(email || '').trim().toLowerCase() === 'syndkyaw@gmail.com') return 'active';
+    const s = String(rawStatus || '').trim().toLowerCase();
+    return s === 'inactive' || s === 'disabled' || s === 'suspended' ? 'inactive' : 'active';
+  }
+
+  function normalizeMembershipStatusAdmin(rawStatus) {
+    const s = String(rawStatus || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (s === 'active') return 'active';
+    if (s === 'pending') return 'pending';
+    if (s === 'grace_period' || s === 'grace' || s === 'expiring_soon') return 'grace_period';
+    if (s === 'inactive' || s === 'expired') return 'inactive';
+    return 'free';
+  }
+
+  function getDaysUntilExpiryAdmin(expiresAt) {
+    const s = String(expiresAt || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+    const parts = s.split('-').map(Number);
+    const now = new Date();
+    const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const targetUtc = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+    return Math.round((targetUtc - todayUtc) / 86400000);
+  }
+
+  function evaluateMembershipAdmin(rawStatus, expiresAt) {
+    if (window.LinguaAuth && typeof window.LinguaAuth.evaluateMembershipLifecycle === 'function') {
+      return window.LinguaAuth.evaluateMembershipLifecycle(rawStatus, expiresAt);
+    }
+    const base = normalizeMembershipStatusAdmin(rawStatus);
+    const days = getDaysUntilExpiryAdmin(expiresAt);
+    if (base === 'free' || base === 'pending' || base === 'inactive') {
+      return { status: base, daysRemaining: days };
+    }
+    if (base === 'grace_period') {
+      if (days !== null && days < 0) return { status: 'inactive', daysRemaining: days };
+      return { status: 'grace_period', daysRemaining: days };
+    }
+    if (days !== null) {
+      if (days < 0) return { status: 'inactive', daysRemaining: days };
+      if (days <= 3) return { status: 'grace_period', daysRemaining: days };
+    }
+    return { status: 'active', daysRemaining: days };
+  }
+
+  function formatMembershipOptionHint(status, days) {
+    if (status === 'grace_period') {
+      if (typeof days === 'number') {
+        return days === 0 ? 'Grace Period · Ends today' : `Grace Period · ${days}d left`;
+      }
+      return 'Grace Period · Ending soon';
+    }
+    if (status === 'inactive') {
+      return typeof days === 'number' && days < 0
+        ? `Expired ${Math.abs(days)}d ago`
+        : 'Expired / Inactive';
+    }
+    if (status === 'active' && typeof days === 'number') {
+      return `${days}d remaining`;
+    }
+    return '';
+  }
+
+  function formatMembershipStatusLabelAdmin(status) {
+    const s = normalizeMembershipStatusAdmin(status);
+    if (s === 'active') return 'Active';
+    if (s === 'pending') return 'Pending';
+    if (s === 'grace_period') return 'Grace Period';
+    if (s === 'inactive') return 'Inactive (Expired)';
+    return 'Free';
+  }
+
+  function formatMembershipPlanLabelAdmin(plan) {
+    const p = String(plan || 'none').trim().toLowerCase();
+    if (p === 'per_lesson') return 'Per Lesson (Full)';
+    if (p === 'practice_lesson') return 'Practice Lesson';
+    if (p === 'course') return 'Course (Full)';
+    if (p === 'practice_course') return 'Practice Course';
+    if (p === 'monthly') return 'Monthly All-Access';
+    if (p === 'annual') return 'Annual All-Access';
+    return 'None';
+  }
+
+  function openUserDetailModal(user, viewportRef = null) {
     if (!user) return;
+    const myUid = String(state.authState?.user?.uid || '');
+    const userEmailLower = String(user.email || '').trim().toLowerCase();
+    const isProtectedAdmin = userEmailLower === 'syndkyaw@gmail.com' || (myUid && user.uid === myUid);
+    const curRole = user.role === 'admin' || userEmailLower === 'syndkyaw@gmail.com'
+      ? 'admin'
+      : user.role === 'teacher'
+      ? 'teacher'
+      : 'student';
+    const curAccStatus = normalizeAccountStatusAdmin(user.accountStatus, userEmailLower);
+
     openModal(`
       <div class="admin-panel-head" style="margin-bottom:14px;">
         <div>
-          <h2>User Profile &amp; Membership · ${escapeHTML(user.username || user.email)}</h2>
-          <p>View and edit profile information, role, subscription status, and expiration.</p>
+          <h2>User Profile · ${escapeHTML(user.username || user.email)}</h2>
+          <p>View and edit profile information, user type, and account sign-in status. Click <strong>Membership</strong> in Actions to manage plan, expiry, or unlocked lessons.</p>
         </div>
         <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="udCloseBtn">✕</button>
       </div>
@@ -12173,7 +12674,7 @@
           </div>
           <div class="admin-field">
             <label for="udEmail">Email Address *</label>
-            <input type="email" class="admin-input" id="udEmail" value="${escapeHTML(user.email || '')}" required />
+            <input type="email" class="admin-input" id="udEmail" value="${escapeHTML(user.email || '')}" ${isProtectedAdmin && userEmailLower === 'syndkyaw@gmail.com' ? 'readonly' : ''} required />
           </div>
           <div class="admin-field">
             <label for="udPhone">Phone Number</label>
@@ -12184,34 +12685,19 @@
             <input type="date" class="admin-input" id="udDob" value="${escapeHTML(user.dob || '')}" />
           </div>
           <div class="admin-field">
-            <label for="udRole">System Role</label>
-            <select class="admin-select" id="udRole">
-              <option value="student" ${user.role !== 'admin' ? 'selected' : ''}>student</option>
-              <option value="admin" ${user.role === 'admin' ? 'selected' : ''}>admin</option>
+            <label for="udRole">User Type</label>
+            <select class="admin-select" id="udRole" ${isProtectedAdmin ? 'disabled title="Primary Admin or active self admin role cannot be demoted"' : ''}>
+              <option value="student" ${curRole === 'student' ? 'selected' : ''}>Student (Public + Lessons)</option>
+              <option value="teacher" ${curRole === 'teacher' ? 'selected' : ''}>Teacher (+ Teacher Portal)</option>
+              <option value="admin" ${curRole === 'admin' ? 'selected' : ''}>Admin (+ Teacher &amp; Admin Portals)</option>
             </select>
           </div>
           <div class="admin-field">
-            <label for="udStatus">Membership Status</label>
-            <select class="admin-select" id="udStatus">
-              <option value="free" ${user.membershipStatus === 'free' ? 'selected' : ''}>free</option>
-              <option value="pending" ${user.membershipStatus === 'pending' ? 'selected' : ''}>pending</option>
-              <option value="active" ${user.membershipStatus === 'active' ? 'selected' : ''}>active</option>
-              <option value="expired" ${user.membershipStatus === 'expired' ? 'selected' : ''}>expired</option>
+            <label for="udAccountStatus">User Status</label>
+            <select class="admin-select" id="udAccountStatus" ${isProtectedAdmin ? 'disabled title="Primary Admin or your own account cannot be set to Inactive"' : ''}>
+              <option value="active" ${curAccStatus === 'active' ? 'selected' : ''}>Active (Sign-In Allowed)</option>
+              <option value="inactive" ${curAccStatus === 'inactive' ? 'selected' : ''}>Inactive (Blocked)</option>
             </select>
-          </div>
-          <div class="admin-field">
-            <label for="udPlan">Membership Plan</label>
-            <select class="admin-select" id="udPlan">
-              <option value="none" ${user.membershipPlan === 'none' ? 'selected' : ''}>none</option>
-              <option value="per_lesson" ${user.membershipPlan === 'per_lesson' ? 'selected' : ''}>per_lesson (Full Lesson Pass)</option>
-              <option value="practice_lesson" ${user.membershipPlan === 'practice_lesson' ? 'selected' : ''}>practice_lesson (Practice Only · Lesson)</option>
-              <option value="course" ${user.membershipPlan === 'course' ? 'selected' : ''}>course (Full Course Pass)</option>
-              <option value="practice_course" ${user.membershipPlan === 'practice_course' ? 'selected' : ''}>practice_course (Practice Only · Course)</option>
-            </select>
-          </div>
-          <div class="admin-field">
-            <label for="udExpiry">Membership Expiry Date</label>
-            <input type="date" class="admin-input" id="udExpiry" value="${escapeHTML(user.membershipExpiresAt || '')}" />
           </div>
         </div>
 
@@ -12219,7 +12705,7 @@
           <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="udResetPwBtn">🔑 Reset Temporary Password</button>
           <div style="display:flex; gap:10px;">
             <button type="button" class="admin-btn admin-btn-secondary" id="udCancelBtn">Cancel</button>
-            <button type="submit" class="admin-btn admin-btn-primary">Save Changes</button>
+            <button type="submit" class="admin-btn admin-btn-primary" id="udSaveBtn">Save Changes</button>
           </div>
         </div>
       </form>
@@ -12236,19 +12722,26 @@
 
     document.getElementById('userDetailForm').onsubmit = async (e) => {
       e.preventDefault();
+      const saveBtn = document.getElementById('udSaveBtn');
       const payload = {
         username: document.getElementById('udUsername').value.trim(),
         email: document.getElementById('udEmail').value.trim().toLowerCase(),
         phoneNumber: document.getElementById('udPhone').value.trim(),
         dob: document.getElementById('udDob').value.trim(),
-        role: document.getElementById('udRole').value,
-        membershipStatus: document.getElementById('udStatus').value,
-        membershipPlan: document.getElementById('udPlan').value,
-        membershipExpiresAt: document.getElementById('udExpiry').value.trim()
+        role: isProtectedAdmin ? curRole : document.getElementById('udRole').value,
+        accountStatus: isProtectedAdmin ? 'active' : document.getElementById('udAccountStatus').value
       };
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving…';
+      }
       try {
         const res = await window.LinguaAuth.adminUpdateUserDetails(user.uid, payload);
+        resetModalDirtyGuard();
         closeModal();
+        if (viewportRef && state.activeTab === 'users') {
+          renderUsersTab(viewportRef);
+        }
         const suffix = res?._githubSynced
           ? ' (synced to GitHub & Excel)'
           : res?._firestoreSynced
@@ -12257,6 +12750,277 @@
         toast(`Updated profile for "${payload.username || payload.email}"${suffix}.`);
       } catch (err) {
         toast(err instanceof Error ? err.message : 'Failed to update user profile.', 'error');
+      } finally {
+        if (saveBtn && document.body.contains(saveBtn)) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Save Changes';
+        }
+      }
+    };
+  }
+
+  function openUserMembershipModal(user, viewportRef = null) {
+    if (!user) return;
+    const normLessonKey = (val) => String(val || '').trim().replace(/[^a-zA-Z0-9_\-]+/g, '-').toLowerCase();
+    const unlocked = new Set((user.subscribedLessonIds || []).map(normLessonKey));
+    const unlockedCourses = new Set((user.subscribedCourses || []).map((c) => courseSlug(c)));
+    const practiceLessons = new Set((user.practiceLessonIds || []).map(normLessonKey));
+    const practiceCourses = new Set((user.practiceCourses || []).map((c) => courseSlug(c)));
+    const allLessons = state.lessonsData.Lessons || [];
+    const activeLessonKeys = new Set(allLessons.map((l) => normLessonKey(l.id || l.lessonId)));
+    const staleCount = [...(user.subscribedLessonIds || []), ...(user.practiceLessonIds || [])].filter(
+      (id) => id && !activeLessonKeys.has(normLessonKey(id))
+    ).length;
+    const coursesList = getAdminCoursesList();
+    const curMemStatus = evaluateMembershipAdmin(user.membershipStatus, user.membershipExpiresAt).status;
+    const curPlan = String(user.membershipPlan || 'none').trim() || 'none';
+    const curExpiry = String(user.membershipExpiresAt || '').trim();
+
+    openModal(`
+      <div class="admin-panel-head" style="margin-bottom:12px;">
+        <div>
+          <h2>Membership &amp; Unlocked Access · ${escapeHTML(user.username || user.email)}</h2>
+          <p>Update membership status, plan, expiration date, and full or practice-only unlocked courses and lessons.</p>
+        </div>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="umCloseBtn">✕</button>
+      </div>
+      ${
+        staleCount > 0
+          ? `<div class="admin-backend-status is-info" style="margin-bottom:12px;">${staleCount} deleted lesson reference(s) found on this profile will be cleaned automatically when you click Save Membership.</div>`
+          : ''
+      }
+
+      <form id="userMembershipForm">
+        <div class="admin-grid-2" style="margin-bottom:14px;">
+          <div class="admin-field">
+            <label for="umStatus">Membership Status</label>
+            <select class="admin-select" id="umStatus">
+              <option value="free" ${curMemStatus === 'free' ? 'selected' : ''}>Free</option>
+              <option value="pending" ${curMemStatus === 'pending' ? 'selected' : ''}>Pending</option>
+              <option value="active" ${curMemStatus === 'active' ? 'selected' : ''}>Active</option>
+              <option value="grace_period" ${curMemStatus === 'grace_period' ? 'selected' : ''}>Grace Period (Ending Soon)</option>
+              <option value="inactive" ${curMemStatus === 'inactive' ? 'selected' : ''}>Inactive (Expired)</option>
+            </select>
+          </div>
+          <div class="admin-field">
+            <label for="umPlan">Membership Plan</label>
+            <select class="admin-select" id="umPlan">
+              <option value="none" ${curPlan === 'none' ? 'selected' : ''}>none</option>
+              <option value="per_lesson" ${curPlan === 'per_lesson' ? 'selected' : ''}>per_lesson (Full Lesson Pass)</option>
+              <option value="practice_lesson" ${curPlan === 'practice_lesson' ? 'selected' : ''}>practice_lesson (Practice Only · Lesson)</option>
+              <option value="course" ${curPlan === 'course' ? 'selected' : ''}>course (Full Course Pass)</option>
+              <option value="practice_course" ${curPlan === 'practice_course' ? 'selected' : ''}>practice_course (Practice Only · Course)</option>
+              <option value="monthly" ${curPlan === 'monthly' ? 'selected' : ''}>monthly (Monthly All-Access)</option>
+              <option value="annual" ${curPlan === 'annual' ? 'selected' : ''}>annual (Annual All-Access)</option>
+            </select>
+          </div>
+          <div class="admin-field" style="grid-column: 1 / -1;">
+            <label for="umExpiry">Membership Expiry Date</label>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <input type="date" class="admin-input" id="umExpiry" style="flex:1 1 200px; max-width:260px;" value="${escapeHTML(curExpiry)}" />
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="umClearExpiryBtn">Clear Date</button>
+            </div>
+            <small id="umExpiryHint" style="color:#64748b; font-size:0.76rem; display:block; margin-top:4px;"></small>
+          </div>
+        </div>
+
+        <strong style="display:block; font-size:0.84rem; margin-bottom:6px;">Full Course Pass (Video + Practice)</strong>
+        <div class="admin-featured-checklist" style="margin-bottom:12px;">
+          ${coursesList
+            .map(
+              (cName) => `
+            <label class="admin-featured-item">
+              <input type="checkbox" name="ulCourse" value="${escapeHTML(cName)}" ${
+                unlockedCourses.has(courseSlug(cName)) ? 'checked' : ''
+              } />
+              <span>${escapeHTML(cName)}</span>
+            </label>
+          `
+            )
+            .join('')}
+        </div>
+
+        <strong style="display:block; font-size:0.84rem; margin-bottom:6px;">Practice-Only Courses (Exercises, Writing &amp; Pronunciation · No Video)</strong>
+        <div class="admin-featured-checklist" style="margin-bottom:14px;">
+          ${coursesList
+            .map((cName) => {
+              const cEx = getCourseExerciseCountAdmin(cName);
+              const cPrac = getCoursePracticePriceAdmin(cName);
+              return `
+            <label class="admin-featured-item">
+              <input type="checkbox" name="ulPracticeCourse" value="${escapeHTML(cName)}" ${
+                practiceCourses.has(courseSlug(cName)) ? 'checked' : ''
+              } />
+              <span>${escapeHTML(cName)} (${cEx > 0 ? `${cPrac.toLocaleString()} Kyat` : 'No exercises'})</span>
+            </label>
+          `;
+            })
+            .join('')}
+        </div>
+
+        <strong style="display:block; font-size:0.84rem; margin-bottom:6px;">Individual Unlocked Lessons · Full Access (Video + Practice)</strong>
+        <div class="admin-featured-checklist" style="max-height:170px; overflow-y:auto; margin-bottom:14px;">
+          ${allLessons
+            .map(
+              (l) => `
+            <label class="admin-featured-item">
+              <input type="checkbox" name="ulLesson" value="${escapeHTML(l.id)}" ${unlocked.has(normLessonKey(l.id)) ? 'checked' : ''} />
+              <span>${escapeHTML(l.title || l.id)} (${escapeHTML(getLessonCourse(l))})</span>
+            </label>
+          `
+            )
+            .join('')}
+        </div>
+
+        <strong style="display:block; font-size:0.84rem; margin-bottom:6px;">Individual Unlocked Lessons · Practice Only (No Video)</strong>
+        <div class="admin-featured-checklist" style="max-height:170px; overflow-y:auto;">
+          ${allLessons
+            .map((l) => {
+              const exCnt = getLessonExerciseCountAdmin(l.id);
+              const lp = window.LinguaAuth
+                ? window.LinguaAuth.getLessonPricing({ ...l, course: getLessonCourse(l), exerciseCount: exCnt })
+                : { practicePrice: getCoursePracticePriceAdmin(getLessonCourse(l)) };
+              return `
+            <label class="admin-featured-item">
+              <input type="checkbox" name="ulPracticeLesson" value="${escapeHTML(l.id)}" ${
+                practiceLessons.has(normLessonKey(l.id)) ? 'checked' : ''
+              } />
+              <span>${escapeHTML(l.title || l.id)} (${escapeHTML(getLessonCourse(l))} · ${
+                exCnt > 0 ? `${Number(lp.practicePrice || 55000).toLocaleString()} Kyat` : '0 exercises'
+              })</span>
+            </label>
+          `;
+            })
+            .join('')}
+        </div>
+
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px; border-top:1px solid #e2e8f0; padding-top:14px;">
+          <button type="button" class="admin-btn admin-btn-secondary" id="umCancelBtn">Cancel</button>
+          <button type="submit" class="admin-btn admin-btn-primary" id="umSaveBtn">Save Membership</button>
+        </div>
+      </form>
+    `);
+
+    const statusEl = document.getElementById('umStatus');
+    const planEl = document.getElementById('umPlan');
+    const expiryEl = document.getElementById('umExpiry');
+    const hintEl = document.getElementById('umExpiryHint');
+    const clearBtn = document.getElementById('umClearExpiryBtn');
+    const saveBtn = document.getElementById('umSaveBtn');
+
+    let manualStatusTouched = false;
+    let manualPlanTouched = false;
+
+    const refreshExpiryHint = () => {
+      if (!hintEl || !statusEl || !expiryEl) return;
+      const evalRes = evaluateMembershipAdmin(statusEl.value, expiryEl.value.trim());
+      const hintText = formatMembershipOptionHint(evalRes.status, evalRes.daysRemaining);
+      hintEl.textContent = hintText
+        ? `${hintText} · Active memberships auto-enter Grace Period within 3 days of expiry.`
+        : 'Active memberships auto-enter Grace Period within 3 days of expiry and Inactive after expiry.';
+    };
+    refreshExpiryHint();
+
+    if (statusEl) {
+      statusEl.onchange = () => {
+        manualStatusTouched = true;
+        refreshExpiryHint();
+      };
+    }
+    if (planEl) {
+      planEl.onchange = () => {
+        manualPlanTouched = true;
+      };
+    }
+    if (expiryEl) {
+      expiryEl.onchange = refreshExpiryHint;
+    }
+    if (clearBtn && expiryEl) {
+      clearBtn.onclick = () => {
+        expiryEl.value = '';
+        refreshExpiryHint();
+      };
+    }
+
+    document.querySelectorAll('input[name="ulCourse"], input[name="ulPracticeCourse"], input[name="ulLesson"], input[name="ulPracticeLesson"]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const checkedCourses = document.querySelectorAll('input[name="ulCourse"]:checked').length;
+        const checkedPracCourses = document.querySelectorAll('input[name="ulPracticeCourse"]:checked').length;
+        const checkedLessons = document.querySelectorAll('input[name="ulLesson"]:checked').length;
+        const checkedPracLessons = document.querySelectorAll('input[name="ulPracticeLesson"]:checked').length;
+        const hasAny = checkedCourses + checkedPracCourses + checkedLessons + checkedPracLessons > 0;
+        if (hasAny) {
+          if (statusEl && !manualStatusTouched && statusEl.value === 'free') {
+            statusEl.value = 'active';
+            refreshExpiryHint();
+          }
+          if (planEl && !manualPlanTouched && planEl.value === 'none') {
+            planEl.value = checkedCourses
+              ? 'course'
+              : checkedPracCourses
+              ? 'practice_course'
+              : checkedLessons
+              ? 'per_lesson'
+              : 'practice_lesson';
+          }
+        }
+      });
+    });
+
+    document.getElementById('umCloseBtn').onclick = requestCloseModal;
+    document.getElementById('umCancelBtn').onclick = requestCloseModal;
+
+    document.getElementById('userMembershipForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const checkedIds = Array.from(document.querySelectorAll('input[name="ulLesson"]:checked'))
+        .map((c) => c.value)
+        .filter((id) => activeLessonKeys.has(normLessonKey(id)));
+      const checkedCourses = Array.from(document.querySelectorAll('input[name="ulCourse"]:checked')).map((c) => c.value);
+      const checkedPracticeIds = Array.from(document.querySelectorAll('input[name="ulPracticeLesson"]:checked'))
+        .map((c) => c.value)
+        .filter((id) => activeLessonKeys.has(normLessonKey(id)));
+      const checkedPracticeCourses = Array.from(document.querySelectorAll('input[name="ulPracticeCourse"]:checked')).map((c) => c.value);
+
+      const finalStatus = statusEl ? statusEl.value : 'free';
+      const finalPlan = planEl ? planEl.value : 'none';
+      const finalExpiry = expiryEl ? expiryEl.value.trim() : '';
+
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving…';
+      }
+      try {
+        const res = await window.LinguaAuth.updateUserMembershipAdmin(user.uid, {
+          membershipStatus: finalStatus,
+          membershipPlan: finalPlan,
+          membershipExpiresAt: finalExpiry,
+          subscribedLessonIds: checkedIds,
+          subscribedCourses: checkedCourses,
+          practiceLessonIds: checkedPracticeIds,
+          practiceCourses: checkedPracticeCourses
+        });
+        resetModalDirtyGuard();
+        closeModal();
+        if (viewportRef && state.activeTab === 'users') {
+          renderUsersTab(viewportRef);
+        }
+        const syncTag = res?._githubSynced
+          ? ' (synced to GitHub & Excel)'
+          : res?._firestoreSynced
+          ? ' (Cloud Queue updated — Export users.xlsx for GitHub)'
+          : ' (saved locally — Export users.xlsx for GitHub)';
+        toast(
+          `Saved membership (${formatMembershipStatusLabelAdmin(finalStatus)} · ${formatMembershipPlanLabelAdmin(
+            finalPlan
+          )})${syncTag}.`
+        );
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Failed to save membership.', 'error');
+      } finally {
+        if (saveBtn && document.body.contains(saveBtn)) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Save Membership';
+        }
       }
     };
   }
@@ -12270,13 +13034,24 @@
     const pendingReqs = requests.filter((r) => r.status === 'pending');
     const users = authState.allUsers || [];
     const q = state.filters.userSearch.toLowerCase();
-    const filteredUsers = users.filter(
-      (u) =>
+    const roleFilter = state.filters.userRole || 'all';
+    const accFilter = state.filters.userAccountStatus || 'all';
+    const memFilter = state.filters.userMembershipStatus || 'all';
+    const filteredUsers = users.filter((u) => {
+      const emailLower = String(u.email || '').trim().toLowerCase();
+      const uRole = u.role === 'admin' || emailLower === 'syndkyaw@gmail.com' ? 'admin' : u.role === 'teacher' ? 'teacher' : 'student';
+      const uAcc = normalizeAccountStatusAdmin(u.accountStatus, emailLower);
+      const uMem = evaluateMembershipAdmin(u.membershipStatus, u.membershipExpiresAt).status;
+      if (roleFilter !== 'all' && uRole !== roleFilter) return false;
+      if (accFilter !== 'all' && uAcc !== accFilter) return false;
+      if (memFilter !== 'all' && uMem !== memFilter) return false;
+      return (
         !q ||
         String(u.username || '').toLowerCase().includes(q) ||
-        String(u.email || '').toLowerCase().includes(q) ||
+        emailLower.includes(q) ||
         String(u.phoneNumber || '').toLowerCase().includes(q)
-    );
+      );
+    });
 
     const cloudQueueReady = Boolean(
       window.LinguaAuth &&
@@ -12313,7 +13088,7 @@
             </p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-            <button type="button" class="admin-btn admin-btn-primary btn-sm" id="btnAddStudentAccount">+ Add Student Account</button>
+            <button type="button" class="admin-btn admin-btn-primary btn-sm" id="btnAddStudentAccount">+ Add User / Teacher</button>
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnVerifyAdminGoogle">Verify Admin with Google</button>
             <button type="button" class="admin-btn admin-btn-primary btn-sm" id="btnSyncUsersToDb">Sync Local → DB &amp; Excel</button>
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRefreshUsersDb">Refresh DB &amp; Queue</button>
@@ -12416,14 +13191,33 @@
         <div class="admin-panel-head">
           <div>
             <h2>Registered Learner Accounts &amp; Memberships (${users.length})</h2>
-            <p>Update user membership status, plan, expiration date, and individual unlocked lessons.</p>
+            <p>Read-only overview of user profiles, roles, statuses, membership details, and unlocked lessons. Click <strong>View / Edit</strong> or <strong>Membership</strong> in Actions to update.</p>
           </div>
         </div>
 
-        <div style="margin-bottom:14px; max-width:360px;">
-          <input type="search" class="admin-input" id="userSearchInput" value="${escapeHTML(
+        <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px; align-items:center;">
+          <input type="search" class="admin-input" id="userSearchInput" style="flex:1 1 240px; max-width:340px;" value="${escapeHTML(
             state.filters.userSearch
           )}" placeholder="Search username, email, or phone…" />
+          <select class="admin-select" id="userRoleFilter" style="width:auto; min-width:140px;" aria-label="Filter by User Type">
+            <option value="all" ${roleFilter === 'all' ? 'selected' : ''}>All User Types</option>
+            <option value="student" ${roleFilter === 'student' ? 'selected' : ''}>Student</option>
+            <option value="teacher" ${roleFilter === 'teacher' ? 'selected' : ''}>Teacher</option>
+            <option value="admin" ${roleFilter === 'admin' ? 'selected' : ''}>Admin</option>
+          </select>
+          <select class="admin-select" id="userAccountStatusFilter" style="width:auto; min-width:145px;" aria-label="Filter by User Status">
+            <option value="all" ${accFilter === 'all' ? 'selected' : ''}>All User Status</option>
+            <option value="active" ${accFilter === 'active' ? 'selected' : ''}>Active</option>
+            <option value="inactive" ${accFilter === 'inactive' ? 'selected' : ''}>Inactive</option>
+          </select>
+          <select class="admin-select" id="userMembershipFilter" style="width:auto; min-width:170px;" aria-label="Filter by Membership Status">
+            <option value="all" ${memFilter === 'all' ? 'selected' : ''}>All Memberships</option>
+            <option value="free" ${memFilter === 'free' ? 'selected' : ''}>Free</option>
+            <option value="pending" ${memFilter === 'pending' ? 'selected' : ''}>Pending</option>
+            <option value="active" ${memFilter === 'active' ? 'selected' : ''}>Active</option>
+            <option value="grace_period" ${memFilter === 'grace_period' ? 'selected' : ''}>Grace Period</option>
+            <option value="inactive" ${memFilter === 'inactive' ? 'selected' : ''}>Inactive (Expired)</option>
+          </select>
         </div>
 
         <div class="admin-table-wrap">
@@ -12431,7 +13225,9 @@
             <thead>
               <tr>
                 <th>User</th>
-                <th>Status</th>
+                <th>User Type</th>
+                <th>User Status</th>
+                <th>Membership</th>
                 <th>Plan</th>
                 <th>Expiry Date</th>
                 <th>Unlocked Lessons</th>
@@ -12457,51 +13253,62 @@
                         const unlockedCoursesCount = Array.isArray(u.subscribedCourses) ? u.subscribedCourses.length : 0;
                         const pracCount = filterActiveArr(u.practiceLessonIds).length;
                         const pracCoursesCount = Array.isArray(u.practiceCourses) ? u.practiceCourses.length : 0;
-                        const roleTag = u.role === 'admin' ? ' · Admin' : '';
+                        const uEmailLower = String(u.email || '').trim().toLowerCase();
+                        const uRole = u.role === 'admin' || uEmailLower === 'syndkyaw@gmail.com' ? 'admin' : u.role === 'teacher' ? 'teacher' : 'student';
+                        const uRoleLabel = uRole === 'admin' ? 'Admin' : uRole === 'teacher' ? 'Teacher' : 'Student';
+                        const uAccStatus = normalizeAccountStatusAdmin(u.accountStatus, uEmailLower);
+                        const memLife = evaluateMembershipAdmin(u.membershipStatus, u.membershipExpiresAt);
+                        const uMemStatus = memLife.status;
+                        const memHint = formatMembershipOptionHint(uMemStatus, memLife.daysRemaining);
                         const tempTag = u.mustChangePassword ? ' · Temp PW active' : '';
                         return `
-                        <tr>
+                        <tr class="${uAccStatus === 'inactive' ? 'admin-row-inactive' : ''}">
                           <td>
-                            <strong>${escapeHTML(u.username || 'Learner')}</strong>${escapeHTML(roleTag)}
+                            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                              <strong>${escapeHTML(u.username || 'Learner')}</strong>
+                            </div>
                             <div style="font-size:0.78rem; color:#64748b;">${escapeHTML(u.email || '')}${
                           u.phoneNumber ? ` · ${escapeHTML(u.phoneNumber)}` : ''
                         }${escapeHTML(tempTag)}</div>
                           </td>
                           <td>
-                            <select class="admin-select" data-u-status="${escapeHTML(u.uid)}">
-                              <option value="free" ${u.membershipStatus === 'free' ? 'selected' : ''}>free</option>
-                              <option value="pending" ${u.membershipStatus === 'pending' ? 'selected' : ''}>pending</option>
-                              <option value="active" ${u.membershipStatus === 'active' ? 'selected' : ''}>active</option>
-                              <option value="expired" ${u.membershipStatus === 'expired' ? 'selected' : ''}>expired</option>
-                            </select>
+                            <span class="admin-role-pill admin-role-${escapeHTML(uRole)}">${escapeHTML(uRoleLabel)}</span>
                           </td>
                           <td>
-                            <select class="admin-select" data-u-plan="${escapeHTML(u.uid)}">
-                              <option value="none" ${u.membershipPlan === 'none' ? 'selected' : ''}>none</option>
-                              <option value="per_lesson" ${u.membershipPlan === 'per_lesson' ? 'selected' : ''}>per_lesson</option>
-                              <option value="practice_lesson" ${u.membershipPlan === 'practice_lesson' ? 'selected' : ''}>practice_lesson (Practice)</option>
-                              <option value="course" ${u.membershipPlan === 'course' ? 'selected' : ''}>course</option>
-                              <option value="practice_course" ${u.membershipPlan === 'practice_course' ? 'selected' : ''}>practice_course (Practice)</option>
-                            </select>
+                            <span class="admin-status-pill is-${escapeHTML(uAccStatus)}">${
+                          uAccStatus === 'inactive' ? 'Inactive' : 'Active'
+                        }</span>
                           </td>
                           <td>
-                            <input type="date" class="admin-input" data-u-expiry="${escapeHTML(u.uid)}" value="${escapeHTML(
-                          u.membershipExpiresAt || ''
-                        )}" />
+                            <span class="admin-mem-pill is-${escapeHTML(uMemStatus)}">${escapeHTML(
+                          formatMembershipStatusLabelAdmin(uMemStatus)
+                        )}</span>
+                            ${memHint ? `<div class="admin-expiry-hint is-${escapeHTML(uMemStatus)}">${escapeHTML(memHint)}</div>` : ''}
                           </td>
                           <td>
-                            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-u-lessons="${escapeHTML(
-                              u.uid
-                            )}">Full: C(${unlockedCoursesCount}) L(${unlockedCount}) · Practice: C(${pracCoursesCount}) L(${pracCount})</button>
+                            <span class="admin-plan-chip">${escapeHTML(formatMembershipPlanLabelAdmin(u.membershipPlan))}</span>
+                          </td>
+                          <td>
+                            ${
+                              u.membershipExpiresAt
+                                ? `<span class="admin-date-read">${escapeHTML(u.membershipExpiresAt)}</span>`
+                                : '<span class="admin-muted-dash">—</span>'
+                            }
+                          </td>
+                          <td>
+                            <div class="admin-unlocked-summary">
+                              Full: C(${unlockedCoursesCount}) L(${unlockedCount})<br />
+                              Practice: C(${pracCoursesCount}) L(${pracCount})
+                            </div>
                           </td>
                           <td>
                             <div style="display:flex; gap:6px; flex-wrap:wrap;">
                               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-u-edit="${escapeHTML(
                                 u.uid
                               )}">View / Edit</button>
-                              <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-u-save="${escapeHTML(
+                              <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-u-membership="${escapeHTML(
                                 u.uid
-                              )}">Update</button>
+                              )}">Membership</button>
                               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-u-resetpw="${escapeHTML(
                                 u.uid
                               )}">Reset PW</button>
@@ -12511,7 +13318,7 @@
                       `;
                       })
                       .join('')
-                  : `<tr><td colspan="6" style="text-align:center; color:#64748b; padding:24px;">No registered users match your search.</td></tr>`
+                  : `<tr><td colspan="8" style="text-align:center; color:#64748b; padding:24px;">No registered users match your filters.</td></tr>`
               }
             </tbody>
           </table>
@@ -12555,19 +13362,38 @@
         openModal(`
           <div class="admin-panel-head" style="margin-bottom:12px;">
             <div>
-              <h2>Create Student Account</h2>
-              <p>Add a new registered student directly into the Database &amp; Excel store so they can sign in from any laptop or browser.</p>
+              <h2>Create User / Teacher Account</h2>
+              <p>Add a student or teacher directly into the Database &amp; Excel store so they can sign in from any device.</p>
             </div>
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="createAccCloseBtn">✕</button>
           </div>
           <form id="createStudentAccForm">
-            <div class="admin-field">
-              <label for="newAccUsername">Full Name / Username *</label>
-              <input type="text" class="admin-input" id="newAccUsername" required placeholder="e.g. Kay Zin Myint" />
+            <div class="admin-grid-2">
+              <div class="admin-field">
+                <label for="newAccUsername">Full Name / Username *</label>
+                <input type="text" class="admin-input" id="newAccUsername" required placeholder="e.g. Kay Zin Myint" />
+              </div>
+              <div class="admin-field">
+                <label for="newAccRole">User Type *</label>
+                <select class="admin-select" id="newAccRole">
+                  <option value="student">Student (Public + Lessons)</option>
+                  <option value="teacher">Teacher (+ Teacher Portal)</option>
+                  <option value="admin">Admin (+ Teacher &amp; Admin Portals)</option>
+                </select>
+              </div>
             </div>
-            <div class="admin-field">
-              <label for="newAccEmail">Email Address *</label>
-              <input type="email" class="admin-input" id="newAccEmail" required placeholder="learner@gmail.com" />
+            <div class="admin-grid-2">
+              <div class="admin-field">
+                <label for="newAccEmail">Email Address *</label>
+                <input type="email" class="admin-input" id="newAccEmail" required placeholder="teacher@jiede-edu.com" />
+              </div>
+              <div class="admin-field">
+                <label for="newAccStatus">User Status</label>
+                <select class="admin-select" id="newAccStatus">
+                  <option value="active" selected>Active</option>
+                  <option value="inactive">Inactive</option>
+                </select>
+              </div>
             </div>
             <div class="admin-grid-2">
               <div class="admin-field">
@@ -12594,6 +13420,22 @@
                 </select>
               </div>
             </div>
+            <div class="admin-grid-2">
+              <div class="admin-field">
+                <label for="newAccMembershipStatus">Membership Status</label>
+                <select class="admin-select" id="newAccMembershipStatus">
+                  <option value="free" selected>Free</option>
+                  <option value="pending">Pending</option>
+                  <option value="active">Active</option>
+                  <option value="grace_period">Grace Period (Ending Soon)</option>
+                  <option value="inactive">Inactive (Expired)</option>
+                </select>
+              </div>
+              <div class="admin-field">
+                <label for="newAccMembershipExpiry">Membership Expiry Date (Optional)</label>
+                <input type="date" class="admin-input" id="newAccMembershipExpiry" />
+              </div>
+            </div>
             <div id="createAccResultBox" class="admin-backend-status" hidden></div>
             <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
               <button type="button" class="admin-btn admin-btn-secondary" id="createAccCancelBtn">Cancel</button>
@@ -12603,14 +13445,28 @@
         `);
         document.getElementById('createAccCloseBtn').onclick = requestCloseModal;
         document.getElementById('createAccCancelBtn').onclick = requestCloseModal;
+        const planSelectEl = document.getElementById('newAccPlan');
+        const memStatusSelectEl = document.getElementById('newAccMembershipStatus');
+        if (planSelectEl && memStatusSelectEl) {
+          planSelectEl.onchange = () => {
+            if (planSelectEl.value !== 'none' && memStatusSelectEl.value === 'free') {
+              memStatusSelectEl.value = 'active';
+            }
+          };
+        }
         document.getElementById('createStudentAccForm').onsubmit = async (e) => {
           e.preventDefault();
           const username = (document.getElementById('newAccUsername')?.value || '').trim();
+          const rawRole = document.getElementById('newAccRole')?.value || 'student';
+          const role = rawRole === 'admin' ? 'admin' : rawRole === 'teacher' ? 'teacher' : 'student';
+          const accountStatus = document.getElementById('newAccStatus')?.value === 'inactive' ? 'inactive' : 'active';
           const email = (document.getElementById('newAccEmail')?.value || '').trim().toLowerCase();
           const phoneNumber = (document.getElementById('newAccPhone')?.value || '').trim();
           const dob = (document.getElementById('newAccDob')?.value || '').trim();
           const password = (document.getElementById('newAccPassword')?.value || '').trim();
           const membershipPlan = document.getElementById('newAccPlan')?.value || 'none';
+          const membershipStatus = document.getElementById('newAccMembershipStatus')?.value || (membershipPlan !== 'none' ? 'active' : 'free');
+          const membershipExpiresAt = (document.getElementById('newAccMembershipExpiry')?.value || '').trim();
           const submitBtn = document.getElementById('createAccSubmitBtn');
           const resBox = document.getElementById('createAccResultBox');
 
@@ -12629,8 +13485,11 @@
               phoneNumber,
               dob,
               password: password || undefined,
+              role,
+              accountStatus,
               membershipPlan,
-              membershipStatus: membershipPlan !== 'none' ? 'active' : 'free'
+              membershipStatus,
+              membershipExpiresAt
             });
             if (resBox) {
               resBox.hidden = false;
@@ -12831,6 +13690,27 @@
       state.filters.userSearch = e.target.value;
       renderUsersTab(viewport);
     };
+    const userRoleFilterEl = document.getElementById('userRoleFilter');
+    if (userRoleFilterEl) {
+      userRoleFilterEl.onchange = (e) => {
+        state.filters.userRole = e.target.value || 'all';
+        renderUsersTab(viewport);
+      };
+    }
+    const userAccFilterEl = document.getElementById('userAccountStatusFilter');
+    if (userAccFilterEl) {
+      userAccFilterEl.onchange = (e) => {
+        state.filters.userAccountStatus = e.target.value || 'all';
+        renderUsersTab(viewport);
+      };
+    }
+    const userMemFilterEl = document.getElementById('userMembershipFilter');
+    if (userMemFilterEl) {
+      userMemFilterEl.onchange = (e) => {
+        state.filters.userMembershipStatus = e.target.value || 'all';
+        renderUsersTab(viewport);
+      };
+    }
 
     viewport.querySelectorAll('[data-adm-approve]').forEach((btn) => {
       btn.onclick = async () => {
@@ -12879,191 +13759,15 @@
       btn.onclick = () => {
         const uid = btn.getAttribute('data-u-edit');
         const user = users.find((x) => x.uid === uid);
-        openUserDetailModal(user);
+        openUserDetailModal(user, viewport);
       };
     });
 
-    viewport.querySelectorAll('[data-u-save]').forEach((btn) => {
-      btn.onclick = async () => {
-        const uid = btn.getAttribute('data-u-save');
-        const status = viewport.querySelector(`[data-u-status="${CSS.escape(uid)}"]`)?.value || 'free';
-        const plan = viewport.querySelector(`[data-u-plan="${CSS.escape(uid)}"]`)?.value || 'none';
-        const expiry = viewport.querySelector(`[data-u-expiry="${CSS.escape(uid)}"]`)?.value || '';
-        try {
-          const res = await window.LinguaAuth.updateUserMembershipAdmin(uid, {
-            membershipStatus: status,
-            membershipPlan: plan,
-            membershipExpiresAt: expiry
-          });
-          toast(
-            res?._githubSynced
-              ? 'Updated user membership & synced to GitHub/Excel.'
-              : res?._firestoreSynced
-              ? 'Updated via Cloud Queue! Export users.xlsx for GitHub.'
-              : 'Updated locally — click Export users.xlsx for GitHub.'
-          );
-        } catch (err) {
-          toast(err instanceof Error ? err.message : 'Update failed.', 'error');
-        }
-      };
-    });
-
-    viewport.querySelectorAll('[data-u-lessons]').forEach((btn) => {
+    viewport.querySelectorAll('[data-u-membership]').forEach((btn) => {
       btn.onclick = () => {
-        const uid = btn.getAttribute('data-u-lessons');
+        const uid = btn.getAttribute('data-u-membership');
         const user = users.find((x) => x.uid === uid);
-        if (!user) return;
-        const normLessonKey = (val) => String(val || '').trim().replace(/[^a-zA-Z0-9_\-]+/g, '-').toLowerCase();
-        const unlocked = new Set((user.subscribedLessonIds || []).map(normLessonKey));
-        const unlockedCourses = new Set((user.subscribedCourses || []).map((c) => courseSlug(c)));
-        const practiceLessons = new Set((user.practiceLessonIds || []).map(normLessonKey));
-        const practiceCourses = new Set((user.practiceCourses || []).map((c) => courseSlug(c)));
-        const allLessons = state.lessonsData.Lessons || [];
-        const activeLessonKeys = new Set(allLessons.map((l) => normLessonKey(l.id || l.lessonId)));
-        const staleCount = [...(user.subscribedLessonIds || []), ...(user.practiceLessonIds || [])].filter(
-          (id) => id && !activeLessonKeys.has(normLessonKey(id))
-        ).length;
-        const coursesList = getAdminCoursesList();
-
-        openModal(`
-          <div class="admin-panel-head" style="margin-bottom:12px;">
-            <div>
-              <h2>Unlocked Courses &amp; Lessons · ${escapeHTML(user.username || user.email)}</h2>
-              <p>Grant Full Access (Video + Exercises, Writing, Pronunciation) or Practice-Only Access (No Video) per course or per lesson.</p>
-            </div>
-            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="ulCloseBtn">✕</button>
-          </div>
-          ${
-            staleCount > 0
-              ? `<div class="admin-backend-status is-info" style="margin-bottom:12px;">${staleCount} deleted lesson reference(s) found on this profile will be cleaned automatically when you click Save Access.</div>`
-              : ''
-          }
-
-          <strong style="display:block; font-size:0.84rem; margin-bottom:6px;">Full Course Pass (Video + Practice)</strong>
-          <div class="admin-featured-checklist" style="margin-bottom:12px;">
-            ${coursesList
-              .map(
-                (cName) => `
-              <label class="admin-featured-item">
-                <input type="checkbox" name="ulCourse" value="${escapeHTML(cName)}" ${
-                  unlockedCourses.has(courseSlug(cName)) ? 'checked' : ''
-                } />
-                <span>${escapeHTML(cName)}</span>
-              </label>
-            `
-              )
-              .join('')}
-          </div>
-
-          <strong style="display:block; font-size:0.84rem; margin-bottom:6px;">Practice-Only Courses (Exercises, Writing &amp; Pronunciation · No Video)</strong>
-          <div class="admin-featured-checklist" style="margin-bottom:14px;">
-            ${coursesList
-              .map((cName) => {
-                const cEx = getCourseExerciseCountAdmin(cName);
-                const cPrac = getCoursePracticePriceAdmin(cName);
-                return `
-              <label class="admin-featured-item">
-                <input type="checkbox" name="ulPracticeCourse" value="${escapeHTML(cName)}" ${
-                  practiceCourses.has(courseSlug(cName)) ? 'checked' : ''
-                } />
-                <span>${escapeHTML(cName)} (${cEx > 0 ? `${cPrac.toLocaleString()} Kyat` : 'No exercises'})</span>
-              </label>
-            `;
-              })
-              .join('')}
-          </div>
-
-          <strong style="display:block; font-size:0.84rem; margin-bottom:6px;">Individual Unlocked Lessons · Full Access (Video + Practice)</strong>
-          <div class="admin-featured-checklist" style="max-height:180px; overflow-y:auto; margin-bottom:14px;">
-            ${allLessons
-              .map(
-                (l) => `
-              <label class="admin-featured-item">
-                <input type="checkbox" name="ulLesson" value="${escapeHTML(l.id)}" ${unlocked.has(normLessonKey(l.id)) ? 'checked' : ''} />
-                <span>${escapeHTML(l.title || l.id)} (${escapeHTML(getLessonCourse(l))})</span>
-              </label>
-            `
-              )
-              .join('')}
-          </div>
-
-          <strong style="display:block; font-size:0.84rem; margin-bottom:6px;">Individual Unlocked Lessons · Practice Only (No Video)</strong>
-          <div class="admin-featured-checklist" style="max-height:180px; overflow-y:auto;">
-            ${allLessons
-              .map((l) => {
-                const exCnt = getLessonExerciseCountAdmin(l.id);
-                const lp = window.LinguaAuth
-                  ? window.LinguaAuth.getLessonPricing({ ...l, course: getLessonCourse(l), exerciseCount: exCnt })
-                  : { practicePrice: getCoursePracticePriceAdmin(getLessonCourse(l)) };
-                return `
-              <label class="admin-featured-item">
-                <input type="checkbox" name="ulPracticeLesson" value="${escapeHTML(l.id)}" ${
-                  practiceLessons.has(normLessonKey(l.id)) ? 'checked' : ''
-                } />
-                <span>${escapeHTML(l.title || l.id)} (${escapeHTML(getLessonCourse(l))} · ${
-                  exCnt > 0 ? `${Number(lp.practicePrice || 55000).toLocaleString()} Kyat` : '0 exercises'
-                })</span>
-              </label>
-            `;
-              })
-              .join('')}
-          </div>
-          <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
-            <button type="button" class="admin-btn admin-btn-secondary" id="ulCancelBtn">Cancel</button>
-            <button type="button" class="admin-btn admin-btn-primary" id="ulSaveBtn">Save Access</button>
-          </div>
-        `);
-
-        document.getElementById('ulCloseBtn').onclick = requestCloseModal;
-        document.getElementById('ulCancelBtn').onclick = requestCloseModal;
-        document.getElementById('ulSaveBtn').onclick = async () => {
-          const checkedIds = Array.from(document.querySelectorAll('input[name="ulLesson"]:checked'))
-            .map((c) => c.value)
-            .filter((id) => activeLessonKeys.has(normLessonKey(id)));
-          const checkedCourses = Array.from(document.querySelectorAll('input[name="ulCourse"]:checked')).map((c) => c.value);
-          const checkedPracticeIds = Array.from(document.querySelectorAll('input[name="ulPracticeLesson"]:checked'))
-            .map((c) => c.value)
-            .filter((id) => activeLessonKeys.has(normLessonKey(id)));
-          const checkedPracticeCourses = Array.from(document.querySelectorAll('input[name="ulPracticeCourse"]:checked')).map((c) => c.value);
-          const hasAny = checkedIds.length > 0 || checkedCourses.length > 0 || checkedPracticeIds.length > 0 || checkedPracticeCourses.length > 0;
-          const nextPlan = checkedCourses.length
-            ? 'course'
-            : checkedPracticeCourses.length
-            ? 'practice_course'
-            : checkedIds.length
-            ? 'per_lesson'
-            : checkedPracticeIds.length
-            ? 'practice_lesson'
-            : 'none';
-          const isAdmUser = user.role === 'admin';
-          const hadValidCurPlan =
-            (user.membershipPlan === 'course' && checkedCourses.length > 0) ||
-            (user.membershipPlan === 'practice_course' && checkedPracticeCourses.length > 0) ||
-            (user.membershipPlan === 'per_lesson' && checkedIds.length > 0) ||
-            (user.membershipPlan === 'practice_lesson' && checkedPracticeIds.length > 0);
-          const finalStatus = isAdmUser ? 'active' : hasAny ? 'active' : 'free';
-          const finalPlan = hasAny ? (hadValidCurPlan ? user.membershipPlan : nextPlan) : isAdmUser ? 'course' : 'none';
-          try {
-            const res = await window.LinguaAuth.updateUserMembershipAdmin(uid, {
-              membershipStatus: finalStatus,
-              membershipPlan: finalPlan,
-              membershipExpiresAt: user.membershipExpiresAt || '',
-              subscribedLessonIds: checkedIds,
-              subscribedCourses: checkedCourses,
-              practiceLessonIds: checkedPracticeIds,
-              practiceCourses: checkedPracticeCourses
-            });
-            closeModal();
-            const syncTag = res?._githubSynced
-              ? ' (synced to GitHub & Excel)'
-              : res?._firestoreSynced
-              ? ' (Cloud Queue updated — Export users.xlsx for GitHub)'
-              : ' (saved locally — Export users.xlsx for GitHub)';
-            toast(`Saved access (${checkedCourses.length} full courses, ${checkedPracticeCourses.length} practice courses, ${checkedIds.length} full lessons, ${checkedPracticeIds.length} practice lessons)${syncTag}.`);
-          } catch (err) {
-            toast(err instanceof Error ? err.message : 'Failed to save access.', 'error');
-          }
-        };
+        openUserMembershipModal(user, viewport);
       };
     });
 
@@ -15193,7 +15897,8 @@
     }
 
     const userEmail = s.user && s.user.email ? String(s.user.email).toLowerCase() : '';
-    const isUserAdmin = Boolean(s.isAdmin || userEmail === 'syndkyaw@gmail.com');
+    const accStatus = normalizeAccountStatusAdmin(s.profile?.accountStatus ?? s.user?.accountStatus, userEmail);
+    const isUserAdmin = accStatus !== 'inactive' && Boolean(s.isAdmin || userEmail === 'syndkyaw@gmail.com');
 
     if (s.user && isUserAdmin) {
       gate.hidden = true;
@@ -15213,18 +15918,24 @@
     gate.hidden = false;
     workspace.hidden = true;
 
-    if (!s.user) {
+    if (!s.user || accStatus === 'inactive') {
       const unclaimed = !s.adminClaimed;
       if (gateTitle) {
-        gateTitle.textContent = unclaimed ? 'First-Time Admin Setup' : 'Administrator Sign-In Required';
+        gateTitle.textContent = accStatus === 'inactive'
+          ? 'Account Deactivated'
+          : unclaimed
+          ? 'First-Time Admin Setup'
+          : 'Administrator Sign-In Required';
       }
       if (gateMsg) {
-        gateMsg.textContent = unclaimed
+        gateMsg.textContent = accStatus === 'inactive'
+          ? 'Your account has been deactivated by an administrator. Please contact support for assistance.'
+          : unclaimed
           ? 'No administrator account exists yet. Create your Admin account with syndkyaw@gmail.com to claim the CMS Portal.'
           : 'Sign in with your administrator email and password (verified against data/users.xlsx) to manage users, memberships, and site settings.';
       }
       if (gateActions) {
-        gateActions.innerHTML = unclaimed
+        gateActions.innerHTML = unclaimed && accStatus !== 'inactive'
           ? `
             <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap; width:100%;">
               <button type="button" class="admin-btn admin-btn-primary" id="adminGateRegisterBtn">Create Admin Account (syndkyaw@gmail.com)</button>
@@ -15256,16 +15967,19 @@
         }
       }
     } else {
+      const roleLabel = s.user?.role === 'teacher' || s.profile?.role === 'teacher' ? 'Teacher' : 'Student';
+      const canTeacherPortal = roleLabel === 'Teacher';
       if (gateTitle) {
         gateTitle.textContent = 'Access Restricted';
       }
       if (gateMsg) {
-        gateMsg.textContent = `Signed in as ${s.user.email}. This workspace is restricted to the site administrator account.`;
+        gateMsg.textContent = `Signed in as ${s.user.email} (${roleLabel}). Admin Portal is restricted to Administrator accounts.`;
       }
       if (gateActions) {
         gateActions.innerHTML = `
           <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap; width:100%;">
             <a href="index.html" class="admin-btn admin-btn-primary">Back to Home</a>
+            ${canTeacherPortal ? '<a href="teacher.html" class="admin-btn admin-btn-secondary">Open Teacher Portal</a>' : ''}
             <button type="button" class="admin-btn admin-btn-secondary" id="adminGateSignOutBtn">Sign Out</button>
           </div>
         `;

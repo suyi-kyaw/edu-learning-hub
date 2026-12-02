@@ -44,6 +44,22 @@ service cloud.firestore {
         (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
+    // Teacher or Admin role check backed by verified active /users/{uid} record
+    function isTeacherOrAdmin() {
+      return isAdmin() ||
+        (isSignedIn() &&
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['teacher', 'admin'] &&
+          (!('accountStatus' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'active'));
+    }
+
+    function isActiveAuthAccount() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        !('accountStatus' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'active';
+    }
+
     // =========================================================
     // Validation Blueprints
     // =========================================================
@@ -77,7 +93,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'studentUid', 'username', 'email', 'phoneNumber', 'dob',
-          'role', 'membershipStatus', 'membershipPlan',
+          'role', 'accountStatus', 'membershipStatus', 'membershipPlan',
           'membershipExpiresAt', 'subscribedLessonIds',
           'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
           'linkedProviders', 'mustChangePassword', 'createdAt', 'updatedAt'
@@ -89,8 +105,9 @@ service cloud.firestore {
         data.phoneNumber is string && data.phoneNumber.size() <= 32 &&
         data.dob is string && data.dob.size() <= 16 &&
         data.dob.matches('^(\\d{4}-\\d{2}-\\d{2})?$') &&
-        data.role in ['student', 'admin'] &&
-        data.membershipStatus in ['free', 'pending', 'active', 'expired'] &&
+        data.role in ['student', 'teacher', 'admin'] &&
+        (!('accountStatus' in data) || data.accountStatus in ['active', 'inactive']) &&
+        data.membershipStatus in ['free', 'pending', 'active', 'grace_period', 'inactive', 'expired'] &&
         data.membershipPlan in ['none', 'monthly', 'annual', 'per_lesson', 'course', 'practice_lesson', 'practice_course'] &&
         data.membershipExpiresAt is string && data.membershipExpiresAt.size() <= 40 &&
         isValidUserProfileArrays(data) &&
@@ -330,6 +347,30 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidTeacherPresentation(data) {
+      return data.keys().hasAll([
+          'presentationId', 'title', 'level', 'templateKey',
+          'ownerUid', 'ownerName', 'slidesCount', 'slidesJson',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'presentationId', 'title', 'level', 'templateKey',
+          'ownerUid', 'ownerName', 'slidesCount', 'slidesJson',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.presentationId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.level is string && data.level.size() >= 1 && data.level.size() <= 40 &&
+        data.templateKey is string && data.templateKey.size() <= 64 &&
+        isValidId(data.ownerUid) &&
+        data.ownerName is string && data.ownerName.size() <= 80 &&
+        data.slidesCount is int && data.slidesCount >= 1 && data.slidesCount <= 100 &&
+        data.slidesJson is string && data.slidesJson.size() >= 2 && data.slidesJson.size() <= 750000 &&
+        isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // =========================================================
     // Collection Rules
     // =========================================================
@@ -350,6 +391,7 @@ service cloud.firestore {
           (
             isOwner(userId) &&
             incoming().role == 'student' &&
+            (!('accountStatus' in incoming()) || incoming().accountStatus == 'active') &&
             incoming().membershipStatus == 'free' &&
             incoming().membershipPlan == 'none' &&
             incoming().membershipExpiresAt == '' &&
@@ -370,6 +412,8 @@ service cloud.firestore {
           isAdmin() ||
           (
             isOwner(userId) &&
+            (!('accountStatus' in existing()) || existing().accountStatus == 'active') &&
+            (!('accountStatus' in incoming()) || ('accountStatus' in existing() && incoming().accountStatus == existing().accountStatus)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'studentUid', 'username', 'email', 'phoneNumber', 'dob', 'linkedProviders', 'mustChangePassword', 'updatedAt'
             ]) &&
@@ -437,7 +481,8 @@ service cloud.firestore {
         incoming().adminNote == '' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        isActiveAuthAccount();
 
       allow update: if isSignedIn() &&
         isValidId(requestId) &&
@@ -453,6 +498,7 @@ service cloud.firestore {
           ) ||
           (
             isOwner(existing().userId) &&
+            isActiveAuthAccount() &&
             existing().status == 'pending' &&
             incoming().status == 'pending' &&
             incoming().adminNote == existing().adminNote &&
@@ -583,7 +629,40 @@ service cloud.firestore {
         isAdmin();
     }
 
-    // 9. Connection Validation Document
+    // 9. Teacher Presentations (Teachers & Admins only)
+    match /teacherPresentations/{presentationId} {
+      allow get: if isValidId(presentationId) && isTeacherOrAdmin();
+      allow list: if isTokenAdmin() || isTeacherOrAdmin();
+
+      allow create: if isTeacherOrAdmin() &&
+        isValidId(presentationId) &&
+        isValidTeacherPresentation(incoming()) &&
+        incoming().presentationId == presentationId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isTeacherOrAdmin() &&
+        isValidId(presentationId) &&
+        isValidTeacherPresentation(incoming()) &&
+        incoming().presentationId == existing().presentationId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || existing().ownerUid == request.auth.uid) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'level', 'templateKey', 'ownerName',
+          'slidesCount', 'slidesJson', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(presentationId) &&
+        isTeacherOrAdmin() &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
+    }
+
+    // 10. Connection Validation Document
     match /test/{docId} {
       allow get: if isValidId(docId);
     }

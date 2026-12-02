@@ -5,6 +5,9 @@ const crypto = require('crypto');
 const XLSX = require('xlsx');
 const multer = require('multer');
 const nodemailer = require('nodemailer');
+const { GoogleGenAI, Type } = require('@google/genai');
+const JSZip = require('jszip');
+const { XMLParser } = require('fast-xml-parser');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -74,6 +77,107 @@ const TOKEN_SECRET = getTokenSecret();
 
 const USERS_XLSX_PATH = path.join(DATA_DIR, 'users.xlsx');
 const USERS_JSON_PATH = path.join(DATA_DIR, 'users.json');
+const PRESENTATIONS_JSON_PATH = path.join(DATA_DIR, 'presentations.json');
+
+const ACCOUNT_DISABLED_MSG =
+  'Your account has been deactivated by an administrator. Please contact support for assistance.';
+
+function normalizeServerRole(role, email) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (cleanEmail === ADMIN_EMAIL.toLowerCase()) return 'admin';
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'admin') return 'admin';
+  if (r === 'teacher') return 'teacher';
+  return 'student';
+}
+
+function normalizeAccountStatusServer(status, email) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (cleanEmail === ADMIN_EMAIL.toLowerCase()) return 'active';
+  const s = String(status || '').trim().toLowerCase();
+  return s === 'inactive' ? 'inactive' : 'active';
+}
+
+function normalizeMembershipStatusServer(status) {
+  const s = String(status || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (s === 'expired' || s === 'inactive') return 'inactive';
+  if (s === 'grace_period' || s === 'grace' || s === 'graceperiod') return 'grace_period';
+  if (s === 'active' || s === 'pending' || s === 'free') return s;
+  return 'free';
+}
+
+function getDaysUntilExpiryServer(expiresAt) {
+  const raw = String(expiresAt || '').trim();
+  const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!year || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const targetUtc = Date.UTC(year, month - 1, day);
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return Math.round((targetUtc - todayUtc) / 86400000);
+}
+
+function formatFutureDateYmdServer(daysFromToday) {
+  const now = new Date();
+  const futureUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + Number(daysFromToday || 0));
+  return new Date(futureUtc).toISOString().slice(0, 10);
+}
+
+function evaluateMembershipLifecycleServer(rawStatus, expiresAt) {
+  const base = normalizeMembershipStatusServer(rawStatus);
+  const daysRemaining = getDaysUntilExpiryServer(expiresAt);
+  if (base === 'free' || base === 'pending' || base === 'inactive') {
+    return { status: base, daysRemaining };
+  }
+  if (base === 'grace_period') {
+    if (daysRemaining !== null && daysRemaining < 0) {
+      return { status: 'inactive', daysRemaining };
+    }
+    return { status: 'grace_period', daysRemaining };
+  }
+  if (daysRemaining !== null) {
+    if (daysRemaining < 0) return { status: 'inactive', daysRemaining };
+    if (daysRemaining <= 3) return { status: 'grace_period', daysRemaining };
+  }
+  return { status: 'active', daysRemaining };
+}
+
+function readPresentationsStore() {
+  const empty = { presentations: {}, updatedAt: '' };
+  try {
+    if (!fs.existsSync(PRESENTATIONS_JSON_PATH)) return empty;
+    const parsed = JSON.parse(fs.readFileSync(PRESENTATIONS_JSON_PATH, 'utf8'));
+    return {
+      presentations:
+        parsed && parsed.presentations && typeof parsed.presentations === 'object'
+          ? parsed.presentations
+          : {},
+      updatedAt: String(parsed?.updatedAt || '')
+    };
+  } catch (err) {
+    console.warn('Could not read data/presentations.json:', err.message);
+    return empty;
+  }
+}
+
+function writePresentationsStore(store) {
+  try {
+    const payload = {
+      presentations: store && store.presentations && typeof store.presentations === 'object' ? store.presentations : {},
+      updatedAt: new Date().toISOString()
+    };
+    const tmp = `${PRESENTATIONS_JSON_PATH}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmp, PRESENTATIONS_JSON_PATH);
+    return true;
+  } catch (err) {
+    console.error('Could not write data/presentations.json:', err.message);
+    return false;
+  }
+}
 
 function readAuthStore() {
   const empty = { users: {}, userProgress: {}, subscriptionRequests: [], lessonCatalog: {} };
@@ -110,15 +214,21 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
     const jsonUsers = {};
     const userSheetRows = usersList.map((u) => {
       const portableHash = formatPortablePasswordHash(u);
-      const isAdm = u.role === 'admin' || String(u.email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
+      const resolvedRole = normalizeServerRole(u.role, u.email);
+      const resolvedAccountStatus = normalizeAccountStatusServer(u.accountStatus, u.email);
+      const resolvedMembershipStatus = evaluateMembershipLifecycleServer(
+        u.membershipStatus,
+        u.membershipExpiresAt
+      ).status;
       jsonUsers[u.uid] = {
         uid: String(u.uid),
         username: String(u.username || 'Learner'),
         email: String(u.email || '').trim().toLowerCase(),
         phoneNumber: String(u.phoneNumber || ''),
         dob: String(u.dob || ''),
-        role: isAdm ? 'admin' : 'student',
-        membershipStatus: ['free', 'pending', 'active', 'expired'].includes(u.membershipStatus) ? u.membershipStatus : 'free',
+        role: resolvedRole,
+        accountStatus: resolvedAccountStatus,
+        membershipStatus: resolvedMembershipStatus,
         membershipPlan: normalizeServerPlan(u.membershipPlan),
         membershipExpiresAt: String(u.membershipExpiresAt || ''),
         subscribedLessonIds: Array.isArray(u.subscribedLessonIds) ? u.subscribedLessonIds : [],
@@ -139,8 +249,9 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         phoneNumber: String(u.phoneNumber || ''),
         dob: String(u.dob || ''),
         passwordHash: portableHash,
-        role: isAdm ? 'admin' : 'student',
-        membershipStatus: ['free', 'pending', 'active', 'expired'].includes(u.membershipStatus) ? u.membershipStatus : 'free',
+        role: resolvedRole,
+        accountStatus: resolvedAccountStatus,
+        membershipStatus: resolvedMembershipStatus,
         membershipPlan: normalizeServerPlan(u.membershipPlan),
         membershipExpiresAt: String(u.membershipExpiresAt || ''),
         subscribedLessonIds: Array.isArray(u.subscribedLessonIds) ? u.subscribedLessonIds.join(',') : '',
@@ -216,7 +327,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         name: 'Users',
         rows: userSheetRows,
         headers: [
-          'uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role',
+          'uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role', 'accountStatus',
           'membershipStatus', 'membershipPlan', 'membershipExpiresAt',
           'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
           'mustChangePassword', 'createdAt', 'updatedAt'
@@ -456,10 +567,8 @@ function arraysEqualServer(a, b) {
 }
 
 function isDatedPassActiveServer(user) {
-  const exp = String(user?.membershipExpiresAt || '').trim();
-  if (!exp) return false;
-  const expTime = Date.parse(exp + 'T23:59:59Z');
-  return !Number.isNaN(expTime) && expTime >= Date.now();
+  const daysRemaining = getDaysUntilExpiryServer(user?.membershipExpiresAt);
+  return daysRemaining !== null && daysRemaining >= 0;
 }
 
 function reconcileAuthStoreWithLessons(store, validMapOverride = null, storySetOverride = null, explicitDeletedIds = []) {
@@ -530,6 +639,18 @@ function reconcileAuthStoreWithLessons(store, validMapOverride = null, storySetO
     const pracCourses = Array.isArray(u.practiceCourses) ? u.practiceCourses.filter(Boolean) : [];
     const isAdminUser = u.role === 'admin' || String(u.email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
 
+    const normalizedAcc = normalizeAccountStatusServer(u.accountStatus, u.email);
+    if (u.accountStatus !== normalizedAcc) {
+      u.accountStatus = normalizedAcc;
+      uChanged = true;
+    }
+
+    const evaluatedLifecycle = evaluateMembershipLifecycleServer(u.membershipStatus, u.membershipExpiresAt);
+    if (u.membershipStatus !== evaluatedLifecycle.status) {
+      u.membershipStatus = evaluatedLifecycle.status;
+      uChanged = true;
+    }
+
     if (!isAdminUser) {
       const hasAny =
         fullLessons.length > 0 ||
@@ -547,7 +668,7 @@ function reconcileAuthStoreWithLessons(store, validMapOverride = null, storySetO
           u.membershipPlan = 'none';
           uChanged = true;
         }
-      } else if (hasAny && u.membershipStatus === 'active') {
+      } else if (hasAny && (u.membershipStatus === 'active' || u.membershipStatus === 'grace_period')) {
         const curPlan = normalizeServerPlan(u.membershipPlan);
         const matches =
           (curPlan === 'course' && courses.length > 0) ||
@@ -616,14 +737,17 @@ function reconcileAuthStoreWithLessons(store, validMapOverride = null, storySetO
 
 function sanitizeUserPublic(u) {
   if (!u) return null;
+  const lifecycle = evaluateMembershipLifecycleServer(u.membershipStatus, u.membershipExpiresAt);
   return {
     uid: String(u.uid || ''),
     username: String(u.username || 'Learner'),
     email: String(u.email || ''),
     phoneNumber: String(u.phoneNumber || ''),
     dob: String(u.dob || ''),
-    role: u.role === 'admin' ? 'admin' : 'student',
-    membershipStatus: ['free', 'pending', 'active', 'expired'].includes(u.membershipStatus) ? u.membershipStatus : 'free',
+    role: normalizeServerRole(u.role, u.email),
+    accountStatus: normalizeAccountStatusServer(u.accountStatus, u.email),
+    membershipStatus: lifecycle.status,
+    daysUntilExpiry: lifecycle.daysRemaining,
     membershipPlan: normalizeServerPlan(u.membershipPlan),
     membershipExpiresAt: String(u.membershipExpiresAt || ''),
     subscribedLessonIds: Array.isArray(u.subscribedLessonIds) ? u.subscribedLessonIds.slice(0, 100) : [],
@@ -759,9 +883,10 @@ function findAndSyncExcelUser(store, email, password) {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    const isAdminRow =
-      String(row.role || '').trim().toLowerCase() === 'admin' ||
-      targetEmail === ADMIN_EMAIL.toLowerCase();
+    const resolvedRowRole = normalizeServerRole(row.role, targetEmail);
+    const resolvedAccountStatus = normalizeAccountStatusServer(row.accountStatus || row.AccountStatus, targetEmail);
+    const resolvedExpiry = String(row.membershipExpiresAt || '').trim().slice(0, 40);
+    const resolvedMembershipStatus = evaluateMembershipLifecycleServer(row.membershipStatus, resolvedExpiry).status;
 
     const nowIso = new Date().toISOString();
     const syncedUser = {
@@ -773,14 +898,11 @@ function findAndSyncExcelUser(store, email, password) {
       dob: /^\d{4}-\d{2}-\d{2}/.test(String(row.dob || '').trim())
         ? String(row.dob).trim().slice(0, 10)
         : '',
-      role: isAdminRow ? 'admin' : 'student',
-      membershipStatus: ['free', 'pending', 'active', 'expired'].includes(
-        String(row.membershipStatus || '').trim().toLowerCase()
-      )
-        ? String(row.membershipStatus).trim().toLowerCase()
-        : 'free',
+      role: resolvedRowRole,
+      accountStatus: resolvedAccountStatus,
+      membershipStatus: resolvedMembershipStatus,
       membershipPlan: normalizeServerPlan(rawPlan),
-      membershipExpiresAt: String(row.membershipExpiresAt || '').trim().slice(0, 40),
+      membershipExpiresAt: resolvedExpiry,
       subscribedLessonIds: rawLessons,
       subscribedCourses: rawCourses,
       practiceLessonIds: rawPracticeLessons,
@@ -820,7 +942,13 @@ function syncAllExcelUsers(store) {
           if (!email) continue;
           const uid = String(row.uid || row.UID || '').trim() || `usr_${email.replace(/[^a-z0-9]/g, '_')}`;
           if (!store.users[uid]) {
-            const isAdminRow = String(row.role || '').trim().toLowerCase() === 'admin' || email === ADMIN_EMAIL.toLowerCase();
+            const resolvedRowRole = normalizeServerRole(row.role, email);
+            const isAdminRow = resolvedRowRole === 'admin';
+            const resolvedRowExpiry = String(row.membershipExpiresAt || '').trim();
+            const resolvedRowStatus = evaluateMembershipLifecycleServer(
+              row.membershipStatus || (isAdminRow ? 'active' : 'free'),
+              resolvedRowExpiry
+            ).status;
             const storedPw = String(row.passwordHash || row.password || row.Password || '').trim();
             let salt = '';
             let hash = '';
@@ -839,10 +967,11 @@ function syncAllExcelUsers(store) {
               email,
               phoneNumber: String(row.phoneNumber || row.PhoneNumber || '').trim(),
               dob: String(row.dob || row.DOB || '').trim(),
-              role: isAdminRow ? 'admin' : 'student',
-              membershipStatus: String(row.membershipStatus || (isAdminRow ? 'active' : 'free')).trim(),
+              role: resolvedRowRole,
+              accountStatus: normalizeAccountStatusServer(row.accountStatus || row.AccountStatus, email),
+              membershipStatus: resolvedRowStatus,
               membershipPlan: String(row.membershipPlan || (isAdminRow ? 'course' : 'none')).trim(),
-              membershipExpiresAt: String(row.membershipExpiresAt || '').trim(),
+              membershipExpiresAt: resolvedRowExpiry,
               subscribedLessonIds: String(row.subscribedLessonIds || '').split(',').map((s) => s.trim()).filter(Boolean),
               subscribedCourses: String(row.subscribedCourses || '').split(',').map((s) => s.trim()).filter(Boolean),
               practiceLessonIds: String(row.practiceLessonIds || '').split(',').map((s) => s.trim()).filter(Boolean),
@@ -916,7 +1045,7 @@ function signAuthToken(user) {
     JSON.stringify({
       uid: user.uid,
       email: user.email,
-      role: user.role === 'admin' ? 'admin' : 'student',
+      role: normalizeServerRole(user.role, user.email),
       iat: now,
       exp: now + TOKEN_TTL_MS
     })
@@ -1166,6 +1295,9 @@ function requireAuthToken(req, res, next) {
     if (!user) {
       return res.status(401).json({ success: false, error: 'Account no longer exists. Please sign in again.' });
     }
+    if (normalizeAccountStatusServer(user.accountStatus, user.email) === 'inactive') {
+      return res.status(403).json({ success: false, code: 'account-inactive', error: ACCOUNT_DISABLED_MSG });
+    }
     req.authDecoded = decoded;
     req.authUser = user;
     next();
@@ -1194,6 +1326,9 @@ function requireAdminToken(req, res, next) {
     if (!user) {
       return res.status(401).json({ success: false, error: 'Account no longer exists. Please sign in again.' });
     }
+    if (normalizeAccountStatusServer(user.accountStatus, user.email) === 'inactive') {
+      return res.status(403).json({ success: false, code: 'account-inactive', error: ACCOUNT_DISABLED_MSG });
+    }
     const email = String(user.email || '').trim().toLowerCase();
     if (user.role !== 'admin' && email !== ADMIN_EMAIL.toLowerCase()) {
       return res.status(403).json({ success: false, error: 'Administrator privileges required.' });
@@ -1201,6 +1336,41 @@ function requireAdminToken(req, res, next) {
     req.authDecoded = decoded;
     req.authUser = user;
     req.adminUser = user;
+    return next();
+  } catch (err) {
+    return res.status(401).json({ success: false, error: err.message || 'Invalid or expired session.' });
+  }
+}
+
+// Teacher or Admin Authentication Middleware
+function requireTeacherOrAdminToken(req, res, next) {
+  const authHeader = String(req.headers.authorization || '');
+  if (!authHeader.startsWith('Bearer ') || !authHeader.slice(7).trim()) {
+    const hashAdm = resolveUserFromAdminHashHeader(req);
+    if (hashAdm) {
+      req.authDecoded = { uid: hashAdm.uid, email: hashAdm.email, role: 'admin' };
+      req.authUser = hashAdm;
+      return next();
+    }
+    return res.status(401).json({ success: false, error: 'Please sign in with a Teacher or Administrator account first.' });
+  }
+  const token = authHeader.slice(7).trim();
+  try {
+    const decoded = verifyAuthToken(token);
+    const store = readAuthStore();
+    const user = store.users[decoded.uid];
+    if (!user) {
+      return res.status(401).json({ success: false, error: 'Account no longer exists. Please sign in again.' });
+    }
+    if (normalizeAccountStatusServer(user.accountStatus, user.email) === 'inactive') {
+      return res.status(403).json({ success: false, code: 'account-inactive', error: ACCOUNT_DISABLED_MSG });
+    }
+    const resolvedRole = normalizeServerRole(user.role, user.email);
+    if (resolvedRole !== 'admin' && resolvedRole !== 'teacher') {
+      return res.status(403).json({ success: false, error: 'Teacher or Administrator privileges required.' });
+    }
+    req.authDecoded = { ...decoded, role: resolvedRole };
+    req.authUser = { ...user, role: resolvedRole };
     return next();
   } catch (err) {
     return res.status(401).json({ success: false, error: err.message || 'Invalid or expired session.' });
@@ -1250,7 +1420,7 @@ const DEFAULT_SHEET_HEADERS = {
   Lessons: [
     'id', 'course', 'category', 'categoryKey', 'categoryNum', 'title',
     'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
-    'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'accessType', 'price', 'practicePrice'
+    'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice'
   ],
   Story: ['lessonId', 'order', 'chinese', 'pinyin', 'english', 'image', 'audio'],
   Vocabulary: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio'],
@@ -2210,6 +2380,7 @@ app.post('/api/auth/register', jsonParser, (req, res) => {
       phoneNumber,
       dob,
       role: shouldClaimAdmin ? 'admin' : 'student',
+      accountStatus: 'active',
       membershipStatus: 'free',
       membershipPlan: 'none',
       membershipExpiresAt: '',
@@ -2285,6 +2456,7 @@ app.post('/api/auth/login', jsonParser, (req, res) => {
           phoneNumber: '+95 9 773 914 087',
           dob: '1992-01-01',
           role: 'admin',
+          accountStatus: 'active',
           membershipStatus: 'active',
           membershipPlan: 'course',
           membershipExpiresAt: '',
@@ -2313,6 +2485,14 @@ app.post('/api/auth/login', jsonParser, (req, res) => {
         success: false,
         code: 'invalid-credentials',
         error: 'Invalid email or password. Please check your credentials and try again.'
+      });
+    }
+
+    if (normalizeAccountStatusServer(user.accountStatus, user.email) === 'inactive') {
+      return res.status(403).json({
+        success: false,
+        code: 'account-inactive',
+        error: ACCOUNT_DISABLED_MSG
       });
     }
 
@@ -2355,6 +2535,9 @@ app.post('/api/auth/token', jsonParser, (req, res) => {
     if (!user) {
       return res.status(401).json({ success: false, error: 'Authentication required to issue a session token.' });
     }
+    if (normalizeAccountStatusServer(user.accountStatus, user.email) === 'inactive') {
+      return res.status(403).json({ success: false, code: 'account-inactive', error: ACCOUNT_DISABLED_MSG });
+    }
     const token = signAuthToken(user);
     res.json({ success: true, token, user: sanitizeUserPublic(user) });
   } catch (err) {
@@ -2395,6 +2578,9 @@ app.post('/api/auth/reset-password', jsonParser, (req, res) => {
     }
     if (storedDob !== dob || !phonesMatchServer(user.phoneNumber, phoneNumber)) {
       return res.status(403).json({ success: false, error: 'Verification details did not match our records.' });
+    }
+    if (normalizeAccountStatusServer(user.accountStatus, user.email) === 'inactive') {
+      return res.status(403).json({ success: false, code: 'account-inactive', error: ACCOUNT_DISABLED_MSG });
     }
 
     const { salt, hash } = hashPassword(newPassword);
@@ -2440,6 +2626,7 @@ app.post('/api/auth/migrate-browser-users', jsonParser, (req, res) => {
         phoneNumber,
         dob,
         role: 'student',
+        accountStatus: 'active',
         membershipStatus: 'free',
         membershipPlan: 'none',
         membershipExpiresAt: '',
@@ -3263,6 +3450,7 @@ const ALLOWED_MEDIA = {
   '.wav': 'audio',
   '.ogg': 'audio',
   '.m4a': 'audio',
+  '.aac': 'audio',
   '.pdf': 'documents',
   '.doc': 'documents',
   '.docx': 'documents',
@@ -4026,6 +4214,7 @@ app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser
         phoneNumber: String(incomingUser?.phoneNumber || reqDoc.userPhone || '').slice(0, 32),
         dob: String(incomingUser?.dob || '').slice(0, 16),
         role: 'student',
+        accountStatus: 'active',
         membershipStatus: 'free',
         membershipPlan: 'none',
         membershipExpiresAt: '',
@@ -4229,21 +4418,28 @@ app.post('/api/admin/users/sync', requireAdminToken, jsonParser, (req, res) => {
       const inTs = Date.parse(String(u.updatedAt || '')) || 0;
       if (!existing || inTs >= exTs) {
         const targetUid = existing?.uid || uid;
-        const isAdm = String(u.role || '').toLowerCase() === 'admin' || email === ADMIN_EMAIL.toLowerCase();
+        const resolvedRole = normalizeServerRole(u.role, email);
+        const isAdm = resolvedRole === 'admin';
         const rawHash = String(u.passwordHash || existing?.passwordHash || '').trim();
         const rawSalt = String(u.passwordSalt || existing?.passwordSalt || (rawHash.startsWith('sha256$') ? rawHash.split('$')[1] || '' : '')).trim();
+        const resolvedExp = String(u.membershipExpiresAt ?? existing?.membershipExpiresAt ?? '').trim().slice(0, 40);
+        const resolvedStatus = evaluateMembershipLifecycleServer(
+          u.membershipStatus !== undefined
+            ? u.membershipStatus
+            : existing?.membershipStatus || (isAdm ? 'active' : 'free'),
+          resolvedExp
+        ).status;
         store.users[targetUid] = {
           uid: targetUid,
           username: String(u.username || existing?.username || email.split('@')[0] || 'Learner').trim().slice(0, 60),
           email,
           phoneNumber: String(u.phoneNumber ?? existing?.phoneNumber ?? '').trim().slice(0, 32),
           dob: String(u.dob ?? existing?.dob ?? '').trim().slice(0, 10),
-          role: isAdm ? 'admin' : 'student',
-          membershipStatus: ['free', 'pending', 'active', 'expired'].includes(u.membershipStatus)
-            ? u.membershipStatus
-            : existing?.membershipStatus || (isAdm ? 'active' : 'free'),
+          role: resolvedRole,
+          accountStatus: normalizeAccountStatusServer(u.accountStatus ?? existing?.accountStatus, email),
+          membershipStatus: resolvedStatus,
           membershipPlan: normalizeServerPlan(u.membershipPlan || existing?.membershipPlan || 'none'),
-          membershipExpiresAt: String(u.membershipExpiresAt ?? existing?.membershipExpiresAt ?? '').trim().slice(0, 40),
+          membershipExpiresAt: resolvedExp,
           subscribedLessonIds: Array.isArray(u.subscribedLessonIds) ? u.subscribedLessonIds.slice(0, 100) : (existing?.subscribedLessonIds || []),
           subscribedCourses: Array.isArray(u.subscribedCourses)
             ? Array.from(new Set(u.subscribedCourses.map(normalizeCourseNameServer).filter(Boolean))).slice(0, 50)
@@ -4323,11 +4519,46 @@ const handleAdminUpdateUser = (req, res) => {
       return res.status(404).json({ success: false, error: 'User profile not found.' });
     }
 
+    const isPrimaryAdmin = String(targetUser.email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
+    const isCallerSelf = Boolean(req.authUser && String(req.authUser.uid) === String(targetUser.uid));
+
+    if (typeof body.role === 'string') {
+      const requestedRole = body.role.trim().toLowerCase();
+      if (['admin', 'teacher', 'student'].includes(requestedRole)) {
+        if (isPrimaryAdmin && requestedRole !== 'admin') {
+          return res.status(400).json({ success: false, error: 'Primary administrator role cannot be changed.' });
+        }
+        if (isCallerSelf && requestedRole !== 'admin') {
+          return res.status(400).json({ success: false, error: 'You cannot remove your own Administrator role.' });
+        }
+        targetUser.role = normalizeServerRole(requestedRole, targetUser.email);
+      }
+    }
+
+    if (typeof body.accountStatus === 'string') {
+      const requestedAcc = body.accountStatus.trim().toLowerCase();
+      if (requestedAcc === 'active' || requestedAcc === 'inactive') {
+        if (isPrimaryAdmin && requestedAcc === 'inactive') {
+          return res.status(400).json({ success: false, error: 'Primary administrator account cannot be deactivated.' });
+        }
+        if (isCallerSelf && requestedAcc === 'inactive') {
+          return res.status(400).json({ success: false, error: 'You cannot deactivate your own active Administrator account.' });
+        }
+        targetUser.accountStatus = requestedAcc;
+      }
+    } else {
+      targetUser.accountStatus = normalizeAccountStatusServer(targetUser.accountStatus, targetUser.email);
+    }
+
     if (typeof body.username === 'string' && body.username.trim()) {
       targetUser.username = body.username.trim().slice(0, 60);
     }
     if (typeof body.email === 'string' && body.email.trim()) {
-      targetUser.email = body.email.trim().toLowerCase().slice(0, 160);
+      const nextEmail = body.email.trim().toLowerCase().slice(0, 160);
+      if (isPrimaryAdmin && nextEmail !== ADMIN_EMAIL.toLowerCase()) {
+        return res.status(400).json({ success: false, error: 'Primary administrator email cannot be changed.' });
+      }
+      targetUser.email = nextEmail;
     }
     if (typeof body.phoneNumber === 'string') {
       targetUser.phoneNumber = body.phoneNumber.trim().slice(0, 32);
@@ -4338,17 +4569,26 @@ const handleAdminUpdateUser = (req, res) => {
         targetUser.dob = cleanDob;
       }
     }
-    if (body.role === 'admin' || body.role === 'student') {
-      targetUser.role = body.role;
+    const hasExplicitExpiry = typeof body.membershipExpiresAt === 'string';
+    if (hasExplicitExpiry) {
+      targetUser.membershipExpiresAt = body.membershipExpiresAt.trim().slice(0, 40);
     }
-    if (['free', 'pending', 'active', 'expired'].includes(body.membershipStatus)) {
-      targetUser.membershipStatus = body.membershipStatus;
+    if (typeof body.membershipStatus === 'string') {
+      const reqMem = normalizeMembershipStatusServer(body.membershipStatus);
+      targetUser.membershipStatus = reqMem;
+      if (!hasExplicitExpiry) {
+        const expDays = getDaysUntilExpiryServer(targetUser.membershipExpiresAt);
+        if (expDays !== null && expDays < 0) {
+          if (reqMem === 'grace_period') {
+            targetUser.membershipExpiresAt = formatFutureDateYmdServer(3);
+          } else if (reqMem === 'active') {
+            targetUser.membershipExpiresAt = '';
+          }
+        }
+      }
     }
     if (['none', 'per_lesson', 'course', 'practice_lesson', 'practice_course', 'monthly', 'annual'].includes(body.membershipPlan)) {
       targetUser.membershipPlan = normalizeServerPlan(body.membershipPlan);
-    }
-    if (typeof body.membershipExpiresAt === 'string') {
-      targetUser.membershipExpiresAt = body.membershipExpiresAt.trim().slice(0, 40);
     }
     if (Array.isArray(body.subscribedLessonIds)) {
       targetUser.subscribedLessonIds = body.subscribedLessonIds
@@ -4405,6 +4645,8 @@ app.post('/api/admin/users', requireAdminToken, jsonParser, (req, res) => {
     const uid = 'usr_' + crypto.randomBytes(10).toString('hex');
     const { salt, hash } = hashPassword(password);
     const nowIso = new Date().toISOString();
+    const expiresAt = String(body.membershipExpiresAt || '').trim().slice(0, 40);
+    const initialMemStatus = evaluateMembershipLifecycleServer(body.membershipStatus || 'free', expiresAt).status;
 
     const newUser = {
       uid,
@@ -4412,10 +4654,11 @@ app.post('/api/admin/users', requireAdminToken, jsonParser, (req, res) => {
       email,
       phoneNumber,
       dob,
-      role: body.role === 'admin' ? 'admin' : 'student',
-      membershipStatus: ['free', 'pending', 'active', 'expired'].includes(body.membershipStatus) ? body.membershipStatus : 'free',
+      role: normalizeServerRole(body.role, email),
+      accountStatus: normalizeAccountStatusServer(body.accountStatus, email),
+      membershipStatus: initialMemStatus,
       membershipPlan: normalizeServerPlan(body.membershipPlan || 'none'),
-      membershipExpiresAt: String(body.membershipExpiresAt || '').trim().slice(0, 40),
+      membershipExpiresAt: expiresAt,
       subscribedLessonIds: Array.isArray(body.subscribedLessonIds) ? body.subscribedLessonIds.slice(0, 100) : [],
       subscribedCourses: Array.isArray(body.subscribedCourses) ? body.subscribedCourses.map(normalizeCourseNameServer).filter(Boolean) : [],
       practiceLessonIds: Array.isArray(body.practiceLessonIds) ? body.practiceLessonIds.slice(0, 100) : [],
@@ -4985,6 +5228,954 @@ app.post('/api/admin/media-cleanup-execute', requireAdminToken, jsonParser, (req
   });
 });
 
+// Teacher Presentations API (authenticated Teachers & Admins only)
+function sanitizeTeacherPresentation(raw, fallbackOwnerUid = '', fallbackOwnerName = '') {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  if (!id || id.length < 3) return null;
+  const allowedLevels = new Set(['Raw', 'HSK-Basic', 'HSK01', 'HSK02', 'HSK03', 'HSK04', 'HSK05', 'HSK06']);
+  const rawLevel = String(raw.templateLevel || 'Raw').trim();
+  const normalizedLevel = rawLevel === 'HKS01' ? 'HSK01' : rawLevel;
+  const templateLevel = allowedLevels.has(normalizedLevel) ? normalizedLevel : 'Raw';
+  let slidesJson = typeof raw.slidesJson === 'string' ? raw.slidesJson : JSON.stringify(Array.isArray(raw.slides) ? raw.slides : []);
+  if (slidesJson.length > 1500000) {
+    throw new Error('Presentation slides payload exceeds 1.5 MB limit.');
+  }
+  const nowIso = new Date().toISOString();
+  return {
+    id,
+    title: String(raw.title || 'Untitled Presentation').trim().slice(0, 160) || 'Untitled Presentation',
+    templateLevel,
+    subject: String(raw.subject || '').trim().slice(0, 160),
+    ownerUid: String(raw.ownerUid || fallbackOwnerUid || '').trim().slice(0, 128),
+    ownerName: String(raw.ownerName || fallbackOwnerName || 'Teacher').trim().slice(0, 80),
+    slideCount: Math.max(0, Math.min(200, Number(raw.slideCount) || 0)),
+    slidesJson,
+    createdAt: String(raw.createdAt || nowIso),
+    updatedAt: String(raw.updatedAt || nowIso)
+  };
+}
+
+app.get('/api/teacher/presentations', requireTeacherOrAdminToken, (req, res) => {
+  try {
+    const store = readPresentationsStore();
+    const list = Object.values(store.presentations || {})
+      .filter(Boolean)
+      .sort((a, b) => (Date.parse(String(b.updatedAt || '')) || 0) - (Date.parse(String(a.updatedAt || '')) || 0));
+    res.json({ success: true, presentations: list });
+  } catch (err) {
+    console.error('GET /api/teacher/presentations error:', err);
+    res.status(500).json({ success: false, error: 'Failed to load presentations.' });
+  }
+});
+
+app.put('/api/teacher/presentations/:id', requireTeacherOrAdminToken, jsonParser, (req, res) => {
+  try {
+    const rawId = String(req.params.id || '').trim();
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawId)) {
+      return res.status(400).json({ success: false, error: 'Invalid presentation ID.' });
+    }
+    const store = readPresentationsStore();
+    const existing = store.presentations[rawId];
+    const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const callerUid = String(req.authUser?.uid || '');
+    if (existing && existing.ownerUid && existing.ownerUid !== callerUid && callerRole !== 'admin') {
+      return res.status(403).json({ success: false, error: 'Only the creator or an administrator can modify this presentation.' });
+    }
+    const sanitized = sanitizeTeacherPresentation(
+      {
+        ...(req.body || {}),
+        id: rawId,
+        ownerUid: existing?.ownerUid || callerUid,
+        ownerName: existing?.ownerName || req.authUser?.username || 'Teacher',
+        createdAt: existing?.createdAt || req.body?.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      },
+      callerUid,
+      req.authUser?.username || 'Teacher'
+    );
+    if (!sanitized) {
+      return res.status(400).json({ success: false, error: 'Invalid presentation data.' });
+    }
+    store.presentations[rawId] = sanitized;
+    writePresentationsStore(store);
+    res.json({ success: true, presentation: sanitized });
+  } catch (err) {
+    console.error('PUT /api/teacher/presentations/:id error:', err);
+    res.status(400).json({ success: false, error: err?.message || 'Failed to save presentation.' });
+  }
+});
+
+app.delete('/api/teacher/presentations/:id', requireTeacherOrAdminToken, (req, res) => {
+  try {
+    const rawId = String(req.params.id || '').trim();
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawId)) {
+      return res.status(400).json({ success: false, error: 'Invalid presentation ID.' });
+    }
+    const store = readPresentationsStore();
+    const existing = store.presentations[rawId];
+    if (!existing) {
+      return res.json({ success: true, deleted: false });
+    }
+    const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const callerUid = String(req.authUser?.uid || '');
+    if (existing.ownerUid && existing.ownerUid !== callerUid && callerRole !== 'admin') {
+      return res.status(403).json({ success: false, error: 'Only the creator or an administrator can delete this presentation.' });
+    }
+    delete store.presentations[rawId];
+    writePresentationsStore(store);
+    res.json({ success: true, deleted: true });
+  } catch (err) {
+    console.error('DELETE /api/teacher/presentations/:id error:', err);
+    res.status(500).json({ success: false, error: 'Failed to delete presentation.' });
+  }
+});
+
+// Teacher Portal AI Lesson Slide Generator (Server-side Gemini API)
+function getTeacherGeminiClient() {
+  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build'
+      }
+    }
+  });
+}
+
+function normalizeTeacherCourseToTemplateLevel(rawCourse) {
+  const clean = String(rawCourse || '').trim();
+  const hskMatch = clean.match(/\b(?:hsk|hks)[\s_-]*0*([1-6])\b/i);
+  if (hskMatch && hskMatch[1]) {
+    return `HSK0${hskMatch[1]}`;
+  }
+  if (/basic/i.test(clean)) return 'HSK-Basic';
+  return 'Raw';
+}
+
+function sanitizeAiGeneratedSlides(rawSlides, accentTheme, courseLabel) {
+  const allowedLayouts = new Set(['cover', 'vocabulary', 'dialogue', 'grammar', 'quiz', 'blank']);
+  const allowedThemes = new Set(['jade-studio', 'classic-crimson', 'cobalt-ink', 'warm-paper']);
+  const theme = allowedThemes.has(accentTheme) ? accentTheme : 'jade-studio';
+  const list = Array.isArray(rawSlides) ? rawSlides.slice(0, 12) : [];
+  return list
+    .filter((s) => s && typeof s === 'object')
+    .map((s, idx) => {
+      const rawLayout = String(s.layout || 'blank').trim().toLowerCase();
+      const layout = allowedLayouts.has(rawLayout) ? rawLayout : idx === 0 ? 'cover' : 'blank';
+      const items = Array.isArray(s.items)
+        ? s.items
+            .slice(0, 6)
+            .filter((it) => it && typeof it === 'object')
+            .map((it) => {
+              const out = {
+                cn: String(it.cn || '').trim().slice(0, 240),
+                py: String(it.py || '').trim().slice(0, 240),
+                en: String(it.en || '').trim().slice(0, 280)
+              };
+              const speaker = String(it.speaker || '').trim().slice(0, 48);
+              if (layout === 'dialogue' || speaker) {
+                out.speaker = speaker || (layout === 'dialogue' ? 'Speaker' : '');
+              }
+              return out;
+            })
+            .filter((it) => it.cn || it.py || it.en)
+        : [];
+      return {
+        id: `sl_ai_${Date.now().toString(36)}_${idx}_${crypto.randomBytes(2).toString('hex')}`,
+        layout,
+        accentTheme: theme,
+        kicker: String(s.kicker || `${courseLabel} · Slide ${String(idx + 1).padStart(2, '0')}`).trim().slice(0, 100),
+        heading: String(s.heading || `Slide ${idx + 1}`).trim().slice(0, 160),
+        hanzi: String(s.hanzi || '').trim().slice(0, 320),
+        pinyin: String(s.pinyin || '').trim().slice(0, 360),
+        meaning: String(s.meaning || '').trim().slice(0, 500),
+        items,
+        speakerNotes: String(s.speakerNotes || '').trim().slice(0, 900),
+        inkStrokes: [],
+        typedNotes: []
+      };
+    });
+}
+
+function mapGeminiErrorResponse(err) {
+  const status = Number(err?.status || err?.code || 0);
+  const rawMsg = String(err?.message || 'Gemini AI request failed.').trim();
+  if (status === 403 || status === 400 || /PERMISSION_DENIED|API_KEY_INVALID|API key not valid/i.test(rawMsg)) {
+    return {
+      httpStatus: 400,
+      error: 'Gemini API key was rejected or is invalid. Please verify GEMINI_API_KEY in Settings > Secrets.'
+    };
+  }
+  if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(rawMsg)) {
+    return {
+      httpStatus: 429,
+      error: 'Gemini AI rate or quota limit reached. Please wait a moment or check your billing quota in Settings > Secrets.'
+    };
+  }
+  if (status === 404 || /NOT_FOUND|not found/i.test(rawMsg)) {
+    return {
+      httpStatus: 502,
+      error: 'Requested Gemini model is temporarily unavailable. Please try again shortly.'
+    };
+  }
+  return {
+    httpStatus: 502,
+    error: rawMsg.slice(0, 260) || 'AI slide generation failed. Please try again.'
+  };
+}
+
+app.post('/api/teacher/ai-generate-slides', requireTeacherOrAdminToken, jsonParser, async (req, res) => {
+  try {
+    const course = String(req.body?.course || '').trim().slice(0, 80);
+    const lessonTitle = String(req.body?.lessonTitle || '').trim().slice(0, 160);
+    const focusNotes = String(req.body?.focusNotes || '').trim().slice(0, 400);
+    const rawTheme = String(req.body?.accentTheme || 'jade-studio').trim();
+    const allowedThemes = new Set(['jade-studio', 'classic-crimson', 'cobalt-ink', 'warm-paper']);
+    const accentTheme = allowedThemes.has(rawTheme) ? rawTheme : 'jade-studio';
+
+    if (!course || !lessonTitle) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please enter both Course (e.g. HSK2) and Lesson Title (e.g. 还是打车去北大吧).'
+      });
+    }
+
+    const ai = getTeacherGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        success: false,
+        error: 'Server Gemini API key (GEMINI_API_KEY) is not configured. Add it in Settings > Secrets and restart.'
+      });
+    }
+
+    const systemInstruction = [
+      'You are a senior Mandarin Chinese curriculum designer creating classroom presentation decks for live teachers.',
+      'Always generate content fresh solely from the requested Course and Lesson Title (plus any optional focus instructions).',
+      'Use English explanations paired with natural Simplified Chinese (Hanzi) and accurate tone-marked Pinyin throughout.',
+      'Produce between 8 and 10 well-paced classroom slides with clear projector-friendly brevity (no long paragraphs).',
+      'Recommended 8-10 slide sequence:',
+      '1) cover: Lesson Cover (hanzi = Chinese lesson title, pinyin = tone-marked pinyin, meaning = English title & core theme)',
+      '2) blank: Warm-up Question & Learning Goals (2-3 concise item bullets)',
+      '3) vocabulary: Core Vocabulary Part 1 (3-4 essential words for this lesson & course level)',
+      '4) vocabulary: Core Vocabulary Part 2 / Collocations (3-4 practical words/phrases)',
+      '5) dialogue: Situational Dialogue (3-4 realistic dialogue lines with speaker, cn, py, en)',
+      '6) grammar: Grammar Focus 1 (pattern formula in hanzi/pinyin, English rule in meaning, 2-3 example items)',
+      '7) grammar: Grammar Focus 2 or Usage Contrast (pattern + 2-3 example items)',
+      '8) dialogue or blank: Guided Pair Practice / Role-Play Task (2-3 speaking prompts)',
+      '9) quiz: Mini Comprehension Quiz (question in hanzi + pinyin + meaning, 4 labeled options A/B/C/D in items where py holds e.g. "Option A", cn holds Chinese option, en holds English hint, and speakerNotes clearly states the correct answer and explanation)',
+      '10) blank: Wrap-Up Summary & Take-Home Practice.',
+      'Valid slide layout values are strictly: cover, vocabulary, dialogue, grammar, quiz, blank.',
+      'Provide helpful presenter teaching tips in speakerNotes on every slide.'
+    ].join('\n');
+
+    const userPrompt = [
+      `Course: ${course}`,
+      `Lesson Title: ${lessonTitle}`,
+      focusNotes ? `Teacher Focus Instructions: ${focusNotes}` : '',
+      'Generate a complete, classroom-ready 8 to 10 slide Mandarin teaching presentation with English explanations, Simplified Chinese, Pinyin, and a mini comprehension quiz.'
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const responseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        deckTitle: { type: Type.STRING, description: 'Concise deck title including course and lesson title.' },
+        subject: { type: Type.STRING, description: 'Brief English subtitle summarizing the lesson focus.' },
+        slides: {
+          type: Type.ARRAY,
+          description: 'Array of 8 to 10 ordered classroom slides.',
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              layout: { type: Type.STRING, description: 'One of: cover, vocabulary, dialogue, grammar, quiz, blank' },
+              kicker: { type: Type.STRING, description: 'Short top section label e.g. HSK2 · Vocabulary' },
+              heading: { type: Type.STRING, description: 'Concise slide title with Chinese and English.' },
+              hanzi: { type: Type.STRING, description: 'Main Simplified Chinese phrase, sentence, or quiz prompt.' },
+              pinyin: { type: Type.STRING, description: 'Accurate tone-marked Pinyin for hanzi.' },
+              meaning: { type: Type.STRING, description: 'Clear English explanation, rule, or instruction.' },
+              items: {
+                type: Type.ARRAY,
+                description: '2 to 4 structured cards/lines (vocabulary, dialogue turns, grammar examples, or quiz options).',
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    speaker: { type: Type.STRING, description: 'Speaker name for dialogue turns, empty otherwise.' },
+                    cn: { type: Type.STRING, description: 'Simplified Chinese word, line, or quiz option.' },
+                    py: { type: Type.STRING, description: 'Tone-marked Pinyin (or option label + pinyin for quiz).' },
+                    en: { type: Type.STRING, description: 'English translation or explanation.' }
+                  }
+                }
+              },
+              speakerNotes: {
+                type: Type.STRING,
+                description: 'English teaching cues with Chinese/Pinyin; include answer key & explanation for quiz slides.'
+              }
+            }
+          }
+        }
+      }
+    };
+
+    let response = null;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: userPrompt,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema
+          }
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        const status = Number(err?.status || err?.code || 0);
+        if (status >= 400 && status < 500 && status !== 429) {
+          throw err;
+        }
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 900));
+        }
+      }
+    }
+    if (!response) {
+      throw lastErr || new Error('Empty response from Gemini API.');
+    }
+
+    const rawText = String(response.text || '').trim();
+    if (!rawText) {
+      return res.status(502).json({
+        success: false,
+        error: 'Gemini returned an empty response. Please try again.'
+      });
+    }
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (_) {
+      const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      parsed = JSON.parse(cleaned);
+    }
+
+    const slides = sanitizeAiGeneratedSlides(parsed?.slides, accentTheme, course);
+    if (slides.length < 3) {
+      return res.status(502).json({
+        success: false,
+        error: 'Generated slide output was incomplete. Please try generating again.'
+      });
+    }
+
+    const templateLevel = normalizeTeacherCourseToTemplateLevel(course);
+    const deckTitle = String(parsed?.deckTitle || `${course} · ${lessonTitle}`).trim().slice(0, 160);
+    const subject = String(parsed?.subject || `${course} AI Lesson Deck`).trim().slice(0, 160);
+
+    res.json({
+      success: true,
+      deck: {
+        title: deckTitle,
+        templateLevel,
+        subject,
+        course,
+        lessonTitle,
+        slides
+      }
+    });
+  } catch (err) {
+    console.error('POST /api/teacher/ai-generate-slides error:', err);
+    const mapped = mapGeminiErrorResponse(err);
+    res.status(mapped.httpStatus).json({ success: false, error: mapped.error });
+  }
+});
+
+// Teacher Portal Media Upload (Images & Audio for Slides, protected by Teacher/Admin auth)
+const TEACHER_MEDIA_EXTENSIONS = new Set([
+  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg',
+  '.mp3', '.wav', '.ogg', '.m4a', '.aac'
+]);
+
+const uploadTeacherMediaMiddleware = multer({
+  storage: mediaStorage,
+  limits: { fileSize: 25 * 1024 * 1024 },
+  fileFilter(req, file, cb) {
+    let ext = path.extname(file.originalname || '').toLowerCase();
+    if (!ext && file.mimetype) {
+      const mimeMap = {
+        'image/png': '.png',
+        'image/jpeg': '.jpg',
+        'image/webp': '.webp',
+        'image/gif': '.gif',
+        'image/svg+xml': '.svg',
+        'audio/mpeg': '.mp3',
+        'audio/mp3': '.mp3',
+        'audio/wav': '.wav',
+        'audio/x-wav': '.wav',
+        'audio/ogg': '.ogg',
+        'audio/mp4': '.m4a',
+        'audio/aac': '.aac'
+      };
+      ext = mimeMap[String(file.mimetype).toLowerCase()] || '';
+      if (ext) file.originalname = `${path.basename(file.originalname || 'pasted-media')}${ext}`;
+    }
+    if (!TEACHER_MEDIA_EXTENSIONS.has(ext)) {
+      return cb(new Error(`Unsupported slide media type "${ext || file.mimetype || 'unknown'}". Use JPG, PNG, WebP, GIF, SVG, MP3, WAV, OGG, M4A, or AAC.`));
+    }
+    cb(null, true);
+  }
+});
+
+app.post('/api/teacher/upload-media', requireTeacherOrAdminToken, (req, res) => {
+  uploadTeacherMediaMiddleware.single('file')(req, res, async (err) => {
+    if (err) {
+      return res.status(400).json({ success: false, error: err.message || 'Slide media upload failed.' });
+    }
+    if (!req.file) {
+      return res.status(400).json({ success: false, error: 'No image or audio file attached.' });
+    }
+    const ext = path.extname(req.file.filename || req.file.originalname || '').toLowerCase();
+    const mediaType = ALLOWED_MEDIA[ext] === 'audio' ? 'audio' : 'images';
+    const relativeUrl = `assets/uploads/${mediaType}/${req.file.filename}`;
+    const ghFolder = mediaType === 'audio' ? 'audio' : 'images';
+    const githubPath = `assets/${ghFolder}/${req.file.filename}`;
+    let ghRes = { ok: false, skipped: true };
+    if (process.env.GITHUB_TOKEN && req.file.size <= NODE_MAX_GITHUB_UPLOAD_BYTES) {
+      try {
+        const buf = fs.readFileSync(req.file.path);
+        ghRes = await commitBufferToGitHubNode(githubPath, buf, `Teacher slide media: ${githubPath}`);
+      } catch (ghErr) {
+        ghRes = { ok: false, error: ghErr?.message || '' };
+      }
+    }
+    return res.json({
+      success: true,
+      url: relativeUrl,
+      relativeUrl,
+      githubPath: ghRes.ok ? githubPath : '',
+      cloudflareUrl: relativeUrl,
+      mediaType,
+      filename: req.file.filename,
+      size: req.file.size
+    });
+  });
+});
+
+// Teacher Portal .pptx PowerPoint Importer (extracts editable text boxes, shapes, images & audio)
+const pptImportUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 40 * 1024 * 1024 }
+});
+
+const pptXmlParser = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  removeNSPrefix: true,
+  processEntities: false,
+  trimValues: false
+});
+
+function asArray(val) {
+  if (val == null) return [];
+  return Array.isArray(val) ? val : [val];
+}
+
+function clampPct(n, min = 0, max = 100) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return min;
+  return Number(Math.min(max, Math.max(min, v)).toFixed(2));
+}
+
+function mapPptFontFamily(typeface) {
+  const f = String(typeface || '').toLowerCase();
+  if (!f) return 'sans';
+  if (/kaiti|kai|stkaiti|dfkai|标楷|楷体/.test(f)) return 'kaiti';
+  if (/song|simsun|stsong|serif|times|georgia|noto serif|明|宋/.test(f)) return 'serif';
+  if (/mono|consolas|courier|menlo|code/.test(f)) return 'mono';
+  return 'sans';
+}
+
+function extractPptHexColor(fillNode) {
+  if (!fillNode || typeof fillNode !== 'object') return '';
+  const srgb = fillNode.srgbClr?.['@_val'];
+  if (typeof srgb === 'string' && /^[0-9a-fA-F]{6}$/.test(srgb.trim())) {
+    return `#${srgb.trim().toLowerCase()}`;
+  }
+  const schemeVal = String(fillNode.schemeClr?.['@_val'] || '').toLowerCase();
+  if (schemeVal === 'bg1' || schemeVal === 'lt1') return '#ffffff';
+  if (schemeVal === 'tx1' || schemeVal === 'dk1') return '#0f172a';
+  if (schemeVal === 'accent1') return '#0d9488';
+  if (schemeVal === 'accent2') return '#dc2626';
+  if (schemeVal === 'accent3') return '#2563eb';
+  return '';
+}
+
+function mapPptShapeKind(prst) {
+  const p = String(prst || '').toLowerCase();
+  if (p === 'ellipse') return 'circle';
+  if (p.includes('roundrect') || p === 'snip2samerect') return 'rounded';
+  if (p.includes('arrow')) return 'arrow';
+  if (p.includes('callout')) return 'callout';
+  if (p === 'line' || p.includes('connector')) return 'line';
+  return 'rect';
+}
+
+function resolveZipRelTarget(baseFolder, target) {
+  const raw = String(target || '').trim().replace(/\\/g, '/');
+  if (!raw || raw.startsWith('http://') || raw.startsWith('https://')) return '';
+  const joined = path.posix.normalize(raw.startsWith('/') ? raw.slice(1) : `${baseFolder}/${raw}`);
+  if (!joined || joined.startsWith('..') || joined.includes('/../')) return '';
+  return joined;
+}
+
+async function saveImportedPptMediaEntry(zip, zipPath, allowedType, savedMediaCache) {
+  if (!zipPath) return '';
+  if (savedMediaCache.has(zipPath)) return savedMediaCache.get(zipPath);
+  const entry = zip.file(zipPath);
+  if (!entry) return '';
+  const ext = path.extname(zipPath).toLowerCase();
+  if (allowedType === 'image' && !['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(ext)) return '';
+  if (allowedType === 'audio' && !['.mp3', '.wav', '.ogg', '.m4a', '.aac'].includes(ext)) return '';
+  const buf = await entry.async('nodebuffer');
+  if (!buf || buf.length === 0 || buf.length > 20 * 1024 * 1024) return '';
+
+  const folderBucket = allowedType === 'audio' ? 'audio' : 'images';
+  const targetDir = UPLOAD_SUBDIRS[folderBucket];
+  fs.mkdirSync(targetDir, { recursive: true });
+  const baseName =
+    path
+      .basename(zipPath, ext)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 36) || 'ppt-media';
+  const outName = `${baseName}-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}${ext}`;
+  const outPath = path.resolve(targetDir, outName);
+  if (!outPath.startsWith(path.resolve(targetDir) + path.sep)) return '';
+  fs.writeFileSync(outPath, buf);
+  const relUrl = `assets/uploads/${folderBucket}/${outName}`;
+  savedMediaCache.set(zipPath, relUrl);
+  return relUrl;
+}
+
+function parsePptTextBody(txBody) {
+  if (!txBody || typeof txBody !== 'object') return null;
+  const paragraphs = asArray(txBody.p);
+  if (!paragraphs.length) return null;
+
+  const lines = [];
+  let firstSizePt = 0;
+  let firstColor = '';
+  let firstFont = 'sans';
+  let isBold = false;
+  let isItalic = false;
+  let isUnderline = false;
+  let align = 'left';
+
+  paragraphs.forEach((p, pIdx) => {
+    if (!p || typeof p !== 'object') return;
+    if (pIdx === 0 && p.pPr?.['@_algn']) {
+      const algn = String(p.pPr['@_algn']).toLowerCase();
+      if (algn === 'ctr') align = 'center';
+      else if (algn === 'r') align = 'right';
+    }
+    const runs = asArray(p.r);
+    let lineText = '';
+    runs.forEach((r) => {
+      if (!r || typeof r !== 'object') return;
+      const tVal = typeof r.t === 'object' ? (r.t?.['#text'] ?? '') : (r.t ?? '');
+      const tStr = String(tVal || '');
+      lineText += tStr;
+      const rPr = r.rPr;
+      if (rPr && typeof rPr === 'object' && tStr.trim()) {
+        if (!firstSizePt && rPr['@_sz']) {
+          const szVal = Number(rPr['@_sz']);
+          if (Number.isFinite(szVal) && szVal > 0) firstSizePt = Math.round(szVal / 100);
+        }
+        if (!firstColor && rPr.solidFill) {
+          firstColor = extractPptHexColor(rPr.solidFill);
+        }
+        if (firstFont === 'sans') {
+          const tf = rPr.ea?.['@_typeface'] || rPr.latin?.['@_typeface'] || '';
+          firstFont = mapPptFontFamily(tf);
+        }
+        if (rPr['@_b'] === '1' || rPr['@_b'] === 1 || rPr['@_b'] === true) isBold = true;
+        if (rPr['@_i'] === '1' || rPr['@_i'] === 1 || rPr['@_i'] === true) isItalic = true;
+        if (rPr['@_u'] && String(rPr['@_u']).toLowerCase() !== 'none') isUnderline = true;
+      }
+    });
+    if (p.fld && p.fld.t) {
+      lineText += String(typeof p.fld.t === 'object' ? p.fld.t['#text'] || '' : p.fld.t);
+    }
+    lines.push(lineText);
+  });
+
+  const text = lines.join('\n').trim();
+  if (!text) return null;
+  return {
+    text,
+    fontSizePt: Math.min(84, Math.max(11, firstSizePt || 20)),
+    color: firstColor || '#0f172a',
+    fontFamily: firstFont,
+    bold: isBold,
+    italic: isItalic,
+    underline: isUnderline,
+    align
+  };
+}
+
+app.post('/api/teacher/import-ppt', requireTeacherOrAdminToken, (req, res) => {
+  pptImportUpload.single('file')(req, res, async (err) => {
+    if (err) {
+      return res.status(400).json({ success: false, error: err.message || 'PowerPoint upload failed.' });
+    }
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ success: false, error: 'Please choose a .pptx file to upload.' });
+    }
+
+    const origName = String(req.file.originalname || 'presentation.pptx').trim();
+    const ext = path.extname(origName).toLowerCase();
+    if (ext === '.ppt') {
+      return res.status(400).json({
+        success: false,
+        error: 'Legacy binary .ppt files are not directly editable. Please save as .pptx or export as .pdf in PowerPoint / Keynote / Google Slides and upload again.'
+      });
+    }
+    if (ext !== '.pptx') {
+      return res.status(400).json({
+        success: false,
+        error: 'Unsupported file format. Please upload a .pptx or .pdf file.'
+      });
+    }
+
+    try {
+      const zip = await JSZip.loadAsync(req.file.buffer);
+      let slideWidth = 12192000;
+      let slideHeight = 6858000;
+
+      const presEntry = zip.file('ppt/presentation.xml');
+      const orderedSlidePaths = [];
+      if (presEntry) {
+        const presXml = await presEntry.async('string');
+        const presObj = pptXmlParser.parse(presXml);
+        const sldSz = presObj?.presentation?.sldSz;
+        if (sldSz) {
+          const cx = Number(sldSz['@_cx']);
+          const cy = Number(sldSz['@_cy']);
+          if (Number.isFinite(cx) && cx > 0) slideWidth = cx;
+          if (Number.isFinite(cy) && cy > 0) slideHeight = cy;
+        }
+
+        const presRelsEntry = zip.file('ppt/_rels/presentation.xml.rels');
+        const presRelMap = {};
+        if (presRelsEntry) {
+          const relObj = pptXmlParser.parse(await presRelsEntry.async('string'));
+          asArray(relObj?.Relationships?.Relationship).forEach((rel) => {
+            if (rel?.['@_Id'] && rel?.['@_Target']) {
+              presRelMap[String(rel['@_Id'])] = resolveZipRelTarget('ppt', String(rel['@_Target']));
+            }
+          });
+        }
+        const orderedRIds = [];
+        const sldIdRegex = /<(?:\w+:)?sldId\b[^>]*\b(?:r:id|rId)=["']([^"']+)["']/gi;
+        let sMatch;
+        while ((sMatch = sldIdRegex.exec(presXml)) !== null) {
+          if (sMatch[1] && presRelMap[sMatch[1]]) {
+            orderedSlidePaths.push(presRelMap[sMatch[1]]);
+          }
+          orderedRIds.push(sMatch[1]);
+        }
+        void orderedRIds;
+      }
+
+      if (orderedSlidePaths.length === 0) {
+        Object.keys(zip.files)
+          .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
+          .sort((a, b) => {
+            const na = Number((a.match(/slide(\d+)\.xml/i) || [])[1] || 0);
+            const nb = Number((b.match(/slide(\d+)\.xml/i) || [])[1] || 0);
+            return na - nb;
+          })
+          .forEach((p) => orderedSlidePaths.push(p));
+      }
+
+      const limitedSlides = orderedSlidePaths.slice(0, 60);
+      if (limitedSlides.length === 0) {
+        return res.status(400).json({ success: false, error: 'No slides were found inside this .pptx file.' });
+      }
+
+      const savedMediaCache = new Map();
+      const importedSlides = [];
+
+      for (let sIdx = 0; sIdx < limitedSlides.length; sIdx++) {
+        const slidePath = limitedSlides[sIdx];
+        const slideEntry = zip.file(slidePath);
+        if (!slideEntry) continue;
+        const slideXml = await slideEntry.async('string');
+        if (slideXml.length > 5 * 1024 * 1024) continue;
+        const slideObj = pptXmlParser.parse(slideXml);
+        const sld = slideObj?.sld;
+        if (!sld) continue;
+
+        const slideDir = path.posix.dirname(slidePath);
+        const slideBase = path.posix.basename(slidePath);
+        const relsEntry = zip.file(`${slideDir}/_rels/${slideBase}.rels`);
+        const relsMap = {};
+        if (relsEntry) {
+          const relObj = pptXmlParser.parse(await relsEntry.async('string'));
+          asArray(relObj?.Relationships?.Relationship).forEach((rel) => {
+            if (rel?.['@_Id'] && rel?.['@_Target']) {
+              relsMap[String(rel['@_Id'])] = {
+                type: String(rel['@_Type'] || ''),
+                target: resolveZipRelTarget(slideDir, String(rel['@_Target']))
+              };
+            }
+          });
+        }
+
+        const bgHex = extractPptHexColor(sld?.cSld?.bg?.bgPr?.solidFill);
+        const elements = [];
+        let zCursor = 1;
+
+        function nextTransform(xfrmNode, parentBox) {
+          const pOffX = parentBox ? parentBox.offX : 0;
+          const pOffY = parentBox ? parentBox.offY : 0;
+          const offX = Number(xfrmNode?.off?.['@_x'] ?? 0) + pOffX;
+          const offY = Number(xfrmNode?.off?.['@_y'] ?? 0) + pOffY;
+          const extX = Number(xfrmNode?.ext?.['@_cx'] ?? 0);
+          const extY = Number(xfrmNode?.ext?.['@_cy'] ?? 0);
+          if (!Number.isFinite(extX) || !Number.isFinite(extY) || extX <= 0 || extY <= 0) return null;
+          return {
+            xPct: clampPct((offX / slideWidth) * 100, 0, 96),
+            yPct: clampPct((offY / slideHeight) * 100, 0, 96),
+            wPct: clampPct((extX / slideWidth) * 100, 4, 100),
+            hPct: clampPct((extY / slideHeight) * 100, 3, 100)
+          };
+        }
+
+        let fallbackPlaceholderOffset = 0;
+
+        async function walkTree(treeNode, parentBox) {
+          if (!treeNode || typeof treeNode !== 'object') return;
+
+          // 1. Pictures
+          for (const pic of asArray(treeNode.pic)) {
+            const embedId = String(pic?.blipFill?.blip?.['@_embed'] || '');
+            const relInfo = relsMap[embedId];
+            if (!relInfo || !relInfo.target) continue;
+            const imgUrl = await saveImportedPptMediaEntry(zip, relInfo.target, 'image', savedMediaCache);
+            if (!imgUrl) continue;
+            const box = nextTransform(pic?.spPr?.xfrm, parentBox) || { xPct: 12, yPct: 16, wPct: 48, hPct: 54 };
+            elements.push({
+              id: `el_img_${sIdx}_${zCursor}`,
+              type: 'image',
+              xPct: box.xPct,
+              yPct: box.yPct,
+              wPct: box.wPct,
+              hPct: box.hPct,
+              zIndex: zCursor++,
+              src: imgUrl,
+              alt: String(pic?.nvPicPr?.cNvPr?.['@_descr'] || pic?.nvPicPr?.cNvPr?.['@_name'] || 'Slide image').slice(0, 140),
+              objectFit: 'contain',
+              borderRadius: 6,
+              opacity: 1
+            });
+          }
+
+          // 2. Text boxes & Shapes
+          for (const sp of asArray(treeNode.sp)) {
+            const phType = String(sp?.nvSpPr?.nvPr?.ph?.['@_type'] || '').toLowerCase();
+            let box = nextTransform(sp?.spPr?.xfrm, parentBox);
+            const parsedText = parsePptTextBody(sp?.txBody);
+            if (!box && parsedText) {
+              if (phType.includes('title') && !phType.includes('sub')) {
+                box = { xPct: 7, yPct: 8, wPct: 86, hPct: 16 };
+              } else {
+                const topY = Math.min(72, 26 + fallbackPlaceholderOffset * 20);
+                fallbackPlaceholderOffset += 1;
+                box = { xPct: 7, yPct: topY, wPct: 86, hPct: 24 };
+              }
+            }
+            if (!box) continue;
+
+            const fillColor = extractPptHexColor(sp?.spPr?.solidFill);
+            const strokeColor = extractPptHexColor(sp?.spPr?.ln?.solidFill);
+            const prst = sp?.spPr?.prstGeom?.['@_prst'] || '';
+            const shapeKind = mapPptShapeKind(prst);
+            const isGeometryShape = Boolean(
+              fillColor ||
+                strokeColor ||
+                (prst && shapeKind !== 'rect')
+            );
+
+            if (isGeometryShape) {
+              elements.push({
+                id: `el_shp_${sIdx}_${zCursor}`,
+                type: 'shape',
+                shapeKind,
+                xPct: box.xPct,
+                yPct: box.yPct,
+                wPct: box.wPct,
+                hPct: shapeKind === 'line' ? Math.max(2, box.hPct) : box.hPct,
+                zIndex: zCursor++,
+                fillColor: fillColor || (shapeKind === 'line' ? 'transparent' : '#f1f5f9'),
+                strokeColor: strokeColor || '#64748b',
+                strokeWidth: Math.max(1, Math.min(8, Math.round(Number(sp?.spPr?.ln?.['@_w'] || 12700) / 12700) || 2)),
+                text: parsedText ? parsedText.text : '',
+                fontFamily: parsedText ? parsedText.fontFamily : 'sans',
+                fontSizePt: parsedText ? parsedText.fontSizePt : 18,
+                color: parsedText ? parsedText.color : '#0f172a',
+                bold: parsedText ? parsedText.bold : false,
+                italic: parsedText ? parsedText.italic : false,
+                underline: parsedText ? parsedText.underline : false,
+                align: parsedText ? parsedText.align : 'center'
+              });
+            } else if (parsedText) {
+              elements.push({
+                id: `el_txt_${sIdx}_${zCursor}`,
+                type: 'textbox',
+                xPct: box.xPct,
+                yPct: box.yPct,
+                wPct: box.wPct,
+                hPct: box.hPct,
+                zIndex: zCursor++,
+                text: parsedText.text,
+                fontFamily: parsedText.fontFamily,
+                fontSizePt: phType.includes('title') && parsedText.fontSizePt < 24 ? 32 : parsedText.fontSizePt,
+                color: parsedText.color,
+                backgroundColor: 'transparent',
+                bold: parsedText.bold || phType.includes('title'),
+                italic: parsedText.italic,
+                underline: parsedText.underline,
+                align: parsedText.align
+              });
+            }
+          }
+
+          // 3. Connectors
+          for (const cxn of asArray(treeNode.cxnSp)) {
+            const box = nextTransform(cxn?.spPr?.xfrm, parentBox);
+            if (!box) continue;
+            elements.push({
+              id: `el_ln_${sIdx}_${zCursor}`,
+              type: 'shape',
+              shapeKind: 'line',
+              xPct: box.xPct,
+              yPct: box.yPct,
+              wPct: box.wPct,
+              hPct: Math.max(2.5, box.hPct),
+              zIndex: zCursor++,
+              fillColor: 'transparent',
+              strokeColor: extractPptHexColor(cxn?.spPr?.ln?.solidFill) || '#334155',
+              strokeWidth: 2,
+              text: '',
+              fontFamily: 'sans',
+              fontSizePt: 16,
+              color: '#0f172a',
+              align: 'center'
+            });
+          }
+
+          // 4. Nested Groups
+          for (const grp of asArray(treeNode.grpSp)) {
+            const grpXfrm = grp?.grpSpPr?.xfrm;
+            const grpBox = grpXfrm
+              ? {
+                  offX: Number(grpXfrm.off?.['@_x'] ?? 0) - Number(grpXfrm.chOff?.['@_x'] ?? 0) + (parentBox ? parentBox.offX : 0),
+                  offY: Number(grpXfrm.off?.['@_y'] ?? 0) - Number(grpXfrm.chOff?.['@_y'] ?? 0) + (parentBox ? parentBox.offY : 0)
+                }
+              : parentBox;
+            await walkTree(grp, grpBox);
+          }
+        }
+
+        await walkTree(sld?.cSld?.spTree, null);
+
+        // Extract any embedded audio clips linked from this slide
+        let speakerNotes = '';
+        for (const rel of Object.values(relsMap)) {
+          if (!rel || !rel.target) continue;
+          if (/notesSlide/i.test(rel.type) || /notesSlides\//i.test(rel.target)) {
+            const noteEntry = zip.file(rel.target);
+            if (noteEntry) {
+              const noteObj = pptXmlParser.parse(await noteEntry.async('string'));
+              const spList = asArray(noteObj?.notes?.cSld?.spTree?.sp);
+              for (const nSp of spList) {
+                const ph = String(nSp?.nvSpPr?.nvPr?.ph?.['@_type'] || '').toLowerCase();
+                if (ph === 'sldimg' || ph === 'sldnum') continue;
+                const parsedNote = parsePptTextBody(nSp?.txBody);
+                if (parsedNote?.text) {
+                  speakerNotes += (speakerNotes ? '\n' : '') + parsedNote.text;
+                }
+              }
+            }
+          } else if (/\.(mp3|wav|m4a|ogg|aac)$/i.test(rel.target)) {
+            const audioUrl = await saveImportedPptMediaEntry(zip, rel.target, 'audio', savedMediaCache);
+            if (audioUrl) {
+              elements.push({
+                id: `el_aud_${sIdx}_${zCursor}`,
+                type: 'audio',
+                xPct: 6,
+                yPct: 82,
+                wPct: 44,
+                hPct: 12,
+                zIndex: zCursor++,
+                src: audioUrl,
+                title: path.basename(rel.target).slice(0, 60)
+              });
+            }
+          }
+        }
+
+        const firstTextEl = elements.find((el) => el.type === 'textbox' && el.text);
+        importedSlides.push({
+          id: `sl_ppt_${Date.now().toString(36)}_${sIdx}`,
+          layout: 'blank',
+          canvasMode: 'freeform',
+          accentTheme: 'warm-paper',
+          backgroundColor: bgHex || '#ffffff',
+          kicker: `Slide ${String(sIdx + 1).padStart(2, '0')}`,
+          heading: firstTextEl ? firstTextEl.text.split('\n')[0].slice(0, 100) : `Slide ${sIdx + 1}`,
+          hanzi: '',
+          pinyin: '',
+          meaning: '',
+          items: [],
+          elements,
+          speakerNotes: speakerNotes.slice(0, 900),
+          inkStrokes: [],
+          typedNotes: []
+        });
+      }
+
+      if (importedSlides.length === 0) {
+        return res.status(400).json({ success: false, error: 'Could not extract readable slides from this .pptx file.' });
+      }
+
+      const cleanTitle = origName.replace(/\.pptx$/i, '').trim().slice(0, 140) || 'Imported PowerPoint';
+      return res.json({
+        success: true,
+        deck: {
+          title: cleanTitle,
+          templateLevel: 'Raw',
+          subject: `Imported from ${origName}`,
+          slides: importedSlides
+        }
+      });
+    } catch (parseErr) {
+      console.error('POST /api/teacher/import-ppt error:', parseErr);
+      return res.status(400).json({
+        success: false,
+        error: parseErr?.message || 'Could not parse this .pptx file. Ensure it is a valid PowerPoint (.pptx) archive.'
+      });
+    }
+  });
+});
+
 // Block HTTP static access to sensitive server files, auth data stores, secrets, and backend source
 app.use((req, res, next) => {
   const norm = String(req.path || '').toLowerCase();
@@ -4998,6 +6189,7 @@ app.use((req, res, next) => {
     norm === '/firestore.rules' ||
     norm === '/security_spec.md' ||
     norm === '/eslint.config.mjs' ||
+    norm === '/data/presentations.json' ||
     norm.startsWith('/.env') ||
     norm.startsWith('/.git') ||
     norm.startsWith('/.aistudio') ||
@@ -5015,7 +6207,10 @@ app.use(
   express.static(__dirname, {
     setHeaders(res, filePath) {
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-      if (/\.(js|css|html)$/i.test(filePath)) {
+      if (/\.mjs$/i.test(filePath)) {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      }
+      if (/\.(js|mjs|css|html)$/i.test(filePath)) {
         res.setHeader('Cache-Control', 'no-cache');
       }
     }
@@ -5033,6 +6228,10 @@ app.get('/story', (req, res) => {
 
 app.get('/admin', (req, res) => {
   res.sendFile(path.join(__dirname, 'admin.html'));
+});
+
+app.get('/teacher', (req, res) => {
+  res.sendFile(path.join(__dirname, 'teacher.html'));
 });
 
 app.listen(PORT, '0.0.0.0', () => {

@@ -43,13 +43,18 @@
         },
         "role": {
           "type": "string",
-          "enum": ["student", "admin"],
+          "enum": ["student", "teacher", "admin"],
           "description": "User access role"
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["active", "inactive"],
+          "description": "Account sign-in status controlled by admin (active or inactive)"
         },
         "membershipStatus": {
           "type": "string",
-          "enum": ["free", "pending", "active", "expired"],
-          "description": "Current subscription status updated upon admin QR payment verification"
+          "enum": ["free", "pending", "active", "grace_period", "inactive"],
+          "description": "Current subscription status updated upon admin QR payment verification or expiry lifecycle"
         },
         "membershipPlan": {
           "type": "string",
@@ -610,6 +615,89 @@
         "updatedBy",
         "updatedAt"
       ]
+    },
+    "TeacherPresentation": {
+      "title": "Teacher Curriculum Presentation Deck",
+      "description": "Mandarin presentation slide deck created by teachers or admins from Blank/Raw or HSK-Basic through HSK06 templates, including per-slide typed notes and freehand drawing strokes.",
+      "type": "object",
+      "properties": {
+        "presentationId": {
+          "type": "string",
+          "description": "Unique presentation identifier",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Presentation deck title",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "level": {
+          "type": "string",
+          "description": "Curriculum level or Raw deck label (e.g. Raw, HSK-Basic, HSK01, HSK02, HSK04)",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "templateKey": {
+          "type": "string",
+          "description": "Template identifier used to scaffold the deck",
+          "maxLength": 64
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "UID of the teacher or admin who created the presentation",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Display name snapshot of the presentation creator",
+          "maxLength": 80
+        },
+        "slidesCount": {
+          "type": "integer",
+          "description": "Total number of slides in the deck (1 to 100)"
+        },
+        "slidesJson": {
+          "type": "string",
+          "description": "JSON-serialized slide list including content, speakerNotes, typedNotes, and inkStrokes",
+          "minLength": 2,
+          "maxLength": 750000
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the teacher or admin who last saved the presentation",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of presentation creation"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update"
+        }
+      },
+      "required": [
+        "presentationId",
+        "title",
+        "level",
+        "templateKey",
+        "ownerUid",
+        "ownerName",
+        "slidesCount",
+        "slidesJson",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -644,6 +732,10 @@
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Trusted administrator lookup collection."
+    },
+    "/teacherPresentations/{presentationId}": {
+      "schema": { "$ref": "#/entities/TeacherPresentation" },
+      "description": "Teacher and admin presentation slide decks with per-slide typed notes and freehand drawing annotations."
     }
   }
 }

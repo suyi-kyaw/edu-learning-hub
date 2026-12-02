@@ -1844,7 +1844,7 @@
       Lessons: [
         'id', 'course', 'category', 'categoryKey', 'categoryNum', 'title',
         'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
-        'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'accessType', 'price', 'practicePrice'
+        'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice'
       ],
       Vocabulary: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio'],
       Writing: [
@@ -2086,6 +2086,110 @@
     return [{ order: 1, title: singleTitle, url: singleUrl }];
   }
 
+  function derivePdfFilenameFromUrl(rawUrl, fallbackSlug) {
+    var clean = String(rawUrl || '').trim();
+    var candidate = '';
+    if (clean && !/^data:/i.test(clean)) {
+      var noQuery = clean.split('#')[0].split('?')[0];
+      var parts = noQuery.split('/');
+      var last = parts[parts.length - 1] || '';
+      try {
+        last = decodeURIComponent(last);
+      } catch (_) {}
+      if (last) {
+        candidate = last.replace(/-[a-z0-9]{6,10}-[a-z0-9]{4}(?=\.pdf$)/i, '');
+      }
+    }
+    if (!candidate) {
+      var slug = String(fallbackSlug || 'lesson-workbook')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'lesson-workbook';
+      candidate = slug + '.pdf';
+    }
+    if (!/\.pdf$/i.test(candidate)) {
+      candidate += '.pdf';
+    }
+    return candidate.slice(0, 160);
+  }
+
+  function parseLessonPdfItems(rawSource, fallbackPdfUrl, fallbackTitle, lessonId) {
+    var MAX_LESSON_PDFS = 20;
+    var lid = String(lessonId || '').trim();
+    var rawList = null;
+    if (Array.isArray(rawSource)) {
+      rawList = rawSource;
+    } else if (rawSource && typeof rawSource === 'object') {
+      if (Array.isArray(rawSource.pdfItems)) rawList = rawSource.pdfItems;
+      else if (rawSource.pdfsJson || rawSource.pdfs_json) {
+        try {
+          var parsedObj = JSON.parse(String(rawSource.pdfsJson || rawSource.pdfs_json || ''));
+          if (Array.isArray(parsedObj)) rawList = parsedObj;
+        } catch (_) {}
+      }
+      if (!fallbackPdfUrl) {
+        fallbackPdfUrl = rawSource.pdfUrl || rawSource.pdf_url || rawSource.PdfUrl || rawSource.pdf || '';
+      }
+      if (!fallbackTitle) {
+        fallbackTitle = rawSource.title || rawSource.Title || rawSource.chineseTitle || lid;
+      }
+      if (!lid) {
+        lid = String(rawSource.id || rawSource.lessonId || rawSource.lesson_id || '').trim();
+      }
+    } else if (typeof rawSource === 'string' && rawSource.trim()) {
+      try {
+        var parsedStr = JSON.parse(rawSource.trim());
+        if (Array.isArray(parsedStr)) rawList = parsedStr;
+      } catch (_) {}
+    }
+
+    var cleanItems = [];
+    if (Array.isArray(rawList)) {
+      for (var pi = 0; pi < rawList.length && cleanItems.length < MAX_LESSON_PDFS; pi++) {
+        var item = rawList[pi];
+        if (!item || typeof item !== 'object') continue;
+        var rawItemUrl = String(item.url || item.pdfUrl || item.pdf_url || item.href || '').trim();
+        if (!rawItemUrl) continue;
+        var itemUrl = canonicalizeMediaPath(rawItemUrl, lid);
+        var ordRaw = Number(item.order || item.sequence || item.seq);
+        var ord = Number.isFinite(ordRaw) && ordRaw >= 1 ? Math.min(MAX_LESSON_PDFS, Math.round(ordRaw)) : pi + 1;
+        var itemFilename = String(item.filename || item.fileName || '').trim() || derivePdfFilenameFromUrl(itemUrl, fallbackTitle || lid || 'lesson-pdf-' + (pi + 1));
+        var itemTitle = String(item.title || item.Title || item.label || '').trim().slice(0, 140);
+        if (!itemTitle) {
+          itemTitle = itemFilename.replace(/\.pdf$/i, '') || (pi === 0 && fallbackTitle ? String(fallbackTitle).trim().slice(0, 140) : 'Lesson PDF ' + (cleanItems.length + 1));
+        }
+        cleanItems.push({
+          order: ord,
+          title: itemTitle,
+          url: itemUrl,
+          filename: itemFilename,
+          _idx: pi
+        });
+      }
+    }
+
+    if (cleanItems.length > 0) {
+      cleanItems.sort(function (a, b) {
+        if (a.order !== b.order) return a.order - b.order;
+        return a._idx - b._idx;
+      });
+      return cleanItems.slice(0, MAX_LESSON_PDFS).map(function (it, idx) {
+        return {
+          order: idx + 1,
+          title: it.title,
+          url: it.url,
+          filename: it.filename
+        };
+      });
+    }
+
+    var singleUrl = canonicalizeMediaPath(String(fallbackPdfUrl || '').trim(), lid);
+    if (!singleUrl) return [];
+    var singleFilename = derivePdfFilenameFromUrl(singleUrl, fallbackTitle || lid || 'lesson-workbook');
+    var singleTitle = String(fallbackTitle || '').trim().slice(0, 140) || singleFilename.replace(/\.pdf$/i, '') || 'Lesson Workbook PDF';
+    return [{ order: 1, title: singleTitle, url: singleUrl, filename: singleFilename }];
+  }
+
   function normalizeRecordRow(row) {
     if (!row || typeof row !== 'object') return row;
     var out = Object.assign({}, row);
@@ -2156,9 +2260,33 @@
       String(row.pdfUrl || row.pdf_url || row.PdfUrl || row.pdf || '').trim(),
       lid
     );
-    if (pdfVal || row.pdfUrl !== undefined || row.pdf_url !== undefined) {
+    var hasMultiPdfsInput =
+      row.pdfsJson !== undefined ||
+      row.pdfs_json !== undefined ||
+      Array.isArray(row.pdfItems);
+    if (hasMultiPdfsInput) {
+      var rawPdfSource = Array.isArray(row.pdfItems)
+        ? row.pdfItems
+        : row.pdfsJson !== undefined
+        ? row.pdfsJson
+        : row.pdfs_json;
+      var parsedPdfItems = parseLessonPdfItems(
+        rawPdfSource,
+        pdfVal,
+        row.title || row.Title || ct || lid,
+        lid
+      );
+      out.pdfsJson = parsedPdfItems.length ? JSON.stringify(parsedPdfItems) : '';
+      pdfVal = parsedPdfItems.length > 0 ? parsedPdfItems[0].url : '';
       out.pdfUrl = pdfVal;
       out.pdf_url = pdfVal;
+    } else if (pdfVal || row.pdfUrl !== undefined || row.pdf_url !== undefined) {
+      out.pdfUrl = pdfVal;
+      out.pdf_url = pdfVal;
+      if (pdfVal) {
+        var fallbackPdfs = parseLessonPdfItems(null, pdfVal, row.title || row.Title || ct || lid, lid);
+        out.pdfsJson = fallbackPdfs.length ? JSON.stringify(fallbackPdfs) : '';
+      }
     }
     var qImgUrl = canonicalizeMediaPath(
       firstNonEmptyStr(row.imageUrl, row.image_url, row.ImageUrl, row['Image URL'], row.questionImage, row.question_image),
@@ -5382,6 +5510,7 @@
     global.LinguaBackend.toggleVideoFullscreen = toggleVideoFullscreen;
     global.LinguaBackend.optimizeMp4ForFastStart = optimizeMp4ForFastStart;
     global.LinguaBackend.parseLessonVideoItems = parseLessonVideoItems;
+    global.LinguaBackend.parseLessonPdfItems = parseLessonPdfItems;
   }
   global.cloneArray = cloneArray;
 })(typeof window !== 'undefined' ? window : globalThis);

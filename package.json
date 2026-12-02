@@ -5,22 +5,26 @@
   "type": "commonjs",
   "scripts": {
     "dev": "node server.js",
-    "build": "esbuild src/firebase/client.ts --bundle --format=iife --minify --outfile=vendor/firebase-app.js",
+    "build": "esbuild src/firebase/client.ts --bundle --format=iife --minify --outfile=vendor/firebase-app.js && esbuild src/pdf/pdf-importer.ts --bundle --format=iife --minify --outfile=vendor/pdf-importer.js && node -e \"require('fs').copyFileSync('node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'vendor/pdf.worker.min.mjs')\"",
     "start": "node server.js",
     "sync:live": "node scripts/sync-live-from-d1.js",
-    "lint": "npx eslint firestore.rules && node -c backend-config.js && node -c fast-auth.js && node -c server.js && node -c header.js && node -c footer.js && node -c auth-ui.js && node -c main.js && node -c admin.js && node -c lessons.js && node -c story.js && node -c audio-engine.js && node -c story-scroll.js"
+    "lint": "npx eslint firestore.rules && node -c backend-config.js && node -c fast-auth.js && node -c server.js && node -c header.js && node -c footer.js && node -c auth-ui.js && node -c main.js && node -c admin.js && node -c teacher.js && node -c lessons.js && node -c story.js && node -c audio-engine.js && node -c story-scroll.js"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@google/genai": "^3.6.1",
     "@types/multer": "^2.3.0",
     "esbuild": "^0.28.2",
     "eslint": "^10.15.0",
     "express": "^4.21.2",
+    "fast-xml-parser": "^5.12.1",
     "firebase": "^13.4.0",
     "firebase-admin": "^14.5.1",
     "hanzi-writer": "^3.7.3",
+    "jszip": "^3.10.2",
     "multer": "^2.5.0",
     "nodemailer": "^10.6.0",
+    "pdfjs-dist": "^6.5.438",
     "xlsx": "^0.18.5"
   }
 }

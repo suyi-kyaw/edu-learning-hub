@@ -249,6 +249,17 @@
         </button>
 
         <a
+          href="teacher.html"
+          class="header-teacher-btn"
+          id="headerTeacherBtn"
+          hidden
+          title="Open Teacher Presentation Portal"
+        >
+          <span aria-hidden="true">🎓</span>
+          <span>Teacher Portal</span>
+        </a>
+
+        <a
           href="admin.html"
           class="header-admin-btn"
           id="headerAdminBtn"
@@ -316,6 +327,11 @@
         <a href="lessons.html" class="hide-menu-link">
           <span class="menu-link-icon" aria-hidden="true">📚</span>
           <span class="hide-menu-link-text">Lessons</span>
+        </a>
+        <a href="teacher.html" class="hide-menu-link hide-menu-teacher-link" id="mobileTeacherLink" hidden>
+          <span class="menu-link-icon" aria-hidden="true">🎓</span>
+          <span class="hide-menu-link-text">Teacher Portal</span>
+          <span class="hide-menu-tag">Teach</span>
         </a>
         <a href="admin.html" class="hide-menu-link hide-menu-admin-link" id="mobileAdminLink" hidden>
           <span class="menu-link-icon" aria-hidden="true">⚙️</span>
@@ -581,8 +597,17 @@
 
   function syncMemberMenuVisibility(stateOverride) {
     const authState = stateOverride || (window.LinguaAuth ? window.LinguaAuth.getState() : null);
-    const isSignedIn = Boolean(authState && authState.user);
-    const isAdmin = Boolean(authState && authState.isAdmin);
+    const accStatusRaw = String(authState?.profile?.accountStatus ?? authState?.user?.accountStatus ?? 'active').trim().toLowerCase();
+    const isAccountActive = accStatusRaw !== 'inactive' && accStatusRaw !== 'disabled' && accStatusRaw !== 'suspended';
+    const isSignedIn = Boolean(authState && authState.user && isAccountActive);
+    const isAdmin = Boolean(isSignedIn && authState.isAdmin);
+    const isTeacher = Boolean(
+      isSignedIn &&
+        (isAdmin ||
+          authState.isTeacher ||
+          authState.user?.role === 'teacher' ||
+          authState.profile?.role === 'teacher')
+    );
 
     const memberTools = document.getElementById('hideMenuMemberTools');
     if (memberTools) {
@@ -590,6 +615,16 @@
       if (!isSignedIn) {
         document.querySelectorAll('#dailyStreakBadge, #userLevelBadge').forEach(b => b.classList.remove('show-tooltip'));
       }
+    }
+
+    const headerTeacherBtn = document.getElementById('headerTeacherBtn');
+    if (headerTeacherBtn) {
+      headerTeacherBtn.hidden = !isTeacher;
+    }
+
+    const mobileTeacherLink = document.getElementById('mobileTeacherLink');
+    if (mobileTeacherLink) {
+      mobileTeacherLink.hidden = !isTeacher;
     }
 
     const headerAdminBtn = document.getElementById('headerAdminBtn');
@@ -624,7 +659,7 @@
     const loadAuthUi = () => {
       if (!window.LinguaAuthUI && !document.querySelector('script[src*="auth-ui.js"]')) {
         const s3 = document.createElement('script');
-        s3.src = 'auth-ui.js?v=excel9';
+        s3.src = 'auth-ui.js?v=excel10';
         s3.defer = true;
         document.body.appendChild(s3);
       }
@@ -632,7 +667,7 @@
     const loadFastAuth = () => {
       if (!window.__linguaFastAuthInstalled && !document.querySelector('script[src*="fast-auth.js"]')) {
         const s2 = document.createElement('script');
-        s2.src = 'fast-auth.js?v=excel22';
+        s2.src = 'fast-auth.js?v=excel23';
         s2.defer = true;
         s2.onload = loadAuthUi;
         s2.onerror = loadAuthUi;
@@ -643,7 +678,7 @@
     };
     if (!window.LinguaAuth && !document.querySelector('script[src*="vendor/firebase-app.js"]')) {
       const s1 = document.createElement('script');
-      s1.src = 'vendor/firebase-app.js?v=excel27';
+      s1.src = 'vendor/firebase-app.js?v=excel28';
       s1.defer = true;
       s1.onload = loadFastAuth;
       document.body.appendChild(s1);
@@ -698,6 +733,10 @@
         }
         // Reels matching (covers reels.html)
         else if (currentFile.startsWith('reel') && linkFile.startsWith('reel')) {
+          isMatch = true;
+        }
+        // Teacher Portal matching (covers teacher.html)
+        else if (currentFile.startsWith('teacher') && linkFile.startsWith('teacher')) {
           isMatch = true;
         }
 

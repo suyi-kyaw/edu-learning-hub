@@ -204,11 +204,92 @@ async function testFirestoreConnection(): Promise<void> {
 
 void testFirestoreConnection();
 
+export type UserRole = 'student' | 'teacher' | 'admin';
+export type AccountStatus = 'active' | 'inactive';
+export type MembershipStatus = 'free' | 'pending' | 'active' | 'grace_period' | 'inactive';
+
+export const ACCOUNT_DISABLED_MESSAGE =
+  'Your account has been deactivated by an administrator. Please contact support for assistance.';
+
+export function normalizeUserRole(rawRole: unknown, email?: unknown): UserRole {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (cleanEmail === ADMIN_EMAIL) return 'admin';
+  const r = String(rawRole || '').trim().toLowerCase();
+  if (r === 'admin') return 'admin';
+  if (r === 'teacher') return 'teacher';
+  return 'student';
+}
+
+export function normalizeAccountStatus(rawStatus: unknown, email?: unknown): AccountStatus {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (cleanEmail === ADMIN_EMAIL) return 'active';
+  const s = String(rawStatus || '').trim().toLowerCase();
+  return s === 'inactive' ? 'inactive' : 'active';
+}
+
+export function normalizeMembershipStatus(rawStatus: unknown): MembershipStatus {
+  const s = String(rawStatus || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (s === 'expired' || s === 'inactive') return 'inactive';
+  if (s === 'grace_period' || s === 'grace' || s === 'graceperiod') return 'grace_period';
+  if (s === 'active' || s === 'pending' || s === 'free') return s;
+  return 'free';
+}
+
+export function getDaysUntilExpiry(expiresAt: unknown): number | null {
+  const raw = String(expiresAt || '').trim();
+  const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!year || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const targetUtc = Date.UTC(year, month - 1, day);
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((targetUtc - todayUtc) / 86400000);
+}
+
+export function evaluateMembershipLifecycle(
+  rawStatus: unknown,
+  expiresAt: unknown
+): { status: MembershipStatus; daysRemaining: number | null } {
+  const base = normalizeMembershipStatus(rawStatus);
+  const daysRemaining = getDaysUntilExpiry(expiresAt);
+  if (base === 'free' || base === 'pending' || base === 'inactive') {
+    return { status: base, daysRemaining };
+  }
+  if (base === 'grace_period') {
+    if (daysRemaining !== null && daysRemaining < 0) {
+      return { status: 'inactive', daysRemaining };
+    }
+    return { status: 'grace_period', daysRemaining };
+  }
+  if (daysRemaining !== null) {
+    if (daysRemaining < 0) return { status: 'inactive', daysRemaining };
+    if (daysRemaining <= 3) return { status: 'grace_period', daysRemaining };
+  }
+  return { status: 'active', daysRemaining };
+}
+
+export interface TeacherPresentationRecord {
+  id: string;
+  title: string;
+  templateLevel: string;
+  subject?: string;
+  ownerUid: string;
+  ownerName?: string;
+  slideCount: number;
+  slidesJson: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AuthUserSummary {
   uid: string;
   email: string;
   displayName: string;
-  role: 'student' | 'admin';
+  role: UserRole;
+  accountStatus?: AccountStatus;
   mustChangePassword?: boolean;
 }
 
@@ -220,8 +301,10 @@ export interface UserProfile {
   email: string;
   phoneNumber: string;
   dob: string;
-  role: 'student' | 'admin';
-  membershipStatus: 'free' | 'pending' | 'active' | 'expired';
+  role: UserRole;
+  accountStatus?: AccountStatus;
+  membershipStatus: MembershipStatus;
+  daysUntilExpiry?: number | null;
   membershipPlan:
     | 'none'
     | 'monthly'
@@ -1374,7 +1457,12 @@ async function backendApiFetch(
   for (let idx = 0; idx < candidates.length; idx++) {
     const baseOrigin = candidates[idx];
     const url = baseOrigin ? `${baseOrigin}${relPath}` : relPath;
-    const perOriginTimeout = candidates.length > 1 ? Math.min(timeoutMs, idx === 0 ? 5500 : 6500) : timeoutMs;
+    const perOriginTimeout =
+      timeoutMs > 15000
+        ? timeoutMs
+        : candidates.length > 1
+        ? Math.min(timeoutMs, idx === 0 ? 5500 : 6500)
+        : timeoutMs;
     const perOriginRetries = idx === candidates.length - 1 ? retries : 0;
     try {
       const res = await performFetchWithRetry(
@@ -2282,6 +2370,7 @@ async function syncUserProfileToFirestore(
         phoneNumber: String(profile.phoneNumber || '').slice(0, 32),
         dob: /^\d{4}-\d{2}-\d{2}$/.test(String(profile.dob || '')) ? profile.dob : '',
         role: 'student',
+        accountStatus: 'active',
         membershipStatus: 'free',
         membershipPlan: 'none',
         membershipExpiresAt: '',
@@ -2420,7 +2509,10 @@ function decodeSubscriptionRequestCode(rawCode: string): SubscriptionRequest | n
 
 function isProfileEntitled(p?: Partial<UserProfile> | null): boolean {
   if (!p) return false;
-  if (p.membershipStatus === 'active') return true;
+  if (normalizeAccountStatus(p.accountStatus, p.email) === 'inactive') return false;
+  const eff = evaluateMembershipLifecycle(p.membershipStatus, p.membershipExpiresAt).status;
+  if (eff === 'inactive') return false;
+  if (eff === 'active' || eff === 'grace_period') return true;
   if (Array.isArray(p.subscribedCourses) && p.subscribedCourses.length > 0) return true;
   if (Array.isArray(p.subscribedLessonIds) && p.subscribedLessonIds.length > 0) return true;
   if (Array.isArray(p.practiceCourses) && p.practiceCourses.length > 0) return true;
@@ -2452,6 +2544,13 @@ function mergeProfilesEntitlementSafe(
     Array.from(new Set([...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])].filter(Boolean)));
 
   const shouldUnionEntitlements = remoteEntitled && localEntitled;
+  const accSrc = remoteTs >= localTs ? remoteProfile : localProfile;
+  const resolvedExp = entSrc.membershipExpiresAt || '';
+  const rawPickedStatus =
+    remoteProfile.membershipStatus === 'active' && keepRemoteEntitlements && entSrc.membershipStatus !== 'grace_period'
+      ? 'active'
+      : entSrc.membershipStatus;
+  const evaluatedLifecycle = evaluateMembershipLifecycle(rawPickedStatus, resolvedExp);
 
   return {
     ...remoteProfile,
@@ -2459,13 +2558,15 @@ function mergeProfilesEntitlementSafe(
     uid: remoteProfile.uid || localProfile.uid,
     studentUid: remoteProfile.studentUid || localProfile.studentUid,
     firestoreUid: remoteProfile.firestoreUid || localProfile.firestoreUid,
-    role: remoteProfile.role === 'admin' || localProfile.role === 'admin' ? 'admin' : newerMeta.role,
-    membershipStatus:
-      remoteProfile.membershipStatus === 'active' && keepRemoteEntitlements
-        ? 'active'
-        : entSrc.membershipStatus,
+    role:
+      remoteProfile.role === 'admin' || localProfile.role === 'admin'
+        ? 'admin'
+        : normalizeUserRole(newerMeta.role, newerMeta.email),
+    accountStatus: normalizeAccountStatus(accSrc.accountStatus, newerMeta.email),
+    membershipStatus: evaluatedLifecycle.status,
+    daysUntilExpiry: evaluatedLifecycle.daysRemaining,
     membershipPlan: entSrc.membershipPlan,
-    membershipExpiresAt: entSrc.membershipExpiresAt || '',
+    membershipExpiresAt: resolvedExp,
     subscribedLessonIds: shouldUnionEntitlements
       ? unionUnique(remoteProfile.subscribedLessonIds, localProfile.subscribedLessonIds)
       : [...(entSrc.subscribedLessonIds || [])],
@@ -2736,6 +2837,8 @@ async function pullFirestoreRequestsAndUsersForAdmin(
         if (!email) return;
         const createdAt = firestoreTimestampToIso(raw.createdAt);
         const updatedAt = firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString();
+        const expiresAt = normalizeExcelDob(raw.membershipExpiresAt);
+        const lifecycle = evaluateMembershipLifecycle(raw.membershipStatus, expiresAt);
         const fsProfile: UserProfile = {
           uid: studentUid || fsUid,
           studentUid: studentUid || undefined,
@@ -2744,15 +2847,12 @@ async function pullFirestoreRequestsAndUsersForAdmin(
           email,
           phoneNumber: String(raw.phoneNumber || '').slice(0, 32),
           dob: normalizeExcelDob(raw.dob),
-          role: String(raw.role || '') === 'admin' || email === ADMIN_EMAIL ? 'admin' : 'student',
-          membershipStatus:
-            raw.membershipStatus === 'active' ||
-            raw.membershipStatus === 'pending' ||
-            raw.membershipStatus === 'expired'
-              ? (raw.membershipStatus as UserProfile['membershipStatus'])
-              : 'free',
+          role: normalizeUserRole(raw.role, email),
+          accountStatus: normalizeAccountStatus(raw.accountStatus, email),
+          membershipStatus: lifecycle.status,
+          daysUntilExpiry: lifecycle.daysRemaining,
           membershipPlan: normalizePlan(raw.membershipPlan),
-          membershipExpiresAt: normalizeExcelDob(raw.membershipExpiresAt),
+          membershipExpiresAt: expiresAt,
           subscribedLessonIds: Array.isArray(raw.subscribedLessonIds)
             ? raw.subscribedLessonIds.map((x) => sanitizeDocId(String(x)))
             : [],
@@ -3000,12 +3100,18 @@ async function mirrorAdminApprovalToFirestore(
         const uRef = doc(firestoreDb, 'users', cleanUid);
         const existingUser = await getDoc(uRef).catch(() => null);
         if (existingUser && existingUser.exists()) {
+          const resolvedRole = normalizeUserRole(updatedProfile.role, updatedProfile.email);
+          const resolvedAccountStatus = normalizeAccountStatus(updatedProfile.accountStatus, updatedProfile.email);
+          const resolvedExp = normalizeExcelDob(updatedProfile.membershipExpiresAt);
+          const resolvedMemStatus = evaluateMembershipLifecycle(updatedProfile.membershipStatus, resolvedExp).status;
           await setDoc(
             uRef,
             {
-              membershipStatus: updatedProfile.membershipStatus || 'free',
+              role: resolvedRole,
+              accountStatus: resolvedAccountStatus,
+              membershipStatus: resolvedMemStatus,
               membershipPlan: normalizePlan(updatedProfile.membershipPlan),
-              membershipExpiresAt: normalizeExcelDob(updatedProfile.membershipExpiresAt),
+              membershipExpiresAt: resolvedExp,
               subscribedLessonIds: (updatedProfile.subscribedLessonIds || []).slice(0, 100),
               subscribedCourses: (updatedProfile.subscribedCourses || []).slice(0, 50),
               practiceLessonIds: (updatedProfile.practiceLessonIds || []).slice(0, 100),
@@ -3014,6 +3120,22 @@ async function mirrorAdminApprovalToFirestore(
             },
             { merge: true }
           );
+          if (String(updatedProfile.email || '').trim().toLowerCase() !== ADMIN_EMAIL) {
+            const adminAllowRef = doc(firestoreDb, 'admins', cleanUid);
+            if (resolvedRole === 'admin' && resolvedAccountStatus === 'active') {
+              await setDoc(
+                adminAllowRef,
+                {
+                  uid: cleanUid,
+                  email: String(updatedProfile.email || '').trim().toLowerCase().slice(0, 160),
+                  grantedAt: serverTimestamp()
+                },
+                { merge: true }
+              ).catch(() => {});
+            } else {
+              await deleteDoc(adminAllowRef).catch(() => {});
+            }
+          }
           mirroredAny = true;
         }
       } catch (err) {
@@ -3147,6 +3269,9 @@ async function refreshStudentAccessAndRequests(
           if (meRes?.ok && meRes.data?.success && meRes.data?.user) {
             applySessionPayload(meRes.data);
             syncBaseWorkbookFromServerPayload(meRes.data);
+          } else if (meRes && !meRes.isHtml && meRes.status === 403 && meRes.data?.code === 'account-inactive') {
+            await forceSignOutDisabledAccount(String(meRes.data?.error || ACCOUNT_DISABLED_MESSAGE));
+            return { upgraded: false, profile: null, requests: [] };
           }
         }
       }
@@ -3159,23 +3284,28 @@ async function refreshStudentAccessAndRequests(
           const uSnap = await getDoc(doc(firestoreDb, 'users', fbUser.uid)).catch(() => null);
           if (uSnap && uSnap.exists()) {
             const raw = uSnap.data() as Record<string, unknown>;
+            const fsEmail = String(raw.email || state.profile?.email || '').toLowerCase();
+            const fsAccStatus = normalizeAccountStatus(raw.accountStatus, fsEmail);
+            if (fsAccStatus === 'inactive') {
+              await forceSignOutDisabledAccount();
+              return { upgraded: false, profile: null, requests: [] };
+            }
+            const fsExp = normalizeExcelDob(raw.membershipExpiresAt);
+            const fsLifecycle = evaluateMembershipLifecycle(raw.membershipStatus, fsExp);
             const fsProfile: UserProfile = {
               uid: state.profile?.uid || fbUser.uid,
               firestoreUid: fbUser.uid,
               studentUid: String(raw.studentUid || state.profile?.uid || ''),
               username: String(raw.username || state.profile?.username || 'Learner').slice(0, 60),
-              email: String(raw.email || state.profile?.email || '').toLowerCase(),
+              email: fsEmail,
               phoneNumber: String(raw.phoneNumber || state.profile?.phoneNumber || '').slice(0, 32),
               dob: normalizeExcelDob(raw.dob) || state.profile?.dob || '',
-              role: String(raw.role || '') === 'admin' ? 'admin' : 'student',
-              membershipStatus:
-                raw.membershipStatus === 'active' ||
-                raw.membershipStatus === 'pending' ||
-                raw.membershipStatus === 'expired'
-                  ? (raw.membershipStatus as UserProfile['membershipStatus'])
-                  : 'free',
+              role: normalizeUserRole(raw.role, fsEmail),
+              accountStatus: fsAccStatus,
+              membershipStatus: fsLifecycle.status,
+              daysUntilExpiry: fsLifecycle.daysRemaining,
               membershipPlan: normalizePlan(raw.membershipPlan),
-              membershipExpiresAt: normalizeExcelDob(raw.membershipExpiresAt),
+              membershipExpiresAt: fsExp,
               subscribedLessonIds: Array.isArray(raw.subscribedLessonIds)
                 ? raw.subscribedLessonIds.map((x) => sanitizeDocId(String(x)))
                 : [],
@@ -3195,7 +3325,7 @@ async function refreshStudentAccessAndRequests(
               updatedAt: firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString()
             };
             // Only apply Firestore entitlements if Admin granted entitlements on the Firestore doc
-            if (isProfileEntitled(fsProfile) && state.profile) {
+            if ((isProfileEntitled(fsProfile) || fsProfile.membershipStatus === 'inactive') && state.profile) {
               const merged = mergeProfilesEntitlementSafe(fsProfile, state.profile, false);
               state.profile = merged;
               const ov = readOverlayStore();
@@ -3361,12 +3491,10 @@ function parseWorkbookToDataset(wb: { SheetNames: string[]; Sheets: Record<strin
       // If Admin filled a plain `password` column in Excel, prioritize it; otherwise use `passwordHash`
       const effectiveCredential = rawPlainPw || rawPwHash;
 
-      const rawRole = String(row.role || 'student').trim().toLowerCase();
-      const role: 'admin' | 'student' = rawRole === 'admin' ? 'admin' : 'student';
-
-      const rawStatus = String(row.membershipStatus || 'free').trim().toLowerCase();
-      const membershipStatus: UserProfile['membershipStatus'] =
-        rawStatus === 'active' || rawStatus === 'pending' || rawStatus === 'expired' ? rawStatus : 'free';
+      const role: UserRole = normalizeUserRole(row.role, email);
+      const accountStatus: AccountStatus = normalizeAccountStatus(row.accountStatus || row.AccountStatus, email);
+      const membershipExpiresAt = normalizeExcelDob(row.membershipExpiresAt);
+      const lifecycle = evaluateMembershipLifecycle(row.membershipStatus, membershipExpiresAt);
 
       const membershipPlan = normalizePlan(row.membershipPlan);
 
@@ -3377,9 +3505,11 @@ function parseWorkbookToDataset(wb: { SheetNames: string[]; Sheets: Record<strin
         phoneNumber: String(row.phoneNumber || row.phone || '').trim().slice(0, 32),
         dob: normalizeExcelDob(row.dob),
         role,
-        membershipStatus,
+        accountStatus,
+        membershipStatus: lifecycle.status,
+        daysUntilExpiry: lifecycle.daysRemaining,
         membershipPlan,
-        membershipExpiresAt: normalizeExcelDob(row.membershipExpiresAt),
+        membershipExpiresAt,
         subscribedLessonIds: parseCommaList(row.subscribedLessonIds).map((id) => sanitizeDocId(id)),
         subscribedCourses: parseCommaList(row.subscribedCourses || row.SubscribedCourses).map((c) => normalizeCourseName(c)),
         practiceLessonIds: parseCommaList(row.practiceLessonIds || row.PracticeLessonIds).map((id) => sanitizeDocId(id)),
@@ -3600,11 +3730,10 @@ async function loadUsersJsonFallback(
     const email = String(rawU?.email || '').trim().toLowerCase().slice(0, 160);
     if (!email) continue;
     const uid = String(rawU?.uid || k || '').trim() || `usr_${email.replace(/[^a-z0-9]/g, '_')}`;
-    const rawRole = String(rawU?.role || 'student').trim().toLowerCase();
-    const role: 'admin' | 'student' = rawRole === 'admin' || email === ADMIN_EMAIL ? 'admin' : 'student';
-    const rawStatus = String(rawU?.membershipStatus || 'free').trim().toLowerCase();
-    const membershipStatus: UserProfile['membershipStatus'] =
-      rawStatus === 'active' || rawStatus === 'pending' || rawStatus === 'expired' ? rawStatus : 'free';
+    const role: UserRole = normalizeUserRole(rawU?.role, email);
+    const accountStatus: AccountStatus = normalizeAccountStatus(rawU?.accountStatus, email);
+    const membershipExpiresAt = normalizeExcelDob(rawU?.membershipExpiresAt);
+    const lifecycle = evaluateMembershipLifecycle(rawU?.membershipStatus, membershipExpiresAt);
     const pwHash = String(rawU?.passwordHash || '').trim();
     const pwSalt = String(rawU?.passwordSalt || '').trim();
     const effectiveCredential =
@@ -3617,9 +3746,11 @@ async function loadUsersJsonFallback(
         phoneNumber: String(rawU?.phoneNumber || '').trim().slice(0, 32),
         dob: normalizeExcelDob(rawU?.dob),
         role,
-        membershipStatus,
+        accountStatus,
+        membershipStatus: lifecycle.status,
+        daysUntilExpiry: lifecycle.daysRemaining,
         membershipPlan: normalizePlan(rawU?.membershipPlan),
-        membershipExpiresAt: normalizeExcelDob(rawU?.membershipExpiresAt),
+        membershipExpiresAt,
         subscribedLessonIds: Array.isArray(rawU?.subscribedLessonIds) ? rawU.subscribedLessonIds : [],
         subscribedCourses: Array.isArray(rawU?.subscribedCourses) ? rawU.subscribedCourses : [],
         practiceLessonIds: Array.isArray(rawU?.practiceLessonIds) ? rawU.practiceLessonIds : [],
@@ -3891,9 +4022,21 @@ function buildSessionPayload(dataset: ExcelDataset, uid: string): Record<string,
     );
   }
   const resolvedUid = profile.uid || uid;
-  const isAdm = profile.role === 'admin' || String(profile.email || '').trim().toLowerCase() === ADMIN_EMAIL;
-  const allReqs = sortedRequestsList(dataset);
   const myEmail = String(profile.email || '').trim().toLowerCase();
+  const isAdm = normalizeUserRole(profile.role, myEmail) === 'admin';
+  const accountStatus = normalizeAccountStatus(profile.accountStatus, myEmail);
+  if (accountStatus === 'inactive') {
+    return null;
+  }
+  const lifecycle = evaluateMembershipLifecycle(profile.membershipStatus, profile.membershipExpiresAt);
+  profile = {
+    ...profile,
+    role: normalizeUserRole(profile.role, myEmail),
+    accountStatus,
+    membershipStatus: lifecycle.status,
+    daysUntilExpiry: lifecycle.daysRemaining
+  };
+  const allReqs = sortedRequestsList(dataset);
   const overlayCancelled = readOverlayStore().cancelledRequestIds || {};
   const mergedMyReqMap = new Map<string, SubscriptionRequest>();
   for (const r of allReqs) {
@@ -3922,20 +4065,29 @@ function buildSessionPayload(dataset: ExcelDataset, uid: string): Record<string,
     (cached?.profile?.uid ? dataset.progress[cached.profile.uid] : undefined) ||
     cached?.userProgress ||
     createDefaultUserProgress(resolvedUid);
-  const allUsers = isAdm ? Object.values(dataset.users).map((u) => ({ ...u.profile })) : [];
+  const allUsers = isAdm
+    ? Object.values(dataset.users).map((u) => {
+        const uLife = evaluateMembershipLifecycle(u.profile.membershipStatus, u.profile.membershipExpiresAt);
+        return {
+          ...u.profile,
+          role: normalizeUserRole(u.profile.role, u.profile.email),
+          accountStatus: normalizeAccountStatus(u.profile.accountStatus, u.profile.email),
+          membershipStatus: uLife.status,
+          daysUntilExpiry: uLife.daysRemaining
+        };
+      })
+    : [];
 
   return {
     user: {
       uid: resolvedUid,
       email: profile.email,
       displayName: profile.username,
-      role: isAdm ? 'admin' : profile.role,
+      role: profile.role,
+      accountStatus,
       mustChangePassword: Boolean(profile.mustChangePassword)
     },
-    profile: {
-      ...profile,
-      role: isAdm ? 'admin' : profile.role
-    },
+    profile,
     userProgress,
     myRequests,
     lessonCatalog: dataset.lessonCatalog || {},
@@ -3953,6 +4105,7 @@ export interface AuthState {
   profile: UserProfile | null;
   userProgress: UserProgress | null;
   isAdmin: boolean;
+  isTeacher: boolean;
   adminClaimed: boolean;
   excelSummary: ExcelSyncSummary;
   myRequests: SubscriptionRequest[];
@@ -4066,6 +4219,7 @@ const state: AuthState = {
   profile: null,
   userProgress: null,
   isAdmin: false,
+  isTeacher: false,
   adminClaimed: false,
   excelSummary: {
     baseUsersCount: 0,
@@ -4086,8 +4240,22 @@ const subscribers = new Set<(s: AuthState) => void>();
 
 function getComputedAdmin(): boolean {
   const email = String(state.user?.email || state.profile?.email || '').trim().toLowerCase();
+  if (!state.user && !state.profile) return false;
+  if (normalizeAccountStatus(state.profile?.accountStatus ?? state.user?.accountStatus, email) === 'inactive') {
+    return false;
+  }
   if (email === ADMIN_EMAIL) return true;
   return Boolean(state.user?.role === 'admin' || state.profile?.role === 'admin');
+}
+
+function getComputedTeacher(): boolean {
+  if (!state.user && !state.profile) return false;
+  const email = String(state.user?.email || state.profile?.email || '').trim().toLowerCase();
+  if (normalizeAccountStatus(state.profile?.accountStatus ?? state.user?.accountStatus, email) === 'inactive') {
+    return false;
+  }
+  if (getComputedAdmin()) return true;
+  return Boolean(state.user?.role === 'teacher' || state.profile?.role === 'teacher');
 }
 
 function refreshExcelSummaryState(): void {
@@ -4098,7 +4266,8 @@ function emitState(): void {
   refreshExcelSummaryState();
   const snapshot: AuthState = {
     ...state,
-    isAdmin: getComputedAdmin()
+    isAdmin: getComputedAdmin(),
+    isTeacher: getComputedTeacher()
   };
   for (const cb of subscribers) {
     try {
@@ -4488,8 +4657,9 @@ function courseHasExercises(courseName: string): boolean {
 function isTimePassActive(profile: UserProfile): boolean {
   if (profile.membershipPlan !== 'monthly' && profile.membershipPlan !== 'annual') return false;
   if (!profile.membershipExpiresAt) return true;
-  const expTime = Date.parse(profile.membershipExpiresAt + 'T23:59:59Z');
-  return Number.isNaN(expTime) || expTime >= Date.now();
+  const days = getDaysUntilExpiry(profile.membershipExpiresAt);
+  if (days === null) return true;
+  return days >= 0;
 }
 
 function arraysEqualStr(a: string[], b: string[]): boolean {
@@ -4551,17 +4721,20 @@ function reconcileProfileEntitlements(
     !arraysEqualStr(nextCourses, origCourses) ||
     !arraysEqualStr(nextPracticeCourses, origPracticeCourses);
 
-  let nextStatus = profile.membershipStatus || 'free';
+  const accStatus = normalizeAccountStatus(profile.accountStatus, profile.email);
+  const rawExp = normalizeExcelDob(profile.membershipExpiresAt);
+  const lifecycle = evaluateMembershipLifecycle(profile.membershipStatus, rawExp);
+  let nextStatus: MembershipStatus = lifecycle.status;
   let nextPlan = normalizePlan(profile.membershipPlan);
 
-  const isAdm = profile.role === 'admin' || String(profile.email || '').trim().toLowerCase() === ADMIN_EMAIL;
+  const isAdm = normalizeUserRole(profile.role, profile.email) === 'admin';
   if (!isAdm) {
     const hasFullCourses = nextCourses.length > 0;
     const hasPracCourses = nextPracticeCourses.length > 0;
     const hasFullLessons = nextLessons.length > 0;
     const hasPracLessons = nextPracticeLessons.length > 0;
     const hasAnyEntitlement = hasFullCourses || hasPracCourses || hasFullLessons || hasPracLessons;
-    const hasTimePass = isTimePassActive({ ...profile, membershipPlan: nextPlan });
+    const hasTimePass = isTimePassActive({ ...profile, membershipPlan: nextPlan, membershipExpiresAt: rawExp });
 
     if (!hasAnyEntitlement && !hasTimePass) {
       if (nextStatus === 'active') {
@@ -4572,7 +4745,7 @@ function reconcileProfileEntitlements(
         nextPlan = 'none';
         changed = true;
       }
-    } else if (hasAnyEntitlement && nextStatus === 'active') {
+    } else if (hasAnyEntitlement && (nextStatus === 'active' || nextStatus === 'grace_period')) {
       const matchesCurrent =
         (nextPlan === 'course' && hasFullCourses) ||
         (nextPlan === 'practice_course' && hasPracCourses) ||
@@ -4592,14 +4765,17 @@ function reconcileProfileEntitlements(
     }
   }
 
-  if (nextPlan !== profile.membershipPlan || nextStatus !== profile.membershipStatus) {
+  if (nextPlan !== profile.membershipPlan || nextStatus !== profile.membershipStatus || accStatus !== profile.accountStatus) {
     changed = true;
   }
 
   const nextProfile: UserProfile = {
     ...profile,
+    accountStatus: accStatus,
     membershipStatus: nextStatus,
+    daysUntilExpiry: lifecycle.daysRemaining,
     membershipPlan: nextPlan,
+    membershipExpiresAt: rawExp,
     subscribedLessonIds: nextLessons,
     subscribedCourses: nextCourses,
     practiceLessonIds: nextPracticeLessons,
@@ -5086,20 +5262,142 @@ function syncBaseWorkbookFromServerPayload(data: Record<string, unknown>): void 
   }
 }
 
+function applyAdminMutationPayload(data: Record<string, unknown>): void {
+  const activeUid = String(state.user?.uid || state.profile?.uid || '').trim();
+  const incomingObj = (data.profile && typeof data.profile === 'object'
+    ? data.profile
+    : data.user && typeof data.user === 'object'
+    ? data.user
+    : null) as UserProfile | null;
+  if (activeUid && incomingObj?.uid && String(incomingObj.uid) === activeUid) {
+    const pEmail = String(incomingObj.email || state.user?.email || '').trim().toLowerCase();
+    const pAccStatus = normalizeAccountStatus(incomingObj.accountStatus, pEmail);
+    const pLife = evaluateMembershipLifecycle(incomingObj.membershipStatus, incomingObj.membershipExpiresAt);
+    if (incomingObj.membershipStatus !== undefined || incomingObj.role !== undefined || incomingObj.username !== undefined) {
+      state.profile = {
+        ...(state.profile || ({} as UserProfile)),
+        ...incomingObj,
+        role: normalizeUserRole(incomingObj.role, pEmail),
+        accountStatus: pAccStatus,
+        membershipStatus: pLife.status,
+        daysUntilExpiry: pLife.daysRemaining
+      };
+      if (state.user) {
+        state.user.displayName = state.profile.username;
+        state.user.role = state.profile.role;
+        state.user.accountStatus = pAccStatus;
+      }
+    }
+  }
+  if (data.lessonCatalog && typeof data.lessonCatalog === 'object') {
+    const entries = Array.isArray(data.lessonCatalog)
+      ? (data.lessonCatalog as LessonCatalogItem[])
+      : Object.values(data.lessonCatalog as Record<string, LessonCatalogItem>);
+    const nextMap: Record<string, LessonCatalogItem> = { ...(state.lessonCatalog || {}) };
+    for (const item of entries) {
+      if (!item || typeof item !== 'object') continue;
+      const cid = sanitizeDocId(String(item.lessonId || (item as any).id || ''));
+      if (!cid) continue;
+      const existing = nextMap[cid];
+      if (!existing || parseIsoTimestamp(item.updatedAt) >= parseIsoTimestamp(existing.updatedAt)) {
+        nextMap[cid] = { ...item, lessonId: cid };
+      }
+    }
+    state.lessonCatalog = nextMap;
+  }
+  if (typeof data.adminClaimed === 'boolean') {
+    state.adminClaimed = data.adminClaimed;
+  }
+  if (getComputedAdmin()) {
+    if (Array.isArray(data.allRequests)) {
+      const overlay = readOverlayStore();
+      const cancelledMap = overlay.cancelledRequestIds || {};
+      const allMap = new Map<string, SubscriptionRequest>();
+      for (const r of data.allRequests as SubscriptionRequest[]) {
+        if (r?.requestId && !cancelledMap[r.requestId]) allMap.set(r.requestId, r);
+      }
+      for (const r of Object.values(overlay.requests || {})) {
+        if (r?.requestId && (r as any)._pendingServerSync && !cancelledMap[r.requestId] && !allMap.has(r.requestId)) {
+          allMap.set(r.requestId, r);
+        }
+      }
+      state.allRequests = Array.from(allMap.values()).sort(
+        (a, b) => parseIsoTimestamp(b.createdAt) - parseIsoTimestamp(a.createdAt)
+      );
+    }
+    if (Array.isArray(data.allUsers)) {
+      state.allUsers = (data.allUsers as UserProfile[]).map((u) => {
+        const uLife = evaluateMembershipLifecycle(u.membershipStatus, u.membershipExpiresAt);
+        return {
+          ...u,
+          role: normalizeUserRole(u.role, u.email),
+          accountStatus: normalizeAccountStatus(u.accountStatus, u.email),
+          membershipStatus: uLife.status,
+          daysUntilExpiry: uLife.daysRemaining
+        };
+      });
+    }
+  }
+  state.isAdmin = getComputedAdmin();
+  state.isTeacher = getComputedTeacher();
+  state.lastError = null;
+  if (state.profile?.uid) {
+    saveSessionCache();
+  }
+}
+
 function applySessionPayload(data: Record<string, unknown>): void {
+  const activeUid = String(state.user?.uid || state.profile?.uid || '').trim();
+  const incomingUserUid =
+    data.user && typeof data.user === 'object' ? String((data.user as { uid?: unknown }).uid || '').trim() : '';
+  if (
+    activeUid &&
+    incomingUserUid &&
+    incomingUserUid !== activeUid &&
+    (Array.isArray(data.allUsers) || Array.isArray(data.allRequests))
+  ) {
+    applyAdminMutationPayload(data);
+    return;
+  }
   if (data.user && typeof data.user === 'object') {
-    state.user = data.user as AuthUserSummary;
+    const rawUser = data.user as AuthUserSummary;
+    const uEmail = String(rawUser.email || '').trim().toLowerCase();
+    state.user = {
+      ...rawUser,
+      role: normalizeUserRole(rawUser.role, uEmail),
+      accountStatus: normalizeAccountStatus(rawUser.accountStatus, uEmail)
+    };
   }
   if (data.profile && typeof data.profile === 'object') {
     const incomingProf = data.profile as UserProfile;
     const overlay = readOverlayStore();
     const pendingUserRec = overlay.users[incomingProf.uid];
+    let mergedProf = incomingProf;
     if (pendingUserRec?._pendingProfileSync && parseIsoTimestamp(pendingUserRec.profile?.updatedAt) >= parseIsoTimestamp(incomingProf.updatedAt)) {
-      state.profile = { ...incomingProf, ...pendingUserRec.profile };
-      if (state.user) state.user.displayName = state.profile.username;
-    } else {
-      state.profile = incomingProf;
+      mergedProf = { ...incomingProf, ...pendingUserRec.profile };
     }
+    const pEmail = String(mergedProf.email || state.user?.email || '').trim().toLowerCase();
+    const pAccStatus = normalizeAccountStatus(mergedProf.accountStatus ?? state.user?.accountStatus, pEmail);
+    if (pAccStatus === 'inactive') {
+      void forceSignOutDisabledAccount(ACCOUNT_DISABLED_MESSAGE);
+      return;
+    }
+    const pLife = evaluateMembershipLifecycle(mergedProf.membershipStatus, mergedProf.membershipExpiresAt);
+    state.profile = {
+      ...mergedProf,
+      role: normalizeUserRole(mergedProf.role, pEmail),
+      accountStatus: pAccStatus,
+      membershipStatus: pLife.status,
+      daysUntilExpiry: pLife.daysRemaining
+    };
+    if (state.user) {
+      state.user.displayName = state.profile.username;
+      state.user.role = state.profile.role;
+      state.user.accountStatus = pAccStatus;
+    }
+  } else if (state.user && normalizeAccountStatus(state.user.accountStatus, state.user.email) === 'inactive') {
+    void forceSignOutDisabledAccount(ACCOUNT_DISABLED_MESSAGE);
+    return;
   }
   if (data.userProgress && typeof data.userProgress === 'object') {
     state.userProgress = normalizeUserProgress(
@@ -5151,7 +5449,7 @@ function applySessionPayload(data: Record<string, unknown>): void {
   if (typeof data.adminClaimed === 'boolean') {
     state.adminClaimed = data.adminClaimed;
   }
-  if (state.user?.role === 'admin' || state.profile?.role === 'admin') {
+  if (getComputedAdmin()) {
     if (Array.isArray(data.allRequests)) {
       const overlay = readOverlayStore();
       const cancelledMap = overlay.cancelledRequestIds || {};
@@ -5169,13 +5467,23 @@ function applySessionPayload(data: Record<string, unknown>): void {
       );
     }
     if (Array.isArray(data.allUsers)) {
-      state.allUsers = data.allUsers as UserProfile[];
+      state.allUsers = (data.allUsers as UserProfile[]).map((u) => {
+        const uLife = evaluateMembershipLifecycle(u.membershipStatus, u.membershipExpiresAt);
+        return {
+          ...u,
+          role: normalizeUserRole(u.role, u.email),
+          accountStatus: normalizeAccountStatus(u.accountStatus, u.email),
+          membershipStatus: uLife.status,
+          daysUntilExpiry: uLife.daysRemaining
+        };
+      });
     }
   } else {
     state.allRequests = [];
     state.allUsers = [];
   }
   state.isAdmin = getComputedAdmin();
+  state.isTeacher = getComputedTeacher();
   state.lastError = null;
   if (state.profile?.uid) {
     saveSessionCache();
@@ -5191,9 +5499,37 @@ function clearAuthSession(): void {
   state.profile = null;
   state.userProgress = null;
   state.isAdmin = false;
+  state.isTeacher = false;
   state.myRequests = [];
   state.allRequests = [];
   state.allUsers = [];
+}
+
+async function forceSignOutDisabledAccount(reasonMsg = ACCOUNT_DISABLED_MESSAGE): Promise<void> {
+  const msg = String(reasonMsg || ACCOUNT_DISABLED_MESSAGE);
+  setApiToken(null);
+  clearAuthSession();
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('linguapath_local_session_uid');
+      localStorage.removeItem('linguapath_session_profile_cache_v1');
+      localStorage.removeItem('linguapath_api_token');
+      localStorage.removeItem('linguapath_session_creds_v1');
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('linguapath_local_session_uid');
+      sessionStorage.removeItem('linguapath_session_profile_cache_v1');
+      sessionStorage.removeItem('linguapath_api_token');
+      sessionStorage.removeItem('linguapath_session_creds_v1');
+    }
+  } catch {}
+  await signOut(firebaseAuth).catch(() => {});
+  state.lastError = msg;
+  state.ready = true;
+  emitState();
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('lingua-account-disabled', { detail: { message: msg } }));
+  }
 }
 
 function syncMemoryFromDataset(dataset: ExcelDataset, uidOverride?: string | null): void {
@@ -5205,6 +5541,11 @@ function syncMemoryFromDataset(dataset: ExcelDataset, uidOverride?: string | nul
       ? uidOverride
       : getSessionUid() || cached?.profile?.uid || state.user?.uid || null;
   if (uid) {
+    const rawUserEntry = dataset.users[uid];
+    if (rawUserEntry?.profile && normalizeAccountStatus(rawUserEntry.profile.accountStatus, rawUserEntry.profile.email) === 'inactive') {
+      void forceSignOutDisabledAccount(ACCOUNT_DISABLED_MESSAGE);
+      return;
+    }
     const payload = buildSessionPayload(dataset, uid);
     if (payload) {
       applySessionPayload(payload);
@@ -5213,6 +5554,10 @@ function syncMemoryFromDataset(dataset: ExcelDataset, uidOverride?: string | nul
   }
   // Never wipe an active or cached session on offline/partial dataset sync (match by UID or Email)
   if (cached?.profile?.uid && cached?.profile?.email && !explicitLoggedOutFlag) {
+    if (normalizeAccountStatus(cached.profile.accountStatus, cached.profile.email) === 'inactive') {
+      void forceSignOutDisabledAccount(ACCOUNT_DISABLED_MESSAGE);
+      return;
+    }
     if (!getSessionUid()) {
       setSessionUid(cached.profile.uid);
     }
@@ -5226,6 +5571,10 @@ function syncMemoryFromDataset(dataset: ExcelDataset, uidOverride?: string | nul
     return;
   }
   if (state.user && state.profile && !explicitLoggedOutFlag) {
+    if (normalizeAccountStatus(state.profile.accountStatus, state.profile.email) === 'inactive') {
+      void forceSignOutDisabledAccount(ACCOUNT_DISABLED_MESSAGE);
+      return;
+    }
     saveSessionCache();
     return;
   }
@@ -6018,6 +6367,9 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
             await refreshUsersFromBackend().catch(() => {});
           }
         }
+      } else if (meRes && !meRes.isHtml && meRes.status === 403 && meRes.data?.code === 'account-inactive') {
+        await forceSignOutDisabledAccount(String(meRes.data?.error || ACCOUNT_DISABLED_MESSAGE));
+        return;
       } else if (meRes && !meRes.isHtml && (meRes.status === 401 || meRes.status === 403)) {
         // Token expired on Cloudflare; clear stale API token while keeping local session active
         setApiToken(null);
@@ -6100,6 +6452,7 @@ async function registerWithEmail(
     phoneNumber: cleanPhone,
     dob: cleanDob,
     role: isAdminAccount ? 'admin' : 'student',
+    accountStatus: 'active',
     membershipStatus: 'free',
     membershipPlan: 'none',
     membershipExpiresAt: '',
@@ -6247,6 +6600,34 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
   if (excelEntry) {
     const validLocal = await verifyPasswordCredential(rawPassword, excelEntry.passwordHash);
     if (validLocal) {
+      const localAccStatus = normalizeAccountStatus(excelEntry.profile.accountStatus, cleanEmail);
+      if (localAccStatus === 'inactive') {
+        if (hasBackend) {
+          const recheck = await backendApiFetch(
+            '/api/auth/login',
+            {
+              method: 'POST',
+              body: JSON.stringify({ email: cleanEmail, password: rawPassword })
+            },
+            { retries: 0, timeoutMs: 5000 }
+          ).catch(() => null);
+          if (recheck && recheck.ok && recheck.data?.success && recheck.data?.token && recheck.data?.user?.uid) {
+            setTransientSessionCredentials(cleanEmail, rawPassword);
+            setApiToken(String(recheck.data.token));
+            setSessionUid(String(recheck.data.user.uid));
+            applySessionPayload(recheck.data);
+            syncBaseWorkbookFromServerPayload(recheck.data);
+            state.ready = true;
+            emitState();
+            return state.user as AuthUserSummary;
+          }
+          if (recheck && !recheck.isHtml && recheck.data?.error) {
+            throw new Error(String(recheck.data.error));
+          }
+        }
+        throw new Error(ACCOUNT_DISABLED_MESSAGE);
+      }
+
       const uid = excelEntry.profile.uid;
       setTransientSessionCredentials(cleanEmail, rawPassword);
       setSessionUid(uid);
@@ -6294,6 +6675,8 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
                 await syncLocalDataToDatabase({ silent: true }).catch(() => {});
               }
               emitState();
+            } else if (!res.isHtml && res.status === 403 && res.data?.code === 'account-inactive') {
+              await forceSignOutDisabledAccount(String(res.data?.error || ACCOUNT_DISABLED_MESSAGE));
             }
           } catch {
             // Non-fatal: user is already signed in instantaneously from static JSON/Excel!
@@ -6526,7 +6909,8 @@ async function adminCreateUserAccount(params: {
   phoneNumber?: string;
   dob?: string;
   password?: string;
-  role?: 'admin' | 'student';
+  role?: UserRole;
+  accountStatus?: AccountStatus;
   membershipStatus?: UserProfile['membershipStatus'];
   membershipPlan?: UserProfile['membershipPlan'];
   membershipExpiresAt?: string;
@@ -6547,7 +6931,7 @@ async function adminCreateUserAccount(params: {
   if (!res.ok || !res.data?.success || !res.data?.user) {
     throw new Error((res.data && res.data.error) || 'Failed to create user account in database & Excel.');
   }
-  applySessionPayload(res.data);
+  applyAdminMutationPayload(res.data);
   syncBaseWorkbookFromServerPayload(res.data);
   emitState();
   return {
@@ -6654,7 +7038,8 @@ async function adminUpdateUserDetails(
     email?: string;
     phoneNumber?: string;
     dob?: string;
-    role?: 'admin' | 'student';
+    role?: UserRole;
+    accountStatus?: AccountStatus;
     membershipStatus?: UserProfile['membershipStatus'];
     membershipPlan?: UserProfile['membershipPlan'];
     membershipExpiresAt?: string;
@@ -6675,7 +7060,7 @@ async function adminUpdateUserDetails(
         body: JSON.stringify(updates)
       });
       if (res.ok && res.data?.success) {
-        applySessionPayload(res.data);
+        applyAdminMutationPayload(res.data);
         syncBaseWorkbookFromServerPayload(res.data);
         const overlay = readOverlayStore();
         if (overlay.users[userId]) {
@@ -6711,16 +7096,48 @@ async function adminUpdateUserDetails(
   if (!existingEntry?.profile) {
     throw new Error('Could not find target user account locally.');
   }
+  const targetEmail = String(updates.email !== undefined ? updates.email : existingEntry.profile.email).trim().toLowerCase();
+  const isPrimaryAdminTarget = targetEmail === ADMIN_EMAIL || existingEntry.profile.email.toLowerCase() === ADMIN_EMAIL;
+  const isSelfTarget = state.user?.uid === userId || state.user?.email?.toLowerCase() === existingEntry.profile.email.toLowerCase();
+  const nextRole = updates.role !== undefined ? normalizeUserRole(updates.role, targetEmail) : normalizeUserRole(existingEntry.profile.role, targetEmail);
+  const nextAccStatus = updates.accountStatus !== undefined
+    ? normalizeAccountStatus(updates.accountStatus, targetEmail)
+    : normalizeAccountStatus(existingEntry.profile.accountStatus, targetEmail);
+  if ((isPrimaryAdminTarget || isSelfTarget) && nextRole !== 'admin') {
+    throw new Error('Primary admin or your own active admin account cannot be demoted.');
+  }
+  if ((isPrimaryAdminTarget || isSelfTarget) && nextAccStatus === 'inactive') {
+    throw new Error('Primary admin or your own active account cannot be set to Inactive.');
+  }
+
+  let nextExpiry = updates.membershipExpiresAt !== undefined
+    ? normalizeExcelDob(updates.membershipExpiresAt)
+    : normalizeExcelDob(existingEntry.profile.membershipExpiresAt);
+  let requestedMemStatus = updates.membershipStatus !== undefined
+    ? normalizeMembershipStatus(updates.membershipStatus)
+    : normalizeMembershipStatus(existingEntry.profile.membershipStatus);
+  if (updates.membershipStatus !== undefined) {
+    const expDays = getDaysUntilExpiry(nextExpiry);
+    if (requestedMemStatus === 'active' && expDays !== null && expDays < 0) {
+      nextExpiry = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    } else if (requestedMemStatus === 'grace_period' && (expDays === null || expDays < 0)) {
+      nextExpiry = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+    }
+  }
+  const life = evaluateMembershipLifecycle(requestedMemStatus, nextExpiry);
+
   const updatedProf: UserProfile = {
     ...existingEntry.profile,
     ...(updates.username !== undefined ? { username: String(updates.username).trim().slice(0, 60) } : {}),
-    ...(updates.email !== undefined ? { email: String(updates.email).trim().toLowerCase().slice(0, 160) } : {}),
+    email: targetEmail.slice(0, 160),
     ...(updates.phoneNumber !== undefined ? { phoneNumber: String(updates.phoneNumber).trim().slice(0, 32) } : {}),
     ...(updates.dob !== undefined ? { dob: normalizeExcelDob(updates.dob) } : {}),
-    ...(updates.role !== undefined ? { role: updates.role } : {}),
-    ...(updates.membershipStatus !== undefined ? { membershipStatus: updates.membershipStatus } : {}),
+    role: nextRole,
+    accountStatus: nextAccStatus,
+    membershipStatus: life.status,
+    daysUntilExpiry: life.daysRemaining,
     ...(updates.membershipPlan !== undefined ? { membershipPlan: updates.membershipPlan } : {}),
-    ...(updates.membershipExpiresAt !== undefined ? { membershipExpiresAt: normalizeExcelDob(updates.membershipExpiresAt) } : {}),
+    membershipExpiresAt: nextExpiry,
     ...(updates.subscribedLessonIds !== undefined ? { subscribedLessonIds: updates.subscribedLessonIds } : {}),
     ...(updates.subscribedCourses !== undefined ? { subscribedCourses: updates.subscribedCourses } : {}),
     ...(updates.practiceLessonIds !== undefined ? { practiceLessonIds: updates.practiceLessonIds } : {}),
@@ -7094,7 +7511,7 @@ async function approveSubscriptionRequest(
           delete cleanOv.users[matchedEntry.profile.uid];
         }
         writeOverlayStore(cleanOv);
-        applySessionPayload(res.data);
+        applyAdminMutationPayload(res.data);
         syncBaseWorkbookFromServerPayload(res.data);
         const approvedUser =
           (res.data.allUsers || []).find(
@@ -7210,7 +7627,7 @@ async function rejectSubscriptionRequest(
         const cleanOv = readOverlayStore();
         delete cleanOv.requests[requestId];
         writeOverlayStore(cleanOv);
-        applySessionPayload(res.data);
+        applyAdminMutationPayload(res.data);
         syncBaseWorkbookFromServerPayload(res.data);
         const fsMirrored = existingReq
           ? await mirrorAdminApprovalToFirestore(existingReq, null, 'rejected', adminNote).catch(() => false)
@@ -7267,6 +7684,8 @@ async function rejectSubscriptionRequest(
 async function updateUserMembershipAdmin(
   userId: string,
   updates: {
+    role?: UserRole;
+    accountStatus?: AccountStatus;
     membershipStatus: UserProfile['membershipStatus'];
     membershipPlan: UserProfile['membershipPlan'];
     membershipExpiresAt?: string;
@@ -7287,7 +7706,7 @@ async function updateUserMembershipAdmin(
         body: JSON.stringify(updates)
       });
       if (res.ok && res.data?.success) {
-        applySessionPayload(res.data);
+        applyAdminMutationPayload(res.data);
         syncBaseWorkbookFromServerPayload(res.data);
         const overlay = readOverlayStore();
         if (overlay.users[userId]) {
@@ -7323,11 +7742,37 @@ async function updateUserMembershipAdmin(
   if (!existingEntry?.profile) {
     throw new Error('Could not find user account locally.');
   }
+  const targetEmail = String(existingEntry.profile.email || '').trim().toLowerCase();
+  const isPrimaryAdminTarget = targetEmail === ADMIN_EMAIL;
+  const isSelfTarget = state.user?.uid === userId || state.user?.email?.toLowerCase() === targetEmail;
+  const nextRole = updates.role !== undefined ? normalizeUserRole(updates.role, targetEmail) : normalizeUserRole(existingEntry.profile.role, targetEmail);
+  const nextAccStatus = updates.accountStatus !== undefined
+    ? normalizeAccountStatus(updates.accountStatus, targetEmail)
+    : normalizeAccountStatus(existingEntry.profile.accountStatus, targetEmail);
+  if ((isPrimaryAdminTarget || isSelfTarget) && nextRole !== 'admin') {
+    throw new Error('Primary admin or your own active admin account cannot be demoted.');
+  }
+  if ((isPrimaryAdminTarget || isSelfTarget) && nextAccStatus === 'inactive') {
+    throw new Error('Primary admin or your own active account cannot be set to Inactive.');
+  }
+  let nextExpiry = normalizeExcelDob(updates.membershipExpiresAt);
+  const reqStatus = normalizeMembershipStatus(updates.membershipStatus);
+  const expDays = getDaysUntilExpiry(nextExpiry);
+  if (reqStatus === 'active' && expDays !== null && expDays < 0) {
+    nextExpiry = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  } else if (reqStatus === 'grace_period' && (expDays === null || expDays < 0)) {
+    nextExpiry = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+  }
+  const life = evaluateMembershipLifecycle(reqStatus, nextExpiry);
+
   const updatedProf: UserProfile = {
     ...existingEntry.profile,
-    membershipStatus: updates.membershipStatus,
+    role: nextRole,
+    accountStatus: nextAccStatus,
+    membershipStatus: life.status,
+    daysUntilExpiry: life.daysRemaining,
     membershipPlan: updates.membershipPlan,
-    membershipExpiresAt: normalizeExcelDob(updates.membershipExpiresAt),
+    membershipExpiresAt: nextExpiry,
     ...(updates.subscribedLessonIds !== undefined ? { subscribedLessonIds: updates.subscribedLessonIds } : {}),
     ...(updates.subscribedCourses !== undefined ? { subscribedCourses: updates.subscribedCourses } : {}),
     ...(updates.practiceLessonIds !== undefined ? { practiceLessonIds: updates.practiceLessonIds } : {}),
@@ -7371,7 +7816,7 @@ async function adminResetUserPassword(
   if (!res.ok || !res.data?.success) {
     throw new Error((res.data && res.data.error) || 'Failed to reset user password.');
   }
-  applySessionPayload(res.data);
+  applyAdminMutationPayload(res.data);
   syncBaseWorkbookFromServerPayload(res.data);
   emitState();
   return {
@@ -8047,6 +8492,7 @@ async function exportUsersWorkbook(): Promise<{
     dob: profile.dob || '',
     passwordHash: passwordHash || '',
     role: profile.role || 'student',
+    accountStatus: normalizeAccountStatus(profile.accountStatus, profile.email),
     membershipStatus: profile.membershipStatus || 'free',
     membershipPlan: profile.membershipPlan || 'none',
     membershipExpiresAt: profile.membershipExpiresAt || '',
@@ -8111,7 +8557,7 @@ async function exportUsersWorkbook(): Promise<{
     userRows.length
       ? xlsx.utils.json_to_sheet(userRows)
       : xlsx.utils.aoa_to_sheet([
-          ['uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role', 'membershipStatus', 'membershipPlan', 'membershipExpiresAt', 'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses', 'mustChangePassword', 'createdAt', 'updatedAt']
+          ['uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role', 'accountStatus', 'membershipStatus', 'membershipPlan', 'membershipExpiresAt', 'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses', 'mustChangePassword', 'createdAt', 'updatedAt']
         ]),
     'Users'
   );
@@ -8329,13 +8775,13 @@ function getLessonPricing(lesson: {
 function hasActiveMembership(): boolean {
   const profile = state.profile;
   if (!profile) return false;
+  if (normalizeAccountStatus(profile.accountStatus, profile.email) === 'inactive') return false;
   if (getComputedAdmin()) return true;
-  if (profile.membershipStatus !== 'active') return false;
+  const life = evaluateMembershipLifecycle(profile.membershipStatus, profile.membershipExpiresAt);
+  if (life.status !== 'active' && life.status !== 'grace_period') return false;
 
   if (profile.membershipPlan === 'monthly' || profile.membershipPlan === 'annual') {
-    if (!profile.membershipExpiresAt) return true;
-    const expTime = Date.parse(profile.membershipExpiresAt + 'T23:59:59Z');
-    return Number.isNaN(expTime) || expTime >= Date.now();
+    return isTimePassActive(profile);
   }
   return false;
 }
@@ -8343,7 +8789,11 @@ function hasActiveMembership(): boolean {
 function getCourseAccessMode(courseName: string): 'full' | 'practice' | 'none' {
   const profile = state.profile;
   if (!profile) return 'none';
-  if (getComputedAdmin() || hasActiveMembership()) return 'full';
+  if (normalizeAccountStatus(profile.accountStatus, profile.email) === 'inactive') return 'none';
+  if (getComputedAdmin()) return 'full';
+  const life = evaluateMembershipLifecycle(profile.membershipStatus, profile.membershipExpiresAt);
+  if (life.status === 'inactive') return 'none';
+  if (hasActiveMembership()) return 'full';
 
   const targetSlug = courseSlug(normalizeCourseName(courseName));
   if (!targetSlug) return 'none';
@@ -8379,10 +8829,14 @@ function getLessonAccessMode(lesson: {
 }): 'full' | 'practice' | 'none' {
   const pricing = getLessonPricing(lesson);
   if (pricing.accessType === 'free') return 'full';
-  if (getComputedAdmin() || hasActiveMembership()) return 'full';
 
   const profile = state.profile;
   if (!profile) return 'none';
+  if (normalizeAccountStatus(profile.accountStatus, profile.email) === 'inactive') return 'none';
+  if (getComputedAdmin()) return 'full';
+  const life = evaluateMembershipLifecycle(profile.membershipStatus, profile.membershipExpiresAt);
+  if (life.status === 'inactive') return 'none';
+  if (hasActiveMembership()) return 'full';
 
   const cMode = getCourseAccessMode(getLessonCourseName(lesson));
   if (cMode === 'full') return 'full';
@@ -8618,11 +9072,358 @@ function subscribe(cb: (s: AuthState) => void): () => void {
   };
 }
 
+const TEACHER_PRESENTATIONS_STORAGE_KEY = 'linguapath_teacher_presentations_v1';
+
+function readLocalTeacherPresentations(): TeacherPresentationRecord[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(TEACHER_PRESENTATIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => x && x.id) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalTeacherPresentations(list: TeacherPresentationRecord[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    safeLocalStorageSetItem(TEACHER_PRESENTATIONS_STORAGE_KEY, JSON.stringify(list.slice(0, 120)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function mergeTeacherPresentationLists(
+  lists: TeacherPresentationRecord[][]
+): TeacherPresentationRecord[] {
+  const map = new Map<string, TeacherPresentationRecord>();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item || !item.id) continue;
+      const existing = map.get(item.id);
+      const exTs = parseIsoTimestamp(existing?.updatedAt);
+      const inTs = parseIsoTimestamp(item.updatedAt);
+      if (!existing || inTs >= exTs) {
+        map.set(item.id, { ...item });
+      }
+    }
+  }
+  return Array.from(map.values()).sort(
+    (a, b) => parseIsoTimestamp(b.updatedAt) - parseIsoTimestamp(a.updatedAt)
+  );
+}
+
+async function fetchTeacherPresentations(): Promise<TeacherPresentationRecord[]> {
+  if (!getComputedTeacher()) {
+    throw new Error('Teacher or Administrator access required.');
+  }
+  const localList = readLocalTeacherPresentations();
+  const serverList: TeacherPresentationRecord[] = [];
+  const firestoreList: TeacherPresentationRecord[] = [];
+
+  const { hasBackend } = getBackendBridge();
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+  if (hasBackend && hasToken) {
+    try {
+      const res = await backendApiFetch('/api/teacher/presentations', { method: 'GET' });
+      if (res.ok && res.data?.success && Array.isArray(res.data.presentations)) {
+        for (const p of res.data.presentations) {
+          if (p && p.id) serverList.push(p as TeacherPresentationRecord);
+        }
+      }
+    } catch {
+      // ignore offline backend
+    }
+  }
+
+  await waitForFirebaseAuthReady(1000);
+  if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await probeFirestoreReachable().catch(() => false))) {
+    try {
+      const snap = await getDocs(collection(firestoreDb, 'teacherPresentations'));
+      snap.forEach((docSnap) => {
+        const raw = docSnap.data() as Record<string, unknown>;
+        const id = String(raw.id || docSnap.id || '').trim();
+        if (!id) return;
+        firestoreList.push({
+          id,
+          title: String(raw.title || 'Untitled Presentation'),
+          templateLevel: String(raw.templateLevel || 'Raw'),
+          subject: String(raw.subject || ''),
+          ownerUid: String(raw.ownerUid || ''),
+          ownerName: String(raw.ownerName || ''),
+          slideCount: Number(raw.slideCount) || 0,
+          slidesJson: String(raw.slidesJson || '[]'),
+          createdAt: firestoreTimestampToIso(raw.createdAt),
+          updatedAt: firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString()
+        });
+      });
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'teacherPresentations');
+      } catch {
+        // non-fatal Firestore fallback
+      }
+    }
+  }
+
+  const merged = mergeTeacherPresentationLists([localList, serverList, firestoreList]);
+  writeLocalTeacherPresentations(merged);
+  return merged;
+}
+
+async function saveTeacherPresentation(
+  deck: Partial<TeacherPresentationRecord> & { id: string }
+): Promise<{ presentation: TeacherPresentationRecord; syncedToServer: boolean; syncedToFirestore: boolean }> {
+  if (!getComputedTeacher() || !state.user) {
+    throw new Error('Teacher or Administrator access required.');
+  }
+  const cleanId = sanitizeDocId(deck.id);
+  if (!cleanId) throw new Error('Invalid presentation ID.');
+  const nowIso = new Date().toISOString();
+  const normalizedLevel = String(deck.templateLevel || 'Raw').trim() === 'HKS01'
+    ? 'HSK01'
+    : String(deck.templateLevel || 'Raw').trim();
+
+  const record: TeacherPresentationRecord = {
+    id: cleanId,
+    title: String(deck.title || 'Untitled Presentation').trim().slice(0, 160) || 'Untitled Presentation',
+    templateLevel: normalizedLevel || 'Raw',
+    subject: String(deck.subject || '').trim().slice(0, 160),
+    ownerUid: String(deck.ownerUid || state.profile?.uid || state.user.uid),
+    ownerName: String(deck.ownerName || state.profile?.username || state.user.displayName || 'Teacher').slice(0, 80),
+    slideCount: Math.max(0, Math.min(200, Number(deck.slideCount) || 0)),
+    slidesJson: typeof deck.slidesJson === 'string' ? deck.slidesJson : '[]',
+    createdAt: String(deck.createdAt || nowIso),
+    updatedAt: nowIso
+  };
+
+  // 1. Always save locally first so edits never drop
+  const mergedLocal = mergeTeacherPresentationLists([readLocalTeacherPresentations(), [record]]);
+  writeLocalTeacherPresentations(mergedLocal);
+
+  let syncedToServer = false;
+  let syncedToFirestore = false;
+
+  // 2. Persist to server backend
+  const { hasBackend } = getBackendBridge();
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+  if (hasBackend && hasToken) {
+    try {
+      const res = await backendApiFetch(`/api/teacher/presentations/${encodeURIComponent(cleanId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(record)
+      });
+      if (res.ok && res.data?.success && res.data.presentation) {
+        syncedToServer = true;
+      }
+    } catch {
+      // non-fatal server sync fallback
+    }
+  }
+
+  // 3. Mirror to Firestore when Firebase Auth session is active & payload <= 750KB
+  await waitForFirebaseAuthReady(800);
+  if (
+    firebaseAuth.currentUser &&
+    record.slidesJson.length <= 750000 &&
+    !firestoreOfflineDetected &&
+    (await probeFirestoreReachable().catch(() => false))
+  ) {
+    const docPath = `teacherPresentations/${cleanId}`;
+    try {
+      await setDoc(doc(firestoreDb, 'teacherPresentations', cleanId), {
+        id: cleanId,
+        title: record.title,
+        templateLevel: ['Raw', 'HSK-Basic', 'HSK01', 'HSK02', 'HSK03', 'HSK04', 'HSK05', 'HSK06'].includes(record.templateLevel)
+          ? record.templateLevel
+          : 'Raw',
+        subject: record.subject || '',
+        ownerUid: firebaseAuth.currentUser.uid,
+        ownerName: record.ownerName || 'Teacher',
+        slideCount: record.slideCount,
+        slidesJson: record.slidesJson,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+      syncedToFirestore = true;
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.WRITE, docPath);
+      } catch {
+        // non-fatal Firestore fallback
+      }
+    }
+  }
+
+  return { presentation: record, syncedToServer, syncedToFirestore };
+}
+
+async function deleteTeacherPresentation(presentationId: string): Promise<boolean> {
+  if (!getComputedTeacher()) {
+    throw new Error('Teacher or Administrator access required.');
+  }
+  const cleanId = sanitizeDocId(presentationId);
+  if (!cleanId) return false;
+
+  const remaining = readLocalTeacherPresentations().filter((p) => p.id !== cleanId);
+  writeLocalTeacherPresentations(remaining);
+
+  const { hasBackend } = getBackendBridge();
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+  if (hasBackend && hasToken) {
+    try {
+      await backendApiFetch(`/api/teacher/presentations/${encodeURIComponent(cleanId)}`, {
+        method: 'DELETE'
+      });
+    } catch {
+      // ignore offline
+    }
+  }
+
+  await waitForFirebaseAuthReady(800);
+  if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await probeFirestoreReachable().catch(() => false))) {
+    const docPath = `teacherPresentations/${cleanId}`;
+    try {
+      await deleteDoc(doc(firestoreDb, 'teacherPresentations', cleanId));
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.DELETE, docPath);
+      } catch {
+        // non-fatal Firestore fallback
+      }
+    }
+  }
+  return true;
+}
+
+async function generateTeacherAiSlides(input: {
+  course: string;
+  lessonTitle: string;
+  focusNotes?: string;
+  accentTheme?: string;
+}): Promise<{
+  title: string;
+  templateLevel: string;
+  subject: string;
+  course: string;
+  lessonTitle: string;
+  slides: any[];
+}> {
+  if (!getComputedTeacher() || !state.user) {
+    throw new Error('Teacher or Administrator access required.');
+  }
+  const course = String(input?.course || '').trim();
+  const lessonTitle = String(input?.lessonTitle || '').trim();
+  const focusNotes = String(input?.focusNotes || '').trim();
+  const accentTheme = String(input?.accentTheme || 'jade-studio').trim();
+  if (!course || !lessonTitle) {
+    throw new Error('Please enter both Course and Lesson Title.');
+  }
+  const { hasBackend } = getBackendBridge();
+  if (!hasBackend) {
+    throw new Error('Backend API server is required for AI slide generation.');
+  }
+  const hasToken = Boolean(getApiToken()) || (await ensureServerToken().catch(() => false));
+  if (!hasToken) {
+    throw new Error('Please sign in again with your Teacher or Administrator account to verify your session.');
+  }
+  const res = await backendApiFetch(
+    '/api/teacher/ai-generate-slides',
+    {
+      method: 'POST',
+      body: JSON.stringify({ course, lessonTitle, focusNotes, accentTheme })
+    },
+    { retries: 0, timeoutMs: 65000 }
+  );
+  if (!res.ok || !res.data?.success || !res.data.deck) {
+    throw new Error(String(res.data?.error || 'AI slide generation failed. Please try again.'));
+  }
+  return res.data.deck;
+}
+
+async function uploadTeacherMedia(
+  fileOrBlob: File | Blob,
+  filenameHint?: string
+): Promise<{ url: string; mediaType: 'images' | 'audio'; filename: string; size: number }> {
+  if (!getComputedTeacher() || !state.user) {
+    throw new Error('Teacher or Administrator access required.');
+  }
+  const { hasBackend } = getBackendBridge();
+  if (!hasBackend) {
+    throw new Error('Backend API server is required to upload slide media.');
+  }
+  const hasToken = Boolean(getApiToken()) || (await ensureServerToken().catch(() => false));
+  if (!hasToken) {
+    throw new Error('Please sign in again with your Teacher or Administrator account to verify your session.');
+  }
+  const form = new FormData();
+  const fname =
+    filenameHint ||
+    (fileOrBlob && 'name' in fileOrBlob && (fileOrBlob as File).name) ||
+    (fileOrBlob.type && fileOrBlob.type.startsWith('audio/') ? 'audio-clip.mp3' : 'pasted-image.png');
+  form.append('file', fileOrBlob, fname);
+
+  const res = await backendApiFetch(
+    '/api/teacher/upload-media',
+    {
+      method: 'POST',
+      body: form
+    },
+    { retries: 0, timeoutMs: 60000 }
+  );
+  if (!res.ok || !res.data?.success || !res.data.url) {
+    throw new Error(String(res.data?.error || 'Media upload failed. Please try again.'));
+  }
+  return {
+    url: String(res.data.url),
+    mediaType: res.data.mediaType === 'audio' ? 'audio' : 'images',
+    filename: String(res.data.filename || fname),
+    size: Number(res.data.size || fileOrBlob.size || 0)
+  };
+}
+
+async function importTeacherPptx(file: File): Promise<{
+  title: string;
+  templateLevel: string;
+  subject: string;
+  slides: any[];
+}> {
+  if (!getComputedTeacher() || !state.user) {
+    throw new Error('Teacher or Administrator access required.');
+  }
+  const { hasBackend } = getBackendBridge();
+  if (!hasBackend) {
+    throw new Error('Backend API server is required to import PowerPoint files.');
+  }
+  const hasToken = Boolean(getApiToken()) || (await ensureServerToken().catch(() => false));
+  if (!hasToken) {
+    throw new Error('Please sign in again with your Teacher or Administrator account to verify your session.');
+  }
+  const form = new FormData();
+  form.append('file', file, file.name || 'presentation.pptx');
+  const res = await backendApiFetch(
+    '/api/teacher/import-ppt',
+    {
+      method: 'POST',
+      body: form
+    },
+    { retries: 0, timeoutMs: 65000 }
+  );
+  if (!res.ok || !res.data?.success || !res.data.deck) {
+    throw new Error(String(res.data?.error || 'Could not import .pptx presentation.'));
+  }
+  return res.data.deck;
+}
+
 function getState(): AuthState {
   return {
     ...state,
     excelSummary: getExcelSyncSummary(),
-    isAdmin: getComputedAdmin()
+    isAdmin: getComputedAdmin(),
+    isTeacher: getComputedTeacher()
   };
 }
 
@@ -8630,6 +9431,12 @@ const LinguaAuth = {
   CONTACT_INFO,
   MEMBERSHIP_PLANS,
   DEFAULT_SITE_CONFIG,
+  ACCOUNT_DISABLED_MESSAGE,
+  normalizeAccountStatus,
+  normalizeMembershipStatus,
+  getDaysUntilExpiry,
+  evaluateMembershipLifecycle,
+  forceSignOutDisabledAccount,
   calculateAge,
   normalizeCourseName,
   getLessonCourseName,
@@ -8676,6 +9483,12 @@ const LinguaAuth = {
   adminUpdateUserDetails,
   adminResetUserPassword,
   adminCreateUserAccount,
+  fetchTeacherPresentations,
+  saveTeacherPresentation,
+  deleteTeacherPresentation,
+  generateTeacherAiSlides,
+  uploadTeacherMedia,
+  importTeacherPptx,
   verifyAdminWithGoogle,
   saveLessonCatalogItems,
   removeLessonCatalogItems,

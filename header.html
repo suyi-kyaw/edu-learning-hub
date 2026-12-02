@@ -34,6 +34,18 @@
           <span class="sr-only" id="themeToggleSrText">Switch to dark mode</span>
         </button>
 
+        <!-- Teacher Portal Button (Visible when Teacher or Admin is signed in) -->
+        <a
+          href="teacher.html"
+          class="header-teacher-btn"
+          id="headerTeacherBtn"
+          hidden
+          title="Open Teacher Presentation Portal"
+        >
+          <span aria-hidden="true">🎓</span>
+          <span>Teacher Portal</span>
+        </a>
+
         <!-- Admin Portal Button (Visible only when Admin is signed in) -->
         <a
           href="admin.html"
@@ -110,6 +122,11 @@
         <a href="lessons.html" class="hide-menu-link">
           <span class="menu-link-icon" aria-hidden="true">📚</span>
           <span class="hide-menu-link-text">Lessons</span>
+        </a>
+        <a href="teacher.html" class="hide-menu-link hide-menu-teacher-link" id="mobileTeacherLink" hidden>
+          <span class="menu-link-icon" aria-hidden="true">🎓</span>
+          <span class="hide-menu-link-text">Teacher Portal</span>
+          <span class="hide-menu-tag">Teach</span>
         </a>
         <a href="admin.html" class="hide-menu-link hide-menu-admin-link" id="mobileAdminLink" hidden>
           <span class="menu-link-icon" aria-hidden="true">⚙️</span>

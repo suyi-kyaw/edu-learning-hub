@@ -135,6 +135,19 @@
 
   function getValidatedEntitlements(state, profile) {
     const api = getAuthApi();
+    const accStatusRaw = String(profile?.accountStatus ?? state?.user?.accountStatus ?? 'active').trim().toLowerCase();
+    const isInactiveAcc = accStatusRaw === 'inactive' || accStatusRaw === 'disabled' || accStatusRaw === 'suspended';
+    const memLifecycle =
+      api && typeof api.evaluateMembershipLifecycle === 'function'
+        ? api.evaluateMembershipLifecycle(profile?.membershipStatus, profile?.membershipExpiresAt)
+        : (() => {
+            const raw = String(profile?.membershipStatus || 'free').trim().toLowerCase().replace(/[\s-]+/g, '_');
+            const norm = raw === 'expired' ? 'inactive' : raw;
+            return { status: norm || 'free', daysRemaining: null };
+          })();
+    const memStatus = memLifecycle.status;
+    const isMembershipInactive = memStatus === 'inactive';
+
     let validIds = api && typeof api.getValidLessonIds === 'function' ? api.getValidLessonIds() : null;
     if (!validIds && window.LinguaLessons && typeof window.LinguaLessons.getAllLessonIds === 'function') {
       const fromPage = window.LinguaLessons.getAllLessonIds();
@@ -164,15 +177,19 @@
     const practiceLessons = filterLessons(profile?.practiceLessonIds);
 
     const hasTimePass =
+      !isInactiveAcc &&
+      !isMembershipInactive &&
       Boolean(api && typeof api.hasActiveMembership === 'function' && api.hasActiveMembership()) &&
       (profile?.membershipPlan === 'monthly' || profile?.membershipPlan === 'annual');
 
     const hasAnyEntitlement =
-      unlockedCourses.length > 0 ||
-      practiceCourses.length > 0 ||
-      unlockedLessons.length > 0 ||
-      practiceLessons.length > 0 ||
-      hasTimePass;
+      !isInactiveAcc &&
+      !isMembershipInactive &&
+      (unlockedCourses.length > 0 ||
+        practiceCourses.length > 0 ||
+        unlockedLessons.length > 0 ||
+        practiceLessons.length > 0 ||
+        hasTimePass);
 
     return {
       unlockedCourses,
@@ -180,7 +197,11 @@
       unlockedLessons,
       practiceLessons,
       hasTimePass,
-      isEffectivelyActive: Boolean(state?.isAdmin || hasAnyEntitlement)
+      membershipStatus: memStatus,
+      daysRemaining: memLifecycle.daysRemaining,
+      isGracePeriod: memStatus === 'grace_period',
+      isMembershipExpired: memStatus === 'inactive',
+      isEffectivelyActive: Boolean(!isInactiveAcc && (state?.isAdmin || hasAnyEntitlement))
     };
   }
 
@@ -197,8 +218,11 @@
     const profile = state?.profile;
     if (!state?.user) return '';
     if (state.isAdmin) return 'Admin';
+    if (state.isTeacher || state.user?.role === 'teacher' || profile?.role === 'teacher') return 'Teacher';
     if (!profile) return 'Free';
     const ent = getValidatedEntitlements(state, profile);
+    if (ent.isGracePeriod) return 'Grace Period';
+    if (ent.isMembershipExpired) return 'Expired';
     const hasCourses = ent.unlockedCourses.length > 0;
     const hasPracticeCourses = ent.practiceCourses.length > 0;
     const hasLessons = ent.unlockedLessons.length > 0;
@@ -213,7 +237,6 @@
     if ((state.myRequests || []).some((r) => r.status === 'pending')) {
       return 'Pending QR';
     }
-    if (profile.membershipStatus === 'expired') return 'Expired';
     return 'Free';
   }
 
@@ -1464,40 +1487,56 @@
     let membershipSub = 'Access free starter lessons. Subscribe to individual lessons, courses, or Practice-Only tiers anytime.';
     let membershipTone = 'free';
 
+    const isTeacherAccount = Boolean(
+      state.isTeacher || state.user?.role === 'teacher' || profile?.role === 'teacher'
+    );
+
     if (state.isAdmin) {
       membershipHeadline = 'Administrator · Full Access';
-      membershipSub = 'You have full access to all courses, lessons, pricing settings, and member approvals.';
+      membershipSub = 'You have full access to all courses, lessons, Teacher Presentation Studio, pricing settings, and member approvals.';
+      membershipTone = 'active';
+    } else if (ent.isMembershipExpired) {
+      membershipTone = 'expired';
+      membershipHeadline = 'Membership Inactive (Expired)';
+      membershipSub = profile?.membershipExpiresAt
+        ? `Your subscription expired on ${profile.membershipExpiresAt}. Renew a Lesson, Practice-Only, or Full Course pass to restore paid access.`
+        : 'Your subscription has expired. Renew a Lesson, Practice-Only, or Full Course pass to restore paid access.';
+    } else if (isTeacherAccount && !unlockedCourses.length && !unlockedLessons.length && !ent.isGracePeriod) {
+      membershipHeadline = 'Teacher · Presentation Studio Access';
+      membershipSub = 'Create HSK-Basic / HSK01-HSK06 or custom Mandarin slides, present fullscreen, and save live pen & typed notes.';
       membershipTone = 'active';
     } else if (unlockedCourses.length > 0 && (profile?.membershipPlan !== 'practice_course' || practiceCourses.length === 0)) {
-      membershipTone = 'active';
-      membershipHeadline = `Active Course Access · ${unlockedCourses.join(', ')}`;
-      membershipSub = `All lessons inside ${unlockedCourses.join(', ')} are unlocked (Video + Practice).`;
+      membershipTone = ent.isGracePeriod ? 'grace' : 'active';
+      membershipHeadline = `${ent.isGracePeriod ? 'Grace Period · ' : 'Active '}Course Access · ${unlockedCourses.join(', ')}`;
+      membershipSub = `All lessons inside ${unlockedCourses.join(', ')} remain unlocked (Video + Practice).`;
     } else if (practiceCourses.length > 0) {
-      membershipTone = 'active';
-      membershipHeadline = `Practice-Only Course · ${practiceCourses.join(', ')}`;
+      membershipTone = ent.isGracePeriod ? 'grace' : 'active';
+      membershipHeadline = `${ent.isGracePeriod ? 'Grace Period · ' : ''}Practice-Only Course · ${practiceCourses.join(', ')}`;
       membershipSub = `Exercises, Writing & Pronunciation unlocked for ${practiceCourses.join(', ')} (No Video). Upgrade anytime for Video Lessons.`;
     } else if (unlockedLessons.length > 0) {
-      membershipTone = 'active';
-      membershipHeadline = `Active · ${unlockedLessons.length} Lesson${unlockedLessons.length > 1 ? 's' : ''} Unlocked`;
+      membershipTone = ent.isGracePeriod ? 'grace' : 'active';
+      membershipHeadline = `${ent.isGracePeriod ? 'Grace Period · ' : 'Active · '}${unlockedLessons.length} Lesson${unlockedLessons.length > 1 ? 's' : ''} Unlocked`;
       membershipSub = `Unlocked Lessons: ${unlockedLessonLabels.join(', ')}`;
     } else if (practiceLessons.length > 0) {
-      membershipTone = 'active';
-      membershipHeadline = `Practice-Only · ${practiceLessons.length} Lesson${practiceLessons.length > 1 ? 's' : ''} Unlocked`;
+      membershipTone = ent.isGracePeriod ? 'grace' : 'active';
+      membershipHeadline = `${ent.isGracePeriod ? 'Grace Period · ' : ''}Practice-Only · ${practiceLessons.length} Lesson${practiceLessons.length > 1 ? 's' : ''} Unlocked`;
       membershipSub = `Exercises, Writing & Pronunciation unlocked (No Video) for: ${practiceLessonLabels.join(', ')}`;
     } else if (ent.hasTimePass) {
-      membershipTone = 'active';
-      membershipHeadline = 'Active All-Access Pass';
+      membershipTone = ent.isGracePeriod ? 'grace' : 'active';
+      membershipHeadline = ent.isGracePeriod ? 'Grace Period · All-Access Pass Ending Soon' : 'Active All-Access Pass';
       membershipSub = profile?.membershipExpiresAt
         ? `All curriculum lessons unlocked through ${profile.membershipExpiresAt}.`
         : 'All curriculum lessons unlocked.';
+    } else if (ent.isGracePeriod) {
+      membershipTone = 'grace';
+      membershipHeadline = 'Membership Ending Soon (Grace Period)';
+      membershipSub = profile?.membershipExpiresAt
+        ? `Your membership expires on ${profile.membershipExpiresAt}. Please renew soon to keep access uninterrupted.`
+        : 'Your membership is ending soon. Please renew soon to avoid interruption.';
     } else if (pendingReq) {
       membershipTone = 'pending';
       membershipHeadline = `Pending QR Verification · ${pendingReq.lessonTitle}`;
       membershipSub = `Requested ${pendingReq.amountLabel} via ${pendingReq.contactChannel.toUpperCase()}. Waiting for admin confirmation.`;
-    } else if (profile?.membershipStatus === 'expired') {
-      membershipTone = 'expired';
-      membershipHeadline = 'Access Expired';
-      membershipSub = 'Subscribe to a Lesson, Practice-Only tier, or Full Course in Kyat to unlock paid lessons.';
     }
 
     const canUpgradeMore =
@@ -1507,11 +1546,31 @@
         practiceCourses.length > 0 ||
         practiceLessons.length > 0);
 
+    const graceDaysNote =
+      typeof ent.daysRemaining === 'number'
+        ? ent.daysRemaining === 0
+          ? 'Expires today'
+          : `Ends in ${ent.daysRemaining} day${ent.daysRemaining === 1 ? '' : 's'}`
+        : 'Ending soon';
+
     return `
       ${
         mustChangePw
           ? `<div class="lp-context-callout" role="status">
                <strong>Temporary Password Active:</strong> You signed in with a temporary password. Please set your own new password below.
+             </div>`
+          : ''
+      }
+      ${
+        !state.isAdmin && ent.isGracePeriod
+          ? `<div class="lp-grace-renewal-banner" role="alert">
+               <div class="lp-grace-renewal-copy">
+                 <strong>Grace Period Renewal Notice (${escapeHTML(graceDaysNote)})</strong>
+                 <span>Your unlocked lessons and courses remain accessible${
+                   profile?.membershipExpiresAt ? ` through ${escapeHTML(profile.membershipExpiresAt)}` : ''
+                 }. Please renew soon so your access continues uninterrupted.</span>
+               </div>
+               <button type="button" class="lp-btn lp-btn-primary lp-btn-sm" id="lpRenewFromGraceBtn">Renew Membership</button>
              </div>`
           : ''
       }
@@ -1525,27 +1584,33 @@
           <div class="lp-membership-actions" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
             ${
               state.isAdmin
-                ? `<a href="admin.html" class="lp-btn lp-btn-primary lp-btn-sm">Open Admin CMS Portal →</a>`
+                ? `<a href="admin.html" class="lp-btn lp-btn-primary lp-btn-sm">Open Admin CMS Portal →</a><a href="teacher.html" class="lp-btn lp-btn-secondary lp-btn-sm">Teacher Portal →</a>`
+                : isTeacherAccount
+                ? `<a href="teacher.html" class="lp-btn lp-btn-primary lp-btn-sm">Open Teacher Portal →</a>${
+                    canUpgradeMore
+                      ? `<button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" id="lpOpenPlansFromProfileBtn">${ent.isGracePeriod || ent.isMembershipExpired ? 'Renew / Subscribe' : 'Upgrade / Subscribe'}</button>`
+                      : ''
+                  }`
                 : `${
                     canUpgradeMore
-                      ? `<button type="button" class="lp-btn lp-btn-primary lp-btn-sm" id="lpOpenPlansFromProfileBtn">Upgrade / Subscribe</button>`
+                      ? `<button type="button" class="lp-btn lp-btn-primary lp-btn-sm" id="lpOpenPlansFromProfileBtn">${ent.isGracePeriod || ent.isMembershipExpired ? 'Renew / Subscribe' : 'Upgrade / Subscribe'}</button>`
                       : ''
                   }<button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" id="lpProfileRefreshAccessBtn">Check Access / Refresh</button>`
             }
           </div>
         </div>
         ${
-          unlockedLessons.length > 0 && unlockedCourses.length > 0
+          unlockedLessons.length > 0 && unlockedCourses.length > 0 && !ent.isMembershipExpired
             ? `<div class="lp-membership-extra">Full Lesson Passes: ${escapeHTML(unlockedLessonLabels.join(', '))}</div>`
             : ''
         }
         ${
-          practiceCourses.length > 0 && unlockedCourses.length > 0
+          practiceCourses.length > 0 && unlockedCourses.length > 0 && !ent.isMembershipExpired
             ? `<div class="lp-membership-extra">Practice-Only Courses (No Video): ${escapeHTML(practiceCourses.join(', '))}</div>`
             : ''
         }
         ${
-          practiceLessons.length > 0 && (unlockedLessons.length > 0 || unlockedCourses.length > 0 || practiceCourses.length > 0)
+          practiceLessons.length > 0 && (unlockedLessons.length > 0 || unlockedCourses.length > 0 || practiceCourses.length > 0) && !ent.isMembershipExpired
             ? `<div class="lp-membership-extra">Practice-Only Lessons (No Video): ${escapeHTML(practiceLessonLabels.join(', '))}</div>`
             : ''
         }
@@ -1746,7 +1811,10 @@
       </div>
 
       <div class="lp-admin-section">
-        <h3>Registered Users &amp; Membership Status (${users.length})</h3>
+        <div class="lp-admin-section-head">
+          <h3>Registered Users &amp; Membership Status (${users.length})</h3>
+          <a class="lp-btn lp-btn-secondary lp-btn-sm" href="admin.html#users">Manage in Admin Portal</a>
+        </div>
         ${
           users.length === 0
             ? `<p class="lp-muted">No user profiles loaded yet.</p>`
@@ -1754,34 +1822,44 @@
                 ${users
                   .map((u) => {
                     const uAge = api && u.dob ? api.calculateAge(u.dob) : null;
+                    const uEmailLower = String(u.email || '').trim().toLowerCase();
+                    const uRole = u.role === 'admin' || uEmailLower === 'syndkyaw@gmail.com' ? 'admin' : u.role === 'teacher' ? 'teacher' : 'student';
+                    const uRoleLabel = uRole === 'admin' ? 'Admin' : uRole === 'teacher' ? 'Teacher' : 'Student';
+                    const uAccStatus = String(u.accountStatus || 'active').trim().toLowerCase() === 'inactive' && uEmailLower !== 'syndkyaw@gmail.com' ? 'inactive' : 'active';
+                    const uLife = api && typeof api.evaluateMembershipLifecycle === 'function'
+                      ? api.evaluateMembershipLifecycle(u.membershipStatus, u.membershipExpiresAt)
+                      : { status: String(u.membershipStatus || 'free').replace('expired', 'inactive') };
+                    const uMem = uLife.status || 'free';
+                    const uMemLabel =
+                      uMem === 'active'
+                        ? 'Active'
+                        : uMem === 'pending'
+                        ? 'Pending'
+                        : uMem === 'grace_period'
+                        ? 'Grace Period'
+                        : uMem === 'inactive'
+                        ? 'Inactive (Expired)'
+                        : 'Free';
+                    const uPlanLabel = String(u.membershipPlan || 'none').trim() || 'none';
+                    const unlockedCoursesCount = Array.isArray(u.subscribedCourses) ? u.subscribedCourses.length : 0;
+                    const unlockedLessonsCount = Array.isArray(u.subscribedLessonIds) ? u.subscribedLessonIds.length : 0;
+                    const pracCoursesCount = Array.isArray(u.practiceCourses) ? u.practiceCourses.length : 0;
+                    const pracLessonsCount = Array.isArray(u.practiceLessonIds) ? u.practiceLessonIds.length : 0;
                     return `
                     <div class="lp-admin-user-row" data-admin-uid="${escapeHTML(u.uid)}">
                       <div class="lp-admin-user-meta">
-                        <strong>${escapeHTML(u.username || 'Learner')}</strong>
+                        <strong>${escapeHTML(u.username || 'Learner')}${uAccStatus === 'inactive' ? ' (Inactive)' : ''}</strong>
                         <span>${escapeHTML(u.email)} · ${escapeHTML(u.phoneNumber || 'No phone')}${
                       u.dob ? ` · DOB ${escapeHTML(u.dob)}${uAge !== null ? ` (${uAge} yrs)` : ''}` : ''
                     }</span>
                       </div>
-                      <div class="lp-admin-user-controls">
-                        <select class="lp-inline-select" data-user-status="${escapeHTML(u.uid)}" aria-label="Membership status">
-                          <option value="free" ${u.membershipStatus === 'free' ? 'selected' : ''}>free</option>
-                          <option value="pending" ${u.membershipStatus === 'pending' ? 'selected' : ''}>pending</option>
-                          <option value="active" ${u.membershipStatus === 'active' ? 'selected' : ''}>active</option>
-                          <option value="expired" ${u.membershipStatus === 'expired' ? 'selected' : ''}>expired</option>
-                        </select>
-                        <select class="lp-inline-select" data-user-plan="${escapeHTML(u.uid)}" aria-label="Membership plan">
-                          <option value="none" ${u.membershipPlan === 'none' ? 'selected' : ''}>none</option>
-                          <option value="per_lesson" ${u.membershipPlan === 'per_lesson' ? 'selected' : ''}>per_lesson</option>
-                          <option value="practice_lesson" ${u.membershipPlan === 'practice_lesson' ? 'selected' : ''}>practice_lesson (Practice Only)</option>
-                          <option value="course" ${u.membershipPlan === 'course' || u.membershipPlan === 'monthly' || u.membershipPlan === 'annual' ? 'selected' : ''}>course</option>
-                          <option value="practice_course" ${u.membershipPlan === 'practice_course' ? 'selected' : ''}>practice_course (Practice Only)</option>
-                        </select>
-                        <input type="date" class="lp-inline-date" data-user-expiry="${escapeHTML(u.uid)}" value="${escapeHTML(
-                      u.membershipExpiresAt || ''
-                    )}" aria-label="Expiry date" />
-                        <button type="button" class="lp-btn lp-btn-primary lp-btn-sm" data-save-user-membership="${escapeHTML(
-                          u.uid
-                        )}">Update</button>
+                      <div class="lp-admin-readonly-badges">
+                        <span class="lp-readonly-pill is-role-${escapeHTML(uRole)}">${escapeHTML(uRoleLabel)}</span>
+                        <span class="lp-readonly-pill is-acc-${escapeHTML(uAccStatus)}">${uAccStatus === 'inactive' ? 'User: Inactive' : 'User: Active'}</span>
+                        <span class="lp-readonly-pill is-mem-${escapeHTML(uMem)}">Membership: ${escapeHTML(uMemLabel)}</span>
+                        <span class="lp-readonly-pill">Plan: ${escapeHTML(uPlanLabel)}</span>
+                        <span class="lp-readonly-pill">Expiry: ${escapeHTML(u.membershipExpiresAt || '—')}</span>
+                        <span class="lp-readonly-pill">Full C(${unlockedCoursesCount}) L(${unlockedLessonsCount}) · Prac C(${pracCoursesCount}) L(${pracLessonsCount})</span>
                       </div>
                     </div>
                   `;
@@ -1983,12 +2061,27 @@
           if (nextState?.isAdmin && !pendingPostAuthSubscribe) {
             console.log('[AUTH_UI] User is Admin. Unlocking CMS Portal / redirecting...');
             closeModal();
-            if (window.location.pathname.includes('admin.html')) {
-              showToast('Signed in as Admin — CMS Portal unlocked.');
+            if (window.location.pathname.includes('admin.html') || window.location.pathname.includes('teacher.html')) {
+              showToast('Signed in as Admin — Portal unlocked.');
             } else {
               showToast('Signed in as Admin — opening Admin Portal…');
               setTimeout(() => {
                 window.location.href = 'admin.html';
+              }, 300);
+            }
+            return;
+          }
+          if (
+            (nextState?.isTeacher || nextState?.user?.role === 'teacher' || nextState?.profile?.role === 'teacher') &&
+            !pendingPostAuthSubscribe
+          ) {
+            closeModal();
+            if (window.location.pathname.includes('teacher.html')) {
+              showToast('Signed in as Teacher — Teacher Portal unlocked.');
+            } else {
+              showToast('Signed in as Teacher — opening Teacher Portal…');
+              setTimeout(() => {
+                window.location.href = 'teacher.html';
               }, 300);
             }
             return;
@@ -2251,6 +2344,15 @@
     const openPlansBtn = document.getElementById('lpOpenPlansFromProfileBtn');
     if (openPlansBtn) {
       openPlansBtn.onclick = () => {
+        accountTab = 'plans';
+        feedbackBanner = null;
+        renderModal();
+      };
+    }
+
+    const renewFromGraceBtn = document.getElementById('lpRenewFromGraceBtn');
+    if (renewFromGraceBtn) {
+      renewFromGraceBtn.onclick = () => {
         accountTab = 'plans';
         feedbackBanner = null;
         renderModal();
@@ -2659,30 +2761,6 @@
           renderModal();
         } catch (err) {
           feedbackBanner = { type: 'error', text: err instanceof Error ? err.message : 'Reject failed.' };
-          renderModal();
-        }
-      };
-    });
-
-    document.querySelectorAll('[data-save-user-membership]').forEach((btn) => {
-      btn.onclick = async () => {
-        if (!api) return;
-        const uid = btn.dataset.saveUserMembership;
-        const statusSel = document.querySelector(`[data-user-status="${uid}"]`);
-        const planSel = document.querySelector(`[data-user-plan="${uid}"]`);
-        const expInput = document.querySelector(`[data-user-expiry="${uid}"]`);
-        btn.disabled = true;
-        try {
-          await api.updateUserMembershipAdmin(uid, {
-            membershipStatus: statusSel?.value || 'free',
-            membershipPlan: planSel?.value || 'none',
-            membershipExpiresAt: expInput?.value || ''
-          });
-          feedbackBanner = { type: 'success', text: 'User membership updated.' };
-          showToast('Membership status saved.');
-          renderModal();
-        } catch (err) {
-          feedbackBanner = { type: 'error', text: err instanceof Error ? err.message : 'Failed to update membership.' };
           renderModal();
         }
       };
@@ -3314,6 +3392,17 @@
 
   window.addEventListener('lingua-auth-change', (e) => {
     onAuthChange(e.detail);
+  });
+
+  window.addEventListener('lingua-account-disabled', (e) => {
+    const msg =
+      String(e?.detail?.message || '').trim() ||
+      'Your account has been deactivated by an administrator. Please contact support for assistance.';
+    feedbackBanner = { type: 'error', text: msg };
+    authTab = 'signin';
+    modalMode = 'auth';
+    showToast(msg, 'error');
+    renderModal();
   });
 
   function refreshSubscribeModalPreservingInputs() {
