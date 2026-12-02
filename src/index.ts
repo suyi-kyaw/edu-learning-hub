@@ -307,7 +307,7 @@ function normalizeLessonRow(l: any) {
           }));
         if (cleanPdfs.length) {
           normalizedPdfsJson = JSON.stringify(cleanPdfs);
-          if (!resolvedPdfUrl) resolvedPdfUrl = cleanPdfs[0].url;
+          resolvedPdfUrl = cleanPdfs[0].url;
         }
       }
     } catch {}
@@ -962,8 +962,10 @@ async function ensureD1Tables(db: D1Database, force = false): Promise<void> {
   if (!db) return;
   if (d1SchemaReady && !force) return;
 
-  // Fast path on isolate cold start: 1 lightweight query verifies all core tables already exist.
-  // If any query later encounters a missing column/table, withD1TableRepair calls ensureD1Tables(db, true).
+  // Fast path on isolate cold start: 1 lightweight query verifies whether all core tables already exist.
+  // If they do, we skip CREATE TABLE DDL, but ALWAYS still run the single batched PRAGMA table_info
+  // column-migration pass once per isolate so newly added columns (e.g. lessons.pdfsJson) are never skipped.
+  let allCoreTablesExist = false;
   if (!force) {
     try {
       const existing = await db
@@ -973,21 +975,20 @@ async function ensureD1Tables(db: D1Database, force = false): Promise<void> {
         .bind(...CORE_REQUIRED_TABLES)
         .all<{ name: string }>();
       const found = new Set((existing?.results || []).map((r) => String(r?.name || '').toLowerCase()));
-      if (CORE_REQUIRED_TABLES.every((t) => found.has(t))) {
-        d1SchemaReady = true;
-        return;
-      }
+      allCoreTablesExist = CORE_REQUIRED_TABLES.every((t) => found.has(t));
     } catch (_) {
-      // Fall through to full schema bootstrap
+      allCoreTablesExist = false;
     }
   }
 
-  try {
-    const stmts = D1_TABLE_STATEMENTS.map((sql) => db.prepare(sql));
-    await db.batch(stmts);
-  } catch (_) {
-    for (const sql of D1_TABLE_STATEMENTS) {
-      await db.prepare(sql).run();
+  if (!allCoreTablesExist || force) {
+    try {
+      const stmts = D1_TABLE_STATEMENTS.map((sql) => db.prepare(sql));
+      await db.batch(stmts);
+    } catch (_) {
+      for (const sql of D1_TABLE_STATEMENTS) {
+        await db.prepare(sql).run();
+      }
     }
   }
 
@@ -5168,7 +5169,7 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
   if (!db || !sheets) return;
   await ensureD1Tables(db);
 
-  const [lessonsCols, exercisesCols, writingCols, vocabCols, gamesCols, pronCols, bonusCols] = await Promise.all([
+  let [lessonsCols, exercisesCols, writingCols, vocabCols, gamesCols, pronCols, bonusCols] = await Promise.all([
     getD1TableColsMeta(db, 'lessons'),
     getD1TableColsMeta(db, 'exercises'),
     getD1TableColsMeta(db, 'writing_characters'),
@@ -5177,6 +5178,11 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
     getD1TableColsMeta(db, 'pronunciation'),
     getD1TableColsMeta(db, 'lesson_bonus')
   ]);
+  if (!lessonsCols.some((c) => String(c.name || '').toLowerCase() === 'pdfsjson')) {
+    d1SchemaReady = false;
+    await ensureD1Tables(db, true);
+    lessonsCols = await getD1TableColsMeta(db, 'lessons');
+  }
 
   const stmts: D1PreparedStatement[] = [];
   const nowIso = new Date().toISOString();
@@ -5222,7 +5228,9 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
                 filename: String(x.filename || '').trim().slice(0, 160)
               }));
             pdfsJson = cleanPdfs.length ? JSON.stringify(cleanPdfs) : '';
-            if (!pdfUrl && cleanPdfs[0]) pdfUrl = cleanPdfs[0].url;
+            if (cleanPdfs.length > 0 && cleanPdfs[0]) {
+              pdfUrl = cleanPdfs[0].url;
+            }
           } else {
             pdfsJson = '';
           }

@@ -3030,7 +3030,10 @@
       }
 
       if (Object.keys(rewrittenMap).length > 0) {
-        const nextLessons = lessons.map((lesson) => {
+        const latestLessons = Array.isArray(state.lessonsData && state.lessonsData.Lessons)
+          ? state.lessonsData.Lessons
+          : lessons;
+        const nextLessons = latestLessons.map((lesson) => {
           if (!lesson || typeof lesson !== 'object') return lesson;
           let changed = false;
           const patched = Object.assign({}, lesson);
@@ -3065,6 +3068,14 @@
 
         const saveRes = await getContentStore().saveLessonsSheets({ Lessons: nextLessons });
         state.lessonsData = { ...state.lessonsData, ...saveRes.sheets };
+        const savedStampMs = Date.parse(String(saveRes.updatedAt || ''));
+        if (Number.isFinite(savedStampMs) && savedStampMs > 0) {
+          state.lastAppliedDomainUpdatedMs = state.lastAppliedDomainUpdatedMs || {};
+          state.lastAppliedDomainUpdatedMs.lessons = Math.max(
+            Number(state.lastAppliedDomainUpdatedMs.lessons || 0),
+            savedStampMs
+          );
+        }
       }
 
       return { synced: syncedCount, total: uniqueIds.length, error: lastError };
@@ -10260,10 +10271,14 @@
           if (!item) return;
           const nextUrl = getMediaInputValue(inp);
           item.url = nextUrl;
+          const titleEl = pdfsBox.querySelector(`[data-lpdf-title="${idx}"]`);
+          const currentCustomTitle = titleEl ? String(titleEl.value || '').trim() : String(item.title || '').trim();
+          if (currentCustomTitle) {
+            item.title = currentCustomTitle;
+          }
           if (nextUrl) {
             item.filename = derivePdfFilenameAdmin(nextUrl, item.title, idx);
-            const titleEl = pdfsBox.querySelector(`[data-lpdf-title="${idx}"]`);
-            if (titleEl && !String(titleEl.value || '').trim()) {
+            if (titleEl && !currentCustomTitle) {
               const autoTitle = derivePdfTitleFromUrl(nextUrl, idx);
               titleEl.value = autoTitle;
               item.title = autoTitle;
@@ -10591,6 +10606,8 @@
                     (label || `Uploading (${Math.round(percent || 0)}%)…`);
                 }
               });
+              // Sync any custom display titles the admin edited while this PDF was uploading
+              syncPdfsFromDom();
               const cleanName = String(file.name || `lesson-pdf-${state.editingLessonPdfs.length + 1}.pdf`).trim();
               const cleanTitle =
                 cleanName.replace(/\.pdf$/i, '').replace(/[-_]+/g, ' ').trim().slice(0, 140) ||
@@ -10851,6 +10868,14 @@
           Writing: [...keptWriting, ...cleanWriting]
         });
         state.lessonsData = { ...state.lessonsData, ...res.sheets };
+        const savedLessonStampMs = Date.parse(String(res.updatedAt || nowIso || ''));
+        if (Number.isFinite(savedLessonStampMs) && savedLessonStampMs > 0) {
+          state.lastAppliedDomainUpdatedMs = state.lastAppliedDomainUpdatedMs || {};
+          state.lastAppliedDomainUpdatedMs.lessons = Math.max(
+            Number(state.lastAppliedDomainUpdatedMs.lessons || 0),
+            savedLessonStampMs
+          );
+        }
         if (window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
           window.LinguaAuth.syncValidLessonIds(state.lessonsData.Lessons || [], {
             allowEmpty: true,
@@ -16524,6 +16549,16 @@
     window.addEventListener('linguapath-content-change', (e) => {
       const detail = e && e.detail;
       if (!detail || !detail.sheets || !state.loadedOnce) return;
+      const domKey = String(detail.domain || '');
+      const incomingMs = Date.parse(String(detail.updatedAt || ''));
+      state.lastAppliedDomainUpdatedMs = state.lastAppliedDomainUpdatedMs || {};
+      const prevMs = Number(state.lastAppliedDomainUpdatedMs[domKey] || 0);
+      if (domKey && prevMs > 0 && Number.isFinite(incomingMs) && incomingMs > 0 && incomingMs < prevMs) {
+        return;
+      }
+      if (domKey && Number.isFinite(incomingMs) && incomingMs > prevMs) {
+        state.lastAppliedDomainUpdatedMs[domKey] = incomingMs;
+      }
       if (detail.domain === 'stories') {
         state.storiesData = {
           Lessons: Array.isArray(detail.sheets.Lessons) ? detail.sheets.Lessons : [],

@@ -2263,33 +2263,44 @@
       String(row.pdfUrl || row.pdf_url || row.PdfUrl || row.pdf || '').trim(),
       lid
     );
-    var hasMultiPdfsInput =
-      row.pdfsJson !== undefined ||
-      row.pdfs_json !== undefined ||
-      Array.isArray(row.pdfItems);
-    if (hasMultiPdfsInput) {
-      var rawPdfSource = Array.isArray(row.pdfItems)
+    var rawExplicitPdfSource =
+      Array.isArray(row.pdfItems) && row.pdfItems.length > 0
         ? row.pdfItems
-        : row.pdfsJson !== undefined
-        ? row.pdfsJson
-        : row.pdfs_json;
+        : String(row.pdfsJson || row.pdfs_json || '').trim();
+    var hasExplicitMultiPdfs = Array.isArray(rawExplicitPdfSource)
+      ? rawExplicitPdfSource.length > 0
+      : Boolean(rawExplicitPdfSource);
+    if (hasExplicitMultiPdfs) {
       var parsedPdfItems = parseLessonPdfItems(
-        rawPdfSource,
-        pdfVal,
+        rawExplicitPdfSource,
+        '',
         row.title || row.Title || ct || lid,
         lid
       );
-      out.pdfsJson = parsedPdfItems.length ? JSON.stringify(parsedPdfItems) : '';
-      pdfVal = parsedPdfItems.length > 0 ? parsedPdfItems[0].url : '';
-      out.pdfUrl = pdfVal;
-      out.pdf_url = pdfVal;
-    } else if (pdfVal || row.pdfUrl !== undefined || row.pdf_url !== undefined) {
-      out.pdfUrl = pdfVal;
-      out.pdf_url = pdfVal;
-      if (pdfVal) {
-        var fallbackPdfs = parseLessonPdfItems(null, pdfVal, row.title || row.Title || ct || lid, lid);
-        out.pdfsJson = fallbackPdfs.length ? JSON.stringify(fallbackPdfs) : '';
+      if (parsedPdfItems.length > 0) {
+        out.pdfsJson = JSON.stringify(parsedPdfItems);
+        pdfVal = parsedPdfItems[0].url;
+        out.pdfUrl = pdfVal;
+        out.pdf_url = pdfVal;
+      } else {
+        out.pdfsJson = '';
+        out.pdfUrl = pdfVal;
+        out.pdf_url = pdfVal;
       }
+    } else if (
+      row.pdfsJson !== undefined ||
+      row.pdfs_json !== undefined ||
+      Array.isArray(row.pdfItems) ||
+      pdfVal ||
+      row.pdfUrl !== undefined ||
+      row.pdf_url !== undefined
+    ) {
+      // Do NOT synthesize a fake 1-item pdfsJson from a legacy single pdfUrl:
+      // UI consumers use parseLessonPdfItems() for fallback display, while leaving
+      // pdfsJson empty lets reconciliation detect when a lagging Worker/D1 dropped pdfsJson.
+      out.pdfsJson = '';
+      out.pdfUrl = pdfVal;
+      out.pdf_url = pdfVal;
     }
     var qImgUrl = canonicalizeMediaPath(
       firstNonEmptyStr(row.imageUrl, row.image_url, row.ImageUrl, row['Image URL'], row.questionImage, row.question_image),
@@ -2489,8 +2500,9 @@
         );
       }
     }
+    bumpDomainWriteGen(domain, !opts.silent || Boolean(opts.pendingSync));
     if (!opts.silent) {
-      dispatchContentChange(domain, normalized);
+      dispatchContentChange(domain, normalized, payload.updatedAt);
     }
     return normalized;
   }
@@ -2570,12 +2582,24 @@
     return list;
   }
 
-  function dispatchContentChange(domain, sheets) {
+  function dispatchContentChange(domain, sheets, updatedAt) {
     try {
       if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        var effectiveUpdatedAt = String(updatedAt || '');
+        if (!effectiveUpdatedAt) {
+          var cachedEntry = readPublishedCache(domain);
+          if (cachedEntry && cachedEntry.updatedAt) {
+            effectiveUpdatedAt = String(cachedEntry.updatedAt);
+          }
+        }
         window.dispatchEvent(
           new CustomEvent('linguapath-content-change', {
-            detail: { domain: domain, sheets: sheets }
+            detail: {
+              domain: domain,
+              sheets: sheets,
+              updatedAt: effectiveUpdatedAt,
+              writeGen: domainWriteGen[domain] || 0
+            }
           })
         );
       }
@@ -2910,6 +2934,7 @@
       updatedAt: stamp,
       githubSynced: Boolean(githubSynced)
     });
+    bumpDomainWriteGen(domain, true);
   }
 
   function normalizeExerciseMatchKey(row, includeOrder) {
@@ -3009,10 +3034,13 @@
       }
     }
 
-    // Rescue Lessons multi-PDF fields (pdfsJson / pdfUrl) if a lagging Worker / D1 response drops them
+    // Rescue Lessons multi-PDF fields (pdfsJson / pdfUrl / custom titles) if a lagging Worker / D1 / GitHub
+    // response drops pdfsJson, strips custom display titles, or reverts to an older PDF file.
+    var rescuedLessonPdfCount = 0;
     var targetLessons = Array.isArray(nextSheets.Lessons) ? nextSheets.Lessons : null;
     var donorLessons = Array.isArray(donorSheets.Lessons) ? donorSheets.Lessons : null;
     if (targetLessons && donorLessons && targetLessons.length && donorLessons.length) {
+      var preferAuthoritative = Boolean(opts && opts.preferAuthoritativeDonorPdfs);
       var donorLessonById = {};
       for (var dli = 0; dli < donorLessons.length; dli++) {
         var dlRow = donorLessons[dli];
@@ -3020,38 +3048,101 @@
         var dlKey = String(dlRow.id || dlRow.lessonId || dlRow.lesson_id || '').trim().toLowerCase();
         if (dlKey && !donorLessonById[dlKey]) donorLessonById[dlKey] = dlRow;
       }
-      var countPdfEntries = function (rawJson) {
+      var parseExplicitPdfArr = function (rawJson) {
         var s = String(rawJson || '').trim();
-        if (!s) return 0;
+        if (!s) return [];
         try {
           var arr = JSON.parse(s);
-          return Array.isArray(arr) ? arr.filter(function (x) { return x && String(x.url || '').trim(); }).length : 0;
+          if (!Array.isArray(arr)) return [];
+          return arr
+            .filter(function (x) {
+              return x && typeof x === 'object' && String(x.url || x.pdfUrl || '').trim();
+            })
+            .map(function (x, idx) {
+              return {
+                order: Number(x.order) || idx + 1,
+                title: String(x.title || '').trim(),
+                url: String(x.url || x.pdfUrl || '').trim(),
+                filename: String(x.filename || '').trim()
+              };
+            });
         } catch (_) {
-          return 0;
+          return [];
         }
       };
-      var rescuedLessonPdfCount = 0;
+      var isAllowedHealedUrl = function (donorUrl, serverUrl) {
+        if (!donorUrl || !serverUrl) return false;
+        if (donorUrl === serverUrl) return true;
+        // Server legitimately healed a temporary /api/media/ or fb-pdf:// link into a permanent assets/documents/... path
+        if (/^(fb-pdf:\/\/|\/api\/media\/|https?:\/\/[^/]+\/api\/media\/|data:)/i.test(donorUrl)) {
+          return /^assets\//i.test(serverUrl) || /^https?:\/\//i.test(serverUrl);
+        }
+        return false;
+      };
       var nextLessons = targetLessons.map(function (lRow) {
         if (!lRow || typeof lRow !== 'object') return lRow;
         var lKey = String(lRow.id || lRow.lessonId || lRow.lesson_id || '').trim().toLowerCase();
         var donorL = lKey ? donorLessonById[lKey] : null;
         if (!donorL) return lRow;
+
         var curPdfsJson = String(lRow.pdfsJson || lRow.pdfs_json || '').trim();
         var donorPdfsJson = String(donorL.pdfsJson || donorL.pdfs_json || '').trim();
         var curPdfUrl = String(lRow.pdfUrl || lRow.pdf_url || '').trim();
         var donorPdfUrl = String(donorL.pdfUrl || donorL.pdf_url || '').trim();
-        var curCount = countPdfEntries(curPdfsJson);
-        var donorCount = countPdfEntries(donorPdfsJson);
-        var needJson = donorCount > 0 && curCount === 0;
-        var needUrl = !curPdfUrl && Boolean(donorPdfUrl);
-        if (!needJson && !needUrl) return lRow;
+        var curList = parseExplicitPdfArr(curPdfsJson);
+        var donorList = parseExplicitPdfArr(donorPdfsJson);
+
+        var shouldAdoptDonor = false;
+        if (preferAuthoritative) {
+          // Active Admin save: donorL is the authoritative payload just submitted by the Admin.
+          if (donorList.length !== curList.length) {
+            shouldAdoptDonor = true;
+          } else if (donorList.length > 0) {
+            for (var pi = 0; pi < donorList.length; pi++) {
+              if (
+                donorList[pi].title !== curList[pi].title ||
+                !isAllowedHealedUrl(donorList[pi].url, curList[pi].url)
+              ) {
+                shouldAdoptDonor = true;
+                break;
+              }
+            }
+          } else if (donorPdfUrl !== curPdfUrl && !isAllowedHealedUrl(donorPdfUrl, curPdfUrl)) {
+            shouldAdoptDonor = true;
+          }
+        } else {
+          // Reload / student backfill from Firebase Cloud:
+          // 1. Target (D1/GitHub) has NO explicit pdfsJson while Firebase Cloud HAS explicit pdfsJson
+          // 2. Or Firebase Cloud's lesson row has a strictly newer updatedAt timestamp with different PDFs
+          // 3. Or Firebase Cloud has strictly more PDFs while not older than target row
+          var targetRowMs = parseTimestampMs(lRow.updatedAt || lRow.updated_at);
+          var donorRowMs = parseTimestampMs(donorL.updatedAt || donorL.updated_at);
+          var donorRowStrictlyNewer = donorRowMs > 0 && (targetRowMs === 0 || donorRowMs > targetRowMs);
+          var donorDiffers =
+            donorPdfsJson !== curPdfsJson ||
+            (donorList.length > 0 && donorList[0].url !== curPdfUrl) ||
+            (!curPdfUrl && Boolean(donorPdfUrl));
+
+          if (donorList.length > 0 && curList.length === 0) {
+            shouldAdoptDonor = true;
+          } else if (donorRowStrictlyNewer && donorDiffers && (donorList.length > 0 || donorPdfUrl)) {
+            shouldAdoptDonor = true;
+          } else if (donorList.length > curList.length && (donorRowMs === 0 || targetRowMs === 0 || donorRowMs >= targetRowMs)) {
+            shouldAdoptDonor = true;
+          } else if (!curPdfUrl && Boolean(donorPdfUrl)) {
+            shouldAdoptDonor = true;
+          }
+        }
+
+        if (!shouldAdoptDonor) return lRow;
         rescuedLessonPdfCount += 1;
         var patchedLesson = Object.assign({}, lRow);
-        if (needJson) {
-          patchedLesson.pdfsJson = donorPdfsJson;
-        }
-        if (needUrl) {
-          patchedLesson.pdfUrl = donorPdfUrl;
+        var resolvedPdfUrl = donorList.length > 0 ? donorList[0].url : donorPdfUrl;
+        patchedLesson.pdfsJson = donorList.length > 0 ? JSON.stringify(donorList) : '';
+        patchedLesson.pdfUrl = resolvedPdfUrl;
+        patchedLesson.pdf_url = resolvedPdfUrl;
+        if (donorL.updatedAt && parseTimestampMs(donorL.updatedAt) > parseTimestampMs(lRow.updatedAt || lRow.updated_at)) {
+          patchedLesson.updatedAt = donorL.updatedAt;
         }
         return patchedLesson;
       });
@@ -3063,7 +3154,8 @@
 
     return {
       sheets: nextSheets,
-      rescuedCount: rescuedCount
+      rescuedCount: rescuedCount,
+      rescuedLessonPdfCount: rescuedLessonPdfCount
     };
   }
 
@@ -3093,6 +3185,9 @@
     }
     var requestStamp = String(opts.updatedAt || new Date().toISOString());
 
+    domainActiveSaves[domain] = (domainActiveSaves[domain] || 0) + 1;
+    bumpDomainWriteGen(domain, true);
+    try {
     // 1. PRIMARY LIVE WRITE: Write to Firebase Cloud FIRST (~300ms, works with or without VPN across all devices)
     var fbPrimaryOk = false;
     var fbPrimaryStamp = requestStamp;
@@ -3122,7 +3217,7 @@
           updatedAt: fbPrimaryStamp,
           githubSynced: false
         });
-        dispatchContentChange(domain, normalized);
+        dispatchContentChange(domain, normalized, fbPrimaryStamp);
       } else if (fbPrimary) {
         fbNeedsGoogleAuth = Boolean(fbPrimary.needsGoogleAuth);
         fbPrimaryError = String(fbPrimary.error || '');
@@ -3156,17 +3251,32 @@
         var data = parsedAdmin.data || {};
         if (res.ok && data && data.success) {
           var rawServerSheets = data.sheets ? normalizeSheetsForDomain(domain, data.sheets) : normalized;
-          var reconciledAdmin = reconcileExerciseMediaFields(rawServerSheets, normalized, { allowBonusBackfill: true });
+          var reconciledAdmin = reconcileExerciseMediaFields(rawServerSheets, normalized, {
+            allowBonusBackfill: true,
+            preferAuthoritativeDonorPdfs: true
+          });
           var serverSheets = reconciledAdmin.sheets;
           var ghOk = Boolean(data.githubSync && data.githubSync.ok);
           var stamp = String(data.updatedAt || fbPrimaryStamp || requestStamp);
+          var fbMirroredOk = fbPrimaryOk;
           if (reconciledAdmin.rescuedCount > 0) {
-            // Remote Worker dropped imageUrl (older deployment) -> bump Firebase timestamp ahead so Firebase preserves every picture
-            stamp = new Date(Math.max(Date.now(), parseTimestampMs(stamp) + 2000)).toISOString();
-          }
-          persistSyncedSnapshot(domain, serverSheets, stamp, ghOk, fbPrimaryOk);
-          dispatchContentChange(domain, serverSheets);
-          if ((!fbPrimaryOk || reconciledAdmin.rescuedCount > 0) && !opts.skipFirebaseMirror) {
+            if (reconciledAdmin.rescuedLessonPdfCount > 0) {
+              workerDroppedPdfsThisSession[domain] = true;
+            }
+            // Remote Worker dropped pdfsJson / imageUrl or reverted a PDF/title -> bump Firebase timestamp
+            // strictly +5s ahead of D1/GitHub and AWAIT the Firebase Cloud save so reloads & student views
+            // always receive the authoritative multi-PDF list and custom titles.
+            stamp = new Date(Math.max(Date.now() + 5000, parseTimestampMs(stamp) + 5000)).toISOString();
+            if (!opts.skipFirebaseMirror) {
+              var fbRescue = await mirrorWorkbookToFirebaseCloud(domain, serverSheets, stamp).catch(function () {
+                return { ok: false };
+              });
+              if (fbRescue && fbRescue.ok) {
+                fbMirroredOk = true;
+                stamp = String(fbRescue.updatedAt || stamp);
+              }
+            }
+          } else if (!fbPrimaryOk && !opts.skipFirebaseMirror) {
             void mirrorWorkbookToFirebaseCloud(domain, serverSheets, stamp)
               .then(function (fbMir) {
                 if (fbMir && fbMir.ok) {
@@ -3175,6 +3285,8 @@
               })
               .catch(function () {});
           }
+          persistSyncedSnapshot(domain, serverSheets, stamp, ghOk, fbMirroredOk);
+          dispatchContentChange(domain, serverSheets, stamp);
           if (domain === 'lessons' && data.lessonCatalog && global.LinguaAuth && typeof global.LinguaAuth.init === 'function') {
             try {
               if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
@@ -3189,7 +3301,7 @@
 
           return {
             syncedToServer: true,
-            firebaseSynced: fbPrimaryOk,
+            firebaseSynced: fbMirroredOk,
             sheets: serverSheets,
             updatedAt: stamp,
             counts: data.counts || {},
@@ -3197,7 +3309,8 @@
             excelSynced: Boolean(data.excelSynced),
             githubSync: data.githubSync || null,
             healedMediaCount: Number(data.healedMediaCount || 0),
-            unsyncedMedia: Array.isArray(data.unsyncedMedia) ? data.unsyncedMedia : []
+            unsyncedMedia: Array.isArray(data.unsyncedMedia) ? data.unsyncedMedia : [],
+            rescuedPdfCount: Number(reconciledAdmin.rescuedLessonPdfCount || 0)
           };
         }
         if (parsedAdmin.error) {
@@ -3231,16 +3344,29 @@
         var syncData = parsedSync.data || {};
         if (syncRes.ok && syncData && syncData.success) {
           var rawSyncSheets = syncData.sheets ? normalizeSheetsForDomain(domain, syncData.sheets) : normalized;
-          var reconciledSync = reconcileExerciseMediaFields(rawSyncSheets, normalized, { allowBonusBackfill: true });
+          var reconciledSync = reconcileExerciseMediaFields(rawSyncSheets, normalized, {
+            allowBonusBackfill: true,
+            preferAuthoritativeDonorPdfs: true
+          });
           var syncSheets = reconciledSync.sheets;
           var syncGhOk = Boolean(syncData.githubSync && syncData.githubSync.ok);
           var syncStamp = String(syncData.updatedAt || fbPrimaryStamp || requestStamp);
+          var syncFbMirroredOk = fbPrimaryOk;
           if (reconciledSync.rescuedCount > 0) {
-            syncStamp = new Date(Math.max(Date.now(), parseTimestampMs(syncStamp) + 2000)).toISOString();
-          }
-          persistSyncedSnapshot(domain, syncSheets, syncStamp, syncGhOk, fbPrimaryOk);
-          dispatchContentChange(domain, syncSheets);
-          if ((!fbPrimaryOk || reconciledSync.rescuedCount > 0) && !opts.skipFirebaseMirror) {
+            if (reconciledSync.rescuedLessonPdfCount > 0) {
+              workerDroppedPdfsThisSession[domain] = true;
+            }
+            syncStamp = new Date(Math.max(Date.now() + 5000, parseTimestampMs(syncStamp) + 5000)).toISOString();
+            if (!opts.skipFirebaseMirror) {
+              var fbSyncRescue = await mirrorWorkbookToFirebaseCloud(domain, syncSheets, syncStamp).catch(function () {
+                return { ok: false };
+              });
+              if (fbSyncRescue && fbSyncRescue.ok) {
+                syncFbMirroredOk = true;
+                syncStamp = String(fbSyncRescue.updatedAt || syncStamp);
+              }
+            }
+          } else if (!fbPrimaryOk && !opts.skipFirebaseMirror) {
             void mirrorWorkbookToFirebaseCloud(domain, syncSheets, syncStamp)
               .then(function (fbMir) {
                 if (fbMir && fbMir.ok) {
@@ -3249,6 +3375,8 @@
               })
               .catch(function () {});
           }
+          persistSyncedSnapshot(domain, syncSheets, syncStamp, syncGhOk, syncFbMirroredOk);
+          dispatchContentChange(domain, syncSheets, syncStamp);
           if (domain === 'lessons' && syncData.lessonCatalog) {
             try {
               if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
@@ -3262,7 +3390,7 @@
           }
           return {
             syncedToServer: true,
-            firebaseSynced: fbPrimaryOk,
+            firebaseSynced: syncFbMirroredOk,
             sheets: syncSheets,
             updatedAt: syncStamp,
             counts: syncData.counts || {},
@@ -3270,7 +3398,8 @@
             excelSynced: Boolean(syncData.excelSynced),
             githubSync: syncData.githubSync || null,
             healedMediaCount: Number(syncData.healedMediaCount || 0),
-            unsyncedMedia: Array.isArray(syncData.unsyncedMedia) ? syncData.unsyncedMedia : []
+            unsyncedMedia: Array.isArray(syncData.unsyncedMedia) ? syncData.unsyncedMedia : [],
+            rescuedPdfCount: Number(reconciledSync.rescuedLessonPdfCount || 0)
           };
         }
         if (parsedSync.error) {
@@ -3330,6 +3459,9 @@
           ? 'Could not sync with Cloudflare Worker or Firebase Cloud.'
           : 'Sign in as Admin to sync live edits to database & Excel.')
     };
+    } finally {
+      domainActiveSaves[domain] = Math.max(0, (domainActiveSaves[domain] || 1) - 1);
+    }
   }
 
   var PUB_CACHE_KEYS = {
@@ -3341,6 +3473,35 @@
   var inFlightStaticLoads = {};
   var inFlightBgRefresh = {};
   var lastBgRefreshAt = {};
+  var domainWriteGen = {};
+  var domainActiveSaves = {};
+  var domainLastLocalSaveMs = {};
+  var workerDroppedPdfsThisSession = {};
+  var lastForwardSyncAt = {};
+
+  function bumpDomainWriteGen(domain, markLocalSave) {
+    domainWriteGen[domain] = (domainWriteGen[domain] || 0) + 1;
+    if (markLocalSave) {
+      domainLastLocalSaveMs[domain] = Date.now();
+    }
+    return domainWriteGen[domain];
+  }
+
+  function triggerAdminForwardSyncToD1IfNeeded(domain, sheets) {
+    if (!sheets || !hasBackend()) return;
+    if (workerDroppedPdfsThisSession[domain]) return;
+    if (domainActiveSaves[domain] > 0) return;
+    var now = Date.now();
+    if (lastForwardSyncAt[domain] && now - lastForwardSyncAt[domain] < 60000) return;
+    lastForwardSyncAt[domain] = now;
+    void (async function () {
+      try {
+        var token = await getAuthBearerToken();
+        if (!token) return;
+        await autoSyncToServerIfPossible(domain, sheets, false);
+      } catch (_) {}
+    })();
+  }
 
   function computeSheetsFingerprint(sheets) {
     try {
@@ -3609,6 +3770,32 @@
     return null;
   }
 
+  function inspectExplicitLessonPdfs(sheetsObj) {
+    var result = { explicitLessonCount: 0, totalPdfCount: 0, maxLessonUpdatedMs: 0 };
+    if (!sheetsObj || !Array.isArray(sheetsObj.Lessons)) return result;
+    for (var i = 0; i < sheetsObj.Lessons.length; i++) {
+      var l = sheetsObj.Lessons[i];
+      if (!l || typeof l !== 'object') continue;
+      var rowMs = parseTimestampMs(l.updatedAt || l.updated_at);
+      if (rowMs > result.maxLessonUpdatedMs) result.maxLessonUpdatedMs = rowMs;
+      var raw = String(l.pdfsJson || l.pdfs_json || '').trim();
+      if (!raw) continue;
+      try {
+        var arr = JSON.parse(raw);
+        if (Array.isArray(arr)) {
+          var valid = arr.filter(function (x) {
+            return x && typeof x === 'object' && String(x.url || x.pdfUrl || '').trim();
+          });
+          if (valid.length > 0) {
+            result.explicitLessonCount += 1;
+            result.totalPdfCount += valid.length;
+          }
+        }
+      } catch (_) {}
+    }
+    return result;
+  }
+
   function pickNewestCandidate(domain, staticCand, d1Cand, fbCand) {
     var SYNC_TOLERANCE_MS = 2000;
     var staticMs = staticCand ? parseTimestampMs(staticCand.updatedAt) : 0;
@@ -3618,13 +3805,39 @@
     var staticUpdatedAt = staticCand ? String(staticCand.updatedAt || '') : '';
     var d1UpdatedAt = d1Cand ? String(d1Cand.updatedAt || '') : '';
 
-    // 0. If Firebase Cloud Relay is strictly newer than BOTH Cloudflare D1 and GitHub Excel/JSON (by >2s),
-    // Firebase Cloud Relay wins across ALL browsers and devices (e.g., non-VPN admin edits waiting for GitHub mirror).
+    // 0. Firebase Cloud Primary Priority:
+    // - Wins outright when strictly newer than BOTH Cloudflare D1 and GitHub Excel/JSON (by >2s), OR
+    // - For lessons: wins outright when Firebase Cloud has explicit multi-PDF data (pdfsJson) that is
+    //   completely missing from D1/GitHub (e.g., D1 dropped pdfsJson) or has strictly newer per-lesson edits.
     if (fbCand && fbCand.sheets && fbMs > 0) {
       var newestOtherMs = Math.max(staticMs, d1Ms);
-      if (newestOtherMs === 0 || fbMs > newestOtherMs + SYNC_TOLERANCE_MS) {
+      var fbAheadByTime = newestOtherMs === 0 || fbMs > newestOtherMs + SYNC_TOLERANCE_MS;
+      var fbAheadByLessonPdfs = false;
+      if (!fbAheadByTime && domain === 'lessons') {
+        var fbPdfMeta = inspectExplicitLessonPdfs(fbCand.sheets);
+        var d1PdfMeta = d1Cand && d1Cand.sheets ? inspectExplicitLessonPdfs(d1Cand.sheets) : null;
+        var staticPdfMeta = staticCand && staticCand.sheets ? inspectExplicitLessonPdfs(staticCand.sheets) : null;
+        var otherExplicitLessons = Math.max(
+          d1PdfMeta ? d1PdfMeta.explicitLessonCount : 0,
+          staticPdfMeta ? staticPdfMeta.explicitLessonCount : 0
+        );
+        var otherMaxRowMs = Math.max(
+          d1PdfMeta ? d1PdfMeta.maxLessonUpdatedMs : 0,
+          staticPdfMeta ? staticPdfMeta.maxLessonUpdatedMs : 0
+        );
+        if (fbPdfMeta.explicitLessonCount > 0 && otherExplicitLessons === 0) {
+          fbAheadByLessonPdfs = true;
+        } else if (fbPdfMeta.maxLessonUpdatedMs > 0 && fbPdfMeta.maxLessonUpdatedMs > otherMaxRowMs + SYNC_TOLERANCE_MS) {
+          fbAheadByLessonPdfs = true;
+        }
+      }
+      if (fbAheadByTime || fbAheadByLessonPdfs) {
+        var effectiveFbStamp =
+          fbAheadByLessonPdfs && newestOtherMs >= fbMs
+            ? new Date(newestOtherMs + 1000).toISOString()
+            : fbUpdatedAt;
         setDataSourceStatus(domain, 'firebase-cloud-ahead', 'firebase-cloud', {
-          updatedAt: fbUpdatedAt,
+          updatedAt: effectiveFbStamp,
           excelUpdatedAt: staticUpdatedAt,
           d1UpdatedAt: d1UpdatedAt,
           firebaseUpdatedAt: fbUpdatedAt,
@@ -3635,18 +3848,22 @@
           sheets: fbCand.sheets,
           source: 'firebase-cloud',
           database: 'firebase-cloud',
-          updatedAt: fbUpdatedAt,
+          updatedAt: effectiveFbStamp,
           excelUpdatedAt: staticUpdatedAt,
           d1UpdatedAt: d1UpdatedAt,
           firebaseUpdatedAt: fbUpdatedAt,
-          githubSynced: false
+          githubSynced: false,
+          needsD1ForwardSync: Boolean(d1Cand || staticCand)
         };
       }
     }
 
     var withFirebaseMediaBackfill = function (sheetsObj) {
       if (!fbCand || !fbCand.sheets || !sheetsObj) return sheetsObj;
-      return reconcileExerciseMediaFields(sheetsObj, fbCand.sheets, { allowBonusBackfill: false }).sheets;
+      return reconcileExerciseMediaFields(sheetsObj, fbCand.sheets, {
+        allowBonusBackfill: false,
+        preferAuthoritativeDonorPdfs: false
+      }).sheets;
     };
 
     if (staticCand && d1Cand) {
@@ -3822,6 +4039,8 @@
         domain,
         function (payload) {
           if (!payload || !payload.sheets) return;
+          // Ignore snapshot echoes while an Admin save is actively in flight
+          if (domainActiveSaves[domain] > 0) return;
           var normalized = normalizeSheetsForDomain(domain, payload.sheets);
           if (domain === 'lessons' && isCorruptedSeedFallbackLessonsSheets(normalized)) {
             corruptedRemoteLessonsDetected = true;
@@ -3830,10 +4049,10 @@
           var incomingStamp = String(payload.updatedAt || '');
           var incomingMs = parseTimestampMs(incomingStamp);
 
-          // Protect strictly newer unsynced local Admin edits from being overwritten
+          // Protect strictly newer local Admin drafts from being overwritten by delayed echoes
           var currentDraft = readDraft(domain);
           var draftMs = currentDraft ? parseTimestampMs(currentDraft.updatedAt) : 0;
-          if (currentDraft && currentDraft.pendingSync && !currentDraft.firebaseSynced && draftMs > incomingMs) {
+          if (currentDraft && draftMs > incomingMs && (currentDraft.pendingSync || Date.now() - (domainLastLocalSaveMs[domain] || 0) < 30000)) {
             return;
           }
 
@@ -3842,6 +4061,16 @@
           var curFp = computeSheetsFingerprint(currentPub && currentPub.sheets);
           var nextFp = computeSheetsFingerprint(normalized);
           if (curMs > 0 && incomingMs > 0 && incomingMs < curMs) {
+            return;
+          }
+          // Ignore equal-timestamp echoes right after a local save if they differ (e.g. pre-rescue echo)
+          if (
+            curMs > 0 &&
+            incomingMs > 0 &&
+            incomingMs === curMs &&
+            nextFp !== curFp &&
+            Date.now() - (domainLastLocalSaveMs[domain] || 0) < 15000
+          ) {
             return;
           }
 
@@ -3858,7 +4087,7 @@
           });
 
           if ((incomingMs > curMs) || (nextFp && nextFp !== curFp)) {
-            dispatchContentChange(domain, normalized);
+            dispatchContentChange(domain, normalized, incomingStamp);
           }
         }
       );
@@ -3869,6 +4098,7 @@
     window.addEventListener('linguapath-firebase-ready', function () {
       Object.keys(loadedDomains).forEach(function (d) {
         ensureFirebaseLiveSubscription(d);
+        if (domainActiveSaves[d] > 0) return;
         var cur = readPublishedCache(d);
         void refreshDomainInBackground(d, cur, { force: true, alsoCheckStatic: false, compareGitHubRaw: false });
       });
@@ -3880,6 +4110,9 @@
   // and emits linguapath-content-change ONLY when strictly newer/changed data arrives.
   function refreshDomainInBackground(domain, displayedEntry, options) {
     ensureFirebaseLiveSubscription(domain);
+    if (domainActiveSaves[domain] > 0) {
+      return Promise.resolve(null);
+    }
     var force = Boolean(options && options.force);
     var alsoCheckStatic = options && options.alsoCheckStatic !== undefined ? Boolean(options.alsoCheckStatic) : true;
     var compareGitHubRaw =
@@ -3891,6 +4124,7 @@
     }
     lastBgRefreshAt[domain] = now;
 
+    var startGen = domainWriteGen[domain] || 0;
     var curMs = parseTimestampMs(displayedEntry && displayedEntry.updatedAt);
     var curFp = computeSheetsFingerprint(displayedEntry && displayedEntry.sheets);
 
@@ -3911,14 +4145,31 @@
         var d1Promise = fetchCloudflareD1Candidate(domain, 4500).catch(function () { return null; });
         var fbPromise = fetchFirebaseCloudCandidate(domain, { force: force }).catch(function () { return null; });
         var settled = await Promise.all([staticPromise, d1Promise, fbPromise]);
+
+        // ABORT if an Admin save started or completed while this background refresh was in flight!
+        if ((domainWriteGen[domain] || 0) !== startGen || domainActiveSaves[domain] > 0) {
+          return null;
+        }
+
         var winner = pickNewestCandidate(domain, settled[0], settled[1], settled[2]);
         if (!winner || !winner.sheets) return null;
 
-        // STRICT DRAFT PROTECTION: Never silently discard or overwrite an unsynced local Admin draft
+        // Re-check live published cache & local draft timestamps RIGHT BEFORE writing to prevent any stale revert
+        var livePub = readPublishedCache(domain);
+        var livePubMs = parseTimestampMs(livePub && livePub.updatedAt);
+        var effectiveCurMs = Math.max(curMs, livePubMs);
+        var effectiveCurFp = (livePub && livePub.sheets) ? computeSheetsFingerprint(livePub.sheets) : curFp;
+
         var currentDraft = readDraft(domain);
         var winnerMs = parseTimestampMs(winner.updatedAt);
         var draftMs = currentDraft ? parseTimestampMs(currentDraft.updatedAt) : 0;
         if (currentDraft && currentDraft.pendingSync && !currentDraft.firebaseSynced) {
+          return null;
+        }
+        if (effectiveCurMs > 0 && winnerMs > 0 && winnerMs < effectiveCurMs) {
+          return null;
+        }
+        if (currentDraft && draftMs > winnerMs && draftMs > 0) {
           return null;
         }
         if (currentDraft && !currentDraft.pendingSync && winnerMs >= draftMs) {
@@ -3928,6 +4179,10 @@
         }
 
         writePublishedCache(domain, winner);
+
+        if (winner.needsD1ForwardSync) {
+          triggerAdminForwardSyncToD1IfNeeded(domain, winner.sheets);
+        }
 
         if (
           domain === 'lessons' &&
@@ -3942,10 +4197,10 @@
         }
 
         var nextFp = computeSheetsFingerprint(winner.sheets);
-        var isStrictlyNewer = winnerMs > 0 && winnerMs > curMs;
-        var changedWithoutTimestamp = (!curMs && nextFp && nextFp !== curFp);
-        if (isStrictlyNewer || changedWithoutTimestamp || (winnerMs >= curMs && nextFp && nextFp !== curFp)) {
-          dispatchContentChange(domain, winner.sheets);
+        var isStrictlyNewer = winnerMs > 0 && winnerMs > effectiveCurMs;
+        var changedWithoutTimestamp = (!effectiveCurMs && nextFp && nextFp !== effectiveCurFp);
+        if (isStrictlyNewer || changedWithoutTimestamp || (winnerMs >= effectiveCurMs && nextFp && nextFp !== effectiveCurFp)) {
+          dispatchContentChange(domain, winner.sheets, winner.updatedAt);
         }
         return winner;
       } catch (_) {
@@ -3977,6 +4232,9 @@
       var winnerForce = pickNewestCandidate(domain, settledForce[0], settledForce[1], settledForce[2]);
       if (winnerForce) {
         writePublishedCache(domain, winnerForce);
+        if (winnerForce.needsD1ForwardSync) {
+          triggerAdminForwardSyncToD1IfNeeded(domain, winnerForce.sheets);
+        }
         if (
           domain === 'lessons' &&
           corruptedRemoteLessonsDetected &&
@@ -4019,6 +4277,9 @@
         var fastWinner = pickNewestCandidate(domain, firstPair[0], null, firstPair[1]);
         if (fastWinner && fastWinner.sheets) {
           writePublishedCache(domain, fastWinner);
+          if (fastWinner.needsD1ForwardSync) {
+            triggerAdminForwardSyncToD1IfNeeded(domain, fastWinner.sheets);
+          }
           void refreshDomainInBackground(domain, fastWinner, { alsoCheckStatic: true, compareGitHubRaw: true });
           return fastWinner;
         }
@@ -4030,6 +4291,9 @@
         var remoteWinner = pickNewestCandidate(domain, null, remotePair[0], remotePair[1]);
         if (remoteWinner) {
           writePublishedCache(domain, remoteWinner);
+          if (remoteWinner.needsD1ForwardSync) {
+            triggerAdminForwardSyncToD1IfNeeded(domain, remoteWinner.sheets);
+          }
           return remoteWinner;
         }
         setDataSourceStatus(domain, 'empty', 'json-mirror', {
@@ -4135,44 +4399,51 @@
   }
 
   async function saveDomainSheets(domain, partialSheets) {
-    var current = await loadWorkbook(domain, { preferDraft: true });
-    var merged = normalizeSheetsForDomain(domain, current.sheets);
-    Object.keys(partialSheets || {}).forEach(function (sheetName) {
-      if (Object.prototype.hasOwnProperty.call(merged, sheetName)) {
-        merged[sheetName] = cloneArray(partialSheets[sheetName]);
+    domainActiveSaves[domain] = (domainActiveSaves[domain] || 0) + 1;
+    bumpDomainWriteGen(domain, true);
+    try {
+      var current = await loadWorkbook(domain, { preferDraft: true });
+      var merged = normalizeSheetsForDomain(domain, current.sheets);
+      Object.keys(partialSheets || {}).forEach(function (sheetName) {
+        if (Object.prototype.hasOwnProperty.call(merged, sheetName)) {
+          merged[sheetName] = cloneArray(partialSheets[sheetName]);
+        }
+      });
+      var savedAt = new Date().toISOString();
+      var saved = writeDraft(domain, merged, { pendingSync: true, syncedToServer: false, githubSynced: false, firebaseSynced: false, updatedAt: savedAt });
+      var syncRes = await syncDomainToServer(domain, saved, { updatedAt: savedAt });
+      if (syncRes.syncedToServer) {
+        return {
+          success: true,
+          sheets: syncRes.sheets || saved,
+          updatedAt: syncRes.updatedAt || savedAt,
+          hasDraft: false,
+          syncedToServer: true,
+          firebaseSynced: Boolean(syncRes.firebaseSynced),
+          counts: syncRes.counts || {},
+          lessonCatalog: syncRes.lessonCatalog || null,
+          excelSynced: Boolean(syncRes.excelSynced),
+          githubSync: syncRes.githubSync || null,
+          healedMediaCount: Number(syncRes.healedMediaCount || 0),
+          unsyncedMedia: Array.isArray(syncRes.unsyncedMedia) ? syncRes.unsyncedMedia : [],
+          rescuedPdfCount: Number(syncRes.rescuedPdfCount || 0)
+        };
       }
-    });
-    var savedAt = new Date().toISOString();
-    var saved = writeDraft(domain, merged, { pendingSync: true, syncedToServer: false, githubSynced: false, firebaseSynced: false, updatedAt: savedAt });
-    var syncRes = await syncDomainToServer(domain, saved, { updatedAt: savedAt });
-    if (syncRes.syncedToServer) {
       return {
         success: true,
         sheets: syncRes.sheets || saved,
         updatedAt: syncRes.updatedAt || savedAt,
-        hasDraft: false,
-        syncedToServer: true,
+        hasDraft: true,
+        syncedToServer: false,
         firebaseSynced: Boolean(syncRes.firebaseSynced),
-        counts: syncRes.counts || {},
-        lessonCatalog: syncRes.lessonCatalog || null,
-        excelSynced: Boolean(syncRes.excelSynced),
-        githubSync: syncRes.githubSync || null,
-        healedMediaCount: Number(syncRes.healedMediaCount || 0),
-        unsyncedMedia: Array.isArray(syncRes.unsyncedMedia) ? syncRes.unsyncedMedia : []
+        needsGoogleAuth: Boolean(syncRes.needsGoogleAuth),
+        syncReason: syncRes.syncReason || 'local-only',
+        syncError: syncRes.error || '',
+        workerError: syncRes.workerError || ''
       };
+    } finally {
+      domainActiveSaves[domain] = Math.max(0, (domainActiveSaves[domain] || 1) - 1);
     }
-    return {
-      success: true,
-      sheets: syncRes.sheets || saved,
-      updatedAt: syncRes.updatedAt || savedAt,
-      hasDraft: true,
-      syncedToServer: false,
-      firebaseSynced: Boolean(syncRes.firebaseSynced),
-      needsGoogleAuth: Boolean(syncRes.needsGoogleAuth),
-      syncReason: syncRes.syncReason || 'local-only',
-      syncError: syncRes.error || '',
-      workerError: syncRes.workerError || ''
-    };
   }
 
   async function importExercisesLocal(params) {

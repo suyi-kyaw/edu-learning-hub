@@ -18,6 +18,7 @@
   let allVocabulary = [];
   let allPronunciation = [];
   let allBonus = [];
+  let lastAppliedLessonsUpdatedMs = 0;
 
   let activeCourseName = 'HSK 2'; // 'HSK 2' or custom courses added in Admin
   let activeLesson = null;
@@ -816,6 +817,10 @@
           allBonus = Array.isArray(storeRes.sheets.Bonus) ? storeRes.sheets.Bonus : [];
           loaded = true;
           loadedFromStoreOrRepo = true;
+          const loadedStampMs = Date.parse(String(storeRes.updatedAt || ''));
+          if (Number.isFinite(loadedStampMs) && loadedStampMs > lastAppliedLessonsUpdatedMs) {
+            lastAppliedLessonsUpdatedMs = loadedStampMs;
+          }
           if (storeRes.source !== 'local-draft') {
             try {
               localStorage.removeItem('linguapath_custom_lessons');
@@ -8863,6 +8868,13 @@
 
       window.addEventListener('linguapath-content-change', (e) => {
         if (e?.detail?.domain === 'lessons' && e?.detail?.sheets) {
+          const incomingMs = Date.parse(String(e.detail.updatedAt || ''));
+          if (lastAppliedLessonsUpdatedMs > 0 && Number.isFinite(incomingMs) && incomingMs > 0 && incomingMs < lastAppliedLessonsUpdatedMs) {
+            return;
+          }
+          if (Number.isFinite(incomingMs) && incomingMs > lastAppliedLessonsUpdatedMs) {
+            lastAppliedLessonsUpdatedMs = incomingMs;
+          }
           if (Array.isArray(e.detail.sheets.Lessons)) allLessons = e.detail.sheets.Lessons.map(normalizeLessonRow);
           if (Array.isArray(e.detail.sheets.Writing)) allWriting = e.detail.sheets.Writing.map(normalizeWritingRow);
           if (Array.isArray(e.detail.sheets.Vocabulary)) allVocabulary = e.detail.sheets.Vocabulary.map(normalizeVocabularyRow);
