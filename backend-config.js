@@ -1844,7 +1844,7 @@
       Lessons: [
         'id', 'course', 'category', 'categoryKey', 'categoryNum', 'title',
         'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
-        'videoUrl', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'accessType', 'price', 'practicePrice'
+        'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'accessType', 'price', 'practicePrice'
       ],
       Vocabulary: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio'],
       Writing: [
@@ -2014,9 +2014,82 @@
     return s !== 'false' && s !== '0' && s !== 'no' && s !== 'off' && s !== 'hidden' && s !== 'inactive';
   }
 
+  function parseLessonVideoItems(rawSource, fallbackVideoUrl, fallbackTitle, lessonId) {
+    var lid = String(lessonId || '').trim();
+    var rawList = null;
+    if (Array.isArray(rawSource)) {
+      rawList = rawSource;
+    } else if (rawSource && typeof rawSource === 'object') {
+      if (Array.isArray(rawSource.videoItems)) rawList = rawSource.videoItems;
+      else if (rawSource.videosJson || rawSource.videos_json) {
+        try {
+          var parsedObj = JSON.parse(String(rawSource.videosJson || rawSource.videos_json || ''));
+          if (Array.isArray(parsedObj)) rawList = parsedObj;
+        } catch (_) {}
+      }
+      if (!fallbackVideoUrl) {
+        fallbackVideoUrl = rawSource.videoUrl || rawSource.video_url || rawSource.video || '';
+      }
+      if (!fallbackTitle) {
+        fallbackTitle = rawSource.title || rawSource.Title || rawSource.chineseTitle || lid;
+      }
+      if (!lid) {
+        lid = String(rawSource.id || rawSource.lessonId || rawSource.lesson_id || '').trim();
+      }
+    } else if (typeof rawSource === 'string' && rawSource.trim()) {
+      try {
+        var parsedStr = JSON.parse(rawSource.trim());
+        if (Array.isArray(parsedStr)) rawList = parsedStr;
+      } catch (_) {}
+    }
+
+    var cleanItems = [];
+    if (Array.isArray(rawList)) {
+      for (var vi = 0; vi < rawList.length && cleanItems.length < 5; vi++) {
+        var item = rawList[vi];
+        if (!item || typeof item !== 'object') continue;
+        var rawItemUrl = String(item.url || item.videoUrl || item.video_url || item.video || '').trim();
+        if (!rawItemUrl) continue;
+        var itemUrl = canonicalizeMediaPath(rawItemUrl, lid);
+        var ordRaw = Number(item.order || item.sequence || item.seq);
+        var ord = Number.isFinite(ordRaw) && ordRaw >= 1 ? Math.min(5, Math.round(ordRaw)) : vi + 1;
+        var itemTitle = String(item.title || item.Title || item.label || '').trim().slice(0, 120);
+        if (!itemTitle) {
+          itemTitle = vi === 0 && fallbackTitle ? String(fallbackTitle).trim().slice(0, 120) : 'Part ' + (cleanItems.length + 1);
+        }
+        cleanItems.push({
+          order: ord,
+          title: itemTitle,
+          url: itemUrl,
+          _idx: vi
+        });
+      }
+    }
+
+    if (cleanItems.length > 0) {
+      cleanItems.sort(function (a, b) {
+        if (a.order !== b.order) return a.order - b.order;
+        return a._idx - b._idx;
+      });
+      return cleanItems.slice(0, 5).map(function (it, idx) {
+        return {
+          order: idx + 1,
+          title: it.title,
+          url: it.url
+        };
+      });
+    }
+
+    var singleUrl = canonicalizeMediaPath(String(fallbackVideoUrl || '').trim(), lid);
+    if (!singleUrl) return [];
+    var singleTitle = String(fallbackTitle || '').trim().slice(0, 120) || 'Lesson Video';
+    return [{ order: 1, title: singleTitle, url: singleUrl }];
+  }
+
   function normalizeRecordRow(row) {
     if (!row || typeof row !== 'object') return row;
     var out = Object.assign({}, row);
+    delete out.videoItems;
     var lid = String(row.lessonId || row.lesson_id || row.LessonId || row['Lesson ID'] || row.id || '').trim();
     if (lid) {
       out.lessonId = lid;
@@ -2031,7 +2104,32 @@
       String(row.videoUrl || row.video_url || row.VideoUrl || row.video || row.Video || row.video_path || row.videoPath || row.VideoPath || '').trim(),
       lid
     );
-    if (vUrl) {
+    var hasMultiVideosInput =
+      row.videosJson !== undefined ||
+      row.videos_json !== undefined ||
+      Array.isArray(row.videoItems);
+    if (hasMultiVideosInput) {
+      var rawMultiSource = Array.isArray(row.videoItems)
+        ? row.videoItems
+        : row.videosJson !== undefined
+        ? row.videosJson
+        : row.videos_json;
+      var parsedItems = parseLessonVideoItems(
+        rawMultiSource,
+        vUrl,
+        row.title || row.Title || ct || lid,
+        lid
+      );
+      out.videosJson = parsedItems.length ? JSON.stringify(parsedItems) : '';
+      if (parsedItems.length > 0) {
+        vUrl = parsedItems[0].url;
+      } else {
+        vUrl = '';
+      }
+      out.videoUrl = vUrl;
+      out.video_url = vUrl;
+      if (out.video !== undefined || row.video !== undefined) out.video = vUrl;
+    } else if (vUrl) {
       out.videoUrl = vUrl;
       out.video_url = vUrl;
       if (out.video || row.video !== undefined) out.video = vUrl;
@@ -5246,6 +5344,7 @@
     global.LinguaBackend.closeVideoFullscreen = closeVideoFullscreen;
     global.LinguaBackend.toggleVideoFullscreen = toggleVideoFullscreen;
     global.LinguaBackend.optimizeMp4ForFastStart = optimizeMp4ForFastStart;
+    global.LinguaBackend.parseLessonVideoItems = parseLessonVideoItems;
   }
   global.cloneArray = cloneArray;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS lessons (
   level TEXT,
   description TEXT,
   videoUrl TEXT,
+  videosJson TEXT,
   posterUrl TEXT,
   fullAudio TEXT,
   keywords TEXT,

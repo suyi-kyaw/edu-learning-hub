@@ -226,6 +226,45 @@ async function allStrict<T>(db: D1Database, sql: string, ...params: unknown[]): 
   }, 3);
 }
 
+function normalizeLessonVideosJson(rawSource: unknown, fallbackVideoUrl: string, fallbackTitle: string, lessonId: string): { videosJson: string; firstVideoUrl: string } {
+  let rawList: any[] | null = null;
+  if (Array.isArray(rawSource)) {
+    rawList = rawSource;
+  } else if (typeof rawSource === 'string' && rawSource.trim()) {
+    try {
+      const parsed = JSON.parse(rawSource.trim());
+      if (Array.isArray(parsed)) rawList = parsed;
+    } catch (_) {}
+  }
+  const clean: Array<{ order: number; title: string; url: string; _idx: number }> = [];
+  if (Array.isArray(rawList)) {
+    for (let i = 0; i < rawList.length && clean.length < 5; i++) {
+      const it = rawList[i];
+      if (!it || typeof it !== 'object') continue;
+      const rawUrl = String(it.url || it.videoUrl || it.video_url || it.video || '').trim();
+      if (!rawUrl) continue;
+      const url = canonicalizeD1MediaPath(rawUrl, lessonId);
+      const ordRaw = Number(it.order || it.sequence || it.seq);
+      const order = Number.isFinite(ordRaw) && ordRaw >= 1 ? Math.min(5, Math.round(ordRaw)) : i + 1;
+      const title = String(it.title || it.Title || it.label || '').trim().slice(0, 120) || (i === 0 && fallbackTitle ? fallbackTitle.slice(0, 120) : `Part ${clean.length + 1}`);
+      clean.push({ order, title, url, _idx: i });
+    }
+  }
+  if (!clean.length) {
+    return { videosJson: '', firstVideoUrl: fallbackVideoUrl };
+  }
+  clean.sort((a, b) => (a.order !== b.order ? a.order - b.order : a._idx - b._idx));
+  const out = clean.slice(0, 5).map((it, idx) => ({
+    order: idx + 1,
+    title: it.title,
+    url: it.url
+  }));
+  return {
+    videosJson: JSON.stringify(out),
+    firstVideoUrl: out[0]?.url || fallbackVideoUrl
+  };
+}
+
 function normalizeLessonRow(l: any) {
   if (!l || typeof l !== 'object') return l;
   const id = String(l.id || l.lessonId || l.lesson_id || '').trim();
@@ -236,7 +275,13 @@ function normalizeLessonRow(l: any) {
   const course = String(l.course || l.category || 'HSK 2').trim();
   const level = String(l.level || l.Level || course).trim();
   const description = String(l.description || l.Description || '').trim();
-  const videoUrl = String(l.videoUrl || l.video_url || l.video || '').trim();
+  const rawVideoUrl = String(l.videoUrl || l.video_url || l.video || '').trim();
+  const hasMultiVideos = l.videosJson !== undefined || l.videos_json !== undefined || Array.isArray(l.videoItems);
+  const multi = hasMultiVideos
+    ? normalizeLessonVideosJson(l.videoItems || l.videosJson || l.videos_json, rawVideoUrl, title || chineseTitle || id, id)
+    : { videosJson: '', firstVideoUrl: rawVideoUrl };
+  const videoUrl = hasMultiVideos ? multi.firstVideoUrl : rawVideoUrl;
+  const videosJson = multi.videosJson;
   const posterUrl = String(l.posterUrl || l.poster_url || l.poster || '').trim();
   const fullAudio = String(l.fullAudio || l.full_audio || l.audio || '').trim();
   const keywords = String(l.keywords || l.Keywords || '').trim();
@@ -263,6 +308,7 @@ function normalizeLessonRow(l: any) {
     description,
     videoUrl,
     video_url: videoUrl,
+    videosJson,
     posterUrl,
     poster_url: posterUrl,
     fullAudio,
@@ -580,7 +626,7 @@ function normalizeStorySceneRow(s: any, idx = 0) {
 }
 
 const D1_TABLE_STATEMENTS: readonly string[] = [
-  `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, course TEXT, category TEXT, categoryKey TEXT, categoryNum TEXT, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, videoUrl TEXT, posterUrl TEXT, fullAudio TEXT, keywords TEXT, pdfUrl TEXT, accessType TEXT, price REAL, practicePrice REAL, updated_at TEXT)`,
+  `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, course TEXT, category TEXT, categoryKey TEXT, categoryNum TEXT, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, videoUrl TEXT, videosJson TEXT, posterUrl TEXT, fullAudio TEXT, keywords TEXT, pdfUrl TEXT, accessType TEXT, price REAL, practicePrice REAL, updated_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, imageUrl TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
   `CREATE TABLE IF NOT EXISTS writing_characters (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, strokeCount INTEGER, radical TEXT, strokeAnimationUrl TEXT, svgPath TEXT, strokeOrderSteps TEXT)`,
   `CREATE TABLE IF NOT EXISTS vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT)`,
@@ -617,6 +663,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     level: "TEXT DEFAULT 'HSK 2'",
     description: "TEXT DEFAULT ''",
     videoUrl: "TEXT DEFAULT ''",
+    videosJson: "TEXT DEFAULT ''",
     posterUrl: "TEXT DEFAULT ''",
     fullAudio: "TEXT DEFAULT ''",
     keywords: "TEXT DEFAULT ''",
@@ -5123,7 +5170,13 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
       const meaning = bindStr(l.meaning);
       const level = bindStr(l.level, course);
       const description = bindStr(l.description);
-      const videoUrl = bindStr(l.videoUrl || l.video_url);
+      const rawVideoUrl = bindStr(l.videoUrl || l.video_url);
+      const hasMulti = l.videosJson !== undefined || l.videos_json !== undefined || Array.isArray(l.videoItems);
+      const multi = hasMulti
+        ? normalizeLessonVideosJson(l.videoItems || l.videosJson || l.videos_json, rawVideoUrl, title || chineseTitle || id, id)
+        : { videosJson: '', firstVideoUrl: rawVideoUrl };
+      const videoUrl = hasMulti ? multi.firstVideoUrl : rawVideoUrl;
+      const videosJson = multi.videosJson;
       const posterUrl = bindStr(l.posterUrl || l.poster_url);
       const fullAudio = bindStr(l.fullAudio || l.full_audio);
       const pdfUrl = bindStr(l.pdfUrl || l.pdf_url || l.PdfUrl || l.pdf);
@@ -5157,6 +5210,7 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
             description,
             videoUrl,
             video_url: videoUrl,
+            videosJson,
             posterUrl,
             poster_url: posterUrl,
             fullAudio,
@@ -6061,7 +6115,7 @@ const DOMAIN_WORKBOOK_SPECS: Record<
         headers: [
           'id', 'course', 'category', 'categoryKey', 'categoryNum', 'title',
           'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
-          'videoUrl', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'accessType', 'price', 'practicePrice'
+          'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'accessType', 'price', 'practicePrice'
         ]
       },
       {
@@ -7871,7 +7925,7 @@ const MEDIA_URL_TABLE_COLUMNS: ReadonlyArray<{
   {
     table: 'lessons',
     domain: 'lessons',
-    columns: ['videoUrl', 'video_url', 'posterUrl', 'poster_url', 'fullAudio', 'full_audio', 'pdfUrl', 'pdf_url']
+    columns: ['videoUrl', 'video_url', 'videosJson', 'posterUrl', 'poster_url', 'fullAudio', 'full_audio', 'pdfUrl', 'pdf_url']
   },
   { table: 'vocabulary', domain: 'lessons', columns: ['audio', 'audio_url', 'audioUrl'] },
   {
@@ -8054,8 +8108,9 @@ async function healMediaUrlsInPayload<T>(
   const referencedIds = new Set<string>();
   const collectIds = (node: any) => {
     if (typeof node === 'string') {
-      const id = extractCloudflareMediaId(node);
-      if (id) referencedIds.add(id);
+      for (const id of extractAllCloudflareMediaIds(node)) {
+        if (id) referencedIds.add(id);
+      }
       return;
     }
     if (Array.isArray(node)) {
@@ -8190,10 +8245,23 @@ async function healMediaUrlsInPayload<T>(
   let healedCount = 0;
   const rewriteNode = (node: any): any => {
     if (typeof node === 'string') {
+      const trimmed = node.trim();
+      if (trimmed && (trimmed.startsWith('[') || trimmed.startsWith('{'))) {
+        let nextStr = node;
+        for (const [mId, targetPath] of resolvedMap.entries()) {
+          const inlineRe = buildInlineMediaIdMatcher(mId);
+          if (inlineRe.test(nextStr)) {
+            inlineRe.lastIndex = 0;
+            nextStr = nextStr.replace(inlineRe, targetPath);
+            healedCount++;
+          }
+        }
+        return nextStr;
+      }
       const id = extractCloudflareMediaId(node);
       if (id && resolvedMap.has(id)) {
         const targetPath = resolvedMap.get(id)!;
-        if (node.trim() !== targetPath) {
+        if (trimmed !== targetPath) {
           healedCount++;
         }
         return targetPath;
@@ -8284,7 +8352,8 @@ async function rewriteMigratedMediaUrlsInD1(
       const updates: string[] = [];
       const values: unknown[] = [];
       for (const col of cols) {
-        const res = rewriteValue(row[col], col.toLowerCase() === 'content');
+        const colLow = col.toLowerCase();
+        const res = rewriteValue(row[col], colLow === 'content' || colLow === 'videosjson');
         if (res.changed) {
           updates.push(`"${col}" = ?`);
           values.push(res.next);

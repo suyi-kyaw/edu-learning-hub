@@ -1250,7 +1250,7 @@ const DEFAULT_SHEET_HEADERS = {
   Lessons: [
     'id', 'course', 'category', 'categoryKey', 'categoryNum', 'title',
     'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
-    'videoUrl', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'accessType', 'price', 'practicePrice'
+    'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'accessType', 'price', 'practicePrice'
   ],
   Story: ['lessonId', 'order', 'chinese', 'pinyin', 'english', 'image', 'audio'],
   Vocabulary: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio'],

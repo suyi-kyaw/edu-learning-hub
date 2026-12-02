@@ -21,6 +21,7 @@
 
   let activeCourseName = 'HSK 2'; // 'HSK 2' or custom courses added in Admin
   let activeLesson = null;
+  let activeLessonVideoIndex = 0;
   let activeWorkspaceTab = 'video'; // 'video', 'listening', 'reading', 'writing', 'speaking', 'bonus'
   let activeWritingCharIndex = 0;
   let activeWritingMode = 'stroke'; // 'stroke' | 'pinyin-write' | 'component-match'
@@ -154,7 +155,13 @@
     const meaning = String(l.meaning || l.Meaning || '').trim();
     const level = String(l.level || l.Level || course).trim();
     const description = String(l.description || l.Description || '').trim();
-    const videoUrl = String(l.videoUrl || l.video_url || l.video || '').trim();
+    const rawVideoUrl = String(l.videoUrl || l.video_url || l.video || '').trim();
+    const videosJson = String(l.videosJson || l.videos_json || '').trim();
+    const parsedVideoItems =
+      window.LinguaBackend && typeof window.LinguaBackend.parseLessonVideoItems === 'function'
+        ? window.LinguaBackend.parseLessonVideoItems({ ...l, videoUrl: rawVideoUrl, videosJson }, rawVideoUrl, title || chineseTitle || id, id)
+        : [];
+    const videoUrl = parsedVideoItems.length ? parsedVideoItems[0].url : rawVideoUrl;
     const posterUrl = String(l.posterUrl || l.poster_url || l.poster || '').trim();
     const fullAudio = String(l.fullAudio || l.full_audio || l.audio || '').trim();
     const pdfUrl = String(l.pdfUrl || l.pdf_url || l.PdfUrl || l.pdf || '').trim();
@@ -183,6 +190,7 @@
       description,
       videoUrl,
       video_url: videoUrl,
+      videosJson: parsedVideoItems.length ? JSON.stringify(parsedVideoItems) : videosJson,
       posterUrl,
       poster_url: posterUrl,
       fullAudio,
@@ -2036,6 +2044,7 @@
     const hasBonus = applyWorkspaceBonusTabVisibility(lesson);
     const initialTab = allowVideo ? 'video' : 'listening';
     activeWorkspaceTab = initialTab;
+    activeLessonVideoIndex = 0;
     activeWritingCharIndex = 0;
     exerciseAnswersState = { listening: {}, reading: {} };
 
@@ -2352,7 +2361,48 @@
   }
 
   // --- SECTION 1: VIDEO LESSON ---
-  function renderVideoSection(lesson) {
+  function getLessonVideoItems(lesson) {
+    if (!lesson || typeof lesson !== 'object') return [];
+    const fallbackTitle = String(lesson.title || lesson.chineseTitle || 'Lesson Video').trim();
+    const fallbackUrl = String(lesson.videoUrl || lesson.video_url || lesson.video || '').trim();
+    let items = [];
+    if (window.LinguaBackend && typeof window.LinguaBackend.parseLessonVideoItems === 'function') {
+      items = window.LinguaBackend.parseLessonVideoItems(lesson, fallbackUrl, fallbackTitle, lesson.id);
+    } else {
+      const rawJson = String(lesson.videosJson || lesson.videos_json || '').trim();
+      if (rawJson) {
+        try {
+          const arr = JSON.parse(rawJson);
+          if (Array.isArray(arr)) {
+            items = arr
+              .filter((x) => x && typeof x === 'object' && String(x.url || x.videoUrl || '').trim())
+              .slice(0, 5)
+              .map((x, idx) => ({
+                order: Number(x.order) || idx + 1,
+                title: String(x.title || '').trim() || (idx === 0 ? fallbackTitle : `Part ${idx + 1}`),
+                url: String(x.url || x.videoUrl || '').trim()
+              }))
+              .sort((a, b) => a.order - b.order);
+          }
+        } catch (_) {}
+      }
+      if (!items.length && fallbackUrl) {
+        items = [{ order: 1, title: fallbackTitle, url: fallbackUrl }];
+      }
+    }
+    if (!items.length) {
+      return [
+        {
+          order: 1,
+          title: fallbackTitle,
+          url: 'assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4'
+        }
+      ];
+    }
+    return items.slice(0, 5);
+  }
+
+  function renderVideoSection(lesson, videoIndexOverride) {
     const panel = document.getElementById('panel-video');
     if (!panel) return;
 
@@ -2365,8 +2415,17 @@
     }
     panel.style.display = '';
 
-    const rawVideo = String(lesson.videoUrl || lesson.video_url || lesson.video || '').trim();
-    const resolvedRawVideo = rawVideo || 'assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4';
+    const videoItems = getLessonVideoItems(lesson);
+    const hasMultipleVideos = videoItems.length >= 2;
+    if (typeof videoIndexOverride === 'number' && Number.isFinite(videoIndexOverride)) {
+      activeLessonVideoIndex = Math.max(0, Math.min(videoItems.length - 1, Math.round(videoIndexOverride)));
+    } else {
+      activeLessonVideoIndex = Math.max(0, Math.min(videoItems.length - 1, activeLessonVideoIndex));
+    }
+
+    const currentVideoItem = videoItems[activeLessonVideoIndex] || videoItems[0];
+    const activeVideoTitle = String(currentVideoItem?.title || lesson.title || lesson.chineseTitle || 'Lesson Video').trim();
+    const resolvedRawVideo = String(currentVideoItem?.url || '').trim() || 'assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4';
     const videoSource = parseLessonVideoSource(resolvedRawVideo);
     const isEmbed = Boolean(videoSource.isEmbed && videoSource.embedUrl);
     const videoUrl = isEmbed
@@ -2381,7 +2440,7 @@
       ? backendAssetUrl(rawPoster)
       : videoSource.thumbnailUrl || backendAssetUrl('assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg');
     const fallbackLessonSvg = `data:image/svg+xml;utf8,${encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" width="100%" height="100%"><defs><linearGradient id="lg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#fff7ed"/><stop offset="100%" stop-color="#fed7aa"/></linearGradient></defs><rect width="800" height="450" fill="url(#lg)"/><text x="400" y="210" font-family="'Noto Serif SC', serif" font-weight="700" font-size="44" fill="#9a3412" text-anchor="middle">${escapeHTML(lesson.chineseTitle || lesson.title || '汉语课程')}</text><text x="400" y="265" font-family="system-ui, sans-serif" font-size="22" fill="#ea580c" text-anchor="middle">${escapeHTML(lesson.title || 'Mandarin Video Lesson')}</text></svg>`
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" width="100%" height="100%"><defs><linearGradient id="lg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#fff7ed"/><stop offset="100%" stop-color="#fed7aa"/></linearGradient></defs><rect width="800" height="450" fill="url(#lg)"/><text x="400" y="210" font-family="'Noto Serif SC', serif" font-weight="700" font-size="44" fill="#9a3412" text-anchor="middle">${escapeHTML(lesson.chineseTitle || lesson.title || '汉语课程')}</text><text x="400" y="265" font-family="system-ui, sans-serif" font-size="22" fill="#ea580c" text-anchor="middle">${escapeHTML(activeVideoTitle || lesson.title || 'Mandarin Video Lesson')}</text></svg>`
     )}`;
 
     // Find vocabulary or story lines for this lesson
@@ -2394,8 +2453,8 @@
           class="workspace-video-embed"
           data-embed-src="${escapeHTML(videoSource.embedUrl)}"
           data-autoplay-embed-src="${escapeHTML(videoSource.autoplayEmbedUrl || videoSource.embedUrl)}"
-          data-fs-title="${escapeHTML(lesson.title || lesson.chineseTitle || 'Lesson Video')}"
-          title="${escapeHTML(lesson.title || lesson.chineseTitle || 'Lesson Video')}"
+          data-fs-title="${escapeHTML(activeVideoTitle)}"
+          title="${escapeHTML(activeVideoTitle)}"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
           allowfullscreen
           referrerpolicy="strict-origin-when-cross-origin"
@@ -2408,40 +2467,96 @@
           <span class="lp-video-loading-pill">Loading video…</span>
         </div>`;
 
-    panel.innerHTML = `
-      <div class="video-lesson-grid">
-        <div class="video-player-card">
-          <div class="video-frame-wrap">
-            ${videoStageElHtml}
-            <div class="story-video-cover" id="lessonWorkspaceVideoCover" role="button" tabindex="0" aria-label="Play lesson video">
-              <img id="lessonWorkspaceVideoCoverImg" class="story-video-cover-img" src="${escapeHTML(poster)}" alt="${escapeHTML(lesson.title || 'Lesson video cover')}" referrerpolicy="no-referrer">
-              <div class="story-video-cover-scrim" aria-hidden="true"></div>
-              <div class="story-video-cover-play">
-                <span class="story-video-cover-play-btn" aria-hidden="true">▶</span>
-                <span class="story-video-cover-label">Watch: ${escapeHTML(lesson.title || lesson.chineseTitle || 'Lesson Video')}</span>
-              </div>
-            </div>
+    const playlistSidebarHtml = hasMultipleVideos
+      ? `
+        <aside class="lesson-video-sidebar" aria-label="Lesson Video Playlist">
+          <div class="lesson-video-sidebar-header">
+            <span class="lesson-video-sidebar-kicker">Lesson Videos</span>
+            <div class="lesson-video-sidebar-meta">${videoItems.length} videos · Part ${activeLessonVideoIndex + 1} of ${videoItems.length}</div>
           </div>
-          <div id="workspaceVideoStatusBanner" class="video-status-banner is-error" hidden></div>
-          <div class="video-controls-toolbar">
-            <div class="video-quick-buttons">
-              <button type="button" class="btn-video-control" id="btnReplayVideo">↺ Replay</button>
-              <button type="button" class="btn-video-control" id="btnTogglePlaybackSpeed" ${isEmbed ? 'hidden' : ''}>⚡ Speed: 1.0x</button>
-              <button
-                type="button"
-                class="btn-video-control"
-                id="btnFullscreenVideo"
-                data-lp-video-fs
-                data-lp-video-target="${isEmbed ? '#workspaceVideoEmbed' : '#workspaceVideoPlayer'}"
-                data-lp-video-title="${escapeHTML(lesson.title || lesson.chineseTitle || 'Lesson Video')}"
-                aria-label="View Lesson Video Fullscreen"
-              >⛶ Fullscreen</button>
-            </div>
-            <div class="video-quick-buttons">
-              <button type="button" class="btn-video-control" id="btnNextToQuiz">Continue to Listening 🎧 →</button>
+          <div class="lesson-video-menu" role="list">
+            ${videoItems
+              .map((vItem, idx) => {
+                const isActive = idx === activeLessonVideoIndex;
+                return `
+                  <button
+                    type="button"
+                    class="lesson-video-menu-btn ${isActive ? 'active' : ''}"
+                    data-lesson-video-idx="${idx}"
+                    aria-current="${isActive ? 'true' : 'false'}"
+                    title="${escapeHTML(vItem.title || `Part ${idx + 1}`)}"
+                  >
+                    <span class="lesson-video-num">${String(idx + 1).padStart(2, '0')}</span>
+                    <span class="lesson-video-title-text">${escapeHTML(vItem.title || `Part ${idx + 1}`)}</span>
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>
+        </aside>
+      `
+      : '';
+
+    const activePartBarHtml = hasMultipleVideos
+      ? `
+        <div class="video-active-part-bar">
+          <span class="video-active-part-index">${String(activeLessonVideoIndex + 1).padStart(2, '0')} / ${String(videoItems.length).padStart(2, '0')}</span>
+          <h3 class="video-active-part-title">${escapeHTML(activeVideoTitle)}</h3>
+        </div>
+      `
+      : '';
+
+    const prevNextButtonsHtml = hasMultipleVideos
+      ? `
+        <button type="button" class="btn-video-control" id="btnPrevLessonVideo" ${activeLessonVideoIndex <= 0 ? 'disabled' : ''}>← Prev Video</button>
+        <button type="button" class="btn-video-control" id="btnNextLessonVideo" ${activeLessonVideoIndex >= videoItems.length - 1 ? 'disabled' : ''}>Next Video →</button>
+      `
+      : '';
+
+    const playerCardHtml = `
+      <div class="video-player-card">
+        ${activePartBarHtml}
+        <div class="video-frame-wrap">
+          ${videoStageElHtml}
+          <div class="story-video-cover" id="lessonWorkspaceVideoCover" role="button" tabindex="0" aria-label="Play ${escapeHTML(activeVideoTitle)}">
+            <img id="lessonWorkspaceVideoCoverImg" class="story-video-cover-img" src="${escapeHTML(poster)}" alt="${escapeHTML(activeVideoTitle)} cover" referrerpolicy="no-referrer">
+            <div class="story-video-cover-scrim" aria-hidden="true"></div>
+            <div class="story-video-cover-play">
+              <span class="story-video-cover-play-btn" aria-hidden="true">▶</span>
+              <span class="story-video-cover-label">Watch: ${escapeHTML(activeVideoTitle)}</span>
             </div>
           </div>
         </div>
+        <div id="workspaceVideoStatusBanner" class="video-status-banner is-error" hidden></div>
+        <div class="video-controls-toolbar">
+          <div class="video-quick-buttons">
+            ${prevNextButtonsHtml}
+            <button type="button" class="btn-video-control" id="btnReplayVideo">↺ Replay</button>
+            <button type="button" class="btn-video-control" id="btnTogglePlaybackSpeed" ${isEmbed ? 'hidden' : ''}>⚡ Speed: 1.0x</button>
+            <button
+              type="button"
+              class="btn-video-control"
+              id="btnFullscreenVideo"
+              data-lp-video-fs
+              data-lp-video-target="${isEmbed ? '#workspaceVideoEmbed' : '#workspaceVideoPlayer'}"
+              data-lp-video-title="${escapeHTML(activeVideoTitle)}"
+              aria-label="View Lesson Video Fullscreen"
+            >⛶ Fullscreen</button>
+          </div>
+          <div class="video-quick-buttons">
+            <button type="button" class="btn-video-control" id="btnNextToQuiz">Continue to Listening 🎧 →</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    panel.innerHTML = `
+      <div class="video-lesson-grid">
+        ${
+          hasMultipleVideos
+            ? `<div class="video-playlist-layout">${playlistSidebarHtml}<div class="video-playlist-stage">${playerCardHtml}</div></div>`
+            : playerCardHtml
+        }
 
         <!-- Dialogue & Vocabulary Breakdown Card -->
         <div class="transcript-card">
@@ -2480,6 +2595,30 @@
         </div>
       </div>
     `;
+
+    const switchLessonVideo = (nextIdx) => {
+      if (!hasMultipleVideos) return;
+      const clamped = Math.max(0, Math.min(videoItems.length - 1, Math.round(Number(nextIdx) || 0)));
+      if (clamped === activeLessonVideoIndex) return;
+      pauseWorkspaceVideo();
+      renderVideoSection(lesson, clamped);
+    };
+
+    if (hasMultipleVideos) {
+      panel.querySelectorAll('[data-lesson-video-idx]').forEach((btn) => {
+        btn.onclick = () => {
+          switchLessonVideo(Number(btn.getAttribute('data-lesson-video-idx')));
+        };
+      });
+      const prevVidBtn = document.getElementById('btnPrevLessonVideo');
+      if (prevVidBtn) {
+        prevVidBtn.onclick = () => switchLessonVideo(activeLessonVideoIndex - 1);
+      }
+      const nextVidBtn = document.getElementById('btnNextLessonVideo');
+      if (nextVidBtn) {
+        nextVidBtn.onclick = () => switchLessonVideo(activeLessonVideoIndex + 1);
+      }
+    }
 
     // Attach video cover & control listeners
     const video = document.getElementById('workspaceVideoPlayer');

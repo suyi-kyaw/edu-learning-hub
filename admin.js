@@ -2424,7 +2424,12 @@
     if (kind === 'video') {
       (state.storiesData?.Lessons || []).forEach((s) => add(s.video || s.videoUrl || s.video_url));
       (state.reelsData?.Videos || []).forEach((r) => add(r.video_path));
-      (state.lessonsData?.Lessons || []).forEach((l) => add(l.videoUrl));
+      (state.lessonsData?.Lessons || []).forEach((l) => {
+        add(l.videoUrl);
+        if (window.LinguaBackend && typeof window.LinguaBackend.parseLessonVideoItems === 'function') {
+          window.LinguaBackend.parseLessonVideoItems(l).forEach((vi) => add(vi.url, vi.title));
+        }
+      });
       (state.lessonsData?.Bonus || []).forEach((b) => add(b.url || b.videoUrl));
       Object.values(state.siteConfig?.courseIntroVideos || {}).forEach((u) => add(u));
     } else if (kind === 'audio') {
@@ -8565,6 +8570,12 @@
                               ? `<div style="font-size:0.74rem; color:#64748b; margin-top:2px;">Practice Only: ${Number(pricing.practicePrice ?? 0).toLocaleString()} Kyat</div>`
                               : `<div style="font-size:0.74rem; color:#94a3b8; margin-top:2px;">Practice hidden (0 exercises)</div>`
                             : '';
+                        const lessonVideos =
+                          window.LinguaBackend && typeof window.LinguaBackend.parseLessonVideoItems === 'function'
+                            ? window.LinguaBackend.parseLessonVideoItems(l)
+                            : l.videoUrl
+                            ? [{ order: 1, title: l.title || 'Lesson Video', url: l.videoUrl }]
+                            : [];
                         return `
                         <tr>
                           <td><code>${escapeHTML(l.id)}</code></td>
@@ -8573,7 +8584,7 @@
                             <strong>${escapeHTML(l.title || '')}</strong>
                             <div style="font-size:0.78rem; color:#64748b;">${escapeHTML(l.chineseTitle || '')} · ${escapeHTML(
                           l.level || cName
-                        )}</div>
+                        )}${lessonVideos.length > 1 ? ` · ${lessonVideos.length} videos` : ''}</div>
                           </td>
                           <td>
                             <span class="${pricing.accessType === 'paid' ? 'admin-status-pending' : 'admin-status-active'}">
@@ -9174,6 +9185,39 @@
         ? Math.round(Number(pricing.practicePrice))
         : 0;
 
+    const MAX_LESSON_VIDEOS = 5;
+    const parseInitialLessonVideos = () => {
+      if (isNew) {
+        return [{ order: 1, title: '', url: '' }];
+      }
+      if (window.LinguaBackend && typeof window.LinguaBackend.parseLessonVideoItems === 'function') {
+        const parsed = window.LinguaBackend.parseLessonVideoItems(
+          base,
+          base.videoUrl || '',
+          base.title || base.chineseTitle || 'Lesson Video',
+          base.id
+        );
+        if (parsed.length > 0) {
+          return parsed.slice(0, MAX_LESSON_VIDEOS).map((item, idx) => ({
+            order: idx + 1,
+            title: item.title || base.title || '',
+            url: item.url || ''
+          }));
+        }
+      }
+      if (base.videoUrl) {
+        return [
+          {
+            order: 1,
+            title: String(base.title || base.chineseTitle || 'Lesson Video').trim(),
+            url: String(base.videoUrl || '').trim()
+          }
+        ];
+      }
+      return [];
+    };
+
+    state.editingLessonVideos = parseInitialLessonVideos();
     state.editingLessonVocab = lesson
       ? state.lessonsData.Vocabulary.filter((r) => isSameId(r.lessonId, lesson.id)).map((r) => ({ ...r }))
       : [];
@@ -9297,6 +9341,164 @@
       }
     };
 
+    const syncVideosFromDom = () => {
+      const videosBox = document.getElementById('lsVideosList');
+      if (!videosBox) return;
+      (state.editingLessonVideos || []).forEach((item, i) => {
+        const titleEl = videosBox.querySelector(`[data-lvid-title="${i}"]`);
+        const seqEl = videosBox.querySelector(`[data-lvid-seq="${i}"]`);
+        const urlEl = videosBox.querySelector(`#lsVid_${i}`);
+        if (titleEl) item.title = titleEl.value;
+        if (seqEl) {
+          const parsedOrd = Number(seqEl.value);
+          if (Number.isFinite(parsedOrd) && parsedOrd >= 1) {
+            item.order = Math.min(MAX_LESSON_VIDEOS, Math.round(parsedOrd));
+          }
+        }
+        if (urlEl) item.url = getMediaInputValue(urlEl);
+      });
+    };
+
+    const sortAndNormalizeEditingVideos = () => {
+      const list = (state.editingLessonVideos || []).slice(0, MAX_LESSON_VIDEOS).map((it, idx) => ({
+        ...it,
+        _origIdx: idx,
+        order: Number.isFinite(Number(it.order)) && Number(it.order) >= 1 ? Math.min(MAX_LESSON_VIDEOS, Math.round(Number(it.order))) : idx + 1
+      }));
+      list.sort((a, b) => (a.order !== b.order ? a.order - b.order : a._origIdx - b._origIdx));
+      state.editingLessonVideos = list.map((it, idx) => ({
+        order: idx + 1,
+        title: String(it.title || ''),
+        url: String(it.url || '')
+      }));
+    };
+
+    const renderVideoSlots = () => {
+      const videosBox = document.getElementById('lsVideosList');
+      const countEl = document.getElementById('lsVideosCountLabel');
+      const addBtn = document.getElementById('btnAddLessonVideo');
+      const list = state.editingLessonVideos || [];
+      if (countEl) {
+        countEl.textContent = `Lesson Videos (${list.length} / ${MAX_LESSON_VIDEOS})`;
+      }
+      if (addBtn) {
+        addBtn.disabled = list.length >= MAX_LESSON_VIDEOS;
+        addBtn.title = list.length >= MAX_LESSON_VIDEOS ? 'Maximum 5 videos per lesson' : 'Add another video (up to 5)';
+      }
+      if (!videosBox) return;
+      videosBox.innerHTML = list.length
+        ? list
+            .map(
+              (v, i) => `
+          <div class="admin-subrow admin-lesson-video-row" data-lvid-row="${i}">
+            <div class="admin-lesson-video-row-head">
+              <div class="admin-field admin-lv-seq-field">
+                <label for="lsVidSeq_${i}">Sequence *</label>
+                <div class="admin-lv-seq-controls">
+                  <input type="number" min="1" max="${MAX_LESSON_VIDEOS}" step="1" class="admin-input admin-lv-seq-input" id="lsVidSeq_${i}" data-lvid-seq="${i}" value="${Number(v.order) || i + 1}" />
+                  <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-lvid-up="${i}" ${i === 0 ? 'disabled' : ''} title="Move earlier">↑</button>
+                  <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-lvid-down="${i}" ${i === list.length - 1 ? 'disabled' : ''} title="Move later">↓</button>
+                </div>
+              </div>
+              <div class="admin-field" style="flex:1; min-width:200px;">
+                <label for="lsVidTitle_${i}">Video Title * (Shown in Lesson Video menu)</label>
+                <input type="text" class="admin-input" id="lsVidTitle_${i}" data-lvid-title="${i}" value="${escapeHTML(
+                  v.title || ''
+                )}" placeholder="e.g. Part ${i + 1}: Dialogue & Explanation" maxlength="120" />
+              </div>
+              <div class="admin-lv-remove-wrap">
+                <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-lvid-rm="${i}">Remove</button>
+              </div>
+            </div>
+            <div>
+              ${renderMediaPickerField({
+                id: `lsVid_${i}`,
+                label: `Video #${i + 1} Source (Upload File or Paste Link)`,
+                value: v.url || '',
+                accept: 'video/*',
+                kind: 'video',
+                videoModeToggle: true
+              })}
+            </div>
+          </div>
+        `
+            )
+            .join('')
+        : `<span style="font-size:0.82rem; color:#64748b;">No lesson videos added yet. Click <strong>+ Add Video</strong> to upload or paste up to ${MAX_LESSON_VIDEOS} videos.</span>`;
+
+      wireMediaPickers(videosBox);
+      videosBox.querySelectorAll('[data-lvid-title]').forEach((inp) => {
+        inp.addEventListener('input', () => {
+          const idx = Number(inp.getAttribute('data-lvid-title'));
+          if (state.editingLessonVideos[idx]) {
+            state.editingLessonVideos[idx].title = inp.value;
+          }
+        });
+      });
+      videosBox.querySelectorAll('[data-lvid-seq]').forEach((inp) => {
+        inp.addEventListener('input', () => {
+          const idx = Number(inp.getAttribute('data-lvid-seq'));
+          const valNum = Number(inp.value);
+          if (state.editingLessonVideos[idx] && Number.isFinite(valNum) && valNum >= 1) {
+            state.editingLessonVideos[idx].order = Math.min(MAX_LESSON_VIDEOS, Math.round(valNum));
+          }
+        });
+        inp.addEventListener('change', () => {
+          syncVideosFromDom();
+          sortAndNormalizeEditingVideos();
+          renderVideoSlots();
+        });
+      });
+      videosBox.querySelectorAll('[id^="lsVid_"]').forEach((inp) => {
+        if (!/^lsVid_\d+$/.test(inp.id)) return;
+        inp.addEventListener('input', () => {
+          const idx = Number(inp.id.split('_')[1]);
+          if (state.editingLessonVideos[idx]) {
+            state.editingLessonVideos[idx].url = getMediaInputValue(inp);
+          }
+        });
+      });
+      videosBox.querySelectorAll('[data-lvid-up]').forEach((btn) => {
+        btn.onclick = () => {
+          syncVideosFromDom();
+          const idx = Number(btn.getAttribute('data-lvid-up'));
+          if (idx <= 0 || idx >= state.editingLessonVideos.length) return;
+          const tmp = state.editingLessonVideos[idx - 1];
+          state.editingLessonVideos[idx - 1] = state.editingLessonVideos[idx];
+          state.editingLessonVideos[idx] = tmp;
+          state.editingLessonVideos.forEach((it, pos) => {
+            it.order = pos + 1;
+          });
+          renderVideoSlots();
+        };
+      });
+      videosBox.querySelectorAll('[data-lvid-down]').forEach((btn) => {
+        btn.onclick = () => {
+          syncVideosFromDom();
+          const idx = Number(btn.getAttribute('data-lvid-down'));
+          if (idx < 0 || idx >= state.editingLessonVideos.length - 1) return;
+          const tmp = state.editingLessonVideos[idx + 1];
+          state.editingLessonVideos[idx + 1] = state.editingLessonVideos[idx];
+          state.editingLessonVideos[idx] = tmp;
+          state.editingLessonVideos.forEach((it, pos) => {
+            it.order = pos + 1;
+          });
+          renderVideoSlots();
+        };
+      });
+      videosBox.querySelectorAll('[data-lvid-rm]').forEach((btn) => {
+        btn.onclick = () => {
+          syncVideosFromDom();
+          const idx = Number(btn.getAttribute('data-lvid-rm'));
+          state.editingLessonVideos.splice(idx, 1);
+          state.editingLessonVideos.forEach((it, pos) => {
+            it.order = pos + 1;
+          });
+          renderVideoSlots();
+        };
+      });
+    };
+
     openModal(`
       <div class="admin-panel-head" style="margin-bottom:14px;">
         <div>
@@ -9390,15 +9592,18 @@
           </div>
         </div>
 
+        <div style="margin:14px 0;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+            <div>
+              <strong id="lsVideosCountLabel">Lesson Videos (${state.editingLessonVideos.length} / 5)</strong>
+              <div style="font-size:0.76rem; color:#64748b;">Upload or paste links for up to 5 videos and set Sequence 1–5 (1 plays first). Left menu appears on the Lesson page when 2 or more videos exist.</div>
+            </div>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnAddLessonVideo">+ Add Video</button>
+          </div>
+          <div id="lsVideosList" class="admin-sublist-box"></div>
+        </div>
+
         <div class="admin-grid-3" style="margin-top:10px;">
-          ${renderMediaPickerField({
-            id: 'lsVideo',
-            label: 'Video Lesson (Upload or Paste Link)',
-            value: base.videoUrl || '',
-            accept: 'video/*',
-            kind: 'video',
-            videoModeToggle: true
-          })}
           ${renderMediaPickerField({
             id: 'lsPoster',
             label: 'Poster Image (Upload or URL)',
@@ -9413,9 +9618,6 @@
             accept: 'audio/*',
             kind: 'audio'
           })}
-        </div>
-
-        <div style="margin-top:10px;">
           ${renderMediaPickerField({
             id: 'lsPdf',
             label: 'Lesson PDF Document (Upload or URL)',
@@ -9448,16 +9650,41 @@
       </form>
     `);
 
+    renderVideoSlots();
     renderSubLists();
     setModalDirtySnapshot(() =>
       JSON.stringify({
         form: serializeModalFormSnapshot(document.getElementById('adminModalDialog')),
+        videos: state.editingLessonVideos || [],
         vocab: state.editingLessonVocab || [],
         writing: state.editingLessonWriting || []
       })
     );
     document.getElementById('lsCloseModalBtn').onclick = requestCloseModal;
     document.getElementById('lsCancelBtn').onclick = requestCloseModal;
+    const addVideoBtn = document.getElementById('btnAddLessonVideo');
+    if (addVideoBtn) {
+      addVideoBtn.onclick = () => {
+        syncVideosFromDom();
+        if ((state.editingLessonVideos || []).length >= MAX_LESSON_VIDEOS) {
+          toast(`Maximum ${MAX_LESSON_VIDEOS} videos reached for one lesson.`, 'info');
+          return;
+        }
+        const nextOrder = (state.editingLessonVideos || []).length + 1;
+        state.editingLessonVideos.push({
+          order: nextOrder,
+          title: '',
+          url: ''
+        });
+        renderVideoSlots();
+        const newTitleEl = document.querySelector(`[data-lvid-title="${nextOrder - 1}"]`);
+        if (newTitleEl && typeof newTitleEl.focus === 'function') {
+          try {
+            newTitleEl.focus();
+          } catch (_) {}
+        }
+      };
+    }
     document.getElementById('btnAddLessonVocab').onclick = () => {
       state.editingLessonVocab.push({
         lessonId: document.getElementById('lsId').value.trim(),
@@ -9546,6 +9773,49 @@
             : Math.max(0, parsePriceInput(rawPracStr, 0));
         const nowIso = new Date().toISOString();
 
+        syncVideosFromDom();
+        const rawVideoEntries = (state.editingLessonVideos || []).slice(0, MAX_LESSON_VIDEOS).map((v, idx) => ({
+          _idx: idx,
+          order: Number.isFinite(Number(v.order)) && Number(v.order) >= 1 ? Math.min(MAX_LESSON_VIDEOS, Math.round(Number(v.order))) : idx + 1,
+          title: String(v.title || '').trim(),
+          url: String(v.url || '').trim()
+        }));
+        for (let vi = 0; vi < rawVideoEntries.length; vi++) {
+          const entry = rawVideoEntries[vi];
+          if (!entry.title && !entry.url) continue;
+          if (entry.url && !entry.title) {
+            toast(`Please enter a Video Title for Video slot #${vi + 1}.`, 'error');
+            const titleInput = document.querySelector(`[data-lvid-title="${vi}"]`);
+            if (titleInput && typeof titleInput.focus === 'function') titleInput.focus();
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = origText;
+            }
+            return;
+          }
+          if (entry.title && !entry.url) {
+            toast(`Please upload a video or paste a link for "${entry.title}", or remove that slot.`, 'error');
+            const urlInput = document.getElementById(`lsVid_${vi}`);
+            if (urlInput && typeof urlInput.focus === 'function') urlInput.focus();
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = origText;
+            }
+            return;
+          }
+        }
+        const populatedVideos = rawVideoEntries
+          .filter((v) => v.title && v.url)
+          .sort((a, b) => (a.order !== b.order ? a.order - b.order : a._idx - b._idx))
+          .slice(0, MAX_LESSON_VIDEOS)
+          .map((v, idx) => ({
+            order: idx + 1,
+            title: v.title.slice(0, 120),
+            url: v.url
+          }));
+        const primaryVideoUrl = populatedVideos[0] ? populatedVideos[0].url : '';
+        const videosJson = populatedVideos.length ? JSON.stringify(populatedVideos) : '';
+
         const rec = {
           id,
           course: courseName,
@@ -9558,7 +9828,8 @@
           meaning: document.getElementById('lsMeaning').value.trim(),
           level: document.getElementById('lsLevel').value.trim() || courseName,
           description: document.getElementById('lsDesc').value.trim(),
-          videoUrl: getMediaInputValue(document.getElementById('lsVideo')),
+          videoUrl: primaryVideoUrl,
+          videosJson,
           posterUrl: getMediaInputValue(document.getElementById('lsPoster')),
           fullAudio: getMediaInputValue(document.getElementById('lsAudio')),
           pdfUrl: getMediaInputValue(document.getElementById('lsPdf')),
