@@ -1,14 +1,7 @@
 {
-  "sheetNames": [
-    "Lessons",
-    "Exercises",
-    "Writing",
-    "Vocabulary",
-    "Games",
-    "Pronunciation",
-    "Bonus"
-  ],
-  "updatedAt": "2026-12-02T14:02:51.450Z",
+  "domain": "lessons",
+  "sourceOrigin": "admin-d1",
+  "updatedAt": "2026-12-02T14:21:14.979Z",
   "sheets": {
     "Lessons": [
       {
@@ -27,11 +20,134 @@
         "posterUrl": "assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg",
         "fullAudio": "assets/audio/lesson-02-full.mp3",
         "keywords": "HSK 2, 北京烤鸭, Peking Duck, 请, 吃了",
-        "pdfUrl": "assets/documents/workbook-part1.pdf",
+        "pdfUrl": "assets/documents/hsk-2-workbook-mx67ou3n-upaa.pdf",
         "accessType": "paid",
         "price": 75000,
-        "practicePrice": 55000,
-        "pdfsJson": "[{\"order\":1,\"title\":\"Part 1 Workbook\",\"url\":\"assets/documents/workbook-part1.pdf\",\"filename\":\"workbook-part1.pdf\"},{\"order\":2,\"title\":\"Part 2 Answer Sheet\",\"url\":\"assets/documents/answers-part2.pdf\",\"filename\":\"answers-part2.pdf\"}]"
+        "practicePrice": 55000
+      }
+    ],
+    "Vocabulary": [
+      {
+        "lessonId": "hsk2-01",
+        "order": 1,
+        "character": "请",
+        "pinyin": "qǐng",
+        "meaning": "to treat / invite someone",
+        "audio": "assets/audio/tian-haochi.mp3"
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 2,
+        "character": "我们",
+        "pinyin": "wǒmen",
+        "meaning": "we / us",
+        "audio": "assets/audio/tian-haochi.mp3"
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 3,
+        "character": "吃",
+        "pinyin": "chī",
+        "meaning": "to eat",
+        "audio": "assets/audio/tian-haochi.mp3"
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 4,
+        "character": "了",
+        "pinyin": "le",
+        "meaning": "completed action marker",
+        "audio": "assets/audio/tian-haochi.mp3"
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 5,
+        "character": "北京烤鸭",
+        "pinyin": "Běijīng kǎoyā",
+        "meaning": "Peking Duck",
+        "audio": "assets/audio/shichang.mp3"
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 6,
+        "character": "买单",
+        "pinyin": "mǎidān",
+        "meaning": "pay the bill",
+        "audio": "assets/audio/dianyingyuan.mp3"
+      }
+    ],
+    "Writing": [
+      {
+        "lessonId": "hsk2-01",
+        "order": 1,
+        "character": "扌",
+        "pinyin": "shǒu",
+        "meaning": "hand",
+        "strokeCount": 3,
+        "radical": "扌 (hand)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 2,
+        "character": "打",
+        "pinyin": "dǎ",
+        "meaning": "hit",
+        "strokeCount": 5,
+        "radical": "扌 (hand)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 3,
+        "character": "接",
+        "pinyin": "jiē",
+        "meaning": "to receive",
+        "strokeCount": 11,
+        "radical": "扌 (hand)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 4,
+        "character": "冫",
+        "pinyin": "bīng",
+        "meaning": "ice",
+        "strokeCount": 2,
+        "radical": "冫(ice)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 5,
+        "character": "冷",
+        "pinyin": "lěng",
+        "meaning": "cold",
+        "strokeCount": 7,
+        "radical": "冫(ice)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 6,
+        "character": "次",
+        "pinyin": "cì",
+        "meaning": "next",
+        "strokeCount": 6,
+        "radical": "冫(ice)",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
       }
     ],
     "Exercises": [
@@ -1009,130 +1125,6 @@
         "optionEImage": "",
         "answer": "A",
         "explanation": ""
-      }
-    ],
-    "Writing": [
-      {
-        "lessonId": "hsk2-01",
-        "order": 1,
-        "character": "扌",
-        "pinyin": "shǒu",
-        "meaning": "hand",
-        "strokeCount": 3,
-        "radical": "扌 (hand)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": ""
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 2,
-        "character": "打",
-        "pinyin": "dǎ",
-        "meaning": "hit",
-        "strokeCount": 5,
-        "radical": "扌 (hand)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": ""
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 3,
-        "character": "接",
-        "pinyin": "jiē",
-        "meaning": "to receive",
-        "strokeCount": 11,
-        "radical": "扌 (hand)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": ""
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 4,
-        "character": "冫",
-        "pinyin": "bīng",
-        "meaning": "ice",
-        "strokeCount": 2,
-        "radical": "冫(ice)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": ""
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 5,
-        "character": "冷",
-        "pinyin": "lěng",
-        "meaning": "cold",
-        "strokeCount": 7,
-        "radical": "冫(ice)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": ""
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 6,
-        "character": "次",
-        "pinyin": "cì",
-        "meaning": "next",
-        "strokeCount": 6,
-        "radical": "冫(ice)",
-        "strokeAnimationUrl": "",
-        "svgPath": "",
-        "strokeOrderSteps": ""
-      }
-    ],
-    "Vocabulary": [
-      {
-        "lessonId": "hsk2-01",
-        "order": 1,
-        "character": "请",
-        "pinyin": "qǐng",
-        "meaning": "to treat / invite someone",
-        "audio": "assets/audio/tian-haochi.mp3"
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 2,
-        "character": "我们",
-        "pinyin": "wǒmen",
-        "meaning": "we / us",
-        "audio": "assets/audio/tian-haochi.mp3"
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 3,
-        "character": "吃",
-        "pinyin": "chī",
-        "meaning": "to eat",
-        "audio": "assets/audio/tian-haochi.mp3"
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 4,
-        "character": "了",
-        "pinyin": "le",
-        "meaning": "completed action marker",
-        "audio": "assets/audio/tian-haochi.mp3"
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 5,
-        "character": "北京烤鸭",
-        "pinyin": "Běijīng kǎoyā",
-        "meaning": "Peking Duck",
-        "audio": "assets/audio/shichang.mp3"
-      },
-      {
-        "lessonId": "hsk2-01",
-        "order": 6,
-        "character": "买单",
-        "pinyin": "mǎidān",
-        "meaning": "pay the bill",
-        "audio": "assets/audio/dianyingyuan.mp3"
       }
     ],
     "Games": [
