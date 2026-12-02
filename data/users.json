@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-02T06:03:04.105Z",
+  "updatedAt": "2026-12-02T07:15:08.648Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -7,18 +7,20 @@
       "email": "syndkyaw@gmail.com",
       "phoneNumber": "+95 9 798 123 456",
       "dob": "1992-01-01",
-      "passwordHash": "sha256$ab539252fe4831a22dc38e53$8b9896d3d080c3606e4a4deea643a9aca62d7382ecf52a9ca601e85c7ca2d62b",
+      "passwordHash": "sha256$2025c90f3e94d1a2357895f3$ea16eacee006ead2ed8adf7a4194db80b19fad33fb7e6ac560e59ce93f65bbad",
       "role": "admin",
-      "membershipStatus": "free",
-      "membershipPlan": "none",
+      "membershipStatus": "active",
+      "membershipPlan": "course",
       "membershipExpiresAt": "",
       "subscribedLessonIds": [],
-      "subscribedCourses": [],
+      "subscribedCourses": [
+        "HSK 2"
+      ],
       "practiceLessonIds": [],
       "practiceCourses": [],
       "mustChangePassword": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-11-30T18:42:00.006Z"
+      "updatedAt": "2026-12-02T06:37:03.504Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -157,7 +159,27 @@
     }
   },
   "userProgress": {},
-  "subscriptionRequests": [],
+  "subscriptionRequests": [
+    {
+      "requestId": "req_mwrnr22z_c8b8dc",
+      "userId": "usr_mwnid6b9_2e02",
+      "username": "Suyin & Dar Kyaw",
+      "userEmail": "suyinandarkyaw@gmail.com",
+      "userPhone": "+95 9 555 888 999",
+      "planType": "practice_lesson",
+      "lessonId": "hsk2-01",
+      "courseName": "HSK 2",
+      "lessonTitle": "She treated us to Peking Duck (Practice Only)",
+      "amountLabel": "55,000 Kyat",
+      "contactChannel": "viber",
+      "contactHandle": "+95 9 555 888 999",
+      "note": "",
+      "status": "approved",
+      "adminNote": "Verified via QR payment",
+      "createdAt": "2026-11-22T09:52:05.195Z",
+      "updatedAt": "2026-11-22T09:52:29.964Z"
+    }
+  ],
   "lessonCatalog": {
     "hsk2-01": {
       "lessonId": "hsk2-01",
