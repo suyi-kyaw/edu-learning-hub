@@ -2,7 +2,7 @@
   "sheetNames": [
     "Videos"
   ],
-  "updatedAt": "2026-12-02T04:03:32.013Z",
+  "updatedAt": "2026-12-02T04:44:47.884Z",
   "sheets": {
     "Videos": [
       {
@@ -52,8 +52,8 @@
         "type": "reel",
         "holiday_id": "daily",
         "title": "用手数数 - Counting numbers with hands",
-        "video_path": "assets/video/reel-03-mx1blndi-lehx.mp4",
-        "thumbnail_path": "assets/images/reel-03-cover-mx1bltof-8js7.jpg",
+        "video_path": "assets/video/reel-03-mx5n4bv1-g33x.mp4",
+        "thumbnail_path": "assets/images/reel-03-cover-mx5n4p94-t37j.jpg",
         "duration_sec": 10,
         "status": "active",
         "text_cn": "一只手就能比出数字？猜猜这是几！伸出大拇指和食指是八，捏在一起是七！照着镜子比一比，超有趣！",
