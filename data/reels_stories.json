@@ -1,8 +1,7 @@
 {
-  "sheetNames": [
-    "Videos"
-  ],
-  "updatedAt": "2026-12-01T06:39:21.282Z",
+  "domain": "reels",
+  "sourceOrigin": "admin-d1",
+  "updatedAt": "2026-12-02T04:03:17.875Z",
   "sheets": {
     "Videos": [
       {
@@ -10,8 +9,8 @@
         "type": "reel",
         "holiday_id": "cny",
         "title": "大吉大利 - Great luck and fortune",
-        "video_path": "assets/video/reel-01-mx1bhpp5-qhvj.mp4",
-        "thumbnail_path": "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg",
+        "video_path": "assets/video/reel-01-mx5lo8ke-qpke.mp4",
+        "thumbnail_path": "assets/images/reel-01-cover-mx5lofr7-ymnl.jpg",
         "duration_sec": 10,
         "status": "active",
         "text_cn": "为什么过年要送橘子？橘子，大吉大利！祝你新年大吉大利！",
