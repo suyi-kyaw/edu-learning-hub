@@ -19,4 +19,5 @@ jobs:
           personal_token: ${{ secrets.DEV_DEPLOY_TOKEN }}
           external_repository: suyi-kyaw/jiede-edu-dev
           publish_branch: gh-pages
-          publish_dir: ./dist
+          publish_dir: ./
+          exclude_assets: '.github,node_modules,src,scripts'
