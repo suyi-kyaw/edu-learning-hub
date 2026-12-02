@@ -1,8 +1,7 @@
 {
-  "sheetNames": [
-    "Videos"
-  ],
-  "updatedAt": "2026-12-02T04:44:47.884Z",
+  "domain": "reels",
+  "sourceOrigin": "admin-d1",
+  "updatedAt": "2026-12-02T12:32:00.257Z",
   "sheets": {
     "Videos": [
       {
@@ -10,7 +9,7 @@
         "type": "reel",
         "holiday_id": "cny",
         "title": "大吉大利 - Great luck and fortune",
-        "video_path": "assets/video/reel-01-mx5lo8ke-qpke.mp4",
+        "video_path": "https://drive.google.com/file/d/1r0hD-POv9fe1LXQEUaol7WDuL57PL2jd/view?usp=sharing",
         "thumbnail_path": "assets/images/reel-01-cover-mx5lofr7-ymnl.jpg",
         "duration_sec": 10,
         "status": "active",
