@@ -6,7 +6,7 @@
   "heroSubtitle": "Build your Chinese skills through pronunciation, everyday expressions, conversations, vocabulary, and practical exercises.",
   "heroPrimaryCta": "Explore Stories",
   "heroSecondaryCta": "Explore Lessons",
-  "heroBannerUrl": "assets/images/img-01-mx4bupah-lbpl.jpg?fbm=img_mx4busax_0xkqin",
+  "heroBannerUrl": "assets/images/img-01-mx4bupah-lbpl.jpg",
   "siteLogoUrl": "assets/images/site-logo-mx0eb7ff-zxz5.jpeg",
   "storiesLabel": "Interactive Reading",
   "storiesTitle": "Featured Stories",
@@ -39,7 +39,9 @@
   "coursePracticePrices": {
     "HSK 2": 200000
   },
-  "courseIntroVideos": {},
+  "courseIntroVideos": {
+    "HSK 2": "https://drive.google.com/file/d/1QdwcSfBD8gj0FWDRUt7Vr2sy7ICwjJnN/view?usp=drive_link"
+  },
   "lessonPrice": 75000,
   "practicePrice": 55000,
   "contactEmail": "jiedeedu@gmail.com",
@@ -57,5 +59,26 @@
     "game-01"
   ],
   "workerApiBaseUrl": "",
-  "updatedAt": "2026-12-02T03:28:53.756Z"
+  "updatedAt": "2026-12-02T03:52:39.517Z",
+  "adultBadge": "Adults • Comprehensive",
+  "adultTitle": "Mandarin for Adults & Professionals",
+  "adultSubtitle": "实用成人汉语 • Practical Proficiency",
+  "adultDesc": "Master practical conversation for career, travel, dining, and HSK test preparation with real-world scenarios and cultural nuance.",
+  "adultBullets": [
+    "Everyday Living & Socializing",
+    "Business Meetings & Travel Mandarin",
+    "Sentence Patterns & HSK Vocabulary"
+  ],
+  "adultCta": "Start Learning (Adults) →",
+  "kidsBadge": "Kids • Playful Immersion",
+  "kidsTitle": "Chinese for Kids & Young Learners",
+  "kidsSubtitle": "少儿趣味中文 • Joyful Adventures",
+  "kidsDesc": "Discover the joy of Mandarin through colorful stories, playful pinyin songs, animal adventures, and interactive challenges that inspire confidence.",
+  "kidsBullets": [
+    "Animals, Colors & Family Adventures",
+    "Cheerful Pinyin Songs & Animations",
+    "Reward Badges & Interactive Quizzes"
+  ],
+  "kidsCta": "Start Learning (Kids) →",
+  "updatedBy": "syndkyaw@gmail.com"
 }
