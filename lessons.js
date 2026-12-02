@@ -1656,6 +1656,7 @@
   function getLessonPdfCandidateUrls(rawPdf) {
     const clean = String(rawPdf || '').trim();
     if (!clean) return [];
+    if (/^fb-pdf:\/\//i.test(clean)) return [];
     if (/^data:/i.test(clean)) return [clean];
     const list = [];
     const seen = new Set();
@@ -1709,6 +1710,38 @@
       triggerPdfAnchorDownload(rawPdf, fileName, false);
       if (onStatus) onStatus(`Download started (${fileName}).`, 'success');
       return true;
+    }
+
+    if (/^fb-pdf:\/\//i.test(rawPdf)) {
+      if (!window.LinguaAuth || typeof window.LinguaAuth.fetchPdfAssetFromFirestore !== 'function') {
+        if (onStatus) onStatus('Cloud PDF downloader is still loading. Please try again in a moment.', 'error');
+        return false;
+      }
+      if (onStatus) onStatus(`Downloading ${fileName}…`, 'info');
+      try {
+        const asset = await window.LinguaAuth.fetchPdfAssetFromFirestore(rawPdf, {
+          onProgress: (pct) => {
+            if (onStatus && pct < 100) onStatus(`Downloading ${fileName} (${pct}%)…`, 'info');
+          }
+        });
+        if (!asset || !asset.blob || !asset.blob.size) {
+          if (onStatus) onStatus(`Could not load ${fileName} from cloud. Please try again.`, 'error');
+          return false;
+        }
+        const dlName = (pdfItem && pdfItem.filename) || asset.filename || fileName;
+        const objectUrl = URL.createObjectURL(asset.blob);
+        triggerPdfAnchorDownload(objectUrl, dlName, false);
+        setTimeout(() => {
+          try {
+            URL.revokeObjectURL(objectUrl);
+          } catch (_) {}
+        }, 60000);
+        if (onStatus) onStatus(`Download started (${dlName}).`, 'success');
+        return true;
+      } catch (_) {
+        if (onStatus) onStatus(`Failed to download ${fileName}. Please check your connection.`, 'error');
+        return false;
+      }
     }
 
     const candidates = getLessonPdfCandidateUrls(rawPdf);

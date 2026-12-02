@@ -2876,44 +2876,261 @@
     return hdrs;
   }
 
+  async function mirrorPdfToFirebaseCloud(file, meta, onProgress) {
+    if (!window.LinguaAuth || typeof window.LinguaAuth.savePdfAssetToFirestore !== 'function') {
+      return { ok: false, error: 'Firebase Cloud PDF relay is not loaded.' };
+    }
+    try {
+      return await window.LinguaAuth.savePdfAssetToFirestore({
+        file,
+        filename: String((file && file.name) || 'lesson.pdf'),
+        githubPath: String((meta && meta.githubPath) || ''),
+        cloudflareUrl: String((meta && meta.cloudflareUrl) || ''),
+        pendingMirror: meta && meta.pendingMirror === false ? false : true,
+        onProgress: (pct, detail) => {
+          if (typeof onProgress === 'function') {
+            onProgress({ percent: pct, label: detail || `Saving ${file.name} to Firebase Cloud (${pct}%)…` });
+          }
+        }
+      });
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Firebase Cloud PDF upload failed.' };
+    }
+  }
+
+  function collectPendingCloudPdfsInLessons(lessons) {
+    const out = [];
+    const seen = new Set();
+    (lessons || []).forEach((lesson) => {
+      if (!lesson || typeof lesson !== 'object') return;
+      const items =
+        window.LinguaBackend && typeof window.LinguaBackend.parseLessonPdfItems === 'function'
+          ? window.LinguaBackend.parseLessonPdfItems(lesson)
+          : lesson.pdfUrl
+          ? [{ order: 1, title: lesson.title || 'Lesson PDF', url: String(lesson.pdfUrl), filename: '' }]
+          : [];
+      items.forEach((p) => {
+        const u = String(p && p.url ? p.url : '').trim();
+        if (!/^fb-pdf:\/\//i.test(u)) return;
+        const mediaId = u.replace(/^fb-pdf:\/\//i, '').trim();
+        if (!mediaId) return;
+        const key = `${lesson.id}::${mediaId}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({
+          lessonId: String(lesson.id || ''),
+          lessonTitle: String(lesson.title || lesson.id || ''),
+          mediaId,
+          uri: u,
+          title: String(p.title || ''),
+          filename: String(p.filename || '')
+        });
+      });
+    });
+    return out;
+  }
+
+  let pendingPdfAutoMirrorAttempted = false;
+  let pendingPdfMirrorRunning = false;
+
+  async function syncPendingCloudPdfsToCloudflareAndGithub(options) {
+    const opts = options || {};
+    if (pendingPdfMirrorRunning) {
+      return { synced: 0, total: 0, skipped: true };
+    }
+    const lessons = Array.isArray(state.lessonsData && state.lessonsData.Lessons) ? state.lessonsData.Lessons : [];
+    const pendingList = collectPendingCloudPdfsInLessons(lessons);
+    if (!pendingList.length) {
+      return { synced: 0, total: 0 };
+    }
+    if (!hasBackend() || !window.LinguaAuth || typeof window.LinguaAuth.fetchPdfAssetFromFirestore !== 'function') {
+      return { synced: 0, total: pendingList.length, error: 'Backend server is not configured.' };
+    }
+
+    pendingPdfMirrorRunning = true;
+    const uniqueIds = Array.from(new Set(pendingList.map((p) => p.mediaId)));
+    const rewrittenMap = {};
+    let syncedCount = 0;
+    let lastError = '';
+
+    try {
+      const headers = await buildAdminAuthHeaders();
+      for (let i = 0; i < uniqueIds.length; i++) {
+        const mediaId = uniqueIds[i];
+        const refEntry = pendingList.find((p) => p.mediaId === mediaId);
+        if (typeof opts.onProgress === 'function') {
+          opts.onProgress(`Mirroring PDF ${i + 1}/${uniqueIds.length} to Cloudflare + GitHub…`);
+        }
+        try {
+          const asset = await window.LinguaAuth.fetchPdfAssetFromFirestore(mediaId);
+          if (!asset) {
+            lastError = `Could not read cloud PDF "${mediaId}".`;
+            continue;
+          }
+          if (!asset.pendingMirror && asset.githubPath) {
+            rewrittenMap[`fb-pdf://${mediaId}`] = asset.githubPath;
+            syncedCount += 1;
+            continue;
+          }
+          if (!asset.blob || !asset.blob.size) {
+            lastError = `Cloud PDF "${mediaId}" has no binary payload.`;
+            continue;
+          }
+          const pdfFilename = asset.filename || (refEntry && refEntry.filename) || `${mediaId}.pdf`;
+          const pdfFile = new File([asset.blob], pdfFilename, { type: 'application/pdf' });
+          let uploadRes = null;
+          if (pdfFile.size > CHUNKED_UPLOAD_THRESHOLD_BYTES) {
+            uploadRes = await uploadAdminMediaChunked(pdfFile, headers, (prog) => {
+              if (typeof opts.onProgress === 'function' && prog && prog.label) {
+                opts.onProgress(`PDF ${i + 1}/${uniqueIds.length}: ${prog.label}`);
+              }
+            });
+          } else {
+            const fd = new FormData();
+            fd.append('file', pdfFile);
+            const attempt =
+              window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function'
+                ? await window.LinguaBackend.fetchApiWithFailover(
+                    '/api/admin/upload-media',
+                    { method: 'POST', headers, body: fd },
+                    { retries: 1, timeoutMs: 60000 }
+                  )
+                : null;
+            const res = attempt ? attempt.res : await fetch(apiUrl('/api/admin/upload-media'), { method: 'POST', headers, body: fd });
+            const json = attempt ? attempt.parsed && attempt.parsed.data : await res.json().catch(() => null);
+            if (!res.ok || !json || !json.success || !json.url) {
+              throw new Error((json && json.error) || `Upload failed (HTTP ${res.status})`);
+            }
+            uploadRes = {
+              url: String(json.url),
+              githubPath: String(json.githubPath || ''),
+              cloudflareUrl: String(json.cloudflareUrl || ''),
+              githubSynced: Boolean(json.githubSynced)
+            };
+          }
+          const finalUrl = String(uploadRes.githubPath || uploadRes.url || '').trim();
+          if (finalUrl && !/^fb-pdf:\/\//i.test(finalUrl)) {
+            rewrittenMap[`fb-pdf://${mediaId}`] = finalUrl;
+            if (typeof window.LinguaAuth.markPdfAssetMirroredInFirestore === 'function') {
+              await window.LinguaAuth
+                .markPdfAssetMirroredInFirestore(mediaId, {
+                  githubPath: String(uploadRes.githubPath || finalUrl),
+                  cloudflareUrl: String(uploadRes.cloudflareUrl || '')
+                })
+                .catch(() => {});
+            }
+            syncedCount += 1;
+          }
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : 'Cloudflare + GitHub PDF mirror failed.';
+          if (/failed to fetch|timed out|unreachable|network/i.test(lastError)) {
+            break;
+          }
+        }
+      }
+
+      if (Object.keys(rewrittenMap).length > 0) {
+        const nextLessons = lessons.map((lesson) => {
+          if (!lesson || typeof lesson !== 'object') return lesson;
+          let changed = false;
+          const patched = Object.assign({}, lesson);
+          const rawPdfUrl = String(patched.pdfUrl || '').trim();
+          if (rawPdfUrl && rewrittenMap[rawPdfUrl]) {
+            patched.pdfUrl = rewrittenMap[rawPdfUrl];
+            changed = true;
+          }
+          const rawPdfsJson = String(patched.pdfsJson || '').trim();
+          if (rawPdfsJson) {
+            try {
+              const arr = JSON.parse(rawPdfsJson);
+              if (Array.isArray(arr)) {
+                const nextArr = arr.map((item) => {
+                  if (item && item.url && rewrittenMap[String(item.url).trim()]) {
+                    changed = true;
+                    return Object.assign({}, item, { url: rewrittenMap[String(item.url).trim()] });
+                  }
+                  return item;
+                });
+                if (changed) {
+                  patched.pdfsJson = JSON.stringify(nextArr);
+                  if (nextArr[0] && nextArr[0].url) {
+                    patched.pdfUrl = String(nextArr[0].url);
+                  }
+                }
+              }
+            } catch (_) {}
+          }
+          return changed ? Object.assign(patched, { updatedAt: new Date().toISOString() }) : lesson;
+        });
+
+        const saveRes = await getContentStore().saveLessonsSheets({ Lessons: nextLessons });
+        state.lessonsData = { ...state.lessonsData, ...saveRes.sheets };
+      }
+
+      return { synced: syncedCount, total: uniqueIds.length, error: lastError };
+    } finally {
+      pendingPdfMirrorRunning = false;
+    }
+  }
+
   async function uploadAdminMediaChunked(file, headers, onProgress) {
     const totalMb = (file.size / (1024 * 1024)).toFixed(2);
     if (typeof onProgress === 'function') {
       onProgress({ percent: 2, label: `Preparing ${file.name} (${totalMb} MB)…` });
     }
 
-    const initAttempt =
-      window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function'
-        ? await window.LinguaBackend.fetchApiWithFailover(
-            '/api/admin/upload-media/init',
-            {
-              method: 'POST',
-              headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
-              body: JSON.stringify({
-                filename: file.name || 'media',
-                mimeType: file.type || 'application/octet-stream',
-                size: file.size
-              })
-            },
-            { retries: 1, timeoutMs: 60000 }
-          )
-        : null;
-    const initRes = initAttempt
-      ? initAttempt.res
-      : await fetch(apiUrl('/api/admin/upload-media/init'), {
-          method: 'POST',
-          headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
-          body: JSON.stringify({
-            filename: file.name || 'media',
-            mimeType: file.type || 'application/octet-stream',
-            size: file.size
-          })
-        });
-    const initJson = initAttempt ? initAttempt.parsed && initAttempt.parsed.data : await initRes.json().catch(() => null);
+    const activeHeaders = Object.assign({}, headers || {});
+    const initBody = JSON.stringify({
+      filename: file.name || 'media',
+      mimeType: file.type || 'application/octet-stream',
+      size: file.size
+    });
+
+    const runInit = async (hdrs) => {
+      if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+        const attempt = await window.LinguaBackend.fetchApiWithFailover(
+          '/api/admin/upload-media/init',
+          {
+            method: 'POST',
+            headers: Object.assign({ 'Content-Type': 'application/json' }, hdrs),
+            body: initBody
+          },
+          { retries: 1, timeoutMs: 45000 }
+        );
+        return {
+          res: attempt.res,
+          json: attempt.parsed && attempt.parsed.data,
+          parsedError: attempt.parsed && attempt.parsed.error,
+          base: typeof attempt.base === 'string' ? attempt.base : ''
+        };
+      }
+      const res = await fetch(apiUrl('/api/admin/upload-media/init'), {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, hdrs),
+        body: initBody
+      });
+      const json = await res.json().catch(() => null);
+      return { res, json, parsedError: '', base: '' };
+    };
+
+    let initOut = await runInit(activeHeaders);
+    if (initOut.res && initOut.res.status === 401) {
+      const refreshed = await recoverAdminAuthHeadersOn401(initOut.base || undefined);
+      if (refreshed && refreshed['Authorization']) {
+        Object.assign(activeHeaders, refreshed);
+        initOut = await runInit(activeHeaders);
+      }
+    }
+
+    const initRes = initOut.res;
+    const initJson = initOut.json;
+    const pinnedBase = initOut.base || '';
+    const pinnedUrl = (relPath) => (pinnedBase ? `${pinnedBase}${relPath}` : apiUrl(relPath));
+
     if (!initRes.ok || !initJson || !initJson.success || !initJson.mediaId) {
       const initMsg =
         (initJson && initJson.error) ||
-        (initAttempt && initAttempt.parsed && initAttempt.parsed.error) ||
+        initOut.parsedError ||
         `Chunk init failed (HTTP ${initRes.status})`;
       const initErr = new Error(initMsg);
       initErr.httpStatus = initRes.status;
@@ -2933,6 +3150,35 @@
     const chunkCount = Math.max(1, Math.ceil(file.size / chunkSize));
     const storageLabel = initJson.storage === 'cloudflare-r2' ? 'R2' : initJson.storage === 'local-disk' ? 'Server' : 'D1';
 
+    const fetchChunkWithTimeout = async (url, initObj, timeoutMs) => {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      let timerId = null;
+      let timedOut = false;
+      try {
+        const finalInit = Object.assign({ cache: 'no-store' }, initObj);
+        if (controller) {
+          finalInit.signal = controller.signal;
+          timerId = setTimeout(() => {
+            timedOut = true;
+            try {
+              controller.abort();
+            } catch (_) {}
+          }, timeoutMs);
+        }
+        const res = await fetch(url, finalInit);
+        if (timerId) clearTimeout(timerId);
+        return res;
+      } catch (err) {
+        if (timerId) clearTimeout(timerId);
+        if (timedOut || (err && err.name === 'AbortError')) {
+          const tErr = new Error(`Upload chunk timed out after ${Math.round(timeoutMs / 1000)}s.`);
+          tErr.isTimeout = true;
+          throw tErr;
+        }
+        throw err;
+      }
+    };
+
     try {
       for (let idx = 0; idx < chunkCount; idx++) {
         const start = idx * chunkSize;
@@ -2951,14 +3197,22 @@
         let partError = null;
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
-            const putRes = await fetch(
-              apiUrl(`/api/admin/upload-media/chunk?mediaId=${encodeURIComponent(mediaId)}&index=${idx}`),
+            const putRes = await fetchChunkWithTimeout(
+              pinnedUrl(`/api/admin/upload-media/chunk?mediaId=${encodeURIComponent(mediaId)}&index=${idx}`),
               {
                 method: 'PUT',
-                headers: Object.assign({ 'Content-Type': 'application/octet-stream' }, headers),
+                headers: Object.assign({ 'Content-Type': 'application/octet-stream' }, activeHeaders),
                 body: sliceBlob
-              }
+              },
+              45000
             );
+            if (putRes.status === 401 && attempt < 2) {
+              const refreshed = await recoverAdminAuthHeadersOn401(pinnedBase || undefined);
+              if (refreshed && refreshed['Authorization']) {
+                Object.assign(activeHeaders, refreshed);
+                continue;
+              }
+            }
             const putJson = await putRes.json().catch(() => null);
             if (putRes.ok && putJson && putJson.success) {
               partOk = true;
@@ -2982,7 +3236,7 @@
           } catch (err) {
             partError = err;
           }
-          await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
         }
         if (!partOk) {
           throw partError || new Error(`Failed uploading chunk ${idx + 1} of ${chunkCount}.`);
@@ -2992,19 +3246,20 @@
         if (typeof onProgress === 'function') {
           onProgress({
             percent: pctAfter,
-            label: `Uploaded ${((end) / (1024 * 1024)).toFixed(1)} / ${totalMb} MB (${storageLabel})`
+            label: `Uploaded ${(end / (1024 * 1024)).toFixed(1)} / ${totalMb} MB (${storageLabel})`
           });
         }
       }
 
       if (typeof onProgress === 'function') {
-        onProgress({ percent: 98, label: `Finalizing ${file.name}…` });
+        onProgress({ percent: 98, label: `Finalizing ${file.name} (Cloudflare + GitHub)…` });
       }
       const completeCall = await postAdminJsonWithTimeout(
         '/api/admin/upload-media/complete',
         { mediaId },
-        headers,
-        180000
+        activeHeaders,
+        180000,
+        pinnedBase || undefined
       );
       const completeRes = completeCall.res;
       const completeJson = completeCall.data;
@@ -3039,9 +3294,9 @@
         storage: completeJson.storage || initJson.storage || 'cloudflare-d1'
       };
     } catch (err) {
-      fetch(apiUrl('/api/admin/upload-media/abort'), {
+      fetch(pinnedUrl('/api/admin/upload-media/abort'), {
         method: 'POST',
-        headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
+        headers: Object.assign({ 'Content-Type': 'application/json' }, activeHeaders),
         body: JSON.stringify({ mediaId })
       }).catch(() => {});
       throw err;
@@ -3053,8 +3308,13 @@
     const maxInlineBytes = store.MAX_INLINE_MEDIA_BYTES || Math.round(1.5 * 1024 * 1024);
     const isImageUpload =
       kindHint === 'image' || /^image\//i.test(String(file && file.type ? file.type : ''));
+    const isPdfUpload =
+      kindHint === 'document' &&
+      (/\.pdf$/i.test(String(file && file.name ? file.name : '')) ||
+        String(file && file.type ? file.type : '').toLowerCase() === 'application/pdf');
     const isMp4VideoUpload =
       !isImageUpload &&
+      !isPdfUpload &&
       (kindHint === 'video' ||
         /^video\/mp4$/i.test(String(file && file.type ? file.type : '')) ||
         /\.mp4$/i.test(String(file && file.name ? file.name : '')));
@@ -3087,6 +3347,44 @@
       return baseUrl;
     };
 
+    const tryPdfFirebaseCloudFallback = async (reasonErr) => {
+      if (!isPdfUpload) return null;
+      if (typeof onProgress === 'function') {
+        onProgress({ percent: 10, label: `Server unreachable — saving ${file.name} to Firebase Cloud…` });
+      }
+      const fbPdf = await mirrorPdfToFirebaseCloud(
+        uploadCandidate,
+        { pendingMirror: true },
+        onProgress
+      );
+      if (fbPdf && fbPdf.ok && fbPdf.mediaId) {
+        if (typeof onProgress === 'function') {
+          onProgress({ percent: 100, label: 'Saved to Firebase Cloud (queued for Cloudflare + GitHub)' });
+        }
+        return {
+          url: `fb-pdf://${fbPdf.mediaId}`,
+          firebaseMediaId: fbPdf.mediaId,
+          firebasePdfPendingMirror: true,
+          uploadedToServer: false,
+          serverFallback: Boolean(reasonErr),
+          storage: 'firebase-cloud-pdf',
+          fallbackNotice: reasonErr instanceof Error ? reasonErr.message : String(reasonErr || '')
+        };
+      }
+      if (fbPdf && fbPdf.needsGoogleAuth) {
+        throw new Error(
+          `Cloudflare server is unreachable (VPN off). Click "Sign in with Google" in the top bar once so PDFs up to 16 MB can save via Firebase Cloud without VPN, or turn on VPN to upload directly to Cloudflare + GitHub.`
+        );
+      }
+      if (fbPdf && fbPdf.error) {
+        const rawReason = reasonErr instanceof Error ? reasonErr.message : '';
+        throw new Error(
+          `Could not reach Cloudflare (${rawReason || 'network blocked'}) and Firebase Cloud PDF save failed: ${fbPdf.error}`
+        );
+      }
+      return null;
+    };
+
     const canUseBackend = hasBackend();
     if (!canUseBackend) {
       if (isImageUpload) {
@@ -3107,6 +3405,10 @@
             storage: 'firebase-cloud'
           };
         }
+      }
+      if (isPdfUpload) {
+        const fbPdfRes = await tryPdfFirebaseCloudFallback(null);
+        if (fbPdfRes) return fbPdfRes;
       }
       if (uploadCandidate.size > maxInlineBytes) {
         const existingRepoPath = await probeExistingRepoMedia(file, kindHint);
@@ -3157,6 +3459,10 @@
                 fallbackNotice: chunkErr instanceof Error ? chunkErr.message : ''
               };
             }
+          }
+          if (isPdfUpload) {
+            const fbPdfRes = await tryPdfFirebaseCloudFallback(chunkErr);
+            if (fbPdfRes) return fbPdfRes;
           }
           if (isImageUpload && uploadCandidate.size <= maxInlineBytes) {
             const inline = await store.readFileAsInlineMedia(uploadCandidate);
@@ -3287,7 +3593,7 @@
           await new Promise((r) => setTimeout(r, 250));
           continue;
         }
-        if (res.status === 404 || res.status === 405 || res.status >= 500 || isImageUpload) {
+        if (res.status === 404 || res.status === 405 || res.status >= 500 || isImageUpload || isPdfUpload) {
           fallbackAllowed = true;
         }
         throw new Error(errMsg);
@@ -3331,6 +3637,11 @@
           fallbackNotice: lastError ? lastError.message : ''
         };
       }
+    }
+
+    if (isPdfUpload) {
+      const fbPdfRes = await tryPdfFirebaseCloudFallback(lastError);
+      if (fbPdfRes) return fbPdfRes;
     }
 
     if ((fallbackAllowed || isImageUpload) && uploadCandidate.size <= maxInlineBytes) {
@@ -8688,6 +8999,20 @@
           </div>
         </div>
         ${renderWorkbookSyncToolbar('lessons', 'lessons.xlsx')}
+        ${(() => {
+          const pendingCloudPdfs = collectPendingCloudPdfsInLessons(lessons);
+          if (!pendingCloudPdfs.length) return '';
+          const uniqueCount = new Set(pendingCloudPdfs.map((x) => x.mediaId)).size;
+          return `
+            <div id="pendingCloudPdfBanner" style="margin-bottom:14px; padding:12px 14px; border-radius:10px; background:#fffbeb; border:1px solid #fcd34d; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+              <div>
+                <strong style="font-size:0.88rem; color:#92400e;">${uniqueCount} Lesson PDF${uniqueCount === 1 ? '' : 's'} saved in Firebase Cloud (pending Cloudflare + GitHub mirror)</strong>
+                <div id="pendingCloudPdfStatus" style="font-size:0.78rem; color:#78350f; margin-top:2px;">Students can already download these PDFs without VPN. Click Sync when connected to copy them to both Cloudflare and GitHub.</div>
+              </div>
+              <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSyncPendingCloudPdfs">Sync to Cloudflare + GitHub</button>
+            </div>
+          `;
+        })()}
 
         <div class="admin-grid-2" style="margin-bottom:14px; max-width:560px;">
           <input type="search" class="admin-input" id="lessonSearchInput" value="${escapeHTML(
@@ -8821,6 +9146,63 @@
     `;
 
     wireWorkbookSyncToolbar(viewport);
+
+    const syncPendingPdfsBtn = document.getElementById('btnSyncPendingCloudPdfs');
+    if (syncPendingPdfsBtn) {
+      const pendingStatusEl = document.getElementById('pendingCloudPdfStatus');
+      syncPendingPdfsBtn.onclick = async () => {
+        const origLabel = syncPendingPdfsBtn.textContent;
+        syncPendingPdfsBtn.disabled = true;
+        syncPendingPdfsBtn.textContent = 'Syncing…';
+        try {
+          const out = await syncPendingCloudPdfsToCloudflareAndGithub({
+            onProgress: (msg) => {
+              if (pendingStatusEl) pendingStatusEl.textContent = msg;
+            }
+          });
+          if (out.synced > 0) {
+            toast(`Mirrored ${out.synced}/${out.total} PDF${out.synced === 1 ? '' : 's'} to both Cloudflare and GitHub.`);
+            renderActiveTab();
+          } else {
+            const errMsg = out.error || 'Cloudflare server is currently unreachable. Connect VPN and try again.';
+            if (pendingStatusEl) pendingStatusEl.textContent = errMsg;
+            toast(errMsg, 'error');
+          }
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : 'PDF mirror sync failed.';
+          if (pendingStatusEl) pendingStatusEl.textContent = errMsg;
+          toast(errMsg, 'error');
+        } finally {
+          if (document.body.contains(syncPendingPdfsBtn)) {
+            syncPendingPdfsBtn.disabled = false;
+            syncPendingPdfsBtn.textContent = origLabel;
+          }
+        }
+      };
+      if (!pendingPdfAutoMirrorAttempted && hasBackend()) {
+        pendingPdfAutoMirrorAttempted = true;
+        void (async () => {
+          try {
+            const probe =
+              window.LinguaBackend && typeof window.LinguaBackend.testConnection === 'function'
+                ? await window.LinguaBackend.testConnection()
+                : null;
+            if (probe && probe.ok) {
+              const out = await syncPendingCloudPdfsToCloudflareAndGithub({
+                onProgress: (msg) => {
+                  const st = document.getElementById('pendingCloudPdfStatus');
+                  if (st) st.textContent = msg;
+                }
+              });
+              if (out.synced > 0) {
+                toast(`Auto-mirrored ${out.synced} cloud PDF${out.synced === 1 ? '' : 's'} to Cloudflare + GitHub.`);
+                if (state.activeTab === 'lessons') renderActiveTab();
+              }
+            }
+          } catch (_) {}
+        })();
+      }
+    }
 
     viewport.querySelectorAll('[data-ls-course-price], [data-ls-course-practice-price], #lsDefaultLessonPrice, #lsDefaultPracticePrice').forEach((inp) => {
       inp.addEventListener('blur', () => {
@@ -10190,6 +10572,8 @@
         batchPdfBtn.disabled = true;
         if (addPdfBtn) addPdfBtn.disabled = true;
         let uploadedCount = 0;
+        let cloudFallbackCount = 0;
+        const failedMessages = [];
         if (batchPdfStatus) {
           batchPdfStatus.style.display = 'block';
         }
@@ -10199,27 +10583,50 @@
             if (batchPdfStatus) {
               batchPdfStatus.textContent = `Uploading PDF ${qi + 1} / ${queue.length}: ${file.name}…`;
             }
-            const res = await uploadAdminMediaFile(file, 'document', ({ percent, label }) => {
-              if (batchPdfStatus) {
-                batchPdfStatus.textContent = label || `Uploading PDF ${qi + 1} / ${queue.length} (${Math.round(percent || 0)}%)…`;
+            try {
+              const res = await uploadAdminMediaFile(file, 'document', ({ percent, label }) => {
+                if (batchPdfStatus) {
+                  batchPdfStatus.textContent =
+                    `PDF ${qi + 1}/${queue.length}: ` +
+                    (label || `Uploading (${Math.round(percent || 0)}%)…`);
+                }
+              });
+              const cleanName = String(file.name || `lesson-pdf-${state.editingLessonPdfs.length + 1}.pdf`).trim();
+              const cleanTitle =
+                cleanName.replace(/\.pdf$/i, '').replace(/[-_]+/g, ' ').trim().slice(0, 140) ||
+                `Lesson PDF ${state.editingLessonPdfs.length + 1}`;
+              state.editingLessonPdfs.push({
+                order: state.editingLessonPdfs.length + 1,
+                title: cleanTitle,
+                url: String(res.url || '').trim(),
+                filename: cleanName
+              });
+              uploadedCount += 1;
+              if (res.firebasePdfPendingMirror || /^fb-pdf:\/\//i.test(String(res.url || ''))) {
+                cloudFallbackCount += 1;
               }
-            });
-            const cleanName = String(file.name || `lesson-pdf-${state.editingLessonPdfs.length + 1}.pdf`).trim();
-            const cleanTitle = cleanName.replace(/\.pdf$/i, '').replace(/[-_]+/g, ' ').trim().slice(0, 140) || `Lesson PDF ${state.editingLessonPdfs.length + 1}`;
-            state.editingLessonPdfs.push({
-              order: state.editingLessonPdfs.length + 1,
-              title: cleanTitle,
-              url: String(res.url || '').trim(),
-              filename: cleanName
-            });
-            uploadedCount += 1;
-            renderPdfSlots();
+              renderPdfSlots();
+            } catch (fileErr) {
+              const rawMsg = fileErr instanceof Error ? fileErr.message : 'Upload failed.';
+              const friendlyMsg = /^failed to fetch$/i.test(rawMsg.trim())
+                ? 'Could not connect to upload server. Sign in with Google once for non-VPN Firebase Cloud uploads, or enable VPN.'
+                : rawMsg;
+              failedMessages.push(`${file.name}: ${friendlyMsg}`);
+            }
           }
-          if (uploadedCount > 0) {
-            toast(`Uploaded ${uploadedCount} PDF${uploadedCount === 1 ? '' : 's'}. Review titles & click Save Lesson.`);
+          if (uploadedCount > 0 && failedMessages.length === 0) {
+            if (cloudFallbackCount > 0) {
+              toast(
+                `Uploaded ${uploadedCount} PDF${uploadedCount === 1 ? '' : 's'} via Firebase Cloud (queued for Cloudflare + GitHub mirror). Click Save Lesson.`
+              );
+            } else {
+              toast(`Uploaded ${uploadedCount} PDF${uploadedCount === 1 ? '' : 's'} to Cloudflare + GitHub. Review titles & click Save Lesson.`);
+            }
+          } else if (uploadedCount > 0 && failedMessages.length > 0) {
+            toast(`Uploaded ${uploadedCount}/${queue.length} PDFs. Failed: ${failedMessages[0]}`, 'error');
+          } else if (failedMessages.length > 0) {
+            toast(failedMessages[0], 'error');
           }
-        } catch (err) {
-          toast(err instanceof Error ? err.message : 'PDF upload failed.', 'error');
         } finally {
           batchPdfBtn.disabled = (state.editingLessonPdfs || []).length >= MAX_LESSON_PDFS;
           if (addPdfBtn) addPdfBtn.disabled = (state.editingLessonPdfs || []).length >= MAX_LESSON_PDFS;
@@ -10460,17 +10867,21 @@
           } catch (_) {}
         }
         if (window.LinguaAuth && typeof window.LinguaAuth.saveLessonCatalogItems === 'function') {
-          await window.LinguaAuth.saveLessonCatalogItems([
-            {
-              lessonId: id,
-              title: rec.title,
-              course: courseName,
-              accessType,
-              price,
-              practicePrice,
-              hasExercises: lessonExCount > 0
-            }
-          ]);
+          try {
+            await window.LinguaAuth.saveLessonCatalogItems([
+              {
+                lessonId: id,
+                title: rec.title,
+                course: courseName,
+                accessType,
+                price,
+                practicePrice,
+                hasExercises: lessonExCount > 0
+              }
+            ]);
+          } catch (catErr) {
+            console.warn('Secondary lesson catalog mirror deferred after primary lesson save:', catErr);
+          }
         }
         try {
           if (!res.syncedToServer) {

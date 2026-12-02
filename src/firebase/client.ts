@@ -1449,8 +1449,15 @@ async function backendApiFetch(
   if (typeof init.body === 'string' && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
+  const methodUpper = String(init.method || 'GET').toUpperCase();
+  const isWriteMethod = methodUpper === 'POST' || methodUpper === 'PUT' || methodUpper === 'PATCH' || methodUpper === 'DELETE';
   const retries = typeof options.retries === 'number' ? options.retries : 1;
-  const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 12000;
+  const timeoutMs =
+    typeof options.timeoutMs === 'number'
+      ? options.timeoutMs
+      : isWriteMethod
+      ? 35000
+      : 15000;
   let lastErr: any = null;
   let lastHtmlResult: { ok: boolean; status: number; data: any; rawText: string; isHtml: boolean } | null = null;
 
@@ -1458,10 +1465,10 @@ async function backendApiFetch(
     const baseOrigin = candidates[idx];
     const url = baseOrigin ? `${baseOrigin}${relPath}` : relPath;
     const perOriginTimeout =
-      timeoutMs > 15000
-        ? timeoutMs
+      isWriteMethod || timeoutMs > 15000
+        ? Math.max(timeoutMs, isWriteMethod ? 25000 : timeoutMs)
         : candidates.length > 1
-        ? Math.min(timeoutMs, idx === 0 ? 5500 : 6500)
+        ? Math.min(timeoutMs, idx === 0 ? 9000 : 12000)
         : timeoutMs;
     const perOriginRetries = idx === candidates.length - 1 ? retries : 0;
     try {
@@ -2151,6 +2158,388 @@ async function saveMediaAssetToFirestore(payload: {
       // Structured error logged; return clean error to caller
     }
     return { ok: false, error: rawMsg };
+  }
+}
+
+const PDF_CLOUD_CHUNK_BYTES = 360 * 1024; // 360 KB binary -> ~480 KB base64 (safely under 1 MB Firestore doc cap)
+const PDF_CLOUD_MAX_BYTES = 16 * 1024 * 1024; // 16 MB max (covers 1-10 MB PDFs with headroom)
+const PDF_CLOUD_MAX_CHUNKS = 48;
+
+interface CachedPdfAssetEntry {
+  mediaId: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  pendingMirror: boolean;
+  githubPath: string;
+  cloudflareUrl: string;
+  blob: Blob;
+}
+
+const pdfAssetMemoryCache: Record<string, CachedPdfAssetEntry> = {};
+const pdfAssetInFlight: Record<string, Promise<CachedPdfAssetEntry | null>> = {};
+
+function bytesToBase64Chunked(bytes: Uint8Array): string {
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    const sub = bytes.subarray(i, Math.min(i + step, bytes.length));
+    binary += String.fromCharCode.apply(null, Array.from(sub));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const len = binary.length;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function extractPdfAssetId(raw: unknown): string {
+  const s = String(raw || '').trim();
+  const stripped = /^fb-pdf:\/\//i.test(s) ? s.replace(/^fb-pdf:\/\//i, '') : s;
+  return sanitizeMediaAssetId(stripped);
+}
+
+async function savePdfAssetToFirestore(payload: {
+  file?: File | Blob;
+  arrayBuffer?: ArrayBuffer;
+  filename?: string;
+  mediaId?: string;
+  githubPath?: string;
+  cloudflareUrl?: string;
+  pendingMirror?: boolean;
+  onProgress?: (pct: number, detail: string) => void;
+}): Promise<{
+  ok: boolean;
+  mediaId?: string;
+  url?: string;
+  filename?: string;
+  sizeBytes?: number;
+  chunkCount?: number;
+  error?: string;
+  needsGoogleAuth?: boolean;
+}> {
+  const reachable = await probeFirestoreReachable(true);
+  if (!reachable || firestoreOfflineDetected) {
+    return { ok: false, error: 'Firebase Cloud is currently unreachable.' };
+  }
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser) {
+    return {
+      ok: false,
+      needsGoogleAuth: true,
+      error: 'Sign in with Google (syndkyaw@gmail.com) once to store PDFs in Firebase Cloud without VPN.'
+    };
+  }
+  const allowed = await canWriteFirestoreAsAdmin();
+  if (!allowed) {
+    return {
+      ok: false,
+      needsGoogleAuth: true,
+      error: 'Google admin verification is required to store PDFs in Firebase Cloud.'
+    };
+  }
+
+  let buffer: ArrayBuffer | null = null;
+  if (payload?.arrayBuffer instanceof ArrayBuffer) {
+    buffer = payload.arrayBuffer;
+  } else if (payload?.file && typeof payload.file.arrayBuffer === 'function') {
+    buffer = await payload.file.arrayBuffer();
+  }
+  if (!buffer || buffer.byteLength <= 0) {
+    return { ok: false, error: 'Selected PDF file is empty or unreadable.' };
+  }
+  if (buffer.byteLength > PDF_CLOUD_MAX_BYTES) {
+    return {
+      ok: false,
+      error: `PDF is ${(buffer.byteLength / (1024 * 1024)).toFixed(1)} MB, which exceeds the 16 MB Firebase Cloud limit.`
+    };
+  }
+
+  const allBytes = new Uint8Array(buffer);
+  const chunkCount = Math.ceil(allBytes.byteLength / PDF_CLOUD_CHUNK_BYTES);
+  if (chunkCount < 1 || chunkCount > PDF_CLOUD_MAX_CHUNKS) {
+    return { ok: false, error: 'PDF chunk count exceeds safe Firebase Cloud limits.' };
+  }
+
+  const generatedId =
+    extractPdfAssetId(payload?.mediaId) ||
+    `pdf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const rawFilename = String(payload?.filename || (payload?.file && 'name' in payload.file ? (payload.file as File).name : '') || 'lesson.pdf')
+    .trim()
+    .replace(/[^\w.\-\u4e00-\u9fff ]/g, '_')
+    .slice(0, 160) || 'lesson.pdf';
+  const filename = /\.pdf$/i.test(rawFilename) ? rawFilename : `${rawFilename}.pdf`.slice(0, 160);
+  const githubPath = String(payload?.githubPath || '').trim().slice(0, 300);
+  const cloudflareUrl = String(payload?.cloudflareUrl || '').trim().slice(0, 300);
+  const pendingMirror = payload?.pendingMirror !== false;
+  const manifestPath = `pdfAssets/${generatedId}`;
+
+  try {
+    if (typeof payload?.onProgress === 'function') {
+      payload.onProgress(5, `Preparing Firebase Cloud upload (${chunkCount} chunks)...`);
+    }
+    // 1. Write parent manifest FIRST (required by Master Gate exists() on chunks subcollection)
+    await setDoc(doc(firestoreDb, 'pdfAssets', generatedId), {
+      mediaId: generatedId,
+      filename,
+      mimeType: 'application/pdf',
+      sizeBytes: allBytes.byteLength,
+      chunkCount,
+      pendingMirror,
+      githubPath,
+      cloudflareUrl,
+      updatedBy: fbUser.uid,
+      updatedAt: serverTimestamp()
+    });
+
+    // 2. Write chunks with small concurrency (2 at a time) for speed + stability
+    let completedChunks = 0;
+    const uploadChunkAt = async (chunkIdx: number) => {
+      const start = chunkIdx * PDF_CLOUD_CHUNK_BYTES;
+      const end = Math.min(start + PDF_CLOUD_CHUNK_BYTES, allBytes.byteLength);
+      const slice = allBytes.subarray(start, end);
+      const dataBase64 = bytesToBase64Chunked(slice);
+      const chunkId = `c${chunkIdx}`;
+      const chunkPath = `pdfAssets/${generatedId}/chunks/${chunkId}`;
+      try {
+        await setDoc(doc(firestoreDb, 'pdfAssets', generatedId, 'chunks', chunkId), {
+          mediaId: generatedId,
+          chunkIndex: chunkIdx,
+          dataBase64,
+          updatedBy: fbUser.uid,
+          updatedAt: serverTimestamp()
+        });
+      } catch (chunkErr) {
+        try {
+          handleFirestoreError(chunkErr, OperationType.WRITE, chunkPath);
+        } catch {
+          // Structured error logged
+        }
+        throw chunkErr;
+      }
+      completedChunks += 1;
+      if (typeof payload?.onProgress === 'function') {
+        const pct = Math.min(99, Math.round(10 + (completedChunks / chunkCount) * 89));
+        payload.onProgress(pct, `Saving chunk ${completedChunks}/${chunkCount} to Firebase Cloud...`);
+      }
+    };
+
+    for (let i = 0; i < chunkCount; i += 2) {
+      const batch: Promise<void>[] = [uploadChunkAt(i)];
+      if (i + 1 < chunkCount) batch.push(uploadChunkAt(i + 1));
+      await Promise.all(batch);
+    }
+
+    const blob = new Blob([allBytes], { type: 'application/pdf' });
+    pdfAssetMemoryCache[generatedId] = {
+      mediaId: generatedId,
+      filename,
+      mimeType: 'application/pdf',
+      sizeBytes: allBytes.byteLength,
+      pendingMirror,
+      githubPath,
+      cloudflareUrl,
+      blob
+    };
+
+    if (typeof payload?.onProgress === 'function') {
+      payload.onProgress(100, 'Saved to Firebase Cloud');
+    }
+
+    return {
+      ok: true,
+      mediaId: generatedId,
+      url: `fb-pdf://${generatedId}`,
+      filename,
+      sizeBytes: allBytes.byteLength,
+      chunkCount
+    };
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : 'Firebase Cloud PDF upload failed.';
+    try {
+      handleFirestoreError(err, OperationType.WRITE, manifestPath);
+    } catch {
+      // Structured error logged
+    }
+    return { ok: false, error: rawMsg };
+  }
+}
+
+async function fetchPdfAssetFromFirestore(
+  mediaIdOrUri: string,
+  options: { metadataOnly?: boolean; onProgress?: (pct: number) => void } = {}
+): Promise<CachedPdfAssetEntry | {
+  mediaId: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  pendingMirror: boolean;
+  githubPath: string;
+  cloudflareUrl: string;
+  blob?: Blob;
+} | null> {
+  const cleanId = extractPdfAssetId(mediaIdOrUri);
+  if (!cleanId) return null;
+  if (!options.metadataOnly && pdfAssetMemoryCache[cleanId]) {
+    return pdfAssetMemoryCache[cleanId];
+  }
+  if (!options.metadataOnly && pdfAssetInFlight[cleanId]) {
+    return pdfAssetInFlight[cleanId];
+  }
+
+  const run = async (): Promise<CachedPdfAssetEntry | null> => {
+    const manifestPath = `pdfAssets/${cleanId}`;
+    try {
+      const ref = doc(firestoreDb, 'pdfAssets', cleanId);
+      let snap = await Promise.race([
+        getDoc(ref),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000))
+      ]).catch(() => null);
+      if (!snap) {
+        snap = await getDocFromCache(ref).catch(() => null);
+      }
+      if (!snap || !snap.exists()) return null;
+      const raw = snap.data() as Record<string, unknown>;
+      const filename = String(raw?.filename || 'lesson.pdf').trim() || 'lesson.pdf';
+      const mimeType = String(raw?.mimeType || 'application/pdf').trim() || 'application/pdf';
+      const sizeBytes = Number(raw?.sizeBytes || 0) || 0;
+      const chunkCount = Number(raw?.chunkCount || 0) || 0;
+      const pendingMirror = raw?.pendingMirror !== false;
+      const githubPath = String(raw?.githubPath || '').trim();
+      const cloudflareUrl = String(raw?.cloudflareUrl || '').trim();
+
+      if (options.metadataOnly) {
+        return {
+          mediaId: cleanId,
+          filename,
+          mimeType,
+          sizeBytes,
+          pendingMirror,
+          githubPath,
+          cloudflareUrl,
+          blob: new Blob([], { type: mimeType })
+        };
+      }
+
+      if (chunkCount < 1 || chunkCount > PDF_CLOUD_MAX_CHUNKS) return null;
+
+      const parts: Uint8Array[] = new Array(chunkCount);
+      let fetchedCount = 0;
+      const fetchOne = async (idx: number) => {
+        const chunkRef = doc(firestoreDb, 'pdfAssets', cleanId, 'chunks', `c${idx}`);
+        let cSnap = await Promise.race([
+          getDoc(chunkRef),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 12000))
+        ]).catch(() => null);
+        if (!cSnap) {
+          cSnap = await getDocFromCache(chunkRef).catch(() => null);
+        }
+        if (!cSnap || !cSnap.exists()) {
+          throw new Error(`Missing PDF chunk ${idx + 1}/${chunkCount}`);
+        }
+        const cData = cSnap.data() as Record<string, unknown>;
+        const b64 = typeof cData?.dataBase64 === 'string' ? cData.dataBase64 : '';
+        if (!b64) throw new Error(`Empty PDF chunk ${idx + 1}/${chunkCount}`);
+        parts[idx] = base64ToUint8Array(b64);
+        fetchedCount += 1;
+        if (typeof options.onProgress === 'function') {
+          options.onProgress(Math.min(99, Math.round((fetchedCount / chunkCount) * 100)));
+        }
+      };
+
+      for (let i = 0; i < chunkCount; i += 4) {
+        const batch: Promise<void>[] = [];
+        for (let j = i; j < Math.min(i + 4, chunkCount); j++) {
+          batch.push(fetchOne(j));
+        }
+        await Promise.all(batch);
+      }
+
+      const blobParts = parts.map((p) => p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength) as ArrayBuffer);
+      const blob = new Blob(blobParts, { type: 'application/pdf' });
+      const entry: CachedPdfAssetEntry = {
+        mediaId: cleanId,
+        filename,
+        mimeType,
+        sizeBytes: blob.size || sizeBytes,
+        pendingMirror,
+        githubPath,
+        cloudflareUrl,
+        blob
+      };
+      pdfAssetMemoryCache[cleanId] = entry;
+      if (typeof options.onProgress === 'function') options.onProgress(100);
+      return entry;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (/permission|insufficient/i.test(msg)) {
+        try {
+          handleFirestoreError(err, OperationType.GET, manifestPath);
+        } catch {
+          // Structured error logged
+        }
+      }
+      return null;
+    } finally {
+      if (!options.metadataOnly) delete pdfAssetInFlight[cleanId];
+    }
+  };
+
+  if (options.metadataOnly) {
+    return run();
+  }
+  const req = run();
+  pdfAssetInFlight[cleanId] = req;
+  return req;
+}
+
+async function markPdfAssetMirroredInFirestore(
+  mediaIdOrUri: string,
+  mirror: { githubPath: string; cloudflareUrl?: string }
+): Promise<boolean> {
+  const cleanId = extractPdfAssetId(mediaIdOrUri);
+  if (!cleanId) return false;
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser || !(await canWriteFirestoreAsAdmin().catch(() => false))) return false;
+  const manifestPath = `pdfAssets/${cleanId}`;
+  try {
+    const ref = doc(firestoreDb, 'pdfAssets', cleanId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return false;
+    const existing = snap.data() as Record<string, unknown>;
+    const nextGithub = String(mirror?.githubPath || existing?.githubPath || '').trim().slice(0, 300);
+    const nextCf = String(mirror?.cloudflareUrl || existing?.cloudflareUrl || '').trim().slice(0, 300);
+    await setDoc(ref, {
+      mediaId: cleanId,
+      filename: String(existing?.filename || 'lesson.pdf').slice(0, 160),
+      mimeType: 'application/pdf',
+      sizeBytes: Number(existing?.sizeBytes || 1) || 1,
+      chunkCount: Number(existing?.chunkCount || 1) || 1,
+      pendingMirror: false,
+      githubPath: nextGithub,
+      cloudflareUrl: nextCf,
+      updatedBy: fbUser.uid,
+      updatedAt: serverTimestamp()
+    });
+    if (pdfAssetMemoryCache[cleanId]) {
+      pdfAssetMemoryCache[cleanId].pendingMirror = false;
+      pdfAssetMemoryCache[cleanId].githubPath = nextGithub;
+      pdfAssetMemoryCache[cleanId].cloudflareUrl = nextCf;
+    }
+    return true;
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.UPDATE, manifestPath);
+    } catch {
+      // Structured error logged
+    }
+    return false;
   }
 }
 
@@ -7826,8 +8215,10 @@ async function adminResetUserPassword(
 }
 
 async function syncCatalogToBackend(
-  payload: { items?: LessonCatalogItem[]; removeIds?: string[] }
-): Promise<void> {
+  payload: { items?: LessonCatalogItem[]; removeIds?: string[] },
+  options: { softFailOnBackendError?: boolean } = {}
+): Promise<{ backendSynced: boolean; firestoreSynced: boolean; warning?: string }> {
+  let firestoreSynced = false;
   if (Array.isArray(payload.items) && payload.items.length > 0) {
     const ov = readOverlayStore();
     for (const it of payload.items) {
@@ -7838,24 +8229,48 @@ async function syncCatalogToBackend(
       }
     }
     writeOverlayStore(ov);
-    void syncCatalogToFirestore(payload.items);
+    try {
+      await syncCatalogToFirestore(payload.items);
+      firestoreSynced = true;
+    } catch {
+      firestoreSynced = false;
+    }
   }
   const { hasBackend } = getBackendBridge();
-  if (!hasBackend) return;
+  if (!hasBackend) return { backendSynced: false, firestoreSynced };
   if (!getApiToken()) {
     await ensureServerToken().catch(() => false);
   }
-  if (!getApiToken()) return;
-  const res = await backendApiFetch('/api/admin/catalog', {
-    method: 'PUT',
-    body: JSON.stringify(payload)
-  });
-  if (!res.ok || !res.data?.success) {
-    throw new Error((res.data && res.data.error) || 'Failed to sync lesson catalog to database & Excel.');
-  }
-  if (res.data.lessonCatalog) {
-    state.lessonCatalog = res.data.lessonCatalog as Record<string, LessonCatalogItem>;
-    syncBaseWorkbookFromServerPayload({ lessonCatalog: res.data.lessonCatalog });
+  if (!getApiToken()) return { backendSynced: false, firestoreSynced };
+  try {
+    const res = await backendApiFetch(
+      '/api/admin/catalog',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      },
+      { timeoutMs: 35000, retries: 1 }
+    );
+    if (!res.ok || !res.data?.success) {
+      const errMsg = (res.data && res.data.error) || 'Failed to sync lesson catalog to database & Excel.';
+      if (options.softFailOnBackendError || firestoreSynced) {
+        console.warn('Catalog backend mirror deferred:', errMsg);
+        return { backendSynced: false, firestoreSynced, warning: errMsg };
+      }
+      throw new Error(errMsg);
+    }
+    if (res.data.lessonCatalog) {
+      state.lessonCatalog = res.data.lessonCatalog as Record<string, LessonCatalogItem>;
+      syncBaseWorkbookFromServerPayload({ lessonCatalog: res.data.lessonCatalog });
+    }
+    return { backendSynced: true, firestoreSynced };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err || 'Catalog server sync timed out.');
+    if (options.softFailOnBackendError || firestoreSynced) {
+      console.warn('Catalog backend mirror timed out/failed (Firebase Cloud save preserved):', errMsg);
+      return { backendSynced: false, firestoreSynced, warning: errMsg };
+    }
+    throw err;
   }
 }
 
@@ -7899,7 +8314,7 @@ async function saveLessonCatalogItems(
     }
     cleanItems.push(entry);
   }
-  await syncCatalogToBackend({ items: cleanItems });
+  await syncCatalogToBackend({ items: cleanItems }, { softFailOnBackendError: true });
   emitState();
 }
 
@@ -9473,6 +9888,9 @@ const LinguaAuth = {
   saveMediaAssetToFirestore,
   fetchMediaAssetFromFirestore,
   getCachedMediaAssetFromMemory,
+  savePdfAssetToFirestore,
+  fetchPdfAssetFromFirestore,
+  markPdfAssetMirroredInFirestore,
   subscribeContentWorkbookFromFirestore,
   subscribeSiteConfigFromFirestore,
   getFirebaseDomainDiagnostics,

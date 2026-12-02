@@ -639,7 +639,7 @@
     }
 
     var isRepoOrApi =
-      /^fb-media:\/\//i.test(raw) ||
+      /^fb-(?:media|pdf):\/\//i.test(raw) ||
       /^(data:|blob:)/i.test(raw) ||
       /^\/?api\/media/i.test(raw) ||
       Boolean(extractRepoMediaPath(raw)) ||
@@ -681,7 +681,7 @@
     var trimmed = String(rawPath || '').trim();
     if (!trimmed) return [];
     if (/^(data:|blob:)/i.test(trimmed)) return [trimmed];
-    if (/^fb-media:\/\//i.test(trimmed)) return [];
+    if (/^fb-(?:media|pdf):\/\//i.test(trimmed)) return [];
     if (/^gs:\/\//i.test(trimmed) || /^https?:\/\/storage\.cloud\.google\.com\//i.test(trimmed)) {
       trimmed = normalizeGcsUrl(trimmed);
     }
@@ -1311,7 +1311,10 @@
     var opts = options || {};
     var retries = typeof opts.retries === 'number' ? Math.max(0, opts.retries) : 1;
     var baseDelayMs = Number(opts.baseDelayMs) > 0 ? Number(opts.baseDelayMs) : 200;
-    var timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 7000;
+    var methodUpper = String((init && init.method) || 'GET').toUpperCase();
+    var isWriteMethod = methodUpper === 'POST' || methodUpper === 'PUT' || methodUpper === 'PATCH' || methodUpper === 'DELETE';
+    var defaultTimeoutMs = isWriteMethod ? 30000 : 15000;
+    var timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : defaultTimeoutMs;
     var lastErr = null;
     var lastRes = null;
 
@@ -3006,6 +3009,58 @@
       }
     }
 
+    // Rescue Lessons multi-PDF fields (pdfsJson / pdfUrl) if a lagging Worker / D1 response drops them
+    var targetLessons = Array.isArray(nextSheets.Lessons) ? nextSheets.Lessons : null;
+    var donorLessons = Array.isArray(donorSheets.Lessons) ? donorSheets.Lessons : null;
+    if (targetLessons && donorLessons && targetLessons.length && donorLessons.length) {
+      var donorLessonById = {};
+      for (var dli = 0; dli < donorLessons.length; dli++) {
+        var dlRow = donorLessons[dli];
+        if (!dlRow || typeof dlRow !== 'object') continue;
+        var dlKey = String(dlRow.id || dlRow.lessonId || dlRow.lesson_id || '').trim().toLowerCase();
+        if (dlKey && !donorLessonById[dlKey]) donorLessonById[dlKey] = dlRow;
+      }
+      var countPdfEntries = function (rawJson) {
+        var s = String(rawJson || '').trim();
+        if (!s) return 0;
+        try {
+          var arr = JSON.parse(s);
+          return Array.isArray(arr) ? arr.filter(function (x) { return x && String(x.url || '').trim(); }).length : 0;
+        } catch (_) {
+          return 0;
+        }
+      };
+      var rescuedLessonPdfCount = 0;
+      var nextLessons = targetLessons.map(function (lRow) {
+        if (!lRow || typeof lRow !== 'object') return lRow;
+        var lKey = String(lRow.id || lRow.lessonId || lRow.lesson_id || '').trim().toLowerCase();
+        var donorL = lKey ? donorLessonById[lKey] : null;
+        if (!donorL) return lRow;
+        var curPdfsJson = String(lRow.pdfsJson || lRow.pdfs_json || '').trim();
+        var donorPdfsJson = String(donorL.pdfsJson || donorL.pdfs_json || '').trim();
+        var curPdfUrl = String(lRow.pdfUrl || lRow.pdf_url || '').trim();
+        var donorPdfUrl = String(donorL.pdfUrl || donorL.pdf_url || '').trim();
+        var curCount = countPdfEntries(curPdfsJson);
+        var donorCount = countPdfEntries(donorPdfsJson);
+        var needJson = donorCount > 0 && curCount === 0;
+        var needUrl = !curPdfUrl && Boolean(donorPdfUrl);
+        if (!needJson && !needUrl) return lRow;
+        rescuedLessonPdfCount += 1;
+        var patchedLesson = Object.assign({}, lRow);
+        if (needJson) {
+          patchedLesson.pdfsJson = donorPdfsJson;
+        }
+        if (needUrl) {
+          patchedLesson.pdfUrl = donorPdfUrl;
+        }
+        return patchedLesson;
+      });
+      if (rescuedLessonPdfCount > 0) {
+        rescuedCount += rescuedLessonPdfCount;
+        nextSheets = Object.assign({}, nextSheets, { Lessons: nextLessons });
+      }
+    }
+
     return {
       sheets: nextSheets,
       rescuedCount: rescuedCount
@@ -3078,7 +3133,7 @@
     var token = hasBackend() ? await getAuthBearerToken() : '';
     var lastServerError = '';
     var customTimeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 0;
-    var workerTimeoutMs = customTimeoutMs > 0 ? customTimeoutMs : opts.skipFirebaseFallback ? 180000 : fbPrimaryOk ? 25000 : 60000;
+    var workerTimeoutMs = customTimeoutMs > 0 ? customTimeoutMs : opts.skipFirebaseFallback ? 180000 : fbPrimaryOk ? 45000 : 60000;
     var workerRetries = typeof opts.retries === 'number' ? Math.max(0, opts.retries) : fbPrimaryOk ? 0 : 1;
 
     // 2. Mirror to Cloudflare D1 + GitHub Excel via Admin API when reachable

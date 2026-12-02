@@ -347,6 +347,43 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidPdfAsset(data) {
+      return data.keys().hasAll([
+          'mediaId', 'filename', 'mimeType', 'sizeBytes', 'chunkCount',
+          'pendingMirror', 'githubPath', 'cloudflareUrl',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'mediaId', 'filename', 'mimeType', 'sizeBytes', 'chunkCount',
+          'pendingMirror', 'githubPath', 'cloudflareUrl',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(data.mediaId) &&
+        data.filename is string && data.filename.size() >= 1 && data.filename.size() <= 160 &&
+        data.mimeType in ['application/pdf'] &&
+        data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 16777216 &&
+        data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 48 &&
+        data.pendingMirror is bool &&
+        data.githubPath is string && data.githubPath.size() <= 300 &&
+        data.cloudflareUrl is string && data.cloudflareUrl.size() <= 300 &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPdfAssetChunk(data) {
+      return data.keys().hasAll([
+          'mediaId', 'chunkIndex', 'dataBase64', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'mediaId', 'chunkIndex', 'dataBase64', 'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(data.mediaId) &&
+        data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 48 &&
+        data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 600000 &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidTeacherPresentation(data) {
       return data.keys().hasAll([
           'presentationId', 'title', 'level', 'templateKey',
@@ -627,6 +664,74 @@ service cloud.firestore {
       allow delete: if isSignedIn() &&
         isValidId(mediaId) &&
         isAdmin();
+    }
+
+    // 8b. Chunked Cloud PDF Assets (Public single-doc get by exact ID; strictly Admin writable)
+    match /pdfAssets/{mediaId} {
+      allow get: if isValidId(mediaId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(mediaId) &&
+        isValidPdfAsset(incoming()) &&
+        incoming().mediaId == mediaId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isSignedIn() &&
+        isValidId(mediaId) &&
+        isValidPdfAsset(incoming()) &&
+        incoming().mediaId == existing().mediaId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'filename', 'mimeType', 'sizeBytes', 'chunkCount',
+          'pendingMirror', 'githubPath', 'cloudflareUrl',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        isAdmin();
+
+      allow delete: if isSignedIn() &&
+        isValidId(mediaId) &&
+        isAdmin();
+
+      match /chunks/{chunkId} {
+        allow get: if isValidId(mediaId) &&
+          isValidId(chunkId) &&
+          exists(/databases/$(database)/documents/pdfAssets/$(mediaId));
+        allow list: if false;
+
+        allow create: if isSignedIn() &&
+          isValidId(mediaId) &&
+          isValidId(chunkId) &&
+          isValidPdfAssetChunk(incoming()) &&
+          incoming().mediaId == mediaId &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/pdfAssets/$(mediaId)) &&
+          isAdmin();
+
+        allow update: if isSignedIn() &&
+          isValidId(mediaId) &&
+          isValidId(chunkId) &&
+          isValidPdfAssetChunk(incoming()) &&
+          incoming().mediaId == existing().mediaId &&
+          incoming().chunkIndex == existing().chunkIndex &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'dataBase64', 'updatedBy', 'updatedAt'
+          ]) &&
+          exists(/databases/$(database)/documents/pdfAssets/$(mediaId)) &&
+          isAdmin();
+
+        allow delete: if isSignedIn() &&
+          isValidId(mediaId) &&
+          isValidId(chunkId) &&
+          exists(/databases/$(database)/documents/pdfAssets/$(mediaId)) &&
+          isAdmin();
+      }
     }
 
     // 9. Teacher Presentations (Teachers & Admins only)

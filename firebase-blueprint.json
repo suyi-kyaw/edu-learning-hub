@@ -698,6 +698,120 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PdfAsset": {
+      "title": "Chunked Cloud PDF Asset Manifest",
+      "description": "Metadata manifest for 1-10 MB lesson PDF files stored in chunked Firebase Cloud subcollections when Cloudflare is unreachable without VPN, plus mirror tracking for dual Cloudflare + GitHub sync.",
+      "type": "object",
+      "properties": {
+        "mediaId": {
+          "type": "string",
+          "description": "Unique PDF asset identifier",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "filename": {
+          "type": "string",
+          "description": "Sanitized original PDF filename",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["application/pdf"],
+          "description": "Validated PDF MIME type"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "Decoded PDF size in bytes (max 16777216)"
+        },
+        "chunkCount": {
+          "type": "integer",
+          "description": "Number of sequential base64 chunks in the chunks subcollection (1 to 48)"
+        },
+        "pendingMirror": {
+          "type": "boolean",
+          "description": "Whether this PDF is still queued to be mirrored to both Cloudflare and GitHub"
+        },
+        "githubPath": {
+          "type": "string",
+          "description": "Mirrored GitHub repository path (e.g. assets/documents/...) once synced",
+          "maxLength": 300
+        },
+        "cloudflareUrl": {
+          "type": "string",
+          "description": "Mirrored Cloudflare Worker media URL once synced",
+          "maxLength": 300
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Authenticated admin UID who uploaded or synced this PDF",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the manifest write"
+        }
+      },
+      "required": [
+        "mediaId",
+        "filename",
+        "mimeType",
+        "sizeBytes",
+        "chunkCount",
+        "pendingMirror",
+        "githubPath",
+        "cloudflareUrl",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "PdfAssetChunk": {
+      "title": "Chunked Cloud PDF Data Slice",
+      "description": "Individual base64 slice (~480 KB) of a chunked lesson PDF document.",
+      "type": "object",
+      "properties": {
+        "mediaId": {
+          "type": "string",
+          "description": "Parent PDF asset identifier",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "integer",
+          "description": "Zero-based chunk index (0 to 47)"
+        },
+        "dataBase64": {
+          "type": "string",
+          "description": "Base64-encoded binary slice of the PDF file",
+          "minLength": 1,
+          "maxLength": 600000
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Authenticated admin UID who uploaded this chunk",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the chunk write"
+        }
+      },
+      "required": [
+        "mediaId",
+        "chunkIndex",
+        "dataBase64",
+        "updatedBy",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -728,6 +842,14 @@
     "/mediaAssets/{mediaId}": {
       "schema": { "$ref": "#/entities/MediaAsset" },
       "description": "Publicly readable (single-doc get only), admin-writable compressed exercise image assets for reliable cross-device non-VPN loading."
+    },
+    "/pdfAssets/{mediaId}": {
+      "schema": { "$ref": "#/entities/PdfAsset" },
+      "description": "Publicly readable (single-doc get only), admin-writable chunked lesson PDF manifests for non-VPN delivery and Cloudflare/GitHub mirror tracking."
+    },
+    "/pdfAssets/{mediaId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/PdfAssetChunk" },
+      "description": "Publicly readable (single-doc get only), admin-writable base64 chunks belonging to a chunked lesson PDF asset."
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminUser" },
