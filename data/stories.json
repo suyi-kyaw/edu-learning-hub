@@ -1,7 +1,7 @@
 {
   "domain": "stories",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-02T12:36:37.164Z",
+  "updatedAt": "2026-12-02T12:37:25.837Z",
   "sheets": {
     "Lessons": [
       {
@@ -23,7 +23,7 @@
         "meaning": "",
         "level": "Beginner",
         "description": "Follow Xiaoming to the lively fruit market as he buys fresh sweet apples.",
-        "video": "assets/video/story-02-mx1m2kuq-974q.mp4",
+        "video": "https://drive.google.com/file/d/1PFitIKgIQr3IYpenJtyhfa4EEssdo2mD/view?usp=sharing",
         "poster": "assets/images/story-02-cover-mx1m2p1a-t0gs.jpg"
       }
     ],
