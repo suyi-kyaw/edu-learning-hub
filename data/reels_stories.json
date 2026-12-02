@@ -1,7 +1,7 @@
 {
   "domain": "reels",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-02T12:32:00.257Z",
+  "updatedAt": "2026-12-02T12:33:00.142Z",
   "sheets": {
     "Videos": [
       {
@@ -23,7 +23,7 @@
         "type": "reel",
         "holiday_id": "grammar",
         "title": "声调 - Tone difference",
-        "video_path": "assets/video/reel-02-mx1bje5c-i2n4.mp4",
+        "video_path": "https://drive.google.com/file/d/1aYpnRdyV5A6HXyYs3POSNdCF8dJJV85U/view?usp=sharing",
         "thumbnail_path": "assets/images/reel-02-cover-mx1bjifo-azpd.jpg",
         "duration_sec": 10,
         "status": "active",
