@@ -2715,6 +2715,13 @@ function setupReelsInteractions() {
         });
 
         if (modal && modalVideo) {
+          const modalWrap = modal.querySelector(".reel-modal-video-wrap");
+          const existingEmbed = modalWrap ? modalWrap.querySelector("#reelModalEmbed") : null;
+          if (existingEmbed) {
+            existingEmbed.src = "about:blank";
+            existingEmbed.remove();
+          }
+
           if (modalStatus) {
             modalStatus.hidden = true;
             modalStatus.textContent = "";
@@ -2725,44 +2732,86 @@ function setupReelsInteractions() {
             window.LinguaBackend.resetMediaFallbackState(modalVideo);
           }
 
-          if (rawPosterPath && window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === "function") {
-            window.LinguaBackend.resolvePosterWithFallback(modalVideo, rawPosterPath, "assets/images/story-poster.jpg");
-          } else if (posterSrc) {
-            modalVideo.poster = posterSrc;
-          } else {
-            modalVideo.removeAttribute("poster");
-          }
-
-          modalVideo.src = videoSrc;
-          modalVideo.onloadeddata = () => {
-            if (modalStatus) {
-              modalStatus.hidden = true;
-              modalStatus.textContent = "";
-            }
-          };
-          modalVideo.onerror = () => {
-            if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === "function") {
-              if (window.LinguaBackend.tryNextMediaFallback(modalVideo, rawVideoPath)) {
-                modalVideo.play().catch(() => {});
-                return;
-              }
-            }
-            if (modalStatus) {
-              modalStatus.hidden = false;
-              modalStatus.textContent = "This video could not be loaded. Check the uploaded asset or video URL.";
-            }
-          };
+          const parsedVid =
+            window.LinguaBackend && typeof window.LinguaBackend.parseExternalVideoSource === "function"
+              ? window.LinguaBackend.parseExternalVideoSource(rawVideoPath)
+              : { isEmbed: false, isExternal: false, streamUrl: "", embedUrl: "", autoplayEmbedUrl: "", thumbnailUrl: "" };
 
           if (modalTitle) modalTitle.textContent = title;
           if (modalDesc) modalDesc.textContent = desc;
           const modalFsBtn = document.getElementById("homeReelModalFullscreenBtn");
-          if (modalFsBtn) modalFsBtn.setAttribute("data-lp-video-title", title);
 
-          modal.classList.add("active");
-          modal.setAttribute("aria-hidden", "false");
-          document.body.style.overflow = "hidden";
-          modalVideo.currentTime = 0;
-          modalVideo.play().catch(() => {});
+          if (parsedVid && parsedVid.isEmbed && parsedVid.embedUrl && modalWrap) {
+            modalVideo.pause();
+            modalVideo.removeAttribute("src");
+            modalVideo.load();
+            modalVideo.hidden = true;
+            modalVideo.style.display = "none";
+
+            const iframe = document.createElement("iframe");
+            iframe.id = "reelModalEmbed";
+            iframe.className = "reel-modal-embed";
+            iframe.src = parsedVid.autoplayEmbedUrl || parsedVid.embedUrl;
+            iframe.title = title;
+            iframe.setAttribute("allow", "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen");
+            iframe.setAttribute("allowfullscreen", "");
+            iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+            iframe.setAttribute("data-fs-title", title);
+            modalWrap.appendChild(iframe);
+
+            if (modalFsBtn) {
+              modalFsBtn.setAttribute("data-lp-video-target", "#reelModalEmbed");
+              modalFsBtn.setAttribute("data-lp-video-title", title);
+            }
+
+            modal.classList.add("active");
+            modal.setAttribute("aria-hidden", "false");
+            document.body.style.overflow = "hidden";
+          } else {
+            modalVideo.hidden = false;
+            modalVideo.style.display = "";
+
+            const effectivePosterRaw = rawPosterPath || (parsedVid && parsedVid.thumbnailUrl) || "";
+            if (effectivePosterRaw && window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === "function") {
+              window.LinguaBackend.resolvePosterWithFallback(modalVideo, effectivePosterRaw, "assets/images/story-poster.jpg");
+            } else if (posterSrc || (parsedVid && parsedVid.thumbnailUrl)) {
+              modalVideo.poster = posterSrc || parsedVid.thumbnailUrl;
+            } else {
+              modalVideo.removeAttribute("poster");
+            }
+
+            const streamSrc = parsedVid && parsedVid.isExternal && parsedVid.streamUrl ? parsedVid.streamUrl : videoSrc;
+            modalVideo.src = streamSrc;
+            modalVideo.onloadeddata = () => {
+              if (modalStatus) {
+                modalStatus.hidden = true;
+                modalStatus.textContent = "";
+              }
+            };
+            modalVideo.onerror = () => {
+              if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === "function") {
+                if (window.LinguaBackend.tryNextMediaFallback(modalVideo, rawVideoPath)) {
+                  modalVideo.play().catch(() => {});
+                  return;
+                }
+              }
+              if (modalStatus) {
+                modalStatus.hidden = false;
+                modalStatus.textContent = "This video could not be loaded. Check the uploaded asset or video URL.";
+              }
+            };
+
+            if (modalFsBtn) {
+              modalFsBtn.setAttribute("data-lp-video-target", "#reelModalVideo");
+              modalFsBtn.setAttribute("data-lp-video-title", title);
+            }
+
+            modal.classList.add("active");
+            modal.setAttribute("aria-hidden", "false");
+            document.body.style.overflow = "hidden";
+            modalVideo.currentTime = 0;
+            modalVideo.play().catch(() => {});
+          }
         }
       });
     });
@@ -2776,6 +2825,12 @@ function setupReelsInteractions() {
       try { window.LinguaBackend.closeVideoFullscreen(); } catch (_) {}
     }
     if (!modal) return;
+    const modalWrap = modal.querySelector(".reel-modal-video-wrap");
+    const activeEmbed = modalWrap ? modalWrap.querySelector("#reelModalEmbed") : null;
+    if (activeEmbed) {
+      activeEmbed.src = "about:blank";
+      activeEmbed.remove();
+    }
     modal.classList.remove("active");
     modal.setAttribute("aria-hidden", "true");
     document.body.style.overflow = "";
@@ -2789,6 +2844,8 @@ function setupReelsInteractions() {
       modalVideo.pause();
       modalVideo.removeAttribute("src");
       modalVideo.load();
+      modalVideo.hidden = false;
+      modalVideo.style.display = "";
     }
   }
 
@@ -3003,18 +3060,28 @@ function renderHomepageFeaturedReels(cfg) {
     .map((reel) => {
       const title = String(reel.title || "Mandarin Reel");
       const rawVideo = String(reel.video_path || "assets/video/Reels Red Envelope.mp4");
-      const rawThumb = canonicalizeHomepageMediaPath(reel.thumbnail_path || "assets/images/story-poster.jpg");
-      const videoUrl = backendAssetUrl(rawVideo);
+      const parsedVideo =
+        window.LinguaBackend && typeof window.LinguaBackend.parseExternalVideoSource === "function"
+          ? window.LinguaBackend.parseExternalVideoSource(rawVideo)
+          : { isEmbed: false, isExternal: false, streamUrl: "", thumbnailUrl: "" };
+      const customRawThumb = canonicalizeHomepageMediaPath(reel.thumbnail_path || "");
+      const rawThumb = customRawThumb || (parsedVideo && parsedVideo.thumbnailUrl) || "assets/images/story-poster.jpg";
+      const videoUrl = parsedVideo && parsedVideo.isExternal && parsedVideo.streamUrl ? parsedVideo.streamUrl : backendAssetUrl(rawVideo);
       const thumbUrl = backendAssetUrl(rawThumb);
       const duration = formatReelDuration(reel.duration_sec || 30);
       const badge = getReelBadgeMeta(reel.holiday_id, reel.type);
       const zhLine = String(reel.text_cn || "").slice(0, 26);
       const enDesc = String(reel.text_en || "Bite-sized Chinese video story.");
+      const isEmbed = Boolean(parsedVideo && parsedVideo.isEmbed);
       return `
-        <article class="reel-card" data-video="${escapeHTML(videoUrl)}" data-raw-video="${escapeHTML(rawVideo)}" data-poster="${escapeHTML(thumbUrl)}" data-raw-poster="${escapeHTML(rawThumb)}" data-title="${escapeHTML(title)}" data-desc="${escapeHTML(enDesc)}">
+        <article class="reel-card" data-video="${escapeHTML(videoUrl)}" data-raw-video="${escapeHTML(rawVideo)}" data-poster="${escapeHTML(thumbUrl)}" data-raw-poster="${escapeHTML(rawThumb)}" data-is-embed="${isEmbed ? "1" : "0"}" data-title="${escapeHTML(title)}" data-desc="${escapeHTML(enDesc)}">
           <div class="reel-thumbnail-wrap">
             <img class="reel-preview-poster" src="${escapeHTML(thumbUrl)}" data-raw-src="${escapeHTML(rawThumb)}" alt="${escapeHTML(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/story-poster.jpg',this.dataset.rawSrc);}else{this.onerror=null;this.src='assets/images/story-poster.jpg';}" />
-            <video class="reel-preview-video" muted loop playsinline preload="none" data-src="${escapeHTML(videoUrl)}" poster="${escapeHTML(thumbUrl)}"></video>
+            ${
+              isEmbed
+                ? ""
+                : `<video class="reel-preview-video" muted loop playsinline preload="none" data-src="${escapeHTML(videoUrl)}" poster="${escapeHTML(thumbUrl)}"></video>`
+            }
             <div class="reel-overlay">
               <div class="reel-meta-top">
                 <span class="reel-badge-pill ${badge.cls}">${escapeHTML(badge.label)}</span>

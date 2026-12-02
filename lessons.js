@@ -2903,11 +2903,36 @@
     const buildExerciseVideoHTML = (ex) => {
       const rawVid = String(ex.videoUrl || ex.video_url || '').trim();
       if (!rawVid) return '';
-      const vidSrc = backendAssetUrl(rawVid);
+      const parsedVid =
+        window.LinguaBackend && typeof window.LinguaBackend.parseExternalVideoSource === 'function'
+          ? window.LinguaBackend.parseExternalVideoSource(rawVid)
+          : { isEmbed: false, isExternal: false, streamUrl: '', embedUrl: '' };
+      if (parsedVid && parsedVid.isEmbed && parsedVid.embedUrl) {
+        return `
+          <div class="quiz-video-wrap" style="margin:10px 0 12px; border-radius:12px; overflow:hidden; background:#0f172a; border:1px solid #e2e8f0;">
+            <iframe
+              src="${escapeHTML(parsedVid.embedUrl)}"
+              title="Exercise Video"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+              allowfullscreen
+              loading="lazy"
+              referrerpolicy="strict-origin-when-cross-origin"
+              data-fs-title="Exercise Video"
+              style="display:block; width:100%; aspect-ratio:16/9; max-height:360px; border:0; background:#000000;"
+            ></iframe>
+            <div class="lp-video-fs-inline-bar">
+              <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-title="Exercise Video" aria-label="View Exercise Video Fullscreen">⛶ Fullscreen</button>
+            </div>
+          </div>
+        `;
+      }
+      const vidSrc =
+        parsedVid && parsedVid.isExternal && parsedVid.streamUrl ? parsedVid.streamUrl : backendAssetUrl(rawVid);
       return `
         <div class="quiz-video-wrap" style="margin:10px 0 12px; border-radius:12px; overflow:hidden; background:#0f172a; border:1px solid #e2e8f0;">
           <video
             src="${escapeHTML(vidSrc)}"
+            data-lp-media-raw="${escapeHTML(rawVid)}"
             controls
             playsinline
             preload="none"

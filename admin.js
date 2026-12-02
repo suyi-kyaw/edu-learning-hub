@@ -5684,6 +5684,107 @@
           .join('|');
       };
 
+      // UI-only maps keep exercise video mode & stashed values completely off persisted row objects
+      const exVideoModeMap = new WeakMap();
+      const exVideoUploadStashMap = new WeakMap();
+      const exVideoLinkStashMap = new WeakMap();
+
+      const getExVideoMode = (ex) => {
+        if (!ex || typeof ex !== 'object') return 'upload';
+        if (exVideoModeMap.has(ex)) return exVideoModeMap.get(ex);
+        const raw = String(ex.videoUrl || ex.video_url || ex.video || '').trim();
+        const parsed = parseAdminVideoSource(raw);
+        const mode = raw && parsed.isExternal ? 'link' : 'upload';
+        exVideoModeMap.set(ex, mode);
+        return mode;
+      };
+
+      const renderExVideoPreviewInnerHTML = (rawVal) => {
+        const clean = String(rawVal || '').trim();
+        if (!clean) return '';
+        const parsed = parseAdminVideoSource(clean);
+        if (parsed.isEmbed && parsed.embedUrl) {
+          return `
+            <div class="lp-video-fs-host" style="margin-top:4px; border-radius:8px; overflow:hidden; background:#0f172a; border:1px solid #cbd5e1;">
+              <iframe src="${escapeHTML(parsed.embedUrl)}" title="${escapeHTML(parsed.label)} Preview" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen loading="lazy" style="width:100%; aspect-ratio:16/9; max-height:170px; display:block; border:0; background:#000000;"></iframe>
+              <div class="lp-video-fs-inline-bar" style="padding:4px 8px; display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                <span class="admin-media-provider-badge is-${escapeHTML(parsed.provider)}">${escapeHTML(parsed.label)}</span>
+                <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-title="Exercise Video Preview" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">⛶ Fullscreen</button>
+              </div>
+            </div>
+          `;
+        }
+        const streamSrc = parsed.isExternal && parsed.streamUrl ? parsed.streamUrl : assetUrl(clean);
+        return `
+          <div class="lp-video-fs-host" style="margin-top:4px; border-radius:8px; overflow:hidden; background:#0f172a;">
+            <video src="${escapeHTML(streamSrc)}" data-lp-media-raw="${escapeHTML(clean)}" muted playsinline controls preload="metadata" style="max-height:150px; width:100%; display:block; background:#0f172a;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return;"></video>
+            <div class="lp-video-fs-inline-bar" style="padding:4px 8px; display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              ${
+                parsed.isExternal
+                  ? `<span class="admin-media-provider-badge is-${escapeHTML(parsed.provider)}">${escapeHTML(parsed.label)}</span>`
+                  : '<span></span>'
+              }
+              <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-title="Exercise Video Preview" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">⛶ Fullscreen</button>
+            </div>
+          </div>
+        `;
+      };
+
+      const renderExVideoPickerHTML = (ex, gIdx, compact) => {
+        const videoVal = String(ex.videoUrl || ex.video_url || ex.video || '').trim();
+        const mode = getExVideoMode(ex);
+        const uploadPh = compact ? 'assets/video/... (optional)' : 'assets/video/... (click Upload or Browse)';
+        const linkPh = 'https://youtube.com/..., drive.google.com/..., gs://..., or .mp4 URL';
+        return `
+          <div data-ex-video-picker="${gIdx}">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+              <label style="display:block; font-size:${compact ? '0.72rem' : '0.74rem'}; font-weight:700; color:${compact ? '#64748b' : '#475569'}; margin:0;">Optional Exercise Video (Upload or Link)</label>
+              <div class="admin-video-mode-tabs" role="tablist" aria-label="Exercise video source type">
+                <button type="button" class="admin-video-mode-tab ${mode === 'upload' ? 'is-active' : ''}" data-ex-video-mode="${gIdx}:upload" role="tab" aria-selected="${mode === 'upload'}">Upload File</button>
+                <button type="button" class="admin-video-mode-tab ${mode === 'link' ? 'is-active' : ''}" data-ex-video-mode="${gIdx}:link" role="tab" aria-selected="${mode === 'link'}">Paste Link</button>
+              </div>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+              <input type="text" class="admin-input" style="font-size:${compact ? '0.78rem' : '0.8rem'}; flex:1; min-width:160px;" placeholder="${escapeHTML(mode === 'link' ? linkPh : uploadPh)}" data-ex-field="${gIdx}:videoUrl" value="${escapeHTML(videoVal)}" />
+              <label class="admin-btn admin-btn-secondary admin-btn-sm" ${mode === 'link' ? 'hidden' : ''} style="margin:0; cursor:pointer; white-space:nowrap;">
+                <span>Upload</span>
+                <input type="file" accept="video/*" data-ex-upload="${gIdx}:videoUrl" hidden />
+              </label>
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-video-browse="${gIdx}" ${mode === 'link' ? 'hidden' : ''} style="white-space:nowrap;">Browse</button>
+              ${
+                videoVal
+                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-img="${gIdx}:videoUrl" title="Clear video" style="white-space:nowrap; color:#b91c1c;">Clear</button>`
+                  : ''
+              }
+            </div>
+            <div style="font-size:0.71rem; color:#64748b; margin-top:3px;">
+              ${
+                mode === 'link'
+                  ? 'Supports YouTube, Google Drive share links, Google Cloud Storage (gs:// or storage.googleapis.com), or direct .mp4/.webm URLs.'
+                  : 'Upload MP4 / WebM up to 100 MB or browse existing files.'
+              }
+            </div>
+            <div class="admin-media-library" data-ex-video-lib="${gIdx}" hidden style="margin-top:6px;"></div>
+            ${
+              compact
+                ? ''
+                : `<div class="admin-media-progress" data-ex-progress="${gIdx}" hidden style="margin-top:6px;">
+                     <div class="admin-media-progress-head">
+                       <span class="admin-media-progress-label">Uploading…</span>
+                       <span class="admin-media-progress-pct">0%</span>
+                     </div>
+                     <div class="admin-media-progress-track">
+                       <div class="admin-media-progress-fill" style="width:0%;"></div>
+                     </div>
+                   </div>`
+            }
+            <div data-ex-video-preview="${gIdx}">
+              ${renderExVideoPreviewInnerHTML(videoVal)}
+            </div>
+          </div>
+        `;
+      };
+
       const renderEditorBody = () => {
         const activeLessonId = state.editingExercisesLessonId;
         const lessonExercises = (state.editingExercisesList || []).filter(
@@ -6002,29 +6103,7 @@
                             }
                           </div>
                           <div>
-                            <label style="display:block; font-size:0.72rem; font-weight:700; color:#64748b; margin-bottom:2px;">Optional Video File</label>
-                            <div style="display:flex; gap:6px; align-items:center;">
-                              <input type="text" class="admin-input" style="font-size:0.78rem;" placeholder="assets/video/... (optional)" data-ex-field="${gIdx}:videoUrl" value="${escapeHTML(videoVal)}" />
-                              <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
-                                <span>Upload Video</span>
-                                <input type="file" accept="video/*" data-ex-upload="${gIdx}:videoUrl" hidden />
-                              </label>
-                              ${
-                                videoVal
-                                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-img="${gIdx}:videoUrl" title="Clear video" style="white-space:nowrap; color:#b91c1c;">Clear</button>`
-                                  : ''
-                              }
-                            </div>
-                            ${
-                              videoVal
-                                ? `<div class="lp-video-fs-host" style="margin-top:4px; border-radius:6px; overflow:hidden; background:#0f172a;">
-                                     <video src="${escapeHTML(assetUrl(videoVal))}" muted playsinline controls preload="metadata" style="max-height:110px; width:100%; display:block; background:#0f172a;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></video>
-                                     <div class="lp-video-fs-inline-bar" style="padding:4px 8px;">
-                                       <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-title="Exercise Video Preview" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">⛶ Fullscreen</button>
-                                     </div>
-                                   </div>`
-                                : ''
-                            }
+                            ${renderExVideoPickerHTML(mEx, gIdx, true)}
                           </div>
                         </div>
                         <div class="admin-media-progress" data-ex-progress="${gIdx}" hidden>
@@ -6426,40 +6505,7 @@
                           }
 
                           <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; display:flex; flex-direction:column; gap:6px;">
-                            <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569;">Optional Exercise Video (MP4 / WebM up to 100 MB)</label>
-                            <div style="display:flex; gap:6px; align-items:center;">
-                              <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="assets/video/... or /api/media/... or https://... (optional)" data-ex-field="${globalIndex}:videoUrl" value="${escapeHTML(
-                                videoVal
-                              )}" />
-                              <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
-                                <span>Upload Video</span>
-                                <input type="file" accept="video/*" data-ex-upload="${globalIndex}:videoUrl" hidden />
-                              </label>
-                              ${
-                                videoVal
-                                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-img="${globalIndex}:videoUrl" title="Clear video" style="white-space:nowrap; color:#b91c1c;">Clear</button>`
-                                  : ''
-                              }
-                            </div>
-                            <div class="admin-media-progress" data-ex-progress="${globalIndex}" hidden>
-                              <div class="admin-media-progress-head">
-                                <span class="admin-media-progress-label">Uploading…</span>
-                                <span class="admin-media-progress-pct">0%</span>
-                              </div>
-                              <div class="admin-media-progress-track">
-                                <div class="admin-media-progress-fill" style="width:0%;"></div>
-                              </div>
-                            </div>
-                            ${
-                              videoVal
-                                ? `<div class="lp-video-fs-host" style="border-radius:8px; overflow:hidden; background:#0f172a;">
-                                     <video src="${escapeHTML(assetUrl(videoVal))}" muted playsinline controls preload="metadata" style="max-height:150px; width:100%; display:block; background:#0f172a;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></video>
-                                     <div class="lp-video-fs-inline-bar" style="padding:4px 8px;">
-                                       <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-title="Exercise Video Preview" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">⛶ Fullscreen</button>
-                                     </div>
-                                   </div>`
-                                : ''
-                            }
+                            ${renderExVideoPickerHTML(ex, globalIndex, false)}
                           </div>
 
                           ${
@@ -7016,6 +7062,20 @@
             const nextVal = inp.value;
             row[fieldKey] = nextVal;
 
+            if (fieldKey === 'videoUrl') {
+              const parsedVal = parseAdminVideoSource(nextVal);
+              if (nextVal && parsedVal.isExternal) {
+                exVideoModeMap.set(row, 'link');
+              }
+              const previewHost = container.querySelector(`[data-ex-video-preview="${gIdx}"]`);
+              if (previewHost) {
+                previewHost.innerHTML = renderExVideoPreviewInnerHTML(nextVal);
+                if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+                  window.LinguaBackend.hydrateMediaElements(previewHost);
+                }
+              }
+            }
+
             if (fieldKey === 'question' && inp.hasAttribute('data-ex-blank-question')) {
               const wrap = container.querySelector(`[data-ex-blank-answers-wrap="${gIdx}"]`);
               if (wrap) {
@@ -7061,6 +7121,76 @@
           if (fk === 'imageUrl' || fk === 'audioUrl' || fk === 'videoUrl') {
             inp.onchange = () => renderEditorBody();
           }
+        });
+
+        container.querySelectorAll('[data-ex-video-mode]').forEach((btn) => {
+          btn.onclick = () => {
+            const [gIdxStr, nextMode] = btn.getAttribute('data-ex-video-mode').split(':');
+            const gIdx = Number(gIdxStr);
+            const row = state.editingExercisesList[gIdx];
+            if (!row) return;
+            const prevMode = getExVideoMode(row);
+            if (prevMode === nextMode) return;
+            const curVal = String(row.videoUrl || row.video_url || row.video || '').trim();
+            const parsedCur = parseAdminVideoSource(curVal);
+            if (nextMode === 'link') {
+              if (curVal && !parsedCur.isExternal) {
+                exVideoUploadStashMap.set(row, curVal);
+                row.videoUrl = exVideoLinkStashMap.get(row) || '';
+              }
+            } else {
+              if (curVal && parsedCur.isExternal) {
+                exVideoLinkStashMap.set(row, curVal);
+                row.videoUrl = exVideoUploadStashMap.get(row) || '';
+              }
+            }
+            exVideoModeMap.set(row, nextMode === 'link' ? 'link' : 'upload');
+            renderEditorBody();
+            if (nextMode === 'link') {
+              const targetInp = container.querySelector(`[data-ex-field="${gIdx}:videoUrl"]`);
+              if (targetInp) {
+                try {
+                  targetInp.focus();
+                } catch (_) {}
+              }
+            }
+          };
+        });
+
+        container.querySelectorAll('[data-ex-video-browse]').forEach((btn) => {
+          btn.onclick = async () => {
+            const gIdx = Number(btn.getAttribute('data-ex-video-browse'));
+            const row = state.editingExercisesList[gIdx];
+            const libEl = container.querySelector(`[data-ex-video-lib="${gIdx}"]`);
+            if (!row || !libEl) return;
+            if (!libEl.hidden) {
+              libEl.hidden = true;
+              return;
+            }
+            libEl.hidden = false;
+            libEl.innerHTML = '<span class="admin-media-preview-label">Loading media library…</span>';
+            const choices = await loadMediaLibraryChoices('video');
+            if (!choices.length) {
+              libEl.innerHTML = '<span class="admin-media-preview-label">No existing video files found yet.</span>';
+              return;
+            }
+            libEl.innerHTML = choices
+              .map(
+                (c) =>
+                  `<button type="button" class="admin-media-chip" data-pick-ex-video="${escapeHTML(c.url)}" title="${escapeHTML(
+                    c.url
+                  )}">${escapeHTML(c.label)}</button>`
+              )
+              .join('');
+            libEl.querySelectorAll('[data-pick-ex-video]').forEach((chip) => {
+              chip.onclick = () => {
+                const picked = chip.getAttribute('data-pick-ex-video') || '';
+                row.videoUrl = picked;
+                exVideoModeMap.set(row, 'upload');
+                renderEditorBody();
+              };
+            });
+          };
         });
 
         const bindExBlankAnswerInputs = (rootEl) => {
@@ -7112,6 +7242,10 @@
             const row = state.editingExercisesList[gIdx];
             if (!row || !fieldKey) return;
             row[fieldKey] = '';
+            if (fieldKey === 'videoUrl') {
+              exVideoUploadStashMap.delete(row);
+              exVideoLinkStashMap.delete(row);
+            }
             if (
               isSharedBankExType(row.type) &&
               row.groupId &&
@@ -7869,10 +8003,11 @@
         <div class="admin-grid-2" style="margin-top:10px;">
           ${renderMediaPickerField({
             id: 'stVideo',
-            label: 'Story Video (Upload or URL)',
+            label: 'Story Video (Upload or Link)',
             value: base.video || '',
             accept: 'video/*',
-            kind: 'video'
+            kind: 'video',
+            videoModeToggle: true
           })}
           ${renderMediaPickerField({
             id: 'stPoster',
@@ -7906,7 +8041,7 @@
 
         <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:18px;">
           <button type="button" class="admin-btn admin-btn-secondary" id="stCancelBtn">Cancel</button>
-          <button type="submit" class="admin-btn admin-btn-primary">Save Story</button>
+          <button type="submit" class="admin-btn admin-btn-primary" id="stSaveBtn">Save Story</button>
         </div>
       </form>
     `);
@@ -7945,9 +8080,21 @@
       renderSubLists();
     };
 
-    document.getElementById('storyEditForm').onsubmit = async (e) => {
+    let isStorySaving = false;
+    const storyForm = document.getElementById('storyEditForm');
+    storyForm.onsubmit = async (e) => {
       e.preventDefault();
+      if (isStorySaving) return;
+      isStorySaving = true;
+      const saveBtn = document.getElementById('stSaveBtn');
+      const origSaveLabel = saveBtn ? saveBtn.textContent : 'Save Story';
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving…';
+      }
+
       const id = document.getElementById('stId').value.trim();
+      const isFeaturedChecked = Boolean(document.getElementById('stFeatured')?.checked);
       const record = {
         id,
         title: document.getElementById('stTitle').value.trim(),
@@ -7960,7 +8107,7 @@
         poster: getMediaInputValue(document.getElementById('stPoster'))
       };
 
-      const existingLessons = [...state.storiesData.Lessons];
+      const existingLessons = Array.isArray(state.storiesData?.Lessons) ? [...state.storiesData.Lessons] : [];
       const idx = existingLessons.findIndex((x) => isSameId(x.id, id));
       if (idx >= 0) existingLessons[idx] = record;
       else existingLessons.push(record);
@@ -7977,12 +8124,12 @@
         if (audInp) v.audio = getMediaInputValue(audInp);
       });
 
-      const keptScenes = state.storiesData.Story.filter((x) => !isSameId(x.lessonId, id));
+      const keptScenes = (Array.isArray(state.storiesData?.Story) ? state.storiesData.Story : []).filter((x) => !isSameId(x.lessonId, id));
       const cleanScenes = state.editingStoryScenes
         .filter((sc) => sc.chinese || sc.english || sc.pinyin || sc.image || sc.audio)
         .map((sc, i) => ({ ...sc, lessonId: id, order: i + 1 }));
 
-      const keptVocab = state.storiesData.Vocabulary.filter((x) => !isSameId(x.lessonId, id));
+      const keptVocab = (Array.isArray(state.storiesData?.Vocabulary) ? state.storiesData.Vocabulary : []).filter((x) => !isSameId(x.lessonId, id));
       const cleanVocab = state.editingStoryVocab
         .filter((v) => v.character || v.meaning || v.pinyin || v.audio)
         .map((v, i) => ({ ...v, lessonId: id, order: i + 1 }));
@@ -7995,8 +8142,10 @@
           Vocabulary: [...keptVocab, ...cleanVocab]
         });
         state.storiesData = { ...state.storiesData, ...res.sheets };
-        await toggleFeaturedId('featuredStoryIds', id, document.getElementById('stFeatured').checked);
-        closeModal();
+        await toggleFeaturedId('featuredStoryIds', id, isFeaturedChecked);
+        if (storyForm && storyForm.isConnected) {
+          closeModal();
+        }
         updateNavCounts();
         applySyncFeedback(
           res,
@@ -8005,6 +8154,11 @@
         );
         renderActiveTab();
       } catch (err) {
+        isStorySaving = false;
+        if (saveBtn && saveBtn.isConnected) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = origSaveLabel;
+        }
         setSyncStatus('Save failed');
         toast(err instanceof Error ? err.message : 'Failed to save story.', 'error');
       }
@@ -8212,7 +8366,7 @@
       <div class="admin-panel-head" style="margin-bottom:14px;">
         <div>
           <h2>${isNew ? 'Add Short Reel' : `Edit Reel: ${escapeHTML(base.title)}`}</h2>
-          <p>Upload video/thumbnail files directly or enter a media URL.</p>
+          <p>Upload video/thumbnail files, browse Media Library, or paste a YouTube, Google Drive, or direct video link.</p>
         </div>
         <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="rlCloseModalBtn">✕</button>
       </div>
@@ -8261,14 +8415,15 @@
         <div class="admin-grid-2" style="margin-top:10px;">
           ${renderMediaPickerField({
             id: 'rlVideo',
-            label: 'Reel Video (Upload or URL) *',
+            label: 'Reel Video (Upload or Link) *',
             value: base.video_path || '',
             accept: 'video/*',
-            kind: 'video'
+            kind: 'video',
+            videoModeToggle: true
           })}
           ${renderMediaPickerField({
             id: 'rlThumb',
-            label: 'Thumbnail Image (Upload or URL)',
+            label: 'Thumbnail Image (Optional — auto-detected for YouTube/Drive)',
             value: base.thumbnail_path || '',
             accept: 'image/*',
             kind: 'image'
@@ -8301,7 +8456,7 @@
 
         <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:14px;">
           <button type="button" class="admin-btn admin-btn-secondary" id="rlCancelBtn">Cancel</button>
-          <button type="submit" class="admin-btn admin-btn-primary">Save Reel</button>
+          <button type="submit" class="admin-btn admin-btn-primary" id="rlSaveBtn">Save Reel</button>
         </div>
       </form>
     `);
@@ -8309,9 +8464,21 @@
     document.getElementById('rlCloseModalBtn').onclick = requestCloseModal;
     document.getElementById('rlCancelBtn').onclick = requestCloseModal;
 
-    document.getElementById('reelEditForm').onsubmit = async (e) => {
+    let isReelSaving = false;
+    const reelForm = document.getElementById('reelEditForm');
+    reelForm.onsubmit = async (e) => {
       e.preventDefault();
+      if (isReelSaving) return;
+      isReelSaving = true;
+      const saveBtn = document.getElementById('rlSaveBtn');
+      const origSaveLabel = saveBtn ? saveBtn.textContent : 'Save Reel';
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving…';
+      }
+
       const id = document.getElementById('rlId').value.trim();
+      const isFeaturedChecked = Boolean(document.getElementById('rlFeatured')?.checked);
       const rec = {
         id,
         type: document.getElementById('rlType').value,
@@ -8327,7 +8494,7 @@
         text_my: document.getElementById('rlMy').value.trim()
       };
 
-      const nextVideos = [...state.reelsData.Videos];
+      const nextVideos = Array.isArray(state.reelsData?.Videos) ? [...state.reelsData.Videos] : [];
       const idx = nextVideos.findIndex((x) => isSameId(x.id, id));
       if (idx >= 0) nextVideos[idx] = rec;
       else nextVideos.push(rec);
@@ -8336,8 +8503,10 @@
         setSyncStatus('Saving reel…');
         const res = await getContentStore().saveReelsSheets({ Videos: nextVideos });
         state.reelsData = { ...state.reelsData, ...res.sheets };
-        await toggleFeaturedId('featuredReelIds', id, document.getElementById('rlFeatured').checked);
-        closeModal();
+        await toggleFeaturedId('featuredReelIds', id, isFeaturedChecked);
+        if (reelForm && reelForm.isConnected) {
+          closeModal();
+        }
         updateNavCounts();
         applySyncFeedback(
           res,
@@ -8346,6 +8515,11 @@
         );
         renderActiveTab();
       } catch (err) {
+        isReelSaving = false;
+        if (saveBtn && saveBtn.isConnected) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = origSaveLabel;
+        }
         setSyncStatus('Save failed');
         toast(err instanceof Error ? err.message : 'Failed to save reel.', 'error');
       }
@@ -11753,9 +11927,11 @@
           setSyncStatus(res && res.syncedToServer ? 'Synced to Excel & DB' : 'Saved locally');
         }
         renderActiveTab();
+        return true;
       } catch (err) {
         setSyncStatus('Save error');
         toast(err instanceof Error ? err.message : 'Failed to save games.', 'error');
+        return false;
       }
     };
 
@@ -11906,7 +12082,7 @@
 
         <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
           <button type="button" class="admin-btn admin-btn-secondary" id="gmCancelBtn">Cancel</button>
-          <button type="submit" class="admin-btn admin-btn-primary">Save Game</button>
+          <button type="submit" class="admin-btn admin-btn-primary" id="gmSaveBtn">Save Game</button>
         </div>
       </form>
     `);
@@ -11914,9 +12090,21 @@
     document.getElementById('gmCloseModalBtn').onclick = requestCloseModal;
     document.getElementById('gmCancelBtn').onclick = requestCloseModal;
 
-    document.getElementById('gameEditForm').onsubmit = async (e) => {
+    let isGameSaving = false;
+    const gameForm = document.getElementById('gameEditForm');
+    gameForm.onsubmit = async (e) => {
       e.preventDefault();
+      if (isGameSaving) return;
+      isGameSaving = true;
+      const saveBtn = document.getElementById('gmSaveBtn');
+      const origSaveLabel = saveBtn ? saveBtn.textContent : 'Save Game';
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving…';
+      }
+
       const id = document.getElementById('gmId').value.trim();
+      const isFeaturedChecked = Boolean(document.getElementById('gmFeatured')?.checked);
       const rawUrlInput = document.getElementById('gmUrl').value.trim();
       const cleanUrl = extractIframeUrl(rawUrlInput);
       const height = Number(document.getElementById('gmHeight').value) || 380;
@@ -11941,9 +12129,28 @@
       if (idx >= 0) nextList[idx] = rec;
       else nextList.push(rec);
 
-      await persistGames(nextList, `Saved Wordwall game "${rec.title}".`);
-      await toggleFeaturedId('featuredGameIds', id, document.getElementById('gmFeatured').checked);
-      closeModal();
+      try {
+        const savedOk = await persistGames(nextList, `Saved Wordwall game "${rec.title}".`);
+        if (savedOk === false) {
+          isGameSaving = false;
+          if (saveBtn && saveBtn.isConnected) {
+            saveBtn.disabled = false;
+            saveBtn.textContent = origSaveLabel;
+          }
+          return;
+        }
+        await toggleFeaturedId('featuredGameIds', id, isFeaturedChecked);
+        if (gameForm && gameForm.isConnected) {
+          closeModal();
+        }
+      } catch (err) {
+        isGameSaving = false;
+        if (saveBtn && saveBtn.isConnected) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = origSaveLabel;
+        }
+        toast(err instanceof Error ? err.message : 'Failed to save game.', 'error');
+      }
     };
   }
 

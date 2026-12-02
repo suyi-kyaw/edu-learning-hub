@@ -2605,6 +2605,11 @@ a {
   height: 100%;
   object-fit: cover;
   z-index: 0;
+  transition: transform 0.4s ease;
+}
+
+.reel-card:hover .reel-preview-poster {
+  transform: scale(1.05);
 }
 
 .reel-preview-video {
@@ -3092,6 +3097,17 @@ a {
   display: block;
 }
 
+#reelModal .reel-modal-video-wrap iframe.reel-modal-embed {
+  width: 100%;
+  height: min(62vh, 520px);
+  height: min(62dvh, 520px);
+  max-height: calc(90vh - 104px);
+  max-height: calc(90dvh - 104px);
+  border: 0;
+  display: block;
+  background: #000000;
+}
+
 #reelModal .reel-modal-info {
   flex-shrink: 0;
   padding: 14px 20px;
@@ -3414,13 +3430,15 @@ a {
   overflow: hidden;
 }
 
-.story-video {
+.story-video,
+.story-video-embed {
   width: 100%;
   height: 100%;
   max-height: min(520px, 68vh);
   object-fit: contain;
   display: block;
   background: #000000;
+  border: 0;
 }
 
 .story-video-cover {
@@ -7548,11 +7566,14 @@ a {
   }
 }
 
-.reel-vertical-video {
+.reel-vertical-video,
+.reel-vertical-embed {
   width: 100%;
   height: 100%;
   object-fit: contain;
   display: block;
+  border: 0;
+  background: #000000;
 }
 
 #reelPlayerModal .reel-modal-floating-badges {

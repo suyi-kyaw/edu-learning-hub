@@ -4921,22 +4921,47 @@
     return true;
   }
 
+  function isVisibleVideoTarget(el) {
+    if (!el) return false;
+    if (el.hidden) return false;
+    if (el.style && el.style.display === 'none') return false;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      try {
+        if (window.getComputedStyle(el).display === 'none') return false;
+      } catch (_) {}
+    }
+    return true;
+  }
+
   function resolveVideoTarget(target) {
     if (!target) return null;
     if (typeof target === 'string') {
       var bySel = document.querySelector(target);
-      if (bySel) return bySel;
+      if (bySel && isVisibleVideoTarget(bySel)) return bySel;
       if (target === '#workspaceVideoPlayer') {
-        return document.getElementById('workspaceVideoEmbed');
+        var wsEmbed = document.getElementById('workspaceVideoEmbed');
+        if (wsEmbed && isVisibleVideoTarget(wsEmbed)) return wsEmbed;
       }
-      return null;
+      if (target === '#reelModalVideo') {
+        var reelEmbed = document.getElementById('reelModalEmbed');
+        if (reelEmbed && isVisibleVideoTarget(reelEmbed)) return reelEmbed;
+      }
+      if (target === '#lessonVideo') {
+        var storyEmbed = document.getElementById('lessonVideoEmbed');
+        if (storyEmbed && isVisibleVideoTarget(storyEmbed)) return storyEmbed;
+      }
+      return bySel || null;
     }
     if (target.tagName) {
       var tag = String(target.tagName).toUpperCase();
       if (tag === 'VIDEO' || tag === 'IFRAME') return target;
     }
-    if (target.querySelector) {
-      return target.querySelector('video') || target.querySelector('iframe');
+    if (target.querySelectorAll) {
+      var mediaList = target.querySelectorAll('video, iframe');
+      for (var i = 0; i < mediaList.length; i++) {
+        if (isVisibleVideoTarget(mediaList[i])) return mediaList[i];
+      }
+      return mediaList[0] || null;
     }
     return null;
   }
@@ -5062,7 +5087,7 @@
     var explicitSel = btn.getAttribute('data-lp-video-target');
     if (explicitSel) {
       var explicitEl = resolveVideoTarget(explicitSel);
-      if (explicitEl) return explicitEl;
+      if (explicitEl && isVisibleVideoTarget(explicitEl)) return explicitEl;
     }
     var containers = [
       '.video-player-card',
@@ -5071,6 +5096,8 @@
       '.bonus-video-card',
       '.quiz-video-wrap',
       '.exercise-video-wrap',
+      '.reel-modal-stage',
+      '.reel-modal-video-wrap',
       '.reel-modal-container',
       '.reel-modal-card',
       '.admin-media-preview',
@@ -5079,8 +5106,15 @@
     for (var i = 0; i < containers.length; i++) {
       var parent = btn.closest ? btn.closest(containers[i]) : null;
       if (parent) {
-        var found = parent.querySelector('video') || parent.querySelector('iframe');
-        if (found) return found;
+        var found = resolveVideoTarget(parent);
+        if (found && isVisibleVideoTarget(found)) return found;
+      }
+    }
+    for (var j = 0; j < containers.length; j++) {
+      var fallbackParent = btn.closest ? btn.closest(containers[j]) : null;
+      if (fallbackParent) {
+        var anyFound = resolveVideoTarget(fallbackParent);
+        if (anyFound) return anyFound;
       }
     }
     if (btn.parentElement) {
@@ -5089,8 +5123,11 @@
         var prevVid = resolveVideoTarget(prev);
         if (prevVid) return prevVid;
       }
-      var sibling = btn.parentElement.querySelector('video') || btn.parentElement.querySelector('iframe');
+      var sibling = resolveVideoTarget(btn.parentElement);
       if (sibling) return sibling;
+    }
+    if (explicitSel) {
+      return resolveVideoTarget(explicitSel);
     }
     return null;
   }

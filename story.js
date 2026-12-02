@@ -813,6 +813,26 @@ function renderVideo(
     coverPlayWrap.style.display = normalizedVideo ? "" : "none";
   }
 
+  const parsedVideo =
+    window.LinguaBackend && typeof window.LinguaBackend.parseExternalVideoSource === "function"
+      ? window.LinguaBackend.parseExternalVideoSource(normalizedVideo)
+      : { isEmbed: false, isExternal: false, streamUrl: "", embedUrl: "", autoplayEmbedUrl: "", thumbnailUrl: "" };
+  const isEmbedVideo = Boolean(parsedVideo && parsedVideo.isEmbed && parsedVideo.embedUrl);
+
+  const stageEl = document.getElementById("storyVideoStage") || (videoElement ? videoElement.parentElement : null);
+  const removeExistingStoryEmbed = () => {
+    const prevEmbed = document.getElementById("lessonVideoEmbed");
+    if (prevEmbed) {
+      prevEmbed.src = "about:blank";
+      prevEmbed.remove();
+    }
+  };
+  removeExistingStoryEmbed();
+
+  if (parsedVideo && parsedVideo.thumbnailUrl && !rawPoster) {
+    pushCoverCandidate(parsedVideo.thumbnailUrl);
+  }
+
   if (videoElement) {
     videoElement.onerror = null;
     videoElement.onloadedmetadata = null;
@@ -834,9 +854,55 @@ function renderVideo(
       videoElement.removeAttribute("poster");
     }
 
-    if (normalizedVideo) {
+    if (isEmbedVideo && stageEl) {
+      videoElement.pause();
+      videoElement.removeAttribute("src");
+      try {
+        videoElement.load();
+      } catch (e) {}
+      videoElement.hidden = true;
+      videoElement.style.display = "none";
+
+      const iframe = document.createElement("iframe");
+      iframe.id = "lessonVideoEmbed";
+      iframe.className = "story-video story-video-embed";
+      iframe.title = `${title || chineseTitle || "Chinese Story"} Video`;
+      iframe.setAttribute("allow", "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen");
+      iframe.setAttribute("allowfullscreen", "");
+      iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+      iframe.setAttribute("data-fs-title", title || chineseTitle || "Story Video");
+      iframe.dataset.embedSrc = parsedVideo.embedUrl;
+      iframe.dataset.autoplayEmbedSrc = parsedVideo.autoplayEmbedUrl || parsedVideo.embedUrl;
+
+      if (coverEl && coverEl.parentElement === stageEl) {
+        stageEl.insertBefore(iframe, coverEl);
+      } else {
+        stageEl.appendChild(iframe);
+      }
+
       showCoverOverlay();
-      const resolvedSrc = backendAssetUrl(normalizedVideo);
+      if (coverEl) {
+        const startEmbedPlayback = () => {
+          hideCoverOverlay();
+          if (!iframe.getAttribute("src")) {
+            iframe.setAttribute("src", iframe.dataset.autoplayEmbedSrc || iframe.dataset.embedSrc);
+          }
+        };
+        coverEl.onclick = startEmbedPlayback;
+        coverEl.onkeydown = (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            startEmbedPlayback();
+          }
+        };
+      } else {
+        iframe.setAttribute("src", iframe.dataset.embedSrc);
+      }
+    } else if (normalizedVideo) {
+      videoElement.hidden = false;
+      videoElement.style.display = "";
+      showCoverOverlay();
+      const resolvedSrc = parsedVideo && parsedVideo.isExternal && parsedVideo.streamUrl ? parsedVideo.streamUrl : backendAssetUrl(normalizedVideo);
       videoElement.preload = "metadata";
       videoElement.src = resolvedSrc;
       videoElement.onloadedmetadata = () => {
@@ -888,6 +954,8 @@ function renderVideo(
         videoElement.load();
       } catch (e) {}
     } else {
+      videoElement.hidden = false;
+      videoElement.style.display = "";
       if (coverEl) {
         coverEl.onclick = null;
         coverEl.onkeydown = null;
@@ -906,6 +974,7 @@ function renderVideo(
   const storyFsBtn = document.getElementById("btnStoryVideoFullscreen");
   if (storyFsBtn) {
     storyFsBtn.hidden = !normalizedVideo;
+    storyFsBtn.setAttribute("data-lp-video-target", isEmbedVideo ? "#lessonVideoEmbed" : "#lessonVideo");
     storyFsBtn.setAttribute("data-lp-video-title", title || chineseTitle || "Story Video");
   }
 
@@ -1812,11 +1881,36 @@ function renderExercises(
         `;
       }
 
-      if (resolvedVideoSrc) {
-        html += `
+      if (videoUrl) {
+        const parsedExVid =
+          window.LinguaBackend && typeof window.LinguaBackend.parseExternalVideoSource === "function"
+            ? window.LinguaBackend.parseExternalVideoSource(videoUrl)
+            : { isEmbed: false, isExternal: false, streamUrl: "", embedUrl: "" };
+        if (parsedExVid && parsedExVid.isEmbed && parsedExVid.embedUrl) {
+          html += `
+            <div class="exercise-video-wrap" style="margin:10px 0 12px; border-radius:12px; overflow:hidden; background:#0f172a; border:1px solid #e2e8f0;">
+              <iframe
+                src="${escapeHTML(parsedExVid.embedUrl)}"
+                title="Story Exercise Video"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                allowfullscreen
+                loading="lazy"
+                referrerpolicy="strict-origin-when-cross-origin"
+                data-fs-title="Story Exercise Video"
+                style="display:block; width:100%; aspect-ratio:16/9; max-height:360px; border:0; background:#000000;"
+              ></iframe>
+              <div class="lp-video-fs-inline-bar">
+                <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-title="Story Exercise Video" aria-label="View Exercise Video Fullscreen">⛶ Fullscreen</button>
+              </div>
+            </div>
+          `;
+        } else {
+          const finalExVidSrc = parsedExVid && parsedExVid.isExternal && parsedExVid.streamUrl ? parsedExVid.streamUrl : resolvedVideoSrc;
+          html += `
             <div class="exercise-video-wrap" style="margin:10px 0 12px; border-radius:12px; overflow:hidden; background:#0f172a; border:1px solid #e2e8f0;">
               <video
-                src="${escapeHTML(resolvedVideoSrc)}"
+                src="${escapeHTML(finalExVidSrc)}"
+                data-lp-media-raw="${escapeHTML(videoUrl)}"
                 controls
                 playsinline
                 preload="none"
@@ -1828,7 +1922,8 @@ function renderExercises(
                 <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-title="Story Exercise Video" aria-label="View Exercise Video Fullscreen">⛶ Fullscreen</button>
               </div>
             </div>
-        `;
+          `;
+        }
       }
 
       if (resolvedAudioSrc || audioText) {
@@ -3939,6 +4034,16 @@ function switchStoriesReelsTab(tabName, updateUrl = true) {
     if (storyVideo && !storyVideo.paused) {
       storyVideo.pause();
     }
+    const storyEmbed = document.getElementById("lessonVideoEmbed");
+    if (storyEmbed && storyEmbed.getAttribute("src")) {
+      storyEmbed.removeAttribute("src");
+      const coverEl = document.getElementById("storyVideoCover");
+      if (coverEl) {
+        coverEl.hidden = false;
+        coverEl.classList.remove("is-hidden");
+        coverEl.setAttribute("aria-hidden", "false");
+      }
+    }
   } else {
     tabBtnStories.classList.add("active");
     tabBtnStories.setAttribute("aria-selected", "true");
@@ -4040,7 +4145,12 @@ function createReelCardElement(item) {
   const durationText = item.duration_sec ? `${item.duration_sec}s` : "15s";
   const isFav = isReelFavorited(item.id);
 
-  const rawThumb = String(item.thumbnail_path || "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg");
+  const rawVideoStr = String(item.video_path || "").trim();
+  const parsedReelVid =
+    window.LinguaBackend && typeof window.LinguaBackend.parseExternalVideoSource === "function"
+      ? window.LinguaBackend.parseExternalVideoSource(rawVideoStr)
+      : { thumbnailUrl: "" };
+  const rawThumb = String(item.thumbnail_path || (parsedReelVid && parsedReelVid.thumbnailUrl) || "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg");
   const thumbSrc = backendAssetUrl(rawThumb);
 
   card.innerHTML = `
@@ -4193,10 +4303,14 @@ function openReelModalPlayer(item) {
     if (likeLabel) likeLabel.textContent = isFav ? "Favorited" : "Favorite";
   }
 
-  // Set video source and play (GitHub first -> automatic Cloudflare fallback)
+  // Set video source and play (Embed iframe for YouTube/Drive; HTML5 <video> with GitHub/Cloudflare fallback for uploads/GCS/MP4)
   const rawVideoPath = String(item.video_path || "assets/video/reel-01-mx1bhpp5-qhvj.mp4");
-  const rawPosterPath = String(item.thumbnail_path || "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg");
-  const videoSrc = backendAssetUrl(rawVideoPath);
+  const parsedVid =
+    window.LinguaBackend && typeof window.LinguaBackend.parseExternalVideoSource === "function"
+      ? window.LinguaBackend.parseExternalVideoSource(rawVideoPath)
+      : { isEmbed: false, isExternal: false, streamUrl: "", embedUrl: "", autoplayEmbedUrl: "", thumbnailUrl: "" };
+  const rawPosterPath = String(item.thumbnail_path || (parsedVid && parsedVid.thumbnailUrl) || "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg");
+  const videoSrc = parsedVid && parsedVid.isExternal && parsedVid.streamUrl ? parsedVid.streamUrl : backendAssetUrl(rawVideoPath);
   const posterSrc = backendAssetUrl(rawPosterPath);
   const statusEl = document.getElementById("reelPlayerStatus");
   if (statusEl) {
@@ -4204,37 +4318,77 @@ function openReelModalPlayer(item) {
     statusEl.textContent = "";
   }
 
+  const stageEl = modal.querySelector(".reel-modal-stage");
+  const existingEmbed = document.getElementById("reelModalEmbed");
+  if (existingEmbed) {
+    existingEmbed.src = "about:blank";
+    existingEmbed.remove();
+  }
+
   video.onerror = null;
   video.onloadeddata = null;
   if (window.LinguaBackend && typeof window.LinguaBackend.resetMediaFallbackState === "function") {
     window.LinguaBackend.resetMediaFallbackState(video);
   }
-  if (window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === "function") {
-    window.LinguaBackend.resolvePosterWithFallback(video, rawPosterPath, "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg");
+
+  if (parsedVid && parsedVid.isEmbed && parsedVid.embedUrl && stageEl) {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    video.hidden = true;
+    video.style.display = "none";
+
+    const iframe = document.createElement("iframe");
+    iframe.id = "reelModalEmbed";
+    iframe.className = "reel-vertical-embed";
+    iframe.src = parsedVid.autoplayEmbedUrl || parsedVid.embedUrl;
+    iframe.title = item.title || "Mandarin Short Reel";
+    iframe.setAttribute("allow", "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen");
+    iframe.setAttribute("allowfullscreen", "");
+    iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+    iframe.setAttribute("data-fs-title", item.title || "Mandarin Short Reel");
+    const badgesEl = stageEl.querySelector(".reel-modal-floating-badges");
+    if (badgesEl) {
+      stageEl.insertBefore(iframe, badgesEl);
+    } else {
+      stageEl.appendChild(iframe);
+    }
+    if (reelFsBtn) {
+      reelFsBtn.setAttribute("data-lp-video-target", "#reelModalEmbed");
+    }
   } else {
-    video.poster = posterSrc;
-  }
-  video.src = videoSrc;
-  video.onloadeddata = () => {
-    if (statusEl) {
-      statusEl.hidden = true;
-      statusEl.textContent = "";
+    video.hidden = false;
+    video.style.display = "";
+    if (window.LinguaBackend && typeof window.LinguaBackend.resolvePosterWithFallback === "function") {
+      window.LinguaBackend.resolvePosterWithFallback(video, rawPosterPath, "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg");
+    } else {
+      video.poster = posterSrc;
     }
-  };
-  video.onerror = () => {
-    if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === "function") {
-      if (window.LinguaBackend.tryNextMediaFallback(video, rawVideoPath)) {
-        video.play().catch(() => {});
-        return;
+    video.src = videoSrc;
+    video.onloadeddata = () => {
+      if (statusEl) {
+        statusEl.hidden = true;
+        statusEl.textContent = "";
       }
+    };
+    video.onerror = () => {
+      if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === "function") {
+        if (window.LinguaBackend.tryNextMediaFallback(video, rawVideoPath)) {
+          video.play().catch(() => {});
+          return;
+        }
+      }
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.textContent = "This reel video could not be loaded. Confirm the video asset or hosted URL is accessible.";
+      }
+    };
+    if (reelFsBtn) {
+      reelFsBtn.setAttribute("data-lp-video-target", "#reelModalVideo");
     }
-    if (statusEl) {
-      statusEl.hidden = false;
-      statusEl.textContent = "This reel video could not be loaded. Confirm the video asset or hosted URL is accessible.";
-    }
-  };
-  video.currentTime = 0;
-  video.play().catch(() => {});
+    video.currentTime = 0;
+    video.play().catch(() => {});
+  }
 
   modal.classList.add("active");
   modal.setAttribute("aria-hidden", "false");
@@ -4247,6 +4401,7 @@ function closeReelModalPlayer() {
   }
   const modal = document.getElementById("reelPlayerModal");
   const video = document.getElementById("reelModalVideo");
+  const embed = document.getElementById("reelModalEmbed");
   const statusEl = document.getElementById("reelPlayerStatus");
   if (!modal) return;
 
@@ -4255,12 +4410,19 @@ function closeReelModalPlayer() {
     statusEl.textContent = "";
   }
 
+  if (embed) {
+    embed.src = "about:blank";
+    embed.remove();
+  }
+
   if (video) {
     video.onerror = null;
     video.onloadeddata = null;
     video.pause();
     video.removeAttribute("src");
     video.load();
+    video.hidden = false;
+    video.style.display = "";
   }
 
   modal.classList.remove("active");
@@ -4468,10 +4630,29 @@ function initStoriesAndReelsSystem() {
     });
   }
 
-  if (reelReplayBtn && reelVideo) {
+  if (reelReplayBtn) {
     reelReplayBtn.addEventListener("click", () => {
-      reelVideo.currentTime = 0;
-      reelVideo.play().catch(() => {});
+      const activeEmbed = document.getElementById("reelModalEmbed");
+      if (activeEmbed) {
+        const parsed =
+          currentActiveReelItem &&
+          window.LinguaBackend &&
+          typeof window.LinguaBackend.parseExternalVideoSource === "function"
+            ? window.LinguaBackend.parseExternalVideoSource(currentActiveReelItem.video_path || "")
+            : null;
+        const reloadUrl = (parsed && (parsed.autoplayEmbedUrl || parsed.embedUrl)) || activeEmbed.getAttribute("src") || "";
+        if (reloadUrl) {
+          activeEmbed.src = "about:blank";
+          requestAnimationFrame(() => {
+            activeEmbed.src = reloadUrl;
+          });
+        }
+        return;
+      }
+      if (reelVideo) {
+        reelVideo.currentTime = 0;
+        reelVideo.play().catch(() => {});
+      }
     });
   }
 

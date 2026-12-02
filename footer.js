@@ -207,7 +207,7 @@
   async function injectFooter() {
     let htmlContent = FALLBACK_FOOTER_HTML;
     try {
-      const res = await fetch('footer.html?v=excel60', { cache: 'no-cache' });
+      const res = await fetch('footer.html?v=excel62', { cache: 'no-cache' });
       if (res.ok) {
         const text = await res.text();
         if (text && text.trim().startsWith('<footer')) {
