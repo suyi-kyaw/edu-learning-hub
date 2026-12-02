@@ -1,7 +1,7 @@
 {
   "domain": "reels",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-02T12:33:00.142Z",
+  "updatedAt": "2026-12-02T12:34:52.079Z",
   "sheets": {
     "Videos": [
       {
@@ -51,7 +51,7 @@
         "type": "reel",
         "holiday_id": "daily",
         "title": "用手数数 - Counting numbers with hands",
-        "video_path": "assets/video/reel-03-mx5n4bv1-g33x.mp4",
+        "video_path": "https://drive.google.com/file/d/1n40HC-GxbrMgAoz5IuSyzbXmmsG7GOt7/view?usp=sharing",
         "thumbnail_path": "assets/images/reel-03-cover-mx5n4p94-t37j.jpg",
         "duration_sec": 10,
         "status": "active",
