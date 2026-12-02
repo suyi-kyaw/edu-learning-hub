@@ -4512,7 +4512,7 @@
           <div class="admin-panel-head">
             <div>
               <h2>Contact Us Details</h2>
-              <p>Updates the footer across all pages, QR payment instructions, and lesson review email destination.</p>
+              <p>Updates the footer across all pages, Telegram &amp; Email QR payment instructions, and lesson review email destination.</p>
             </div>
           </div>
 
@@ -4523,11 +4523,11 @@
             </div>
             <div class="admin-field">
               <label for="cfgContactPhone">Phone Number *</label>
-              <input type="text" class="admin-input" id="cfgContactPhone" value="${escapeHTML(cfg.contactPhone || '')}" required />
+              <input type="text" class="admin-input" id="cfgContactPhone" value="${escapeHTML(cfg.contactPhone || '')}" placeholder="e.g. +95 9 773 914 087" required />
             </div>
             <div class="admin-field">
-              <label for="cfgContactViber">Viber Number *</label>
-              <input type="text" class="admin-input" id="cfgContactViber" value="${escapeHTML(cfg.contactViber || '')}" required />
+              <label for="cfgContactTelegram">Telegram Number or @username *</label>
+              <input type="text" class="admin-input" id="cfgContactTelegram" value="${escapeHTML(cfg.contactTelegram || cfg.contactPhone || cfg.contactViber || '')}" placeholder="e.g. +95 9 773 914 087 or @jiedeedu" required />
             </div>
           </div>
         </div>
@@ -5167,7 +5167,8 @@
         courseIntroVideos: state.siteConfig?.courseIntroVideos || {},
         contactEmail: val('cfgContactEmail'),
         contactPhone: val('cfgContactPhone'),
-        contactViber: val('cfgContactViber'),
+        contactTelegram: val('cfgContactTelegram') || val('cfgContactPhone'),
+        contactViber: val('cfgContactTelegram') || val('cfgContactPhone'),
         featuredStoryIds,
         featuredReelIds,
         featuredGameIds
@@ -11862,7 +11863,7 @@
         <div class="admin-panel-head">
           <div>
             <h2>Pending QR Payment Subscription Requests (${pendingReqs.length})</h2>
-            <p>Approve verified Viber/Email QR payments (Kyat) to unlock single-lesson or full-course access via GitHub, Excel, and Cloud Queue.</p>
+            <p>Approve verified Telegram/Email QR payments (Kyat) to unlock single-lesson or full-course access via GitHub, Excel, and Cloud Queue.</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnPullCloudQueue">Pull Cloud Queue</button>
@@ -12092,7 +12093,7 @@
             </div>
             <div class="admin-grid-2">
               <div class="admin-field">
-                <label for="newAccPhone">Phone / Viber Number</label>
+                <label for="newAccPhone">Phone / Telegram Number</label>
                 <input type="text" class="admin-input" id="newAccPhone" placeholder="+95 9..." />
               </div>
               <div class="admin-field">
@@ -12274,7 +12275,7 @@
           <div class="admin-panel-head" style="margin-bottom:12px;">
             <div>
               <h2>Import Student Request Code</h2>
-              <p>Paste a student's <code>JIEDE-REQ1:...</code> code sent via Viber or Email when the server is unreachable without a VPN.</p>
+              <p>Paste a student's <code>JIEDE-REQ1:...</code> code sent via Telegram or Email when the server is unreachable without a VPN.</p>
             </div>
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="ircCloseBtn">✕</button>
           </div>

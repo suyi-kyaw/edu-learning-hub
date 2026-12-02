@@ -343,6 +343,7 @@ export interface SiteConfig {
   kidsCta?: string;
   contactEmail: string;
   contactPhone: string;
+  contactTelegram?: string;
   contactViber: string;
   featuredReelIds: string[];
   featuredStoryIds: string[];
@@ -405,9 +406,9 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   ],
   kidsCta: 'Start Learning (Kids) →',
   contactEmail: 'jiedeedu@gmail.com',
-  contactPhone: '+95 95 9 773 914 087',
-  contactTelegram: '+95 95 9 773 914 087',
-  contactViber: '+95 95 9 773 914 087',
+  contactPhone: '+95 9 773 914 087',
+  contactTelegram: '+95 9 773 914 087',
+  contactViber: '+95 9 773 914 087',
   featuredReelIds: ['cny_01', 'daily_01', 'kids_01'],
   featuredStoryIds: ['lesson-01'],
   featuredGameIds: ['game-01'],
@@ -421,8 +422,8 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
 
 export const CONTACT_INFO = {
   email: 'jiedeedu@gmail.com',
-  telegram: '+95 95 9 773 914 087',
-  telegramUri: 'https://t.me/95959773914087'
+  telegram: '+95 9 773 914 087',
+  telegramUri: 'https://t.me/+959773914087'
 };
 
 export const MEMBERSHIP_PLANS = {
@@ -1664,8 +1665,8 @@ async function syncSiteConfigToFirestore(cfg: SiteConfig): Promise<boolean> {
       kidsCta: cfg.kidsCta || '',
       contactEmail: cfg.contactEmail,
       contactPhone: cfg.contactPhone,
-      contactTelegram: String(cfg.contactTelegram || cfg.contactViber || cfg.contactPhone || '').slice(0, 40),
-      contactViber: cfg.contactViber,
+      contactTelegram: String(cfg.contactTelegram || cfg.contactPhone || cfg.contactViber || '').trim().slice(0, 40),
+      contactViber: String(cfg.contactViber || cfg.contactTelegram || cfg.contactPhone || '').trim().slice(0, 40),
       featuredReelIds: Array.isArray(cfg.featuredReelIds) ? cfg.featuredReelIds.slice(0, 24) : [],
       featuredStoryIds: Array.isArray(cfg.featuredStoryIds) ? cfg.featuredStoryIds.slice(0, 24) : [],
       featuredGameIds: Array.isArray(cfg.featuredGameIds) ? cfg.featuredGameIds.slice(0, 24) : [],
@@ -4307,7 +4308,7 @@ function normalizeSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteC
     kidsCta: s(raw?.kidsCta, 80, DEFAULT_SITE_CONFIG.kidsCta || 'Start Learning →'),
     contactEmail: s(raw?.contactEmail, 160, DEFAULT_SITE_CONFIG.contactEmail),
     contactPhone: s(raw?.contactPhone, 40, DEFAULT_SITE_CONFIG.contactPhone),
-    contactTelegram: s(raw?.contactTelegram || raw?.contactViber || raw?.contactPhone, 40, DEFAULT_SITE_CONFIG.contactTelegram || DEFAULT_SITE_CONFIG.contactPhone),
+    contactTelegram: s(raw?.contactTelegram || raw?.contactPhone || raw?.contactViber, 40, DEFAULT_SITE_CONFIG.contactTelegram || DEFAULT_SITE_CONFIG.contactPhone),
     contactViber: s(raw?.contactViber || raw?.contactTelegram || raw?.contactPhone, 40, DEFAULT_SITE_CONFIG.contactViber),
     featuredReelIds: Array.isArray(raw?.featuredReelIds)
       ? normalizeStrList(raw.featuredReelIds, 24, 128, [], true)
@@ -6395,7 +6396,7 @@ async function resetPasswordWithVerification(params: {
   const newPassword = String(params.newPassword || '');
 
   if (!cleanEmail || !cleanDob || !cleanPhone) {
-    throw new Error('Please enter your Email, Date of Birth, and Phone / Viber Number to verify your identity.');
+    throw new Error('Please enter your Email, Date of Birth, and Phone / Telegram Number to verify your identity.');
   }
   if (newPassword.length < 6) {
     throw new Error('New password must be at least 6 characters long.');

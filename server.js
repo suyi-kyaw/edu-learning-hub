@@ -1045,9 +1045,9 @@ const DEFAULT_SITE_CONFIG = {
   lessonPrice: 75000,
   practicePrice: 55000,
   contactEmail: 'jiedeedu@gmail.com',
-  contactPhone: '+95 95 9 773 914 087',
-  contactTelegram: '+95 95 9 773 914 087',
-  contactViber: '+95 95 9 773 914 087',
+  contactPhone: '+95 9 773 914 087',
+  contactTelegram: '+95 9 773 914 087',
+  contactViber: '+95 9 773 914 087',
   featuredReelIds: ['cny_01', 'daily_01', 'kids_01'],
   featuredStoryIds: ['lesson-01', 'lesson-02'],
   featuredGameIds: ['game-01'],
@@ -1619,7 +1619,24 @@ function sanitizeSiteConfigInput(raw) {
     practicePrice: practiceDefault,
     contactEmail: str('contactEmail', 160),
     contactPhone: str('contactPhone', 40),
-    contactViber: str('contactViber', 40),
+    contactTelegram: (() => {
+      const tg = typeof input.contactTelegram === 'string' && input.contactTelegram.trim()
+        ? input.contactTelegram.trim().slice(0, 40)
+        : '';
+      const vb = typeof input.contactViber === 'string' && input.contactViber.trim()
+        ? input.contactViber.trim().slice(0, 40)
+        : '';
+      return tg || str('contactPhone', 40) || vb;
+    })(),
+    contactViber: (() => {
+      const vb = typeof input.contactViber === 'string' && input.contactViber.trim()
+        ? input.contactViber.trim().slice(0, 40)
+        : '';
+      const tg = typeof input.contactTelegram === 'string' && input.contactTelegram.trim()
+        ? input.contactTelegram.trim().slice(0, 40)
+        : '';
+      return vb || tg || str('contactPhone', 40);
+    })(),
     featuredReelIds: strList('featuredReelIds', 24, 128, !('featuredReelIds' in input), true),
     featuredStoryIds: strList('featuredStoryIds', 24, 128, !('featuredStoryIds' in input), true),
     featuredGameIds: strList('featuredGameIds', 24, 128, !('featuredGameIds' in input), true),
@@ -2265,7 +2282,7 @@ app.post('/api/auth/login', jsonParser, (req, res) => {
           uid,
           username: 'Admin',
           email: ADMIN_EMAIL.toLowerCase(),
-          phoneNumber: '+95 95 9 773 914 087',
+          phoneNumber: '+95 9 773 914 087',
           dob: '1992-01-01',
           role: 'admin',
           membershipStatus: 'active',
@@ -2357,7 +2374,7 @@ app.post('/api/auth/reset-password', jsonParser, (req, res) => {
     if (!email || !dob || !phoneNumber) {
       return res.status(400).json({
         success: false,
-        error: 'Please enter your Email, Date of Birth, and Phone / Viber Number to verify your identity.'
+        error: 'Please enter your Email, Date of Birth, and Phone / Telegram Number to verify your identity.'
       });
     }
     if (newPassword.length < 6 || newPassword.length > 128) {
@@ -2757,7 +2774,7 @@ app.post('/api/requests', requireAuthToken, jsonParser, (req, res) => {
     const note = String(body.note || '').trim().slice(0, 400);
 
     if (!contactHandle) {
-      return res.status(400).json({ success: false, error: 'Please provide your email or Viber contact handle.' });
+      return res.status(400).json({ success: false, error: 'Please provide your email or Telegram contact handle.' });
     }
 
     const candidateReqId = String(body.requestId || '').trim();

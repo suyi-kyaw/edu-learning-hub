@@ -3,7 +3,7 @@
  * JIEDEEDU - AUTHENTICATION, PROFILE & SUBSCRIPTION UI
  * Handles Account Modal (Email & Password Auth),
  * Profile + DOB/Age + Change Password, Membership Plans,
- * Email/Viber QR Payment Request Flow, and Admin Approvals.
+ * Email/Telegram QR Payment Request Flow, and Admin Approvals.
  * =========================================================
  */
 
@@ -93,13 +93,32 @@
     return window.LinguaAuth || null;
   }
 
+  function buildTelegramHref(raw) {
+    const val = String(raw || '').trim();
+    if (!val) return 'https://t.me/+959773914087';
+    if (/^https?:\/\//i.test(val)) return val;
+    if (/^(?:t\.me|telegram\.me)\//i.test(val)) return 'https://' + val.replace(/^\/+/, '');
+    if (val.startsWith('@')) {
+      const handle = val.slice(1).trim();
+      return handle ? 'https://t.me/' + encodeURIComponent(handle) : 'https://t.me/+959773914087';
+    }
+    if (/[a-zA-Z]/.test(val)) {
+      return 'https://t.me/' + encodeURIComponent(val.replace(/^@+/, ''));
+    }
+    const digits = val.replace(/\D/g, '');
+    if (digits.length >= 6) {
+      return 'https://t.me/+' + digits;
+    }
+    return 'https://t.me/+959773914087';
+  }
+
   function getSiteContact() {
     const api = getAuthApi();
     const cfg = api && typeof api.getSiteConfig === 'function' ? api.getSiteConfig() : null;
     const contactEmail = (cfg && cfg.contactEmail) || 'jiedeedu@gmail.com';
-    const contactPhone = (cfg && cfg.contactPhone) || '+95 95 9 773 914 087';
-    const contactTelegram = (cfg && cfg.contactTelegram) || (cfg && cfg.contactViber) || contactPhone || '+95 95 9 773 914 087';
-    const telegramHref = 'https://t.me/95959773914087';
+    const contactPhone = (cfg && cfg.contactPhone) || '+95 9 773 914 087';
+    const contactTelegram = (cfg && cfg.contactTelegram) || contactPhone || (cfg && cfg.contactViber) || '+95 9 773 914 087';
+    const telegramHref = buildTelegramHref(contactTelegram);
     return { contactEmail, contactPhone, contactTelegram, telegramHref };
   }
 
@@ -2480,12 +2499,12 @@
       subForm.onsubmit = async (e) => {
         e.preventDefault();
         if (!api) return;
-        const contactChannel = document.getElementById('lpSubChannel')?.value || 'viber';
+        const contactChannel = document.getElementById('lpSubChannel')?.value || 'telegram';
         const contactHandle = document.getElementById('lpSubHandle')?.value?.trim() || '';
         const note = document.getElementById('lpSubNote')?.value?.trim() || '';
         const submitBtn = document.getElementById('lpSubmitSubReqBtn');
         if (!contactHandle) {
-          feedbackBanner = { type: 'error', text: 'Please provide your email or Viber contact handle.' };
+          feedbackBanner = { type: 'error', text: 'Please provide your email or Telegram contact handle.' };
           renderModal();
           return;
         }
@@ -2526,19 +2545,19 @@
           if (via === 'api') {
             feedbackBanner = {
               type: 'success',
-              text: 'Subscription request submitted & synced to GitHub/Excel! Send a message via Email or Viber above to complete payment verification.'
+              text: 'Subscription request submitted & synced to GitHub/Excel! Send a message via Email or Telegram above to complete payment verification.'
             };
             showToast('QR payment request synced to GitHub & Excel.');
           } else if (via === 'firestore') {
             feedbackBanner = {
               type: 'success',
-              text: 'Request sent to Admin via Cloud Queue (works without VPN)! You can also copy your Request Code below and message us on Viber/Email.'
+              text: 'Request sent to Admin via Cloud Queue (works without VPN)! You can also copy your Request Code below and message us on Telegram/Email.'
             };
             showToast('Request sent to Admin Cloud Queue.');
           } else {
             feedbackBanner = {
               type: 'success',
-              text: 'Request saved locally (server unreachable without VPN). Click "Copy Request Code" below and send it to Admin on Viber or Email.'
+              text: 'Request saved locally (server unreachable without VPN). Click "Copy Request Code" below and send it to Admin on Telegram or Email.'
             };
             showToast('Request saved locally — copy Request Code to send.');
           }
@@ -2630,7 +2649,7 @@
         const reqId = btn.dataset.rejectReq;
         btn.disabled = true;
         try {
-          const res = await api.rejectSubscriptionRequest(reqId, 'Payment not confirmed yet — please reach out on Viber/Email');
+          const res = await api.rejectSubscriptionRequest(reqId, 'Payment not confirmed yet — please reach out on Telegram/Email');
           feedbackBanner = {
             type: 'info',
             text: res?._githubSynced

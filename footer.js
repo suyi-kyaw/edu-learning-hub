@@ -45,20 +45,20 @@
             </a>
           </li>
           <li>
-            <a href="tel:+95959773914087" data-footer-contact="phone-link" class="contact-item" style="display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none;">
+            <a href="tel:+959773914087" data-footer-contact="phone-link" class="contact-item" style="display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none;">
               <span class="contact-icon" aria-hidden="true">📞</span>
               <div class="contact-details">
                 <span class="contact-label" style="display: block; font-size: 0.75rem; color: #64748b;">Phone (Myanmar)</span>
-                <span class="contact-value" data-footer-contact="phone-value" style="font-weight: 600; font-size: 0.9rem;">+95 95 9 773 914 087</span>
+                <span class="contact-value" data-footer-contact="phone-value" style="font-weight: 600; font-size: 0.9rem;">+95 9 773 914 087</span>
               </div>
             </a>
           </li>
           <li>
-            <a href="https://t.me/95959773914087" data-footer-contact="telegram-link" class="contact-item" title="Chat on Telegram" style="display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none;" target="_blank" rel="noopener">
+            <a href="https://t.me/+959773914087" data-footer-contact="telegram-link" class="contact-item" title="Chat on Telegram" style="display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none;" target="_blank" rel="noopener">
               <span class="contact-icon" aria-hidden="true">✈️</span>
               <div class="contact-details">
                 <span class="contact-label" style="display: block; font-size: 0.75rem; color: #64748b;">Telegram (Myanmar)</span>
-                <span class="contact-value" data-footer-contact="telegram-value" style="font-weight: 600; font-size: 0.9rem;">+95 95 9 773 914 087</span>
+                <span class="contact-value" data-footer-contact="telegram-value" style="font-weight: 600; font-size: 0.9rem;">+95 9 773 914 087</span>
               </div>
             </a>
           </li>
@@ -76,6 +76,25 @@
 
   function cleanTel(phone) {
     return String(phone || '').replace(/[^+\d]/g, '');
+  }
+
+  function buildTelegramHref(raw) {
+    const val = String(raw || '').trim();
+    if (!val) return 'https://t.me/+959773914087';
+    if (/^https?:\/\//i.test(val)) return val;
+    if (/^(?:t\.me|telegram\.me)\//i.test(val)) return 'https://' + val.replace(/^\/+/, '');
+    if (val.startsWith('@')) {
+      const handle = val.slice(1).trim();
+      return handle ? 'https://t.me/' + encodeURIComponent(handle) : 'https://t.me/+959773914087';
+    }
+    if (/[a-zA-Z]/.test(val)) {
+      return 'https://t.me/' + encodeURIComponent(val.replace(/^@+/, ''));
+    }
+    const digits = val.replace(/\D/g, '');
+    if (digits.length >= 6) {
+      return 'https://t.me/+' + digits;
+    }
+    return 'https://t.me/+959773914087';
   }
 
   function resolveFooterLogoUrl(url, updatedAt) {
@@ -130,8 +149,8 @@
     }
 
     const email = String(cfg.contactEmail || 'jiedeedu@gmail.com').trim();
-    const phone = String(cfg.contactPhone || '+95 95 9 773 914 087').trim();
-    const telegram = String(cfg.contactTelegram || cfg.contactViber || phone || '+95 95 9 773 914 087').trim();
+    const phone = String(cfg.contactPhone || '+95 9 773 914 087').trim();
+    const telegram = String(cfg.contactTelegram || phone || cfg.contactViber || '+95 9 773 914 087').trim();
 
     const items = footer.querySelectorAll('.contact-list a.contact-item');
     const emailLink = footer.querySelector('[data-footer-contact="email-link"]') || items[0];
@@ -144,13 +163,13 @@
       if (valEl) valEl.textContent = email;
     }
     if (phoneLink) {
-      const tel = cleanTel(phone) || '+95959773914087';
+      const tel = cleanTel(phone) || '+959773914087';
       phoneLink.setAttribute('href', `tel:${tel}`);
       const valEl = phoneLink.querySelector('.contact-value');
       if (valEl) valEl.textContent = phone;
     }
     if (telegramLink) {
-      telegramLink.setAttribute('href', `https://t.me/95959773914087`);
+      telegramLink.setAttribute('href', buildTelegramHref(telegram));
       const valEl = telegramLink.querySelector('.contact-value');
       if (valEl) valEl.textContent = telegram;
     }
@@ -188,7 +207,7 @@
   async function injectFooter() {
     let htmlContent = FALLBACK_FOOTER_HTML;
     try {
-      const res = await fetch('footer.html?v=excel21', { cache: 'no-cache' });
+      const res = await fetch('footer.html?v=excel59', { cache: 'no-cache' });
       if (res.ok) {
         const text = await res.text();
         if (text && text.trim().startsWith('<footer')) {

@@ -6681,6 +6681,12 @@ async function handleWorkerGetSiteConfig(request: Request, env: Env, url: URL): 
       out.courseIntroVideos,
       Array.isArray(out.courses) ? out.courses : undefined
     );
+    if (typeof out.contactPhone === 'string') out.contactPhone = out.contactPhone.trim().slice(0, 40);
+    if (typeof out.contactTelegram === 'string') out.contactTelegram = out.contactTelegram.trim().slice(0, 40);
+    if (typeof out.contactViber === 'string') out.contactViber = out.contactViber.trim().slice(0, 40);
+    if (!out.contactTelegram && (out.contactPhone || out.contactViber)) {
+      out.contactTelegram = String(out.contactPhone || out.contactViber || '').trim().slice(0, 40);
+    }
     if (!out.updatedAt && fallbackTs) {
       out.updatedAt = fallbackTs;
     }
@@ -6776,6 +6782,10 @@ async function handleWorkerGetSiteConfig(request: Request, env: Env, url: URL): 
           heroSecondaryCta: 'Explore Lessons',
           heroBannerUrl: 'assets/hero-banner.png',
           siteLogoUrl: 'assets/images/logo.jpeg',
+          contactEmail: 'jiedeedu@gmail.com',
+          contactPhone: '+95 9 773 914 087',
+          contactTelegram: '+95 9 773 914 087',
+          contactViber: '+95 9 773 914 087',
           courseIntroVideos: {}
         };
 
@@ -6852,6 +6862,22 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
         nextCfg.courseIntroVideos,
         Array.isArray(nextCfg.courses) ? nextCfg.courses : undefined
       );
+      const cleanPhone =
+        typeof nextCfg.contactPhone === 'string' && nextCfg.contactPhone.trim()
+          ? nextCfg.contactPhone.trim().slice(0, 40)
+          : '+95 9 773 914 087';
+      const bodyTg = typeof body.contactTelegram === 'string' ? body.contactTelegram.trim().slice(0, 40) : '';
+      const bodyVib = typeof body.contactViber === 'string' ? body.contactViber.trim().slice(0, 40) : '';
+      const resolvedTg =
+        bodyTg ||
+        (bodyVib && bodyVib !== String(existing.contactViber || '').trim() ? bodyVib : '') ||
+        (typeof nextCfg.contactTelegram === 'string' && nextCfg.contactTelegram.trim()
+          ? nextCfg.contactTelegram.trim().slice(0, 40)
+          : '') ||
+        cleanPhone;
+      nextCfg.contactPhone = cleanPhone;
+      nextCfg.contactTelegram = resolvedTg;
+      nextCfg.contactViber = bodyVib || resolvedTg;
       const nowIso = new Date().toISOString();
       nextCfg.updatedAt = nowIso;
       nextCfg.configId = 'homepage';
@@ -10092,7 +10118,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const newPassword = String(body.newPassword || '');
 
     if (!email || !dob || !phoneNumber) {
-      return fail('Please enter your Email, Date of Birth, and Phone / Viber Number to verify your identity.', 400);
+      return fail('Please enter your Email, Date of Birth, and Phone / Telegram Number to verify your identity.', 400);
     }
     if (newPassword.length < 6 || newPassword.length > 128) {
       return fail('New password must be between 6 and 128 characters.', 400);
