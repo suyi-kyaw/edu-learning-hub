@@ -1,7 +1,7 @@
 {
   "domain": "reels",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-02T12:34:52.079Z",
+  "updatedAt": "2026-12-02T12:35:20.734Z",
   "sheets": {
     "Videos": [
       {
@@ -37,7 +37,7 @@
         "type": "reel",
         "holiday_id": "culture",
         "title": "中国茶道 - Chinese Tea Etiquette",
-        "video_path": "assets/video/reel-04-mx1bkk52-yx0f.mp4",
+        "video_path": "https://drive.google.com/file/d/10ixc5cMOySprHCKTbYcrtykq1LsVBlN0/view?usp=sharing",
         "thumbnail_path": "assets/images/reel-04-cover-mx1bkoei-knap.jpg",
         "duration_sec": 10,
         "status": "active",
