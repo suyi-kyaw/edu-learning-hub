@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-02T10:29:08.674Z",
+  "updatedAt": "2026-12-02T10:29:21.053Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -9,11 +9,13 @@
       "dob": "1992-01-01",
       "passwordHash": "sha256$abdd36195bee881a2364c8292$fbbe105011d60d0ee59c7cab956cbf9419174537afaee9e5a1494ba06840eb51",
       "role": "admin",
-      "membershipStatus": "free",
-      "membershipPlan": "none",
+      "membershipStatus": "active",
+      "membershipPlan": "course",
       "membershipExpiresAt": "",
       "subscribedLessonIds": [],
-      "subscribedCourses": [],
+      "subscribedCourses": [
+        "HSK 2"
+      ],
       "practiceLessonIds": [],
       "practiceCourses": [],
       "mustChangePassword": false,
