@@ -13,7 +13,7 @@ jobs:
         with:
           node-version: 20
       - run: npm install
-      - run: npm run build -- --base=/jiede-edu-dev/
+      - run: npm run build
       - uses: peaceiris/actions-gh-pages@v4
         with:
           personal_token: ${{ secrets.DEV_DEPLOY_TOKEN }}
