@@ -3938,6 +3938,7 @@ const FALLBACK_REELS_DATA = [
 let allLoadedVideos = [];
 let currentReelCategory = "all";
 let currentActiveReelItem = null;
+let loadedReelCategories = [];
 
 const subtitlePreferences = {
   cn: true,
@@ -3946,33 +3947,111 @@ const subtitlePreferences = {
   my: true
 };
 
+function normalizeStudentReelCategories(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  raw.forEach((item) => {
+    if (!item) return;
+    const id = String(typeof item === "string" ? item : item.id || "").trim();
+    const name = String(typeof item === "string" ? item : item.name || item.label || id).trim();
+    if (!id || !name) return;
+    const key = id.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ id, name });
+  });
+  return out;
+}
+
+async function loadReelCategoriesFromConfig() {
+  try {
+    if (window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === "function") {
+      const authCfg = window.LinguaAuth.getSiteConfig();
+      if (authCfg && Array.isArray(authCfg.reelCategories)) {
+        loadedReelCategories = normalizeStudentReelCategories(authCfg.reelCategories);
+      }
+    }
+  } catch (_) {}
+
+  try {
+    if (window.LinguaBackend && typeof window.LinguaBackend.loadSiteConfigFast === "function") {
+      const fastCfg = await window.LinguaBackend.loadSiteConfigFast();
+      if (fastCfg && Array.isArray(fastCfg.reelCategories)) {
+        loadedReelCategories = normalizeStudentReelCategories(fastCfg.reelCategories);
+        return loadedReelCategories;
+      }
+    }
+  } catch (_) {}
+
+  try {
+    const res = await fetch(`data/site-config.json?t=${Date.now()}`, { cache: "no-store" });
+    if (res.ok) {
+      const cfg = await res.json();
+      if (cfg && Array.isArray(cfg.reelCategories)) {
+        loadedReelCategories = normalizeStudentReelCategories(cfg.reelCategories);
+      }
+    }
+  } catch (_) {}
+
+  return loadedReelCategories;
+}
+
+function getLegacyHolidayStyle(normId) {
+  switch (normId) {
+    case "cny":
+      return { label: "Spring Festival", bgClass: "badge-cny" };
+    case "lantern":
+      return { label: "Lantern Festival", bgClass: "badge-lantern" };
+    case "dragonboat":
+      return { label: "Dragon Boat", bgClass: "badge-dragonboat" };
+    case "midautumn":
+      return { label: "Mid-Autumn", bgClass: "badge-midautumn" };
+    case "qixi":
+      return { label: "Qixi Festival", bgClass: "badge-qixi" };
+    case "qingming":
+      return { label: "Qingming", bgClass: "badge-qingming" };
+    case "daily":
+      return { label: "Daily Conversation", bgClass: "badge-daily" };
+    case "kids":
+      return { label: "Kids & Fun", bgClass: "badge-kids" };
+    case "grammar":
+      return { label: "Grammar & Tones", bgClass: "badge-grammar" };
+    case "culture":
+      return { label: "Culture & Customs", bgClass: "badge-culture" };
+    default:
+      return null;
+  }
+}
+
 // Category Info & Tag Mapping Helper
 function getHolidayCategoryInfo(holidayId) {
   const norm = String(holidayId || "").trim().toLowerCase();
-  switch (norm) {
-    case "cny":
-      return { label: "Spring Festival", badgeText: "🏮 CNY", filterGroup: "holidays", bgClass: "badge-cny" };
-    case "lantern":
-      return { label: "Lantern Festival", badgeText: "🏮 Lantern", filterGroup: "holidays", bgClass: "badge-lantern" };
-    case "dragonboat":
-      return { label: "Dragon Boat", badgeText: "🚣 Dragon Boat", filterGroup: "holidays", bgClass: "badge-dragonboat" };
-    case "midautumn":
-      return { label: "Mid-Autumn", badgeText: "🥮 Moon Fest", filterGroup: "holidays", bgClass: "badge-midautumn" };
-    case "qixi":
-      return { label: "Qixi Festival", badgeText: "✨ Qixi", filterGroup: "holidays", bgClass: "badge-qixi" };
-    case "qingming":
-      return { label: "Qingming", badgeText: "🌿 Qingming", filterGroup: "holidays", bgClass: "badge-qingming" };
-    case "daily":
-      return { label: "Daily Chinese", badgeText: "💬 Daily", filterGroup: "daily", bgClass: "badge-daily" };
-    case "kids":
-      return { label: "Kids & Fun", badgeText: "🐼 Kids", filterGroup: "kids", bgClass: "badge-kids" };
-    case "grammar":
-      return { label: "Grammar & Tones", badgeText: "🎼 Grammar", filterGroup: "grammar", bgClass: "badge-grammar" };
-    case "culture":
-      return { label: "Culture & Customs", badgeText: "🍵 Culture", filterGroup: "culture", bgClass: "badge-culture" };
-    default:
-      return { label: "Short Reel", badgeText: "🎬 Reel", filterGroup: "all", bgClass: "badge-default" };
+  const legacy = getLegacyHolidayStyle(norm);
+  const customCat = loadedReelCategories.find((c) => String(c.id || "").trim().toLowerCase() === norm);
+  if (customCat) {
+    return {
+      label: customCat.name,
+      badgeText: customCat.name,
+      filterGroup: customCat.id,
+      bgClass: legacy ? legacy.bgClass : "badge-default"
+    };
   }
+  if (legacy) {
+    return {
+      label: legacy.label,
+      badgeText: legacy.label,
+      filterGroup: norm,
+      bgClass: legacy.bgClass
+    };
+  }
+  if (norm) {
+    const formatted = norm
+      .replace(/[-_]+/g, " ")
+      .replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+    return { label: formatted, badgeText: formatted, filterGroup: norm, bgClass: "badge-default" };
+  }
+  return { label: "Short Reel", badgeText: "Short Reel", filterGroup: "all", bgClass: "badge-default" };
 }
 
 // Favorite persistence helpers
@@ -4102,14 +4181,96 @@ function switchStoriesReelsTab(tabName, updateUrl = true) {
   }
 }
 
+function getActiveReelsOnly() {
+  return (Array.isArray(allLoadedVideos) ? allLoadedVideos : []).filter((item) => {
+    const type = String(item && item.type ? item.type : "").trim().toLowerCase();
+    const status = String(item && item.status ? item.status : "active").trim().toLowerCase();
+    return type === "reel" && status === "active";
+  });
+}
+
+function getVisibleReelCategoriesForStudents() {
+  const activeReels = getActiveReelsOnly();
+  const countByCat = new Map();
+  activeReels.forEach((item) => {
+    const cid = String(item && item.holiday_id ? item.holiday_id : "").trim().toLowerCase();
+    if (!cid) return;
+    countByCat.set(cid, (countByCat.get(cid) || 0) + 1);
+  });
+
+  const visible = [];
+  const added = new Set();
+
+  // Preserve Admin-configured category order, showing ONLY categories with >= 1 active reel
+  loadedReelCategories.forEach((cat) => {
+    const cid = String(cat.id || "").trim().toLowerCase();
+    if (!cid || added.has(cid)) return;
+    const count = countByCat.get(cid) || 0;
+    if (count > 0) {
+      added.add(cid);
+      visible.push({ id: cat.id, name: cat.name, count });
+    }
+  });
+
+  // Also include any active reel categories not yet saved in loadedReelCategories
+  countByCat.forEach((count, cid) => {
+    if (count <= 0 || added.has(cid)) return;
+    added.add(cid);
+    const info = getHolidayCategoryInfo(cid);
+    visible.push({ id: cid, name: info.label, count });
+  });
+
+  return visible;
+}
+
+function renderDynamicReelCategoryChips() {
+  const bar = document.getElementById("reelsFilterChips");
+  if (!bar) return;
+
+  const visibleCategories = getVisibleReelCategoriesForStudents();
+  const curNorm = String(currentReelCategory || "all").trim().toLowerCase();
+  const hasCurrent =
+    curNorm === "all" ||
+    visibleCategories.some((c) => String(c.id || "").trim().toLowerCase() === curNorm);
+  if (!hasCurrent) {
+    currentReelCategory = "all";
+  }
+
+  const activeFilterNorm = String(currentReelCategory || "all").trim().toLowerCase();
+  const chipsHtml = [
+    `<button type="button" class="track-pill filter-chip ${activeFilterNorm === "all" ? "active" : ""}" data-filter="all"><span>All Reels</span></button>`,
+    ...visibleCategories.map((cat) => {
+      const isActive = activeFilterNorm === String(cat.id || "").trim().toLowerCase();
+      return `<button type="button" class="track-pill filter-chip ${isActive ? "active" : ""}" data-filter="${escapeHTML(
+        cat.id
+      )}"><span>${escapeHTML(cat.name)}</span></button>`;
+    })
+  ].join("");
+
+  bar.innerHTML = chipsHtml;
+  bar.querySelectorAll(".filter-chip, .track-pill").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      setReelCategoryFilter(chip.dataset.filter || "all");
+    });
+  });
+}
+
 // Category Filter for Reels Grid
 function setReelCategoryFilter(category, updateUrl = true) {
-  currentReelCategory = category || "all";
+  const requested = String(category || "all").trim();
+  const reqNorm = requested.toLowerCase();
+  const visibleCategories = getVisibleReelCategoriesForStudents();
+  const matched = visibleCategories.find((c) => String(c.id || "").trim().toLowerCase() === reqNorm);
+
+  currentReelCategory = reqNorm === "all" ? "all" : matched ? matched.id : "all";
 
   // Update active chip
-  const chips = document.querySelectorAll("#reelsFilterChips .filter-chip");
-  chips.forEach(chip => {
-    chip.classList.toggle("active", chip.dataset.filter === currentReelCategory);
+  const chips = document.querySelectorAll("#reelsFilterChips .filter-chip, #reelsFilterChips .track-pill");
+  chips.forEach((chip) => {
+    chip.classList.toggle(
+      "active",
+      String(chip.dataset.filter || "").trim().toLowerCase() === String(currentReelCategory).toLowerCase()
+    );
   });
 
   renderFilteredReelsGrid();
@@ -4131,27 +4292,22 @@ function renderFilteredReelsGrid() {
   const emptyState = document.getElementById("reelsEmptyState");
   if (!container) return;
 
-  const holidayList = ["cny", "lantern", "dragonboat", "midautumn", "qixi", "qingming"];
+  const activeFilterNorm = String(currentReelCategory || "all").trim().toLowerCase();
 
   // Filter active reels
-  const reels = allLoadedVideos.filter(item => {
-    const type = String(item.type || "").trim().toLowerCase();
-    const status = String(item.status || "active").trim().toLowerCase();
-    if (type !== "reel" || status !== "active") return false;
-
+  const reels = getActiveReelsOnly().filter((item) => {
+    if (activeFilterNorm === "all") return true;
     const holId = String(item.holiday_id || "").trim().toLowerCase();
-
-    if (currentReelCategory === "all") return true;
-    if (currentReelCategory === "holidays") return holidayList.includes(holId);
-    if (currentReelCategory === "daily") return holId === "daily";
-    if (currentReelCategory === "kids") return holId === "kids";
-    if (currentReelCategory === "grammar") return holId === "grammar";
-    if (currentReelCategory === "culture") return holId === "culture";
-    return holId === currentReelCategory;
+    return holId === activeFilterNorm;
   });
 
   if (countInfo) {
-    countInfo.innerHTML = `Showing <strong>${reels.length}</strong> ${currentReelCategory === "all" ? "active reels" : `${currentReelCategory} videos`}`;
+    if (activeFilterNorm === "all") {
+      countInfo.innerHTML = `Showing <strong>${reels.length}</strong> active ${reels.length === 1 ? "reel" : "reels"}`;
+    } else {
+      const activeCatLabel = getHolidayCategoryInfo(currentReelCategory).label;
+      countInfo.innerHTML = `Showing <strong>${reels.length}</strong> ${escapeHTML(activeCatLabel)} ${reels.length === 1 ? "reel" : "reels"}`;
+    }
   }
 
   if (reels.length === 0) {
@@ -4488,6 +4644,7 @@ function applySubtitleToggles() {
 // Load Videos from Excel (Sheet: Videos in data/reels_stories.xlsx)
 async function loadReelsAndStoriesWorkbook() {
   let loaded = false;
+  const catConfigPromise = loadReelCategoriesFromConfig();
 
   // Strategy 1: Shared Excel Content Store (Newest of GitHub Excel, Cloudflare D1, and recent local save)
   if (window.LinguaContentStore && typeof window.LinguaContentStore.loadReelsWorkbook === "function") {
@@ -4546,6 +4703,8 @@ async function loadReelsAndStoriesWorkbook() {
     loaded = true;
   }
 
+  await catConfigPromise;
+  renderDynamicReelCategoryChips();
   renderFilteredReelsGrid();
 
   // Check URL parameters for deep linking
@@ -4759,6 +4918,23 @@ document.addEventListener(
       if (currentLoadedLessonId) {
         updateStoryProgressUI(currentLoadedLessonId);
         renderStorySidebar(currentLoadedAllLessons, currentLoadedLessonId);
+      }
+      if (document.getElementById("reelsVideoGrid") && window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === "function") {
+        const cfg = window.LinguaAuth.getSiteConfig();
+        if (cfg && Array.isArray(cfg.reelCategories)) {
+          loadedReelCategories = normalizeStudentReelCategories(cfg.reelCategories);
+          renderDynamicReelCategoryChips();
+          renderFilteredReelsGrid();
+        }
+      }
+    });
+
+    window.addEventListener("lingua-site-config-change", (e) => {
+      const cfg = e && e.detail ? e.detail : null;
+      if (document.getElementById("reelsVideoGrid") && cfg && Array.isArray(cfg.reelCategories)) {
+        loadedReelCategories = normalizeStudentReelCategories(cfg.reelCategories);
+        renderDynamicReelCategoryChips();
+        renderFilteredReelsGrid();
       }
     });
   }

@@ -2919,13 +2919,31 @@ function formatReelDuration(sec) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-function getReelBadgeMeta(holidayId, type) {
-  const key = String(holidayId || type || "").toLowerCase();
-  if (key.includes("cny")) return { label: "🧧 Culture", cls: "reel-tag-culture" };
-  if (key.includes("kids")) return { label: "🐼 Kids Fun", cls: "reel-tag-market" };
-  if (key.includes("daily")) return { label: "🗣️ Daily Talk", cls: "reel-tag-daily" };
-  if (key.includes("grammar")) return { label: "🎵 Tones", cls: "reel-tag-daily" };
-  return { label: "🎬 Story Reel", cls: "reel-tag-culture" };
+function getReelBadgeMeta(holidayId, type, cfg) {
+  const key = String(holidayId || type || "").trim().toLowerCase();
+  const activeCfg = cfg || cachedHomeSiteConfig;
+  if (activeCfg && Array.isArray(activeCfg.reelCategories)) {
+    const found = activeCfg.reelCategories.find(
+      (c) => c && String(c.id || "").trim().toLowerCase() === key
+    );
+    if (found && found.name) {
+      const cls = key.includes("daily") || key.includes("grammar")
+        ? "reel-tag-daily"
+        : key.includes("kids")
+          ? "reel-tag-market"
+          : "reel-tag-culture";
+      return { label: String(found.name), cls };
+    }
+  }
+  if (key.includes("cny")) return { label: "Spring Festival", cls: "reel-tag-culture" };
+  if (key.includes("kids")) return { label: "Kids & Fun", cls: "reel-tag-market" };
+  if (key.includes("daily")) return { label: "Daily Conversation", cls: "reel-tag-daily" };
+  if (key.includes("grammar")) return { label: "Grammar & Tones", cls: "reel-tag-daily" };
+  if (key && key !== "reel" && key !== "story") {
+    const formatted = key.replace(/[-_]+/g, " ").replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+    return { label: formatted, cls: "reel-tag-culture" };
+  }
+  return { label: "Story Reel", cls: "reel-tag-culture" };
 }
 
 function extractGameIframeSrc(codeOrUrl) {
@@ -3069,7 +3087,7 @@ function renderHomepageFeaturedReels(cfg) {
       const videoUrl = parsedVideo && parsedVideo.isExternal && parsedVideo.streamUrl ? parsedVideo.streamUrl : backendAssetUrl(rawVideo);
       const thumbUrl = backendAssetUrl(rawThumb);
       const duration = formatReelDuration(reel.duration_sec || 30);
-      const badge = getReelBadgeMeta(reel.holiday_id, reel.type);
+      const badge = getReelBadgeMeta(reel.holiday_id, reel.type, cfg);
       const zhLine = String(reel.text_cn || "").slice(0, 26);
       const enDesc = String(reel.text_en || "Bite-sized Chinese video story.");
       const isEmbed = Boolean(parsedVideo && parsedVideo.isEmbed);

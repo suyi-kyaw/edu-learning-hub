@@ -25,7 +25,7 @@
   >
   <link rel="preload" href="data/reels_stories.json" as="fetch" crossorigin>
   <link rel="preload" href="data/site-config.json" as="fetch" crossorigin>
-  <link rel="stylesheet" href="style.css?v=excel62">
+  <link rel="stylesheet" href="style.css?v=excel65">
   <script>
     (function () {
       try {
@@ -90,25 +90,10 @@
     <div id="reels-view">
       <section class="section" style="padding: 40px 0 80px;">
         <div class="container">
-          <!-- Horizontal Filter Chip Bar -->
+          <!-- Horizontal Filter Chip Bar (populated dynamically from categories with active reels) -->
           <div class="track-pills" id="reelsFilterChips" role="toolbar" aria-label="Filter Reels by category">
             <button type="button" class="track-pill active filter-chip" data-filter="all">
-              <span>✨ All Reels</span>
-            </button>
-            <button type="button" class="track-pill filter-chip" data-filter="holidays">
-              <span>🏮 Holidays &amp; Festivals</span>
-            </button>
-            <button type="button" class="track-pill filter-chip" data-filter="daily">
-              <span>💬 Daily Conversation</span>
-            </button>
-            <button type="button" class="track-pill filter-chip" data-filter="kids">
-              <span>🐼 Culture &amp; Fun</span>
-            </button>
-            <button type="button" class="track-pill filter-chip" data-filter="grammar">
-              <span>🎼 Grammar &amp; Tones</span>
-            </button>
-            <button type="button" class="track-pill filter-chip" data-filter="culture">
-              <span>🍵 Culture &amp; Customs</span>
+              <span>All Reels</span>
             </button>
           </div>
 
@@ -282,10 +267,10 @@
 
   <script src="audio-engine.js"></script>
   <script src="backend-config.js?v=excel62"></script>
-  <script src="vendor/firebase-app.js?v=excel62"></script>
-  <script src="fast-auth.js?v=excel62"></script>
-  <script src="auth-ui.js?v=excel62"></script>
-  <script src="story.js?v=excel63"></script>
+  <script src="vendor/firebase-app.js?v=excel66"></script>
+  <script src="fast-auth.js?v=excel65"></script>
+  <script src="auth-ui.js?v=excel65"></script>
+  <script src="story.js?v=excel66"></script>
   <script src="header.js?v=excel62" defer></script>
   <script src="footer.js?v=excel62" defer></script>
 </body>

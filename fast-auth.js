@@ -905,18 +905,23 @@
         (base.user.uid === fastSessionOverride.user.uid ||
           String(base.user.email || '').toLowerCase() === String(fastSessionOverride.user.email || '').toLowerCase())
       );
-      var mergedAdmin = Boolean(fastSessionOverride.isAdmin || base.isAdmin);
+      var mergedAdmin = sameUser ? Boolean(fastSessionOverride.isAdmin || base.isAdmin) : Boolean(fastSessionOverride.isAdmin);
       var mergedRole = normalizeClientRole(
         (fastSessionOverride.profile && fastSessionOverride.profile.role) ||
           (fastSessionOverride.user && fastSessionOverride.user.role) ||
-          (base.profile && base.profile.role) ||
-          (base.user && base.user.role),
-        fastEmail || baseEmail
+          (sameUser && base.profile && base.profile.role) ||
+          (sameUser && base.user && base.user.role),
+        fastEmail || (sameUser ? baseEmail : '')
       );
+      if (mergedRole !== 'admin') {
+        mergedAdmin = false;
+      }
       var merged = Object.assign({}, base, fastSessionOverride, {
         ready: true,
         isAdmin: mergedAdmin,
-        isTeacher: Boolean(mergedAdmin || fastSessionOverride.isTeacher || base.isTeacher || mergedRole === 'teacher')
+        isTeacher: sameUser
+          ? Boolean(mergedAdmin || fastSessionOverride.isTeacher || base.isTeacher || mergedRole === 'teacher')
+          : Boolean(mergedAdmin || fastSessionOverride.isTeacher || mergedRole === 'teacher')
       });
       if (sameUser && base.profile) {
         var baseProfTs = Date.parse(String(base.profile.updatedAt || '')) || 0;
@@ -928,6 +933,7 @@
       if (merged.profile) {
         var life = evaluateMembershipLifecycleFast(merged.profile.membershipStatus, merged.profile.membershipExpiresAt);
         merged.profile = Object.assign({}, merged.profile, {
+          role: mergedRole,
           accountStatus: normalizeAccountStatusFast(merged.profile.accountStatus, merged.profile.email),
           membershipStatus: life.status,
           daysUntilExpiry: life.daysRemaining
@@ -935,6 +941,8 @@
       }
       if (sameUser && Array.isArray(base.myRequests)) {
         merged.myRequests = base.myRequests;
+      } else if (!sameUser && !Array.isArray(fastSessionOverride.myRequests)) {
+        merged.myRequests = [];
       }
       if (sameUser && base.userProgress) {
         var baseProgTs = Date.parse(String(base.userProgress.updatedAt || '')) || 0;
@@ -942,12 +950,19 @@
         if (baseProgTs >= fastProgTs || !fastSessionOverride.userProgress) {
           merged.userProgress = base.userProgress;
         }
+      } else if (!sameUser && !fastSessionOverride.userProgress) {
+        merged.userProgress = null;
       }
-      if (!fastSessionOverride.allUsers && Array.isArray(base.allUsers) && base.allUsers.length > 0) {
-        merged.allUsers = base.allUsers;
-      }
-      if (!fastSessionOverride.allRequests && Array.isArray(base.allRequests)) {
-        merged.allRequests = base.allRequests;
+      if (!mergedAdmin) {
+        merged.allUsers = [];
+        merged.allRequests = [];
+      } else {
+        if (!fastSessionOverride.allUsers && Array.isArray(base.allUsers) && base.allUsers.length > 0) {
+          merged.allUsers = base.allUsers;
+        }
+        if (!fastSessionOverride.allRequests && Array.isArray(base.allRequests)) {
+          merged.allRequests = base.allRequests;
+        }
       }
       return merged;
     }
@@ -1051,8 +1066,8 @@
             isAdmin: isAdmin,
             isTeacher: isTeacher,
             adminClaimed: isAdmin || Boolean(existingBase.adminClaimed),
-            allUsers: isAdmin ? staticAllUsers : (existingBase.allUsers || []),
-            allRequests: isAdmin ? (staticStore && Array.isArray(staticStore.requests) ? staticStore.requests : (existingBase.allRequests || [])) : (existingBase.allRequests || [])
+            allUsers: isAdmin ? staticAllUsers : [],
+            allRequests: isAdmin ? (staticStore && Array.isArray(staticStore.requests) ? staticStore.requests : (existingBase.allRequests || [])) : []
           };
           try {
             if (global.sessionStorage) {
@@ -1302,6 +1317,100 @@
       }
       var recovered = await api.ensureWorkerAuthToken({ forceRefresh: false });
       return recovered || null;
+    };
+
+    // Ensure entitlement checks always reflect the active merged session (never stale admin state after switching to Teacher/Student)
+    var origHasActiveMembership = typeof api.hasActiveMembership === 'function' ? api.hasActiveMembership.bind(api) : null;
+    var origGetCourseAccessMode = typeof api.getCourseAccessMode === 'function' ? api.getCourseAccessMode.bind(api) : null;
+    var origGetLessonAccessMode = typeof api.getLessonAccessMode === 'function' ? api.getLessonAccessMode.bind(api) : null;
+    var origGetLessonPricing = typeof api.getLessonPricing === 'function' ? api.getLessonPricing.bind(api) : null;
+
+    function normCourseSlugFast(name) {
+      return String(name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+    }
+    function normLessonKeyFast(id) {
+      return String(id || '').trim().replace(/[^a-zA-Z0-9_\-]+/g, '-').toLowerCase();
+    }
+    function isTimePassActiveFast(prof) {
+      if (!prof) return false;
+      var plan = String(prof.membershipPlan || '').trim().toLowerCase();
+      if (plan !== 'monthly' && plan !== 'annual') return false;
+      var life = evaluateMembershipLifecycleFast(prof.membershipStatus, prof.membershipExpiresAt);
+      return life.status === 'active' || life.status === 'grace_period';
+    }
+    function isBaseOutOfSyncWithMerged(snap) {
+      var base = origGetState ? origGetState() : null;
+      var snapUid = String((snap && ((snap.user && snap.user.uid) || (snap.profile && snap.profile.uid))) || '').trim();
+      var baseUid = String((base && ((base.user && base.user.uid) || (base.profile && base.profile.uid))) || '').trim();
+      var snapAdmin = Boolean(snap && snap.isAdmin);
+      var baseAdmin = Boolean(base && base.isAdmin);
+      return snapUid !== baseUid || snapAdmin !== baseAdmin;
+    }
+
+    api.hasActiveMembership = function () {
+      var snap = computeMergedState();
+      if (!isBaseOutOfSyncWithMerged(snap) && origHasActiveMembership) {
+        return origHasActiveMembership();
+      }
+      if (!snap || !snap.profile) return false;
+      if (normalizeAccountStatusFast(snap.profile.accountStatus, snap.profile.email) === 'inactive') return false;
+      if (snap.isAdmin) return true;
+      return isTimePassActiveFast(snap.profile);
+    };
+
+    api.getCourseAccessMode = function (courseName) {
+      var snap = computeMergedState();
+      if (!isBaseOutOfSyncWithMerged(snap) && origGetCourseAccessMode) {
+        return origGetCourseAccessMode(courseName);
+      }
+      if (!snap || !snap.profile) return 'none';
+      if (normalizeAccountStatusFast(snap.profile.accountStatus, snap.profile.email) === 'inactive') return 'none';
+      if (snap.isAdmin) return 'full';
+      var life = evaluateMembershipLifecycleFast(snap.profile.membershipStatus, snap.profile.membershipExpiresAt);
+      if (life.status === 'inactive') return 'none';
+      if (isTimePassActiveFast(snap.profile)) return 'full';
+      var targetSlug = normCourseSlugFast(courseName);
+      if (!targetSlug) return 'none';
+      var fullCourses = [].concat(snap.profile.subscribedCourses || [], snap.profile.coursePasses || []);
+      if (fullCourses.some(function (c) { return normCourseSlugFast(c) === targetSlug; })) return 'full';
+      var pracCourses = snap.profile.practiceCourses || [];
+      if (pracCourses.some(function (c) { return normCourseSlugFast(c) === targetSlug; })) return 'practice';
+      return 'none';
+    };
+
+    api.hasCourseAccess = function (courseName) {
+      return api.getCourseAccessMode(courseName) === 'full';
+    };
+
+    api.getLessonAccessMode = function (lesson) {
+      var pricing = origGetLessonPricing ? origGetLessonPricing(lesson) : null;
+      var rawAccess = String((pricing && pricing.accessType) || (lesson && (lesson.accessType || lesson.access)) || '').trim().toLowerCase();
+      if (rawAccess === 'free') return 'full';
+      var snap = computeMergedState();
+      if (!isBaseOutOfSyncWithMerged(snap) && origGetLessonAccessMode) {
+        return origGetLessonAccessMode(lesson);
+      }
+      if (!snap || !snap.profile) return 'none';
+      if (normalizeAccountStatusFast(snap.profile.accountStatus, snap.profile.email) === 'inactive') return 'none';
+      if (snap.isAdmin) return 'full';
+      var life = evaluateMembershipLifecycleFast(snap.profile.membershipStatus, snap.profile.membershipExpiresAt);
+      if (life.status === 'inactive') return 'none';
+      if (isTimePassActiveFast(snap.profile)) return 'full';
+      var cMode = api.getCourseAccessMode((lesson && (lesson.course || lesson.category)) || '');
+      if (cMode === 'full') return 'full';
+      var idKey = normLessonKeyFast(lesson && (lesson.id || lesson.lessonId));
+      if (idKey && (snap.profile.subscribedLessonIds || []).some(function (x) { return normLessonKeyFast(x) === idKey; })) {
+        return 'full';
+      }
+      if (cMode === 'practice') return 'practice';
+      if (idKey && (snap.profile.practiceLessonIds || []).some(function (x) { return normLessonKeyFast(x) === idKey; })) {
+        return 'practice';
+      }
+      return 'none';
+    };
+
+    api.canAccessLesson = function (lesson) {
+      return api.getLessonAccessMode(lesson) !== 'none';
     };
 
     // Expose pre-warm helper for diagnostics

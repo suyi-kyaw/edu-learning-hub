@@ -8672,6 +8672,10 @@
       return;
     }
 
+    if (!canUserAccessLesson(lessonObj)) {
+      return;
+    }
+
     const lessonVideos = getLessonVideoItems(lessonObj);
     const clampedVideoIndex = Math.max(0, Math.min(Math.max(0, lessonVideos.length - 1), savedVideoIndex));
     const effectiveTab = WORKSPACE_TAB_LABELS[savedTab] ? savedTab : 'video';

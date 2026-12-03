@@ -1941,6 +1941,45 @@ function sanitizeSiteConfigInput(raw) {
     featuredReelIds: strList('featuredReelIds', 24, 128, !('featuredReelIds' in input), true),
     featuredStoryIds: strList('featuredStoryIds', 24, 128, !('featuredStoryIds' in input), true),
     featuredGameIds: strList('featuredGameIds', 24, 128, !('featuredGameIds' in input), true),
+    ...(Array.isArray(input.reelCategories)
+      ? {
+          reelCategories: (() => {
+            const out = [];
+            const seenIds = new Set();
+            const seenNames = new Set();
+            for (const item of input.reelCategories) {
+              if (out.length >= 60) break;
+              let rawId = '';
+              let rawName = '';
+              if (typeof item === 'string') {
+                rawName = item.trim();
+                rawId = rawName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+              } else if (item && typeof item === 'object') {
+                rawName = String(item.name || item.label || '').trim();
+                rawId = String(item.id || item.slug || '')
+                  .trim()
+                  .toLowerCase()
+                  .replace(/[^a-z0-9_-]+/g, '-')
+                  .replace(/^-+|-+$/g, '');
+                if (!rawId && rawName) {
+                  rawId = rawName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+                }
+                if (!rawName && rawId) rawName = rawId;
+              }
+              const cleanId = rawId.slice(0, 60);
+              const cleanName = rawName.slice(0, 80);
+              if (!cleanId || !cleanName) continue;
+              const idKey = cleanId.toLowerCase();
+              const nameKey = cleanName.toLowerCase();
+              if (seenIds.has(idKey) || seenNames.has(nameKey)) continue;
+              seenIds.add(idKey);
+              seenNames.add(nameKey);
+              out.push({ id: cleanId, name: cleanName });
+            }
+            return out;
+          })()
+        }
+      : {}),
     inactivityTimeoutMinutes: (() => {
       const raw = Number(input.inactivityTimeoutMinutes);
       if (Number.isFinite(raw)) {

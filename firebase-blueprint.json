@@ -467,6 +467,7 @@
         "courses": { "type": "array", "description": "Configured HSK and custom course names (max 50)" },
         "coursePrices": { "type": "object", "description": "Map of course name to Kyat price" },
         "coursePracticePrices": { "type": "object", "description": "Map of course name to practice-only Kyat price" },
+        "courseIntroVideos": { "type": "object", "description": "Map of course name to intro video URL" },
         "lessonPrice": { "type": "number", "description": "Default single-lesson full access Kyat price" },
         "practicePrice": { "type": "number", "description": "Default single-lesson practice-only Kyat price" },
         "adultBadge": { "type": "string", "maxLength": 80 },
@@ -488,6 +489,10 @@
         "featuredReelIds": { "type": "array", "description": "Up to 24 reel IDs featured on homepage" },
         "featuredStoryIds": { "type": "array", "description": "Up to 24 story IDs featured on homepage" },
         "featuredGameIds": { "type": "array", "description": "Up to 24 Wordwall game IDs featured on homepage" },
+        "reelCategories": {
+          "type": "array",
+          "description": "Up to 60 admin-managed short reel categories ({ id, name })"
+        },
         "inactivityTimeoutMinutes": {
           "type": "integer",
           "description": "Minutes of inactivity before Student and Teacher sessions are automatically logged out (5 to 1440, default 60)"

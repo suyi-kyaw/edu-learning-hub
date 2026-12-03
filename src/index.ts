@@ -6952,6 +6952,32 @@ async function handleWorkerGetSiteConfig(request: Request, env: Env, url: URL): 
     if (!out.contactTelegram && (out.contactPhone || out.contactViber)) {
       out.contactTelegram = String(out.contactPhone || out.contactViber || '').trim().slice(0, 40);
     }
+    if (Array.isArray(out.reelCategories)) {
+      const cleanCats: Array<{ id: string; name: string }> = [];
+      const seenIds = new Set<string>();
+      const seenNames = new Set<string>();
+      for (const item of out.reelCategories) {
+        if (cleanCats.length >= 60) break;
+        const rawName = typeof item === 'string' ? item.trim() : String((item as any)?.name || (item as any)?.label || '').trim();
+        let rawId =
+          typeof item === 'string'
+            ? rawName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+            : String((item as any)?.id || (item as any)?.slug || '')
+                .trim()
+                .toLowerCase()
+                .replace(/[^a-z0-9_-]+/g, '-')
+                .replace(/^-+|-+$/g, '');
+        if (!rawId && rawName) rawId = rawName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+        const cleanId = rawId.slice(0, 60);
+        const cleanName = (rawName || cleanId).slice(0, 80);
+        if (!cleanId || !cleanName) continue;
+        if (seenIds.has(cleanId.toLowerCase()) || seenNames.has(cleanName.toLowerCase())) continue;
+        seenIds.add(cleanId.toLowerCase());
+        seenNames.add(cleanName.toLowerCase());
+        cleanCats.push({ id: cleanId, name: cleanName });
+      }
+      out.reelCategories = cleanCats;
+    }
     const rawTimeout = Number(out.inactivityTimeoutMinutes);
     out.inactivityTimeoutMinutes = Number.isFinite(rawTimeout)
       ? Math.max(5, Math.min(1440, Math.round(rawTimeout)))
@@ -7126,6 +7152,32 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
         nextCfg.practicePrice = Number.isFinite(pp) && pp >= 0 ? Math.round(pp) : 55000;
       } else {
         nextCfg.practicePrice = 55000;
+      }
+      if (Array.isArray(nextCfg.reelCategories)) {
+        const cleanCats: Array<{ id: string; name: string }> = [];
+        const seenIds = new Set<string>();
+        const seenNames = new Set<string>();
+        for (const item of nextCfg.reelCategories) {
+          if (cleanCats.length >= 60) break;
+          const rawName = typeof item === 'string' ? item.trim() : String((item as any)?.name || (item as any)?.label || '').trim();
+          let rawId =
+            typeof item === 'string'
+              ? rawName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+              : String((item as any)?.id || (item as any)?.slug || '')
+                  .trim()
+                  .toLowerCase()
+                  .replace(/[^a-z0-9_-]+/g, '-')
+                  .replace(/^-+|-+$/g, '');
+          if (!rawId && rawName) rawId = rawName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+          const cleanId = rawId.slice(0, 60);
+          const cleanName = (rawName || cleanId).slice(0, 80);
+          if (!cleanId || !cleanName) continue;
+          if (seenIds.has(cleanId.toLowerCase()) || seenNames.has(cleanName.toLowerCase())) continue;
+          seenIds.add(cleanId.toLowerCase());
+          seenNames.add(cleanName.toLowerCase());
+          cleanCats.push({ id: cleanId, name: cleanName });
+        }
+        nextCfg.reelCategories = cleanCats;
       }
       {
         const rawTimeout = Number(nextCfg.inactivityTimeoutMinutes);

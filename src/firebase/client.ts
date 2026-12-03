@@ -454,9 +454,47 @@ export interface SiteConfig {
   featuredReelIds: string[];
   featuredStoryIds: string[];
   featuredGameIds: string[];
+  reelCategories?: Array<{ id: string; name: string }>;
   inactivityTimeoutMinutes?: number;
   updatedBy?: string;
   updatedAt?: unknown;
+}
+
+function normalizeReelCategoriesList(raw: unknown): Array<{ id: string; name: string }> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: Array<{ id: string; name: string }> = [];
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  for (const item of raw) {
+    if (out.length >= 60) break;
+    let rawId = '';
+    let rawName = '';
+    if (typeof item === 'string') {
+      rawName = item.trim();
+      rawId = rawName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    } else if (item && typeof item === 'object') {
+      rawName = String((item as any).name || (item as any).label || '').trim();
+      rawId = String((item as any).id || (item as any).slug || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      if (!rawId && rawName) {
+        rawId = rawName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      }
+      if (!rawName && rawId) rawName = rawId;
+    }
+    const cleanId = rawId.slice(0, 60);
+    const cleanName = rawName.slice(0, 80);
+    if (!cleanId || !cleanName) continue;
+    const idKey = cleanId.toLowerCase();
+    const nameKey = cleanName.toLowerCase();
+    if (seenIds.has(idKey) || seenNames.has(nameKey)) continue;
+    seenIds.add(idKey);
+    seenNames.add(nameKey);
+    out.push({ id: cleanId, name: cleanName });
+  }
+  return out;
 }
 
 export interface ExcelSyncSummary {
@@ -1715,7 +1753,7 @@ async function canWriteFirestoreAsAdmin(): Promise<boolean> {
   }
 }
 
-async function syncSiteConfigToFirestore(cfg: SiteConfig): Promise<boolean> {
+async function syncSiteConfigToFirestore(rawCfg: Partial<SiteConfig> | SiteConfig): Promise<boolean> {
   const fbUser = firebaseAuth.currentUser;
   if (!fbUser) return false;
   if (firestoreOfflineDetected || !(await probeFirestoreReachable())) return false;
@@ -1723,6 +1761,43 @@ async function syncSiteConfigToFirestore(cfg: SiteConfig): Promise<boolean> {
   if (!allowed) return false;
 
   try {
+    const cfg = normalizeSiteConfig(rawCfg);
+    const str = (val: unknown, maxLen: number, fallback = ''): string => {
+      const s = typeof val === 'string' ? val.trim() : '';
+      return (s || fallback).slice(0, maxLen);
+    };
+    const strList = (val: unknown, maxItems: number, maxItemLen: number, fallback: string[] = []): string[] => {
+      if (!Array.isArray(val)) return fallback.slice(0, maxItems);
+      return val
+        .map((item) => (typeof item === 'string' ? item.trim().slice(0, maxItemLen) : ''))
+        .filter(Boolean)
+        .slice(0, maxItems);
+    };
+    const capNumberMap = (val: unknown, fallback: Record<string, number>): Record<string, number> => {
+      const src = val && typeof val === 'object' ? (val as Record<string, unknown>) : fallback;
+      const out: Record<string, number> = {};
+      for (const [k, v] of Object.entries(src)) {
+        if (Object.keys(out).length >= 50) break;
+        const key = String(k || '').trim().slice(0, 80);
+        const num = Number(v);
+        if (!key || !Number.isFinite(num) || num < 0) continue;
+        out[key] = Math.min(10000000, Math.round(num));
+      }
+      return Object.keys(out).length > 0 ? out : fallback;
+    };
+    const capStringMap = (val: unknown): Record<string, string> => {
+      if (!val || typeof val !== 'object') return {};
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        if (Object.keys(out).length >= 50) break;
+        const key = String(k || '').trim().slice(0, 80);
+        const url = typeof v === 'string' ? v.trim().slice(0, 1000) : '';
+        if (!key || !url) continue;
+        out[key] = url;
+      }
+      return out;
+    };
+
     const safeLogoUrl =
       /^data:/i.test(cfg.siteLogoUrl) && cfg.siteLogoUrl.length > 1950
         ? DEFAULT_SITE_CONFIG.siteLogoUrl
@@ -1734,68 +1809,71 @@ async function syncSiteConfigToFirestore(cfg: SiteConfig): Promise<boolean> {
 
     const firestoreDoc: Record<string, unknown> = {
       configId: 'homepage',
-      heroEyebrow: cfg.heroEyebrow,
-      heroTitleLine1: cfg.heroTitleLine1,
-      heroTitleHighlight: cfg.heroTitleHighlight,
-      heroSubtitle: cfg.heroSubtitle,
-      heroPrimaryCta: cfg.heroPrimaryCta,
-      heroSecondaryCta: cfg.heroSecondaryCta,
+      heroEyebrow: str(cfg.heroEyebrow, 100, DEFAULT_SITE_CONFIG.heroEyebrow),
+      heroTitleLine1: str(cfg.heroTitleLine1, 120, DEFAULT_SITE_CONFIG.heroTitleLine1),
+      heroTitleHighlight: str(cfg.heroTitleHighlight, 120, DEFAULT_SITE_CONFIG.heroTitleHighlight),
+      heroSubtitle: str(cfg.heroSubtitle, 400, DEFAULT_SITE_CONFIG.heroSubtitle),
+      heroPrimaryCta: str(cfg.heroPrimaryCta, 60, DEFAULT_SITE_CONFIG.heroPrimaryCta),
+      heroSecondaryCta: str(cfg.heroSecondaryCta, 60, DEFAULT_SITE_CONFIG.heroSecondaryCta),
       heroBannerUrl: safeBannerUrl,
       siteLogoUrl: safeLogoUrl,
-      workerApiBaseUrl: String(cfg.workerApiBaseUrl || '').slice(0, 290),
-      storiesLabel: cfg.storiesLabel,
-      storiesTitle: cfg.storiesTitle,
-      storiesSubtitle: cfg.storiesSubtitle,
-      reelsLabel: cfg.reelsLabel || 'Short Reels',
-      reelsTitle: cfg.reelsTitle || 'Short Reels',
-      reelsSubtitle: cfg.reelsSubtitle || '',
-      gamesLabel: cfg.gamesLabel,
-      gamesTitle: cfg.gamesTitle,
-      gamesSubtitle: cfg.gamesSubtitle,
-      lessonsLabel: cfg.lessonsLabel,
-      lessonsTitle: cfg.lessonsTitle,
-      lessonsSubtitle: cfg.lessonsSubtitle,
-      lessonsBadge: cfg.lessonsBadge || '',
-      lessonsCardTitle: cfg.lessonsCardTitle || '',
-      lessonsCardSubtitle: cfg.lessonsCardSubtitle || '',
-      lessonsCardDesc: cfg.lessonsCardDesc || '',
-      lessonsBullets: Array.isArray(cfg.lessonsBullets) ? cfg.lessonsBullets.slice(0, 6) : [],
-      lessonsCta: cfg.lessonsCta || '',
-      courses: Array.isArray(cfg.courses) ? cfg.courses.slice(0, 50) : ['HSK 2'],
-      coursePrices: cfg.coursePrices || { 'HSK 2': 280000 },
-      coursePracticePrices:
-        cfg.coursePracticePrices && Object.keys(cfg.coursePracticePrices).length > 0
-          ? cfg.coursePracticePrices
-          : { 'HSK 2': 200000 },
-      courseIntroVideos:
-        cfg.courseIntroVideos && typeof cfg.courseIntroVideos === 'object'
-          ? cfg.courseIntroVideos
-          : {},
-      lessonPrice: typeof cfg.lessonPrice === 'number' && cfg.lessonPrice >= 0 ? Math.round(cfg.lessonPrice) : 75000,
-      practicePrice: typeof cfg.practicePrice === 'number' && cfg.practicePrice >= 0 ? Math.round(cfg.practicePrice) : 55000,
-      adultBadge: cfg.adultBadge || '',
-      adultTitle: cfg.adultTitle || '',
-      adultSubtitle: cfg.adultSubtitle || '',
-      adultDesc: cfg.adultDesc || '',
-      adultBullets: Array.isArray(cfg.adultBullets) ? cfg.adultBullets.slice(0, 6) : [],
-      adultCta: cfg.adultCta || '',
-      kidsBadge: cfg.kidsBadge || '',
-      kidsTitle: cfg.kidsTitle || '',
-      kidsSubtitle: cfg.kidsSubtitle || '',
-      kidsDesc: cfg.kidsDesc || '',
-      kidsBullets: Array.isArray(cfg.kidsBullets) ? cfg.kidsBullets.slice(0, 6) : [],
-      kidsCta: cfg.kidsCta || '',
-      contactEmail: cfg.contactEmail,
-      contactPhone: cfg.contactPhone,
-      contactTelegram: String(cfg.contactTelegram || cfg.contactPhone || cfg.contactViber || '').trim().slice(0, 40),
-      contactViber: String(cfg.contactViber || cfg.contactTelegram || cfg.contactPhone || '').trim().slice(0, 40),
-      featuredReelIds: Array.isArray(cfg.featuredReelIds) ? cfg.featuredReelIds.slice(0, 24) : [],
-      featuredStoryIds: Array.isArray(cfg.featuredStoryIds) ? cfg.featuredStoryIds.slice(0, 24) : [],
-      featuredGameIds: Array.isArray(cfg.featuredGameIds) ? cfg.featuredGameIds.slice(0, 24) : [],
+      workerApiBaseUrl: str(cfg.workerApiBaseUrl, 290, ''),
+      storiesLabel: str(cfg.storiesLabel, 100, DEFAULT_SITE_CONFIG.storiesLabel),
+      storiesTitle: str(cfg.storiesTitle, 120, DEFAULT_SITE_CONFIG.storiesTitle),
+      storiesSubtitle: str(cfg.storiesSubtitle, 400, DEFAULT_SITE_CONFIG.storiesSubtitle),
+      reelsLabel: str(cfg.reelsLabel, 100, 'Short Reels'),
+      reelsTitle: str(cfg.reelsTitle, 120, 'Short Reels'),
+      reelsSubtitle: str(cfg.reelsSubtitle, 400, ''),
+      gamesLabel: str(cfg.gamesLabel, 100, DEFAULT_SITE_CONFIG.gamesLabel),
+      gamesTitle: str(cfg.gamesTitle, 120, DEFAULT_SITE_CONFIG.gamesTitle),
+      gamesSubtitle: str(cfg.gamesSubtitle, 400, DEFAULT_SITE_CONFIG.gamesSubtitle),
+      lessonsLabel: str(cfg.lessonsLabel, 100, DEFAULT_SITE_CONFIG.lessonsLabel),
+      lessonsTitle: str(cfg.lessonsTitle, 120, DEFAULT_SITE_CONFIG.lessonsTitle),
+      lessonsSubtitle: str(cfg.lessonsSubtitle, 400, DEFAULT_SITE_CONFIG.lessonsSubtitle),
+      lessonsBadge: str(cfg.lessonsBadge, 100, ''),
+      lessonsCardTitle: str(cfg.lessonsCardTitle, 140, ''),
+      lessonsCardSubtitle: str(cfg.lessonsCardSubtitle, 140, ''),
+      lessonsCardDesc: str(cfg.lessonsCardDesc, 400, ''),
+      lessonsBullets: strList(cfg.lessonsBullets, 6, 140, []),
+      lessonsCta: str(cfg.lessonsCta, 80, ''),
+      courses: strList(cfg.courses, 50, 80, ['HSK 2']),
+      coursePrices: capNumberMap(cfg.coursePrices, { 'HSK 2': 280000 }),
+      coursePracticePrices: capNumberMap(cfg.coursePracticePrices, { 'HSK 2': 200000 }),
+      courseIntroVideos: capStringMap(cfg.courseIntroVideos),
+      lessonPrice:
+        typeof cfg.lessonPrice === 'number' && Number.isFinite(cfg.lessonPrice) && cfg.lessonPrice >= 0
+          ? Math.min(10000000, Math.round(cfg.lessonPrice))
+          : 75000,
+      practicePrice:
+        typeof cfg.practicePrice === 'number' && Number.isFinite(cfg.practicePrice) && cfg.practicePrice >= 0
+          ? Math.min(10000000, Math.round(cfg.practicePrice))
+          : 55000,
+      adultBadge: str(cfg.adultBadge, 80, ''),
+      adultTitle: str(cfg.adultTitle, 140, ''),
+      adultSubtitle: str(cfg.adultSubtitle, 140, ''),
+      adultDesc: str(cfg.adultDesc, 400, ''),
+      adultBullets: strList(cfg.adultBullets, 6, 140, []),
+      adultCta: str(cfg.adultCta, 80, ''),
+      kidsBadge: str(cfg.kidsBadge, 80, ''),
+      kidsTitle: str(cfg.kidsTitle, 140, ''),
+      kidsSubtitle: str(cfg.kidsSubtitle, 140, ''),
+      kidsDesc: str(cfg.kidsDesc, 400, ''),
+      kidsBullets: strList(cfg.kidsBullets, 6, 140, []),
+      kidsCta: str(cfg.kidsCta, 80, ''),
+      contactEmail: str(cfg.contactEmail, 160, DEFAULT_SITE_CONFIG.contactEmail),
+      contactPhone: str(cfg.contactPhone, 40, DEFAULT_SITE_CONFIG.contactPhone),
+      contactTelegram: str(cfg.contactTelegram || cfg.contactPhone || cfg.contactViber, 40, ''),
+      contactViber: str(cfg.contactViber || cfg.contactTelegram || cfg.contactPhone, 40, ''),
+      featuredReelIds: strList(cfg.featuredReelIds, 24, 128, []),
+      featuredStoryIds: strList(cfg.featuredStoryIds, 24, 128, []),
+      featuredGameIds: strList(cfg.featuredGameIds, 24, 128, []),
       inactivityTimeoutMinutes: (() => {
         const raw = Number(cfg.inactivityTimeoutMinutes);
         return Number.isFinite(raw) ? Math.max(5, Math.min(1440, Math.round(raw))) : 60;
       })(),
+      ...(Array.isArray(cfg.reelCategories)
+        ? { reelCategories: normalizeReelCategoriesList(cfg.reelCategories) || [] }
+        : {}),
       updatedBy: fbUser.uid,
       updatedAt: serverTimestamp()
     };
@@ -5180,6 +5258,9 @@ function normalizeSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteC
     featuredGameIds: Array.isArray(raw?.featuredGameIds)
       ? normalizeStrList(raw.featuredGameIds, 24, 128, [], true)
       : [...DEFAULT_SITE_CONFIG.featuredGameIds],
+    ...(Array.isArray(raw?.reelCategories)
+      ? { reelCategories: normalizeReelCategoriesList(raw.reelCategories) || [] }
+      : {}),
     inactivityTimeoutMinutes: (() => {
       const rawTimeout = Number(raw?.inactivityTimeoutMinutes);
       if (Number.isFinite(rawTimeout)) {
@@ -6045,11 +6126,15 @@ function applyAdminMutationPayload(data: Record<string, unknown>): void {
   }
 }
 
-function applySessionPayload(data: Record<string, unknown>): void {
+function applySessionPayload(
+  data: Record<string, unknown>,
+  options?: { forceReplaceSession?: boolean }
+): void {
   const activeUid = String(state.user?.uid || state.profile?.uid || '').trim();
   const incomingUserUid =
     data.user && typeof data.user === 'object' ? String((data.user as { uid?: unknown }).uid || '').trim() : '';
   if (
+    !options?.forceReplaceSession &&
     activeUid &&
     incomingUserUid &&
     incomingUserUid !== activeUid &&
@@ -6057,6 +6142,12 @@ function applySessionPayload(data: Record<string, unknown>): void {
   ) {
     applyAdminMutationPayload(data);
     return;
+  }
+  if (options?.forceReplaceSession && activeUid && incomingUserUid && incomingUserUid !== activeUid) {
+    state.allUsers = [];
+    state.allRequests = [];
+    state.myRequests = [];
+    state.userProgress = null;
   }
   if (data.user && typeof data.user === 'object') {
     const rawUser = data.user as AuthUserSummary;
@@ -6372,12 +6463,15 @@ function syncSessionFromExternal(externalPayload: Record<string, unknown>, creds
   setSessionUid(uid);
   const dataset = getMergedDataset();
   const localPayload = buildSessionPayload(dataset, uid);
-  applySessionPayload({
-    ...(localPayload || {}),
-    ...externalPayload,
-    user: usr || localPayload?.user,
-    profile: prof || localPayload?.profile
-  });
+  applySessionPayload(
+    {
+      ...(localPayload || {}),
+      ...externalPayload,
+      user: usr || localPayload?.user,
+      profile: prof || localPayload?.profile
+    },
+    { forceReplaceSession: true }
+  );
   if (Array.isArray(externalPayload.allUsers) || prof) {
     syncBaseWorkbookFromServerPayload(externalPayload);
   }

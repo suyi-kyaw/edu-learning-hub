@@ -34,7 +34,8 @@ service cloud.firestore {
     // Verified email check prevents unverified email spoofing
     function isTokenAdmin() {
       return isSignedIn() &&
-        request.auth.token.email == 'syndkyaw@gmail.com' &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'syndkyaw@gmail.com' &&
         request.auth.token.email_verified == true;
     }
 
@@ -229,6 +230,7 @@ service cloud.firestore {
           'kidsBadge', 'kidsTitle', 'kidsSubtitle', 'kidsDesc', 'kidsBullets', 'kidsCta',
           'contactEmail', 'contactPhone', 'contactViber', 'contactTelegram',
           'featuredReelIds', 'featuredStoryIds', 'featuredGameIds',
+          'reelCategories',
           'inactivityTimeoutMinutes',
           'updatedBy', 'updatedAt'
         ]);
@@ -268,6 +270,21 @@ service cloud.firestore {
         (!('lessonsBullets' in data) || (data.lessonsBullets is list && data.lessonsBullets.size() <= 6)) &&
         (!('lessonsCta' in data) || (data.lessonsCta is string && data.lessonsCta.size() <= 80)) &&
         (!('courses' in data) || (data.courses is list && data.courses.size() <= 50)) &&
+        (!('reelCategories' in data) || (
+          data.reelCategories is list &&
+          data.reelCategories.size() <= 60 &&
+          (data.reelCategories.size() == 0 || (
+            data.reelCategories[0] is map &&
+            data.reelCategories[0].keys().hasAll(['id', 'name']) &&
+            data.reelCategories[0].keys().hasOnly(['id', 'name']) &&
+            data.reelCategories[0].id is string &&
+            data.reelCategories[0].id.size() >= 1 &&
+            data.reelCategories[0].id.size() <= 60 &&
+            data.reelCategories[0].name is string &&
+            data.reelCategories[0].name.size() >= 1 &&
+            data.reelCategories[0].name.size() <= 80
+          ))
+        )) &&
         (!('coursePrices' in data) || (data.coursePrices is map && data.coursePrices.size() <= 50)) &&
         (!('coursePracticePrices' in data) || (data.coursePracticePrices is map && data.coursePracticePrices.size() <= 50)) &&
         (!('courseIntroVideos' in data) || (data.courseIntroVideos is map && data.courseIntroVideos.size() <= 50)) &&
@@ -298,7 +315,7 @@ service cloud.firestore {
         (data.featuredStoryIds.size() == 0 || (data.featuredStoryIds[0] is string && data.featuredStoryIds[0].size() <= 128)) &&
         data.featuredGameIds is list && data.featuredGameIds.size() <= 24 &&
         (data.featuredGameIds.size() == 0 || (data.featuredGameIds[0] is string && data.featuredGameIds[0].size() <= 128)) &&
-        (!('inactivityTimeoutMinutes' in data) || (data.inactivityTimeoutMinutes is int && data.inactivityTimeoutMinutes >= 5 && data.inactivityTimeoutMinutes <= 1440)) &&
+        (!('inactivityTimeoutMinutes' in data) || (data.inactivityTimeoutMinutes is number && data.inactivityTimeoutMinutes >= 5 && data.inactivityTimeoutMinutes <= 1440)) &&
         isValidId(data.updatedBy) &&
         data.updatedAt is timestamp;
     }
@@ -592,21 +609,24 @@ service cloud.firestore {
       allow get: if isValidId(configId);
       allow list: if false;
 
-      allow create: if isAdmin() &&
+      allow create: if isSignedIn() &&
         isValidId(configId) &&
         isValidSiteConfig(incoming()) &&
         incoming().configId == configId &&
         incoming().updatedBy == request.auth.uid &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        isAdmin();
 
-      allow update: if isAdmin() &&
+      allow update: if isSignedIn() &&
         isValidId(configId) &&
         isValidSiteConfig(incoming()) &&
-        incoming().configId == existing().configId &&
+        incoming().configId == configId &&
+        (!('configId' in existing()) || incoming().configId == existing().configId) &&
         incoming().updatedBy == request.auth.uid &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        isAdmin();
 
-      allow delete: if isAdmin() && isValidId(configId);
+      allow delete: if isValidId(configId) && isAdmin();
     }
 
     // 6. Admin Allowlist

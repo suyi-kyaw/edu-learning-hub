@@ -36,6 +36,7 @@
     filters: {
       storySearch: '',
       reelSearch: '',
+      reelCategory: 'all',
       reelStatus: 'all',
       lessonCourse: 'all',
       lessonSearch: '',
@@ -8498,24 +8499,403 @@
     };
   }
 
-  // --- Tab 3: Short Reels ---
+  // --- Tab 3: Short Reels & Reel Categories ---
+  const LEGACY_REEL_CATEGORY_LABELS = {
+    daily: 'Daily Conversation',
+    cny: 'Spring Festival',
+    lantern: 'Lantern Festival',
+    dragonboat: 'Dragon Boat Festival',
+    midautumn: 'Mid-Autumn Festival',
+    qixi: 'Qixi Festival',
+    qingming: 'Qingming Festival',
+    kids: 'Kids & Fun',
+    grammar: 'Grammar & Tones',
+    culture: 'Culture & Customs',
+    holidays: 'Holidays & Festivals'
+  };
+
+  function formatLegacyReelCategoryName(rawId) {
+    const norm = String(rawId || '').trim().toLowerCase();
+    if (!norm) return 'Uncategorized';
+    if (LEGACY_REEL_CATEGORY_LABELS[norm]) return LEGACY_REEL_CATEGORY_LABELS[norm];
+    return norm
+      .replace(/[-_]+/g, ' ')
+      .replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+  }
+
+  function makeReelCategorySlug(name, existingIds) {
+    const used = new Set((existingIds || []).map((x) => String(x || '').trim().toLowerCase()));
+    let base = String(name || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 50);
+    if (!base) base = 'cat';
+    if (!used.has(base)) return base;
+    let suffix = 2;
+    while (used.has(`${base}-${suffix}`)) suffix += 1;
+    return `${base}-${suffix}`.slice(0, 60);
+  }
+
+  function getAdminReelCategories() {
+    const cfgCats = state.siteConfig && state.siteConfig.reelCategories;
+    if (Array.isArray(cfgCats)) {
+      const out = [];
+      const seenIds = new Set();
+      cfgCats.forEach((item) => {
+        if (!item) return;
+        const id = String(typeof item === 'string' ? item : item.id || '').trim();
+        const name = String(typeof item === 'string' ? item : item.name || item.label || id).trim();
+        if (!id || !name) return;
+        const key = id.toLowerCase();
+        if (seenIds.has(key)) return;
+        seenIds.add(key);
+        out.push({ id, name });
+      });
+      return out;
+    }
+
+    // Auto-import categories from existing reels until admin explicitly saves a list
+    const videos = (state.reelsData && state.reelsData.Videos) || [];
+    const imported = [];
+    const seen = new Set();
+    videos.forEach((v) => {
+      const rawId = String(v && v.holiday_id ? v.holiday_id : '').trim().toLowerCase();
+      if (!rawId || seen.has(rawId)) return;
+      seen.add(rawId);
+      imported.push({ id: rawId, name: formatLegacyReelCategoryName(rawId) });
+    });
+    return imported;
+  }
+
+  function getReelCategoryNameAdmin(categoryId, categories) {
+    const norm = String(categoryId || '').trim().toLowerCase();
+    if (!norm) return 'Uncategorized';
+    const list = Array.isArray(categories) ? categories : getAdminReelCategories();
+    const found = list.find((c) => String(c.id || '').trim().toLowerCase() === norm);
+    return found ? found.name : formatLegacyReelCategoryName(norm);
+  }
+
+  function countReelsInCategoryAdmin(categoryId, videos) {
+    const norm = String(categoryId || '').trim().toLowerCase();
+    const list = Array.isArray(videos) ? videos : [];
+    let total = 0;
+    let active = 0;
+    list.forEach((v) => {
+      const vCat = String(v && v.holiday_id ? v.holiday_id : '').trim().toLowerCase();
+      if (vCat !== norm) return;
+      total += 1;
+      const isReelType = String(v.type || 'reel').trim().toLowerCase() === 'reel';
+      const isActiveStatus = String(v.status || 'active').trim().toLowerCase() === 'active';
+      if (isReelType && isActiveStatus) active += 1;
+    });
+    return { total, active };
+  }
+
+  async function saveAdminReelCategories(nextCategories) {
+    if (!window.LinguaAuth || typeof window.LinguaAuth.saveSiteConfig !== 'function') {
+      throw new Error('Site configuration storage is unavailable.');
+    }
+    const clean = (Array.isArray(nextCategories) ? nextCategories : []).map((c) => ({
+      id: String(c.id || '').trim().slice(0, 60),
+      name: String(c.name || '').trim().slice(0, 80)
+    })).filter((c) => c.id && c.name);
+
+    const saved = await window.LinguaAuth.saveSiteConfig({ reelCategories: clean });
+    state.siteConfig = { ...(state.siteConfig || {}), ...(saved || {}), reelCategories: clean };
+    return state.siteConfig;
+  }
+
+  function focusReelCategoryInput() {
+    const input = document.getElementById('newReelCategoryName');
+    if (!input) return;
+    input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    input.focus();
+    const origShadow = input.style.boxShadow;
+    const origBorder = input.style.borderColor;
+    input.style.borderColor = '#0f766e';
+    input.style.boxShadow = '0 0 0 3px rgba(15, 118, 110, 0.22)';
+    setTimeout(() => {
+      if (input.isConnected) {
+        input.style.boxShadow = origShadow;
+        input.style.borderColor = origBorder;
+      }
+    }, 1800);
+  }
+
+  function openRequireReelCategoryModal() {
+    openModal(`
+      <div class="admin-panel-head" style="margin-bottom:12px;">
+        <div>
+          <h2>Create a Reel Category First</h2>
+          <p>Short Video Reels must be assigned to a category so students can browse and filter them cleanly.</p>
+        </div>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="rcReqCloseBtn">✕</button>
+      </div>
+      <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:14px 16px; color:#334155; font-size:0.9rem; line-height:1.5;">
+        There are currently <strong>0 reel categories</strong>. Create your first category below (for example: <em>Daily Conversation</em>, <em>Festivals</em>, or <em>Grammar &amp; Tones</em>), then add your Short Video Reel.
+      </div>
+      <form id="rcQuickCreateForm" style="margin-top:14px;">
+        <div class="admin-field">
+          <label for="rcQuickCategoryName">New Category Name *</label>
+          <input type="text" class="admin-input" id="rcQuickCategoryName" placeholder="e.g. Daily Conversation" maxlength="80" required />
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:14px;">
+          <button type="button" class="admin-btn admin-btn-secondary" id="rcReqCancelBtn">Go to Categories</button>
+          <button type="submit" class="admin-btn admin-btn-primary" id="rcQuickCreateBtn">Create Category &amp; Continue</button>
+        </div>
+      </form>
+    `);
+
+    const closeAndFocus = () => {
+      closeModal();
+      setTimeout(focusReelCategoryInput, 80);
+    };
+    document.getElementById('rcReqCloseBtn').onclick = closeModal;
+    document.getElementById('rcReqCancelBtn').onclick = closeAndFocus;
+
+    const quickInput = document.getElementById('rcQuickCategoryName');
+    if (quickInput) quickInput.focus();
+
+    let creating = false;
+    document.getElementById('rcQuickCreateForm').onsubmit = async (e) => {
+      e.preventDefault();
+      if (creating) return;
+      const name = String(quickInput ? quickInput.value : '').trim();
+      if (!name) {
+        toast('Please enter a category name.', 'error');
+        return;
+      }
+      creating = true;
+      const submitBtn = document.getElementById('rcQuickCreateBtn');
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Creating…';
+      }
+      try {
+        const current = getAdminReelCategories();
+        const newCat = {
+          id: makeReelCategorySlug(name, current.map((c) => c.id)),
+          name
+        };
+        await saveAdminReelCategories([...current, newCat]);
+        closeModal();
+        toast(`Created reel category "${name}".`);
+        renderActiveTab();
+        setTimeout(() => openReelEditorModal(null, newCat.id), 60);
+      } catch (err) {
+        creating = false;
+        if (submitBtn && submitBtn.isConnected) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Create Category & Continue';
+        }
+        toast(err instanceof Error ? err.message : 'Failed to create category.', 'error');
+      }
+    };
+  }
+
+  function openRenameReelCategoryModal(cat) {
+    if (!cat) return;
+    openModal(`
+      <div class="admin-panel-head" style="margin-bottom:14px;">
+        <div>
+          <h2>Rename Reel Category</h2>
+          <p>All reels in this category will immediately display the updated name on both Admin and Student pages.</p>
+        </div>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="rcRenCloseBtn">✕</button>
+      </div>
+      <form id="rcRenameForm">
+        <div class="admin-field">
+          <label for="rcRenameInput">Category Name *</label>
+          <input type="text" class="admin-input" id="rcRenameInput" value="${escapeHTML(cat.name)}" maxlength="80" required />
+          <div style="font-size:0.78rem; color:#64748b; margin-top:4px;">Category ID: <code>${escapeHTML(cat.id)}</code> (preserved automatically so existing reels &amp; links stay intact)</div>
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+          <button type="button" class="admin-btn admin-btn-secondary" id="rcRenCancelBtn">Cancel</button>
+          <button type="submit" class="admin-btn admin-btn-primary" id="rcRenSaveBtn">Save Name</button>
+        </div>
+      </form>
+    `);
+
+    document.getElementById('rcRenCloseBtn').onclick = requestCloseModal;
+    document.getElementById('rcRenCancelBtn').onclick = requestCloseModal;
+
+    const inputEl = document.getElementById('rcRenameInput');
+    if (inputEl) {
+      inputEl.focus();
+      inputEl.select();
+    }
+
+    let saving = false;
+    document.getElementById('rcRenameForm').onsubmit = async (e) => {
+      e.preventDefault();
+      if (saving) return;
+      const nextName = String(inputEl ? inputEl.value : '').trim();
+      if (!nextName) {
+        toast('Category name cannot be empty.', 'error');
+        return;
+      }
+      const current = getAdminReelCategories();
+      const duplicate = current.find(
+        (c) =>
+          c.id.toLowerCase() !== cat.id.toLowerCase() &&
+          c.name.trim().toLowerCase() === nextName.toLowerCase()
+      );
+      if (duplicate) {
+        toast(`A category named "${duplicate.name}" already exists.`, 'error');
+        return;
+      }
+      saving = true;
+      const saveBtn = document.getElementById('rcRenSaveBtn');
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving…';
+      }
+      try {
+        const nextCats = current.map((c) =>
+          c.id.toLowerCase() === cat.id.toLowerCase() ? { id: c.id, name: nextName } : c
+        );
+        await saveAdminReelCategories(nextCats);
+        closeModal();
+        toast(`Renamed category to "${nextName}".`);
+        renderActiveTab();
+      } catch (err) {
+        saving = false;
+        if (saveBtn && saveBtn.isConnected) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Save Name';
+        }
+        toast(err instanceof Error ? err.message : 'Failed to rename category.', 'error');
+      }
+    };
+  }
+
   function renderReelsTab(viewport) {
     const videos = state.reelsData.Videos || [];
+    const categories = getAdminReelCategories();
+    const isAutoImported = !(state.siteConfig && Array.isArray(state.siteConfig.reelCategories));
     const featSet = new Set(((state.siteConfig && state.siteConfig.featuredReelIds) || []).map((x) => x.toLowerCase()));
     const q = state.filters.reelSearch.toLowerCase();
     const stFilter = state.filters.reelStatus;
+    const catFilter = state.filters.reelCategory || 'all';
+
+    const catIdsSet = new Set(categories.map((c) => c.id.toLowerCase()));
+    const uncategorizedCount = videos.filter((v) => {
+      const cid = String(v.holiday_id || '').trim().toLowerCase();
+      return !cid || !catIdsSet.has(cid);
+    }).length;
 
     const filtered = videos.filter((v) => {
+      const vCatId = String(v.holiday_id || '').trim().toLowerCase();
+      const vCatName = getReelCategoryNameAdmin(vCatId, categories).toLowerCase();
       const matchQ =
         !q ||
         String(v.title || '').toLowerCase().includes(q) ||
         String(v.id || '').toLowerCase().includes(q) ||
-        String(v.holiday_id || '').toLowerCase().includes(q);
+        vCatId.includes(q) ||
+        vCatName.includes(q);
       const matchStatus = stFilter === 'all' || String(v.status || 'active').toLowerCase() === stFilter;
-      return matchQ && matchStatus;
+      const matchCat =
+        catFilter === 'all' ||
+        (catFilter === '__uncategorized__'
+          ? !vCatId || !catIdsSet.has(vCatId)
+          : vCatId === catFilter.toLowerCase());
+      return matchQ && matchStatus && matchCat;
     });
 
     viewport.innerHTML = `
+      <div class="admin-panel-card" style="margin-bottom:16px;">
+        <div class="admin-panel-head" style="margin-bottom:12px;">
+          <div>
+            <h2>
+              Reel Categories (${categories.length})
+              ${isAutoImported && categories.length > 0 ? '<span class="admin-feat-count-pill">Auto-imported from existing reels</span>' : ''}
+            </h2>
+            <p>Create categories first before adding or editing Short Reels. Only categories with at least one active reel appear in the student Reels filter bar.</p>
+          </div>
+        </div>
+
+        <form id="reelCategoryCreateForm" style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:14px;">
+          <input
+            type="text"
+            class="admin-input"
+            id="newReelCategoryName"
+            placeholder="New category name (e.g. Daily Conversation, Travel Phrases…)"
+            maxlength="80"
+            style="flex:1 1 260px; max-width:420px;"
+          />
+          <button type="submit" class="admin-btn admin-btn-primary admin-btn-sm" id="btnAddReelCategory">+ Add Category</button>
+        </form>
+
+        ${
+          categories.length
+            ? `
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Category Name</th>
+                  <th>Assigned Reels</th>
+                  <th>Student Filter Visibility</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${categories
+                  .map((cat) => {
+                    const counts = countReelsInCategoryAdmin(cat.id, videos);
+                    const inUse = counts.total > 0;
+                    const visibleToStudents = counts.active > 0;
+                    return `
+                      <tr>
+                        <td>
+                          <strong>${escapeHTML(cat.name)}</strong>
+                          <div style="font-size:0.75rem; color:#64748b;">ID: <code>${escapeHTML(cat.id)}</code></div>
+                        </td>
+                        <td>
+                          <strong>${counts.total}</strong> ${counts.total === 1 ? 'reel' : 'reels'}
+                          <span style="font-size:0.78rem; color:#64748b;">(${counts.active} active)</span>
+                        </td>
+                        <td>
+                          <span class="${visibleToStudents ? 'admin-status-active' : 'admin-status-free'}">
+                            ${visibleToStudents ? 'Visible to Students' : 'Hidden (0 active reels)'}
+                          </span>
+                        </td>
+                        <td>
+                          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-rename-reel-cat="${escapeHTML(
+                              cat.id
+                            )}">Rename</button>
+                            <button
+                              type="button"
+                              class="admin-btn ${inUse ? 'admin-btn-secondary' : 'admin-btn-danger'} admin-btn-sm"
+                              data-del-reel-cat="${escapeHTML(cat.id)}"
+                              style="${inUse ? 'opacity:0.6; cursor:not-allowed;' : ''}"
+                              title="${
+                                inUse
+                                  ? `Cannot delete while ${counts.total} reel(s) use this category`
+                                  : `Delete category ${escapeHTML(cat.name)}`
+                              }"
+                            >Delete</button>
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                  })
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+        `
+            : `
+          <div style="background:#f8fafc; border:1px dashed #cbd5e1; border-radius:10px; padding:16px 18px; color:#475569; font-size:0.88rem;">
+            <strong>No reel categories yet.</strong> Add at least one category above before creating a Short Video Reel.
+          </div>
+        `
+        }
+      </div>
+
       <div class="admin-panel-card">
         <div class="admin-panel-head">
           <div>
@@ -8529,10 +8909,25 @@
         </div>
         ${renderWorkbookSyncToolbar('reels', 'reels_stories.xlsx')}
 
-        <div class="admin-grid-2" style="margin-bottom:14px; max-width:540px;">
+        <div class="admin-grid-3" style="margin-bottom:14px; max-width:760px;">
           <input type="search" class="admin-input" id="reelSearchInput" value="${escapeHTML(
             state.filters.reelSearch
-          )}" placeholder="Search title, ID, holiday…" />
+          )}" placeholder="Search title, ID, category…" />
+          <select class="admin-select" id="reelCategoryFilter">
+            <option value="all" ${catFilter === 'all' ? 'selected' : ''}>All Categories (${videos.length})</option>
+            ${categories
+              .map((cat) => {
+                const cCount = countReelsInCategoryAdmin(cat.id, videos).total;
+                const sel = catFilter.toLowerCase() === cat.id.toLowerCase() ? 'selected' : '';
+                return `<option value="${escapeHTML(cat.id)}" ${sel}>${escapeHTML(cat.name)} (${cCount})</option>`;
+              })
+              .join('')}
+            ${
+              uncategorizedCount > 0
+                ? `<option value="__uncategorized__" ${catFilter === '__uncategorized__' ? 'selected' : ''}>Uncategorized (${uncategorizedCount})</option>`
+                : ''
+            }
+          </select>
           <select class="admin-select" id="reelStatusFilter">
             <option value="all" ${stFilter === 'all' ? 'selected' : ''}>All Statuses</option>
             <option value="active" ${stFilter === 'active' ? 'selected' : ''}>Active Only</option>
@@ -8559,6 +8954,7 @@
                       .map((v) => {
                         const isFeat = featSet.has(String(v.id || '').toLowerCase());
                         const isActive = String(v.status || 'active').toLowerCase() === 'active';
+                        const catLabel = getReelCategoryNameAdmin(v.holiday_id, categories);
                         return `
                         <tr>
                           <td>
@@ -8568,7 +8964,7 @@
                           <td>
                             <strong>${escapeHTML(v.title || '')}</strong>
                             <div style="font-size:0.78rem; color:#64748b;">${escapeHTML(v.type || 'reel')} · ${escapeHTML(
-                          v.holiday_id || 'daily'
+                          catLabel
                         )}</div>
                           </td>
                           <td>${escapeHTML(v.duration_sec || 15)}s</td>
@@ -8601,15 +8997,125 @@
     `;
 
     wireWorkbookSyncToolbar(viewport);
+
+    // Wire Category Create Form
+    const catForm = document.getElementById('reelCategoryCreateForm');
+    if (catForm) {
+      let addingCat = false;
+      catForm.onsubmit = async (e) => {
+        e.preventDefault();
+        if (addingCat) return;
+        const inputEl = document.getElementById('newReelCategoryName');
+        const btnEl = document.getElementById('btnAddReelCategory');
+        const name = String(inputEl ? inputEl.value : '').trim();
+        if (!name) {
+          toast('Please enter a category name.', 'error');
+          if (inputEl) inputEl.focus();
+          return;
+        }
+        const current = getAdminReelCategories();
+        if (current.length >= 60) {
+          toast('Maximum of 60 reel categories reached.', 'error');
+          return;
+        }
+        const duplicate = current.find((c) => c.name.trim().toLowerCase() === name.toLowerCase());
+        if (duplicate) {
+          toast(`Category "${duplicate.name}" already exists.`, 'error');
+          if (inputEl) inputEl.focus();
+          return;
+        }
+        addingCat = true;
+        if (btnEl) {
+          btnEl.disabled = true;
+          btnEl.textContent = 'Adding…';
+        }
+        try {
+          const newCat = {
+            id: makeReelCategorySlug(name, current.map((c) => c.id)),
+            name
+          };
+          await saveAdminReelCategories([...current, newCat]);
+          toast(`Added reel category "${name}".`);
+          renderReelsTab(viewport);
+        } catch (err) {
+          addingCat = false;
+          if (btnEl && btnEl.isConnected) {
+            btnEl.disabled = false;
+            btnEl.textContent = '+ Add Category';
+          }
+          toast(err instanceof Error ? err.message : 'Failed to add category.', 'error');
+        }
+      };
+    }
+
+    // Wire Category Rename
+    viewport.querySelectorAll('[data-rename-reel-cat]').forEach((btn) => {
+      btn.onclick = () => {
+        const cid = btn.getAttribute('data-rename-reel-cat');
+        const found = categories.find((c) => c.id.toLowerCase() === String(cid || '').toLowerCase());
+        if (found) openRenameReelCategoryModal(found);
+      };
+    });
+
+    // Wire Category Delete (blocked if any reels use it)
+    viewport.querySelectorAll('[data-del-reel-cat]').forEach((btn) => {
+      btn.onclick = () => {
+        const cid = btn.getAttribute('data-del-reel-cat');
+        const found = categories.find((c) => c.id.toLowerCase() === String(cid || '').toLowerCase());
+        if (!found) return;
+        const counts = countReelsInCategoryAdmin(found.id, videos);
+        if (counts.total > 0) {
+          toast(
+            `Cannot delete "${found.name}" because ${counts.total} ${counts.total === 1 ? 'reel is' : 'reels are'} assigned to it. Reassign or delete those reels first.`,
+            'error'
+          );
+          return;
+        }
+        openConfirmDialog({
+          title: `Delete category "${found.name}"?`,
+          message: 'This category has 0 assigned reels and will be removed from the reel category list.',
+          confirmLabel: 'Delete Category',
+          onConfirm: async () => {
+            try {
+              const current = getAdminReelCategories();
+              const nextCats = current.filter((c) => c.id.toLowerCase() !== found.id.toLowerCase());
+              await saveAdminReelCategories(nextCats);
+              if (String(state.filters.reelCategory || '').toLowerCase() === found.id.toLowerCase()) {
+                state.filters.reelCategory = 'all';
+              }
+              toast(`Deleted category "${found.name}".`);
+              renderReelsTab(viewport);
+            } catch (err) {
+              toast(err instanceof Error ? err.message : 'Failed to delete category.', 'error');
+            }
+          }
+        });
+      };
+    });
+
     document.getElementById('reelSearchInput').oninput = (e) => {
       state.filters.reelSearch = e.target.value;
       renderReelsTab(viewport);
     };
+    const catFilterEl = document.getElementById('reelCategoryFilter');
+    if (catFilterEl) {
+      catFilterEl.onchange = (e) => {
+        state.filters.reelCategory = e.target.value;
+        renderReelsTab(viewport);
+      };
+    }
     document.getElementById('reelStatusFilter').onchange = (e) => {
       state.filters.reelStatus = e.target.value;
       renderReelsTab(viewport);
     };
-    document.getElementById('btnAddReel').onclick = () => openReelEditorModal(null);
+    document.getElementById('btnAddReel').onclick = () => {
+      const currentCats = getAdminReelCategories();
+      if (!currentCats.length) {
+        openRequireReelCategoryModal();
+        return;
+      }
+      openReelEditorModal(null);
+    };
 
     viewport.querySelectorAll('[data-feat-reel]').forEach((cb) => {
       cb.onchange = () => toggleFeaturedId('featuredReelIds', cb.getAttribute('data-feat-reel'), cb.checked, cb);
@@ -8676,12 +9182,18 @@
     });
   }
 
-  function openReelEditorModal(reel) {
+  function openReelEditorModal(reel, defaultCategoryId) {
     const isNew = !reel;
+    const categories = getAdminReelCategories();
+    if (categories.length === 0) {
+      openRequireReelCategoryModal();
+      return;
+    }
+
     const base = reel || {
       id: `reel_${Date.now().toString().slice(-4)}`,
       type: 'reel',
-      holiday_id: 'daily',
+      holiday_id: defaultCategoryId || (categories[0] ? categories[0].id : ''),
       title: '',
       video_path: '',
       thumbnail_path: 'assets/images/reel-01-cover-mx1bhupi-8mg4.jpg',
@@ -8692,6 +9204,8 @@
       text_en: '',
       text_my: ''
     };
+    const currentCatNorm = String(base.holiday_id || '').trim().toLowerCase();
+    const matchedCat = categories.find((c) => c.id.toLowerCase() === currentCatNorm);
     const featSet = new Set(((state.siteConfig && state.siteConfig.featuredReelIds) || []).map((x) => x.toLowerCase()));
     const isFeatured = featSet.has(String(base.id).toLowerCase());
 
@@ -8718,8 +9232,23 @@
             </select>
           </div>
           <div class="admin-field">
-            <label for="rlHoliday">Category / Holiday ID</label>
-            <input type="text" class="admin-input" id="rlHoliday" value="${escapeHTML(base.holiday_id || 'daily')}" placeholder="daily, cny, kids..." />
+            <label for="rlHoliday">Category *</label>
+            <select class="admin-select" id="rlHoliday" required>
+              <option value="" ${!matchedCat ? 'selected' : ''}>-- Select a category --</option>
+              ${categories
+                .map((cat) => {
+                  const isSelected = matchedCat && matchedCat.id.toLowerCase() === cat.id.toLowerCase();
+                  return `<option value="${escapeHTML(cat.id)}" ${isSelected ? 'selected' : ''}>${escapeHTML(cat.name)}</option>`;
+                })
+                .join('')}
+            </select>
+            ${
+              !isNew && currentCatNorm && !matchedCat
+                ? `<div style="font-size:0.74rem; color:#b45309; margin-top:4px;">Previous category "${escapeHTML(
+                    base.holiday_id
+                  )}" is not in your category list. Please choose a created category.</div>`
+                : ''
+            }
           </div>
         </div>
 
@@ -8802,6 +9331,16 @@
     reelForm.onsubmit = async (e) => {
       e.preventDefault();
       if (isReelSaving) return;
+
+      const selectedCategoryId = String(document.getElementById('rlHoliday')?.value || '').trim();
+      const validCat = categories.find((c) => c.id.toLowerCase() === selectedCategoryId.toLowerCase());
+      if (!selectedCategoryId || !validCat) {
+        toast('Please select a created category before saving.', 'error');
+        const selEl = document.getElementById('rlHoliday');
+        if (selEl) selEl.focus();
+        return;
+      }
+
       isReelSaving = true;
       const saveBtn = document.getElementById('rlSaveBtn');
       const origSaveLabel = saveBtn ? saveBtn.textContent : 'Save Reel';
@@ -8815,7 +9354,7 @@
       const rec = {
         id,
         type: document.getElementById('rlType').value,
-        holiday_id: document.getElementById('rlHoliday').value.trim() || 'daily',
+        holiday_id: validCat.id,
         title: document.getElementById('rlTitle').value.trim(),
         video_path: getMediaInputValue(document.getElementById('rlVideo')),
         thumbnail_path: getMediaInputValue(document.getElementById('rlThumb')),
@@ -13801,7 +14340,6 @@
               <tr>
                 <th>User</th>
                 <th>Registered</th>
-                <th>User Type</th>
                 <th>User Status</th>
                 <th>Membership</th>
                 <th>Plan</th>
@@ -13842,8 +14380,9 @@
                         return `
                         <tr class="${uAccStatus === 'inactive' ? 'admin-row-inactive' : ''}${isNewFlag ? ' admin-row-new-user' : ''}">
                           <td>
-                            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                            <div class="admin-user-name-row">
                               <strong>${escapeHTML(u.username || 'Learner')}</strong>
+                              <span class="admin-role-inline admin-role-${escapeHTML(uRole)}">${escapeHTML(uRoleLabel)}</span>
                               ${isNewFlag ? '<span class="admin-user-new-badge" title="Newly registered — click View / Edit to clear">New</span>' : ''}
                             </div>
                             <div style="font-size:0.78rem; color:#64748b;">${escapeHTML(u.email || '')}${
@@ -13856,9 +14395,6 @@
                                 ? `<div class="admin-reg-date">${escapeHTML(regParts.date)}</div><div class="admin-reg-time">${escapeHTML(regParts.time)}</div>`
                                 : '<span class="admin-muted-dash">—</span>'
                             }
-                          </td>
-                          <td>
-                            <span class="admin-role-pill admin-role-${escapeHTML(uRole)}">${escapeHTML(uRoleLabel)}</span>
                           </td>
                           <td>
                             <span class="admin-status-pill is-${escapeHTML(uAccStatus)}">${
@@ -13904,7 +14440,7 @@
                       `;
                       })
                       .join('')
-                  : `<tr><td colspan="9" style="text-align:center; color:#64748b; padding:24px;">No registered users match your filters.</td></tr>`
+                  : `<tr><td colspan="8" style="text-align:center; color:#64748b; padding:24px;">No registered users match your filters.</td></tr>`
               }
             </tbody>
           </table>

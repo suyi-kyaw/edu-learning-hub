@@ -1848,13 +1848,15 @@
                     return `
                     <div class="lp-admin-user-row" data-admin-uid="${escapeHTML(u.uid)}">
                       <div class="lp-admin-user-meta">
-                        <strong>${escapeHTML(u.username || 'Learner')}${uAccStatus === 'inactive' ? ' (Inactive)' : ''}</strong>
+                        <div class="lp-admin-user-name-row">
+                          <strong>${escapeHTML(u.username || 'Learner')}${uAccStatus === 'inactive' ? ' (Inactive)' : ''}</strong>
+                          <span class="lp-role-inline is-role-${escapeHTML(uRole)}">${escapeHTML(uRoleLabel)}</span>
+                        </div>
                         <span>${escapeHTML(u.email)} · ${escapeHTML(u.phoneNumber || 'No phone')}${
                       u.dob ? ` · DOB ${escapeHTML(u.dob)}${uAge !== null ? ` (${uAge} yrs)` : ''}` : ''
                     }</span>
                       </div>
                       <div class="lp-admin-readonly-badges">
-                        <span class="lp-readonly-pill is-role-${escapeHTML(uRole)}">${escapeHTML(uRoleLabel)}</span>
                         <span class="lp-readonly-pill is-acc-${escapeHTML(uAccStatus)}">${uAccStatus === 'inactive' ? 'User: Inactive' : 'User: Active'}</span>
                         <span class="lp-readonly-pill is-mem-${escapeHTML(uMem)}">Membership: ${escapeHTML(uMemLabel)}</span>
                         <span class="lp-readonly-pill">Plan: ${escapeHTML(uPlanLabel)}</span>

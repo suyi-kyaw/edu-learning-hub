@@ -15190,19 +15190,62 @@ body.admin-page {
   border: 1px solid #fecaca;
 }
 
-[data-theme="dark"] .admin-role-student {
+.admin-user-name-row,
+.lp-admin-user-name-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.admin-role-inline,
+.lp-role-inline {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.lp-role-inline.is-role-student {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
+.lp-role-inline.is-role-teacher {
+  background: #f5f3ff;
+  color: #6d28d9;
+  border: 1px solid #ddd6fe;
+}
+
+.lp-role-inline.is-role-admin {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fed7aa;
+}
+
+[data-theme="dark"] .admin-role-student,
+[data-theme="dark"] .lp-role-inline.is-role-student {
   background: rgba(30, 64, 175, 0.3);
   color: #93c5fd;
   border-color: #1d4ed8;
 }
 
-[data-theme="dark"] .admin-role-teacher {
+[data-theme="dark"] .admin-role-teacher,
+[data-theme="dark"] .lp-role-inline.is-role-teacher {
   background: rgba(91, 33, 182, 0.3);
   color: #ddd6fe;
   border-color: #6d28d9;
 }
 
-[data-theme="dark"] .admin-role-admin {
+[data-theme="dark"] .admin-role-admin,
+[data-theme="dark"] .lp-role-inline.is-role-admin {
   background: rgba(154, 52, 18, 0.32);
   color: #fdba74;
   border-color: #c2410c;
