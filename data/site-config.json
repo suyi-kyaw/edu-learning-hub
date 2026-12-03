@@ -60,7 +60,7 @@
   ],
   "inactivityTimeoutMinutes": 30,
   "workerApiBaseUrl": "",
-  "updatedAt": "2026-12-03T09:48:27.461Z",
+  "updatedAt": "2026-12-03T09:48:45.263Z",
   "adultBadge": "Adults • Comprehensive",
   "adultTitle": "Mandarin for Adults & Professionals",
   "adultSubtitle": "实用成人汉语 • Practical Proficiency",
@@ -98,6 +98,10 @@
     {
       "id": "word-twists",
       "name": "Word Twists"
+    },
+    {
+      "id": "fun-fact",
+      "name": "Fun Fact"
     }
   ]
 }
