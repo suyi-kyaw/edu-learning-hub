@@ -1,26 +1,24 @@
 {
-  "updatedAt": "2026-12-03T04:21:09.751Z",
+  "updatedAt": "2026-12-03T04:21:26.526Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
       "username": "Admin",
       "email": "syndkyaw@gmail.com",
       "phoneNumber": "+95 9 798 123 456",
-      "dob": "1992-01-01",
-      "passwordHash": "sha256$2025c90f3e94d1a2357895f3$ea16eacee006ead2ed8adf7a4194db80b19fad33fb7e6ac560e59ce93f65bbad",
+      "dob": "",
+      "passwordHash": "sha256$b0105f8c1c0deeea1c0b92e3f7f9fb06$b203c3444d568c20ebf8a0c0a5354685c8e7e9b65276f180b2a02602d621dbe9",
       "role": "admin",
-      "membershipStatus": "active",
-      "membershipPlan": "course",
+      "membershipStatus": "free",
+      "membershipPlan": "none",
       "membershipExpiresAt": "",
       "subscribedLessonIds": [],
-      "subscribedCourses": [
-        "HSK 2"
-      ],
+      "subscribedCourses": [],
       "practiceLessonIds": [],
       "practiceCourses": [],
       "mustChangePassword": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-02T06:37:03.504Z"
+      "updatedAt": "2026-11-19T11:03:31.983Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
