@@ -1,20 +1,44 @@
 {
-  "updatedAt": "2026-12-01T10:42:36.908Z",
+  "updatedAt": "2026-12-03T03:59:00.553Z",
   "repo": "suyi-kyaw/edu-learning-hub",
   "branch": "main",
   "publicBaseUrl": "https://www.jiede-edu.com",
   "items": [
     {
-      "id": "hsk01-ppt-01_04-mx4by40v-g1fo",
-      "filename": "hsk01-ppt-01_04.mp4",
-      "mediaType": "videos",
-      "size": 27832281,
-      "githubPath": "assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4",
-      "githubUrl": "https://www.jiede-edu.com/assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4",
-      "cloudflareUrl": "/api/media/hsk01-ppt-01_04-mx4by40v-g1fo/hsk01-ppt-01_04.mp4",
+      "id": "hsk-2-workbook-mx6xb5jy-jduy",
+      "filename": "hsk-2-workbook.pdf",
+      "mediaType": "documents",
+      "size": 6300902,
+      "githubPath": "assets/documents/hsk-2-workbook-mx6xb5jy-jduy.pdf",
+      "githubUrl": "https://www.jiede-edu.com/assets/documents/hsk-2-workbook-mx6xb5jy-jduy.pdf",
+      "cloudflareUrl": "/api/media/hsk-2-workbook-mx6xb5jy-jduy/hsk-2-workbook.pdf",
       "githubSynced": true,
       "storage": "github+cloudflare",
-      "createdAt": "2026-12-01T06:42:39.199Z"
+      "createdAt": "2026-12-03T02:16:13.292Z"
+    },
+    {
+      "id": "reel-03-cover-mx5n4p94-t37j",
+      "filename": "reel-03-cover.jpg",
+      "mediaType": "images",
+      "size": 41017,
+      "githubPath": "assets/images/reel-03-cover-mx5n4p94-t37j.jpg",
+      "githubUrl": "https://www.jiede-edu.com/assets/images/reel-03-cover-mx5n4p94-t37j.jpg",
+      "cloudflareUrl": "/api/media/reel-03-cover-mx5n4p94-t37j/reel-03-cover.jpg",
+      "githubSynced": true,
+      "storage": "github+cloudflare",
+      "createdAt": "2026-12-02T04:43:28.600Z"
+    },
+    {
+      "id": "reel-01-cover-mx5lofr7-ymnl",
+      "filename": "reel-01-cover.jpg",
+      "mediaType": "images",
+      "size": 41411,
+      "githubPath": "assets/images/reel-01-cover-mx5lofr7-ymnl.jpg",
+      "githubUrl": "https://www.jiede-edu.com/assets/images/reel-01-cover-mx5lofr7-ymnl.jpg",
+      "cloudflareUrl": "/api/media/reel-01-cover-mx5lofr7-ymnl/reel-01-cover.jpg",
+      "githubSynced": true,
+      "storage": "github+cloudflare",
+      "createdAt": "2026-12-02T04:02:50.179Z"
     },
     {
       "id": "img-01-mx4bupah-lbpl",
@@ -29,18 +53,6 @@
       "createdAt": "2026-12-01T06:40:00.137Z"
     },
     {
-      "id": "hsk-2-workbook-mx3nllju-mna5",
-      "filename": "hsk-2-workbook.pdf",
-      "mediaType": "documents",
-      "size": 6300902,
-      "githubPath": "assets/documents/hsk-2-workbook-mx3nllju-mna5.pdf",
-      "githubUrl": "https://www.jiede-edu.com/assets/documents/hsk-2-workbook-mx3nllju-mna5.pdf",
-      "cloudflareUrl": "/api/media/hsk-2-workbook-mx3nllju-mna5/hsk-2-workbook.pdf",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-30T19:21:04.602Z"
-    },
-    {
       "id": "hsk02-ppt-01-cover-mx3ni0xj-lo14",
       "filename": "hsk02-ppt-01-cover.jpg",
       "mediaType": "images",
@@ -51,18 +63,6 @@
       "githubSynced": true,
       "storage": "github+cloudflare",
       "createdAt": "2026-11-30T19:18:17.911Z"
-    },
-    {
-      "id": "hsk02-01-mx3m2vfq-ebuv",
-      "filename": "hsk02-01.mp4",
-      "mediaType": "videos",
-      "size": 36018462,
-      "githubPath": "assets/video/hsk02-01-mx3m2vfq-ebuv.mp4",
-      "githubUrl": "https://www.jiede-edu.com/assets/video/hsk02-01-mx3m2vfq-ebuv.mp4",
-      "cloudflareUrl": "/api/media/hsk02-01-mx3m2vfq-ebuv/hsk02-01.mp4",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-30T18:38:31.334Z"
     },
     {
       "id": "hsk02-01-10-mx3lp0vv-gyq3",
@@ -509,18 +509,6 @@
       "createdAt": "2026-11-29T09:02:50.686Z"
     },
     {
-      "id": "story-02-mx1m2kuq-974q",
-      "filename": "story-02.mp4",
-      "mediaType": "videos",
-      "size": 10225973,
-      "githubPath": "assets/video/story-02-mx1m2kuq-974q.mp4",
-      "githubUrl": "https://www.jiede-edu.com/assets/video/story-02-mx1m2kuq-974q.mp4",
-      "cloudflareUrl": "/api/media/story-02-mx1m2kuq-974q/story-02.mp4",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T09:02:45.266Z"
-    },
-    {
       "id": "s01-05-mx1m0s0a-irca",
       "filename": "s01-05.jpg",
       "mediaType": "images",
@@ -593,42 +581,6 @@
       "createdAt": "2026-11-29T09:00:29.671Z"
     },
     {
-      "id": "story-01-mx1f0puh-re52",
-      "filename": "story-01.mp4",
-      "mediaType": "videos",
-      "size": 10519515,
-      "githubPath": "assets/video/story-01-mx1f0puh-re52.mp4",
-      "githubUrl": "https://www.jiede-edu.com/assets/video/story-01-mx1f0puh-re52.mp4",
-      "cloudflareUrl": "/api/media/story-01-mx1f0puh-re52/story-01.mp4",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T05:45:21.113Z"
-    },
-    {
-      "id": "reel-03-cover-mx1bltof-8js7",
-      "filename": "reel-03-cover.jpg",
-      "mediaType": "images",
-      "size": 66917,
-      "githubPath": "assets/images/reel-03-cover-mx1bltof-8js7.jpg",
-      "githubUrl": "https://www.jiede-edu.com/assets/images/reel-03-cover-mx1bltof-8js7.jpg",
-      "cloudflareUrl": "/api/media/reel-03-cover-mx1bltof-8js7/reel-03-cover.jpg",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T04:09:47.391Z"
-    },
-    {
-      "id": "reel-03-mx1blndi-lehx",
-      "filename": "reel-03.mp4",
-      "mediaType": "videos",
-      "size": 9587484,
-      "githubPath": "assets/video/reel-03-mx1blndi-lehx.mp4",
-      "githubUrl": "https://www.jiede-edu.com/assets/video/reel-03-mx1blndi-lehx.mp4",
-      "cloudflareUrl": "/api/media/reel-03-mx1blndi-lehx/reel-03.mp4",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T04:09:39.222Z"
-    },
-    {
       "id": "reel-04-cover-mx1bkoei-knap",
       "filename": "reel-04-cover.jpg",
       "mediaType": "images",
@@ -641,18 +593,6 @@
       "createdAt": "2026-11-29T04:08:53.898Z"
     },
     {
-      "id": "reel-04-mx1bkk52-yx0f",
-      "filename": "reel-04.mp4",
-      "mediaType": "videos",
-      "size": 10499072,
-      "githubPath": "assets/video/reel-04-mx1bkk52-yx0f.mp4",
-      "githubUrl": "https://www.jiede-edu.com/assets/video/reel-04-mx1bkk52-yx0f.mp4",
-      "cloudflareUrl": "/api/media/reel-04-mx1bkk52-yx0f/reel-04.mp4",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T04:08:48.374Z"
-    },
-    {
       "id": "reel-02-cover-mx1bjifo-azpd",
       "filename": "reel-02-cover.jpg",
       "mediaType": "images",
@@ -663,42 +603,6 @@
       "githubSynced": true,
       "storage": "github+cloudflare",
       "createdAt": "2026-11-29T04:07:59.508Z"
-    },
-    {
-      "id": "reel-02-mx1bje5c-i2n4",
-      "filename": "reel-02.mp4",
-      "mediaType": "videos",
-      "size": 9388718,
-      "githubPath": "assets/video/reel-02-mx1bje5c-i2n4.mp4",
-      "githubUrl": "https://www.jiede-edu.com/assets/video/reel-02-mx1bje5c-i2n4.mp4",
-      "cloudflareUrl": "/api/media/reel-02-mx1bje5c-i2n4/reel-02.mp4",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T04:07:53.952Z"
-    },
-    {
-      "id": "reel-01-cover-mx1bhupi-8mg4",
-      "filename": "reel-01-cover.jpg",
-      "mediaType": "images",
-      "size": 87780,
-      "githubPath": "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg",
-      "githubUrl": "https://www.jiede-edu.com/assets/images/reel-01-cover-mx1bhupi-8mg4.jpg",
-      "cloudflareUrl": "/api/media/reel-01-cover-mx1bhupi-8mg4/reel-01-cover.jpg",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T04:06:42.102Z"
-    },
-    {
-      "id": "reel-01-mx1bhpp5-qhvj",
-      "filename": "reel-01.mp4",
-      "mediaType": "videos",
-      "size": 10741752,
-      "githubPath": "assets/video/reel-01-mx1bhpp5-qhvj.mp4",
-      "githubUrl": "https://www.jiede-edu.com/assets/video/reel-01-mx1bhpp5-qhvj.mp4",
-      "cloudflareUrl": "/api/media/reel-01-mx1bhpp5-qhvj/reel-01.mp4",
-      "githubSynced": true,
-      "storage": "github+cloudflare",
-      "createdAt": "2026-11-29T04:06:35.609Z"
     },
     {
       "id": "site-logo-mx0eb7ff-zxz5",
