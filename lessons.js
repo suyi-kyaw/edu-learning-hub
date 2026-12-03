@@ -1095,6 +1095,29 @@
     });
   }
 
+  function getPendingKyatRequestForTarget(target) {
+    if (window.LinguaAuthUI && typeof window.LinguaAuthUI.getPendingRequestForTarget === 'function') {
+      return window.LinguaAuthUI.getPendingRequestForTarget(target);
+    }
+    const state = window.LinguaAuth && typeof window.LinguaAuth.getState === 'function' ? window.LinguaAuth.getState() : null;
+    const pending = (state?.myRequests || []).filter((r) => String(r?.status || '').toLowerCase() === 'pending');
+    if (!pending.length) return null;
+    const lid = String(target?.lessonId || '').trim().toLowerCase();
+    const cSlug = courseKeySlug(target?.courseName || '');
+    if (lid) {
+      const exact = pending.find((r) => String(r.lessonId || '').trim().toLowerCase() === lid);
+      if (exact) return exact;
+    }
+    if (cSlug) {
+      const matchCourse = pending.find((r) => {
+        const pt = String(r.planType || '').toLowerCase();
+        return (pt === 'course' || pt === 'practice_course') && courseKeySlug(r.courseName || r.lessonTitle || '') === cSlug;
+      });
+      if (matchCourse) return matchCourse;
+    }
+    return null;
+  }
+
   function renderActiveCourseHeader(courseLessonCount) {
     const header = document.getElementById('activeCourseHeader');
     if (!header) return;
@@ -1103,6 +1126,7 @@
     const authState = window.LinguaAuth ? window.LinguaAuth.getState() : { isAdmin: false };
     const isUnlocked = info.unlocked || Boolean(authState.isAdmin);
     const isPractice = !isUnlocked && info.isPracticeOnly;
+    const pendingCourseReq = !isUnlocked ? getPendingKyatRequestForTarget({ courseName: info.courseName }) : null;
     const practicePriceFmt = Number(info.practicePrice || 55000).toLocaleString('en-US');
     const fullPriceFmt = Number(info.price || 0).toLocaleString('en-US');
     const hasCourseExercises = Boolean(info.hasExercises);
@@ -1126,6 +1150,8 @@
             : isPractice
             ? `<span class="course-practice-badge">✓ Practice Only Active (No Video)</span>
                <button type="button" class="btn btn-primary" id="btnUnlockFullCourse">Upgrade for Video (${escapeHTML(fullPriceFmt)} Kyat)</button>`
+            : pendingCourseReq
+            ? `<button type="button" class="btn lesson-button-pending" id="btnUnlockFullCourse">⏳ Verification Pending (${escapeHTML(pendingCourseReq.amountLabel || `${fullPriceFmt} Kyat`)})</button>`
             : `${
                 hasCourseExercises
                   ? `<button type="button" class="btn btn-secondary" id="btnUnlockPracticeCourse">Practice Only (${practicePriceFmt} Kyat)</button>`
@@ -1139,10 +1165,11 @@
     const unlockBtn = document.getElementById('btnUnlockFullCourse');
     if (unlockBtn) {
       unlockBtn.onclick = () => {
+        const reqPlan = pendingCourseReq?.planType === 'practice_course' ? 'practice_course' : 'course';
         if (window.LinguaAuthUI && typeof window.LinguaAuthUI.openSubscribeCourseModal === 'function') {
-          window.LinguaAuthUI.openSubscribeCourseModal(info.courseName, 'course');
+          window.LinguaAuthUI.openSubscribeCourseModal(info.courseName, reqPlan);
         } else if (window.LinguaAuthUI && typeof window.LinguaAuthUI.openSubscribeModal === 'function') {
-          window.LinguaAuthUI.openSubscribeModal({ mode: 'course', courseName: info.courseName, planType: 'course' });
+          window.LinguaAuthUI.openSubscribeModal({ mode: 'course', courseName: info.courseName, planType: reqPlan });
         }
       };
     }
@@ -1388,6 +1415,161 @@
     }
 
     renderCurriculumMembershipNotice(bar, authState);
+    renderKyatUnlockContinuityBanner(bar, authState);
+  }
+
+  function renderKyatUnlockContinuityBanner(manageBar, authState) {
+    if (!manageBar || !manageBar.parentNode) return;
+    let banner = document.getElementById('curriculumKyatContinuityBanner');
+
+    if (authState?.isAdmin) {
+      if (banner) banner.hidden = true;
+      return;
+    }
+
+    const pendingList = Array.isArray(authState?.myRequests)
+      ? authState.myRequests.filter((r) => String(r?.status || '').toLowerCase() === 'pending')
+      : [];
+    const activePending =
+      getPendingKyatRequestForTarget({ courseName: activeCourseName }) || pendingList[0] || null;
+
+    const draft =
+      window.LinguaAuthUI && typeof window.LinguaAuthUI.getKyatUnlockDraft === 'function'
+        ? window.LinguaAuthUI.getKyatUnlockDraft()
+        : null;
+    const draftAlreadyUnlocked =
+      Boolean(draft && authState?.user) &&
+      window.LinguaAuthUI &&
+      typeof window.LinguaAuthUI.isTargetAlreadyUnlocked === 'function' &&
+      window.LinguaAuthUI.isTargetAlreadyUnlocked(authState, draft);
+
+    if (draftAlreadyUnlocked && window.LinguaAuthUI && typeof window.LinguaAuthUI.clearKyatUnlockDraft === 'function') {
+      window.LinguaAuthUI.clearKyatUnlockDraft({ silent: true });
+    }
+
+    const showPending = Boolean(authState?.user && activePending);
+    const showDraft = Boolean(!showPending && draft && !draftAlreadyUnlocked);
+
+    if (!showPending && !showDraft) {
+      if (banner) banner.hidden = true;
+      return;
+    }
+
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'curriculumKyatContinuityBanner';
+      manageBar.parentNode.insertBefore(banner, manageBar);
+    }
+
+    banner.hidden = false;
+    banner.setAttribute('role', 'status');
+
+    if (showPending) {
+      const targetLabel = String(activePending.lessonTitle || activePending.courseName || 'Lesson Pass');
+      const amtLabel = String(activePending.amountLabel || '').trim();
+      const syncHint = activePending._pendingServerSync
+        ? 'Saved locally on this device — retry cloud sync or share your Request Code via Telegram/Email.'
+        : activePending.deliveredVia === 'firestore'
+        ? 'Sent to Admin via Cloud Queue · Waiting for QR payment verification.'
+        : 'Synced to Admin · Waiting for QR payment verification.';
+
+      banner.className = 'lp-kyat-continuity-banner is-pending';
+      banner.innerHTML = `
+        <div class="lp-kyat-continuity-copy">
+          <strong>⏳ Pending Kyat QR Verification · ${escapeHTML(targetLabel)}${amtLabel ? ` (${escapeHTML(amtLabel)})` : ''}</strong>
+          <span>${escapeHTML(syncHint)}</span>
+        </div>
+        <div class="lp-kyat-continuity-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btnKyatCheckStatus">Check Approval Status</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnKyatViewInstructions">View QR &amp; Code</button>
+        </div>
+      `;
+
+      const checkBtn = banner.querySelector('#btnKyatCheckStatus');
+      if (checkBtn) {
+        checkBtn.onclick = async () => {
+          checkBtn.disabled = true;
+          const orig = checkBtn.textContent;
+          checkBtn.textContent = 'Checking…';
+          try {
+            if (window.LinguaAuthUI && typeof window.LinguaAuthUI.syncPendingUnlockStatus === 'function') {
+              const out = await window.LinguaAuthUI.syncPendingUnlockStatus({ force: true });
+              if (!out?.unlockedChanged && window.LinguaAuthUI?.showToast) {
+                window.LinguaAuthUI.showToast('Checked status — still awaiting admin verification.', 'info');
+              }
+            } else if (window.LinguaAuth && typeof window.LinguaAuth.refreshStudentAccessAndRequests === 'function') {
+              await window.LinguaAuth.refreshStudentAccessAndRequests({ force: true });
+            }
+            renderLessonGrid();
+          } finally {
+            if (checkBtn && document.body.contains(checkBtn)) {
+              checkBtn.disabled = false;
+              checkBtn.textContent = orig;
+            }
+          }
+        };
+      }
+
+      const viewBtn = banner.querySelector('#btnKyatViewInstructions');
+      if (viewBtn) {
+        viewBtn.onclick = () => {
+          if (!window.LinguaAuthUI || typeof window.LinguaAuthUI.openSubscribeModal !== 'function') return;
+          if (activePending.lessonId) {
+            window.LinguaAuthUI.openSubscribeModal({
+              id: activePending.lessonId,
+              title: activePending.lessonTitle,
+              course: activePending.courseName || activeCourseName,
+              planType: activePending.planType
+            });
+          } else {
+            window.LinguaAuthUI.openSubscribeModal({
+              mode: 'course',
+              courseName: activePending.courseName || activeCourseName,
+              planType: activePending.planType === 'practice_course' ? 'practice_course' : 'course'
+            });
+          }
+        };
+      }
+      return;
+    }
+
+    // Draft recovery state
+    const draftTitle = String(draft.lessonTitle || `${draft.courseName || activeCourseName} Course`);
+    const draftAmt = String(draft.amountLabel || '').trim();
+    banner.className = 'lp-kyat-continuity-banner is-draft';
+    banner.innerHTML = `
+      <div class="lp-kyat-continuity-copy">
+        <strong>💳 Unfinished Kyat Unlock Request · ${escapeHTML(draftTitle)}${draftAmt ? ` (${escapeHTML(draftAmt)})` : ''}</strong>
+        <span>${
+          authState?.user
+            ? 'Your selected plan and entered contact details were restored after refresh. Resume to submit your QR payment request.'
+            : 'Your selected Kyat unlock plan was saved. Sign in and resume right where you left off.'
+        }</span>
+      </div>
+      <div class="lp-kyat-continuity-actions">
+        <button type="button" class="btn btn-primary btn-sm" id="btnKyatResumeDraft">Resume Unlock →</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnKyatDismissDraft">Dismiss</button>
+      </div>
+    `;
+
+    const resumeBtn = banner.querySelector('#btnKyatResumeDraft');
+    if (resumeBtn) {
+      resumeBtn.onclick = () => {
+        if (window.LinguaAuthUI && typeof window.LinguaAuthUI.resumeKyatUnlockDraft === 'function') {
+          window.LinguaAuthUI.resumeKyatUnlockDraft();
+        }
+      };
+    }
+
+    const dismissBtn = banner.querySelector('#btnKyatDismissDraft');
+    if (dismissBtn) {
+      dismissBtn.onclick = () => {
+        if (window.LinguaAuthUI && typeof window.LinguaAuthUI.clearKyatUnlockDraft === 'function') {
+          window.LinguaAuthUI.clearKyatUnlockDraft();
+        }
+        banner.hidden = true;
+      };
+    }
   }
 
   function renderCurriculumMembershipNotice(manageBar, authState) {
@@ -1500,6 +1682,7 @@
       const isUnlocked = accessTier !== 'none';
       const isPracticeOnly = accessTier === 'practice';
       const isLocked = isPaid && !isUnlocked;
+      const pendingReq = isLocked ? getPendingKyatRequestForTarget({ lessonId, courseName }) : null;
 
       const formattedPrice = Number(pricing.price ?? 0).toLocaleString('en-US');
       const formattedPracticePrice = Number(pricing.practicePrice ?? 0).toLocaleString('en-US');
@@ -1510,8 +1693,18 @@
         ? `Unlocked · ${formattedPrice} Kyat`
         : isPracticeOnly
         ? 'Practice Only (No Video)'
+        : pendingReq
+        ? '⏳ Pending Verification'
         : `${formattedPrice} Kyat`;
-      const accessTagClass = !isPaid ? 'is-free' : isPracticeOnly ? 'is-practice' : isUnlocked ? 'is-unlocked' : 'is-paid';
+      const accessTagClass = !isPaid
+        ? 'is-free'
+        : isPracticeOnly
+        ? 'is-practice'
+        : isUnlocked
+        ? 'is-unlocked'
+        : pendingReq
+        ? 'is-pending'
+        : 'is-paid';
       const lessonPdfCount = getLessonPdfList(lesson).length;
       const pdfSuffix =
         lessonPdfCount > 1
@@ -1527,13 +1720,20 @@
           : `📺 Video · 🎧 Listening · 📖 Reading · 🖌️ Writing · 🎤 Speaking${pdfSuffix}`
         : `📺 Video · 🎧 Listening · 📖 Reading · 🖌️ Writing · 🎤 Speaking${pdfSuffix}`;
       const btnText = isLocked
-        ? `🔒 Unlock (${escapeHTML(formattedPrice)} Kyat) →`
+        ? pendingReq
+          ? `⏳ Pending Verification (${escapeHTML(pendingReq.amountLabel || `${formattedPrice} Kyat`)}) →`
+          : `🔒 Unlock (${escapeHTML(formattedPrice)} Kyat) →`
         : isPracticeOnly
         ? '✏️ Start Practice (4 Pages) →'
         : '🚀 Start Lesson →';
+      const btnClass = isLocked
+        ? pendingReq
+          ? 'lesson-button-pending'
+          : 'lesson-button-locked'
+        : 'btn-primary';
 
       return `
-        <article class="lesson-card ${isLocked ? 'lesson-card-locked' : ''}" id="card-${escapeHTML(lessonId)}">
+        <article class="lesson-card ${isLocked ? 'lesson-card-locked' : ''} ${pendingReq ? 'lesson-card-pending' : ''}" id="card-${escapeHTML(lessonId)}">
           <div class="lesson-card-image">
             <img src="${escapeHTML(poster)}" data-raw-src="${escapeHTML(rawPoster)}" alt="${escapeHTML(title)}" onerror="if(window.LinguaBackend&&window.LinguaBackend.handleImgErrorWithFallback){window.LinguaBackend.handleImgErrorWithFallback(this,'assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg',this.dataset.rawSrc);}else{this.onerror=null; this.src='assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg';}" loading="lazy" decoding="async">
           </div>
@@ -1552,7 +1752,7 @@
             <div class="lesson-features-line">${escapeHTML(featuresLine)}</div>
 
             <div class="lesson-card-actions" style="margin-top: auto;">
-              <button type="button" class="btn ${isLocked ? 'lesson-button-locked' : 'btn-primary'} lesson-button" style="width: 100%; text-align: center;" data-lesson-id="${escapeHTML(lessonId)}">
+              <button type="button" class="btn ${btnClass} lesson-button" style="width: 100%; text-align: center;" data-lesson-id="${escapeHTML(lessonId)}">
                 ${btnText}
               </button>
             </div>
@@ -2170,6 +2370,51 @@
         '<div class="lp-video-spinner" role="progressbar" aria-label="Loading video"></div>' +
         '<span class="lp-video-loading-pill">Loading video…</span>';
       stageWrap.appendChild(overlay);
+    }
+
+    // Upgrade to unified slow-network video resilience overlay (buffering + 5s slow timeout + retry + TTS/tab fallback)
+    if (window.LinguaAudio && typeof window.LinguaAudio.attachVideoResilience === 'function') {
+      const resilience = window.LinguaAudio.attachVideoResilience(videoEl, stageWrap, {
+        slowThresholdMs: 5000,
+        getTtsText: () => {
+          if (typeof activeLesson !== 'undefined' && activeLesson) {
+            return String(activeLesson.chineseTitle || activeLesson.title || '').trim();
+          }
+          return '';
+        },
+        fallbackNote: 'Slow network? You can retry the video, listen with Mandarin voice, or study Reading & Writing tabs while it loads.',
+        secondaryActionLabel: '📖 Open Practice Tabs',
+        onSecondaryAction: () => {
+          if (typeof switchWorkspaceTab === 'function') {
+            switchWorkspaceTab('reading');
+          }
+        }
+      });
+
+      const setBuffering = (show) => {
+        if (show) {
+          resilience.setLoading();
+        } else if (resilience.getState() !== 'error') {
+          resilience.clear();
+        }
+      };
+      videoEl._lpSetBuffering = setBuffering;
+      videoEl._lpResilience = resilience;
+
+      videoEl.addEventListener('play', () => {
+        videoEl._lpUserInitiatedPlay = true;
+        pauseOtherLessonVideos(videoEl);
+        activateDeferredVideoElement(videoEl, 'auto');
+      });
+      videoEl.addEventListener('pause', () => {
+        if (videoEl.readyState >= 2) {
+          videoEl._lpUserInitiatedPlay = false;
+        }
+      });
+      videoEl.addEventListener('ended', () => {
+        videoEl._lpUserInitiatedPlay = false;
+      });
+      return setBuffering;
     }
 
     const setBuffering = (show) => {
@@ -3304,16 +3549,20 @@
         window.LinguaBackend.resolvePosterWithFallback(video, rawPoster, 'assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg');
       }
       const handleFinalVideoErr = () => {
-        if (setLessonBuffering) setLessonBuffering(false);
         hideLessonCover();
+        const mediaErrCode = video.error && video.error.code;
+        const reasonHint =
+          mediaErrCode === 3
+            ? 'The video codec could not be decoded by this browser. Re-export as H.264/AAC MP4.'
+            : videoSource.isExternal
+            ? 'Confirm the external video link is publicly accessible and directly playable.'
+            : 'Slow or blocked connection — retry below or continue with Listening, Reading, and Writing tabs.';
+        if (video._lpResilience && typeof video._lpResilience.setError === 'function') {
+          video._lpResilience.setError(`Video could not be loaded right now. ${reasonHint}`);
+        } else if (setLessonBuffering) {
+          setLessonBuffering(false);
+        }
         if (statusBanner) {
-          const mediaErrCode = video.error && video.error.code;
-          const reasonHint =
-            mediaErrCode === 3
-              ? 'The video codec could not be decoded by this browser. Re-export as H.264/AAC MP4.'
-              : videoSource.isExternal
-              ? 'Confirm the external video link is publicly accessible and directly playable.'
-              : 'Confirm the asset file exists on GitHub/Cloudflare or check its hosted URL.';
           statusBanner.hidden = false;
           statusBanner.textContent = `Video could not be loaded (${resolvedRawVideo}). ${reasonHint}`;
         }
@@ -3623,7 +3872,7 @@
             </div>
             ${
               audioSrc
-                ? `<audio src="${escapeHTML(audioSrc)}" controls preload="none" class="quiz-audio-player" id="quizAudioPlayer-${domId}" onerror="${mediaFbGuard}"></audio>`
+                ? `<audio src="${escapeHTML(audioSrc)}" data-tts-text="${escapeHTML(audioSentence || spokenSentence || '')}" controls preload="none" class="quiz-audio-player" id="quizAudioPlayer-${domId}" onerror="${mediaFbGuard}"></audio>`
                 : ''
             }
             ${
@@ -3642,7 +3891,7 @@
         <div class="quiz-audio-bar">
           ${
             audioSrc
-              ? `<audio src="${escapeHTML(audioSrc)}" controls preload="none" class="quiz-audio-player" onerror="${mediaFbGuard}"></audio>`
+              ? `<audio src="${escapeHTML(audioSrc)}" data-tts-text="${escapeHTML(spokenSentence || '')}" controls preload="none" class="quiz-audio-player" onerror="${mediaFbGuard}"></audio>`
               : ''
           }
           ${
@@ -4361,6 +4610,10 @@
         if (txt) speakChinese(txt);
       };
     });
+
+    if (window.LinguaAudio && typeof window.LinguaAudio.enhanceInlineAudioPlayers === 'function') {
+      window.LinguaAudio.enhanceInlineAudioPlayers(panel);
+    }
 
     // Attach quiz multiple-choice / shared-match answer validation listeners
     panel.querySelectorAll('.quiz-option-btn').forEach((btn) => {
@@ -5519,17 +5772,25 @@
       } catch (e) {}
 
       const prev = allProgress[cleanId] || {};
-      const isDone = Boolean(completed || prev.completed);
+      const explicitFalse = completed === false;
+      const isDone = explicitFalse ? false : Boolean(completed || prev.completed);
       allProgress[cleanId] = {
-        percent: isDone ? 100 : Math.max(prev.percent || 0, Math.min(100, score || 0)),
+        percent: isDone ? 100 : (explicitFalse ? 0 : Math.max(prev.percent || 0, Math.min(100, score || 0))),
         completed: isDone,
         score: Math.max(prev.score || 0, score || 0),
         lastUpdated: Date.now()
       };
       localStorage.setItem(storageKey, JSON.stringify(allProgress));
 
-      if (isAuthenticatedMember() && window.LinguaAuth && typeof window.LinguaAuth.recordLessonCompletedProgress === 'function' && isDone) {
-        window.LinguaAuth.recordLessonCompletedProgress(cleanId, true).catch(() => {});
+      if (isAuthenticatedMember() && window.LinguaAuth && typeof window.LinguaAuth.recordLessonCompletedProgress === 'function') {
+        if (isDone) {
+          window.LinguaAuth.recordLessonCompletedProgress(cleanId, true).catch(() => {});
+        } else if (explicitFalse) {
+          window.LinguaAuth.recordLessonCompletedProgress(cleanId, false).catch(() => {});
+        }
+      }
+      if (window.LinguaAuthUI && typeof window.LinguaAuthUI.syncMemberMenuTools === 'function') {
+        window.LinguaAuthUI.syncMemberMenuTools();
       }
     } catch (e) {
       console.warn('Could not save lesson progress to localStorage:', e);
@@ -9350,6 +9611,10 @@
 
       window.addEventListener('lingua-auth-change', (e) => {
         refreshAuthDependentLessonViews(e?.detail);
+      });
+
+      window.addEventListener('lp-kyat-state-changed', () => {
+        refreshAuthDependentLessonViews(window.LinguaAuth?.getState?.());
       });
 
       window.addEventListener('linguapath-worker-ready', async () => {

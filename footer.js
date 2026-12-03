@@ -114,6 +114,9 @@
   }
 
   const DEFAULT_FOOTER_LOGO_HTML = '<img src="assets/images/logo.jpeg" alt="JiedeEdu" class="footer-brand-logo-img" />';
+  const DEFAULT_FOOTER_DESCRIPTION =
+    '杰德浯玉 — 用短片、故事、词汇和互动游戏，轻松快乐学中文。\nJiede Education — Learn Chinese step by step through short reels, stories, vocabulary, and interactive games.\nJiede Education — တိုတောင်းသော ဗီဒီယိုများ၊ ပုံပြင်များ၊ ဝေါဟာရများနှင့် ဂိမ်းများဖြင့် တရုတ်စာကို လွယ်ကူပျော်ရွှင်စွာ လေ့လာပါ။';
+  const DEFAULT_FOOTER_COPYRIGHT = '© 2026 JiedeEdu. All rights reserved. Practical Chinese Learning.';
 
   function hydrateFooterContact(cfg) {
     if (!cfg) return;
@@ -145,6 +148,45 @@
           img.onerror = onFinalError;
         }
         footerLogoEl.appendChild(img);
+      }
+    }
+
+    const footerDescEl = footer.querySelector('.footer-brand-desc');
+    if (footerDescEl) {
+      const rawDesc =
+        typeof cfg.footerDescription === 'string'
+          ? cfg.footerDescription
+          : DEFAULT_FOOTER_DESCRIPTION;
+      const lines = rawDesc
+        .replace(/\r\n?/g, '\n')
+        .split('\n')
+        .map(function (line) {
+          return line.trim();
+        })
+        .filter(Boolean);
+      footerDescEl.innerHTML = '';
+      if (lines.length === 0) {
+        footerDescEl.hidden = true;
+      } else {
+        footerDescEl.hidden = false;
+        lines.forEach(function (line) {
+          const p = document.createElement('p');
+          p.textContent = line;
+          footerDescEl.appendChild(p);
+        });
+      }
+    }
+
+    const footerBottomEl = footer.querySelector('.footer-bottom');
+    const footerCopyEl = footer.querySelector('.footer-bottom p');
+    if (footerCopyEl) {
+      const copyText =
+        typeof cfg.footerCopyright === 'string'
+          ? cfg.footerCopyright.trim()
+          : DEFAULT_FOOTER_COPYRIGHT;
+      footerCopyEl.textContent = copyText;
+      if (footerBottomEl) {
+        footerBottomEl.hidden = !copyText;
       }
     }
 

@@ -646,21 +646,43 @@ function normalizeLessonIdKeyServer(raw) {
 function getActiveLessonAndStorySetsFromWorkbooks() {
   let validLessonIdMap = null;
   let validStoryIdSet = null;
+  const addLessonRow = (r) => {
+    const rawId = String(r?.id || r?.lessonId || '').trim();
+    const key = normalizeLessonIdKeyServer(rawId);
+    if (key) {
+      if (!validLessonIdMap) validLessonIdMap = new Map();
+      if (!validLessonIdMap.has(key)) validLessonIdMap.set(key, rawId);
+    }
+  };
+  const addStoryRow = (r) => {
+    const key = normalizeLessonIdKeyServer(r?.id || r?.lessonId || '');
+    if (key) {
+      if (!validStoryIdSet) validStoryIdSet = new Set();
+      validStoryIdSet.add(key);
+    }
+  };
   try {
     const lessonsXlsxPath = path.join(__dirname, 'data', 'lessons.xlsx');
     if (fs.existsSync(lessonsXlsxPath)) {
       const wb = XLSX.read(fs.readFileSync(lessonsXlsxPath), { type: 'buffer' });
       const sheetName = wb.SheetNames.find((s) => String(s).toLowerCase() === 'lessons');
       const rows = sheetName ? XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: '' }) : [];
-      validLessonIdMap = new Map();
-      for (const r of rows) {
-        const rawId = String(r?.id || r?.lessonId || '').trim();
-        const key = normalizeLessonIdKeyServer(rawId);
-        if (key) validLessonIdMap.set(key, rawId);
-      }
+      if (!validLessonIdMap) validLessonIdMap = new Map();
+      for (const r of rows) addLessonRow(r);
     }
   } catch (err) {
     console.warn('Could not inspect data/lessons.xlsx for reconciliation:', err.message);
+  }
+  try {
+    const lessonsJsonPath = path.join(__dirname, 'data', 'lessons.json');
+    if (fs.existsSync(lessonsJsonPath)) {
+      const parsed = JSON.parse(fs.readFileSync(lessonsJsonPath, 'utf8'));
+      const rows = Array.isArray(parsed?.sheets?.Lessons) ? parsed.sheets.Lessons : [];
+      if (rows.length > 0 && !validLessonIdMap) validLessonIdMap = new Map();
+      for (const r of rows) addLessonRow(r);
+    }
+  } catch (err) {
+    console.warn('Could not inspect data/lessons.json for reconciliation:', err.message);
   }
   try {
     const storiesXlsxPath = path.join(__dirname, 'data', 'stories.xlsx');
@@ -668,14 +690,22 @@ function getActiveLessonAndStorySetsFromWorkbooks() {
       const wb = XLSX.read(fs.readFileSync(storiesXlsxPath), { type: 'buffer' });
       const sheetName = wb.SheetNames.find((s) => String(s).toLowerCase() === 'lessons');
       const rows = sheetName ? XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: '' }) : [];
-      validStoryIdSet = new Set();
-      for (const r of rows) {
-        const key = normalizeLessonIdKeyServer(r?.id || r?.lessonId || '');
-        if (key) validStoryIdSet.add(key);
-      }
+      if (!validStoryIdSet) validStoryIdSet = new Set();
+      for (const r of rows) addStoryRow(r);
     }
   } catch (err) {
     console.warn('Could not inspect data/stories.xlsx for reconciliation:', err.message);
+  }
+  try {
+    const storiesJsonPath = path.join(__dirname, 'data', 'stories.json');
+    if (fs.existsSync(storiesJsonPath)) {
+      const parsed = JSON.parse(fs.readFileSync(storiesJsonPath, 'utf8'));
+      const rows = Array.isArray(parsed?.sheets?.Lessons) ? parsed.sheets.Lessons : [];
+      if (rows.length > 0 && !validStoryIdSet) validStoryIdSet = new Set();
+      for (const r of rows) addStoryRow(r);
+    }
+  } catch (err) {
+    console.warn('Could not inspect data/stories.json for reconciliation:', err.message);
   }
   return { validLessonIdMap, validStoryIdSet };
 }
@@ -1307,6 +1337,9 @@ const DEFAULT_SITE_CONFIG = {
   contactPhone: '+95 9 773 914 087',
   contactTelegram: '+95 9 773 914 087',
   contactViber: '+95 9 773 914 087',
+  footerDescription:
+    '杰德浯玉 — 用短片、故事、词汇和互动游戏，轻松快乐学中文。\nJiede Education — Learn Chinese step by step through short reels, stories, vocabulary, and interactive games.\nJiede Education — တိုတောင်းသော ဗီဒီယိုများ၊ ပုံပြင်များ၊ ဝေါဟာရများနှင့် ဂိမ်းများဖြင့် တရုတ်စာကို လွယ်ကူပျော်ရွှင်စွာ လေ့လာပါ။',
+  footerCopyright: '© 2026 JiedeEdu. All rights reserved. Practical Chinese Learning.',
   featuredReelIds: ['cny_01', 'daily_01', 'kids_01'],
   featuredStoryIds: ['lesson-01', 'lesson-02'],
   featuredGameIds: ['game-01'],
@@ -1336,13 +1369,24 @@ function sanitizeProgressInput(raw, uid) {
   const streakDates = Array.isArray(input.streakDates)
     ? Array.from(new Set(input.streakDates.map((d) => cleanDate(d)).filter(Boolean))).slice(-366)
     : [];
-  const completedLessonIds = Array.isArray(input.completedLessonIds)
-    ? Array.from(new Set(input.completedLessonIds.map((id) => String(id || '').trim().slice(0, 128)).filter(Boolean))).slice(-200)
-    : [];
+  const completedByKey = new Map();
+  if (Array.isArray(input.completedLessonIds)) {
+    for (const rawId of input.completedLessonIds) {
+      const cleanId = String(rawId || '').trim().slice(0, 128);
+      if (!cleanId) continue;
+      const key = normalizeLessonIdKeyServer(cleanId);
+      if (key && !completedByKey.has(key)) {
+        completedByKey.set(key, cleanId);
+      }
+    }
+  }
+  const completedLessonIds = Array.from(completedByKey.values()).slice(-200);
+  const currentStreak = Math.min(10000, Math.max(0, Math.round(Number(input.currentStreak) || 0)));
+  const bestStreak = Math.min(10000, Math.max(currentStreak, Math.round(Number(input.bestStreak) || 0)));
   return {
     uid: String(uid),
-    currentStreak: Math.min(10000, Math.max(0, Math.round(Number(input.currentStreak) || 0))),
-    bestStreak: Math.min(10000, Math.max(0, Math.round(Number(input.bestStreak) || 0))),
+    currentStreak,
+    bestStreak,
     lastCompletedDate: cleanDate(input.lastCompletedDate),
     streakDates,
     completedLessonIds,
@@ -1938,6 +1982,14 @@ function sanitizeSiteConfigInput(raw) {
         : '';
       return vb || tg || str('contactPhone', 40);
     })(),
+    footerDescription:
+      typeof input.footerDescription === 'string'
+        ? input.footerDescription.replace(/\r\n?/g, '\n').trim().slice(0, 1000)
+        : DEFAULT_SITE_CONFIG.footerDescription,
+    footerCopyright:
+      typeof input.footerCopyright === 'string'
+        ? input.footerCopyright.trim().slice(0, 200)
+        : DEFAULT_SITE_CONFIG.footerCopyright,
     featuredReelIds: strList('featuredReelIds', 24, 128, !('featuredReelIds' in input), true),
     featuredStoryIds: strList('featuredStoryIds', 24, 128, !('featuredStoryIds' in input), true),
     featuredGameIds: strList('featuredGameIds', 24, 128, !('featuredGameIds' in input), true),

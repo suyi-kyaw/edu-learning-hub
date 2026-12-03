@@ -37,6 +37,9 @@
     }
   };
 
+  const KYAT_UNLOCK_DRAFT_KEY = 'lp_kyat_unlock_draft_v1';
+  const KYAT_UNLOCK_DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
+
   let modalMode = 'closed'; // 'closed' | 'auth' | 'registering' | 'account' | 'subscribe'
   let authTab = 'signin'; // 'signin' | 'register' | 'reset'
   let resetPrefillEmail = '';
@@ -47,11 +50,15 @@
     lessonTitle: '',
     courseName: 'HSK 2',
     amountLabel: '280,000 Kyat',
-    contactChannel: 'telegram'
+    contactChannel: 'telegram',
+    contactHandle: '',
+    note: ''
   };
   let pendingPostAuthSubscribe = null;
   let feedbackBanner = null; // { type: 'success' | 'error' | 'info', text: string }
   let lastAuthUserUid = null;
+  let lastAutoUnlockSyncMs = 0;
+  let lastKnownUnlockSig = '';
   let registrationState = {
     phase: 'idle', // 'idle' | 'pending' | 'success' | 'error'
     step: 'validate', // 'validate' | 'saving' | 'verifying' | 'done'
@@ -61,6 +68,160 @@
     pendingCreds: null, // In-memory only during active registration/retry; cleared on success/cancel
     draftMeta: { username: '', email: '', phoneNumber: '', dob: '' }
   };
+
+  function normalizeKyatCourseSlug(raw) {
+    return String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '');
+  }
+
+  function dispatchKyatStateChanged(detail = {}) {
+    try {
+      window.dispatchEvent(new CustomEvent('lp-kyat-state-changed', { detail }));
+    } catch (_) {}
+  }
+
+  function getKyatUnlockDraft() {
+    try {
+      const raw = localStorage.getItem(KYAT_UNLOCK_DRAFT_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const updatedAt = Number(parsed.updatedAt || 0);
+      if (!updatedAt || Date.now() - updatedAt > KYAT_UNLOCK_DRAFT_TTL_MS) {
+        localStorage.removeItem(KYAT_UNLOCK_DRAFT_KEY);
+        return null;
+      }
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveKyatUnlockDraft(patch = {}, opts = {}) {
+    try {
+      const existing = getKyatUnlockDraft() || {};
+      const next = {
+        planType: patch.planType !== undefined ? patch.planType : subscribeContext.planType || existing.planType || 'course',
+        lessonId: patch.lessonId !== undefined ? patch.lessonId : subscribeContext.lessonId || '',
+        lessonTitle: patch.lessonTitle !== undefined ? patch.lessonTitle : subscribeContext.lessonTitle || '',
+        courseName: patch.courseName !== undefined ? patch.courseName : subscribeContext.courseName || 'HSK 2',
+        lessonPrice: patch.lessonPrice !== undefined ? patch.lessonPrice : subscribeContext.lessonPrice || 0,
+        lessonPracticePrice:
+          patch.lessonPracticePrice !== undefined ? patch.lessonPracticePrice : subscribeContext.lessonPracticePrice || 0,
+        amountLabel: patch.amountLabel !== undefined ? patch.amountLabel : subscribeContext.amountLabel || '',
+        contactChannel:
+          patch.contactChannel !== undefined ? patch.contactChannel : subscribeContext.contactChannel || 'telegram',
+        contactHandle:
+          patch.contactHandle !== undefined
+            ? String(patch.contactHandle)
+            : String(subscribeContext.contactHandle || ''),
+        note: patch.note !== undefined ? String(patch.note) : String(subscribeContext.note || ''),
+        awaitingAuth:
+          patch.awaitingAuth !== undefined ? Boolean(patch.awaitingAuth) : Boolean(existing.awaitingAuth),
+        updatedAt: Date.now()
+      };
+      localStorage.setItem(KYAT_UNLOCK_DRAFT_KEY, JSON.stringify(next));
+      if (!opts.silent) {
+        dispatchKyatStateChanged({ reason: 'draft_saved', draft: next });
+      }
+      return next;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function clearKyatUnlockDraft(opts = {}) {
+    try {
+      localStorage.removeItem(KYAT_UNLOCK_DRAFT_KEY);
+    } catch (_) {}
+    pendingPostAuthSubscribe = null;
+    subscribeContext.contactHandle = '';
+    subscribeContext.note = '';
+    if (!opts.silent) {
+      dispatchKyatStateChanged({ reason: 'draft_cleared' });
+    }
+  }
+
+  function getPendingRequestForTarget(target = {}, stateOverride = null) {
+    const api = getAuthApi();
+    const state = stateOverride || (api ? api.getState() : null);
+    const list = Array.isArray(state?.myRequests) ? state.myRequests : [];
+    const pending = list.filter((r) => String(r?.status || '').toLowerCase() === 'pending');
+    if (!pending.length) return null;
+
+    const targetLessonId = String(target.lessonId || '').trim().toLowerCase();
+    const targetCourseSlug = normalizeKyatCourseSlug(target.courseName || '');
+
+    if (targetLessonId) {
+      const exactLesson = pending.find(
+        (r) => String(r.lessonId || '').trim().toLowerCase() === targetLessonId
+      );
+      if (exactLesson) return exactLesson;
+    }
+
+    if (targetCourseSlug) {
+      const matchingCoursePass = pending.find((r) => {
+        const pt = String(r.planType || '').toLowerCase();
+        if (pt !== 'course' && pt !== 'practice_course') return false;
+        const reqCourseSlug = normalizeKyatCourseSlug(r.courseName || r.lessonTitle || '');
+        return reqCourseSlug === targetCourseSlug || (reqCourseSlug && reqCourseSlug.includes(targetCourseSlug));
+      });
+      if (matchingCoursePass) return matchingCoursePass;
+    }
+
+    return null;
+  }
+
+  function isTargetAlreadyUnlocked(state, ctx) {
+    if (!state || !state.user || !ctx) return false;
+    if (state.isAdmin) return true;
+    const api = getAuthApi();
+    if (!api) return false;
+    const plan = String(ctx.planType || 'course');
+    const cName = ctx.courseName || 'HSK 2';
+    const lessonId = String(ctx.lessonId || '').trim();
+
+    if (plan === 'per_lesson' && lessonId && typeof api.getLessonAccessTier === 'function') {
+      return api.getLessonAccessTier({ id: lessonId, course: cName, accessType: 'paid' }) === 'full';
+    }
+    if (plan === 'practice_lesson' && lessonId && typeof api.getLessonAccessTier === 'function') {
+      const tier = api.getLessonAccessTier({ id: lessonId, course: cName, accessType: 'paid' });
+      return tier === 'full' || tier === 'practice';
+    }
+    if (plan === 'course' && typeof api.hasCourseAccess === 'function') {
+      return Boolean(api.hasCourseAccess(cName));
+    }
+    if (plan === 'practice_course') {
+      if (typeof api.hasCourseAccess === 'function' && api.hasCourseAccess(cName)) return true;
+      if (typeof api.isCoursePracticeOnly === 'function' && api.isCoursePracticeOnly(cName)) return true;
+    }
+    return false;
+  }
+
+  function computeUnlockSignature(state) {
+    const profile = state?.profile;
+    if (!state?.user || !profile) return '';
+    const ul = Array.isArray(profile.unlockedLessons) ? [...profile.unlockedLessons].sort().join(',') : '';
+    const uc = Array.isArray(profile.unlockedCourses) ? [...profile.unlockedCourses].sort().join(',') : '';
+    const pl = Array.isArray(profile.practiceUnlockedLessons)
+      ? [...profile.practiceUnlockedLessons].sort().join(',')
+      : '';
+    const pc = Array.isArray(profile.practiceUnlockedCourses)
+      ? [...profile.practiceUnlockedCourses].sort().join(',')
+      : '';
+    const ms = String(profile.membershipStatus || '');
+    return `${state.user.uid}|${ms}|${ul}|${uc}|${pl}|${pc}`;
+  }
+
+  // Hydrate post-auth intent if a guest refreshed mid-sign-in during a Kyat unlock flow
+  (function hydratePendingDraftOnBoot() {
+    const draft = getKyatUnlockDraft();
+    if (draft && draft.awaitingAuth) {
+      pendingPostAuthSubscribe = { ...draft };
+    }
+  })();
 
   function clearTransientRegistrationCreds() {
     if (registrationState.pendingCreds) {
@@ -657,6 +818,7 @@
     const api = getAuthApi();
     const state = api ? api.getState() : null;
     feedbackBanner = null;
+    const existingDraft = getKyatUnlockDraft();
 
     if (lessonOrOpts && lessonOrOpts.mode === 'course') {
       const cName = api && api.normalizeCourseName
@@ -665,22 +827,28 @@
       const hasCourseEx = courseHasExercisesUI(cName);
       const isPracticeCourse = lessonOrOpts.planType === 'practice_course' && hasCourseEx;
       const cPrice = isPracticeCourse ? resolveCoursePracticePriceKyat(cName) : resolveCoursePriceKyat(cName);
+      const sameDraft =
+        existingDraft &&
+        !existingDraft.lessonId &&
+        normalizeKyatCourseSlug(existingDraft.courseName) === normalizeKyatCourseSlug(cName);
       subscribeContext = {
         planType: isPracticeCourse ? 'practice_course' : 'course',
         lessonId: '',
         lessonTitle: isPracticeCourse ? `${cName} Course (Practice Only)` : `${cName} Full Course`,
         courseName: cName,
         amountLabel: `${Number(cPrice).toLocaleString('en-US')} Kyat`,
-        contactChannel: subscribeContext.contactChannel || 'telegram'
+        contactChannel: (sameDraft && existingDraft.contactChannel) || subscribeContext.contactChannel || 'telegram',
+        contactHandle: (sameDraft && existingDraft.contactHandle) || '',
+        note: (sameDraft && existingDraft.note) || ''
       };
     } else if (lessonOrOpts && (lessonOrOpts.id || lessonOrOpts.lessonId)) {
       const defFull = resolveDefaultLessonPriceKyat();
       const pricing = api ? api.getLessonPricing(lessonOrOpts) : { accessType: 'paid', price: defFull };
       const lessonId = String(lessonOrOpts.id || lessonOrOpts.lessonId);
-      const baseTitle = String(lessonOrOpts.title || lessonId);
+      const baseTitle = String(lessonOrOpts.title || lessonOrOpts.lessonTitle || lessonId);
       const cName = api && api.getLessonCourseName
         ? api.getLessonCourseName(lessonOrOpts)
-        : (lessonOrOpts.course || lessonOrOpts.category || 'HSK 2');
+        : (lessonOrOpts.course || lessonOrOpts.courseName || lessonOrOpts.category || 'HSK 2');
       const hasLessonEx = lessonHasExercisesUI({
         id: lessonId,
         hasExercises: lessonOrOpts.hasExercises,
@@ -690,6 +858,9 @@
       const fullPriceNum = Number(pricing.price) > 0 ? Math.round(Number(pricing.price)) : (Number(lessonOrOpts.price) > 0 ? Math.round(Number(lessonOrOpts.price)) : defFull);
       const pracPriceNum = resolveLessonPracticePriceKyat(lessonOrOpts, cName);
       const amtNum = isPracticeLesson ? pracPriceNum : fullPriceNum;
+      const sameDraft =
+        existingDraft &&
+        String(existingDraft.lessonId || '').trim().toLowerCase() === lessonId.trim().toLowerCase();
       subscribeContext = {
         planType: isPracticeLesson ? 'practice_lesson' : 'per_lesson',
         lessonId,
@@ -698,26 +869,67 @@
         lessonPrice: fullPriceNum,
         lessonPracticePrice: pracPriceNum,
         amountLabel: `${Number(amtNum).toLocaleString('en-US')} Kyat`,
-        contactChannel: subscribeContext.contactChannel || 'telegram'
+        contactChannel: (sameDraft && existingDraft.contactChannel) || subscribeContext.contactChannel || 'telegram',
+        contactHandle: (sameDraft && existingDraft.contactHandle) || '',
+        note: (sameDraft && existingDraft.note) || ''
       };
     } else {
       const firstCourse = getAvailableCoursesList()[0] || 'HSK 2';
       const cPrice = resolveCoursePriceKyat(firstCourse);
+      const sameDraft =
+        existingDraft &&
+        !existingDraft.lessonId &&
+        normalizeKyatCourseSlug(existingDraft.courseName) === normalizeKyatCourseSlug(firstCourse);
       subscribeContext = {
         planType: 'course',
         lessonId: '',
         lessonTitle: `${firstCourse} Full Course`,
         courseName: firstCourse,
         amountLabel: `${Number(cPrice).toLocaleString('en-US')} Kyat`,
-        contactChannel: subscribeContext.contactChannel || 'telegram'
+        contactChannel: (sameDraft && existingDraft.contactChannel) || subscribeContext.contactChannel || 'telegram',
+        contactHandle: (sameDraft && existingDraft.contactHandle) || '',
+        note: (sameDraft && existingDraft.note) || ''
       };
     }
 
-    if (!state || !state.user) {
+    const isGuest = !state || !state.user;
+    if (isGuest) {
       pendingPostAuthSubscribe = { ...subscribeContext };
+    }
+    if (!isTargetAlreadyUnlocked(state, subscribeContext)) {
+      saveKyatUnlockDraft({ ...subscribeContext, awaitingAuth: isGuest });
     }
     modalMode = 'subscribe';
     renderModal();
+  }
+
+  function resumeKyatUnlockDraft() {
+    const draft = getKyatUnlockDraft();
+    if (!draft) {
+      openSubscribeModal();
+      return false;
+    }
+    if (draft.lessonId) {
+      openSubscribeModal({
+        id: draft.lessonId,
+        lessonId: draft.lessonId,
+        title: draft.lessonTitle,
+        course: draft.courseName,
+        price: draft.lessonPrice,
+        planType: draft.planType
+      });
+    } else {
+      openSubscribeModal({
+        mode: 'course',
+        courseName: draft.courseName || 'HSK 2',
+        planType: draft.planType === 'practice_course' ? 'practice_course' : 'course'
+      });
+    }
+    subscribeContext.contactChannel = draft.contactChannel || subscribeContext.contactChannel || 'telegram';
+    subscribeContext.contactHandle = draft.contactHandle || '';
+    subscribeContext.note = draft.note || '';
+    renderModal();
+    return true;
   }
 
   function openSubscribeCourseModal(courseName, planType) {
@@ -1245,10 +1457,12 @@
 
     const { contactEmail, contactTelegram, telegramHref } = getSiteContact();
     const channel = subscribeContext.contactChannel === 'email' ? 'email' : 'telegram';
-    const prefilledHandle =
+    const defaultHandle =
       channel === 'telegram'
         ? profile?.phoneNumber || ''
         : profile?.email || state?.user?.email || '';
+    const prefilledHandle = String(subscribeContext.contactHandle || '').trim() || defaultHandle;
+    const prefilledNote = String(subscribeContext.note || '');
 
     const subject = encodeURIComponent(`JiedeEdu QR Subscription Request: ${selectedLabel}`);
     const body = encodeURIComponent(
@@ -1260,7 +1474,25 @@
     );
     const mailtoHref = `mailto:${encodeURIComponent(contactEmail)}?subject=${subject}&body=${body}`;
 
-    const pendingReq = (state?.myRequests || []).find((r) => r.status === 'pending');
+    const alreadyUnlocked = isSignedIn && isTargetAlreadyUnlocked(state, subscribeContext);
+    if (alreadyUnlocked) {
+      const currentDraft = getKyatUnlockDraft();
+      if (
+        currentDraft &&
+        ((subscribeContext.lessonId &&
+          String(currentDraft.lessonId || '').toLowerCase() === String(subscribeContext.lessonId).toLowerCase()) ||
+          (!currentDraft.lessonId &&
+            normalizeKyatCourseSlug(currentDraft.courseName) === normalizeKyatCourseSlug(activeCourse)))
+      ) {
+        clearKyatUnlockDraft({ silent: true });
+      }
+    }
+
+    const matchingPendingReq = getPendingRequestForTarget(
+      { lessonId: subscribeContext.lessonId, courseName: activeCourse },
+      state
+    );
+    const pendingReq = matchingPendingReq || (state?.myRequests || []).find((r) => r.status === 'pending');
 
     return `
       ${
@@ -1359,10 +1591,24 @@
           ? `
         <div class="lp-qr-box">
           <h3>Step 2: Sign In to Request QR Payment</h3>
-          <p class="lp-muted">Please sign in or register first so we can link your QR payment and activate your lesson or course access.</p>
+          <p class="lp-muted">Please sign in or register first so we can link your QR payment and activate your lesson or course access. Your selected plan (${escapeHTML(selectedAmount)}) is saved automatically.</p>
           <div class="lp-btn-row">
             <button type="button" class="lp-btn lp-btn-primary" id="lpSubGoSignInBtn">Sign In</button>
             <button type="button" class="lp-btn lp-btn-secondary" id="lpSubGoRegisterBtn">Create Account</button>
+          </div>
+        </div>
+      `
+          : alreadyUnlocked
+          ? `
+        <div class="lp-unlocked-notice-box" id="lpSubAlreadyUnlockedBox">
+          <h3>✓ Already Unlocked on Your Account</h3>
+          <p class="lp-muted">
+            Your access to <strong>${escapeHTML(selectedRequestTitle)}</strong> is active and synced across devices. You can jump straight into your lesson now.
+          </p>
+          <div class="lp-btn-row">
+            <button type="button" class="lp-btn lp-btn-primary" id="lpSubOpenUnlockedBtn">
+              ${subscribeContext.lessonId ? 'Open Lesson Now →' : `Open ${escapeHTML(activeCourse)} Lessons →`}
+            </button>
           </div>
         </div>
       `
@@ -1370,7 +1616,7 @@
         <div class="lp-qr-box">
           <h3>Request QR Code via Email or Telegram</h3>
           <p class="lp-muted">
-            Selected: <strong>${escapeHTML(selectedLabel)}</strong> · Contact us via Email or Telegram to receive our payment QR code. After payment is confirmed, access unlocks on your profile.
+            Selected: <strong>${escapeHTML(selectedLabel)}</strong> · Contact us via Email or Telegram to receive our payment QR code. After payment is confirmed, access unlocks automatically on your profile.
           </p>
 
           <div class="lp-contact-cards">
@@ -1411,11 +1657,11 @@
 
             <div class="lp-field">
               <label for="lpSubNote">Message or Payment Reference (Optional)</label>
-              <input type="text" id="lpSubNote" maxlength="400" placeholder="e.g. Sent message on Telegram — please share KBZPay/WavePay QR" />
+              <input type="text" id="lpSubNote" maxlength="400" value="${escapeHTML(prefilledNote)}" placeholder="e.g. Sent message on Telegram — please share KBZPay/WavePay QR" />
             </div>
 
             <button type="submit" class="lp-btn lp-btn-primary lp-btn-full" id="lpSubmitSubReqBtn">
-              Submit Subscription Request
+              ${matchingPendingReq ? 'Submit Updated Request' : 'Submit Subscription Request'}
             </button>
           </form>
 
@@ -1431,13 +1677,13 @@
                     pendingReq.deliveredVia === 'firestore'
                       ? ' Sent to Admin via Cloud Queue (works without VPN).'
                       : pendingReq._pendingServerSync
-                      ? ' Saved locally — please copy the Request Code below and send it to Admin on Telegram or Email.'
+                      ? ' Saved locally — retry cloud sync below or send your Request Code to Admin on Telegram/Email.'
                       : ' Synced to GitHub &amp; Excel.';
-                  return `<div class="lp-pending-banner">
+                  return `<div class="lp-pending-banner" id="lpPendingReqBanner">
                    <div>
                      <strong>Pending Request:</strong> ${escapeHTML(pendingReq.lessonTitle)} (${escapeHTML(
                     pendingReq.amountLabel
-                  )}) via ${escapeHTML(pendingReq.contactChannel.toUpperCase())}. Waiting for admin QR payment verification.${deliveryNote}
+                  )}) via ${escapeHTML(String(pendingReq.contactChannel || 'telegram').toUpperCase())}. Waiting for admin QR payment verification.${deliveryNote}
                    </div>
                    ${
                      reqCode
@@ -1453,6 +1699,11 @@
                    }
                    <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
                      <button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" id="lpSubRefreshAccessBtn">Check Approval Status</button>
+                     ${
+                       pendingReq._pendingServerSync
+                         ? `<button type="button" class="lp-btn lp-btn-primary lp-btn-sm" id="lpSubRetrySyncBtn">↻ Retry Cloud Sync</button>`
+                         : ''
+                     }
                    </div>
                  </div>`;
                 })()
@@ -2089,9 +2340,11 @@
             return;
           }
           showToast('Signed in successfully.');
-          if (pendingPostAuthSubscribe) {
-            subscribeContext = { ...pendingPostAuthSubscribe };
+          const restoredDraft = pendingPostAuthSubscribe || (getKyatUnlockDraft()?.awaitingAuth ? getKyatUnlockDraft() : null);
+          if (restoredDraft) {
+            subscribeContext = { ...subscribeContext, ...restoredDraft };
             pendingPostAuthSubscribe = null;
+            saveKyatUnlockDraft({ ...subscribeContext, awaitingAuth: false }, { silent: true });
             modalMode = 'subscribe';
           } else {
             modalMode = 'account';
@@ -2294,9 +2547,11 @@
           }
           return;
         }
-        if (pendingPostAuthSubscribe) {
-          subscribeContext = { ...pendingPostAuthSubscribe };
+        const restoredDraft = pendingPostAuthSubscribe || (getKyatUnlockDraft()?.awaitingAuth ? getKyatUnlockDraft() : null);
+        if (restoredDraft) {
+          subscribeContext = { ...subscribeContext, ...restoredDraft };
           pendingPostAuthSubscribe = null;
+          saveKyatUnlockDraft({ ...subscribeContext, awaitingAuth: false }, { silent: true });
           modalMode = 'subscribe';
         } else {
           modalMode = 'account';
@@ -2364,30 +2619,38 @@
     const handleRefreshStudentAccess = async (btnEl) => {
       if (!api || typeof api.refreshStudentAccessAndRequests !== 'function') return;
       const origText = btnEl ? btnEl.textContent : '';
+      const beforeSig = computeUnlockSignature(api.getState());
       if (btnEl) {
         btnEl.disabled = true;
         btnEl.textContent = 'Checking…';
       }
       try {
         const res = await api.refreshStudentAccessAndRequests({ force: true });
-        if (res && res.profileUpdated) {
+        const afterState = api.getState();
+        const afterSig = computeUnlockSignature(afterState);
+        const unlockedChanged = afterSig && afterSig !== beforeSig;
+        if (unlockedChanged && isTargetAlreadyUnlocked(afterState, subscribeContext)) {
+          clearKyatUnlockDraft({ silent: true });
+        }
+        if ((res && res.profileUpdated) || unlockedChanged) {
           feedbackBanner = {
             type: 'success',
-            text: 'Your membership & lesson unlocks have been updated!'
+            text: 'Payment verified! Your membership & lesson unlocks have been updated.'
           };
-          showToast('Access updated!');
+          showToast('Access unlocked & synced!');
         } else {
           feedbackBanner = {
             type: 'info',
-            text: 'Checked GitHub, Excel & Cloud Queue — everything is up to date.'
+            text: 'Checked GitHub, Excel & Cloud Queue — your request is still awaiting admin confirmation.'
           };
           showToast('Access status checked.', 'info');
         }
+        dispatchKyatStateChanged({ reason: 'access_refreshed', unlockedChanged });
         renderModal();
       } catch (err) {
         feedbackBanner = {
           type: 'error',
-          text: formatAuthError(err, 'Could not refresh access right now.')
+          text: formatAuthError(err, 'Could not refresh access right now. Check your connection and try again.')
         };
         renderModal();
       } finally {
@@ -2406,6 +2669,71 @@
     const subRefreshAccessBtn = document.getElementById('lpSubRefreshAccessBtn');
     if (subRefreshAccessBtn) {
       subRefreshAccessBtn.onclick = () => handleRefreshStudentAccess(subRefreshAccessBtn);
+    }
+
+    const subRetrySyncBtn = document.getElementById('lpSubRetrySyncBtn');
+    if (subRetrySyncBtn) {
+      subRetrySyncBtn.onclick = async () => {
+        if (!api) return;
+        const origText = subRetrySyncBtn.textContent;
+        subRetrySyncBtn.disabled = true;
+        subRetrySyncBtn.textContent = 'Syncing…';
+        try {
+          if (typeof api.retryPendingLocalSync === 'function') {
+            await api.retryPendingLocalSync();
+          }
+          if (typeof api.refreshStudentAccessAndRequests === 'function') {
+            await api.refreshStudentAccessAndRequests({ force: true });
+          }
+          const latestPending = getPendingRequestForTarget(
+            { lessonId: subscribeContext.lessonId, courseName: subscribeContext.courseName },
+            api.getState()
+          );
+          if (latestPending && latestPending._pendingServerSync) {
+            feedbackBanner = {
+              type: 'info',
+              text: 'Cloud server is still unreachable on this network. Copy your Request Code above and share it via Telegram or Email.'
+            };
+          } else {
+            feedbackBanner = {
+              type: 'success',
+              text: 'Request synced to cloud! Waiting for admin verification.'
+            };
+            showToast('Pending request synced!');
+          }
+          dispatchKyatStateChanged({ reason: 'retry_sync' });
+          renderModal();
+        } catch (err) {
+          feedbackBanner = {
+            type: 'error',
+            text: formatAuthError(err, 'Sync retry failed. Your request remains safely saved locally.')
+          };
+          renderModal();
+        } finally {
+          if (subRetrySyncBtn && document.body.contains(subRetrySyncBtn)) {
+            subRetrySyncBtn.disabled = false;
+            subRetrySyncBtn.textContent = origText;
+          }
+        }
+      };
+    }
+
+    const subOpenUnlockedBtn = document.getElementById('lpSubOpenUnlockedBtn');
+    if (subOpenUnlockedBtn) {
+      subOpenUnlockedBtn.onclick = () => {
+        const targetLessonId = subscribeContext.lessonId;
+        const targetCourse = subscribeContext.courseName;
+        closeModal();
+        if (targetLessonId && window.LinguaLessons && typeof window.LinguaLessons.openLessonWorkspace === 'function') {
+          window.LinguaLessons.openLessonWorkspace(targetLessonId, true);
+        } else if (targetLessonId) {
+          window.location.href = `lessons.html?lesson=${encodeURIComponent(targetLessonId)}`;
+        } else if (targetCourse && window.LinguaLessons && typeof window.LinguaLessons.switchCourse === 'function') {
+          window.LinguaLessons.switchCourse(targetCourse, true);
+        } else {
+          window.location.href = `lessons.html?course=${encodeURIComponent(targetCourse || 'HSK 2')}`;
+        }
+      };
     }
 
     const profileForm = document.getElementById('lpProfileForm');
@@ -2509,6 +2837,7 @@
               ? 'Request cancelled locally — will sync cancellation when connected.'
               : 'Pending request cancelled.'
           };
+          dispatchKyatStateChanged({ reason: 'request_cancelled' });
           renderModal();
         } catch (err) {
           feedbackBanner = { type: 'error', text: formatAuthError(err, 'Failed to cancel.') };
@@ -2546,6 +2875,7 @@
           const lp = api.getLessonPricing({ id: subscribeContext.lessonId, course: cName });
           subscribeContext.amountLabel = `${Number(lp?.price || 75000).toLocaleString('en-US')} Kyat`;
         }
+        saveKyatUnlockDraft({ ...subscribeContext });
         renderModal();
       };
     });
@@ -2562,6 +2892,7 @@
         } else {
           subscribeContext.amountLabel = `${Number(resolveCoursePriceKyat(chosen)).toLocaleString('en-US')} Kyat`;
         }
+        saveKyatUnlockDraft({ ...subscribeContext });
         renderModal();
       };
     });
@@ -2570,6 +2901,7 @@
     if (subGoSignIn) {
       subGoSignIn.onclick = () => {
         pendingPostAuthSubscribe = { ...subscribeContext };
+        saveKyatUnlockDraft({ ...subscribeContext, awaitingAuth: true }, { silent: true });
         modalMode = 'auth';
         authTab = 'signin';
         renderModal();
@@ -2580,6 +2912,7 @@
     if (subGoRegister) {
       subGoRegister.onclick = () => {
         pendingPostAuthSubscribe = { ...subscribeContext };
+        saveKyatUnlockDraft({ ...subscribeContext, awaitingAuth: true }, { silent: true });
         modalMode = 'auth';
         authTab = 'register';
         renderModal();
@@ -2590,8 +2923,26 @@
     if (subChannelSelect) {
       subChannelSelect.onchange = () => {
         subscribeContext.contactChannel = subChannelSelect.value;
+        subscribeContext.contactHandle = '';
+        saveKyatUnlockDraft({ ...subscribeContext });
         renderModal();
       };
+    }
+
+    const subHandleInput = document.getElementById('lpSubHandle');
+    if (subHandleInput) {
+      subHandleInput.addEventListener('input', () => {
+        subscribeContext.contactHandle = subHandleInput.value;
+        saveKyatUnlockDraft({ contactHandle: subHandleInput.value }, { silent: true });
+      });
+    }
+
+    const subNoteInput = document.getElementById('lpSubNote');
+    if (subNoteInput) {
+      subNoteInput.addEventListener('input', () => {
+        subscribeContext.note = subNoteInput.value;
+        saveKyatUnlockDraft({ note: subNoteInput.value }, { silent: true });
+      });
     }
 
     document.querySelectorAll('[data-copy-text]').forEach((btn) => {
@@ -2606,6 +2957,11 @@
         const contactChannel = document.getElementById('lpSubChannel')?.value || 'telegram';
         const contactHandle = document.getElementById('lpSubHandle')?.value?.trim() || '';
         const note = document.getElementById('lpSubNote')?.value?.trim() || '';
+        subscribeContext.contactChannel = contactChannel;
+        subscribeContext.contactHandle = contactHandle;
+        subscribeContext.note = note;
+        saveKyatUnlockDraft({ contactChannel, contactHandle, note }, { silent: true });
+
         const submitBtn = document.getElementById('lpSubmitSubReqBtn');
         if (!contactHandle) {
           feedbackBanner = { type: 'error', text: 'Please provide your email or Telegram contact handle.' };
@@ -2645,6 +3001,7 @@
             contactHandle,
             note
           });
+          clearKyatUnlockDraft({ silent: true });
           const via = result?.deliveredVia || (result?._savedLocallyOnly ? 'local' : 'api');
           if (via === 'api') {
             feedbackBanner = {
@@ -2665,9 +3022,13 @@
             };
             showToast('Request saved locally — copy Request Code to send.');
           }
+          dispatchKyatStateChanged({ reason: 'request_submitted', result });
           renderModal();
         } catch (err) {
-          feedbackBanner = { type: 'error', text: formatAuthError(err, 'Could not submit request.') };
+          feedbackBanner = {
+            type: 'error',
+            text: formatAuthError(err, 'Could not submit request. Your entered details have been preserved — please retry.')
+          };
           renderModal();
         } finally {
           if (submitBtn) {
@@ -2790,6 +3151,52 @@
     return `${String(h).padStart(2, '0')}:${mStr || '00'} ${ampm}`;
   }
 
+  function getUnifiedProgressSummary(api) {
+    if (api && typeof api.getProgressSummary === 'function') {
+      return api.getProgressSummary();
+    }
+    const progress = (api && typeof api.getUserProgress === 'function' && api.getUserProgress()) || null;
+    const isSignedIn = Boolean(api && typeof api.getState === 'function' && api.getState()?.user);
+    const completedIds = isSignedIn && progress && Array.isArray(progress.completedLessonIds) ? progress.completedLessonIds : [];
+    const totalCompleted = completedIds.length;
+    let rankInfo = RANK_DEFS[0];
+    for (let i = RANK_DEFS.length - 1; i >= 0; i--) {
+      if (totalCompleted >= RANK_DEFS[i].minCompleted) {
+        rankInfo = RANK_DEFS[i];
+        break;
+      }
+    }
+    const nextDef = rankInfo.nextRequired !== null ? RANK_DEFS.find((d) => d.minCompleted === rankInfo.nextRequired) : null;
+    const nextRankLabel = nextDef ? nextDef.rank : 'Max Rank';
+    const progressPercent =
+      rankInfo.nextRequired !== null
+        ? Math.min(100, Math.round((Math.max(0, totalCompleted - rankInfo.minCompleted) / Math.max(1, rankInfo.nextRequired - rankInfo.minCompleted)) * 100))
+        : 100;
+    const today = localDateStr();
+    const lastCompletedDate = isSignedIn && progress ? progress.lastCompletedDate || '' : '';
+    return {
+      isSignedIn,
+      totalCompleted,
+      completedLessonIds: completedIds,
+      currentStreak: isSignedIn && progress ? Number(progress.currentStreak) || 0 : 0,
+      bestStreak: isSignedIn && progress ? Number(progress.bestStreak) || 0 : 0,
+      lastCompletedDate,
+      completedToday: isSignedIn && Boolean(lastCompletedDate && lastCompletedDate === today),
+      reminderEnabled: progress ? progress.reminderEnabled !== false : true,
+      reminderTime: progress ? progress.reminderTime || '18:00' : '18:00',
+      rank: {
+        ...rankInfo,
+        class: rankInfo.cls,
+        count: totalCompleted,
+        progressPercent,
+        progressText: rankInfo.nextRequired !== null ? `${totalCompleted} / ${rankInfo.nextRequired} completed` : 'Maximum Rank Achieved!',
+        nextRankLabel,
+        nextRankName: rankInfo.nextRequired !== null ? `Next: ${nextRankLabel}` : 'Max Rank',
+        neededForNext: rankInfo.nextRequired !== null ? Math.max(1, rankInfo.nextRequired - totalCompleted) : 0
+      }
+    };
+  }
+
   function syncMemberMenuTools(stateOverride) {
     const api = getAuthApi();
     const s = stateOverride || (api ? api.getState() : { user: null, userProgress: null });
@@ -2800,7 +3207,34 @@
       memberWrap.hidden = !isSignedIn;
     }
 
+    const countEl = document.getElementById('dailyStreakCount');
+    const streakBadge = document.getElementById('dailyStreakBadge');
+    const streakTitle = document.getElementById('streakTooltipTitle');
+    const streakDesc = document.getElementById('streakTooltipDesc');
+    const levelBadge = document.getElementById('userLevelBadge');
+    const levelIcon = document.getElementById('userLevelIcon');
+    const levelRank = document.getElementById('userLevelRank');
+    const levelSub = document.getElementById('userLevelSubtitle');
+    const lvlTitle = document.getElementById('levelTooltipTitle');
+    const lvlCn = document.getElementById('levelTooltipChinese');
+    const lvlDesc = document.getElementById('levelTooltipDesc');
+    const lvlBar = document.getElementById('levelProgressBar');
+    const lvlProg = document.getElementById('levelProgressText');
+    const lvlNext = document.getElementById('levelNextRank');
+
     if (!isSignedIn) {
+      if (countEl) countEl.textContent = '0';
+      if (streakBadge) {
+        streakBadge.classList.remove('is-active');
+        streakBadge.setAttribute('aria-label', 'Daily Streak: 0 days. Sign in to track your streak.');
+      }
+      if (levelBadge) {
+        levelBadge.classList.remove('rank-scholar', 'rank-master');
+        levelBadge.classList.add('rank-novice');
+      }
+      if (levelIcon) levelIcon.textContent = '🌱';
+      if (levelRank) levelRank.textContent = 'Novice';
+      if (levelSub) levelSub.textContent = 'Lvl 1';
       const remModal = document.getElementById('reminderModal');
       if (remModal && remModal.classList.contains('active')) {
         remModal.classList.remove('active');
@@ -2810,23 +3244,10 @@
       return;
     }
 
-    const progress = (api && api.getUserProgress()) || {
-      currentStreak: 0,
-      bestStreak: 0,
-      lastCompletedDate: '',
-      completedLessonIds: [],
-      reminderEnabled: true,
-      reminderTime: '18:00',
-      lastNotifiedDate: ''
-    };
+    const summary = getUnifiedProgressSummary(api);
 
     // 1. Sync Daily Streak Badge
-    const streak = Number(progress.currentStreak) || 0;
-    const today = localDateStr();
-    const countEl = document.getElementById('dailyStreakCount');
-    const streakBadge = document.getElementById('dailyStreakBadge');
-    const streakTitle = document.getElementById('streakTooltipTitle');
-    const streakDesc = document.getElementById('streakTooltipDesc');
+    const streak = summary.currentStreak;
     if (countEl) countEl.textContent = String(streak);
     if (streakBadge) {
       streakBadge.classList.toggle('is-active', streak > 0);
@@ -2840,10 +3261,9 @@
     if (streakTitle && streakDesc) {
       if (streak > 0) {
         streakTitle.textContent = `🔥 ${streak}-Day Streak!`;
-        streakDesc.textContent =
-          progress.lastCompletedDate === today
-            ? `You completed a lesson today! Come back tomorrow to keep it going. (Best: ${progress.bestStreak || streak} days)`
-            : `Complete a lesson today to extend your streak to ${streak + 1} days!`;
+        streakDesc.textContent = summary.completedToday
+          ? `You completed a lesson today! Come back tomorrow to keep it going. (Best: ${summary.bestStreak || streak} days)`
+          : `Complete a lesson today to extend your streak to ${streak + 1} days!`;
       } else {
         streakTitle.textContent = '🔥 Start Your Daily Streak';
         streakDesc.textContent = 'Complete any lesson today to ignite your streak!';
@@ -2851,28 +3271,13 @@
     }
 
     // 2. Sync Learning Rank Badge
-    const completedCount = Array.isArray(progress.completedLessonIds) ? progress.completedLessonIds.length : 0;
-    let rankInfo = RANK_DEFS[0];
-    for (let i = RANK_DEFS.length - 1; i >= 0; i--) {
-      if (completedCount >= RANK_DEFS[i].minCompleted) {
-        rankInfo = RANK_DEFS[i];
-        break;
-      }
-    }
-    const levelBadge = document.getElementById('userLevelBadge');
-    const levelIcon = document.getElementById('userLevelIcon');
-    const levelRank = document.getElementById('userLevelRank');
-    const levelSub = document.getElementById('userLevelSubtitle');
-    const lvlTitle = document.getElementById('levelTooltipTitle');
-    const lvlCn = document.getElementById('levelTooltipChinese');
-    const lvlDesc = document.getElementById('levelTooltipDesc');
-    const lvlBar = document.getElementById('levelProgressBar');
-    const lvlProg = document.getElementById('levelProgressText');
-    const lvlNext = document.getElementById('levelNextRank');
+    const completedCount = summary.totalCompleted;
+    const rankInfo = summary.rank;
+    const rankCls = rankInfo.cls || rankInfo.class || 'rank-novice';
 
     if (levelBadge) {
       levelBadge.classList.remove('rank-novice', 'rank-scholar', 'rank-master');
-      levelBadge.classList.add(rankInfo.cls);
+      levelBadge.classList.add(rankCls);
       levelBadge.setAttribute('aria-label', `User Level: ${rankInfo.rank} (Level ${rankInfo.level})`);
       levelBadge.setAttribute('title', `User Learning Rank: ${rankInfo.rank} (${rankInfo.chineseRank})`);
     }
@@ -2883,13 +3288,11 @@
     if (lvlCn) lvlCn.textContent = rankInfo.chineseRank;
 
     if (rankInfo.nextRequired !== null) {
-      const pct = Math.min(100, Math.round((Math.max(0, completedCount - rankInfo.minCompleted) / Math.max(1, rankInfo.nextRequired - rankInfo.minCompleted)) * 100));
-      const nextDef = RANK_DEFS.find((d) => d.minCompleted === rankInfo.nextRequired);
-      const nextName = nextDef ? nextDef.rank : 'Next Rank';
+      const nextName = rankInfo.nextRankLabel || String(rankInfo.nextRankName || 'Next Rank').replace(/^Next:\s*/i, '');
       const needed = Math.max(1, rankInfo.nextRequired - completedCount);
-      if (lvlBar) lvlBar.style.width = `${pct}%`;
-      if (lvlProg) lvlProg.textContent = `${completedCount} / ${rankInfo.nextRequired} completed`;
-      if (lvlNext) lvlNext.textContent = `Next: ${nextName}`;
+      if (lvlBar) lvlBar.style.width = `${rankInfo.progressPercent}%`;
+      if (lvlProg) lvlProg.textContent = rankInfo.progressText;
+      if (lvlNext) lvlNext.textContent = rankInfo.nextRankName;
       if (lvlDesc) lvlDesc.textContent = `Complete ${needed} more ${needed === 1 ? 'lesson' : 'lessons'} to reach ${nextName} rank!`;
     } else {
       if (lvlBar) lvlBar.style.width = '100%';
@@ -2898,11 +3301,11 @@
       if (lvlDesc) lvlDesc.textContent = 'Congratulations! You have reached Master rank!';
     }
 
-    // 3. Sync Daily Reminder Bell Dot
+    // 3. Sync Daily Reminder Bell Dot & Goal Status
     const remDot = document.getElementById('reminderStatusDot');
     const remBell = document.getElementById('reminderBellBtn');
-    const remEnabled = progress.reminderEnabled !== false;
-    const remTime = progress.reminderTime || '18:00';
+    const remEnabled = summary.reminderEnabled;
+    const remTime = summary.reminderTime || '18:00';
     if (remDot) remDot.classList.toggle('active', remEnabled);
     if (remBell) {
       remBell.setAttribute(
@@ -2912,22 +3315,493 @@
           : 'Daily Study Reminder is paused. Click to enable.'
       );
     }
+
+    const remModal = document.getElementById('reminderModal');
+    if (remModal) {
+      const iconEl = remModal.querySelector('#goalStatusIcon');
+      const titleEl = remModal.querySelector('#goalStatusTitle');
+      const descEl = remModal.querySelector('#goalStatusDesc');
+      if (iconEl) iconEl.textContent = summary.completedToday ? '🎉' : '⏳';
+      if (titleEl) titleEl.textContent = summary.completedToday ? 'Daily Goal Completed!' : 'Daily Goal Pending';
+      if (descEl) {
+        descEl.textContent = summary.completedToday
+          ? "Great job! You've already completed a lesson today. Your daily streak is safe!"
+          : remEnabled
+            ? `You'll be reminded at ${formatTime12h(remTime)} if you haven't finished a lesson today.`
+            : 'Enable the reminder above to receive your daily practice alert.';
+      }
+    }
   }
 
-  // Ensure #reminderBellBtn works on ALL pages even if page doesn't statically define #reminderModal
-  function openUniversalReminderModal() {
-    const api = getAuthApi();
-    const state = api ? api.getState() : null;
-    if (!state || !state.user) {
-      openAuthModal('signin');
-      return;
+  // =========================================================
+  // UNIFIED DAILY LESSON REMINDER & NOTIFICATION REALITY ENGINE
+  // =========================================================
+  let runtimeNotificationFailed = false;
+  let reminderSchedulerStarted = false;
+
+  function pad2(n) {
+    return String(Math.max(0, Number(n) || 0)).padStart(2, '0');
+  }
+
+  function parseReminderTimeParts(timeStr) {
+    const clean = /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(timeStr || '').trim())
+      ? String(timeStr).trim()
+      : '18:00';
+    const [hStr, mStr] = clean.split(':');
+    return {
+      clean,
+      hours: parseInt(hStr, 10) || 18,
+      minutes: parseInt(mStr, 10) || 0
+    };
+  }
+
+  function getReminderLessonsUrl() {
+    try {
+      if (typeof window !== 'undefined' && window.location && /^https?:$/i.test(window.location.protocol)) {
+        return new URL('lessons.html', window.location.href).href;
+      }
+    } catch (_) {}
+    return 'https://jiedeedu.com/lessons.html';
+  }
+
+  function formatIcsLocalDateTime(dateObj) {
+    return (
+      `${dateObj.getFullYear()}${pad2(dateObj.getMonth() + 1)}${pad2(dateObj.getDate())}` +
+      `T${pad2(dateObj.getHours())}${pad2(dateObj.getMinutes())}00`
+    );
+  }
+
+  function formatIcsUtcStamp(dateObj) {
+    return (
+      `${dateObj.getUTCFullYear()}${pad2(dateObj.getUTCMonth() + 1)}${pad2(dateObj.getUTCDate())}` +
+      `T${pad2(dateObj.getUTCHours())}${pad2(dateObj.getUTCMinutes())}${pad2(dateObj.getUTCSeconds())}Z`
+    );
+  }
+
+  function getNextReminderWindow(timeStr, nowOverride) {
+    const { clean, hours, minutes } = parseReminderTimeParts(timeStr);
+    const now = nowOverride ? new Date(nowOverride) : new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes, 0, 0);
+    const end = new Date(start.getTime() + 15 * 60 * 1000);
+    return { clean, start, end };
+  }
+
+  function buildDailyReminderIcs(timeStr, targetUrl, nowOverride) {
+    const { clean, start, end } = getNextReminderWindow(timeStr, nowOverride);
+    const lessonsUrl = targetUrl || getReminderLessonsUrl();
+    const stamp = formatIcsUtcStamp(nowOverride ? new Date(nowOverride) : new Date());
+    const safeUrl = String(lessonsUrl).replace(/[\r\n]/g, '');
+    const lines = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//JiedeEdu//Daily Lesson Reminder//EN',
+      'CALSCALE:GREGORIAN',
+      'METHOD:PUBLISH',
+      'BEGIN:VEVENT',
+      `UID:jiedeedu-daily-reminder-${clean.replace(':', '')}@jiedeedu.com`,
+      `DTSTAMP:${stamp}`,
+      `DTSTART:${formatIcsLocalDateTime(start)}`,
+      `DTEND:${formatIcsLocalDateTime(end)}`,
+      'RRULE:FREQ=DAILY',
+      'SUMMARY:JiedeEdu Daily Chinese Lesson',
+      `DESCRIPTION:Time for your daily Mandarin practice! Complete 1 lesson today to keep your streak burning.\\nOpen JiedeEdu: ${safeUrl}`,
+      `URL:${safeUrl}`,
+      'BEGIN:VALARM',
+      'TRIGGER:PT0M',
+      'ACTION:DISPLAY',
+      'DESCRIPTION:Time for your daily JiedeEdu Chinese lesson!',
+      'END:VALARM',
+      'END:VEVENT',
+      'END:VCALENDAR'
+    ];
+    return lines.join('\r\n') + '\r\n';
+  }
+
+  function buildGoogleCalendarUrl(timeStr, targetUrl, nowOverride) {
+    const { start, end } = getNextReminderWindow(timeStr, nowOverride);
+    const lessonsUrl = targetUrl || getReminderLessonsUrl();
+    let tz = '';
+    try {
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch (_) {}
+    const params = new URLSearchParams({
+      action: 'TEMPLATE',
+      text: 'JiedeEdu Daily Chinese Lesson',
+      dates: `${formatIcsLocalDateTime(start)}/${formatIcsLocalDateTime(end)}`,
+      recur: 'RRULE:FREQ=DAILY',
+      details: `Complete 1 Chinese lesson today to keep your daily streak going! Start here: ${lessonsUrl}`
+    });
+    if (tz) params.set('ctz', tz);
+    return `https://calendar.google.com/calendar/render?${params.toString()}`;
+  }
+
+  function downloadDailyReminderIcs(timeStr, targetUrl) {
+    const icsContent = buildDailyReminderIcs(timeStr, targetUrl);
+    try {
+      const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = 'jiedeedu-daily-reminder.ics';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        a.remove();
+        try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+      }, 250);
+      return true;
+    } catch (e) {
+      console.warn('Could not download .ics reminder:', e);
+      return false;
+    }
+  }
+
+  function detectNotificationCapability(envOverride) {
+    const env = envOverride && typeof envOverride === 'object' ? envOverride : null;
+    const ua = env && typeof env.userAgent === 'string'
+      ? env.userAgent
+      : (typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '');
+    const maxTouchPoints = env && typeof env.maxTouchPoints === 'number'
+      ? env.maxTouchPoints
+      : (typeof navigator !== 'undefined' && typeof navigator.maxTouchPoints === 'number' ? navigator.maxTouchPoints : 0);
+
+    const isIOS = /iPad|iPhone|iPod/i.test(ua) || (/Macintosh/i.test(ua) && maxTouchPoints > 1);
+    const isAndroid = /Android/i.test(ua);
+    const isMobile = isIOS || isAndroid || /Mobile|IEMobile|Opera Mini/i.test(ua);
+
+    let isStandalonePwa = false;
+    if (env && typeof env.isStandalonePwa === 'boolean') {
+      isStandalonePwa = env.isStandalonePwa;
+    } else {
+      try {
+        isStandalonePwa = Boolean(
+          (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+          (typeof navigator !== 'undefined' && navigator.standalone === true)
+        );
+      } catch (_) {}
     }
 
-    if (typeof window.openReminderModal === 'function' && document.getElementById('reminderModal')) {
-      window.openReminderModal();
-      return;
+    const isSecureContext = env && typeof env.isSecureContext === 'boolean'
+      ? env.isSecureContext
+      : (typeof window === 'undefined' ? true : window.isSecureContext !== false);
+
+    const hasNotificationApi = env && typeof env.hasNotificationApi === 'boolean'
+      ? env.hasNotificationApi
+      : (typeof window !== 'undefined' && 'Notification' in window && typeof window.Notification === 'function');
+
+    const permission = env && typeof env.permission === 'string'
+      ? env.permission
+      : (hasNotificationApi ? String(window.Notification.permission || 'default') : 'unsupported');
+
+    const hadRuntimeFailure = env && typeof env.runtimeFailed === 'boolean'
+      ? env.runtimeFailed
+      : runtimeNotificationFailed;
+
+    const base = {
+      isIOS,
+      isAndroid,
+      isMobile,
+      isStandalonePwa,
+      isSecureContext,
+      hasNotificationApi,
+      permission,
+      supportsBackgroundWhenClosed: false,
+      canRequestPermission: false,
+      canSendNative: false,
+      buttonLabel: 'Allow Alerts'
+    };
+
+    if (isIOS && (!isStandalonePwa || !hasNotificationApi)) {
+      return {
+        ...base,
+        mode: 'ios-browser',
+        cardClass: 'reminder-permission-card',
+        icon: '📱',
+        title: 'In-App Alerts Only on iPhone / iPad',
+        description: "iOS Safari tabs can't deliver web alerts when closed. In-app alerts will remind you while studying—add the daily Calendar alarm below for reliable phone reminders."
+      };
     }
 
+    if (isAndroid || (isMobile && !isIOS)) {
+      return {
+        ...base,
+        mode: 'android-mobile',
+        cardClass: 'reminder-permission-card',
+        icon: '📱',
+        title: 'In-App Alerts Only on Mobile Browser',
+        description: "Mobile browser tabs can't deliver system alerts when closed without background push. You'll see in-app alerts while JiedeEdu is open—use the daily Calendar alarm below for phone reminders."
+      };
+    }
+
+    if (!isSecureContext) {
+      return {
+        ...base,
+        mode: 'insecure',
+        cardClass: 'reminder-permission-card',
+        icon: 'ℹ️',
+        title: 'In-App Alerts Active',
+        description: 'Browser system alerts require HTTPS. In-app banners will remind you while JiedeEdu is open, or add the daily Calendar alarm below.'
+      };
+    }
+
+    if (!hasNotificationApi) {
+      return {
+        ...base,
+        mode: 'unsupported',
+        cardClass: 'reminder-permission-card',
+        icon: 'ℹ️',
+        title: 'In-App Alerts Only',
+        description: "This browser doesn't support system notifications. In-app banners will remind you while JiedeEdu is open—use the daily Calendar alarm below for closed-tab reminders."
+      };
+    }
+
+    if (hadRuntimeFailure) {
+      return {
+        ...base,
+        mode: 'runtime-blocked',
+        cardClass: 'reminder-permission-card is-denied',
+        icon: '⚠️',
+        title: 'Browser Alerts Restricted Here',
+        description: 'Your browser or embedded view blocked native alerts. In-app banners will still appear while JiedeEdu is open—add the daily Calendar alarm below for closed-tab reminders.'
+      };
+    }
+
+    if (permission === 'denied') {
+      return {
+        ...base,
+        mode: 'denied',
+        cardClass: 'reminder-permission-card is-denied',
+        icon: '⚠️',
+        title: 'Browser Alerts Blocked',
+        description: 'Notifications are blocked in your browser settings. In-app banners will remind you while JiedeEdu is open—or add the daily Calendar alarm below.'
+      };
+    }
+
+    if (permission === 'granted') {
+      return {
+        ...base,
+        mode: 'granted',
+        canSendNative: true,
+        cardClass: 'reminder-permission-card is-granted',
+        icon: '✅',
+        title: 'Open-Tab Browser Alerts Active',
+        description: "System alerts will pop up while a JiedeEdu tab is open (active or background). Closed tabs won't alert—add the daily Calendar alarm below for closed-tab reminders."
+      };
+    }
+
+    return {
+      ...base,
+      mode: 'prompt',
+      canRequestPermission: true,
+      cardClass: 'reminder-permission-card',
+      icon: '🔔',
+      title: 'Open-Tab Browser Alerts',
+      description: 'Allow browser alerts to get notified while JiedeEdu is open in any tab. For reminders when your browser is closed, add the daily Calendar alarm below.',
+      buttonLabel: 'Allow Alerts'
+    };
+  }
+
+  function ensureReminderToastContainer() {
+    let container = document.getElementById('reminderToastContainer');
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'reminderToastContainer';
+      container.className = 'reminder-toast-container';
+      container.setAttribute('aria-live', 'polite');
+      document.body.appendChild(container);
+    }
+    return container;
+  }
+
+  function showInAppReminderToast(title, message, actionUrl) {
+    const container = ensureReminderToastContainer();
+    if (!container) return;
+
+    const toast = document.createElement('div');
+    toast.className = 'reminder-toast';
+    toast.setAttribute('role', 'alert');
+    toast.innerHTML = `
+      <div class="reminder-toast-icon">🔔</div>
+      <div class="reminder-toast-content">
+        <div class="reminder-toast-title">${escapeHTML(title)}</div>
+        <div class="reminder-toast-body">${escapeHTML(message)}</div>
+        ${actionUrl ? `<a href="${escapeHTML(actionUrl)}" class="reminder-toast-action">Start Lesson →</a>` : ''}
+      </div>
+      <button type="button" class="reminder-toast-close" aria-label="Dismiss">✕</button>
+    `;
+
+    const closeBtn = toast.querySelector('.reminder-toast-close');
+    const dismiss = () => {
+      toast.classList.add('toast-hiding');
+      setTimeout(() => toast.remove(), 260);
+    };
+
+    if (closeBtn) closeBtn.onclick = dismiss;
+    const actionBtn = toast.querySelector('.reminder-toast-action');
+    if (actionBtn) {
+      actionBtn.addEventListener('click', dismiss);
+    }
+
+    container.appendChild(toast);
+    setTimeout(() => {
+      if (toast.parentNode) dismiss();
+    }, 7500);
+  }
+
+  function updateUnifiedPermissionCardUI(modalEl) {
+    const scope = modalEl || document.getElementById('reminderModal') || document;
+    const card = scope.querySelector ? scope.querySelector('#reminderPermissionCard') : document.getElementById('reminderPermissionCard');
+    if (!card) return detectNotificationCapability();
+
+    const cap = detectNotificationCapability();
+    const icon = card.querySelector('#permissionIcon');
+    const title = card.querySelector('#permissionTitle');
+    const text = card.querySelector('#permissionStatusText');
+    const btn = card.querySelector('#requestPermissionBtn');
+
+    card.className = cap.cardClass;
+    card.dataset.capabilityMode = cap.mode;
+    if (icon) icon.textContent = cap.icon;
+    if (title) title.textContent = cap.title;
+    if (text) text.textContent = cap.description;
+    if (btn) {
+      if (cap.canRequestPermission) {
+        btn.style.display = 'inline-flex';
+        btn.textContent = cap.buttonLabel || 'Allow Alerts';
+      } else {
+        btn.style.display = 'none';
+      }
+    }
+    return cap;
+  }
+
+  function syncCalendarFallbackUI(modalEl, timeStr) {
+    const scope = modalEl || document.getElementById('reminderModal');
+    if (!scope) return;
+    const { clean } = parseReminderTimeParts(timeStr);
+    const formatted = formatTime12h(clean);
+    const timeBadge = scope.querySelector('#calendarFallbackTimeLabel');
+    const gcalLink = scope.querySelector('#reminderGoogleCalLink');
+    const icsBtn = scope.querySelector('#downloadIcsReminderBtn');
+
+    if (timeBadge) {
+      timeBadge.textContent = formatted;
+    }
+    if (gcalLink) {
+      gcalLink.href = buildGoogleCalendarUrl(clean);
+    }
+    if (icsBtn) {
+      icsBtn.dataset.reminderTime = clean;
+    }
+  }
+
+  async function requestUnifiedNotificationPermission(onResult) {
+    const cap = detectNotificationCapability();
+    if (!cap.canRequestPermission) {
+      updateUnifiedPermissionCardUI();
+      const status = cap.canSendNative ? 'granted' : cap.mode;
+      if (typeof onResult === 'function') onResult(status);
+      return status;
+    }
+    try {
+      const permission = await window.Notification.requestPermission();
+      updateUnifiedPermissionCardUI();
+      if (typeof onResult === 'function') onResult(permission);
+      return permission;
+    } catch (e) {
+      console.warn('Notification.requestPermission failed:', e);
+      runtimeNotificationFailed = true;
+      updateUnifiedPermissionCardUI();
+      if (typeof onResult === 'function') onResult('denied');
+      return 'denied';
+    }
+  }
+
+  function sendReminderNotification(title, options = {}) {
+    const bodyText = options.body || "Keep your learning streak going! Complete today's Chinese lesson.";
+    const notifOptions = {
+      body: bodyText,
+      icon: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='25' fill='%23ea580c'/><text x='50' y='68' font-size='50' text-anchor='middle' fill='%23ffffff' font-family='sans-serif'>语</text></svg>",
+      badge: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔔</text></svg>",
+      tag: options.tag || 'linguapath-reminder',
+      renotify: true
+    };
+
+    const cap = detectNotificationCapability();
+    let sentNative = false;
+    if (cap.canSendNative) {
+      try {
+        const notif = new window.Notification(title, notifOptions);
+        notif.onclick = () => {
+          try { window.focus(); } catch (_) {}
+          if (options.url) {
+            window.location.href = options.url;
+          }
+          try { notif.close(); } catch (_) {}
+        };
+        sentNative = true;
+      } catch (e) {
+        console.warn('Native Notification dispatch failed, falling back to in-app toast:', e);
+        runtimeNotificationFailed = true;
+        updateUnifiedPermissionCardUI();
+      }
+    }
+
+    const toastMessage = options.isTest
+      ? (sentNative
+          ? `Native open-tab alert + in-app banner triggered for ${options.formattedTime || 'your study time'}.`
+          : `In-app reminder preview shown! Browser alerts won't fire when closed here—use Calendar (.ics) or Google Calendar for reliable device alarms.`)
+      : bodyText;
+
+    showInAppReminderToast(title, toastMessage, options.url || 'lessons.html');
+    return {
+      sentNative,
+      shownInApp: true,
+      mode: detectNotificationCapability().mode
+    };
+  }
+
+  function buildCalendarFallbackCardHtml() {
+    return `
+      <div class="reminder-calendar-card" id="reminderCalendarCard">
+        <div class="reminder-calendar-head">
+          <span class="calendar-fallback-icon" aria-hidden="true">📅</span>
+          <div class="calendar-fallback-text">
+            <strong>Remind Me Even When Closed (Phone &amp; Desktop)</strong>
+            <span>Add a repeating daily alarm at <strong id="calendarFallbackTimeLabel">06:00 PM</strong> to your device calendar so reminders work even when the browser is closed.</span>
+          </div>
+        </div>
+        <div class="reminder-calendar-actions">
+          <button type="button" class="btn btn-secondary btn-sm reminder-cal-btn" id="downloadIcsReminderBtn">📥 Add to Calendar (.ics)</button>
+          <a href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm reminder-cal-btn" id="reminderGoogleCalLink">📆 Google Calendar</a>
+        </div>
+      </div>
+    `;
+  }
+
+  function buildPermissionCardHtml() {
+    return `
+      <div class="reminder-permission-card" id="reminderPermissionCard">
+        <div class="permission-icon" id="permissionIcon">🔔</div>
+        <div class="permission-content">
+          <strong id="permissionTitle">Open-Tab Browser Alerts</strong>
+          <span id="permissionStatusText">Allow browser alerts to get notified while JiedeEdu is open in any tab. For reminders when your browser is closed, add the daily Calendar alarm below.</span>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="requestPermissionBtn">Allow Alerts</button>
+      </div>
+    `;
+  }
+
+  function closeUnifiedReminderModal() {
+    const modal = document.getElementById('reminderModal');
+    if (!modal) return;
+    modal.classList.remove('active');
+    modal.setAttribute('aria-hidden', 'true');
+    document.body.style.overflow = '';
+  }
+
+  function ensureUnifiedReminderModal() {
     let modal = document.getElementById('reminderModal');
     if (!modal) {
       modal = document.createElement('div');
@@ -2943,13 +3817,13 @@
           <div class="reminder-modal-header">
             <div class="reminder-bell-avatar" aria-hidden="true">🔔</div>
             <h2 id="reminderModalTitle">Daily Lesson Reminder</h2>
-            <p class="reminder-modal-subtitle">Stay consistent on your Chinese learning journey with a daily notification.</p>
+            <p class="reminder-modal-subtitle">Stay consistent on your Chinese learning journey with open-tab alerts or a daily calendar alarm.</p>
           </div>
           <div class="reminder-section">
             <div class="reminder-toggle-row">
               <div class="reminder-toggle-text">
                 <strong>Daily Goal Reminder</strong>
-                <span>Prompt me to complete a lesson if I haven't reached my daily goal</span>
+                <span>Prompt me while JiedeEdu is open if I haven't reached today's goal</span>
               </div>
               <label class="switch-toggle" for="reminderToggle">
                 <input type="checkbox" id="reminderToggle" checked>
@@ -2959,7 +3833,7 @@
           </div>
           <div class="reminder-section" id="reminderTimeSection">
             <label class="reminder-section-label" for="reminderCustomTime">Reminder Time</label>
-            <p class="reminder-section-desc">Set what time you want your daily study reminder.</p>
+            <p class="reminder-section-desc">Choose your daily study time for open-tab reminders and calendar alarms.</p>
             <div class="reminder-preset-chips" id="reminderTimePresets">
               <button type="button" class="time-chip" data-time="09:00">09:00 AM 🌅</button>
               <button type="button" class="time-chip" data-time="12:30">12:30 PM ☀️</button>
@@ -2971,6 +3845,8 @@
               <input type="time" id="reminderCustomTime" value="18:00" class="reminder-time-input">
             </div>
           </div>
+          ${buildPermissionCardHtml()}
+          ${buildCalendarFallbackCardHtml()}
           <div class="reminder-goal-status" id="reminderGoalStatus">
             <span class="goal-status-icon" id="goalStatusIcon">🎯</span>
             <div class="goal-status-text">
@@ -2979,56 +3855,167 @@
             </div>
           </div>
           <div class="reminder-modal-actions">
+            <button type="button" class="btn btn-secondary" id="testNotificationBtn">🔔 Test Reminder</button>
             <button type="button" class="btn btn-primary" id="saveReminderBtn">Save &amp; Close</button>
           </div>
         </div>
       `;
       document.body.appendChild(modal);
+    } else {
+      // Upgrade statically rendered modals if any section is missing
+      const card = modal.querySelector('.reminder-modal-card');
+      const goalCard = modal.querySelector('#reminderGoalStatus');
+      if (card && !modal.querySelector('#reminderPermissionCard')) {
+        const temp = document.createElement('div');
+        temp.innerHTML = buildPermissionCardHtml();
+        const permNode = temp.firstElementChild;
+        if (goalCard && goalCard.parentNode === card) {
+          card.insertBefore(permNode, goalCard);
+        } else {
+          card.appendChild(permNode);
+        }
+      }
+      if (card && !modal.querySelector('#reminderCalendarCard')) {
+        const temp = document.createElement('div');
+        temp.innerHTML = buildCalendarFallbackCardHtml();
+        const calNode = temp.firstElementChild;
+        if (goalCard && goalCard.parentNode === card) {
+          card.insertBefore(calNode, goalCard);
+        } else {
+          card.appendChild(calNode);
+        }
+      }
+      const actions = modal.querySelector('.reminder-modal-actions');
+      if (actions && !modal.querySelector('#testNotificationBtn')) {
+        const testBtn = document.createElement('button');
+        testBtn.type = 'button';
+        testBtn.className = 'btn btn-secondary';
+        testBtn.id = 'testNotificationBtn';
+        testBtn.textContent = '🔔 Test Reminder';
+        actions.prepend(testBtn);
+      }
+    }
 
-      const closeModalFn = () => {
-        modal.classList.remove('active');
-        modal.setAttribute('aria-hidden', 'true');
-        document.body.style.overflow = '';
-      };
+    if (!modal.dataset.unifiedReminderBound) {
+      modal.dataset.unifiedReminderBound = 'true';
 
       modal.addEventListener('click', (ev) => {
-        if (ev.target === modal) closeModalFn();
+        if (ev.target === modal) closeUnifiedReminderModal();
       });
-      modal.querySelector('#closeReminderModalBtn').onclick = closeModalFn;
+
+      const closeBtn = modal.querySelector('#closeReminderModalBtn');
+      if (closeBtn) closeBtn.onclick = closeUnifiedReminderModal;
 
       const toggleEl = modal.querySelector('#reminderToggle');
       const customEl = modal.querySelector('#reminderCustomTime');
       const timeSecEl = modal.querySelector('#reminderTimeSection');
       const chips = modal.querySelectorAll('#reminderTimePresets .time-chip');
+      const permBtn = modal.querySelector('#requestPermissionBtn');
+      const icsBtn = modal.querySelector('#downloadIcsReminderBtn');
+      const testBtn = modal.querySelector('#testNotificationBtn');
+      const saveBtn = modal.querySelector('#saveReminderBtn');
 
-      toggleEl.onchange = () => {
-        timeSecEl.style.opacity = toggleEl.checked ? '1' : '0.5';
-        timeSecEl.style.pointerEvents = toggleEl.checked ? 'auto' : 'none';
-      };
+      if (toggleEl) {
+        toggleEl.onchange = () => {
+          if (timeSecEl) {
+            timeSecEl.style.opacity = toggleEl.checked ? '1' : '0.5';
+            timeSecEl.style.pointerEvents = toggleEl.checked ? 'auto' : 'none';
+          }
+          const cap = detectNotificationCapability();
+          if (toggleEl.checked && cap.canRequestPermission) {
+            requestUnifiedNotificationPermission();
+          }
+        };
+      }
+
       chips.forEach((chip) => {
         chip.onclick = () => {
           chips.forEach((c) => c.classList.remove('active'));
           chip.classList.add('active');
-          customEl.value = chip.dataset.time;
+          if (customEl) customEl.value = chip.dataset.time;
+          syncCalendarFallbackUI(modal, chip.dataset.time);
         };
       });
-      customEl.oninput = () => {
-        chips.forEach((c) => c.classList.toggle('active', c.dataset.time === customEl.value));
-      };
-      modal.querySelector('#saveReminderBtn').onclick = async () => {
-        const enabled = toggleEl.checked;
-        const time = customEl.value || '18:00';
-        await api.saveReminderPreferences({ enabled, time });
-        syncMemberMenuTools();
-        closeModalFn();
-        showToast(enabled ? `Daily reminder saved for ${formatTime12h(time)}.` : 'Daily reminder paused.');
-      };
+
+      if (customEl) {
+        customEl.oninput = () => {
+          chips.forEach((c) => c.classList.toggle('active', c.dataset.time === customEl.value));
+          syncCalendarFallbackUI(modal, customEl.value);
+        };
+      }
+
+      if (permBtn) {
+        permBtn.onclick = () => {
+          requestUnifiedNotificationPermission();
+        };
+      }
+
+      if (icsBtn) {
+        icsBtn.onclick = () => {
+          const timeVal = (customEl && customEl.value) || icsBtn.dataset.reminderTime || '18:00';
+          const ok = downloadDailyReminderIcs(timeVal);
+          if (ok) {
+            showInAppReminderToast(
+              'Calendar Reminder Downloaded',
+              `Open jiedeedu-daily-reminder.ics to add your repeating ${formatTime12h(timeVal)} daily study alarm.`
+            );
+          } else {
+            showToast('Could not generate the calendar file on this device.', 'error');
+          }
+        };
+      }
+
+      if (testBtn) {
+        testBtn.onclick = async () => {
+          const cap = detectNotificationCapability();
+          if (cap.canRequestPermission) {
+            await requestUnifiedNotificationPermission();
+          }
+          const timeVal = (customEl && customEl.value) || '18:00';
+          sendReminderNotification('JiedeEdu Daily Reminder 🔔', {
+            isTest: true,
+            formattedTime: formatTime12h(timeVal),
+            url: 'lessons.html'
+          });
+        };
+      }
+
+      if (saveBtn) {
+        saveBtn.onclick = async () => {
+          const api = getAuthApi();
+          const enabled = toggleEl ? toggleEl.checked : true;
+          const time = (customEl && customEl.value) || '18:00';
+          if (api && typeof api.saveReminderPreferences === 'function') {
+            await api.saveReminderPreferences({ enabled, time }).catch(() => {});
+          }
+          syncMemberMenuTools();
+          closeUnifiedReminderModal();
+          showInAppReminderToast(
+            'Reminder Saved',
+            enabled
+              ? `Open-tab reminder set for ${formatTime12h(time)}. For alerts when closed, add it to your Calendar.`
+              : 'Daily open-tab reminder is paused.'
+          );
+        };
+      }
     }
 
-    const prog = api.getUserProgress();
-    const enabled = prog ? prog.reminderEnabled !== false : true;
-    const time = prog ? prog.reminderTime || '18:00' : '18:00';
-    const doneToday = prog && prog.lastCompletedDate === localDateStr();
+    return modal;
+  }
+
+  function openUniversalReminderModal() {
+    const api = getAuthApi();
+    const state = api ? api.getState() : null;
+    if (!state || !state.user) {
+      openAuthModal('signin');
+      return;
+    }
+
+    const modal = ensureUnifiedReminderModal();
+    const summary = getUnifiedProgressSummary(api);
+    const enabled = summary.reminderEnabled;
+    const time = summary.reminderTime || '18:00';
+    const doneToday = summary.completedToday;
 
     const toggleEl = modal.querySelector('#reminderToggle');
     const customEl = modal.querySelector('#reminderCustomTime');
@@ -3046,19 +4033,67 @@
       timeSecEl.style.opacity = enabled ? '1' : '0.5';
       timeSecEl.style.pointerEvents = enabled ? 'auto' : 'none';
     }
+
+    updateUnifiedPermissionCardUI(modal);
+    syncCalendarFallbackUI(modal, time);
+
     if (iconEl) iconEl.textContent = doneToday ? '🎉' : '⏳';
     if (titleEl) titleEl.textContent = doneToday ? 'Daily Goal Completed!' : 'Daily Goal Pending';
     if (descEl) {
       descEl.textContent = doneToday
         ? "Great job! You've already completed a lesson today. Your daily streak is safe!"
         : enabled
-        ? `You'll be reminded at ${formatTime12h(time)} if you haven't finished a lesson today.`
-        : 'Enable the reminder above to receive your daily practice alert.';
+          ? `While JiedeEdu is open, you'll be prompted at ${formatTime12h(time)} if you haven't finished a lesson today.`
+          : 'Enable the reminder above or add a Calendar alarm to get your daily study prompt.';
     }
 
     modal.classList.add('active');
     modal.setAttribute('aria-hidden', 'false');
     document.body.style.overflow = 'hidden';
+  }
+
+  function checkAndTriggerUnifiedDailyReminder() {
+    const api = getAuthApi();
+    if (!api || typeof api.getState !== 'function') return false;
+    const st = api.getState();
+    if (!st || !st.user) return false;
+
+    const summary = getUnifiedProgressSummary(api);
+    if (!summary.reminderEnabled || summary.completedToday) return false;
+
+    const today = localDateStr();
+    const prog = typeof api.getUserProgress === 'function' ? api.getUserProgress() : null;
+    if (prog && prog.lastNotifiedDate === today) return false;
+
+    const now = new Date();
+    const currentMinutes = now.getHours() * 60 + now.getMinutes();
+    const { hours, minutes } = parseReminderTimeParts(summary.reminderTime);
+    const targetMinutes = hours * 60 + minutes;
+
+    if (currentMinutes >= targetMinutes) {
+      sendReminderNotification('JiedeEdu Daily Lesson Reminder 🎯', {
+        body: "You haven't completed a lesson yet today! Practice now to keep your streak burning 🔥",
+        tag: `daily-study-reminder-${today}`,
+        url: 'lessons.html'
+      });
+      if (typeof api.saveReminderPreferences === 'function') {
+        api.saveReminderPreferences({
+          enabled: summary.reminderEnabled,
+          time: summary.reminderTime,
+          lastNotifiedDate: today
+        }).catch(() => {});
+      }
+      syncMemberMenuTools();
+      return true;
+    }
+    return false;
+  }
+
+  function startUnifiedDailyReminderScheduler() {
+    if (reminderSchedulerStarted) return;
+    reminderSchedulerStarted = true;
+    checkAndTriggerUnifiedDailyReminder();
+    setInterval(checkAndTriggerUnifiedDailyReminder, 60000);
   }
 
   // --- Post-Lesson Review Popup Modal (Open to all visitors who finish a lesson) ---
@@ -3338,21 +4373,24 @@
     }
 
     const remTrigger = e.target.closest('#reminderBellBtn');
-    if (remTrigger && !document.getElementById('mainNav')?.dataset?.boundReminderByPage) {
-      // Only intercept if page script doesn't have its own statically wired modal opener, or ensure fallback modal works
-      if (typeof window.openReminderModal !== 'function' || !document.getElementById('reminderModal')) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (typeof window.closeLinguaMenu === 'function') {
-          window.closeLinguaMenu();
-        }
-        openUniversalReminderModal();
+    if (remTrigger) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof window.closeLinguaMenu === 'function') {
+        window.closeLinguaMenu();
       }
+      openUniversalReminderModal();
+      return;
     }
   });
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      const remModal = document.getElementById('reminderModal');
+      if (remModal && remModal.classList.contains('active')) {
+        closeUnifiedReminderModal();
+        return;
+      }
       if (reviewState.open) {
         closeLessonReviewModal();
         return;
@@ -3693,6 +4731,63 @@
     }
   });
 
+  async function syncPendingUnlockStatus(opts = {}) {
+    const api = getAuthApi();
+    if (!api || typeof api.refreshStudentAccessAndRequests !== 'function') {
+      return { synced: false, unlockedChanged: false };
+    }
+    const state = api.getState ? api.getState() : null;
+    if (!state || !state.user || state.isAdmin) {
+      return { synced: false, unlockedChanged: false };
+    }
+    const pendingList = Array.isArray(state.myRequests)
+      ? state.myRequests.filter((r) => String(r?.status || '').toLowerCase() === 'pending')
+      : [];
+    const hasDraft = Boolean(getKyatUnlockDraft());
+    if (!opts.force && pendingList.length === 0 && !hasDraft) {
+      return { synced: false, unlockedChanged: false };
+    }
+
+    const now = Date.now();
+    const minIntervalMs = Number(opts.minIntervalMs || 12000);
+    if (!opts.force && now - lastAutoUnlockSyncMs < minIntervalMs) {
+      return { synced: false, unlockedChanged: false };
+    }
+    lastAutoUnlockSyncMs = now;
+
+    const beforeSig = computeUnlockSignature(state);
+    try {
+      const res = await api.refreshStudentAccessAndRequests({ force: true });
+      const nextState = api.getState ? api.getState() : state;
+      const afterSig = computeUnlockSignature(nextState);
+      const unlockedChanged = Boolean(beforeSig && afterSig && afterSig !== beforeSig);
+      lastKnownUnlockSig = afterSig || lastKnownUnlockSig;
+
+      const draft = getKyatUnlockDraft();
+      if (draft && isTargetAlreadyUnlocked(nextState, draft)) {
+        clearKyatUnlockDraft({ silent: true });
+      }
+      if (unlockedChanged) {
+        showToast('Payment verified! Your new lesson or course access is now unlocked.');
+        if (modalMode === 'subscribe') {
+          feedbackBanner = {
+            type: 'success',
+            text: 'Payment verified! Your access is now unlocked on your account.'
+          };
+          renderModal();
+        }
+      }
+      dispatchKyatStateChanged({
+        reason: unlockedChanged ? 'unlock_approved' : 'auto_synced',
+        unlockedChanged,
+        profileUpdated: Boolean(res?.profileUpdated)
+      });
+      return { synced: true, unlockedChanged, profileUpdated: Boolean(res?.profileUpdated) };
+    } catch (_) {
+      return { synced: false, unlockedChanged: false };
+    }
+  }
+
   // React to auth/catalog changes
   function onAuthChange(state) {
     updateHeaderAccountUI(state);
@@ -3703,6 +4798,23 @@
     lastAuthUserUid = newUid;
 
     syncInactivityMonitorWithAuth(state, authUserChanged);
+
+    const nextSig = computeUnlockSignature(state);
+    if (lastKnownUnlockSig && nextSig && nextSig !== lastKnownUnlockSig && !authUserChanged) {
+      const draft = getKyatUnlockDraft();
+      if (draft && isTargetAlreadyUnlocked(state, draft)) {
+        clearKyatUnlockDraft({ silent: true });
+      }
+      dispatchKyatStateChanged({ reason: 'unlock_changed' });
+    }
+    lastKnownUnlockSig = nextSig;
+
+    if (state.ready && state.user && !state.isAdmin) {
+      const hasPending = Array.isArray(state.myRequests) && state.myRequests.some((r) => r.status === 'pending');
+      if (hasPending) {
+        syncPendingUnlockStatus({ minIntervalMs: 15000 }).catch(() => {});
+      }
+    }
 
     if (modalMode === 'registering') {
       return;
@@ -3720,6 +4832,12 @@
       }
     }
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      syncPendingUnlockStatus({ minIntervalMs: 12000 }).catch(() => {});
+    }
+  });
 
   window.addEventListener('lingua-auth-change', (e) => {
     onAuthChange(e.detail);
@@ -3739,7 +4857,7 @@
   function refreshSubscribeModalPreservingInputs() {
     if (modalMode !== 'subscribe') return;
     const handleInput = document.getElementById('lpSubHandle');
-    const noteInput = document.getElementById('lpSubNotes');
+    const noteInput = document.getElementById('lpSubNote');
     const savedHandle = handleInput ? handleInput.value : null;
     const savedNote = noteInput ? noteInput.value : null;
     const activeEl = document.activeElement;
@@ -3747,11 +4865,14 @@
     const selStart = activeEl && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
     const selEnd = activeEl && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
 
+    if (savedHandle !== null) subscribeContext.contactHandle = savedHandle;
+    if (savedNote !== null) subscribeContext.note = savedNote;
+
     renderModal();
 
     const nextHandle = document.getElementById('lpSubHandle');
     if (nextHandle && savedHandle !== null) nextHandle.value = savedHandle;
-    const nextNote = document.getElementById('lpSubNotes');
+    const nextNote = document.getElementById('lpSubNote');
     if (nextNote && savedNote !== null) nextNote.value = savedNote;
     if (activeId) {
       const focusTarget = document.getElementById(activeId);
@@ -3779,11 +4900,33 @@
   document.addEventListener('DOMContentLoaded', () => {
     updateHeaderAccountUI();
     syncMemberMenuTools();
+    startUnifiedDailyReminderScheduler();
     const api = getAuthApi();
     if (api && typeof api.getState === 'function') {
-      syncInactivityMonitorWithAuth(api.getState(), false);
+      const initialState = api.getState();
+      syncInactivityMonitorWithAuth(initialState, false);
+      lastKnownUnlockSig = computeUnlockSignature(initialState);
+      if (initialState?.ready && initialState?.user && !initialState.isAdmin) {
+        syncPendingUnlockStatus({ minIntervalMs: 12000 }).catch(() => {});
+      }
     }
   });
+
+  window.LinguaReminder = {
+    detectNotificationCapability,
+    buildDailyReminderIcs,
+    buildGoogleCalendarUrl,
+    downloadDailyReminderIcs,
+    updatePermissionCardUI: updateUnifiedPermissionCardUI,
+    syncCalendarFallbackUI,
+    requestPermission: requestUnifiedNotificationPermission,
+    sendNotification: sendReminderNotification,
+    showInAppReminderToast,
+    openModal: openUniversalReminderModal,
+    closeModal: closeUnifiedReminderModal,
+    checkAndTrigger: checkAndTriggerUnifiedDailyReminder,
+    startScheduler: startUnifiedDailyReminderScheduler
+  };
 
   window.LinguaReview = {
     openLessonReviewModal,
@@ -3798,9 +4941,17 @@
     closeModal,
     updateHeaderAccountUI,
     syncMemberMenuTools,
+    openReminderModal: openUniversalReminderModal,
     openLessonReviewModal,
     showToast,
-    clearAllToasts
+    clearAllToasts,
+    getKyatUnlockDraft,
+    saveKyatUnlockDraft,
+    clearKyatUnlockDraft,
+    resumeKyatUnlockDraft,
+    getPendingRequestForTarget,
+    isTargetAlreadyUnlocked,
+    syncPendingUnlockStatus
   };
 })();
 

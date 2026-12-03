@@ -26,7 +26,7 @@
   <link rel="preload" href="data/lessons.json" as="fetch" crossorigin>
   <link rel="preload" href="data/stories.json" as="fetch" crossorigin>
   <link rel="preload" href="data/reels_stories.json" as="fetch" crossorigin>
-  <link rel="stylesheet" href="style.css?v=excel65">
+  <link rel="stylesheet" href="style.css?v=excel71">
   <!-- Early theme application to avoid flash of incorrect theme on reload -->
   <script>
     (function () {
@@ -1814,7 +1814,7 @@
       <h2 id="completionModalTitle">恭喜！Congratulations!</h2>
       <p id="completionLessonTitle" class="completion-lesson-name">You have completed the lesson.</p>
 
-      <div class="completion-stats-box">
+      <div class="completion-stats-box" style="display: none;">
         <div class="completion-stats-grid">
           <div class="completion-stat-item">
             <span class="stat-icon" aria-hidden="true">🏆</span>
@@ -1826,7 +1826,7 @@
           <div class="completion-stat-item">
             <span class="stat-icon" aria-hidden="true">🔥</span>
             <div class="stat-info">
-              <span class="stat-value" id="completionStreakCount">1</span>
+              <span class="stat-value" id="completionStreakCount">0 Days</span>
               <span class="stat-label">Daily Streak</span>
             </div>
           </div>
@@ -1861,14 +1861,14 @@
       <div class="reminder-modal-header">
         <div class="reminder-bell-avatar" aria-hidden="true">🔔</div>
         <h2 id="reminderModalTitle">Daily Lesson Reminder</h2>
-        <p class="reminder-modal-subtitle">Stay consistent on your Chinese learning journey with a daily notification.</p>
+        <p class="reminder-modal-subtitle">Stay consistent with open-tab alerts and a daily Calendar reminder that fires even when your browser is closed.</p>
       </div>
 
       <div class="reminder-section">
         <div class="reminder-toggle-row">
           <div class="reminder-toggle-text">
             <strong>Daily Goal Reminder</strong>
-            <span>Prompt me to complete a lesson if I haven't reached my daily goal</span>
+            <span>Prompt me while JiedeEdu is open if I haven't finished a lesson today</span>
           </div>
           <label class="switch-toggle" for="reminderToggle">
             <input type="checkbox" id="reminderToggle" checked>
@@ -1879,7 +1879,7 @@
 
       <div class="reminder-section" id="reminderTimeSection">
         <label class="reminder-section-label" for="reminderCustomTime">Reminder Time</label>
-        <p class="reminder-section-desc">If today's lesson isn't completed by this time, a reminder notification will pop up.</p>
+        <p class="reminder-section-desc">While this tab is open, you'll receive an alert at this time if today's lesson isn't completed.</p>
         
         <div class="reminder-preset-chips" id="reminderTimePresets">
           <button type="button" class="time-chip" data-time="09:00">09:00 AM 🌅</button>
@@ -1896,12 +1896,27 @@
 
       <!-- Permission status box -->
       <div class="reminder-permission-card" id="reminderPermissionCard">
-        <div class="permission-icon" id="permissionIcon">ℹ️</div>
+        <div class="permission-icon" id="permissionIcon">🔔</div>
         <div class="permission-content">
-          <strong id="permissionTitle">Browser Notifications</strong>
-          <span id="permissionStatusText">Allow notifications so JiedeEdu can remind you even when this tab is closed.</span>
+          <strong id="permissionTitle">Open-Tab Browser Alerts</strong>
+          <span id="permissionStatusText">Allow browser alerts while JiedeEdu is open. Use the daily Calendar option below to get reminded even when this tab is closed.</span>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" id="requestPermissionBtn">Enable</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="requestPermissionBtn">Allow Alerts</button>
+      </div>
+
+      <!-- Closed-tab & Mobile Calendar fallback -->
+      <div class="reminder-calendar-card" id="reminderCalendarCard">
+        <div class="reminder-calendar-head">
+          <span class="calendar-fallback-icon" aria-hidden="true">📅</span>
+          <div class="calendar-fallback-text">
+            <strong>Works Even When Closed (Phone &amp; Desktop)</strong>
+            <span>Add a repeating daily <strong id="calendarFallbackTimeLabel">06:00 PM</strong> calendar alarm for iOS, Android, macOS, or Windows.</span>
+          </div>
+        </div>
+        <div class="reminder-calendar-actions">
+          <button type="button" class="btn btn-secondary btn-sm reminder-cal-btn" id="downloadIcsReminderBtn">📥 Download .ics Alarm</button>
+          <a href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm reminder-cal-btn" id="reminderGoogleCalLink">📆 Add to Google Calendar</a>
+        </div>
       </div>
 
       <!-- Today's goal status preview -->
@@ -1914,7 +1929,7 @@
       </div>
 
       <div class="reminder-modal-actions">
-        <button type="button" class="btn btn-secondary" id="testNotificationBtn">🔔 Test Notification</button>
+        <button type="button" class="btn btn-secondary" id="testNotificationBtn">🔔 Test Reminder</button>
         <button type="button" class="btn btn-primary" id="saveReminderBtn">Save & Close</button>
       </div>
     </div>
@@ -1993,7 +2008,9 @@
 
       <!-- Flashcard Interactive Area -->
       <div class="review-card-area" id="reviewCardArea">
-        <div class="flashcard-container" id="flashcardContainer" tabindex="0" role="button" aria-label="Flashcard. Press Space to flip.">
+        <div class="flashcard-container" id="flashcardContainer" tabindex="0" role="button" aria-label="Flashcard. Tap or press Space to flip. Swipe left for Need Practice or right for Got It.">
+          <span class="flashcard-swipe-badge swipe-left" aria-hidden="true">↺ Need Practice</span>
+          <span class="flashcard-swipe-badge swipe-right" aria-hidden="true">✓ Got It!</span>
           <div class="flashcard-inner" id="flashcardInner">
             
             <!-- Front of Card -->
@@ -2048,18 +2065,18 @@
           </div>
         </div>
 
-        <!-- Flashcard Control Controls -->
-        <div class="review-controls">
+        <!-- Flashcard Touch & Keyboard Controls -->
+        <div class="review-controls review-controls-4col">
           <button
             type="button"
             class="review-action-btn btn-need-practice"
             id="reviewNeedPracticeBtn"
-            title="Press Left Arrow or click if you need more practice with this card"
+            title="Press Left Arrow, swipe left, or tap if you need more practice"
           >
             <span class="btn-action-icon">↺</span>
             <div class="btn-action-label">
               <strong>Need Practice</strong>
-              <small>← Key [1]</small>
+              <small class="review-key-caption">← Key [1]</small>
             </div>
           </button>
 
@@ -2067,12 +2084,25 @@
             type="button"
             class="review-action-btn btn-flip-card"
             id="reviewFlipCardBtn"
-            title="Press Space or click to flip card"
+            title="Press Space or tap to flip card"
           >
             <span class="btn-action-icon">🔄</span>
             <div class="btn-action-label">
               <strong>Flip Card</strong>
-              <small>Spacebar</small>
+              <small class="review-key-caption">Space</small>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            class="review-action-btn btn-pronounce-card"
+            id="reviewPronounceBtn"
+            title="Press A or tap to hear Mandarin pronunciation"
+          >
+            <span class="btn-action-icon">🔊</span>
+            <div class="btn-action-label">
+              <strong>Pronounce</strong>
+              <small class="review-key-caption">Key [A]</small>
             </div>
           </button>
 
@@ -2080,19 +2110,20 @@
             type="button"
             class="review-action-btn btn-got-it"
             id="reviewGotItBtn"
-            title="Press Right Arrow or click if you mastered this card"
+            title="Press Right Arrow, swipe right, or tap if you mastered this card"
           >
             <span class="btn-action-icon">✓</span>
             <div class="btn-action-label">
               <strong>Got It!</strong>
-              <small>→ Key [2]</small>
+              <small class="review-key-caption">→ Key [2]</small>
             </div>
           </button>
         </div>
 
-        <!-- Keyboard hints bar -->
+        <!-- Adaptive Keyboard / Touch hints bar -->
         <div class="review-keyboard-hints">
-          <span>⌨️ Shortcuts: <strong>Space</strong> to flip • <strong>←</strong> Need Practice • <strong>→</strong> Got It • <strong>A</strong> Pronounce • <strong>Esc</strong> Exit</span>
+          <span class="review-hints-desktop">⌨️ Shortcuts: <strong>Space</strong> Flip • <strong>←</strong> Need Practice • <strong>→</strong> Got It • <strong>A</strong> Pronounce • <strong>Esc</strong> Exit</span>
+          <span class="review-hints-touch">👆 Tap card to flip • Swipe <strong>←</strong> Need Practice / <strong>→</strong> Got It • Or tap buttons above</span>
         </div>
       </div>
 
@@ -2140,24 +2171,24 @@
   <script src="data/hanzi-data.js" defer></script>
 
   <!-- Audio Engine & iOS Safari Unlocker -->
-  <script src="audio-engine.js"></script>
+  <script src="audio-engine.js?v=excel71"></script>
 
   <!-- Runtime Backend URL & Media Asset Resolver -->
   <script src="backend-config.js?v=excel62"></script>
 
   <!-- Firebase Cloud Primary & Auth Client (loaded before page controllers) -->
-  <script src="vendor/firebase-app.js?v=excel66"></script>
+  <script src="vendor/firebase-app.js?v=excel69"></script>
   <script src="fast-auth.js?v=excel65"></script>
-  <script src="auth-ui.js?v=excel65"></script>
+  <script src="auth-ui.js?v=excel71"></script>
 
   <!-- Application JavaScript -->
-  <script src="main.js?v=excel66"></script>
+  <script src="main.js?v=excel71"></script>
 
   <!-- Shared Header Script -->
   <script src="header.js?v=excel62" defer></script>
 
   <!-- Shared Footer Script -->
-  <script src="footer.js?v=excel62" defer></script>
+  <script src="footer.js?v=excel68" defer></script>
 
 </body>
 </html>

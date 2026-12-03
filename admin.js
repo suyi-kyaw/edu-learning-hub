@@ -4850,6 +4850,48 @@
         <div class="admin-panel-card">
           <div class="admin-panel-head">
             <div>
+              <h2>Footer Brand Text &amp; Copyright</h2>
+              <p>Edit the text shown directly below the logo in the footer and the bottom copyright line across all pages.</p>
+            </div>
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSaveFooterTextOnly">Save Footer Text</button>
+          </div>
+
+          <div class="admin-field">
+            <label for="cfgFooterDescription">Text Below Footer Logo (one line per paragraph)</label>
+            <textarea
+              class="admin-textarea"
+              id="cfgFooterDescription"
+              rows="4"
+              maxlength="1000"
+              placeholder="Enter one paragraph per line (e.g. Chinese, English, Myanmar descriptions)…"
+            >${escapeHTML(
+              typeof cfg.footerDescription === 'string'
+                ? cfg.footerDescription
+                : '杰德浯玉 — 用短片、故事、词汇和互动游戏，轻松快乐学中文。\nJiede Education — Learn Chinese step by step through short reels, stories, vocabulary, and interactive games.\nJiede Education — တိုတောင်းသော ဗီဒီယိုများ၊ ပုံပြင်များ၊ ဝေါဟာရများနှင့် ဂိမ်းများဖြင့် တရုတ်စာကို လွယ်ကူပျော်ရွှင်စွာ လေ့လာပါ။'
+            )}</textarea>
+            <div style="font-size:0.78rem; color:#64748b; margin-top:4px;">Each line becomes a separate paragraph directly beneath the logo in the sitewide footer.</div>
+          </div>
+
+          <div class="admin-field" style="margin-top:12px;">
+            <label for="cfgFooterCopyright">Footer Copyright Line</label>
+            <input
+              type="text"
+              class="admin-input"
+              id="cfgFooterCopyright"
+              maxlength="200"
+              value="${escapeHTML(
+                typeof cfg.footerCopyright === 'string'
+                  ? cfg.footerCopyright
+                  : '© 2026 JiedeEdu. All rights reserved. Practical Chinese Learning.'
+              )}"
+              placeholder="© 2026 JiedeEdu. All rights reserved. Practical Chinese Learning."
+            />
+          </div>
+        </div>
+
+        <div class="admin-panel-card">
+          <div class="admin-panel-head">
+            <div>
               <h2>Contact Us Details</h2>
               <p>Updates the footer across all pages, Telegram &amp; Email QR payment instructions, and lesson review email destination.</p>
             </div>
@@ -5062,6 +5104,39 @@
         } finally {
           saveLogoOnlyBtn.disabled = false;
           saveLogoOnlyBtn.textContent = 'Save Logo';
+        }
+      };
+    }
+
+    const saveFooterTextBtn = document.getElementById('btnSaveFooterTextOnly');
+    if (saveFooterTextBtn) {
+      saveFooterTextBtn.onclick = async () => {
+        saveFooterTextBtn.disabled = true;
+        saveFooterTextBtn.textContent = 'Saving…';
+        try {
+          setSyncStatus('Saving footer text…');
+          const descEl = document.getElementById('cfgFooterDescription');
+          const copyEl = document.getElementById('cfgFooterCopyright');
+          const footerDescription = String(descEl ? descEl.value : '').replace(/\r\n?/g, '\n').trim().slice(0, 1000);
+          const footerCopyright = String(copyEl ? copyEl.value : '').trim().slice(0, 200);
+          const saved = await window.LinguaAuth.saveSiteConfig({
+            footerDescription,
+            footerCopyright
+          });
+          state.siteConfig = saved;
+          if (saved && saved._savedLocallyOnly) {
+            setSyncStatus('Saved locally (Offline)');
+            toast('Footer text saved in this browser only — sign in as verified admin or connect Worker to publish across devices.', 'info');
+          } else {
+            setSyncStatus('Footer text saved');
+            toast('Footer text & copyright saved across all pages.');
+          }
+        } catch (err) {
+          setSyncStatus('Save failed');
+          toast(err instanceof Error ? err.message : 'Failed to save footer text.', 'error');
+        } finally {
+          saveFooterTextBtn.disabled = false;
+          saveFooterTextBtn.textContent = 'Save Footer Text';
         }
       };
     }
@@ -5508,6 +5583,11 @@
         contactPhone: val('cfgContactPhone'),
         contactTelegram: val('cfgContactTelegram') || val('cfgContactPhone'),
         contactViber: val('cfgContactTelegram') || val('cfgContactPhone'),
+        footerDescription: String(document.getElementById('cfgFooterDescription')?.value ?? '')
+          .replace(/\r\n?/g, '\n')
+          .trim()
+          .slice(0, 1000),
+        footerCopyright: val('cfgFooterCopyright').slice(0, 200),
         featuredStoryIds,
         featuredReelIds,
         featuredGameIds

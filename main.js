@@ -434,6 +434,50 @@ function playExcelAudio(
     return;
   }
 
+  if (window.LinguaAudio && typeof window.LinguaAudio.playFile === "function") {
+    const resolvedUrl = backendAssetUrl(audioPath);
+    if (button) {
+      button.textContent = "⏳ Loading…";
+      button.classList.add("playing", "is-loading");
+      button.setAttribute("aria-busy", "true");
+    }
+    window.LinguaAudio.playFile(
+      resolvedUrl,
+      fallbackText,
+      (mode) => {
+        if (button) {
+          button.classList.remove("is-loading");
+          button.textContent = mode === "tts" ? "🔊 Voice…" : playingText;
+        }
+      },
+      () => {
+        if (button) {
+          button.textContent = defaultText;
+          button.classList.remove("playing", "is-loading");
+          button.removeAttribute("aria-busy");
+          button.disabled = false;
+        }
+      },
+      {
+        slowTimeoutMs: 4500,
+        onLoading: () => {
+          if (button) {
+            button.textContent = "⏳ Loading…";
+            button.classList.add("is-loading");
+          }
+        },
+        onFallback: (reason) => {
+          if (reason === "slow") {
+            showToneAudioFallbackNotice("Slow network — switched to Mandarin voice fallback.");
+          } else if (reason === "error") {
+            showToneAudioFallbackNotice("Audio clip unavailable — using Mandarin voice fallback.");
+          }
+        }
+      }
+    );
+    return;
+  }
+
   const audio =
     window.LinguaBackend && typeof window.LinguaBackend.createAudioWithFallback === "function"
       ? window.LinguaBackend.createAudioWithFallback(audioPath)
@@ -459,7 +503,8 @@ function playExcelAudio(
         defaultText;
 
       button.classList.remove(
-        "playing"
+        "playing",
+        "is-loading"
       );
 
       button.removeAttribute(
@@ -532,6 +577,12 @@ function playExcelAudio(
 
 function stopAllAudio() {
 
+  if (window.LinguaAudio && typeof window.LinguaAudio.stop === "function") {
+    try {
+      window.LinguaAudio.stop();
+    } catch (_) {}
+  }
+
   if ("speechSynthesis" in window) {
     try {
       window.speechSynthesis.cancel();
@@ -570,15 +621,22 @@ function stopAllAudio() {
   document
     .querySelectorAll(
       ".audio-button.playing, " +
-      ".conversation-audio-button.playing"
+      ".conversation-audio-button.playing, " +
+      ".card-audio-btn.playing, " +
+      "#reviewPronounceBtn.playing"
     )
     .forEach(button => {
 
       button.textContent =
-        "▶ Play";
+        button.classList.contains("card-audio-btn")
+          ? "🔊 Pronounce"
+          : button.id === "reviewPronounceBtn"
+          ? "Pronounce"
+          : "▶ Play";
 
       button.classList.remove(
-        "playing"
+        "playing",
+        "is-loading"
       );
 
       button.removeAttribute(
@@ -677,10 +735,29 @@ function getAllLessonProgress() {
   }
 }
 
+function getUnifiedProgressSummarySafe() {
+  if (isAuthenticatedMember() && window.LinguaAuth && typeof window.LinguaAuth.getProgressSummary === "function") {
+    return window.LinguaAuth.getProgressSummary();
+  }
+  return null;
+}
+
 function getLessonProgress(lessonId) {
   const all = getAllLessonProgress();
   const cleanId = String(lessonId || "").trim();
-  return all[cleanId] || { completed: false, percent: 0 };
+  const localItem = all[cleanId] || { completed: false, percent: 0 };
+  if (isAuthenticatedMember() && window.LinguaAuth && typeof window.LinguaAuth.isLessonCompleted === "function") {
+    const cloudCompleted = window.LinguaAuth.isLessonCompleted(cleanId);
+    if (cloudCompleted) {
+      return { ...localItem, completed: true, percent: 100 };
+    }
+    return {
+      ...localItem,
+      completed: false,
+      percent: localItem.percent >= 100 ? 0 : (localItem.percent || 0)
+    };
+  }
+  return localItem;
 }
 
 function saveLessonProgress(lessonId, percent, completed) {
@@ -701,7 +778,14 @@ function saveLessonProgress(lessonId, percent, completed) {
         window.LinguaAuth.recordLessonCompletedProgress(cleanId, false).catch(() => {});
       }
     }
+    updateHeaderStreakUI();
     updateUserLevelUI();
+    if (typeof updateReminderGoalStatusUI === "function") {
+      updateReminderGoalStatusUI();
+    }
+    if (window.LinguaAuthUI && typeof window.LinguaAuthUI.syncMemberMenuTools === "function") {
+      window.LinguaAuthUI.syncMemberMenuTools();
+    }
   } catch (e) {
     console.warn("Could not save progress:", e);
   }
@@ -729,31 +813,27 @@ function toggleLessonCompletion(lessonId) {
 }
 
 function getTotalCompletedLessonsCount() {
-  if (isAuthenticatedMember() && window.LinguaAuth && typeof window.LinguaAuth.getUserProgress === "function") {
+  if (!isAuthenticatedMember()) return 0;
+  const summary = getUnifiedProgressSummarySafe();
+  if (summary) return summary.totalCompleted;
+  if (window.LinguaAuth && typeof window.LinguaAuth.getUserProgress === "function") {
     const cloud = window.LinguaAuth.getUserProgress();
     if (cloud && Array.isArray(cloud.completedLessonIds)) {
       return cloud.completedLessonIds.length;
     }
   }
-  const all = getAllLessonProgress();
-  let count = 0;
-  for (const k of Object.keys(all)) {
-    if (all[k] && (all[k].completed || all[k].percent >= 100)) {
-      count++;
-    }
-  }
-  return count;
+  return 0;
 }
 
 function showCompletionModal(lessonTitle, lessonId) {
   const modal = document.getElementById("completionModal");
   if (!modal) return;
 
-  const isMember = isAuthenticatedMember();
-  const count = isMember ? getTotalCompletedLessonsCount() : 0;
-  const streakData = getDailyStreakData();
-  const totalAvailable = (lessonData && lessonData.length) ? lessonData.length : 2;
-  const levelInfo = getUserLevelInfo(count);
+  const summary = getUnifiedProgressSummarySafe();
+  const isMember = Boolean(summary && summary.isSignedIn);
+  const count = isMember ? summary.totalCompleted : 0;
+  const streakCount = isMember ? summary.currentStreak : 0;
+  const levelInfo = isMember && summary.rank ? summary.rank : getUserLevelInfo(count);
 
   const statsBox = modal.querySelector(".completion-stats-box");
   if (statsBox) {
@@ -772,8 +852,7 @@ function showCompletionModal(lessonTitle, lessonId) {
 
   const streakEl = document.getElementById("completionStreakCount");
   if (streakEl) {
-    const s = streakData.currentStreak;
-    streakEl.textContent = `${s} ${s === 1 ? "Day" : "Days"}`;
+    streakEl.textContent = `${streakCount} ${streakCount === 1 ? "Day" : "Days"}`;
   }
 
   const rankIconEl = document.getElementById("completionRankIcon");
@@ -788,10 +867,14 @@ function showCompletionModal(lessonTitle, lessonId) {
 
   const statusEl = document.getElementById("completionStatusMessage");
   if (statusEl) {
-    if (count >= totalAvailable && totalAvailable > 0) {
-      statusEl.textContent = `🌟 Amazing achievement! You reached ${levelInfo.rank} rank and completed all ${totalAvailable} lessons! Keep up your streak!`;
+    if (!isMember) {
+      statusEl.textContent = "Sign in to track your Daily Streak, Total Completed lessons, and Learning Rank!";
+    } else if (levelInfo.nextRequired === null) {
+      statusEl.textContent = `🌟 Amazing achievement! You've completed ${count} ${count === 1 ? "lesson" : "lessons"} and reached ${levelInfo.rank} (${levelInfo.chineseRank}) rank! Keep up your streak!`;
     } else {
-      statusEl.textContent = `You've completed ${count} of ${totalAvailable} lessons. Current rank: ${levelInfo.rank} (${levelInfo.chineseRank})!`;
+      const needed = Math.max(1, levelInfo.nextRequired - count);
+      const nextLabel = levelInfo.nextRankLabel || String(levelInfo.nextRankName || "Next").replace(/^Next:\s*/i, "");
+      statusEl.textContent = `You've completed ${count} ${count === 1 ? "lesson" : "lessons"}. Current rank: ${levelInfo.rank} (${levelInfo.chineseRank}) — complete ${needed} more to reach ${nextLabel}!`;
     }
   }
 
@@ -886,24 +969,16 @@ function getDaysDifference(dateStr1, dateStr2) {
 }
 
 function getDailyStreakData() {
-  if (!isAuthenticatedMember()) {
+  const summary = getUnifiedProgressSummarySafe();
+  if (!summary || !summary.isSignedIn) {
     return { currentStreak: 0, lastCompletedDate: null, streakDates: [], bestStreak: 0 };
   }
-  try {
-    const cloud = window.LinguaAuth.getUserProgress();
-    if (cloud) {
-      return {
-        currentStreak: Number(cloud.currentStreak) || 0,
-        lastCompletedDate: cloud.lastCompletedDate || null,
-        streakDates: Array.isArray(cloud.streakDates) ? cloud.streakDates : [],
-        bestStreak: Number(cloud.bestStreak) || 0
-      };
-    }
-    return { currentStreak: 0, lastCompletedDate: null, streakDates: [], bestStreak: 0 };
-  } catch (e) {
-    console.warn("Could not read streak data:", e);
-    return { currentStreak: 0, lastCompletedDate: null, streakDates: [], bestStreak: 0 };
-  }
+  return {
+    currentStreak: summary.currentStreak,
+    lastCompletedDate: summary.lastCompletedDate || null,
+    streakDates: summary.streakDates || [],
+    bestStreak: summary.bestStreak
+  };
 }
 
 function recordLessonCompletionStreak() {
@@ -911,6 +986,10 @@ function recordLessonCompletionStreak() {
     return { currentStreak: 0, lastCompletedDate: null, bestStreak: 0 };
   }
   updateHeaderStreakUI();
+  updateUserLevelUI();
+  if (window.LinguaAuthUI && typeof window.LinguaAuthUI.syncMemberMenuTools === "function") {
+    window.LinguaAuthUI.syncMemberMenuTools();
+  }
   return getDailyStreakData();
 }
 
@@ -991,6 +1070,9 @@ const USER_LEVEL_DEFINITIONS = [
 
 function getUserLevelInfo(completedCount) {
   const count = typeof completedCount === "number" ? completedCount : getTotalCompletedLessonsCount();
+  if (window.LinguaAuth && typeof window.LinguaAuth.getRankInfo === "function") {
+    return window.LinguaAuth.getRankInfo(count);
+  }
   let current = USER_LEVEL_DEFINITIONS[0];
   for (let i = USER_LEVEL_DEFINITIONS.length - 1; i >= 0; i--) {
     if (count >= USER_LEVEL_DEFINITIONS[i].minCompleted) {
@@ -1124,20 +1206,9 @@ function saveDailyReminderSettings(settings) {
 }
 
 function hasCompletedDailyGoalToday() {
-  const today = getLocalDateString();
-  const streakData = getDailyStreakData();
-  if (streakData && streakData.lastCompletedDate === today) {
-    return true;
-  }
-  const progressAll = getAllLessonProgress();
-  for (const key of Object.keys(progressAll)) {
-    const item = progressAll[key];
-    if (item && item.completed) {
-      if (item.lastUpdated) {
-        const updatedDate = getLocalDateString(new Date(item.lastUpdated));
-        if (updatedDate === today) return true;
-      }
-    }
+  const summary = getUnifiedProgressSummarySafe();
+  if (summary) {
+    return Boolean(summary.completedToday);
   }
   return false;
 }
@@ -1155,55 +1226,34 @@ function formatReminderTimeDisplay(timeStr) {
 }
 
 async function requestBrowserNotificationPermission(onResult) {
-  if (!("Notification" in window)) {
-    if (typeof onResult === "function") onResult("unsupported");
-    return "unsupported";
+  if (window.LinguaReminder && typeof window.LinguaReminder.requestPermission === "function") {
+    const res = await window.LinguaReminder.requestPermission();
+    const status = typeof res === "string" ? res : (res?.permission || res?.mode || "unsupported");
+    if (typeof onResult === "function") onResult(status);
+    return status;
   }
-  try {
-    const permission = await Notification.requestPermission();
-    updatePermissionCardUI();
-    if (typeof onResult === "function") onResult(permission);
-    return permission;
-  } catch (e) {
-    console.warn("Notification.requestPermission failed:", e);
-    if (typeof onResult === "function") onResult("denied");
-    return "denied";
-  }
+  if (typeof onResult === "function") onResult("unsupported");
+  return "unsupported";
 }
 
 function sendBrowserNotification(title, options = {}) {
-  const bodyText = options.body || "Keep your learning streak going! Complete today's Chinese lesson.";
-  const notifOptions = {
-    body: bodyText,
-    icon: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='25' fill='%23ea580c'/><text x='50' y='68' font-size='50' text-anchor='middle' fill='%23ffffff' font-family='sans-serif'>语</text></svg>",
-    badge: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔔</text></svg>",
-    tag: options.tag || "linguapath-reminder",
-    renotify: true
-  };
-
-  let sentNative = false;
-  if ("Notification" in window && Notification.permission === "granted") {
-    try {
-      const notif = new Notification(title, notifOptions);
-      notif.onclick = () => {
-        window.focus();
-        if (options.url) {
-          window.location.href = options.url;
-        }
-        notif.close();
-      };
-      sentNative = true;
-    } catch (e) {
-      console.warn("Native Notification dispatch error (browser iframe policy):", e);
-    }
+  if (window.LinguaReminder && typeof window.LinguaReminder.sendNotification === "function") {
+    const result = window.LinguaReminder.sendNotification(title, options);
+    return !!(result && result.sentNative);
   }
-
-  // Always show in-app toast for visibility and fallback
-  showInAppReminderToast(title, bodyText, options.url || "index.html#lessons");
-  return sentNative;
+  showInAppReminderToast(
+    title,
+    options.body || "Keep your learning streak going! Complete today's Chinese lesson.",
+    options.url || "index.html#lessons"
+  );
+  return false;
 }
 
 function showInAppReminderToast(title, message, actionUrl) {
+  if (window.LinguaReminder && typeof window.LinguaReminder.showInAppReminderToast === "function") {
+    window.LinguaReminder.showInAppReminderToast(title, message, actionUrl);
+    return;
+  }
   const container = document.getElementById("reminderToastContainer");
   if (!container) return;
 
@@ -1242,45 +1292,15 @@ function showInAppReminderToast(title, message, actionUrl) {
 }
 
 function checkAndTriggerDailyReminder() {
-  if (!isAuthenticatedMember()) return;
-  const settings = getDailyReminderSettings();
-  if (!settings.enabled) return;
-
-  // If already completed daily goal today, no need to remind!
-  if (hasCompletedDailyGoalToday()) {
-    updateReminderGoalStatusUI();
-    return;
-  }
-
-  const today = getLocalDateString();
-  if (settings.lastNotifiedDate === today) {
-    // Already notified today
-    return;
-  }
-
-  const now = new Date();
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
-
-  const [hStr, mStr] = (settings.time || "18:00").split(":");
-  const targetMinutes = (parseInt(hStr, 10) || 0) * 60 + (parseInt(mStr, 10) || 0);
-
-  if (currentMinutes >= targetMinutes) {
-    // Trigger notification!
-    sendBrowserNotification("JiedeEdu Daily Lesson Reminder 🎯", {
-      body: "You haven't completed a lesson yet today! Practice now to keep your streak burning 🔥",
-      tag: "daily-study-reminder-" + today,
-      url: "index.html#lessons"
-    });
-
-    settings.lastNotifiedDate = today;
-    saveDailyReminderSettings(settings);
-    updateReminderGoalStatusUI();
+  if (window.LinguaReminder && typeof window.LinguaReminder.checkAndTrigger === "function") {
+    window.LinguaReminder.checkAndTrigger();
   }
 }
 
 function startDailyReminderScheduler() {
-  checkAndTriggerDailyReminder();
-  setInterval(checkAndTriggerDailyReminder, 60000);
+  if (window.LinguaReminder && typeof window.LinguaReminder.startScheduler === "function") {
+    window.LinguaReminder.startScheduler();
+  }
 }
 
 function updateReminderBellUI() {
@@ -1307,44 +1327,8 @@ function updateReminderBellUI() {
 }
 
 function updatePermissionCardUI() {
-  const card = document.getElementById("reminderPermissionCard");
-  const icon = document.getElementById("permissionIcon");
-  const title = document.getElementById("permissionTitle");
-  const text = document.getElementById("permissionStatusText");
-  const btn = document.getElementById("requestPermissionBtn");
-  if (!card) return;
-
-  if (!("Notification" in window)) {
-    card.className = "reminder-permission-card";
-    if (icon) icon.textContent = "ℹ️";
-    if (title) title.textContent = "In-App Notifications";
-    if (text) text.textContent = "Browser Notification API is not supported in this browser; in-app reminder toasts will be used.";
-    if (btn) btn.style.display = "none";
-    return;
-  }
-
-  const perm = Notification.permission;
-  if (perm === "granted") {
-    card.className = "reminder-permission-card is-granted";
-    if (icon) icon.textContent = "✅";
-    if (title) title.textContent = "Browser Notifications Active";
-    if (text) text.textContent = "Notifications are allowed. You'll receive system alerts even when this tab is in the background.";
-    if (btn) btn.style.display = "none";
-  } else if (perm === "denied") {
-    card.className = "reminder-permission-card is-denied";
-    if (icon) icon.textContent = "⚠️";
-    if (title) title.textContent = "Browser Notifications Blocked";
-    if (text) text.textContent = "Notifications are blocked in your browser settings. In-app reminder alerts will be used instead.";
-    if (btn) btn.style.display = "none";
-  } else {
-    card.className = "reminder-permission-card";
-    if (icon) icon.textContent = "🔔";
-    if (title) title.textContent = "Enable Browser Alerts";
-    if (text) text.textContent = "Allow browser notifications so you never miss your daily Chinese practice goal.";
-    if (btn) {
-      btn.style.display = "inline-flex";
-      btn.textContent = "Allow";
-    }
+  if (window.LinguaReminder && typeof window.LinguaReminder.updatePermissionCardUI === "function") {
+    window.LinguaReminder.updatePermissionCardUI();
   }
 }
 
@@ -1368,169 +1352,32 @@ function updateReminderGoalStatusUI() {
     if (title) title.textContent = "Daily Goal Pending";
     if (desc) {
       if (settings.enabled) {
-        desc.textContent = `You'll be prompted at ${formattedTime} if you haven't finished a lesson today.`;
+        desc.textContent = `While JiedeEdu is open, you'll be prompted at ${formattedTime} if you haven't finished a lesson today.`;
       } else {
-        desc.textContent = "No lesson completed yet today. Enable the reminder above to receive an alert!";
+        desc.textContent = "No lesson completed yet today. Enable the reminder above or add a daily calendar alert!";
       }
     }
   }
 }
 
 function openReminderModal() {
-  if (!isAuthenticatedMember()) {
-    if (window.LinguaAuthUI && typeof window.LinguaAuthUI.openAuthModal === "function") {
-      window.LinguaAuthUI.openAuthModal("signin");
-    }
-    return;
+  if (window.LinguaReminder && typeof window.LinguaReminder.openModal === "function") {
+    window.LinguaReminder.openModal();
   }
-  const modal = document.getElementById("reminderModal");
-  if (!modal) return;
-
-  const settings = getDailyReminderSettings();
-
-  const toggle = document.getElementById("reminderToggle");
-  if (toggle) {
-    toggle.checked = settings.enabled;
-  }
-
-  const customInput = document.getElementById("reminderCustomTime");
-  if (customInput) {
-    customInput.value = settings.time || "18:00";
-  }
-
-  const chips = document.querySelectorAll("#reminderTimePresets .time-chip");
-  chips.forEach((chip) => {
-    chip.classList.toggle("active", chip.dataset.time === settings.time);
-  });
-
-  const timeSection = document.getElementById("reminderTimeSection");
-  if (timeSection) {
-    timeSection.style.opacity = settings.enabled ? "1" : "0.5";
-    timeSection.style.pointerEvents = settings.enabled ? "auto" : "none";
-  }
-
-  updatePermissionCardUI();
-  updateReminderGoalStatusUI();
-
-  modal.classList.add("active");
-  modal.setAttribute("aria-hidden", "false");
-  document.body.style.overflow = "hidden";
 }
 
 function closeReminderModal() {
-  const modal = document.getElementById("reminderModal");
-  if (!modal) return;
-  modal.classList.remove("active");
-  modal.setAttribute("aria-hidden", "true");
-  document.body.style.overflow = "";
+  if (window.LinguaReminder && typeof window.LinguaReminder.closeModal === "function") {
+    window.LinguaReminder.closeModal();
+  }
 }
 
 function setupReminderUI() {
-  const modal = document.getElementById("reminderModal");
-  const closeBtn = document.getElementById("closeReminderModalBtn");
-  const saveBtn = document.getElementById("saveReminderBtn");
-  const testBtn = document.getElementById("testNotificationBtn");
-  const toggle = document.getElementById("reminderToggle");
-  const customInput = document.getElementById("reminderCustomTime");
-  const requestPermBtn = document.getElementById("requestPermissionBtn");
-  const timePresets = document.querySelectorAll("#reminderTimePresets .time-chip");
-
+  // Unified modal wiring, bell click handler, calendar fallback, and scheduler
+  // are managed centrally by window.LinguaReminder in auth-ui.js.
   updateReminderBellUI();
-
-  // Delegated click handler works across async header injection
-  document.addEventListener("click", (e) => {
-    const bellBtn = e.target.closest("#reminderBellBtn");
-    if (bellBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (typeof window.closeLinguaMenu === "function") {
-        window.closeLinguaMenu();
-      }
-      openReminderModal();
-    }
-  });
-
-  if (closeBtn) {
-    closeBtn.addEventListener("click", closeReminderModal);
-  }
-
-  if (modal) {
-    modal.addEventListener("click", (e) => {
-      if (e.target === modal) {
-        closeReminderModal();
-      }
-    });
-  }
-
-  window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && modal && modal.classList.contains("active")) {
-      closeReminderModal();
-    }
-  });
-
-  if (toggle) {
-    toggle.addEventListener("change", () => {
-      const timeSection = document.getElementById("reminderTimeSection");
-      if (timeSection) {
-        timeSection.style.opacity = toggle.checked ? "1" : "0.5";
-        timeSection.style.pointerEvents = toggle.checked ? "auto" : "none";
-      }
-      if (toggle.checked && "Notification" in window && Notification.permission === "default") {
-        requestBrowserNotificationPermission();
-      }
-    });
-  }
-
-  timePresets.forEach((chip) => {
-    chip.addEventListener("click", () => {
-      timePresets.forEach((c) => c.classList.remove("active"));
-      chip.classList.add("active");
-      if (customInput) {
-        customInput.value = chip.dataset.time;
-      }
-    });
-  });
-
-  if (customInput) {
-    customInput.addEventListener("input", () => {
-      timePresets.forEach((c) => {
-        c.classList.toggle("active", c.dataset.time === customInput.value);
-      });
-    });
-  }
-
-  if (requestPermBtn) {
-    requestPermBtn.addEventListener("click", () => {
-      requestBrowserNotificationPermission();
-    });
-  }
-
-  if (testBtn) {
-    testBtn.addEventListener("click", async () => {
-      if ("Notification" in window && Notification.permission === "default") {
-        await requestBrowserNotificationPermission();
-      }
-      const timeVal = customInput ? customInput.value : "18:00";
-      sendBrowserNotification("JiedeEdu Daily Reminder 🔔", {
-        body: `Test successful! You'll be reminded at ${formatReminderTimeDisplay(timeVal)} if today's lesson isn't completed.`,
-        url: "index.html#lessons"
-      });
-    });
-  }
-
-  if (saveBtn) {
-    saveBtn.addEventListener("click", () => {
-      const enabled = toggle ? toggle.checked : true;
-      const time = customInput ? (customInput.value || "18:00") : "18:00";
-      const settings = getDailyReminderSettings();
-      settings.enabled = enabled;
-      settings.time = time;
-      saveDailyReminderSettings(settings);
-      closeReminderModal();
-      showInAppReminderToast("Reminder Saved", `Daily reminder is ${enabled ? `active for ${formatReminderTimeDisplay(time)}` : "paused"}.`);
-    });
-  }
-
+  updatePermissionCardUI();
+  updateReminderGoalStatusUI();
   window.addEventListener("storage", (e) => {
     if (e.key === DAILY_REMINDER_STORAGE_KEY) {
       updateReminderBellUI();
@@ -2207,14 +2054,90 @@ function setupReviewMode() {
     });
   }
 
+  let suppressNextFlashcardClick = false;
   const flashcardContainer = document.getElementById("flashcardContainer");
   if (flashcardContainer) {
     flashcardContainer.addEventListener("click", (e) => {
+      if (suppressNextFlashcardClick) {
+        suppressNextFlashcardClick = false;
+        return;
+      }
       if (e.target.closest("button") || e.target.closest(".card-audio-btn")) {
         return;
       }
       toggleFlashcardFlip();
     });
+
+    // Mobile & touch swipe-to-rate gestures (Swipe Left = Need Practice, Swipe Right = Got It)
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchDeltaX = 0;
+    let swipeLockedAxis = null; // null | 'x' | 'y'
+    let swipeActive = false;
+
+    const resetSwipeVisuals = () => {
+      flashcardContainer.classList.remove("is-swiping", "is-swiping-left", "is-swiping-right");
+      flashcardContainer.style.transform = "";
+    };
+
+    flashcardContainer.addEventListener("touchstart", (e) => {
+      if (!e.touches || e.touches.length !== 1) return;
+      if (e.target && (e.target.closest("button") || e.target.closest(".card-audio-btn"))) return;
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+      touchDeltaX = 0;
+      swipeLockedAxis = null;
+      swipeActive = true;
+    }, { passive: true });
+
+    flashcardContainer.addEventListener("touchmove", (e) => {
+      if (!swipeActive || !e.touches || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - touchStartX;
+      const dy = e.touches[0].clientY - touchStartY;
+
+      if (!swipeLockedAxis) {
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        swipeLockedAxis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+      }
+      if (swipeLockedAxis !== "x") return;
+
+      touchDeltaX = dx;
+      const clamped = Math.max(-140, Math.min(140, dx));
+      const tilt = (clamped / 140) * 6;
+      flashcardContainer.classList.add("is-swiping");
+      flashcardContainer.classList.toggle("is-swiping-right", clamped > 24);
+      flashcardContainer.classList.toggle("is-swiping-left", clamped < -24);
+      flashcardContainer.style.transform = `translateX(${clamped}px) rotate(${tilt.toFixed(2)}deg)`;
+    }, { passive: true });
+
+    const finishSwipe = () => {
+      if (!swipeActive) return;
+      const finalDx = touchDeltaX;
+      const wasHorizontal = swipeLockedAxis === "x";
+      swipeActive = false;
+      swipeLockedAxis = null;
+      touchDeltaX = 0;
+      resetSwipeVisuals();
+
+      if (wasHorizontal && Math.abs(finalDx) >= 18) {
+        suppressNextFlashcardClick = true;
+        setTimeout(() => { suppressNextFlashcardClick = false; }, 220);
+      }
+
+      if (wasHorizontal && finalDx >= 72) {
+        handleReviewGotIt();
+      } else if (wasHorizontal && finalDx <= -72) {
+        handleReviewNeedPractice();
+      }
+    };
+
+    flashcardContainer.addEventListener("touchend", finishSwipe, { passive: true });
+    flashcardContainer.addEventListener("touchcancel", () => {
+      swipeActive = false;
+      swipeLockedAxis = null;
+      touchDeltaX = 0;
+      resetSwipeVisuals();
+    }, { passive: true });
   }
 
   // Got it & Need Practice action buttons
@@ -2234,7 +2157,16 @@ function setupReviewMode() {
     });
   }
 
-  // Audio Pronunciation buttons
+  // Dedicated mobile & desktop Pronounce action button in touch deck
+  const deckPronounceBtn = document.getElementById("reviewPronounceBtn");
+  if (deckPronounceBtn) {
+    deckPronounceBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      playCurrentReviewAudio(deckPronounceBtn);
+    });
+  }
+
+  // Audio Pronunciation buttons on card faces
   const frontAudioBtn = document.getElementById("cardFrontAudioBtn");
   if (frontAudioBtn) {
     frontAudioBtn.addEventListener("click", (e) => {
@@ -2485,12 +2417,18 @@ function renderCurrentReviewCard() {
   // Reset audio button states
   const frontAudioBtn = document.getElementById("cardFrontAudioBtn");
   const backAudioBtn = document.getElementById("cardBackAudioBtn");
+  const deckPronounceBtn = document.getElementById("reviewPronounceBtn");
   [frontAudioBtn, backAudioBtn].forEach((btn) => {
     if (btn) {
       btn.textContent = "🔊 Pronounce";
-      btn.classList.remove("playing");
+      btn.classList.remove("playing", "is-loading");
     }
   });
+  if (deckPronounceBtn) {
+    deckPronounceBtn.classList.remove("playing", "is-loading");
+    const lbl = deckPronounceBtn.querySelector("strong");
+    if (lbl) lbl.textContent = "Pronounce";
+  }
 
   // Progress Bar & Meta
   const fill = document.getElementById("reviewProgressFill");
@@ -2573,7 +2511,31 @@ function playCurrentReviewAudio(button) {
   const card = reviewQueue[currentReviewIndex];
   if (!card) return;
 
-  playAudioWithSpeechFallback(
+  const isDeckBtn = Boolean(button && button.id === "reviewPronounceBtn");
+  const targetLabelEl = isDeckBtn ? button.querySelector("strong") : null;
+
+  if (isDeckBtn && targetLabelEl) {
+    if (window.LinguaAudio && typeof window.LinguaAudio.playFile === "function") {
+      const resolvedUrl = hasAudio(card.audio) ? backendAssetUrl(card.audio) : "";
+      button.classList.add("playing");
+      targetLabelEl.textContent = resolvedUrl ? "Loading…" : "Playing…";
+      window.LinguaAudio.playFile(
+        resolvedUrl,
+        card.character,
+        () => {
+          targetLabelEl.textContent = "Playing…";
+        },
+        () => {
+          button.classList.remove("playing", "is-loading");
+          targetLabelEl.textContent = "Pronounce";
+        },
+        { slowTimeoutMs: 4500 }
+      );
+      return;
+    }
+  }
+
+  playExcelAudio(
     card.audio,
     button,
     "🔊 Pronounce",
@@ -2610,14 +2572,49 @@ function showReviewSummary() {
   playFeedbackSound(true);
 }
 
+function isEditableShortcutTarget(target) {
+  if (!target) return false;
+  const tag = String(target.tagName || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  if (typeof target.closest === "function" && target.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']")) {
+    return true;
+  }
+  return false;
+}
+
+function hasBlockingModalOverReview() {
+  const blockingSelectors = [
+    ".lp-modal-backdrop.is-open",
+    "#lpAuthBackdrop.is-open",
+    "#reminderModal.active",
+    "#reelModal.active",
+    "#lessonReviewModal.active"
+  ];
+  for (const sel of blockingSelectors) {
+    if (document.querySelector(sel)) return true;
+  }
+  const openDialogs = document.querySelectorAll('[role="dialog"][aria-hidden="false"]');
+  for (const dlg of openDialogs) {
+    if (dlg.id !== "reviewModal") return true;
+  }
+  return false;
+}
+
 function handleReviewKeyboardShortcuts(e) {
   const modal = document.getElementById("reviewModal");
   if (!modal || !modal.classList.contains("active")) {
     return;
   }
 
-  // Ignore keystrokes when typing in inputs
-  if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") {
+  // Ignore modifier combinations, IME composition, editable fields, or when another modal sits on top
+  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) {
+    return;
+  }
+  if (isEditableShortcutTarget(e.target)) {
+    return;
+  }
+  if (hasBlockingModalOverReview()) {
     return;
   }
 
@@ -2634,7 +2631,15 @@ function handleReviewKeyboardShortcuts(e) {
     return;
   }
 
-  if (e.code === "Space") {
+  const focusedInteractiveControl =
+    e.target &&
+    typeof e.target.closest === "function" &&
+    e.target.closest("button, a") &&
+    e.target.id !== "flashcardContainer";
+
+  if (e.code === "Space" || e.key === " ") {
+    // Allow Space to activate a focused button normally without double-flipping the card
+    if (focusedInteractiveControl) return;
     e.preventDefault();
     toggleFlashcardFlip();
   } else if (e.key === "ArrowRight" || e.key === "2") {
@@ -2647,10 +2652,21 @@ function handleReviewKeyboardShortcuts(e) {
     e.preventDefault();
     const frontAudioBtn = document.getElementById("cardFrontAudioBtn");
     const backAudioBtn = document.getElementById("cardBackAudioBtn");
-    const targetAudioBtn = isReviewFlipped ? backAudioBtn : frontAudioBtn;
+    const deckBtn = document.getElementById("reviewPronounceBtn");
+    const targetAudioBtn = (isReviewFlipped ? backAudioBtn : frontAudioBtn) || deckBtn;
     playCurrentReviewAudio(targetAudioBtn);
   }
 }
+
+window.LinguaFlashcards = {
+  isEditableShortcutTarget,
+  hasBlockingModalOverReview,
+  handleReviewKeyboardShortcuts,
+  toggleFlashcardFlip,
+  handleReviewGotIt,
+  handleReviewNeedPractice,
+  playCurrentReviewAudio
+};
 
 
 /* =========================================================
@@ -2781,8 +2797,22 @@ function setupReelsInteractions() {
             }
 
             const streamSrc = parsedVid && parsedVid.isExternal && parsedVid.streamUrl ? parsedVid.streamUrl : videoSrc;
+            const homeReelResilience =
+              window.LinguaAudio && typeof window.LinguaAudio.attachVideoResilience === "function" && modalWrap
+                ? window.LinguaAudio.attachVideoResilience(modalVideo, modalWrap, {
+                    showOnInitialLoad: true,
+                    slowThresholdMs: 5000,
+                    getRetrySrc: () => streamSrc,
+                    getTtsText: () => String(card.dataset.cn || title || desc || "").trim(),
+                    fallbackNote: "Title and caption stay readable below while video loads. Tap Retry or open the full Reels gallery for quad-language subtitles."
+                  })
+                : null;
+
             modalVideo.src = streamSrc;
+            modalVideo._lpUserInitiatedPlay = true;
+            if (homeReelResilience) homeReelResilience.setLoading();
             modalVideo.onloadeddata = () => {
+              if (homeReelResilience) homeReelResilience.clear();
               if (modalStatus) {
                 modalStatus.hidden = true;
                 modalStatus.textContent = "";
@@ -2795,9 +2825,12 @@ function setupReelsInteractions() {
                   return;
                 }
               }
+              if (homeReelResilience) {
+                homeReelResilience.setError("This reel video could not load on your connection.");
+              }
               if (modalStatus) {
                 modalStatus.hidden = false;
-                modalStatus.textContent = "This video could not be loaded. Check the uploaded asset or video URL.";
+                modalStatus.textContent = "Video unavailable right now — use Retry Video or Listen via Voice above.";
               }
             };
 
@@ -2839,6 +2872,9 @@ function setupReelsInteractions() {
       modalStatus.textContent = "";
     }
     if (modalVideo) {
+      if (modalVideo._lpResilienceController && typeof modalVideo._lpResilienceController.destroy === "function") {
+        modalVideo._lpResilienceController.destroy();
+      }
       modalVideo.onerror = null;
       modalVideo.onloadeddata = null;
       modalVideo.pause();

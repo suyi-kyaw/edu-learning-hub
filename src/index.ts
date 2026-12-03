@@ -6952,6 +6952,12 @@ async function handleWorkerGetSiteConfig(request: Request, env: Env, url: URL): 
     if (!out.contactTelegram && (out.contactPhone || out.contactViber)) {
       out.contactTelegram = String(out.contactPhone || out.contactViber || '').trim().slice(0, 40);
     }
+    if (typeof out.footerDescription === 'string') {
+      out.footerDescription = out.footerDescription.replace(/\r\n?/g, '\n').trim().slice(0, 1000);
+    }
+    if (typeof out.footerCopyright === 'string') {
+      out.footerCopyright = out.footerCopyright.trim().slice(0, 200);
+    }
     if (Array.isArray(out.reelCategories)) {
       const cleanCats: Array<{ id: string; name: string }> = [];
       const seenIds = new Set<string>();
@@ -7195,6 +7201,12 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
           : '+95 9 773 914 087';
       const bodyTg = typeof body.contactTelegram === 'string' ? body.contactTelegram.trim().slice(0, 40) : '';
       const bodyVib = typeof body.contactViber === 'string' ? body.contactViber.trim().slice(0, 40) : '';
+      if (typeof nextCfg.footerDescription === 'string') {
+        nextCfg.footerDescription = nextCfg.footerDescription.replace(/\r\n?/g, '\n').trim().slice(0, 1000);
+      }
+      if (typeof nextCfg.footerCopyright === 'string') {
+        nextCfg.footerCopyright = nextCfg.footerCopyright.trim().slice(0, 200);
+      }
       const resolvedTg =
         bodyTg ||
         (bodyVib && bodyVib !== String(existing.contactViber || '').trim() ? bodyVib : '') ||

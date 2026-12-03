@@ -451,6 +451,8 @@ export interface SiteConfig {
   contactPhone: string;
   contactTelegram?: string;
   contactViber: string;
+  footerDescription?: string;
+  footerCopyright?: string;
   featuredReelIds: string[];
   featuredStoryIds: string[];
   featuredGameIds: string[];
@@ -554,6 +556,9 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   contactPhone: '+95 9 773 914 087',
   contactTelegram: '+95 9 773 914 087',
   contactViber: '+95 9 773 914 087',
+  footerDescription:
+    '杰德浯玉 — 用短片、故事、词汇和互动游戏，轻松快乐学中文。\nJiede Education — Learn Chinese step by step through short reels, stories, vocabulary, and interactive games.\nJiede Education — တိုတောင်းသော ဗီဒီယိုများ၊ ပုံပြင်များ၊ ဝေါဟာရများနှင့် ဂိမ်းများဖြင့် တရုတ်စာကို လွယ်ကူပျော်ရွှင်စွာ လေ့လာပါ။',
+  footerCopyright: '© 2026 JiedeEdu. All rights reserved. Practical Chinese Learning.',
   featuredReelIds: ['cny_01', 'daily_01', 'kids_01'],
   featuredStoryIds: ['lesson-01'],
   featuredGameIds: ['game-01'],
@@ -1864,6 +1869,12 @@ async function syncSiteConfigToFirestore(rawCfg: Partial<SiteConfig> | SiteConfi
       contactPhone: str(cfg.contactPhone, 40, DEFAULT_SITE_CONFIG.contactPhone),
       contactTelegram: str(cfg.contactTelegram || cfg.contactPhone || cfg.contactViber, 40, ''),
       contactViber: str(cfg.contactViber || cfg.contactTelegram || cfg.contactPhone, 40, ''),
+      ...(typeof cfg.footerDescription === 'string'
+        ? { footerDescription: cfg.footerDescription.replace(/\r\n?/g, '\n').trim().slice(0, 1000) }
+        : {}),
+      ...(typeof cfg.footerCopyright === 'string'
+        ? { footerCopyright: cfg.footerCopyright.trim().slice(0, 200) }
+        : {}),
       featuredReelIds: strList(cfg.featuredReelIds, 24, 128, []),
       featuredStoryIds: strList(cfg.featuredStoryIds, 24, 128, []),
       featuredGameIds: strList(cfg.featuredGameIds, 24, 128, []),
@@ -5249,6 +5260,14 @@ function normalizeSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteC
     contactPhone: s(raw?.contactPhone, 40, DEFAULT_SITE_CONFIG.contactPhone),
     contactTelegram: s(raw?.contactTelegram || raw?.contactPhone || raw?.contactViber, 40, DEFAULT_SITE_CONFIG.contactTelegram || DEFAULT_SITE_CONFIG.contactPhone),
     contactViber: s(raw?.contactViber || raw?.contactTelegram || raw?.contactPhone, 40, DEFAULT_SITE_CONFIG.contactViber),
+    footerDescription:
+      typeof raw?.footerDescription === 'string'
+        ? raw.footerDescription.replace(/\r\n?/g, '\n').trim().slice(0, 1000)
+        : DEFAULT_SITE_CONFIG.footerDescription,
+    footerCopyright:
+      typeof raw?.footerCopyright === 'string'
+        ? raw.footerCopyright.trim().slice(0, 200)
+        : DEFAULT_SITE_CONFIG.footerCopyright,
     featuredReelIds: Array.isArray(raw?.featuredReelIds)
       ? normalizeStrList(raw.featuredReelIds, 24, 128, [], true)
       : [...DEFAULT_SITE_CONFIG.featuredReelIds],
@@ -6198,10 +6217,25 @@ function applySessionPayload(
     return;
   }
   if (data.userProgress && typeof data.userProgress === 'object') {
-    state.userProgress = normalizeUserProgress(
+    const targetUid = state.user?.uid || '';
+    const incomingProg = normalizeUserProgress(
       data.userProgress as Partial<UserProgress>,
-      state.user?.uid || ''
+      targetUid
     );
+    const sameUserExisting =
+      !options?.forceReplaceSession &&
+      state.userProgress &&
+      targetUid &&
+      state.userProgress.uid === targetUid
+        ? state.userProgress
+        : null;
+    const existingTs = parseIsoTimestamp(sameUserExisting?.updatedAt);
+    const incomingTs = parseIsoTimestamp(incomingProg.updatedAt);
+    if (sameUserExisting && existingTs > incomingTs) {
+      state.userProgress = normalizeUserProgress(sameUserExisting, targetUid);
+    } else {
+      state.userProgress = incomingProg;
+    }
   } else if (state.user && !state.userProgress) {
     state.userProgress = createDefaultUserProgress(state.user.uid);
   }
@@ -6812,20 +6846,28 @@ async function pushPendingLocalProgressIfNeeded(serverProgress?: UserProgress | 
   const localProg = overlay.progress?.[state.user.uid];
   if (!localProg) return serverProgress || null;
 
-  const serverIds = new Set(serverProgress?.completedLessonIds || []);
-  const localIds = Array.isArray(localProg.completedLessonIds) ? localProg.completedLessonIds : [];
-  const hasMoreLessons = localIds.some((id) => !serverIds.has(id));
+  const serverIds = new Set((serverProgress?.completedLessonIds || []).map((id) => normalizeLessonIdKey(id)));
+  const localIds = dedupeCompletedLessonIds(localProg.completedLessonIds);
+  const hasMoreLessons = localIds.some((id) => !serverIds.has(normalizeLessonIdKey(id)));
   const localTs = parseIsoTimestamp(localProg.updatedAt);
   const serverTs = parseIsoTimestamp(serverProgress?.updatedAt);
   if (!hasMoreLessons && localTs <= serverTs) return serverProgress || null;
 
-  const mergedCompleted = Array.from(new Set([...(serverProgress?.completedLessonIds || []), ...localIds])).slice(-200);
+  // When local timestamp is strictly newer (e.g. an uncomplete toggle happened locally),
+  // trust local completedLessonIds rather than re-unioning stale server IDs back in.
+  const mergedCompleted =
+    localTs > serverTs
+      ? localIds
+      : dedupeCompletedLessonIds([...(serverProgress?.completedLessonIds || []), ...localIds]);
   const mergedDates = Array.from(
     new Set([...(serverProgress?.streakDates || []), ...(localProg.streakDates || [])])
   ).slice(-366);
   const mergedPayload: UserProgress = {
     uid: state.user.uid,
-    currentStreak: Math.max(Number(serverProgress?.currentStreak) || 0, Number(localProg.currentStreak) || 0),
+    currentStreak:
+      localTs > serverTs
+        ? Math.max(0, Number(localProg.currentStreak) || 0)
+        : Math.max(Number(serverProgress?.currentStreak) || 0, Number(localProg.currentStreak) || 0),
     bestStreak: Math.max(Number(serverProgress?.bestStreak) || 0, Number(localProg.bestStreak) || 0),
     lastCompletedDate:
       (localProg.lastCompletedDate || '') > (serverProgress?.lastCompletedDate || '')
@@ -6839,7 +6881,7 @@ async function pushPendingLocalProgressIfNeeded(serverProgress?: UserProgress | 
       (localProg.lastNotifiedDate || '') > (serverProgress?.lastNotifiedDate || '')
         ? localProg.lastNotifiedDate
         : serverProgress?.lastNotifiedDate || '',
-    updatedAt: new Date().toISOString()
+    updatedAt: localProg.updatedAt || new Date().toISOString()
   };
 
   try {
@@ -6849,6 +6891,11 @@ async function pushPendingLocalProgressIfNeeded(serverProgress?: UserProgress | 
     });
     if (res.ok && res.data?.userProgress) {
       state.userProgress = normalizeUserProgress(res.data.userProgress, state.user.uid);
+      const freshOverlay = readOverlayStore();
+      freshOverlay.progress[state.user.uid] = { ...state.userProgress };
+      writeOverlayStore(freshOverlay);
+      saveSessionCache();
+      emitState();
       return state.userProgress;
     }
   } catch {
@@ -10065,6 +10112,112 @@ function sanitizeTimeStr(raw?: string | null): string {
   return /^([01]\d|2[0-3]):[0-5]\d$/.test(val) ? val : '18:00';
 }
 
+export interface RankDefinition {
+  level: number;
+  rank: string;
+  chineseRank: string;
+  minCompleted: number;
+  icon: string;
+  cls: string;
+  nextRequired: number | null;
+}
+
+export interface RankInfo extends RankDefinition {
+  class: string;
+  count: number;
+  progressPercent: number;
+  progressText: string;
+  nextRankName: string;
+  nextRankLabel: string;
+  neededForNext: number;
+}
+
+export interface ProgressSummary {
+  isSignedIn: boolean;
+  uid: string;
+  totalCompleted: number;
+  completedLessonIds: string[];
+  currentStreak: number;
+  bestStreak: number;
+  lastCompletedDate: string;
+  streakDates: string[];
+  completedToday: boolean;
+  reminderEnabled: boolean;
+  reminderTime: string;
+  lastNotifiedDate: string;
+  rank: RankInfo;
+}
+
+const RANK_DEFINITIONS: RankDefinition[] = [
+  { level: 1, rank: 'Novice', chineseRank: '初学者', minCompleted: 0, icon: '🌱', cls: 'rank-novice', nextRequired: 1 },
+  { level: 2, rank: 'Scholar', chineseRank: '学者', minCompleted: 1, icon: '📚', cls: 'rank-scholar', nextRequired: 2 },
+  { level: 3, rank: 'Master', chineseRank: '大师', minCompleted: 2, icon: '👑', cls: 'rank-master', nextRequired: null }
+];
+
+let progressMutationSeq = 0;
+
+function dedupeCompletedLessonIds(ids: unknown): string[] {
+  if (!Array.isArray(ids)) return [];
+  const byKey = new Map<string, string>();
+  for (const raw of ids) {
+    const clean = String(raw || '').trim().slice(0, 128);
+    if (!clean) continue;
+    const key = normalizeLessonIdKey(clean);
+    if (!key) continue;
+    if (!byKey.has(key)) {
+      byKey.set(key, clean);
+    }
+  }
+  return Array.from(byKey.values()).slice(-200);
+}
+
+function getRankInfo(completedCount?: number): RankInfo {
+  const count =
+    typeof completedCount === 'number' && Number.isFinite(completedCount)
+      ? Math.max(0, Math.floor(completedCount))
+      : state.user
+        ? (getUserProgress()?.completedLessonIds?.length || 0)
+        : 0;
+
+  let current = RANK_DEFINITIONS[0];
+  for (let i = RANK_DEFINITIONS.length - 1; i >= 0; i--) {
+    if (count >= RANK_DEFINITIONS[i].minCompleted) {
+      current = RANK_DEFINITIONS[i];
+      break;
+    }
+  }
+
+  let progressPercent = 100;
+  let progressText = 'Maximum Rank Achieved!';
+  let nextRankName = 'Max Rank';
+  let nextRankLabel = 'Max Rank';
+  let neededForNext = 0;
+
+  if (current.nextRequired !== null) {
+    const prevMin = current.minCompleted;
+    const nextReq = current.nextRequired;
+    const numerator = Math.max(0, count - prevMin);
+    const denominator = Math.max(1, nextReq - prevMin);
+    progressPercent = Math.min(100, Math.round((numerator / denominator) * 100));
+    progressText = `${count} / ${nextReq} completed`;
+    const nextDef = RANK_DEFINITIONS.find((d) => d.minCompleted === current.nextRequired);
+    nextRankLabel = nextDef ? nextDef.rank : 'Next Rank';
+    nextRankName = `Next: ${nextRankLabel}`;
+    neededForNext = Math.max(1, nextReq - count);
+  }
+
+  return {
+    ...current,
+    class: current.cls,
+    count,
+    progressPercent,
+    progressText,
+    nextRankName,
+    nextRankLabel,
+    neededForNext
+  };
+}
+
 function createDefaultUserProgress(uid: string): UserProgress {
   return {
     uid,
@@ -10100,11 +10253,7 @@ function normalizeUserProgress(raw: Partial<UserProgress> | null | undefined, ui
   const streakDates = Array.isArray(raw.streakDates)
     ? Array.from(new Set(raw.streakDates.map((d) => sanitizeDateStr(d)).filter(Boolean))).slice(-366)
     : [];
-  const completedLessonIds = Array.isArray(raw.completedLessonIds)
-    ? Array.from(
-        new Set(raw.completedLessonIds.map((id) => String(id || '').trim().slice(0, 128)).filter(Boolean))
-      ).slice(-200)
-    : [];
+  const completedLessonIds = dedupeCompletedLessonIds(raw.completedLessonIds);
   return {
     uid,
     currentStreak: effectiveStreak,
@@ -10124,29 +10273,76 @@ function getUserProgress(): UserProgress | null {
   return normalizeUserProgress(state.userProgress, state.user.uid);
 }
 
+function isLessonCompleted(lessonId: string): boolean {
+  if (!state.user) return false;
+  const key = normalizeLessonIdKey(lessonId);
+  if (!key) return false;
+  const progress = getUserProgress();
+  if (!progress || !Array.isArray(progress.completedLessonIds)) return false;
+  return progress.completedLessonIds.some((id) => normalizeLessonIdKey(id) === key);
+}
+
+function getProgressSummary(): ProgressSummary {
+  const isSignedIn = Boolean(state.user);
+  const progress = isSignedIn ? getUserProgress() : null;
+  const completedLessonIds =
+    isSignedIn && progress && Array.isArray(progress.completedLessonIds)
+      ? [...progress.completedLessonIds]
+      : [];
+  const totalCompleted = isSignedIn ? completedLessonIds.length : 0;
+  const currentStreak = isSignedIn && progress ? Number(progress.currentStreak) || 0 : 0;
+  const bestStreak = isSignedIn && progress ? Number(progress.bestStreak) || 0 : 0;
+  const lastCompletedDate = isSignedIn && progress ? progress.lastCompletedDate || '' : '';
+  const streakDates =
+    isSignedIn && progress && Array.isArray(progress.streakDates) ? [...progress.streakDates] : [];
+  const today = getLocalDateStr();
+  const completedToday = isSignedIn && Boolean(lastCompletedDate && lastCompletedDate === today);
+  return {
+    isSignedIn,
+    uid: isSignedIn && state.user ? state.user.uid : '',
+    totalCompleted,
+    completedLessonIds,
+    currentStreak,
+    bestStreak,
+    lastCompletedDate,
+    streakDates,
+    completedToday,
+    reminderEnabled: progress ? progress.reminderEnabled !== false : true,
+    reminderTime: progress ? progress.reminderTime || '18:00' : '18:00',
+    lastNotifiedDate: progress ? progress.lastNotifiedDate || '' : '',
+    rank: getRankInfo(totalCompleted)
+  };
+}
+
 async function persistUserProgress(next: UserProgress): Promise<UserProgress> {
   if (!ensureActiveSessionFromBridge() || !state.user) throw new Error('Sign in required to save progress.');
 
+  const mySeq = ++progressMutationSeq;
+  const targetUid = state.user.uid;
+  const nowIso = new Date().toISOString();
+  const normalized = normalizeUserProgress(
+    {
+      ...next,
+      uid: targetUid,
+      completedLessonIds: dedupeCompletedLessonIds(next.completedLessonIds),
+      updatedAt: nowIso
+    },
+    targetUid
+  );
   const payload: UserProgress = {
-    uid: state.user.uid,
-    currentStreak: Math.min(10000, Math.max(0, Math.round(next.currentStreak || 0))),
-    bestStreak: Math.min(10000, Math.max(0, Math.round(next.bestStreak || 0))),
-    lastCompletedDate: sanitizeDateStr(next.lastCompletedDate),
-    streakDates: Array.from(new Set((next.streakDates || []).map((d) => sanitizeDateStr(d)).filter(Boolean))).slice(-366),
-    completedLessonIds: Array.from(
-      new Set((next.completedLessonIds || []).map((id) => String(id || '').trim().slice(0, 128)).filter(Boolean))
-    ).slice(-200),
-    reminderEnabled: Boolean(next.reminderEnabled),
-    reminderTime: sanitizeTimeStr(next.reminderTime),
-    lastNotifiedDate: sanitizeDateStr(next.lastNotifiedDate),
-    updatedAt: new Date().toISOString()
+    ...normalized,
+    uid: targetUid,
+    updatedAt: nowIso
   };
 
+  // Update in-memory state, local overlay, session cache, and notify all subscribers synchronously
+  // so Hub summary, Lesson Complete modal, Goal Reminder, and cards stay in lockstep immediately.
   state.userProgress = { ...payload };
   const overlay = readOverlayStore();
-  overlay.progress[state.user.uid] = { ...payload };
+  overlay.progress[targetUid] = { ...payload };
   writeOverlayStore(overlay);
   saveSessionCache();
+  emitState();
 
   const { hasBackend } = getBackendBridge();
   const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken() : false);
@@ -10155,29 +10351,44 @@ async function persistUserProgress(next: UserProgress): Promise<UserProgress> {
       method: 'PUT',
       body: JSON.stringify(payload)
     }).catch(() => null);
-    if (res?.ok && res.data?.userProgress) {
-      state.userProgress = normalizeUserProgress(res.data.userProgress, state.user.uid);
+    if (res?.ok && res.data?.userProgress && mySeq === progressMutationSeq && state.user?.uid === targetUid) {
+      const confirmed = normalizeUserProgress(res.data.userProgress, targetUid);
+      state.userProgress = confirmed;
+      const freshOverlay = readOverlayStore();
+      freshOverlay.progress[targetUid] = { ...confirmed };
+      writeOverlayStore(freshOverlay);
       saveSessionCache();
+      emitState();
     }
+    if (mySeq === progressMutationSeq && state.user?.uid === targetUid && state.userProgress) {
+      void syncUserProgressToFirestore(state.userProgress as UserProgress);
+    }
+  } else if (mySeq === progressMutationSeq && state.user?.uid === targetUid && state.userProgress) {
     void syncUserProgressToFirestore(state.userProgress as UserProgress);
   }
 
-  emitState();
-  return state.userProgress as UserProgress;
+  return (state.userProgress || payload) as UserProgress;
 }
 
 async function recordLessonCompletedProgress(lessonId: string, completed = true): Promise<UserProgress | null> {
   if (!state.user) return null;
 
   const cleanId = String(lessonId || '').trim().slice(0, 128);
+  const targetKey = normalizeLessonIdKey(cleanId);
   const current = getUserProgress() || createDefaultUserProgress(state.user.uid);
-  const completedSet = new Set(current.completedLessonIds || []);
+  const completedMap = new Map<string, string>();
+  for (const existingId of dedupeCompletedLessonIds(current.completedLessonIds)) {
+    const k = normalizeLessonIdKey(existingId);
+    if (k) completedMap.set(k, existingId);
+  }
 
-  if (cleanId) {
+  if (cleanId && targetKey) {
     if (completed) {
-      completedSet.add(cleanId);
+      if (!completedMap.has(targetKey)) {
+        completedMap.set(targetKey, cleanId);
+      }
     } else {
-      completedSet.delete(cleanId);
+      completedMap.delete(targetKey);
     }
   }
 
@@ -10206,6 +10417,9 @@ async function recordLessonCompletedProgress(lessonId: string, completed = true)
     }
     bestStreak = Math.max(bestStreak, currentStreak);
   }
+  // When completed === false (uncompleting a lesson), we intentionally preserve
+  // today's earned Daily Streak while removing the lesson ID so Total Completed
+  // and Learning Rank recalculate cleanly.
 
   return persistUserProgress({
     ...current,
@@ -10213,7 +10427,7 @@ async function recordLessonCompletedProgress(lessonId: string, completed = true)
     bestStreak,
     lastCompletedDate,
     streakDates: streakDates.slice(-366),
-    completedLessonIds: Array.from(completedSet).slice(-200)
+    completedLessonIds: Array.from(completedMap.values()).slice(-200)
   });
 }
 
@@ -10695,7 +10909,11 @@ const LinguaAuth = {
   getLessonAccessMode,
   hasPendingRequest,
   canAccessLesson,
+  RANK_DEFINITIONS,
+  getRankInfo,
   getUserProgress,
+  getProgressSummary,
+  isLessonCompleted,
   recordLessonCompletedProgress,
   saveReminderPreferences,
   getLearningState,

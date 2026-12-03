@@ -229,6 +229,7 @@ service cloud.firestore {
           'adultBadge', 'adultTitle', 'adultSubtitle', 'adultDesc', 'adultBullets', 'adultCta',
           'kidsBadge', 'kidsTitle', 'kidsSubtitle', 'kidsDesc', 'kidsBullets', 'kidsCta',
           'contactEmail', 'contactPhone', 'contactViber', 'contactTelegram',
+          'footerDescription', 'footerCopyright',
           'featuredReelIds', 'featuredStoryIds', 'featuredGameIds',
           'reelCategories',
           'inactivityTimeoutMinutes',
@@ -309,6 +310,8 @@ service cloud.firestore {
         data.contactPhone is string && data.contactPhone.size() <= 40 &&
         data.contactViber is string && data.contactViber.size() <= 40 &&
         (!('contactTelegram' in data) || (data.contactTelegram is string && data.contactTelegram.size() <= 40)) &&
+        (!('footerDescription' in data) || (data.footerDescription is string && data.footerDescription.size() <= 1000)) &&
+        (!('footerCopyright' in data) || (data.footerCopyright is string && data.footerCopyright.size() <= 200)) &&
         data.featuredReelIds is list && data.featuredReelIds.size() <= 24 &&
         (data.featuredReelIds.size() == 0 || (data.featuredReelIds[0] is string && data.featuredReelIds[0].size() <= 128)) &&
         data.featuredStoryIds is list && data.featuredStoryIds.size() <= 24 &&

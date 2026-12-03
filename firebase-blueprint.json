@@ -486,6 +486,16 @@
         "contactPhone": { "type": "string", "maxLength": 40 },
         "contactViber": { "type": "string", "maxLength": 40 },
         "contactTelegram": { "type": "string", "maxLength": 40 },
+        "footerDescription": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Multi-line text displayed below the logo in the sitewide footer (one line per paragraph)"
+        },
+        "footerCopyright": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Copyright notice displayed in the bottom bar of the sitewide footer"
+        },
         "featuredReelIds": { "type": "array", "description": "Up to 24 reel IDs featured on homepage" },
         "featuredStoryIds": { "type": "array", "description": "Up to 24 story IDs featured on homepage" },
         "featuredGameIds": { "type": "array", "description": "Up to 24 Wordwall game IDs featured on homepage" },

@@ -25,7 +25,7 @@
   >
   <link rel="preload" href="data/reels_stories.json" as="fetch" crossorigin>
   <link rel="preload" href="data/site-config.json" as="fetch" crossorigin>
-  <link rel="stylesheet" href="style.css?v=excel65">
+  <link rel="stylesheet" href="style.css?v=excel71">
   <script>
     (function () {
       try {
@@ -211,13 +211,13 @@
       <div class="reminder-modal-header">
         <div class="reminder-bell-avatar" aria-hidden="true">🔔</div>
         <h2 id="reminderModalTitle">Daily Lesson Reminder</h2>
-        <p class="reminder-modal-subtitle">Stay consistent on your Chinese learning journey with a daily notification.</p>
+        <p class="reminder-modal-subtitle">Stay consistent with open-tab alerts and a daily Calendar reminder that fires even when your browser is closed.</p>
       </div>
       <div class="reminder-section">
         <div class="reminder-toggle-row">
           <div class="reminder-toggle-text">
             <strong>Daily Goal Reminder</strong>
-            <span>Prompt me to complete a lesson if I haven't reached my daily goal</span>
+            <span>Prompt me while JiedeEdu is open if I haven't finished a lesson today</span>
           </div>
           <label class="switch-toggle" for="reminderToggle">
             <input type="checkbox" id="reminderToggle" checked>
@@ -227,7 +227,7 @@
       </div>
       <div class="reminder-section" id="reminderTimeSection">
         <label class="reminder-section-label" for="reminderCustomTime">Reminder Time</label>
-        <p class="reminder-section-desc">If today's lesson isn't completed by this time, a reminder notification will pop up.</p>
+        <p class="reminder-section-desc">While this tab is open, you'll receive an alert at this time if today's lesson isn't completed.</p>
         <div class="reminder-preset-chips" id="reminderTimePresets">
           <button type="button" class="time-chip" data-time="09:00">09:00 AM 🌅</button>
           <button type="button" class="time-chip" data-time="12:30">12:30 PM ☀️</button>
@@ -240,12 +240,25 @@
         </div>
       </div>
       <div class="reminder-permission-card" id="reminderPermissionCard">
-        <div class="permission-icon" id="permissionIcon">ℹ️</div>
+        <div class="permission-icon" id="permissionIcon">🔔</div>
         <div class="permission-content">
-          <strong id="permissionTitle">Browser Notifications</strong>
-          <span id="permissionStatusText">Allow notifications so JiedeEdu can remind you even when this tab is closed.</span>
+          <strong id="permissionTitle">Open-Tab Browser Alerts</strong>
+          <span id="permissionStatusText">Allow browser alerts while JiedeEdu is open. Use the daily Calendar option below to get reminded even when this tab is closed.</span>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" id="requestPermissionBtn">Enable</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="requestPermissionBtn">Allow Alerts</button>
+      </div>
+      <div class="reminder-calendar-card" id="reminderCalendarCard">
+        <div class="reminder-calendar-head">
+          <span class="calendar-fallback-icon" aria-hidden="true">📅</span>
+          <div class="calendar-fallback-text">
+            <strong>Works Even When Closed (Phone &amp; Desktop)</strong>
+            <span>Add a repeating daily <strong id="calendarFallbackTimeLabel">06:00 PM</strong> calendar alarm for iOS, Android, macOS, or Windows.</span>
+          </div>
+        </div>
+        <div class="reminder-calendar-actions">
+          <button type="button" class="btn btn-secondary btn-sm reminder-cal-btn" id="downloadIcsReminderBtn">📥 Download .ics Alarm</button>
+          <a href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm reminder-cal-btn" id="reminderGoogleCalLink">📆 Add to Google Calendar</a>
+        </div>
       </div>
       <div class="reminder-goal-status" id="reminderGoalStatus">
         <span class="goal-status-icon" id="goalStatusIcon">🎯</span>
@@ -255,7 +268,7 @@
         </div>
       </div>
       <div class="reminder-modal-actions">
-        <button type="button" class="btn btn-secondary" id="testNotificationBtn">🔔 Test Notification</button>
+        <button type="button" class="btn btn-secondary" id="testNotificationBtn">🔔 Test Reminder</button>
         <button type="button" class="btn btn-primary" id="saveReminderBtn">Save &amp; Close</button>
       </div>
     </div>
@@ -265,14 +278,14 @@
 
   <!-- SheetJS loaded lazily on demand via LinguaContentStore.ensureXlsxLoaded() -->
 
-  <script src="audio-engine.js"></script>
+  <script src="audio-engine.js?v=excel71"></script>
   <script src="backend-config.js?v=excel62"></script>
-  <script src="vendor/firebase-app.js?v=excel66"></script>
+  <script src="vendor/firebase-app.js?v=excel69"></script>
   <script src="fast-auth.js?v=excel65"></script>
-  <script src="auth-ui.js?v=excel65"></script>
-  <script src="story.js?v=excel66"></script>
+  <script src="auth-ui.js?v=excel71"></script>
+  <script src="story.js?v=excel71"></script>
   <script src="header.js?v=excel62" defer></script>
-  <script src="footer.js?v=excel62" defer></script>
+  <script src="footer.js?v=excel68" defer></script>
 </body>
 
 </html>
