@@ -60,7 +60,7 @@
   ],
   "inactivityTimeoutMinutes": 30,
   "workerApiBaseUrl": "",
-  "updatedAt": "2026-12-03T09:48:01.455Z",
+  "updatedAt": "2026-12-03T09:48:27.461Z",
   "adultBadge": "Adults • Comprehensive",
   "adultTitle": "Mandarin for Adults & Professionals",
   "adultSubtitle": "实用成人汉语 • Practical Proficiency",
@@ -94,10 +94,6 @@
     {
       "id": "culture",
       "name": "Culture & Etiquette"
-    },
-    {
-      "id": "culture-custom",
-      "name": "Culture & Custom"
     },
     {
       "id": "word-twists",
