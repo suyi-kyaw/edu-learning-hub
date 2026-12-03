@@ -178,6 +178,167 @@
     `;
   }
 
+  const RECENT_GH_SYNC_STORAGE_KEY = 'jiede_admin_recent_github_sync_stamps_v1';
+  const RECENT_GH_SYNC_TTL_MS = 15 * 60 * 1000;
+  const PAGES_DEPLOY_WINDOW_MS = 3 * 60 * 1000;
+  let recentGithubSyncMemory = null;
+
+  function normalizeSyncDomainKey(key) {
+    const k = String(key || '').trim().toLowerCase();
+    if (k === 'siteconfig' || k === 'site-config' || k === 'homepage') return 'homepage';
+    if (k === 'games' || k === 'lessons') return 'lessons';
+    if (k === 'stories') return 'stories';
+    if (k === 'reels') return 'reels';
+    if (k === 'users') return 'users';
+    return k;
+  }
+
+  function parseSyncIsoMs(iso) {
+    const ms = Date.parse(String(iso || ''));
+    return Number.isFinite(ms) ? ms : 0;
+  }
+
+  function readRecentGithubSyncMap() {
+    if (recentGithubSyncMemory && typeof recentGithubSyncMemory === 'object') {
+      return recentGithubSyncMemory;
+    }
+    let parsed = {};
+    try {
+      const raw = window.sessionStorage ? window.sessionStorage.getItem(RECENT_GH_SYNC_STORAGE_KEY) : '';
+      if (raw) {
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj === 'object') parsed = obj;
+      }
+    } catch (_) {}
+    recentGithubSyncMemory = parsed;
+    return recentGithubSyncMemory;
+  }
+
+  function recordRecentGithubSyncStamp(domainKey, isoStamp) {
+    const norm = normalizeSyncDomainKey(domainKey);
+    if (!norm || !isoStamp) return;
+    const ms = parseSyncIsoMs(isoStamp);
+    if (!ms) return;
+    const map = readRecentGithubSyncMap();
+    const prev = map[norm];
+    const prevMs = prev ? parseSyncIsoMs(prev.updatedAt) : 0;
+    if (ms >= prevMs) {
+      map[norm] = {
+        updatedAt: String(isoStamp),
+        committedAt: Date.now()
+      };
+      try {
+        if (window.sessionStorage) {
+          window.sessionStorage.setItem(RECENT_GH_SYNC_STORAGE_KEY, JSON.stringify(map));
+        }
+      } catch (_) {}
+    }
+  }
+
+  function getRecentGithubSyncEntry(domainKey) {
+    const norm = normalizeSyncDomainKey(domainKey);
+    const map = readRecentGithubSyncMap();
+    const entry = map[norm];
+    if (!entry || !entry.updatedAt) return null;
+    if (Date.now() - Number(entry.committedAt || 0) > RECENT_GH_SYNC_TTL_MS) {
+      return null;
+    }
+    return entry;
+  }
+
+  function getEffectiveGithubSyncStamp(domainKey, serverGhTs, verifiedGhTs) {
+    const recent = getRecentGithubSyncEntry(domainKey);
+    const candidates = [serverGhTs, verifiedGhTs, recent ? recent.updatedAt : ''].filter((s) => Boolean(String(s || '').trim()));
+    let best = '';
+    let bestMs = 0;
+    for (const c of candidates) {
+      const ms = parseSyncIsoMs(c);
+      if (ms > bestMs) {
+        bestMs = ms;
+        best = String(c);
+      }
+    }
+    return best || candidates[0] || '';
+  }
+
+  function isDomainCoveredByVerifiedGithubSync(domainKey, d1UpdatedAt, verifiedGhTs) {
+    const d1Ms = parseSyncIsoMs(d1UpdatedAt);
+    if (!d1Ms) return false;
+    const recent = getRecentGithubSyncEntry(domainKey);
+    const bestVerifiedMs = Math.max(parseSyncIsoMs(verifiedGhTs), recent ? parseSyncIsoMs(recent.updatedAt) : 0);
+    return bestVerifiedMs > 0 && bestVerifiedMs >= d1Ms - 2000;
+  }
+
+  function summarizeConnectionPendingDomains(domainsObj) {
+    const domains = domainsObj && typeof domainsObj === 'object' ? domainsObj : {};
+    const order = ['homepage', 'stories', 'reels', 'lessons', 'users', 'media'];
+    const defaultLabels = {
+      homepage: 'Homepage & Contact',
+      stories: 'Stories & Exercises',
+      reels: 'Short Reels',
+      lessons: 'Lessons & Games',
+      users: 'Users & Memberships',
+      media: 'Uploaded Media Files'
+    };
+    const pendingItems = [];
+    const deployingItems = [];
+
+    for (const key of order) {
+      const d = domains[key];
+      if (!d) continue;
+      const label = String(d.label || defaultLabels[key] || key);
+      if (key === 'media') {
+        const activeUnsynced = Number(
+          d.activeUnsyncedCount !== undefined ? d.activeUnsyncedCount : d.unsyncedCount || 0
+        );
+        if (activeUnsynced > 0) {
+          pendingItems.push({
+            key,
+            label,
+            direction: 'd1-to-github',
+            reason: `${activeUnsynced} active uploaded file(s) on Cloudflare only`
+          });
+        }
+        continue;
+      }
+      const needsSync = d.direction !== 'in-sync' || Boolean(d.mirrorMismatch);
+      if (!needsSync) continue;
+      if (
+        (d.direction === 'd1-to-github' || d.mirrorMismatch) &&
+        isDomainCoveredByVerifiedGithubSync(key, d.d1UpdatedAt, d.verifiedGithubSyncedAt)
+      ) {
+        deployingItems.push({
+          key,
+          label,
+          reason: 'Committed to GitHub · waiting for CDN/Pages refresh'
+        });
+        continue;
+      }
+      pendingItems.push({
+        key,
+        label,
+        direction: d.direction || 'd1-to-github',
+        reason: String(d.reason || '').trim()
+      });
+    }
+    return { pendingItems, deployingItems };
+  }
+
+  function formatPendingDomainsBannerMessage(pendingItems) {
+    if (!Array.isArray(pendingItems) || pendingItems.length === 0) return '';
+    const mediaItem = pendingItems.find((p) => p.key === 'media');
+    if (pendingItems.length === 1) {
+      const only = pendingItems[0];
+      const reasonSuffix = only.reason ? ` (${only.reason.replace(/\.$/, '')})` : '';
+      return `1 domain needs sync between Cloudflare and GitHub/Excel: ${only.label}${reasonSuffix}. Click "Sync to GitHub Now" so all devices stay identical.`;
+    }
+    const names = pendingItems.map((p) => p.label).join(', ');
+    if (mediaItem) {
+      return `${pendingItems.length} domains need sync (${names}) — including ${mediaItem.reason}. Click "Sync to GitHub Now" so all devices stay identical.`;
+    }
+    return `${pendingItems.length} domains need sync between Cloudflare and GitHub/Excel: ${names}. Click "Sync to GitHub Now" so all devices stay identical.`;
+  }
+
   function showAdminGithubSyncAlert(message) {
     const banner = document.getElementById('adminGithubSyncAlertBanner');
     const textEl = document.getElementById('adminGithubSyncAlertText');
@@ -219,23 +380,14 @@
       if (!res.ok) return;
       const data = attempt ? attempt.parsed && attempt.parsed.data : await res.json().catch(() => null);
       if (!data || !data.success || !data.domains) return;
-      const pending = Number(data.pendingCount || 0);
-      const mediaInfo = data.domains.media || {};
-      const activeUnsynced = Number(
-        mediaInfo.activeUnsyncedCount !== undefined ? mediaInfo.activeUnsyncedCount : mediaInfo.unsyncedCount || 0
-      );
+      const { pendingItems } = summarizeConnectionPendingDomains(data.domains);
+      const pending = pendingItems.length;
       const navBadge = document.getElementById('countConnection');
       if (navBadge) {
         navBadge.textContent = pending > 0 ? String(pending) : 'OK';
       }
-      if (activeUnsynced > 0) {
-        showAdminGithubSyncAlert(
-          `${activeUnsynced} active uploaded file(s) are currently on Cloudflare only (not yet committed to GitHub). Click "Sync to GitHub Now" so non-VPN devices display the same videos & images.`
-        );
-      } else if (pending > 0) {
-        showAdminGithubSyncAlert(
-          `${pending} page domain(s) have newer updates not yet mirrored between Cloudflare and GitHub/Excel. Click "Sync to GitHub Now" so all devices match.`
-        );
+      if (pending > 0) {
+        showAdminGithubSyncAlert(formatPendingDomainsBannerMessage(pendingItems));
       } else {
         clearAdminGithubSyncAlert();
       }
@@ -866,6 +1018,13 @@
         throw new Error((data && data.error) || `GitHub bulk sync failed (HTTP ${res.status}).`);
       }
       const results = data.results || {};
+      const fallbackStamp = data.timestamp || new Date().toISOString();
+      ['stories', 'reels', 'lessons', 'siteConfig', 'users'].forEach((k) => {
+        const item = results[k];
+        if (item && item.ok) {
+          recordRecentGithubSyncStamp(k, item.updatedAt || fallbackStamp);
+        }
+      });
       const parts = ['stories', 'reels', 'lessons', 'siteConfig', 'users']
         .filter((k) => results[k])
         .map((k) => {
@@ -873,7 +1032,7 @@
           return item.ok ? `${item.fileName} ✓` : `${item.fileName} ✗ (${item.error || 'failed'})`;
         });
       const summaryMsg = data.ok
-        ? `Synced all ${data.syncedCount || 5}/${data.totalCount || 5} live datasets to GitHub (${parts.join(', ')}).`
+        ? `Synced all ${data.syncedCount || 5}/${data.totalCount || 5} live datasets to GitHub (${parts.join(', ')}). GitHub Pages will finish deploying in ~1–3 minutes.`
         : `Synced ${data.syncedCount || 0}/${data.totalCount || 5} datasets to GitHub: ${parts.join(', ')}.`;
 
       if (statusEl) {
@@ -893,7 +1052,7 @@
         } catch (_) {}
       }
 
-      setSyncStatus(data.ok ? 'All 5 domains synced to GitHub' : 'Partial GitHub sync');
+      setSyncStatus(data.ok ? 'All 5 domains synced to GitHub (Deploying…)' : 'Partial GitHub sync');
       if (!data.ok) {
         const anyPermErr = Object.values(results).some((r) => r && !r.ok && isGithubTokenPermissionError(r.error));
         if (anyPermErr) {
@@ -901,7 +1060,9 @@
         }
       } else {
         setGithubTokenFixGuideVisible(false);
+        clearAdminGithubSyncAlert();
       }
+      void checkAdminSyncAlertInBackground();
       toast(summaryMsg, data.ok ? 'success' : 'info');
       if (state.activeTab !== 'home') {
         renderActiveTab();
@@ -2036,12 +2197,27 @@
         siteCfgPromise
       ]);
 
-      const authSiteCfg =
-        fastSiteCfg ||
-        (window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === 'function'
+      const authGetCfg =
+        window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === 'function'
           ? window.LinguaAuth.getSiteConfig()
-          : null);
-      state.siteConfig = authSiteCfg || state.siteConfig || {};
+          : null;
+      const siteCfgCandidates = [state.siteConfig, authGetCfg, fastSiteCfg].filter(
+        (c) => c && typeof c === 'object' && Object.keys(c).length > 0
+      );
+      let newestSiteCfg = state.siteConfig || {};
+      let newestSiteMs = parseSyncIsoMs(newestSiteCfg && newestSiteCfg.updatedAt);
+      for (const cand of siteCfgCandidates) {
+        const cMs = parseSyncIsoMs(cand.updatedAt);
+        if (
+          cMs > newestSiteMs ||
+          (cMs > 0 && newestSiteMs === 0) ||
+          (Object.keys(newestSiteCfg).length === 0 && Object.keys(cand).length > 0)
+        ) {
+          newestSiteCfg = cand;
+          newestSiteMs = cMs;
+        }
+      }
+      state.siteConfig = newestSiteCfg;
 
       if (storiesRes && storiesRes.sheets) {
         state.storiesData = {
@@ -2094,6 +2270,7 @@
       }
       updateNavCounts();
       renderActiveTab();
+      hydrateUntouchedHomepageFormFields(state.siteConfig);
       void checkAdminSyncAlertInBackground();
     } catch (err) {
       setSyncStatus('Load warning');
@@ -5004,6 +5181,32 @@
 
     wireMediaPickers(viewport);
 
+    const watchedHomeFields = [
+      'cfgFooterDescription',
+      'cfgFooterCopyright',
+      'cfgContactEmail',
+      'cfgContactPhone',
+      'cfgContactTelegram',
+      'cfgHeroEyebrow',
+      'cfgHeroTitle1',
+      'cfgHeroTitleHi',
+      'cfgHeroSubtitle',
+      'cfgHeroCta1',
+      'cfgHeroCta2',
+      'cfgDefaultLessonPrice',
+      'cfgDefaultPracticePrice'
+    ];
+    watchedHomeFields.forEach((fieldId) => {
+      const el = document.getElementById(fieldId);
+      if (!el) return;
+      el.dataset.userEdited = '';
+      const markDirty = () => {
+        el.dataset.userEdited = 'true';
+      };
+      el.addEventListener('input', markDirty);
+      el.addEventListener('change', markDirty);
+    });
+
     viewport.querySelectorAll('[data-cfg-course-price]').forEach((inp) => {
       inp.addEventListener('blur', () => {
         inp.value = formatPriceInput(inp.value);
@@ -5078,6 +5281,9 @@
           syncLogoDualPreview();
           const gh = saved && saved._githubSync;
           const ghErr = String((gh && (gh.error || gh.reason)) || '').trim();
+          if (gh && gh.ok) {
+            recordRecentGithubSyncStamp('homepage', saved.updatedAt || new Date().toISOString());
+          }
           if (saved && saved._savedLocallyOnly) {
             setSyncStatus('Saved locally (Offline)');
             toast(
@@ -5124,12 +5330,38 @@
             footerCopyright
           });
           state.siteConfig = saved;
+          if (descEl && descEl.dataset) descEl.dataset.userEdited = '';
+          if (copyEl && copyEl.dataset) copyEl.dataset.userEdited = '';
+          if (descEl && typeof saved?.footerDescription === 'string') descEl.value = saved.footerDescription;
+          if (copyEl && typeof saved?.footerCopyright === 'string') copyEl.value = saved.footerCopyright;
+          const gh = saved && saved._githubSync;
+          const ghErr = String((gh && (gh.error || gh.reason)) || '').trim();
+          const ghSkipped = Boolean(gh && gh.skipped) || isOptionalGithubSkipMessage(ghErr);
+          if (gh && gh.ok) {
+            recordRecentGithubSyncStamp('homepage', saved.updatedAt || new Date().toISOString());
+          }
           if (saved && saved._savedLocallyOnly) {
-            setSyncStatus('Saved locally (Offline)');
+            setSyncStatus('Saved locally (Sign in with Google for Firebase Cloud)');
             toast('Footer text saved in this browser only — sign in as verified admin or connect Worker to publish across devices.', 'info');
+          } else if (saved && saved._firebaseSynced && !gh) {
+            setSyncStatus('Saved to Firebase Cloud (Live Across All Devices)');
+            toast('Footer text & copyright saved to Firebase Cloud across all pages and devices.');
+          } else if (gh && !gh.ok && !ghSkipped && ghErr) {
+            setSyncStatus('Saved to Cloudflare DB');
+            if (isGithubTokenPermissionError(ghErr)) {
+              showAdminGithubSyncAlert('GitHub backup needs "Contents: Read and write" permission — open Connection tab → How to Fix Token.');
+              toast(
+                'Footer text saved live to Cloudflare DB. GitHub backup needs "Contents: Read and write" permission — open Connection tab → How to Fix Token.',
+                'info'
+              );
+            } else {
+              showAdminGithubSyncAlert(`Footer text saved to Cloudflare DB, but GitHub sync failed (${ghErr}). Click "Sync to GitHub Now" so non-VPN devices update.`);
+              toast(`Footer text saved live to Cloudflare DB (GitHub sync note: ${ghErr}).`, 'info');
+            }
           } else {
-            setSyncStatus('Footer text saved');
-            toast('Footer text & copyright saved across all pages.');
+            clearAdminGithubSyncAlert();
+            setSyncStatus('Footer text saved & synced');
+            toast('Footer text & copyright saved & synced to Cloudflare, GitHub, and Firebase Cloud across all pages.');
           }
         } catch (err) {
           setSyncStatus('Save failed');
@@ -5274,68 +5506,184 @@
 
     async function loadLiveSyncComparisonTable() {
       if (!syncStatusBodyEl) return;
-      syncStatusBodyEl.innerHTML = '<span style="color:#64748b;">Checking Cloudflare D1 vs GitHub Excel &amp; media status…</span>';
+      syncStatusBodyEl.innerHTML = '<span style="color:#64748b;">Checking Cloudflare D1 vs GitHub Excel &amp; media status across all domains…</span>';
       try {
         const candidate = workerInput ? String(workerInput.value || '').trim().replace(/\/+$/, '') : '';
-        const endpoint = candidate ? `${candidate}/api/admin/sync-status` : apiUrl('/api/admin/sync-status');
+        const syncEndpoint = candidate ? `${candidate}/api/admin/sync-status` : apiUrl('/api/admin/sync-status');
+        const connEndpoint = candidate ? `${candidate}/api/admin/connection-status` : apiUrl('/api/admin/connection-status');
         const authHeaders = await buildAdminAuthHeaders();
-        const res = await fetch(endpoint + '?t=' + Date.now(), {
-          method: 'GET',
-          headers: authHeaders
-        });
+        const tsParam = '?t=' + Date.now();
+        const [res, connRes] = await Promise.all([
+          fetch(syncEndpoint + tsParam, { method: 'GET', headers: authHeaders }),
+          fetch(connEndpoint + tsParam, { method: 'GET', headers: authHeaders }).catch(() => null)
+        ]);
         const data = await res.json().catch(() => null);
         if (!res.ok || !data || !data.success) {
           throw new Error((data && data.error) || `Status check failed (HTTP ${res.status})`);
         }
+        const connData = connRes && connRes.ok ? await connRes.json().catch(() => null) : null;
+        const connDomains = (connData && connData.success && connData.domains) ? connData.domains : {};
+
         const localStatuses =
           window.LinguaContentStore && typeof window.LinguaContentStore.getAllDataSourceStatuses === 'function'
             ? window.LinguaContentStore.getAllDataSourceStatuses()
             : {};
         const fmtTime = (iso) => {
           if (!iso) return 'Not stamped';
-          const ms = Date.parse(String(iso));
-          return Number.isFinite(ms) ? new Date(ms).toLocaleString() : String(iso);
+          const ms = parseSyncIsoMs(iso);
+          return ms ? new Date(ms).toLocaleString() : String(iso);
         };
+
         const rows = [
-          { key: 'stories', label: 'Stories', file: 'data/stories.xlsx', d1: data.domains?.stories, local: localStatuses.stories },
-          { key: 'reels', label: 'Reels', file: 'data/reels_stories.xlsx', d1: data.domains?.reels, local: localStatuses.reels },
-          { key: 'lessons', label: 'Lessons & Games', file: 'data/lessons.xlsx', d1: data.domains?.lessons, local: localStatuses.lessons },
-          { key: 'siteConfig', label: 'Site Settings & Logo', file: 'data/site-config.json', d1: data.domains?.siteConfig, local: null },
-          { key: 'users', label: 'User Accounts', file: 'data/users.xlsx', d1: data.domains?.users, local: null }
+          {
+            key: 'homepage',
+            label: 'Homepage & Contact',
+            file: 'data/site-config.json',
+            d1: data.domains?.siteConfig,
+            conn: connDomains.homepage || null,
+            local: null
+          },
+          {
+            key: 'stories',
+            label: 'Stories & Exercises',
+            file: 'data/stories.xlsx + stories.json',
+            d1: data.domains?.stories,
+            conn: connDomains.stories || null,
+            local: localStatuses.stories || null
+          },
+          {
+            key: 'reels',
+            label: 'Short Reels',
+            file: 'data/reels_stories.xlsx + .json',
+            d1: data.domains?.reels,
+            conn: connDomains.reels || null,
+            local: localStatuses.reels || null
+          },
+          {
+            key: 'lessons',
+            label: 'Lessons & Games',
+            file: 'data/lessons.xlsx + lessons.json',
+            d1: data.domains?.lessons,
+            conn: connDomains.lessons || null,
+            local: localStatuses.lessons || null
+          },
+          {
+            key: 'users',
+            label: 'Users & Memberships',
+            file: 'data/users.xlsx + users.json',
+            d1: data.domains?.users,
+            conn: connDomains.users || null,
+            local: null
+          }
         ];
+
+        const pendingItemsForSummary = [];
+        const deployingItemsForSummary = [];
+        const TOLERANCE_MS = 2000;
+
         const tableRows = rows
           .map((item) => {
-            const d1Ts = item.d1?.updatedAt || '';
-            const ghTs = item.local?.excelUpdatedAt || '';
+            const d1Ts = String(item.d1?.updatedAt || item.conn?.d1UpdatedAt || '');
+            const pagesTs = String(item.local?.excelUpdatedAt || '');
+            const serverGhTs = String(item.conn?.githubUpdatedAt || item.conn?.excelUpdatedAt || '');
+            const verifiedGhTs = String(item.d1?.githubSyncedAt || item.conn?.verifiedGithubSyncedAt || '');
+            const effectiveGhTs = getEffectiveGithubSyncStamp(item.key, serverGhTs, verifiedGhTs);
+            const recentEntry = getRecentGithubSyncEntry(item.key);
+
+            const d1Ms = parseSyncIsoMs(d1Ts);
+            const pagesMs = parseSyncIsoMs(pagesTs);
+            const ghMs = parseSyncIsoMs(effectiveGhTs);
+
             const countLabel =
-              item.d1 && typeof item.d1.rowCount === 'number'
+              item.conn && item.conn.d1CountLabel
+                ? item.conn.d1CountLabel
+                : item.d1 && typeof item.d1.rowCount === 'number'
                 ? `${item.d1.rowCount} rows`
                 : item.d1 && item.d1.siteLogoUrl
                 ? 'Configured'
                 : 'Active';
-            const isAhead =
-              (item.local && item.local.source === 'cloudflare-d1-ahead') ||
-              (d1Ts && ghTs && Date.parse(d1Ts) > Date.parse(ghTs));
-            const badge = isAhead
-              ? '<span style="color:#b45309; background:#fef3c7; padding:2px 8px; border-radius:6px; font-weight:600;">D1 Ahead — Sync Needed</span>'
-              : '<span style="color:#047857; background:#d1fae5; padding:2px 8px; border-radius:6px; font-weight:600;">Protected</span>';
+
+            const coveredByVerifiedCommit = isDomainCoveredByVerifiedGithubSync(item.key, d1Ts, verifiedGhTs);
+            const githubMatchesD1 =
+              coveredByVerifiedCommit ||
+              (d1Ms > 0 && ghMs > 0 && ghMs >= d1Ms - TOLERANCE_MS && ghMs <= d1Ms + TOLERANCE_MS);
+            const githubAheadOfD1 =
+              (ghMs > d1Ms + TOLERANCE_MS) ||
+              (item.conn && item.conn.direction === 'github-to-d1' && !coveredByVerifiedCommit);
+            const d1AheadOfGitHub =
+              !coveredByVerifiedCommit &&
+              (
+                (d1Ms > 0 && ghMs > 0 && d1Ms > ghMs + TOLERANCE_MS) ||
+                (d1Ms > 0 && ghMs === 0 && (Boolean(item.conn) || Boolean(pagesTs))) ||
+                (item.conn && (item.conn.direction === 'd1-to-github' || Boolean(item.conn.mirrorMismatch)))
+              );
+
+            const pagesBehindD1 =
+              (pagesMs > 0 && d1Ms > pagesMs + TOLERANCE_MS) ||
+              Boolean(item.local && item.local.source === 'cloudflare-d1-ahead');
+            const recentlyCommitted = Boolean(
+              recentEntry && Date.now() - Number(recentEntry.committedAt || 0) < PAGES_DEPLOY_WINDOW_MS
+            );
+
+            let badge = '';
+            let note = '';
+
+            if (d1AheadOfGitHub) {
+              const reasonText =
+                ghMs === 0
+                  ? 'GitHub / Excel lacks a sync timestamp'
+                  : item.conn && item.conn.mirrorMismatch
+                  ? 'JSON/Excel mirror out of sync'
+                  : 'Newer in Cloudflare D1 than GitHub';
+              badge = '<span style="color:#b45309; background:#fef3c7; padding:2px 8px; border-radius:6px; font-weight:600; display:inline-block;">D1 Ahead — Sync Needed</span>';
+              note = reasonText;
+              pendingItemsForSummary.push({
+                key: item.key,
+                label: item.label,
+                direction: 'd1-to-github',
+                reason: reasonText
+              });
+            } else if (githubAheadOfD1) {
+              badge = '<span style="color:#4338ca; background:#e0e7ff; padding:2px 8px; border-radius:6px; font-weight:600; display:inline-block;">GitHub Ahead — Pull Needed</span>';
+              note = 'GitHub / Excel has a newer timestamp';
+              pendingItemsForSummary.push({
+                key: item.key,
+                label: item.label,
+                direction: 'github-to-d1',
+                reason: 'GitHub / Excel has a newer timestamp'
+              });
+            } else if (githubMatchesD1 && (pagesBehindD1 || recentlyCommitted)) {
+              badge = '<span style="color:#0369a1; background:#e0f2fe; padding:2px 8px; border-radius:6px; font-weight:600; display:inline-block;">Synced to GitHub (Deploying…)</span>';
+              note = 'Committed to GitHub · GitHub Pages rebuilding (~1–3 min)';
+              deployingItemsForSummary.push({ key: item.key, label: item.label });
+            } else {
+              badge = '<span style="color:#047857; background:#d1fae5; padding:2px 8px; border-radius:6px; font-weight:600; display:inline-block;">Synced / Protected</span>';
+              note = effectiveGhTs ? `GitHub: ${fmtTime(effectiveGhTs)}` : 'Timestamps match';
+            }
+
             return `
               <tr style="border-top:1px solid #e2e8f0;">
                 <td style="padding:7px 8px; font-weight:600; color:#0f172a;">${escapeHTML(item.label)}<br/><code style="font-size:0.75rem; color:#64748b;">${escapeHTML(item.file)}</code></td>
                 <td style="padding:7px 8px;">${escapeHTML(countLabel)}</td>
                 <td style="padding:7px 8px; font-size:0.78rem;">${escapeHTML(fmtTime(d1Ts))}</td>
-                <td style="padding:7px 8px;">${badge}</td>
+                <td style="padding:7px 8px;">
+                  ${badge}
+                  ${note ? `<div style="font-size:0.72rem; color:#64748b; margin-top:2px;">${escapeHTML(note)}</div>` : ''}
+                </td>
               </tr>
             `;
           })
           .join('');
 
-        const mediaInfo = data.media || null;
+        const mediaInfo = connDomains.media || data.media || null;
         let mediaRowHtml = '';
         if (mediaInfo) {
           const totalCount = Number(mediaInfo.totalCount || 0);
           const syncedCount = Number(mediaInfo.syncedCount || 0);
-          const unsyncedCount = Number(mediaInfo.unsyncedCount || 0);
+          const unsyncedCount = Number(
+            mediaInfo.activeUnsyncedCount !== undefined ? mediaInfo.activeUnsyncedCount : mediaInfo.unsyncedCount || 0
+          );
+          const unusedSkipped = Number(mediaInfo.unusedUnsyncedCount || 0);
           const oversizedCount = Number(mediaInfo.oversizedCount || 0);
           const maxGithubMb = Number(mediaInfo.maxGithubMb || 100);
           const mediaParts = [];
@@ -5343,22 +5691,37 @@
             mediaParts.push('No uploads yet');
           } else {
             mediaParts.push(`${syncedCount} synced`);
-            if (unsyncedCount > 0) mediaParts.push(`${unsyncedCount} Cloudflare-only`);
+            if (unsyncedCount > 0) mediaParts.push(`${unsyncedCount} active Cloudflare-only`);
+            if (unusedSkipped > 0) mediaParts.push(`${unusedSkipped} unused duplicates skipped`);
             if (oversizedCount > 0) mediaParts.push(`${oversizedCount} >${maxGithubMb} MB`);
           }
-          const mediaBadge =
-            unsyncedCount > 0
-              ? `<span style="color:#b45309; background:#fef3c7; padding:2px 8px; border-radius:6px; font-weight:600;">${unsyncedCount} Unsynced — Retry Needed</span>`
-              : oversizedCount > 0
-              ? `<span style="color:#0369a1; background:#e0f2fe; padding:2px 8px; border-radius:6px; font-weight:600;">Synced (${oversizedCount} &gt;${maxGithubMb} MB on CF)</span>`
-              : '<span style="color:#047857; background:#d1fae5; padding:2px 8px; border-radius:6px; font-weight:600;">All Synced</span>';
+          let mediaBadge = '';
+          let mediaNote = '';
+          if (unsyncedCount > 0) {
+            mediaBadge = `<span style="color:#b45309; background:#fef3c7; padding:2px 8px; border-radius:6px; font-weight:600; display:inline-block;">${unsyncedCount} Active Unsynced — Sync Needed</span>`;
+            mediaNote = 'Active page media only on Cloudflare';
+            pendingItemsForSummary.push({
+              key: 'media',
+              label: 'Uploaded Media Files',
+              direction: 'd1-to-github',
+              reason: `${unsyncedCount} active uploaded file(s) on Cloudflare only`
+            });
+          } else if (oversizedCount > 0) {
+            mediaBadge = `<span style="color:#0369a1; background:#e0f2fe; padding:2px 8px; border-radius:6px; font-weight:600; display:inline-block;">Synced (${oversizedCount} &gt;${maxGithubMb} MB on CF)</span>`;
+          } else {
+            mediaBadge = '<span style="color:#047857; background:#d1fae5; padding:2px 8px; border-radius:6px; font-weight:600; display:inline-block;">All Active Synced</span>';
+            if (unusedSkipped > 0) mediaNote = `${unusedSkipped} old unused duplicate(s) skipped`;
+          }
 
           mediaRowHtml = `
             <tr style="border-top:1px solid #e2e8f0;">
               <td style="padding:7px 8px; font-weight:600; color:#0f172a;">Uploaded Media Files<br/><code style="font-size:0.75rem; color:#64748b;">assets/images, video, audio</code></td>
               <td style="padding:7px 8px;">${escapeHTML(mediaParts.join(' · '))}</td>
-              <td style="padding:7px 8px; font-size:0.78rem;">${escapeHTML(fmtTime(mediaInfo.updatedAt || ''))}</td>
-              <td style="padding:7px 8px;">${mediaBadge}</td>
+              <td style="padding:7px 8px; font-size:0.78rem;">${escapeHTML(fmtTime(mediaInfo.d1UpdatedAt || mediaInfo.updatedAt || ''))}</td>
+              <td style="padding:7px 8px;">
+                ${mediaBadge}
+                ${mediaNote ? `<div style="font-size:0.72rem; color:#64748b; margin-top:2px;">${escapeHTML(mediaNote)}</div>` : ''}
+              </td>
             </tr>
           `;
           if (syncMediaBtn && !syncMediaBtn.disabled) {
@@ -5367,6 +5730,28 @@
                 ? `Sync Unsynced Media (${unsyncedCount})`
                 : 'Sync Unsynced Media to GitHub';
           }
+        }
+
+        const summaryBannerHtml = pendingItemsForSummary.length > 0
+          ? `<div style="margin-top:10px; padding:8px 10px; border-radius:8px; background:#fffbeb; border:1px solid #fde68a; color:#92400e; font-size:0.79rem;">
+               <strong>Remaining unsynced (${pendingItemsForSummary.length}):</strong> ${escapeHTML(pendingItemsForSummary.map((p) => `${p.label}${p.reason ? ` (${p.reason})` : ''}`).join(' · '))}
+             </div>`
+          : deployingItemsForSummary.length > 0
+          ? `<div style="margin-top:10px; padding:8px 10px; border-radius:8px; background:#f0f9ff; border:1px solid #bae6fd; color:#0369a1; font-size:0.79rem;">
+               <strong>All changes committed to GitHub.</strong> GitHub Pages is rebuilding (${escapeHTML(deployingItemsForSummary.map((d) => d.label).join(', '))}) — click <strong>Refresh Status</strong> in 1–3 minutes to confirm live deployment.
+             </div>`
+          : `<div style="margin-top:10px; padding:8px 10px; border-radius:8px; background:#ecfdf5; border:1px solid #a7f3d0; color:#065f46; font-size:0.79rem;">
+               <strong>All 6 domains are in sync</strong> across Cloudflare D1, GitHub, and Excel backups.
+             </div>`;
+
+        if (pendingItemsForSummary.length > 0) {
+          showAdminGithubSyncAlert(formatPendingDomainsBannerMessage(pendingItemsForSummary));
+        } else {
+          clearAdminGithubSyncAlert();
+        }
+        const navBadge = document.getElementById('countConnection');
+        if (navBadge) {
+          navBadge.textContent = pendingItemsForSummary.length > 0 ? String(pendingItemsForSummary.length) : 'OK';
         }
 
         syncStatusBodyEl.innerHTML = `
@@ -5383,6 +5768,7 @@
               <tbody>${tableRows}${mediaRowHtml}</tbody>
             </table>
           </div>
+          ${summaryBannerHtml}
         `;
       } catch (err) {
         syncStatusBodyEl.innerHTML = `<span style="color:#64748b;">Live D1 status unavailable (${escapeHTML(
@@ -5614,10 +6000,17 @@
         if (heroBannerInput) {
           applyMediaInputValue(heroBannerInput, saved.heroBannerUrl || '', 'image');
         }
+        watchedHomeFields.forEach((fieldId) => {
+          const el = document.getElementById(fieldId);
+          if (el && el.dataset) el.dataset.userEdited = '';
+        });
         refreshFeaturedCountBadges();
         const gh = saved && saved._githubSync;
         const ghErr = String((gh && (gh.error || gh.reason)) || '').trim();
         const unsyncedHomeMedia = Array.isArray(saved && saved._unsyncedMedia) ? saved._unsyncedMedia : [];
+        if (gh && gh.ok && unsyncedHomeMedia.length === 0) {
+          recordRecentGithubSyncStamp('homepage', saved.updatedAt || new Date().toISOString());
+        }
         if (saved && saved._savedLocallyOnly) {
           setSyncStatus('Saved locally (Sign in with Google for Firebase Cloud)');
           toast('Saved in browser storage only — verify Google Admin (syndkyaw@gmail.com) or connect Worker URL so all devices update.', 'info');
@@ -5665,6 +6058,53 @@
     bindChecklistCount('featStory', 'featuredStoryIds', stories.length);
     bindChecklistCount('featReel', 'featuredReelIds', reels.length);
     bindChecklistCount('featGame', 'featuredGameIds', games.length);
+  }
+
+  function hydrateUntouchedHomepageFormFields(cfg) {
+    if (!cfg || typeof cfg !== 'object') return;
+    const form = document.getElementById('adminHomeForm');
+    if (!form || state.activeTab !== 'home') return;
+
+    const defaultFooterDesc =
+      '杰德浯玉 — 用短片、故事、词汇和互动游戏，轻松快乐学中文。\nJiede Education — Learn Chinese step by step through short reels, stories, vocabulary, and interactive games.\nJiede Education — တိုတောင်းသော ဗီဒီယိုများ၊ ပုံပြင်များ၊ ဝေါဟာရများနှင့် ဂိမ်းများဖြင့် တရုတ်စာကို လွယ်ကူပျော်ရွှင်စွာ လေ့လာပါ။';
+    const defaultFooterCopy = '© 2026 JiedeEdu. All rights reserved. Practical Chinese Learning.';
+
+    const setIfUntouched = (id, nextValue) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (el.dataset && el.dataset.userEdited === 'true') return;
+      if (typeof document !== 'undefined' && document.activeElement === el) return;
+      const strVal = nextValue == null ? '' : String(nextValue);
+      if (el.value !== strVal) {
+        el.value = strVal;
+      }
+    };
+
+    setIfUntouched(
+      'cfgFooterDescription',
+      typeof cfg.footerDescription === 'string' ? cfg.footerDescription : defaultFooterDesc
+    );
+    setIfUntouched(
+      'cfgFooterCopyright',
+      typeof cfg.footerCopyright === 'string' ? cfg.footerCopyright : defaultFooterCopy
+    );
+    if (typeof cfg.contactEmail === 'string') setIfUntouched('cfgContactEmail', cfg.contactEmail);
+    if (typeof cfg.contactPhone === 'string') setIfUntouched('cfgContactPhone', cfg.contactPhone);
+    if (typeof cfg.contactTelegram === 'string' || typeof cfg.contactPhone === 'string' || typeof cfg.contactViber === 'string') {
+      setIfUntouched('cfgContactTelegram', cfg.contactTelegram || cfg.contactPhone || cfg.contactViber || '');
+    }
+    if (typeof cfg.heroEyebrow === 'string') setIfUntouched('cfgHeroEyebrow', cfg.heroEyebrow);
+    if (typeof cfg.heroTitleLine1 === 'string') setIfUntouched('cfgHeroTitle1', cfg.heroTitleLine1);
+    if (typeof cfg.heroTitleHighlight === 'string') setIfUntouched('cfgHeroTitleHi', cfg.heroTitleHighlight);
+    if (typeof cfg.heroSubtitle === 'string') setIfUntouched('cfgHeroSubtitle', cfg.heroSubtitle);
+    if (typeof cfg.heroPrimaryCta === 'string') setIfUntouched('cfgHeroCta1', cfg.heroPrimaryCta);
+    if (typeof cfg.heroSecondaryCta === 'string') setIfUntouched('cfgHeroCta2', cfg.heroSecondaryCta);
+    if (typeof cfg.lessonPrice === 'number' && Number.isFinite(cfg.lessonPrice)) {
+      setIfUntouched('cfgDefaultLessonPrice', Number(cfg.lessonPrice).toLocaleString());
+    }
+    if (typeof cfg.practicePrice === 'number' && Number.isFinite(cfg.practicePrice)) {
+      setIfUntouched('cfgDefaultPracticePrice', Number(cfg.practicePrice).toLocaleString());
+    }
   }
 
   function refreshFeaturedCountBadges() {
@@ -15341,11 +15781,14 @@
 
     const domainKeyToWorkbook = (k) => (k === 'games' ? 'lessons' : k === 'lessons' || k === 'stories' || k === 'reels' ? k : '');
 
-    const renderDirectionBadge = (item, aheadSourceLabel) => {
+    const renderDirectionBadge = (item, aheadSourceLabel, isDeploying) => {
       if (aheadSourceLabel) {
         return `<span style="color:#0e7490; background:#cffafe; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">${escapeHTML(aheadSourceLabel)} Newer → Push to Cloudflare &amp; GitHub</span>`;
       }
       if (!item) return '';
+      if (isDeploying) {
+        return '<span style="color:#0369a1; background:#e0f2fe; padding:3px 9px; border-radius:6px; font-weight:700; display:inline-block;">Synced to GitHub (Deploying…)</span>';
+      }
       if (item.key === 'media') {
         const activeUnsynced = Number(
           item.activeUnsyncedCount !== undefined ? item.activeUnsyncedCount : item.unsyncedCount || 0
@@ -15427,7 +15870,9 @@
         }
 
         const domains = data.domains || {};
-        let pending = Number(data.pendingCount || 0);
+        const { pendingItems: serverPendingItems, deployingItems: serverDeployingItems } = summarizeConnectionPendingDomains(domains);
+        const pendingByKey = new Map();
+        serverPendingItems.forEach((p) => pendingByKey.set(p.key, p));
         const promotedDomainsSeen = new Set();
         const orderedKeys = ['homepage', 'stories', 'reels', 'lessons', 'games', 'users', 'media'];
         const rowsHtml = orderedKeys
@@ -15438,7 +15883,12 @@
             const localDraft = wbDomain ? draftByDomain[wbDomain] || null : null;
             const fbSnap = wbDomain ? (fbSnapshots && fbSnapshots[wbDomain]) || null : null;
             const d1Ms = parseTsMsSafe(item.d1UpdatedAt);
-            const ghMs = parseTsMsSafe(item.githubUpdatedAt || item.excelUpdatedAt);
+            const effectiveGhTs = getEffectiveGithubSyncStamp(
+              item.key,
+              item.githubUpdatedAt || item.excelUpdatedAt,
+              item.verifiedGithubSyncedAt
+            );
+            const ghMs = parseTsMsSafe(effectiveGhTs);
             const remoteMaxMs = Math.max(d1Ms, ghMs);
             const localMs = localDraft ? parseTsMsSafe(localDraft.updatedAt) : 0;
             const fbMs = fbSnap ? parseTsMsSafe(fbSnap.updatedAt) : 0;
@@ -15457,8 +15907,13 @@
               }
               if (aheadSourceLabel && !promotedDomainsSeen.has(wbDomain)) {
                 promotedDomainsSeen.add(wbDomain);
-                if (item.direction === 'in-sync' || !item.direction) {
-                  pending += 1;
+                if (!pendingByKey.has(wbDomain)) {
+                  pendingByKey.set(wbDomain, {
+                    key: wbDomain,
+                    label: item.label || wbDomain,
+                    direction: 'local-to-cloud',
+                    reason: `${aheadSourceLabel} has newer edits`
+                  });
                 }
               }
             } else if (item.key === 'homepage' && fbSiteConfig) {
@@ -15466,11 +15921,31 @@
               if (fbCfgMs > 0 && fbCfgMs > remoteMaxMs + 2000) {
                 aheadSourceLabel = 'Firebase Cloud Relay';
                 aheadReason = 'Newer non-VPN Homepage & Contact config in Firebase Cloud will promote first.';
-                if (item.direction === 'in-sync' || !item.direction) {
-                  pending += 1;
+                if (!pendingByKey.has('homepage')) {
+                  pendingByKey.set('homepage', {
+                    key: 'homepage',
+                    label: item.label || 'Homepage & Contact',
+                    direction: 'local-to-cloud',
+                    reason: 'Firebase Cloud Relay has newer Homepage config'
+                  });
                 }
               }
             }
+
+            const recentEntry = item.key !== 'media' ? getRecentGithubSyncEntry(item.key) : null;
+            const recentlyCommitted = Boolean(
+              recentEntry && Date.now() - Number(recentEntry.committedAt || 0) < PAGES_DEPLOY_WINDOW_MS
+            );
+            const coveredByVerified = item.key !== 'media' && isDomainCoveredByVerifiedGithubSync(
+              item.key,
+              item.d1UpdatedAt,
+              item.verifiedGithubSyncedAt
+            );
+            const isDeploying =
+              !aheadSourceLabel &&
+              item.key !== 'media' &&
+              coveredByVerified &&
+              (item.direction === 'd1-to-github' || Boolean(item.mirrorMismatch) || recentlyCommitted);
 
             let cloudCellHtml = '<span style="color:#94a3b8;">—</span>';
             if (wbDomain) {
@@ -15494,6 +15969,12 @@
                 `<div style="font-size:0.73rem; color:#64748b; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${escapeHTML(fmtTs(fbSiteConfig.updatedAt))}</div>`;
             }
 
+            const displayReason = aheadReason
+              ? aheadReason
+              : isDeploying
+              ? 'Committed to GitHub · GitHub Pages & CDN cache refreshing (~1–3 min).'
+              : item.reason || '';
+
             return `
               <tr style="border-top:1px solid #e2e8f0;">
                 <td style="padding:10px 8px; font-weight:700; color:#0f172a;">
@@ -15507,16 +15988,19 @@
                 </td>
                 <td style="padding:10px 8px;">
                   <div style="font-weight:600; color:#0f172a;">${escapeHTML(item.excelCountLabel || '—')}</div>
-                  <div style="font-size:0.75rem; color:#64748b; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; margin-top:2px;">${escapeHTML(fmtTs(item.githubUpdatedAt || item.excelUpdatedAt))}</div>
+                  <div style="font-size:0.75rem; color:#64748b; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; margin-top:2px;">${escapeHTML(fmtTs(effectiveGhTs))}</div>
                 </td>
                 <td style="padding:10px 8px;">
-                  ${renderDirectionBadge(item, aheadSourceLabel)}
-                  <div style="font-size:0.73rem; color:#64748b; margin-top:3px;">${escapeHTML(aheadReason || item.reason || '')}</div>
+                  ${renderDirectionBadge(item, aheadSourceLabel, isDeploying)}
+                  <div style="font-size:0.73rem; color:#64748b; margin-top:3px;">${escapeHTML(displayReason)}</div>
                 </td>
               </tr>
             `;
           })
           .join('');
+
+        const pendingList = Array.from(pendingByKey.values());
+        const pending = pendingList.length;
 
         tableWrap.innerHTML = `
           <div style="overflow-x:auto;">
@@ -15576,40 +16060,32 @@
         }
 
         if (syncVal) {
-          syncVal.style.color = pending > 0 ? '#b45309' : '#059669';
-          syncVal.textContent = pending > 0 ? `${pending} Domain(s) Ready to Sync` : 'All Pages In Sync';
+          if (pending > 0) {
+            syncVal.style.color = '#b45309';
+            syncVal.textContent = `${pending} Domain(s) Need Sync`;
+          } else if (serverDeployingItems.length > 0) {
+            syncVal.style.color = '#0369a1';
+            syncVal.textContent = 'Synced to GitHub (Deploying…)';
+          } else {
+            syncVal.style.color = '#059669';
+            syncVal.textContent = 'All Pages In Sync';
+          }
         }
         const mediaInfo = domains.media || {};
-        const activeUnsynced = Number(
-          mediaInfo.activeUnsyncedCount !== undefined ? mediaInfo.activeUnsyncedCount : mediaInfo.unsyncedCount || 0
-        );
         const unusedSkipped = Number(mediaInfo.unusedUnsyncedCount || 0);
         if (syncSub) {
-          if (promotedDomainsSeen.size > 0) {
-            syncSub.textContent = `${promotedDomainsSeen.size} domain(s) with newer Local/Firebase edits ready to mirror to GitHub`;
-          } else if (activeUnsynced > 0) {
-            syncSub.textContent =
-              unusedSkipped > 0
-                ? `${activeUnsynced} active file(s) pending GitHub migration · ${unusedSkipped} unused duplicates skipped`
-                : `${activeUnsynced} active file(s) pending GitHub migration`;
+          if (pending > 0) {
+            syncSub.textContent = `Pending: ${pendingList.map((p) => p.label).join(', ')}`;
+          } else if (serverDeployingItems.length > 0) {
+            syncSub.textContent = `Committed to GitHub (${serverDeployingItems.map((d) => d.label).join(', ')}) · Pages rebuilding (~1–3 min)`;
           } else if (unusedSkipped > 0) {
             syncSub.textContent = `All active page files synced (${unusedSkipped} unused duplicate(s) skipped)`;
           } else {
             syncSub.textContent = 'Older versions blocked from overwriting newer data';
           }
         }
-        if (promotedDomainsSeen.size > 0) {
-          showAdminGithubSyncAlert(
-            `${promotedDomainsSeen.size} domain(s) have newer Local Draft or Firebase Cloud edits. Click "Sync Latest Across All Pages & Media" to publish them to Cloudflare D1 & GitHub Excel.`
-          );
-        } else if (activeUnsynced > 0) {
-          showAdminGithubSyncAlert(
-            `${activeUnsynced} active uploaded file(s) are on Cloudflare only. Click "Sync to GitHub Now" so non-VPN devices load the exact same videos & images.`
-          );
-        } else if (pending > 0) {
-          showAdminGithubSyncAlert(
-            `${pending} page domain(s) need sync between Cloudflare and GitHub/Excel so all devices stay identical.`
-          );
+        if (pending > 0) {
+          showAdminGithubSyncAlert(formatPendingDomainsBannerMessage(pendingList));
         } else {
           clearAdminGithubSyncAlert();
         }
@@ -16883,7 +17359,9 @@
             totalPushed += Number(cData.pushedCount || 0);
             totalPulled += Number(cData.pulledCount || 0);
             const stepRes = (cData.results && cData.results[step.key]) || null;
-            if (stepRes && !stepRes.ok) {
+            if (stepRes && stepRes.ok) {
+              recordRecentGithubSyncStamp(step.key, stepRes.updatedAt || cData.timestamp || new Date().toISOString());
+            } else if (stepRes && !stepRes.ok) {
               const stepErr = String(stepRes.error || 'failed');
               failedList.push(`${step.label}: ${stepErr}`);
               if (isGithubTokenPermissionError(stepErr, stepRes.errorCode)) {
@@ -17340,6 +17818,7 @@
       if (e.detail) {
         state.siteConfig = e.detail;
         refreshFeaturedCountBadges();
+        hydrateUntouchedHomepageFormFields(e.detail);
       }
     });
 
