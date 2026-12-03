@@ -1,6 +1,10 @@
 {
-  "domain": "stories",
-  "sourceOrigin": "admin-d1",
+  "sheetNames": [
+    "Lessons",
+    "Story",
+    "Vocabulary",
+    "Exercises"
+  ],
   "updatedAt": "2026-12-03T13:51:46.661Z",
   "sheets": {
     "Lessons": [
