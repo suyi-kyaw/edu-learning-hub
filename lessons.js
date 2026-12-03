@@ -4094,7 +4094,7 @@
             : [inp];
           const myIdx = allCardInputs.indexOf(inp);
           if (myIdx >= 0 && myIdx < allCardInputs.length - 1) {
-            const nextEmpty = allCardInputs.slice(myIdx + 1).find((el) => !String(el.value || '').trim());
+            const nextEmpty = allCardInputs.slice(myIdx + 1).find((el) => !el.disabled && !String(el.value || '').trim());
             if (nextEmpty) {
               nextEmpty.focus();
               return;
@@ -4186,6 +4186,100 @@
       .join('');
   }
 
+  function updateSectionScoreBadge(sectionKey, totalQuestions) {
+    const safeTotal = Math.max(1, Number(totalQuestions) || 1);
+    const correctCount = Object.values(exerciseAnswersState[sectionKey] || {}).filter(Boolean).length;
+    const scoreBadge = document.getElementById(`quizScoreBadge-${sectionKey}`);
+    if (scoreBadge) {
+      scoreBadge.innerHTML = `<span>⭐ Score: ${correctCount} / ${safeTotal} (${Math.round((correctCount / safeTotal) * 100)}%)</span>`;
+    }
+  }
+
+  function ensureFeedbackActionsContainer(feedbackBox, domId) {
+    if (!feedbackBox) return null;
+    let actionsEl = document.getElementById(`feedbackActions-${domId}`);
+    if (!actionsEl) {
+      actionsEl = document.createElement('div');
+      actionsEl.className = 'quiz-feedback-actions';
+      actionsEl.id = `feedbackActions-${domId}`;
+      feedbackBox.appendChild(actionsEl);
+    }
+    return actionsEl;
+  }
+
+  function resetFillBlankQuestion(sectionKey, qNum, totalQuestions) {
+    const domId = `${sectionKey}-${qNum}`;
+    const card = document.getElementById(`quizCard-${domId}`);
+    if (!card) return;
+
+    const inputEls = Array.from(card.querySelectorAll('.quiz-inline-blank-input, .quiz-fill-input'));
+    const isMultiBlank = inputEls.length > 1;
+    let firstRetryInput = null;
+
+    inputEls.forEach((el, idx) => {
+      const keepCorrectBlank = isMultiBlank && el.classList.contains('correct');
+      if (keepCorrectBlank) {
+        el.disabled = true;
+        return;
+      }
+      el.value = '';
+      el.disabled = false;
+      el.classList.remove('correct', 'incorrect');
+      const markEl = document.getElementById(`quizBlankMark-${domId}-${idx}`);
+      if (markEl) {
+        markEl.className = 'quiz-inline-blank-mark';
+        markEl.textContent = '';
+      }
+      if (!firstRetryInput) firstRetryInput = el;
+    });
+
+    const submitBtn = card.querySelector('.quiz-fill-submit-btn');
+    if (submitBtn) submitBtn.disabled = false;
+
+    const feedbackBox = document.getElementById(`quizFeedback-${domId}`);
+    if (feedbackBox) {
+      feedbackBox.classList.remove('active');
+      const actionsEl = document.getElementById(`feedbackActions-${domId}`);
+      if (actionsEl) actionsEl.innerHTML = '';
+    }
+
+    if (exerciseAnswersState[sectionKey]) {
+      delete exerciseAnswersState[sectionKey][qNum];
+    }
+    updateSectionScoreBadge(sectionKey, totalQuestions);
+
+    if (firstRetryInput && typeof firstRetryInput.focus === 'function') {
+      try {
+        firstRetryInput.focus();
+      } catch (_) {}
+    }
+  }
+
+  function resetChoiceQuestion(sectionKey, qNum, totalQuestions) {
+    const domId = `${sectionKey}-${qNum}`;
+    const card = document.getElementById(`quizCard-${domId}`);
+    if (!card) return;
+
+    card.querySelectorAll('.quiz-option-btn').forEach((btn) => {
+      btn.disabled = false;
+      btn.classList.remove('correct', 'incorrect');
+      const iconEl = btn.querySelector('.quiz-opt-icon');
+      if (iconEl) iconEl.textContent = '';
+    });
+
+    const feedbackBox = document.getElementById(`quizFeedback-${domId}`);
+    if (feedbackBox) {
+      feedbackBox.classList.remove('active');
+      const actionsEl = document.getElementById(`feedbackActions-${domId}`);
+      if (actionsEl) actionsEl.innerHTML = '';
+    }
+
+    if (exerciseAnswersState[sectionKey]) {
+      delete exerciseAnswersState[sectionKey][qNum];
+    }
+    updateSectionScoreBadge(sectionKey, totalQuestions);
+  }
+
   function handleFillBlankSubmit(sectionKey, qNum, correct, explanation, totalQuestions) {
     const domId = `${sectionKey}-${qNum}`;
     const card = document.getElementById(`quizCard-${domId}`);
@@ -4194,8 +4288,8 @@
     const inputEls = Array.from(card.querySelectorAll('.quiz-inline-blank-input, .quiz-fill-input'));
     if (!inputEls.length) return;
 
-    // Require at least some text in every blank before grading
-    const firstEmpty = inputEls.find((el) => !normalizeChineseBlankAnswer(el.value));
+    // Require at least some text in every active blank before grading
+    const firstEmpty = inputEls.find((el) => !el.disabled && !normalizeChineseBlankAnswer(el.value));
     if (firstEmpty) {
       firstEmpty.focus();
       return;
@@ -4203,12 +4297,16 @@
 
     const perBlankAccepted = parseFillBlankAnswerSlots(correct, inputEls.length);
     let allCorrect = true;
+    let wrongCount = 0;
 
     inputEls.forEach((el, idx) => {
       const userNorm = normalizeChineseBlankAnswer(el.value);
       const accepted = perBlankAccepted[idx] || [];
       const blankOk = accepted.some((ans) => normalizeChineseBlankAnswer(ans) === userNorm);
-      if (!blankOk) allCorrect = false;
+      if (!blankOk) {
+        allCorrect = false;
+        wrongCount += 1;
+      }
 
       el.disabled = true;
       el.classList.remove('correct', 'incorrect');
@@ -4227,6 +4325,7 @@
     const feedbackBox = document.getElementById(`quizFeedback-${domId}`);
     const statusEl = document.getElementById(`feedbackStatus-${domId}`);
     const textEl = document.getElementById(`feedbackText-${domId}`);
+    const actionsEl = ensureFeedbackActionsContainer(feedbackBox, domId);
 
     const questionText = card.dataset.questionText || '';
     const modelSentenceHtml = buildCompletedModelSentenceHTML(questionText, perBlankAccepted);
@@ -4236,23 +4335,41 @@
       if (allCorrect) {
         statusEl.className = 'quiz-feedback-status correct';
         statusEl.innerHTML = '<span>✅ Correct! Great job!</span>';
+        textEl.innerHTML = wrapChineseInKaiti(escapeHTML(explanation || 'Well done!'));
+        if (actionsEl) actionsEl.innerHTML = '';
         playSound('correct');
       } else {
         statusEl.className = 'quiz-feedback-status incorrect';
-        statusEl.innerHTML = `<span>❌ Incorrect. Model answer: ${modelSentenceHtml}</span>`;
+        statusEl.innerHTML =
+          inputEls.length > 1 && wrongCount < inputEls.length
+            ? '<span>❌ Almost there! Correct blanks are saved — try the marked blank again.</span>'
+            : '<span>❌ Incorrect. Give it another try!</span>';
+        textEl.innerHTML = '';
+        if (actionsEl) {
+          actionsEl.innerHTML = `
+            <button type="button" class="quiz-retry-btn" data-retry-fill="${escapeHTML(domId)}">↺ Try Again</button>
+            <button type="button" class="quiz-reveal-btn" data-reveal-fill="${escapeHTML(domId)}">👁 Show Answer</button>
+          `;
+          const retryBtn = actionsEl.querySelector('[data-retry-fill]');
+          const revealBtn = actionsEl.querySelector('[data-reveal-fill]');
+          if (retryBtn) {
+            retryBtn.onclick = () => resetFillBlankQuestion(sectionKey, qNum, totalQuestions);
+          }
+          if (revealBtn) {
+            revealBtn.onclick = () => {
+              statusEl.innerHTML = `<span>❌ Incorrect. Model answer: ${modelSentenceHtml}</span>`;
+              textEl.innerHTML = wrapChineseInKaiti(escapeHTML(explanation || 'Review the model answer and try again!'));
+              revealBtn.remove();
+            };
+          }
+        }
         playSound('incorrect');
       }
-      textEl.innerHTML = wrapChineseInKaiti(escapeHTML(explanation || (allCorrect ? 'Well done!' : 'Keep practicing!')));
     }
 
     if (!exerciseAnswersState[sectionKey]) exerciseAnswersState[sectionKey] = {};
     exerciseAnswersState[sectionKey][qNum] = allCorrect;
-
-    const correctCount = Object.values(exerciseAnswersState[sectionKey]).filter(Boolean).length;
-    const scoreBadge = document.getElementById(`quizScoreBadge-${sectionKey}`);
-    if (scoreBadge) {
-      scoreBadge.innerHTML = `<span>⭐ Score: ${correctCount} / ${totalQuestions} (${Math.round((correctCount / totalQuestions) * 100)}%)</span>`;
-    }
+    updateSectionScoreBadge(sectionKey, totalQuestions);
   }
 
   function handleQuizSelection(sectionKey, qNum, selected, selectedLetter, correct, explanation, totalQuestions) {
@@ -4280,21 +4397,26 @@
       : isOptionMatch(selected, selectedLetter);
 
     let resolvedCorrectDisplay = String(correct || '').trim();
+    const optionButtons = Array.from(card.querySelectorAll('.quiz-option-btn'));
 
-    // Disable buttons on this question card / row and highlight correct vs chosen
-    card.querySelectorAll('.quiz-option-btn').forEach((btn) => {
+    // Disable buttons on this question card / row; only highlight correct choice immediately if answered right
+    optionButtons.forEach((btn) => {
       btn.disabled = true;
+      btn.classList.remove('correct', 'incorrect');
       const opt = btn.dataset.option || '';
       const letVal = btn.dataset.letter || '';
       const iconEl = btn.querySelector('.quiz-opt-icon');
+      if (iconEl) iconEl.textContent = '';
 
       if (isOptionMatch(opt, letVal)) {
-        btn.classList.add('correct');
-        if (iconEl) iconEl.textContent = '✓';
         if (isLetterAnswer && opt && opt.toLowerCase() !== letVal.toLowerCase()) {
           resolvedCorrectDisplay = `${letVal} — ${opt}`;
         } else if (isLetterAnswer && letVal) {
           resolvedCorrectDisplay = letVal;
+        }
+        if (isCorrect) {
+          btn.classList.add('correct');
+          if (iconEl) iconEl.textContent = '✓';
         }
       } else if (
         !isCorrect &&
@@ -4309,34 +4431,62 @@
     const feedbackBox = document.getElementById(`quizFeedback-${domId}`);
     const statusEl = document.getElementById(`feedbackStatus-${domId}`);
     const textEl = document.getElementById(`feedbackText-${domId}`);
+    const actionsEl = ensureFeedbackActionsContainer(feedbackBox, domId);
+
+    const transcript = card.dataset.audioText || '';
+    const buildExplanationHtml = (fallbackMsg) => {
+      const baseExplanation = wrapChineseInKaiti(escapeHTML(explanation || fallbackMsg));
+      return transcript
+        ? `<div style="margin-bottom:4px;"><strong>🔊 Listening Sentence:</strong> ${wrapChineseInKaiti(escapeHTML(transcript))}</div>${baseExplanation}`
+        : baseExplanation;
+    };
 
     if (feedbackBox) {
       feedbackBox.classList.add('active');
       if (isCorrect) {
         statusEl.className = 'quiz-feedback-status correct';
         statusEl.innerHTML = '<span>✅ Correct! Great job!</span>';
+        textEl.innerHTML = buildExplanationHtml('Well done!');
+        if (actionsEl) actionsEl.innerHTML = '';
         playSound('correct');
       } else {
         statusEl.className = 'quiz-feedback-status incorrect';
-        statusEl.innerHTML = `<span>❌ Incorrect. The correct answer is: <strong>${wrapChineseInKaiti(escapeHTML(resolvedCorrectDisplay))}</strong></span>`;
+        statusEl.innerHTML = '<span>❌ Incorrect. Give it another try!</span>';
+        textEl.innerHTML = '';
+        if (actionsEl) {
+          actionsEl.innerHTML = `
+            <button type="button" class="quiz-retry-btn" data-retry-choice="${escapeHTML(domId)}">↺ Try Again</button>
+            <button type="button" class="quiz-reveal-btn" data-reveal-choice="${escapeHTML(domId)}">👁 Show Answer</button>
+          `;
+          const retryBtn = actionsEl.querySelector('[data-retry-choice]');
+          const revealBtn = actionsEl.querySelector('[data-reveal-choice]');
+          if (retryBtn) {
+            retryBtn.onclick = () => resetChoiceQuestion(sectionKey, qNum, totalQuestions);
+          }
+          if (revealBtn) {
+            revealBtn.onclick = () => {
+              optionButtons.forEach((btn) => {
+                const opt = btn.dataset.option || '';
+                const letVal = btn.dataset.letter || '';
+                const iconEl = btn.querySelector('.quiz-opt-icon');
+                if (isOptionMatch(opt, letVal)) {
+                  btn.classList.add('correct');
+                  if (iconEl) iconEl.textContent = '✓';
+                }
+              });
+              statusEl.innerHTML = `<span>❌ Incorrect. The correct answer is: <strong>${wrapChineseInKaiti(escapeHTML(resolvedCorrectDisplay))}</strong></span>`;
+              textEl.innerHTML = buildExplanationHtml('Keep practicing!');
+              revealBtn.remove();
+            };
+          }
+        }
         playSound('incorrect');
       }
-      const transcript = card.dataset.audioText || '';
-      const baseExplanation = wrapChineseInKaiti(escapeHTML(explanation || (isCorrect ? 'Well done!' : 'Keep practicing!')));
-      textEl.innerHTML = transcript
-        ? `<div style="margin-bottom:4px;"><strong>🔊 Listening Sentence:</strong> ${wrapChineseInKaiti(escapeHTML(transcript))}</div>${baseExplanation}`
-        : baseExplanation;
     }
 
     if (!exerciseAnswersState[sectionKey]) exerciseAnswersState[sectionKey] = {};
     exerciseAnswersState[sectionKey][qNum] = isCorrect;
-
-    // Update score badge
-    const correctCount = Object.values(exerciseAnswersState[sectionKey]).filter(Boolean).length;
-    const scoreBadge = document.getElementById(`quizScoreBadge-${sectionKey}`);
-    if (scoreBadge) {
-      scoreBadge.innerHTML = `<span>⭐ Score: ${correctCount} / ${totalQuestions} (${Math.round((correctCount / totalQuestions) * 100)}%)</span>`;
-    }
+    updateSectionScoreBadge(sectionKey, totalQuestions);
   }
 
   // --- SECTION 3: WRITING WITH STROKE ORDER ---
