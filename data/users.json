@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-03T04:21:40.920Z",
+  "updatedAt": "2026-12-03T04:22:17.084Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -85,18 +85,16 @@
       "dob": "2001-04-14",
       "passwordHash": "sha256$8450d49f9bbab10816ab1455caa5bd1f$a52a61d8f1b13fa65484b72f46acf53d719f293b8f9dae51c4995b76ea6702b1",
       "role": "student",
-      "membershipStatus": "active",
-      "membershipPlan": "course",
+      "membershipStatus": "free",
+      "membershipPlan": "none",
       "membershipExpiresAt": "",
       "subscribedLessonIds": [],
-      "subscribedCourses": [
-        "HSK 2"
-      ],
+      "subscribedCourses": [],
       "practiceLessonIds": [],
       "practiceCourses": [],
       "mustChangePassword": false,
       "createdAt": "2026-11-19T12:00:32.939Z",
-      "updatedAt": "2026-12-03T04:21:40.480Z"
+      "updatedAt": "2026-11-27T03:10:08.783Z"
     },
     "usr_mwnid6b9_2e02": {
       "uid": "usr_mwnid6b9_2e02",
@@ -190,8 +188,8 @@
       "price": 75000,
       "practicePrice": 55000,
       "hasExercises": true,
-      "updatedBy": "usr_99505b831dfb2780349f",
-      "updatedAt": "2026-12-03T04:21:09.056Z"
+      "updatedBy": "syndkyaw@gmail.com",
+      "updatedAt": "2026-12-03T04:21:07.814Z"
     }
   }
 }
