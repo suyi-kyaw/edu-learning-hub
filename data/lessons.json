@@ -8,7 +8,7 @@
     "Pronunciation",
     "Bonus"
   ],
-  "updatedAt": "2026-12-03T05:11:25.031Z",
+  "updatedAt": "2026-12-03T04:03:45.165Z",
   "sheets": {
     "Lessons": [
       {
@@ -233,7 +233,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "The sentence means \"He came by train.\" Because 火车 (huǒchē) means train, you should choose the picture showing a train."
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -307,8 +307,8 @@
         "optionCImage": "assets/images/ex-02-c-mx1u3nuo-m2vo.png",
         "optionDImage": "",
         "optionEImage": "",
-        "answer": "C",
-        "explanation": "The sentence means \"They came to help.\" Because 帮忙 (bāngmáng) means to help, you should choose the picture showing people helping out (such as cleaning together)."
+        "answer": "A",
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -382,8 +382,8 @@
         "optionCImage": "assets/images/ex-03-c-mx1u4j8l-udnk.png",
         "optionDImage": "",
         "optionEImage": "",
-        "answer": "B",
-        "explanation": "The sentence means \"Today I invited friends to come to my home to hang out.\" 朋友们 (friends) matches a group of people, and 来我家玩 (come to my home) matches an indoor home gathering where friends eat and chat together."
+        "answer": "A",
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -433,7 +433,7 @@
         "optionDImage": "assets/images/ex-04-d-mx1stdqi-utcj.png",
         "optionEImage": "",
         "answer": "C",
-        "explanation": "我介绍一下，这是礼乐 (\"Let me introduce you; this is Liyue\") matches one person pointing toward another, while 认识你很高兴 (\"Nice to meet you\") matches shaking hands when meeting someone new."
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -483,7 +483,7 @@
         "optionDImage": "assets/images/ex-04-d-mx1stdqi-utcj.png",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "请给我一杯牛奶 (\"Please give me a glass of milk\") and 对不起，先生，我们店里没有牛奶 (\"Sorry, sir, our shop/restaurant doesn't have milk\") show a customer ordering a drink from a staff member, which matches the restaurant ordering and waitress taking order picture."
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -533,7 +533,7 @@
         "optionDImage": "assets/images/ex-04-d-mx1stdqi-utcj.png",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "Teacher Huang says “我不在北京，已经到上海了” (\"I'm not in Beijing; I've already arrived in Shanghai\"). The picture of a man taking a photo of a tower represents being in Shanghai (famous for the Oriental Pearl Tower)."
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -583,7 +583,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "The woman asks, “你知道果果饭店在哪儿吗？” (\"Do you know where Guoguo Restaurant is?\"), showing her destination is the restaurant (饭店). The shop (商店) is only where the other person suggests she ask for directions."
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -608,7 +608,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "The dialogue says “明年还想去上海玩” (\"Next year we also want to go to Shanghai\"). 西安 (Xi'an) and 北京 (Beijing) are places they already visited on this trip, while 上海 (Shanghai) is where they want to go next year."
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -633,7 +633,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "C",
-        "explanation": "The father (male speaker) says he already bought the vegetables and tells his daughter (female speaker), “你回房间学习吧” (\"Go back to your room and study\"). Therefore, what he tells her to do is 学习 (study)."
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -658,7 +658,7 @@
         "optionDImage": "assets/images/ex-05-d-mx2s39x6-id4u.png",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "The sentence means \"We are here to travel.\" Look for the picture showing people traveling or sightseeing—such as carrying luggage, taking photos, or visiting a scenic spot—rather than working or studying."
+        "explanation": "We are here for a trip."
       },
       {
         "lessonId": "hsk2-01",
@@ -683,7 +683,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "C",
-        "explanation": "The man suggests watching the movie tomorrow (明天怎么样？), but the woman says she is too busy these few days and proposes “星期天去吧” (\"Let's go on Sunday\"). Therefore, she wants to go on Sunday (星期天)."
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -708,7 +708,7 @@
         "optionDImage": "assets/images/ex-05-d-mx2s39x6-id4u.png",
         "optionEImage": "",
         "answer": "C",
-        "explanation": "The sentence means \"Let me introduce a few new friends to you.\"  The picture where someone is introducing a small group of new friends to another person."
+        "explanation": "Let me introduce you to a few new friends."
       },
       {
         "lessonId": "hsk2-01",
@@ -733,7 +733,7 @@
         "optionDImage": "assets/images/ex-05-d-mx2s39x6-id4u.png",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "天中 (tiānzhōng) combines 天 (sky/day) and 中 (middle). In modern daily speech, people normally say 中午 (zhōngwǔ) for noon, while 天中 often appears in traditional contexts—such as 天中节 (Tiānzhōngjié), another name for the Dragon Boat Festival."
+        "explanation": "Tianzhong, could you please explain the meaning of this character?"
       },
       {
         "lessonId": "hsk2-01",
@@ -758,7 +758,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "C",
-        "explanation": "给 (gěi) means \"to\" or \"for\" here. 给妈妈打电话 (gěi māma dǎ diànhuà) means \"to call Mom,\" showing who receives the phone call."
+        "explanation": "我是 昨天给妈妈打的电话。I called my mother yesterday."
       },
       {
         "lessonId": "hsk2-01",
@@ -783,7 +783,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "次 (cì) is a measure word used to count how many times something happens. 第三次 (dì-sān cì) means \"the third time\"—matching \"This is already my third time traveling to Xi'an.\""
+        "explanation": "这已经是我第三次来 西安旅游了。This is already my third time visiting Xi'an."
       },
       {
         "lessonId": "hsk2-01",
@@ -808,7 +808,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "懂 (dǒng) means \"to understand.\" Since the woman doesn't understand the meaning of these characters, the man suggests asking the teacher."
+        "explanation": "女: 这几个字的意思我都不懂.  男:我们去找老师 问一下吧。Woman: I don’t understand the meaning of any of these words. Man: Let’s go ask the teacher."
       },
       {
         "lessonId": "hsk2-01",
@@ -833,7 +833,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "D",
-        "explanation": "不好意思 (bù hǎoyìsi) is a natural, everyday way to say \"sorry\" or \"excuse me\" when you feel a little awkward or apologetic about not being able to go today."
+        "explanation": "男: 不好意思, 我家里有点儿事,今天不能去了。女: 好的,那你就明天再来吧。Man: I’m sorry, something has come up at home, so I won’t be able to make it today. Woman: Alright, then just come by tomorrow instead."
       },
       {
         "lessonId": "hsk2-01",
@@ -858,7 +858,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "The question asks, \"You're here to travel, right?\" 不是，我是来上学的。 (\"No, I'm here to go to school.\") is right because it corrects the guess and states the real reason for coming."
+        "explanation": "Are you here for a visit? No, I’m here to study."
       },
       {
         "lessonId": "hsk2-01",
@@ -882,8 +882,8 @@
         "optionCImage": "",
         "optionDImage": "",
         "optionEImage": "",
-        "answer": "C",
-        "explanation": "The question asks, \"Who introduced this restaurant to you?\" 王老师，她说这儿的饺子非常好吃。 (\"Teacher Wang; she said the dumplings here are very delicious.\") is right because 王老师 answers 谁 (who) and explains her recommendation."
+        "answer": "A",
+        "explanation": "Who recommended this restaurant to you? Teacher Wang—she said the dumplings here are delicious."
       },
       {
         "lessonId": "hsk2-01",
@@ -908,7 +908,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "The sentence says, \"Thank you for coming to help these past few days.\" 不客气，有事就给我打电话。 (\"You're welcome; if anything comes up, just call me.\") is right because 不客气 replies naturally to 谢谢, and the second half shows ongoing care and support."
+        "explanation": "Thank you for coming to help over the past few days. You're welcome—just give me a call if you need anything."
       },
       {
         "lessonId": "hsk2-01",
@@ -932,8 +932,8 @@
         "optionCImage": "",
         "optionDImage": "",
         "optionEImage": "",
-        "answer": "D",
-        "explanation": "The question asks, \"Who had/encouraged you to learn Chinese?\" 我爸爸，他是中国人。 (\"My dad; he is Chinese.\") is right because 我爸爸 answers 谁 (who) and 他是中国人 gives a natural reason."
+        "answer": "A",
+        "explanation": "Who made you learn Chinese? My dad; he is Chinese."
       },
       {
         "lessonId": "hsk2-01",
@@ -958,7 +958,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "The passage directly says “还给我们介绍了一家饭店” (\"and also introduced a restaurant to us\"). Therefore, what the friend introduced is 饭店 (a restaurant)."
+        "explanation": "When we arrived in Xi'an, a friend met us and recommended a restaurant. We drove there, and the food was delicious."
       },
       {
         "lessonId": "hsk2-01",
@@ -983,7 +983,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "The passage says “一雪姐请我吃了烤鸭” (\"Sister Yixue treated me to roast duck\"). Because roast duck is a meal and 我 (me) changes to 他 (him) in the question, the correct answer is 请他吃饭 (treated him to a meal)."
+        "explanation": "When I was traveling in Beijing, Yixue treated me to Peking duck and introduced me to many other things. We are now good friends."
       },
       {
         "lessonId": "hsk2-01",
@@ -1008,7 +1008,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "The text directly says “我爸爸现在在上海工作” (\"My dad currently works in Shanghai\"). While home is in 北京 (Beijing), Dad works in 上海 (Shanghai)."
+        "explanation": "My home is in Beijing, and my father is currently working in Shanghai. He has asked my mother and me to take the train to Shanghai this Saturday to visit him. Dad says he will meet us there."
       },
       {
         "lessonId": "hsk2-01",
@@ -1033,7 +1033,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "E",
-        "explanation": "有时 (yǒushí) means \"sometimes.\" Placed between 我 (I) and 去影院看个电影 (go to the cinema to watch a movie), it describes an occasional habit: \"I sometimes go to the cinema to watch a movie.\""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -1058,7 +1058,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "C",
-        "explanation": "意思 (yìsi) means \"meaning\" or \"point.\" 你懂我的意思吗？ (\"Do you understand what I mean?\") is a very common phrase asking if the listener gets your point."
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -1083,7 +1083,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "B",
-        "explanation": "已经 (yǐjīng) means \"already.\" It pairs with 了 (le) at the end of the sentence (已经……了) to emphasize that this is already the speaker's third visit to Beijing."
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -1108,7 +1108,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "D",
-        "explanation": "介绍 (jièshào) means \"to introduce.\" In 我给你介绍一下，这是我的中国朋友李文 (\"Let me introduce you; this is my Chinese friend Li Wen\"), Speaker A introduces Li Wen to Annie, and Annie replies \"Nice to meet you.\""
+        "explanation": ""
       },
       {
         "lessonId": "hsk2-01",
@@ -1133,7 +1133,7 @@
         "optionDImage": "",
         "optionEImage": "",
         "answer": "A",
-        "explanation": "帮忙 (bāngmáng) means \"to help.\" Because Speaker A says there is too much work today, Speaker B suggests finding someone to come help (找个人来帮忙)."
+        "explanation": ""
       }
     ],
     "Games": [

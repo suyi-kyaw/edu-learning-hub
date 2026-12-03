@@ -668,7 +668,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS media_chunks (media_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, data_b64 TEXT NOT NULL, PRIMARY KEY (media_id, chunk_index))`,
   `CREATE TABLE IF NOT EXISTS site_config (id TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS d1_meta (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`,
-  `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
+  `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS subscription_requests (requestId TEXT PRIMARY KEY, userId TEXT NOT NULL, username TEXT, userEmail TEXT, userPhone TEXT, planType TEXT, lessonId TEXT DEFAULT '', courseName TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', amountLabel TEXT DEFAULT '', contactChannel TEXT DEFAULT 'viber', contactHandle TEXT DEFAULT '', note TEXT DEFAULT '', status TEXT DEFAULT 'pending', adminNote TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS user_progress (uid TEXT PRIMARY KEY, currentStreak INTEGER DEFAULT 0, bestStreak INTEGER DEFAULT 0, lastCompletedDate TEXT DEFAULT '', streakDates TEXT DEFAULT '[]', completedLessonIds TEXT DEFAULT '[]', reminderEnabled INTEGER DEFAULT 1, reminderTime TEXT DEFAULT '18:00', lastNotifiedDate TEXT DEFAULT '', updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS lesson_catalog (lessonId TEXT PRIMARY KEY, title TEXT, course TEXT, audience TEXT DEFAULT 'Adult', accessType TEXT DEFAULT 'free', price REAL DEFAULT 0, practicePrice REAL DEFAULT 0, hasExercises INTEGER DEFAULT 1, updatedBy TEXT DEFAULT '', updatedAt TEXT)`,
@@ -870,10 +870,16 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     practiceCourses: "TEXT DEFAULT '[]'",
     linkedProviders: 'TEXT DEFAULT \'["password"]\'',
     mustChangePassword: 'INTEGER DEFAULT 0',
+    isNewUser: 'INTEGER DEFAULT 0',
     passwordSalt: "TEXT DEFAULT ''",
     passwordHash: "TEXT DEFAULT ''",
     password_salt: "TEXT DEFAULT ''",
     password_hash: "TEXT DEFAULT ''",
+    lastLessonId: "TEXT DEFAULT ''",
+    lastLessonTab: "TEXT DEFAULT ''",
+    lastLessonVideoIndex: 'INTEGER DEFAULT 0',
+    videoProgressJson: "TEXT DEFAULT '{}'",
+    lastLessonUpdatedAt: "TEXT DEFAULT ''",
     createdAt: "TEXT DEFAULT ''",
     updatedAt: "TEXT DEFAULT ''"
   },
@@ -1114,6 +1120,115 @@ function defaultValueForUnknownD1Column(col: D1ColumnMeta): string | number {
   return '';
 }
 
+const VALID_LEARNING_TABS_WORKER = new Set(['', 'video', 'listening', 'reading', 'writing', 'speaking', 'bonus']);
+
+function normalizeWorkerLessonTab(raw: unknown): string {
+  const t = String(raw ?? '').trim().toLowerCase();
+  return VALID_LEARNING_TABS_WORKER.has(t) ? t : '';
+}
+
+function normalizeWorkerLessonVideoIndex(raw: unknown): number {
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(50, n);
+}
+
+function parseWorkerVideoProgressMap(raw: unknown): Record<string, Record<string, { status: 'complete' | 'in_progress'; maxPct: number; updatedAt: string }>> {
+  let obj: any = null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (_) {
+      return {};
+    }
+  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    obj = raw;
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const clean: Record<string, Record<string, { status: 'complete' | 'in_progress'; maxPct: number; updatedAt: string }>> = {};
+  const lessonKeys = Object.keys(obj).slice(0, 120);
+  for (const lessonKey of lessonKeys) {
+    const cleanLessonId = String(lessonKey || '').trim().slice(0, 128);
+    const rawVideos = obj[lessonKey];
+    if (!cleanLessonId || !rawVideos || typeof rawVideos !== 'object' || Array.isArray(rawVideos)) continue;
+    const cleanVideos: Record<string, { status: 'complete' | 'in_progress'; maxPct: number; updatedAt: string }> = {};
+    for (const vidKey of Object.keys(rawVideos).slice(0, 50)) {
+      const cleanVidKey = String(vidKey || '').trim().slice(0, 80);
+      const entry = rawVideos[vidKey];
+      if (!cleanVidKey || !entry || typeof entry !== 'object') continue;
+      const rawStatus = String(entry.status || '').trim().toLowerCase();
+      if (rawStatus !== 'complete' && rawStatus !== 'in_progress') continue;
+      const pctNum = Number(entry.maxPct);
+      const maxPct = Number.isFinite(pctNum)
+        ? Math.max(0, Math.min(100, Math.round(pctNum)))
+        : (rawStatus === 'complete' ? 100 : 0);
+      cleanVideos[cleanVidKey] = {
+        status: rawStatus,
+        maxPct: rawStatus === 'complete' ? Math.max(90, maxPct) : maxPct,
+        updatedAt: String(entry.updatedAt || '').trim().slice(0, 40)
+      };
+    }
+    if (Object.keys(cleanVideos).length > 0) {
+      clean[cleanLessonId] = cleanVideos;
+    }
+  }
+  return clean;
+}
+
+function serializeWorkerVideoProgressMap(
+  map: Record<string, Record<string, { status: 'complete' | 'in_progress'; maxPct: number; updatedAt: string }>>
+): string {
+  let jsonStr = JSON.stringify(map || {});
+  if (jsonStr.length <= 19500) return jsonStr;
+  const trimmed: typeof map = { ...map };
+  const keys = Object.keys(trimmed);
+  for (const k of keys) {
+    delete trimmed[k];
+    jsonStr = JSON.stringify(trimmed);
+    if (jsonStr.length <= 19500) return jsonStr;
+  }
+  return '{}';
+}
+
+function mergeWorkerVideoProgressJson(existingRaw: unknown, incomingRaw: unknown): string {
+  const base = parseWorkerVideoProgressMap(existingRaw);
+  const inc = parseWorkerVideoProgressMap(incomingRaw);
+  const merged: Record<string, Record<string, { status: 'complete' | 'in_progress'; maxPct: number; updatedAt: string }>> = {};
+  const lessonIds = new Set([...Object.keys(base), ...Object.keys(inc)]);
+  for (const lessonId of lessonIds) {
+    const bVids = base[lessonId] || {};
+    const iVids = inc[lessonId] || {};
+    const outVids: Record<string, { status: 'complete' | 'in_progress'; maxPct: number; updatedAt: string }> = {};
+    const vidKeys = new Set([...Object.keys(bVids), ...Object.keys(iVids)]);
+    for (const vk of vidKeys) {
+      const a = bVids[vk];
+      const b = iVids[vk];
+      if (!a) {
+        outVids[vk] = { ...b };
+      } else if (!b) {
+        outVids[vk] = { ...a };
+      } else {
+        const status: 'complete' | 'in_progress' =
+          a.status === 'complete' || b.status === 'complete' ? 'complete' : 'in_progress';
+        const maxPct = Math.max(a.maxPct || 0, b.maxPct || 0, status === 'complete' ? 90 : 0);
+        const aMs = Date.parse(a.updatedAt || '') || 0;
+        const bMs = Date.parse(b.updatedAt || '') || 0;
+        outVids[vk] = {
+          status,
+          maxPct: Math.min(100, maxPct),
+          updatedAt: bMs >= aMs ? (b.updatedAt || a.updatedAt) : (a.updatedAt || b.updatedAt)
+        };
+      }
+    }
+    if (Object.keys(outVids).length > 0) {
+      merged[lessonId] = outVids;
+    }
+  }
+  return serializeWorkerVideoProgressMap(merged);
+}
+
 function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, string | number> {
   const email = String(fields.email || '').trim().toLowerCase().slice(0, 160);
   const username = String(fields.username || (email.includes('@') ? email.split('@')[0] : 'Learner')).trim().slice(0, 60) || 'Learner';
@@ -1147,10 +1262,17 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
       : JSON.stringify(['password']);
   const mustChangePassword =
     fields.mustChangePassword === true || Number(fields.mustChangePassword) === 1 || fields.mustChangePassword === 'true' ? 1 : 0;
+  const isNewUser =
+    fields.isNewUser === true || Number(fields.isNewUser) === 1 || fields.isNewUser === 'true' ? 1 : 0;
   const passwordHash = String(fields.passwordHash ?? '');
   const extractedSalt =
     !fields.passwordSalt && passwordHash.startsWith('sha256$') ? passwordHash.split('$')[1] || '' : '';
   const passwordSalt = String(fields.passwordSalt ?? extractedSalt);
+  const lastLessonId = String(fields.lastLessonId ?? '').trim().slice(0, 128);
+  const lastLessonTab = normalizeWorkerLessonTab(fields.lastLessonTab);
+  const lastLessonVideoIndex = normalizeWorkerLessonVideoIndex(fields.lastLessonVideoIndex);
+  const videoProgressJson = serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(fields.videoProgressJson));
+  const lastLessonUpdatedAt = String(fields.lastLessonUpdatedAt ?? '').trim().slice(0, 40);
   const nowIso = new Date().toISOString();
   const createdAt = String(fields.createdAt || nowIso);
   const updatedAt = String(fields.updatedAt || nowIso);
@@ -1186,6 +1308,8 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
     linked_providers: linkedProviders,
     mustchangepassword: mustChangePassword,
     must_change_password: mustChangePassword,
+    isnewuser: isNewUser,
+    is_new_user: isNewUser,
     passwordsalt: passwordSalt,
     password_salt: passwordSalt,
     salt: passwordSalt,
@@ -1193,6 +1317,16 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
     password_hash: passwordHash,
     password: passwordHash,
     hash: passwordHash,
+    lastlessonid: lastLessonId,
+    last_lesson_id: lastLessonId,
+    lastlessontab: lastLessonTab,
+    last_lesson_tab: lastLessonTab,
+    lastlessonvideoindex: lastLessonVideoIndex,
+    last_lesson_video_index: lastLessonVideoIndex,
+    videoprogressjson: videoProgressJson,
+    video_progress_json: videoProgressJson,
+    lastlessonupdatedat: lastLessonUpdatedAt,
+    last_lesson_updated_at: lastLessonUpdatedAt,
     createdat: createdAt,
     created_at: createdAt,
     updatedat: updatedAt,
@@ -1268,8 +1402,14 @@ async function prepareUpdateD1UserByUid(
     { check: () => partialFields.practiceCourses !== undefined, colKeys: ['practicecourses', 'practice_courses'] },
     { check: () => partialFields.linkedProviders !== undefined, colKeys: ['linkedproviders', 'linked_providers'] },
     { check: () => partialFields.mustChangePassword !== undefined, colKeys: ['mustchangepassword', 'must_change_password'] },
+    { check: () => partialFields.isNewUser !== undefined, colKeys: ['isnewuser', 'is_new_user'] },
     { check: () => partialFields.passwordSalt !== undefined, colKeys: ['passwordsalt', 'password_salt', 'salt'] },
     { check: () => partialFields.passwordHash !== undefined, colKeys: ['passwordhash', 'password_hash', 'password', 'hash'] },
+    { check: () => partialFields.lastLessonId !== undefined, colKeys: ['lastlessonid', 'last_lesson_id'] },
+    { check: () => partialFields.lastLessonTab !== undefined, colKeys: ['lastlessontab', 'last_lesson_tab'] },
+    { check: () => partialFields.lastLessonVideoIndex !== undefined, colKeys: ['lastlessonvideoindex', 'last_lesson_video_index'] },
+    { check: () => partialFields.videoProgressJson !== undefined, colKeys: ['videoprogressjson', 'video_progress_json'] },
+    { check: () => partialFields.lastLessonUpdatedAt !== undefined, colKeys: ['lastlessonupdatedat', 'last_lesson_updated_at'] },
     { check: () => partialFields.updatedAt !== undefined, colKeys: ['updatedat', 'updated_at'] }
   ];
 
@@ -1315,6 +1455,11 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
     const existingSalt = String(getRowField(existing, 'passwordSalt', 'password_salt') || '').trim();
     const effectiveSalt = incomingSalt || existingSalt || (effectiveHash.startsWith('sha256$') ? effectiveHash.split('$')[1] || '' : '');
 
+    const existingVideoProgress = getRowField(existing, 'videoProgressJson', 'video_progress_json') ?? '{}';
+    const mergedVideoProgress = rawFields.videoProgressJson !== undefined
+      ? mergeWorkerVideoProgressJson(existingVideoProgress, rawFields.videoProgressJson)
+      : serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(existingVideoProgress));
+
     const stmt = await prepareUpdateD1UserByUid(db, targetUid, {
       email: email || String(existing.email || '').toLowerCase(),
       username: rawFields.username ?? getRowField(existing, 'username', 'name', 'display_name'),
@@ -1329,8 +1474,14 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
       practiceLessonIds: rawFields.practiceLessonIds ?? getRowField(existing, 'practiceLessonIds', 'practice_lesson_ids') ?? [],
       practiceCourses: rawFields.practiceCourses ?? getRowField(existing, 'practiceCourses', 'practice_courses') ?? [],
       mustChangePassword: rawFields.mustChangePassword ?? getRowField(existing, 'mustChangePassword', 'must_change_password') ?? 0,
+      isNewUser: rawFields.isNewUser ?? getRowField(existing, 'isNewUser', 'is_new_user') ?? 0,
       passwordSalt: effectiveSalt,
       passwordHash: effectiveHash,
+      lastLessonId: rawFields.lastLessonId ?? getRowField(existing, 'lastLessonId', 'last_lesson_id') ?? '',
+      lastLessonTab: rawFields.lastLessonTab ?? getRowField(existing, 'lastLessonTab', 'last_lesson_tab') ?? '',
+      lastLessonVideoIndex: rawFields.lastLessonVideoIndex ?? getRowField(existing, 'lastLessonVideoIndex', 'last_lesson_video_index') ?? 0,
+      videoProgressJson: mergedVideoProgress,
+      lastLessonUpdatedAt: rawFields.lastLessonUpdatedAt ?? getRowField(existing, 'lastLessonUpdatedAt', 'last_lesson_updated_at') ?? '',
       updatedAt: rawFields.updatedAt || new Date().toISOString()
     });
     await stmt.run();
@@ -6801,6 +6952,10 @@ async function handleWorkerGetSiteConfig(request: Request, env: Env, url: URL): 
     if (!out.contactTelegram && (out.contactPhone || out.contactViber)) {
       out.contactTelegram = String(out.contactPhone || out.contactViber || '').trim().slice(0, 40);
     }
+    const rawTimeout = Number(out.inactivityTimeoutMinutes);
+    out.inactivityTimeoutMinutes = Number.isFinite(rawTimeout)
+      ? Math.max(5, Math.min(1440, Math.round(rawTimeout)))
+      : 60;
     if (!out.updatedAt && fallbackTs) {
       out.updatedAt = fallbackTs;
     }
@@ -6971,6 +7126,12 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
         nextCfg.practicePrice = Number.isFinite(pp) && pp >= 0 ? Math.round(pp) : 55000;
       } else {
         nextCfg.practicePrice = 55000;
+      }
+      {
+        const rawTimeout = Number(nextCfg.inactivityTimeoutMinutes);
+        nextCfg.inactivityTimeoutMinutes = Number.isFinite(rawTimeout)
+          ? Math.max(5, Math.min(1440, Math.round(rawTimeout)))
+          : 60;
       }
       nextCfg.courseIntroVideos = normalizeWorkerCourseIntroVideos(
         nextCfg.courseIntroVideos,
@@ -7199,13 +7360,15 @@ function sanitizeWorkerUserRow(row: any) {
   const rawStatus = String(getRowField(row, 'membershipStatus', 'membership_status') || '').toLowerCase();
   const rawPlan = getRowField(row, 'membershipPlan', 'membership_plan');
   const rawMustChange = getRowField(row, 'mustChangePassword', 'must_change_password');
+  const rawIsNewUser = getRowField(row, 'isNewUser', 'is_new_user');
+  const rawRoleStr = String(getRowField(row, 'role') || '').trim().toLowerCase();
   return {
     uid: String(getRowField(row, 'uid') || ''),
     username: String(getRowField(row, 'username', 'name', 'display_name') || email.split('@')[0] || 'Learner'),
     email,
     phoneNumber: String(getRowField(row, 'phoneNumber', 'phone_number', 'phone') || ''),
     dob: String(getRowField(row, 'dob') || ''),
-    role: isAdm ? 'admin' : 'student',
+    role: isAdm ? 'admin' : rawRoleStr === 'teacher' ? 'teacher' : 'student',
     membershipStatus: ['free', 'pending', 'active', 'expired'].includes(rawStatus) ? rawStatus : 'free',
     membershipPlan: normalizeWorkerPlan(rawPlan),
     membershipExpiresAt: String(getRowField(row, 'membershipExpiresAt', 'membership_expires_at') || ''),
@@ -7219,6 +7382,12 @@ function sanitizeWorkerUserRow(row: any) {
     ).slice(0, 50),
     linkedProviders: ['password'],
     mustChangePassword: Boolean(Number(rawMustChange) || rawMustChange === true || rawMustChange === 'true'),
+    isNewUser: Boolean(Number(rawIsNewUser) || rawIsNewUser === true || rawIsNewUser === 'true'),
+    lastLessonId: String(getRowField(row, 'lastLessonId', 'last_lesson_id') || '').trim().slice(0, 128),
+    lastLessonTab: normalizeWorkerLessonTab(getRowField(row, 'lastLessonTab', 'last_lesson_tab')),
+    lastLessonVideoIndex: normalizeWorkerLessonVideoIndex(getRowField(row, 'lastLessonVideoIndex', 'last_lesson_video_index')),
+    videoProgressJson: serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(getRowField(row, 'videoProgressJson', 'video_progress_json'))),
+    lastLessonUpdatedAt: String(getRowField(row, 'lastLessonUpdatedAt', 'last_lesson_updated_at') || '').trim().slice(0, 40),
     createdAt: getRowField(row, 'createdAt', 'created_at') || null,
     updatedAt: getRowField(row, 'updatedAt', 'updated_at') || null
   };
@@ -7317,8 +7486,14 @@ async function ensureD1UsersSeeded(env: Env, origin: string): Promise<void> {
           practiceLessonIds: parseJsonStrArray(u.practiceLessonIds),
           practiceCourses: parseJsonStrArray(u.practiceCourses),
           mustChangePassword: u.mustChangePassword ? 1 : 0,
+          isNewUser: u.isNewUser ? 1 : 0,
           passwordSalt: bindStr(u.passwordSalt),
           passwordHash: bindStr(u.passwordHash),
+          lastLessonId: bindStr(u.lastLessonId),
+          lastLessonTab: normalizeWorkerLessonTab(u.lastLessonTab),
+          lastLessonVideoIndex: normalizeWorkerLessonVideoIndex(u.lastLessonVideoIndex),
+          videoProgressJson: serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(u.videoProgressJson)),
+          lastLessonUpdatedAt: bindStr(u.lastLessonUpdatedAt),
           createdAt: bindStr(u.createdAt, nowIso),
           updatedAt: bindStr(u.updatedAt, nowIso)
         });
@@ -7435,6 +7610,12 @@ async function buildUsersWorkbookXlsxWorker(
       practiceLessonIds: (clean.practiceLessonIds || []).join(','),
       practiceCourses: (clean.practiceCourses || []).join(','),
       mustChangePassword: clean.mustChangePassword ? 'true' : 'false',
+      isNewUser: clean.isNewUser ? 'true' : 'false',
+      lastLessonId: clean.lastLessonId || '',
+      lastLessonTab: clean.lastLessonTab || '',
+      lastLessonVideoIndex: Number(clean.lastLessonVideoIndex) || 0,
+      videoProgressJson: clean.videoProgressJson || '{}',
+      lastLessonUpdatedAt: clean.lastLessonUpdatedAt || '',
       createdAt: String(clean.createdAt || ''),
       updatedAt: String(clean.updatedAt || '')
     };
@@ -7527,7 +7708,8 @@ async function buildUsersWorkbookXlsxWorker(
         'uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role',
         'membershipStatus', 'membershipPlan', 'membershipExpiresAt',
         'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
-        'mustChangePassword', 'createdAt', 'updatedAt'
+        'mustChangePassword', 'isNewUser', 'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
+        'videoProgressJson', 'lastLessonUpdatedAt', 'createdAt', 'updatedAt'
       ]
     },
     {
@@ -7603,6 +7785,11 @@ async function buildUsersWorkbookXlsxWorker(
         practiceLessonIds: String(u.practiceLessonIds || '').split(',').map((s: string) => s.trim()).filter(Boolean),
         practiceCourses: String(u.practiceCourses || '').split(',').map((s: string) => s.trim()).filter(Boolean),
         mustChangePassword: u.mustChangePassword === 'true',
+        lastLessonId: String(u.lastLessonId || ''),
+        lastLessonTab: normalizeWorkerLessonTab(u.lastLessonTab),
+        lastLessonVideoIndex: normalizeWorkerLessonVideoIndex(u.lastLessonVideoIndex),
+        videoProgressJson: serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(u.videoProgressJson)),
+        lastLessonUpdatedAt: String(u.lastLessonUpdatedAt || ''),
         createdAt: u.createdAt,
         updatedAt: u.updatedAt
       };
@@ -10014,6 +10201,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           practiceLessonIds: [],
           practiceCourses: [],
           mustChangePassword: 0,
+          isNewUser: shouldClaimAdmin ? 0 : 1,
           passwordSalt: salt,
           passwordHash: hash,
           createdAt: nowIso,
@@ -10384,6 +10572,46 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     return json({ success: true, profile: sanitizeWorkerUserRow(updated) });
   }
 
+  if (path === '/api/auth/learning-state' && method === 'PUT') {
+    const auth = await requireAuthWorker(request, env);
+    if (auth instanceof Response) return auth;
+    const body = (await request.json().catch(() => ({}))) as any;
+    const nowIso = new Date().toISOString();
+    const existingRow = await oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, String(auth.user.uid));
+    if (!existingRow) return fail('User profile not found.', 404);
+
+    const existingVideoProgress = getRowField(existingRow, 'videoProgressJson', 'video_progress_json') ?? '{}';
+    const nextVideoProgress =
+      body.videoProgressJson !== undefined
+        ? mergeWorkerVideoProgressJson(existingVideoProgress, body.videoProgressJson)
+        : body.videoProgress !== undefined
+          ? mergeWorkerVideoProgressJson(existingVideoProgress, body.videoProgress)
+          : serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(existingVideoProgress));
+
+    const updatePayload: Record<string, unknown> = {
+      videoProgressJson: nextVideoProgress,
+      lastLessonUpdatedAt: String(body.lastLessonUpdatedAt || nowIso).trim().slice(0, 40) || nowIso,
+      updatedAt: nowIso
+    };
+    if (body.lastLessonId !== undefined) {
+      updatePayload.lastLessonId = String(body.lastLessonId || '').trim().slice(0, 128);
+    }
+    if (body.lastLessonTab !== undefined) {
+      updatePayload.lastLessonTab = normalizeWorkerLessonTab(body.lastLessonTab);
+    }
+    if (body.lastLessonVideoIndex !== undefined) {
+      updatePayload.lastLessonVideoIndex = normalizeWorkerLessonVideoIndex(body.lastLessonVideoIndex);
+    }
+
+    await withD1TableRepair(env.DB, async () => {
+      const stmt = await prepareUpdateD1UserByUid(env.DB, String(auth.user.uid), updatePayload);
+      await stmt.run();
+    });
+    await rebuildAndPersistUsersWorkbookD1(env, { backgroundGitHubCtx: ctx }).catch(() => {});
+    const updated = await oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, String(auth.user.uid));
+    return json({ success: true, profile: sanitizeWorkerUserRow(updated) });
+  }
+
   if (path === '/api/auth/change-password' && method === 'POST') {
     const auth = await requireAuthWorker(request, env);
     if (auth instanceof Response) return auth;
@@ -10583,6 +10811,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
               practiceLessonIds: parseJsonStrArray(u.practiceLessonIds),
               practiceCourses: parseJsonStrArray(u.practiceCourses).map(normalizeWorkerCourseName),
               mustChangePassword: u.mustChangePassword ? 1 : 0,
+              isNewUser: typeof u.isNewUser === 'boolean' ? (u.isNewUser ? 1 : 0) : Number(getRowField(existing, 'isNewUser', 'is_new_user') || 0),
               passwordSalt: pwSalt,
               passwordHash: pwHash,
               createdAt: bindStr(u.createdAt, nowIso),
@@ -10762,7 +10991,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const nextEmail = body.email !== undefined ? String(body.email).trim().toLowerCase().slice(0, 160) : String(targetUser.email || '');
     const nextPhone = body.phoneNumber !== undefined ? String(body.phoneNumber).trim().slice(0, 32) : String(getRowField(targetUser, 'phoneNumber', 'phone_number', 'phone') || '');
     const nextDob = body.dob !== undefined ? String(body.dob).trim().slice(0, 10) : String(targetUser.dob || '');
-    const nextRole = body.role === 'admin' || body.role === 'student' ? body.role : String(targetUser.role || 'student');
+    const nextRole =
+      body.role === 'admin' || body.role === 'teacher' || body.role === 'student'
+        ? body.role
+        : String(targetUser.role || 'student');
+    const nextIsNewUser =
+      typeof body.isNewUser === 'boolean'
+        ? body.isNewUser
+          ? 1
+          : 0
+        : undefined;
     const nextStatus = ['free', 'pending', 'active', 'expired'].includes(body.membershipStatus)
       ? body.membershipStatus
       : String(getRowField(targetUser, 'membershipStatus', 'membership_status') || 'free');
@@ -10786,7 +11024,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       : parseJsonStrArray(getRowField(targetUser, 'practiceCourses', 'practice_courses'));
 
     await withD1TableRepair(env.DB, async () => {
-      const stmt = await prepareUpdateD1UserByUid(env.DB, uid, {
+      const updatePayload: Record<string, unknown> = {
         username: nextUsername,
         email: nextEmail,
         phoneNumber: nextPhone,
@@ -10800,7 +11038,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         practiceLessonIds: nextPracLessons,
         practiceCourses: nextPracCourses,
         updatedAt: nowIso
-      });
+      };
+      if (nextIsNewUser !== undefined) {
+        updatePayload.isNewUser = nextIsNewUser;
+      }
+      const stmt = await prepareUpdateD1UserByUid(env.DB, uid, updatePayload);
       await stmt.run();
     });
 

@@ -18452,6 +18452,83 @@ video:-moz-full-screen {
   font-weight: 700;
 }
 
+.lesson-video-menu-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.lesson-video-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 2px 8px;
+  border-radius: 6px;
+  letter-spacing: 0.01em;
+}
+
+.lesson-video-status-badge.is-complete {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+}
+
+.lesson-video-status-badge.is-in-progress {
+  background: #ffedd5;
+  color: #9a3412;
+  border: 1px solid #fdba74;
+}
+
+.lesson-video-status-badge.is-new {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+}
+
+.lesson-video-menu-btn.status-complete .lesson-video-num {
+  color: #16a34a;
+  font-weight: 800;
+}
+
+.btn-video-mark-complete {
+  border-color: #86efac;
+  color: #166534;
+  background: #f0fdf4;
+}
+
+.btn-video-mark-complete:hover {
+  background: #dcfce7;
+  border-color: #4ade80;
+  color: #14532d;
+}
+
+.btn-video-mark-complete.is-complete {
+  background: #16a34a;
+  border-color: #15803d;
+  color: #ffffff;
+}
+
+.btn-video-mark-complete.is-complete:hover {
+  background: #15803d;
+  border-color: #166534;
+  color: #ffffff;
+}
+
+.continue-resume-detail {
+  font-weight: 700;
+  color: #ea580c;
+}
+
+[data-theme="dark"] .continue-resume-detail {
+  color: #fb923c;
+}
+
 .video-active-part-bar {
   padding: 14px 20px;
   background: #f8fafc;
@@ -18535,6 +18612,46 @@ video:-moz-full-screen {
 
 [data-theme="dark"] .lesson-video-menu-btn.active .lesson-video-num {
   color: #fb923c;
+}
+
+[data-theme="dark"] .lesson-video-menu-btn.status-complete .lesson-video-num {
+  color: #4ade80;
+}
+
+[data-theme="dark"] .lesson-video-status-badge.is-complete {
+  background: rgba(22, 163, 74, 0.22);
+  color: #86efac;
+  border-color: rgba(74, 222, 128, 0.4);
+}
+
+[data-theme="dark"] .lesson-video-status-badge.is-in-progress {
+  background: rgba(234, 88, 12, 0.22);
+  color: #fdba74;
+  border-color: rgba(251, 146, 60, 0.45);
+}
+
+[data-theme="dark"] .lesson-video-status-badge.is-new {
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.3);
+}
+
+[data-theme="dark"] .btn-video-mark-complete {
+  background: rgba(22, 163, 74, 0.18);
+  border-color: rgba(74, 222, 128, 0.45);
+  color: #86efac;
+}
+
+[data-theme="dark"] .btn-video-mark-complete:hover {
+  background: rgba(22, 163, 74, 0.28);
+  border-color: #4ade80;
+  color: #dcfce7;
+}
+
+[data-theme="dark"] .btn-video-mark-complete.is-complete {
+  background: #16a34a;
+  border-color: #22c55e;
+  color: #ffffff;
 }
 
 [data-theme="dark"] .video-active-part-bar {
@@ -20205,6 +20322,303 @@ video:-moz-full-screen {
   .teacher-media-modal-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* =========================================================================
+   Admin New-User Indicators, Registered Timestamp & Inactivity Settings
+   ========================================================================= */
+.admin-nav-label-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.admin-nav-new-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: #e11d48;
+  color: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.25;
+  box-shadow: 0 2px 6px rgba(225, 29, 72, 0.35);
+}
+
+.admin-nav-new-badge[hidden] {
+  display: none !important;
+}
+
+.admin-user-new-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #ffe4e6;
+  color: #be123c;
+  border: 1px solid #fecdd3;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.2;
+}
+
+.admin-row-new-user {
+  background: rgba(255, 241, 242, 0.45);
+}
+
+.admin-registered-cell {
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.admin-reg-date {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #1e293b;
+  line-height: 1.25;
+}
+
+.admin-reg-time {
+  font-size: 0.74rem;
+  color: #64748b;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-input-readonly {
+  background: #f8fafc !important;
+  color: #334155 !important;
+  font-weight: 600;
+  cursor: default;
+}
+
+.admin-inactivity-card {
+  border-left: 4px solid #c8332b;
+}
+
+.admin-inactivity-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: 9999px;
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.admin-inactivity-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 6px;
+}
+
+.admin-inactivity-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-inactivity-presets .is-selected-preset {
+  background: #c8332b !important;
+  color: #ffffff !important;
+  border-color: #c8332b !important;
+}
+
+.admin-inactivity-input-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.admin-inactivity-label {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #334155;
+  margin: 0;
+}
+
+.admin-inactivity-number {
+  width: 104px !important;
+  text-align: center;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* =========================================================================
+   Session Inactivity Warning Popup (Student & Teacher Auto-Logout)
+   ========================================================================= */
+.lp-inactivity-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10040;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(4px);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.lp-inactivity-backdrop[hidden] {
+  display: none !important;
+}
+
+.lp-inactivity-backdrop.is-open {
+  opacity: 1;
+}
+
+.lp-inactivity-card {
+  width: 100%;
+  max-width: 420px;
+  background: #ffffff;
+  color: #0f172a;
+  border: 1px solid #e2e8f0;
+  border-radius: 18px;
+  padding: 28px 26px 24px;
+  text-align: center;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+}
+
+.lp-inactivity-icon {
+  width: 52px;
+  height: 52px;
+  margin: 0 auto 12px;
+  border-radius: 14px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #c8332b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.55rem;
+}
+
+.lp-inactivity-title {
+  margin: 0 0 8px;
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.lp-inactivity-copy {
+  margin: 0 0 14px;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: #475569;
+}
+
+.lp-inactivity-countdown {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 112px;
+  padding: 10px 20px;
+  margin: 0 auto 14px;
+  border-radius: 12px;
+  background: #fff1f2;
+  border: 1.5px solid #fda4af;
+  color: #be123c;
+  font-size: 1.9rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.lp-inactivity-sub {
+  margin: 0 0 20px;
+  font-size: 0.84rem;
+  color: #64748b;
+  line-height: 1.45;
+}
+
+.lp-inactivity-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.lp-inactivity-actions .lp-btn {
+  flex: 1 1 140px;
+}
+
+[data-theme="dark"] .admin-user-new-badge {
+  background: rgba(225, 29, 72, 0.22);
+  color: #fda4af;
+  border-color: rgba(244, 63, 94, 0.45);
+}
+
+[data-theme="dark"] .admin-row-new-user {
+  background: rgba(225, 29, 72, 0.09);
+}
+
+[data-theme="dark"] .admin-reg-date {
+  color: #f1f5f9;
+}
+
+[data-theme="dark"] .admin-reg-time {
+  color: #94a3b8;
+}
+
+[data-theme="dark"] .admin-input-readonly {
+  background: #0f172a !important;
+  color: #cbd5e1 !important;
+}
+
+[data-theme="dark"] .admin-inactivity-pill {
+  background: rgba(200, 51, 43, 0.22);
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.4);
+}
+
+[data-theme="dark"] .admin-inactivity-label {
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .lp-inactivity-card {
+  background: #1e293b;
+  color: #f8fafc;
+  border-color: #334155;
+}
+
+[data-theme="dark"] .lp-inactivity-icon {
+  background: rgba(200, 51, 43, 0.2);
+  border-color: rgba(248, 113, 113, 0.35);
+  color: #fca5a5;
+}
+
+[data-theme="dark"] .lp-inactivity-title {
+  color: #f8fafc;
+}
+
+[data-theme="dark"] .lp-inactivity-copy {
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .lp-inactivity-countdown {
+  background: rgba(225, 29, 72, 0.2);
+  border-color: rgba(251, 113, 133, 0.45);
+  color: #fda4af;
+}
+
+[data-theme="dark"] .lp-inactivity-sub {
+  color: #94a3b8;
 }
 
 

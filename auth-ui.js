@@ -3364,6 +3364,333 @@
     }
   });
 
+  // =========================================================================
+  // Session Inactivity Auto-Logout Guard (Student & Teacher Accounts Only)
+  // =========================================================================
+  const INACTIVITY_STORAGE_KEY = 'linguapath_inactivity_last_ts';
+  const INACTIVITY_WARNING_MAX_MS = 60 * 1000;
+  let inactivityTickTimer = null;
+  let inactivityWarningOpen = false;
+  let inactivityLoggingOut = false;
+  let inactivityTrackedUid = null;
+  let inactivityLastTouchWriteMs = 0;
+
+  function isInactivityMonitoredState(st) {
+    if (!st || !st.user || !st.user.uid) return false;
+    const emailLower = String(st.user.email || st.profile?.email || '').trim().toLowerCase();
+    const roleLower = String(st.profile?.role || st.user?.role || '').trim().toLowerCase();
+    // Strictly exempt Admin accounts from inactivity auto-logout
+    if (st.isAdmin === true || roleLower === 'admin' || emailLower === 'syndkyaw@gmail.com') {
+      return false;
+    }
+    return roleLower === 'student' || roleLower === 'teacher' || !roleLower;
+  }
+
+  function getConfiguredInactivityMinutes() {
+    const api = getAuthApi();
+    let raw = null;
+    try {
+      if (api && typeof api.getSiteConfig === 'function') {
+        const cfg = api.getSiteConfig();
+        if (cfg && cfg.inactivityTimeoutMinutes !== undefined) {
+          raw = Number(cfg.inactivityTimeoutMinutes);
+        }
+      }
+    } catch (_) {}
+    if (!Number.isFinite(raw)) {
+      try {
+        const cached = window.__INITIAL_SITE_CONFIG_CACHE__;
+        if (cached && cached.inactivityTimeoutMinutes !== undefined) {
+          raw = Number(cached.inactivityTimeoutMinutes);
+        }
+      } catch (_) {}
+    }
+    if (!Number.isFinite(raw)) return 60;
+    return Math.max(5, Math.min(1440, Math.round(raw)));
+  }
+
+  function formatInactivityDurationText(mins) {
+    const m = Math.max(5, Math.min(1440, Math.round(Number(mins) || 60)));
+    if (m % 60 === 0) {
+      const h = m / 60;
+      return `${h} ${h === 1 ? 'hour' : 'hours'}`;
+    }
+    return `${m} minutes`;
+  }
+
+  function formatCountdownSeconds(ms) {
+    const totalSec = Math.max(0, Math.ceil(ms / 1000));
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+  }
+
+  function readStoredActivityTs(uid) {
+    if (!uid) return 0;
+    try {
+      const raw = localStorage.getItem(INACTIVITY_STORAGE_KEY);
+      if (!raw) return 0;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.uid === uid && Number.isFinite(Number(parsed.ts))) {
+        return Number(parsed.ts);
+      }
+    } catch (_) {}
+    return 0;
+  }
+
+  function writeStoredActivityTs(uid, ts) {
+    if (!uid) return;
+    try {
+      localStorage.setItem(INACTIVITY_STORAGE_KEY, JSON.stringify({ uid, ts }));
+    } catch (_) {}
+  }
+
+  function clearStoredActivityTs() {
+    try {
+      localStorage.removeItem(INACTIVITY_STORAGE_KEY);
+    } catch (_) {}
+  }
+
+  function isAnyLessonVideoActivelyPlaying() {
+    try {
+      const videos = document.querySelectorAll('video');
+      for (let i = 0; i < videos.length; i++) {
+        const v = videos[i];
+        if (v && !v.paused && !v.ended && v.readyState >= 2) {
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function pauseAllActiveMediaOnLogout() {
+    try {
+      document.querySelectorAll('video, audio').forEach((mediaEl) => {
+        try {
+          if (mediaEl && !mediaEl.paused && typeof mediaEl.pause === 'function') {
+            mediaEl.pause();
+          }
+        } catch (_) {}
+      });
+    } catch (_) {}
+  }
+
+  function ensureInactivityWarningModal() {
+    let el = document.getElementById('lpInactivityWarningBackdrop');
+    if (el) return el;
+    el = document.createElement('div');
+    el.id = 'lpInactivityWarningBackdrop';
+    el.className = 'lp-inactivity-backdrop';
+    el.setAttribute('role', 'alertdialog');
+    el.setAttribute('aria-modal', 'true');
+    el.setAttribute('aria-labelledby', 'lpInactivityTitle');
+    el.hidden = true;
+    el.innerHTML = `
+      <div class="lp-inactivity-card">
+        <div class="lp-inactivity-icon" aria-hidden="true">⏱</div>
+        <h3 id="lpInactivityTitle" class="lp-inactivity-title">Session Expiring Soon</h3>
+        <p class="lp-inactivity-copy">
+          You have been inactive for a while. For your account security, you will be automatically logged out in:
+        </p>
+        <div class="lp-inactivity-countdown" id="lpInactivityCountdown">1:00</div>
+        <p class="lp-inactivity-sub">
+          Click <strong>Stay Signed In</strong> to continue your session, or sign in again anytime.
+        </p>
+        <div class="lp-inactivity-actions">
+          <button type="button" class="lp-btn lp-btn-secondary" id="lpInactivityLogoutBtn">Log Out Now</button>
+          <button type="button" class="lp-btn lp-btn-primary" id="lpInactivityStayBtn">Stay Signed In</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(el);
+
+    const stayBtn = el.querySelector('#lpInactivityStayBtn');
+    const logoutBtn = el.querySelector('#lpInactivityLogoutBtn');
+    if (stayBtn) {
+      stayBtn.onclick = () => {
+        recordUserActivity(true);
+        hideInactivityWarningModal();
+      };
+    }
+    if (logoutBtn) {
+      logoutBtn.onclick = () => {
+        void executeInactivityAutoLogout(false);
+      };
+    }
+    return el;
+  }
+
+  function showInactivityWarningModal(remainingMs) {
+    const el = ensureInactivityWarningModal();
+    const countdownEl = el.querySelector('#lpInactivityCountdown');
+    if (countdownEl) {
+      countdownEl.textContent = formatCountdownSeconds(remainingMs);
+    }
+    if (!inactivityWarningOpen) {
+      inactivityWarningOpen = true;
+      el.hidden = false;
+      requestAnimationFrame(() => el.classList.add('is-open'));
+    }
+  }
+
+  function hideInactivityWarningModal() {
+    inactivityWarningOpen = false;
+    const el = document.getElementById('lpInactivityWarningBackdrop');
+    if (el) {
+      el.classList.remove('is-open');
+      el.hidden = true;
+    }
+  }
+
+  function recordUserActivity(force = false) {
+    if (!inactivityTrackedUid || inactivityLoggingOut) return;
+    // While warning modal is open, require explicit Stay Signed In (or video playback) to dismiss
+    if (inactivityWarningOpen && !force) return;
+    const now = Date.now();
+    if (!force && now - inactivityLastTouchWriteMs < 5000) return;
+    inactivityLastTouchWriteMs = now;
+    writeStoredActivityTs(inactivityTrackedUid, now);
+  }
+
+  async function executeInactivityAutoLogout(dueToTimeout = true) {
+    if (inactivityLoggingOut) return;
+    inactivityLoggingOut = true;
+    hideInactivityWarningModal();
+    clearStoredActivityTs();
+    stopInactivityMonitorLoop();
+    pauseAllActiveMediaOnLogout();
+
+    const mins = getConfiguredInactivityMinutes();
+    const durationText = formatInactivityDurationText(mins);
+    const api = getAuthApi();
+    try {
+      if (api && typeof api.logout === 'function') {
+        await api.logout();
+      }
+    } catch (_) {}
+
+    inactivityTrackedUid = null;
+    inactivityLoggingOut = false;
+
+    const msg = dueToTimeout
+      ? `You were automatically logged out after ${durationText} of inactivity. Please sign in again to continue.`
+      : 'You have been signed out. Please sign in again to continue.';
+    feedbackBanner = { type: dueToTimeout ? 'error' : 'info', text: msg };
+    authTab = 'signin';
+    modalMode = 'auth';
+    showToast(msg, dueToTimeout ? 'error' : 'info');
+    renderModal();
+  }
+
+  function evaluateInactivityTick() {
+    const api = getAuthApi();
+    const curState = api && typeof api.getState === 'function' ? api.getState() : null;
+    if (!isInactivityMonitoredState(curState)) {
+      stopInactivityMonitorLoop();
+      hideInactivityWarningModal();
+      return;
+    }
+    const uid = curState.user.uid;
+    inactivityTrackedUid = uid;
+
+    // Active lesson video playback counts as user activity
+    if (isAnyLessonVideoActivelyPlaying()) {
+      recordUserActivity(true);
+      if (inactivityWarningOpen) {
+        hideInactivityWarningModal();
+      }
+      return;
+    }
+
+    const timeoutMinutes = getConfiguredInactivityMinutes();
+    const timeoutMs = timeoutMinutes * 60 * 1000;
+    const warningWindowMs = Math.min(INACTIVITY_WARNING_MAX_MS, Math.floor(timeoutMs / 3));
+
+    let lastTs = readStoredActivityTs(uid);
+    const now = Date.now();
+    if (!lastTs || lastTs > now + 5000) {
+      lastTs = now;
+      writeStoredActivityTs(uid, now);
+    }
+
+    const elapsedMs = now - lastTs;
+    const remainingMs = timeoutMs - elapsedMs;
+
+    if (remainingMs <= 0) {
+      void executeInactivityAutoLogout(true);
+      return;
+    }
+
+    if (remainingMs <= warningWindowMs) {
+      showInactivityWarningModal(remainingMs);
+    } else if (inactivityWarningOpen) {
+      hideInactivityWarningModal();
+    }
+  }
+
+  function startInactivityMonitorLoop() {
+    if (inactivityTickTimer) return;
+    // Check every 1 second so the countdown popup stays smooth and expiry triggers promptly
+    inactivityTickTimer = setInterval(evaluateInactivityTick, 1000);
+  }
+
+  function stopInactivityMonitorLoop() {
+    if (inactivityTickTimer) {
+      clearInterval(inactivityTickTimer);
+      inactivityTickTimer = null;
+    }
+  }
+
+  function syncInactivityMonitorWithAuth(st, userChanged) {
+    if (!isInactivityMonitoredState(st)) {
+      inactivityTrackedUid = null;
+      stopInactivityMonitorLoop();
+      hideInactivityWarningModal();
+      return;
+    }
+    const uid = st.user.uid;
+    const prevUid = inactivityTrackedUid;
+    inactivityTrackedUid = uid;
+
+    // On fresh sign-in or user switch, seed a brand-new activity timestamp
+    if (userChanged || prevUid !== uid) {
+      const existingTs = readStoredActivityTs(uid);
+      const timeoutMs = getConfiguredInactivityMinutes() * 60 * 1000;
+      if (!existingTs || userChanged || Date.now() - existingTs >= timeoutMs) {
+        writeStoredActivityTs(uid, Date.now());
+      }
+    }
+    startInactivityMonitorLoop();
+    evaluateInactivityTick();
+  }
+
+  ['mousedown', 'mousemove', 'keydown', 'touchstart', 'scroll', 'click', 'pointerdown'].forEach((evtName) => {
+    window.addEventListener(
+      evtName,
+      () => {
+        recordUserActivity(false);
+      },
+      { passive: true, capture: true }
+    );
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      evaluateInactivityTick();
+    }
+  });
+
+  window.addEventListener('focus', () => {
+    evaluateInactivityTick();
+  });
+
+  window.addEventListener('storage', (e) => {
+    if (e.key === INACTIVITY_STORAGE_KEY && inactivityTrackedUid) {
+      evaluateInactivityTick();
+    }
+  });
+
   // React to auth/catalog changes
   function onAuthChange(state) {
     updateHeaderAccountUI(state);
@@ -3372,6 +3699,8 @@
     const newUid = state.user ? state.user.uid : null;
     const authUserChanged = newUid !== lastAuthUserUid;
     lastAuthUserUid = newUid;
+
+    syncInactivityMonitorWithAuth(state, authUserChanged);
 
     if (modalMode === 'registering') {
       return;
@@ -3433,7 +3762,10 @@
     }
   }
 
-  window.addEventListener('lingua-site-config-change', refreshSubscribeModalPreservingInputs);
+  window.addEventListener('lingua-site-config-change', () => {
+    refreshSubscribeModalPreservingInputs();
+    evaluateInactivityTick();
+  });
   window.addEventListener('linguapath-catalog-synced', refreshSubscribeModalPreservingInputs);
 
   // Also re-sync header UI after header.js finishes injecting header.html
@@ -3445,6 +3777,10 @@
   document.addEventListener('DOMContentLoaded', () => {
     updateHeaderAccountUI();
     syncMemberMenuTools();
+    const api = getAuthApi();
+    if (api && typeof api.getState === 'function') {
+      syncInactivityMonitorWithAuth(api.getState(), false);
+    }
   });
 
   window.LinguaReview = {

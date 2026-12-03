@@ -207,6 +207,110 @@ function formatPortablePasswordHash(u) {
   return rawHash;
 }
 
+const VALID_LEARNING_TABS_SERVER = new Set(['', 'video', 'listening', 'reading', 'writing', 'speaking', 'bonus']);
+
+function normalizeServerLessonTab(raw) {
+  const t = String(raw ?? '').trim().toLowerCase();
+  return VALID_LEARNING_TABS_SERVER.has(t) ? t : '';
+}
+
+function normalizeServerLessonVideoIndex(raw) {
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(50, n);
+}
+
+function parseServerVideoProgressMap(raw) {
+  let obj = null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (_) {
+      return {};
+    }
+  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    obj = raw;
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const clean = {};
+  for (const lessonKey of Object.keys(obj).slice(0, 120)) {
+    const cleanLessonId = String(lessonKey || '').trim().slice(0, 128);
+    const rawVideos = obj[lessonKey];
+    if (!cleanLessonId || !rawVideos || typeof rawVideos !== 'object' || Array.isArray(rawVideos)) continue;
+    const cleanVideos = {};
+    for (const vidKey of Object.keys(rawVideos).slice(0, 50)) {
+      const cleanVidKey = String(vidKey || '').trim().slice(0, 80);
+      const entry = rawVideos[vidKey];
+      if (!cleanVidKey || !entry || typeof entry !== 'object') continue;
+      const rawStatus = String(entry.status || '').trim().toLowerCase();
+      if (rawStatus !== 'complete' && rawStatus !== 'in_progress') continue;
+      const pctNum = Number(entry.maxPct);
+      const maxPct = Number.isFinite(pctNum)
+        ? Math.max(0, Math.min(100, Math.round(pctNum)))
+        : (rawStatus === 'complete' ? 100 : 0);
+      cleanVideos[cleanVidKey] = {
+        status: rawStatus,
+        maxPct: rawStatus === 'complete' ? Math.max(90, maxPct) : maxPct,
+        updatedAt: String(entry.updatedAt || '').trim().slice(0, 40)
+      };
+    }
+    if (Object.keys(cleanVideos).length > 0) {
+      clean[cleanLessonId] = cleanVideos;
+    }
+  }
+  return clean;
+}
+
+function serializeServerVideoProgressMap(map) {
+  let jsonStr = JSON.stringify(map || {});
+  if (jsonStr.length <= 19500) return jsonStr;
+  const trimmed = { ...map };
+  for (const k of Object.keys(trimmed)) {
+    delete trimmed[k];
+    jsonStr = JSON.stringify(trimmed);
+    if (jsonStr.length <= 19500) return jsonStr;
+  }
+  return '{}';
+}
+
+function mergeServerVideoProgressJson(existingRaw, incomingRaw) {
+  const base = parseServerVideoProgressMap(existingRaw);
+  const inc = parseServerVideoProgressMap(incomingRaw);
+  const merged = {};
+  const lessonIds = new Set([...Object.keys(base), ...Object.keys(inc)]);
+  for (const lessonId of lessonIds) {
+    const bVids = base[lessonId] || {};
+    const iVids = inc[lessonId] || {};
+    const outVids = {};
+    const vidKeys = new Set([...Object.keys(bVids), ...Object.keys(iVids)]);
+    for (const vk of vidKeys) {
+      const a = bVids[vk];
+      const b = iVids[vk];
+      if (!a) {
+        outVids[vk] = { ...b };
+      } else if (!b) {
+        outVids[vk] = { ...a };
+      } else {
+        const status = a.status === 'complete' || b.status === 'complete' ? 'complete' : 'in_progress';
+        const maxPct = Math.max(a.maxPct || 0, b.maxPct || 0, status === 'complete' ? 90 : 0);
+        const aMs = Date.parse(a.updatedAt || '') || 0;
+        const bMs = Date.parse(b.updatedAt || '') || 0;
+        outVids[vk] = {
+          status,
+          maxPct: Math.min(100, maxPct),
+          updatedAt: bMs >= aMs ? (b.updatedAt || a.updatedAt) : (a.updatedAt || b.updatedAt)
+        };
+      }
+    }
+    if (Object.keys(outVids).length > 0) {
+      merged[lessonId] = outVids;
+    }
+  }
+  return serializeServerVideoProgressMap(merged);
+}
+
 function syncUsersFilesFromStore(store, syncOpts = {}) {
   try {
     if (!store || typeof store !== 'object') return;
@@ -220,6 +324,11 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         u.membershipStatus,
         u.membershipExpiresAt
       ).status;
+      const lastLessonId = String(u.lastLessonId || '').trim().slice(0, 128);
+      const lastLessonTab = normalizeServerLessonTab(u.lastLessonTab);
+      const lastLessonVideoIndex = normalizeServerLessonVideoIndex(u.lastLessonVideoIndex);
+      const videoProgressJson = serializeServerVideoProgressMap(parseServerVideoProgressMap(u.videoProgressJson));
+      const lastLessonUpdatedAt = String(u.lastLessonUpdatedAt || '').trim().slice(0, 40);
       jsonUsers[u.uid] = {
         uid: String(u.uid),
         username: String(u.username || 'Learner'),
@@ -239,6 +348,12 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         mustChangePassword: Boolean(u.mustChangePassword),
         passwordSalt: String(u.passwordSalt || ''),
         passwordHash: portableHash,
+        lastLessonId,
+        lastLessonTab,
+        lastLessonVideoIndex,
+        videoProgressJson,
+        lastLessonUpdatedAt,
+        isNewUser: Boolean(u.isNewUser),
         createdAt: u.createdAt || new Date().toISOString(),
         updatedAt: u.updatedAt || new Date().toISOString()
       };
@@ -259,6 +374,12 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         practiceLessonIds: Array.isArray(u.practiceLessonIds) ? u.practiceLessonIds.join(',') : '',
         practiceCourses: Array.isArray(u.practiceCourses) ? u.practiceCourses.join(',') : '',
         mustChangePassword: u.mustChangePassword ? 'true' : 'false',
+        isNewUser: u.isNewUser ? 'true' : 'false',
+        lastLessonId,
+        lastLessonTab,
+        lastLessonVideoIndex,
+        videoProgressJson,
+        lastLessonUpdatedAt,
         createdAt: u.createdAt || '',
         updatedAt: u.updatedAt || ''
       };
@@ -330,7 +451,8 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
           'uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role', 'accountStatus',
           'membershipStatus', 'membershipPlan', 'membershipExpiresAt',
           'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
-          'mustChangePassword', 'createdAt', 'updatedAt'
+          'mustChangePassword', 'isNewUser', 'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
+          'videoProgressJson', 'lastLessonUpdatedAt', 'createdAt', 'updatedAt'
         ]
       },
       {
@@ -760,6 +882,12 @@ function sanitizeUserPublic(u) {
       : [],
     linkedProviders: ['password'],
     mustChangePassword: Boolean(u.mustChangePassword),
+    isNewUser: Boolean(u.isNewUser),
+    lastLessonId: String(u.lastLessonId || '').trim().slice(0, 128),
+    lastLessonTab: normalizeServerLessonTab(u.lastLessonTab),
+    lastLessonVideoIndex: normalizeServerLessonVideoIndex(u.lastLessonVideoIndex),
+    videoProgressJson: serializeServerVideoProgressMap(parseServerVideoProgressMap(u.videoProgressJson)),
+    lastLessonUpdatedAt: String(u.lastLessonUpdatedAt || '').trim().slice(0, 40),
     createdAt: u.createdAt || null,
     updatedAt: u.updatedAt || null
   };
@@ -909,6 +1037,7 @@ function findAndSyncExcelUser(store, email, password) {
       practiceCourses: rawPracticeCourses,
       linkedProviders: ['password'],
       mustChangePassword: String(row.mustChangePassword || '').toLowerCase() === 'true',
+      isNewUser: String(row.isNewUser || '').toLowerCase() === 'true',
       passwordSalt: salt,
       passwordHash: hash,
       createdAt: String(row.createdAt || '').trim() || nowIso,
@@ -978,6 +1107,7 @@ function syncAllExcelUsers(store) {
               practiceCourses: String(row.practiceCourses || '').split(',').map((s) => s.trim()).filter(Boolean),
               linkedProviders: ['password'],
               mustChangePassword: String(row.mustChangePassword || '').toLowerCase() === 'true',
+              isNewUser: String(row.isNewUser || '').toLowerCase() === 'true',
               passwordSalt: salt,
               passwordHash: hash,
               createdAt: String(row.createdAt || new Date().toISOString()),
@@ -1180,6 +1310,7 @@ const DEFAULT_SITE_CONFIG = {
   featuredReelIds: ['cny_01', 'daily_01', 'kids_01'],
   featuredStoryIds: ['lesson-01', 'lesson-02'],
   featuredGameIds: ['game-01'],
+  inactivityTimeoutMinutes: 60,
   workerApiBaseUrl: ''
 };
 
@@ -1810,6 +1941,13 @@ function sanitizeSiteConfigInput(raw) {
     featuredReelIds: strList('featuredReelIds', 24, 128, !('featuredReelIds' in input), true),
     featuredStoryIds: strList('featuredStoryIds', 24, 128, !('featuredStoryIds' in input), true),
     featuredGameIds: strList('featuredGameIds', 24, 128, !('featuredGameIds' in input), true),
+    inactivityTimeoutMinutes: (() => {
+      const raw = Number(input.inactivityTimeoutMinutes);
+      if (Number.isFinite(raw)) {
+        return Math.max(5, Math.min(1440, Math.round(raw)));
+      }
+      return DEFAULT_SITE_CONFIG.inactivityTimeoutMinutes;
+    })(),
     workerApiBaseUrl: (() => {
       const cleanW = typeof input.workerApiBaseUrl === 'string' ? input.workerApiBaseUrl.trim().replace(/\/+$/, '').slice(0, 300) : '';
       return /^https?:\/\/[^/\s]+/i.test(cleanW) ? cleanW : '';
@@ -2390,6 +2528,7 @@ app.post('/api/auth/register', jsonParser, (req, res) => {
       practiceCourses: [],
       linkedProviders: ['password'],
       mustChangePassword: false,
+      isNewUser: !shouldClaimAdmin,
       passwordSalt: salt,
       passwordHash: hash,
       createdAt: nowIso,
@@ -2803,6 +2942,40 @@ app.put('/api/auth/profile', requireAuthToken, jsonParser, (req, res) => {
   } catch (err) {
     console.error('PUT /api/auth/profile error:', err);
     res.status(500).json({ success: false, error: 'Unable to update profile.' });
+  }
+});
+
+app.put('/api/auth/learning-state', requireAuthToken, jsonParser, (req, res) => {
+  try {
+    const body = req.body || {};
+    const store = readAuthStore();
+    const user = store.users[req.authUser.uid];
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'User profile not found.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    if (body.lastLessonId !== undefined) {
+      user.lastLessonId = String(body.lastLessonId || '').trim().slice(0, 128);
+    }
+    if (body.lastLessonTab !== undefined) {
+      user.lastLessonTab = normalizeServerLessonTab(body.lastLessonTab);
+    }
+    if (body.lastLessonVideoIndex !== undefined) {
+      user.lastLessonVideoIndex = normalizeServerLessonVideoIndex(body.lastLessonVideoIndex);
+    }
+    if (body.videoProgressJson !== undefined || body.videoProgress !== undefined) {
+      const incoming = body.videoProgressJson !== undefined ? body.videoProgressJson : body.videoProgress;
+      user.videoProgressJson = mergeServerVideoProgressJson(user.videoProgressJson, incoming);
+    }
+    user.lastLessonUpdatedAt = String(body.lastLessonUpdatedAt || nowIso).trim().slice(0, 40) || nowIso;
+    user.updatedAt = nowIso;
+
+    writeAuthStore(store);
+    res.json({ success: true, profile: sanitizeUserPublic(user) });
+  } catch (err) {
+    console.error('PUT /api/auth/learning-state error:', err);
+    res.status(500).json({ success: false, error: 'Unable to save lesson learning state.' });
   }
 });
 
@@ -4450,6 +4623,7 @@ app.post('/api/admin/users/sync', requireAdminToken, jsonParser, (req, res) => {
             : (existing?.practiceCourses || []),
           linkedProviders: ['password'],
           mustChangePassword: Boolean(u.mustChangePassword),
+          isNewUser: typeof u.isNewUser === 'boolean' ? u.isNewUser : Boolean(existing?.isNewUser),
           passwordSalt: rawSalt,
           passwordHash: rawHash,
           createdAt: String(u.createdAt || existing?.createdAt || nowIso),
@@ -4611,6 +4785,9 @@ const handleAdminUpdateUser = (req, res) => {
       targetUser.practiceCourses = Array.from(
         new Set(body.practiceCourses.map(normalizeCourseNameServer).filter(Boolean))
       ).slice(0, 50);
+    }
+    if (typeof body.isNewUser === 'boolean') {
+      targetUser.isNewUser = body.isNewUser;
     }
     targetUser.updatedAt = new Date().toISOString();
     reconcileAuthStoreWithLessons(store);

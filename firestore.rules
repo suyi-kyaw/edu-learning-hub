@@ -96,7 +96,10 @@ service cloud.firestore {
           'role', 'accountStatus', 'membershipStatus', 'membershipPlan',
           'membershipExpiresAt', 'subscribedLessonIds',
           'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
-          'linkedProviders', 'mustChangePassword', 'createdAt', 'updatedAt'
+          'linkedProviders', 'mustChangePassword',
+          'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
+          'videoProgressJson', 'lastLessonUpdatedAt', 'isNewUser',
+          'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         (!('studentUid' in data) || (data.studentUid is string && data.studentUid.size() <= 128 && data.studentUid.matches('^([a-zA-Z0-9_\\-]+)?$'))) &&
@@ -111,6 +114,12 @@ service cloud.firestore {
         data.membershipPlan in ['none', 'monthly', 'annual', 'per_lesson', 'course', 'practice_lesson', 'practice_course'] &&
         data.membershipExpiresAt is string && data.membershipExpiresAt.size() <= 40 &&
         isValidUserProfileArrays(data) &&
+        (!('lastLessonId' in data) || (data.lastLessonId is string && data.lastLessonId.size() <= 128)) &&
+        (!('lastLessonTab' in data) || (data.lastLessonTab is string && data.lastLessonTab in ['', 'video', 'listening', 'reading', 'writing', 'speaking', 'bonus'])) &&
+        (!('lastLessonVideoIndex' in data) || (data.lastLessonVideoIndex is int && data.lastLessonVideoIndex >= 0 && data.lastLessonVideoIndex <= 50)) &&
+        (!('videoProgressJson' in data) || (data.videoProgressJson is string && data.videoProgressJson.size() <= 20000)) &&
+        (!('lastLessonUpdatedAt' in data) || (data.lastLessonUpdatedAt is string && data.lastLessonUpdatedAt.size() <= 40)) &&
+        (!('isNewUser' in data) || data.isNewUser is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -220,6 +229,7 @@ service cloud.firestore {
           'kidsBadge', 'kidsTitle', 'kidsSubtitle', 'kidsDesc', 'kidsBullets', 'kidsCta',
           'contactEmail', 'contactPhone', 'contactViber', 'contactTelegram',
           'featuredReelIds', 'featuredStoryIds', 'featuredGameIds',
+          'inactivityTimeoutMinutes',
           'updatedBy', 'updatedAt'
         ]);
     }
@@ -288,6 +298,7 @@ service cloud.firestore {
         (data.featuredStoryIds.size() == 0 || (data.featuredStoryIds[0] is string && data.featuredStoryIds[0].size() <= 128)) &&
         data.featuredGameIds is list && data.featuredGameIds.size() <= 24 &&
         (data.featuredGameIds.size() == 0 || (data.featuredGameIds[0] is string && data.featuredGameIds[0].size() <= 128)) &&
+        (!('inactivityTimeoutMinutes' in data) || (data.inactivityTimeoutMinutes is int && data.inactivityTimeoutMinutes >= 5 && data.inactivityTimeoutMinutes <= 1440)) &&
         isValidId(data.updatedBy) &&
         data.updatedAt is timestamp;
     }
@@ -435,7 +446,8 @@ service cloud.firestore {
             incoming().subscribedLessonIds.size() == 0 &&
             (!('subscribedCourses' in incoming()) || incoming().subscribedCourses.size() == 0) &&
             (!('practiceLessonIds' in incoming()) || incoming().practiceLessonIds.size() == 0) &&
-            (!('practiceCourses' in incoming()) || incoming().practiceCourses.size() == 0)
+            (!('practiceCourses' in incoming()) || incoming().practiceCourses.size() == 0) &&
+            (!('isNewUser' in incoming()) || incoming().isNewUser == true)
           )
         );
 
@@ -452,7 +464,9 @@ service cloud.firestore {
             (!('accountStatus' in existing()) || existing().accountStatus == 'active') &&
             (!('accountStatus' in incoming()) || ('accountStatus' in existing() && incoming().accountStatus == existing().accountStatus)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'studentUid', 'username', 'email', 'phoneNumber', 'dob', 'linkedProviders', 'mustChangePassword', 'updatedAt'
+              'studentUid', 'username', 'email', 'phoneNumber', 'dob', 'linkedProviders', 'mustChangePassword',
+              'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex', 'videoProgressJson', 'lastLessonUpdatedAt',
+              'updatedAt'
             ]) &&
             incoming().role == existing().role &&
             incoming().membershipStatus == existing().membershipStatus &&

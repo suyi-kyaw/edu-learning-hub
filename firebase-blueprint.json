@@ -90,6 +90,34 @@
           "type": "boolean",
           "description": "Whether the learner must rotate a temporary password on next sign-in"
         },
+        "lastLessonId": {
+          "type": "string",
+          "description": "Most recently opened lesson ID for cross-device Continue Lesson Now resume",
+          "maxLength": 128
+        },
+        "lastLessonTab": {
+          "type": "string",
+          "enum": ["", "video", "listening", "reading", "writing", "speaking", "bonus"],
+          "description": "Most recently viewed workspace tab in the saved lesson"
+        },
+        "lastLessonVideoIndex": {
+          "type": "integer",
+          "description": "Zero-based index of the last active video part in the saved lesson (0 to 50)"
+        },
+        "videoProgressJson": {
+          "type": "string",
+          "description": "JSON-serialized per-lesson video watch progress map (status complete or in_progress, maxPct, updatedAt)",
+          "maxLength": 20000
+        },
+        "lastLessonUpdatedAt": {
+          "type": "string",
+          "description": "ISO timestamp of the most recent lesson or video progress update",
+          "maxLength": 40
+        },
+        "isNewUser": {
+          "type": "boolean",
+          "description": "Whether this newly registered account has not yet been opened in Admin View/Edit"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -460,6 +488,10 @@
         "featuredReelIds": { "type": "array", "description": "Up to 24 reel IDs featured on homepage" },
         "featuredStoryIds": { "type": "array", "description": "Up to 24 story IDs featured on homepage" },
         "featuredGameIds": { "type": "array", "description": "Up to 24 Wordwall game IDs featured on homepage" },
+        "inactivityTimeoutMinutes": {
+          "type": "integer",
+          "description": "Minutes of inactivity before Student and Teacher sessions are automatically logged out (5 to 1440, default 60)"
+        },
         "updatedBy": {
           "type": "string",
           "description": "Admin UID who last updated site settings",

@@ -293,6 +293,23 @@ export interface AuthUserSummary {
   mustChangePassword?: boolean;
 }
 
+export interface VideoWatchEntry {
+  status: 'in_progress' | 'complete';
+  maxPct: number;
+  updatedAt: string;
+}
+
+export type VideoProgressMap = Record<string, Record<string, VideoWatchEntry>>;
+
+export interface LearningStateSnapshot {
+  lastLessonId: string;
+  lastLessonTab: string;
+  lastLessonVideoIndex: number;
+  videoProgress: VideoProgressMap;
+  videoProgressJson: string;
+  lastLessonUpdatedAt: string;
+}
+
 export interface UserProfile {
   uid: string;
   studentUid?: string;
@@ -321,6 +338,12 @@ export interface UserProfile {
   coursePasses?: string[];
   linkedProviders: string[];
   mustChangePassword?: boolean;
+  isNewUser?: boolean;
+  lastLessonId?: string;
+  lastLessonTab?: string;
+  lastLessonVideoIndex?: number;
+  videoProgressJson?: string;
+  lastLessonUpdatedAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -431,6 +454,7 @@ export interface SiteConfig {
   featuredReelIds: string[];
   featuredStoryIds: string[];
   featuredGameIds: string[];
+  inactivityTimeoutMinutes?: number;
   updatedBy?: string;
   updatedAt?: unknown;
 }
@@ -500,7 +524,8 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   coursePracticePrices: { 'HSK 2': 200000 },
   courseIntroVideos: {},
   lessonPrice: 75000,
-  practicePrice: 55000
+  practicePrice: 55000,
+  inactivityTimeoutMinutes: 60
 };
 
 export const CONTACT_INFO = {
@@ -880,6 +905,7 @@ interface ExcelUserRecord {
   passwordHash: string;
   _syncedToBackend?: boolean;
   _pendingProfileSync?: boolean;
+  _pendingLearningStateSync?: boolean;
   _adminEditedLocal?: boolean;
 }
 
@@ -1078,7 +1104,8 @@ function mirrorOverlayUsersToIdb(usersMap: Record<string, ExcelUserRecord>): voi
       profile: rec.profile,
       passwordHash: safeHash,
       _syncedToBackend: Boolean(rec._syncedToBackend),
-      _pendingProfileSync: Boolean(rec._pendingProfileSync)
+      _pendingProfileSync: Boolean(rec._pendingProfileSync),
+      _pendingLearningStateSync: Boolean(rec._pendingLearningStateSync)
     };
   }
   if (Object.keys(sanitized).length > 0) {
@@ -1765,6 +1792,10 @@ async function syncSiteConfigToFirestore(cfg: SiteConfig): Promise<boolean> {
       featuredReelIds: Array.isArray(cfg.featuredReelIds) ? cfg.featuredReelIds.slice(0, 24) : [],
       featuredStoryIds: Array.isArray(cfg.featuredStoryIds) ? cfg.featuredStoryIds.slice(0, 24) : [],
       featuredGameIds: Array.isArray(cfg.featuredGameIds) ? cfg.featuredGameIds.slice(0, 24) : [],
+      inactivityTimeoutMinutes: (() => {
+        const raw = Number(cfg.inactivityTimeoutMinutes);
+        return Number.isFinite(raw) ? Math.max(5, Math.min(1440, Math.round(raw))) : 60;
+      })(),
       updatedBy: fbUser.uid,
       updatedAt: serverTimestamp()
     };
@@ -2734,6 +2765,226 @@ async function getFirebaseDomainDiagnostics(): Promise<{
   };
 }
 
+const VALID_LEARNING_TABS_CLIENT = new Set(['', 'video', 'listening', 'reading', 'writing', 'speaking', 'bonus']);
+const LEARNING_STATE_LOCAL_PREFIX = 'linguapath_learning_state_';
+
+function normalizeLearningTab(raw: unknown): string {
+  const t = String(raw ?? '').trim().toLowerCase();
+  return VALID_LEARNING_TABS_CLIENT.has(t) ? t : '';
+}
+
+function normalizeLearningVideoIndex(raw: unknown): number {
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(50, n);
+}
+
+function parseVideoProgressMap(raw: unknown): VideoProgressMap {
+  let obj: unknown = null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return {};
+    }
+  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    obj = raw;
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const record = obj as Record<string, unknown>;
+  const clean: VideoProgressMap = {};
+  for (const lessonKey of Object.keys(record).slice(0, 120)) {
+    const cleanLessonId = String(lessonKey || '').trim().slice(0, 128);
+    const rawVideos = record[lessonKey];
+    if (!cleanLessonId || !rawVideos || typeof rawVideos !== 'object' || Array.isArray(rawVideos)) continue;
+    const vidRec = rawVideos as Record<string, unknown>;
+    const cleanVideos: Record<string, VideoWatchEntry> = {};
+    for (const vidKey of Object.keys(vidRec).slice(0, 50)) {
+      const cleanVidKey = String(vidKey || '').trim().slice(0, 80);
+      const entry = vidRec[vidKey] as Record<string, unknown> | undefined;
+      if (!cleanVidKey || !entry || typeof entry !== 'object') continue;
+      const rawStatus = String(entry.status || '').trim().toLowerCase();
+      if (rawStatus !== 'complete' && rawStatus !== 'in_progress') continue;
+      const pctNum = Number(entry.maxPct);
+      const maxPct = Number.isFinite(pctNum)
+        ? Math.max(0, Math.min(100, Math.round(pctNum)))
+        : (rawStatus === 'complete' ? 100 : 0);
+      cleanVideos[cleanVidKey] = {
+        status: rawStatus,
+        maxPct: rawStatus === 'complete' ? Math.max(90, maxPct) : maxPct,
+        updatedAt: String(entry.updatedAt || '').trim().slice(0, 40)
+      };
+    }
+    if (Object.keys(cleanVideos).length > 0) {
+      clean[cleanLessonId] = cleanVideos;
+    }
+  }
+  return clean;
+}
+
+function serializeVideoProgressMap(map: VideoProgressMap): string {
+  let jsonStr = JSON.stringify(map || {});
+  if (jsonStr.length <= 19500) return jsonStr;
+  const trimmed: VideoProgressMap = { ...map };
+  for (const k of Object.keys(trimmed)) {
+    delete trimmed[k];
+    jsonStr = JSON.stringify(trimmed);
+    if (jsonStr.length <= 19500) return jsonStr;
+  }
+  return '{}';
+}
+
+function mergeVideoProgressMaps(existingRaw: unknown, incomingRaw: unknown): VideoProgressMap {
+  const base = parseVideoProgressMap(existingRaw);
+  const inc = parseVideoProgressMap(incomingRaw);
+  const merged: VideoProgressMap = {};
+  const lessonIds = new Set([...Object.keys(base), ...Object.keys(inc)]);
+  for (const lessonId of lessonIds) {
+    const bVids = base[lessonId] || {};
+    const iVids = inc[lessonId] || {};
+    const outVids: Record<string, VideoWatchEntry> = {};
+    const vidKeys = new Set([...Object.keys(bVids), ...Object.keys(iVids)]);
+    for (const vk of vidKeys) {
+      const a = bVids[vk];
+      const b = iVids[vk];
+      if (!a) {
+        outVids[vk] = { ...b };
+      } else if (!b) {
+        outVids[vk] = { ...a };
+      } else {
+        const status: 'complete' | 'in_progress' =
+          a.status === 'complete' || b.status === 'complete' ? 'complete' : 'in_progress';
+        const maxPct = Math.min(100, Math.max(a.maxPct || 0, b.maxPct || 0, status === 'complete' ? 90 : 0));
+        const aMs = parseIsoTimestamp(a.updatedAt);
+        const bMs = parseIsoTimestamp(b.updatedAt);
+        outVids[vk] = {
+          status,
+          maxPct,
+          updatedAt: bMs >= aMs ? (b.updatedAt || a.updatedAt) : (a.updatedAt || b.updatedAt)
+        };
+      }
+    }
+    if (Object.keys(outVids).length > 0) {
+      merged[lessonId] = outVids;
+    }
+  }
+  return merged;
+}
+
+function extractLearningStateFromSource(src?: Partial<UserProfile> | null): LearningStateSnapshot {
+  const videoProgress = parseVideoProgressMap(src?.videoProgressJson);
+  return {
+    lastLessonId: String(src?.lastLessonId || '').trim().slice(0, 128),
+    lastLessonTab: normalizeLearningTab(src?.lastLessonTab),
+    lastLessonVideoIndex: normalizeLearningVideoIndex(src?.lastLessonVideoIndex),
+    videoProgress,
+    videoProgressJson: serializeVideoProgressMap(videoProgress),
+    lastLessonUpdatedAt: String(src?.lastLessonUpdatedAt || '').trim().slice(0, 40)
+  };
+}
+
+function mergeLearningStateFields(
+  a?: Partial<UserProfile> | null,
+  b?: Partial<UserProfile> | null
+): {
+  lastLessonId: string;
+  lastLessonTab: string;
+  lastLessonVideoIndex: number;
+  videoProgressJson: string;
+  lastLessonUpdatedAt: string;
+} {
+  const sa = extractLearningStateFromSource(a);
+  const sb = extractLearningStateFromSource(b);
+  const aMs = parseIsoTimestamp(sa.lastLessonUpdatedAt);
+  const bMs = parseIsoTimestamp(sb.lastLessonUpdatedAt);
+  let pick = sa;
+  if (bMs > aMs) {
+    pick = sb;
+  } else if (aMs === 0 && bMs === 0) {
+    if (!sa.lastLessonId && sb.lastLessonId) pick = sb;
+  }
+  const mergedProgress = mergeVideoProgressMaps(sa.videoProgress, sb.videoProgress);
+  const mergedJson = serializeVideoProgressMap(mergedProgress);
+  return {
+    lastLessonId: pick.lastLessonId,
+    lastLessonTab: pick.lastLessonTab,
+    lastLessonVideoIndex: pick.lastLessonVideoIndex,
+    videoProgressJson: mergedJson,
+    lastLessonUpdatedAt: pick.lastLessonUpdatedAt || (aMs >= bMs ? sa.lastLessonUpdatedAt : sb.lastLessonUpdatedAt)
+  };
+}
+
+function readLocalLearningStateCache(uid: string): LearningStateSnapshot | null {
+  try {
+    const key = `${LEARNING_STATE_LOCAL_PREFIX}${uid || 'guest'}`;
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UserProfile>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return extractLearningStateFromSource(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalLearningStateCache(uid: string, snap: LearningStateSnapshot): void {
+  try {
+    const key = `${LEARNING_STATE_LOCAL_PREFIX}${uid || 'guest'}`;
+    safeLocalStorageSetItem(
+      key,
+      JSON.stringify({
+        lastLessonId: snap.lastLessonId,
+        lastLessonTab: snap.lastLessonTab,
+        lastLessonVideoIndex: snap.lastLessonVideoIndex,
+        videoProgressJson: snap.videoProgressJson,
+        lastLessonUpdatedAt: snap.lastLessonUpdatedAt
+      })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function syncLearningStateToFirestore(profile: UserProfile): Promise<boolean> {
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser || !profile?.email) return false;
+  if (firestoreOfflineDetected || !(await probeFirestoreReachable(false))) return false;
+  if (String(fbUser.email || '').trim().toLowerCase() !== profile.email.trim().toLowerCase()) return false;
+  const docPath = `users/${fbUser.uid}`;
+  const ls = extractLearningStateFromSource(profile);
+  try {
+    const ref = doc(firestoreDb, 'users', fbUser.uid);
+    const existing = await getDoc(ref);
+    if (!existing.exists()) {
+      return await syncUserProfileToFirestore(profile);
+    }
+    const existingData = existing.data() as Record<string, unknown>;
+    const merged = mergeLearningStateFields(existingData as Partial<UserProfile>, ls);
+    await setDoc(
+      ref,
+      {
+        lastLessonId: merged.lastLessonId,
+        lastLessonTab: merged.lastLessonTab,
+        lastLessonVideoIndex: merged.lastLessonVideoIndex,
+        videoProgressJson: merged.videoProgressJson,
+        lastLessonUpdatedAt: merged.lastLessonUpdatedAt || new Date().toISOString(),
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+    return true;
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.WRITE, docPath);
+    } catch {
+      // Non-fatal mirror
+    }
+    return false;
+  }
+}
+
 async function syncUserProfileToFirestore(
   profile: UserProfile,
   options: { force?: boolean; studentUid?: string } = {}
@@ -2747,6 +2998,7 @@ async function syncUserProfileToFirestore(
     .trim()
     .replace(/[^a-zA-Z0-9_\-]/g, '_')
     .slice(0, 128);
+  const ls = extractLearningStateFromSource(profile);
   try {
     const ref = doc(firestoreDb, 'users', fbUser.uid);
     const existing = await getDoc(ref);
@@ -2769,10 +3021,18 @@ async function syncUserProfileToFirestore(
         practiceCourses: [],
         linkedProviders: ['password'],
         mustChangePassword: Boolean(profile.mustChangePassword),
+        isNewUser: true,
+        lastLessonId: ls.lastLessonId,
+        lastLessonTab: ls.lastLessonTab,
+        lastLessonVideoIndex: ls.lastLessonVideoIndex,
+        videoProgressJson: ls.videoProgressJson,
+        lastLessonUpdatedAt: ls.lastLessonUpdatedAt,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
     } else {
+      const existingData = existing.data() as Record<string, unknown>;
+      const mergedLs = mergeLearningStateFields(existingData as Partial<UserProfile>, ls);
       await setDoc(
         ref,
         {
@@ -2783,6 +3043,11 @@ async function syncUserProfileToFirestore(
           dob: /^\d{4}-\d{2}-\d{2}$/.test(String(profile.dob || '')) ? profile.dob : '',
           linkedProviders: Array.isArray(profile.linkedProviders) && profile.linkedProviders.length ? profile.linkedProviders.slice(0, 5) : ['password'],
           mustChangePassword: Boolean(profile.mustChangePassword),
+          lastLessonId: mergedLs.lastLessonId,
+          lastLessonTab: mergedLs.lastLessonTab,
+          lastLessonVideoIndex: mergedLs.lastLessonVideoIndex,
+          videoProgressJson: mergedLs.videoProgressJson,
+          lastLessonUpdatedAt: mergedLs.lastLessonUpdatedAt,
           updatedAt: serverTimestamp()
         },
         { merge: true }
@@ -2941,9 +3206,12 @@ function mergeProfilesEntitlementSafe(
       : entSrc.membershipStatus;
   const evaluatedLifecycle = evaluateMembershipLifecycle(rawPickedStatus, resolvedExp);
 
+  const mergedLearning = mergeLearningStateFields(remoteProfile, localProfile);
+
   return {
     ...remoteProfile,
     ...newerMeta,
+    ...mergedLearning,
     uid: remoteProfile.uid || localProfile.uid,
     studentUid: remoteProfile.studentUid || localProfile.studentUid,
     firestoreUid: remoteProfile.firestoreUid || localProfile.firestoreUid,
@@ -3258,6 +3526,7 @@ async function pullFirestoreRequestsAndUsersForAdmin(
             ? raw.linkedProviders.map(String)
             : ['password'],
           mustChangePassword: Boolean(raw.mustChangePassword),
+          isNewUser: Boolean(raw.isNewUser),
           createdAt,
           updatedAt
         };
@@ -3711,20 +3980,42 @@ async function refreshStudentAccessAndRequests(
                 ? raw.linkedProviders.map(String)
                 : ['password'],
               mustChangePassword: Boolean(raw.mustChangePassword),
+              isNewUser: Boolean(raw.isNewUser),
+              lastLessonId: String(raw.lastLessonId || '').trim().slice(0, 128),
+              lastLessonTab: normalizeLearningTab(raw.lastLessonTab),
+              lastLessonVideoIndex: normalizeLearningVideoIndex(raw.lastLessonVideoIndex),
+              videoProgressJson: serializeVideoProgressMap(parseVideoProgressMap(raw.videoProgressJson)),
+              lastLessonUpdatedAt: String(raw.lastLessonUpdatedAt || '').trim().slice(0, 40),
               updatedAt: firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString()
             };
-            // Only apply Firestore entitlements if Admin granted entitlements on the Firestore doc
-            if ((isProfileEntitled(fsProfile) || fsProfile.membershipStatus === 'inactive') && state.profile) {
-              const merged = mergeProfilesEntitlementSafe(fsProfile, state.profile, false);
-              state.profile = merged;
-              const ov = readOverlayStore();
-              const prevOv = ov.users[merged.uid];
-              ov.users[merged.uid] = {
-                profile: merged,
-                passwordHash: prevOv?.passwordHash || '',
-                _syncedToBackend: Boolean(prevOv?._syncedToBackend)
-              };
-              writeOverlayStore(ov);
+            if (state.profile) {
+              const shouldMergeEntitlements = isProfileEntitled(fsProfile) || fsProfile.membershipStatus === 'inactive';
+              const nextProfile = shouldMergeEntitlements
+                ? mergeProfilesEntitlementSafe(fsProfile, state.profile, false)
+                : {
+                    ...state.profile,
+                    ...mergeLearningStateFields(fsProfile, state.profile)
+                  };
+              const learningChanged =
+                nextProfile.lastLessonId !== state.profile.lastLessonId ||
+                nextProfile.lastLessonTab !== state.profile.lastLessonTab ||
+                nextProfile.lastLessonVideoIndex !== state.profile.lastLessonVideoIndex ||
+                nextProfile.videoProgressJson !== state.profile.videoProgressJson ||
+                nextProfile.lastLessonUpdatedAt !== state.profile.lastLessonUpdatedAt;
+              if (shouldMergeEntitlements || learningChanged) {
+                state.profile = nextProfile;
+                writeLocalLearningStateCache(nextProfile.uid, extractLearningStateFromSource(nextProfile));
+                const ov = readOverlayStore();
+                const prevOv = ov.users[nextProfile.uid];
+                ov.users[nextProfile.uid] = {
+                  profile: nextProfile,
+                  passwordHash: prevOv?.passwordHash || '',
+                  _syncedToBackend: Boolean(prevOv?._syncedToBackend),
+                  _pendingProfileSync: Boolean(prevOv?._pendingProfileSync),
+                  _pendingLearningStateSync: Boolean(prevOv?._pendingLearningStateSync)
+                };
+                writeOverlayStore(ov);
+              }
             }
           }
 
@@ -3905,6 +4196,12 @@ function parseWorkbookToDataset(wb: { SheetNames: string[]; Sheets: Record<strin
         practiceCourses: parseCommaList(row.practiceCourses || row.PracticeCourses).map((c) => normalizeCourseName(c)),
         linkedProviders: ['password'],
         mustChangePassword: normalizeBool(row.mustChangePassword, false),
+        isNewUser: normalizeBool(row.isNewUser, false),
+        lastLessonId: String(row.lastLessonId || '').trim().slice(0, 128),
+        lastLessonTab: normalizeLearningTab(row.lastLessonTab),
+        lastLessonVideoIndex: normalizeLearningVideoIndex(row.lastLessonVideoIndex),
+        videoProgressJson: serializeVideoProgressMap(parseVideoProgressMap(row.videoProgressJson)),
+        lastLessonUpdatedAt: String(row.lastLessonUpdatedAt || '').trim().slice(0, 40),
         createdAt: String(row.createdAt || '').trim(),
         updatedAt: String(row.updatedAt || '').trim()
       };
@@ -4146,6 +4443,12 @@ async function loadUsersJsonFallback(
         practiceCourses: Array.isArray(rawU?.practiceCourses) ? rawU.practiceCourses : [],
         linkedProviders: ['password'],
         mustChangePassword: Boolean(rawU?.mustChangePassword),
+        isNewUser: Boolean(rawU?.isNewUser),
+        lastLessonId: String(rawU?.lastLessonId || '').trim().slice(0, 128),
+        lastLessonTab: normalizeLearningTab(rawU?.lastLessonTab),
+        lastLessonVideoIndex: normalizeLearningVideoIndex(rawU?.lastLessonVideoIndex),
+        videoProgressJson: serializeVideoProgressMap(parseVideoProgressMap(rawU?.videoProgressJson)),
+        lastLessonUpdatedAt: String(rawU?.lastLessonUpdatedAt || '').trim().slice(0, 40),
         createdAt: String(rawU?.createdAt || ''),
         updatedAt: String(rawU?.updatedAt || '')
       },
@@ -4877,6 +5180,13 @@ function normalizeSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteC
     featuredGameIds: Array.isArray(raw?.featuredGameIds)
       ? normalizeStrList(raw.featuredGameIds, 24, 128, [], true)
       : [...DEFAULT_SITE_CONFIG.featuredGameIds],
+    inactivityTimeoutMinutes: (() => {
+      const rawTimeout = Number(raw?.inactivityTimeoutMinutes);
+      if (Number.isFinite(rawTimeout)) {
+        return Math.max(5, Math.min(1440, Math.round(rawTimeout)));
+      }
+      return DEFAULT_SITE_CONFIG.inactivityTimeoutMinutes || 60;
+    })(),
     updatedBy: raw?.updatedBy,
     updatedAt: raw?.updatedAt
   };
@@ -5772,13 +6082,21 @@ function applySessionPayload(data: Record<string, unknown>): void {
       return;
     }
     const pLife = evaluateMembershipLifecycle(mergedProf.membershipStatus, mergedProf.membershipExpiresAt);
+    const localCachedLs = readLocalLearningStateCache(mergedProf.uid);
+    const prevSameUserProfile = state.profile && state.profile.uid === mergedProf.uid ? state.profile : null;
+    const baseMergedLs = mergeLearningStateFields(
+      mergeLearningStateFields(mergedProf, pendingUserRec?.profile),
+      mergeLearningStateFields(prevSameUserProfile, localCachedLs)
+    );
     state.profile = {
       ...mergedProf,
+      ...baseMergedLs,
       role: normalizeUserRole(mergedProf.role, pEmail),
       accountStatus: pAccStatus,
       membershipStatus: pLife.status,
       daysUntilExpiry: pLife.daysRemaining
     };
+    writeLocalLearningStateCache(state.profile.uid, extractLearningStateFromSource(state.profile));
     if (state.user) {
       state.user.displayName = state.profile.username;
       state.user.role = state.profile.role;
@@ -6217,6 +6535,44 @@ async function syncPendingLocalActionsToBackend(): Promise<void> {
           state.profile = profRes.data.profile as UserProfile;
           if (state.user) state.user.displayName = state.profile.username;
           syncBaseWorkbookFromServerPayload({ profile: state.profile });
+          overlayChanged = true;
+        }
+      }
+
+      // 1b. Sync pending learning state (current lesson, tab, video index, watched video map)
+      if (activeUid && overlay.users[activeUid]?._pendingLearningStateSync) {
+        const p = overlay.users[activeUid].profile;
+        const ls = extractLearningStateFromSource(p);
+        const lsRes = await backendApiFetch(
+          '/api/auth/learning-state',
+          {
+            method: 'PUT',
+            body: JSON.stringify({
+              lastLessonId: ls.lastLessonId,
+              lastLessonTab: ls.lastLessonTab,
+              lastLessonVideoIndex: ls.lastLessonVideoIndex,
+              videoProgressJson: ls.videoProgressJson,
+              lastLessonUpdatedAt: ls.lastLessonUpdatedAt || new Date().toISOString()
+            })
+          },
+          { retries: 0, timeoutMs: 8000 }
+        ).catch(() => null);
+        if (lsRes?.ok && lsRes.data?.success && lsRes.data?.profile) {
+          const serverProf = lsRes.data.profile as UserProfile;
+          const merged = {
+            ...serverProf,
+            ...mergeLearningStateFields(serverProf, state.profile)
+          };
+          const freshOv = readOverlayStore();
+          if (freshOv.users[activeUid]) {
+            freshOv.users[activeUid].profile = merged;
+            delete freshOv.users[activeUid]._pendingLearningStateSync;
+            writeOverlayStore(freshOv);
+          }
+          if (state.profile && state.profile.uid === activeUid) {
+            state.profile = merged;
+          }
+          syncBaseWorkbookFromServerPayload({ profile: merged });
           overlayChanged = true;
         }
       }
@@ -6852,6 +7208,7 @@ async function registerWithEmail(
     coursePasses: [],
     linkedProviders: ['password'],
     mustChangePassword: false,
+    isNewUser: !isAdminAccount,
     createdAt: nowIso,
     updatedAt: nowIso
   };
@@ -7436,6 +7793,7 @@ async function adminUpdateUserDetails(
     subscribedCourses?: string[];
     practiceLessonIds?: string[];
     practiceCourses?: string[];
+    isNewUser?: boolean;
   }
 ): Promise<{ _githubSynced?: boolean; githubSync?: any; _firestoreSynced?: boolean; _savedLocallyOnly?: boolean }> {
   if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
@@ -7531,6 +7889,7 @@ async function adminUpdateUserDetails(
     ...(updates.subscribedCourses !== undefined ? { subscribedCourses: updates.subscribedCourses } : {}),
     ...(updates.practiceLessonIds !== undefined ? { practiceLessonIds: updates.practiceLessonIds } : {}),
     ...(updates.practiceCourses !== undefined ? { practiceCourses: updates.practiceCourses } : {}),
+    ...(updates.isNewUser !== undefined ? { isNewUser: Boolean(updates.isNewUser) } : {}),
     updatedAt: new Date().toISOString()
   };
   const ov = readOverlayStore();
@@ -7547,6 +7906,84 @@ async function adminUpdateUserDetails(
   syncMemoryFromDataset(getMergedDataset());
   emitState();
   return { _githubSynced: false, _firestoreSynced: fsMirrored, _savedLocallyOnly: !fsMirrored };
+}
+
+async function markUserReviewedAdmin(userId: string): Promise<boolean> {
+  if (!userId || !state.user || !getComputedAdmin()) return false;
+  const cleanUid = String(userId).trim();
+  if (!cleanUid) return false;
+
+  const existingInState = state.allUsers.find((u) => u && u.uid === cleanUid) || null;
+  const dataset = getMergedDataset();
+  const existingEntry = dataset.users[cleanUid];
+  const targetProf = existingInState || existingEntry?.profile || null;
+  if (!targetProf || !targetProf.isNewUser) return false;
+
+  // 1. Optimistically clear isNewUser immediately in memory & local caches so Admin UI updates cleanly
+  const nowIso = new Date().toISOString();
+  const clearedProf: UserProfile = {
+    ...targetProf,
+    isNewUser: false,
+    updatedAt: nowIso
+  };
+  state.allUsers = state.allUsers.map((u) => (u && u.uid === cleanUid ? clearedProf : u));
+  if (baseWorkbookStore.users[cleanUid]?.profile) {
+    baseWorkbookStore.users[cleanUid].profile = { ...clearedProf };
+  }
+  const ov = readOverlayStore();
+  ov.users[cleanUid] = {
+    profile: clearedProf,
+    passwordHash: existingEntry?.passwordHash || ov.users[cleanUid]?.passwordHash || '',
+    _adminEditedLocal: true
+  };
+  writeOverlayStore(ov);
+  emitState();
+
+  // 2. Persist to backend API (Node/Worker + users.xlsx)
+  let persistedRemote = false;
+  try {
+    const { hasBackend } = getBackendBridge();
+    const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+    if (hasBackend && hasToken) {
+      const res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(cleanUid)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ isNewUser: false })
+      });
+      if (res.ok && res.data?.success) {
+        persistedRemote = true;
+        applyAdminMutationPayload(res.data);
+        syncBaseWorkbookFromServerPayload(res.data);
+        const cleanOv = readOverlayStore();
+        if (cleanOv.users[cleanUid]) {
+          delete cleanOv.users[cleanUid];
+          writeOverlayStore(cleanOv);
+        }
+        emitState();
+      }
+    }
+  } catch {
+    // non-fatal, local overlay retains reviewed state
+  }
+
+  // 3. Mirror isNewUser: false to Firestore if admin is verified in Firebase
+  try {
+    const fsUid = String(clearedProf.firestoreUid || '').trim();
+    if (fsUid && isFirestoreAdminReady() && !firestoreOfflineDetected && (await probeFirestoreReachable())) {
+      await setDoc(
+        doc(firestoreDb, 'users', fsUid),
+        {
+          isNewUser: false,
+          updatedAt: serverTimestamp()
+        },
+        { merge: true }
+      );
+      persistedRemote = true;
+    }
+  } catch {
+    // non-fatal Firestore mirror
+  }
+
+  return persistedRemote;
 }
 
 async function updateProfileDetails(params: {
@@ -7629,6 +8066,229 @@ async function updateProfileDetails(params: {
   void syncUserProfileToFirestore(updatedLocalProfile);
   emitState();
   return { profile: updatedLocalProfile, _savedLocallyOnly: true };
+}
+
+let learningStateSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let learningStateInFlight = false;
+let learningStateDirtyAfterFlight = false;
+
+function getLearningState(): LearningStateSnapshot {
+  const uid = String(state.profile?.uid || state.user?.uid || '').trim();
+  if (uid && state.profile) {
+    const cached = readLocalLearningStateCache(uid);
+    const merged = mergeLearningStateFields(state.profile, cached);
+    const videoProgress = parseVideoProgressMap(merged.videoProgressJson);
+    return {
+      lastLessonId: merged.lastLessonId,
+      lastLessonTab: merged.lastLessonTab,
+      lastLessonVideoIndex: merged.lastLessonVideoIndex,
+      videoProgress,
+      videoProgressJson: merged.videoProgressJson,
+      lastLessonUpdatedAt: merged.lastLessonUpdatedAt
+    };
+  }
+  const guestCached = readLocalLearningStateCache('guest');
+  if (guestCached) return guestCached;
+  return {
+    lastLessonId: '',
+    lastLessonTab: '',
+    lastLessonVideoIndex: 0,
+    videoProgress: {},
+    videoProgressJson: '{}',
+    lastLessonUpdatedAt: ''
+  };
+}
+
+async function flushLearningStateToCloud(): Promise<void> {
+  if (!state.profile?.uid) return;
+  if (learningStateInFlight) {
+    learningStateDirtyAfterFlight = true;
+    return;
+  }
+  learningStateInFlight = true;
+  try {
+    const targetUid = state.profile.uid;
+    const snap = getLearningState();
+    const profileSnapshot: UserProfile = {
+      ...state.profile,
+      lastLessonId: snap.lastLessonId,
+      lastLessonTab: snap.lastLessonTab,
+      lastLessonVideoIndex: snap.lastLessonVideoIndex,
+      videoProgressJson: snap.videoProgressJson,
+      lastLessonUpdatedAt: snap.lastLessonUpdatedAt || new Date().toISOString()
+    };
+
+    // 1. Primary cloud relay: Firebase Firestore users/{uid} (works with & without VPN)
+    void syncLearningStateToFirestore(profileSnapshot);
+
+    // 2. Backend user table sync: Cloudflare D1 / local Express server
+    const { hasBackend } = getBackendBridge();
+    const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+    if (hasBackend && hasToken) {
+      const res = await backendApiFetch(
+        '/api/auth/learning-state',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            lastLessonId: snap.lastLessonId,
+            lastLessonTab: snap.lastLessonTab,
+            lastLessonVideoIndex: snap.lastLessonVideoIndex,
+            videoProgressJson: snap.videoProgressJson,
+            lastLessonUpdatedAt: snap.lastLessonUpdatedAt || new Date().toISOString()
+          })
+        },
+        { retries: 0, timeoutMs: 8000 }
+      ).catch(() => null);
+
+      if (res?.ok && res.data?.success && res.data?.profile && state.profile?.uid === targetUid) {
+        const serverProf = res.data.profile as UserProfile;
+        const merged = {
+          ...state.profile,
+          ...mergeLearningStateFields(serverProf, state.profile)
+        };
+        state.profile = merged;
+        const ov = readOverlayStore();
+        if (ov.users[targetUid]) {
+          ov.users[targetUid].profile = { ...merged };
+          delete ov.users[targetUid]._pendingLearningStateSync;
+          writeOverlayStore(ov);
+        }
+        syncBaseWorkbookFromServerPayload({ profile: merged });
+        saveSessionCache();
+      }
+    }
+  } finally {
+    learningStateInFlight = false;
+    if (learningStateDirtyAfterFlight) {
+      learningStateDirtyAfterFlight = false;
+      void flushLearningStateToCloud();
+    }
+  }
+}
+
+async function saveLearningState(
+  patch: {
+    lastLessonId?: string;
+    lastLessonTab?: string;
+    lastLessonVideoIndex?: number;
+    videoProgress?: VideoProgressMap;
+    videoProgressJson?: string;
+    videoProgressPatch?: {
+      lessonId: string;
+      videoKey: string;
+      status: 'in_progress' | 'complete';
+      maxPct?: number;
+    };
+    clearLastLesson?: boolean;
+  },
+  options: { immediate?: boolean; silent?: boolean } = {}
+): Promise<LearningStateSnapshot> {
+  const nowIso = new Date().toISOString();
+  const current = getLearningState();
+  let nextProgress = { ...current.videoProgress };
+
+  if (patch.videoProgress || patch.videoProgressJson) {
+    nextProgress = mergeVideoProgressMaps(
+      nextProgress,
+      patch.videoProgress !== undefined ? patch.videoProgress : patch.videoProgressJson
+    );
+  }
+  if (patch.videoProgressPatch) {
+    const vp = patch.videoProgressPatch;
+    const cleanLessonId = String(vp.lessonId || '').trim().slice(0, 128);
+    const cleanVideoKey = String(vp.videoKey ?? '').trim().slice(0, 80);
+    if (cleanLessonId && cleanVideoKey) {
+      const existingEntry = nextProgress[cleanLessonId]?.[cleanVideoKey];
+      const nextStatus: 'complete' | 'in_progress' =
+        existingEntry?.status === 'complete' || vp.status === 'complete' ? 'complete' : 'in_progress';
+      const incomingPct = Number.isFinite(Number(vp.maxPct)) ? Math.max(0, Math.min(100, Math.round(Number(vp.maxPct)))) : (nextStatus === 'complete' ? 100 : 0);
+      const nextPct = Math.min(100, Math.max(existingEntry?.maxPct || 0, incomingPct, nextStatus === 'complete' ? 90 : 0));
+      nextProgress = {
+        ...nextProgress,
+        [cleanLessonId]: {
+          ...(nextProgress[cleanLessonId] || {}),
+          [cleanVideoKey]: {
+            status: nextStatus,
+            maxPct: nextPct,
+            updatedAt: nowIso
+          }
+        }
+      };
+    }
+  }
+
+  const nextLastLessonId = patch.clearLastLesson
+    ? ''
+    : patch.lastLessonId !== undefined
+      ? String(patch.lastLessonId || '').trim().slice(0, 128)
+      : current.lastLessonId;
+  const nextLastLessonTab = patch.clearLastLesson
+    ? ''
+    : patch.lastLessonTab !== undefined
+      ? normalizeLearningTab(patch.lastLessonTab)
+      : current.lastLessonTab;
+  const nextLastLessonVideoIndex = patch.clearLastLesson
+    ? 0
+    : patch.lastLessonVideoIndex !== undefined
+      ? normalizeLearningVideoIndex(patch.lastLessonVideoIndex)
+      : current.lastLessonVideoIndex;
+
+  const nextVideoProgressJson = serializeVideoProgressMap(nextProgress);
+  const nextSnap: LearningStateSnapshot = {
+    lastLessonId: nextLastLessonId,
+    lastLessonTab: nextLastLessonTab,
+    lastLessonVideoIndex: nextLastLessonVideoIndex,
+    videoProgress: nextProgress,
+    videoProgressJson: nextVideoProgressJson,
+    lastLessonUpdatedAt: nowIso
+  };
+
+  const uid = String(state.profile?.uid || state.user?.uid || '').trim();
+  writeLocalLearningStateCache(uid || 'guest', nextSnap);
+
+  if (uid && state.profile) {
+    const updatedProfile: UserProfile = {
+      ...state.profile,
+      lastLessonId: nextSnap.lastLessonId,
+      lastLessonTab: nextSnap.lastLessonTab,
+      lastLessonVideoIndex: nextSnap.lastLessonVideoIndex,
+      videoProgressJson: nextSnap.videoProgressJson,
+      lastLessonUpdatedAt: nextSnap.lastLessonUpdatedAt,
+      updatedAt: nowIso
+    };
+    state.profile = updatedProfile;
+    const ov = readOverlayStore();
+    const prevOv = ov.users[uid];
+    const baseRec = baseWorkbookStore.users[uid];
+    ov.users[uid] = {
+      profile: updatedProfile,
+      passwordHash: prevOv?.passwordHash || baseRec?.passwordHash || '',
+      _syncedToBackend: Boolean(prevOv?._syncedToBackend),
+      _pendingProfileSync: Boolean(prevOv?._pendingProfileSync),
+      _pendingLearningStateSync: true
+    };
+    writeOverlayStore(ov);
+    saveSessionCache();
+    if (!options.silent) {
+      emitState();
+    }
+
+    if (options.immediate) {
+      if (learningStateSyncTimer) {
+        clearTimeout(learningStateSyncTimer);
+        learningStateSyncTimer = null;
+      }
+      await flushLearningStateToCloud();
+    } else {
+      if (learningStateSyncTimer) clearTimeout(learningStateSyncTimer);
+      learningStateSyncTimer = setTimeout(() => {
+        learningStateSyncTimer = null;
+        void flushLearningStateToCloud();
+      }, 1200);
+    }
+  }
+
+  return nextSnap;
 }
 
 async function submitSubscriptionRequest(params: {
@@ -8916,6 +9576,7 @@ async function exportUsersWorkbook(): Promise<{
     practiceLessonIds: (profile.practiceLessonIds || []).join(','),
     practiceCourses: (profile.practiceCourses || []).join(','),
     mustChangePassword: profile.mustChangePassword ? 'true' : 'false',
+    isNewUser: profile.isNewUser ? 'true' : 'false',
     createdAt: String(profile.createdAt || ''),
     updatedAt: String(profile.updatedAt || '')
   }));
@@ -8972,7 +9633,7 @@ async function exportUsersWorkbook(): Promise<{
     userRows.length
       ? xlsx.utils.json_to_sheet(userRows)
       : xlsx.utils.aoa_to_sheet([
-          ['uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role', 'accountStatus', 'membershipStatus', 'membershipPlan', 'membershipExpiresAt', 'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses', 'mustChangePassword', 'createdAt', 'updatedAt']
+          ['uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role', 'accountStatus', 'membershipStatus', 'membershipPlan', 'membershipExpiresAt', 'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses', 'mustChangePassword', 'isNewUser', 'createdAt', 'updatedAt']
         ]),
     'Users'
   );
@@ -9899,6 +10560,7 @@ const LinguaAuth = {
   rejectSubscriptionRequest,
   updateUserMembershipAdmin,
   adminUpdateUserDetails,
+  markUserReviewedAdmin,
   adminResetUserPassword,
   adminCreateUserAccount,
   fetchTeacherPresentations,
@@ -9941,7 +10603,9 @@ const LinguaAuth = {
   canAccessLesson,
   getUserProgress,
   recordLessonCompletedProgress,
-  saveReminderPreferences
+  saveReminderPreferences,
+  getLearningState,
+  saveLearningState
 };
 
 declare global {

@@ -2270,8 +2270,241 @@
     }
   }
 
+  const WORKSPACE_TAB_LABELS = {
+    video: 'Lesson Video',
+    listening: 'Listening',
+    reading: 'Reading',
+    writing: 'Writing',
+    speaking: 'Speaking',
+    bonus: 'Bonus'
+  };
+
+  function getSavedLearningState() {
+    if (window.LinguaAuth && typeof window.LinguaAuth.getLearningState === 'function') {
+      try {
+        const st = window.LinguaAuth.getLearningState();
+        if (st && typeof st === 'object') {
+          return {
+            lastLessonId: String(st.lastLessonId || '').trim(),
+            lastLessonTab: String(st.lastLessonTab || '').trim().toLowerCase(),
+            lastLessonVideoIndex: Math.max(0, Math.floor(Number(st.lastLessonVideoIndex) || 0)),
+            videoProgress: st.videoProgress && typeof st.videoProgress === 'object' ? st.videoProgress : {},
+            lastLessonUpdatedAt: String(st.lastLessonUpdatedAt || '').trim()
+          };
+        }
+      } catch (_) {}
+    }
+    try {
+      const guestRaw = localStorage.getItem('linguapath_learning_state_guest');
+      if (guestRaw) {
+        const parsed = JSON.parse(guestRaw);
+        let vp = {};
+        if (typeof parsed.videoProgressJson === 'string' && parsed.videoProgressJson) {
+          try { vp = JSON.parse(parsed.videoProgressJson) || {}; } catch (_) {}
+        } else if (parsed.videoProgress && typeof parsed.videoProgress === 'object') {
+          vp = parsed.videoProgress;
+        }
+        return {
+          lastLessonId: String(parsed.lastLessonId || '').trim(),
+          lastLessonTab: String(parsed.lastLessonTab || '').trim().toLowerCase(),
+          lastLessonVideoIndex: Math.max(0, Math.floor(Number(parsed.lastLessonVideoIndex) || 0)),
+          videoProgress: vp,
+          lastLessonUpdatedAt: String(parsed.lastLessonUpdatedAt || '').trim()
+        };
+      }
+    } catch (_) {}
+    try {
+      const legacyRaw = localStorage.getItem('linguapath_active_lesson');
+      if (legacyRaw) {
+        const legacy = JSON.parse(legacyRaw);
+        if (legacy && legacy.id) {
+          return {
+            lastLessonId: String(legacy.id || '').trim(),
+            lastLessonTab: String(legacy.tab || '').trim().toLowerCase(),
+            lastLessonVideoIndex: Math.max(0, Math.floor(Number(legacy.videoIndex) || 0)),
+            videoProgress: {},
+            lastLessonUpdatedAt: legacy.timestamp ? new Date(legacy.timestamp).toISOString() : ''
+          };
+        }
+      }
+    } catch (_) {}
+    return {
+      lastLessonId: '',
+      lastLessonTab: '',
+      lastLessonVideoIndex: 0,
+      videoProgress: {},
+      lastLessonUpdatedAt: ''
+    };
+  }
+
+  function saveUserLearningState(patch, options = {}) {
+    if (patch && patch.clearLastLesson) {
+      try { localStorage.removeItem('linguapath_active_lesson'); } catch (_) {}
+    } else if (patch && patch.lastLessonId) {
+      const lessonForCache = allLessons.find((l) => isSameLessonId(l.id, patch.lastLessonId)) || activeLesson;
+      try {
+        localStorage.setItem('linguapath_active_lesson', JSON.stringify({
+          id: patch.lastLessonId,
+          course: lessonForCache ? getLessonCourse(lessonForCache) : activeCourseName,
+          title: lessonForCache?.title || '',
+          chineseTitle: lessonForCache?.chineseTitle || '',
+          pinyin: lessonForCache?.pinyin || '',
+          level: lessonForCache?.level || activeCourseName,
+          category: lessonForCache ? getLessonCourse(lessonForCache) : activeCourseName,
+          tab: patch.lastLessonTab || activeWorkspaceTab || 'video',
+          videoIndex: typeof patch.lastLessonVideoIndex === 'number' ? patch.lastLessonVideoIndex : activeLessonVideoIndex,
+          timestamp: Date.now()
+        }));
+      } catch (_) {}
+    }
+
+    if (window.LinguaAuth && typeof window.LinguaAuth.saveLearningState === 'function') {
+      try {
+        void window.LinguaAuth.saveLearningState(patch, options);
+        return;
+      } catch (_) {}
+    }
+
+    // Fallback when LinguaAuth hasn't mounted yet (guest mode)
+    try {
+      const cur = getSavedLearningState();
+      const nextVp = { ...(cur.videoProgress || {}) };
+      if (patch && patch.videoProgressPatch) {
+        const vp = patch.videoProgressPatch;
+        const lid = String(vp.lessonId || '').trim();
+        const vk = String(vp.videoKey ?? '').trim();
+        if (lid && vk) {
+          const prevEntry = nextVp[lid]?.[vk];
+          const nextStatus = prevEntry?.status === 'complete' || vp.status === 'complete' ? 'complete' : 'in_progress';
+          const nextPct = Math.min(100, Math.max(prevEntry?.maxPct || 0, Number(vp.maxPct) || 0, nextStatus === 'complete' ? 90 : 0));
+          nextVp[lid] = {
+            ...(nextVp[lid] || {}),
+            [vk]: { status: nextStatus, maxPct: nextPct, updatedAt: new Date().toISOString() }
+          };
+        }
+      }
+      localStorage.setItem('linguapath_learning_state_guest', JSON.stringify({
+        lastLessonId: patch?.clearLastLesson ? '' : (patch?.lastLessonId !== undefined ? patch.lastLessonId : cur.lastLessonId),
+        lastLessonTab: patch?.clearLastLesson ? '' : (patch?.lastLessonTab !== undefined ? patch.lastLessonTab : cur.lastLessonTab),
+        lastLessonVideoIndex: patch?.clearLastLesson ? 0 : (patch?.lastLessonVideoIndex !== undefined ? patch.lastLessonVideoIndex : cur.lastLessonVideoIndex),
+        videoProgressJson: JSON.stringify(nextVp),
+        lastLessonUpdatedAt: new Date().toISOString()
+      }));
+    } catch (_) {}
+  }
+
+  function getLessonVideoProgressMapForLesson(lessonId) {
+    if (!lessonId) return {};
+    const st = getSavedLearningState();
+    const vp = st.videoProgress || {};
+    if (vp[lessonId] && typeof vp[lessonId] === 'object') {
+      return vp[lessonId];
+    }
+    const matchingKey = Object.keys(vp).find((k) => isSameLessonId(k, lessonId));
+    return matchingKey && vp[matchingKey] && typeof vp[matchingKey] === 'object' ? vp[matchingKey] : {};
+  }
+
+  function getVideoWatchStatus(lessonId, videoIdx) {
+    const map = getLessonVideoProgressMapForLesson(lessonId);
+    const entry = map[String(videoIdx)];
+    if (!entry || typeof entry !== 'object') {
+      return { status: 'new', maxPct: 0 };
+    }
+    const status = entry.status === 'complete' ? 'complete' : entry.status === 'in_progress' ? 'in_progress' : 'new';
+    const maxPct = Math.max(0, Math.min(100, Math.round(Number(entry.maxPct) || 0)));
+    return { status, maxPct };
+  }
+
+  function getVideoStatusBadgeSpec(status) {
+    if (status === 'complete') {
+      return { label: 'Complete', icon: '✓', cls: 'is-complete' };
+    }
+    if (status === 'in_progress') {
+      return { label: 'In Progress', icon: '●', cls: 'is-in-progress' };
+    }
+    return { label: 'New', icon: '', cls: 'is-new' };
+  }
+
+  function refreshLessonVideoSidebarBadges(lesson) {
+    const targetLesson = lesson || activeLesson;
+    if (!targetLesson) return;
+    const panel = document.getElementById('panel-video');
+    if (!panel) return;
+    const videoItems = getLessonVideoItems(targetLesson);
+    let completedCount = 0;
+
+    videoItems.forEach((_, idx) => {
+      const info = getVideoWatchStatus(targetLesson.id, idx);
+      if (info.status === 'complete') completedCount += 1;
+      const spec = getVideoStatusBadgeSpec(info.status);
+      const btn = panel.querySelector(`.lesson-video-menu-btn[data-lesson-video-idx="${idx}"]`);
+      if (btn) {
+        btn.classList.remove('status-complete', 'status-in-progress', 'status-new');
+        btn.classList.add(`status-${info.status.replace('_', '-')}`);
+        const numEl = btn.querySelector('.lesson-video-num');
+        if (numEl) {
+          numEl.textContent = info.status === 'complete' ? '✓' : String(idx + 1).padStart(2, '0');
+        }
+        const badgeEl = btn.querySelector('.lesson-video-status-badge');
+        if (badgeEl) {
+          badgeEl.className = `lesson-video-status-badge ${spec.cls}`;
+          badgeEl.textContent = spec.icon ? `${spec.icon} ${spec.label}` : spec.label;
+        }
+      }
+    });
+
+    const metaEl = document.getElementById('lessonVideoSidebarMeta');
+    if (metaEl && videoItems.length >= 2) {
+      metaEl.textContent = `${completedCount} / ${videoItems.length} Completed · Part ${activeLessonVideoIndex + 1} of ${videoItems.length}`;
+    }
+
+    const markBtn = document.getElementById('btnMarkVideoWatched');
+    if (markBtn) {
+      const currentInfo = getVideoWatchStatus(targetLesson.id, activeLessonVideoIndex);
+      const isDone = currentInfo.status === 'complete';
+      markBtn.classList.toggle('is-complete', isDone);
+      markBtn.setAttribute('aria-pressed', isDone ? 'true' : 'false');
+      markBtn.textContent = isDone ? '✓ Watched (Complete)' : '✓ Mark as Watched';
+    }
+  }
+
+  function recordLessonVideoProgress(lesson, videoIdx, desiredStatus, pct, opts = {}) {
+    if (!lesson || !lesson.id) return;
+    const idx = Math.max(0, Math.floor(Number(videoIdx) || 0));
+    const current = getVideoWatchStatus(lesson.id, idx);
+    const nextStatus = current.status === 'complete' || desiredStatus === 'complete' ? 'complete' : 'in_progress';
+    const cleanPct = Math.max(
+      current.maxPct || 0,
+      Math.max(0, Math.min(100, Math.round(Number(pct) || (nextStatus === 'complete' ? 100 : 5)))),
+      nextStatus === 'complete' ? 90 : 0
+    );
+
+    const statusChanged = current.status !== nextStatus;
+    const significantPctJump = cleanPct - (current.maxPct || 0) >= 15;
+    if (!statusChanged && !significantPctJump && !opts.force) {
+      return;
+    }
+
+    saveUserLearningState(
+      {
+        lastLessonId: lesson.id,
+        lastLessonTab: 'video',
+        lastLessonVideoIndex: idx,
+        videoProgressPatch: {
+          lessonId: lesson.id,
+          videoKey: String(idx),
+          status: nextStatus,
+          maxPct: cleanPct
+        }
+      },
+      { immediate: Boolean(opts.immediate || nextStatus === 'complete' || statusChanged), silent: true }
+    );
+
+    refreshLessonVideoSidebarBadges(lesson);
+  }
+
   // --- Open Lesson Workspace (Core Sections + Auto-Hidden Bonus Section) ---
-  function openLessonWorkspace(lessonId, updateUrl = true) {
+  function openLessonWorkspace(lessonId, updateUrl = true, resumeOptions = null) {
     const lesson = allLessons.find(l => isSameLessonId(l.id, lessonId)) || allLessons[0];
     if (!lesson) return;
 
@@ -2302,24 +2535,38 @@
     activeCourseName = getLessonCourse(lesson);
     const allowVideo = applyWorkspaceVideoTabVisibility(lesson);
     const hasBonus = applyWorkspaceBonusTabVisibility(lesson);
-    const initialTab = allowVideo ? 'video' : 'listening';
+    const videoItems = getLessonVideoItems(lesson);
+
+    const requestedTab = String(resumeOptions?.tab || '').trim().toLowerCase();
+    let initialTab = allowVideo ? 'video' : 'listening';
+    if (requestedTab && WORKSPACE_TAB_LABELS[requestedTab]) {
+      if (requestedTab === 'video' && !allowVideo) {
+        initialTab = 'listening';
+      } else if (requestedTab === 'bonus' && !hasBonus) {
+        initialTab = allowVideo ? 'video' : 'speaking';
+      } else {
+        initialTab = requestedTab;
+      }
+    }
+
+    const requestedVideoIdx =
+      resumeOptions && typeof resumeOptions.videoIndex === 'number' && Number.isFinite(resumeOptions.videoIndex)
+        ? Math.max(0, Math.min(Math.max(0, videoItems.length - 1), Math.floor(resumeOptions.videoIndex)))
+        : 0;
+
     activeWorkspaceTab = initialTab;
-    activeLessonVideoIndex = 0;
+    activeLessonVideoIndex = requestedVideoIdx;
     activeWritingCharIndex = 0;
     exerciseAnswersState = { listening: {}, reading: {} };
 
-    try {
-      localStorage.setItem('linguapath_active_lesson', JSON.stringify({
-        id: lesson.id,
-        course: activeCourseName,
-        title: lesson.title,
-        chineseTitle: lesson.chineseTitle || '',
-        pinyin: lesson.pinyin || '',
-        level: lesson.level || activeCourseName,
-        category: activeCourseName,
-        timestamp: Date.now()
-      }));
-    } catch (e) {}
+    saveUserLearningState(
+      {
+        lastLessonId: lesson.id,
+        lastLessonTab: initialTab,
+        lastLessonVideoIndex: activeLessonVideoIndex
+      },
+      { immediate: true, silent: true }
+    );
 
     const workspace = document.getElementById('lessonWorkspace');
     const curriculumSection = document.getElementById('curriculumListSection');
@@ -2332,7 +2579,7 @@
 
       renderWorkspaceHeader(lesson);
       if (allowVideo) {
-        renderVideoSection(lesson);
+        renderVideoSection(lesson, activeLessonVideoIndex);
       }
       renderListeningSection(lesson);
       renderReadingSection(lesson);
@@ -2341,7 +2588,7 @@
       if (hasBonus) {
         renderBonusSection(lesson, { force: true });
       }
-      switchWorkspaceTab(initialTab);
+      switchWorkspaceTab(initialTab, { skipSave: true });
     } else {
       window.location.href = `lessons.html?lesson=${encodeURIComponent(lesson.id)}`;
       return;
@@ -2373,6 +2620,7 @@
     pauseWorkspaceVideo();
 
     activeLesson = null;
+    renderContinueLessonBanner();
 
     if (updateUrl) {
       const url = new URL(window.location);
@@ -2587,7 +2835,7 @@
     }
   }
 
-  function switchWorkspaceTab(tabName) {
+  function switchWorkspaceTab(tabName, opts = {}) {
     if (window.LinguaBackend && typeof window.LinguaBackend.closeVideoFullscreen === 'function') {
       try { window.LinguaBackend.closeVideoFullscreen(); } catch (_) {}
     }
@@ -2600,6 +2848,16 @@
       tabName = 'speaking';
     }
     activeWorkspaceTab = tabName;
+    if (activeLesson && !opts?.skipSave) {
+      saveUserLearningState(
+        {
+          lastLessonId: activeLesson.id,
+          lastLessonTab: tabName,
+          lastLessonVideoIndex: activeLessonVideoIndex
+        },
+        { immediate: true, silent: true }
+      );
+    }
 
     // Pause video player or iframe embed if user leaves the Video tab
     if (tabName !== 'video') {
@@ -2777,27 +3035,40 @@
           <span class="lp-video-loading-pill">Loading video…</span>
         </div>`;
 
+    const completedVideoCount = videoItems.reduce(
+      (acc, _, idx) => acc + (getVideoWatchStatus(lesson.id, idx).status === 'complete' ? 1 : 0),
+      0
+    );
+    const currentVideoWatchInfo = getVideoWatchStatus(lesson.id, activeLessonVideoIndex);
+    const isCurrentVideoComplete = currentVideoWatchInfo.status === 'complete';
+
     const playlistSidebarHtml = hasMultipleVideos
       ? `
         <aside class="lesson-video-sidebar" aria-label="Lesson Video Playlist">
           <div class="lesson-video-sidebar-header">
             <span class="lesson-video-sidebar-kicker">Lesson Videos</span>
-            <div class="lesson-video-sidebar-meta">${videoItems.length} videos · Part ${activeLessonVideoIndex + 1} of ${videoItems.length}</div>
+            <div class="lesson-video-sidebar-meta" id="lessonVideoSidebarMeta">${completedVideoCount} / ${videoItems.length} Completed · Part ${activeLessonVideoIndex + 1} of ${videoItems.length}</div>
           </div>
           <div class="lesson-video-menu" role="list">
             ${videoItems
               .map((vItem, idx) => {
                 const isActive = idx === activeLessonVideoIndex;
+                const watchInfo = getVideoWatchStatus(lesson.id, idx);
+                const badgeSpec = getVideoStatusBadgeSpec(watchInfo.status);
+                const statusClass = `status-${watchInfo.status.replace('_', '-')}`;
                 return `
                   <button
                     type="button"
-                    class="lesson-video-menu-btn ${isActive ? 'active' : ''}"
+                    class="lesson-video-menu-btn ${isActive ? 'active' : ''} ${statusClass}"
                     data-lesson-video-idx="${idx}"
                     aria-current="${isActive ? 'true' : 'false'}"
-                    title="${escapeHTML(vItem.title || `Part ${idx + 1}`)}"
+                    title="${escapeHTML(vItem.title || `Part ${idx + 1}`)} (${badgeSpec.label})"
                   >
-                    <span class="lesson-video-num">${String(idx + 1).padStart(2, '0')}</span>
-                    <span class="lesson-video-title-text">${escapeHTML(vItem.title || `Part ${idx + 1}`)}</span>
+                    <span class="lesson-video-num">${watchInfo.status === 'complete' ? '✓' : String(idx + 1).padStart(2, '0')}</span>
+                    <span class="lesson-video-menu-body">
+                      <span class="lesson-video-title-text">${escapeHTML(vItem.title || `Part ${idx + 1}`)}</span>
+                      <span class="lesson-video-status-badge ${badgeSpec.cls}">${badgeSpec.icon ? `${badgeSpec.icon} ` : ''}${badgeSpec.label}</span>
+                    </span>
                   </button>
                 `;
               })
@@ -2823,6 +3094,10 @@
       `
       : '';
 
+    const markWatchedButtonHtml = isEmbed
+      ? `<button type="button" class="btn-video-control btn-video-mark-complete ${isCurrentVideoComplete ? 'is-complete' : ''}" id="btnMarkVideoWatched" aria-pressed="${isCurrentVideoComplete ? 'true' : 'false'}">${isCurrentVideoComplete ? '✓ Watched (Complete)' : '✓ Mark as Watched'}</button>`
+      : '';
+
     const playerCardHtml = `
       <div class="video-player-card">
         ${activePartBarHtml}
@@ -2843,6 +3118,7 @@
             ${prevNextButtonsHtml}
             <button type="button" class="btn-video-control" id="btnReplayVideo">↺ Replay</button>
             <button type="button" class="btn-video-control" id="btnTogglePlaybackSpeed" ${isEmbed ? 'hidden' : ''}>⚡ Speed: 1.0x</button>
+            ${markWatchedButtonHtml}
             <button
               type="button"
               class="btn-video-control"
@@ -2911,6 +3187,14 @@
       const clamped = Math.max(0, Math.min(videoItems.length - 1, Math.round(Number(nextIdx) || 0)));
       if (clamped === activeLessonVideoIndex) return;
       pauseWorkspaceVideo();
+      saveUserLearningState(
+        {
+          lastLessonId: lesson.id,
+          lastLessonTab: 'video',
+          lastLessonVideoIndex: clamped
+        },
+        { immediate: true, silent: true }
+      );
       renderVideoSection(lesson, clamped);
     };
 
@@ -2979,6 +3263,7 @@
           if (nextSrc && embed.getAttribute('src') !== nextSrc) {
             embed.setAttribute('src', nextSrc);
           }
+          recordLessonVideoProgress(lesson, activeLessonVideoIndex, 'in_progress', 10, { immediate: true });
           return;
         }
         video._lpUserInitiatedPlay = true;
@@ -3001,6 +3286,13 @@
           e.preventDefault();
           startPlay();
         }
+      };
+    }
+
+    const markWatchedBtn = document.getElementById('btnMarkVideoWatched');
+    if (markWatchedBtn) {
+      markWatchedBtn.onclick = () => {
+        recordLessonVideoProgress(lesson, activeLessonVideoIndex, 'complete', 100, { immediate: true, force: true });
       };
     }
 
@@ -3040,8 +3332,28 @@
           statusBanner.textContent = '';
         }
       });
-      video.addEventListener('play', hideLessonCover);
+      const trackedVideoIdx = activeLessonVideoIndex;
+      const markStarted = () => {
+        hideLessonCover();
+        recordLessonVideoProgress(lesson, trackedVideoIdx, 'in_progress', 5, { immediate: true });
+      };
+      video.addEventListener('play', markStarted);
       video.addEventListener('playing', hideLessonCover);
+      video.addEventListener('timeupdate', () => {
+        const dur = Number(video.duration);
+        const cur = Number(video.currentTime);
+        if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(cur)) return;
+        const ratio = cur / dur;
+        const pct = Math.min(100, Math.round(ratio * 100));
+        if (ratio >= 0.9) {
+          recordLessonVideoProgress(lesson, trackedVideoIdx, 'complete', Math.max(90, pct), { immediate: true });
+        } else if (cur >= 1) {
+          recordLessonVideoProgress(lesson, trackedVideoIdx, 'in_progress', Math.max(5, pct));
+        }
+      });
+      video.addEventListener('ended', () => {
+        recordLessonVideoProgress(lesson, trackedVideoIdx, 'complete', 100, { immediate: true });
+      });
     }
 
     const replayBtn = document.getElementById('btnReplayVideo');
@@ -3055,6 +3367,7 @@
           if (replaySrc) {
             embed.setAttribute('src', replaySrc);
           }
+          recordLessonVideoProgress(lesson, activeLessonVideoIndex, 'in_progress', 10, { immediate: true });
           return;
         }
         video._lpUserInitiatedPlay = true;
@@ -8327,15 +8640,29 @@
     const existingBanner = document.getElementById('continueLessonBanner');
     if (existingBanner) existingBanner.remove();
 
-    let activeLessonState = null;
-    try {
-      const raw = localStorage.getItem('linguapath_active_lesson');
-      if (raw) activeLessonState = JSON.parse(raw);
-    } catch (e) {}
+    const saved = getSavedLearningState();
+    let targetLessonId = saved.lastLessonId;
+    let savedTab = saved.lastLessonTab;
+    let savedVideoIndex = saved.lastLessonVideoIndex;
 
-    if (!activeLessonState || !activeLessonState.id) return;
+    // Fallback to legacy localStorage key if signed-out / unmigrated
+    if (!targetLessonId) {
+      try {
+        const raw = localStorage.getItem('linguapath_active_lesson');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.id) {
+            targetLessonId = String(parsed.id || '').trim();
+            savedTab = String(parsed.tab || '').trim().toLowerCase();
+            savedVideoIndex = Math.max(0, Math.floor(Number(parsed.videoIndex) || 0));
+          }
+        }
+      } catch (_) {}
+    }
 
-    const lessonObj = allLessons.find((l) => isSameLessonId(l.id, activeLessonState.id));
+    if (!targetLessonId) return;
+
+    const lessonObj = allLessons.find((l) => isSameLessonId(l.id, targetLessonId));
     if (!lessonObj) {
       if (loadedFromStoreOrRepo) {
         try {
@@ -8343,6 +8670,23 @@
         } catch (_) {}
       }
       return;
+    }
+
+    const lessonVideos = getLessonVideoItems(lessonObj);
+    const clampedVideoIndex = Math.max(0, Math.min(Math.max(0, lessonVideos.length - 1), savedVideoIndex));
+    const effectiveTab = WORKSPACE_TAB_LABELS[savedTab] ? savedTab : 'video';
+    const tabLabel = WORKSPACE_TAB_LABELS[effectiveTab] || 'Lesson Video';
+    const completedVids = lessonVideos.reduce(
+      (acc, _, idx) => acc + (getVideoWatchStatus(lessonObj.id, idx).status === 'complete' ? 1 : 0),
+      0
+    );
+
+    const resumeParts = [tabLabel];
+    if (effectiveTab === 'video' && lessonVideos.length >= 2) {
+      resumeParts.push(`Part ${clampedVideoIndex + 1} of ${lessonVideos.length}`);
+    }
+    if (lessonVideos.length >= 2 && completedVids > 0) {
+      resumeParts.push(`${completedVids}/${lessonVideos.length} watched`);
     }
 
     const banner = document.createElement('div');
@@ -8356,7 +8700,7 @@
           ${lessonObj.chineseTitle ? `<span class="continue-chinese-title chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif;">${escapeHTML(lessonObj.chineseTitle)}</span>` : ''}
         </div>
         <div class="continue-meta">
-          ${escapeHTML(getLessonCourse(lessonObj))} • ${escapeHTML(lessonObj.level || getLessonCourse(lessonObj))}
+          ${escapeHTML(getLessonCourse(lessonObj))} • ${escapeHTML(lessonObj.level || getLessonCourse(lessonObj))} • <span class="continue-resume-detail">Resume: ${escapeHTML(resumeParts.join(' · '))}</span>
         </div>
       </div>
       <div class="continue-action-btns">
@@ -8379,7 +8723,10 @@
     const continueBtn = document.getElementById('btnContinueActiveLesson');
     if (continueBtn) {
       continueBtn.onclick = () => {
-        openLessonWorkspace(lessonObj.id);
+        openLessonWorkspace(lessonObj.id, true, {
+          tab: effectiveTab,
+          videoIndex: clampedVideoIndex
+        });
       };
     }
 
@@ -8387,7 +8734,7 @@
     if (dismissBtn) {
       dismissBtn.onclick = () => {
         banner.remove();
-        localStorage.removeItem('linguapath_active_lesson');
+        saveUserLearningState({ clearLastLesson: true }, { immediate: true, silent: true });
       };
     }
   }
@@ -8922,6 +9269,7 @@
     renderContinueLessonBanner();
     if (activeLesson) {
       renderWorkspaceHeader(activeLesson);
+      refreshLessonVideoSidebarBadges(activeLesson);
     }
     if (pendingDeepLinkLessonId && authState && authState.ready) {
       const lid = pendingDeepLinkLessonId;

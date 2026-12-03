@@ -2117,6 +2117,14 @@
       const totalU = (state.authState?.allUsers || []).length;
       cUsers.textContent = pending > 0 ? `${pending} req · ${totalU}` : String(totalU);
     }
+    const badgeNewUsers = document.getElementById('badgeNewUsers');
+    if (badgeNewUsers) {
+      const newCount = (state.authState?.allUsers || []).filter((u) => u && u.isNewUser === true).length;
+      badgeNewUsers.hidden = newCount === 0;
+      badgeNewUsers.textContent = 'New';
+      badgeNewUsers.title =
+        newCount > 0 ? `${newCount} newly registered user${newCount === 1 ? '' : 's'} awaiting review` : '';
+    }
   }
 
   // --- Reusable Media Picker Helper (File Upload + URL Input + Preview) ---
@@ -13081,8 +13089,79 @@
     return 'None';
   }
 
+  function parseRegistrationTimestampMs(val) {
+    if (!val) return 0;
+    if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+    if (typeof val === 'object') {
+      if (typeof val.toDate === 'function') {
+        try {
+          const d = val.toDate();
+          return d && Number.isFinite(d.getTime()) ? d.getTime() : 0;
+        } catch (_) {
+          return 0;
+        }
+      }
+      if (typeof val.seconds === 'number') {
+        return val.seconds * 1000 + Math.round((Number(val.nanoseconds) || 0) / 1e6);
+      }
+    }
+    const ms = Date.parse(String(val).trim());
+    return Number.isFinite(ms) ? ms : 0;
+  }
+
+  function formatRegistrationDateTimeAdmin(val) {
+    const ms = parseRegistrationTimestampMs(val);
+    if (!ms) return 'Not recorded';
+    try {
+      return new Date(ms).toLocaleString('en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true
+      });
+    } catch (_) {
+      return new Date(ms).toISOString().replace('T', ' ').slice(0, 16);
+    }
+  }
+
+  function formatRegistrationDatePartsAdmin(val) {
+    const ms = parseRegistrationTimestampMs(val);
+    if (!ms) return null;
+    try {
+      const d = new Date(ms);
+      return {
+        date: d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }),
+        time: d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
+        full: formatRegistrationDateTimeAdmin(ms)
+      };
+    } catch (_) {
+      const iso = new Date(ms).toISOString();
+      return { date: iso.slice(0, 10), time: iso.slice(11, 16), full: iso };
+    }
+  }
+
+  function formatInactivityDurationLabel(minutes) {
+    const mins = Math.max(5, Math.min(1440, Math.round(Number(minutes) || 60)));
+    if (mins % 60 === 0) {
+      const hrs = mins / 60;
+      return `${hrs} ${hrs === 1 ? 'hour' : 'hours'} (${mins} min)`;
+    }
+    if (mins > 60) {
+      const hrs = Math.floor(mins / 60);
+      const rem = mins % 60;
+      return `${hrs}h ${rem}m (${mins} min)`;
+    }
+    return `${mins} minutes`;
+  }
+
   function openUserDetailModal(user, viewportRef = null) {
     if (!user) return;
+    // Mark newly registered user as reviewed when Admin opens View / Edit
+    if (user.isNewUser === true && window.LinguaAuth && typeof window.LinguaAuth.markUserReviewedAdmin === 'function') {
+      void window.LinguaAuth.markUserReviewedAdmin(user.uid).catch(() => {});
+    }
     const myUid = String(state.authState?.user?.uid || '');
     const userEmailLower = String(user.email || '').trim().toLowerCase();
     const isProtectedAdmin = userEmailLower === 'syndkyaw@gmail.com' || (myUid && user.uid === myUid);
@@ -13092,6 +13171,7 @@
       ? 'teacher'
       : 'student';
     const curAccStatus = normalizeAccountStatusAdmin(user.accountStatus, userEmailLower);
+    const registeredFormatted = formatRegistrationDateTimeAdmin(user.createdAt);
 
     openModal(`
       <div class="admin-panel-head" style="margin-bottom:14px;">
@@ -13134,6 +13214,10 @@
               <option value="active" ${curAccStatus === 'active' ? 'selected' : ''}>Active (Sign-In Allowed)</option>
               <option value="inactive" ${curAccStatus === 'inactive' ? 'selected' : ''}>Inactive (Blocked)</option>
             </select>
+          </div>
+          <div class="admin-field" style="grid-column:1 / -1;">
+            <label for="udCreatedAt">Registered Date &amp; Time</label>
+            <input type="text" class="admin-input admin-input-readonly" id="udCreatedAt" value="${escapeHTML(registeredFormatted)}" readonly />
           </div>
         </div>
 
@@ -13487,7 +13571,26 @@
         emailLower.includes(q) ||
         String(u.phoneNumber || '').toLowerCase().includes(q)
       );
+    }).sort((a, b) => {
+      const tsB = parseRegistrationTimestampMs(b.createdAt);
+      const tsA = parseRegistrationTimestampMs(a.createdAt);
+      if (tsB !== tsA) return tsB - tsA;
+      const updB = parseRegistrationTimestampMs(b.updatedAt);
+      const updA = parseRegistrationTimestampMs(a.updatedAt);
+      if (updB !== updA) return updB - updA;
+      return String(a.username || a.email || '').localeCompare(String(b.username || b.email || ''));
     });
+
+    const activeSiteConfig =
+      (window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === 'function'
+        ? window.LinguaAuth.getSiteConfig()
+        : null) ||
+      state.siteConfig ||
+      {};
+    const currentInactivityMinutes = Math.max(
+      5,
+      Math.min(1440, Math.round(Number(activeSiteConfig.inactivityTimeoutMinutes) || 60))
+    );
 
     const cloudQueueReady = Boolean(
       window.LinguaAuth &&
@@ -13545,6 +13648,42 @@
               ? 'Ready ✓'
               : 'Not Verified (click Verify Admin with Google once)'
           }</strong>
+        </div>
+      </div>
+
+      <div class="admin-panel-card admin-inactivity-card">
+        <div class="admin-panel-head" style="margin-bottom:10px;">
+          <div>
+            <h2>Session Inactivity Auto-Logout (Student &amp; Teacher)</h2>
+            <p>
+              Automatically signs out inactive <strong>Student</strong> and <strong>Teacher</strong> accounts after the configured period so they must sign in again to continue lessons or the Teacher Portal.
+              <strong>Admin accounts are exempt</strong>, and active lesson video playback counts as activity.
+            </p>
+          </div>
+          <span class="admin-inactivity-pill" id="inactivityCurrentBadge">Current: ${escapeHTML(
+            formatInactivityDurationLabel(currentInactivityMinutes)
+          )}</span>
+        </div>
+        <div class="admin-inactivity-controls">
+          <div class="admin-inactivity-presets" role="group" aria-label="Quick timeout presets">
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm ${currentInactivityMinutes === 15 ? 'is-selected-preset' : ''}" data-inactivity-preset="15">15 min</button>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm ${currentInactivityMinutes === 30 ? 'is-selected-preset' : ''}" data-inactivity-preset="30">30 min</button>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm ${currentInactivityMinutes === 60 ? 'is-selected-preset' : ''}" data-inactivity-preset="60">1 hour (60m)</button>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm ${currentInactivityMinutes === 120 ? 'is-selected-preset' : ''}" data-inactivity-preset="120">2 hours (120m)</button>
+          </div>
+          <div class="admin-inactivity-input-row">
+            <label for="adminInactivityMinutesInput" class="admin-inactivity-label">Inactive Time Period (minutes):</label>
+            <input
+              type="number"
+              class="admin-input admin-inactivity-number"
+              id="adminInactivityMinutesInput"
+              min="5"
+              max="1440"
+              step="1"
+              value="${currentInactivityMinutes}"
+            />
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSaveInactivityTimeout">Save Timeout</button>
+          </div>
         </div>
       </div>
 
@@ -13661,6 +13800,7 @@
             <thead>
               <tr>
                 <th>User</th>
+                <th>Registered</th>
                 <th>User Type</th>
                 <th>User Status</th>
                 <th>Membership</th>
@@ -13697,15 +13837,25 @@
                         const uMemStatus = memLife.status;
                         const memHint = formatMembershipOptionHint(uMemStatus, memLife.daysRemaining);
                         const tempTag = u.mustChangePassword ? ' · Temp PW active' : '';
+                        const regParts = formatRegistrationDatePartsAdmin(u.createdAt);
+                        const isNewFlag = u.isNewUser === true;
                         return `
-                        <tr class="${uAccStatus === 'inactive' ? 'admin-row-inactive' : ''}">
+                        <tr class="${uAccStatus === 'inactive' ? 'admin-row-inactive' : ''}${isNewFlag ? ' admin-row-new-user' : ''}">
                           <td>
                             <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                               <strong>${escapeHTML(u.username || 'Learner')}</strong>
+                              ${isNewFlag ? '<span class="admin-user-new-badge" title="Newly registered — click View / Edit to clear">New</span>' : ''}
                             </div>
                             <div style="font-size:0.78rem; color:#64748b;">${escapeHTML(u.email || '')}${
                           u.phoneNumber ? ` · ${escapeHTML(u.phoneNumber)}` : ''
                         }${escapeHTML(tempTag)}</div>
+                          </td>
+                          <td class="admin-registered-cell" title="${escapeHTML(regParts ? regParts.full : 'Not recorded')}">
+                            ${
+                              regParts
+                                ? `<div class="admin-reg-date">${escapeHTML(regParts.date)}</div><div class="admin-reg-time">${escapeHTML(regParts.time)}</div>`
+                                : '<span class="admin-muted-dash">—</span>'
+                            }
                           </td>
                           <td>
                             <span class="admin-role-pill admin-role-${escapeHTML(uRole)}">${escapeHTML(uRoleLabel)}</span>
@@ -13754,13 +13904,61 @@
                       `;
                       })
                       .join('')
-                  : `<tr><td colspan="8" style="text-align:center; color:#64748b; padding:24px;">No registered users match your filters.</td></tr>`
+                  : `<tr><td colspan="9" style="text-align:center; color:#64748b; padding:24px;">No registered users match your filters.</td></tr>`
               }
             </tbody>
           </table>
         </div>
       </div>
     `;
+
+    const inactivityInput = document.getElementById('adminInactivityMinutesInput');
+    const inactivityBadge = document.getElementById('inactivityCurrentBadge');
+    const btnSaveInactivityTimeout = document.getElementById('btnSaveInactivityTimeout');
+    viewport.querySelectorAll('[data-inactivity-preset]').forEach((presetBtn) => {
+      presetBtn.onclick = () => {
+        const mins = Number(presetBtn.getAttribute('data-inactivity-preset')) || 60;
+        if (inactivityInput) inactivityInput.value = String(mins);
+        viewport.querySelectorAll('[data-inactivity-preset]').forEach((b) => {
+          b.classList.toggle('is-selected-preset', b === presetBtn);
+        });
+      };
+    });
+    if (btnSaveInactivityTimeout && inactivityInput) {
+      btnSaveInactivityTimeout.onclick = async () => {
+        const rawVal = Number(inactivityInput.value);
+        if (!Number.isFinite(rawVal) || rawVal < 5 || rawVal > 1440) {
+          toast('Please enter an inactivity timeout between 5 and 1440 minutes.', 'error');
+          return;
+        }
+        const cleanMinutes = Math.round(rawVal);
+        inactivityInput.value = String(cleanMinutes);
+        btnSaveInactivityTimeout.disabled = true;
+        btnSaveInactivityTimeout.textContent = 'Saving…';
+        try {
+          const saved = await window.LinguaAuth.saveSiteConfig({
+            inactivityTimeoutMinutes: cleanMinutes
+          });
+          if (saved) {
+            state.siteConfig = saved;
+          }
+          if (inactivityBadge) {
+            inactivityBadge.textContent = `Current: ${formatInactivityDurationLabel(cleanMinutes)}`;
+          }
+          viewport.querySelectorAll('[data-inactivity-preset]').forEach((b) => {
+            b.classList.toggle('is-selected-preset', Number(b.getAttribute('data-inactivity-preset')) === cleanMinutes);
+          });
+          toast(`Inactivity auto-logout set to ${formatInactivityDurationLabel(cleanMinutes)} for Student & Teacher accounts.`);
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Could not save inactivity timeout.', 'error');
+        } finally {
+          if (document.body.contains(btnSaveInactivityTimeout)) {
+            btnSaveInactivityTimeout.disabled = false;
+            btnSaveInactivityTimeout.textContent = 'Save Timeout';
+          }
+        }
+      };
+    }
 
     const btnSyncUsersToDb = document.getElementById('btnSyncUsersToDb');
     if (btnSyncUsersToDb) {
