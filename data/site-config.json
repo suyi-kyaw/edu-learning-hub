@@ -58,7 +58,7 @@
   "featuredGameIds": [
     "game-01"
   ],
-  "inactivityTimeoutMinutes": 45,
+  "inactivityTimeoutMinutes": 5,
   "workerApiBaseUrl": "",
-  "updatedAt": "2026-12-03T05:56:10.324Z"
+  "updatedAt": "2026-12-03T05:56:11.331Z"
 }
