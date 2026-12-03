@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-03T03:58:53.820Z",
+  "updatedAt": "2026-12-03T04:03:45.165Z",
   "sheets": {
     "Lessons": [
       {
@@ -17,10 +17,12 @@
         "level": "HSK 2",
         "description": "Practice HSK 2 expressions with 请 (to treat someone), completed-action 了 (le), and talking about Chinese dishes featuring Peking Duck (北京烤鸭).",
         "videoUrl": "https://drive.google.com/file/d/1SzmQuH1Z3u5u51fYOlO9-CPAqR9Qo5H4/view?usp=sharing",
+        "videosJson": "[{\"order\":1,\"title\":\"She treated us to Peking Duck\",\"url\":\"https://drive.google.com/file/d/1SzmQuH1Z3u5u51fYOlO9-CPAqR9Qo5H4/view?usp=sharing\"}]",
         "posterUrl": "assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg",
         "fullAudio": "assets/audio/lesson-02-full.mp3",
         "keywords": "HSK 2, 北京烤鸭, Peking Duck, 请, 吃了",
         "pdfUrl": "assets/documents/hsk-2-workbook-mx6xb5jy-jduy.pdf",
+        "pdfsJson": "[{\"order\":1,\"title\":\"HSK 2 Workbook\",\"url\":\"assets/documents/hsk-2-workbook-mx6xb5jy-jduy.pdf\",\"filename\":\"HSK 2 Workbook.pdf\"},{\"order\":2,\"title\":\"HSK 2 Workbook 3.0\",\"url\":\"assets/documents/new-hsk-2-workbook-3-0-mx712ho3-h6zz.pdf\",\"filename\":\"new-hsk-2-workbook-3-0.pdf\"}]",
         "accessType": "paid",
         "price": 75000,
         "practicePrice": 55000
