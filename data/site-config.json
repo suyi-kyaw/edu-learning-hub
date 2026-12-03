@@ -60,7 +60,7 @@
   ],
   "inactivityTimeoutMinutes": 30,
   "workerApiBaseUrl": "",
-  "updatedAt": "2026-12-03T09:49:06.131Z",
+  "updatedAt": "2026-12-03T07:49:54.522Z",
   "adultBadge": "Adults • Comprehensive",
   "adultTitle": "Mandarin for Adults & Professionals",
   "adultSubtitle": "实用成人汉语 • Practical Proficiency",
@@ -81,27 +81,5 @@
     "Reward Badges & Interactive Quizzes"
   ],
   "kidsCta": "Start Learning (Kids) →",
-  "updatedBy": "syndkyaw@gmail.com",
-  "reelCategories": [
-    {
-      "id": "cny",
-      "name": "Holiday"
-    },
-    {
-      "id": "grammar",
-      "name": "Grammar & Tones"
-    },
-    {
-      "id": "culture",
-      "name": "Culture & Etiquette"
-    },
-    {
-      "id": "word-twists",
-      "name": "Word Twists"
-    },
-    {
-      "id": "fun-fact",
-      "name": "Fun Fact"
-    }
-  ]
+  "updatedBy": "syndkyaw@gmail.com"
 }

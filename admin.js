@@ -14340,7 +14340,6 @@
               <tr>
                 <th>User</th>
                 <th>Registered</th>
-                <th>User Status</th>
                 <th>Membership</th>
                 <th>Plan</th>
                 <th>Expiry Date</th>
@@ -14397,11 +14396,6 @@
                             }
                           </td>
                           <td>
-                            <span class="admin-status-pill is-${escapeHTML(uAccStatus)}">${
-                          uAccStatus === 'inactive' ? 'Inactive' : 'Active'
-                        }</span>
-                          </td>
-                          <td>
                             <span class="admin-mem-pill is-${escapeHTML(uMemStatus)}">${escapeHTML(
                           formatMembershipStatusLabelAdmin(uMemStatus)
                         )}</span>
@@ -14440,7 +14434,7 @@
                       `;
                       })
                       .join('')
-                  : `<tr><td colspan="8" style="text-align:center; color:#64748b; padding:24px;">No registered users match your filters.</td></tr>`
+                  : `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No registered users match your filters.</td></tr>`
               }
             </tbody>
           </table>
