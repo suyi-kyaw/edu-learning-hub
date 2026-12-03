@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-03T02:15:09.065Z",
+  "updatedAt": "2026-12-03T02:15:33.493Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -190,8 +190,8 @@
       "price": 75000,
       "practicePrice": 55000,
       "hasExercises": true,
-      "updatedBy": "usr_99505b831dfb2780349f",
-      "updatedAt": "2026-12-03T02:15:08.417Z"
+      "updatedBy": "syndkyaw@gmail.com",
+      "updatedAt": "2026-12-03T02:14:55.455Z"
     }
   }
 }
