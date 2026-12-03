@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-03T04:21:01.241Z",
+  "updatedAt": "2026-12-03T04:25:27.314Z",
   "sheets": {
     "Lessons": [
       {
@@ -375,7 +375,7 @@
         "optionCImage": "assets/images/ex-03-c-mx1u4j8l-udnk.png",
         "optionDImage": "",
         "optionEImage": "",
-        "answer": "A",
+        "answer": "B",
         "explanation": ""
       },
       {
