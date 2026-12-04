@@ -1230,6 +1230,34 @@ function mergeWorkerVideoProgressJson(existingRaw: unknown, incomingRaw: unknown
   return serializeWorkerVideoProgressMap(merged);
 }
 
+function parseRegistrationMsWorker(val: unknown): number {
+  if (val === null || val === undefined || val === '') return 0;
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val) || val <= 0) return 0;
+    if (val > 20000 && val < 100000) {
+      return Math.round((val - 25569) * 86400 * 1000);
+    }
+    return val;
+  }
+  const raw = String(val).trim();
+  if (!raw) return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+function pickEarliestRegistrationIsoWorker(...candidates: unknown[]): string {
+  let bestMs = Infinity;
+  let bestIso = '';
+  for (const c of candidates) {
+    const ms = parseRegistrationMsWorker(c);
+    if (ms > 0 && ms < bestMs) {
+      bestMs = ms;
+      bestIso = typeof c === 'string' && c.trim() ? c.trim() : new Date(ms).toISOString();
+    }
+  }
+  return bestIso;
+}
+
 function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, string | number> {
   const email = String(fields.email || '').trim().toLowerCase().slice(0, 160);
   const username = String(fields.username || (email.includes('@') ? email.split('@')[0] : 'Learner')).trim().slice(0, 60) || 'Learner';
@@ -1282,7 +1310,10 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
   const videoProgressJson = serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(fields.videoProgressJson));
   const lastLessonUpdatedAt = String(fields.lastLessonUpdatedAt ?? '').trim().slice(0, 40);
   const nowIso = new Date().toISOString();
-  const createdAt = String(fields.createdAt || nowIso);
+  const createdAt =
+    fields.createdAt !== undefined || fields.registeredAt !== undefined
+      ? pickEarliestRegistrationIsoWorker(fields.registeredAt, fields.createdAt)
+      : nowIso;
   const updatedAt = String(fields.updatedAt || nowIso);
   const uid = String(fields.uid || '').trim();
 
@@ -1421,6 +1452,7 @@ async function prepareUpdateD1UserByUid(
     { check: () => partialFields.lastLessonVideoIndex !== undefined, colKeys: ['lastlessonvideoindex', 'last_lesson_video_index'] },
     { check: () => partialFields.videoProgressJson !== undefined, colKeys: ['videoprogressjson', 'video_progress_json'] },
     { check: () => partialFields.lastLessonUpdatedAt !== undefined, colKeys: ['lastlessonupdatedat', 'last_lesson_updated_at'] },
+    { check: () => partialFields.createdAt !== undefined, colKeys: ['createdat', 'created_at'] },
     { check: () => partialFields.updatedAt !== undefined, colKeys: ['updatedat', 'updated_at'] }
   ];
 
@@ -1471,6 +1503,13 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
       ? mergeWorkerVideoProgressJson(existingVideoProgress, rawFields.videoProgressJson)
       : serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(existingVideoProgress));
 
+    const existingCreatedRaw = getRowField(existing, 'createdAt', 'created_at');
+    const existingCreatedMs = parseRegistrationMsWorker(existingCreatedRaw);
+    const earliestCreatedIso = pickEarliestRegistrationIsoWorker(existingCreatedRaw, rawFields.registeredAt, rawFields.createdAt);
+    const earliestCreatedMs = parseRegistrationMsWorker(earliestCreatedIso);
+    const shouldRepairCreatedAt =
+      Boolean(earliestCreatedIso) && (existingCreatedMs === 0 || (earliestCreatedMs > 0 && earliestCreatedMs < existingCreatedMs));
+
     const stmt = await prepareUpdateD1UserByUid(db, targetUid, {
       email: email || String(existing.email || '').toLowerCase(),
       username: rawFields.username ?? getRowField(existing, 'username', 'name', 'display_name'),
@@ -1494,13 +1533,18 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
       lastLessonVideoIndex: rawFields.lastLessonVideoIndex ?? getRowField(existing, 'lastLessonVideoIndex', 'last_lesson_video_index') ?? 0,
       videoProgressJson: mergedVideoProgress,
       lastLessonUpdatedAt: rawFields.lastLessonUpdatedAt ?? getRowField(existing, 'lastLessonUpdatedAt', 'last_lesson_updated_at') ?? '',
+      ...(shouldRepairCreatedAt ? { createdAt: earliestCreatedIso } : {}),
       updatedAt: rawFields.updatedAt || new Date().toISOString()
     });
     await stmt.run();
     return targetUid;
   }
 
-  const stmt = await prepareInsertD1User(db, { ...rawFields, uid, email });
+  const insertCreatedAt =
+    rawFields.createdAt !== undefined || rawFields.registeredAt !== undefined
+      ? pickEarliestRegistrationIsoWorker(rawFields.registeredAt, rawFields.createdAt)
+      : new Date().toISOString();
+  const stmt = await prepareInsertD1User(db, { ...rawFields, createdAt: insertCreatedAt, uid, email });
   await stmt.run();
   return uid;
 }
@@ -7489,7 +7533,7 @@ function sanitizeWorkerUserRow(row: any) {
     lastLessonVideoIndex: normalizeWorkerLessonVideoIndex(getRowField(row, 'lastLessonVideoIndex', 'last_lesson_video_index')),
     videoProgressJson: serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(getRowField(row, 'videoProgressJson', 'video_progress_json'))),
     lastLessonUpdatedAt: String(getRowField(row, 'lastLessonUpdatedAt', 'last_lesson_updated_at') || '').trim().slice(0, 40),
-    createdAt: getRowField(row, 'createdAt', 'created_at') || null,
+    createdAt: pickEarliestRegistrationIsoWorker(getRowField(row, 'createdAt', 'created_at')) || null,
     updatedAt: getRowField(row, 'updatedAt', 'updated_at') || null
   };
 }
@@ -7597,7 +7641,7 @@ async function ensureD1UsersSeeded(env: Env, origin: string): Promise<void> {
           lastLessonVideoIndex: normalizeWorkerLessonVideoIndex(u.lastLessonVideoIndex),
           videoProgressJson: serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(u.videoProgressJson)),
           lastLessonUpdatedAt: bindStr(u.lastLessonUpdatedAt),
-          createdAt: bindStr(u.createdAt, nowIso),
+          createdAt: pickEarliestRegistrationIsoWorker(u.registeredAt, u.createdAt),
           updatedAt: bindStr(u.updatedAt, nowIso)
         });
       } catch (seedUserErr) {
@@ -10029,12 +10073,25 @@ async function handleAdminConnectionSync(request: Request, env: Env): Promise<Re
             );
             const exMs = parseIsoMsWorker(getRowField(existing, 'updatedAt', 'updated_at'));
             const inMs = parseIsoMsWorker(u.updatedAt);
+            const existingCreatedRaw = getRowField(existing, 'createdAt', 'created_at');
+            const earliestCreatedIso = pickEarliestRegistrationIsoWorker(existingCreatedRaw, u.registeredAt, u.createdAt);
             if (!existing || inMs > exMs + 2000) {
               await upsertD1UserRow(env.DB, {
                 ...u,
                 uid: existing?.uid ? String(existing.uid) : String(u.uid),
+                createdAt: earliestCreatedIso,
                 updatedAt: String(u.updatedAt || ghUsersTs)
               });
+            } else if (
+              existing &&
+              earliestCreatedIso &&
+              (parseRegistrationMsWorker(existingCreatedRaw) === 0 ||
+                parseRegistrationMsWorker(earliestCreatedIso) < parseRegistrationMsWorker(existingCreatedRaw))
+            ) {
+              const repairStmt = await prepareUpdateD1UserByUid(env.DB, String(existing.uid), {
+                createdAt: earliestCreatedIso
+              });
+              await repairStmt.run();
             }
           }
         }
@@ -10765,7 +10822,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             mustChangePassword: 0,
             passwordSalt: pwSalt,
             passwordHash: pwHash,
-            createdAt: bindStr(raw?.createdAt, nowIso),
+            createdAt: pickEarliestRegistrationIsoWorker(raw?.registeredAt, raw?.createdAt),
             updatedAt: bindStr(raw?.updatedAt, nowIso)
           });
           await upsertD1ProgressRow(env.DB, { uid, updatedAt: nowIso }, uid, { overwriteExisting: false });
@@ -11047,6 +11104,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           const existing = await oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ? OR LOWER(email) = ?`, uid, email);
           const exTs = Date.parse(String(getRowField(existing, 'updatedAt', 'updated_at') || '')) || 0;
           const inTs = Date.parse(String(u.updatedAt || '')) || 0;
+          const existingCreatedRaw = existing ? getRowField(existing, 'createdAt', 'created_at') : '';
+          const earliestCreatedIso = pickEarliestRegistrationIsoWorker(existingCreatedRaw, u.registeredAt, u.createdAt);
           if (!existing || inTs >= exTs) {
             const rawRole = String(u.role || '').trim().toLowerCase();
             const isAdm = rawRole === 'admin' || email === ADMIN_EMAIL;
@@ -11080,9 +11139,19 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
               isNewUser: typeof u.isNewUser === 'boolean' ? (u.isNewUser ? 1 : 0) : Number(getRowField(existing, 'isNewUser', 'is_new_user') || 0),
               passwordSalt: pwSalt,
               passwordHash: pwHash,
-              createdAt: bindStr(u.createdAt, nowIso),
+              createdAt: earliestCreatedIso,
               updatedAt: bindStr(u.updatedAt, nowIso)
             });
+          } else if (
+            existing &&
+            earliestCreatedIso &&
+            (parseRegistrationMsWorker(existingCreatedRaw) === 0 ||
+              parseRegistrationMsWorker(earliestCreatedIso) < parseRegistrationMsWorker(existingCreatedRaw))
+          ) {
+            const repairStmt = await prepareUpdateD1UserByUid(env.DB, String(existing.uid), {
+              createdAt: earliestCreatedIso
+            });
+            await repairStmt.run();
           }
         }
       });
@@ -11459,7 +11528,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           mustChangePassword: 0,
           passwordSalt: pwSalt,
           passwordHash: pwHash,
-          createdAt: bindStr(incomingUser?.createdAt, nowIso),
+          createdAt: pickEarliestRegistrationIsoWorker(incomingUser?.registeredAt, incomingUser?.createdAt, reqDoc?.createdAt, incomingReq?.createdAt),
           updatedAt: nowIso
         });
         await insertStmt.run();

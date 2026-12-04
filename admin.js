@@ -14201,6 +14201,14 @@
     }
   }
 
+  function pickEarliestRegistrationMsAdmin(u) {
+    if (!u || typeof u !== 'object') return 0;
+    const ms1 = parseRegistrationTimestampMs(u.registeredAt);
+    const ms2 = parseRegistrationTimestampMs(u.createdAt);
+    if (ms1 > 0 && ms2 > 0) return Math.min(ms1, ms2);
+    return ms1 || ms2 || 0;
+  }
+
   function formatInactivityDurationLabel(minutes) {
     const mins = Math.max(5, Math.min(1440, Math.round(Number(minutes) || 60)));
     if (mins % 60 === 0) {
@@ -14232,7 +14240,7 @@
       ? 'teacher'
       : 'student';
     const curAccStatus = normalizeAccountStatusAdmin(user.accountStatus, userEmailLower);
-    const registeredFormatted = formatRegistrationDateTimeAdmin(user.createdAt);
+    const registeredFormatted = formatRegistrationDateTimeAdmin(pickEarliestRegistrationMsAdmin(user));
 
     openModal(`
       <div class="admin-panel-head" style="margin-bottom:14px;">
@@ -14635,8 +14643,8 @@
         String(u.phoneNumber || '').toLowerCase().includes(q)
       );
     }).sort((a, b) => {
-      const tsB = parseRegistrationTimestampMs(b.createdAt);
-      const tsA = parseRegistrationTimestampMs(a.createdAt);
+      const tsB = pickEarliestRegistrationMsAdmin(b);
+      const tsA = pickEarliestRegistrationMsAdmin(a);
       if (tsB !== tsA) return tsB - tsA;
       const updB = parseRegistrationTimestampMs(b.updatedAt);
       const updA = parseRegistrationTimestampMs(a.updatedAt);
@@ -14898,7 +14906,7 @@
                         const uMemStatus = memLife.status;
                         const memHint = formatMembershipOptionHint(uMemStatus, memLife.daysRemaining);
                         const tempTag = u.mustChangePassword ? ' · Temp PW active' : '';
-                        const regParts = formatRegistrationDatePartsAdmin(u.createdAt);
+                        const regParts = formatRegistrationDatePartsAdmin(pickEarliestRegistrationMsAdmin(u));
                         const isNewFlag = u.isNewUser === true;
                         return `
                         <tr class="${uAccStatus === 'inactive' ? 'admin-row-inactive' : ''}${isNewFlag ? ' admin-row-new-user' : ''}">

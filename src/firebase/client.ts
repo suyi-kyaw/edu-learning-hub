@@ -344,6 +344,7 @@ export interface UserProfile {
   lastLessonVideoIndex?: number;
   videoProgressJson?: string;
   lastLessonUpdatedAt?: string;
+  registeredAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -1616,6 +1617,59 @@ function firestoreTimestampToIso(val: unknown): string {
     }
   }
   return typeof val === 'string' ? val : '';
+}
+
+function parseRegistrationMs(val: unknown): number {
+  if (val === null || val === undefined || val === '') return 0;
+  if (val instanceof Timestamp) {
+    const ms = val.toDate().getTime();
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+  if (typeof val === 'object') {
+    const v = val as { toDate?: () => Date; seconds?: unknown; nanoseconds?: unknown };
+    if (typeof v.toDate === 'function') {
+      try {
+        const ms = v.toDate().getTime();
+        return Number.isFinite(ms) && ms > 0 ? ms : 0;
+      } catch {
+        return 0;
+      }
+    }
+    if (typeof v.seconds === 'number' && Number.isFinite(v.seconds)) {
+      const ms = v.seconds * 1000 + Math.round((Number(v.nanoseconds) || 0) / 1e6);
+      return Number.isFinite(ms) && ms > 0 ? ms : 0;
+    }
+  }
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    if (val > 20000 && val < 100000) {
+      const excelMs = Math.round((val - 25569) * 86400 * 1000);
+      return Number.isFinite(excelMs) && excelMs > 0 ? excelMs : 0;
+    }
+    if (val > 1e11) return val;
+    return 0;
+  }
+  const s = String(val).trim();
+  if (!s) return 0;
+  if (/^\d{5}(\.\d+)?$/.test(s)) {
+    const num = Number(s);
+    if (num > 20000 && num < 100000) {
+      const excelMs = Math.round((num - 25569) * 86400 * 1000);
+      return Number.isFinite(excelMs) && excelMs > 0 ? excelMs : 0;
+    }
+  }
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+function pickEarliestRegistrationIso(...candidates: unknown[]): string {
+  let bestMs = Infinity;
+  for (const c of candidates) {
+    const ms = parseRegistrationMs(c);
+    if (ms > 0 && ms < bestMs) {
+      bestMs = ms;
+    }
+  }
+  return Number.isFinite(bestMs) && bestMs < Infinity ? new Date(bestMs).toISOString() : '';
 }
 
 async function fetchSiteConfigFromFirestore(): Promise<Partial<SiteConfig> | null> {
@@ -3096,6 +3150,7 @@ async function syncUserProfileToFirestore(
   try {
     const ref = doc(firestoreDb, 'users', fbUser.uid);
     const existing = await getDoc(ref);
+    const knownRegisteredAt = pickEarliestRegistrationIso(profile.registeredAt, profile.createdAt).slice(0, 40);
     if (!existing.exists()) {
       await setDoc(ref, {
         uid: fbUser.uid,
@@ -3121,12 +3176,17 @@ async function syncUserProfileToFirestore(
         lastLessonVideoIndex: ls.lastLessonVideoIndex,
         videoProgressJson: ls.videoProgressJson,
         lastLessonUpdatedAt: ls.lastLessonUpdatedAt,
+        ...(knownRegisteredAt ? { registeredAt: knownRegisteredAt } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
     } else {
       const existingData = existing.data() as Record<string, unknown>;
       const mergedLs = mergeLearningStateFields(existingData as Partial<UserProfile>, ls);
+      const exRegStr = typeof existingData.registeredAt === 'string' ? existingData.registeredAt.trim() : '';
+      const resolvedRegisteredAt = exRegStr
+        ? exRegStr.slice(0, 40)
+        : pickEarliestRegistrationIso(profile.registeredAt, profile.createdAt, existingData.createdAt).slice(0, 40);
       await setDoc(
         ref,
         {
@@ -3142,6 +3202,7 @@ async function syncUserProfileToFirestore(
           lastLessonVideoIndex: mergedLs.lastLessonVideoIndex,
           videoProgressJson: mergedLs.videoProgressJson,
           lastLessonUpdatedAt: mergedLs.lastLessonUpdatedAt,
+          ...(resolvedRegisteredAt ? { registeredAt: resolvedRegisteredAt } : {}),
           updatedAt: serverTimestamp()
         },
         { merge: true }
@@ -3277,6 +3338,13 @@ function mergeProfilesEntitlementSafe(
 ): UserProfile {
   const remoteTs = parseIsoTimestamp(remoteProfile.updatedAt);
   const localTs = parseIsoTimestamp(localProfile.updatedAt);
+  const earliestRegisteredAt = pickEarliestRegistrationIso(
+    remoteProfile.registeredAt,
+    remoteProfile.createdAt,
+    localProfile.registeredAt,
+    localProfile.createdAt
+  );
+  const resolvedCreatedAt = earliestRegisteredAt || localProfile.createdAt || remoteProfile.createdAt || '';
 
   if (localIsAdminEdited) {
     if (!localPendingGithubSync && remoteTs > localTs + 1000 && localTs > 0) {
@@ -3295,10 +3363,16 @@ function mergeProfilesEntitlementSafe(
         membershipStatus: remoteLife.status,
         daysUntilExpiry: remoteLife.daysRemaining,
         membershipPlan: normalizePlan(remoteProfile.membershipPlan),
-        membershipExpiresAt: remoteExp
+        membershipExpiresAt: remoteExp,
+        createdAt: resolvedCreatedAt,
+        ...(earliestRegisteredAt ? { registeredAt: earliestRegisteredAt } : {})
       };
     }
-    return { ...localProfile };
+    return {
+      ...localProfile,
+      createdAt: resolvedCreatedAt,
+      ...(earliestRegisteredAt ? { registeredAt: earliestRegisteredAt } : {})
+    };
   }
 
   const remoteEntitled = isProfileEntitled(remoteProfile);
@@ -3346,6 +3420,8 @@ function mergeProfilesEntitlementSafe(
     daysUntilExpiry: evaluatedLifecycle.daysRemaining,
     membershipPlan: normalizePlan(entSrc.membershipPlan),
     membershipExpiresAt: resolvedExp,
+    createdAt: resolvedCreatedAt,
+    ...(earliestRegisteredAt ? { registeredAt: earliestRegisteredAt } : {}),
     subscribedLessonIds: shouldUnionEntitlements
       ? unionUnique(remoteProfile.subscribedLessonIds, localProfile.subscribedLessonIds)
       : [...(entSrc.subscribedLessonIds || [])],
@@ -3614,7 +3690,7 @@ async function pullFirestoreRequestsAndUsersForAdmin(
         const studentUid = String(raw.studentUid || '').trim();
         const email = String(raw.email || '').trim().toLowerCase().slice(0, 160);
         if (!email) return;
-        const createdAt = firestoreTimestampToIso(raw.createdAt);
+        const createdAt = pickEarliestRegistrationIso(raw.registeredAt, firestoreTimestampToIso(raw.createdAt));
         const updatedAt = firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString();
         const expiresAt = normalizeExcelDob(raw.membershipExpiresAt);
         const lifecycle = evaluateMembershipLifecycle(raw.membershipStatus, expiresAt);
@@ -3649,6 +3725,7 @@ async function pullFirestoreRequestsAndUsersForAdmin(
             : ['password'],
           mustChangePassword: Boolean(raw.mustChangePassword),
           isNewUser: Boolean(raw.isNewUser),
+          ...(createdAt ? { registeredAt: createdAt } : {}),
           createdAt,
           updatedAt
         };
@@ -3657,10 +3734,22 @@ async function pullFirestoreRequestsAndUsersForAdmin(
         if (existingKey) {
           const curEntry = overlay.users[existingKey] || dataset.users[existingKey];
           if (curEntry?.profile) {
+            const earliestReg = pickEarliestRegistrationIso(
+              curEntry.profile.registeredAt,
+              curEntry.profile.createdAt,
+              fsProfile.registeredAt,
+              fsProfile.createdAt
+            );
+            const curHasDiffReg =
+              Boolean(earliestReg) &&
+              (parseRegistrationMs(curEntry.profile.createdAt) === 0 ||
+                parseRegistrationMs(earliestReg) < parseRegistrationMs(curEntry.profile.createdAt) ||
+                !curEntry.profile.registeredAt);
             const nextProf: UserProfile = {
               ...curEntry.profile,
               firestoreUid: fsUid,
-              studentUid: curEntry.profile.studentUid || studentUid || curEntry.profile.uid
+              studentUid: curEntry.profile.studentUid || studentUid || curEntry.profile.uid,
+              ...(earliestReg ? { createdAt: earliestReg, registeredAt: earliestReg } : {})
             };
             const fsTs = parseIsoTimestamp(fsProfile.updatedAt);
             const curTs = parseIsoTimestamp(curEntry.profile.updatedAt);
@@ -3684,7 +3773,7 @@ async function pullFirestoreRequestsAndUsersForAdmin(
                 _githubSyncedAt: Number((curEntry as any)._githubSyncedAt) || 0
               };
               overlayChanged = true;
-            } else if (!curEntry.profile.firestoreUid) {
+            } else if (!curEntry.profile.firestoreUid || curHasDiffReg) {
               overlay.users[curEntry.profile.uid] = {
                 profile: nextProf,
                 passwordHash: curEntry.passwordHash || '',
@@ -3914,6 +4003,12 @@ async function mirrorAdminApprovalToFirestore(
 
         if (existingUser && existingUser.exists()) {
           const exData = (existingUser.data() || {}) as Record<string, unknown>;
+          const earliestReg = pickEarliestRegistrationIso(
+            exData.registeredAt,
+            updatedProfile.registeredAt,
+            updatedProfile.createdAt,
+            exData.createdAt
+          ).slice(0, 40);
           const updatePayload: Record<string, unknown> = {
             username: safeUsername,
             email: targetEmail,
@@ -3930,6 +4025,7 @@ async function mirrorAdminApprovalToFirestore(
             practiceCourses: safePracCourses,
             mustChangePassword: Boolean(updatedProfile.mustChangePassword),
             isNewUser: Boolean(updatedProfile.isNewUser),
+            ...(earliestReg ? { registeredAt: earliestReg } : {}),
             updatedAt: serverTimestamp()
           };
           if (cleanStudentUid && (!exData.studentUid || exData.studentUid === cleanStudentUid)) {
@@ -3940,6 +4036,10 @@ async function mirrorAdminApprovalToFirestore(
           }
           await setDoc(uRef, updatePayload, { merge: true });
         } else {
+          const earliestReg = pickEarliestRegistrationIso(
+            updatedProfile.registeredAt,
+            updatedProfile.createdAt
+          ).slice(0, 40);
           await setDoc(uRef, {
             uid: cleanUid,
             studentUid: cleanStudentUid,
@@ -3959,6 +4059,7 @@ async function mirrorAdminApprovalToFirestore(
             linkedProviders: safeProviders,
             mustChangePassword: Boolean(updatedProfile.mustChangePassword),
             isNewUser: Boolean(updatedProfile.isNewUser),
+            ...(earliestReg ? { registeredAt: earliestReg } : {}),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp()
           });
@@ -4134,6 +4235,12 @@ async function refreshStudentAccessAndRequests(
             }
             const fsExp = normalizeExcelDob(raw.membershipExpiresAt);
             const fsLifecycle = evaluateMembershipLifecycle(raw.membershipStatus, fsExp);
+            const fsRegisteredAt = pickEarliestRegistrationIso(
+              raw.registeredAt,
+              firestoreTimestampToIso(raw.createdAt),
+              state.profile?.registeredAt,
+              state.profile?.createdAt
+            );
             const fsProfile: UserProfile = {
               uid: state.profile?.uid || fbUser.uid,
               firestoreUid: fbUser.uid,
@@ -4170,15 +4277,27 @@ async function refreshStudentAccessAndRequests(
               lastLessonVideoIndex: normalizeLearningVideoIndex(raw.lastLessonVideoIndex),
               videoProgressJson: serializeVideoProgressMap(parseVideoProgressMap(raw.videoProgressJson)),
               lastLessonUpdatedAt: String(raw.lastLessonUpdatedAt || '').trim().slice(0, 40),
+              ...(fsRegisteredAt ? { registeredAt: fsRegisteredAt, createdAt: fsRegisteredAt } : {}),
               updatedAt: firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString()
             };
             if (state.profile) {
               const shouldMergeEntitlements = isProfileEntitled(fsProfile) || fsProfile.membershipStatus === 'inactive';
+              const regChanged = Boolean(
+                fsRegisteredAt &&
+                  (parseRegistrationMs(state.profile.createdAt) === 0 ||
+                    parseRegistrationMs(fsRegisteredAt) < parseRegistrationMs(state.profile.createdAt))
+              );
               const nextProfile = shouldMergeEntitlements
                 ? mergeProfilesEntitlementSafe(fsProfile, state.profile, false)
                 : {
                     ...state.profile,
-                    ...mergeLearningStateFields(fsProfile, state.profile)
+                    ...mergeLearningStateFields(fsProfile, state.profile),
+                    ...(fsRegisteredAt
+                      ? {
+                          createdAt: pickEarliestRegistrationIso(fsRegisteredAt, state.profile.registeredAt, state.profile.createdAt),
+                          registeredAt: pickEarliestRegistrationIso(fsRegisteredAt, state.profile.registeredAt, state.profile.createdAt)
+                        }
+                      : {})
                   };
               const learningChanged =
                 nextProfile.lastLessonId !== state.profile.lastLessonId ||
@@ -4186,7 +4305,7 @@ async function refreshStudentAccessAndRequests(
                 nextProfile.lastLessonVideoIndex !== state.profile.lastLessonVideoIndex ||
                 nextProfile.videoProgressJson !== state.profile.videoProgressJson ||
                 nextProfile.lastLessonUpdatedAt !== state.profile.lastLessonUpdatedAt;
-              if (shouldMergeEntitlements || learningChanged) {
+              if (shouldMergeEntitlements || learningChanged || regChanged) {
                 state.profile = nextProfile;
                 writeLocalLearningStateCache(nextProfile.uid, extractLearningStateFromSource(nextProfile));
                 const ov = readOverlayStore();
@@ -4386,7 +4505,10 @@ function parseWorkbookToDataset(wb: { SheetNames: string[]; Sheets: Record<strin
         lastLessonVideoIndex: normalizeLearningVideoIndex(row.lastLessonVideoIndex),
         videoProgressJson: serializeVideoProgressMap(parseVideoProgressMap(row.videoProgressJson)),
         lastLessonUpdatedAt: String(row.lastLessonUpdatedAt || '').trim().slice(0, 40),
-        createdAt: String(row.createdAt || '').trim(),
+        ...(pickEarliestRegistrationIso(row.registeredAt, row.createdAt)
+          ? { registeredAt: pickEarliestRegistrationIso(row.registeredAt, row.createdAt) }
+          : {}),
+        createdAt: pickEarliestRegistrationIso(row.registeredAt, row.createdAt) || String(row.createdAt || '').trim(),
         updatedAt: String(row.updatedAt || '').trim()
       };
 
@@ -4633,7 +4755,10 @@ async function loadUsersJsonFallback(
         lastLessonVideoIndex: normalizeLearningVideoIndex(rawU?.lastLessonVideoIndex),
         videoProgressJson: serializeVideoProgressMap(parseVideoProgressMap(rawU?.videoProgressJson)),
         lastLessonUpdatedAt: String(rawU?.lastLessonUpdatedAt || '').trim().slice(0, 40),
-        createdAt: String(rawU?.createdAt || ''),
+        ...(pickEarliestRegistrationIso(rawU?.registeredAt, rawU?.createdAt)
+          ? { registeredAt: pickEarliestRegistrationIso(rawU?.registeredAt, rawU?.createdAt) }
+          : {}),
+        createdAt: pickEarliestRegistrationIso(rawU?.registeredAt, rawU?.createdAt) || String(rawU?.createdAt || ''),
         updatedAt: String(rawU?.updatedAt || '')
       },
       passwordHash: effectiveCredential
@@ -6142,13 +6267,16 @@ function mergeIncomingAllUsersWithOverlay(incomingUsers: UserProfile[]): UserPro
 
   const normalizeIncoming = (u: UserProfile): UserProfile => {
     const uLife = evaluateMembershipLifecycle(u.membershipStatus, u.membershipExpiresAt);
+    const earliestReg = pickEarliestRegistrationIso(u.registeredAt, u.createdAt);
     return {
       ...u,
       role: normalizeUserRole(u.role, u.email),
       accountStatus: normalizeAccountStatus(u.accountStatus, u.email),
       membershipStatus: uLife.status,
       daysUntilExpiry: uLife.daysRemaining,
-      membershipPlan: normalizePlan(u.membershipPlan)
+      membershipPlan: normalizePlan(u.membershipPlan),
+      createdAt: earliestReg || u.createdAt || '',
+      ...(earliestReg ? { registeredAt: earliestReg } : {})
     };
   };
 
@@ -6195,8 +6323,19 @@ function syncBaseWorkbookFromServerPayload(data: Record<string, unknown>): void 
       const prevHash = existing?.passwordHash || '';
       const existingTs = existing?.profile ? parseIsoTimestamp(existing.profile.updatedAt) : 0;
       const incomingTs = parseIsoTimestamp(rawU.updatedAt);
-      const chosenProf = existing?.profile && existingTs > incomingTs ? existing.profile : rawU;
-      nextUsers[rawU.uid] = { profile: { ...chosenProf }, passwordHash: prevHash };
+      const chosenBase = existing?.profile && existingTs > incomingTs ? existing.profile : rawU;
+      const earliestReg = pickEarliestRegistrationIso(
+        existing?.profile?.registeredAt,
+        existing?.profile?.createdAt,
+        rawU.registeredAt,
+        rawU.createdAt
+      );
+      const chosenProf: UserProfile = {
+        ...chosenBase,
+        createdAt: earliestReg || chosenBase.createdAt || '',
+        ...(earliestReg ? { registeredAt: earliestReg } : {})
+      };
+      nextUsers[rawU.uid] = { profile: chosenProf, passwordHash: prevHash };
     }
     baseWorkbookStore.users = nextUsers;
     baseWorkbookStore.loaded = true;
@@ -6207,8 +6346,19 @@ function syncBaseWorkbookFromServerPayload(data: Record<string, unknown>): void 
       const prevHash = existing?.passwordHash || '';
       const existingTs = existing?.profile ? parseIsoTimestamp(existing.profile.updatedAt) : 0;
       const incomingTs = parseIsoTimestamp(prof.updatedAt);
-      const chosenProf = existing?.profile && existingTs > incomingTs ? existing.profile : prof;
-      baseWorkbookStore.users[prof.uid] = { profile: { ...chosenProf }, passwordHash: prevHash };
+      const chosenBase = existing?.profile && existingTs > incomingTs ? existing.profile : prof;
+      const earliestReg = pickEarliestRegistrationIso(
+        existing?.profile?.registeredAt,
+        existing?.profile?.createdAt,
+        prof.registeredAt,
+        prof.createdAt
+      );
+      const chosenProf: UserProfile = {
+        ...chosenBase,
+        createdAt: earliestReg || chosenBase.createdAt || '',
+        ...(earliestReg ? { registeredAt: earliestReg } : {})
+      };
+      baseWorkbookStore.users[prof.uid] = { profile: chosenProf, passwordHash: prevHash };
       baseWorkbookStore.loaded = true;
     }
   }
@@ -6246,6 +6396,12 @@ function applyAdminMutationPayload(data: Record<string, unknown>): void {
     const pEmail = String(incomingObj.email || state.user?.email || '').trim().toLowerCase();
     const pAccStatus = normalizeAccountStatus(incomingObj.accountStatus, pEmail);
     const pLife = evaluateMembershipLifecycle(incomingObj.membershipStatus, incomingObj.membershipExpiresAt);
+    const earliestReg = pickEarliestRegistrationIso(
+      state.profile?.registeredAt,
+      state.profile?.createdAt,
+      incomingObj.registeredAt,
+      incomingObj.createdAt
+    );
     if (incomingObj.membershipStatus !== undefined || incomingObj.role !== undefined || incomingObj.username !== undefined) {
       state.profile = {
         ...(state.profile || ({} as UserProfile)),
@@ -6253,7 +6409,9 @@ function applyAdminMutationPayload(data: Record<string, unknown>): void {
         role: normalizeUserRole(incomingObj.role, pEmail),
         accountStatus: pAccStatus,
         membershipStatus: pLife.status,
-        daysUntilExpiry: pLife.daysRemaining
+        daysUntilExpiry: pLife.daysRemaining,
+        createdAt: earliestReg || state.profile?.createdAt || incomingObj.createdAt || '',
+        ...(earliestReg ? { registeredAt: earliestReg } : {})
       };
       if (state.user) {
         state.user.displayName = state.profile.username;
@@ -6359,6 +6517,16 @@ function applySessionPayload(
     const pLife = evaluateMembershipLifecycle(mergedProf.membershipStatus, mergedProf.membershipExpiresAt);
     const localCachedLs = readLocalLearningStateCache(mergedProf.uid);
     const prevSameUserProfile = state.profile && state.profile.uid === mergedProf.uid ? state.profile : null;
+    const earliestReg = pickEarliestRegistrationIso(
+      prevSameUserProfile?.registeredAt,
+      prevSameUserProfile?.createdAt,
+      pendingUserRec?.profile?.registeredAt,
+      pendingUserRec?.profile?.createdAt,
+      mergedProf.registeredAt,
+      mergedProf.createdAt,
+      incomingProf.registeredAt,
+      incomingProf.createdAt
+    );
     const baseMergedLs = mergeLearningStateFields(
       mergeLearningStateFields(mergedProf, pendingUserRec?.profile),
       mergeLearningStateFields(prevSameUserProfile, localCachedLs)
@@ -6369,7 +6537,9 @@ function applySessionPayload(
       role: normalizeUserRole(mergedProf.role, pEmail),
       accountStatus: pAccStatus,
       membershipStatus: pLife.status,
-      daysUntilExpiry: pLife.daysRemaining
+      daysUntilExpiry: pLife.daysRemaining,
+      createdAt: earliestReg || mergedProf.createdAt || prevSameUserProfile?.createdAt || '',
+      ...(earliestReg ? { registeredAt: earliestReg } : {})
     };
     writeLocalLearningStateCache(state.profile.uid, extractLearningStateFromSource(state.profile));
     if (state.user) {
@@ -6810,13 +6980,27 @@ async function syncPendingLocalActionsToBackend(): Promise<void> {
           { retries: 0, timeoutMs: 8000 }
         ).catch(() => null);
         if (profRes?.ok && profRes.data?.success && profRes.data?.profile) {
+          const serverProf = profRes.data.profile as UserProfile;
+          const earliestReg = pickEarliestRegistrationIso(
+            p.registeredAt,
+            p.createdAt,
+            state.profile?.registeredAt,
+            state.profile?.createdAt,
+            serverProf.registeredAt,
+            serverProf.createdAt
+          );
+          const nextProf: UserProfile = {
+            ...serverProf,
+            createdAt: earliestReg || serverProf.createdAt || p.createdAt || '',
+            ...(earliestReg ? { registeredAt: earliestReg } : {})
+          };
           const freshOv = readOverlayStore();
           if (freshOv.users[activeUid]) {
-            freshOv.users[activeUid].profile = profRes.data.profile as UserProfile;
+            freshOv.users[activeUid].profile = nextProf;
             delete freshOv.users[activeUid]._pendingProfileSync;
             writeOverlayStore(freshOv);
           }
-          state.profile = profRes.data.profile as UserProfile;
+          state.profile = nextProf;
           if (state.user) state.user.displayName = state.profile.username;
           syncBaseWorkbookFromServerPayload({ profile: state.profile });
           overlayChanged = true;
@@ -6843,9 +7027,19 @@ async function syncPendingLocalActionsToBackend(): Promise<void> {
         ).catch(() => null);
         if (lsRes?.ok && lsRes.data?.success && lsRes.data?.profile) {
           const serverProf = lsRes.data.profile as UserProfile;
-          const merged = {
+          const earliestReg = pickEarliestRegistrationIso(
+            p.registeredAt,
+            p.createdAt,
+            state.profile?.registeredAt,
+            state.profile?.createdAt,
+            serverProf.registeredAt,
+            serverProf.createdAt
+          );
+          const merged: UserProfile = {
             ...serverProf,
-            ...mergeLearningStateFields(serverProf, state.profile)
+            ...mergeLearningStateFields(serverProf, state.profile),
+            createdAt: earliestReg || serverProf.createdAt || p.createdAt || '',
+            ...(earliestReg ? { registeredAt: earliestReg } : {})
           };
           const freshOv = readOverlayStore();
           if (freshOv.users[activeUid]) {
@@ -6961,7 +7155,7 @@ async function migrateOverlayAccountsToBackend(emailFilter?: string): Promise<bo
       phoneNumber: entry.profile.phoneNumber || '',
       dob: entry.profile.dob || '',
       passwordHash: pwHash,
-      createdAt: entry.profile.createdAt || '',
+      createdAt: pickEarliestRegistrationIso(entry.profile.registeredAt, entry.profile.createdAt) || entry.profile.createdAt || '',
       updatedAt: entry.profile.updatedAt || ''
     });
   }
@@ -7120,7 +7314,7 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
       phoneNumber: entry.profile.phoneNumber || '',
       dob: entry.profile.dob || '',
       passwordHash: entry.passwordHash,
-      createdAt: entry.profile.createdAt || '',
+      createdAt: pickEarliestRegistrationIso(entry.profile.registeredAt, entry.profile.createdAt) || entry.profile.createdAt || '',
       updatedAt: entry.profile.updatedAt || ''
     }));
 
@@ -7140,10 +7334,15 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
   let githubSync: any = null;
   if (getApiToken() && getComputedAdmin()) {
     const freshOv = readOverlayStore();
-    const overlayUsersPayload = Object.values(freshOv.users || {}).map((rec) => ({
-      ...rec.profile,
-      passwordHash: rec.passwordHash || ''
-    }));
+    const overlayUsersPayload = Object.values(freshOv.users || {}).map((rec) => {
+      const earliestReg = pickEarliestRegistrationIso(rec.profile?.registeredAt, rec.profile?.createdAt);
+      return {
+        ...rec.profile,
+        createdAt: earliestReg || rec.profile?.createdAt || '',
+        ...(earliestReg ? { registeredAt: earliestReg } : {}),
+        passwordHash: rec.passwordHash || ''
+      };
+    });
     const overlayRequestsPayload = Object.values(freshOv.requests || {});
     const overlayProgressPayload = Object.values(freshOv.progress || {});
     const overlayCatalogPayload = Object.values(freshOv.lessonCatalog || {});
@@ -7549,6 +7748,7 @@ async function registerWithEmail(
     linkedProviders: ['password'],
     mustChangePassword: false,
     isNewUser: !isAdminAccount,
+    registeredAt: nowIso,
     createdAt: nowIso,
     updatedAt: nowIso
   };
@@ -7617,7 +7817,18 @@ async function registerWithEmail(
           delete cleanOv.users[localUid];
           delete cleanOv.progress[localUid];
         }
-        const syncedProfile = (res.data.profile as UserProfile | undefined) || newProfile;
+        const rawSyncedProfile = (res.data.profile as UserProfile | undefined) || newProfile;
+        const earliestReg = pickEarliestRegistrationIso(
+          rawSyncedProfile.registeredAt,
+          rawSyncedProfile.createdAt,
+          newProfile.registeredAt,
+          newProfile.createdAt
+        );
+        const syncedProfile: UserProfile = {
+          ...rawSyncedProfile,
+          createdAt: earliestReg || rawSyncedProfile.createdAt || newProfile.createdAt || '',
+          ...(earliestReg ? { registeredAt: earliestReg } : {})
+        };
         cleanOv.users[syncedUid] = {
           profile: syncedProfile,
           passwordHash,
@@ -7745,11 +7956,25 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
               const syncedUid = String(res.data.user.uid);
               if (res.data.profile) {
                 const prevRec = ov.users[syncedUid] || ov.users[uid];
+                const serverProf = res.data.profile as UserProfile;
+                const earliestReg = pickEarliestRegistrationIso(
+                  excelEntry.profile.registeredAt,
+                  excelEntry.profile.createdAt,
+                  prevRec?.profile?.registeredAt,
+                  prevRec?.profile?.createdAt,
+                  serverProf.registeredAt,
+                  serverProf.createdAt
+                );
+                const mergedServerProf: UserProfile = {
+                  ...serverProf,
+                  createdAt: earliestReg || serverProf.createdAt || excelEntry.profile.createdAt || '',
+                  ...(earliestReg ? { registeredAt: earliestReg } : {})
+                };
                 if (syncedUid !== uid && ov.users[uid] && !ov.users[uid]._pendingProfileSync) {
                   delete ov.users[uid];
                 }
                 ov.users[syncedUid] = {
-                  profile: res.data.profile as UserProfile,
+                  profile: mergedServerProf,
                   passwordHash: prevRec?.passwordHash || excelEntry.passwordHash || '',
                   _syncedToBackend: true,
                   _pendingProfileSync: Boolean(prevRec?._pendingProfileSync)
@@ -7938,7 +8163,18 @@ async function changePassword(currentPassword: string, newPassword: string): Pro
     throw new Error((res.data && res.data.error) || 'Could not update password.');
   }
 
-  state.profile = res.data.profile as UserProfile;
+  const serverProf = res.data.profile as UserProfile;
+  const earliestReg = pickEarliestRegistrationIso(
+    state.profile?.registeredAt,
+    state.profile?.createdAt,
+    serverProf.registeredAt,
+    serverProf.createdAt
+  );
+  state.profile = {
+    ...serverProf,
+    createdAt: earliestReg || serverProf.createdAt || state.profile?.createdAt || '',
+    ...(earliestReg ? { registeredAt: earliestReg } : {})
+  };
   if (state.user) state.user.mustChangePassword = false;
   setTransientSessionCredentials(state.profile.email, newPassword);
   try {
@@ -8147,11 +8383,24 @@ async function adminUpdateUserDetails(
         body: JSON.stringify(updates)
       });
       if (res.ok && res.data?.success) {
-        const matchedProf = (res.data.user ||
+        const rawMatchedProf = (res.data.user ||
           (res.data.allUsers || []).find((u: UserProfile) => u.uid === userId)) as UserProfile | null;
         const ghSynced = Boolean(res.data.githubSync?.ok);
         const overlay = readOverlayStore();
         const existingRec = overlay.users[userId] || baseWorkbookStore.users[userId];
+        const earliestReg = pickEarliestRegistrationIso(
+          existingRec?.profile?.registeredAt,
+          existingRec?.profile?.createdAt,
+          rawMatchedProf?.registeredAt,
+          rawMatchedProf?.createdAt
+        );
+        const matchedProf: UserProfile | null = rawMatchedProf
+          ? {
+              ...rawMatchedProf,
+              createdAt: earliestReg || rawMatchedProf.createdAt || existingRec?.profile?.createdAt || '',
+              ...(earliestReg ? { registeredAt: earliestReg } : {})
+            }
+          : null;
         if (matchedProf) {
           overlay.users[userId] = {
             profile: { ...matchedProf },
@@ -8221,6 +8470,10 @@ async function adminUpdateUserDetails(
   }
   const life = evaluateMembershipLifecycle(requestedMemStatus, nextExpiry);
 
+  const earliestRegLocal = pickEarliestRegistrationIso(
+    existingEntry.profile.registeredAt,
+    existingEntry.profile.createdAt
+  );
   const updatedProf: UserProfile = {
     ...existingEntry.profile,
     ...(updates.username !== undefined ? { username: String(updates.username).trim().slice(0, 60) } : {}),
@@ -8238,6 +8491,8 @@ async function adminUpdateUserDetails(
     ...(updates.practiceLessonIds !== undefined ? { practiceLessonIds: updates.practiceLessonIds } : {}),
     ...(updates.practiceCourses !== undefined ? { practiceCourses: updates.practiceCourses } : {}),
     ...(updates.isNewUser !== undefined ? { isNewUser: Boolean(updates.isNewUser) } : {}),
+    createdAt: earliestRegLocal || existingEntry.profile.createdAt || '',
+    ...(earliestRegLocal ? { registeredAt: earliestRegLocal } : {}),
     updatedAt: new Date().toISOString()
   };
   const ov = readOverlayStore();
@@ -8271,14 +8526,22 @@ async function markUserReviewedAdmin(userId: string): Promise<boolean> {
 
   // 1. Optimistically clear ONLY isNewUser in memory & local caches while preserving membership state & sync flags
   const nowIso = new Date().toISOString();
+  const earliestRegReview = pickEarliestRegistrationIso(
+    targetProf.registeredAt,
+    targetProf.createdAt,
+    existingEntry?.profile?.registeredAt,
+    existingEntry?.profile?.createdAt
+  );
   const clearedProf: UserProfile = {
     ...targetProf,
     isNewUser: false,
+    createdAt: earliestRegReview || targetProf.createdAt || '',
+    ...(earliestRegReview ? { registeredAt: earliestRegReview } : {}),
     updatedAt: nowIso
   };
-  state.allUsers = state.allUsers.map((u) => (u && u.uid === cleanUid ? { ...u, isNewUser: false, updatedAt: nowIso } : u));
+  state.allUsers = state.allUsers.map((u) => (u && u.uid === cleanUid ? { ...u, isNewUser: false, createdAt: clearedProf.createdAt, ...(earliestRegReview ? { registeredAt: earliestRegReview } : {}), updatedAt: nowIso } : u));
   if (baseWorkbookStore.users[cleanUid]?.profile) {
-    baseWorkbookStore.users[cleanUid].profile = { ...baseWorkbookStore.users[cleanUid].profile, isNewUser: false, updatedAt: nowIso };
+    baseWorkbookStore.users[cleanUid].profile = { ...baseWorkbookStore.users[cleanUid].profile, isNewUser: false, createdAt: clearedProf.createdAt, ...(earliestRegReview ? { registeredAt: earliestRegReview } : {}), updatedAt: nowIso };
   }
   const ov = readOverlayStore();
   const prevOvRec = ov.users[cleanUid];
@@ -8314,10 +8577,20 @@ async function markUserReviewedAdmin(userId: string): Promise<boolean> {
           (res.data.user as UserProfile | undefined) ||
           curOvRec?.profile ||
           clearedProf;
+        const postReg = pickEarliestRegistrationIso(
+          earliestRegReview,
+          freshMergedProf.registeredAt,
+          freshMergedProf.createdAt
+        );
         if (curOvRec) {
           cleanOv.users[cleanUid] = {
             ...curOvRec,
-            profile: { ...freshMergedProf, isNewUser: false },
+            profile: {
+              ...freshMergedProf,
+              isNewUser: false,
+              createdAt: postReg || freshMergedProf.createdAt || '',
+              ...(postReg ? { registeredAt: postReg } : {})
+            },
             _pendingGithubSync: curOvRec._pendingGithubSync ? !ghSynced : !ghSynced,
             _githubSyncedAt: ghSynced ? Date.now() : Number(curOvRec._githubSyncedAt) || 0
           };
@@ -8335,7 +8608,22 @@ async function markUserReviewedAdmin(userId: string): Promise<boolean> {
   // 3. Mirror isNewUser: false to Firestore without overwriting newer membership edits
   try {
     const latestProf = state.allUsers.find((u) => u && u.uid === cleanUid) || clearedProf;
-    const mirrored = await mirrorAdminApprovalToFirestore(null, { ...latestProf, isNewUser: false }, 'approved', '').catch(() => false);
+    const mirrorReg = pickEarliestRegistrationIso(
+      earliestRegReview,
+      latestProf.registeredAt,
+      latestProf.createdAt
+    );
+    const mirrored = await mirrorAdminApprovalToFirestore(
+      null,
+      {
+        ...latestProf,
+        isNewUser: false,
+        createdAt: mirrorReg || latestProf.createdAt || '',
+        ...(mirrorReg ? { registeredAt: mirrorReg } : {})
+      },
+      'approved',
+      ''
+    ).catch(() => false);
     if (mirrored) persistedRemote = true;
   } catch {
     // non-fatal Firestore mirror
@@ -8376,7 +8664,18 @@ async function updateProfileDetails(params: {
         { retries: 1, timeoutMs: 10000 }
       );
       if (res.ok && res.data?.success && res.data?.profile) {
-        state.profile = res.data.profile as UserProfile;
+        const serverProf = res.data.profile as UserProfile;
+        const earliestReg = pickEarliestRegistrationIso(
+          state.profile?.registeredAt,
+          state.profile?.createdAt,
+          serverProf.registeredAt,
+          serverProf.createdAt
+        );
+        state.profile = {
+          ...serverProf,
+          createdAt: earliestReg || serverProf.createdAt || state.profile?.createdAt || '',
+          ...(earliestReg ? { registeredAt: earliestReg } : {})
+        };
         if (state.user) state.user.displayName = state.profile.username;
         const ov = readOverlayStore();
         if (ov.users[state.profile.uid]) {
@@ -8401,11 +8700,14 @@ async function updateProfileDetails(params: {
   }
 
   // Fallback: save locally in overlay and queue for automatic cloud sync when server is reachable
+  const earliestLocalReg = pickEarliestRegistrationIso(state.profile.registeredAt, state.profile.createdAt);
   const updatedLocalProfile: UserProfile = {
     ...state.profile,
     username: cleanUsername,
     phoneNumber: cleanPhone,
     dob: cleanDob,
+    createdAt: earliestLocalReg || state.profile.createdAt || '',
+    ...(earliestLocalReg ? { registeredAt: earliestLocalReg } : {}),
     updatedAt: nowIso
   };
   const overlay = readOverlayStore();
@@ -8915,13 +9217,26 @@ async function approveSubscriptionRequest(
         const ghSynced = Boolean(res.data.githubSync?.ok);
         const cleanOv = readOverlayStore();
         delete cleanOv.requests[reqDoc.requestId];
-        const approvedUser =
+        const rawApprovedUser =
           (res.data.allUsers || []).find(
             (u: UserProfile) =>
               u.uid === reqDoc.userId ||
               u.uid === reqDoc.studentUid ||
               (emailLower && String(u.email || '').toLowerCase() === emailLower)
           ) || matchedEntry?.profile || null;
+        const earliestApproveReg = pickEarliestRegistrationIso(
+          matchedEntry?.profile?.registeredAt,
+          matchedEntry?.profile?.createdAt,
+          rawApprovedUser?.registeredAt,
+          rawApprovedUser?.createdAt
+        );
+        const approvedUser: UserProfile | null = rawApprovedUser
+          ? {
+              ...rawApprovedUser,
+              createdAt: earliestApproveReg || rawApprovedUser.createdAt || matchedEntry?.profile?.createdAt || '',
+              ...(earliestApproveReg ? { registeredAt: earliestApproveReg } : {})
+            }
+          : null;
         if (approvedUser?.uid) {
           cleanOv.users[approvedUser.uid] = {
             profile: { ...approvedUser },
@@ -8961,6 +9276,7 @@ async function approveSubscriptionRequest(
   // Fallback without VPN / offline: update local Excel dataset + mirror to Firestore so Admin can export users.xlsx or push when reachable
   const nowIso = new Date().toISOString();
   const targetUid = matchedEntry?.profile?.uid || reqDoc.studentUid || reqDoc.userId;
+  const fallbackCreatedAt = pickEarliestRegistrationIso(reqDoc.createdAt);
   const baseProfile: UserProfile = matchedEntry?.profile || {
     uid: targetUid,
     studentUid: reqDoc.studentUid || targetUid,
@@ -8979,7 +9295,8 @@ async function approveSubscriptionRequest(
     practiceCourses: [],
     coursePasses: [],
     linkedProviders: ['password'],
-    createdAt: nowIso,
+    ...(fallbackCreatedAt ? { registeredAt: fallbackCreatedAt } : {}),
+    createdAt: fallbackCreatedAt,
     updatedAt: nowIso
   };
   const updatedProfile = applyRequestEntitlementToProfile(baseProfile, reqDoc);
@@ -9120,11 +9437,24 @@ async function updateUserMembershipAdmin(
         body: JSON.stringify(updates)
       });
       if (res.ok && res.data?.success) {
-        const matchedProf = (res.data.user ||
+        const rawMatchedProf = (res.data.user ||
           (res.data.allUsers || []).find((u: UserProfile) => u.uid === userId)) as UserProfile | null;
         const ghSynced = Boolean(res.data.githubSync?.ok);
         const overlay = readOverlayStore();
         const existingRec = overlay.users[userId] || baseWorkbookStore.users[userId];
+        const earliestMemReg = pickEarliestRegistrationIso(
+          existingRec?.profile?.registeredAt,
+          existingRec?.profile?.createdAt,
+          rawMatchedProf?.registeredAt,
+          rawMatchedProf?.createdAt
+        );
+        const matchedProf: UserProfile | null = rawMatchedProf
+          ? {
+              ...rawMatchedProf,
+              createdAt: earliestMemReg || rawMatchedProf.createdAt || existingRec?.profile?.createdAt || '',
+              ...(earliestMemReg ? { registeredAt: earliestMemReg } : {})
+            }
+          : null;
         if (matchedProf) {
           overlay.users[userId] = {
             profile: { ...matchedProf },
@@ -9187,6 +9517,10 @@ async function updateUserMembershipAdmin(
   }
   const life = evaluateMembershipLifecycle(reqStatus, nextExpiry);
 
+  const earliestMemLocalReg = pickEarliestRegistrationIso(
+    existingEntry.profile.registeredAt,
+    existingEntry.profile.createdAt
+  );
   const updatedProf: UserProfile = {
     ...existingEntry.profile,
     role: nextRole,
@@ -9199,6 +9533,8 @@ async function updateUserMembershipAdmin(
     ...(updates.subscribedCourses !== undefined ? { subscribedCourses: updates.subscribedCourses } : {}),
     ...(updates.practiceLessonIds !== undefined ? { practiceLessonIds: updates.practiceLessonIds } : {}),
     ...(updates.practiceCourses !== undefined ? { practiceCourses: updates.practiceCourses } : {}),
+    createdAt: earliestMemLocalReg || existingEntry.profile.createdAt || '',
+    ...(earliestMemLocalReg ? { registeredAt: earliestMemLocalReg } : {}),
     updatedAt: new Date().toISOString()
   };
   const overlay = readOverlayStore();
@@ -9952,7 +10288,7 @@ async function exportUsersWorkbook(): Promise<{
     practiceCourses: (profile.practiceCourses || []).join(','),
     mustChangePassword: profile.mustChangePassword ? 'true' : 'false',
     isNewUser: profile.isNewUser ? 'true' : 'false',
-    createdAt: String(profile.createdAt || ''),
+    createdAt: pickEarliestRegistrationIso(profile.registeredAt, profile.createdAt) || String(profile.createdAt || ''),
     updatedAt: String(profile.updatedAt || '')
   }));
 

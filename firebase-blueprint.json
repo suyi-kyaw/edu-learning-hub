@@ -118,6 +118,12 @@
           "type": "boolean",
           "description": "Whether this newly registered account has not yet been opened in Admin View/Edit"
         },
+        "registeredAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Original first-registration ISO timestamp preserved across later cloud mirror creation or profile updates",
+          "maxLength": 40
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

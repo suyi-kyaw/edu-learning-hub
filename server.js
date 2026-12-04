@@ -354,7 +354,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         videoProgressJson,
         lastLessonUpdatedAt,
         isNewUser: Boolean(u.isNewUser),
-        createdAt: u.createdAt || new Date().toISOString(),
+        createdAt: pickEarliestRegistrationIsoServer(u.registeredAt, u.createdAt) || '',
         updatedAt: u.updatedAt || new Date().toISOString()
       };
       return {
@@ -380,7 +380,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         lastLessonVideoIndex,
         videoProgressJson,
         lastLessonUpdatedAt,
-        createdAt: u.createdAt || '',
+        createdAt: pickEarliestRegistrationIsoServer(u.registeredAt, u.createdAt) || '',
         updatedAt: u.updatedAt || ''
       };
     });
@@ -902,6 +902,34 @@ function reconcileAuthStoreWithLessons(store, validMapOverride = null, storySetO
   return { store, changed };
 }
 
+function parseRegistrationMsServer(val) {
+  if (val === null || val === undefined || val === '') return 0;
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val) || val <= 0) return 0;
+    if (val > 20000 && val < 100000) {
+      return Math.round((val - 25569) * 86400 * 1000);
+    }
+    return val;
+  }
+  const raw = String(val).trim();
+  if (!raw) return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+function pickEarliestRegistrationIsoServer(...candidates) {
+  let bestMs = Infinity;
+  let bestIso = '';
+  for (const c of candidates) {
+    const ms = parseRegistrationMsServer(c);
+    if (ms > 0 && ms < bestMs) {
+      bestMs = ms;
+      bestIso = typeof c === 'string' && c.trim() ? c.trim() : new Date(ms).toISOString();
+    }
+  }
+  return bestIso;
+}
+
 function sanitizeUserPublic(u) {
   if (!u) return null;
   const lifecycle = evaluateMembershipLifecycleServer(u.membershipStatus, u.membershipExpiresAt);
@@ -933,7 +961,7 @@ function sanitizeUserPublic(u) {
     lastLessonVideoIndex: normalizeServerLessonVideoIndex(u.lastLessonVideoIndex),
     videoProgressJson: serializeServerVideoProgressMap(parseServerVideoProgressMap(u.videoProgressJson)),
     lastLessonUpdatedAt: String(u.lastLessonUpdatedAt || '').trim().slice(0, 40),
-    createdAt: u.createdAt || null,
+    createdAt: pickEarliestRegistrationIsoServer(u.registeredAt, u.createdAt) || null,
     updatedAt: u.updatedAt || null
   };
 }
@@ -1085,7 +1113,7 @@ function findAndSyncExcelUser(store, email, password) {
       isNewUser: String(row.isNewUser || '').toLowerCase() === 'true',
       passwordSalt: salt,
       passwordHash: hash,
-      createdAt: String(row.createdAt || '').trim() || nowIso,
+      createdAt: pickEarliestRegistrationIsoServer(row.registeredAt, row.createdAt),
       updatedAt: nowIso
     };
 
@@ -1155,13 +1183,21 @@ function syncAllExcelUsers(store) {
               isNewUser: String(row.isNewUser || '').toLowerCase() === 'true',
               passwordSalt: salt,
               passwordHash: hash,
-              createdAt: String(row.createdAt || new Date().toISOString()),
+              createdAt: pickEarliestRegistrationIsoServer(row.registeredAt, row.createdAt),
               updatedAt: String(row.updatedAt || new Date().toISOString())
             };
             if (!store.userProgress[uid]) {
               store.userProgress[uid] = sanitizeProgressInput(null, uid);
             }
             changed = true;
+          } else {
+            const earliest = pickEarliestRegistrationIsoServer(store.users[uid].registeredAt, store.users[uid].createdAt, row.registeredAt, row.createdAt);
+            const curMs = parseRegistrationMsServer(store.users[uid].createdAt);
+            const earlyMs = parseRegistrationMsServer(earliest);
+            if (earliest && (curMs === 0 || (earlyMs > 0 && earlyMs < curMs))) {
+              store.users[uid].createdAt = earliest;
+              changed = true;
+            }
           }
         }
         const reconciled = reconcileAuthStoreWithLessons(store);
@@ -2883,7 +2919,7 @@ app.post('/api/auth/migrate-browser-users', jsonParser, (req, res) => {
         mustChangePassword: false,
         passwordSalt: parts[1] || '',
         passwordHash: pwHash,
-        createdAt: String(raw?.createdAt || nowIso),
+        createdAt: pickEarliestRegistrationIsoServer(raw?.registeredAt, raw?.createdAt),
         updatedAt: String(raw?.updatedAt || nowIso)
       };
       if (!store.userProgress[uid]) {
@@ -4504,7 +4540,7 @@ app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser
         linkedProviders: ['password'],
         mustChangePassword: false,
         passwordHash: String(incomingUser?.passwordHash || ''),
-        createdAt: String(incomingUser?.createdAt || nowIso),
+        createdAt: pickEarliestRegistrationIsoServer(incomingUser?.registeredAt, incomingUser?.createdAt, reqDoc?.createdAt, incomingReq?.createdAt),
         updatedAt: nowIso
       };
       store.users[uid] = targetUser;
@@ -4697,6 +4733,7 @@ app.post('/api/admin/users/sync', requireAdminToken, jsonParser, async (req, res
       const existing = existingByUid || existingByEmail;
       const exTs = Date.parse(String(existing?.updatedAt || '')) || 0;
       const inTs = Date.parse(String(u.updatedAt || '')) || 0;
+      const earliestCreatedAt = pickEarliestRegistrationIsoServer(existing?.registeredAt, existing?.createdAt, u.registeredAt, u.createdAt);
       if (!existing || inTs >= exTs) {
         const targetUid = existing?.uid || uid;
         const resolvedRole = normalizeServerRole(u.role, email);
@@ -4734,9 +4771,15 @@ app.post('/api/admin/users/sync', requireAdminToken, jsonParser, async (req, res
           isNewUser: typeof u.isNewUser === 'boolean' ? u.isNewUser : Boolean(existing?.isNewUser),
           passwordSalt: rawSalt,
           passwordHash: rawHash,
-          createdAt: String(u.createdAt || existing?.createdAt || nowIso),
+          createdAt: earliestCreatedAt,
           updatedAt: String(u.updatedAt || nowIso)
         };
+      } else if (existing && earliestCreatedAt) {
+        const curMs = parseRegistrationMsServer(existing.createdAt);
+        const earlyMs = parseRegistrationMsServer(earliestCreatedAt);
+        if (curMs === 0 || (earlyMs > 0 && earlyMs < curMs)) {
+          existing.createdAt = earliestCreatedAt;
+        }
       }
     }
 

@@ -99,7 +99,7 @@ service cloud.firestore {
           'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
           'linkedProviders', 'mustChangePassword',
           'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
-          'videoProgressJson', 'lastLessonUpdatedAt', 'isNewUser',
+          'videoProgressJson', 'lastLessonUpdatedAt', 'isNewUser', 'registeredAt',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
@@ -121,6 +121,7 @@ service cloud.firestore {
         (!('videoProgressJson' in data) || (data.videoProgressJson is string && data.videoProgressJson.size() <= 20000)) &&
         (!('lastLessonUpdatedAt' in data) || (data.lastLessonUpdatedAt is string && data.lastLessonUpdatedAt.size() <= 40)) &&
         (!('isNewUser' in data) || data.isNewUser is bool) &&
+        (!('registeredAt' in data) || (data.registeredAt is string && data.registeredAt.size() <= 40)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -485,9 +486,11 @@ service cloud.firestore {
             (!('accountStatus' in incoming()) || ('accountStatus' in existing() && incoming().accountStatus == existing().accountStatus)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'studentUid', 'username', 'email', 'phoneNumber', 'dob', 'linkedProviders', 'mustChangePassword',
+              'registeredAt',
               'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex', 'videoProgressJson', 'lastLessonUpdatedAt',
               'updatedAt'
             ]) &&
+            (!('registeredAt' in existing()) || existing().registeredAt == '' || ('registeredAt' in incoming() && incoming().registeredAt == existing().registeredAt)) &&
             incoming().role == existing().role &&
             incoming().membershipStatus == existing().membershipStatus &&
             incoming().membershipPlan == existing().membershipPlan &&
