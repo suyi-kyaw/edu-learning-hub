@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-04T17:27:50.512Z",
+  "updatedAt": "2026-12-04T17:56:58.554Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -184,6 +184,32 @@
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-11-19T12:10:14.709Z",
       "updatedAt": "2026-12-04T03:42:40.389Z"
+    },
+    "usr_c97365f8094bd643": {
+      "uid": "usr_c97365f8094bd643",
+      "username": "WinHtet",
+      "email": "wathteelay87@gmail.com",
+      "phoneNumber": "+959757660628",
+      "dob": "1987-12-30",
+      "passwordHash": "sha256$ae1934f76c4e54b8d69a2357f49733c9$203f9c58efe7803f0bd4685a8b64aec1885554393a675eb2065501d92e16cdae",
+      "role": "student",
+      "accountStatus": "active",
+      "membershipStatus": "free",
+      "membershipPlan": "none",
+      "membershipExpiresAt": "",
+      "subscribedLessonIds": [],
+      "subscribedCourses": [],
+      "practiceLessonIds": [],
+      "practiceCourses": [],
+      "mustChangePassword": false,
+      "isNewUser": true,
+      "lastLessonId": "",
+      "lastLessonTab": "",
+      "lastLessonVideoIndex": 0,
+      "videoProgressJson": "{}",
+      "lastLessonUpdatedAt": "",
+      "createdAt": "2026-12-04T17:56:56.621Z",
+      "updatedAt": "2026-12-04T17:56:56.621Z"
     },
     "usr_efc1f711789e32bc": {
       "uid": "usr_efc1f711789e32bc",
