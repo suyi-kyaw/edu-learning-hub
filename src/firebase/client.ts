@@ -950,6 +950,8 @@ interface ExcelUserRecord {
   _pendingProfileSync?: boolean;
   _pendingLearningStateSync?: boolean;
   _adminEditedLocal?: boolean;
+  _pendingGithubSync?: boolean;
+  _githubSyncedAt?: number;
 }
 
 interface CancelledRequestEntry {
@@ -1148,7 +1150,10 @@ function mirrorOverlayUsersToIdb(usersMap: Record<string, ExcelUserRecord>): voi
       passwordHash: safeHash,
       _syncedToBackend: Boolean(rec._syncedToBackend),
       _pendingProfileSync: Boolean(rec._pendingProfileSync),
-      _pendingLearningStateSync: Boolean(rec._pendingLearningStateSync)
+      _pendingLearningStateSync: Boolean(rec._pendingLearningStateSync),
+      _adminEditedLocal: Boolean(rec._adminEditedLocal),
+      _pendingGithubSync: Boolean(rec._pendingGithubSync),
+      ...(Number(rec._githubSyncedAt) > 0 ? { _githubSyncedAt: Number(rec._githubSyncedAt) } : {})
     };
   }
   if (Object.keys(sanitized).length > 0) {
@@ -3267,32 +3272,60 @@ function isProfileEntitled(p?: Partial<UserProfile> | null): boolean {
 function mergeProfilesEntitlementSafe(
   remoteProfile: UserProfile,
   localProfile: UserProfile,
-  localIsAdminEdited = false
+  localIsAdminEdited = false,
+  localPendingGithubSync = false
 ): UserProfile {
-  if (localIsAdminEdited) {
-    return { ...localProfile };
-  }
   const remoteTs = parseIsoTimestamp(remoteProfile.updatedAt);
   const localTs = parseIsoTimestamp(localProfile.updatedAt);
+
+  if (localIsAdminEdited) {
+    if (!localPendingGithubSync && remoteTs > localTs + 1000 && localTs > 0) {
+      const remoteExp = remoteProfile.membershipExpiresAt || '';
+      const remoteLife = evaluateMembershipLifecycle(remoteProfile.membershipStatus, remoteExp);
+      const mergedLearning = mergeLearningStateFields(remoteProfile, localProfile);
+      return {
+        ...localProfile,
+        ...remoteProfile,
+        ...mergedLearning,
+        uid: remoteProfile.uid || localProfile.uid,
+        studentUid: remoteProfile.studentUid || localProfile.studentUid,
+        firestoreUid: remoteProfile.firestoreUid || localProfile.firestoreUid,
+        role: normalizeUserRole(remoteProfile.role, remoteProfile.email),
+        accountStatus: normalizeAccountStatus(remoteProfile.accountStatus, remoteProfile.email),
+        membershipStatus: remoteLife.status,
+        daysUntilExpiry: remoteLife.daysRemaining,
+        membershipPlan: normalizePlan(remoteProfile.membershipPlan),
+        membershipExpiresAt: remoteExp
+      };
+    }
+    return { ...localProfile };
+  }
+
   const remoteEntitled = isProfileEntitled(remoteProfile);
   const localEntitled = isProfileEntitled(localProfile);
 
-  // If remote is newer, or remote holds approved/active entitlements while local only had free/older info,
-  // pick the newer personal profile fields while ALWAYS preserving approved remote entitlements.
+  // Strictly newer updatedAt wins so intentional Admin upgrades OR downgrades (e.g. active -> free/inactive) never revert.
+  // Only break ties with entitlement preservation when timestamps match or are missing.
   const newerMeta = localTs > remoteTs ? localProfile : remoteProfile;
-  const keepRemoteEntitlements = remoteTs >= localTs || (remoteEntitled && !localEntitled);
+  let keepRemoteEntitlements: boolean;
+  if (localTs > 0 && remoteTs > 0 && localTs !== remoteTs) {
+    keepRemoteEntitlements = remoteTs > localTs;
+  } else if (remoteTs > localTs) {
+    keepRemoteEntitlements = true;
+  } else if (localTs > remoteTs) {
+    keepRemoteEntitlements = false;
+  } else {
+    keepRemoteEntitlements = remoteEntitled || !localEntitled;
+  }
   const entSrc = keepRemoteEntitlements ? remoteProfile : localProfile;
 
   const unionUnique = (a?: string[], b?: string[]) =>
     Array.from(new Set([...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])].filter(Boolean)));
 
-  const shouldUnionEntitlements = remoteEntitled && localEntitled;
+  const shouldUnionEntitlements = remoteEntitled && localEntitled && remoteTs === localTs;
   const accSrc = remoteTs >= localTs ? remoteProfile : localProfile;
   const resolvedExp = entSrc.membershipExpiresAt || '';
-  const rawPickedStatus =
-    remoteProfile.membershipStatus === 'active' && keepRemoteEntitlements && entSrc.membershipStatus !== 'grace_period'
-      ? 'active'
-      : entSrc.membershipStatus;
+  const rawPickedStatus = entSrc.membershipStatus;
   const evaluatedLifecycle = evaluateMembershipLifecycle(rawPickedStatus, resolvedExp);
 
   const mergedLearning = mergeLearningStateFields(remoteProfile, localProfile);
@@ -3311,7 +3344,7 @@ function mergeProfilesEntitlementSafe(
     accountStatus: normalizeAccountStatus(accSrc.accountStatus, newerMeta.email),
     membershipStatus: evaluatedLifecycle.status,
     daysUntilExpiry: evaluatedLifecycle.daysRemaining,
-    membershipPlan: entSrc.membershipPlan,
+    membershipPlan: normalizePlan(entSrc.membershipPlan),
     membershipExpiresAt: resolvedExp,
     subscribedLessonIds: shouldUnionEntitlements
       ? unionUnique(remoteProfile.subscribedLessonIds, localProfile.subscribedLessonIds)
@@ -3629,15 +3662,26 @@ async function pullFirestoreRequestsAndUsersForAdmin(
               firestoreUid: fsUid,
               studentUid: curEntry.profile.studentUid || studentUid || curEntry.profile.uid
             };
-            if (isProfileEntitled(fsProfile) && !curEntry._adminEditedLocal) {
-              const mergedProf = mergeProfilesEntitlementSafe(fsProfile, nextProf, false);
+            const fsTs = parseIsoTimestamp(fsProfile.updatedAt);
+            const curTs = parseIsoTimestamp(curEntry.profile.updatedAt);
+            const curPendingGh = Boolean((curEntry as any)._pendingGithubSync);
+            const shouldAdoptFirestore =
+              !curPendingGh &&
+              ((!curEntry._adminEditedLocal && fsTs > curTs) ||
+                (Boolean(curEntry._adminEditedLocal) && fsTs > curTs + 1500) ||
+                (!curEntry._adminEditedLocal && isProfileEntitled(fsProfile) && !isProfileEntitled(curEntry.profile) && fsTs >= curTs));
+            if (shouldAdoptFirestore) {
+              const mergedProf = mergeProfilesEntitlementSafe(fsProfile, nextProf, false, false);
               mergedProf.uid = curEntry.profile.uid;
+              mergedProf.studentUid = curEntry.profile.studentUid || studentUid || curEntry.profile.uid;
               mergedProf.firestoreUid = fsUid;
               overlay.users[curEntry.profile.uid] = {
                 profile: mergedProf,
                 passwordHash: curEntry.passwordHash || '',
                 _syncedToBackend: Boolean((curEntry as any)._syncedToBackend),
-                _adminEditedLocal: Boolean(curEntry._adminEditedLocal)
+                _adminEditedLocal: Boolean(curEntry._adminEditedLocal),
+                _pendingGithubSync: Boolean((curEntry as any)._pendingGithubSync),
+                _githubSyncedAt: Number((curEntry as any)._githubSyncedAt) || 0
               };
               overlayChanged = true;
             } else if (!curEntry.profile.firestoreUid) {
@@ -3645,7 +3689,9 @@ async function pullFirestoreRequestsAndUsersForAdmin(
                 profile: nextProf,
                 passwordHash: curEntry.passwordHash || '',
                 _syncedToBackend: Boolean((curEntry as any)._syncedToBackend),
-                _adminEditedLocal: Boolean(curEntry._adminEditedLocal)
+                _adminEditedLocal: Boolean(curEntry._adminEditedLocal),
+                _pendingGithubSync: Boolean((curEntry as any)._pendingGithubSync),
+                _githubSyncedAt: Number((curEntry as any)._githubSyncedAt) || 0
               };
               overlayChanged = true;
             }
@@ -3839,52 +3885,101 @@ async function mirrorAdminApprovalToFirestore(
   }
 
   if (updatedProfile) {
-    const fsUid = await findFirestoreUidForUser(updatedProfile, reqDoc);
-    if (fsUid) {
-      const cleanUid = sanitizeDocId(fsUid);
+    const resolvedFsUid = (await findFirestoreUidForUser(updatedProfile, reqDoc)) || sanitizeDocId(updatedProfile.uid || '');
+    if (resolvedFsUid) {
+      const cleanUid = sanitizeDocId(resolvedFsUid);
       const userPath = `users/${cleanUid}`;
       try {
         const uRef = doc(firestoreDb, 'users', cleanUid);
         const existingUser = await getDoc(uRef).catch(() => null);
+        const targetEmail = String(updatedProfile.email || '').trim().toLowerCase().slice(0, 160);
+        const resolvedRole = normalizeUserRole(updatedProfile.role, targetEmail);
+        const resolvedAccountStatus = normalizeAccountStatus(updatedProfile.accountStatus, targetEmail);
+        const resolvedExp = normalizeExcelDob(updatedProfile.membershipExpiresAt);
+        const resolvedMemStatus = evaluateMembershipLifecycle(updatedProfile.membershipStatus, resolvedExp).status;
+        const resolvedPlan = normalizePlan(updatedProfile.membershipPlan);
+        const cleanDob = normalizeExcelDob(updatedProfile.dob);
+        const validDob = /^\d{4}-\d{2}-\d{2}$/.test(cleanDob) ? cleanDob : '';
+        const cleanStudentUid = sanitizeDocId(String(updatedProfile.studentUid || updatedProfile.uid || cleanUid));
+        const safeUsername = String(updatedProfile.username || targetEmail.split('@')[0] || 'Learner').trim().slice(0, 60) || 'Learner';
+        const safePhone = String(updatedProfile.phoneNumber || '').trim().slice(0, 32);
+        const safeSubLessons = (updatedProfile.subscribedLessonIds || []).map((x) => sanitizeDocId(String(x))).filter(Boolean).slice(0, 100);
+        const safeSubCourses = (updatedProfile.subscribedCourses || []).map((c) => normalizeCourseName(c).slice(0, 80)).filter(Boolean).slice(0, 50);
+        const safePracLessons = (updatedProfile.practiceLessonIds || []).map((x) => sanitizeDocId(String(x))).filter(Boolean).slice(0, 100);
+        const safePracCourses = (updatedProfile.practiceCourses || []).map((c) => normalizeCourseName(c).slice(0, 80)).filter(Boolean).slice(0, 50);
+        const safeProviders =
+          Array.isArray(updatedProfile.linkedProviders) && updatedProfile.linkedProviders.length > 0
+            ? updatedProfile.linkedProviders.map((p) => String(p || '').slice(0, 40)).filter(Boolean).slice(0, 5)
+            : ['password'];
+
         if (existingUser && existingUser.exists()) {
-          const resolvedRole = normalizeUserRole(updatedProfile.role, updatedProfile.email);
-          const resolvedAccountStatus = normalizeAccountStatus(updatedProfile.accountStatus, updatedProfile.email);
-          const resolvedExp = normalizeExcelDob(updatedProfile.membershipExpiresAt);
-          const resolvedMemStatus = evaluateMembershipLifecycle(updatedProfile.membershipStatus, resolvedExp).status;
-          await setDoc(
-            uRef,
-            {
-              role: resolvedRole,
-              accountStatus: resolvedAccountStatus,
-              membershipStatus: resolvedMemStatus,
-              membershipPlan: normalizePlan(updatedProfile.membershipPlan),
-              membershipExpiresAt: resolvedExp,
-              subscribedLessonIds: (updatedProfile.subscribedLessonIds || []).slice(0, 100),
-              subscribedCourses: (updatedProfile.subscribedCourses || []).slice(0, 50),
-              practiceLessonIds: (updatedProfile.practiceLessonIds || []).slice(0, 100),
-              practiceCourses: (updatedProfile.practiceCourses || []).slice(0, 50),
-              updatedAt: serverTimestamp()
-            },
-            { merge: true }
-          );
-          if (String(updatedProfile.email || '').trim().toLowerCase() !== ADMIN_EMAIL) {
-            const adminAllowRef = doc(firestoreDb, 'admins', cleanUid);
-            if (resolvedRole === 'admin' && resolvedAccountStatus === 'active') {
-              await setDoc(
-                adminAllowRef,
-                {
-                  uid: cleanUid,
-                  email: String(updatedProfile.email || '').trim().toLowerCase().slice(0, 160),
-                  grantedAt: serverTimestamp()
-                },
-                { merge: true }
-              ).catch(() => {});
-            } else {
-              await deleteDoc(adminAllowRef).catch(() => {});
-            }
+          const exData = (existingUser.data() || {}) as Record<string, unknown>;
+          const updatePayload: Record<string, unknown> = {
+            username: safeUsername,
+            email: targetEmail,
+            phoneNumber: safePhone,
+            dob: validDob,
+            role: resolvedRole,
+            accountStatus: resolvedAccountStatus,
+            membershipStatus: resolvedMemStatus,
+            membershipPlan: resolvedPlan,
+            membershipExpiresAt: resolvedExp,
+            subscribedLessonIds: safeSubLessons,
+            subscribedCourses: safeSubCourses,
+            practiceLessonIds: safePracLessons,
+            practiceCourses: safePracCourses,
+            mustChangePassword: Boolean(updatedProfile.mustChangePassword),
+            isNewUser: Boolean(updatedProfile.isNewUser),
+            updatedAt: serverTimestamp()
+          };
+          if (cleanStudentUid && (!exData.studentUid || exData.studentUid === cleanStudentUid)) {
+            updatePayload.studentUid = cleanStudentUid;
           }
-          mirroredAny = true;
+          if (!exData.linkedProviders) {
+            updatePayload.linkedProviders = safeProviders;
+          }
+          await setDoc(uRef, updatePayload, { merge: true });
+        } else {
+          await setDoc(uRef, {
+            uid: cleanUid,
+            studentUid: cleanStudentUid,
+            username: safeUsername,
+            email: targetEmail,
+            phoneNumber: safePhone,
+            dob: validDob,
+            role: resolvedRole,
+            accountStatus: resolvedAccountStatus,
+            membershipStatus: resolvedMemStatus,
+            membershipPlan: resolvedPlan,
+            membershipExpiresAt: resolvedExp,
+            subscribedLessonIds: safeSubLessons,
+            subscribedCourses: safeSubCourses,
+            practiceLessonIds: safePracLessons,
+            practiceCourses: safePracCourses,
+            linkedProviders: safeProviders,
+            mustChangePassword: Boolean(updatedProfile.mustChangePassword),
+            isNewUser: Boolean(updatedProfile.isNewUser),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+          });
         }
+        if (targetEmail !== ADMIN_EMAIL) {
+          const adminAllowRef = doc(firestoreDb, 'admins', cleanUid);
+          if (resolvedRole === 'admin' && resolvedAccountStatus === 'active') {
+            await setDoc(
+              adminAllowRef,
+              {
+                uid: cleanUid,
+                email: targetEmail,
+                grantedAt: serverTimestamp()
+              },
+              { merge: true }
+            ).catch(() => {});
+          } else {
+            await deleteDoc(adminAllowRef).catch(() => {});
+          }
+        }
+        mirroredAny = true;
       } catch (err) {
         try {
           handleFirestoreError(err, OperationType.UPDATE, userPath);
@@ -4683,7 +4778,8 @@ function getMergedDataset(): ExcelDataset {
         profile: mergeProfilesEntitlementSafe(
           baseTarget.profile,
           ovRec.profile,
-          Boolean(ovRec._adminEditedLocal)
+          Boolean(ovRec._adminEditedLocal),
+          Boolean(ovRec._pendingGithubSync)
         ),
         passwordHash: ovRec.passwordHash || baseTarget.passwordHash
       };
@@ -4747,6 +4843,14 @@ function getExcelSyncSummary(): ExcelSyncSummary {
       Object.values(baseWorkbookStore.users).find(
         (b) => b.profile.email.toLowerCase() === ovRec.profile.email.toLowerCase()
       );
+    const isRecentSyncedShield =
+      !ovRec._pendingGithubSync &&
+      Boolean(ovRec._adminEditedLocal) &&
+      Number(ovRec._githubSyncedAt) > 0 &&
+      Date.now() - Number(ovRec._githubSyncedAt) < 10 * 60 * 1000;
+    if (isRecentSyncedShield) {
+      continue;
+    }
     if (!baseRec) {
       delta++;
     } else if (parseIsoTimestamp(ovRec.profile.updatedAt) > parseIsoTimestamp(baseRec.profile.updatedAt)) {
@@ -4799,7 +4903,8 @@ function buildSessionPayload(dataset: ExcelDataset, uid: string): Record<string,
     profile = mergeProfilesEntitlementSafe(
       profile,
       cached.profile,
-      Boolean(ovMatch?._adminEditedLocal)
+      Boolean(ovMatch?._adminEditedLocal),
+      Boolean(ovMatch?._pendingGithubSync)
     );
   }
   const resolvedUid = profile.uid || uid;
@@ -5533,25 +5638,16 @@ function reconcileProfileEntitlements(
     const hasFullLessons = nextLessons.length > 0;
     const hasPracLessons = nextPracticeLessons.length > 0;
     const hasAnyEntitlement = hasFullCourses || hasPracCourses || hasFullLessons || hasPracLessons;
-    const hasTimePass = isTimePassActive({ ...profile, membershipPlan: nextPlan, membershipExpiresAt: rawExp });
+    const isTimePassPlan = nextPlan === 'monthly' || nextPlan === 'annual';
 
-    if (!hasAnyEntitlement && !hasTimePass) {
-      if (nextStatus === 'active') {
-        nextStatus = 'free';
-        changed = true;
-      }
-      if (nextPlan !== 'none' && nextStatus === 'free') {
-        nextPlan = 'none';
-        changed = true;
-      }
-    } else if (hasAnyEntitlement && (nextStatus === 'active' || nextStatus === 'grace_period')) {
+    // Preserve Admin-saved 'active' status and selected plan (including Monthly/Annual passes and manual Active grants without checkboxes).
+    if (hasAnyEntitlement && !isTimePassPlan && (nextStatus === 'active' || nextStatus === 'grace_period')) {
       const matchesCurrent =
         (nextPlan === 'course' && hasFullCourses) ||
         (nextPlan === 'practice_course' && hasPracCourses) ||
         (nextPlan === 'per_lesson' && hasFullLessons) ||
-        (nextPlan === 'practice_lesson' && hasPracLessons) ||
-        hasTimePass;
-      if (!matchesCurrent) {
+        (nextPlan === 'practice_lesson' && hasPracLessons);
+      if (!matchesCurrent && nextPlan === 'none') {
         nextPlan = hasFullCourses
           ? 'course'
           : hasPracCourses
@@ -5564,7 +5660,12 @@ function reconcileProfileEntitlements(
     }
   }
 
-  if (nextPlan !== profile.membershipPlan || nextStatus !== profile.membershipStatus || accStatus !== profile.accountStatus) {
+  const prevPlanNorm = normalizePlan(profile.membershipPlan);
+  if (
+    (profile.membershipPlan !== undefined && nextPlan !== prevPlanNorm) ||
+    nextStatus !== profile.membershipStatus ||
+    (profile.accountStatus !== undefined && accStatus !== profile.accountStatus)
+  ) {
     changed = true;
   }
 
@@ -5659,15 +5760,29 @@ function reconcileDatasetWithLessons(
     }
   }
 
-  // 2. Reconcile user accounts in merged dataset & overlay
+  // 2. Reconcile user accounts in merged dataset & overlay without wiping Admin flags
   for (const [uid, rec] of Object.entries(dataset.users || {})) {
     if (!rec?.profile) continue;
     const { profile: cleaned, changed } = reconcileProfileEntitlements(rec.profile, explicitDeletedSet);
     if (changed) {
       cleaned.updatedAt = nowIso;
       dataset.users[uid] = { ...rec, profile: cleaned };
-      overlay.users[uid] = { profile: cleaned, passwordHash: rec.passwordHash };
-      overlayDirty = true;
+      if (overlay.users[uid]) {
+        overlay.users[uid] = {
+          ...overlay.users[uid],
+          profile: cleaned,
+          passwordHash: rec.passwordHash || overlay.users[uid].passwordHash
+        };
+        overlayDirty = true;
+      } else if (explicitDeletedSet.size > 0) {
+        overlay.users[uid] = {
+          profile: cleaned,
+          passwordHash: rec.passwordHash,
+          _adminEditedLocal: true,
+          _pendingGithubSync: true
+        };
+        overlayDirty = true;
+      }
       datasetDirty = true;
     }
   }
@@ -6019,22 +6134,81 @@ async function resolveActiveCurriculumForHydration(): Promise<void> {
   }
 }
 
+function mergeIncomingAllUsersWithOverlay(incomingUsers: UserProfile[]): UserProfile[] {
+  const overlay = readOverlayStore();
+  const overlayEntries = Object.entries(overlay.users || {});
+  const byUidOrEmail = new Map<string, UserProfile>();
+  const matchedOverlayKeys = new Set<string>();
+
+  const normalizeIncoming = (u: UserProfile): UserProfile => {
+    const uLife = evaluateMembershipLifecycle(u.membershipStatus, u.membershipExpiresAt);
+    return {
+      ...u,
+      role: normalizeUserRole(u.role, u.email),
+      accountStatus: normalizeAccountStatus(u.accountStatus, u.email),
+      membershipStatus: uLife.status,
+      daysUntilExpiry: uLife.daysRemaining,
+      membershipPlan: normalizePlan(u.membershipPlan)
+    };
+  };
+
+  for (const rawU of incomingUsers) {
+    if (!rawU?.uid || !rawU?.email) continue;
+    const normU = normalizeIncoming(rawU);
+    const emailLower = String(normU.email || '').trim().toLowerCase();
+    const ovMatchEntry = overlayEntries.find(
+      ([k, rec]) =>
+        k === normU.uid ||
+        rec?.profile?.uid === normU.uid ||
+        (emailLower && String(rec?.profile?.email || '').trim().toLowerCase() === emailLower)
+    );
+    if (ovMatchEntry && ovMatchEntry[1]?.profile) {
+      matchedOverlayKeys.add(ovMatchEntry[0]);
+      const ovRec = ovMatchEntry[1];
+      const merged = mergeProfilesEntitlementSafe(
+        normU,
+        ovRec.profile,
+        Boolean(ovRec._adminEditedLocal),
+        Boolean(ovRec._pendingGithubSync)
+      );
+      byUidOrEmail.set(merged.uid || normU.uid, merged);
+    } else {
+      byUidOrEmail.set(normU.uid, normU);
+    }
+  }
+
+  for (const [k, ovRec] of overlayEntries) {
+    if (matchedOverlayKeys.has(k) || !ovRec?.profile?.uid || !ovRec?.profile?.email) continue;
+    byUidOrEmail.set(ovRec.profile.uid, normalizeIncoming(ovRec.profile));
+  }
+
+  return Array.from(byUidOrEmail.values());
+}
+
 function syncBaseWorkbookFromServerPayload(data: Record<string, unknown>): void {
   if (!data || typeof data !== 'object') return;
   if (Array.isArray(data.allUsers)) {
     const nextUsers: Record<string, ExcelUserRecord> = {};
     for (const rawU of data.allUsers as UserProfile[]) {
       if (!rawU?.uid || !rawU?.email) continue;
-      const prevHash = baseWorkbookStore.users[rawU.uid]?.passwordHash || '';
-      nextUsers[rawU.uid] = { profile: { ...rawU }, passwordHash: prevHash };
+      const existing = baseWorkbookStore.users[rawU.uid];
+      const prevHash = existing?.passwordHash || '';
+      const existingTs = existing?.profile ? parseIsoTimestamp(existing.profile.updatedAt) : 0;
+      const incomingTs = parseIsoTimestamp(rawU.updatedAt);
+      const chosenProf = existing?.profile && existingTs > incomingTs ? existing.profile : rawU;
+      nextUsers[rawU.uid] = { profile: { ...chosenProf }, passwordHash: prevHash };
     }
     baseWorkbookStore.users = nextUsers;
     baseWorkbookStore.loaded = true;
   } else if (data.profile && typeof data.profile === 'object') {
     const prof = data.profile as UserProfile;
     if (prof.uid && prof.email) {
-      const prevHash = baseWorkbookStore.users[prof.uid]?.passwordHash || '';
-      baseWorkbookStore.users[prof.uid] = { profile: { ...prof }, passwordHash: prevHash };
+      const existing = baseWorkbookStore.users[prof.uid];
+      const prevHash = existing?.passwordHash || '';
+      const existingTs = existing?.profile ? parseIsoTimestamp(existing.profile.updatedAt) : 0;
+      const incomingTs = parseIsoTimestamp(prof.updatedAt);
+      const chosenProf = existing?.profile && existingTs > incomingTs ? existing.profile : prof;
+      baseWorkbookStore.users[prof.uid] = { profile: { ...chosenProf }, passwordHash: prevHash };
       baseWorkbookStore.loaded = true;
     }
   }
@@ -6125,16 +6299,7 @@ function applyAdminMutationPayload(data: Record<string, unknown>): void {
       );
     }
     if (Array.isArray(data.allUsers)) {
-      state.allUsers = (data.allUsers as UserProfile[]).map((u) => {
-        const uLife = evaluateMembershipLifecycle(u.membershipStatus, u.membershipExpiresAt);
-        return {
-          ...u,
-          role: normalizeUserRole(u.role, u.email),
-          accountStatus: normalizeAccountStatus(u.accountStatus, u.email),
-          membershipStatus: uLife.status,
-          daysUntilExpiry: uLife.daysRemaining
-        };
-      });
+      state.allUsers = mergeIncomingAllUsersWithOverlay(data.allUsers as UserProfile[]);
     }
   }
   state.isAdmin = getComputedAdmin();
@@ -6299,16 +6464,7 @@ function applySessionPayload(
       );
     }
     if (Array.isArray(data.allUsers)) {
-      state.allUsers = (data.allUsers as UserProfile[]).map((u) => {
-        const uLife = evaluateMembershipLifecycle(u.membershipStatus, u.membershipExpiresAt);
-        return {
-          ...u,
-          role: normalizeUserRole(u.role, u.email),
-          accountStatus: normalizeAccountStatus(u.accountStatus, u.email),
-          membershipStatus: uLife.status,
-          daysUntilExpiry: uLife.daysRemaining
-        };
-      });
+      state.allUsers = mergeIncomingAllUsersWithOverlay(data.allUsers as UserProfile[]);
     }
   } else {
     state.allRequests = [];
@@ -7007,14 +7163,49 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
       }
     } else {
       githubSync = syncRes.data.githubSync || null;
-      applySessionPayload(syncRes.data);
-      syncBaseWorkbookFromServerPayload(syncRes.data);
+      const ghSynced = Boolean(githubSync?.ok);
       const cleanOverlay = readOverlayStore();
-      cleanOverlay.users = {};
+      const serverUsersArr = Array.isArray(syncRes.data.allUsers) ? (syncRes.data.allUsers as UserProfile[]) : [];
+      const nextOverlayUsers: Record<string, ExcelUserRecord> = {};
+      for (const [uid, rec] of Object.entries(cleanOverlay.users || {})) {
+        if (!rec?.profile) continue;
+        const matchedServerProf = serverUsersArr.find(
+          (u) =>
+            u.uid === uid ||
+            (rec.profile.email && String(u.email || '').trim().toLowerCase() === rec.profile.email.trim().toLowerCase())
+        );
+        const mergedProf = matchedServerProf
+          ? mergeProfilesEntitlementSafe(
+              matchedServerProf,
+              rec.profile,
+              Boolean(rec._adminEditedLocal),
+              Boolean(rec._pendingGithubSync)
+            )
+          : rec.profile;
+        if (!ghSynced && (rec._adminEditedLocal || rec._pendingGithubSync)) {
+          nextOverlayUsers[uid] = {
+            ...rec,
+            profile: mergedProf,
+            _adminEditedLocal: true,
+            _pendingGithubSync: true
+          };
+        } else if (ghSynced && rec._adminEditedLocal) {
+          nextOverlayUsers[uid] = {
+            ...rec,
+            profile: mergedProf,
+            _adminEditedLocal: true,
+            _pendingGithubSync: false,
+            _githubSyncedAt: Date.now()
+          };
+        }
+      }
+      cleanOverlay.users = nextOverlayUsers;
       cleanOverlay.requests = {};
       cleanOverlay.progress = {};
       cleanOverlay.lessonCatalog = {};
       writeOverlayStore(cleanOverlay);
+      applySessionPayload(syncRes.data);
+      syncBaseWorkbookFromServerPayload(syncRes.data);
     }
 
     if ((freshOv.siteConfig as any)?._pendingServerSync && freshOv.siteConfig) {
@@ -7264,6 +7455,14 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
     }
     // Quietly flush any offline-registered Excel overlay accounts to Cloudflare D1 if connected
     void migrateOverlayAccountsToBackend().catch(() => false);
+  }
+
+  // 5. Ensure non-VPN / tokenless Admin sessions also pull latest Firestore Cloud Queue users/requests on refresh
+  if (getComputedAdmin() && Date.now() - lastAdminFirestorePullAt > 5000) {
+    await Promise.race([
+      pullFirestoreRequestsAndUsersForAdmin({ force: true }),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500))
+    ]).catch(() => null);
   }
 
   state.ready = true;
@@ -7948,21 +8147,29 @@ async function adminUpdateUserDetails(
         body: JSON.stringify(updates)
       });
       if (res.ok && res.data?.success) {
-        applyAdminMutationPayload(res.data);
-        syncBaseWorkbookFromServerPayload(res.data);
-        const overlay = readOverlayStore();
-        if (overlay.users[userId]) {
-          delete overlay.users[userId];
-          writeOverlayStore(overlay);
-        }
         const matchedProf = (res.data.user ||
           (res.data.allUsers || []).find((u: UserProfile) => u.uid === userId)) as UserProfile | null;
+        const ghSynced = Boolean(res.data.githubSync?.ok);
+        const overlay = readOverlayStore();
+        const existingRec = overlay.users[userId] || baseWorkbookStore.users[userId];
+        if (matchedProf) {
+          overlay.users[userId] = {
+            profile: { ...matchedProf },
+            passwordHash: existingRec?.passwordHash || '',
+            _adminEditedLocal: true,
+            _pendingGithubSync: !ghSynced,
+            _githubSyncedAt: ghSynced ? Date.now() : 0
+          };
+          writeOverlayStore(overlay);
+        }
+        applyAdminMutationPayload(res.data);
+        syncBaseWorkbookFromServerPayload(res.data);
         const fsMirrored = matchedProf
           ? await mirrorAdminApprovalToFirestore(null, matchedProf, 'approved', '').catch(() => false)
           : false;
         emitState();
         return {
-          _githubSynced: Boolean(res.data.githubSync?.ok),
+          _githubSynced: ghSynced,
           githubSync: res.data.githubSync || null,
           _firestoreSynced: fsMirrored,
           _savedLocallyOnly: false
@@ -8037,7 +8244,9 @@ async function adminUpdateUserDetails(
   ov.users[userId] = {
     profile: updatedProf,
     passwordHash: existingEntry.passwordHash || ov.users[userId]?.passwordHash || '',
-    _adminEditedLocal: true
+    _adminEditedLocal: true,
+    _pendingGithubSync: true,
+    _githubSyncedAt: 0
   };
   writeOverlayStore(ov);
   if (baseWorkbookStore.users[userId]) {
@@ -8060,28 +8269,33 @@ async function markUserReviewedAdmin(userId: string): Promise<boolean> {
   const targetProf = existingInState || existingEntry?.profile || null;
   if (!targetProf || !targetProf.isNewUser) return false;
 
-  // 1. Optimistically clear isNewUser immediately in memory & local caches so Admin UI updates cleanly
+  // 1. Optimistically clear ONLY isNewUser in memory & local caches while preserving membership state & sync flags
   const nowIso = new Date().toISOString();
   const clearedProf: UserProfile = {
     ...targetProf,
     isNewUser: false,
     updatedAt: nowIso
   };
-  state.allUsers = state.allUsers.map((u) => (u && u.uid === cleanUid ? clearedProf : u));
+  state.allUsers = state.allUsers.map((u) => (u && u.uid === cleanUid ? { ...u, isNewUser: false, updatedAt: nowIso } : u));
   if (baseWorkbookStore.users[cleanUid]?.profile) {
-    baseWorkbookStore.users[cleanUid].profile = { ...clearedProf };
+    baseWorkbookStore.users[cleanUid].profile = { ...baseWorkbookStore.users[cleanUid].profile, isNewUser: false, updatedAt: nowIso };
   }
   const ov = readOverlayStore();
+  const prevOvRec = ov.users[cleanUid];
   ov.users[cleanUid] = {
+    ...(prevOvRec || {}),
     profile: clearedProf,
-    passwordHash: existingEntry?.passwordHash || ov.users[cleanUid]?.passwordHash || '',
-    _adminEditedLocal: true
+    passwordHash: existingEntry?.passwordHash || prevOvRec?.passwordHash || '',
+    _adminEditedLocal: true,
+    _pendingGithubSync: prevOvRec?._pendingGithubSync ?? true,
+    _githubSyncedAt: prevOvRec?._githubSyncedAt ?? 0
   };
   writeOverlayStore(ov);
   emitState();
 
-  // 2. Persist to backend API (Node/Worker + users.xlsx)
+  // 2. Persist isNewUser: false to backend API (Node/Worker + users.xlsx) WITHOUT wiping membership overlay shields
   let persistedRemote = false;
+  let ghSynced = false;
   try {
     const { hasBackend } = getBackendBridge();
     const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
@@ -8092,13 +8306,25 @@ async function markUserReviewedAdmin(userId: string): Promise<boolean> {
       });
       if (res.ok && res.data?.success) {
         persistedRemote = true;
-        applyAdminMutationPayload(res.data);
-        syncBaseWorkbookFromServerPayload(res.data);
+        ghSynced = Boolean(res.data.githubSync?.ok);
         const cleanOv = readOverlayStore();
-        if (cleanOv.users[cleanUid]) {
-          delete cleanOv.users[cleanUid];
+        const curOvRec = cleanOv.users[cleanUid];
+        const freshMergedProf =
+          state.allUsers.find((u) => u && u.uid === cleanUid) ||
+          (res.data.user as UserProfile | undefined) ||
+          curOvRec?.profile ||
+          clearedProf;
+        if (curOvRec) {
+          cleanOv.users[cleanUid] = {
+            ...curOvRec,
+            profile: { ...freshMergedProf, isNewUser: false },
+            _pendingGithubSync: curOvRec._pendingGithubSync ? !ghSynced : !ghSynced,
+            _githubSyncedAt: ghSynced ? Date.now() : Number(curOvRec._githubSyncedAt) || 0
+          };
           writeOverlayStore(cleanOv);
         }
+        applyAdminMutationPayload(res.data);
+        syncBaseWorkbookFromServerPayload(res.data);
         emitState();
       }
     }
@@ -8106,20 +8332,11 @@ async function markUserReviewedAdmin(userId: string): Promise<boolean> {
     // non-fatal, local overlay retains reviewed state
   }
 
-  // 3. Mirror isNewUser: false to Firestore if admin is verified in Firebase
+  // 3. Mirror isNewUser: false to Firestore without overwriting newer membership edits
   try {
-    const fsUid = String(clearedProf.firestoreUid || '').trim();
-    if (fsUid && isFirestoreAdminReady() && !firestoreOfflineDetected && (await probeFirestoreReachable())) {
-      await setDoc(
-        doc(firestoreDb, 'users', fsUid),
-        {
-          isNewUser: false,
-          updatedAt: serverTimestamp()
-        },
-        { merge: true }
-      );
-      persistedRemote = true;
-    }
+    const latestProf = state.allUsers.find((u) => u && u.uid === cleanUid) || clearedProf;
+    const mirrored = await mirrorAdminApprovalToFirestore(null, { ...latestProf, isNewUser: false }, 'approved', '').catch(() => false);
+    if (mirrored) persistedRemote = true;
   } catch {
     // non-fatal Firestore mirror
   }
@@ -8695,14 +8912,9 @@ async function approveSubscriptionRequest(
         })
       });
       if (res.ok && res.data?.success) {
+        const ghSynced = Boolean(res.data.githubSync?.ok);
         const cleanOv = readOverlayStore();
         delete cleanOv.requests[reqDoc.requestId];
-        if (matchedEntry?.profile?.uid && cleanOv.users[matchedEntry.profile.uid]) {
-          delete cleanOv.users[matchedEntry.profile.uid];
-        }
-        writeOverlayStore(cleanOv);
-        applyAdminMutationPayload(res.data);
-        syncBaseWorkbookFromServerPayload(res.data);
         const approvedUser =
           (res.data.allUsers || []).find(
             (u: UserProfile) =>
@@ -8710,6 +8922,18 @@ async function approveSubscriptionRequest(
               u.uid === reqDoc.studentUid ||
               (emailLower && String(u.email || '').toLowerCase() === emailLower)
           ) || matchedEntry?.profile || null;
+        if (approvedUser?.uid) {
+          cleanOv.users[approvedUser.uid] = {
+            profile: { ...approvedUser },
+            passwordHash: matchedEntry?.passwordHash || cleanOv.users[approvedUser.uid]?.passwordHash || '',
+            _adminEditedLocal: true,
+            _pendingGithubSync: !ghSynced,
+            _githubSyncedAt: ghSynced ? Date.now() : 0
+          };
+        }
+        writeOverlayStore(cleanOv);
+        applyAdminMutationPayload(res.data);
+        syncBaseWorkbookFromServerPayload(res.data);
         const fsMirrored = await mirrorAdminApprovalToFirestore(
           reqDoc,
           approvedUser,
@@ -8718,7 +8942,7 @@ async function approveSubscriptionRequest(
         ).catch(() => false);
         emitState();
         return {
-          _githubSynced: Boolean(res.data.githubSync?.ok),
+          _githubSynced: ghSynced,
           githubSync: res.data.githubSync || null,
           _firestoreSynced: fsMirrored,
           _savedLocallyOnly: false
@@ -8896,21 +9120,29 @@ async function updateUserMembershipAdmin(
         body: JSON.stringify(updates)
       });
       if (res.ok && res.data?.success) {
-        applyAdminMutationPayload(res.data);
-        syncBaseWorkbookFromServerPayload(res.data);
-        const overlay = readOverlayStore();
-        if (overlay.users[userId]) {
-          delete overlay.users[userId];
-          writeOverlayStore(overlay);
-        }
         const matchedProf = (res.data.user ||
           (res.data.allUsers || []).find((u: UserProfile) => u.uid === userId)) as UserProfile | null;
+        const ghSynced = Boolean(res.data.githubSync?.ok);
+        const overlay = readOverlayStore();
+        const existingRec = overlay.users[userId] || baseWorkbookStore.users[userId];
+        if (matchedProf) {
+          overlay.users[userId] = {
+            profile: { ...matchedProf },
+            passwordHash: existingRec?.passwordHash || '',
+            _adminEditedLocal: true,
+            _pendingGithubSync: !ghSynced,
+            _githubSyncedAt: ghSynced ? Date.now() : 0
+          };
+          writeOverlayStore(overlay);
+        }
+        applyAdminMutationPayload(res.data);
+        syncBaseWorkbookFromServerPayload(res.data);
         const fsMirrored = matchedProf
           ? await mirrorAdminApprovalToFirestore(null, matchedProf, 'approved', '').catch(() => false)
           : false;
         emitState();
         return {
-          _githubSynced: Boolean(res.data.githubSync?.ok),
+          _githubSynced: ghSynced,
           githubSync: res.data.githubSync || null,
           _firestoreSynced: fsMirrored,
           _savedLocallyOnly: false
@@ -8973,7 +9205,9 @@ async function updateUserMembershipAdmin(
   overlay.users[userId] = {
     profile: updatedProf,
     passwordHash: existingEntry.passwordHash || overlay.users[userId]?.passwordHash || '',
-    _adminEditedLocal: true
+    _adminEditedLocal: true,
+    _pendingGithubSync: true,
+    _githubSyncedAt: 0
   };
   writeOverlayStore(overlay);
   if (baseWorkbookStore.users[userId]) {

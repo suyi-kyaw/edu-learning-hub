@@ -668,7 +668,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS media_chunks (media_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, data_b64 TEXT NOT NULL, PRIMARY KEY (media_id, chunk_index))`,
   `CREATE TABLE IF NOT EXISTS site_config (id TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS d1_meta (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`,
-  `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
+  `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS subscription_requests (requestId TEXT PRIMARY KEY, userId TEXT NOT NULL, username TEXT, userEmail TEXT, userPhone TEXT, planType TEXT, lessonId TEXT DEFAULT '', courseName TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', amountLabel TEXT DEFAULT '', contactChannel TEXT DEFAULT 'viber', contactHandle TEXT DEFAULT '', note TEXT DEFAULT '', status TEXT DEFAULT 'pending', adminNote TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS user_progress (uid TEXT PRIMARY KEY, currentStreak INTEGER DEFAULT 0, bestStreak INTEGER DEFAULT 0, lastCompletedDate TEXT DEFAULT '', streakDates TEXT DEFAULT '[]', completedLessonIds TEXT DEFAULT '[]', reminderEnabled INTEGER DEFAULT 1, reminderTime TEXT DEFAULT '18:00', lastNotifiedDate TEXT DEFAULT '', updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS lesson_catalog (lessonId TEXT PRIMARY KEY, title TEXT, course TEXT, audience TEXT DEFAULT 'Adult', accessType TEXT DEFAULT 'free', price REAL DEFAULT 0, practicePrice REAL DEFAULT 0, hasExercises INTEGER DEFAULT 1, updatedBy TEXT DEFAULT '', updatedAt TEXT)`,
@@ -861,6 +861,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     phoneNumber: "TEXT DEFAULT ''",
     dob: "TEXT DEFAULT ''",
     role: "TEXT DEFAULT 'student'",
+    accountStatus: "TEXT DEFAULT 'active'",
     membershipStatus: "TEXT DEFAULT 'free'",
     membershipPlan: "TEXT DEFAULT 'none'",
     membershipExpiresAt: "TEXT DEFAULT ''",
@@ -1234,10 +1235,17 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
   const username = String(fields.username || (email.includes('@') ? email.split('@')[0] : 'Learner')).trim().slice(0, 60) || 'Learner';
   const phoneNumber = String(fields.phoneNumber ?? '').trim().slice(0, 32);
   const dob = String(fields.dob ?? '').trim().slice(0, 10);
-  const isAdminRole = String(fields.role || '').toLowerCase() === 'admin' || email === ADMIN_EMAIL.toLowerCase();
-  const role = isAdminRole ? 'admin' : 'student';
+  const rawRoleStr = String(fields.role || '').trim().toLowerCase();
+  const isAdminRole = rawRoleStr === 'admin' || email === ADMIN_EMAIL.toLowerCase();
+  const role = isAdminRole ? 'admin' : rawRoleStr === 'teacher' ? 'teacher' : 'student';
+  const rawAccStr = String(fields.accountStatus || '').trim().toLowerCase();
+  const accountStatus = isAdminRole ? 'active' : rawAccStr === 'inactive' ? 'inactive' : 'active';
   const rawStatus = String(fields.membershipStatus || (isAdminRole ? 'active' : 'free')).trim().toLowerCase();
-  const membershipStatus = ['free', 'pending', 'active', 'expired'].includes(rawStatus) ? rawStatus : 'free';
+  const membershipStatus = ['free', 'pending', 'active', 'grace_period', 'inactive', 'expired'].includes(rawStatus)
+    ? rawStatus
+    : isAdminRole
+    ? 'active'
+    : 'free';
   const membershipPlan = normalizeWorkerPlan(fields.membershipPlan ?? (isAdminRole ? 'course' : 'none'));
   const membershipExpiresAt = String(fields.membershipExpiresAt ?? '').trim().slice(0, 40);
   const subscribedLessonIds =
@@ -1290,6 +1298,8 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
     phone: phoneNumber,
     dob,
     role,
+    accountstatus: accountStatus,
+    account_status: accountStatus,
     membershipstatus: membershipStatus,
     membership_status: membershipStatus,
     membershipplan: membershipPlan,
@@ -1393,6 +1403,7 @@ async function prepareUpdateD1UserByUid(
     { check: () => partialFields.phoneNumber !== undefined, colKeys: ['phonenumber', 'phone_number', 'phone'] },
     { check: () => partialFields.dob !== undefined, colKeys: ['dob'] },
     { check: () => partialFields.role !== undefined, colKeys: ['role'] },
+    { check: () => partialFields.accountStatus !== undefined, colKeys: ['accountstatus', 'account_status'] },
     { check: () => partialFields.membershipStatus !== undefined, colKeys: ['membershipstatus', 'membership_status'] },
     { check: () => partialFields.membershipPlan !== undefined, colKeys: ['membershipplan', 'membership_plan'] },
     { check: () => partialFields.membershipExpiresAt !== undefined, colKeys: ['membershipexpiresat', 'membership_expires_at'] },
@@ -1466,6 +1477,7 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
       phoneNumber: rawFields.phoneNumber ?? getRowField(existing, 'phoneNumber', 'phone_number', 'phone') ?? '',
       dob: rawFields.dob ?? existing.dob ?? '',
       role: rawFields.role ?? existing.role ?? 'student',
+      accountStatus: rawFields.accountStatus ?? getRowField(existing, 'accountStatus', 'account_status') ?? 'active',
       membershipStatus: rawFields.membershipStatus ?? getRowField(existing, 'membershipStatus', 'membership_status') ?? 'free',
       membershipPlan: rawFields.membershipPlan ?? getRowField(existing, 'membershipPlan', 'membership_plan') ?? 'none',
       membershipExpiresAt: rawFields.membershipExpiresAt ?? getRowField(existing, 'membershipExpiresAt', 'membership_expires_at') ?? '',
@@ -7449,6 +7461,7 @@ function sanitizeWorkerUserRow(row: any) {
   const rawMustChange = getRowField(row, 'mustChangePassword', 'must_change_password');
   const rawIsNewUser = getRowField(row, 'isNewUser', 'is_new_user');
   const rawRoleStr = String(getRowField(row, 'role') || '').trim().toLowerCase();
+  const rawAccStr = String(getRowField(row, 'accountStatus', 'account_status') || '').trim().toLowerCase();
   return {
     uid: String(getRowField(row, 'uid') || ''),
     username: String(getRowField(row, 'username', 'name', 'display_name') || email.split('@')[0] || 'Learner'),
@@ -7456,7 +7469,8 @@ function sanitizeWorkerUserRow(row: any) {
     phoneNumber: String(getRowField(row, 'phoneNumber', 'phone_number', 'phone') || ''),
     dob: String(getRowField(row, 'dob') || ''),
     role: isAdm ? 'admin' : rawRoleStr === 'teacher' ? 'teacher' : 'student',
-    membershipStatus: ['free', 'pending', 'active', 'expired'].includes(rawStatus) ? rawStatus : 'free',
+    accountStatus: isAdm ? 'active' : rawAccStr === 'inactive' ? 'inactive' : 'active',
+    membershipStatus: ['free', 'pending', 'active', 'grace_period', 'inactive', 'expired'].includes(rawStatus) ? rawStatus : 'free',
     membershipPlan: normalizeWorkerPlan(rawPlan),
     membershipExpiresAt: String(getRowField(row, 'membershipExpiresAt', 'membership_expires_at') || ''),
     subscribedLessonIds: parseJsonStrArray(getRowField(row, 'subscribedLessonIds', 'subscribed_lesson_ids')).slice(0, 100),
@@ -7556,7 +7570,8 @@ async function ensureD1UsersSeeded(env: Env, origin: string): Promise<void> {
       const email = String(u?.email || '').trim().toLowerCase();
       const uid = String(u?.uid || '').trim();
       if (!email || !uid) continue;
-      const isAdm = String(u.role || '').toLowerCase() === 'admin' || email === ADMIN_EMAIL;
+      const rawRole = String(u.role || '').trim().toLowerCase();
+      const isAdm = rawRole === 'admin' || email === ADMIN_EMAIL;
       try {
         await upsertD1UserRow(env.DB, {
           uid,
@@ -7564,7 +7579,8 @@ async function ensureD1UsersSeeded(env: Env, origin: string): Promise<void> {
           username: bindStr(u.username, email.split('@')[0]),
           phoneNumber: bindStr(u.phoneNumber),
           dob: bindStr(u.dob),
-          role: isAdm ? 'admin' : 'student',
+          role: isAdm ? 'admin' : rawRole === 'teacher' ? 'teacher' : 'student',
+          accountStatus: isAdm ? 'active' : String(u.accountStatus || '').trim().toLowerCase() === 'inactive' ? 'inactive' : 'active',
           membershipStatus: bindStr(u.membershipStatus, isAdm ? 'active' : 'free'),
           membershipPlan: bindStr(u.membershipPlan, isAdm ? 'course' : 'none'),
           membershipExpiresAt: bindStr(u.membershipExpiresAt),
@@ -7689,6 +7705,7 @@ async function buildUsersWorkbookXlsxWorker(
       dob: clean.dob || '',
       passwordHash: formatPortablePasswordHashWorker(row),
       role: clean.role || 'student',
+      accountStatus: clean.accountStatus || 'active',
       membershipStatus: clean.membershipStatus || 'free',
       membershipPlan: clean.membershipPlan || 'none',
       membershipExpiresAt: clean.membershipExpiresAt || '',
@@ -7792,7 +7809,7 @@ async function buildUsersWorkbookXlsxWorker(
       name: 'Users',
       rows: userSheetRows,
       headers: [
-        'uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role',
+        'uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role', 'accountStatus',
         'membershipStatus', 'membershipPlan', 'membershipExpiresAt',
         'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
         'mustChangePassword', 'isNewUser', 'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
@@ -7864,6 +7881,7 @@ async function buildUsersWorkbookXlsxWorker(
         dob: u.dob,
         passwordHash: u.passwordHash,
         role: u.role,
+        accountStatus: u.accountStatus || 'active',
         membershipStatus: u.membershipStatus,
         membershipPlan: u.membershipPlan,
         membershipExpiresAt: u.membershipExpiresAt,
@@ -7872,6 +7890,7 @@ async function buildUsersWorkbookXlsxWorker(
         practiceLessonIds: String(u.practiceLessonIds || '').split(',').map((s: string) => s.trim()).filter(Boolean),
         practiceCourses: String(u.practiceCourses || '').split(',').map((s: string) => s.trim()).filter(Boolean),
         mustChangePassword: u.mustChangePassword === 'true',
+        isNewUser: u.isNewUser === 'true',
         lastLessonId: String(u.lastLessonId || ''),
         lastLessonTab: normalizeWorkerLessonTab(u.lastLessonTab),
         lastLessonVideoIndex: normalizeWorkerLessonVideoIndex(u.lastLessonVideoIndex),
@@ -11029,7 +11048,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           const exTs = Date.parse(String(getRowField(existing, 'updatedAt', 'updated_at') || '')) || 0;
           const inTs = Date.parse(String(u.updatedAt || '')) || 0;
           if (!existing || inTs >= exTs) {
-            const isAdm = String(u.role || '').toLowerCase() === 'admin' || email === ADMIN_EMAIL;
+            const rawRole = String(u.role || '').trim().toLowerCase();
+            const isAdm = rawRole === 'admin' || email === ADMIN_EMAIL;
             const pwHash = bindStr(u.passwordHash, bindStr(getRowField(existing, 'passwordHash', 'password_hash')));
             const pwSalt = bindStr(
               u.passwordSalt,
@@ -11041,7 +11061,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
               username: bindStr(u.username, email.split('@')[0]),
               phoneNumber: bindStr(u.phoneNumber),
               dob: bindStr(u.dob),
-              role: isAdm ? 'admin' : 'student',
+              role: isAdm ? 'admin' : rawRole === 'teacher' ? 'teacher' : 'student',
+              accountStatus: isAdm
+                ? 'active'
+                : String(u.accountStatus ?? getRowField(existing, 'accountStatus', 'account_status') ?? 'active')
+                    .trim()
+                    .toLowerCase() === 'inactive'
+                ? 'inactive'
+                : 'active',
               membershipStatus: bindStr(u.membershipStatus, isAdm ? 'active' : 'free'),
               membershipPlan: normalizeWorkerPlan(u.membershipPlan),
               membershipExpiresAt: bindStr(u.membershipExpiresAt),
@@ -11146,8 +11173,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const uid = `usr_${randomHexWorker(8)}`;
     const { salt, hash } = await createSaltedHashWorker(password);
     const nowIso = new Date().toISOString();
-    const role = body.role === 'admin' ? 'admin' : 'student';
-    const status = ['free', 'pending', 'active', 'expired'].includes(body.membershipStatus) ? body.membershipStatus : 'free';
+    const rawRole = String(body.role || 'student').trim().toLowerCase();
+    const role = email === ADMIN_EMAIL.toLowerCase() || rawRole === 'admin' ? 'admin' : rawRole === 'teacher' ? 'teacher' : 'student';
+    const accountStatus = role === 'admin' ? 'active' : String(body.accountStatus || 'active').trim().toLowerCase() === 'inactive' ? 'inactive' : 'active';
+    const rawMem = String(body.membershipStatus || 'free').trim().toLowerCase();
+    const status = ['free', 'pending', 'active', 'grace_period', 'inactive', 'expired'].includes(rawMem) ? rawMem : 'free';
     const plan = normalizeWorkerPlan(body.membershipPlan || 'none');
 
     await withD1TableRepair(env.DB, async () => {
@@ -11158,6 +11188,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         phoneNumber,
         dob,
         role,
+        accountStatus,
         membershipStatus: status,
         membershipPlan: plan,
         membershipExpiresAt: bindStr(body.membershipExpiresAt),
@@ -11175,7 +11206,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       await upsertD1ProgressRow(env.DB, { uid, updatedAt: nowIso }, uid, { overwriteExisting: false });
     });
 
-    await rebuildAndPersistUsersWorkbookD1(env);
+    const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
 
     const [created, allUserRows] = await Promise.all([
       oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid),
@@ -11185,6 +11216,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       success: true,
       user: sanitizeWorkerUserRow(created),
       temporaryPassword: password,
+      githubSync: wbMeta.githubSync,
       allUsers: allUserRows.map(sanitizeWorkerUserRow).filter(Boolean)
     }, 201);
   }
@@ -11226,23 +11258,47 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       });
     }
 
+    const targetEmailLower = String(targetUser.email || '').trim().toLowerCase();
+    const isPrimaryAdminTarget = targetEmailLower === ADMIN_EMAIL.toLowerCase();
+    const isSelfTarget = String(admin.user.uid) === String(uid);
     const nextUsername = body.username !== undefined ? String(body.username).trim().slice(0, 60) : String(getRowField(targetUser, 'username', 'name', 'display_name') || 'Learner');
-    const nextEmail = body.email !== undefined ? String(body.email).trim().toLowerCase().slice(0, 160) : String(targetUser.email || '');
+    const nextEmail = body.email !== undefined ? String(body.email).trim().toLowerCase().slice(0, 160) : targetEmailLower;
     const nextPhone = body.phoneNumber !== undefined ? String(body.phoneNumber).trim().slice(0, 32) : String(getRowField(targetUser, 'phoneNumber', 'phone_number', 'phone') || '');
     const nextDob = body.dob !== undefined ? String(body.dob).trim().slice(0, 10) : String(targetUser.dob || '');
+    const requestedRole = typeof body.role === 'string' ? body.role.trim().toLowerCase() : '';
+    if ((isPrimaryAdminTarget || isSelfTarget) && requestedRole && requestedRole !== 'admin') {
+      return fail('Primary admin or your own active admin role cannot be changed.', 400);
+    }
     const nextRole =
-      body.role === 'admin' || body.role === 'teacher' || body.role === 'student'
-        ? body.role
+      isPrimaryAdminTarget
+        ? 'admin'
+        : requestedRole === 'admin' || requestedRole === 'teacher' || requestedRole === 'student'
+        ? requestedRole
         : String(targetUser.role || 'student');
+    const requestedAcc = typeof body.accountStatus === 'string' ? body.accountStatus.trim().toLowerCase() : '';
+    if ((isPrimaryAdminTarget || isSelfTarget) && requestedAcc === 'inactive') {
+      return fail('Primary admin or your own active account cannot be deactivated.', 400);
+    }
+    const curAcc = String(getRowField(targetUser, 'accountStatus', 'account_status') || 'active').trim().toLowerCase() === 'inactive' ? 'inactive' : 'active';
+    const nextAccountStatus =
+      isPrimaryAdminTarget
+        ? 'active'
+        : requestedAcc === 'active' || requestedAcc === 'inactive'
+        ? requestedAcc
+        : curAcc;
     const nextIsNewUser =
       typeof body.isNewUser === 'boolean'
         ? body.isNewUser
           ? 1
           : 0
         : undefined;
-    const nextStatus = ['free', 'pending', 'active', 'expired'].includes(body.membershipStatus)
-      ? body.membershipStatus
-      : String(getRowField(targetUser, 'membershipStatus', 'membership_status') || 'free');
+    const requestedMem = typeof body.membershipStatus === 'string' ? body.membershipStatus.trim().toLowerCase() : '';
+    const existingMemRaw = String(getRowField(targetUser, 'membershipStatus', 'membership_status') || 'free').trim().toLowerCase();
+    const nextStatus = ['free', 'pending', 'active', 'grace_period', 'inactive', 'expired'].includes(requestedMem)
+      ? requestedMem
+      : ['free', 'pending', 'active', 'grace_period', 'inactive', 'expired'].includes(existingMemRaw)
+      ? existingMemRaw
+      : 'free';
     const nextPlan = body.membershipPlan !== undefined
       ? normalizeWorkerPlan(body.membershipPlan)
       : normalizeWorkerPlan(getRowField(targetUser, 'membershipPlan', 'membership_plan'));
@@ -11269,6 +11325,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         phoneNumber: nextPhone,
         dob: nextDob,
         role: nextRole,
+        accountStatus: nextAccountStatus,
         membershipStatus: nextStatus,
         membershipPlan: nextPlan,
         membershipExpiresAt: nextExpiry,

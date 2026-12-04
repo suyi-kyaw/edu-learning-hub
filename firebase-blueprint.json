@@ -53,7 +53,7 @@
         },
         "membershipStatus": {
           "type": "string",
-          "enum": ["free", "pending", "active", "grace_period", "inactive"],
+          "enum": ["free", "pending", "active", "grace_period", "inactive", "expired"],
           "description": "Current subscription status updated upon admin QR payment verification or expiry lifecycle"
         },
         "membershipPlan": {

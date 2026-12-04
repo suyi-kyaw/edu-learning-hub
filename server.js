@@ -432,6 +432,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
 
     // Write data/users.json atomically
     const jsonPayload = {
+      updatedAt: new Date().toISOString(),
       users: jsonUsers,
       userProgress: store.userProgress || {},
       subscriptionRequests: store.subscriptionRequests || [],
@@ -580,16 +581,37 @@ async function commitBufferToGitHubNode(rawRepoPath, buf, commitMessage) {
   return { ok: false, repoPath, error: 'GitHub commit failed.' };
 }
 
+async function syncUsersFilesToGitHubNode(reasonMessage = 'Sync users workbook from Node server') {
+  const token = String(process.env.GITHUB_TOKEN || '').trim();
+  if (!token) {
+    return { ok: false, skipped: true };
+  }
+  try {
+    let xlsxRes = { ok: false, skipped: true };
+    if (fs.existsSync(USERS_XLSX_PATH)) {
+      const xlsxBuf = fs.readFileSync(USERS_XLSX_PATH);
+      xlsxRes = await commitBufferToGitHubNode('data/users.xlsx', xlsxBuf, reasonMessage);
+    }
+    if (fs.existsSync(USERS_JSON_PATH)) {
+      const jsonBuf = fs.readFileSync(USERS_JSON_PATH);
+      const jsonRes = await commitBufferToGitHubNode('data/users.json', jsonBuf, `${reasonMessage} (JSON mirror)`);
+      if (!jsonRes.ok) {
+        return jsonRes;
+      }
+    }
+    return xlsxRes;
+  } catch (err) {
+    return { ok: false, error: err?.message || 'GitHub users sync failed.' };
+  }
+}
+
 function writeAuthStore(store, opts = {}) {
   const tmpPath = `${AUTH_STORE_PATH}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
   fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmpPath, AUTH_STORE_PATH);
   syncUsersFilesFromStore(store, opts);
-  if (process.env.GITHUB_TOKEN && fs.existsSync(USERS_XLSX_PATH)) {
-    try {
-      const xlsxBuf = fs.readFileSync(USERS_XLSX_PATH);
-      commitBufferToGitHubNode('data/users.xlsx', xlsxBuf, 'Sync users.xlsx from Node server').catch(() => {});
-    } catch (_) {}
+  if (!opts.skipAsyncGitHub && process.env.GITHUB_TOKEN && fs.existsSync(USERS_XLSX_PATH)) {
+    syncUsersFilesToGitHubNode('Sync users workbook from Node server').catch(() => {});
   }
 }
 
@@ -632,7 +654,8 @@ function normalizeServerPlan(plan) {
   if (p === 'practice_lesson' || p === 'practice-lesson') return 'practice_lesson';
   if (p === 'practice_course' || p === 'practice-course') return 'practice_course';
   if (p === 'per_lesson' || p === 'lesson') return 'per_lesson';
-  if (p === 'course' || p === 'monthly' || p === 'annual' || p === 'hsk') return 'course';
+  if (p === 'monthly' || p === 'annual') return p;
+  if (p === 'course' || p === 'hsk') return 'course';
   return 'none';
 }
 
@@ -809,19 +832,11 @@ function reconcileAuthStoreWithLessons(store, validMapOverride = null, storySetO
         pracLessons.length > 0 ||
         courses.length > 0 ||
         pracCourses.length > 0;
+      const curPlan = normalizeServerPlan(u.membershipPlan);
+      const isTimePlan = curPlan === 'monthly' || curPlan === 'annual';
       const hasDated = isDatedPassActiveServer(u);
 
-      if (!hasAny && !hasDated) {
-        if (u.membershipStatus === 'active') {
-          u.membershipStatus = 'free';
-          uChanged = true;
-        }
-        if (u.membershipStatus === 'free' && normalizeServerPlan(u.membershipPlan) !== 'none') {
-          u.membershipPlan = 'none';
-          uChanged = true;
-        }
-      } else if (hasAny && (u.membershipStatus === 'active' || u.membershipStatus === 'grace_period')) {
-        const curPlan = normalizeServerPlan(u.membershipPlan);
+      if (hasAny && (u.membershipStatus === 'active' || u.membershipStatus === 'grace_period') && !isTimePlan) {
         const matches =
           (curPlan === 'course' && courses.length > 0) ||
           (curPlan === 'practice_course' && pracCourses.length > 0) ||
@@ -4429,7 +4444,7 @@ app.post(
 
 // --- Admin Membership, Catalog, Password Reset & SMTP Management Endpoints ---
 
-app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser, (req, res) => {
+app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser, async (req, res) => {
   try {
     const requestId = String(req.params.requestId || '').trim();
     const adminNote = String(req.body?.adminNote || 'Verified via QR payment').trim().slice(0, 300);
@@ -4549,18 +4564,19 @@ app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser
     targetUser.practiceCourses = nextPracticeCourses;
     targetUser.updatedAt = nowIso;
 
-    writeAuthStore(store);
+    writeAuthStore(store, { skipAsyncGitHub: true });
+    const githubSync = await syncUsersFilesToGitHubNode(`Approve subscription request ${requestId}`);
 
     const allRequests = [...store.subscriptionRequests];
     const allUsers = Object.values(store.users).map(sanitizeUserPublic);
-    res.json({ success: true, request: reqDoc, user: sanitizeUserPublic(targetUser), allRequests, allUsers });
+    res.json({ success: true, request: reqDoc, user: sanitizeUserPublic(targetUser), allRequests, allUsers, githubSync });
   } catch (err) {
     console.error('POST /api/admin/requests/:requestId/approve error:', err);
     res.status(500).json({ success: false, error: 'Failed to approve subscription request.' });
   }
 });
 
-app.post('/api/admin/requests/:requestId/reject', requireAdminToken, jsonParser, (req, res) => {
+app.post('/api/admin/requests/:requestId/reject', requireAdminToken, jsonParser, async (req, res) => {
   try {
     const requestId = String(req.params.requestId || '').trim();
     const adminNote = String(req.body?.adminNote || 'Payment could not be verified').trim().slice(0, 300);
@@ -4596,9 +4612,10 @@ app.post('/api/admin/requests/:requestId/reject', requireAdminToken, jsonParser,
     reqDoc.status = 'rejected';
     reqDoc.adminNote = adminNote;
     reqDoc.updatedAt = nowIso;
-    writeAuthStore(store);
+    writeAuthStore(store, { skipAsyncGitHub: true });
+    const githubSync = await syncUsersFilesToGitHubNode(`Reject subscription request ${requestId}`);
 
-    res.json({ success: true, request: reqDoc, allRequests: [...store.subscriptionRequests] });
+    res.json({ success: true, request: reqDoc, allRequests: [...store.subscriptionRequests], githubSync });
   } catch (err) {
     console.error('POST /api/admin/requests/:requestId/reject error:', err);
     res.status(500).json({ success: false, error: 'Failed to reject subscription request.' });
@@ -4661,7 +4678,7 @@ app.get('/api/admin/users/export.xlsx', requireAdminToken, (req, res) => {
   }
 });
 
-app.post('/api/admin/users/sync', requireAdminToken, jsonParser, (req, res) => {
+app.post('/api/admin/users/sync', requireAdminToken, jsonParser, async (req, res) => {
   try {
     const body = req.body || {};
     const inUsers = Array.isArray(body.users) ? body.users : [];
@@ -4755,7 +4772,8 @@ app.post('/api/admin/users/sync', requireAdminToken, jsonParser, (req, res) => {
       };
     }
 
-    writeAuthStore(store, { strict: true });
+    writeAuthStore(store, { strict: true, skipAsyncGitHub: true });
+    const githubSync = await syncUsersFilesToGitHubNode('Sync users workbook from Admin Portal');
     const allUsers = Object.values(store.users).map(sanitizeUserPublic);
     const allRequests = [...store.subscriptionRequests];
     res.json({
@@ -4764,6 +4782,7 @@ app.post('/api/admin/users/sync', requireAdminToken, jsonParser, (req, res) => {
       persistedToDatabase: true,
       persistedToExcel: fs.existsSync(USERS_XLSX_PATH),
       storage: 'node-excel',
+      githubSync,
       allUsers,
       allRequests,
       lessonCatalog: store.lessonCatalog || {}
@@ -4774,7 +4793,7 @@ app.post('/api/admin/users/sync', requireAdminToken, jsonParser, (req, res) => {
   }
 });
 
-const handleAdminUpdateUser = (req, res) => {
+const handleAdminUpdateUser = async (req, res) => {
   try {
     const uid = String(req.params.uid || '').trim();
     const body = req.body || {};
@@ -4882,17 +4901,18 @@ const handleAdminUpdateUser = (req, res) => {
     }
     targetUser.updatedAt = new Date().toISOString();
     reconcileAuthStoreWithLessons(store);
-    writeAuthStore(store);
+    writeAuthStore(store, { skipAsyncGitHub: true });
+    const githubSync = await syncUsersFilesToGitHubNode(`Update user ${targetUser.email || uid}`);
 
     const allUsers = Object.values(store.users).map(sanitizeUserPublic);
-    res.json({ success: true, user: sanitizeUserPublic(store.users[uid] || targetUser), allUsers });
+    res.json({ success: true, user: sanitizeUserPublic(store.users[uid] || targetUser), allUsers, githubSync });
   } catch (err) {
     console.error('PUT /api/admin/users/:uid error:', err);
     res.status(500).json({ success: false, error: 'Failed to update user.' });
   }
 };
 
-app.post('/api/admin/users', requireAdminToken, jsonParser, (req, res) => {
+app.post('/api/admin/users', requireAdminToken, jsonParser, async (req, res) => {
   try {
     const body = req.body || {};
     const email = String(body.email || '').trim().toLowerCase().slice(0, 160);
@@ -4943,10 +4963,11 @@ app.post('/api/admin/users', requireAdminToken, jsonParser, (req, res) => {
     if (!store.userProgress[uid]) {
       store.userProgress[uid] = sanitizeProgressInput(null, uid);
     }
-    writeAuthStore(store);
+    writeAuthStore(store, { skipAsyncGitHub: true });
+    const githubSync = await syncUsersFilesToGitHubNode(`Create user ${email}`);
 
     const allUsers = Object.values(store.users).map(sanitizeUserPublic);
-    res.status(201).json({ success: true, user: sanitizeUserPublic(newUser), temporaryPassword: password, allUsers });
+    res.status(201).json({ success: true, user: sanitizeUserPublic(newUser), temporaryPassword: password, allUsers, githubSync });
   } catch (err) {
     console.error('POST /api/admin/users error:', err);
     res.status(500).json({ success: false, error: 'Failed to create user account.' });

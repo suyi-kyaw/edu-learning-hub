@@ -14217,7 +14217,9 @@
 
   function openUserDetailModal(user, viewportRef = null) {
     if (!user) return;
-    // Mark newly registered user as reviewed when Admin opens View / Edit
+    const liveUsers = window.LinguaAuth?.getState?.().allUsers || state.authState?.allUsers || [];
+    user = liveUsers.find((x) => x && x.uid === user.uid) || user;
+    // Mark newly registered user as reviewed when Admin opens View / Edit (profile review only; never modifies Membership)
     if (user.isNewUser === true && window.LinguaAuth && typeof window.LinguaAuth.markUserReviewedAdmin === 'function') {
       void window.LinguaAuth.markUserReviewedAdmin(user.uid).catch(() => {});
     }
@@ -14340,6 +14342,8 @@
 
   function openUserMembershipModal(user, viewportRef = null) {
     if (!user) return;
+    const liveUsers = window.LinguaAuth?.getState?.().allUsers || state.authState?.allUsers || [];
+    user = liveUsers.find((x) => x && x.uid === user.uid) || user;
     const normLessonKey = (val) => String(val || '').trim().replace(/[^a-zA-Z0-9_\-]+/g, '-').toLowerCase();
     const unlocked = new Set((user.subscribedLessonIds || []).map(normLessonKey));
     const unlockedCourses = new Set((user.subscribedCourses || []).map((c) => courseSlug(c)));
@@ -15442,7 +15446,8 @@
     viewport.querySelectorAll('[data-u-edit]').forEach((btn) => {
       btn.onclick = () => {
         const uid = btn.getAttribute('data-u-edit');
-        const user = users.find((x) => x.uid === uid);
+        const liveUsers = window.LinguaAuth?.getState?.().allUsers || state.authState?.allUsers || users;
+        const user = liveUsers.find((x) => x.uid === uid) || users.find((x) => x.uid === uid);
         openUserDetailModal(user, viewport);
       };
     });
@@ -15450,7 +15455,8 @@
     viewport.querySelectorAll('[data-u-membership]').forEach((btn) => {
       btn.onclick = () => {
         const uid = btn.getAttribute('data-u-membership');
-        const user = users.find((x) => x.uid === uid);
+        const liveUsers = window.LinguaAuth?.getState?.().allUsers || state.authState?.allUsers || users;
+        const user = liveUsers.find((x) => x.uid === uid) || users.find((x) => x.uid === uid);
         openUserMembershipModal(user, viewport);
       };
     });
