@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-04T11:30:33.115Z",
+  "updatedAt": "2026-12-04T11:41:29.413Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -12,6 +12,7 @@
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
+      "membershipUpdatedAt": "",
       "subscribedLessonIds": [],
       "subscribedCourses": [],
       "practiceLessonIds": [],
@@ -42,6 +43,7 @@
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
+      "membershipUpdatedAt": "",
       "subscribedLessonIds": [],
       "subscribedCourses": [],
       "practiceLessonIds": [],
@@ -72,6 +74,7 @@
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
+      "membershipUpdatedAt": "",
       "subscribedLessonIds": [],
       "subscribedCourses": [],
       "practiceLessonIds": [],
@@ -102,6 +105,7 @@
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
+      "membershipUpdatedAt": "",
       "subscribedLessonIds": [],
       "subscribedCourses": [],
       "practiceLessonIds": [],
@@ -132,6 +136,7 @@
       "membershipStatus": "active",
       "membershipPlan": "practice_lesson",
       "membershipExpiresAt": "2027-01-01",
+      "membershipUpdatedAt": "",
       "subscribedLessonIds": [
         "hsk2-01"
       ],
@@ -164,6 +169,7 @@
       "membershipStatus": "active",
       "membershipPlan": "practice_lesson",
       "membershipExpiresAt": "2026-12-31",
+      "membershipUpdatedAt": "",
       "subscribedLessonIds": [],
       "subscribedCourses": [],
       "practiceLessonIds": [
@@ -196,6 +202,7 @@
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
+      "membershipUpdatedAt": "",
       "subscribedLessonIds": [],
       "subscribedCourses": [],
       "practiceLessonIds": [],
@@ -226,6 +233,7 @@
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
+      "membershipUpdatedAt": "",
       "subscribedLessonIds": [],
       "subscribedCourses": [],
       "practiceLessonIds": [],
@@ -256,6 +264,7 @@
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
+      "membershipUpdatedAt": "",
       "subscribedLessonIds": [],
       "subscribedCourses": [],
       "practiceLessonIds": [],
@@ -286,6 +295,7 @@
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
+      "membershipUpdatedAt": "",
       "subscribedLessonIds": [],
       "subscribedCourses": [],
       "practiceLessonIds": [],
@@ -316,6 +326,7 @@
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
+      "membershipUpdatedAt": "",
       "subscribedLessonIds": [],
       "subscribedCourses": [],
       "practiceLessonIds": [],
@@ -346,6 +357,7 @@
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
+      "membershipUpdatedAt": "",
       "subscribedLessonIds": [],
       "subscribedCourses": [],
       "practiceLessonIds": [],
@@ -376,6 +388,7 @@
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
+      "membershipUpdatedAt": "",
       "subscribedLessonIds": [],
       "subscribedCourses": [],
       "practiceLessonIds": [],
@@ -406,6 +419,7 @@
       "membershipStatus": "active",
       "membershipPlan": "per_lesson",
       "membershipExpiresAt": "2026-12-31",
+      "membershipUpdatedAt": "",
       "subscribedLessonIds": [
         "hsk2-01"
       ],
@@ -439,7 +453,7 @@
       "reminderEnabled": true,
       "reminderTime": "18:00",
       "lastNotifiedDate": "2026-12-04",
-      "updatedAt": "2026-12-04T11:30:33.114Z"
+      "updatedAt": "2026-12-04T11:41:29.412Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
