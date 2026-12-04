@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-04T10:45:10.591Z",
+  "updatedAt": "2026-12-04T10:45:53.999Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -18,7 +18,7 @@
       "practiceLessonIds": [],
       "practiceCourses": [],
       "mustChangePassword": false,
-      "isNewUser": true,
+      "isNewUser": false,
       "lastLessonId": "hsk2-01",
       "lastLessonTab": "speaking",
       "lastLessonVideoIndex": 0,
@@ -88,12 +88,10 @@
       "passwordHash": "sha256$cd032419c92632665600569840c27d1f$2387e34c85980b0e409973a1bfb5c7eaf34389b5a8428754ae90d7fef312d90b",
       "role": "student",
       "accountStatus": "active",
-      "membershipStatus": "active",
-      "membershipPlan": "per_lesson",
-      "membershipExpiresAt": "2026-12-31",
-      "subscribedLessonIds": [
-        "hsk2-01"
-      ],
+      "membershipStatus": "free",
+      "membershipPlan": "none",
+      "membershipExpiresAt": "",
+      "subscribedLessonIds": [],
       "subscribedCourses": [],
       "practiceLessonIds": [],
       "practiceCourses": [],
@@ -105,7 +103,7 @@
       "videoProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-04T02:17:58.003Z",
-      "updatedAt": "2026-12-04T03:41:29.725Z"
+      "updatedAt": "2026-12-04T03:42:40.389Z"
     },
     "usr_291bc2134e9ff105": {
       "uid": "usr_291bc2134e9ff105",
@@ -142,10 +140,12 @@
       "passwordHash": "sha256$8450d49f9bbab10816ab1455caa5bd1f$a52a61d8f1b13fa65484b72f46acf53d719f293b8f9dae51c4995b76ea6702b1",
       "role": "student",
       "accountStatus": "active",
-      "membershipStatus": "free",
-      "membershipPlan": "none",
-      "membershipExpiresAt": "",
-      "subscribedLessonIds": [],
+      "membershipStatus": "active",
+      "membershipPlan": "per_lesson",
+      "membershipExpiresAt": "2027-01-01",
+      "subscribedLessonIds": [
+        "hsk2-01"
+      ],
       "subscribedCourses": [],
       "practiceLessonIds": [],
       "practiceCourses": [],
