@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-04T11:16:41.388Z",
+  "updatedAt": "2026-12-04T11:16:50.815Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -10,11 +10,13 @@
       "passwordHash": "sha256$abdd36195bee881a2364c8292$fbbe105011d60d0ee59c7cab956cbf9419174537afaee9e5a1494ba06840eb51",
       "role": "admin",
       "accountStatus": "active",
-      "membershipStatus": "free",
-      "membershipPlan": "none",
+      "membershipStatus": "active",
+      "membershipPlan": "course",
       "membershipExpiresAt": "",
       "subscribedLessonIds": [],
-      "subscribedCourses": [],
+      "subscribedCourses": [
+        "HSK 2"
+      ],
       "practiceLessonIds": [],
       "practiceCourses": [],
       "mustChangePassword": false,
@@ -88,10 +90,12 @@
       "passwordHash": "sha256$cd032419c92632665600569840c27d1f$2387e34c85980b0e409973a1bfb5c7eaf34389b5a8428754ae90d7fef312d90b",
       "role": "student",
       "accountStatus": "active",
-      "membershipStatus": "free",
-      "membershipPlan": "none",
-      "membershipExpiresAt": "",
-      "subscribedLessonIds": [],
+      "membershipStatus": "active",
+      "membershipPlan": "per_lesson",
+      "membershipExpiresAt": "2026-12-31",
+      "subscribedLessonIds": [
+        "hsk2-01"
+      ],
       "subscribedCourses": [],
       "practiceLessonIds": [],
       "practiceCourses": [],
@@ -140,10 +144,12 @@
       "passwordHash": "sha256$8450d49f9bbab10816ab1455caa5bd1f$a52a61d8f1b13fa65484b72f46acf53d719f293b8f9dae51c4995b76ea6702b1",
       "role": "student",
       "accountStatus": "active",
-      "membershipStatus": "free",
-      "membershipPlan": "none",
-      "membershipExpiresAt": "",
-      "subscribedLessonIds": [],
+      "membershipStatus": "active",
+      "membershipPlan": "practice_lesson",
+      "membershipExpiresAt": "2027-01-01",
+      "subscribedLessonIds": [
+        "hsk2-01"
+      ],
       "subscribedCourses": [],
       "practiceLessonIds": [],
       "practiceCourses": [],
