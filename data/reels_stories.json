@@ -1,8 +1,7 @@
 {
-  "sheetNames": [
-    "Videos"
-  ],
-  "updatedAt": "2026-12-03T13:51:51.811Z",
+  "domain": "reels",
+  "sourceOrigin": "admin-d1",
+  "updatedAt": "2026-12-04T07:53:20.103Z",
   "sheets": {
     "Videos": [
       {
@@ -60,6 +59,20 @@
         "text_pinyin": "Yì zhǐ shǒu jiù néng bǐchū shùzì? Cāicai zhè shì jǐ! Shēnchū dàmǔzhǐ hé shízhǐ shì bā, niē zài yìqǐ shì qī! Zhàozhe jìngzi bǐ yī bǐ, chāo yǒuqù!",
         "text_en": "Show numbers with just one hand? Guess what number this is! Thumb and index finger out is eight, pinched together is seven! Try the hand signs in front of a mirror—so fun!",
         "text_my": "လက်တစ်ဖက်တည်းနဲ့ ဂဏန်းပြလို့ရလား? ဒါ ဘယ်လောက်လဲ ခန့်မှန်းကြည့်ပါ! လက်မနဲ့ လက်ညှိုး ထောင်ထားရင် ရှစ် (၈)၊ လက်ချောင်းလေးတွေ စုညှပ်ထားရင် ခုနစ် (၇) ပါ! မှန်ရှေ့မှာ လက်ဟန်ခြေဟန် လုပ်ကြည့်ပါ၊ အရမ်းပျော်ဖို့ကောင်းတယ်!"
+      },
+      {
+        "id": "reel_2421",
+        "type": "reel",
+        "holiday_id": "culture",
+        "title": "Why You Never Stick Chopsticks Upright — 筷子礼仪",
+        "video_path": "https://drive.google.com/file/d/1zZXfmMnMWeXhbFDApxrrnvCcFZXbwMWR/view?usp=sharing",
+        "thumbnail_path": "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg",
+        "duration_sec": 15,
+        "status": "active",
+        "text_cn": "别把筷子插在饭里！像上香，不礼貌 . 放在碗旁边 ✅",
+        "text_pinyin": "Bié bǎ kuàizi chā zài fàn lǐ! Xiàng shàngxiāng, bù lǐmào. Fàng zài wǎn pángbiān",
+        "text_en": "Don't stick chopsticks upright in rice! Looks like funeral incense (impolite). Place them neatly beside the bowl!",
+        "text_my": "ထမင်းပန်းကန်ထဲ တူကို ထောင်မစိုက်ပါနဲ့။ အမွှေးတိုင်ထွန်းတာနဲ့တူလို့ မယဉ်ကျေးပါ။ တူကို ပန်းကန်ဘေးမှာ ချထားပါ။"
       }
     ]
   }
