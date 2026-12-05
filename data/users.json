@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-05T02:50:46.681Z",
+  "updatedAt": "2026-12-05T02:51:18.584Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -194,10 +194,12 @@
       "passwordHash": "sha256$ae1934f76c4e54b8d69a2357f49733c9$203f9c58efe7803f0bd4685a8b64aec1885554393a675eb2065501d92e16cdae",
       "role": "student",
       "accountStatus": "active",
-      "membershipStatus": "free",
-      "membershipPlan": "none",
-      "membershipExpiresAt": "",
-      "subscribedLessonIds": [],
+      "membershipStatus": "active",
+      "membershipPlan": "per_lesson",
+      "membershipExpiresAt": "2026-12-31",
+      "subscribedLessonIds": [
+        "hsk2-01"
+      ],
       "subscribedCourses": [],
       "practiceLessonIds": [],
       "practiceCourses": [],
@@ -209,7 +211,7 @@
       "videoProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-04T17:56:56.621Z",
-      "updatedAt": "2026-12-04T17:57:12.846Z"
+      "updatedAt": "2026-12-05T02:51:18.065Z"
     },
     "usr_efc1f711789e32bc": {
       "uid": "usr_efc1f711789e32bc",
