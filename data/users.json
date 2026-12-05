@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-05T05:56:05.162Z",
+  "updatedAt": "2026-12-05T08:22:31.254Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -157,7 +157,7 @@
       "videoProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-11-19T12:00:32.939Z",
-      "updatedAt": "2026-12-04T14:05:07.040Z"
+      "updatedAt": "2026-12-04T03:22:49.678Z"
     },
     "usr_mwnid6b9_2e02": {
       "uid": "usr_mwnid6b9_2e02",
@@ -183,7 +183,7 @@
       "videoProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-11-19T12:10:14.709Z",
-      "updatedAt": "2026-12-04T03:42:40.389Z"
+      "updatedAt": "2026-12-04T03:23:18.329Z"
     },
     "usr_c97365f8094bd643": {
       "uid": "usr_c97365f8094bd643",
@@ -263,7 +263,7 @@
       "videoProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-11-27T05:14:56.092Z",
-      "updatedAt": "2026-12-04T03:42:40.389Z"
+      "updatedAt": "2026-12-03T09:49:41.337Z"
     }
   },
   "userProgress": {},
