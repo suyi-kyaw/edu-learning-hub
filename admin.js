@@ -44,7 +44,7 @@
       lessonSearch: '',
       userSearch: '',
       userRole: 'all',
-      userAccountStatus: 'all',
+      userAccountStatus: 'active',
       userMembershipStatus: 'all'
     },
     editingStoryScenes: [],
@@ -14630,7 +14630,7 @@
     const users = authState.allUsers || [];
     const q = state.filters.userSearch.toLowerCase();
     const roleFilter = state.filters.userRole || 'all';
-    const accFilter = state.filters.userAccountStatus || 'all';
+    const accFilter = state.filters.userAccountStatus || 'active';
     const memFilter = state.filters.userMembershipStatus || 'all';
     const filteredUsers = users.filter((u) => {
       const emailLower = String(u.email || '').trim().toLowerCase();
@@ -14840,7 +14840,7 @@
       <div class="admin-panel-card">
         <div class="admin-panel-head">
           <div>
-            <h2>Registered Learner Accounts &amp; Memberships (${users.length})</h2>
+            <h2>Registered Learner Accounts &amp; Memberships (<span style="font-variant-numeric:tabular-nums;">${filteredUsers.length} of ${users.length}</span>)</h2>
             <p>Read-only overview of user profiles, roles, statuses, membership details, and unlocked lessons. Click <strong>View / Edit</strong> or <strong>Membership</strong> in Actions to update.</p>
           </div>
         </div>
@@ -14970,7 +14970,11 @@
                       `;
                       })
                       .join('')
-                  : `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No registered users match your filters.</td></tr>`
+                  : `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No registered users match your current filters.${
+                      accFilter !== 'all' || roleFilter !== 'all' || memFilter !== 'all' || q
+                        ? ` <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnResetUserFilters" style="margin-left:8px;">Show All Users</button>`
+                        : ''
+                    }</td></tr>`
               }
             </tbody>
           </table>
@@ -15386,10 +15390,31 @@
       };
     }
 
-    document.getElementById('userSearchInput').oninput = (e) => {
-      state.filters.userSearch = e.target.value;
-      renderUsersTab(viewport);
-    };
+    const userSearchEl = document.getElementById('userSearchInput');
+    if (userSearchEl) {
+      userSearchEl.oninput = (e) => {
+        const pos = e.target.selectionStart || e.target.value.length;
+        state.filters.userSearch = e.target.value;
+        renderUsersTab(viewport);
+        const nextSearch = document.getElementById('userSearchInput');
+        if (nextSearch) {
+          nextSearch.focus();
+          try {
+            nextSearch.setSelectionRange(pos, pos);
+          } catch (_) {}
+        }
+      };
+    }
+    const btnResetUserFilters = document.getElementById('btnResetUserFilters');
+    if (btnResetUserFilters) {
+      btnResetUserFilters.onclick = () => {
+        state.filters.userSearch = '';
+        state.filters.userRole = 'all';
+        state.filters.userAccountStatus = 'all';
+        state.filters.userMembershipStatus = 'all';
+        renderUsersTab(viewport);
+      };
+    }
     const userRoleFilterEl = document.getElementById('userRoleFilter');
     if (userRoleFilterEl) {
       userRoleFilterEl.onchange = (e) => {
@@ -15400,7 +15425,7 @@
     const userAccFilterEl = document.getElementById('userAccountStatusFilter');
     if (userAccFilterEl) {
       userAccFilterEl.onchange = (e) => {
-        state.filters.userAccountStatus = e.target.value || 'all';
+        state.filters.userAccountStatus = e.target.value || 'active';
         renderUsersTab(viewport);
       };
     }
