@@ -66,6 +66,12 @@
           "description": "ISO expiration date string for time-bound plans or empty string",
           "maxLength": 40
         },
+        "membershipUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp of the most recent explicit membership status, plan, or entitlement update",
+          "maxLength": 40
+        },
         "subscribedLessonIds": {
           "type": "array",
           "description": "List of individually unlocked full-access paid lesson IDs (max 100)"
@@ -412,6 +418,14 @@
           "maxLength": 16,
           "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$"
         },
+        "skillProgress": {
+          "type": "object",
+          "description": "Per-lesson breakdown across listening, reading, writing, and speaking skills (max 100 lesson keys)"
+        },
+        "missedItems": {
+          "type": "array",
+          "description": "Most-missed words, characters, and tones recorded during student exercises (max 80 entries)"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
@@ -698,6 +712,26 @@
           "description": "Template identifier used to scaffold the deck",
           "maxLength": 64
         },
+        "subject": {
+          "type": "string",
+          "description": "Optional teaching subject or subtitle",
+          "maxLength": 160
+        },
+        "lessonId": {
+          "type": "string",
+          "description": "Optional HSK 2 or curriculum lesson ID mapped to this deck",
+          "maxLength": 128,
+          "pattern": "^([a-zA-Z0-9_\\-]+)?$"
+        },
+        "lessonTitle": {
+          "type": "string",
+          "description": "Display title of the tagged curriculum lesson",
+          "maxLength": 160
+        },
+        "linkToLessonDownload": {
+          "type": "boolean",
+          "description": "Whether this deck is flagged to appear on the student lesson page for PDF export/download"
+        },
         "ownerUid": {
           "type": "string",
           "description": "UID of the teacher or admin who created the presentation",
@@ -712,7 +746,7 @@
         },
         "slidesCount": {
           "type": "integer",
-          "description": "Total number of slides in the deck (1 to 100)"
+          "description": "Total number of slides in the deck (0 to 200)"
         },
         "slidesJson": {
           "type": "string",
@@ -749,6 +783,151 @@
         "slidesJson",
         "updatedBy",
         "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LessonSlideDownload": {
+      "title": "Lesson-Linked Teaching Slide Download",
+      "description": "Student-downloadable slide deck projection created only when a teaching slide deck is explicitly flagged linkToLessonDownload == true.",
+      "type": "object",
+      "properties": {
+        "presentationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "level": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "subject": { "type": "string", "maxLength": 160 },
+        "lessonId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lessonTitle": { "type": "string", "maxLength": 160 },
+        "linkToLessonDownload": { "type": "boolean" },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": { "type": "string", "maxLength": 80 },
+        "slidesCount": { "type": "integer" },
+        "slidesJson": { "type": "string", "minLength": 2, "maxLength": 750000 },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "presentationId",
+        "title",
+        "level",
+        "lessonId",
+        "lessonTitle",
+        "linkToLessonDownload",
+        "ownerUid",
+        "ownerName",
+        "slidesCount",
+        "slidesJson",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClassBatch": {
+      "title": "Teacher Class Batch & Online Class Timetable",
+      "description": "Admin-assigned student batch assigned to a teacher, including read-only attendance map and teacher-editable online class schedule slots and live session notes.",
+      "type": "object",
+      "properties": {
+        "batchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "courseLevel": { "type": "string", "maxLength": 80 },
+        "teacherUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^([a-zA-Z0-9_\\-]+)?$"
+        },
+        "teacherName": { "type": "string", "maxLength": 80 },
+        "studentUids": { "type": "array", "description": "Enrolled student UIDs (max 100)" },
+        "attendanceByStudent": { "type": "object", "description": "Admin-managed attendance snapshot per student UID (max 100)" },
+        "scheduleSlots": { "type": "array", "description": "Scheduled online class slots with day, time, platform, link, and lesson focus (max 20)" },
+        "sessionNotes": { "type": "string", "maxLength": 4000 },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "batchId",
+        "name",
+        "courseLevel",
+        "teacherUid",
+        "teacherName",
+        "studentUids",
+        "attendanceByStudent",
+        "scheduleSlots",
+        "sessionNotes",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentProgressSummary": {
+      "title": "PII-Free Student Progress Summary",
+      "description": "Batch-scoped, PII-free learner summary readable by assigned teachers (no email, phone, or DOB) for streaks, unlocked HSK 2 levels, 4-skill scores, and most-missed words/tones.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "batchIds": { "type": "array", "description": "Assigned class batch IDs (max 30)" },
+        "assignedTeacherUids": { "type": "array", "description": "Assigned teacher UIDs permitted to view this summary (max 20)" },
+        "currentStreak": { "type": "integer" },
+        "bestStreak": { "type": "integer" },
+        "lastCompletedDate": { "type": "string", "maxLength": 16 },
+        "completedLessonIds": { "type": "array", "description": "Completed lesson IDs (max 200)" },
+        "unlockedLevels": { "type": "array", "description": "Read-only labels of unlocked courses/lessons (max 30)" },
+        "attendanceStatus": { "type": "string", "maxLength": 40 },
+        "lastActiveAt": { "type": "string", "maxLength": 40 },
+        "skillProgress": { "type": "object", "description": "Per-lesson 4-skill telemetry map (max 100)" },
+        "missedItems": { "type": "array", "description": "Aggregated missed words/tones (max 80)" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "batchIds",
+        "assignedTeacherUids",
+        "currentStreak",
+        "bestStreak",
+        "lastCompletedDate",
+        "completedLessonIds",
+        "unlockedLevels",
+        "attendanceStatus",
+        "lastActiveAt",
+        "skillProgress",
+        "missedItems",
         "updatedAt"
       ]
     },
@@ -910,7 +1089,19 @@
     },
     "/teacherPresentations/{presentationId}": {
       "schema": { "$ref": "#/entities/TeacherPresentation" },
-      "description": "Teacher and admin presentation slide decks with per-slide typed notes and freehand drawing annotations."
+      "description": "Teacher and admin teaching slide decks with per-slide typed notes, annotations, and optional lesson PDF link flag."
+    },
+    "/lessonSlideDownloads/{presentationId}": {
+      "schema": { "$ref": "#/entities/LessonSlideDownload" },
+      "description": "Student-accessible slide decks explicitly flagged linkToLessonDownload == true for PDF export on the lesson page."
+    },
+    "/classBatches/{batchId}": {
+      "schema": { "$ref": "#/entities/ClassBatch" },
+      "description": "Admin-assigned student batches with read-only attendance and teacher/admin-editable online class schedule slots and live session notes."
+    },
+    "/studentProgressSummaries/{userId}": {
+      "schema": { "$ref": "#/entities/StudentProgressSummary" },
+      "description": "PII-free, batch-scoped student progress summaries for streaks, unlocked levels, 4-skill scores, and most-missed words/tones."
     }
   }
 }

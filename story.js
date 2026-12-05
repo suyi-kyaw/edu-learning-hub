@@ -2921,12 +2921,15 @@ function getUnifiedProgressSummarySafe() {
 }
 
 function getStoryLessonProgress(lessonId) {
+  if (!isAuthenticatedMember()) {
+    return { completed: false, percent: 0 };
+  }
   try {
     const raw = localStorage.getItem(getScopedProgressKey());
     const all = raw ? JSON.parse(raw) : {};
     const cleanId = String(lessonId || "").trim();
     const localItem = all[cleanId] || { completed: false, percent: 0 };
-    if (isAuthenticatedMember() && window.LinguaAuth && typeof window.LinguaAuth.isLessonCompleted === "function") {
+    if (window.LinguaAuth && typeof window.LinguaAuth.isLessonCompleted === "function") {
       const cloudDone = window.LinguaAuth.isLessonCompleted(cleanId);
       if (cloudDone) {
         return { ...localItem, completed: true, percent: 100 };
@@ -2944,6 +2947,7 @@ function getStoryLessonProgress(lessonId) {
 }
 
 function saveStoryLessonProgress(lessonId, percent, completed) {
+  if (!isAuthenticatedMember()) return;
   try {
     const cleanId = String(lessonId || "").trim();
     const raw = localStorage.getItem(getScopedProgressKey());
@@ -2954,14 +2958,14 @@ function saveStoryLessonProgress(lessonId, percent, completed) {
       completed: isDone,
       lastUpdated: Date.now()
     };
-    localStorage.setItem(getScopedProgressKey(), JSON.stringify(all));
-    if (isAuthenticatedMember() && window.LinguaAuth && typeof window.LinguaAuth.recordLessonCompletedProgress === "function") {
+    if (window.LinguaAuth && typeof window.LinguaAuth.recordLessonCompletedProgress === "function") {
       if (isDone) {
         window.LinguaAuth.recordLessonCompletedProgress(cleanId, true).catch(() => {});
       } else if (completed === false) {
         window.LinguaAuth.recordLessonCompletedProgress(cleanId, false).catch(() => {});
       }
     }
+    localStorage.setItem(getScopedProgressKey(), JSON.stringify(all));
     updateHeaderStreakUI();
     updateUserLevelUI();
     if (typeof updateReminderGoalStatusUI === "function") {
@@ -2976,20 +2980,19 @@ function saveStoryLessonProgress(lessonId, percent, completed) {
 }
 
 function isStoryLessonCompleted(lessonId) {
-  if (isAuthenticatedMember() && window.LinguaAuth) {
-    if (typeof window.LinguaAuth.isLessonCompleted === "function") {
-      return window.LinguaAuth.isLessonCompleted(lessonId);
-    }
-    if (typeof window.LinguaAuth.getUserProgress === "function") {
-      const cloud = window.LinguaAuth.getUserProgress();
-      if (cloud && Array.isArray(cloud.completedLessonIds)) {
-        return cloud.completedLessonIds.some(id => storyIdsMatch(id, lessonId));
-      }
-    }
+  if (!isAuthenticatedMember() || !window.LinguaAuth) {
     return false;
   }
-  const prog = getStoryLessonProgress(lessonId);
-  return Boolean(prog && (prog.completed || prog.percent >= 100));
+  if (typeof window.LinguaAuth.isLessonCompleted === "function") {
+    return window.LinguaAuth.isLessonCompleted(lessonId);
+  }
+  if (typeof window.LinguaAuth.getUserProgress === "function") {
+    const cloud = window.LinguaAuth.getUserProgress();
+    if (cloud && Array.isArray(cloud.completedLessonIds)) {
+      return cloud.completedLessonIds.some(id => storyIdsMatch(id, lessonId));
+    }
+  }
+  return false;
 }
 
 function updateStoryProgressUI(lessonId) {
@@ -3015,11 +3018,10 @@ function updateStoryProgressUI(lessonId) {
 }
 
 function finishStoryLessonAndReview() {
-  if (currentLoadedLessonId) {
+  if (currentLoadedLessonId && isAuthenticatedMember()) {
     saveStoryLessonProgress(currentLoadedLessonId, 100, true);
     updateStoryProgressUI(currentLoadedLessonId);
     renderStorySidebar(currentLoadedAllLessons, currentLoadedLessonId);
-    recordLessonCompletionStreak();
   }
   const title = getCurrentStoryDisplayTitle();
   if (window.LinguaReview && typeof window.LinguaReview.openLessonReviewModal === "function") {
@@ -3058,15 +3060,29 @@ function getTotalCompletedLessonsCount() {
   return 0;
 }
 
+let lastStoryCompletionModalContext = null;
+
+function refreshOpenStoryCompletionModal() {
+  const modal = document.getElementById("completionModal");
+  if (!modal || !modal.classList.contains("active") || !lastStoryCompletionModalContext) return;
+  showStoryCompletionModal(
+    lastStoryCompletionModalContext.lessonTitle,
+    lastStoryCompletionModalContext.lessonId,
+    lastStoryCompletionModalContext.lessons
+  );
+}
+
 function showStoryCompletionModal(lessonTitle, lessonId, lessons) {
   const modal = document.getElementById("completionModal");
   if (!modal) return;
+
+  lastStoryCompletionModalContext = { lessonTitle, lessonId, lessons };
 
   const summary = getUnifiedProgressSummarySafe();
   const isMember = Boolean(summary && summary.isSignedIn);
   const count = isMember ? summary.totalCompleted : 0;
   const streakCount = isMember ? summary.currentStreak : 0;
-  const levelInfo = isMember && summary.rank ? summary.rank : getUserLevelInfo(count);
+  const levelInfo = isMember && summary.rank ? summary.rank : getUserLevelInfo(0);
 
   const statsBox = modal.querySelector(".completion-stats-box");
   if (statsBox) {
@@ -3173,6 +3189,7 @@ function showStoryCompletionModal(lessonTitle, lessonId, lessons) {
 }
 
 function closeStoryCompletionModal() {
+  lastStoryCompletionModalContext = null;
   const modal = document.getElementById("completionModal");
   if (!modal) return;
   modal.classList.remove("active");
@@ -3203,8 +3220,8 @@ function setupStoryCompletionModalListeners() {
 
 function setupStoryProgress(lessonId) {
   const current = getStoryLessonProgress(lessonId);
-  // Mark as started (e.g. 35% in progress) if not started yet
-  if (!isStoryLessonCompleted(lessonId) && current.percent === 0) {
+  // Mark as started (e.g. 35% in progress) for signed-in learners if not started yet
+  if (isAuthenticatedMember() && !isStoryLessonCompleted(lessonId) && current.percent === 0) {
     saveStoryLessonProgress(lessonId, 35, false);
   }
   updateStoryProgressUI(lessonId);
@@ -3214,6 +3231,15 @@ function setupStoryProgress(lessonId) {
   if (btn && !btn.dataset.bound) {
     btn.dataset.bound = "true";
     btn.addEventListener("click", () => {
+      if (!isAuthenticatedMember()) {
+        if (window.LinguaAuthUI && typeof window.LinguaAuthUI.openAuthModal === "function") {
+          window.LinguaAuthUI.openAuthModal("signin");
+        }
+        if (window.LinguaAuthUI && typeof window.LinguaAuthUI.showToast === "function") {
+          window.LinguaAuthUI.showToast("Please sign in to mark stories complete and track your streak.", "info");
+        }
+        return;
+      }
       const activeId = currentLoadedLessonId || lessonId;
       const isDone = isStoryLessonCompleted(activeId);
       const newDone = !isDone;
@@ -3222,7 +3248,6 @@ function setupStoryProgress(lessonId) {
       renderStorySidebar(currentLoadedAllLessons, activeId);
 
       if (newDone) {
-        recordLessonCompletionStreak();
         const title = currentLoadedLesson
           ? (currentLoadedLesson.title ? `${currentLoadedLesson.title} (${currentLoadedLesson.chineseTitle || ""})` : activeId)
           : activeId;
@@ -3356,7 +3381,12 @@ const USER_LEVEL_DEFINITIONS = [
 ];
 
 function getUserLevelInfo(completedCount) {
-  const count = typeof completedCount === "number" ? completedCount : getTotalCompletedLessonsCount();
+  const isMember = isAuthenticatedMember();
+  const count = !isMember
+    ? 0
+    : typeof completedCount === "number"
+      ? completedCount
+      : getTotalCompletedLessonsCount();
   if (window.LinguaAuth && typeof window.LinguaAuth.getRankInfo === "function") {
     return window.LinguaAuth.getRankInfo(count);
   }
@@ -3393,8 +3423,10 @@ function getUserLevelInfo(completedCount) {
 }
 
 function updateUserLevelUI() {
-  const count = getTotalCompletedLessonsCount();
-  const info = getUserLevelInfo(count);
+  const summary = getUnifiedProgressSummarySafe();
+  const isMember = Boolean(summary && summary.isSignedIn);
+  const count = isMember ? summary.totalCompleted : 0;
+  const info = isMember && summary.rank ? summary.rank : getUserLevelInfo(0);
 
   const badgeEl = document.getElementById("userLevelBadge");
   const iconEl = document.getElementById("userLevelIcon");
@@ -4783,6 +4815,9 @@ document.addEventListener(
       if (currentLoadedLessonId) {
         updateStoryProgressUI(currentLoadedLessonId);
         renderStorySidebar(currentLoadedAllLessons, currentLoadedLessonId);
+      }
+      if (typeof refreshOpenStoryCompletionModal === "function") {
+        refreshOpenStoryCompletionModal();
       }
       if (document.getElementById("reelsVideoGrid") && window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === "function") {
         const cfg = window.LinguaAuth.getSiteConfig();

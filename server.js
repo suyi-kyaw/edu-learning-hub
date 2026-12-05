@@ -78,6 +78,7 @@ const TOKEN_SECRET = getTokenSecret();
 const USERS_XLSX_PATH = path.join(DATA_DIR, 'users.xlsx');
 const USERS_JSON_PATH = path.join(DATA_DIR, 'users.json');
 const PRESENTATIONS_JSON_PATH = path.join(DATA_DIR, 'presentations.json');
+const CLASSES_JSON_PATH = path.join(DATA_DIR, 'classes.json');
 
 const ACCOUNT_DISABLED_MSG =
   'Your account has been deactivated by an administrator. Please contact support for assistance.';
@@ -175,6 +176,40 @@ function writePresentationsStore(store) {
     return true;
   } catch (err) {
     console.error('Could not write data/presentations.json:', err.message);
+    return false;
+  }
+}
+
+function readClassesStore() {
+  const empty = { batches: {}, updatedAt: '' };
+  try {
+    if (!fs.existsSync(CLASSES_JSON_PATH)) return empty;
+    const parsed = JSON.parse(fs.readFileSync(CLASSES_JSON_PATH, 'utf8'));
+    return {
+      batches:
+        parsed && parsed.batches && typeof parsed.batches === 'object'
+          ? parsed.batches
+          : {},
+      updatedAt: String(parsed?.updatedAt || '')
+    };
+  } catch (err) {
+    console.warn('Could not read data/classes.json:', err.message);
+    return empty;
+  }
+}
+
+function writeClassesStore(store) {
+  try {
+    const payload = {
+      batches: store && store.batches && typeof store.batches === 'object' ? store.batches : {},
+      updatedAt: new Date().toISOString()
+    };
+    const tmp = `${CLASSES_JSON_PATH}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmp, CLASSES_JSON_PATH);
+    return true;
+  } catch (err) {
+    console.error('Could not write data/classes.json:', err.message);
     return false;
   }
 }
@@ -340,6 +375,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         membershipStatus: resolvedMembershipStatus,
         membershipPlan: normalizeServerPlan(u.membershipPlan),
         membershipExpiresAt: String(u.membershipExpiresAt || ''),
+        membershipUpdatedAt: String(u.membershipUpdatedAt || ''),
         subscribedLessonIds: Array.isArray(u.subscribedLessonIds) ? u.subscribedLessonIds : [],
         subscribedCourses: Array.isArray(u.subscribedCourses) ? u.subscribedCourses : [],
         practiceLessonIds: Array.isArray(u.practiceLessonIds) ? u.practiceLessonIds : [],
@@ -369,6 +405,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         membershipStatus: resolvedMembershipStatus,
         membershipPlan: normalizeServerPlan(u.membershipPlan),
         membershipExpiresAt: String(u.membershipExpiresAt || ''),
+        membershipUpdatedAt: String(u.membershipUpdatedAt || ''),
         subscribedLessonIds: Array.isArray(u.subscribedLessonIds) ? u.subscribedLessonIds.join(',') : '',
         subscribedCourses: Array.isArray(u.subscribedCourses) ? u.subscribedCourses.join(',') : '',
         practiceLessonIds: Array.isArray(u.practiceLessonIds) ? u.practiceLessonIds.join(',') : '',
@@ -450,7 +487,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         rows: userSheetRows,
         headers: [
           'uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role', 'accountStatus',
-          'membershipStatus', 'membershipPlan', 'membershipExpiresAt',
+          'membershipStatus', 'membershipPlan', 'membershipExpiresAt', 'membershipUpdatedAt',
           'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
           'mustChangePassword', 'isNewUser', 'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
           'videoProgressJson', 'lastLessonUpdatedAt', 'createdAt', 'updatedAt'
@@ -871,7 +908,14 @@ function reconcileAuthStoreWithLessons(store, validMapOverride = null, storySetO
       const key = normalizeLessonIdKeyServer(id);
       if (!key) return false;
       if (explicitDeletedSet.has(key)) return false;
-      if (validLessonIdMap && validStoryIdSet && !validLessonIdMap.has(key) && !validStoryIdSet.has(key)) {
+      if (
+        validLessonIdMap &&
+        validLessonIdMap.size > 0 &&
+        validStoryIdSet &&
+        validStoryIdSet.size > 0 &&
+        !validLessonIdMap.has(key) &&
+        !validStoryIdSet.has(key)
+      ) {
         return false;
       }
       return true;
@@ -930,6 +974,52 @@ function pickEarliestRegistrationIsoServer(...candidates) {
   return bestIso;
 }
 
+function parseMembershipMsServer(val) {
+  const raw = String(val || '').trim();
+  if (!raw) return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+function isServerUserEntitled(u) {
+  if (!u || typeof u !== 'object') return false;
+  const st = String(u.membershipStatus || 'free').trim().toLowerCase();
+  const plan = normalizeServerPlan(u.membershipPlan);
+  if (st === 'active' || st === 'grace_period') return true;
+  if (plan !== 'none') return true;
+  if (Array.isArray(u.subscribedLessonIds) && u.subscribedLessonIds.length > 0) return true;
+  if (Array.isArray(u.subscribedCourses) && u.subscribedCourses.length > 0) return true;
+  if (Array.isArray(u.practiceLessonIds) && u.practiceLessonIds.length > 0) return true;
+  if (Array.isArray(u.practiceCourses) && u.practiceCourses.length > 0) return true;
+  return false;
+}
+
+function shouldAdoptIncomingMembershipServer(existingUser, incomingUser) {
+  if (!existingUser) return true;
+  const exMemMs = parseMembershipMsServer(existingUser.membershipUpdatedAt);
+  const inMemMs = parseMembershipMsServer(incomingUser?.membershipUpdatedAt);
+  const exTs = parseMembershipMsServer(existingUser.updatedAt);
+  const inTs = parseMembershipMsServer(incomingUser?.updatedAt);
+  const exEnt = isServerUserEntitled(existingUser);
+  const inEnt = isServerUserEntitled(incomingUser);
+
+  if (inMemMs > 0 && exMemMs > 0) {
+    if (inMemMs !== exMemMs) return inMemMs > exMemMs;
+    if (exEnt !== inEnt) return inEnt;
+    return inTs >= exTs;
+  }
+  if (inMemMs > 0 && exMemMs === 0) {
+    return true;
+  }
+  if (inMemMs === 0 && exMemMs > 0) {
+    return false;
+  }
+  if (exEnt !== inEnt) {
+    return inEnt;
+  }
+  return inTs >= exTs;
+}
+
 function sanitizeUserPublic(u) {
   if (!u) return null;
   const lifecycle = evaluateMembershipLifecycleServer(u.membershipStatus, u.membershipExpiresAt);
@@ -945,6 +1035,7 @@ function sanitizeUserPublic(u) {
     daysUntilExpiry: lifecycle.daysRemaining,
     membershipPlan: normalizeServerPlan(u.membershipPlan),
     membershipExpiresAt: String(u.membershipExpiresAt || ''),
+    membershipUpdatedAt: String(u.membershipUpdatedAt || ''),
     subscribedLessonIds: Array.isArray(u.subscribedLessonIds) ? u.subscribedLessonIds.slice(0, 100) : [],
     subscribedCourses: Array.isArray(u.subscribedCourses)
       ? Array.from(new Set(u.subscribedCourses.map(normalizeCourseNameServer).filter(Boolean))).slice(0, 50)
@@ -1104,6 +1195,7 @@ function findAndSyncExcelUser(store, email, password) {
       membershipStatus: resolvedMembershipStatus,
       membershipPlan: normalizeServerPlan(rawPlan),
       membershipExpiresAt: resolvedExpiry,
+      membershipUpdatedAt: String(row.membershipUpdatedAt || row.membership_updated_at || '').trim().slice(0, 40),
       subscribedLessonIds: rawLessons,
       subscribedCourses: rawCourses,
       practiceLessonIds: rawPracticeLessons,
@@ -1174,6 +1266,7 @@ function syncAllExcelUsers(store) {
               membershipStatus: resolvedRowStatus,
               membershipPlan: String(row.membershipPlan || (isAdminRow ? 'course' : 'none')).trim(),
               membershipExpiresAt: resolvedRowExpiry,
+              membershipUpdatedAt: String(row.membershipUpdatedAt || row.membership_updated_at || '').trim().slice(0, 40),
               subscribedLessonIds: String(row.subscribedLessonIds || '').split(',').map((s) => s.trim()).filter(Boolean),
               subscribedCourses: String(row.subscribedCourses || '').split(',').map((s) => s.trim()).filter(Boolean),
               practiceLessonIds: String(row.practiceLessonIds || '').split(',').map((s) => s.trim()).filter(Boolean),
@@ -1413,6 +1506,68 @@ app.use((req, res, next) => {
 
 const jsonParser = express.json({ limit: '15mb' });
 
+function sanitizeSkillProgressServer(rawSkillMap) {
+  const out = {};
+  if (!rawSkillMap || typeof rawSkillMap !== 'object' || Array.isArray(rawSkillMap)) {
+    return out;
+  }
+  const skillKeys = ['listening', 'reading', 'writing', 'speaking'];
+  const entries = Object.entries(rawSkillMap).slice(0, 100);
+  for (const [rawLessonId, rawEntry] of entries) {
+    const cleanLessonId = String(rawLessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    if (!cleanLessonId || !rawEntry || typeof rawEntry !== 'object') continue;
+    const lessonObj = {};
+    for (const sk of skillKeys) {
+      const src = rawEntry[sk];
+      if (!src || typeof src !== 'object') continue;
+      const attempted = Math.max(0, Math.min(10000, Math.round(Number(src.attempted) || 0)));
+      const correct = Math.max(0, Math.min(attempted || 10000, Math.round(Number(src.correct) || 0)));
+      const bestScore = Math.max(0, Math.min(100, Math.round(Number(src.bestScore) || 0)));
+      lessonObj[sk] = {
+        attempted,
+        correct,
+        bestScore,
+        completed: Boolean(src.completed || bestScore >= 60 || correct > 0),
+        updatedAt: String(src.updatedAt || '').trim().slice(0, 40)
+      };
+    }
+    if (Object.keys(lessonObj).length > 0) {
+      out[cleanLessonId] = lessonObj;
+    }
+  }
+  return out;
+}
+
+function sanitizeMissedItemsServer(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const byKey = new Map();
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const text = String(item.text || '').trim().slice(0, 120);
+    if (!text) continue;
+    const skill = ['listening', 'reading', 'writing', 'speaking'].includes(String(item.skill || '').toLowerCase())
+      ? String(item.skill).toLowerCase()
+      : 'reading';
+    const lessonId = String(item.lessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    const key = String(item.key || `${lessonId}:${skill}:${text}`).trim().slice(0, 160);
+    const prev = byKey.get(key);
+    const count = Math.max(1, Math.min(5000, Math.round(Number(item.count) || 1)));
+    byKey.set(key, {
+      key,
+      text,
+      pinyin: String(item.pinyin || '').trim().slice(0, 140),
+      meaning: String(item.meaning || '').trim().slice(0, 180),
+      skill,
+      lessonId,
+      count: prev ? Math.max(prev.count, count) : count,
+      lastMissedAt: String(item.lastMissedAt || '').trim().slice(0, 40)
+    });
+  }
+  return Array.from(byKey.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 80);
+}
+
 function sanitizeProgressInput(raw, uid) {
   const input = raw && typeof raw === 'object' ? raw : {};
   const cleanDate = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '').trim()) ? String(v).trim() : '');
@@ -1444,6 +1599,8 @@ function sanitizeProgressInput(raw, uid) {
     reminderEnabled: input.reminderEnabled !== false,
     reminderTime: cleanTime(input.reminderTime),
     lastNotifiedDate: cleanDate(input.lastNotifiedDate),
+    skillProgress: sanitizeSkillProgressServer(input.skillProgress),
+    missedItems: sanitizeMissedItemsServer(input.missedItems),
     updatedAt: new Date().toISOString()
   };
 }
@@ -1458,7 +1615,7 @@ function buildSessionResponse(store, user, token) {
   const userProgress =
     store.userProgress && store.userProgress[pubUser.uid]
       ? store.userProgress[pubUser.uid]
-      : sanitizeProgressInput(null, pubUser.uid);
+      : { ...sanitizeProgressInput(null, pubUser.uid), updatedAt: '' };
 
   const payload = {
     success: true,
@@ -2664,6 +2821,7 @@ app.post('/api/auth/register', jsonParser, (req, res) => {
       membershipStatus: 'free',
       membershipPlan: 'none',
       membershipExpiresAt: '',
+      membershipUpdatedAt: nowIso,
       subscribedLessonIds: [],
       subscribedCourses: [],
       practiceLessonIds: [],
@@ -2741,6 +2899,7 @@ app.post('/api/auth/login', jsonParser, (req, res) => {
           membershipStatus: 'active',
           membershipPlan: 'course',
           membershipExpiresAt: '',
+          membershipUpdatedAt: user?.membershipUpdatedAt || nowIso,
           subscribedLessonIds: [],
           subscribedCourses: ['HSK 2'],
           practiceLessonIds: [],
@@ -2894,7 +3053,8 @@ app.post('/api/auth/migrate-browser-users', jsonParser, (req, res) => {
       if (findUserByEmail(store, email)) continue;
 
       const rawUid = String(raw?.uid || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
-      const uid = rawUid && !store.users[rawUid] ? rawUid : 'usr_' + crypto.randomBytes(8).toString('hex');
+      if (rawUid && store.users[rawUid]) continue;
+      const uid = rawUid || 'usr_' + crypto.randomBytes(8).toString('hex');
       const parts = pwHash.split('$');
       const username = String(raw?.username || email.split('@')[0] || 'Learner').trim().slice(0, 60);
       const phoneNumber = String(raw?.phoneNumber || '').trim().slice(0, 32);
@@ -2911,6 +3071,7 @@ app.post('/api/auth/migrate-browser-users', jsonParser, (req, res) => {
         membershipStatus: 'free',
         membershipPlan: 'none',
         membershipExpiresAt: '',
+        membershipUpdatedAt: nowIso,
         subscribedLessonIds: [],
         subscribedCourses: [],
         practiceLessonIds: [],
@@ -3124,7 +3285,15 @@ app.put('/api/auth/learning-state', requireAuthToken, jsonParser, (req, res) => 
 app.put('/api/progress', requireAuthToken, jsonParser, (req, res) => {
   try {
     const store = readAuthStore();
-    const clean = sanitizeProgressInput(req.body, req.authUser.uid);
+    const existing = store.userProgress[req.authUser.uid] || {};
+    const body = req.body && typeof req.body === 'object' ? { ...req.body } : {};
+    if (body.skillProgress === undefined && existing.skillProgress) {
+      body.skillProgress = existing.skillProgress;
+    }
+    if (body.missedItems === undefined && existing.missedItems) {
+      body.missedItems = existing.missedItems;
+    }
+    const clean = sanitizeProgressInput(body, req.authUser.uid);
     store.userProgress[req.authUser.uid] = clean;
     writeAuthStore(store);
     res.json({ success: true, userProgress: clean });
@@ -4533,6 +4702,7 @@ app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser
         membershipStatus: 'free',
         membershipPlan: 'none',
         membershipExpiresAt: '',
+        membershipUpdatedAt: String(incomingUser?.membershipUpdatedAt || ''),
         subscribedLessonIds: Array.isArray(incomingUser?.subscribedLessonIds) ? [...incomingUser.subscribedLessonIds] : [],
         subscribedCourses: Array.isArray(incomingUser?.subscribedCourses) ? [...incomingUser.subscribedCourses] : [],
         practiceLessonIds: Array.isArray(incomingUser?.practiceLessonIds) ? [...incomingUser.practiceLessonIds] : [],
@@ -4594,6 +4764,7 @@ app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser
     targetUser.membershipStatus = 'active';
     targetUser.membershipPlan = nextPlan;
     targetUser.membershipExpiresAt = nextExpires;
+    targetUser.membershipUpdatedAt = nowIso;
     targetUser.subscribedLessonIds = nextLessons;
     targetUser.subscribedCourses = nextCourses;
     targetUser.practiceLessonIds = nextPracticeLessons;
@@ -4731,48 +4902,63 @@ app.post('/api/admin/users/sync', requireAdminToken, jsonParser, async (req, res
       const existingByUid = store.users[uid];
       const existingByEmail = findUserByEmail(store, email);
       const existing = existingByUid || existingByEmail;
-      const exTs = Date.parse(String(existing?.updatedAt || '')) || 0;
-      const inTs = Date.parse(String(u.updatedAt || '')) || 0;
+      const exTs = parseMembershipMsServer(existing?.updatedAt);
+      const inTs = parseMembershipMsServer(u.updatedAt);
       const earliestCreatedAt = pickEarliestRegistrationIsoServer(existing?.registeredAt, existing?.createdAt, u.registeredAt, u.createdAt);
-      if (!existing || inTs >= exTs) {
+      const adoptMembership = shouldAdoptIncomingMembershipServer(existing, u);
+      const adoptMeta = !existing || inTs >= exTs;
+      if (adoptMembership || adoptMeta) {
         const targetUid = existing?.uid || uid;
-        const resolvedRole = normalizeServerRole(u.role, email);
+        const metaBase = adoptMeta || !existing ? u : existing;
+        const resolvedRole = normalizeServerRole(metaBase.role, email);
         const isAdm = resolvedRole === 'admin';
         const rawHash = String(u.passwordHash || existing?.passwordHash || '').trim();
         const rawSalt = String(u.passwordSalt || existing?.passwordSalt || (rawHash.startsWith('sha256$') ? rawHash.split('$')[1] || '' : '')).trim();
-        const resolvedExp = String(u.membershipExpiresAt ?? existing?.membershipExpiresAt ?? '').trim().slice(0, 40);
+        const memBase = adoptMembership || !existing ? u : existing;
+        const resolvedExp = String(memBase.membershipExpiresAt || '').trim().slice(0, 40);
         const resolvedStatus = evaluateMembershipLifecycleServer(
-          u.membershipStatus !== undefined
-            ? u.membershipStatus
-            : existing?.membershipStatus || (isAdm ? 'active' : 'free'),
+          memBase.membershipStatus !== undefined
+            ? memBase.membershipStatus
+            : isAdm ? 'active' : 'free',
           resolvedExp
         ).status;
+        const resolvedMemUpdatedAt = String(
+          memBase.membershipUpdatedAt ||
+            (adoptMembership ? existing?.membershipUpdatedAt : '') ||
+            ''
+        ).trim().slice(0, 40);
         store.users[targetUid] = {
           uid: targetUid,
-          username: String(u.username || existing?.username || email.split('@')[0] || 'Learner').trim().slice(0, 60),
+          username: String(metaBase.username || existing?.username || email.split('@')[0] || 'Learner').trim().slice(0, 60),
           email,
-          phoneNumber: String(u.phoneNumber ?? existing?.phoneNumber ?? '').trim().slice(0, 32),
-          dob: String(u.dob ?? existing?.dob ?? '').trim().slice(0, 10),
+          phoneNumber: String(metaBase.phoneNumber ?? existing?.phoneNumber ?? '').trim().slice(0, 32),
+          dob: String(metaBase.dob ?? existing?.dob ?? '').trim().slice(0, 10),
           role: resolvedRole,
-          accountStatus: normalizeAccountStatusServer(u.accountStatus ?? existing?.accountStatus, email),
+          accountStatus: normalizeAccountStatusServer(metaBase.accountStatus ?? existing?.accountStatus, email),
           membershipStatus: resolvedStatus,
-          membershipPlan: normalizeServerPlan(u.membershipPlan || existing?.membershipPlan || 'none'),
+          membershipPlan: normalizeServerPlan(memBase.membershipPlan || 'none'),
           membershipExpiresAt: resolvedExp,
-          subscribedLessonIds: Array.isArray(u.subscribedLessonIds) ? u.subscribedLessonIds.slice(0, 100) : (existing?.subscribedLessonIds || []),
-          subscribedCourses: Array.isArray(u.subscribedCourses)
-            ? Array.from(new Set(u.subscribedCourses.map(normalizeCourseNameServer).filter(Boolean))).slice(0, 50)
-            : (existing?.subscribedCourses || []),
-          practiceLessonIds: Array.isArray(u.practiceLessonIds) ? u.practiceLessonIds.slice(0, 100) : (existing?.practiceLessonIds || []),
-          practiceCourses: Array.isArray(u.practiceCourses)
-            ? Array.from(new Set(u.practiceCourses.map(normalizeCourseNameServer).filter(Boolean))).slice(0, 50)
-            : (existing?.practiceCourses || []),
+          membershipUpdatedAt: resolvedMemUpdatedAt,
+          subscribedLessonIds: Array.isArray(memBase.subscribedLessonIds) ? memBase.subscribedLessonIds.slice(0, 100) : [],
+          subscribedCourses: Array.isArray(memBase.subscribedCourses)
+            ? Array.from(new Set(memBase.subscribedCourses.map(normalizeCourseNameServer).filter(Boolean))).slice(0, 50)
+            : [],
+          practiceLessonIds: Array.isArray(memBase.practiceLessonIds) ? memBase.practiceLessonIds.slice(0, 100) : [],
+          practiceCourses: Array.isArray(memBase.practiceCourses)
+            ? Array.from(new Set(memBase.practiceCourses.map(normalizeCourseNameServer).filter(Boolean))).slice(0, 50)
+            : [],
           linkedProviders: ['password'],
-          mustChangePassword: Boolean(u.mustChangePassword),
-          isNewUser: typeof u.isNewUser === 'boolean' ? u.isNewUser : Boolean(existing?.isNewUser),
+          mustChangePassword: Boolean(metaBase.mustChangePassword),
+          isNewUser: typeof metaBase.isNewUser === 'boolean' ? metaBase.isNewUser : Boolean(existing?.isNewUser),
+          lastLessonId: String(metaBase.lastLessonId ?? existing?.lastLessonId ?? '').trim().slice(0, 128),
+          lastLessonTab: normalizeServerLessonTab(metaBase.lastLessonTab ?? existing?.lastLessonTab),
+          lastLessonVideoIndex: normalizeServerLessonVideoIndex(metaBase.lastLessonVideoIndex ?? existing?.lastLessonVideoIndex),
+          videoProgressJson: mergeServerVideoProgressJson(existing?.videoProgressJson, u.videoProgressJson),
+          lastLessonUpdatedAt: String(metaBase.lastLessonUpdatedAt ?? existing?.lastLessonUpdatedAt ?? '').trim().slice(0, 40),
           passwordSalt: rawSalt,
           passwordHash: rawHash,
           createdAt: earliestCreatedAt,
-          updatedAt: String(u.updatedAt || nowIso)
+          updatedAt: String((adoptMeta ? u.updatedAt : existing?.updatedAt) || nowIso)
         };
       } else if (existing && earliestCreatedAt) {
         const curMs = parseRegistrationMsServer(existing.createdAt);
@@ -4897,6 +5083,16 @@ const handleAdminUpdateUser = async (req, res) => {
       }
     }
     const hasExplicitExpiry = typeof body.membershipExpiresAt === 'string';
+    const hasMembershipPlan = ['none', 'per_lesson', 'course', 'practice_lesson', 'practice_course', 'monthly', 'annual'].includes(body.membershipPlan);
+    const hasMembershipMutation =
+      hasExplicitExpiry ||
+      typeof body.membershipStatus === 'string' ||
+      hasMembershipPlan ||
+      Array.isArray(body.subscribedLessonIds) ||
+      Array.isArray(body.subscribedCourses) ||
+      Array.isArray(body.practiceLessonIds) ||
+      Array.isArray(body.practiceCourses);
+
     if (hasExplicitExpiry) {
       targetUser.membershipExpiresAt = body.membershipExpiresAt.trim().slice(0, 40);
     }
@@ -4914,7 +5110,7 @@ const handleAdminUpdateUser = async (req, res) => {
         }
       }
     }
-    if (['none', 'per_lesson', 'course', 'practice_lesson', 'practice_course', 'monthly', 'annual'].includes(body.membershipPlan)) {
+    if (hasMembershipPlan) {
       targetUser.membershipPlan = normalizeServerPlan(body.membershipPlan);
     }
     if (Array.isArray(body.subscribedLessonIds)) {
@@ -4942,7 +5138,11 @@ const handleAdminUpdateUser = async (req, res) => {
     if (typeof body.isNewUser === 'boolean') {
       targetUser.isNewUser = body.isNewUser;
     }
-    targetUser.updatedAt = new Date().toISOString();
+    const updateIso = new Date().toISOString();
+    targetUser.updatedAt = updateIso;
+    if (hasMembershipMutation) {
+      targetUser.membershipUpdatedAt = updateIso;
+    }
     reconcileAuthStoreWithLessons(store);
     writeAuthStore(store, { skipAsyncGitHub: true });
     const githubSync = await syncUsersFilesToGitHubNode(`Update user ${targetUser.email || uid}`);
@@ -4990,6 +5190,7 @@ app.post('/api/admin/users', requireAdminToken, jsonParser, async (req, res) => 
       membershipStatus: initialMemStatus,
       membershipPlan: normalizeServerPlan(body.membershipPlan || 'none'),
       membershipExpiresAt: expiresAt,
+      membershipUpdatedAt: nowIso,
       subscribedLessonIds: Array.isArray(body.subscribedLessonIds) ? body.subscribedLessonIds.slice(0, 100) : [],
       subscribedCourses: Array.isArray(body.subscribedCourses) ? body.subscribedCourses.map(normalizeCourseNameServer).filter(Boolean) : [],
       practiceLessonIds: Array.isArray(body.practiceLessonIds) ? body.practiceLessonIds.slice(0, 100) : [],
@@ -5563,25 +5764,31 @@ app.post('/api/admin/media-cleanup-execute', requireAdminToken, jsonParser, (req
 // Teacher Presentations API (authenticated Teachers & Admins only)
 function sanitizeTeacherPresentation(raw, fallbackOwnerUid = '', fallbackOwnerName = '') {
   if (!raw || typeof raw !== 'object') return null;
-  const id = String(raw.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const id = String(raw.id || raw.presentationId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   if (!id || id.length < 3) return null;
   const allowedLevels = new Set(['Raw', 'HSK-Basic', 'HSK01', 'HSK02', 'HSK03', 'HSK04', 'HSK05', 'HSK06']);
-  const rawLevel = String(raw.templateLevel || 'Raw').trim();
+  const rawLevel = String(raw.templateLevel || raw.level || 'Raw').trim();
   const normalizedLevel = rawLevel === 'HKS01' ? 'HSK01' : rawLevel;
   const templateLevel = allowedLevels.has(normalizedLevel) ? normalizedLevel : 'Raw';
   let slidesJson = typeof raw.slidesJson === 'string' ? raw.slidesJson : JSON.stringify(Array.isArray(raw.slides) ? raw.slides : []);
   if (slidesJson.length > 1500000) {
     throw new Error('Presentation slides payload exceeds 1.5 MB limit.');
   }
+  const lessonId = String(raw.lessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  const lessonTitle = String(raw.lessonTitle || '').trim().slice(0, 160);
+  const linkToLessonDownload = Boolean(raw.linkToLessonDownload && lessonId);
   const nowIso = new Date().toISOString();
   return {
     id,
     title: String(raw.title || 'Untitled Presentation').trim().slice(0, 160) || 'Untitled Presentation',
     templateLevel,
     subject: String(raw.subject || '').trim().slice(0, 160),
+    lessonId,
+    lessonTitle,
+    linkToLessonDownload,
     ownerUid: String(raw.ownerUid || fallbackOwnerUid || '').trim().slice(0, 128),
     ownerName: String(raw.ownerName || fallbackOwnerName || 'Teacher').trim().slice(0, 80),
-    slideCount: Math.max(0, Math.min(200, Number(raw.slideCount) || 0)),
+    slideCount: Math.max(0, Math.min(200, Number(raw.slideCount ?? raw.slidesCount) || 0)),
     slidesJson,
     createdAt: String(raw.createdAt || nowIso),
     updatedAt: String(raw.updatedAt || nowIso)
@@ -5660,6 +5867,374 @@ app.delete('/api/teacher/presentations/:id', requireTeacherOrAdminToken, (req, r
   } catch (err) {
     console.error('DELETE /api/teacher/presentations/:id error:', err);
     res.status(500).json({ success: false, error: 'Failed to delete presentation.' });
+  }
+});
+
+// Public / Student endpoint: strictly returns ONLY slide decks flagged linkToLessonDownload === true
+app.get('/api/lessons/slide-downloads', (req, res) => {
+  try {
+    const requestedLessonId = String(req.query.lessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase();
+    const store = readPresentationsStore();
+    const list = Object.values(store.presentations || {})
+      .filter((p) => p && p.linkToLessonDownload === true && String(p.lessonId || '').trim())
+      .filter((p) => {
+        if (!requestedLessonId) return true;
+        return String(p.lessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase() === requestedLessonId;
+      })
+      .map((p) => ({
+        id: p.id,
+        title: p.title,
+        templateLevel: p.templateLevel,
+        subject: p.subject || '',
+        lessonId: p.lessonId,
+        lessonTitle: p.lessonTitle || '',
+        linkToLessonDownload: true,
+        ownerName: p.ownerName || 'Teacher',
+        slideCount: Number(p.slideCount) || 0,
+        slidesJson: p.slidesJson || '[]',
+        updatedAt: p.updatedAt || ''
+      }));
+    res.json({ success: true, decks: list });
+  } catch (err) {
+    console.error('GET /api/lessons/slide-downloads error:', err);
+    res.status(500).json({ success: false, error: 'Failed to load downloadable lesson slides.' });
+  }
+});
+
+// Teacher Portal Class Batches, Online Class Timetable & PII-Free Student Progress APIs
+function sanitizeScheduleSlotsServer(rawSlots) {
+  if (!Array.isArray(rawSlots)) return [];
+  const out = [];
+  const allowedDays = new Set(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday', 'Daily']);
+  for (let i = 0; i < rawSlots.length && out.length < 20; i++) {
+    const slot = rawSlots[i];
+    if (!slot || typeof slot !== 'object') continue;
+    const rawUrl = String(slot.meetingUrl || '').trim().slice(0, 400);
+    const safeUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
+    const dayRaw = String(slot.dayOfWeek || 'Monday').trim();
+    const dayOfWeek = allowedDays.has(dayRaw) ? dayRaw : 'Monday';
+    const startTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(slot.startTime || '').trim())
+      ? String(slot.startTime).trim()
+      : '19:00';
+    const endTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(slot.endTime || '').trim())
+      ? String(slot.endTime).trim()
+      : '20:00';
+    out.push({
+      id: String(slot.id || `slot_${i + 1}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64),
+      dayOfWeek,
+      startTime,
+      endTime,
+      platform: String(slot.platform || 'Zoom').trim().slice(0, 40) || 'Zoom',
+      meetingUrl: safeUrl,
+      topic: String(slot.topic || '').trim().slice(0, 140),
+      roomLabel: String(slot.roomLabel || '').trim().slice(0, 80)
+    });
+  }
+  return out;
+}
+
+function sanitizeAttendanceMapServer(rawMap, allowedStudentUids) {
+  const out = {};
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return out;
+  const allowedSet = new Set(allowedStudentUids || []);
+  const validStatuses = new Set(['present', 'active', 'late', 'absent', 'excused']);
+  for (const [uid, val] of Object.entries(rawMap)) {
+    const cleanUid = String(uid || '').trim().slice(0, 128);
+    if (!cleanUid || (allowedSet.size > 0 && !allowedSet.has(cleanUid))) continue;
+    if (typeof val === 'string') {
+      const st = val.trim().toLowerCase();
+      out[cleanUid] = { status: validStatuses.has(st) ? st : 'present', updatedAt: new Date().toISOString() };
+    } else if (val && typeof val === 'object') {
+      const st = String(val.status || 'present').trim().toLowerCase();
+      out[cleanUid] = {
+        status: validStatuses.has(st) ? st : 'present',
+        attendedCount: Math.max(0, Math.min(500, Math.round(Number(val.attendedCount) || 0))),
+        totalCount: Math.max(0, Math.min(500, Math.round(Number(val.totalCount) || 0))),
+        updatedAt: String(val.updatedAt || new Date().toISOString()).slice(0, 40)
+      };
+    }
+  }
+  return out;
+}
+
+function sanitizeClassBatchServer(raw, existing, callerUid) {
+  const input = raw && typeof raw === 'object' ? raw : {};
+  const batchId = String(input.batchId || input.id || existing?.batchId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
+  if (!batchId || batchId.length < 2) return null;
+  const studentUids = Array.isArray(input.studentUids)
+    ? Array.from(new Set(input.studentUids.map((u) => String(u || '').trim().slice(0, 128)).filter(Boolean))).slice(0, 100)
+    : existing?.studentUids || [];
+  const nowIso = new Date().toISOString();
+  return {
+    batchId,
+    name: String(input.name || existing?.name || 'HSK 2 Class').trim().slice(0, 120) || 'HSK 2 Class',
+    courseLevel: String(input.courseLevel || existing?.courseLevel || 'HSK 2').trim().slice(0, 80) || 'HSK 2',
+    teacherUid: String(input.teacherUid ?? existing?.teacherUid ?? '').trim().slice(0, 128),
+    teacherName: String(input.teacherName ?? existing?.teacherName ?? '').trim().slice(0, 80),
+    studentUids,
+    attendanceByStudent: sanitizeAttendanceMapServer(
+      input.attendanceByStudent !== undefined ? input.attendanceByStudent : existing?.attendanceByStudent,
+      studentUids
+    ),
+    scheduleSlots: sanitizeScheduleSlotsServer(
+      input.scheduleSlots !== undefined ? input.scheduleSlots : existing?.scheduleSlots
+    ),
+    sessionNotes: String(
+      input.sessionNotes !== undefined ? input.sessionNotes : existing?.sessionNotes || ''
+    ).trim().slice(0, 4000),
+    updatedBy: String(callerUid || 'admin').slice(0, 128),
+    createdAt: String(existing?.createdAt || input.createdAt || nowIso),
+    updatedAt: nowIso
+  };
+}
+
+function deriveUnlockedLevelsLabelServer(user) {
+  const out = [];
+  const life = evaluateMembershipLifecycleServer(user?.membershipStatus, user?.membershipExpiresAt);
+  const isPaidActive = life.status === 'active' || life.status === 'grace_period';
+  if (!isPaidActive) {
+    return ['Free Preview'];
+  }
+  const courses = Array.isArray(user?.subscribedCourses) ? user.subscribedCourses : [];
+  const pracCourses = Array.isArray(user?.practiceCourses) ? user.practiceCourses : [];
+  const lessonIds = Array.isArray(user?.subscribedLessonIds) ? user.subscribedLessonIds : [];
+  const pracLessons = Array.isArray(user?.practiceLessonIds) ? user.practiceLessonIds : [];
+  for (const c of courses) {
+    if (c) out.push(`${c} Full`);
+  }
+  for (const c of pracCourses) {
+    if (c && !courses.includes(c)) out.push(`${c} Practice`);
+  }
+  if (lessonIds.length > 0) {
+    out.push(`${lessonIds.length} Full Lesson${lessonIds.length === 1 ? '' : 's'}`);
+  }
+  if (pracLessons.length > 0) {
+    out.push(`${pracLessons.length} Practice Lesson${pracLessons.length === 1 ? '' : 's'}`);
+  }
+  if (out.length === 0) {
+    out.push(user?.membershipPlan && user.membershipPlan !== 'none' ? String(user.membershipPlan) : 'Active Plan');
+  }
+  return out.slice(0, 12);
+}
+
+function buildPiiFreeStudentSummaryServer(user, progress, assignedBatches) {
+  const uid = String(user?.uid || '').trim();
+  const prog = sanitizeProgressInput(progress || {}, uid);
+  const batchIds = (assignedBatches || []).map((b) => b.batchId);
+  const assignedTeacherUids = Array.from(
+    new Set((assignedBatches || []).map((b) => String(b.teacherUid || '').trim()).filter(Boolean))
+  ).slice(0, 20);
+  let attendanceStatus = 'Unmarked';
+  for (const b of assignedBatches || []) {
+    const entry = b.attendanceByStudent && b.attendanceByStudent[uid];
+    if (entry && entry.status) {
+      attendanceStatus = String(entry.status);
+      break;
+    }
+  }
+  return {
+    uid,
+    displayName: String(user?.username || 'Student').trim().slice(0, 80) || 'Student',
+    accountStatus: normalizeAccountStatusServer(user?.accountStatus, user?.email),
+    batchIds,
+    assignedTeacherUids,
+    currentStreak: prog.currentStreak,
+    bestStreak: prog.bestStreak,
+    lastCompletedDate: prog.lastCompletedDate,
+    completedLessonIds: prog.completedLessonIds,
+    unlockedLevels: deriveUnlockedLevelsLabelServer(user),
+    attendanceStatus,
+    lastActiveAt: String(user?.lastLessonUpdatedAt || prog.updatedAt || user?.updatedAt || '').slice(0, 40),
+    skillProgress: prog.skillProgress || {},
+    missedItems: prog.missedItems || [],
+    updatedAt: prog.updatedAt || new Date().toISOString()
+  };
+}
+
+app.get('/api/teacher/classes', requireTeacherOrAdminToken, (req, res) => {
+  try {
+    const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const callerUid = String(req.authUser?.uid || '').trim();
+    const classesStore = readClassesStore();
+    const authStore = readAuthStore();
+
+    const allBatches = Object.values(classesStore.batches || {}).filter(Boolean);
+    const visibleBatches =
+      callerRole === 'admin'
+        ? allBatches
+        : allBatches.filter((b) => String(b.teacherUid || '').trim() === callerUid);
+
+    const enrolledUids = new Set();
+    visibleBatches.forEach((b) => {
+      (Array.isArray(b.studentUids) ? b.studentUids : []).forEach((u) => {
+        if (u) enrolledUids.add(String(u).trim());
+      });
+    });
+
+    const studentSummaries = [];
+    for (const uid of enrolledUids) {
+      const user = authStore.users?.[uid];
+      if (!user) continue;
+      const prog = authStore.userProgress?.[uid] || null;
+      const studentBatches = visibleBatches.filter((b) => Array.isArray(b.studentUids) && b.studentUids.includes(uid));
+      studentSummaries.push(buildPiiFreeStudentSummaryServer(user, prog, studentBatches));
+    }
+    studentSummaries.sort((a, b) => a.displayName.localeCompare(b.displayName));
+
+    res.json({
+      success: true,
+      batches: visibleBatches.sort((a, b) => a.name.localeCompare(b.name)),
+      studentSummaries
+    });
+  } catch (err) {
+    console.error('GET /api/teacher/classes error:', err);
+    res.status(500).json({ success: false, error: 'Failed to load assigned classes.' });
+  }
+});
+
+app.put('/api/teacher/classes/:batchId/online-class', requireTeacherOrAdminToken, jsonParser, (req, res) => {
+  try {
+    const batchId = String(req.params.batchId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+    const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const callerUid = String(req.authUser?.uid || '').trim();
+    const classesStore = readClassesStore();
+    const existing = classesStore.batches[batchId];
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Class batch not found.' });
+    }
+    if (callerRole !== 'admin' && String(existing.teacherUid || '').trim() !== callerUid) {
+      return res.status(403).json({ success: false, error: 'You can only update online class details for batches assigned to you.' });
+    }
+    const nextBatch = sanitizeClassBatchServer(
+      {
+        ...existing,
+        scheduleSlots: req.body?.scheduleSlots !== undefined ? req.body.scheduleSlots : existing.scheduleSlots,
+        sessionNotes: req.body?.sessionNotes !== undefined ? req.body.sessionNotes : existing.sessionNotes
+      },
+      existing,
+      callerUid
+    );
+    classesStore.batches[batchId] = nextBatch;
+    writeClassesStore(classesStore);
+    res.json({ success: true, batch: nextBatch });
+  } catch (err) {
+    console.error('PUT /api/teacher/classes/:batchId/online-class error:', err);
+    res.status(500).json({ success: false, error: 'Failed to update online class settings.' });
+  }
+});
+
+app.get('/api/admin/classes', requireAdminToken, (_req, res) => {
+  try {
+    const classesStore = readClassesStore();
+    const authStore = readAuthStore();
+    const allUsers = Object.values(authStore.users || {}).filter(Boolean);
+    const batches = Object.values(classesStore.batches || {})
+      .filter(Boolean)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const teachers = allUsers
+      .filter((u) => {
+        const r = normalizeServerRole(u.role, u.email);
+        return (r === 'teacher' || r === 'admin') && normalizeAccountStatusServer(u.accountStatus, u.email) !== 'inactive';
+      })
+      .map((u) => ({
+        uid: u.uid,
+        displayName: String(u.username || u.email || 'Teacher'),
+        role: normalizeServerRole(u.role, u.email)
+      }))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName));
+
+    const students = allUsers
+      .filter((u) => normalizeServerRole(u.role, u.email) === 'student')
+      .map((u) => ({
+        uid: u.uid,
+        displayName: String(u.username || 'Student'),
+        accountStatus: normalizeAccountStatusServer(u.accountStatus, u.email),
+        unlockedLevels: deriveUnlockedLevelsLabelServer(u)
+      }))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName));
+
+    res.json({ success: true, batches, teachers, students });
+  } catch (err) {
+    console.error('GET /api/admin/classes error:', err);
+    res.status(500).json({ success: false, error: 'Failed to load class batches.' });
+  }
+});
+
+app.post('/api/admin/classes', requireAdminToken, jsonParser, (req, res) => {
+  try {
+    const classesStore = readClassesStore();
+    const authStore = readAuthStore();
+    const rawId = String(req.body?.batchId || `batch_${Date.now()}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+    const teacherUid = String(req.body?.teacherUid || '').trim();
+    const teacherUser = teacherUid ? authStore.users?.[teacherUid] : null;
+    const clean = sanitizeClassBatchServer(
+      {
+        ...(req.body || {}),
+        batchId: rawId,
+        teacherName: req.body?.teacherName || teacherUser?.username || 'Unassigned'
+      },
+      classesStore.batches[rawId],
+      req.authUser?.uid || 'admin'
+    );
+    if (!clean) {
+      return res.status(400).json({ success: false, error: 'Invalid class batch data.' });
+    }
+    classesStore.batches[clean.batchId] = clean;
+    writeClassesStore(classesStore);
+    res.json({ success: true, batch: clean });
+  } catch (err) {
+    console.error('POST /api/admin/classes error:', err);
+    res.status(500).json({ success: false, error: 'Failed to create class batch.' });
+  }
+});
+
+app.put('/api/admin/classes/:batchId', requireAdminToken, jsonParser, (req, res) => {
+  try {
+    const batchId = String(req.params.batchId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+    const classesStore = readClassesStore();
+    const authStore = readAuthStore();
+    const existing = classesStore.batches[batchId];
+    const teacherUid = req.body?.teacherUid !== undefined ? String(req.body.teacherUid || '').trim() : existing?.teacherUid || '';
+    const teacherUser = teacherUid ? authStore.users?.[teacherUid] : null;
+    const clean = sanitizeClassBatchServer(
+      {
+        ...(req.body || {}),
+        batchId,
+        teacherUid,
+        teacherName: req.body?.teacherName || teacherUser?.username || existing?.teacherName || 'Unassigned'
+      },
+      existing,
+      req.authUser?.uid || 'admin'
+    );
+    if (!clean) {
+      return res.status(400).json({ success: false, error: 'Invalid class batch update.' });
+    }
+    classesStore.batches[batchId] = clean;
+    writeClassesStore(classesStore);
+    res.json({ success: true, batch: clean });
+  } catch (err) {
+    console.error('PUT /api/admin/classes/:batchId error:', err);
+    res.status(500).json({ success: false, error: 'Failed to update class batch.' });
+  }
+});
+
+app.delete('/api/admin/classes/:batchId', requireAdminToken, (req, res) => {
+  try {
+    const batchId = String(req.params.batchId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+    const classesStore = readClassesStore();
+    if (!classesStore.batches[batchId]) {
+      return res.json({ success: true, deleted: false });
+    }
+    delete classesStore.batches[batchId];
+    writeClassesStore(classesStore);
+    res.json({ success: true, deleted: true });
+  } catch (err) {
+    console.error('DELETE /api/admin/classes/:batchId error:', err);
+    res.status(500).json({ success: false, error: 'Failed to delete class batch.' });
   }
 });
 

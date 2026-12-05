@@ -6,15 +6,15 @@
   <link rel="icon" type="image/jpeg" href="assets/images/favicon.jpg">
   <link rel="apple-touch-icon" href="assets/images/favicon.jpg">
 
-  <title>Teacher Presentation Studio - JiedeEdu</title>
+  <title>Teacher Portal - JiedeEdu</title>
   <meta
     name="description"
-    content="Create HSK-Basic, HSK01-HSK06, or blank Mandarin presentations, present fullscreen on stage, and write or type live classroom notes."
+    content="Teacher workspace for assigned classes, student HSK 2 progress, Teaching Slides with PDF and PPTX export, online class schedules, and read-only lesson guides."
   >
-  <meta property="og:title" content="Teacher Presentation Studio - JiedeEdu">
+  <meta property="og:title" content="Teacher Portal - JiedeEdu">
   <meta
     property="og:description"
-    content="Create HSK-Basic, HSK01-HSK06, or blank Mandarin presentations, present fullscreen on stage, and write or type live classroom notes."
+    content="Teacher workspace for assigned classes, student HSK 2 progress, Teaching Slides with PDF and PPTX export, online class schedules, and read-only lesson guides."
   >
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -24,7 +24,7 @@
     rel="stylesheet"
   >
 
-  <link rel="stylesheet" href="style.css?v=excel71">
+  <link rel="stylesheet" href="style.css?v=excel75">
   <!-- Early theme application to avoid flash of incorrect theme on reload -->
   <script>
     (function () {
@@ -45,7 +45,7 @@
       <div class="teacher-gate-card">
         <div class="teacher-gate-icon" aria-hidden="true">🎓</div>
         <h1>Loading Teacher Portal…</h1>
-        <p>Checking your educator session and synced presentation library.</p>
+        <p>Checking your educator session, assigned classes, and synced teaching materials.</p>
       </div>
     </div>
   </main>
@@ -75,12 +75,13 @@
   <div id="sharedFooter"></div>
 
   <script src="backend-config.js?v=excel63"></script>
-  <script src="vendor/firebase-app.js?v=excel73"></script>
-  <script src="fast-auth.js?v=excel65"></script>
-  <script src="auth-ui.js?v=excel71"></script>
+  <script src="vendor/firebase-app.js?v=excel75"></script>
+  <script src="fast-auth.js?v=excel66"></script>
+  <script src="auth-ui.js?v=excel72"></script>
   <script src="header.js?v=excel63" defer></script>
   <script src="footer.js?v=excel68" defer></script>
   <script src="vendor/pdf-importer.js?v=1" defer></script>
-  <script src="teacher.js?v=3" defer></script>
+  <script src="vendor/slide-exporter.js?v=excel75" defer></script>
+  <script src="teacher.js?v=4" defer></script>
 </body>
 </html>

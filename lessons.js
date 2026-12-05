@@ -28,6 +28,99 @@
   let activeWritingMode = 'stroke'; // 'stroke' | 'pinyin-write' | 'component-match'
   let exerciseAnswersState = { listening: {}, reading: {} }; // { listening: { qNum: bool }, reading: { qNum: bool } }
   const autoReviewedLessons = new Set();
+  let studentSlideDecks = [];
+
+  async function loadStudentSlideDecks() {
+    if (!window.LinguaAuth || typeof window.LinguaAuth.fetchStudentLessonSlideDecks !== 'function') {
+      return studentSlideDecks;
+    }
+    try {
+      const decks = await window.LinguaAuth.fetchStudentLessonSlideDecks();
+      if (Array.isArray(decks)) {
+        studentSlideDecks = decks.filter(
+          (d) => d && d.linkToLessonDownload === true && String(d.lessonId || '').trim()
+        );
+      }
+    } catch (_) {}
+    return studentSlideDecks;
+  }
+
+  function getLinkedSlidePdfDecksForLesson(lesson) {
+    if (!lesson || !lesson.id || !Array.isArray(studentSlideDecks) || !studentSlideDecks.length) return [];
+    return studentSlideDecks.filter(
+      (d) => d && d.linkToLessonDownload === true && d.lessonId && isSameLessonId(d.lessonId, lesson.id)
+    );
+  }
+
+  function getSlideDeckDownloadFilename(deck, lesson) {
+    const rawName = String((deck && deck.title) || (lesson && lesson.title) || (lesson && lesson.id) || 'lesson-slides')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'lesson-slides';
+    return `${rawName}-slides.pdf`;
+  }
+
+  function getCombinedLessonDownloadItems(lesson) {
+    const pdfItems = getLessonPdfList(lesson).map((p) => ({
+      ...p,
+      kind: 'pdf',
+      subtitle:
+        p.filename && p.title.trim().toLowerCase() !== p.filename.replace(/\.pdf$/i, '').trim().toLowerCase()
+          ? p.filename
+          : 'PDF Workbook · Ready to download'
+    }));
+    const slideItems = getLinkedSlidePdfDecksForLesson(lesson).map((deck, idx) => {
+      const slideCount = Number(deck.slideCount) || 0;
+      const fileName = getSlideDeckDownloadFilename(deck, lesson);
+      const baseTitle = String(deck.title || `${lesson.title || lesson.id} Slides`).trim();
+      return {
+        kind: 'slide',
+        order: pdfItems.length + idx + 1,
+        deck,
+        title: `${baseTitle} (Teaching Slides PDF)`,
+        url: '',
+        filename: fileName,
+        subtitle: `Teaching Slides · PDF Export${slideCount ? ` (${slideCount} slides)` : ''}`
+      };
+    });
+    return [...pdfItems, ...slideItems];
+  }
+
+  async function downloadCombinedLessonItem(item, lesson, onStatus) {
+    if (!item) return false;
+    if (item.kind === 'slide' && item.deck) {
+      if (!window.LinguaSlideExporter || typeof window.LinguaSlideExporter.downloadDeckAsPdf !== 'function') {
+        if (onStatus) onStatus('Slide PDF exporter is still loading. Please try again in a moment.', 'error');
+        return false;
+      }
+      if (onStatus) onStatus(`Preparing ${item.filename}…`, 'info');
+      try {
+        await window.LinguaSlideExporter.downloadDeckAsPdf(item.deck, item.filename);
+        if (onStatus) onStatus(`Download started (${item.filename}).`, 'success');
+        return true;
+      } catch (err) {
+        if (onStatus) onStatus((err && err.message) || `Failed to export ${item.filename}.`, 'error');
+        return false;
+      }
+    }
+    return downloadSinglePdfItem(item, lesson, onStatus);
+  }
+
+  function trackLessonSkillExercise(payload) {
+    if (!isAuthenticatedMember()) return;
+    if (!window.LinguaAuth || typeof window.LinguaAuth.recordLessonSkillProgress !== 'function') return;
+    const lessonId = String((payload && payload.lessonId) || (activeLesson && activeLesson.id) || '').trim();
+    if (!lessonId) return;
+    window.LinguaAuth.recordLessonSkillProgress({
+      lessonId,
+      skill: payload.skill,
+      attemptedDelta: typeof payload.attemptedDelta === 'number' ? payload.attemptedDelta : 1,
+      correctDelta: typeof payload.correctDelta === 'number' ? payload.correctDelta : (payload.isCorrect ? 1 : 0),
+      scorePct: typeof payload.scorePct === 'number' ? payload.scorePct : undefined,
+      completed: Boolean(payload.completed),
+      missedItem: payload.missedItem || null
+    }).catch(() => {});
+  }
 
   function backendApiUrl(path) {
     if (window.LinguaBackend && typeof window.LinguaBackend.apiUrl === 'function') {
@@ -76,6 +169,14 @@
   function getScopedProgressKey() {
     const uid = window.LinguaAuth?.getState()?.user?.uid;
     return uid ? `linguapath_lesson_progress_${uid}` : 'linguapath_lesson_progress';
+  }
+
+  function isCurriculumLessonCompleted(lessonId) {
+    if (!lessonId || !isAuthenticatedMember()) return false;
+    if (window.LinguaAuth && typeof window.LinguaAuth.isLessonCompleted === 'function') {
+      return window.LinguaAuth.isLessonCompleted(String(lessonId).trim());
+    }
+    return false;
   }
 
   // Canvas drawing state
@@ -1705,7 +1806,7 @@
         : pendingReq
         ? 'is-pending'
         : 'is-paid';
-      const lessonPdfCount = getLessonPdfList(lesson).length;
+      const lessonPdfCount = getLessonPdfList(lesson).length + getLinkedSlidePdfDecksForLesson(lesson).length;
       const pdfSuffix =
         lessonPdfCount > 1
           ? ` · 📄 ${lessonPdfCount} PDFs`
@@ -1731,6 +1832,7 @@
           ? 'lesson-button-pending'
           : 'lesson-button-locked'
         : 'btn-primary';
+      const isLessonDone = isCurriculumLessonCompleted(lessonId);
 
       return `
         <article class="lesson-card ${isLocked ? 'lesson-card-locked' : ''} ${pendingReq ? 'lesson-card-pending' : ''}" id="card-${escapeHTML(lessonId)}">
@@ -1740,6 +1842,7 @@
           <div class="lesson-card-content">
             <div class="lesson-meta-line">
               <span class="lesson-category-tag">${escapeHTML(courseName)}</span>
+              ${isLessonDone ? '<span class="lesson-access-tag is-free">✓ Completed</span>' : ''}
               <span class="lesson-access-tag ${accessTagClass}">${escapeHTML(accessMetaText)}</span>
             </div>
             <span class="lesson-level">${escapeHTML(level)}</span>
@@ -1991,13 +2094,13 @@
   }
 
   async function downloadAllLessonPdfs(pdfList, lesson, onStatus) {
-    const items = Array.isArray(pdfList) ? pdfList : getLessonPdfList(lesson);
+    const items = Array.isArray(pdfList) ? pdfList : getCombinedLessonDownloadItems(lesson);
     if (!items.length) {
       if (onStatus) onStatus('No PDF files are attached to this lesson.', 'error');
       return false;
     }
     if (items.length === 1) {
-      return downloadSinglePdfItem(items[0], lesson, onStatus);
+      return downloadCombinedLessonItem(items[0], lesson, onStatus);
     }
     let started = 0;
     for (let i = 0; i < items.length; i++) {
@@ -2005,7 +2108,7 @@
       if (onStatus) {
         onStatus(`Downloading PDF ${i + 1} / ${items.length}: ${item.title || item.filename}…`, 'info');
       }
-      const ok = await downloadSinglePdfItem(item, lesson, null);
+      const ok = await downloadCombinedLessonItem(item, lesson, null);
       if (ok) started += 1;
       if (i < items.length - 1) {
         await new Promise((resolve) => setTimeout(resolve, 350));
@@ -2033,7 +2136,7 @@
   function openLessonPdfPopup(lesson) {
     const backdrop = document.getElementById('lessonPdfModal');
     const card = document.getElementById('lessonPdfModalCard');
-    const pdfList = getLessonPdfList(lesson);
+    const pdfList = getCombinedLessonDownloadItems(lesson);
     if (!backdrop || !card || !pdfList.length) {
       openLessonWorkspace(lesson.id);
       return;
@@ -2047,8 +2150,13 @@
         ? 'Practice-Only Plan'
         : isMulti
         ? `${pdfList.length} Lesson PDFs`
+        : pdfList[0].kind === 'slide'
+        ? 'Teaching Slides PDF'
         : 'Lesson Workbook PDF';
-    const primaryOpenUrl = getLessonPdfCandidateUrls(pdfList[0].url)[0] || backendAssetUrl(pdfList[0].url);
+    const firstDirectPdf = pdfList.find((x) => x.kind === 'pdf' && x.url);
+    const primaryOpenUrl = firstDirectPdf
+      ? getLessonPdfCandidateUrls(firstDirectPdf.url)[0] || backendAssetUrl(firstDirectPdf.url)
+      : '';
 
     card.innerHTML = `
       <div class="lesson-pdf-modal-header">
@@ -2074,10 +2182,8 @@
       <div class="lesson-pdf-files-list">
         ${pdfList
           .map((pdf, idx) => {
-            const openUrl = getLessonPdfCandidateUrls(pdf.url)[0] || backendAssetUrl(pdf.url);
-            const showSubFilename =
-              pdf.filename &&
-              pdf.title.trim().toLowerCase() !== pdf.filename.replace(/\.pdf$/i, '').trim().toLowerCase();
+            const isSlideItem = pdf.kind === 'slide';
+            const openUrl = !isSlideItem && pdf.url ? getLessonPdfCandidateUrls(pdf.url)[0] || backendAssetUrl(pdf.url) : '';
             return `
               <div class="lesson-pdf-file-row">
                 <div class="lesson-pdf-file-icon" aria-hidden="true">
@@ -2091,14 +2197,14 @@
                 <div class="lesson-pdf-file-info">
                   <div class="lesson-pdf-file-name" title="${escapeHTML(pdf.title)}">${escapeHTML(pdf.title)}</div>
                   <div class="lesson-pdf-file-sub" title="${escapeHTML(pdf.filename)}">
-                    ${showSubFilename ? escapeHTML(pdf.filename) : 'PDF Workbook · Ready to download'}
+                    ${escapeHTML(pdf.subtitle || 'PDF Workbook · Ready to download')}
                   </div>
                 </div>
                 <div class="lesson-pdf-row-actions">
                   <button type="button" class="lesson-pdf-item-dl-btn" data-modal-dl-pdf="${idx}" title="Download ${escapeHTML(pdf.filename)}">
                     Download
                   </button>
-                  <a href="${escapeHTML(openUrl)}" target="_blank" rel="noopener noreferrer" class="lesson-pdf-open-link" title="Open in new tab">Open ↗</a>
+                  ${openUrl ? `<a href="${escapeHTML(openUrl)}" target="_blank" rel="noopener noreferrer" class="lesson-pdf-open-link" title="Open in new tab">Open ↗</a>` : ''}
                 </div>
               </div>
             `;
@@ -2124,7 +2230,7 @@
 
       <div class="lesson-pdf-modal-footer">
         <span>You can also download ${isMulti ? 'all of these PDFs' : 'this PDF'} anytime inside the lesson.</span>
-        ${!isMulti ? `<a href="${escapeHTML(primaryOpenUrl)}" target="_blank" rel="noopener noreferrer" class="lesson-pdf-open-link">Open PDF ↗</a>` : ''}
+        ${!isMulti && primaryOpenUrl ? `<a href="${escapeHTML(primaryOpenUrl)}" target="_blank" rel="noopener noreferrer" class="lesson-pdf-open-link">Open PDF ↗</a>` : ''}
       </div>
     `;
 
@@ -2161,7 +2267,7 @@
         btn.disabled = true;
         btn.textContent = 'Downloading…';
         try {
-          await downloadSinglePdfItem(pdfItem, lesson, setModalStatus);
+          await downloadCombinedLessonItem(pdfItem, lesson, setModalStatus);
         } finally {
           btn.disabled = false;
           btn.textContent = origText;
@@ -2207,7 +2313,7 @@
       return;
     }
 
-    if (getLessonPdfList(lesson).length > 0) {
+    if (getCombinedLessonDownloadItems(lesson).length > 0) {
       openLessonPdfPopup(lesson);
       return;
     }
@@ -2884,6 +2990,8 @@
     const isPracticeOnly = getLessonAccessTier(lesson) === 'practice';
     const lessonPracFmt = Number(resolveLessonPricing(lesson).practicePrice ?? 0).toLocaleString('en-US');
 
+    const isWsDone = isCurriculumLessonCompleted(lesson.id);
+
     hero.innerHTML = `
       <div class="workspace-top-bar">
         <button type="button" class="btn-back-to-curriculum" id="btnBackToCurriculum">
@@ -2897,8 +3005,8 @@
             <span class="sep">›</span>
             <span style="color: #ea580c;">${escapeHTML(lesson.title)}</span>
           </div>
-          <button type="button" class="btn-workspace-finish" id="btnHeroFinishReview">
-            ✓ Finish &amp; Review
+          <button type="button" class="btn-workspace-finish ${isWsDone ? 'is-completed' : ''}" id="btnHeroFinishReview">
+            ${isWsDone ? '✓ Completed · Review' : '✓ Finish &amp; Review'}
           </button>
         </div>
       </div>
@@ -2934,14 +3042,14 @@
 
       ${
         (() => {
-          const wsPdfs = getLessonPdfList(lesson);
+          const wsPdfs = getCombinedLessonDownloadItems(lesson);
           if (!wsPdfs.length) return '';
           const isMulti = wsPdfs.length > 1;
           return `
             <div class="workspace-pdfs-panel" id="workspacePdfsPanel">
               <div class="workspace-pdfs-head">
                 <div class="workspace-pdfs-title">
-                  <span>📄 Lesson PDF${isMulti ? `s (${wsPdfs.length})` : ' Workbook'}</span>
+                  <span>📄 Lesson PDF${isMulti ? `s (${wsPdfs.length})` : wsPdfs[0].kind === 'slide' ? ' &amp; Teaching Slides' : ' Workbook'}</span>
                 </div>
                 <button type="button" class="btn-workspace-pdf" id="btnDownloadLessonPdf">
                   ${isMulti ? `Download All PDFs (${wsPdfs.length})` : 'Download Lesson PDF'}
@@ -2950,16 +3058,17 @@
               <div class="workspace-pdfs-list">
                 ${wsPdfs
                   .map((pdf, idx) => {
-                    const openUrl = getLessonPdfCandidateUrls(pdf.url)[0] || backendAssetUrl(pdf.url);
+                    const openUrl =
+                      pdf.kind === 'pdf' && pdf.url ? getLessonPdfCandidateUrls(pdf.url)[0] || backendAssetUrl(pdf.url) : '';
                     return `
                       <div class="workspace-pdf-item">
                         <div class="workspace-pdf-item-info">
                           <div class="workspace-pdf-item-title" title="${escapeHTML(pdf.title)}">${escapeHTML(pdf.title)}</div>
-                          <div class="workspace-pdf-item-file" title="${escapeHTML(pdf.filename)}">${escapeHTML(pdf.filename)}</div>
+                          <div class="workspace-pdf-item-file" title="${escapeHTML(pdf.filename)}">${escapeHTML(pdf.kind === 'slide' ? pdf.subtitle : pdf.filename)}</div>
                         </div>
                         <div class="workspace-pdf-item-actions">
                           <button type="button" class="workspace-pdf-dl-btn" data-ws-dl-pdf="${idx}">Download</button>
-                          <a href="${escapeHTML(openUrl)}" target="_blank" rel="noopener noreferrer" class="workspace-pdf-open-link">Open ↗</a>
+                          ${openUrl ? `<a href="${escapeHTML(openUrl)}" target="_blank" rel="noopener noreferrer" class="workspace-pdf-open-link">Open ↗</a>` : ''}
                         </div>
                       </div>
                     `;
@@ -2973,7 +3082,7 @@
     `;
 
     document.getElementById('btnBackToCurriculum').onclick = () => closeLessonWorkspace();
-    const wsPdfList = getLessonPdfList(lesson);
+    const wsPdfList = getCombinedLessonDownloadItems(lesson);
     const ensurePdfDownloadAccess = () => {
       const accessTier = getLessonAccessTier(lesson);
       if (accessTier !== 'none') return true;
@@ -2999,7 +3108,7 @@
         btn.disabled = true;
         btn.textContent = 'Downloading…';
         try {
-          await downloadSinglePdfItem(pdfItem, lesson, showWsPdfToast);
+          await downloadCombinedLessonItem(pdfItem, lesson, showWsPdfToast);
         } finally {
           btn.disabled = false;
           btn.textContent = origText;
@@ -4936,6 +5045,35 @@
     if (!exerciseAnswersState[sectionKey]) exerciseAnswersState[sectionKey] = {};
     exerciseAnswersState[sectionKey][qNum] = allCorrect;
     updateSectionScoreBadge(sectionKey, totalQuestions);
+
+    const resolvedSkill =
+      sectionKey === 'listening'
+        ? 'listening'
+        : String(sectionKey || '').startsWith('writing')
+        ? 'writing'
+        : 'reading';
+    const answeredEntries = Object.values(exerciseAnswersState[sectionKey]);
+    const correctEntries = answeredEntries.filter(Boolean).length;
+    const sectionPct = Math.round((correctEntries / Math.max(1, totalQuestions)) * 100);
+    const expectedText =
+      (perBlankAccepted.flat().find((x) => String(x || '').trim()) || String(correct || '').split(/[;|/；]/)[0] || '').trim() ||
+      questionText.slice(0, 40);
+    const pinyinCue = card.querySelector('.quiz-pinyin-cue-value')?.textContent?.trim() || '';
+    trackLessonSkillExercise({
+      lessonId: activeLesson && activeLesson.id,
+      skill: resolvedSkill,
+      attemptedDelta: 1,
+      correctDelta: allCorrect ? 1 : 0,
+      scorePct: sectionPct,
+      completed: answeredEntries.length >= Math.max(1, totalQuestions) && sectionPct >= 60,
+      missedItem: allCorrect
+        ? null
+        : {
+            text: expectedText.slice(0, 60),
+            pinyin: pinyinCue.slice(0, 100),
+            meaning: String(explanation || '').trim().slice(0, 120)
+          }
+    });
   }
 
   function handleQuizSelection(sectionKey, qNum, selected, selectedLetter, correct, explanation, totalQuestions) {
@@ -5053,6 +5191,34 @@
     if (!exerciseAnswersState[sectionKey]) exerciseAnswersState[sectionKey] = {};
     exerciseAnswersState[sectionKey][qNum] = isCorrect;
     updateSectionScoreBadge(sectionKey, totalQuestions);
+
+    const resolvedSkill =
+      sectionKey === 'listening'
+        ? 'listening'
+        : String(sectionKey || '').startsWith('writing')
+        ? 'writing'
+        : 'reading';
+    const answeredEntries = Object.values(exerciseAnswersState[sectionKey]);
+    const correctEntries = answeredEntries.filter(Boolean).length;
+    const sectionPct = Math.round((correctEntries / Math.max(1, totalQuestions)) * 100);
+    const strippedCorrect = resolvedCorrectDisplay.replace(/^[A-Ea-e]\s*[—\-:：.]\s*/, '').trim();
+    const missedTextCandidate = strippedCorrect || transcript || card.dataset.questionText || resolvedCorrectDisplay;
+    const pinyinCue = card.querySelector('.quiz-pinyin-cue-value')?.textContent?.trim() || '';
+    trackLessonSkillExercise({
+      lessonId: activeLesson && activeLesson.id,
+      skill: resolvedSkill,
+      attemptedDelta: 1,
+      correctDelta: isCorrect ? 1 : 0,
+      scorePct: sectionPct,
+      completed: answeredEntries.length >= Math.max(1, totalQuestions) && sectionPct >= 60,
+      missedItem: isCorrect
+        ? null
+        : {
+            text: String(missedTextCandidate || '').trim().slice(0, 60),
+            pinyin: pinyinCue.slice(0, 100),
+            meaning: String(explanation || '').trim().slice(0, 120)
+          }
+    });
   }
 
   // --- SECTION 3: WRITING WITH STROKE ORDER ---
@@ -5762,7 +5928,7 @@
 
   // --- Progress & Score Persistence Engine ---
   function saveLessonProgressRecord(lessonId, score, completed) {
-    if (!lessonId) return;
+    if (!lessonId || !isAuthenticatedMember()) return;
     try {
       const cleanId = String(lessonId).trim();
       const storageKey = getScopedProgressKey();
@@ -5780,17 +5946,24 @@
         score: Math.max(prev.score || 0, score || 0),
         lastUpdated: Date.now()
       };
-      localStorage.setItem(storageKey, JSON.stringify(allProgress));
 
-      if (isAuthenticatedMember() && window.LinguaAuth && typeof window.LinguaAuth.recordLessonCompletedProgress === 'function') {
+      if (window.LinguaAuth && typeof window.LinguaAuth.recordLessonCompletedProgress === 'function') {
         if (isDone) {
           window.LinguaAuth.recordLessonCompletedProgress(cleanId, true).catch(() => {});
         } else if (explicitFalse) {
           window.LinguaAuth.recordLessonCompletedProgress(cleanId, false).catch(() => {});
         }
       }
+      localStorage.setItem(storageKey, JSON.stringify(allProgress));
       if (window.LinguaAuthUI && typeof window.LinguaAuthUI.syncMemberMenuTools === 'function') {
         window.LinguaAuthUI.syncMemberMenuTools();
+      }
+      if (activeLesson && isSameLessonId(activeLesson.id, cleanId)) {
+        const heroFinishBtn = document.getElementById('btnHeroFinishReview');
+        if (heroFinishBtn) {
+          heroFinishBtn.classList.toggle('is-completed', isDone);
+          heroFinishBtn.innerHTML = isDone ? '✓ Completed · Review' : '✓ Finish &amp; Review';
+        }
       }
     } catch (e) {
       console.warn('Could not save lesson progress to localStorage:', e);
@@ -5801,13 +5974,20 @@
   function completeCurriculumLesson(lesson, options = {}) {
     if (!lesson) return;
     const score = typeof options.score === 'number' ? options.score : 100;
-    if (lesson.id) {
+    if (lesson.id && isAuthenticatedMember()) {
       saveLessonProgressRecord(lesson.id, score, true);
     }
     if (window.LinguaAuthUI && typeof window.LinguaAuthUI.syncMemberMenuTools === 'function') {
       window.LinguaAuthUI.syncMemberMenuTools();
     }
     renderLessonGrid();
+    if (activeLesson && isSameLessonId(activeLesson.id, lesson.id)) {
+      const heroFinishBtn = document.getElementById('btnHeroFinishReview');
+      if (heroFinishBtn && isCurriculumLessonCompleted(lesson.id)) {
+        heroFinishBtn.classList.add('is-completed');
+        heroFinishBtn.innerHTML = '✓ Completed · Review';
+      }
+    }
 
     const lessonTitle = lesson.title
       ? `${lesson.title}${lesson.chineseTitle ? ` (${lesson.chineseTitle})` : ''}`
@@ -7592,6 +7772,40 @@
       saveUserScore(activePronunciationLesson.id, 'pronunciation', result.score);
     }
 
+    const pronLessonId = (activePronunciationLesson && activePronunciationLesson.id) || (activeLesson && activeLesson.id) || '';
+    if (pronLessonId) {
+      const missedMatches = Array.isArray(result.matches) ? result.matches.filter((m) => m.status === 'miss') : [];
+      const firstMiss = missedMatches[0] || (result.score < 70 && Array.isArray(result.matches) ? result.matches.find((m) => m.status === 'close') : null);
+      trackLessonSkillExercise({
+        lessonId: pronLessonId,
+        skill: 'speaking',
+        attemptedDelta: 1,
+        correctDelta: result.score >= 70 ? 1 : 0,
+        scorePct: result.score,
+        completed: result.score >= 60,
+        missedItem: firstMiss
+          ? {
+              text: String(firstMiss.char || sentence.chinese || '').trim().slice(0, 40),
+              pinyin: String(firstMiss.pinyin || sentence.pinyin || '').trim().slice(0, 80),
+              meaning: String(sentence.meaning || '').trim().slice(0, 120)
+            }
+          : null
+      });
+      missedMatches.slice(1, 3).forEach((extraMiss) => {
+        trackLessonSkillExercise({
+          lessonId: pronLessonId,
+          skill: 'speaking',
+          attemptedDelta: 0,
+          correctDelta: 0,
+          scorePct: result.score,
+          missedItem: {
+            text: String(extraMiss.char || '').trim().slice(0, 40),
+            pinyin: String(extraMiss.pinyin || '').trim().slice(0, 80)
+          }
+        });
+      });
+    }
+
     // Audio chime feedback
     if (result.score >= 80) {
       playSound('correct');
@@ -8672,6 +8886,27 @@
 
     const totalScore = Math.round(fullStrokeScores.reduce((a, b) => a + b, 0) / totalExpected);
 
+    const writingLessonId =
+      (lesson && lesson.id) || (activeWritingLesson && activeWritingLesson.id) || (activeLesson && activeLesson.id) || '';
+    if (writingLessonId) {
+      trackLessonSkillExercise({
+        lessonId: writingLessonId,
+        skill: 'writing',
+        attemptedDelta: 1,
+        correctDelta: totalScore >= 70 ? 1 : 0,
+        scorePct: totalScore,
+        completed: totalScore >= 60,
+        missedItem:
+          totalScore < 70 && currentChar && currentChar.character
+            ? {
+                text: String(currentChar.character).trim().slice(0, 40),
+                pinyin: String(currentChar.pinyin || '').trim().slice(0, 80),
+                meaning: String(currentChar.meaning || '').trim().slice(0, 120)
+              }
+            : null
+      });
+    }
+
     let starCount = 3;
     let verdict = 'Good';
     if (totalScore >= 88) {
@@ -9688,7 +9923,7 @@
       });
     }
 
-    await loadLessonsWorkbook();
+    await Promise.all([loadLessonsWorkbook(), loadStudentSlideDecks()]);
     handleUrlParams();
   }
 

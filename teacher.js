@@ -630,10 +630,71 @@
     });
   }
 
+  const TEACHER_NAV_ITEMS = [
+    { id: 'dashboard', label: 'Dashboard' },
+    { id: 'classes', label: 'My Classes' },
+    { id: 'progress', label: 'Student Progress' },
+    { id: 'slides', label: 'Teaching Slides' },
+    { id: 'online', label: 'Online Class' },
+    { id: 'guides', label: 'Lesson Guides' }
+  ];
+
+  function resolveInitialNavFromHash() {
+    try {
+      const clean = String(window.location.hash || '').replace(/^#/, '').trim().toLowerCase();
+      if (TEACHER_NAV_ITEMS.some((item) => item.id === clean)) {
+        return clean;
+      }
+    } catch (_) {}
+    return 'dashboard';
+  }
+
+  function sanitizeExternalMeetingUrl(raw) {
+    const clean = String(raw || '').trim();
+    if (!clean) return '';
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.toString();
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  function resolveLessonOptionList() {
+    const lessons = Array.isArray(appState.workbookLessons) ? appState.workbookLessons : [];
+    const sorted = [...lessons].sort((a, b) => {
+      const aHsk2 = /hsk\s*0*2/i.test(`${a.course || ''} ${a.level || ''} ${a.id || ''}`) ? 0 : 1;
+      const bHsk2 = /hsk\s*0*2/i.test(`${b.course || ''} ${b.level || ''} ${b.id || ''}`) ? 0 : 1;
+      if (aHsk2 !== bHsk2) return aHsk2 - bHsk2;
+      return String(a.id || '').localeCompare(String(b.id || ''), undefined, { numeric: true });
+    });
+    return sorted;
+  }
+
   const appState = {
     auth: null,
+    activeNav: resolveInitialNavFromHash(),
+    mobileNavOpen: false,
     decks: [],
     loadingDecks: false,
+    batches: [],
+    studentSummaries: [],
+    loadingWorkspace: false,
+    workbook: null,
+    workbookLessons: [],
+    loadingWorkbook: false,
+    classBatchFilter: 'all',
+    classSearch: '',
+    progressBatchFilter: 'all',
+    progressLessonFilter: 'all',
+    progressSearch: '',
+    slidesLessonFilter: 'All',
+    onlineSavingBatchId: null,
+    guideCourseFilter: 'All',
+    guideLessonId: '',
+    guideSearch: '',
+    guideSubTab: 'overview',
     filterLevel: 'All',
     searchQuery: '',
     activeDeckId: null,
@@ -674,13 +735,16 @@
 
   function hydrateDeckRecord(raw) {
     const deck = {
-      id: String(raw.id || uidShort('deck')),
+      id: String(raw.id || raw.presentationId || uidShort('deck')),
       title: String(raw.title || 'Untitled Presentation'),
-      templateLevel: normalizeTemplateLevel(raw.templateLevel || 'Raw'),
+      templateLevel: normalizeTemplateLevel(raw.templateLevel || raw.level || 'Raw'),
       subject: String(raw.subject || ''),
+      lessonId: String(raw.lessonId || '').trim(),
+      lessonTitle: String(raw.lessonTitle || '').trim(),
+      linkToLessonDownload: Boolean(raw.linkToLessonDownload),
       ownerUid: String(raw.ownerUid || ''),
       ownerName: String(raw.ownerName || 'Teacher'),
-      slideCount: Number(raw.slideCount) || 0,
+      slideCount: Number(raw.slideCount ?? raw.slidesCount) || 0,
       slidesJson: String(raw.slidesJson || '[]'),
       createdAt: String(raw.createdAt || new Date().toISOString()),
       updatedAt: String(raw.updatedAt || new Date().toISOString()),
@@ -726,6 +790,9 @@
         title: deck.title,
         templateLevel: deck.templateLevel,
         subject: deck.subject,
+        lessonId: deck.lessonId || '',
+        lessonTitle: deck.lessonTitle || '',
+        linkToLessonDownload: Boolean(deck.linkToLessonDownload && deck.lessonId),
         ownerUid: deck.ownerUid,
         ownerName: deck.ownerName,
         slideCount: deck.slideCount,
@@ -734,7 +801,7 @@
       });
       setSaveStatus('Saved', false);
       if (!silent && window.LinguaAuthUI?.showToast) {
-        window.LinguaAuthUI.showToast('Presentation saved.');
+        window.LinguaAuthUI.showToast('Slide deck saved.');
       }
     } catch (err) {
       setSaveStatus('Saved locally', false);
@@ -777,6 +844,121 @@
     } finally {
       appState.loadingDecks = false;
       renderRoot();
+    }
+  }
+
+  async function loadTeacherPortalWorkspace() {
+    const api = getAuthApi();
+    if (!api || typeof api.fetchTeacherWorkspaceData !== 'function') return;
+    appState.loadingWorkspace = true;
+    renderRoot();
+    try {
+      const data = await api.fetchTeacherWorkspaceData();
+      appState.batches = Array.isArray(data?.batches) ? data.batches : [];
+      appState.studentSummaries = Array.isArray(data?.studentSummaries) ? data.studentSummaries : [];
+    } catch (_) {
+      appState.batches = [];
+      appState.studentSummaries = [];
+    } finally {
+      appState.loadingWorkspace = false;
+      renderRoot();
+    }
+  }
+
+  async function loadCurriculumWorkbookForPortal() {
+    appState.loadingWorkbook = true;
+    try {
+      let wb = null;
+      const api = getAuthApi();
+      if (api && typeof api.fetchContentWorkbook === 'function') {
+        try {
+          wb = await api.fetchContentWorkbook('lessons');
+        } catch (_) {}
+      }
+      if (!wb || !wb.sheets) {
+        try {
+          const url = window.LinguaBackend?.apiUrl ? window.LinguaBackend.apiUrl('/api/lessons') : '/api/lessons';
+          const res = await fetch(url);
+          if (res.ok) {
+            const payload = await res.json();
+            if (payload && payload.sheets) wb = payload;
+          }
+        } catch (_) {}
+      }
+      if (!wb || !wb.sheets) {
+        try {
+          const res = await fetch(`data/lessons.json?t=${Date.now()}`, { cache: 'no-store' });
+          if (res.ok) wb = await res.json();
+        } catch (_) {}
+      }
+      if (wb && wb.sheets) {
+        appState.workbook = wb;
+        const rows = Array.isArray(wb.sheets.Lessons) ? wb.sheets.Lessons : [];
+        appState.workbookLessons = rows;
+        if (!appState.guideLessonId && rows.length > 0) {
+          const hsk2First = rows.find((r) => /hsk\s*0*2/i.test(`${r.course || ''} ${r.level || ''} ${r.id || ''}`));
+          appState.guideLessonId = String((hsk2First || rows[0]).id || '');
+        }
+      }
+    } finally {
+      appState.loadingWorkbook = false;
+      renderRoot();
+    }
+  }
+
+  async function exportDeckPdfNow(deck) {
+    if (!deck) return;
+    const exporter = window.LinguaSlideExporter;
+    if (!exporter || typeof exporter.downloadDeckAsPdf !== 'function') {
+      window.LinguaAuthUI?.showToast?.('PDF exporter is still loading. Please retry in a moment.', 'error');
+      return;
+    }
+    try {
+      window.LinguaAuthUI?.showToast?.(`Preparing PDF export for "${deck.title}"…`);
+      await exporter.downloadDeckAsPdf(deck, `${deck.title || 'teaching-slides'}.pdf`);
+      window.LinguaAuthUI?.showToast?.('Teaching Slides exported as PDF.');
+    } catch (err) {
+      window.LinguaAuthUI?.showToast?.(err instanceof Error ? err.message : 'PDF export failed.', 'error');
+    }
+  }
+
+  async function exportDeckPptxNow(deck) {
+    if (!deck) return;
+    const exporter = window.LinguaSlideExporter;
+    if (!exporter || typeof exporter.downloadDeckAsPptx !== 'function') {
+      window.LinguaAuthUI?.showToast?.('PPTX exporter is still loading. Please retry in a moment.', 'error');
+      return;
+    }
+    try {
+      window.LinguaAuthUI?.showToast?.(`Preparing PPTX export for "${deck.title}"…`);
+      await exporter.downloadDeckAsPptx(deck, `${deck.title || 'teaching-slides'}.pptx`);
+      window.LinguaAuthUI?.showToast?.('Teaching Slides exported as PPTX.');
+    } catch (err) {
+      window.LinguaAuthUI?.showToast?.(err instanceof Error ? err.message : 'PPTX export failed.', 'error');
+    }
+  }
+
+  async function updateDeckLessonTagAndDownload(deck, lessonIdVal, linkFlag) {
+    if (!deck) return;
+    const lessons = resolveLessonOptionList();
+    const cleanId = String(lessonIdVal || '').trim();
+    const matched = lessons.find((l) => String(l.id || '').trim() === cleanId) || null;
+    if (linkFlag && !cleanId) {
+      window.LinguaAuthUI?.showToast?.('Please select an HSK 2 or curriculum lesson before enabling student PDF download.', 'error');
+      renderRoot();
+      return;
+    }
+    deck.lessonId = cleanId;
+    deck.lessonTitle = matched ? String(matched.title || matched.chineseTitle || cleanId) : '';
+    deck.linkToLessonDownload = Boolean(linkFlag && cleanId);
+    renderRoot();
+    await persistDeckNow(deck, true);
+    if (window.LinguaAuthUI?.showToast) {
+      window.LinguaAuthUI.showToast(
+        deck.linkToLessonDownload
+          ? `Linked "${deck.title}" to ${deck.lessonTitle || deck.lessonId} for student PDF download.`
+          : 'Unlinked from student Lesson Page PDF downloads.'
+      );
     }
   }
 
@@ -1857,8 +2039,8 @@
     dialog.innerHTML = `
       <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:16px;">
         <div>
-          <span class="teacher-eyebrow">Presentation Builder</span>
-          <h2 style="margin:2px 0 4px; font-size:1.3rem;">Create Presentation</h2>
+          <span class="teacher-eyebrow">Teaching Slides Builder</span>
+          <h2 style="margin:2px 0 4px; font-size:1.3rem;">Create Teaching Slide Deck</h2>
           <p style="margin:0; font-size:0.88rem; color:var(--text-muted, #64748b);">Choose Blank (Raw) or start from an editable HSK template.</p>
         </div>
         <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="tplModalCloseBtn">✕</button>
@@ -2176,9 +2358,9 @@
     dialog.innerHTML = `
       <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:16px;">
         <div>
-          <span class="teacher-eyebrow">PowerPoint &amp; PDF Importer</span>
+          <span class="teacher-eyebrow">Slide Deck Importer</span>
           <h2 style="margin:2px 0 4px; font-size:1.3rem;">Upload Slides from Device</h2>
-          <p style="margin:0; font-size:0.88rem; color:var(--text-muted, #64748b);">Import an editable <strong>.pptx</strong> PowerPoint file or a <strong>.pdf</strong> slide deck directly into the studio.</p>
+          <p style="margin:0; font-size:0.88rem; color:var(--text-muted, #64748b);">Import an editable <strong>.pptx</strong> slide deck or a <strong>.pdf</strong> file directly into the studio.</p>
         </div>
         <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="uploadDeckCloseBtn">✕</button>
       </div>
@@ -2238,7 +2420,7 @@
         selectedFile = null;
         submitBtn.disabled = true;
         errBox.textContent =
-          'Legacy binary .ppt files cannot be edited directly. Please open in PowerPoint / Google Slides and Save As .pptx or Export as .pdf first.';
+          'Legacy binary .ppt files cannot be edited directly. Please convert or export your slide deck as .pptx or .pdf first.';
         errBox.hidden = false;
         return;
       }
@@ -2296,9 +2478,9 @@
         let importedDeckData = null;
 
         if (lower.endsWith('.pptx')) {
-          progText.textContent = 'Parsing PowerPoint (.pptx) slides & extracting media…';
+          progText.textContent = 'Parsing slide deck (.pptx) & extracting media…';
           if (typeof api.importTeacherPptx !== 'function') {
-            throw new Error('PowerPoint importer is still loading. Please refresh and try again.');
+            throw new Error('Slide importer is still loading. Please refresh and try again.');
           }
           importedDeckData = await api.importTeacherPptx(selectedFile);
         } else {
@@ -2998,8 +3180,9 @@
   function renderStudioInspectorHTML(deck, slide) {
     const sel = getSelectedElement(slide);
     if (!sel) {
+      const lessonOptions = resolveLessonOptionList();
       return `
-        <div class="teacher-inspector-section-head">Slide Properties &amp; Notes</div>
+        <div class="teacher-inspector-section-head">Slide Properties &amp; Lesson Link</div>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
           <div class="teacher-inspector-field">
             <label for="inspTheme">Theme Preset</label>
@@ -3017,6 +3200,24 @@
         </div>
 
         <div class="teacher-inspector-field">
+          <label for="inspDeckLessonSelect">Assign to Lesson</label>
+          <select class="teacher-inspector-select" id="inspDeckLessonSelect">
+            <option value="">-- Not tagged to a lesson --</option>
+            ${lessonOptions
+              .map(
+                (l) =>
+                  `<option value="${escapeHTML(l.id)}" ${deck.lessonId === l.id ? 'selected' : ''}>${escapeHTML(`${l.course || 'HSK 2'} · ${l.title || l.id}`)}</option>`
+              )
+              .join('')}
+          </select>
+        </div>
+
+        <label class="teacher-lesson-link-check">
+          <input type="checkbox" id="inspLinkLessonDownloadChk" ${deck.linkToLessonDownload && deck.lessonId ? 'checked' : ''} />
+          <span>Link to Lesson Page for Student Download (PDF)</span>
+        </label>
+
+        <div class="teacher-inspector-field">
           <label for="inspHeading">Slide Label in Sidebar</label>
           <input type="text" class="teacher-inspector-input" id="inspHeading" value="${escapeHTML(slide.heading || '')}" placeholder="Slide title in thumbnail list" />
         </div>
@@ -3027,7 +3228,7 @@
 
         <div class="teacher-inspector-field">
           <label for="inspSpeakerNotes">Typed Presenter Notes (Saved per slide)</label>
-          <textarea class="teacher-inspector-textarea" style="min-height:130px;" id="inspSpeakerNotes" placeholder="Type presenter notes or reminders for this slide…">${escapeHTML(slide.speakerNotes || '')}</textarea>
+          <textarea class="teacher-inspector-textarea" style="min-height:110px;" id="inspSpeakerNotes" placeholder="Type presenter notes or reminders for this slide…">${escapeHTML(slide.speakerNotes || '')}</textarea>
         </div>
 
         <div class="teacher-inspector-field">
@@ -3164,8 +3365,8 @@
     root.innerHTML = `
       <div class="teacher-studio-topbar">
         <div class="teacher-studio-title-group">
-          <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="studioBackLibraryBtn">← Library</button>
-          <input type="text" class="teacher-title-input" id="studioDeckTitleInput" value="${escapeHTML(deck.title)}" aria-label="Presentation Title" />
+          <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="studioBackLibraryBtn">← Back to Teaching Slides</button>
+          <input type="text" class="teacher-title-input" id="studioDeckTitleInput" value="${escapeHTML(deck.title)}" aria-label="Slide Deck Title" />
           <select class="teacher-level-select" id="studioDeckLevelSelect" aria-label="Template Level">
             ${TEMPLATE_CATALOG.map(
               (t) => `<option value="${escapeHTML(t.level)}" ${deck.templateLevel === t.level ? 'selected' : ''}>${escapeHTML(t.code)}</option>`
@@ -3174,6 +3375,8 @@
         </div>
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
           <span class="teacher-save-status" data-teacher-save-status>${escapeHTML(appState.saveStatus)}</span>
+          <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="studioExportPdfBtn">Export PDF</button>
+          <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="studioExportPptxBtn">Export PPTX</button>
           <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="studioSaveNowBtn">Save</button>
           <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="studioAddSlideBtn">+ Add Slide</button>
           <button type="button" class="teacher-btn teacher-btn-accent" id="studioPresentBtn">▶ Present Fullscreen</button>
@@ -3208,7 +3411,7 @@
             .join('')}
         </aside>
 
-        <!-- Center Stage PowerPoint Ribbon, Canvas Preview & Draw Toolbar -->
+        <!-- Center Stage Slide Ribbon, Canvas Preview & Draw Toolbar -->
         <section class="teacher-stage-col" aria-label="Slide Canvas">
           ${renderRibbonHTML(deck, slide)}
           <div class="teacher-slide-frame" id="studioSlideFrame">
@@ -3236,6 +3439,8 @@
       appState.viewMode = 'library';
       renderRoot();
     };
+    document.getElementById('studioExportPdfBtn').onclick = () => void exportDeckPdfNow(deck);
+    document.getElementById('studioExportPptxBtn').onclick = () => void exportDeckPptxNow(deck);
     document.getElementById('studioSaveNowBtn').onclick = () => void persistDeckNow(deck, false);
     document.getElementById('studioPresentBtn').onclick = openPresentOverlay;
 
@@ -3639,6 +3844,24 @@
     }
 
     if (!sel) {
+      const inspLessonSel = document.getElementById('inspDeckLessonSelect');
+      if (inspLessonSel) {
+        inspLessonSel.onchange = (e) => {
+          void updateDeckLessonTagAndDownload(deck, e.target.value, Boolean(deck.linkToLessonDownload && e.target.value));
+        };
+      }
+      const inspDownloadChk = document.getElementById('inspLinkLessonDownloadChk');
+      if (inspDownloadChk) {
+        inspDownloadChk.onchange = (e) => {
+          const checked = Boolean(e.target.checked);
+          let targetLesson = deck.lessonId;
+          if (checked && !targetLesson) {
+            const firstOpt = resolveLessonOptionList()[0];
+            if (firstOpt) targetLesson = String(firstOpt.id || '');
+          }
+          void updateDeckLessonTagAndDownload(deck, targetLesson, checked);
+        };
+      }
       const inspTheme = document.getElementById('inspTheme');
       if (inspTheme) {
         inspTheme.onchange = (e) => {
@@ -3796,41 +4019,53 @@
     }
   }
 
-  // --- Deck Library View ---
+  // --- Teaching Slides Library View (Platform-agnostic + HSK 2 lesson link + PDF/PPTX Export) ---
   function renderLibraryView(root) {
     const filterLevels = ['All', 'Raw', 'HSK-Basic', 'HSK01', 'HSK02', 'HSK03', 'HSK04', 'HSK05', 'HSK06'];
+    const lessonOptions = resolveLessonOptionList();
     const q = appState.searchQuery.trim().toLowerCase();
     const filteredDecks = appState.decks.filter((d) => {
       if (appState.filterLevel !== 'All' && normalizeTemplateLevel(d.templateLevel) !== appState.filterLevel) {
         return false;
       }
+      if (appState.slidesLessonFilter !== 'All') {
+        if (appState.slidesLessonFilter === 'UNASSIGNED') {
+          if (d.lessonId) return false;
+        } else if (appState.slidesLessonFilter === 'DOWNLOADABLE') {
+          if (!d.linkToLessonDownload || !d.lessonId) return false;
+        } else if (d.lessonId !== appState.slidesLessonFilter) {
+          return false;
+        }
+      }
       if (!q) return true;
       return (
         String(d.title || '').toLowerCase().includes(q) ||
         String(d.subject || '').toLowerCase().includes(q) ||
-        String(d.templateLevel || '').toLowerCase().includes(q)
+        String(d.templateLevel || '').toLowerCase().includes(q) ||
+        String(d.lessonTitle || '').toLowerCase().includes(q) ||
+        String(d.lessonId || '').toLowerCase().includes(q)
       );
     });
 
     root.innerHTML = `
       <section class="teacher-hero-bar">
         <div>
-          <span class="teacher-eyebrow">JiedeEdu Educator Workspace</span>
-          <h1>Teacher Presentation Studio</h1>
-          <p class="teacher-hero-sub">Create from scratch, HSK templates, AI, or uploaded .pptx/.pdf files — edit everything freely like PowerPoint, present fullscreen, and write or type live notes.</p>
+          <span class="teacher-eyebrow">Teaching Slides &amp; Slide Studio</span>
+          <h1>Teaching Slides</h1>
+          <p class="teacher-hero-sub">Build, import (.pptx / .pdf), and export slide decks organized by HSK 2 lesson. Toggle student PDF download per lesson.</p>
         </div>
         <div class="teacher-hero-actions">
-          <button type="button" class="teacher-btn teacher-btn-ai" id="teacherAiGenBtn">✨ AI Generate Slides</button>
-          <button type="button" class="teacher-btn teacher-btn-secondary" id="teacherUploadDeckBtn">📤 Upload PPT / PDF</button>
-          <button type="button" class="teacher-btn teacher-btn-secondary" id="teacherNewRawBtn">+ Blank Presentation</button>
-          <button type="button" class="teacher-btn teacher-btn-primary" id="teacherNewTemplateBtn">+ New from HSK Template</button>
+          <button type="button" class="teacher-btn teacher-btn-ai" id="teacherAiGenBtn">AI Generate Slides</button>
+          <button type="button" class="teacher-btn teacher-btn-secondary" id="teacherUploadDeckBtn">Import PPTX / PDF</button>
+          <button type="button" class="teacher-btn teacher-btn-secondary" id="teacherNewRawBtn">+ Blank Deck</button>
+          <button type="button" class="teacher-btn teacher-btn-primary" id="teacherNewTemplateBtn">+ HSK Template</button>
         </div>
       </section>
 
       <section class="teacher-quick-templates">
         <div class="teacher-section-head">
           <h2>Start Quickly with Editable Templates</h2>
-          <span style="font-size:0.84rem; color:var(--text-muted, #64748b);">Click any template card to create an editable copy</span>
+          <span style="font-size:0.84rem; color:var(--text-muted, #64748b);">Click any template card to create an editable slide deck</span>
         </div>
         <div class="teacher-template-grid">
           ${TEMPLATE_CATALOG.slice(0, 6)
@@ -3849,7 +4084,7 @@
 
       <section>
         <div class="teacher-section-head">
-          <h2>My Presentations (${filteredDecks.length})</h2>
+          <h2>Saved Slide Decks (${filteredDecks.length})</h2>
         </div>
 
         <div class="teacher-filter-row">
@@ -3861,20 +4096,33 @@
               )
               .join('')}
           </div>
-          <input type="search" class="teacher-search-input" id="teacherLibrarySearch" value="${escapeHTML(appState.searchQuery)}" placeholder="Search presentations…" aria-label="Search presentations" />
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <select class="teacher-filter-select" id="teacherSlidesLessonFilter" aria-label="Filter by Lesson">
+              <option value="All" ${appState.slidesLessonFilter === 'All' ? 'selected' : ''}>All Lessons</option>
+              <option value="DOWNLOADABLE" ${appState.slidesLessonFilter === 'DOWNLOADABLE' ? 'selected' : ''}>Linked for Student PDF Download</option>
+              <option value="UNASSIGNED" ${appState.slidesLessonFilter === 'UNASSIGNED' ? 'selected' : ''}>Not Tagged to Lesson</option>
+              ${lessonOptions
+                .map(
+                  (l) =>
+                    `<option value="${escapeHTML(l.id)}" ${appState.slidesLessonFilter === l.id ? 'selected' : ''}>${escapeHTML(`${l.course || 'HSK 2'} · ${l.title || l.id}`)}</option>`
+                )
+                .join('')}
+            </select>
+            <input type="search" class="teacher-search-input" id="teacherLibrarySearch" value="${escapeHTML(appState.searchQuery)}" placeholder="Search slide decks…" aria-label="Search slide decks" />
+          </div>
         </div>
 
         ${
           appState.loadingDecks
-            ? `<div class="teacher-gate-card"><p>Loading saved presentations…</p></div>`
+            ? `<div class="teacher-gate-card"><p>Loading saved slide decks…</p></div>`
             : filteredDecks.length === 0
             ? `<div class="teacher-gate-card" style="margin:24px auto;">
-                 <h2>No presentations found</h2>
-                 <p>Upload a .pptx or .pdf presentation, let AI generate an 8–10 slide deck, or pick a template above.</p>
+                 <h2>No slide decks found</h2>
+                 <p>Import a .pptx or .pdf deck, let AI generate a lesson deck, or pick a template above.</p>
                  <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
-                   <button type="button" class="teacher-btn teacher-btn-ai" id="emptyAiCreateBtn">✨ AI Generate Slides</button>
-                   <button type="button" class="teacher-btn teacher-btn-secondary" id="emptyUploadBtn">📤 Upload PPT / PDF</button>
-                   <button type="button" class="teacher-btn teacher-btn-primary" id="emptyCreateBtn">+ Create Presentation</button>
+                   <button type="button" class="teacher-btn teacher-btn-ai" id="emptyAiCreateBtn">AI Generate Slides</button>
+                   <button type="button" class="teacher-btn teacher-btn-secondary" id="emptyUploadBtn">Import PPTX / PDF</button>
+                   <button type="button" class="teacher-btn teacher-btn-primary" id="emptyCreateBtn">+ Create Deck</button>
                  </div>
                </div>`
             : `<div class="teacher-decks-grid">
@@ -3882,19 +4130,40 @@
                   .map((d) => {
                     const count = parseDeckSlides(d).length;
                     const updatedStr = d.updatedAt ? String(d.updatedAt).slice(0, 10) : '';
+                    const isLinkedDownload = Boolean(d.linkToLessonDownload && d.lessonId);
                     return `
                     <article class="teacher-deck-card">
                       <div>
                         <div class="teacher-deck-meta-line">
-                          <span>${escapeHTML(d.templateLevel)}</span>
+                          <span>${escapeHTML(d.templateLevel)}${d.lessonTitle ? ` · ${escapeHTML(d.lessonTitle)}` : ''}</span>
                           <span style="font-variant-numeric:tabular-nums;">${count} slide${count === 1 ? '' : 's'}</span>
                         </div>
                         <h3>${escapeHTML(d.title)}</h3>
                         <p class="teacher-deck-sub">${escapeHTML(d.subject || 'Editable Mandarin slide deck')}${updatedStr ? ` · Updated ${escapeHTML(updatedStr)}` : ''}</p>
                       </div>
+
+                      <div class="teacher-deck-lesson-bar">
+                        <label style="font-size:0.75rem; font-weight:700; color:var(--text-muted, #475569); display:block; margin-bottom:4px;">Tag to HSK 2 Lesson</label>
+                        <select class="teacher-filter-select" style="width:100%;" data-deck-lesson-select="${escapeHTML(d.id)}" aria-label="Tag deck to lesson">
+                          <option value="">-- Not tagged to a lesson --</option>
+                          ${lessonOptions
+                            .map(
+                              (l) =>
+                                `<option value="${escapeHTML(l.id)}" ${d.lessonId === l.id ? 'selected' : ''}>${escapeHTML(`${l.course || 'HSK 2'} · ${l.title || l.id}`)}</option>`
+                            )
+                            .join('')}
+                        </select>
+                        <label class="teacher-lesson-link-check" style="margin-top:8px;">
+                          <input type="checkbox" data-deck-download-flag="${escapeHTML(d.id)}" ${isLinkedDownload ? 'checked' : ''} />
+                          <span>Link to Lesson Page for student PDF download</span>
+                        </label>
+                      </div>
+
                       <div class="teacher-deck-actions">
                         <button type="button" class="teacher-btn teacher-btn-accent teacher-btn-sm" data-deck-present="${escapeHTML(d.id)}">▶ Present</button>
                         <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-deck-edit="${escapeHTML(d.id)}">Edit Slides</button>
+                        <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-deck-export-pdf="${escapeHTML(d.id)}">Export PDF</button>
+                        <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-deck-export-pptx="${escapeHTML(d.id)}">Export PPTX</button>
                         <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-deck-dup="${escapeHTML(d.id)}">Duplicate</button>
                         <button type="button" class="teacher-btn teacher-btn-danger teacher-btn-sm" data-deck-del="${escapeHTML(d.id)}">Delete</button>
                       </div>
@@ -3929,6 +4198,14 @@
       };
     });
 
+    const lessonSelFilter = document.getElementById('teacherSlidesLessonFilter');
+    if (lessonSelFilter) {
+      lessonSelFilter.onchange = (e) => {
+        appState.slidesLessonFilter = e.target.value || 'All';
+        renderRoot();
+      };
+    }
+
     const searchEl = document.getElementById('teacherLibrarySearch');
     if (searchEl) {
       searchEl.oninput = () => {
@@ -3942,6 +4219,43 @@
         }
       };
     }
+
+    root.querySelectorAll('[data-deck-lesson-select]').forEach((selEl) => {
+      selEl.onchange = () => {
+        const deck = appState.decks.find((x) => x.id === selEl.getAttribute('data-deck-lesson-select'));
+        if (!deck) return;
+        const nextLesson = selEl.value || '';
+        void updateDeckLessonTagAndDownload(deck, nextLesson, Boolean(deck.linkToLessonDownload && nextLesson));
+      };
+    });
+
+    root.querySelectorAll('[data-deck-download-flag]').forEach((chkEl) => {
+      chkEl.onchange = () => {
+        const deck = appState.decks.find((x) => x.id === chkEl.getAttribute('data-deck-download-flag'));
+        if (!deck) return;
+        const checked = Boolean(chkEl.checked);
+        let nextLesson = deck.lessonId;
+        if (checked && !nextLesson) {
+          const firstLesson = lessonOptions[0];
+          if (firstLesson) nextLesson = String(firstLesson.id || '');
+        }
+        void updateDeckLessonTagAndDownload(deck, nextLesson, checked);
+      };
+    });
+
+    root.querySelectorAll('[data-deck-export-pdf]').forEach((btn) => {
+      btn.onclick = () => {
+        const deck = appState.decks.find((x) => x.id === btn.getAttribute('data-deck-export-pdf'));
+        if (deck) void exportDeckPdfNow(deck);
+      };
+    });
+
+    root.querySelectorAll('[data-deck-export-pptx]').forEach((btn) => {
+      btn.onclick = () => {
+        const deck = appState.decks.find((x) => x.id === btn.getAttribute('data-deck-export-pptx'));
+        if (deck) void exportDeckPptxNow(deck);
+      };
+    });
 
     root.querySelectorAll('[data-deck-present]').forEach((btn) => {
       btn.onclick = () => {
@@ -3972,6 +4286,7 @@
           ...source,
           id: uidShort('pres'),
           title: `${source.title} (Copy)`,
+          linkToLessonDownload: false,
           slides: copySlides,
           slidesJson: JSON.stringify(copySlides),
           createdAt: new Date().toISOString(),
@@ -4005,6 +4320,1054 @@
     });
   }
 
+  // --- Shared Analytics Helpers for Dashboard, My Classes, and Student Progress ---
+  function computeStudentSkillSummary(student, lessonFilterId) {
+    const skillProgress = student?.skillProgress && typeof student.skillProgress === 'object' ? student.skillProgress : {};
+    const skills = ['listening', 'reading', 'writing', 'speaking'];
+    const totals = {
+      listening: { sumPct: 0, count: 0, attempts: 0 },
+      reading: { sumPct: 0, count: 0, attempts: 0 },
+      writing: { sumPct: 0, count: 0, attempts: 0 },
+      speaking: { sumPct: 0, count: 0, attempts: 0 }
+    };
+    const entries =
+      lessonFilterId && lessonFilterId !== 'all'
+        ? skillProgress[lessonFilterId]
+          ? [skillProgress[lessonFilterId]]
+          : []
+        : Object.values(skillProgress);
+
+    entries.forEach((lessonMap) => {
+      if (!lessonMap || typeof lessonMap !== 'object') return;
+      skills.forEach((sk) => {
+        const stat = lessonMap[sk];
+        if (stat && (stat.attempts > 0 || stat.scorePct > 0)) {
+          totals[sk].sumPct += Number(stat.scorePct) || 0;
+          totals[sk].count += 1;
+          totals[sk].attempts += Number(stat.attempts) || 0;
+        }
+      });
+    });
+
+    const averages = {};
+    let overallSum = 0;
+    let overallCount = 0;
+    skills.forEach((sk) => {
+      if (totals[sk].count > 0) {
+        const avg = Math.round(totals[sk].sumPct / totals[sk].count);
+        averages[sk] = { pct: avg, attempts: totals[sk].attempts };
+        overallSum += avg;
+        overallCount += 1;
+      } else {
+        averages[sk] = { pct: null, attempts: 0 };
+      }
+    });
+
+    return {
+      skills: averages,
+      overallPct: overallCount > 0 ? Math.round(overallSum / overallCount) : null
+    };
+  }
+
+  function formatRelativeDateShort(isoStr) {
+    const clean = String(isoStr || '').trim();
+    if (!clean) return 'No recent activity';
+    const ms = Date.parse(clean);
+    if (!Number.isFinite(ms)) return clean.slice(0, 10);
+    const days = Math.floor((Date.now() - ms) / 86400000);
+    if (days <= 0) return 'Today';
+    if (days === 1) return 'Yesterday';
+    if (days < 30) return `${days}d ago`;
+    return clean.slice(0, 10);
+  }
+
+  function resolveBatchNamesForStudent(student) {
+    const batchMap = new Map((appState.batches || []).map((b) => [b.batchId, b]));
+    const ids = Array.isArray(student?.batchIds) ? student.batchIds : [];
+    const names = ids.map((id) => batchMap.get(id)?.name || id).filter(Boolean);
+    return names.length > 0 ? names : ['Unassigned'];
+  }
+
+  function resolveFollowUpStudents() {
+    const now = Date.now();
+    const alerts = [];
+    (appState.studentSummaries || []).forEach((stu) => {
+      const reasons = [];
+      const lastMs = stu.lastActiveAt ? Date.parse(stu.lastActiveAt) : 0;
+      const daysSince = lastMs > 0 ? Math.floor((now - lastMs) / 86400000) : 99;
+      if (!lastMs || daysSince >= 7) {
+        reasons.push(lastMs ? `Inactive ${daysSince}d` : 'No recorded activity');
+      }
+      if ((stu.currentStreak || 0) === 0 && (stu.completedLessonIds?.length || 0) === 0) {
+        reasons.push('0 streak · 0 completed');
+      }
+      const metrics = computeStudentSkillSummary(stu, 'all');
+      if (metrics.overallPct !== null && metrics.overallPct < 65) {
+        reasons.push(`${metrics.overallPct}% quiz avg`);
+      }
+      const missCount = Array.isArray(stu.missedItems)
+        ? stu.missedItems.reduce((acc, it) => acc + (Number(it.missCount) || 1), 0)
+        : 0;
+      if (missCount >= 3) {
+        reasons.push(`${missCount} missed items`);
+      }
+      if (stu.attendanceStatus && /absent|late|needs/i.test(stu.attendanceStatus)) {
+        reasons.push(`Attendance: ${stu.attendanceStatus}`);
+      }
+      if (reasons.length > 0) {
+        alerts.push({ student: stu, reasons: reasons.slice(0, 3) });
+      }
+    });
+    return alerts;
+  }
+
+  // --- 1. Dashboard Section ---
+  function renderDashboardSection(mainEl) {
+    const batches = appState.batches || [];
+    const students = appState.studentSummaries || [];
+    const activeStudents = students.filter((s) => {
+      const lastMs = s.lastActiveAt ? Date.parse(s.lastActiveAt) : 0;
+      return (s.currentStreak || 0) > 0 || (lastMs > 0 && Date.now() - lastMs <= 7 * 86400000);
+    });
+    const weekdayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+    const todayName = weekdayNames[new Date().getDay()];
+    const todayShort = todayName.slice(0, 3);
+
+    const allSlots = [];
+    batches.forEach((b) => {
+      (b.scheduleSlots || []).forEach((slot) => {
+        const dayLower = String(slot.dayOfWeek || '').toLowerCase();
+        const isToday = dayLower.includes(todayName) || dayLower.includes(todayShort) || dayLower.includes('daily');
+        allSlots.push({ batch: b, slot, isToday });
+      });
+    });
+    const todaySlots = allSlots.filter((x) => x.isToday);
+    const displaySchedule = todaySlots.length > 0 ? todaySlots : allSlots;
+    const followUps = resolveFollowUpStudents();
+
+    mainEl.innerHTML = `
+      <section class="teacher-hero-bar">
+        <div>
+          <span class="teacher-eyebrow">Educator Snapshot</span>
+          <h1>Teacher Dashboard</h1>
+          <p class="teacher-hero-sub">Quick overview of your assigned batches, active learners, today's live sessions, and follow-up reminders.</p>
+        </div>
+        <div class="teacher-hero-actions">
+          <button type="button" class="teacher-btn teacher-btn-secondary" data-jump-nav="online">Open Online Class</button>
+          <button type="button" class="teacher-btn teacher-btn-primary" data-jump-nav="slides">Open Teaching Slides</button>
+        </div>
+      </section>
+
+      <section class="teacher-kpi-grid" aria-label="Portal Summary Metrics">
+        <div class="teacher-kpi-card">
+          <div class="teacher-kpi-label">Assigned Classes</div>
+          <div class="teacher-kpi-val">${batches.length}</div>
+          <div class="teacher-kpi-meta">${batches.map((b) => escapeHTML(b.courseLevel)).filter(Boolean).slice(0, 2).join(' · ') || 'Managed by Admin'}</div>
+        </div>
+        <div class="teacher-kpi-card">
+          <div class="teacher-kpi-label">Active Students</div>
+          <div class="teacher-kpi-val">${activeStudents.length} <span class="teacher-kpi-denom">/ ${students.length}</span></div>
+          <div class="teacher-kpi-meta">Across assigned batches</div>
+        </div>
+        <div class="teacher-kpi-card">
+          <div class="teacher-kpi-label">Today's Schedule</div>
+          <div class="teacher-kpi-val">${todaySlots.length}</div>
+          <div class="teacher-kpi-meta">${allSlots.length} total weekly slots</div>
+        </div>
+        <div class="teacher-kpi-card">
+          <div class="teacher-kpi-label">Follow-Ups Needed</div>
+          <div class="teacher-kpi-val">${followUps.length}</div>
+          <div class="teacher-kpi-meta">Inactive, 0 streak, or &lt;65% score</div>
+        </div>
+      </section>
+
+      <section class="teacher-two-col">
+        <div class="teacher-panel">
+          <div class="teacher-panel-head">
+            <div>
+              <h2>${todaySlots.length > 0 ? "Today's Schedule" : 'Upcoming Online Schedule'}</h2>
+              <p class="teacher-panel-sub">Live sessions from your assigned classes</p>
+            </div>
+            <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-jump-nav="online">Manage Timetable</button>
+          </div>
+          ${
+            appState.loadingWorkspace
+              ? `<p class="teacher-empty-note">Loading schedule…</p>`
+              : displaySchedule.length === 0
+              ? `<p class="teacher-empty-note">No class slots scheduled yet. Add meeting links and times in Online Class.</p>`
+              : `<div class="teacher-panel-list">
+                  ${displaySchedule
+                    .slice(0, 6)
+                    .map(({ batch, slot }) => {
+                      const safeUrl = sanitizeExternalMeetingUrl(slot.meetingUrl);
+                      return `
+                      <div class="teacher-panel-row">
+                        <div style="min-width:0; flex:1;">
+                          <div class="teacher-row-title">${escapeHTML(batch.name)} · ${escapeHTML(slot.topic || batch.courseLevel)}</div>
+                          <div class="teacher-inline-meta">${escapeHTML(slot.dayOfWeek || 'Weekly')} · ${escapeHTML(slot.timeRange || 'Time TBD')} · ${escapeHTML(slot.platform || 'Online Room')}</div>
+                        </div>
+                        ${
+                          safeUrl
+                            ? `<a class="teacher-btn teacher-btn-primary teacher-btn-sm" href="${escapeHTML(safeUrl)}" target="_blank" rel="noopener noreferrer">Join</a>`
+                            : `<button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-jump-nav="online">Add Link</button>`
+                        }
+                      </div>
+                    `;
+                    })
+                    .join('')}
+                </div>`
+          }
+        </div>
+
+        <div class="teacher-panel">
+          <div class="teacher-panel-head">
+            <div>
+              <h2>Students Needing Follow-Up</h2>
+              <p class="teacher-panel-sub">Prioritized by inactivity, low score, or missed items</p>
+            </div>
+            <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-jump-nav="progress">Full Progress Grid</button>
+          </div>
+          ${
+            appState.loadingWorkspace
+              ? `<p class="teacher-empty-note">Checking student progress…</p>`
+              : students.length === 0
+              ? `<p class="teacher-empty-note">No students assigned to your batches yet. Administrators assign student batches from the Admin Console.</p>`
+              : followUps.length === 0
+              ? `<p class="teacher-empty-note">All assigned students are active and scoring above target thresholds.</p>`
+              : `<div class="teacher-panel-list">
+                  ${followUps
+                    .slice(0, 6)
+                    .map(
+                      ({ student, reasons }) => `
+                    <div class="teacher-panel-row">
+                      <div style="min-width:0; flex:1;">
+                        <div class="teacher-row-title">${escapeHTML(student.displayName)}</div>
+                        <div class="teacher-inline-meta">${escapeHTML(resolveBatchNamesForStudent(student).join(', '))} · ${escapeHTML(reasons.join(' · '))}</div>
+                      </div>
+                      <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-inspect-student="${escapeHTML(student.displayName)}">Inspect</button>
+                    </div>
+                  `
+                    )
+                    .join('')}
+                </div>`
+          }
+        </div>
+      </section>
+    `;
+
+    mainEl.querySelectorAll('[data-jump-nav]').forEach((btn) => {
+      btn.onclick = () => switchTeacherNav(btn.getAttribute('data-jump-nav') || 'dashboard');
+    });
+    mainEl.querySelectorAll('[data-inspect-student]').forEach((btn) => {
+      btn.onclick = () => {
+        appState.progressSearch = btn.getAttribute('data-inspect-student') || '';
+        switchTeacherNav('progress');
+      };
+    });
+  }
+
+  // --- 2. My Classes Section (Read-Only) ---
+  function renderMyClassesSection(mainEl) {
+    const batches = appState.batches || [];
+    const batchIdFilter = appState.classBatchFilter;
+    const q = appState.classSearch.trim().toLowerCase();
+
+    const rows = [];
+    batches.forEach((b) => {
+      if (batchIdFilter !== 'all' && b.batchId !== batchIdFilter) return;
+      (b.studentUids || []).forEach((sUid) => {
+        const stu = (appState.studentSummaries || []).find((x) => x.uid === sUid);
+        const displayName = stu?.displayName || sUid;
+        const att = b.attendanceByStudent?.[sUid]?.status || stu?.attendanceStatus || 'Unmarked';
+        const levels = Array.isArray(stu?.unlockedLevels) && stu.unlockedLevels.length > 0 ? stu.unlockedLevels : ['Free Preview'];
+        if (q) {
+          const hay = `${displayName} ${b.name} ${b.courseLevel} ${att} ${levels.join(' ')}`.toLowerCase();
+          if (!hay.includes(q)) return;
+        }
+        rows.push({
+          batch: b,
+          uid: sUid,
+          displayName,
+          attendance: att,
+          currentStreak: stu?.currentStreak || 0,
+          bestStreak: stu?.bestStreak || 0,
+          lastActiveAt: stu?.lastActiveAt || '',
+          unlockedLevels: levels
+        });
+      });
+    });
+
+    mainEl.innerHTML = `
+      <section class="teacher-hero-bar">
+        <div>
+          <span class="teacher-eyebrow">Read-Only Roster</span>
+          <h1>My Classes</h1>
+          <p class="teacher-hero-sub">Assigned batches, attendance status, daily streaks, and unlocked HSK 2 levels. Enrollments are managed by an Administrator.</p>
+        </div>
+      </section>
+
+      <div class="teacher-filter-row">
+        <div class="teacher-filter-tabs" role="tablist">
+          <button type="button" class="teacher-filter-btn ${batchIdFilter === 'all' ? 'is-active' : ''}" data-class-batch="all">All Batches (${batches.length})</button>
+          ${batches
+            .map(
+              (b) =>
+                `<button type="button" class="teacher-filter-btn ${batchIdFilter === b.batchId ? 'is-active' : ''}" data-class-batch="${escapeHTML(b.batchId)}">${escapeHTML(b.name)}</button>`
+            )
+            .join('')}
+        </div>
+        <input type="search" class="teacher-search-input" id="teacherClassSearchInput" value="${escapeHTML(appState.classSearch)}" placeholder="Search student or level…" aria-label="Search assigned students" />
+      </div>
+
+      ${
+        batches.length === 0
+          ? `<div class="teacher-gate-card" style="margin:24px auto;">
+               <h2>No assigned batches yet</h2>
+               <p>Ask an Administrator to assign class batches to your educator account in Admin Console → Classes &amp; Batches.</p>
+             </div>`
+          : `<div class="teacher-table-wrap">
+               <table class="teacher-data-table">
+                 <thead>
+                   <tr>
+                     <th>Student</th>
+                     <th>Batch Group</th>
+                     <th>Course</th>
+                     <th>Attendance</th>
+                     <th>Daily Streak</th>
+                     <th>Last Active</th>
+                     <th>Unlocked HSK 2 Levels</th>
+                   </tr>
+                 </thead>
+                 <tbody>
+                   ${
+                     rows.length === 0
+                       ? `<tr><td colspan="7" class="teacher-table-empty">No assigned students match the current filter.</td></tr>`
+                       : rows
+                           .map(
+                             (r) => `
+                           <tr>
+                             <td><strong>${escapeHTML(r.displayName)}</strong></td>
+                             <td>${escapeHTML(r.batch.name)}</td>
+                             <td>${escapeHTML(r.batch.courseLevel)}</td>
+                             <td>${escapeHTML(r.attendance)}</td>
+                             <td class="teacher-num-cell">${r.currentStreak}d <span class="teacher-muted-inline">(Best ${r.bestStreak}d)</span></td>
+                             <td class="teacher-num-cell">${escapeHTML(formatRelativeDateShort(r.lastActiveAt))}</td>
+                             <td>${escapeHTML(r.unlockedLevels.join(' · '))}</td>
+                           </tr>
+                         `
+                           )
+                           .join('')
+                   }
+                 </tbody>
+               </table>
+             </div>`
+      }
+    `;
+
+    mainEl.querySelectorAll('[data-class-batch]').forEach((btn) => {
+      btn.onclick = () => {
+        appState.classBatchFilter = btn.getAttribute('data-class-batch') || 'all';
+        renderRoot();
+      };
+    });
+    const searchEl = document.getElementById('teacherClassSearchInput');
+    if (searchEl) {
+      searchEl.oninput = () => {
+        appState.classSearch = searchEl.value;
+        const pos = searchEl.selectionStart || searchEl.value.length;
+        renderRoot();
+        const next = document.getElementById('teacherClassSearchInput');
+        if (next) {
+          next.focus();
+          try { next.setSelectionRange(pos, pos); } catch (_) {}
+        }
+      };
+    }
+  }
+
+  // --- 3. Student Progress Section (Read-Only 4-Skill Matrix & Most-Missed Words) ---
+  function renderStudentProgressSection(mainEl) {
+    const batches = appState.batches || [];
+    const lessonOptions = resolveLessonOptionList();
+    const batchFilter = appState.progressBatchFilter;
+    const lessonFilter = appState.progressLessonFilter;
+    const q = appState.progressSearch.trim().toLowerCase();
+
+    let students = appState.studentSummaries || [];
+    if (batchFilter !== 'all') {
+      const targetBatch = batches.find((b) => b.batchId === batchFilter);
+      const allowedSet = new Set(targetBatch ? targetBatch.studentUids || [] : []);
+      students = students.filter((s) => allowedSet.has(s.uid) || (s.batchIds || []).includes(batchFilter));
+    }
+    if (q) {
+      students = students.filter((s) => String(s.displayName || '').toLowerCase().includes(q));
+    }
+
+    const missedMap = new Map();
+    students.forEach((stu) => {
+      (stu.missedItems || []).forEach((m) => {
+        if (lessonFilter !== 'all' && m.lessonId && m.lessonId !== lessonFilter) return;
+        const key = `${String(m.item || '').trim()}|${String(m.skill || '').trim()}`;
+        if (!key || key === '|') return;
+        const prev = missedMap.get(key) || {
+          item: m.item,
+          pinyin: m.pinyin || '',
+          skill: m.skill || 'reading',
+          missCount: 0,
+          studentCount: 0,
+          seenStudents: new Set()
+        };
+        prev.missCount += Number(m.missCount) || 1;
+        if (!prev.pinyin && m.pinyin) prev.pinyin = m.pinyin;
+        prev.seenStudents.add(stu.uid);
+        prev.studentCount = prev.seenStudents.size;
+        missedMap.set(key, prev);
+      });
+    });
+    const rankedMissed = Array.from(missedMap.values())
+      .sort((a, b) => b.missCount - a.missCount)
+      .slice(0, 12);
+
+    const fmtSkill = (obj) => {
+      if (!obj || obj.pct === null) return '<span class="teacher-muted-inline">—</span>';
+      return `<span class="teacher-num-cell">${obj.pct}%</span> <span class="teacher-muted-inline">(${obj.attempts})</span>`;
+    };
+
+    mainEl.innerHTML = `
+      <section class="teacher-hero-bar">
+        <div>
+          <span class="teacher-eyebrow">Read-Only Analytics</span>
+          <h1>Student Progress</h1>
+          <p class="teacher-hero-sub">Track completion and accuracy across Listening, Reading, Writing, Speaking, and most-missed words or tones.</p>
+        </div>
+      </section>
+
+      <div class="teacher-filter-row">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <select class="teacher-filter-select" id="progressBatchSelect" aria-label="Filter by Batch">
+            <option value="all" ${batchFilter === 'all' ? 'selected' : ''}>All Assigned Batches</option>
+            ${batches
+              .map(
+                (b) => `<option value="${escapeHTML(b.batchId)}" ${batchFilter === b.batchId ? 'selected' : ''}>${escapeHTML(b.name)}</option>`
+              )
+              .join('')}
+          </select>
+          <select class="teacher-filter-select" id="progressLessonSelect" aria-label="Filter by Lesson">
+            <option value="all" ${lessonFilter === 'all' ? 'selected' : ''}>All Tracked Lessons</option>
+            ${lessonOptions
+              .map(
+                (l) => `<option value="${escapeHTML(l.id)}" ${lessonFilter === l.id ? 'selected' : ''}>${escapeHTML(`${l.course || 'HSK 2'} · ${l.title || l.id}`)}</option>`
+              )
+              .join('')}
+          </select>
+        </div>
+        <input type="search" class="teacher-search-input" id="progressSearchInput" value="${escapeHTML(appState.progressSearch)}" placeholder="Filter by student name…" aria-label="Filter students" />
+      </div>
+
+      <section class="teacher-panel" style="margin-bottom:20px;">
+        <div class="teacher-panel-head">
+          <div>
+            <h2>4-Skill Completion &amp; Quiz Grid</h2>
+            <p class="teacher-panel-sub">Automatically updated from Listening, Reading, Writing, and Speaking exercises</p>
+          </div>
+          <span class="teacher-inline-meta">${students.length} student${students.length === 1 ? '' : 's'}</span>
+        </div>
+        <div class="teacher-table-wrap">
+          <table class="teacher-data-table">
+            <thead>
+              <tr>
+                <th>Student</th>
+                <th>Batch</th>
+                <th>Listening</th>
+                <th>Reading</th>
+                <th>Writing</th>
+                <th>Speaking</th>
+                <th>Quiz Avg</th>
+                <th>Completed</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                students.length === 0
+                  ? `<tr><td colspan="8" class="teacher-table-empty">No assigned student progress data matches this filter.</td></tr>`
+                  : students
+                      .map((stu) => {
+                        const m = computeStudentSkillSummary(stu, lessonFilter);
+                        const compCount = Array.isArray(stu.completedLessonIds) ? stu.completedLessonIds.length : 0;
+                        return `
+                        <tr>
+                          <td><strong>${escapeHTML(stu.displayName)}</strong></td>
+                          <td>${escapeHTML(resolveBatchNamesForStudent(stu).join(', '))}</td>
+                          <td>${fmtSkill(m.skills.listening)}</td>
+                          <td>${fmtSkill(m.skills.reading)}</td>
+                          <td>${fmtSkill(m.skills.writing)}</td>
+                          <td>${fmtSkill(m.skills.speaking)}</td>
+                          <td class="teacher-num-cell">${m.overallPct !== null ? `${m.overallPct}%` : '—'}</td>
+                          <td class="teacher-num-cell">${compCount} lesson${compCount === 1 ? '' : 's'}</td>
+                        </tr>
+                      `;
+                      })
+                      .join('')
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="teacher-panel">
+        <div class="teacher-panel-head">
+          <div>
+            <h2>Most-Missed Words &amp; Tones</h2>
+            <p class="teacher-panel-sub">Top error items aggregated from Listening, Reading, Writing, and Speaking attempts</p>
+          </div>
+        </div>
+        ${
+          rankedMissed.length === 0
+            ? `<p class="teacher-empty-note">No missed words or tones recorded yet for this selection.</p>`
+            : `<div class="teacher-missed-grid">
+                ${rankedMissed
+                  .map(
+                    (entry) => `
+                  <div class="teacher-missed-row">
+                    <div style="min-width:0; flex:1;">
+                      <div class="teacher-row-title chinese-kaiti">${escapeHTML(entry.item)}</div>
+                      <div class="teacher-inline-meta">${entry.pinyin ? `${escapeHTML(entry.pinyin)} · ` : ''}${escapeHTML(entry.skill)} · ${entry.missCount} misses (${entry.studentCount} student${entry.studentCount === 1 ? '' : 's'})</div>
+                    </div>
+                    <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-speak-missed="${escapeHTML(entry.item)}">Listen</button>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>`
+        }
+      </section>
+    `;
+
+    const bSel = document.getElementById('progressBatchSelect');
+    if (bSel) {
+      bSel.onchange = (e) => {
+        appState.progressBatchFilter = e.target.value || 'all';
+        renderRoot();
+      };
+    }
+    const lSel = document.getElementById('progressLessonSelect');
+    if (lSel) {
+      lSel.onchange = (e) => {
+        appState.progressLessonFilter = e.target.value || 'all';
+        renderRoot();
+      };
+    }
+    const sInp = document.getElementById('progressSearchInput');
+    if (sInp) {
+      sInp.oninput = () => {
+        appState.progressSearch = sInp.value;
+        const pos = sInp.selectionStart || sInp.value.length;
+        renderRoot();
+        const next = document.getElementById('progressSearchInput');
+        if (next) {
+          next.focus();
+          try { next.setSelectionRange(pos, pos); } catch (_) {}
+        }
+      };
+    }
+    mainEl.querySelectorAll('[data-speak-missed]').forEach((btn) => {
+      btn.onclick = () => speakChinese(btn.getAttribute('data-speak-missed') || '');
+    });
+  }
+
+  // --- 5. Online Class Section (Timetable, Links, Notes - Editable by Assigned Teacher or Admin) ---
+  function renderOnlineClassSection(mainEl) {
+    const batches = appState.batches || [];
+
+    mainEl.innerHTML = `
+      <section class="teacher-hero-bar">
+        <div>
+          <span class="teacher-eyebrow">Live Sessions &amp; Links</span>
+          <h1>Online Class</h1>
+          <p class="teacher-hero-sub">Manage your class timetable, Zoom / Google Meet / classroom links, and quick lesson notes for live sessions.</p>
+        </div>
+      </section>
+
+      ${
+        batches.length === 0
+          ? `<div class="teacher-gate-card" style="margin:24px auto;">
+               <h2>No assigned class batches</h2>
+               <p>Once an Administrator assigns a batch to you, you can schedule live times, update meeting links, and save session notes here.</p>
+             </div>`
+          : `<div class="teacher-online-grid">
+               ${batches
+                 .map((b) => {
+                   const slots = Array.isArray(b.scheduleSlots) ? b.scheduleSlots : [];
+                   const isSaving = appState.onlineSavingBatchId === b.batchId;
+                   return `
+                   <article class="teacher-panel" data-online-batch="${escapeHTML(b.batchId)}">
+                     <div class="teacher-panel-head">
+                       <div>
+                         <h2>${escapeHTML(b.name)}</h2>
+                         <p class="teacher-panel-sub">${escapeHTML(b.courseLevel)} · ${escapeHTML(b.teacherName || 'Teacher')} · ${(b.studentUids || []).length} student${(b.studentUids || []).length === 1 ? '' : 's'}</p>
+                       </div>
+                       <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-add-slot-batch="${escapeHTML(b.batchId)}">+ Add Time Slot</button>
+                     </div>
+
+                     <div class="teacher-slot-list">
+                       ${
+                         slots.length === 0
+                           ? `<p class="teacher-empty-note" style="margin:6px 0 12px;">No scheduled sessions yet. Click "+ Add Time Slot" to add a Zoom, Google Meet, or room link.</p>`
+                           : slots
+                               .map((sl) => {
+                                 const safeUrl = sanitizeExternalMeetingUrl(sl.meetingUrl);
+                                 return `
+                                 <div class="teacher-slot-row">
+                                   <div style="min-width:0; flex:1;">
+                                     <div class="teacher-row-title">${escapeHTML(sl.dayOfWeek)} · ${escapeHTML(sl.timeRange)}</div>
+                                     <div class="teacher-inline-meta">${escapeHTML(sl.platform || 'Zoom')}${sl.topic ? ` · ${escapeHTML(sl.topic)}` : ''}${safeUrl ? ` · ${escapeHTML(safeUrl)}` : ''}</div>
+                                   </div>
+                                   <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                     ${
+                                       safeUrl
+                                         ? `<a class="teacher-btn teacher-btn-primary teacher-btn-sm" href="${escapeHTML(safeUrl)}" target="_blank" rel="noopener noreferrer">Join Class</a>
+                                            <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-copy-slot-url="${escapeHTML(safeUrl)}">Copy Link</button>`
+                                         : ''
+                                     }
+                                     <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-edit-slot="${escapeHTML(b.batchId)}::${escapeHTML(sl.slotId)}">Edit</button>
+                                     <button type="button" class="teacher-btn teacher-btn-danger teacher-btn-sm" data-del-slot="${escapeHTML(b.batchId)}::${escapeHTML(sl.slotId)}">Remove</button>
+                                   </div>
+                                 </div>
+                               `;
+                               })
+                               .join('')
+                       }
+                     </div>
+
+                     <div class="teacher-inspector-field" style="margin-top:14px;">
+                       <label for="onlineNotes_${escapeHTML(b.batchId)}">Quick Lesson Notes for Live Session</label>
+                       <textarea class="teacher-inspector-textarea" id="onlineNotes_${escapeHTML(b.batchId)}" style="min-height:90px;" data-online-notes="${escapeHTML(b.batchId)}" placeholder="Warm-up checklist, student turn order, or links to review in class…">${escapeHTML(b.sessionNotes || '')}</textarea>
+                     </div>
+
+                     <div style="display:flex; justify-content:flex-end; margin-top:10px;">
+                       <button type="button" class="teacher-btn teacher-btn-primary teacher-btn-sm" data-save-online-batch="${escapeHTML(b.batchId)}" ${isSaving ? 'disabled' : ''}>
+                         ${isSaving ? 'Saving…' : 'Save Online Class'}
+                       </button>
+                     </div>
+                   </article>
+                 `;
+                 })
+                 .join('')}
+             </div>`
+      }
+    `;
+
+    const persistBatchOnline = async (batch) => {
+      const api = getAuthApi();
+      if (!api || typeof api.saveTeacherOnlineClass !== 'function') return;
+      appState.onlineSavingBatchId = batch.batchId;
+      renderRoot();
+      try {
+        const updated = await api.saveTeacherOnlineClass(batch.batchId, {
+          scheduleSlots: batch.scheduleSlots || [],
+          sessionNotes: batch.sessionNotes || ''
+        });
+        const idx = appState.batches.findIndex((x) => x.batchId === batch.batchId);
+        if (idx >= 0 && updated) appState.batches[idx] = updated;
+        window.LinguaAuthUI?.showToast?.(`Saved Online Class details for "${batch.name}".`);
+      } catch (err) {
+        window.LinguaAuthUI?.showToast?.(err instanceof Error ? err.message : 'Failed to save Online Class.', 'error');
+      } finally {
+        appState.onlineSavingBatchId = null;
+        renderRoot();
+      }
+    };
+
+    mainEl.querySelectorAll('[data-online-notes]').forEach((ta) => {
+      ta.oninput = () => {
+        const batch = (appState.batches || []).find((b) => b.batchId === ta.getAttribute('data-online-notes'));
+        if (batch) batch.sessionNotes = ta.value;
+      };
+    });
+
+    mainEl.querySelectorAll('[data-save-online-batch]').forEach((btn) => {
+      btn.onclick = () => {
+        const batch = (appState.batches || []).find((b) => b.batchId === btn.getAttribute('data-save-online-batch'));
+        if (batch) void persistBatchOnline(batch);
+      };
+    });
+
+    mainEl.querySelectorAll('[data-copy-slot-url]').forEach((btn) => {
+      btn.onclick = async () => {
+        const url = btn.getAttribute('data-copy-slot-url') || '';
+        if (!url) return;
+        try {
+          await navigator.clipboard.writeText(url);
+          window.LinguaAuthUI?.showToast?.('Class link copied to clipboard.');
+        } catch (_) {}
+      };
+    });
+
+    mainEl.querySelectorAll('[data-del-slot]').forEach((btn) => {
+      btn.onclick = () => {
+        const [bId, sId] = String(btn.getAttribute('data-del-slot') || '').split('::');
+        const batch = (appState.batches || []).find((b) => b.batchId === bId);
+        if (!batch) return;
+        batch.scheduleSlots = (batch.scheduleSlots || []).filter((x) => x.slotId !== sId);
+        void persistBatchOnline(batch);
+      };
+    });
+
+    const openSlotEditorModal = (batch, existingSlot) => {
+      const backdrop = document.getElementById('teacherModalBackdrop');
+      const dialog = document.getElementById('teacherModalDialog');
+      if (!backdrop || !dialog) return;
+      const isEdit = Boolean(existingSlot);
+      const sl = existingSlot || {
+        slotId: uidShort('slot'),
+        dayOfWeek: 'Mon / Wed',
+        timeRange: '19:00 - 20:00',
+        platform: 'Zoom',
+        meetingUrl: '',
+        topic: ''
+      };
+      dialog.innerHTML = `
+        <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:16px;">
+          <div>
+            <span class="teacher-eyebrow">${escapeHTML(batch.name)}</span>
+            <h2 style="margin:2px 0 4px; font-size:1.25rem;">${isEdit ? 'Edit Schedule Slot' : 'Add Live Class Slot'}</h2>
+          </div>
+          <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="slotModalCloseBtn">✕</button>
+        </div>
+        <form id="teacherSlotForm">
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
+            <div class="teacher-inspector-field">
+              <label for="slotDayInput">Day(s) *</label>
+              <input type="text" class="teacher-inspector-input" id="slotDayInput" required value="${escapeHTML(sl.dayOfWeek)}" placeholder="e.g. Tuesday / Thursday" />
+            </div>
+            <div class="teacher-inspector-field">
+              <label for="slotTimeInput">Time Range *</label>
+              <input type="text" class="teacher-inspector-input" id="slotTimeInput" required value="${escapeHTML(sl.timeRange)}" placeholder="e.g. 19:00 - 20:00" />
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 2fr; gap:12px; margin-bottom:12px;">
+            <div class="teacher-inspector-field">
+              <label for="slotPlatformSelect">Platform</label>
+              <select class="teacher-inspector-select" id="slotPlatformSelect">
+                <option value="Zoom" ${sl.platform === 'Zoom' ? 'selected' : ''}>Zoom</option>
+                <option value="Google Meet" ${sl.platform === 'Google Meet' ? 'selected' : ''}>Google Meet</option>
+                <option value="Classroom Link" ${sl.platform === 'Classroom Link' ? 'selected' : ''}>Classroom Link</option>
+              </select>
+            </div>
+            <div class="teacher-inspector-field">
+              <label for="slotUrlInput">Meeting Link (https://...)</label>
+              <input type="url" class="teacher-inspector-input" id="slotUrlInput" value="${escapeHTML(sl.meetingUrl || '')}" placeholder="https://zoom.us/j/..." />
+            </div>
+          </div>
+          <div class="teacher-inspector-field" style="margin-bottom:16px;">
+            <label for="slotTopicInput">Session Topic / Lesson Focus</label>
+            <input type="text" class="teacher-inspector-input" id="slotTopicInput" value="${escapeHTML(sl.topic || '')}" placeholder="e.g. HSK 2 Lesson 1 Dialogue & Practice" />
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:10px;">
+            <button type="button" class="teacher-btn teacher-btn-secondary" id="slotModalCancelBtn">Cancel</button>
+            <button type="submit" class="teacher-btn teacher-btn-primary">Save Slot</button>
+          </div>
+        </form>
+      `;
+      backdrop.hidden = false;
+      backdrop.setAttribute('aria-hidden', 'false');
+      const closeM = () => {
+        backdrop.hidden = true;
+        backdrop.setAttribute('aria-hidden', 'true');
+      };
+      document.getElementById('slotModalCloseBtn').onclick = closeM;
+      document.getElementById('slotModalCancelBtn').onclick = closeM;
+      backdrop.onclick = (e) => {
+        if (e.target === backdrop) closeM();
+      };
+      document.getElementById('teacherSlotForm').onsubmit = (e) => {
+        e.preventDefault();
+        const nextSlot = {
+          slotId: sl.slotId,
+          dayOfWeek: String(document.getElementById('slotDayInput')?.value || '').trim().slice(0, 40),
+          timeRange: String(document.getElementById('slotTimeInput')?.value || '').trim().slice(0, 40),
+          platform: String(document.getElementById('slotPlatformSelect')?.value || 'Zoom').trim().slice(0, 40),
+          meetingUrl: sanitizeExternalMeetingUrl(document.getElementById('slotUrlInput')?.value || ''),
+          topic: String(document.getElementById('slotTopicInput')?.value || '').trim().slice(0, 120)
+        };
+        const currentSlots = Array.isArray(batch.scheduleSlots) ? [...batch.scheduleSlots] : [];
+        const existingIdx = currentSlots.findIndex((x) => x.slotId === nextSlot.slotId);
+        if (existingIdx >= 0) currentSlots[existingIdx] = nextSlot;
+        else currentSlots.push(nextSlot);
+        batch.scheduleSlots = currentSlots;
+        closeM();
+        void persistBatchOnline(batch);
+      };
+    };
+
+    mainEl.querySelectorAll('[data-add-slot-batch]').forEach((btn) => {
+      btn.onclick = () => {
+        const batch = (appState.batches || []).find((b) => b.batchId === btn.getAttribute('data-add-slot-batch'));
+        if (batch) openSlotEditorModal(batch, null);
+      };
+    });
+    mainEl.querySelectorAll('[data-edit-slot]').forEach((btn) => {
+      btn.onclick = () => {
+        const [bId, sId] = String(btn.getAttribute('data-edit-slot') || '').split('::');
+        const batch = (appState.batches || []).find((b) => b.batchId === bId);
+        const slot = (batch?.scheduleSlots || []).find((x) => x.slotId === sId);
+        if (batch && slot) openSlotEditorModal(batch, slot);
+      };
+    });
+  }
+
+  // --- 6. Lesson Guides Section (Read-Only Teacher Reference) ---
+  function renderLessonGuidesSection(mainEl) {
+    const sheets = appState.workbook?.sheets || {};
+    const allLessons = resolveLessonOptionList();
+    const courseSet = Array.from(new Set(allLessons.map((l) => String(l.course || 'HSK 2').trim()).filter(Boolean)));
+    const q = appState.guideSearch.trim().toLowerCase();
+
+    const filteredLessons = allLessons.filter((l) => {
+      if (appState.guideCourseFilter !== 'All' && String(l.course || 'HSK 2').trim() !== appState.guideCourseFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        String(l.title || '').toLowerCase().includes(q) ||
+        String(l.chineseTitle || '').toLowerCase().includes(q) ||
+        String(l.pinyin || '').toLowerCase().includes(q) ||
+        String(l.id || '').toLowerCase().includes(q)
+      );
+    });
+
+    let activeLesson = filteredLessons.find((l) => String(l.id) === appState.guideLessonId) || filteredLessons[0] || allLessons[0] || null;
+    if (activeLesson) appState.guideLessonId = String(activeLesson.id || '');
+
+    const activeId = activeLesson ? String(activeLesson.id || '').trim() : '';
+    const vocabRows = (sheets.Vocabulary || []).filter((r) => String(r.lessonId || '').trim() === activeId);
+    const pronRows = (sheets.Pronunciation || []).filter((r) => String(r.lessonId || '').trim() === activeId);
+    const writingRows = (sheets.Writing || []).filter((r) => String(r.lessonId || '').trim() === activeId);
+    const exerciseRows = (sheets.Exercises || []).filter((r) => String(r.lessonId || '').trim() === activeId);
+
+    const resolveCorrectOptionLabel = (ex) => {
+      const ans = String(ex.answer || '').trim();
+      const map = { A: ex.optionA, B: ex.optionB, C: ex.optionC, D: ex.optionD, E: ex.optionE };
+      if (map[ans.toUpperCase()]) {
+        return `${ans.toUpperCase()} — ${map[ans.toUpperCase()]}`;
+      }
+      return ans || '—';
+    };
+
+    mainEl.innerHTML = `
+      <section class="teacher-hero-bar">
+        <div>
+          <span class="teacher-eyebrow">Read-Only Educator Reference</span>
+          <h1>Lesson Guides</h1>
+          <p class="teacher-hero-sub">Browse lesson vocabulary, grammar and sentence points, writing radicals, and complete exercise answer keys for teaching.</p>
+        </div>
+      </section>
+
+      <div class="teacher-filter-row">
+        <div class="teacher-filter-tabs" role="tablist">
+          <button type="button" class="teacher-filter-btn ${appState.guideCourseFilter === 'All' ? 'is-active' : ''}" data-guide-course="All">All Courses</button>
+          ${courseSet
+            .map(
+              (c) =>
+                `<button type="button" class="teacher-filter-btn ${appState.guideCourseFilter === c ? 'is-active' : ''}" data-guide-course="${escapeHTML(c)}">${escapeHTML(c)}</button>`
+            )
+            .join('')}
+        </div>
+        <input type="search" class="teacher-search-input" id="teacherGuideSearchInput" value="${escapeHTML(appState.guideSearch)}" placeholder="Search lesson guides…" aria-label="Search lesson guides" />
+      </div>
+
+      ${
+        allLessons.length === 0
+          ? `<div class="teacher-gate-card"><p>${appState.loadingWorkbook ? 'Loading lesson guides…' : 'No curriculum lessons available yet.'}</p></div>`
+          : `<div class="teacher-guides-layout">
+               <aside class="teacher-guides-list" aria-label="Lesson Guide List">
+                 ${
+                   filteredLessons.length === 0
+                     ? `<p class="teacher-empty-note">No lessons match this filter.</p>`
+                     : filteredLessons
+                         .map(
+                           (l) => `
+                         <button type="button" class="teacher-guide-item ${String(l.id) === activeId ? 'is-active' : ''}" data-pick-guide="${escapeHTML(l.id)}">
+                           <span class="teacher-inline-meta">${escapeHTML(l.course || 'HSK 2')} · ${escapeHTML(l.id)}</span>
+                           <strong>${escapeHTML(l.title || l.id)}</strong>
+                           ${l.chineseTitle ? `<span class="chinese-kaiti" style="font-size:0.95rem;">${escapeHTML(l.chineseTitle)}</span>` : ''}
+                         </button>
+                       `
+                         )
+                         .join('')
+                 }
+               </aside>
+
+               <section class="teacher-guide-detail">
+                 ${
+                   !activeLesson
+                     ? `<p class="teacher-empty-note">Select a lesson on the left to inspect its teaching guide.</p>`
+                     : `
+                     <div class="teacher-panel-head" style="margin-bottom:12px;">
+                       <div>
+                         <span class="teacher-inline-meta">${escapeHTML(activeLesson.course || 'HSK 2')} · ${escapeHTML(activeLesson.id)}</span>
+                         <h2 style="margin:4px 0 2px;">${escapeHTML(activeLesson.title || '')}</h2>
+                         ${activeLesson.chineseTitle ? `<div class="chinese-kaiti" style="font-size:1.25rem; font-weight:700;">${escapeHTML(activeLesson.chineseTitle)}</div>` : ''}
+                         ${activeLesson.pinyin ? `<div class="teacher-inline-meta">${escapeHTML(activeLesson.pinyin)}</div>` : ''}
+                       </div>
+                       ${
+                         activeLesson.chineseTitle
+                           ? `<button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-guide-speak="${escapeHTML(activeLesson.chineseTitle)}">Listen</button>`
+                           : ''
+                       }
+                     </div>
+
+                     ${activeLesson.description ? `<p style="margin:0 0 16px; color:var(--text-muted, #475569); line-height:1.55;">${escapeHTML(activeLesson.description)}</p>` : ''}
+
+                     <div class="teacher-filter-tabs" style="margin-bottom:16px;" role="tablist">
+                       <button type="button" class="teacher-filter-btn ${appState.guideSubTab === 'overview' ? 'is-active' : ''}" data-guide-subtab="overview">Vocabulary (${vocabRows.length})</button>
+                       <button type="button" class="teacher-filter-btn ${appState.guideSubTab === 'grammar' ? 'is-active' : ''}" data-guide-subtab="grammar">Grammar &amp; Sentences (${pronRows.length})</button>
+                       <button type="button" class="teacher-filter-btn ${appState.guideSubTab === 'writing' ? 'is-active' : ''}" data-guide-subtab="writing">Writing (${writingRows.length})</button>
+                       <button type="button" class="teacher-filter-btn ${appState.guideSubTab === 'keys' ? 'is-active' : ''}" data-guide-subtab="keys">Answer Keys (${exerciseRows.length})</button>
+                     </div>
+
+                     ${
+                       appState.guideSubTab === 'overview'
+                         ? vocabRows.length === 0
+                           ? `<p class="teacher-empty-note">No vocabulary rows entered for this lesson.</p>`
+                           : `<div class="teacher-guide-kv-grid">
+                                ${vocabRows
+                                  .map(
+                                    (v) => `
+                                  <div class="teacher-panel-row">
+                                    <div style="min-width:0; flex:1;">
+                                      <div class="teacher-row-title chinese-kaiti" style="font-size:1.15rem;">${escapeHTML(v.character || '')}</div>
+                                      <div class="teacher-inline-meta">${escapeHTML(v.pinyin || '')} · ${escapeHTML(v.meaning || '')}</div>
+                                    </div>
+                                    <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-guide-speak="${escapeHTML(v.character || '')}">Listen</button>
+                                  </div>
+                                `
+                                  )
+                                  .join('')}
+                              </div>`
+                         : appState.guideSubTab === 'grammar'
+                         ? pronRows.length === 0
+                           ? `<p class="teacher-empty-note">No grammar or pronunciation focus rows entered for this lesson.</p>`
+                           : `<div class="teacher-panel-list">
+                                ${pronRows
+                                  .map(
+                                    (p) => `
+                                  <div class="teacher-panel-row">
+                                    <div style="min-width:0; flex:1;">
+                                      ${p.focus ? `<div class="teacher-inline-meta" style="margin-bottom:4px;">${escapeHTML(p.focus)}</div>` : ''}
+                                      <div class="teacher-row-title chinese-kaiti" style="font-size:1.12rem;">${escapeHTML(p.chinese || '')}</div>
+                                      <div class="teacher-inline-meta">${escapeHTML(p.pinyin || '')} · ${escapeHTML(p.meaning || '')}</div>
+                                    </div>
+                                    <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-guide-speak="${escapeHTML(p.chinese || '')}">Listen</button>
+                                  </div>
+                                `
+                                  )
+                                  .join('')}
+                              </div>`
+                         : appState.guideSubTab === 'writing'
+                         ? writingRows.length === 0
+                           ? `<p class="teacher-empty-note">No writing character rows entered for this lesson.</p>`
+                           : `<div class="teacher-guide-kv-grid">
+                                ${writingRows
+                                  .map(
+                                    (w) => `
+                                  <div class="teacher-panel-row">
+                                    <div style="min-width:0; flex:1;">
+                                      <div class="teacher-row-title chinese-kaiti" style="font-size:1.35rem;">${escapeHTML(w.character || '')}</div>
+                                      <div class="teacher-inline-meta">${escapeHTML(w.pinyin || '')} · ${escapeHTML(w.meaning || '')}${w.strokeCount ? ` · ${w.strokeCount} strokes` : ''}${w.radical ? ` · Radical ${escapeHTML(w.radical)}` : ''}</div>
+                                    </div>
+                                    <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-guide-speak="${escapeHTML(w.character || '')}">Listen</button>
+                                  </div>
+                                `
+                                  )
+                                  .join('')}
+                              </div>`
+                         : exerciseRows.length === 0
+                         ? `<p class="teacher-empty-note">No exercises entered for this lesson.</p>`
+                         : `<div class="teacher-panel-list">
+                              ${exerciseRows
+                                .map((ex, idx) => {
+                                  const opts = [
+                                    ex.optionA ? `A. ${ex.optionA}` : '',
+                                    ex.optionB ? `B. ${ex.optionB}` : '',
+                                    ex.optionC ? `C. ${ex.optionC}` : '',
+                                    ex.optionD ? `D. ${ex.optionD}` : '',
+                                    ex.optionE ? `E. ${ex.optionE}` : ''
+                                  ].filter(Boolean);
+                                  return `
+                                  <div class="teacher-guide-answer-card">
+                                    <div class="teacher-inline-meta">#${idx + 1} · ${escapeHTML(ex.type || 'exercise')}</div>
+                                    <div class="teacher-row-title" style="margin:4px 0;">${escapeHTML(ex.question || ex.groupTitle || 'Audio / Visual Prompt')}</div>
+                                    ${ex.pinyin ? `<div class="teacher-inline-meta" style="margin-bottom:4px;">${escapeHTML(ex.pinyin)}</div>` : ''}
+                                    ${opts.length > 0 ? `<div class="teacher-inline-meta" style="margin-bottom:6px;">Options: ${escapeHTML(opts.join(' · '))}</div>` : ''}
+                                    <div style="font-size:0.86rem; font-weight:700; color:#0f766e;">Answer Key: ${escapeHTML(resolveCorrectOptionLabel(ex))}</div>
+                                    ${ex.explanation ? `<div style="font-size:0.83rem; color:var(--text-muted, #475569); margin-top:4px; line-height:1.45;">Note: ${escapeHTML(ex.explanation)}</div>` : ''}
+                                  </div>
+                                `;
+                                })
+                                .join('')}
+                            </div>`
+                     }
+                   `
+                 }
+               </section>
+             </div>`
+      }
+    `;
+
+    mainEl.querySelectorAll('[data-guide-course]').forEach((btn) => {
+      btn.onclick = () => {
+        appState.guideCourseFilter = btn.getAttribute('data-guide-course') || 'All';
+        renderRoot();
+      };
+    });
+    const gSearch = document.getElementById('teacherGuideSearchInput');
+    if (gSearch) {
+      gSearch.oninput = () => {
+        appState.guideSearch = gSearch.value;
+        const pos = gSearch.selectionStart || gSearch.value.length;
+        renderRoot();
+        const next = document.getElementById('teacherGuideSearchInput');
+        if (next) {
+          next.focus();
+          try { next.setSelectionRange(pos, pos); } catch (_) {}
+        }
+      };
+    }
+    mainEl.querySelectorAll('[data-pick-guide]').forEach((btn) => {
+      btn.onclick = () => {
+        appState.guideLessonId = btn.getAttribute('data-pick-guide') || '';
+        renderRoot();
+      };
+    });
+    mainEl.querySelectorAll('[data-guide-subtab]').forEach((btn) => {
+      btn.onclick = () => {
+        appState.guideSubTab = btn.getAttribute('data-guide-subtab') || 'overview';
+        renderRoot();
+      };
+    });
+    mainEl.querySelectorAll('[data-guide-speak]').forEach((btn) => {
+      btn.onclick = () => speakChinese(btn.getAttribute('data-guide-speak') || '');
+    });
+  }
+
+  function switchTeacherNav(navId) {
+    const clean = TEACHER_NAV_ITEMS.some((i) => i.id === navId) ? navId : 'dashboard';
+    appState.activeNav = clean;
+    appState.mobileNavOpen = false;
+    if (clean !== 'slides' && appState.viewMode === 'studio') {
+      const deck = getActiveDeck();
+      if (deck) void persistDeckNow(deck, true);
+      appState.viewMode = 'library';
+    }
+    try {
+      if (window.location.hash !== `#${clean}`) {
+        history.replaceState(null, '', `#${clean}`);
+      }
+    } catch (_) {}
+    renderRoot();
+  }
+
   function isTeacherPortalAuthorized(authState) {
     if (!authState || !authState.user) return false;
     const acc = String(authState.profile?.accountStatus ?? authState.user?.accountStatus ?? 'active').trim().toLowerCase();
@@ -4036,8 +5399,8 @@
             isInactive
               ? 'Your account has been deactivated by an administrator. Please contact support for assistance.'
               : isSignedIn
-              ? `Signed in as ${escapeHTML(authState.user.email || '')} (Student). Student accounts can view Homepage, Stories, Reels, Games, and Lessons. Ask an Administrator to assign the Teacher role to open the Presentation Studio.`
-              : 'Sign in with a Teacher or Administrator account to create Mandarin presentations, write on stage, and save classroom notes.'
+              ? `Signed in as ${escapeHTML(authState.user.email || '')} (Student). Student accounts can view Homepage, Stories, Reels, Games, and Lessons. Ask an Administrator to assign the Teacher role to open the Teacher Portal.`
+              : 'Sign in with a Teacher or Administrator account to view your classes, monitor student progress, manage Teaching Slides, update Online Class schedules, and browse Lesson Guides.'
           }
         </p>
         <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
@@ -4071,14 +5434,79 @@
       renderAccessGate(root, authState);
       return;
     }
-    if (appState.viewMode === 'studio' && getActiveDeck()) {
-      renderStudioView(root);
+
+    const educatorName = authState.profile?.username || authState.user?.displayName || 'Educator';
+    const educatorRole = authState.isAdmin ? 'Administrator' : 'Teacher';
+    const activeItem = TEACHER_NAV_ITEMS.find((i) => i.id === appState.activeNav) || TEACHER_NAV_ITEMS[0];
+
+    root.innerHTML = `
+      <div class="teacher-portal-layout ${appState.mobileNavOpen ? 'is-nav-open' : ''}">
+        <div class="teacher-mobile-bar">
+          <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="teacherMobileNavToggle" aria-expanded="${appState.mobileNavOpen ? 'true' : 'false'}">
+            Menu · ${escapeHTML(activeItem.label)}
+          </button>
+          <span class="teacher-inline-meta">${escapeHTML(educatorName)}</span>
+        </div>
+
+        <aside class="teacher-sidebar" aria-label="Teacher Portal Navigation">
+          <div class="teacher-sidebar-brand">
+            <div class="teacher-sidebar-title">Teacher Portal</div>
+            <div class="teacher-inline-meta">${escapeHTML(educatorName)} · ${escapeHTML(educatorRole)}</div>
+          </div>
+          <nav class="teacher-nav-list">
+            ${TEACHER_NAV_ITEMS.map(
+              (item) => `
+              <button
+                type="button"
+                class="teacher-nav-btn ${appState.activeNav === item.id ? 'is-active' : ''}"
+                data-teacher-nav="${escapeHTML(item.id)}"
+              >
+                ${escapeHTML(item.label)}
+              </button>
+            `
+            ).join('')}
+          </nav>
+        </aside>
+
+        <div class="teacher-portal-main" id="teacherPortalMain"></div>
+      </div>
+    `;
+
+    const mobileToggle = document.getElementById('teacherMobileNavToggle');
+    if (mobileToggle) {
+      mobileToggle.onclick = () => {
+        appState.mobileNavOpen = !appState.mobileNavOpen;
+        renderRoot();
+      };
+    }
+
+    root.querySelectorAll('[data-teacher-nav]').forEach((btn) => {
+      btn.onclick = () => switchTeacherNav(btn.getAttribute('data-teacher-nav') || 'dashboard');
+    });
+
+    const mainEl = document.getElementById('teacherPortalMain');
+    if (!mainEl) return;
+
+    if (appState.activeNav === 'slides') {
+      if (appState.viewMode === 'studio' && getActiveDeck()) {
+        renderStudioView(mainEl);
+      } else {
+        renderLibraryView(mainEl);
+      }
+    } else if (appState.activeNav === 'classes') {
+      renderMyClassesSection(mainEl);
+    } else if (appState.activeNav === 'progress') {
+      renderStudentProgressSection(mainEl);
+    } else if (appState.activeNav === 'online') {
+      renderOnlineClassSection(mainEl);
+    } else if (appState.activeNav === 'guides') {
+      renderLessonGuidesSection(mainEl);
     } else {
-      renderLibraryView(root);
+      renderDashboardSection(mainEl);
     }
   }
 
-  // Keyboard navigation during Fullscreen Present Stage & PowerPoint Studio Shortcuts
+  // Keyboard navigation during Fullscreen Present Stage & Slide Studio Shortcuts
   document.addEventListener('keydown', (e) => {
     const tag = (e.target && e.target.tagName ? e.target.tagName : '').toLowerCase();
     const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select';
@@ -4109,9 +5537,9 @@
       return;
     }
 
-    // Studio PowerPoint keyboard shortcuts
+    // Studio keyboard shortcuts
     const modalOpen = !document.getElementById('teacherModalBackdrop')?.hidden;
-    if (appState.viewMode !== 'studio' || modalOpen || isTyping) return;
+    if (appState.activeNav !== 'slides' || appState.viewMode !== 'studio' || modalOpen || isTyping) return;
     const deck = getActiveDeck();
     const slide = getActiveSlide();
     if (!deck || !slide) return;
@@ -4135,7 +5563,6 @@
       return;
     }
     if (mod && e.key.toLowerCase() === 'v') {
-      // Let the native 'paste' event handle image/element pasting cleanly
       return;
     }
 
@@ -4167,7 +5594,7 @@
   // Global Studio Copy/Paste Handler for Images & Copied Slide Elements
   document.addEventListener('paste', (e) => {
     const modalOpen = !document.getElementById('teacherModalBackdrop')?.hidden;
-    if (appState.viewMode !== 'studio' || appState.isPresenting || modalOpen) return;
+    if (appState.activeNav !== 'slides' || appState.viewMode !== 'studio' || appState.isPresenting || modalOpen) return;
     const tag = (e.target && e.target.tagName ? e.target.tagName : '').toLowerCase();
     const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select';
     if (isTyping) return;
@@ -4228,6 +5655,14 @@
     });
   });
 
+  window.addEventListener('hashchange', () => {
+    const next = resolveInitialNavFromHash();
+    if (next !== appState.activeNav) {
+      appState.activeNav = next;
+      renderRoot();
+    }
+  });
+
   function bootstrapTeacherPortal() {
     let lastAuthKey = '';
     const handleAuthUpdate = (nextAuth) => {
@@ -4237,6 +5672,8 @@
       if (isAuthorized && authKey !== lastAuthKey) {
         lastAuthKey = authKey;
         void loadDecksForUser();
+        void loadTeacherPortalWorkspace();
+        void loadCurriculumWorkbookForPortal();
       } else {
         lastAuthKey = authKey;
         renderRoot();

@@ -95,7 +95,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'studentUid', 'username', 'email', 'phoneNumber', 'dob',
           'role', 'accountStatus', 'membershipStatus', 'membershipPlan',
-          'membershipExpiresAt', 'subscribedLessonIds',
+          'membershipExpiresAt', 'membershipUpdatedAt', 'subscribedLessonIds',
           'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
           'linkedProviders', 'mustChangePassword',
           'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
@@ -114,6 +114,7 @@ service cloud.firestore {
         data.membershipStatus in ['free', 'pending', 'active', 'grace_period', 'inactive', 'expired'] &&
         data.membershipPlan in ['none', 'monthly', 'annual', 'per_lesson', 'course', 'practice_lesson', 'practice_course'] &&
         data.membershipExpiresAt is string && data.membershipExpiresAt.size() <= 40 &&
+        (!('membershipUpdatedAt' in data) || (data.membershipUpdatedAt is string && data.membershipUpdatedAt.size() <= 40)) &&
         isValidUserProfileArrays(data) &&
         (!('lastLessonId' in data) || (data.lastLessonId is string && data.lastLessonId.size() <= 128)) &&
         (!('lastLessonTab' in data) || (data.lastLessonTab is string && data.lastLessonTab in ['', 'video', 'listening', 'reading', 'writing', 'speaking', 'bonus'])) &&
@@ -135,7 +136,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'currentStreak', 'bestStreak', 'lastCompletedDate',
           'streakDates', 'completedLessonIds', 'reminderEnabled',
-          'reminderTime', 'lastNotifiedDate', 'updatedAt'
+          'reminderTime', 'lastNotifiedDate', 'skillProgress', 'missedItems', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         data.currentStreak is int && data.currentStreak >= 0 && data.currentStreak <= 10000 &&
@@ -151,6 +152,11 @@ service cloud.firestore {
         data.reminderTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$') &&
         data.lastNotifiedDate is string && data.lastNotifiedDate.size() <= 16 &&
         data.lastNotifiedDate.matches('^(\\d{4}-\\d{2}-\\d{2})?$') &&
+        (!('skillProgress' in data) || (data.skillProgress is map && data.skillProgress.size() <= 100)) &&
+        (!('missedItems' in data) || (
+          data.missedItems is list && data.missedItems.size() <= 80 &&
+          (data.missedItems.size() == 0 || data.missedItems[0] is map)
+        )) &&
         data.updatedAt is timestamp;
     }
 
@@ -424,6 +430,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'presentationId', 'title', 'level', 'templateKey',
+          'subject', 'lessonId', 'lessonTitle', 'linkToLessonDownload',
           'ownerUid', 'ownerName', 'slidesCount', 'slidesJson',
           'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
@@ -431,12 +438,105 @@ service cloud.firestore {
         data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
         data.level is string && data.level.size() >= 1 && data.level.size() <= 40 &&
         data.templateKey is string && data.templateKey.size() <= 64 &&
+        (!('subject' in data) || (data.subject is string && data.subject.size() <= 160)) &&
+        (!('lessonId' in data) || (data.lessonId is string && data.lessonId.size() <= 128 && data.lessonId.matches('^([a-zA-Z0-9_\\-]+)?$'))) &&
+        (!('lessonTitle' in data) || (data.lessonTitle is string && data.lessonTitle.size() <= 160)) &&
+        (!('linkToLessonDownload' in data) || data.linkToLessonDownload is bool) &&
         isValidId(data.ownerUid) &&
         data.ownerName is string && data.ownerName.size() <= 80 &&
-        data.slidesCount is int && data.slidesCount >= 1 && data.slidesCount <= 100 &&
+        data.slidesCount is int && data.slidesCount >= 0 && data.slidesCount <= 200 &&
         data.slidesJson is string && data.slidesJson.size() >= 2 && data.slidesJson.size() <= 750000 &&
         isValidId(data.updatedBy) &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLessonSlideDownload(data) {
+      return data.keys().hasAll([
+          'presentationId', 'title', 'level', 'lessonId', 'lessonTitle',
+          'linkToLessonDownload', 'ownerUid', 'ownerName',
+          'slidesCount', 'slidesJson', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'presentationId', 'title', 'level', 'subject', 'lessonId', 'lessonTitle',
+          'linkToLessonDownload', 'ownerUid', 'ownerName',
+          'slidesCount', 'slidesJson', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.presentationId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.level is string && data.level.size() >= 1 && data.level.size() <= 40 &&
+        (!('subject' in data) || (data.subject is string && data.subject.size() <= 160)) &&
+        isValidId(data.lessonId) &&
+        data.lessonTitle is string && data.lessonTitle.size() <= 160 &&
+        data.linkToLessonDownload is bool &&
+        isValidId(data.ownerUid) &&
+        data.ownerName is string && data.ownerName.size() <= 80 &&
+        data.slidesCount is int && data.slidesCount >= 0 && data.slidesCount <= 200 &&
+        data.slidesJson is string && data.slidesJson.size() >= 2 && data.slidesJson.size() <= 750000 &&
+        isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClassBatch(data) {
+      return data.keys().hasAll([
+          'batchId', 'name', 'courseLevel', 'teacherUid', 'teacherName',
+          'studentUids', 'attendanceByStudent', 'scheduleSlots',
+          'sessionNotes', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'batchId', 'name', 'courseLevel', 'teacherUid', 'teacherName',
+          'studentUids', 'attendanceByStudent', 'scheduleSlots',
+          'sessionNotes', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.batchId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.courseLevel is string && data.courseLevel.size() <= 80 &&
+        data.teacherUid is string && data.teacherUid.size() <= 128 &&
+        data.teacherUid.matches('^([a-zA-Z0-9_\\-]+)?$') &&
+        data.teacherName is string && data.teacherName.size() <= 80 &&
+        data.studentUids is list && data.studentUids.size() <= 100 &&
+        (data.studentUids.size() == 0 || (data.studentUids[0] is string && data.studentUids[0].size() <= 128)) &&
+        data.attendanceByStudent is map && data.attendanceByStudent.size() <= 100 &&
+        data.scheduleSlots is list && data.scheduleSlots.size() <= 20 &&
+        (data.scheduleSlots.size() == 0 || data.scheduleSlots[0] is map) &&
+        data.sessionNotes is string && data.sessionNotes.size() <= 4000 &&
+        isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentProgressSummary(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'batchIds', 'assignedTeacherUids',
+          'currentStreak', 'bestStreak', 'lastCompletedDate',
+          'completedLessonIds', 'unlockedLevels', 'attendanceStatus',
+          'lastActiveAt', 'skillProgress', 'missedItems', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'batchIds', 'assignedTeacherUids',
+          'currentStreak', 'bestStreak', 'lastCompletedDate',
+          'completedLessonIds', 'unlockedLevels', 'attendanceStatus',
+          'lastActiveAt', 'skillProgress', 'missedItems', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.batchIds is list && data.batchIds.size() <= 30 &&
+        (data.batchIds.size() == 0 || (data.batchIds[0] is string && data.batchIds[0].size() <= 128)) &&
+        data.assignedTeacherUids is list && data.assignedTeacherUids.size() <= 20 &&
+        (data.assignedTeacherUids.size() == 0 || (data.assignedTeacherUids[0] is string && data.assignedTeacherUids[0].size() <= 128)) &&
+        data.currentStreak is int && data.currentStreak >= 0 && data.currentStreak <= 10000 &&
+        data.bestStreak is int && data.bestStreak >= 0 && data.bestStreak <= 10000 &&
+        data.lastCompletedDate is string && data.lastCompletedDate.size() <= 16 &&
+        data.completedLessonIds is list && data.completedLessonIds.size() <= 200 &&
+        (data.completedLessonIds.size() == 0 || (data.completedLessonIds[0] is string && data.completedLessonIds[0].size() <= 128)) &&
+        data.unlockedLevels is list && data.unlockedLevels.size() <= 30 &&
+        (data.unlockedLevels.size() == 0 || (data.unlockedLevels[0] is string && data.unlockedLevels[0].size() <= 80)) &&
+        data.attendanceStatus is string && data.attendanceStatus.size() <= 40 &&
+        data.lastActiveAt is string && data.lastActiveAt.size() <= 40 &&
+        data.skillProgress is map && data.skillProgress.size() <= 100 &&
+        data.missedItems is list && data.missedItems.size() <= 80 &&
+        (data.missedItems.size() == 0 || data.missedItems[0] is map) &&
         data.updatedAt is timestamp;
     }
 
@@ -468,7 +568,8 @@ service cloud.firestore {
             (!('subscribedCourses' in incoming()) || incoming().subscribedCourses.size() == 0) &&
             (!('practiceLessonIds' in incoming()) || incoming().practiceLessonIds.size() == 0) &&
             (!('practiceCourses' in incoming()) || incoming().practiceCourses.size() == 0) &&
-            (!('isNewUser' in incoming()) || incoming().isNewUser == true)
+            (!('isNewUser' in incoming()) || incoming().isNewUser == true) &&
+            (!('membershipUpdatedAt' in incoming()) || incoming().membershipUpdatedAt == '')
           )
         );
 
@@ -495,6 +596,7 @@ service cloud.firestore {
             incoming().membershipStatus == existing().membershipStatus &&
             incoming().membershipPlan == existing().membershipPlan &&
             incoming().membershipExpiresAt == existing().membershipExpiresAt &&
+            (!('membershipUpdatedAt' in existing()) || ('membershipUpdatedAt' in incoming() && incoming().membershipUpdatedAt == existing().membershipUpdatedAt)) &&
             incoming().subscribedLessonIds == existing().subscribedLessonIds &&
             (!('subscribedCourses' in existing()) || incoming().subscribedCourses == existing().subscribedCourses) &&
             (!('practiceLessonIds' in existing()) || incoming().practiceLessonIds == existing().practiceLessonIds) &&
@@ -523,20 +625,12 @@ service cloud.firestore {
         (isOwner(userId) || isAdmin()) &&
         incoming().uid == existing().uid &&
         incoming().updatedAt == request.time &&
-        (
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'currentStreak', 'bestStreak', 'lastCompletedDate',
-            'streakDates', 'completedLessonIds', 'updatedAt'
-          ]) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'reminderEnabled', 'reminderTime', 'lastNotifiedDate', 'updatedAt'
-          ]) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'currentStreak', 'bestStreak', 'lastCompletedDate',
-            'streakDates', 'completedLessonIds',
-            'reminderEnabled', 'reminderTime', 'lastNotifiedDate', 'updatedAt'
-          ])
-        );
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'currentStreak', 'bestStreak', 'lastCompletedDate',
+          'streakDates', 'completedLessonIds',
+          'reminderEnabled', 'reminderTime', 'lastNotifiedDate',
+          'skillProgress', 'missedItems', 'updatedAt'
+        ]);
 
       allow delete: if isValidId(userId) && isAdmin();
     }
@@ -774,7 +868,7 @@ service cloud.firestore {
       }
     }
 
-    // 9. Teacher Presentations (Teachers & Admins only)
+    // 9. Teaching Slide Decks (Teachers & Admins only)
     match /teacherPresentations/{presentationId} {
       allow get: if isValidId(presentationId) && isTeacherOrAdmin();
       allow list: if isTokenAdmin() || isTeacherOrAdmin();
@@ -798,8 +892,9 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (isAdmin() || existing().ownerUid == request.auth.uid) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'level', 'templateKey', 'ownerName',
-          'slidesCount', 'slidesJson', 'updatedBy', 'updatedAt'
+          'title', 'level', 'templateKey', 'subject',
+          'lessonId', 'lessonTitle', 'linkToLessonDownload',
+          'ownerName', 'slidesCount', 'slidesJson', 'updatedBy', 'updatedAt'
         ]);
 
       allow delete: if isValidId(presentationId) &&
@@ -807,7 +902,125 @@ service cloud.firestore {
         (isAdmin() || existing().ownerUid == request.auth.uid);
     }
 
-    // 10. Connection Validation Document
+    // 9b. Student-Downloadable Lesson Slide Decks (ONLY decks explicitly flagged linkToLessonDownload == true)
+    match /lessonSlideDownloads/{presentationId} {
+      allow get: if isValidId(presentationId) && existing().linkToLessonDownload == true;
+      allow list: if resource.data.linkToLessonDownload == true;
+
+      allow create: if isTeacherOrAdmin() &&
+        isValidId(presentationId) &&
+        isValidLessonSlideDownload(incoming()) &&
+        incoming().presentationId == presentationId &&
+        incoming().linkToLessonDownload == true &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isTeacherOrAdmin() &&
+        isValidId(presentationId) &&
+        isValidLessonSlideDownload(incoming()) &&
+        incoming().presentationId == existing().presentationId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().linkToLessonDownload == true &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || existing().ownerUid == request.auth.uid) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'level', 'subject', 'lessonId', 'lessonTitle',
+          'linkToLessonDownload', 'ownerName', 'slidesCount', 'slidesJson',
+          'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(presentationId) &&
+        isTeacherOrAdmin() &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
+    }
+
+    // 10. Teacher Class Batches & Online Class Timetable
+    match /classBatches/{batchId} {
+      allow get: if isValidId(batchId) && (isAdmin() || (isTeacherOrAdmin() && existing().teacherUid == request.auth.uid));
+      allow list: if isTokenAdmin() || (isTeacherOrAdmin() && resource.data.teacherUid == request.auth.uid);
+
+      allow create: if isAdmin() &&
+        isValidId(batchId) &&
+        isValidClassBatch(incoming()) &&
+        incoming().batchId == batchId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(batchId) &&
+        isValidClassBatch(incoming()) &&
+        incoming().batchId == existing().batchId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isTeacherOrAdmin() &&
+            existing().teacherUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'scheduleSlots', 'sessionNotes', 'updatedBy', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(batchId) && isAdmin();
+    }
+
+    // 11. PII-Free Student Progress Summaries (Batch-Scoped Read-Only for Assigned Teachers)
+    match /studentProgressSummaries/{userId} {
+      allow get: if isValidId(userId) && (
+        isOwner(userId) ||
+        isAdmin() ||
+        (isTeacherOrAdmin() && request.auth.uid in existing().assignedTeacherUids)
+      );
+      allow list: if isTokenAdmin() ||
+        (isTeacherOrAdmin() && request.auth.uid in resource.data.assignedTeacherUids);
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidStudentProgressSummary(incoming()) &&
+        incoming().uid == userId &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().batchIds.size() == 0 &&
+            incoming().assignedTeacherUids.size() == 0 &&
+            incoming().attendanceStatus == ''
+          )
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidStudentProgressSummary(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().batchIds == existing().batchIds &&
+            incoming().assignedTeacherUids == existing().assignedTeacherUids &&
+            incoming().attendanceStatus == existing().attendanceStatus &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'currentStreak', 'bestStreak', 'lastCompletedDate',
+              'completedLessonIds', 'unlockedLevels', 'lastActiveAt',
+              'skillProgress', 'missedItems', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // 12. Connection Validation Document
     match /test/{docId} {
       allow get: if isValidId(docId);
     }

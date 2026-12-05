@@ -668,7 +668,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS media_chunks (media_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, data_b64 TEXT NOT NULL, PRIMARY KEY (media_id, chunk_index))`,
   `CREATE TABLE IF NOT EXISTS site_config (id TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS d1_meta (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`,
-  `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
+  `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', membershipUpdatedAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS subscription_requests (requestId TEXT PRIMARY KEY, userId TEXT NOT NULL, username TEXT, userEmail TEXT, userPhone TEXT, planType TEXT, lessonId TEXT DEFAULT '', courseName TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', amountLabel TEXT DEFAULT '', contactChannel TEXT DEFAULT 'viber', contactHandle TEXT DEFAULT '', note TEXT DEFAULT '', status TEXT DEFAULT 'pending', adminNote TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS user_progress (uid TEXT PRIMARY KEY, currentStreak INTEGER DEFAULT 0, bestStreak INTEGER DEFAULT 0, lastCompletedDate TEXT DEFAULT '', streakDates TEXT DEFAULT '[]', completedLessonIds TEXT DEFAULT '[]', reminderEnabled INTEGER DEFAULT 1, reminderTime TEXT DEFAULT '18:00', lastNotifiedDate TEXT DEFAULT '', updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS lesson_catalog (lessonId TEXT PRIMARY KEY, title TEXT, course TEXT, audience TEXT DEFAULT 'Adult', accessType TEXT DEFAULT 'free', price REAL DEFAULT 0, practicePrice REAL DEFAULT 0, hasExercises INTEGER DEFAULT 1, updatedBy TEXT DEFAULT '', updatedAt TEXT)`,
@@ -865,6 +865,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     membershipStatus: "TEXT DEFAULT 'free'",
     membershipPlan: "TEXT DEFAULT 'none'",
     membershipExpiresAt: "TEXT DEFAULT ''",
+    membershipUpdatedAt: "TEXT DEFAULT ''",
     subscribedLessonIds: "TEXT DEFAULT '[]'",
     subscribedCourses: "TEXT DEFAULT '[]'",
     practiceLessonIds: "TEXT DEFAULT '[]'",
@@ -1258,6 +1259,55 @@ function pickEarliestRegistrationIsoWorker(...candidates: unknown[]): string {
   return bestIso;
 }
 
+function parseWorkerMembershipMs(val: unknown): number {
+  const s = String(val || '').trim();
+  if (!s) return 0;
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+function isWorkerUserEntitled(row: any): boolean {
+  if (!row || typeof row !== 'object') return false;
+  const email = String(getRowField(row, 'email') || '').trim().toLowerCase();
+  const acc = String(getRowField(row, 'accountStatus', 'account_status') || 'active').trim().toLowerCase();
+  if (email !== ADMIN_EMAIL.toLowerCase() && acc === 'inactive') return false;
+  const status = String(getRowField(row, 'membershipStatus', 'membership_status') || 'free').trim().toLowerCase();
+  if (status === 'inactive' || status === 'expired') return false;
+  if (status === 'active' || status === 'grace_period') return true;
+  return (
+    parseJsonStrArray(getRowField(row, 'subscribedLessonIds', 'subscribed_lesson_ids')).length > 0 ||
+    parseJsonStrArray(getRowField(row, 'subscribedCourses', 'subscribed_courses')).length > 0 ||
+    parseJsonStrArray(getRowField(row, 'practiceLessonIds', 'practice_lesson_ids')).length > 0 ||
+    parseJsonStrArray(getRowField(row, 'practiceCourses', 'practice_courses')).length > 0
+  );
+}
+
+function shouldAdoptIncomingMembershipWorker(existingRow: any, incomingRow: any): boolean {
+  if (!existingRow) return true;
+  const exMemMs = parseWorkerMembershipMs(getRowField(existingRow, 'membershipUpdatedAt', 'membership_updated_at'));
+  const inMemMs = parseWorkerMembershipMs(getRowField(incomingRow, 'membershipUpdatedAt', 'membership_updated_at'));
+  const exTs = parseWorkerMembershipMs(getRowField(existingRow, 'updatedAt', 'updated_at'));
+  const inTs = parseWorkerMembershipMs(getRowField(incomingRow, 'updatedAt', 'updated_at'));
+  const exEnt = isWorkerUserEntitled(existingRow);
+  const inEnt = isWorkerUserEntitled(incomingRow);
+
+  if (inMemMs > 0 && exMemMs > 0) {
+    if (inMemMs !== exMemMs) return inMemMs > exMemMs;
+    if (exEnt !== inEnt) return inEnt;
+    return inTs >= exTs;
+  }
+  if (inMemMs > 0 && exMemMs === 0) {
+    return true;
+  }
+  if (inMemMs === 0 && exMemMs > 0) {
+    return false;
+  }
+  if (exEnt !== inEnt) {
+    return inEnt;
+  }
+  return inTs >= exTs;
+}
+
 function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, string | number> {
   const email = String(fields.email || '').trim().toLowerCase().slice(0, 160);
   const username = String(fields.username || (email.includes('@') ? email.split('@')[0] : 'Learner')).trim().slice(0, 60) || 'Learner';
@@ -1276,6 +1326,7 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
     : 'free';
   const membershipPlan = normalizeWorkerPlan(fields.membershipPlan ?? (isAdminRole ? 'course' : 'none'));
   const membershipExpiresAt = String(fields.membershipExpiresAt ?? '').trim().slice(0, 40);
+  const membershipUpdatedAt = String(fields.membershipUpdatedAt ?? '').trim().slice(0, 40);
   const subscribedLessonIds =
     typeof fields.subscribedLessonIds === 'string'
       ? fields.subscribedLessonIds
@@ -1337,6 +1388,8 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
     membership_plan: membershipPlan,
     membershipexpiresat: membershipExpiresAt,
     membership_expires_at: membershipExpiresAt,
+    membershipupdatedat: membershipUpdatedAt,
+    membership_updated_at: membershipUpdatedAt,
     subscribedlessonids: subscribedLessonIds,
     subscribed_lesson_ids: subscribedLessonIds,
     subscribedcourses: subscribedCourses,
@@ -1438,6 +1491,7 @@ async function prepareUpdateD1UserByUid(
     { check: () => partialFields.membershipStatus !== undefined, colKeys: ['membershipstatus', 'membership_status'] },
     { check: () => partialFields.membershipPlan !== undefined, colKeys: ['membershipplan', 'membership_plan'] },
     { check: () => partialFields.membershipExpiresAt !== undefined, colKeys: ['membershipexpiresat', 'membership_expires_at'] },
+    { check: () => partialFields.membershipUpdatedAt !== undefined, colKeys: ['membershipupdatedat', 'membership_updated_at'] },
     { check: () => partialFields.subscribedLessonIds !== undefined, colKeys: ['subscribedlessonids', 'subscribed_lesson_ids'] },
     { check: () => partialFields.subscribedCourses !== undefined, colKeys: ['subscribedcourses', 'subscribed_courses'] },
     { check: () => partialFields.practiceLessonIds !== undefined, colKeys: ['practicelessonids', 'practice_lesson_ids'] },
@@ -1520,6 +1574,10 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
       membershipStatus: rawFields.membershipStatus ?? getRowField(existing, 'membershipStatus', 'membership_status') ?? 'free',
       membershipPlan: rawFields.membershipPlan ?? getRowField(existing, 'membershipPlan', 'membership_plan') ?? 'none',
       membershipExpiresAt: rawFields.membershipExpiresAt ?? getRowField(existing, 'membershipExpiresAt', 'membership_expires_at') ?? '',
+      membershipUpdatedAt:
+        rawFields.membershipUpdatedAt !== undefined
+          ? rawFields.membershipUpdatedAt
+          : (getRowField(existing, 'membershipUpdatedAt', 'membership_updated_at') ?? ''),
       subscribedLessonIds: rawFields.subscribedLessonIds ?? getRowField(existing, 'subscribedLessonIds', 'subscribed_lesson_ids') ?? [],
       subscribedCourses: rawFields.subscribedCourses ?? getRowField(existing, 'subscribedCourses', 'subscribed_courses') ?? [],
       practiceLessonIds: rawFields.practiceLessonIds ?? getRowField(existing, 'practiceLessonIds', 'practice_lesson_ids') ?? [],
@@ -7517,6 +7575,7 @@ function sanitizeWorkerUserRow(row: any) {
     membershipStatus: ['free', 'pending', 'active', 'grace_period', 'inactive', 'expired'].includes(rawStatus) ? rawStatus : 'free',
     membershipPlan: normalizeWorkerPlan(rawPlan),
     membershipExpiresAt: String(getRowField(row, 'membershipExpiresAt', 'membership_expires_at') || ''),
+    membershipUpdatedAt: String(getRowField(row, 'membershipUpdatedAt', 'membership_updated_at') || '').trim(),
     subscribedLessonIds: parseJsonStrArray(getRowField(row, 'subscribedLessonIds', 'subscribed_lesson_ids')).slice(0, 100),
     subscribedCourses: Array.from(
       new Set(parseJsonStrArray(getRowField(row, 'subscribedCourses', 'subscribed_courses')).map(normalizeWorkerCourseName))
@@ -7553,7 +7612,7 @@ function sanitizeWorkerProgressRow(row: any, uid: string) {
     reminderEnabled: row ? Boolean(remRaw === undefined ? true : Number(remRaw ?? 1) && remRaw !== false && String(remRaw).toLowerCase() !== 'false') : true,
     reminderTime: cleanTime(getRowField(row, 'reminderTime', 'reminder_time')),
     lastNotifiedDate: cleanDate(getRowField(row, 'lastNotifiedDate', 'last_notified_date')),
-    updatedAt: String(getRowField(row, 'updatedAt', 'updated_at') || new Date().toISOString())
+    updatedAt: row ? String(getRowField(row, 'updatedAt', 'updated_at') || '') : ''
   };
 }
 
@@ -7628,6 +7687,7 @@ async function ensureD1UsersSeeded(env: Env, origin: string): Promise<void> {
           membershipStatus: bindStr(u.membershipStatus, isAdm ? 'active' : 'free'),
           membershipPlan: bindStr(u.membershipPlan, isAdm ? 'course' : 'none'),
           membershipExpiresAt: bindStr(u.membershipExpiresAt),
+          membershipUpdatedAt: bindStr(u.membershipUpdatedAt),
           subscribedLessonIds: parseJsonStrArray(u.subscribedLessonIds),
           subscribedCourses: parseJsonStrArray(u.subscribedCourses),
           practiceLessonIds: parseJsonStrArray(u.practiceLessonIds),
@@ -7753,6 +7813,7 @@ async function buildUsersWorkbookXlsxWorker(
       membershipStatus: clean.membershipStatus || 'free',
       membershipPlan: clean.membershipPlan || 'none',
       membershipExpiresAt: clean.membershipExpiresAt || '',
+      membershipUpdatedAt: clean.membershipUpdatedAt || '',
       subscribedLessonIds: (clean.subscribedLessonIds || []).join(','),
       subscribedCourses: (clean.subscribedCourses || []).join(','),
       practiceLessonIds: (clean.practiceLessonIds || []).join(','),
@@ -7854,7 +7915,7 @@ async function buildUsersWorkbookXlsxWorker(
       rows: userSheetRows,
       headers: [
         'uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role', 'accountStatus',
-        'membershipStatus', 'membershipPlan', 'membershipExpiresAt',
+        'membershipStatus', 'membershipPlan', 'membershipExpiresAt', 'membershipUpdatedAt',
         'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
         'mustChangePassword', 'isNewUser', 'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
         'videoProgressJson', 'lastLessonUpdatedAt', 'createdAt', 'updatedAt'
@@ -7929,6 +7990,7 @@ async function buildUsersWorkbookXlsxWorker(
         membershipStatus: u.membershipStatus,
         membershipPlan: u.membershipPlan,
         membershipExpiresAt: u.membershipExpiresAt,
+        membershipUpdatedAt: u.membershipUpdatedAt || '',
         subscribedLessonIds: String(u.subscribedLessonIds || '').split(',').map((s: string) => s.trim()).filter(Boolean),
         subscribedCourses: String(u.subscribedCourses || '').split(',').map((s: string) => s.trim()).filter(Boolean),
         practiceLessonIds: String(u.practiceLessonIds || '').split(',').map((s: string) => s.trim()).filter(Boolean),
@@ -10075,12 +10137,40 @@ async function handleAdminConnectionSync(request: Request, env: Env): Promise<Re
             const inMs = parseIsoMsWorker(u.updatedAt);
             const existingCreatedRaw = getRowField(existing, 'createdAt', 'created_at');
             const earliestCreatedIso = pickEarliestRegistrationIsoWorker(existingCreatedRaw, u.registeredAt, u.createdAt);
-            if (!existing || inMs > exMs + 2000) {
+            const adoptMembership = shouldAdoptIncomingMembershipWorker(existing, u);
+            const adoptMeta = !existing || inMs > exMs + 2000;
+            if (adoptMembership || adoptMeta) {
+              const exSanitized = existing ? sanitizeWorkerUserRow(existing) : null;
+              const membershipFields = adoptMembership || !exSanitized
+                ? {
+                    membershipStatus: u.membershipStatus,
+                    membershipPlan: u.membershipPlan,
+                    membershipExpiresAt: u.membershipExpiresAt,
+                    membershipUpdatedAt: String(u.membershipUpdatedAt || ''),
+                    subscribedLessonIds: u.subscribedLessonIds,
+                    subscribedCourses: u.subscribedCourses,
+                    practiceLessonIds: u.practiceLessonIds,
+                    practiceCourses: u.practiceCourses
+                  }
+                : {
+                    membershipStatus: exSanitized.membershipStatus,
+                    membershipPlan: exSanitized.membershipPlan,
+                    membershipExpiresAt: exSanitized.membershipExpiresAt,
+                    membershipUpdatedAt: exSanitized.membershipUpdatedAt,
+                    subscribedLessonIds: exSanitized.subscribedLessonIds,
+                    subscribedCourses: exSanitized.subscribedCourses,
+                    practiceLessonIds: exSanitized.practiceLessonIds,
+                    practiceCourses: exSanitized.practiceCourses
+                  };
+              const metaBase = adoptMeta || !exSanitized ? u : exSanitized;
               await upsertD1UserRow(env.DB, {
-                ...u,
+                ...metaBase,
+                ...membershipFields,
                 uid: existing?.uid ? String(existing.uid) : String(u.uid),
+                passwordHash: bindStr(u.passwordHash, bindStr(getRowField(existing, 'passwordHash', 'password_hash'))),
+                passwordSalt: bindStr(u.passwordSalt, bindStr(getRowField(existing, 'passwordSalt', 'password_salt'))),
                 createdAt: earliestCreatedIso,
-                updatedAt: String(u.updatedAt || ghUsersTs)
+                updatedAt: String((adoptMeta ? u.updatedAt : exSanitized?.updatedAt) || ghUsersTs)
               });
             } else if (
               existing &&
@@ -10511,6 +10601,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           membershipStatus: shouldClaimAdmin ? 'active' : 'free',
           membershipPlan: shouldClaimAdmin ? 'course' : 'none',
           membershipExpiresAt: '',
+          membershipUpdatedAt: nowIso,
           subscribedLessonIds: [],
           subscribedCourses: shouldClaimAdmin ? ['HSK 2'] : [],
           practiceLessonIds: [],
@@ -10622,6 +10713,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
                 membershipStatus: 'active',
                 membershipPlan: 'course',
                 membershipExpiresAt: '',
+                membershipUpdatedAt: String(getRowField(userRow, 'membershipUpdatedAt', 'membership_updated_at') || nowIso),
                 subscribedLessonIds: [],
                 subscribedCourses: ['HSK 2'],
                 practiceLessonIds: [],
@@ -10800,6 +10892,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           if (!/^sha256\$[a-f0-9]+\$[a-f0-9]{64}$/i.test(pwHash)) continue;
 
           const uid = String(raw?.uid || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || `usr_${randomHexWorker(8)}`;
+          const existing = await oneStrict<any>(env.DB, `SELECT uid FROM users WHERE uid = ? OR LOWER(email) = ?`, uid, email);
+          if (existing) {
+            // Never overwrite an existing account's membership, role, profile, or credentials from browser migration
+            continue;
+          }
           const username = String(raw?.username || email.split('@')[0] || 'Learner').trim().slice(0, 60);
           const phoneNumber = String(raw?.phoneNumber || '').trim().slice(0, 32);
           const dob = /^\d{4}-\d{2}-\d{2}$/.test(String(raw?.dob || '').trim()) ? String(raw.dob).trim() : '';
@@ -10815,6 +10912,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             membershipStatus: 'free',
             membershipPlan: 'none',
             membershipExpiresAt: '',
+            membershipUpdatedAt: nowIso,
             subscribedLessonIds: [],
             subscribedCourses: [],
             practiceLessonIds: [],
@@ -11106,41 +11204,70 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           const inTs = Date.parse(String(u.updatedAt || '')) || 0;
           const existingCreatedRaw = existing ? getRowField(existing, 'createdAt', 'created_at') : '';
           const earliestCreatedIso = pickEarliestRegistrationIsoWorker(existingCreatedRaw, u.registeredAt, u.createdAt);
-          if (!existing || inTs >= exTs) {
-            const rawRole = String(u.role || '').trim().toLowerCase();
+          const adoptMembership = shouldAdoptIncomingMembershipWorker(existing, u);
+          const adoptMeta = !existing || inTs >= exTs;
+          if (adoptMembership || adoptMeta) {
+            const exSanitized = existing ? sanitizeWorkerUserRow(existing) : null;
+            const rawRole = String((adoptMeta || !exSanitized ? u.role : exSanitized.role) || '').trim().toLowerCase();
             const isAdm = rawRole === 'admin' || email === ADMIN_EMAIL;
             const pwHash = bindStr(u.passwordHash, bindStr(getRowField(existing, 'passwordHash', 'password_hash')));
             const pwSalt = bindStr(
               u.passwordSalt,
               bindStr(getRowField(existing, 'passwordSalt', 'password_salt'), pwHash.startsWith('sha256$') ? pwHash.split('$')[1] || '' : '')
             );
+            const membershipFields = adoptMembership || !exSanitized
+              ? {
+                  membershipStatus: bindStr(u.membershipStatus, isAdm ? 'active' : 'free'),
+                  membershipPlan: normalizeWorkerPlan(u.membershipPlan),
+                  membershipExpiresAt: bindStr(u.membershipExpiresAt),
+                  membershipUpdatedAt: bindStr(u.membershipUpdatedAt, exSanitized?.membershipUpdatedAt || ''),
+                  subscribedLessonIds: parseJsonStrArray(u.subscribedLessonIds),
+                  subscribedCourses: parseJsonStrArray(u.subscribedCourses).map(normalizeWorkerCourseName),
+                  practiceLessonIds: parseJsonStrArray(u.practiceLessonIds),
+                  practiceCourses: parseJsonStrArray(u.practiceCourses).map(normalizeWorkerCourseName)
+                }
+              : {
+                  membershipStatus: exSanitized.membershipStatus,
+                  membershipPlan: exSanitized.membershipPlan,
+                  membershipExpiresAt: exSanitized.membershipExpiresAt,
+                  membershipUpdatedAt: exSanitized.membershipUpdatedAt,
+                  subscribedLessonIds: exSanitized.subscribedLessonIds,
+                  subscribedCourses: exSanitized.subscribedCourses,
+                  practiceLessonIds: exSanitized.practiceLessonIds,
+                  practiceCourses: exSanitized.practiceCourses
+                };
+            const metaSrc = adoptMeta || !exSanitized ? u : exSanitized;
             await upsertD1UserRow(env.DB, {
               uid: existing?.uid || uid,
               email,
-              username: bindStr(u.username, email.split('@')[0]),
-              phoneNumber: bindStr(u.phoneNumber),
-              dob: bindStr(u.dob),
+              username: bindStr(metaSrc.username, exSanitized?.username || email.split('@')[0]),
+              phoneNumber: bindStr(metaSrc.phoneNumber, exSanitized?.phoneNumber || ''),
+              dob: bindStr(metaSrc.dob, exSanitized?.dob || ''),
               role: isAdm ? 'admin' : rawRole === 'teacher' ? 'teacher' : 'student',
               accountStatus: isAdm
                 ? 'active'
-                : String(u.accountStatus ?? getRowField(existing, 'accountStatus', 'account_status') ?? 'active')
+                : String(metaSrc.accountStatus ?? getRowField(existing, 'accountStatus', 'account_status') ?? 'active')
                     .trim()
                     .toLowerCase() === 'inactive'
                 ? 'inactive'
                 : 'active',
-              membershipStatus: bindStr(u.membershipStatus, isAdm ? 'active' : 'free'),
-              membershipPlan: normalizeWorkerPlan(u.membershipPlan),
-              membershipExpiresAt: bindStr(u.membershipExpiresAt),
-              subscribedLessonIds: parseJsonStrArray(u.subscribedLessonIds),
-              subscribedCourses: parseJsonStrArray(u.subscribedCourses).map(normalizeWorkerCourseName),
-              practiceLessonIds: parseJsonStrArray(u.practiceLessonIds),
-              practiceCourses: parseJsonStrArray(u.practiceCourses).map(normalizeWorkerCourseName),
-              mustChangePassword: u.mustChangePassword ? 1 : 0,
-              isNewUser: typeof u.isNewUser === 'boolean' ? (u.isNewUser ? 1 : 0) : Number(getRowField(existing, 'isNewUser', 'is_new_user') || 0),
+              ...membershipFields,
+              mustChangePassword: metaSrc.mustChangePassword ? 1 : 0,
+              isNewUser:
+                typeof metaSrc.isNewUser === 'boolean'
+                  ? (metaSrc.isNewUser ? 1 : 0)
+                  : Number(getRowField(existing, 'isNewUser', 'is_new_user') || 0),
               passwordSalt: pwSalt,
               passwordHash: pwHash,
+              lastLessonId: metaSrc.lastLessonId !== undefined ? metaSrc.lastLessonId : exSanitized?.lastLessonId,
+              lastLessonTab: metaSrc.lastLessonTab !== undefined ? metaSrc.lastLessonTab : exSanitized?.lastLessonTab,
+              lastLessonVideoIndex:
+                metaSrc.lastLessonVideoIndex !== undefined ? metaSrc.lastLessonVideoIndex : exSanitized?.lastLessonVideoIndex,
+              videoProgressJson: metaSrc.videoProgressJson !== undefined ? metaSrc.videoProgressJson : exSanitized?.videoProgressJson,
+              lastLessonUpdatedAt:
+                metaSrc.lastLessonUpdatedAt !== undefined ? metaSrc.lastLessonUpdatedAt : exSanitized?.lastLessonUpdatedAt,
               createdAt: earliestCreatedIso,
-              updatedAt: bindStr(u.updatedAt, nowIso)
+              updatedAt: bindStr(adoptMeta ? u.updatedAt : exSanitized?.updatedAt, nowIso)
             });
           } else if (
             existing &&
@@ -11261,6 +11388,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         membershipStatus: status,
         membershipPlan: plan,
         membershipExpiresAt: bindStr(body.membershipExpiresAt),
+        membershipUpdatedAt: nowIso,
         subscribedLessonIds: parseJsonStrArray(body.subscribedLessonIds),
         subscribedCourses: parseJsonStrArray(body.subscribedCourses).map(normalizeWorkerCourseName),
         practiceLessonIds: parseJsonStrArray(body.practiceLessonIds),
@@ -11387,6 +11515,23 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       ? Array.from(new Set(body.practiceCourses.map(normalizeWorkerCourseName))).slice(0, 50)
       : parseJsonStrArray(getRowField(targetUser, 'practiceCourses', 'practice_courses'));
 
+    const hasMembershipMutation =
+      subAction === 'membership' ||
+      body.membershipUpdatedAt !== undefined ||
+      body.membershipStatus !== undefined ||
+      body.membershipPlan !== undefined ||
+      body.membershipExpiresAt !== undefined ||
+      Array.isArray(body.subscribedLessonIds) ||
+      Array.isArray(body.subscribedCourses) ||
+      Array.isArray(body.practiceLessonIds) ||
+      Array.isArray(body.practiceCourses);
+    const existingMemUpdatedAt = String(getRowField(targetUser, 'membershipUpdatedAt', 'membership_updated_at') || '').trim();
+    const nextMembershipUpdatedAt = hasMembershipMutation
+      ? (typeof body.membershipUpdatedAt === 'string' && body.membershipUpdatedAt.trim()
+          ? body.membershipUpdatedAt.trim().slice(0, 40)
+          : nowIso)
+      : existingMemUpdatedAt;
+
     await withD1TableRepair(env.DB, async () => {
       const updatePayload: Record<string, unknown> = {
         username: nextUsername,
@@ -11395,15 +11540,18 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         dob: nextDob,
         role: nextRole,
         accountStatus: nextAccountStatus,
-        membershipStatus: nextStatus,
-        membershipPlan: nextPlan,
-        membershipExpiresAt: nextExpiry,
-        subscribedLessonIds: nextLessons,
-        subscribedCourses: nextCourses,
-        practiceLessonIds: nextPracLessons,
-        practiceCourses: nextPracCourses,
         updatedAt: nowIso
       };
+      if (hasMembershipMutation) {
+        updatePayload.membershipStatus = nextStatus;
+        updatePayload.membershipPlan = nextPlan;
+        updatePayload.membershipExpiresAt = nextExpiry;
+        updatePayload.membershipUpdatedAt = nextMembershipUpdatedAt;
+        updatePayload.subscribedLessonIds = nextLessons;
+        updatePayload.subscribedCourses = nextCourses;
+        updatePayload.practiceLessonIds = nextPracLessons;
+        updatePayload.practiceCourses = nextPracCourses;
+      }
       if (nextIsNewUser !== undefined) {
         updatePayload.isNewUser = nextIsNewUser;
       }
@@ -11521,6 +11669,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           membershipStatus: 'free',
           membershipPlan: 'none',
           membershipExpiresAt: '',
+          membershipUpdatedAt: nowIso,
           subscribedLessonIds: parseJsonStrArray(incomingUser?.subscribedLessonIds),
           subscribedCourses: parseJsonStrArray(incomingUser?.subscribedCourses).map(normalizeWorkerCourseName),
           practiceLessonIds: parseJsonStrArray(incomingUser?.practiceLessonIds),
@@ -11564,6 +11713,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       const updateUserStmt = await prepareUpdateD1UserByUid(env.DB, String(targetUser.uid), {
         membershipStatus: 'active',
         membershipPlan: nextPlan,
+        membershipUpdatedAt: nowIso,
         subscribedLessonIds: nextLessons,
         subscribedCourses: nextCourses,
         practiceLessonIds: nextPracLessons,

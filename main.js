@@ -91,6 +91,9 @@ document.addEventListener("DOMContentLoaded", () => {
     if (typeof renderLearningHub === "function") {
       renderLearningHub();
     }
+    if (typeof refreshOpenCompletionModal === "function") {
+      refreshOpenCompletionModal();
+    }
   });
 
   window.addEventListener("storage", (e) => {
@@ -727,6 +730,7 @@ function speakChinese(
 ========================================================= */
 
 function getAllLessonProgress() {
+  if (!isAuthenticatedMember()) return {};
   try {
     const raw = localStorage.getItem(getScopedProgressKey());
     return raw ? JSON.parse(raw) : {};
@@ -743,10 +747,13 @@ function getUnifiedProgressSummarySafe() {
 }
 
 function getLessonProgress(lessonId) {
+  if (!isAuthenticatedMember()) {
+    return { completed: false, percent: 0 };
+  }
   const all = getAllLessonProgress();
   const cleanId = String(lessonId || "").trim();
   const localItem = all[cleanId] || { completed: false, percent: 0 };
-  if (isAuthenticatedMember() && window.LinguaAuth && typeof window.LinguaAuth.isLessonCompleted === "function") {
+  if (window.LinguaAuth && typeof window.LinguaAuth.isLessonCompleted === "function") {
     const cloudCompleted = window.LinguaAuth.isLessonCompleted(cleanId);
     if (cloudCompleted) {
       return { ...localItem, completed: true, percent: 100 };
@@ -761,6 +768,7 @@ function getLessonProgress(lessonId) {
 }
 
 function saveLessonProgress(lessonId, percent, completed) {
+  if (!isAuthenticatedMember()) return;
   const cleanId = String(lessonId || "").trim();
   const all = getAllLessonProgress();
   const isDone = Boolean(completed || percent >= 100);
@@ -770,14 +778,14 @@ function saveLessonProgress(lessonId, percent, completed) {
     lastUpdated: Date.now()
   };
   try {
-    localStorage.setItem(getScopedProgressKey(), JSON.stringify(all));
-    if (isAuthenticatedMember() && window.LinguaAuth && typeof window.LinguaAuth.recordLessonCompletedProgress === "function") {
+    if (window.LinguaAuth && typeof window.LinguaAuth.recordLessonCompletedProgress === "function") {
       if (isDone) {
         window.LinguaAuth.recordLessonCompletedProgress(cleanId, true).catch(() => {});
       } else if (completed === false) {
         window.LinguaAuth.recordLessonCompletedProgress(cleanId, false).catch(() => {});
       }
     }
+    localStorage.setItem(getScopedProgressKey(), JSON.stringify(all));
     updateHeaderStreakUI();
     updateUserLevelUI();
     if (typeof updateReminderGoalStatusUI === "function") {
@@ -792,6 +800,15 @@ function saveLessonProgress(lessonId, percent, completed) {
 }
 
 function toggleLessonCompletion(lessonId) {
+  if (!isAuthenticatedMember()) {
+    if (window.LinguaAuthUI && typeof window.LinguaAuthUI.openAuthModal === "function") {
+      window.LinguaAuthUI.openAuthModal("signin");
+    }
+    if (window.LinguaAuthUI && typeof window.LinguaAuthUI.showToast === "function") {
+      window.LinguaAuthUI.showToast("Please sign in to mark lessons complete and track your streak.", "info");
+    }
+    return;
+  }
   const cleanId = String(lessonId || "").trim();
   const current = getLessonProgress(cleanId);
   const newCompleted = !current.completed;
@@ -800,7 +817,6 @@ function toggleLessonCompletion(lessonId) {
   renderLearningHub();
 
   if (newCompleted) {
-    recordLessonCompletionStreak();
     const lesson = (lessonData || []).find((l) => {
       const lid = l.id || l.lessonId || l.lesson_id;
       return String(lid).trim().toLowerCase() === cleanId.toLowerCase();
@@ -825,15 +841,25 @@ function getTotalCompletedLessonsCount() {
   return 0;
 }
 
+let lastCompletionModalContext = null;
+
+function refreshOpenCompletionModal() {
+  const modal = document.getElementById("completionModal");
+  if (!modal || !modal.classList.contains("active") || !lastCompletionModalContext) return;
+  showCompletionModal(lastCompletionModalContext.lessonTitle, lastCompletionModalContext.lessonId);
+}
+
 function showCompletionModal(lessonTitle, lessonId) {
   const modal = document.getElementById("completionModal");
   if (!modal) return;
+
+  lastCompletionModalContext = { lessonTitle, lessonId };
 
   const summary = getUnifiedProgressSummarySafe();
   const isMember = Boolean(summary && summary.isSignedIn);
   const count = isMember ? summary.totalCompleted : 0;
   const streakCount = isMember ? summary.currentStreak : 0;
-  const levelInfo = isMember && summary.rank ? summary.rank : getUserLevelInfo(count);
+  const levelInfo = isMember && summary.rank ? summary.rank : getUserLevelInfo(0);
 
   const statsBox = modal.querySelector(".completion-stats-box");
   if (statsBox) {
@@ -913,6 +939,7 @@ function showCompletionModal(lessonTitle, lessonId) {
 }
 
 function closeCompletionModal() {
+  lastCompletionModalContext = null;
   const modal = document.getElementById("completionModal");
   if (!modal) return;
   modal.classList.remove("active");
@@ -1069,7 +1096,12 @@ const USER_LEVEL_DEFINITIONS = [
 ];
 
 function getUserLevelInfo(completedCount) {
-  const count = typeof completedCount === "number" ? completedCount : getTotalCompletedLessonsCount();
+  const isMember = isAuthenticatedMember();
+  const count = !isMember
+    ? 0
+    : typeof completedCount === "number"
+      ? completedCount
+      : getTotalCompletedLessonsCount();
   if (window.LinguaAuth && typeof window.LinguaAuth.getRankInfo === "function") {
     return window.LinguaAuth.getRankInfo(count);
   }
@@ -1106,8 +1138,10 @@ function getUserLevelInfo(completedCount) {
 }
 
 function updateUserLevelUI() {
-  const count = getTotalCompletedLessonsCount();
-  const info = getUserLevelInfo(count);
+  const summary = getUnifiedProgressSummarySafe();
+  const isMember = Boolean(summary && summary.isSignedIn);
+  const count = isMember ? summary.totalCompleted : 0;
+  const info = isMember && summary.rank ? summary.rank : getUserLevelInfo(0);
 
   const badgeEl = document.getElementById("userLevelBadge");
   const iconEl = document.getElementById("userLevelIcon");
@@ -1976,13 +2010,33 @@ function hasAudio(value) {
 
 let reviewQueue = [];
 let currentReviewIndex = 0;
-let masteredCardsCount = 0;
-let practiceCardsCount = 0;
-let firstTryMasteredCount = 0;
-let totalCardsInSession = 0;
-let cardAttemptsMap = {};
+let reviewSessionState = createEmptyReviewSessionState([]);
 let isReviewFlipped = false;
 let reviewModeInitialized = false;
+
+function createEmptyReviewSessionState(cards = []) {
+  const deckUniqueCardIds = new Set();
+  (cards || []).forEach((c) => {
+    if (c && c.id) deckUniqueCardIds.add(String(c.id));
+  });
+  return {
+    deckUniqueCardIds,
+    practicedCardIds: new Set(),
+    masteredCardIds: new Set(),
+    firstTryMasteredIds: new Set(),
+    attemptsByCardId: {}
+  };
+}
+
+function computeReviewSummaryStats(sessionState = reviewSessionState) {
+  const st = sessionState || createEmptyReviewSessionState([]);
+  const deckCount = st.deckUniqueCardIds ? st.deckUniqueCardIds.size : 0;
+  const practicedCount = st.practicedCardIds ? st.practicedCardIds.size : 0;
+  const masteredCount = st.masteredCardIds ? st.masteredCardIds.size : 0;
+  const firstTryCount = st.firstTryMasteredIds ? st.firstTryMasteredIds.size : 0;
+  const accuracy = practicedCount > 0 ? Math.round((firstTryCount / practicedCount) * 100) : 0;
+  return { deckCount, practicedCount, masteredCount, firstTryCount, accuracy };
+}
 
 function setupReviewMode() {
   updateFavoriteCountBadge();
@@ -2225,6 +2279,40 @@ function startReviewMode(forceAll = false) {
   const summaryScreen = document.getElementById("reviewSummaryScreen");
 
   if (!forceAll && favs.length === 0) {
+    reviewQueue = [];
+    currentReviewIndex = 0;
+    reviewSessionState = createEmptyReviewSessionState([]);
+    if (emptyState) emptyState.style.display = "block";
+    if (cardArea) cardArea.style.display = "none";
+    if (summaryScreen) summaryScreen.style.display = "none";
+
+    const fill = document.getElementById("reviewProgressFill");
+    if (fill) fill.style.width = "0%";
+    const counter = document.getElementById("reviewCardCounter");
+    if (counter) counter.textContent = "0 cards available";
+    const mastered = document.getElementById("reviewMasteredCount");
+    if (mastered) mastered.textContent = "0";
+    const practice = document.getElementById("reviewPracticeCount");
+    if (practice) practice.textContent = "0";
+    return;
+  }
+
+  // Gather cards
+  const cards = getReviewCardsForFavorites(targetIds);
+  if (cards.length === 0) {
+    // If favorites returned no cards, fallback to all lessons
+    const allLessonCards = getReviewCardsForFavorites(
+      (lessonData || []).map((l, i) => l.id || l.lessonId || `lesson-0${i + 1}`)
+    );
+    reviewQueue = shuffleCardsArray(allLessonCards);
+  } else {
+    reviewQueue = shuffleCardsArray(cards);
+  }
+
+  reviewSessionState = createEmptyReviewSessionState(reviewQueue);
+  currentReviewIndex = 0;
+
+  if (reviewQueue.length === 0) {
     if (emptyState) emptyState.style.display = "block";
     if (cardArea) cardArea.style.display = "none";
     if (summaryScreen) summaryScreen.style.display = "none";
@@ -2243,25 +2331,6 @@ function startReviewMode(forceAll = false) {
   if (emptyState) emptyState.style.display = "none";
   if (summaryScreen) summaryScreen.style.display = "none";
   if (cardArea) cardArea.style.display = "block";
-
-  // Gather cards
-  const cards = getReviewCardsForFavorites(targetIds);
-  if (cards.length === 0) {
-    // If favorites returned no cards, fallback to all lessons
-    const allLessonCards = getReviewCardsForFavorites(
-      (lessonData || []).map((l, i) => l.id || l.lessonId || `lesson-0${i + 1}`)
-    );
-    reviewQueue = shuffleCardsArray(allLessonCards);
-  } else {
-    reviewQueue = shuffleCardsArray(cards);
-  }
-
-  totalCardsInSession = reviewQueue.length;
-  currentReviewIndex = 0;
-  masteredCardsCount = 0;
-  practiceCardsCount = 0;
-  firstTryMasteredCount = 0;
-  cardAttemptsMap = {};
 
   renderCurrentReviewCard();
 }
@@ -2436,14 +2505,15 @@ function renderCurrentReviewCard() {
   const mastered = document.getElementById("reviewMasteredCount");
   const practice = document.getElementById("reviewPracticeCount");
 
-  const progressPercent = totalCardsInSession > 0
-    ? Math.min(100, Math.round((currentReviewIndex / totalCardsInSession) * 100))
+  const stats = computeReviewSummaryStats();
+  const progressPercent = stats.deckCount > 0
+    ? Math.min(100, Math.round((stats.masteredCount / stats.deckCount) * 100))
     : 0;
 
   if (fill) fill.style.width = `${progressPercent}%`;
   if (counter) counter.textContent = `Card ${currentReviewIndex + 1} of ${reviewQueue.length}`;
-  if (mastered) mastered.textContent = masteredCardsCount;
-  if (practice) practice.textContent = Math.max(0, reviewQueue.length - currentReviewIndex);
+  if (mastered) mastered.textContent = String(stats.masteredCount);
+  if (practice) practice.textContent = String(Math.max(0, reviewQueue.length - currentReviewIndex));
 
   const container = document.getElementById("flashcardContainer");
   if (container) {
@@ -2462,11 +2532,15 @@ function handleReviewGotIt() {
   const card = reviewQueue[currentReviewIndex];
   if (!card) return;
 
-  const priorAttempts = cardAttemptsMap[card.id] || 0;
-  if (priorAttempts === 0) {
-    firstTryMasteredCount++;
+  const cid = String(card.id || "");
+  if (cid) {
+    const priorAttempts = reviewSessionState.attemptsByCardId[cid] || 0;
+    reviewSessionState.practicedCardIds.add(cid);
+    reviewSessionState.masteredCardIds.add(cid);
+    if (priorAttempts === 0) {
+      reviewSessionState.firstTryMasteredIds.add(cid);
+    }
   }
-  masteredCardsCount++;
   playFeedbackSound(true);
 
   currentReviewIndex++;
@@ -2477,8 +2551,11 @@ function handleReviewNeedPractice() {
   const card = reviewQueue[currentReviewIndex];
   if (!card) return;
 
-  cardAttemptsMap[card.id] = (cardAttemptsMap[card.id] || 0) + 1;
-  practiceCardsCount++;
+  const cid = String(card.id || "");
+  if (cid) {
+    reviewSessionState.practicedCardIds.add(cid);
+    reviewSessionState.attemptsByCardId[cid] = (reviewSessionState.attemptsByCardId[cid] || 0) + 1;
+  }
   playFeedbackSound(false);
 
   // Re-queue card to end of queue for repeated practice
@@ -2557,19 +2634,22 @@ function showReviewSummary() {
   const fill = document.getElementById("reviewProgressFill");
   const counter = document.getElementById("reviewCardCounter");
 
-  if (fill) fill.style.width = "100%";
-  if (counter) counter.textContent = `Completed ${totalCardsInSession} of ${totalCardsInSession}`;
+  const stats = computeReviewSummaryStats();
+  if (fill) fill.style.width = stats.practicedCount > 0 ? "100%" : "0%";
+  if (counter) {
+    counter.textContent = stats.practicedCount > 0
+      ? `Completed ${stats.masteredCount} of ${stats.deckCount || stats.practicedCount}`
+      : "0 cards practiced";
+  }
 
-  if (totalEl) totalEl.textContent = totalCardsInSession;
-  if (masteredEl) masteredEl.textContent = masteredCardsCount;
-
-  const accuracy = totalCardsInSession > 0
-    ? Math.round((firstTryMasteredCount / totalCardsInSession) * 100)
-    : 100;
-  if (accuracyEl) accuracyEl.textContent = `${accuracy}%`;
+  if (totalEl) totalEl.textContent = String(stats.practicedCount);
+  if (masteredEl) masteredEl.textContent = String(stats.masteredCount);
+  if (accuracyEl) accuracyEl.textContent = `${stats.accuracy}%`;
 
   // Celebratory sound
-  playFeedbackSound(true);
+  if (stats.practicedCount > 0) {
+    playFeedbackSound(true);
+  }
 }
 
 function isEditableShortcutTarget(target) {

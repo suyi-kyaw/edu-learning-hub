@@ -3155,44 +3155,27 @@
     if (api && typeof api.getProgressSummary === 'function') {
       return api.getProgressSummary();
     }
-    const progress = (api && typeof api.getUserProgress === 'function' && api.getUserProgress()) || null;
     const isSignedIn = Boolean(api && typeof api.getState === 'function' && api.getState()?.user);
-    const completedIds = isSignedIn && progress && Array.isArray(progress.completedLessonIds) ? progress.completedLessonIds : [];
-    const totalCompleted = completedIds.length;
-    let rankInfo = RANK_DEFS[0];
-    for (let i = RANK_DEFS.length - 1; i >= 0; i--) {
-      if (totalCompleted >= RANK_DEFS[i].minCompleted) {
-        rankInfo = RANK_DEFS[i];
-        break;
-      }
-    }
-    const nextDef = rankInfo.nextRequired !== null ? RANK_DEFS.find((d) => d.minCompleted === rankInfo.nextRequired) : null;
-    const nextRankLabel = nextDef ? nextDef.rank : 'Max Rank';
-    const progressPercent =
-      rankInfo.nextRequired !== null
-        ? Math.min(100, Math.round((Math.max(0, totalCompleted - rankInfo.minCompleted) / Math.max(1, rankInfo.nextRequired - rankInfo.minCompleted)) * 100))
-        : 100;
-    const today = localDateStr();
-    const lastCompletedDate = isSignedIn && progress ? progress.lastCompletedDate || '' : '';
+    const rankInfo = RANK_DEFS[0];
     return {
       isSignedIn,
-      totalCompleted,
-      completedLessonIds: completedIds,
-      currentStreak: isSignedIn && progress ? Number(progress.currentStreak) || 0 : 0,
-      bestStreak: isSignedIn && progress ? Number(progress.bestStreak) || 0 : 0,
-      lastCompletedDate,
-      completedToday: isSignedIn && Boolean(lastCompletedDate && lastCompletedDate === today),
-      reminderEnabled: progress ? progress.reminderEnabled !== false : true,
-      reminderTime: progress ? progress.reminderTime || '18:00' : '18:00',
+      totalCompleted: 0,
+      completedLessonIds: [],
+      currentStreak: 0,
+      bestStreak: 0,
+      lastCompletedDate: '',
+      completedToday: false,
+      reminderEnabled: false,
+      reminderTime: '18:00',
       rank: {
         ...rankInfo,
         class: rankInfo.cls,
-        count: totalCompleted,
-        progressPercent,
-        progressText: rankInfo.nextRequired !== null ? `${totalCompleted} / ${rankInfo.nextRequired} completed` : 'Maximum Rank Achieved!',
-        nextRankLabel,
-        nextRankName: rankInfo.nextRequired !== null ? `Next: ${nextRankLabel}` : 'Max Rank',
-        neededForNext: rankInfo.nextRequired !== null ? Math.max(1, rankInfo.nextRequired - totalCompleted) : 0
+        count: 0,
+        progressPercent: 0,
+        progressText: '0 / 1 completed',
+        nextRankLabel: 'Scholar',
+        nextRankName: 'Next: Scholar',
+        neededForNext: 1
       }
     };
   }
@@ -3225,21 +3208,43 @@
     if (!isSignedIn) {
       if (countEl) countEl.textContent = '0';
       if (streakBadge) {
-        streakBadge.classList.remove('is-active');
+        streakBadge.classList.remove('is-active', 'show-tooltip');
         streakBadge.setAttribute('aria-label', 'Daily Streak: 0 days. Sign in to track your streak.');
       }
+      if (streakTitle) streakTitle.textContent = '🔥 Start Your Daily Streak';
+      if (streakDesc) streakDesc.textContent = 'Sign in and complete any lesson today to ignite your streak!';
       if (levelBadge) {
-        levelBadge.classList.remove('rank-scholar', 'rank-master');
+        levelBadge.classList.remove('rank-scholar', 'rank-master', 'show-tooltip');
         levelBadge.classList.add('rank-novice');
+        levelBadge.setAttribute('aria-label', 'User Level: Novice (Level 1)');
+        levelBadge.setAttribute('title', 'User Learning Rank: Novice (初学者)');
       }
       if (levelIcon) levelIcon.textContent = '🌱';
       if (levelRank) levelRank.textContent = 'Novice';
       if (levelSub) levelSub.textContent = 'Lvl 1';
+      if (lvlTitle) lvlTitle.textContent = '🌱 Novice (Level 1)';
+      if (lvlCn) lvlCn.textContent = '初学者';
+      if (lvlDesc) lvlDesc.textContent = 'Complete 1 more lesson to reach Scholar rank!';
+      if (lvlBar) lvlBar.style.width = '0%';
+      if (lvlProg) lvlProg.textContent = '0 / 1 completed';
+      if (lvlNext) lvlNext.textContent = 'Next: Scholar';
+      const remDot = document.getElementById('reminderStatusDot');
+      const remBell = document.getElementById('reminderBellBtn');
+      if (remDot) remDot.classList.remove('active');
+      if (remBell) remBell.setAttribute('title', 'Daily Study Reminder');
       const remModal = document.getElementById('reminderModal');
-      if (remModal && remModal.classList.contains('active')) {
-        remModal.classList.remove('active');
-        remModal.setAttribute('aria-hidden', 'true');
-        document.body.style.overflow = '';
+      if (remModal) {
+        const iconEl = remModal.querySelector('#goalStatusIcon');
+        const titleEl = remModal.querySelector('#goalStatusTitle');
+        const descEl = remModal.querySelector('#goalStatusDesc');
+        if (iconEl) iconEl.textContent = '⏳';
+        if (titleEl) titleEl.textContent = 'Daily Goal Pending';
+        if (descEl) descEl.textContent = 'Sign in to enable daily study reminders.';
+        if (remModal.classList.contains('active')) {
+          remModal.classList.remove('active');
+          remModal.setAttribute('aria-hidden', 'true');
+          document.body.style.overflow = '';
+        }
       }
       return;
     }

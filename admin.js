@@ -21,6 +21,7 @@
     lessons: 'Lessons & Exercises',
     games: 'Wordwall Games',
     users: 'Users & Memberships',
+    classes: 'Classes & Batches',
     connection: 'Connection'
   };
 
@@ -33,6 +34,7 @@
     storiesData: { Lessons: [], Story: [], Vocabulary: [], Exercises: [] },
     reelsData: { Videos: [] },
     lessonsData: { Lessons: [], Vocabulary: [], Writing: [], Exercises: [], Games: [], Pronunciation: [], Bonus: [] },
+    classesData: { batches: [], teachers: [], students: [], loaded: false, loading: false },
     filters: {
       storySearch: '',
       reelSearch: '',
@@ -2286,10 +2288,12 @@
     const cLessons = document.getElementById('countLessons');
     const cGames = document.getElementById('countGames');
     const cUsers = document.getElementById('countUsers');
+    const cClasses = document.getElementById('countClasses');
     if (cStories) cStories.textContent = String(state.storiesData.Lessons.length);
     if (cReels) cReels.textContent = String(state.reelsData.Videos.length);
     if (cLessons) cLessons.textContent = String(state.lessonsData.Lessons.length);
     if (cGames) cGames.textContent = String(state.lessonsData.Games.length);
+    if (cClasses) cClasses.textContent = String((state.classesData?.batches || []).length);
     if (cUsers) {
       const pending = (state.authState?.allRequests || []).filter((r) => r.status === 'pending').length;
       const totalU = (state.authState?.allUsers || []).length;
@@ -17589,6 +17593,328 @@
     void loadConnectionMatrix();
   }
 
+  async function loadAdminClassesData(forceReload = false) {
+    if (state.classesData.loading) return;
+    if (state.classesData.loaded && !forceReload) return;
+    const auth = window.LinguaAuth;
+    if (!auth || typeof auth.adminFetchClassBatches !== 'function') return;
+    state.classesData.loading = true;
+    try {
+      const res = await auth.adminFetchClassBatches();
+      state.classesData.batches = Array.isArray(res?.batches) ? res.batches : [];
+      state.classesData.teachers = Array.isArray(res?.teachers) ? res.teachers : [];
+      state.classesData.students = Array.isArray(res?.students) ? res.students : [];
+      state.classesData.loaded = true;
+      updateNavCounts();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to load class batches.', 'error');
+    } finally {
+      state.classesData.loading = false;
+      if (state.activeTab === 'classes') {
+        const vp = document.getElementById('adminViewport');
+        if (vp) renderClassesTab(vp);
+      }
+    }
+  }
+
+  function openClassBatchModal(existingBatch) {
+    const isEdit = Boolean(existingBatch);
+    const teachers = state.classesData.teachers || [];
+    const students = state.classesData.students || [];
+    const batch = existingBatch || {
+      batchId: `batch_${Date.now().toString(36)}`,
+      name: '',
+      courseLevel: 'HSK 2',
+      teacherUid: teachers[0]?.uid || '',
+      teacherName: teachers[0]?.displayName || '',
+      studentUids: [],
+      attendanceByStudent: {},
+      scheduleSlots: [],
+      sessionNotes: ''
+    };
+    const selectedSet = new Set(Array.isArray(batch.studentUids) ? batch.studentUids : []);
+    const attendanceMap = Object.assign({}, batch.attendanceByStudent || {});
+
+    const renderStudentRows = (filterText) => {
+      const q = String(filterText || '').trim().toLowerCase();
+      return students
+        .filter((s) => !q || String(s.displayName || '').toLowerCase().includes(q) || String(s.uid || '').toLowerCase().includes(q))
+        .map((s) => {
+          const checked = selectedSet.has(s.uid);
+          const att = attendanceMap[s.uid]?.status || 'Unmarked';
+          const lvls = Array.isArray(s.unlockedLevels) && s.unlockedLevels.length ? s.unlockedLevels.join(', ') : 'Free Preview';
+          return `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; border-bottom:1px solid #e2e8f0;">
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer; flex:1; min-width:0;">
+                <input type="checkbox" data-batch-stu-chk="${escapeHTML(s.uid)}" ${checked ? 'checked' : ''} />
+                <span style="font-weight:600; font-size:0.86rem;">${escapeHTML(s.displayName || s.uid)}</span>
+                <span style="font-size:0.76rem; color:#64748b;">(${escapeHTML(lvls)})</span>
+              </label>
+              <select data-batch-stu-att="${escapeHTML(s.uid)}" style="padding:4px 8px; border-radius:6px; border:1px solid #cbd5e1; font-size:0.78rem;">
+                ${['Unmarked', 'Present', 'Late', 'Absent', 'Excused']
+                  .map((st) => `<option value="${st}" ${att === st ? 'selected' : ''}>${st}</option>`)
+                  .join('')}
+              </select>
+            </div>
+          `;
+        })
+        .join('') || '<div style="padding:14px; text-align:center; color:#64748b;">No student accounts match this search.</div>';
+    };
+
+    openModal(
+      `
+      <div class="admin-modal-header">
+        <div>
+          <h2>${isEdit ? 'Edit Class Batch' : 'Create Class Batch'}</h2>
+          <p style="margin:2px 0 0; font-size:0.84rem; color:#64748b;">Assign a Teacher and select enrolled Students. Teachers view this roster read-only.</p>
+        </div>
+        <button type="button" class="admin-modal-close" id="btnCloseBatchModal">✕</button>
+      </div>
+      <form id="adminBatchForm" style="margin-top:14px;">
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
+          <div class="admin-field">
+            <label for="batchNameInp">Batch Name *</label>
+            <input type="text" id="batchNameInp" required maxlength="120" value="${escapeHTML(batch.name)}" placeholder="e.g. HSK 2 Evening Cohort A" />
+          </div>
+          <div class="admin-field">
+            <label for="batchCourseInp">Course Level *</label>
+            <input type="text" id="batchCourseInp" required maxlength="80" value="${escapeHTML(batch.courseLevel || 'HSK 2')}" placeholder="e.g. HSK 2" />
+          </div>
+        </div>
+
+        <div class="admin-field" style="margin-bottom:12px;">
+          <label for="batchTeacherSel">Assigned Teacher</label>
+          <select id="batchTeacherSel">
+            <option value="">-- Unassigned --</option>
+            ${teachers
+              .map(
+                (t) =>
+                  `<option value="${escapeHTML(t.uid)}" ${batch.teacherUid === t.uid ? 'selected' : ''}>${escapeHTML(t.displayName)} (${escapeHTML(t.role)})</option>`
+              )
+              .join('')}
+          </select>
+        </div>
+
+        <div class="admin-field" style="margin-bottom:12px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
+            <label style="margin:0;">Enrolled Students &amp; Attendance (<span id="batchSelectedStuCount">${selectedSet.size}</span>)</label>
+            <input type="search" id="batchStuFilterInp" placeholder="Filter students…" style="padding:5px 9px; border-radius:8px; border:1px solid #cbd5e1; font-size:0.8rem; width:190px;" />
+          </div>
+          <div id="batchStudentChecklist" style="max-height:220px; overflow-y:auto; border:1px solid #cbd5e1; border-radius:10px; background:#fff;">
+            ${renderStudentRows('')}
+          </div>
+        </div>
+
+        <div class="admin-field" style="margin-bottom:16px;">
+          <label for="batchNotesInp">Session Notes (Optional)</label>
+          <textarea id="batchNotesInp" rows="2" maxlength="4000" placeholder="Shared notes for live online classes…">${escapeHTML(batch.sessionNotes || '')}</textarea>
+        </div>
+
+        <div class="admin-modal-actions">
+          <button type="button" class="admin-btn admin-btn-secondary" id="btnCancelBatchModal">Cancel</button>
+          <button type="submit" class="admin-btn admin-btn-primary" id="btnSubmitBatchModal">Save Class Batch</button>
+        </div>
+      </form>
+      `,
+      { guardUnsaved: false }
+    );
+
+    const closeBtn = document.getElementById('btnCloseBatchModal');
+    const cancelBtn = document.getElementById('btnCancelBatchModal');
+    if (closeBtn) closeBtn.onclick = closeModal;
+    if (cancelBtn) cancelBtn.onclick = closeModal;
+
+    const checklistEl = document.getElementById('batchStudentChecklist');
+    const countSpan = document.getElementById('batchSelectedStuCount');
+    const wireChecklistInputs = () => {
+      if (!checklistEl) return;
+      checklistEl.querySelectorAll('[data-batch-stu-chk]').forEach((chk) => {
+        chk.onchange = () => {
+          const uid = chk.getAttribute('data-batch-stu-chk');
+          if (!uid) return;
+          if (chk.checked) selectedSet.add(uid);
+          else selectedSet.delete(uid);
+          if (countSpan) countSpan.textContent = String(selectedSet.size);
+        };
+      });
+      checklistEl.querySelectorAll('[data-batch-stu-att]').forEach((sel) => {
+        sel.onchange = () => {
+          const uid = sel.getAttribute('data-batch-stu-att');
+          if (!uid) return;
+          attendanceMap[uid] = { status: sel.value || 'Unmarked', updatedAt: new Date().toISOString() };
+        };
+      });
+    };
+    wireChecklistInputs();
+
+    const filterInp = document.getElementById('batchStuFilterInp');
+    if (filterInp && checklistEl) {
+      filterInp.oninput = () => {
+        checklistEl.innerHTML = renderStudentRows(filterInp.value);
+        wireChecklistInputs();
+      };
+    }
+
+    const formEl = document.getElementById('adminBatchForm');
+    if (formEl) {
+      formEl.onsubmit = async (e) => {
+        e.preventDefault();
+        const saveBtn = document.getElementById('btnSubmitBatchModal');
+        const tSel = document.getElementById('batchTeacherSel');
+        const teacherUid = tSel ? tSel.value : '';
+        const teacherObj = teachers.find((t) => t.uid === teacherUid);
+        const studentUids = Array.from(selectedSet);
+        const cleanedAtt = {};
+        studentUids.forEach((uid) => {
+          if (attendanceMap[uid]) cleanedAtt[uid] = attendanceMap[uid];
+        });
+
+        const payload = {
+          batchId: batch.batchId,
+          name: String(document.getElementById('batchNameInp')?.value || '').trim(),
+          courseLevel: String(document.getElementById('batchCourseInp')?.value || 'HSK 2').trim(),
+          teacherUid,
+          teacherName: teacherObj ? teacherObj.displayName : '',
+          studentUids,
+          attendanceByStudent: cleanedAtt,
+          scheduleSlots: Array.isArray(batch.scheduleSlots) ? batch.scheduleSlots : [],
+          sessionNotes: String(document.getElementById('batchNotesInp')?.value || '').trim()
+        };
+
+        if (saveBtn) {
+          saveBtn.disabled = true;
+          saveBtn.textContent = 'Saving…';
+        }
+        try {
+          const saved = await window.LinguaAuth.adminSaveClassBatch(payload);
+          state.classesData.batches = [
+            saved,
+            ...(state.classesData.batches || []).filter((b) => b.batchId !== saved.batchId)
+          ];
+          updateNavCounts();
+          closeModal();
+          toast(`Saved batch "${saved.name}".`, 'success');
+          renderActiveTab();
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Failed to save class batch.', 'error');
+          if (saveBtn) {
+            saveBtn.disabled = false;
+            saveBtn.textContent = 'Save Class Batch';
+          }
+        }
+      };
+    }
+  }
+
+  function renderClassesTab(viewport) {
+    if (!state.classesData.loaded && !state.classesData.loading) {
+      void loadAdminClassesData(false);
+    }
+    const batches = state.classesData.batches || [];
+
+    viewport.innerHTML = `
+      <div class="admin-panel-card">
+        <div class="admin-panel-head">
+          <div>
+            <h2>Classes &amp; Batches (${batches.length})</h2>
+            <p>Assign teachers and student batches for the Teacher Portal (My Classes, Student Progress, and Online Class).</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="admin-btn admin-btn-secondary" id="btnRefreshClasses">Refresh Batches</button>
+            <button type="button" class="admin-btn admin-btn-primary" id="btnCreateClassBatch">+ Create Class Batch</button>
+          </div>
+        </div>
+
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>Batch Name</th>
+                <th>Course Level</th>
+                <th>Assigned Teacher</th>
+                <th>Students</th>
+                <th>Schedule Slots</th>
+                <th>Updated</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                state.classesData.loading && !state.classesData.loaded
+                  ? `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">Loading class batches…</td></tr>`
+                  : batches.length === 0
+                  ? `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No class batches created yet. Click "+ Create Class Batch" to assign students to a teacher.</td></tr>`
+                  : batches
+                      .map((b) => {
+                        const slotCount = Array.isArray(b.scheduleSlots) ? b.scheduleSlots.length : 0;
+                        const stuCount = Array.isArray(b.studentUids) ? b.studentUids.length : 0;
+                        const upd = b.updatedAt ? String(b.updatedAt).slice(0, 10) : '—';
+                        return `
+                        <tr>
+                          <td><strong>${escapeHTML(b.name)}</strong></td>
+                          <td>${escapeHTML(b.courseLevel || 'HSK 2')}</td>
+                          <td>${escapeHTML(b.teacherName || 'Unassigned')}</td>
+                          <td style="font-variant-numeric:tabular-nums;">${stuCount} student${stuCount === 1 ? '' : 's'}</td>
+                          <td style="font-variant-numeric:tabular-nums;">${slotCount} slot${slotCount === 1 ? '' : 's'}</td>
+                          <td style="font-variant-numeric:tabular-nums;">${escapeHTML(upd)}</td>
+                          <td>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-edit-batch="${escapeHTML(b.batchId)}">Edit</button>
+                              <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-del-batch="${escapeHTML(b.batchId)}">Delete</button>
+                            </div>
+                          </td>
+                        </tr>
+                      `;
+                      })
+                      .join('')
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    const refBtn = document.getElementById('btnRefreshClasses');
+    if (refBtn) refBtn.onclick = () => void loadAdminClassesData(true);
+    const addBtn = document.getElementById('btnCreateClassBatch');
+    if (addBtn) addBtn.onclick = () => openClassBatchModal(null);
+
+    viewport.querySelectorAll('[data-edit-batch]').forEach((btn) => {
+      btn.onclick = () => {
+        const b = (state.classesData.batches || []).find((x) => x.batchId === btn.getAttribute('data-edit-batch'));
+        if (b) openClassBatchModal(b);
+      };
+    });
+
+    viewport.querySelectorAll('[data-del-batch]').forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.getAttribute('data-del-batch');
+        const b = (state.classesData.batches || []).find((x) => x.batchId === id);
+        if (!id || !b) return;
+        if (btn.dataset.confirmDelete !== '1') {
+          btn.dataset.confirmDelete = '1';
+          btn.textContent = 'Confirm?';
+          setTimeout(() => {
+            if (btn.isConnected && btn.dataset.confirmDelete === '1') {
+              btn.dataset.confirmDelete = '';
+              btn.textContent = 'Delete';
+            }
+          }, 3000);
+          return;
+        }
+        try {
+          await window.LinguaAuth.adminDeleteClassBatch(id);
+          state.classesData.batches = (state.classesData.batches || []).filter((x) => x.batchId !== id);
+          updateNavCounts();
+          toast(`Deleted batch "${b.name}".`, 'success');
+          renderActiveTab();
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Failed to delete batch.', 'error');
+        }
+      };
+    });
+  }
+
   // --- Tab Routing & Auth Gate ---
   function renderActiveTab() {
     const viewport = document.getElementById('adminViewport');
@@ -17613,6 +17939,7 @@
     else if (state.activeTab === 'lessons') renderLessonsTab(viewport);
     else if (state.activeTab === 'games') renderGamesTab(viewport);
     else if (state.activeTab === 'users') renderUsersTab(viewport);
+    else if (state.activeTab === 'classes') renderClassesTab(viewport);
     else if (state.activeTab === 'connection') renderConnectionTab(viewport);
   }
 

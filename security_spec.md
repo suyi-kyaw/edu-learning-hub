@@ -25,3 +25,6 @@
 11. **ID Poisoning Attack**: User creates doc with 500-char or invalid-character ID (`"req/../admin"`).
 12. **Unauthorized Catalog Mutation**: Non-admin student attempts to set `/lessonCatalog/hsk2-01` to `"accessType": "free"`.
 13. **Unauthorized Site Config / Logo / Worker Hijack**: Non-admin student or anonymous user attempts to overwrite `/siteConfig/homepage` `siteLogoUrl`, `workerApiBaseUrl`, contact email, or hero text.
+14. **Teacher Batch & PII Escalation**: Teacher attempts to `list(/users)`, assign themselves to `/classBatches/{id}`, edit student roster/attendance in `/classBatches/{id}`, or read `/studentProgressSummaries/{uid}` for a student whose `assignedTeacherUids` does not include the teacher.
+15. **Unflagged Slide Leakage**: Student attempts to read `/lessonSlideDownloads/{id}` with `linkToLessonDownload == false` or read `/teacherPresentations/{id}`.
+

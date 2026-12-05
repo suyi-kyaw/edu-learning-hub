@@ -179,6 +179,224 @@
     );
   }
 
+  function parseTsFast(val) {
+    if (!val) return 0;
+    if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+    var s = String(val).trim();
+    if (!s) return 0;
+    var ms = Date.parse(s);
+    return Number.isFinite(ms) ? ms : 0;
+  }
+
+  function pickEarliestRegFast() {
+    var bestIso = '';
+    var bestMs = Infinity;
+    for (var i = 0; i < arguments.length; i++) {
+      var raw = arguments[i];
+      if (!raw) continue;
+      var s = String(raw).trim();
+      var ms = Date.parse(s);
+      if (Number.isFinite(ms) && ms > 0 && ms < bestMs) {
+        bestMs = ms;
+        bestIso = s;
+      }
+    }
+    return bestIso;
+  }
+
+  var RANK_DEFINITIONS_FAST = [
+    { level: 1, rank: 'Novice', chineseRank: '初学者', minCompleted: 0, icon: '🌱', cls: 'rank-novice', nextRequired: 1 },
+    { level: 2, rank: 'Scholar', chineseRank: '学者', minCompleted: 1, icon: '📚', cls: 'rank-scholar', nextRequired: 2 },
+    { level: 3, rank: 'Master', chineseRank: '大师', minCompleted: 2, icon: '👑', cls: 'rank-master', nextRequired: null }
+  ];
+
+  function getLocalDateStrFast(date) {
+    var d = date ? new Date(date) : new Date();
+    var y = d.getFullYear();
+    var m = String(d.getMonth() + 1).padStart(2, '0');
+    var day = String(d.getDate()).padStart(2, '0');
+    return y + '-' + m + '-' + day;
+  }
+
+  function getDateDiffDaysFast(d1, d2) {
+    if (!d1 || !d2) return Infinity;
+    var t1 = Date.parse(String(d1) + 'T00:00:00');
+    var t2 = Date.parse(String(d2) + 'T00:00:00');
+    if (!Number.isFinite(t1) || !Number.isFinite(t2)) return Infinity;
+    return Math.round((t2 - t1) / 86400000);
+  }
+
+  function sanitizeDateStrFast(raw) {
+    var s = String(raw || '').trim();
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+  }
+
+  function sanitizeTimeStrFast(raw) {
+    var s = String(raw || '').trim();
+    return /^([01]\d|2[0-3]):([0-5]\d)$/.test(s) ? s : '18:00';
+  }
+
+  function normalizeLessonIdKeyFast(id) {
+    return String(id || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  }
+
+  function dedupeCompletedLessonIdsFast(ids) {
+    var list = Array.isArray(ids) ? ids : [];
+    var byKey = {};
+    var order = [];
+    for (var i = 0; i < list.length; i++) {
+      var clean = String(list[i] || '').trim().slice(0, 128);
+      if (!clean) continue;
+      var k = normalizeLessonIdKeyFast(clean);
+      if (!k) continue;
+      if (!byKey[k]) {
+        order.push(k);
+      }
+      byKey[k] = clean;
+    }
+    return order.map(function (k) { return byKey[k]; }).slice(-200);
+  }
+
+  function createDefaultUserProgressFast(uid) {
+    return {
+      uid: String(uid || ''),
+      currentStreak: 0,
+      bestStreak: 0,
+      lastCompletedDate: '',
+      streakDates: [],
+      completedLessonIds: [],
+      reminderEnabled: true,
+      reminderTime: '18:00',
+      lastNotifiedDate: ''
+    };
+  }
+
+  function normalizeUserProgressFast(raw, uid) {
+    var cleanUid = String(uid || (raw && raw.uid) || '');
+    if (!raw || typeof raw !== 'object') return createDefaultUserProgressFast(cleanUid);
+    var completedLessonIds = dedupeCompletedLessonIdsFast(raw.completedLessonIds);
+    var lastCompletedDate = sanitizeDateStrFast(raw.lastCompletedDate);
+    var storedStreak = Math.min(10000, Math.max(0, Math.round(Number(raw.currentStreak) || 0)));
+    var today = getLocalDateStrFast();
+    var effectiveStreak = storedStreak;
+    if (completedLessonIds.length === 0 || !lastCompletedDate) {
+      effectiveStreak = 0;
+      if (completedLessonIds.length === 0) {
+        lastCompletedDate = '';
+      }
+    } else {
+      var diff = getDateDiffDaysFast(lastCompletedDate, today);
+      if (diff > 1) {
+        effectiveStreak = 0;
+      } else if (diff === 0 || diff === 1) {
+        effectiveStreak = Math.max(1, storedStreak);
+      }
+    }
+    var bestStreak = Math.min(10000, Math.max(effectiveStreak, Math.round(Number(raw.bestStreak) || 0)));
+    var streakDatesMap = {};
+    var streakDates = [];
+    if (Array.isArray(raw.streakDates)) {
+      for (var i = 0; i < raw.streakDates.length; i++) {
+        var sd = sanitizeDateStrFast(raw.streakDates[i]);
+        if (sd && !streakDatesMap[sd]) {
+          streakDatesMap[sd] = true;
+          streakDates.push(sd);
+        }
+      }
+      streakDates = streakDates.slice(-366);
+    }
+    return {
+      uid: cleanUid,
+      currentStreak: effectiveStreak,
+      bestStreak: bestStreak,
+      lastCompletedDate: lastCompletedDate,
+      streakDates: streakDates,
+      completedLessonIds: completedLessonIds,
+      reminderEnabled: raw.reminderEnabled !== false,
+      reminderTime: sanitizeTimeStrFast(raw.reminderTime),
+      lastNotifiedDate: sanitizeDateStrFast(raw.lastNotifiedDate),
+      updatedAt: raw.updatedAt ? String(raw.updatedAt).trim() : undefined
+    };
+  }
+
+  function pickBestUserProgressFast(uid) {
+    var best = null;
+    var bestScore = -1;
+    for (var i = 1; i < arguments.length; i++) {
+      var cand = arguments[i];
+      if (!cand || typeof cand !== 'object') continue;
+      var norm = normalizeUserProgressFast(cand, uid);
+      var ts = parseTsFast(norm.updatedAt);
+      var hasActivity =
+        norm.completedLessonIds.length > 0 ||
+        norm.currentStreak > 0 ||
+        norm.bestStreak > 0 ||
+        Boolean(norm.lastCompletedDate);
+      var score = ts > 0 ? ts : hasActivity ? 1 : 0;
+      if (
+        !best ||
+        score > bestScore ||
+        (score === bestScore && norm.completedLessonIds.length > best.completedLessonIds.length)
+      ) {
+        best = norm;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  function getRankInfoFast(completedCount) {
+    var count = typeof completedCount === 'number' && Number.isFinite(completedCount)
+      ? Math.max(0, Math.floor(completedCount))
+      : 0;
+    var current = RANK_DEFINITIONS_FAST[0];
+    for (var i = RANK_DEFINITIONS_FAST.length - 1; i >= 0; i--) {
+      if (count >= RANK_DEFINITIONS_FAST[i].minCompleted) {
+        current = RANK_DEFINITIONS_FAST[i];
+        break;
+      }
+    }
+    var progressPercent = 100;
+    var progressText = 'Maximum Rank Achieved!';
+    var nextRankName = 'Max Rank';
+    var nextRankLabel = 'Max Rank';
+    var neededForNext = 0;
+    if (current.nextRequired !== null) {
+      var prevMin = current.minCompleted;
+      var nextReq = current.nextRequired;
+      var numerator = Math.max(0, count - prevMin);
+      var denominator = Math.max(1, nextReq - prevMin);
+      progressPercent = Math.min(100, Math.round((numerator / denominator) * 100));
+      progressText = count + ' / ' + nextReq + ' completed';
+      var nextDef = null;
+      for (var j = 0; j < RANK_DEFINITIONS_FAST.length; j++) {
+        if (RANK_DEFINITIONS_FAST[j].minCompleted === current.nextRequired) {
+          nextDef = RANK_DEFINITIONS_FAST[j];
+          break;
+        }
+      }
+      nextRankLabel = nextDef ? nextDef.rank : 'Next Rank';
+      nextRankName = 'Next: ' + nextRankLabel;
+      neededForNext = Math.max(1, nextReq - count);
+    }
+    return {
+      level: current.level,
+      rank: current.rank,
+      chineseRank: current.chineseRank,
+      minCompleted: current.minCompleted,
+      icon: current.icon,
+      cls: current.cls,
+      class: current.cls,
+      nextRequired: current.nextRequired,
+      count: count,
+      progressPercent: progressPercent,
+      progressText: progressText,
+      nextRankName: nextRankName,
+      nextRankLabel: nextRankLabel,
+      neededForNext: neededForNext
+    };
+  }
+
   function normalizeUserRecord(rawU) {
     if (!rawU || typeof rawU !== 'object') return null;
     var profSrc = rawU.profile && typeof rawU.profile === 'object' ? rawU.profile : rawU;
@@ -208,6 +426,8 @@
     var accStatus = normalizeAccountStatusFast(profSrc.accountStatus, email);
     var expStr = String(profSrc.membershipExpiresAt || '');
     var life = evaluateMembershipLifecycleFast(profSrc.membershipStatus, expStr);
+    var earliestReg = pickEarliestRegFast(profSrc.registeredAt, profSrc.createdAt);
+    var memUpdatedAt = String(profSrc.membershipUpdatedAt || '').trim();
     var profile = {
       uid: uid,
       username: String(profSrc.username || profSrc.displayName || email.split('@')[0] || 'Learner'),
@@ -224,22 +444,38 @@
       subscribedCourses: toList(profSrc.subscribedCourses),
       practiceLessonIds: toList(profSrc.practiceLessonIds),
       practiceCourses: toList(profSrc.practiceCourses),
+      coursePasses: toList(profSrc.coursePasses || profSrc.subscribedCourses),
       linkedProviders: Array.isArray(profSrc.linkedProviders) ? profSrc.linkedProviders : ['password'],
       mustChangePassword: Boolean(profSrc.mustChangePassword === true || String(profSrc.mustChangePassword).toLowerCase() === 'true'),
-      createdAt: String(profSrc.createdAt || ''),
+      isNewUser: Boolean(profSrc.isNewUser === true || String(profSrc.isNewUser).toLowerCase() === 'true'),
+      createdAt: earliestReg || String(profSrc.createdAt || ''),
       updatedAt: String(profSrc.updatedAt || '')
     };
+    if (earliestReg) profile.registeredAt = earliestReg;
+    if (memUpdatedAt) profile.membershipUpdatedAt = memUpdatedAt;
+    if (profSrc.lastLessonId !== undefined) profile.lastLessonId = String(profSrc.lastLessonId || '');
+    if (profSrc.lastLessonTab !== undefined) profile.lastLessonTab = String(profSrc.lastLessonTab || '');
+    if (profSrc.lastLessonVideoIndex !== undefined) profile.lastLessonVideoIndex = Number(profSrc.lastLessonVideoIndex) || 0;
+    if (profSrc.videoProgressJson !== undefined) profile.videoProgressJson = String(profSrc.videoProgressJson || '{}');
+    if (profSrc.lastLessonUpdatedAt !== undefined) profile.lastLessonUpdatedAt = String(profSrc.lastLessonUpdatedAt || '');
     return {
       uid: uid,
       profile: profile,
       passwordHash: effectiveHash,
-      _adminEditedLocal: Boolean(rawU._adminEditedLocal)
+      _syncedToBackend: Boolean(rawU._syncedToBackend),
+      _adminEditedLocal: Boolean(rawU._adminEditedLocal),
+      _pendingGithubSync: Boolean(rawU._pendingGithubSync),
+      _pendingProfileSync: Boolean(rawU._pendingProfileSync),
+      _pendingLearningStateSync: Boolean(rawU._pendingLearningStateSync),
+      _githubSyncedAt: Number(rawU._githubSyncedAt) || 0
     };
   }
 
   var AUTH_IDB_NAME = 'linguapath_auth_idb_v1';
   var AUTH_IDB_STORE = 'kv';
   var explicitLoggedOut = false;
+  var isLoggingOut = false;
+  var authSessionEpoch = 0;
 
   function safeStorageGet(key) {
     try {
@@ -371,18 +607,24 @@
     return {
       profile: record.profile,
       passwordHash: safeHash,
-      _syncedToBackend: Boolean(record._syncedToBackend)
+      _syncedToBackend: Boolean(record._syncedToBackend),
+      _adminEditedLocal: Boolean(record._adminEditedLocal),
+      _pendingGithubSync: Boolean(record._pendingGithubSync)
     };
   }
 
-  function mirrorFastAuthToIdb(uid, profile, summary, token, overlayEntry) {
-    explicitLoggedOut = false;
+  function mirrorFastAuthToIdb(uid, profile, summary, token, overlayEntry, userProgress) {
+    if (explicitLoggedOut || isLoggingOut) return;
     if (uid) void idbPutAuthValue('sessionUid', String(uid));
     if (token) void idbPutAuthValue('apiToken', String(token));
     if (profile && profile.uid && profile.email) {
+      var prevSnap = readSessionCacheSafe();
+      var preservedProg = userProgress || (prevSnap && prevSnap.profile && prevSnap.profile.uid === profile.uid ? prevSnap.userProgress : undefined);
       var snap = {
         user: summary || buildAuthSummary(profile),
         profile: profile,
+        myRequests: prevSnap && prevSnap.profile && prevSnap.profile.uid === profile.uid ? prevSnap.myRequests : undefined,
+        userProgress: preservedProg,
         updatedAt: new Date().toISOString()
       };
       safeStorageSet(SESSION_CACHE_KEY, JSON.stringify(snap), true);
@@ -449,15 +691,31 @@
     try {
       var ov = readLocalOverlaySafe();
       var existing = ov.users[record.profile.uid];
+      var mergedProf = existing && existing.profile
+        ? mergeFastProfileEntitlementSafe(
+            record.profile,
+            existing.profile,
+            Boolean(existing._adminEditedLocal),
+            Boolean(existing._pendingGithubSync)
+          )
+        : record.profile;
       var pwHash = record.passwordHash || (existing && existing.passwordHash) || '';
       var entry = {
-        profile: record.profile,
+        profile: mergedProf,
         passwordHash: pwHash,
-        _syncedToBackend: Boolean(record._syncedToBackend || (existing && existing._syncedToBackend))
+        _syncedToBackend: Boolean(record._syncedToBackend || (existing && existing._syncedToBackend)),
+        _adminEditedLocal: Boolean(record._adminEditedLocal || (existing && existing._adminEditedLocal)),
+        _pendingGithubSync:
+          record._pendingGithubSync !== undefined
+            ? Boolean(record._pendingGithubSync)
+            : Boolean(existing && existing._pendingGithubSync),
+        _githubSyncedAt: Number(record._githubSyncedAt || (existing && existing._githubSyncedAt) || 0),
+        _pendingProfileSync: Boolean(record._pendingProfileSync || (existing && existing._pendingProfileSync)),
+        _pendingLearningStateSync: Boolean(record._pendingLearningStateSync || (existing && existing._pendingLearningStateSync))
       };
       ov.users[record.profile.uid] = entry;
       safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ov), false);
-      mirrorFastAuthToIdb(record.profile.uid, record.profile, null, null, entry);
+      mirrorFastAuthToIdb(record.profile.uid, mergedProf, null, null, entry);
     } catch (_) {}
   }
 
@@ -569,6 +827,79 @@
     );
   }
 
+  function mergeFastProfileEntitlementSafe(remoteProf, localProf, localIsAdminEdited, localPendingGithubSync) {
+    if (!remoteProf) return localProf;
+    if (!localProf) return remoteProf;
+    var remoteTs = parseTsFast(remoteProf.updatedAt);
+    var localTs = parseTsFast(localProf.updatedAt);
+    var remoteMemMs = parseTsFast(remoteProf.membershipUpdatedAt);
+    var localMemMs = parseTsFast(localProf.membershipUpdatedAt);
+    var earliestReg = pickEarliestRegFast(
+      remoteProf.registeredAt,
+      remoteProf.createdAt,
+      localProf.registeredAt,
+      localProf.createdAt
+    );
+
+    if (localIsAdminEdited) {
+      var remoteMemClearlyNewer =
+        !localPendingGithubSync &&
+        ((localMemMs > 0 && remoteMemMs > localMemMs + 1000) ||
+          (localMemMs === 0 && remoteMemMs > 0 && remoteTs > localTs + 1000));
+      if (!remoteMemClearlyNewer) {
+        return Object.assign({}, localProf, {
+          createdAt: earliestReg || localProf.createdAt || remoteProf.createdAt || ''
+        }, earliestReg ? { registeredAt: earliestReg } : {});
+      }
+    }
+
+    var remoteEnt = isEntitledFast(remoteProf);
+    var localEnt = isEntitledFast(localProf);
+    var keepRemoteEnt = false;
+    if (remoteMemMs > 0 && localMemMs > 0 && remoteMemMs !== localMemMs) {
+      keepRemoteEnt = remoteMemMs > localMemMs;
+    } else if (remoteMemMs > 0 && localMemMs === 0) {
+      keepRemoteEnt = (remoteEnt || !localEnt) ? true : (localTs === 0 || remoteMemMs > localTs);
+    } else if (localMemMs > 0 && remoteMemMs === 0) {
+      keepRemoteEnt = (localEnt || !remoteEnt) ? false : !(remoteTs === 0 || localMemMs > remoteTs);
+    } else if (remoteEnt !== localEnt) {
+      keepRemoteEnt = remoteEnt;
+    } else {
+      keepRemoteEnt = remoteTs >= localTs;
+    }
+
+    var metaSrc = localTs > remoteTs ? localProf : remoteProf;
+    var entSrc = keepRemoteEnt ? remoteProf : localProf;
+    var accSrc = remoteMemMs !== localMemMs ? entSrc : (remoteTs >= localTs ? remoteProf : localProf);
+    var life = evaluateMembershipLifecycleFast(entSrc.membershipStatus, entSrc.membershipExpiresAt);
+    var resolvedMemUpdatedAt = String(
+      entSrc.membershipUpdatedAt ||
+        (keepRemoteEnt ? localProf.membershipUpdatedAt : remoteProf.membershipUpdatedAt) ||
+        ''
+    ).trim();
+    var merged = Object.assign({}, remoteProf, metaSrc, {
+      uid: remoteProf.uid || localProf.uid,
+      role:
+        remoteProf.role === 'admin' || localProf.role === 'admin'
+          ? 'admin'
+          : normalizeClientRole(metaSrc.role, metaSrc.email),
+      accountStatus: normalizeAccountStatusFast(accSrc.accountStatus, metaSrc.email),
+      membershipStatus: life.status,
+      daysUntilExpiry: life.daysRemaining,
+      membershipPlan: String(entSrc.membershipPlan || 'none'),
+      membershipExpiresAt: String(entSrc.membershipExpiresAt || ''),
+      subscribedLessonIds: Array.isArray(entSrc.subscribedLessonIds) ? entSrc.subscribedLessonIds.slice() : [],
+      subscribedCourses: Array.isArray(entSrc.subscribedCourses) ? entSrc.subscribedCourses.slice() : [],
+      practiceLessonIds: Array.isArray(entSrc.practiceLessonIds) ? entSrc.practiceLessonIds.slice() : [],
+      practiceCourses: Array.isArray(entSrc.practiceCourses) ? entSrc.practiceCourses.slice() : [],
+      coursePasses: Array.isArray(entSrc.coursePasses) ? entSrc.coursePasses.slice() : (Array.isArray(entSrc.subscribedCourses) ? entSrc.subscribedCourses.slice() : []),
+      createdAt: earliestReg || metaSrc.createdAt || ''
+    });
+    if (earliestReg) merged.registeredAt = earliestReg;
+    if (resolvedMemUpdatedAt) merged.membershipUpdatedAt = resolvedMemUpdatedAt;
+    return merged;
+  }
+
   function findCandidateRecord(email, staticStore) {
     var clean = String(email || '').trim().toLowerCase();
     var ov = readLocalOverlaySafe();
@@ -581,29 +912,20 @@
     });
     var staticMatch = staticStore && staticStore.byEmail ? staticStore.byEmail[clean] || null : null;
     if (ovMatch && staticMatch) {
-      if (ovMatch._adminEditedLocal) return ovMatch;
-      var ovTs = Date.parse(String(ovMatch.profile.updatedAt || '')) || 0;
-      var stTs = Date.parse(String(staticMatch.profile.updatedAt || '')) || 0;
-      if (isEntitledFast(staticMatch.profile) && !isEntitledFast(ovMatch.profile)) {
-        var metaSrc = ovTs > stTs ? ovMatch.profile : staticMatch.profile;
-        return {
-          uid: staticMatch.uid || ovMatch.uid,
-          passwordHash: ovMatch.passwordHash || staticMatch.passwordHash,
-          profile: Object.assign({}, staticMatch.profile, {
-            username: metaSrc.username,
-            phoneNumber: metaSrc.phoneNumber,
-            dob: metaSrc.dob,
-            membershipStatus: staticMatch.profile.membershipStatus,
-            membershipPlan: staticMatch.profile.membershipPlan,
-            membershipExpiresAt: staticMatch.profile.membershipExpiresAt,
-            subscribedLessonIds: staticMatch.profile.subscribedLessonIds,
-            subscribedCourses: staticMatch.profile.subscribedCourses,
-            practiceLessonIds: staticMatch.profile.practiceLessonIds,
-            practiceCourses: staticMatch.profile.practiceCourses
-          })
-        };
-      }
-      return ovTs >= stTs ? ovMatch : staticMatch;
+      var mergedProf = mergeFastProfileEntitlementSafe(
+        staticMatch.profile,
+        ovMatch.profile,
+        Boolean(ovMatch._adminEditedLocal),
+        Boolean(ovMatch._pendingGithubSync)
+      );
+      return {
+        uid: staticMatch.uid || ovMatch.uid,
+        passwordHash: ovMatch.passwordHash || staticMatch.passwordHash,
+        profile: mergedProf,
+        _adminEditedLocal: Boolean(ovMatch._adminEditedLocal),
+        _pendingGithubSync: Boolean(ovMatch._pendingGithubSync),
+        _syncedToBackend: Boolean(ovMatch._syncedToBackend)
+      };
     }
     return ovMatch || staticMatch || null;
   }
@@ -706,34 +1028,31 @@
     var origLogout = typeof api.logout === 'function' ? api.logout.bind(api) : null;
 
     function findHydratedProfile(savedUid, ov, cachedSnap) {
-      if (savedUid && ov.users && ov.users[savedUid]) {
-        var normDirect = normalizeUserRecord(ov.users[savedUid]);
-        if (normDirect && normDirect.profile) return normDirect.profile;
-      }
-      if (cachedSnap && cachedSnap.profile && cachedSnap.profile.email) {
-        var cachedEmail = String(cachedSnap.profile.email).trim().toLowerCase();
-        var ovEmailMatch = null;
+      var directEntry = savedUid && ov.users && ov.users[savedUid] ? normalizeUserRecord(ov.users[savedUid]) : null;
+      var snapRec = cachedSnap && cachedSnap.profile ? normalizeUserRecord(cachedSnap.profile) : null;
+      var targetEmail = String((directEntry && directEntry.profile.email) || (snapRec && snapRec.profile.email) || '').trim().toLowerCase();
+      var ovMatch = directEntry;
+      if (!ovMatch && targetEmail) {
         Object.values(ov.users || {}).some(function (u) {
           var normU = normalizeUserRecord(u);
-          if (normU && normU.profile && normU.profile.email === cachedEmail) {
-            ovEmailMatch = normU.profile;
+          if (normU && normU.profile && normU.profile.email === targetEmail) {
+            ovMatch = normU;
             return true;
           }
           return false;
         });
-        if (ovEmailMatch) {
-          var ovTs = Date.parse(String(ovEmailMatch.updatedAt || '')) || 0;
-          var cTs = Date.parse(String(cachedSnap.profile.updatedAt || '')) || 0;
-          if (cTs > ovTs) {
-            var normSnap = normalizeUserRecord(cachedSnap.profile);
-            return normSnap ? normSnap.profile : cachedSnap.profile;
-          }
-          return ovEmailMatch;
-        }
-        var normCached = normalizeUserRecord(cachedSnap.profile);
-        return normCached ? normCached.profile : cachedSnap.profile;
       }
-      return null;
+      if (ovMatch && snapRec && snapRec.profile.email === ovMatch.profile.email) {
+        return mergeFastProfileEntitlementSafe(
+          snapRec.profile,
+          ovMatch.profile,
+          Boolean(ovMatch._adminEditedLocal),
+          Boolean(ovMatch._pendingGithubSync)
+        );
+      }
+      if (ovMatch && ovMatch.profile) return ovMatch.profile;
+      if (snapRec && snapRec.profile) return snapRec.profile;
+      return cachedSnap && cachedSnap.profile ? cachedSnap.profile : null;
     }
 
     function applyHydratedSessionSnapshot(hydratedProfile, ov, cachedSnap) {
@@ -761,6 +1080,12 @@
         .map(normalizeUserRecord)
         .filter(Boolean)
         .map(function (r) { return r.profile; });
+      var bestHydratedProg = pickBestUserProgressFast(
+        normalizedHydrated.uid,
+        ov && ov.progress && ov.progress[normalizedHydrated.uid],
+        cachedSnap && cachedSnap.userProgress,
+        staticUsersCache && staticUsersCache.progress && staticUsersCache.progress[normalizedHydrated.uid]
+      );
       safeStorageSet(SESSION_UID_STORAGE_KEY, normalizedHydrated.uid, true);
       fastSessionOverride = {
         ready: true,
@@ -770,7 +1095,7 @@
         isTeacher: savedIsTeacher,
         adminClaimed: savedIsAdmin,
         myRequests: cachedSnap && Array.isArray(cachedSnap.myRequests) ? cachedSnap.myRequests : undefined,
-        userProgress: cachedSnap && cachedSnap.userProgress ? cachedSnap.userProgress : undefined,
+        userProgress: bestHydratedProg || undefined,
         allUsers: savedIsAdmin && ovProfiles.length > 0 ? ovProfiles : undefined
       };
       if (typeof api.syncSessionFromExternal === 'function') {
@@ -795,7 +1120,8 @@
 
     // Asynchronous IndexedDB recovery if WebKit evicted localStorage after background tab suspend
     async function recoverFastSessionFromIdb() {
-      if (explicitLoggedOut) return false;
+      if (explicitLoggedOut || isLoggingOut) return false;
+      var startEpoch = authSessionEpoch;
       var curBase = origGetState ? origGetState() : null;
       var curSyncUid = String(safeStorageGet(SESSION_UID_STORAGE_KEY) || '').trim();
       var curApiTok = String(safeStorageGet(API_TOKEN_STORAGE_KEY) || '').trim();
@@ -809,7 +1135,7 @@
           idbGetAuthValue('apiToken'),
           idbGetAuthValue('overlayUsers')
         ]);
-        if (explicitLoggedOut) return false;
+        if (explicitLoggedOut || isLoggingOut || authSessionEpoch !== startEpoch) return false;
         var idbUid = typeof results[0] === 'string' ? results[0].trim() : '';
         var idbSnap = results[1] && typeof results[1] === 'object' ? results[1] : null;
         var idbToken = typeof results[2] === 'string' ? results[2].trim() : '';
@@ -870,6 +1196,23 @@
 
     function computeMergedState() {
       var base = origGetState ? origGetState() : { ready: true, user: null, profile: null, isAdmin: false, isTeacher: false };
+      if (explicitLoggedOut || isLoggingOut) {
+        return {
+          ready: true,
+          user: null,
+          profile: null,
+          userProgress: null,
+          isAdmin: false,
+          isTeacher: false,
+          adminClaimed: Boolean(base && base.adminClaimed),
+          myRequests: [],
+          allRequests: [],
+          allUsers: [],
+          lessonCatalog: (base && base.lessonCatalog) || {},
+          siteConfig: base && base.siteConfig,
+          lastError: base && base.lastError ? base.lastError : null
+        };
+      }
       if (!fastSessionOverride) return base;
       var fastEmail = (fastSessionOverride.profile && fastSessionOverride.profile.email) || (fastSessionOverride.user && fastSessionOverride.user.email) || '';
       var baseEmail = (base.profile && base.profile.email) || (base.user && base.user.email) || '';
@@ -924,11 +1267,7 @@
           : Boolean(mergedAdmin || fastSessionOverride.isTeacher || mergedRole === 'teacher')
       });
       if (sameUser && base.profile) {
-        var baseProfTs = Date.parse(String(base.profile.updatedAt || '')) || 0;
-        var fastProfTs = Date.parse(String((fastSessionOverride.profile && fastSessionOverride.profile.updatedAt) || '')) || 0;
-        if (baseProfTs >= fastProfTs) {
-          merged.profile = base.profile;
-        }
+        merged.profile = mergeFastProfileEntitlementSafe(base.profile, fastSessionOverride.profile, false, false);
       }
       if (merged.profile) {
         var life = evaluateMembershipLifecycleFast(merged.profile.membershipStatus, merged.profile.membershipExpiresAt);
@@ -944,13 +1283,20 @@
       } else if (!sameUser && !Array.isArray(fastSessionOverride.myRequests)) {
         merged.myRequests = [];
       }
-      if (sameUser && base.userProgress) {
-        var baseProgTs = Date.parse(String(base.userProgress.updatedAt || '')) || 0;
-        var fastProgTs = Date.parse(String((fastSessionOverride.userProgress && fastSessionOverride.userProgress.updatedAt) || '')) || 0;
-        if (baseProgTs >= fastProgTs || !fastSessionOverride.userProgress) {
-          merged.userProgress = base.userProgress;
-        }
-      } else if (!sameUser && !fastSessionOverride.userProgress) {
+      var activeUidForProg = String(
+        (merged.user && merged.user.uid) ||
+          (merged.profile && merged.profile.uid) ||
+          ''
+      ).trim();
+      if (activeUidForProg) {
+        var ovNowProg = readLocalOverlaySafe().progress || {};
+        merged.userProgress = pickBestUserProgressFast(
+          activeUidForProg,
+          sameUser && base ? base.userProgress : null,
+          fastSessionOverride.userProgress,
+          ovNowProg[activeUidForProg]
+        ) || createDefaultUserProgressFast(activeUidForProg);
+      } else {
         merged.userProgress = null;
       }
       if (!mergedAdmin) {
@@ -988,18 +1334,24 @@
         if (typeof listener !== 'function') return function () {};
         extraSubscribers.push(listener);
         var unsubOrig = origSubscribe(function (nextBase) {
-          if (fastSessionOverride && nextBase && nextBase.user && fastSessionOverride.user) {
+          if (!explicitLoggedOut && !isLoggingOut && fastSessionOverride && nextBase && nextBase.user && fastSessionOverride.user) {
             var sameUser =
               nextBase.user.uid === fastSessionOverride.user.uid ||
               String(nextBase.user.email || '').toLowerCase() === String(fastSessionOverride.user.email || '').toLowerCase();
             if (sameUser) {
-              var nextProfTs = Date.parse(String((nextBase.profile && nextBase.profile.updatedAt) || '')) || 0;
-              var fastProfTs = Date.parse(String((fastSessionOverride.profile && fastSessionOverride.profile.updatedAt) || '')) || 0;
+              var nextProfMerged = nextBase.profile
+                ? mergeFastProfileEntitlementSafe(nextBase.profile, fastSessionOverride.profile, false, false)
+                : fastSessionOverride.profile;
+              var mergedProgSub = pickBestUserProgressFast(
+                nextBase.user.uid,
+                nextBase.userProgress,
+                fastSessionOverride.userProgress
+              );
               fastSessionOverride = Object.assign({}, fastSessionOverride, {
                 user: nextBase.user,
-                profile: nextBase.profile && nextProfTs >= fastProfTs ? nextBase.profile : fastSessionOverride.profile,
+                profile: nextProfMerged,
                 myRequests: Array.isArray(nextBase.myRequests) ? nextBase.myRequests : fastSessionOverride.myRequests,
-                userProgress: nextBase.userProgress || fastSessionOverride.userProgress,
+                userProgress: mergedProgSub || fastSessionOverride.userProgress,
                 allUsers: Array.isArray(nextBase.allUsers) && nextBase.allUsers.length > 0 ? nextBase.allUsers : fastSessionOverride.allUsers,
                 allRequests: Array.isArray(nextBase.allRequests) ? nextBase.allRequests : fastSessionOverride.allRequests
               });
@@ -1016,10 +1368,33 @@
 
     if (origLogout) {
       api.logout = async function () {
+        authSessionEpoch += 1;
+        isLoggingOut = true;
         fastSessionOverride = null;
         clearAllFastAuthStores();
+        var logoutPromise = origLogout();
         notifyAllListeners();
-        return origLogout();
+        try {
+          return await logoutPromise;
+        } finally {
+          fastSessionOverride = null;
+          clearAllFastAuthStores();
+          isLoggingOut = false;
+          notifyAllListeners();
+        }
+      };
+    }
+
+    var origRegisterWithEmail = typeof api.registerWithEmail === 'function' ? api.registerWithEmail.bind(api) : null;
+    if (origRegisterWithEmail) {
+      api.registerWithEmail = async function (params, options) {
+        explicitLoggedOut = false;
+        isLoggingOut = false;
+        authSessionEpoch += 1;
+        fastSessionOverride = null;
+        var resProf = await origRegisterWithEmail(params, options);
+        notifyAllListeners();
+        return resProf;
       };
     }
 
@@ -1050,6 +1425,8 @@
             }
           }
           explicitLoggedOut = false;
+          isLoggingOut = false;
+          var loginEpoch = ++authSessionEpoch;
           var summary = buildAuthSummary(matchedRecord.profile);
           var isAdmin = summary.role === 'admin';
           var isTeacher = isAdmin || summary.role === 'teacher';
@@ -1059,6 +1436,15 @@
 
           var existingBase = origGetState ? origGetState() : {};
           var staticAllUsers = staticStore && Array.isArray(staticStore.allProfiles) ? staticStore.allProfiles : [matchedRecord.profile];
+          var ovForFastProg = readLocalOverlaySafe();
+          var initialFastProg = pickBestUserProgressFast(
+            matchedRecord.profile.uid,
+            ovForFastProg.progress && ovForFastProg.progress[matchedRecord.profile.uid],
+            staticStore && staticStore.progress && staticStore.progress[matchedRecord.profile.uid]
+          );
+          if (initialFastProg) {
+            mirrorFastAuthToIdb(matchedRecord.profile.uid, matchedRecord.profile, summary, null, matchedRecord, initialFastProg);
+          }
           fastSessionOverride = {
             ready: true,
             user: summary,
@@ -1066,6 +1452,7 @@
             isAdmin: isAdmin,
             isTeacher: isTeacher,
             adminClaimed: isAdmin || Boolean(existingBase.adminClaimed),
+            userProgress: initialFastProg || undefined,
             allUsers: isAdmin ? staticAllUsers : [],
             allRequests: isAdmin ? (staticStore && Array.isArray(staticStore.requests) ? staticStore.requests : (existingBase.allRequests || [])) : []
           };
@@ -1085,7 +1472,7 @@
           // Acquire Cloudflare Worker token (wait up to 1.8s so token is saved before login.html redirects!)
           var tokenPromise = fastWorkerLoginRequest(cleanEmail, rawPassword, 4500, matchedRecord.passwordHash)
             .then(function (cfRes) {
-              if (explicitLoggedOut) return null;
+              if (explicitLoggedOut || isLoggingOut || authSessionEpoch !== loginEpoch) return null;
               if (cfRes && cfRes.status === 403 && cfRes.data && cfRes.data.code === 'account-inactive') {
                 var inactiveErr = String(cfRes.data.error || ACCOUNT_DISABLED_MSG);
                 fastSessionOverride = null;
@@ -1105,26 +1492,47 @@
                   safeStorageSet(SESSION_UID_STORAGE_KEY, String(syncedUid), true);
                 }
                 if (cfRes.data.profile) {
+                  var ovNow = readLocalOverlaySafe();
+                  var prevOvRec = (ovNow.users && (ovNow.users[String(syncedUid)] || ovNow.users[matchedRecord.profile.uid])) || matchedRecord;
+                  var safeMergedWorkerProf = mergeFastProfileEntitlementSafe(
+                    cfRes.data.profile,
+                    prevOvRec.profile || matchedRecord.profile,
+                    Boolean(prevOvRec._adminEditedLocal),
+                    Boolean(prevOvRec._pendingGithubSync)
+                  );
                   var syncedRecord = {
                     uid: String(syncedUid),
-                    profile: cfRes.data.profile,
+                    profile: safeMergedWorkerProf,
                     passwordHash: matchedRecord.passwordHash,
-                    _syncedToBackend: true
+                    _syncedToBackend: true,
+                    _adminEditedLocal: Boolean(prevOvRec._adminEditedLocal),
+                    _pendingGithubSync: Boolean(prevOvRec._pendingGithubSync)
                   };
                   upsertUserInOverlay(syncedRecord);
-                  mirrorFastAuthToIdb(String(syncedUid), cfRes.data.profile, cfRes.data.user || summary, String(cfRes.data.token), syncedRecord);
+                  var mergedWorkerProg = pickBestUserProgressFast(
+                    String(syncedUid),
+                    cfRes.data.userProgress,
+                    fastSessionOverride && fastSessionOverride.userProgress,
+                    ovNow.progress && ovNow.progress[String(syncedUid)]
+                  );
+                  if (mergedWorkerProg) {
+                    ovNow.progress = ovNow.progress || {};
+                    ovNow.progress[String(syncedUid)] = mergedWorkerProg;
+                    safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovNow), false);
+                  }
+                  mirrorFastAuthToIdb(String(syncedUid), safeMergedWorkerProf, cfRes.data.user || summary, String(cfRes.data.token), syncedRecord, mergedWorkerProg);
                   var cfRole = normalizeClientRole(
-                    (cfRes.data.user && cfRes.data.user.role) || cfRes.data.profile.role,
-                    (cfRes.data.user && cfRes.data.user.email) || cfRes.data.profile.email
+                    (cfRes.data.user && cfRes.data.user.role) || safeMergedWorkerProf.role,
+                    (cfRes.data.user && cfRes.data.user.email) || safeMergedWorkerProf.email
                   );
                   var workerPayload = {
                     user: cfRes.data.user || (fastSessionOverride && fastSessionOverride.user),
-                    profile: cfRes.data.profile,
+                    profile: safeMergedWorkerProf,
                     isAdmin: cfRole === 'admin' || isAdmin,
                     isTeacher: cfRole === 'admin' || cfRole === 'teacher' || isTeacher,
                     allUsers: Array.isArray(cfRes.data.allUsers) && cfRes.data.allUsers.length > 0 ? cfRes.data.allUsers : (fastSessionOverride && fastSessionOverride.allUsers),
                     allRequests: Array.isArray(cfRes.data.allRequests) ? cfRes.data.allRequests : (fastSessionOverride && fastSessionOverride.allRequests),
-                    userProgress: cfRes.data.userProgress || (fastSessionOverride && fastSessionOverride.userProgress)
+                    userProgress: mergedWorkerProg || (fastSessionOverride && fastSessionOverride.userProgress)
                   };
                   if (fastSessionOverride) {
                     fastSessionOverride = Object.assign({}, fastSessionOverride, workerPayload);
@@ -1178,13 +1586,26 @@
             var liveIsAdmin = liveSummary.role === 'admin';
             var liveIsTeacher = liveIsAdmin || liveSummary.role === 'teacher';
             explicitLoggedOut = false;
+            isLoggingOut = false;
+            authSessionEpoch += 1;
             safeStorageSet(API_TOKEN_STORAGE_KEY, String(cf.data.token), true);
             safeStorageSet(SESSION_UID_STORAGE_KEY, String(liveSummary.uid), true);
             var salt = Math.random().toString(16).slice(2) + Date.now().toString(16);
             var cachedHash = 'sha256$' + salt + '$' + (await computeSha256Hex(salt + ':' + rawPassword));
             var liveRecord = { uid: liveSummary.uid, profile: liveProfile, passwordHash: cachedHash, _syncedToBackend: true };
             upsertUserInOverlay(liveRecord);
-            mirrorFastAuthToIdb(liveSummary.uid, liveProfile, liveSummary, String(cf.data.token), liveRecord);
+            var ovLive = readLocalOverlaySafe();
+            var mergedLiveProg = pickBestUserProgressFast(
+              liveSummary.uid,
+              cf.data.userProgress,
+              ovLive.progress && ovLive.progress[liveSummary.uid]
+            );
+            if (mergedLiveProg) {
+              ovLive.progress = ovLive.progress || {};
+              ovLive.progress[liveSummary.uid] = mergedLiveProg;
+              safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovLive), false);
+            }
+            mirrorFastAuthToIdb(liveSummary.uid, liveProfile, liveSummary, String(cf.data.token), liveRecord, mergedLiveProg);
             fastSessionOverride = {
               ready: true,
               user: liveSummary,
@@ -1194,7 +1615,7 @@
               adminClaimed: liveIsAdmin,
               allUsers: Array.isArray(cf.data.allUsers) ? cf.data.allUsers : [liveProfile],
               allRequests: Array.isArray(cf.data.allRequests) ? cf.data.allRequests : [],
-              userProgress: cf.data.userProgress || undefined
+              userProgress: mergedLiveProg || undefined
             };
             if (typeof api.syncSessionFromExternal === 'function') {
               api.syncSessionFromExternal(fastSessionOverride, { email: cleanEmail, password: rawPassword });
@@ -1411,6 +1832,252 @@
 
     api.canAccessLesson = function (lesson) {
       return api.getLessonAccessMode(lesson) !== 'none';
+    };
+
+    // Unify canonical progress, streak, and rank getters/mutations across fast-auth & firebase/client
+    var origRecordLessonCompletedProgress =
+      typeof api.recordLessonCompletedProgress === 'function' ? api.recordLessonCompletedProgress.bind(api) : null;
+    var origSaveReminderPreferences =
+      typeof api.saveReminderPreferences === 'function' ? api.saveReminderPreferences.bind(api) : null;
+
+    function getCanonicalProgressFromSnap(snap) {
+      if (!snap || !snap.user || !snap.user.uid) return null;
+      var uid = String(snap.user.uid);
+      var ov = readLocalOverlaySafe();
+      return (
+        pickBestUserProgressFast(uid, snap.userProgress, ov.progress && ov.progress[uid]) ||
+        createDefaultUserProgressFast(uid)
+      );
+    }
+
+    function persistFastProgressLocally(uid, nextProg) {
+      if (explicitLoggedOut || isLoggingOut) return null;
+      var nowIso = new Date().toISOString();
+      var normalized = normalizeUserProgressFast(
+        Object.assign({}, nextProg, { uid: uid, updatedAt: nowIso }),
+        uid
+      );
+      normalized.updatedAt = nowIso;
+      var ov = readLocalOverlaySafe();
+      ov.progress = ov.progress || {};
+      ov.progress[uid] = normalized;
+      safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ov), false);
+
+      var snapNow = computeMergedState();
+      if (fastSessionOverride && fastSessionOverride.user && fastSessionOverride.user.uid === uid) {
+        fastSessionOverride = Object.assign({}, fastSessionOverride, { userProgress: normalized });
+      }
+      if (snapNow && snapNow.profile && snapNow.profile.uid === uid) {
+        mirrorFastAuthToIdb(uid, snapNow.profile, snapNow.user, null, null, normalized);
+      }
+      if (typeof api.syncSessionFromExternal === 'function' && snapNow && snapNow.user && snapNow.user.uid === uid) {
+        api.syncSessionFromExternal(Object.assign({}, snapNow, { userProgress: normalized }));
+      }
+      notifyAllListeners();
+      return normalized;
+    }
+
+    api.getUserProgress = function () {
+      var snap = computeMergedState();
+      return getCanonicalProgressFromSnap(snap);
+    };
+
+    api.isLessonCompleted = function (lessonId) {
+      var snap = computeMergedState();
+      if (!snap || !snap.user) return false;
+      var key = normalizeLessonIdKeyFast(lessonId);
+      if (!key) return false;
+      var prog = getCanonicalProgressFromSnap(snap);
+      if (!prog || !Array.isArray(prog.completedLessonIds)) return false;
+      return prog.completedLessonIds.some(function (id) {
+        return normalizeLessonIdKeyFast(id) === key;
+      });
+    };
+
+    api.getRankInfo = function (completedCount) {
+      if (typeof completedCount === 'number' && Number.isFinite(completedCount)) {
+        return getRankInfoFast(completedCount);
+      }
+      var snap = computeMergedState();
+      if (!snap || !snap.user) return getRankInfoFast(0);
+      var prog = getCanonicalProgressFromSnap(snap);
+      return getRankInfoFast(prog && Array.isArray(prog.completedLessonIds) ? prog.completedLessonIds.length : 0);
+    };
+
+    api.getProgressSummary = function () {
+      var snap = computeMergedState();
+      if (!snap || !snap.user || !snap.user.uid) {
+        return {
+          isSignedIn: false,
+          uid: '',
+          totalCompleted: 0,
+          completedLessonIds: [],
+          currentStreak: 0,
+          bestStreak: 0,
+          lastCompletedDate: '',
+          streakDates: [],
+          completedToday: false,
+          reminderEnabled: false,
+          reminderTime: '18:00',
+          lastNotifiedDate: '',
+          rank: getRankInfoFast(0)
+        };
+      }
+      var prog = getCanonicalProgressFromSnap(snap) || createDefaultUserProgressFast(snap.user.uid);
+      var completedIds = Array.isArray(prog.completedLessonIds) ? prog.completedLessonIds.slice() : [];
+      var totalCompleted = completedIds.length;
+      var lastCompletedDate = prog.lastCompletedDate || '';
+      var today = getLocalDateStrFast();
+      return {
+        isSignedIn: true,
+        uid: String(snap.user.uid),
+        totalCompleted: totalCompleted,
+        completedLessonIds: completedIds,
+        currentStreak: Number(prog.currentStreak) || 0,
+        bestStreak: Number(prog.bestStreak) || 0,
+        lastCompletedDate: lastCompletedDate,
+        streakDates: Array.isArray(prog.streakDates) ? prog.streakDates.slice() : [],
+        completedToday: Boolean(totalCompleted > 0 && lastCompletedDate && lastCompletedDate === today),
+        reminderEnabled: prog.reminderEnabled !== false,
+        reminderTime: prog.reminderTime || '18:00',
+        lastNotifiedDate: prog.lastNotifiedDate || '',
+        rank: getRankInfoFast(totalCompleted)
+      };
+    };
+
+    api.recordLessonCompletedProgress = async function (lessonId, completed) {
+      var isDone = completed !== false;
+      var snap = computeMergedState();
+      if (!snap || !snap.user || !snap.user.uid) return null;
+      var uid = String(snap.user.uid);
+      var cleanId = String(lessonId || '').trim().slice(0, 128);
+      var targetKey = normalizeLessonIdKeyFast(cleanId);
+      var current = getCanonicalProgressFromSnap(snap) || createDefaultUserProgressFast(uid);
+
+      var map = {};
+      var order = [];
+      dedupeCompletedLessonIdsFast(current.completedLessonIds).forEach(function (existingId) {
+        var k = normalizeLessonIdKeyFast(existingId);
+        if (k) {
+          if (!map[k]) order.push(k);
+          map[k] = existingId;
+        }
+      });
+
+      if (cleanId && targetKey) {
+        if (isDone) {
+          if (!map[targetKey]) {
+            order.push(targetKey);
+            map[targetKey] = cleanId;
+          }
+        } else {
+          delete map[targetKey];
+          order = order.filter(function (k) { return k !== targetKey; });
+        }
+      }
+
+      var completedLessonIds = order.map(function (k) { return map[k]; }).slice(-200);
+      var currentStreak = Number(current.currentStreak) || 0;
+      var bestStreak = Number(current.bestStreak) || 0;
+      var lastCompletedDate = current.lastCompletedDate || '';
+      var streakDates = Array.isArray(current.streakDates) ? current.streakDates.slice() : [];
+
+      if (isDone && completedLessonIds.length > 0) {
+        var today = getLocalDateStrFast();
+        if (!lastCompletedDate) {
+          currentStreak = 1;
+        } else {
+          var diff = getDateDiffDaysFast(lastCompletedDate, today);
+          if (diff === 0) {
+            currentStreak = Math.max(1, currentStreak);
+          } else if (diff === 1) {
+            currentStreak = currentStreak + 1;
+          } else {
+            currentStreak = 1;
+          }
+        }
+        lastCompletedDate = today;
+        if (streakDates.indexOf(today) === -1) {
+          streakDates.push(today);
+        }
+        bestStreak = Math.max(bestStreak, currentStreak);
+      } else if (completedLessonIds.length === 0) {
+        currentStreak = 0;
+        lastCompletedDate = '';
+      }
+
+      var mutEpoch = authSessionEpoch;
+      var savedLocal = persistFastProgressLocally(uid, {
+        uid: uid,
+        currentStreak: currentStreak,
+        bestStreak: bestStreak,
+        lastCompletedDate: lastCompletedDate,
+        streakDates: streakDates.slice(-366),
+        completedLessonIds: completedLessonIds,
+        reminderEnabled: current.reminderEnabled,
+        reminderTime: current.reminderTime,
+        lastNotifiedDate: current.lastNotifiedDate
+      });
+
+      if (origRecordLessonCompletedProgress) {
+        try {
+          var remoteRes = await origRecordLessonCompletedProgress(lessonId, isDone);
+          if (explicitLoggedOut || isLoggingOut || authSessionEpoch !== mutEpoch) {
+            return null;
+          }
+          if (remoteRes) {
+            var bestAfter = pickBestUserProgressFast(uid, remoteRes, savedLocal);
+            if (bestAfter) {
+              if (fastSessionOverride && fastSessionOverride.user && fastSessionOverride.user.uid === uid) {
+                fastSessionOverride = Object.assign({}, fastSessionOverride, { userProgress: bestAfter });
+              }
+              notifyAllListeners();
+              return bestAfter;
+            }
+          }
+        } catch (_) {}
+      }
+      return savedLocal;
+    };
+
+    api.saveReminderPreferences = async function (prefs) {
+      var p = prefs || {};
+      var snap = computeMergedState();
+      if (!snap || !snap.user || !snap.user.uid) return null;
+      var uid = String(snap.user.uid);
+      var current = getCanonicalProgressFromSnap(snap) || createDefaultUserProgressFast(uid);
+      var mutEpoch = authSessionEpoch;
+      var savedLocal = persistFastProgressLocally(uid, {
+        uid: uid,
+        currentStreak: current.currentStreak,
+        bestStreak: current.bestStreak,
+        lastCompletedDate: current.lastCompletedDate,
+        streakDates: current.streakDates,
+        completedLessonIds: current.completedLessonIds,
+        reminderEnabled: typeof p.enabled === 'boolean' ? p.enabled : current.reminderEnabled,
+        reminderTime: p.time !== undefined ? sanitizeTimeStrFast(p.time) : current.reminderTime,
+        lastNotifiedDate: p.lastNotifiedDate !== undefined ? sanitizeDateStrFast(p.lastNotifiedDate) : current.lastNotifiedDate
+      });
+
+      if (origSaveReminderPreferences) {
+        try {
+          var remoteRes = await origSaveReminderPreferences(p);
+          if (explicitLoggedOut || isLoggingOut || authSessionEpoch !== mutEpoch) {
+            return null;
+          }
+          if (remoteRes) {
+            var bestAfter = pickBestUserProgressFast(uid, remoteRes, savedLocal);
+            if (bestAfter) {
+              if (fastSessionOverride && fastSessionOverride.user && fastSessionOverride.user.uid === uid) {
+                fastSessionOverride = Object.assign({}, fastSessionOverride, { userProgress: bestAfter });
+              }
+              notifyAllListeners();
+              return bestAfter;
+            }
+          }
+        } catch (_) {}
+      }
+      return savedLocal;
     };
 
     // Expose pre-warm helper for diagnostics

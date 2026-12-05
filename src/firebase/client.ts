@@ -276,11 +276,88 @@ export interface TeacherPresentationRecord {
   title: string;
   templateLevel: string;
   subject?: string;
+  lessonId?: string;
+  lessonTitle?: string;
+  linkToLessonDownload?: boolean;
   ownerUid: string;
   ownerName?: string;
   slideCount: number;
   slidesJson: string;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClassScheduleSlot {
+  id: string;
+  dayOfWeek: string;
+  startTime: string;
+  endTime: string;
+  platform: string;
+  meetingUrl: string;
+  topic: string;
+  roomLabel: string;
+}
+
+export interface ClassAttendanceEntry {
+  status: 'present' | 'active' | 'late' | 'absent' | 'excused';
+  attendedCount?: number;
+  totalCount?: number;
+  updatedAt?: string;
+}
+
+export interface ClassBatch {
+  batchId: string;
+  name: string;
+  courseLevel: string;
+  teacherUid: string;
+  teacherName: string;
+  studentUids: string[];
+  attendanceByStudent: Record<string, ClassAttendanceEntry>;
+  scheduleSlots: ClassScheduleSlot[];
+  sessionNotes: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SkillCategory = 'listening' | 'reading' | 'writing' | 'speaking';
+
+export interface SkillAttemptStats {
+  attempted: number;
+  correct: number;
+  bestScore: number;
+  completed: boolean;
+  updatedAt: string;
+}
+
+export type LessonSkillMap = Partial<Record<SkillCategory, SkillAttemptStats>>;
+
+export interface MissedItemEntry {
+  key: string;
+  text: string;
+  pinyin: string;
+  meaning: string;
+  skill: SkillCategory;
+  lessonId: string;
+  count: number;
+  lastMissedAt: string;
+}
+
+export interface StudentProgressSummary {
+  uid: string;
+  displayName: string;
+  accountStatus?: AccountStatus;
+  batchIds: string[];
+  assignedTeacherUids: string[];
+  currentStreak: number;
+  bestStreak: number;
+  lastCompletedDate: string;
+  completedLessonIds: string[];
+  unlockedLevels: string[];
+  attendanceStatus: string;
+  lastActiveAt: string;
+  skillProgress: Record<string, LessonSkillMap>;
+  missedItems: MissedItemEntry[];
   updatedAt: string;
 }
 
@@ -331,6 +408,7 @@ export interface UserProfile {
     | 'practice_lesson'
     | 'practice_course';
   membershipExpiresAt: string;
+  membershipUpdatedAt?: string;
   subscribedLessonIds: string[];
   subscribedCourses?: string[];
   practiceLessonIds?: string[];
@@ -398,6 +476,8 @@ export interface UserProgress {
   reminderEnabled: boolean;
   reminderTime: string;
   lastNotifiedDate: string;
+  skillProgress?: Record<string, LessonSkillMap>;
+  missedItems?: MissedItemEntry[];
   updatedAt?: unknown;
 }
 
@@ -993,6 +1073,7 @@ function createEmptyDataset(): ExcelDataset {
 const AUTH_IDB_NAME = 'linguapath_auth_idb_v1';
 const AUTH_IDB_STORE = 'kv';
 let explicitLoggedOutFlag = false;
+let authSessionEpoch = 0;
 
 function evictNonCriticalCachesForAuth(): void {
   try {
@@ -1367,8 +1448,7 @@ function readSessionCache(): CachedSessionSnapshot | null {
 
 function saveSessionCache(): void {
   try {
-    if (!state.profile?.uid || !state.profile?.email) return;
-    explicitLoggedOutFlag = false;
+    if (explicitLoggedOutFlag || !state.user?.uid || !state.profile?.uid || !state.profile?.email) return;
     const snap: CachedSessionSnapshot = {
       user: state.user,
       profile: state.profile,
@@ -3330,6 +3410,11 @@ function isProfileEntitled(p?: Partial<UserProfile> | null): boolean {
   return false;
 }
 
+function getMembershipTimestampMs(p?: Partial<UserProfile> | null): number {
+  if (!p) return 0;
+  return parseIsoTimestamp(p.membershipUpdatedAt);
+}
+
 function mergeProfilesEntitlementSafe(
   remoteProfile: UserProfile,
   localProfile: UserProfile,
@@ -3338,6 +3423,8 @@ function mergeProfilesEntitlementSafe(
 ): UserProfile {
   const remoteTs = parseIsoTimestamp(remoteProfile.updatedAt);
   const localTs = parseIsoTimestamp(localProfile.updatedAt);
+  const remoteMemMs = getMembershipTimestampMs(remoteProfile);
+  const localMemMs = getMembershipTimestampMs(localProfile);
   const earliestRegisteredAt = pickEarliestRegistrationIso(
     remoteProfile.registeredAt,
     remoteProfile.createdAt,
@@ -3347,10 +3434,17 @@ function mergeProfilesEntitlementSafe(
   const resolvedCreatedAt = earliestRegisteredAt || localProfile.createdAt || remoteProfile.createdAt || '';
 
   if (localIsAdminEdited) {
-    if (!localPendingGithubSync && remoteTs > localTs + 1000 && localTs > 0) {
+    const remoteMemClearlyNewer =
+      !localPendingGithubSync &&
+      ((localMemMs > 0 && remoteMemMs > localMemMs + 1000) ||
+        (localMemMs === 0 && remoteMemMs > 0 && remoteTs > localTs + 1000));
+    if (remoteMemClearlyNewer) {
       const remoteExp = remoteProfile.membershipExpiresAt || '';
       const remoteLife = evaluateMembershipLifecycle(remoteProfile.membershipStatus, remoteExp);
       const mergedLearning = mergeLearningStateFields(remoteProfile, localProfile);
+      const resolvedMemUpdatedAt = String(
+        remoteProfile.membershipUpdatedAt || localProfile.membershipUpdatedAt || ''
+      ).trim();
       return {
         ...localProfile,
         ...remoteProfile,
@@ -3364,6 +3458,7 @@ function mergeProfilesEntitlementSafe(
         daysUntilExpiry: remoteLife.daysRemaining,
         membershipPlan: normalizePlan(remoteProfile.membershipPlan),
         membershipExpiresAt: remoteExp,
+        ...(resolvedMemUpdatedAt ? { membershipUpdatedAt: resolvedMemUpdatedAt } : {}),
         createdAt: resolvedCreatedAt,
         ...(earliestRegisteredAt ? { registeredAt: earliestRegisteredAt } : {})
       };
@@ -3378,29 +3473,57 @@ function mergeProfilesEntitlementSafe(
   const remoteEntitled = isProfileEntitled(remoteProfile);
   const localEntitled = isProfileEntitled(localProfile);
 
-  // Strictly newer updatedAt wins so intentional Admin upgrades OR downgrades (e.g. active -> free/inactive) never revert.
-  // Only break ties with entitlement preservation when timestamps match or are missing.
+  // Two-track timestamp resolution:
+  // 1) Membership fields are governed strictly by membershipUpdatedAt so student profile/learning-state/password edits never revert Active memberships.
+  // 2) Legacy records lacking membershipUpdatedAt never let an un-timestamped free/shadow record downgrade an entitled record.
   const newerMeta = localTs > remoteTs ? localProfile : remoteProfile;
   let keepRemoteEntitlements: boolean;
-  if (localTs > 0 && remoteTs > 0 && localTs !== remoteTs) {
-    keepRemoteEntitlements = remoteTs > localTs;
-  } else if (remoteTs > localTs) {
-    keepRemoteEntitlements = true;
-  } else if (localTs > remoteTs) {
-    keepRemoteEntitlements = false;
+  if (remoteMemMs > 0 && localMemMs > 0 && remoteMemMs !== localMemMs) {
+    keepRemoteEntitlements = remoteMemMs > localMemMs;
+  } else if (remoteMemMs > 0 && localMemMs === 0) {
+    if (remoteEntitled || !localEntitled) {
+      keepRemoteEntitlements = true;
+    } else {
+      // Only allow an unentitled record with membershipUpdatedAt to downgrade a legacy active record if the membership change happened after the legacy update.
+      keepRemoteEntitlements = localTs === 0 || remoteMemMs > localTs;
+    }
+  } else if (localMemMs > 0 && remoteMemMs === 0) {
+    if (localEntitled || !remoteEntitled) {
+      keepRemoteEntitlements = false;
+    } else {
+      keepRemoteEntitlements = !(remoteTs === 0 || localMemMs > remoteTs);
+    }
+  } else if (remoteEntitled !== localEntitled) {
+    keepRemoteEntitlements = remoteEntitled;
   } else {
-    keepRemoteEntitlements = remoteEntitled || !localEntitled;
+    keepRemoteEntitlements = remoteTs >= localTs;
   }
   const entSrc = keepRemoteEntitlements ? remoteProfile : localProfile;
 
   const unionUnique = (a?: string[], b?: string[]) =>
     Array.from(new Set([...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])].filter(Boolean)));
 
-  const shouldUnionEntitlements = remoteEntitled && localEntitled && remoteTs === localTs;
-  const accSrc = remoteTs >= localTs ? remoteProfile : localProfile;
+  const shouldUnionEntitlements =
+    remoteEntitled &&
+    localEntitled &&
+    ((remoteMemMs > 0 && remoteMemMs === localMemMs) ||
+      (remoteMemMs === 0 && localMemMs === 0 && remoteTs === localTs));
+  const accSrc =
+    remoteMemMs !== localMemMs
+      ? keepRemoteEntitlements
+        ? remoteProfile
+        : localProfile
+      : remoteTs >= localTs
+      ? remoteProfile
+      : localProfile;
   const resolvedExp = entSrc.membershipExpiresAt || '';
   const rawPickedStatus = entSrc.membershipStatus;
   const evaluatedLifecycle = evaluateMembershipLifecycle(rawPickedStatus, resolvedExp);
+  const resolvedMemUpdatedAt = String(
+    entSrc.membershipUpdatedAt ||
+      (keepRemoteEntitlements ? localProfile.membershipUpdatedAt : remoteProfile.membershipUpdatedAt) ||
+      ''
+  ).trim();
 
   const mergedLearning = mergeLearningStateFields(remoteProfile, localProfile);
 
@@ -3420,6 +3543,7 @@ function mergeProfilesEntitlementSafe(
     daysUntilExpiry: evaluatedLifecycle.daysRemaining,
     membershipPlan: normalizePlan(entSrc.membershipPlan),
     membershipExpiresAt: resolvedExp,
+    ...(resolvedMemUpdatedAt ? { membershipUpdatedAt: resolvedMemUpdatedAt } : {}),
     createdAt: resolvedCreatedAt,
     ...(earliestRegisteredAt ? { registeredAt: earliestRegisteredAt } : {}),
     subscribedLessonIds: shouldUnionEntitlements
@@ -3692,6 +3816,9 @@ async function pullFirestoreRequestsAndUsersForAdmin(
         if (!email) return;
         const createdAt = pickEarliestRegistrationIso(raw.registeredAt, firestoreTimestampToIso(raw.createdAt));
         const updatedAt = firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString();
+        const membershipUpdatedAt =
+          firestoreTimestampToIso(raw.membershipUpdatedAt) ||
+          (typeof raw.membershipUpdatedAt === 'string' ? raw.membershipUpdatedAt.trim().slice(0, 40) : '');
         const expiresAt = normalizeExcelDob(raw.membershipExpiresAt);
         const lifecycle = evaluateMembershipLifecycle(raw.membershipStatus, expiresAt);
         const fsProfile: UserProfile = {
@@ -3708,6 +3835,7 @@ async function pullFirestoreRequestsAndUsersForAdmin(
           daysUntilExpiry: lifecycle.daysRemaining,
           membershipPlan: normalizePlan(raw.membershipPlan),
           membershipExpiresAt: expiresAt,
+          ...(membershipUpdatedAt ? { membershipUpdatedAt } : {}),
           subscribedLessonIds: Array.isArray(raw.subscribedLessonIds)
             ? raw.subscribedLessonIds.map((x) => sanitizeDocId(String(x)))
             : [],
@@ -3747,23 +3875,38 @@ async function pullFirestoreRequestsAndUsersForAdmin(
                 !curEntry.profile.registeredAt);
             const nextProf: UserProfile = {
               ...curEntry.profile,
-              firestoreUid: fsUid,
+              firestoreUid: curEntry.profile.firestoreUid || fsUid,
               studentUid: curEntry.profile.studentUid || studentUid || curEntry.profile.uid,
               ...(earliestReg ? { createdAt: earliestReg, registeredAt: earliestReg } : {})
             };
             const fsTs = parseIsoTimestamp(fsProfile.updatedAt);
             const curTs = parseIsoTimestamp(curEntry.profile.updatedAt);
+            const fsMemMs = getMembershipTimestampMs(fsProfile);
+            const curMemMs = getMembershipTimestampMs(curEntry.profile);
             const curPendingGh = Boolean((curEntry as any)._pendingGithubSync);
             const shouldAdoptFirestore =
               !curPendingGh &&
-              ((!curEntry._adminEditedLocal && fsTs > curTs) ||
-                (Boolean(curEntry._adminEditedLocal) && fsTs > curTs + 1500) ||
-                (!curEntry._adminEditedLocal && isProfileEntitled(fsProfile) && !isProfileEntitled(curEntry.profile) && fsTs >= curTs));
+              (fsMemMs > curMemMs ||
+                (!curEntry._adminEditedLocal && fsTs > curTs) ||
+                (Boolean(curEntry._adminEditedLocal) && fsMemMs > curMemMs + 1000) ||
+                (!curEntry._adminEditedLocal &&
+                  isProfileEntitled(fsProfile) &&
+                  !isProfileEntitled(curEntry.profile) &&
+                  fsTs >= curTs));
             if (shouldAdoptFirestore) {
-              const mergedProf = mergeProfilesEntitlementSafe(fsProfile, nextProf, false, false);
+              const mergedProf = mergeProfilesEntitlementSafe(
+                fsProfile,
+                nextProf,
+                Boolean(curEntry._adminEditedLocal),
+                curPendingGh
+              );
               mergedProf.uid = curEntry.profile.uid;
               mergedProf.studentUid = curEntry.profile.studentUid || studentUid || curEntry.profile.uid;
-              mergedProf.firestoreUid = fsUid;
+              mergedProf.firestoreUid =
+                fsUid !== mergedProf.studentUid ? fsUid : curEntry.profile.firestoreUid || fsUid;
+              if (curEntry.profile.isNewUser === false) {
+                mergedProf.isNewUser = false;
+              }
               overlay.users[curEntry.profile.uid] = {
                 profile: mergedProf,
                 passwordHash: curEntry.passwordHash || '',
@@ -3912,29 +4055,35 @@ async function pullFirestoreRequestsAndUsersForAdmin(
   }
 }
 
-async function findFirestoreUidForUser(
+async function findAllFirestoreUidsForUser(
   profile?: Partial<UserProfile> | null,
   reqDoc?: Partial<SubscriptionRequest> | null
-): Promise<string> {
-  const direct = String(
-    profile?.firestoreUid ||
-      reqDoc?.firestoreUid ||
-      (reqDoc?.deliveredVia === 'firestore' ? reqDoc.userId : '') ||
-      ''
-  ).trim();
-  if (direct) return direct;
-  const email = String(profile?.email || reqDoc?.userEmail || '').trim().toLowerCase();
-  if (!email || !isFirestoreAdminReady()) return '';
-  try {
-    const snap = await getDocs(query(collection(firestoreDb, 'users'), where('email', '==', email)));
-    let found = '';
-    snap.forEach((d) => {
-      if (!found) found = d.id;
-    });
-    return found;
-  } catch {
-    return '';
+): Promise<string[]> {
+  const uids = new Set<string>();
+  const candidates = [
+    profile?.firestoreUid,
+    reqDoc?.firestoreUid,
+    reqDoc?.deliveredVia === 'firestore' ? reqDoc.userId : '',
+    profile?.uid,
+    profile?.studentUid
+  ];
+  for (const c of candidates) {
+    const clean = sanitizeDocId(String(c || '').trim());
+    if (clean) uids.add(clean);
   }
+  const email = String(profile?.email || reqDoc?.userEmail || '').trim().toLowerCase();
+  if (email && isFirestoreAdminReady()) {
+    try {
+      const snap = await getDocs(query(collection(firestoreDb, 'users'), where('email', '==', email)));
+      snap.forEach((d) => {
+        const clean = sanitizeDocId(d.id);
+        if (clean) uids.add(clean);
+      });
+    } catch {
+      // ignore query failure
+    }
+  }
+  return Array.from(uids);
 }
 
 async function mirrorAdminApprovalToFirestore(
@@ -3974,33 +4123,43 @@ async function mirrorAdminApprovalToFirestore(
   }
 
   if (updatedProfile) {
-    const resolvedFsUid = (await findFirestoreUidForUser(updatedProfile, reqDoc)) || sanitizeDocId(updatedProfile.uid || '');
-    if (resolvedFsUid) {
-      const cleanUid = sanitizeDocId(resolvedFsUid);
+    const candidateUids = await findAllFirestoreUidsForUser(updatedProfile, reqDoc);
+    const primaryUid = candidateUids[0] || sanitizeDocId(updatedProfile.uid || '');
+    const targetEmail = String(updatedProfile.email || '').trim().toLowerCase().slice(0, 160);
+    const resolvedRole = normalizeUserRole(updatedProfile.role, targetEmail);
+    const resolvedAccountStatus = normalizeAccountStatus(updatedProfile.accountStatus, targetEmail);
+    const resolvedExp = normalizeExcelDob(updatedProfile.membershipExpiresAt);
+    const resolvedMemStatus = evaluateMembershipLifecycle(updatedProfile.membershipStatus, resolvedExp).status;
+    const resolvedPlan = normalizePlan(updatedProfile.membershipPlan);
+    const resolvedMemUpdatedAt = String(updatedProfile.membershipUpdatedAt || '').trim().slice(0, 40);
+    const cleanDob = normalizeExcelDob(updatedProfile.dob);
+    const validDob = /^\d{4}-\d{2}-\d{2}$/.test(cleanDob) ? cleanDob : '';
+    const cleanStudentUid = sanitizeDocId(String(updatedProfile.studentUid || updatedProfile.uid || primaryUid));
+    const safeUsername = String(updatedProfile.username || targetEmail.split('@')[0] || 'Learner').trim().slice(0, 60) || 'Learner';
+    const safePhone = String(updatedProfile.phoneNumber || '').trim().slice(0, 32);
+    const safeSubLessons = (updatedProfile.subscribedLessonIds || []).map((x) => sanitizeDocId(String(x))).filter(Boolean).slice(0, 100);
+    const safeSubCourses = (updatedProfile.subscribedCourses || []).map((c) => normalizeCourseName(c).slice(0, 80)).filter(Boolean).slice(0, 50);
+    const safePracLessons = (updatedProfile.practiceLessonIds || []).map((x) => sanitizeDocId(String(x))).filter(Boolean).slice(0, 100);
+    const safePracCourses = (updatedProfile.practiceCourses || []).map((c) => normalizeCourseName(c).slice(0, 80)).filter(Boolean).slice(0, 50);
+    const safeProviders =
+      Array.isArray(updatedProfile.linkedProviders) && updatedProfile.linkedProviders.length > 0
+        ? updatedProfile.linkedProviders.map((p) => String(p || '').slice(0, 40)).filter(Boolean).slice(0, 5)
+        : ['password'];
+
+    // Update all existing Firestore docs for this email/uid (eliminating stale 'free' shadow docs); create primary only if none exist yet
+    const inspected = await Promise.all(
+      candidateUids.map(async (cleanUid) => ({
+        cleanUid,
+        uRef: doc(firestoreDb, 'users', cleanUid),
+        existingUser: await getDoc(doc(firestoreDb, 'users', cleanUid)).catch(() => null)
+      }))
+    );
+    const existingTargets = inspected.filter((item) => item.existingUser && item.existingUser.exists());
+    const targets = existingTargets.length > 0 ? existingTargets : inspected.slice(0, 1);
+
+    for (const { cleanUid, uRef, existingUser } of targets) {
       const userPath = `users/${cleanUid}`;
       try {
-        const uRef = doc(firestoreDb, 'users', cleanUid);
-        const existingUser = await getDoc(uRef).catch(() => null);
-        const targetEmail = String(updatedProfile.email || '').trim().toLowerCase().slice(0, 160);
-        const resolvedRole = normalizeUserRole(updatedProfile.role, targetEmail);
-        const resolvedAccountStatus = normalizeAccountStatus(updatedProfile.accountStatus, targetEmail);
-        const resolvedExp = normalizeExcelDob(updatedProfile.membershipExpiresAt);
-        const resolvedMemStatus = evaluateMembershipLifecycle(updatedProfile.membershipStatus, resolvedExp).status;
-        const resolvedPlan = normalizePlan(updatedProfile.membershipPlan);
-        const cleanDob = normalizeExcelDob(updatedProfile.dob);
-        const validDob = /^\d{4}-\d{2}-\d{2}$/.test(cleanDob) ? cleanDob : '';
-        const cleanStudentUid = sanitizeDocId(String(updatedProfile.studentUid || updatedProfile.uid || cleanUid));
-        const safeUsername = String(updatedProfile.username || targetEmail.split('@')[0] || 'Learner').trim().slice(0, 60) || 'Learner';
-        const safePhone = String(updatedProfile.phoneNumber || '').trim().slice(0, 32);
-        const safeSubLessons = (updatedProfile.subscribedLessonIds || []).map((x) => sanitizeDocId(String(x))).filter(Boolean).slice(0, 100);
-        const safeSubCourses = (updatedProfile.subscribedCourses || []).map((c) => normalizeCourseName(c).slice(0, 80)).filter(Boolean).slice(0, 50);
-        const safePracLessons = (updatedProfile.practiceLessonIds || []).map((x) => sanitizeDocId(String(x))).filter(Boolean).slice(0, 100);
-        const safePracCourses = (updatedProfile.practiceCourses || []).map((c) => normalizeCourseName(c).slice(0, 80)).filter(Boolean).slice(0, 50);
-        const safeProviders =
-          Array.isArray(updatedProfile.linkedProviders) && updatedProfile.linkedProviders.length > 0
-            ? updatedProfile.linkedProviders.map((p) => String(p || '').slice(0, 40)).filter(Boolean).slice(0, 5)
-            : ['password'];
-
         if (existingUser && existingUser.exists()) {
           const exData = (existingUser.data() || {}) as Record<string, unknown>;
           const earliestReg = pickEarliestRegistrationIso(
@@ -4019,6 +4178,7 @@ async function mirrorAdminApprovalToFirestore(
             membershipStatus: resolvedMemStatus,
             membershipPlan: resolvedPlan,
             membershipExpiresAt: resolvedExp,
+            ...(resolvedMemUpdatedAt ? { membershipUpdatedAt: resolvedMemUpdatedAt } : {}),
             subscribedLessonIds: safeSubLessons,
             subscribedCourses: safeSubCourses,
             practiceLessonIds: safePracLessons,
@@ -4052,6 +4212,7 @@ async function mirrorAdminApprovalToFirestore(
             membershipStatus: resolvedMemStatus,
             membershipPlan: resolvedPlan,
             membershipExpiresAt: resolvedExp,
+            ...(resolvedMemUpdatedAt ? { membershipUpdatedAt: resolvedMemUpdatedAt } : {}),
             subscribedLessonIds: safeSubLessons,
             subscribedCourses: safeSubCourses,
             practiceLessonIds: safePracLessons,
@@ -4154,7 +4315,9 @@ function applyRequestEntitlementToProfile(
       next.coursePasses!.push(cName);
     }
   }
-  next.updatedAt = now.toISOString();
+  const nowIso = now.toISOString();
+  next.membershipUpdatedAt = nowIso;
+  next.updatedAt = nowIso;
   return next;
 }
 
@@ -4189,6 +4352,10 @@ async function refreshStudentAccessAndRequests(
 
   pendingStudentAccessRefresh = (async () => {
     lastStudentAccessRefreshAt = Date.now();
+    const startEpoch = authSessionEpoch;
+    const startUid = String(state.user?.uid || '').trim();
+    const isStaleOrLoggedOut = (): boolean =>
+      explicitLoggedOutFlag || authSessionEpoch !== startEpoch || !state.user || state.user.uid !== startUid;
     const beforeEntitled = isProfileEntitled(state.profile);
     const beforeCourses = JSON.stringify(state.profile?.subscribedCourses || []);
     const beforeLessons = JSON.stringify(state.profile?.subscribedLessonIds || []);
@@ -4198,17 +4365,26 @@ async function refreshStudentAccessAndRequests(
     try {
       // 1. Always fetch cache-busted static data/users.json (& users.xlsx when forced) from GitHub / custom host
       await loadBaseWorkbookFromExcel(true, Boolean(options.force)).catch(() => {});
+      if (isStaleOrLoggedOut()) {
+        return { upgraded: false, profile: null, requests: [] };
+      }
 
       // 2. Opportunistically check Cloudflare Worker if reachable & token exists (or transient creds can obtain token)
       const { hasBackend } = getBackendBridge();
       if (hasBackend) {
         const hasTok = Boolean(getApiToken()) || (transientSessionCreds ? await ensureServerToken().catch(() => false) : false);
+        if (isStaleOrLoggedOut()) {
+          return { upgraded: false, profile: null, requests: [] };
+        }
         if (hasTok) {
           const meRes = await backendApiFetch(
             '/api/auth/me?t=' + Date.now(),
             { method: 'GET' },
             { retries: 0, timeoutMs: 6500 }
           ).catch(() => null);
+          if (isStaleOrLoggedOut()) {
+            return { upgraded: false, profile: null, requests: [] };
+          }
           if (meRes?.ok && meRes.data?.success && meRes.data?.user) {
             applySessionPayload(meRes.data);
             syncBaseWorkbookFromServerPayload(meRes.data);
@@ -4221,6 +4397,9 @@ async function refreshStudentAccessAndRequests(
 
       // 3. Check Firestore for this user's doc & subscriptionRequests (works without VPN!)
       await waitForFirebaseAuthReady(1200);
+      if (isStaleOrLoggedOut()) {
+        return { upgraded: false, profile: null, requests: [] };
+      }
       const fbUser = firebaseAuth.currentUser;
       if (fbUser && (await probeFirestoreReachable(Boolean(options.force)))) {
         try {
@@ -4241,6 +4420,9 @@ async function refreshStudentAccessAndRequests(
               state.profile?.registeredAt,
               state.profile?.createdAt
             );
+            const fsMemUpdatedAt =
+              firestoreTimestampToIso(raw.membershipUpdatedAt) ||
+              (typeof raw.membershipUpdatedAt === 'string' ? raw.membershipUpdatedAt.trim().slice(0, 40) : '');
             const fsProfile: UserProfile = {
               uid: state.profile?.uid || fbUser.uid,
               firestoreUid: fbUser.uid,
@@ -4255,6 +4437,7 @@ async function refreshStudentAccessAndRequests(
               daysUntilExpiry: fsLifecycle.daysRemaining,
               membershipPlan: normalizePlan(raw.membershipPlan),
               membershipExpiresAt: fsExp,
+              ...(fsMemUpdatedAt ? { membershipUpdatedAt: fsMemUpdatedAt } : {}),
               subscribedLessonIds: Array.isArray(raw.subscribedLessonIds)
                 ? raw.subscribedLessonIds.map((x) => sanitizeDocId(String(x)))
                 : [],
@@ -4281,14 +4464,15 @@ async function refreshStudentAccessAndRequests(
               updatedAt: firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString()
             };
             if (state.profile) {
-              const shouldMergeEntitlements = isProfileEntitled(fsProfile) || fsProfile.membershipStatus === 'inactive';
+              const shouldMergeEntitlements =
+                isProfileEntitled(fsProfile) || fsProfile.membershipStatus === 'inactive' || Boolean(fsMemUpdatedAt);
               const regChanged = Boolean(
                 fsRegisteredAt &&
                   (parseRegistrationMs(state.profile.createdAt) === 0 ||
                     parseRegistrationMs(fsRegisteredAt) < parseRegistrationMs(state.profile.createdAt))
               );
               const nextProfile = shouldMergeEntitlements
-                ? mergeProfilesEntitlementSafe(fsProfile, state.profile, false)
+                ? mergeProfilesEntitlementSafe(fsProfile, state.profile, false, false)
                 : {
                     ...state.profile,
                     ...mergeLearningStateFields(fsProfile, state.profile),
@@ -4305,7 +4489,12 @@ async function refreshStudentAccessAndRequests(
                 nextProfile.lastLessonVideoIndex !== state.profile.lastLessonVideoIndex ||
                 nextProfile.videoProgressJson !== state.profile.videoProgressJson ||
                 nextProfile.lastLessonUpdatedAt !== state.profile.lastLessonUpdatedAt;
-              if (shouldMergeEntitlements || learningChanged || regChanged) {
+              const membershipChanged =
+                nextProfile.membershipStatus !== state.profile.membershipStatus ||
+                nextProfile.membershipPlan !== state.profile.membershipPlan ||
+                nextProfile.membershipExpiresAt !== state.profile.membershipExpiresAt ||
+                Boolean(fsMemUpdatedAt && nextProfile.membershipUpdatedAt !== state.profile.membershipUpdatedAt);
+              if (membershipChanged || learningChanged || regChanged) {
                 state.profile = nextProfile;
                 writeLocalLearningStateCache(nextProfile.uid, extractLearningStateFromSource(nextProfile));
                 const ov = readOverlayStore();
@@ -4314,6 +4503,8 @@ async function refreshStudentAccessAndRequests(
                   profile: nextProfile,
                   passwordHash: prevOv?.passwordHash || '',
                   _syncedToBackend: Boolean(prevOv?._syncedToBackend),
+                  _adminEditedLocal: Boolean(prevOv?._adminEditedLocal),
+                  _pendingGithubSync: Boolean(prevOv?._pendingGithubSync),
                   _pendingProfileSync: Boolean(prevOv?._pendingProfileSync),
                   _pendingLearningStateSync: Boolean(prevOv?._pendingLearningStateSync)
                 };
@@ -4371,6 +4562,54 @@ async function refreshStudentAccessAndRequests(
         }
       }
 
+      // 3b. Pull userProgress mirror from Firestore when Firebase session matches
+      if (fbUser && !isStaleOrLoggedOut() && state.user?.uid && !firestoreOfflineDetected && (await probeFirestoreReachable(Boolean(options.force)))) {
+        const progPath = `userProgress/${fbUser.uid}`;
+        try {
+          const fsProgSnap = await getDoc(doc(firestoreDb, 'userProgress', fbUser.uid));
+          if (!isStaleOrLoggedOut() && fsProgSnap.exists()) {
+            const rawFs = fsProgSnap.data() as Record<string, unknown>;
+            const updatedIso = firestoreTimestampToIso(rawFs.updatedAt);
+            const normalizedFs = normalizeUserProgress(
+              {
+                uid: state.user.uid,
+                currentStreak: Number(rawFs.currentStreak) || 0,
+                bestStreak: Number(rawFs.bestStreak) || 0,
+                lastCompletedDate: String(rawFs.lastCompletedDate || ''),
+                streakDates: Array.isArray(rawFs.streakDates) ? (rawFs.streakDates as string[]) : [],
+                completedLessonIds: Array.isArray(rawFs.completedLessonIds) ? (rawFs.completedLessonIds as string[]) : [],
+                reminderEnabled: rawFs.reminderEnabled !== false,
+                reminderTime: String(rawFs.reminderTime || '18:00'),
+                lastNotifiedDate: String(rawFs.lastNotifiedDate || ''),
+                skillProgress: sanitizeSkillProgressMap(rawFs.skillProgress),
+                missedItems: sanitizeMissedItemsList(rawFs.missedItems),
+                updatedAt: updatedIso
+              },
+              state.user.uid
+            );
+            const ovProg = readOverlayStore();
+            const curLocal = state.userProgress || ovProg.progress?.[state.user.uid] || null;
+            const fsTs = parseIsoTimestamp(normalizedFs.updatedAt);
+            const localTs = parseIsoTimestamp(curLocal?.updatedAt);
+            if (!curLocal || (fsTs > localTs && (normalizedFs.completedLessonIds.length > 0 || localTs === 0))) {
+              ovProg.progress[state.user.uid] = normalizedFs;
+              writeOverlayStore(ovProg);
+              state.userProgress = normalizedFs;
+            }
+          }
+        } catch (err) {
+          try {
+            handleFirestoreError(err, OperationType.GET, progPath);
+          } catch {
+            // Non-fatal mirror read
+          }
+        }
+      }
+
+      if (isStaleOrLoggedOut()) {
+        return { upgraded: false, profile: null, requests: [] };
+      }
+
       // 4. Re-merge baseWorkbookStore + overlay so newly pulled GitHub users.json entitlements show immediately
       const nextDataset = getMergedDataset();
       reconcileDatasetWithLessons(nextDataset);
@@ -4399,22 +4638,73 @@ async function refreshStudentAccessAndRequests(
   return pendingStudentAccessRefresh;
 }
 
+function buildUnlockedLevelsLabelsForSummary(profile?: Partial<UserProfile> | null): string[] {
+  if (!profile) return ['Free Preview'];
+  const labels = new Set<string>();
+  const eff = evaluateMembershipLifecycle(profile.membershipStatus, profile.membershipExpiresAt).status;
+  const active = eff === 'active' || eff === 'grace_period';
+  if (active) {
+    const planLabel = String(profile.membershipPlan || '').trim();
+    if (planLabel && planLabel !== 'none') {
+      labels.add(`Full Access (${planLabel.toUpperCase()})`);
+    } else {
+      labels.add('Full Membership');
+    }
+  }
+  if (Array.isArray(profile.subscribedCourses)) {
+    profile.subscribedCourses.forEach((c) => {
+      const clean = normalizeCourseName(c);
+      if (clean) labels.add(clean);
+    });
+  }
+  if (Array.isArray(profile.practiceCourses)) {
+    profile.practiceCourses.forEach((c) => {
+      const clean = normalizeCourseName(c);
+      if (clean) labels.add(`${clean} Practice`);
+    });
+  }
+  if (Array.isArray(profile.coursePasses)) {
+    profile.coursePasses.forEach((cp) => {
+      if (cp && cp.courseName) {
+        labels.add(normalizeCourseName(cp.courseName));
+      }
+    });
+  }
+  if (Array.isArray(profile.subscribedLessonIds) && profile.subscribedLessonIds.length > 0) {
+    labels.add(`${profile.subscribedLessonIds.length} Lesson(s)`);
+  }
+  if (Array.isArray(profile.practiceLessonIds) && profile.practiceLessonIds.length > 0) {
+    labels.add(`${profile.practiceLessonIds.length} Practice Deck(s)`);
+  }
+  if (labels.size === 0) labels.add('Free Preview');
+  return Array.from(labels).slice(0, 30);
+}
+
 async function syncUserProgressToFirestore(progress: UserProgress): Promise<void> {
   const fbUser = firebaseAuth.currentUser;
   if (!fbUser) return;
   if (firestoreOfflineDetected || !(await probeFirestoreReachable())) return;
+  const cleanSkills = sanitizeSkillProgressMap(progress.skillProgress);
+  const cleanMissed = sanitizeMissedItemsList(progress.missedItems);
+  const cleanCompleted = Array.isArray(progress.completedLessonIds) ? progress.completedLessonIds.slice(-200) : [];
+  const lastCompleted = /^\d{4}-\d{2}-\d{2}$/.test(String(progress.lastCompletedDate || '')) ? progress.lastCompletedDate : '';
+  const curStreak = Math.min(10000, Math.max(0, Math.round(progress.currentStreak || 0)));
+  const bestStreak = Math.min(10000, Math.max(0, Math.round(progress.bestStreak || 0)));
+
   const docPath = `userProgress/${fbUser.uid}`;
   try {
     await setDoc(doc(firestoreDb, 'userProgress', fbUser.uid), {
       uid: fbUser.uid,
-      currentStreak: Math.min(10000, Math.max(0, Math.round(progress.currentStreak || 0))),
-      bestStreak: Math.min(10000, Math.max(0, Math.round(progress.bestStreak || 0))),
-      lastCompletedDate: /^\d{4}-\d{2}-\d{2}$/.test(String(progress.lastCompletedDate || '')) ? progress.lastCompletedDate : '',
+      currentStreak: curStreak,
+      bestStreak,
+      lastCompletedDate: lastCompleted,
       streakDates: Array.isArray(progress.streakDates) ? progress.streakDates.slice(-366) : [],
-      completedLessonIds: Array.isArray(progress.completedLessonIds) ? progress.completedLessonIds.slice(-200) : [],
+      completedLessonIds: cleanCompleted,
       reminderEnabled: Boolean(progress.reminderEnabled),
       reminderTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(String(progress.reminderTime || '')) ? progress.reminderTime : '18:00',
       lastNotifiedDate: /^\d{4}-\d{2}-\d{2}$/.test(String(progress.lastNotifiedDate || '')) ? progress.lastNotifiedDate : '',
+      skillProgress: cleanSkills,
+      missedItems: cleanMissed,
       updatedAt: serverTimestamp()
     });
   } catch (err) {
@@ -4423,6 +4713,32 @@ async function syncUserProgressToFirestore(progress: UserProgress): Promise<void
     } catch {
       // Non-fatal mirror
     }
+  }
+
+  // Also mirror PII-free summary for assigned teachers (strictly preserving admin-assigned batch fields)
+  try {
+    const sumRef = doc(firestoreDb, 'studentProgressSummaries', fbUser.uid);
+    const existingSumSnap = await getDoc(sumRef);
+    const existingSum = existingSumSnap.exists() ? (existingSumSnap.data() as Record<string, unknown>) : null;
+    const displayName = String(state.profile?.username || fbUser.displayName || 'Student').trim().slice(0, 80) || 'Student';
+    await setDoc(sumRef, {
+      uid: fbUser.uid,
+      displayName,
+      batchIds: existingSum && Array.isArray(existingSum.batchIds) ? (existingSum.batchIds as string[]).slice(0, 30) : [],
+      assignedTeacherUids: existingSum && Array.isArray(existingSum.assignedTeacherUids) ? (existingSum.assignedTeacherUids as string[]).slice(0, 20) : [],
+      currentStreak: curStreak,
+      bestStreak,
+      lastCompletedDate: lastCompleted,
+      completedLessonIds: cleanCompleted,
+      unlockedLevels: buildUnlockedLevelsLabelsForSummary(state.profile),
+      attendanceStatus: existingSum && typeof existingSum.attendanceStatus === 'string' ? existingSum.attendanceStatus.slice(0, 40) : '',
+      lastActiveAt: String(state.profile?.lastLessonUpdatedAt || progress.updatedAt || new Date().toISOString()).slice(0, 40),
+      skillProgress: cleanSkills,
+      missedItems: cleanMissed,
+      updatedAt: serverTimestamp()
+    });
+  } catch {
+    // Non-fatal PII-free summary mirror
   }
 }
 
@@ -4505,6 +4821,7 @@ function parseWorkbookToDataset(wb: { SheetNames: string[]; Sheets: Record<strin
         lastLessonVideoIndex: normalizeLearningVideoIndex(row.lastLessonVideoIndex),
         videoProgressJson: serializeVideoProgressMap(parseVideoProgressMap(row.videoProgressJson)),
         lastLessonUpdatedAt: String(row.lastLessonUpdatedAt || '').trim().slice(0, 40),
+        ...(String(row.membershipUpdatedAt || '').trim() ? { membershipUpdatedAt: String(row.membershipUpdatedAt || '').trim() } : {}),
         ...(pickEarliestRegistrationIso(row.registeredAt, row.createdAt)
           ? { registeredAt: pickEarliestRegistrationIso(row.registeredAt, row.createdAt) }
           : {}),
@@ -4755,6 +5072,7 @@ async function loadUsersJsonFallback(
         lastLessonVideoIndex: normalizeLearningVideoIndex(rawU?.lastLessonVideoIndex),
         videoProgressJson: serializeVideoProgressMap(parseVideoProgressMap(rawU?.videoProgressJson)),
         lastLessonUpdatedAt: String(rawU?.lastLessonUpdatedAt || '').trim().slice(0, 40),
+        ...(String(rawU?.membershipUpdatedAt || '').trim() ? { membershipUpdatedAt: String(rawU?.membershipUpdatedAt || '').trim() } : {}),
         ...(pickEarliestRegistrationIso(rawU?.registeredAt, rawU?.createdAt)
           ? { registeredAt: pickEarliestRegistrationIso(rawU?.registeredAt, rawU?.createdAt) }
           : {}),
@@ -5885,12 +6203,15 @@ function reconcileDatasetWithLessons(
     }
   }
 
-  // 2. Reconcile user accounts in merged dataset & overlay without wiping Admin flags
+  // 2. Reconcile user accounts in merged dataset & overlay without wiping Admin flags or membershipUpdatedAt
   for (const [uid, rec] of Object.entries(dataset.users || {})) {
     if (!rec?.profile) continue;
     const { profile: cleaned, changed } = reconcileProfileEntitlements(rec.profile, explicitDeletedSet);
     if (changed) {
       cleaned.updatedAt = nowIso;
+      if (rec.profile.membershipUpdatedAt) {
+        cleaned.membershipUpdatedAt = rec.profile.membershipUpdatedAt;
+      }
       dataset.users[uid] = { ...rec, profile: cleaned };
       if (overlay.users[uid]) {
         overlay.users[uid] = {
@@ -5916,6 +6237,9 @@ function reconcileDatasetWithLessons(
     const { profile: cleaned, changed } = reconcileProfileEntitlements(ovRec.profile, explicitDeletedSet);
     if (changed) {
       cleaned.updatedAt = nowIso;
+      if (ovRec.profile.membershipUpdatedAt) {
+        cleaned.membershipUpdatedAt = ovRec.profile.membershipUpdatedAt;
+      }
       overlay.users[uid] = { ...ovRec, profile: cleaned };
       overlayDirty = true;
     }
@@ -5928,7 +6252,14 @@ function reconcileDatasetWithLessons(
       const key = normalizeLessonIdKey(id);
       if (!key) return false;
       if (explicitDeletedSet.has(key)) return false;
-      if (validLessonIdsLoaded && validStoryIdSet && !validLessonIdMap.has(key) && !validStoryIdSet.has(key)) {
+      if (
+        validLessonIdsLoaded &&
+        validLessonIdMap.size > 0 &&
+        validStoryIdSet &&
+        validStoryIdSet.size > 0 &&
+        !validLessonIdMap.has(key) &&
+        !validStoryIdSet.has(key)
+      ) {
         return false;
       }
       return true;
@@ -6319,22 +6650,22 @@ function syncBaseWorkbookFromServerPayload(data: Record<string, unknown>): void 
     const nextUsers: Record<string, ExcelUserRecord> = {};
     for (const rawU of data.allUsers as UserProfile[]) {
       if (!rawU?.uid || !rawU?.email) continue;
-      const existing = baseWorkbookStore.users[rawU.uid];
+      const existing =
+        baseWorkbookStore.users[rawU.uid] ||
+        Object.values(baseWorkbookStore.users).find(
+          (b) => b?.profile?.email && b.profile.email.toLowerCase() === String(rawU.email).trim().toLowerCase()
+        );
       const prevHash = existing?.passwordHash || '';
-      const existingTs = existing?.profile ? parseIsoTimestamp(existing.profile.updatedAt) : 0;
-      const incomingTs = parseIsoTimestamp(rawU.updatedAt);
-      const chosenBase = existing?.profile && existingTs > incomingTs ? existing.profile : rawU;
-      const earliestReg = pickEarliestRegistrationIso(
-        existing?.profile?.registeredAt,
-        existing?.profile?.createdAt,
-        rawU.registeredAt,
-        rawU.createdAt
-      );
-      const chosenProf: UserProfile = {
-        ...chosenBase,
-        createdAt: earliestReg || chosenBase.createdAt || '',
-        ...(earliestReg ? { registeredAt: earliestReg } : {})
-      };
+      const chosenProf = existing?.profile
+        ? mergeProfilesEntitlementSafe(rawU, existing.profile, false, false)
+        : (() => {
+            const earliestReg = pickEarliestRegistrationIso(rawU.registeredAt, rawU.createdAt);
+            return {
+              ...rawU,
+              createdAt: earliestReg || rawU.createdAt || '',
+              ...(earliestReg ? { registeredAt: earliestReg } : {})
+            };
+          })();
       nextUsers[rawU.uid] = { profile: chosenProf, passwordHash: prevHash };
     }
     baseWorkbookStore.users = nextUsers;
@@ -6342,22 +6673,22 @@ function syncBaseWorkbookFromServerPayload(data: Record<string, unknown>): void 
   } else if (data.profile && typeof data.profile === 'object') {
     const prof = data.profile as UserProfile;
     if (prof.uid && prof.email) {
-      const existing = baseWorkbookStore.users[prof.uid];
+      const existing =
+        baseWorkbookStore.users[prof.uid] ||
+        Object.values(baseWorkbookStore.users).find(
+          (b) => b?.profile?.email && b.profile.email.toLowerCase() === String(prof.email).trim().toLowerCase()
+        );
       const prevHash = existing?.passwordHash || '';
-      const existingTs = existing?.profile ? parseIsoTimestamp(existing.profile.updatedAt) : 0;
-      const incomingTs = parseIsoTimestamp(prof.updatedAt);
-      const chosenBase = existing?.profile && existingTs > incomingTs ? existing.profile : prof;
-      const earliestReg = pickEarliestRegistrationIso(
-        existing?.profile?.registeredAt,
-        existing?.profile?.createdAt,
-        prof.registeredAt,
-        prof.createdAt
-      );
-      const chosenProf: UserProfile = {
-        ...chosenBase,
-        createdAt: earliestReg || chosenBase.createdAt || '',
-        ...(earliestReg ? { registeredAt: earliestReg } : {})
-      };
+      const chosenProf = existing?.profile
+        ? mergeProfilesEntitlementSafe(prof, existing.profile, false, false)
+        : (() => {
+            const earliestReg = pickEarliestRegistrationIso(prof.registeredAt, prof.createdAt);
+            return {
+              ...prof,
+              createdAt: earliestReg || prof.createdAt || '',
+              ...(earliestReg ? { registeredAt: earliestReg } : {})
+            };
+          })();
       baseWorkbookStore.users[prof.uid] = { profile: chosenProf, passwordHash: prevHash };
       baseWorkbookStore.loaded = true;
     }
@@ -6472,6 +6803,7 @@ function applySessionPayload(
   data: Record<string, unknown>,
   options?: { forceReplaceSession?: boolean }
 ): void {
+  if (explicitLoggedOutFlag) return;
   const activeUid = String(state.user?.uid || state.profile?.uid || '').trim();
   const incomingUserUid =
     data.user && typeof data.user === 'object' ? String((data.user as { uid?: unknown }).uid || '').trim() : '';
@@ -6502,11 +6834,42 @@ function applySessionPayload(
   }
   if (data.profile && typeof data.profile === 'object') {
     const incomingProf = data.profile as UserProfile;
+    const incomingEmailLower = String(incomingProf.email || state.user?.email || '').trim().toLowerCase();
     const overlay = readOverlayStore();
-    const pendingUserRec = overlay.users[incomingProf.uid];
+    const pendingUserRec =
+      overlay.users[incomingProf.uid] ||
+      Object.values(overlay.users || {}).find(
+        (u) => incomingEmailLower && String(u?.profile?.email || '').trim().toLowerCase() === incomingEmailLower
+      );
+    const prevSameUserProfile =
+      !options?.forceReplaceSession &&
+      state.profile &&
+      (state.profile.uid === incomingProf.uid ||
+        (incomingEmailLower && String(state.profile.email || '').trim().toLowerCase() === incomingEmailLower))
+        ? state.profile
+        : null;
     let mergedProf = incomingProf;
-    if (pendingUserRec?._pendingProfileSync && parseIsoTimestamp(pendingUserRec.profile?.updatedAt) >= parseIsoTimestamp(incomingProf.updatedAt)) {
-      mergedProf = { ...incomingProf, ...pendingUserRec.profile };
+    if (pendingUserRec?.profile) {
+      mergedProf = mergeProfilesEntitlementSafe(
+        mergedProf,
+        pendingUserRec.profile,
+        Boolean(pendingUserRec._adminEditedLocal),
+        Boolean(pendingUserRec._pendingGithubSync)
+      );
+      if (
+        pendingUserRec._pendingProfileSync &&
+        parseIsoTimestamp(pendingUserRec.profile.updatedAt) >= parseIsoTimestamp(incomingProf.updatedAt)
+      ) {
+        mergedProf = {
+          ...mergedProf,
+          username: pendingUserRec.profile.username,
+          phoneNumber: pendingUserRec.profile.phoneNumber,
+          dob: pendingUserRec.profile.dob
+        };
+      }
+    }
+    if (prevSameUserProfile) {
+      mergedProf = mergeProfilesEntitlementSafe(mergedProf, prevSameUserProfile, false, false);
     }
     const pEmail = String(mergedProf.email || state.user?.email || '').trim().toLowerCase();
     const pAccStatus = normalizeAccountStatus(mergedProf.accountStatus ?? state.user?.accountStatus, pEmail);
@@ -6516,7 +6879,6 @@ function applySessionPayload(
     }
     const pLife = evaluateMembershipLifecycle(mergedProf.membershipStatus, mergedProf.membershipExpiresAt);
     const localCachedLs = readLocalLearningStateCache(mergedProf.uid);
-    const prevSameUserProfile = state.profile && state.profile.uid === mergedProf.uid ? state.profile : null;
     const earliestReg = pickEarliestRegistrationIso(
       prevSameUserProfile?.registeredAt,
       prevSameUserProfile?.createdAt,
@@ -6551,28 +6913,23 @@ function applySessionPayload(
     void forceSignOutDisabledAccount(ACCOUNT_DISABLED_MESSAGE);
     return;
   }
-  if (data.userProgress && typeof data.userProgress === 'object') {
-    const targetUid = state.user?.uid || '';
-    const incomingProg = normalizeUserProgress(
-      data.userProgress as Partial<UserProgress>,
-      targetUid
-    );
+  const targetProgressUid = state.user?.uid || '';
+  if (targetProgressUid) {
+    const ovProgress = readOverlayStore().progress?.[targetProgressUid] || null;
     const sameUserExisting =
       !options?.forceReplaceSession &&
       state.userProgress &&
-      targetUid &&
-      state.userProgress.uid === targetUid
+      state.userProgress.uid === targetProgressUid
         ? state.userProgress
         : null;
-    const existingTs = parseIsoTimestamp(sameUserExisting?.updatedAt);
-    const incomingTs = parseIsoTimestamp(incomingProg.updatedAt);
-    if (sameUserExisting && existingTs > incomingTs) {
-      state.userProgress = normalizeUserProgress(sameUserExisting, targetUid);
-    } else {
-      state.userProgress = incomingProg;
-    }
-  } else if (state.user && !state.userProgress) {
-    state.userProgress = createDefaultUserProgress(state.user.uid);
+    const incomingRaw =
+      data.userProgress && typeof data.userProgress === 'object'
+        ? (data.userProgress as Partial<UserProgress>)
+        : null;
+    const picked = pickBestUserProgress(targetProgressUid, incomingRaw, sameUserExisting, ovProgress);
+    state.userProgress = picked || createDefaultUserProgress(targetProgressUid);
+  } else {
+    state.userProgress = null;
   }
   if (Array.isArray(data.myRequests)) {
     const overlay = readOverlayStore();
@@ -6650,9 +7007,30 @@ function applySessionPayload(
 
 function clearAuthSession(): void {
   explicitLoggedOutFlag = true;
+  authSessionEpoch += 1;
+  progressMutationSeq += 1;
   setSessionUid(null);
   clearSessionCache();
   setTransientSessionCredentials(null, null);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('linguapath_local_session_uid');
+      localStorage.removeItem('linguapath_session_profile_cache_v1');
+      localStorage.removeItem('linguapath_api_token');
+      localStorage.removeItem('linguapath_session_creds_v1');
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('linguapath_local_session_uid');
+      sessionStorage.removeItem('linguapath_session_profile_cache_v1');
+      sessionStorage.removeItem('linguapath_api_token');
+      sessionStorage.removeItem('linguapath_session_creds_v1');
+    }
+    void idbPutAuthValue('sessionUid', null);
+    void idbPutAuthValue('sessionCache', null);
+    void idbPutAuthValue('apiToken', null);
+  } catch {
+    // ignore cleanup errors
+  }
   state.user = null;
   state.profile = null;
   state.userProgress = null;
@@ -6693,6 +7071,17 @@ async function forceSignOutDisabledAccount(reasonMsg = ACCOUNT_DISABLED_MESSAGE)
 function syncMemoryFromDataset(dataset: ExcelDataset, uidOverride?: string | null): void {
   state.lessonCatalog = dataset.lessonCatalog || {};
   state.adminClaimed = isAdminClaimedInDataset(dataset);
+  if (explicitLoggedOutFlag) {
+    state.user = null;
+    state.profile = null;
+    state.userProgress = null;
+    state.isAdmin = false;
+    state.isTeacher = false;
+    state.myRequests = [];
+    state.allRequests = [];
+    state.allUsers = [];
+    return;
+  }
   const cached = readSessionCache();
   const uid =
     uidOverride !== undefined
@@ -6809,9 +7198,6 @@ async function recoverAuthFromMirrorsIfNeeded(): Promise<boolean> {
 
 function syncSessionFromExternal(externalPayload: Record<string, unknown>, creds?: { email?: string; password?: string }): void {
   if (!externalPayload || typeof externalPayload !== 'object') return;
-  if (creds?.email && creds?.password) {
-    setTransientSessionCredentials(creds.email, creds.password);
-  }
   const prof = (externalPayload.profile && typeof externalPayload.profile === 'object'
     ? externalPayload.profile
     : null) as UserProfile | null;
@@ -6820,17 +7206,34 @@ function syncSessionFromExternal(externalPayload: Record<string, unknown>, creds
     : null) as AuthUserSummary | null;
   const uid = String(usr?.uid || prof?.uid || '').trim();
   if (!uid) return;
+  const prevUid = state.user?.uid || '';
+  if (explicitLoggedOutFlag || prevUid !== uid) {
+    authSessionEpoch += 1;
+  }
+  explicitLoggedOutFlag = false;
+  if (creds?.email && creds?.password) {
+    setTransientSessionCredentials(creds.email, creds.password);
+  }
   setSessionUid(uid);
   const dataset = getMergedDataset();
   const localPayload = buildSessionPayload(dataset, uid);
+  const ovProgress = readOverlayStore().progress?.[uid] || null;
+  const bestProgress = pickBestUserProgress(
+    uid,
+    externalPayload.userProgress as Partial<UserProgress> | null | undefined,
+    prevUid === uid ? state.userProgress : null,
+    ovProgress,
+    localPayload?.userProgress as Partial<UserProgress> | null | undefined
+  );
   applySessionPayload(
     {
       ...(localPayload || {}),
       ...externalPayload,
       user: usr || localPayload?.user,
-      profile: prof || localPayload?.profile
+      profile: prof || localPayload?.profile,
+      ...(bestProgress ? { userProgress: bestProgress } : {})
     },
-    { forceReplaceSession: true }
+    { forceReplaceSession: prevUid !== uid }
   );
   if (Array.isArray(externalPayload.allUsers) || prof) {
     syncBaseWorkbookFromServerPayload(externalPayload);
@@ -6847,6 +7250,7 @@ function syncSessionFromExternal(externalPayload: Record<string, unknown>, creds
 }
 
 function ensureActiveSessionFromBridge(): boolean {
+  if (explicitLoggedOutFlag) return false;
   if (state.user && state.profile) return true;
   const savedUid = getSessionUid();
   const cached = readSessionCache();
@@ -6872,6 +7276,7 @@ function ensureActiveSessionFromBridge(): boolean {
 }
 
 async function ensureServerToken(): Promise<boolean> {
+  if (explicitLoggedOutFlag) return false;
   const { hasBackend } = getBackendBridge();
   if (!hasBackend) return false;
   if (getApiToken()) return true;
@@ -6879,9 +7284,11 @@ async function ensureServerToken(): Promise<boolean> {
     return pendingTokenRecoveryPromise;
   }
 
+  const startEpoch = authSessionEpoch;
   pendingTokenRecoveryPromise = (async () => {
     try {
       const idbTok = await idbGetAuthValue('apiToken').catch(() => null);
+      if (explicitLoggedOutFlag || authSessionEpoch !== startEpoch) return false;
       if (typeof idbTok === 'string' && idbTok.trim()) {
         setApiToken(idbTok.trim());
         return true;
@@ -6903,6 +7310,7 @@ async function ensureServerToken(): Promise<boolean> {
       if (activeEmail) {
         await migrateOverlayAccountsToBackend(activeEmail).catch(() => false);
       }
+      if (explicitLoggedOutFlag || authSessionEpoch !== startEpoch) return false;
 
       const pw =
         (transientSessionCreds && transientSessionCreds.email === activeEmail ? transientSessionCreds.password : '') ||
@@ -6931,6 +7339,7 @@ async function ensureServerToken(): Promise<boolean> {
           },
           { retries: 0, timeoutMs: 5000 }
         ).catch(() => null);
+        if (explicitLoggedOutFlag || authSessionEpoch !== startEpoch) return false;
         if (res?.ok && res.data?.success && res.data?.token) {
           setApiToken(String(res.data.token));
           if (res.data.user?.uid) setSessionUid(String(res.data.user.uid));
@@ -6945,20 +7354,24 @@ async function ensureServerToken(): Promise<boolean> {
     } finally {
       pendingTokenRecoveryPromise = null;
     }
-    return Boolean(getApiToken());
+    return !explicitLoggedOutFlag && Boolean(getApiToken());
   })();
 
   return pendingTokenRecoveryPromise;
 }
 
 async function syncPendingLocalActionsToBackend(): Promise<void> {
+  if (explicitLoggedOutFlag) return;
   if (pendingSyncPromise) return pendingSyncPromise;
   const { hasBackend } = getBackendBridge();
   if (!hasBackend || !getApiToken()) return;
+  const startEpoch = authSessionEpoch;
+  const startUid = String(state.user?.uid || state.profile?.uid || getSessionUid() || '').trim();
 
   pendingSyncPromise = (async () => {
     try {
       await migrateOverlayAccountsToBackend().catch(() => false);
+      if (explicitLoggedOutFlag || authSessionEpoch !== startEpoch) return;
 
       const activeUid = String(state.user?.uid || state.profile?.uid || getSessionUid() || '').trim();
       const overlay = readOverlayStore();
@@ -6981,21 +7394,15 @@ async function syncPendingLocalActionsToBackend(): Promise<void> {
         ).catch(() => null);
         if (profRes?.ok && profRes.data?.success && profRes.data?.profile) {
           const serverProf = profRes.data.profile as UserProfile;
-          const earliestReg = pickEarliestRegistrationIso(
-            p.registeredAt,
-            p.createdAt,
-            state.profile?.registeredAt,
-            state.profile?.createdAt,
-            serverProf.registeredAt,
-            serverProf.createdAt
-          );
-          const nextProf: UserProfile = {
-            ...serverProf,
-            createdAt: earliestReg || serverProf.createdAt || p.createdAt || '',
-            ...(earliestReg ? { registeredAt: earliestReg } : {})
-          };
           const freshOv = readOverlayStore();
-          if (freshOv.users[activeUid]) {
+          const curOv = freshOv.users[activeUid];
+          const nextProf = mergeProfilesEntitlementSafe(
+            serverProf,
+            state.profile && state.profile.uid === activeUid ? state.profile : p,
+            Boolean(curOv?._adminEditedLocal),
+            Boolean(curOv?._pendingGithubSync)
+          );
+          if (curOv) {
             freshOv.users[activeUid].profile = nextProf;
             delete freshOv.users[activeUid]._pendingProfileSync;
             writeOverlayStore(freshOv);
@@ -7027,22 +7434,19 @@ async function syncPendingLocalActionsToBackend(): Promise<void> {
         ).catch(() => null);
         if (lsRes?.ok && lsRes.data?.success && lsRes.data?.profile) {
           const serverProf = lsRes.data.profile as UserProfile;
-          const earliestReg = pickEarliestRegistrationIso(
-            p.registeredAt,
-            p.createdAt,
-            state.profile?.registeredAt,
-            state.profile?.createdAt,
-            serverProf.registeredAt,
-            serverProf.createdAt
-          );
-          const merged: UserProfile = {
-            ...serverProf,
-            ...mergeLearningStateFields(serverProf, state.profile),
-            createdAt: earliestReg || serverProf.createdAt || p.createdAt || '',
-            ...(earliestReg ? { registeredAt: earliestReg } : {})
-          };
           const freshOv = readOverlayStore();
-          if (freshOv.users[activeUid]) {
+          const curOv = freshOv.users[activeUid];
+          const localBase = state.profile && state.profile.uid === activeUid ? state.profile : p;
+          const merged = {
+            ...mergeProfilesEntitlementSafe(
+              serverProf,
+              localBase,
+              Boolean(curOv?._adminEditedLocal),
+              Boolean(curOv?._pendingGithubSync)
+            ),
+            ...mergeLearningStateFields(serverProf, state.profile)
+          };
+          if (curOv) {
             freshOv.users[activeUid].profile = merged;
             delete freshOv.users[activeUid]._pendingLearningStateSync;
             writeOverlayStore(freshOv);
@@ -7118,9 +7522,11 @@ async function syncPendingLocalActionsToBackend(): Promise<void> {
       }
 
       // 4. Sync pending progress
-      await pushPendingLocalProgressIfNeeded(state.userProgress);
+      if (!explicitLoggedOutFlag && authSessionEpoch === startEpoch && state.user?.uid === startUid) {
+        await pushPendingLocalProgressIfNeeded(state.userProgress);
+      }
 
-      if (overlayChanged) {
+      if (overlayChanged && !explicitLoggedOutFlag && authSessionEpoch === startEpoch) {
         saveSessionCache();
         emitState();
       }
@@ -7140,12 +7546,18 @@ async function migrateOverlayAccountsToBackend(emailFilter?: string): Promise<bo
   const overlay = readOverlayStore();
   const candidates: Array<Record<string, unknown>> = [];
   const targetEmail = String(emailFilter || '').trim().toLowerCase();
+  const baseEmails = new Set(
+    Object.values(baseWorkbookStore.users || {})
+      .map((u) => String(u?.profile?.email || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
 
   for (const [uid, entry] of Object.entries(overlay.users || {})) {
     if (!entry?.profile?.email) continue;
     const em = String(entry.profile.email).trim().toLowerCase();
     if (targetEmail && em !== targetEmail) continue;
-    if ((entry as any)._syncedToBackend && !targetEmail) continue;
+    if ((entry as any)._syncedToBackend) continue;
+    if (baseWorkbookStore.users[uid] || baseEmails.has(em)) continue;
     const pwHash = String(entry.passwordHash || '').trim();
     if (!/^sha256\$[a-f0-9]+\$[a-f0-9]{64}$/i.test(pwHash)) continue;
     candidates.push({
@@ -7231,18 +7643,29 @@ async function pushPendingLocalProgressIfNeeded(serverProgress?: UserProgress | 
       (localProg.lastNotifiedDate || '') > (serverProgress?.lastNotifiedDate || '')
         ? localProg.lastNotifiedDate
         : serverProgress?.lastNotifiedDate || '',
+    skillProgress: sanitizeSkillProgressMap(
+      localTs >= serverTs ? localProg.skillProgress : (serverProgress?.skillProgress || localProg.skillProgress)
+    ),
+    missedItems: sanitizeMissedItemsList(
+      localTs >= serverTs ? localProg.missedItems : (serverProgress?.missedItems || localProg.missedItems)
+    ),
     updatedAt: localProg.updatedAt || new Date().toISOString()
   };
 
+  const startEpoch = authSessionEpoch;
+  const targetUid = state.user.uid;
   try {
     const res = await backendApiFetch('/api/progress', {
       method: 'PUT',
       body: JSON.stringify(mergedPayload)
     });
+    if (explicitLoggedOutFlag || authSessionEpoch !== startEpoch || state.user?.uid !== targetUid) {
+      return null;
+    }
     if (res.ok && res.data?.userProgress) {
-      state.userProgress = normalizeUserProgress(res.data.userProgress, state.user.uid);
+      state.userProgress = normalizeUserProgress(res.data.userProgress, targetUid);
       const freshOverlay = readOverlayStore();
-      freshOverlay.progress[state.user.uid] = { ...state.userProgress };
+      freshOverlay.progress[targetUid] = { ...state.userProgress };
       writeOverlayStore(freshOverlay);
       saveSessionCache();
       emitState();
@@ -7305,8 +7728,18 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
 
   let migratedUsersCount = 0;
   const overlay = readOverlayStore();
+  const baseEmailSet = new Set(
+    Object.values(baseWorkbookStore.users || {})
+      .map((u) => String(u?.profile?.email || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
   const migrateCandidates = Object.entries(overlay.users || {})
-    .filter(([, entry]) => entry?.profile?.email && /^sha256\$[a-f0-9]+\$[a-f0-9]{64}$/i.test(String(entry.passwordHash || '')))
+    .filter(([uid, entry]) => {
+      const em = String(entry?.profile?.email || '').trim().toLowerCase();
+      if (!em || (entry as any)._syncedToBackend) return false;
+      if (baseWorkbookStore.users[uid] || baseEmailSet.has(em)) return false;
+      return /^sha256\$[a-f0-9]+\$[a-f0-9]{64}$/i.test(String(entry.passwordHash || ''));
+    })
     .map(([uid, entry]) => ({
       uid,
       username: entry.profile.username,
@@ -7435,6 +7868,7 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
 }
 
 async function hydratePublicAndSession(forceExcelReload = false): Promise<void> {
+  const startEpoch = authSessionEpoch;
   // 1. EXCEL/STATIC FIRST: Race data/site-config.json (same-origin, www.jiede-edu.com, Raw GitHub)
   //    in parallel with data/users.json/.xlsx and Firestore mirrors using strict newest updatedAt arbitration.
   let baseCfg: Partial<SiteConfig> = {};
@@ -7592,8 +8026,15 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
 
   // 3. EXCEL-FIRST SESSION RESTORE: Restore active session from data/users.xlsx + local Excel overlay immediately,
   //    or recover automatically from IndexedDB mirror if iPad WebKit evicted localStorage while tab was suspended
-  await recoverAuthFromMirrorsIfNeeded().catch(() => false);
-  syncMemoryFromDataset(dataset);
+  if (!explicitLoggedOutFlag && authSessionEpoch === startEpoch) {
+    await recoverAuthFromMirrorsIfNeeded().catch(() => false);
+  }
+  if (!explicitLoggedOutFlag) {
+    syncMemoryFromDataset(dataset);
+  } else {
+    state.lessonCatalog = dataset.lessonCatalog || {};
+    state.adminClaimed = isAdminClaimedInDataset(dataset);
+  }
   // Prune stale local lesson pricing overrides if synced lessonCatalog holds an entry whose updatedAt is >= local entry (or local has no timestamp)
   if (typeof localStorage !== 'undefined' && Object.keys(state.lessonCatalog || {}).length > 0) {
     try {
@@ -7628,18 +8069,29 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   }
 
   // 4. Opportunistic background Cloudflare sync/verification ONLY when a live token exists or pending overlay accounts exist
-  if (canReachBackend) {
+  if (canReachBackend && !explicitLoggedOutFlag) {
     const token = getApiToken();
+    const tokenEpoch = authSessionEpoch;
     if (token) {
       const meRes = await backendApiFetch('/api/auth/me?t=' + Date.now(), { method: 'GET' }, { retries: 1, timeoutMs: 10000 }).catch(() => null);
+      if (explicitLoggedOutFlag || authSessionEpoch !== tokenEpoch) {
+        state.ready = true;
+        emitState();
+        return;
+      }
       if (meRes && meRes.ok && meRes.data?.success && meRes.data?.user) {
         setSessionUid(String(meRes.data.user.uid));
         applySessionPayload(meRes.data);
         syncBaseWorkbookFromServerPayload(meRes.data);
         await syncPendingLocalActionsToBackend();
+        if (explicitLoggedOutFlag || authSessionEpoch !== tokenEpoch) {
+          state.ready = true;
+          emitState();
+          return;
+        }
         if (state.isAdmin) {
           await syncLocalDataToDatabase({ silent: true }).catch(() => {});
-          if (!Array.isArray(meRes.data.allUsers)) {
+          if (!explicitLoggedOutFlag && authSessionEpoch === tokenEpoch && !Array.isArray(meRes.data.allUsers)) {
             await refreshUsersFromBackend().catch(() => {});
           }
         }
@@ -7657,7 +8109,7 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   }
 
   // 5. Ensure non-VPN / tokenless Admin sessions also pull latest Firestore Cloud Queue users/requests on refresh
-  if (getComputedAdmin() && Date.now() - lastAdminFirestorePullAt > 5000) {
+  if (!explicitLoggedOutFlag && getComputedAdmin() && Date.now() - lastAdminFirestorePullAt > 5000) {
     await Promise.race([
       pullFirestoreRequestsAndUsersForAdmin({ force: true }),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500))
@@ -7750,7 +8202,8 @@ async function registerWithEmail(
     isNewUser: !isAdminAccount,
     registeredAt: nowIso,
     createdAt: nowIso,
-    updatedAt: nowIso
+    updatedAt: nowIso,
+    membershipUpdatedAt: nowIso
   };
 
   const newProgress: UserProgress = {
@@ -7778,6 +8231,8 @@ async function registerWithEmail(
   writeOverlayStore(overlay);
 
   // Establish session from Excel store immediately
+  explicitLoggedOutFlag = false;
+  const regEpoch = ++authSessionEpoch;
   const updatedDataset = getMergedDataset();
   reconcileDatasetWithLessons(updatedDataset);
   setSessionUid(localUid);
@@ -7803,6 +8258,9 @@ async function registerWithEmail(
         },
         { retries: 1, timeoutMs: 18000 }
       );
+      if (explicitLoggedOutFlag || authSessionEpoch !== regEpoch) {
+        return newProfile;
+      }
 
       if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
         const syncedUid = String(res.data.user.uid);
@@ -7926,6 +8384,8 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
       }
 
       const uid = excelEntry.profile.uid;
+      explicitLoggedOutFlag = false;
+      const loginEpoch = ++authSessionEpoch;
       setTransientSessionCredentials(cleanEmail, rawPassword);
       setSessionUid(uid);
       syncMemoryFromDataset(dataset, uid);
@@ -7947,6 +8407,7 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
               },
               { retries: 1, timeoutMs: 5000 }
             );
+            if (explicitLoggedOutFlag || authSessionEpoch !== loginEpoch) return;
             if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
               setApiToken(String(res.data.token));
               setSessionUid(String(res.data.user.uid));
@@ -7957,19 +8418,12 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
               if (res.data.profile) {
                 const prevRec = ov.users[syncedUid] || ov.users[uid];
                 const serverProf = res.data.profile as UserProfile;
-                const earliestReg = pickEarliestRegistrationIso(
-                  excelEntry.profile.registeredAt,
-                  excelEntry.profile.createdAt,
-                  prevRec?.profile?.registeredAt,
-                  prevRec?.profile?.createdAt,
-                  serverProf.registeredAt,
-                  serverProf.createdAt
+                const mergedServerProf = mergeProfilesEntitlementSafe(
+                  serverProf,
+                  prevRec?.profile || excelEntry.profile,
+                  Boolean(prevRec?._adminEditedLocal),
+                  Boolean(prevRec?._pendingGithubSync)
                 );
-                const mergedServerProf: UserProfile = {
-                  ...serverProf,
-                  createdAt: earliestReg || serverProf.createdAt || excelEntry.profile.createdAt || '',
-                  ...(earliestReg ? { registeredAt: earliestReg } : {})
-                };
                 if (syncedUid !== uid && ov.users[uid] && !ov.users[uid]._pendingProfileSync) {
                   delete ov.users[uid];
                 }
@@ -7977,6 +8431,8 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
                   profile: mergedServerProf,
                   passwordHash: prevRec?.passwordHash || excelEntry.passwordHash || '',
                   _syncedToBackend: true,
+                  _adminEditedLocal: Boolean(prevRec?._adminEditedLocal),
+                  _pendingGithubSync: Boolean(prevRec?._pendingGithubSync),
                   _pendingProfileSync: Boolean(prevRec?._pendingProfileSync)
                 };
                 writeOverlayStore(ov);
@@ -8212,9 +8668,14 @@ async function reloadAuthSession(): Promise<AuthState> {
 async function logout(): Promise<void> {
   setApiToken(null);
   clearAuthSession();
-  await signOut(firebaseAuth).catch(() => {});
   state.ready = true;
   emitState();
+  await signOut(firebaseAuth).catch(() => {});
+  if (explicitLoggedOutFlag) {
+    clearAuthSession();
+    state.ready = true;
+    emitState();
+  }
   try {
     if (typeof window !== 'undefined' && window.location) {
       const currentPath = window.location.pathname || '';
@@ -8474,6 +8935,18 @@ async function adminUpdateUserDetails(
     existingEntry.profile.registeredAt,
     existingEntry.profile.createdAt
   );
+  const nowFallbackIso = new Date().toISOString();
+  const hasMembershipMutation =
+    updates.membershipStatus !== undefined ||
+    updates.membershipPlan !== undefined ||
+    updates.membershipExpiresAt !== undefined ||
+    updates.subscribedLessonIds !== undefined ||
+    updates.subscribedCourses !== undefined ||
+    updates.practiceLessonIds !== undefined ||
+    updates.practiceCourses !== undefined;
+  const resolvedMemUpdatedAt = hasMembershipMutation
+    ? nowFallbackIso
+    : String(existingEntry.profile.membershipUpdatedAt || '').trim();
   const updatedProf: UserProfile = {
     ...existingEntry.profile,
     ...(updates.username !== undefined ? { username: String(updates.username).trim().slice(0, 60) } : {}),
@@ -8486,6 +8959,7 @@ async function adminUpdateUserDetails(
     daysUntilExpiry: life.daysRemaining,
     ...(updates.membershipPlan !== undefined ? { membershipPlan: updates.membershipPlan } : {}),
     membershipExpiresAt: nextExpiry,
+    ...(resolvedMemUpdatedAt ? { membershipUpdatedAt: resolvedMemUpdatedAt } : {}),
     ...(updates.subscribedLessonIds !== undefined ? { subscribedLessonIds: updates.subscribedLessonIds } : {}),
     ...(updates.subscribedCourses !== undefined ? { subscribedCourses: updates.subscribedCourses } : {}),
     ...(updates.practiceLessonIds !== undefined ? { practiceLessonIds: updates.practiceLessonIds } : {}),
@@ -8493,7 +8967,7 @@ async function adminUpdateUserDetails(
     ...(updates.isNewUser !== undefined ? { isNewUser: Boolean(updates.isNewUser) } : {}),
     createdAt: earliestRegLocal || existingEntry.profile.createdAt || '',
     ...(earliestRegLocal ? { registeredAt: earliestRegLocal } : {}),
-    updatedAt: new Date().toISOString()
+    updatedAt: nowFallbackIso
   };
   const ov = readOverlayStore();
   ov.users[userId] = {
@@ -8665,19 +9139,21 @@ async function updateProfileDetails(params: {
       );
       if (res.ok && res.data?.success && res.data?.profile) {
         const serverProf = res.data.profile as UserProfile;
-        const earliestReg = pickEarliestRegistrationIso(
-          state.profile?.registeredAt,
-          state.profile?.createdAt,
-          serverProf.registeredAt,
-          serverProf.createdAt
+        const ov = readOverlayStore();
+        const curOv = ov.users[serverProf.uid];
+        const nextProf = mergeProfilesEntitlementSafe(
+          serverProf,
+          state.profile,
+          Boolean(curOv?._adminEditedLocal),
+          Boolean(curOv?._pendingGithubSync)
         );
         state.profile = {
-          ...serverProf,
-          createdAt: earliestReg || serverProf.createdAt || state.profile?.createdAt || '',
-          ...(earliestReg ? { registeredAt: earliestReg } : {})
+          ...nextProf,
+          username: serverProf.username || cleanUsername,
+          phoneNumber: serverProf.phoneNumber ?? cleanPhone,
+          dob: serverProf.dob ?? cleanDob
         };
         if (state.user) state.user.displayName = state.profile.username;
-        const ov = readOverlayStore();
         if (ov.users[state.profile.uid]) {
           delete ov.users[state.profile.uid]._pendingProfileSync;
           ov.users[state.profile.uid].profile = { ...state.profile };
@@ -8802,12 +9278,18 @@ async function flushLearningStateToCloud(): Promise<void> {
 
       if (res?.ok && res.data?.success && res.data?.profile && state.profile?.uid === targetUid) {
         const serverProf = res.data.profile as UserProfile;
+        const ov = readOverlayStore();
+        const curOv = ov.users[targetUid];
         const merged = {
-          ...state.profile,
+          ...mergeProfilesEntitlementSafe(
+            serverProf,
+            state.profile,
+            Boolean(curOv?._adminEditedLocal),
+            Boolean(curOv?._pendingGithubSync)
+          ),
           ...mergeLearningStateFields(serverProf, state.profile)
         };
         state.profile = merged;
-        const ov = readOverlayStore();
         if (ov.users[targetUid]) {
           ov.users[targetUid].profile = { ...merged };
           delete ov.users[targetUid]._pendingLearningStateSync;
@@ -9521,6 +10003,7 @@ async function updateUserMembershipAdmin(
     existingEntry.profile.registeredAt,
     existingEntry.profile.createdAt
   );
+  const nowMemIso = new Date().toISOString();
   const updatedProf: UserProfile = {
     ...existingEntry.profile,
     role: nextRole,
@@ -9529,13 +10012,14 @@ async function updateUserMembershipAdmin(
     daysUntilExpiry: life.daysRemaining,
     membershipPlan: updates.membershipPlan,
     membershipExpiresAt: nextExpiry,
+    membershipUpdatedAt: nowMemIso,
     ...(updates.subscribedLessonIds !== undefined ? { subscribedLessonIds: updates.subscribedLessonIds } : {}),
     ...(updates.subscribedCourses !== undefined ? { subscribedCourses: updates.subscribedCourses } : {}),
     ...(updates.practiceLessonIds !== undefined ? { practiceLessonIds: updates.practiceLessonIds } : {}),
     ...(updates.practiceCourses !== undefined ? { practiceCourses: updates.practiceCourses } : {}),
     createdAt: earliestMemLocalReg || existingEntry.profile.createdAt || '',
     ...(earliestMemLocalReg ? { registeredAt: earliestMemLocalReg } : {}),
-    updatedAt: new Date().toISOString()
+    updatedAt: nowMemIso
   };
   const overlay = readOverlayStore();
   overlay.users[userId] = {
@@ -10282,6 +10766,7 @@ async function exportUsersWorkbook(): Promise<{
     membershipStatus: profile.membershipStatus || 'free',
     membershipPlan: profile.membershipPlan || 'none',
     membershipExpiresAt: profile.membershipExpiresAt || '',
+    membershipUpdatedAt: String(profile.membershipUpdatedAt || ''),
     subscribedLessonIds: (profile.subscribedLessonIds || []).join(','),
     subscribedCourses: (profile.subscribedCourses || []).join(','),
     practiceLessonIds: (profile.practiceLessonIds || []).join(','),
@@ -10344,7 +10829,7 @@ async function exportUsersWorkbook(): Promise<{
     userRows.length
       ? xlsx.utils.json_to_sheet(userRows)
       : xlsx.utils.aoa_to_sheet([
-          ['uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role', 'accountStatus', 'membershipStatus', 'membershipPlan', 'membershipExpiresAt', 'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses', 'mustChangePassword', 'isNewUser', 'createdAt', 'updatedAt']
+          ['uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role', 'accountStatus', 'membershipStatus', 'membershipPlan', 'membershipExpiresAt', 'membershipUpdatedAt', 'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses', 'mustChangePassword', 'isNewUser', 'createdAt', 'updatedAt']
         ]),
     'Users'
   );
@@ -10788,6 +11273,69 @@ function getRankInfo(completedCount?: number): RankInfo {
   };
 }
 
+function sanitizeSkillProgressMap(raw: unknown): Record<string, LessonSkillMap> {
+  const out: Record<string, LessonSkillMap> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const skillKeys: SkillCategory[] = ['listening', 'reading', 'writing', 'speaking'];
+  for (const [rawLessonId, rawEntry] of Object.entries(raw as Record<string, unknown>).slice(0, 100)) {
+    const cleanLessonId = String(rawLessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    if (!cleanLessonId || !rawEntry || typeof rawEntry !== 'object') continue;
+    const lessonObj: LessonSkillMap = {};
+    for (const sk of skillKeys) {
+      const src = (rawEntry as Record<string, unknown>)[sk];
+      if (!src || typeof src !== 'object') continue;
+      const obj = src as Record<string, unknown>;
+      const attempted = Math.max(0, Math.min(10000, Math.round(Number(obj.attempted) || 0)));
+      const correct = Math.max(0, Math.min(attempted || 10000, Math.round(Number(obj.correct) || 0)));
+      const bestScore = Math.max(0, Math.min(100, Math.round(Number(obj.bestScore) || 0)));
+      lessonObj[sk] = {
+        attempted,
+        correct,
+        bestScore,
+        completed: Boolean(obj.completed || bestScore >= 60 || correct > 0),
+        updatedAt: String(obj.updatedAt || '').trim().slice(0, 40)
+      };
+    }
+    if (Object.keys(lessonObj).length > 0) {
+      out[cleanLessonId] = lessonObj;
+    }
+  }
+  return out;
+}
+
+function sanitizeMissedItemsList(raw: unknown): MissedItemEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const byKey = new Map<string, MissedItemEntry>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const text = String(obj.text || '').trim().slice(0, 120);
+    if (!text) continue;
+    const rawSkill = String(obj.skill || '').toLowerCase();
+    const skill: SkillCategory =
+      rawSkill === 'listening' || rawSkill === 'reading' || rawSkill === 'writing' || rawSkill === 'speaking'
+        ? rawSkill
+        : 'reading';
+    const lessonId = String(obj.lessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    const key = String(obj.key || `${lessonId}:${skill}:${text}`).trim().slice(0, 160);
+    const prev = byKey.get(key);
+    const count = Math.max(1, Math.min(5000, Math.round(Number(obj.count) || 1)));
+    byKey.set(key, {
+      key,
+      text,
+      pinyin: String(obj.pinyin || '').trim().slice(0, 140),
+      meaning: String(obj.meaning || '').trim().slice(0, 180),
+      skill,
+      lessonId,
+      count: prev ? Math.max(prev.count, count) : count,
+      lastMissedAt: String(obj.lastMissedAt || '').trim().slice(0, 40)
+    });
+  }
+  return Array.from(byKey.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 80);
+}
+
 function createDefaultUserProgress(uid: string): UserProgress {
   return {
     uid,
@@ -10798,19 +11346,25 @@ function createDefaultUserProgress(uid: string): UserProgress {
     completedLessonIds: [],
     reminderEnabled: true,
     reminderTime: '18:00',
-    lastNotifiedDate: ''
+    lastNotifiedDate: '',
+    skillProgress: {},
+    missedItems: []
   };
 }
 
 function normalizeUserProgress(raw: Partial<UserProgress> | null | undefined, uid: string): UserProgress {
   const base = createDefaultUserProgress(uid);
   if (!raw) return base;
-  const lastCompletedDate = sanitizeDateStr(raw.lastCompletedDate);
+  const completedLessonIds = dedupeCompletedLessonIds(raw.completedLessonIds);
+  let lastCompletedDate = sanitizeDateStr(raw.lastCompletedDate);
   const storedStreak = Math.min(10000, Math.max(0, Math.round(Number(raw.currentStreak) || 0)));
   const today = getLocalDateStr();
   let effectiveStreak = storedStreak;
-  if (!lastCompletedDate) {
+  if (completedLessonIds.length === 0 || !lastCompletedDate) {
     effectiveStreak = 0;
+    if (completedLessonIds.length === 0) {
+      lastCompletedDate = '';
+    }
   } else {
     const diff = getDateDiffDays(lastCompletedDate, today);
     if (diff > 1) {
@@ -10823,7 +11377,6 @@ function normalizeUserProgress(raw: Partial<UserProgress> | null | undefined, ui
   const streakDates = Array.isArray(raw.streakDates)
     ? Array.from(new Set(raw.streakDates.map((d) => sanitizeDateStr(d)).filter(Boolean))).slice(-366)
     : [];
-  const completedLessonIds = dedupeCompletedLessonIds(raw.completedLessonIds);
   return {
     uid,
     currentStreak: effectiveStreak,
@@ -10834,16 +11387,50 @@ function normalizeUserProgress(raw: Partial<UserProgress> | null | undefined, ui
     reminderEnabled: raw.reminderEnabled !== false,
     reminderTime: sanitizeTimeStr(raw.reminderTime),
     lastNotifiedDate: sanitizeDateStr(raw.lastNotifiedDate),
+    skillProgress: sanitizeSkillProgressMap(raw.skillProgress),
+    missedItems: sanitizeMissedItemsList(raw.missedItems),
     updatedAt: raw.updatedAt
   };
 }
 
+function pickBestUserProgress(
+  uid: string,
+  ...candidates: Array<Partial<UserProgress> | null | undefined>
+): UserProgress | null {
+  let best: UserProgress | null = null;
+  let bestScore = -1;
+  for (const cand of candidates) {
+    if (!cand || typeof cand !== 'object') continue;
+    const norm = normalizeUserProgress(cand, uid);
+    const ts = parseIsoTimestamp(norm.updatedAt);
+    const hasActivity =
+      norm.completedLessonIds.length > 0 ||
+      norm.currentStreak > 0 ||
+      norm.bestStreak > 0 ||
+      Boolean(norm.lastCompletedDate);
+    // Prefer candidates with explicit updatedAt; treat timestamp-less activity-free defaults as lowest priority (0).
+    const score = ts > 0 ? ts : hasActivity ? 1 : 0;
+    if (
+      !best ||
+      score > bestScore ||
+      (score === bestScore && norm.completedLessonIds.length > best.completedLessonIds.length)
+    ) {
+      best = norm;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
 function getUserProgress(): UserProgress | null {
+  ensureActiveSessionFromBridge();
   if (!state.user) return null;
-  return normalizeUserProgress(state.userProgress, state.user.uid);
+  const ovProg = readOverlayStore().progress?.[state.user.uid] || null;
+  return pickBestUserProgress(state.user.uid, state.userProgress, ovProg) || createDefaultUserProgress(state.user.uid);
 }
 
 function isLessonCompleted(lessonId: string): boolean {
+  ensureActiveSessionFromBridge();
   if (!state.user) return false;
   const key = normalizeLessonIdKey(lessonId);
   if (!key) return false;
@@ -10853,23 +11440,38 @@ function isLessonCompleted(lessonId: string): boolean {
 }
 
 function getProgressSummary(): ProgressSummary {
+  ensureActiveSessionFromBridge();
   const isSignedIn = Boolean(state.user);
-  const progress = isSignedIn ? getUserProgress() : null;
+  if (!isSignedIn) {
+    return {
+      isSignedIn: false,
+      uid: '',
+      totalCompleted: 0,
+      completedLessonIds: [],
+      currentStreak: 0,
+      bestStreak: 0,
+      lastCompletedDate: '',
+      streakDates: [],
+      completedToday: false,
+      reminderEnabled: false,
+      reminderTime: '18:00',
+      lastNotifiedDate: '',
+      rank: getRankInfo(0)
+    };
+  }
+  const progress = getUserProgress();
   const completedLessonIds =
-    isSignedIn && progress && Array.isArray(progress.completedLessonIds)
-      ? [...progress.completedLessonIds]
-      : [];
-  const totalCompleted = isSignedIn ? completedLessonIds.length : 0;
-  const currentStreak = isSignedIn && progress ? Number(progress.currentStreak) || 0 : 0;
-  const bestStreak = isSignedIn && progress ? Number(progress.bestStreak) || 0 : 0;
-  const lastCompletedDate = isSignedIn && progress ? progress.lastCompletedDate || '' : '';
-  const streakDates =
-    isSignedIn && progress && Array.isArray(progress.streakDates) ? [...progress.streakDates] : [];
+    progress && Array.isArray(progress.completedLessonIds) ? [...progress.completedLessonIds] : [];
+  const totalCompleted = completedLessonIds.length;
+  const currentStreak = progress ? Number(progress.currentStreak) || 0 : 0;
+  const bestStreak = progress ? Number(progress.bestStreak) || 0 : 0;
+  const lastCompletedDate = progress ? progress.lastCompletedDate || '' : '';
+  const streakDates = progress && Array.isArray(progress.streakDates) ? [...progress.streakDates] : [];
   const today = getLocalDateStr();
-  const completedToday = isSignedIn && Boolean(lastCompletedDate && lastCompletedDate === today);
+  const completedToday = Boolean(totalCompleted > 0 && lastCompletedDate && lastCompletedDate === today);
   return {
-    isSignedIn,
-    uid: isSignedIn && state.user ? state.user.uid : '',
+    isSignedIn: true,
+    uid: state.user ? state.user.uid : '',
     totalCompleted,
     completedLessonIds,
     currentStreak,
@@ -10888,6 +11490,7 @@ async function persistUserProgress(next: UserProgress): Promise<UserProgress> {
   if (!ensureActiveSessionFromBridge() || !state.user) throw new Error('Sign in required to save progress.');
 
   const mySeq = ++progressMutationSeq;
+  const startEpoch = authSessionEpoch;
   const targetUid = state.user.uid;
   const nowIso = new Date().toISOString();
   const normalized = normalizeUserProgress(
@@ -10916,12 +11519,18 @@ async function persistUserProgress(next: UserProgress): Promise<UserProgress> {
 
   const { hasBackend } = getBackendBridge();
   const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken() : false);
+  if (explicitLoggedOutFlag || authSessionEpoch !== startEpoch || state.user?.uid !== targetUid) {
+    return payload;
+  }
   if (hasBackend && hasToken) {
     const res = await backendApiFetch('/api/progress', {
       method: 'PUT',
       body: JSON.stringify(payload)
     }).catch(() => null);
-    if (res?.ok && res.data?.userProgress && mySeq === progressMutationSeq && state.user?.uid === targetUid) {
+    if (explicitLoggedOutFlag || authSessionEpoch !== startEpoch || state.user?.uid !== targetUid) {
+      return payload;
+    }
+    if (res?.ok && res.data?.userProgress && mySeq === progressMutationSeq) {
       const confirmed = normalizeUserProgress(res.data.userProgress, targetUid);
       state.userProgress = confirmed;
       const freshOverlay = readOverlayStore();
@@ -10930,10 +11539,10 @@ async function persistUserProgress(next: UserProgress): Promise<UserProgress> {
       saveSessionCache();
       emitState();
     }
-    if (mySeq === progressMutationSeq && state.user?.uid === targetUid && state.userProgress) {
+    if (mySeq === progressMutationSeq && state.userProgress) {
       void syncUserProgressToFirestore(state.userProgress as UserProgress);
     }
-  } else if (mySeq === progressMutationSeq && state.user?.uid === targetUid && state.userProgress) {
+  } else if (mySeq === progressMutationSeq && state.userProgress) {
     void syncUserProgressToFirestore(state.userProgress as UserProgress);
   }
 
@@ -10941,7 +11550,7 @@ async function persistUserProgress(next: UserProgress): Promise<UserProgress> {
 }
 
 async function recordLessonCompletedProgress(lessonId: string, completed = true): Promise<UserProgress | null> {
-  if (!state.user) return null;
+  if (!ensureActiveSessionFromBridge() || !state.user) return null;
 
   const cleanId = String(lessonId || '').trim().slice(0, 128);
   const targetKey = normalizeLessonIdKey(cleanId);
@@ -10967,7 +11576,7 @@ async function recordLessonCompletedProgress(lessonId: string, completed = true)
   let lastCompletedDate = current.lastCompletedDate;
   const streakDates = [...(current.streakDates || [])];
 
-  if (completed) {
+  if (completed && completedMap.size > 0) {
     const today = getLocalDateStr();
     if (!lastCompletedDate) {
       currentStreak = 1;
@@ -10986,10 +11595,10 @@ async function recordLessonCompletedProgress(lessonId: string, completed = true)
       streakDates.push(today);
     }
     bestStreak = Math.max(bestStreak, currentStreak);
+  } else if (completedMap.size === 0) {
+    currentStreak = 0;
+    lastCompletedDate = '';
   }
-  // When completed === false (uncompleting a lesson), we intentionally preserve
-  // today's earned Daily Streak while removing the lesson ID so Total Completed
-  // and Learning Rank recalculate cleanly.
 
   return persistUserProgress({
     ...current,
@@ -11006,7 +11615,7 @@ async function saveReminderPreferences(prefs: {
   time?: string;
   lastNotifiedDate?: string;
 }): Promise<UserProgress | null> {
-  if (!state.user) return null;
+  if (!ensureActiveSessionFromBridge() || !state.user) return null;
 
   const current = getUserProgress() || createDefaultUserProgress(state.user.uid);
   return persistUserProgress({
@@ -11015,6 +11624,91 @@ async function saveReminderPreferences(prefs: {
     reminderTime: prefs.time !== undefined ? sanitizeTimeStr(prefs.time) : current.reminderTime,
     lastNotifiedDate:
       prefs.lastNotifiedDate !== undefined ? sanitizeDateStr(prefs.lastNotifiedDate) : current.lastNotifiedDate
+  });
+}
+
+async function recordLessonSkillProgress(input: {
+  lessonId: string;
+  skill: SkillCategory;
+  attemptedDelta?: number;
+  correctDelta?: number;
+  scorePct?: number;
+  completed?: boolean;
+  missedItem?: {
+    text: string;
+    pinyin?: string;
+    meaning?: string;
+  } | null;
+}): Promise<UserProgress | null> {
+  if (!ensureActiveSessionFromBridge() || !state.user) return null;
+  const cleanLessonId = String(input?.lessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  const skill = input?.skill;
+  if (!cleanLessonId || !['listening', 'reading', 'writing', 'speaking'].includes(String(skill))) {
+    return null;
+  }
+  const current = getUserProgress() || createDefaultUserProgress(state.user.uid);
+  const nowIso = new Date().toISOString();
+  const nextSkillMap = sanitizeSkillProgressMap(current.skillProgress || {});
+  const lessonEntry: LessonSkillMap = { ...(nextSkillMap[cleanLessonId] || {}) };
+  const prevSkill = lessonEntry[skill] || {
+    attempted: 0,
+    correct: 0,
+    bestScore: 0,
+    completed: false,
+    updatedAt: nowIso
+  };
+  const attDelta = Math.max(0, Math.round(Number(input.attemptedDelta) || 0));
+  const corDelta = Math.max(0, Math.round(Number(input.correctDelta) || 0));
+  const nextAttempted = Math.min(10000, prevSkill.attempted + attDelta);
+  const nextCorrect = Math.min(nextAttempted || 10000, prevSkill.correct + corDelta);
+  const computedPct =
+    input.scorePct !== undefined && Number.isFinite(Number(input.scorePct))
+      ? Math.max(0, Math.min(100, Math.round(Number(input.scorePct))))
+      : nextAttempted > 0
+      ? Math.round((nextCorrect / nextAttempted) * 100)
+      : prevSkill.bestScore;
+
+  lessonEntry[skill] = {
+    attempted: nextAttempted,
+    correct: nextCorrect,
+    bestScore: Math.max(prevSkill.bestScore, computedPct),
+    completed: Boolean(prevSkill.completed || input.completed || computedPct >= 60 || corDelta > 0),
+    updatedAt: nowIso
+  };
+  nextSkillMap[cleanLessonId] = lessonEntry;
+
+  let nextMissed = sanitizeMissedItemsList(current.missedItems || []);
+  if (input.missedItem && String(input.missedItem.text || '').trim()) {
+    const text = String(input.missedItem.text).trim().slice(0, 120);
+    const key = `${cleanLessonId}:${skill}:${text}`.slice(0, 160);
+    const idx = nextMissed.findIndex((m) => m.key === key);
+    if (idx >= 0) {
+      nextMissed[idx] = {
+        ...nextMissed[idx],
+        count: Math.min(5000, nextMissed[idx].count + 1),
+        pinyin: String(input.missedItem.pinyin || nextMissed[idx].pinyin || '').trim().slice(0, 140),
+        meaning: String(input.missedItem.meaning || nextMissed[idx].meaning || '').trim().slice(0, 180),
+        lastMissedAt: nowIso
+      };
+    } else {
+      nextMissed.push({
+        key,
+        text,
+        pinyin: String(input.missedItem.pinyin || '').trim().slice(0, 140),
+        meaning: String(input.missedItem.meaning || '').trim().slice(0, 180),
+        skill,
+        lessonId: cleanLessonId,
+        count: 1,
+        lastMissedAt: nowIso
+      });
+    }
+    nextMissed = sanitizeMissedItemsList(nextMissed);
+  }
+
+  return persistUserProgress({
+    ...current,
+    skillProgress: nextSkillMap,
+    missedItems: nextMissed
   });
 }
 
@@ -11085,7 +11779,17 @@ async function fetchTeacherPresentations(): Promise<TeacherPresentationRecord[]>
       const res = await backendApiFetch('/api/teacher/presentations', { method: 'GET' });
       if (res.ok && res.data?.success && Array.isArray(res.data.presentations)) {
         for (const p of res.data.presentations) {
-          if (p && p.id) serverList.push(p as TeacherPresentationRecord);
+          if (p && (p.id || p.presentationId)) {
+            serverList.push({
+              ...p,
+              id: String(p.id || p.presentationId),
+              templateLevel: String(p.templateLevel || p.level || 'Raw'),
+              slideCount: Number(p.slideCount ?? p.slidesCount) || 0,
+              lessonId: String(p.lessonId || ''),
+              lessonTitle: String(p.lessonTitle || ''),
+              linkToLessonDownload: Boolean(p.linkToLessonDownload && p.lessonId)
+            } as TeacherPresentationRecord);
+          }
         }
       }
     } catch {
@@ -11099,16 +11803,20 @@ async function fetchTeacherPresentations(): Promise<TeacherPresentationRecord[]>
       const snap = await getDocs(collection(firestoreDb, 'teacherPresentations'));
       snap.forEach((docSnap) => {
         const raw = docSnap.data() as Record<string, unknown>;
-        const id = String(raw.id || docSnap.id || '').trim();
+        const id = String(raw.presentationId || raw.id || docSnap.id || '').trim();
         if (!id) return;
+        const lessonId = String(raw.lessonId || '').trim();
         firestoreList.push({
           id,
           title: String(raw.title || 'Untitled Presentation'),
-          templateLevel: String(raw.templateLevel || 'Raw'),
+          templateLevel: String(raw.level || raw.templateLevel || 'Raw'),
           subject: String(raw.subject || ''),
+          lessonId,
+          lessonTitle: String(raw.lessonTitle || ''),
+          linkToLessonDownload: Boolean(raw.linkToLessonDownload && lessonId),
           ownerUid: String(raw.ownerUid || ''),
           ownerName: String(raw.ownerName || ''),
-          slideCount: Number(raw.slideCount) || 0,
+          slideCount: Number(raw.slidesCount ?? raw.slideCount) || 0,
           slidesJson: String(raw.slidesJson || '[]'),
           createdAt: firestoreTimestampToIso(raw.createdAt),
           updatedAt: firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString()
@@ -11140,12 +11848,18 @@ async function saveTeacherPresentation(
   const normalizedLevel = String(deck.templateLevel || 'Raw').trim() === 'HKS01'
     ? 'HSK01'
     : String(deck.templateLevel || 'Raw').trim();
+  const cleanLessonId = String(deck.lessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  const cleanLessonTitle = String(deck.lessonTitle || '').trim().slice(0, 160);
+  const flaggedForLesson = Boolean(deck.linkToLessonDownload && cleanLessonId);
 
   const record: TeacherPresentationRecord = {
     id: cleanId,
     title: String(deck.title || 'Untitled Presentation').trim().slice(0, 160) || 'Untitled Presentation',
     templateLevel: normalizedLevel || 'Raw',
     subject: String(deck.subject || '').trim().slice(0, 160),
+    lessonId: cleanLessonId,
+    lessonTitle: cleanLessonTitle,
+    linkToLessonDownload: flaggedForLesson,
     ownerUid: String(deck.ownerUid || state.profile?.uid || state.user.uid),
     ownerName: String(deck.ownerName || state.profile?.username || state.user.displayName || 'Teacher').slice(0, 80),
     slideCount: Math.max(0, Math.min(200, Number(deck.slideCount) || 0)),
@@ -11178,7 +11892,7 @@ async function saveTeacherPresentation(
     }
   }
 
-  // 3. Mirror to Firestore when Firebase Auth session is active & payload <= 750KB
+  // 3. Mirror to Firestore teacherPresentations AND lessonSlideDownloads (strictly when flagged)
   await waitForFirebaseAuthReady(800);
   if (
     firebaseAuth.currentUser &&
@@ -11187,19 +11901,27 @@ async function saveTeacherPresentation(
     (await probeFirestoreReachable().catch(() => false))
   ) {
     const docPath = `teacherPresentations/${cleanId}`;
+    const validLevel = ['Raw', 'HSK-Basic', 'HSK01', 'HSK02', 'HSK03', 'HSK04', 'HSK05', 'HSK06'].includes(record.templateLevel)
+      ? record.templateLevel
+      : 'Raw';
     try {
+      const existingSnap = await getDoc(doc(firestoreDb, 'teacherPresentations', cleanId));
+      const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, unknown>) : null;
       await setDoc(doc(firestoreDb, 'teacherPresentations', cleanId), {
-        id: cleanId,
+        presentationId: cleanId,
         title: record.title,
-        templateLevel: ['Raw', 'HSK-Basic', 'HSK01', 'HSK02', 'HSK03', 'HSK04', 'HSK05', 'HSK06'].includes(record.templateLevel)
-          ? record.templateLevel
-          : 'Raw',
+        level: validLevel,
+        templateKey: String(existingData?.templateKey || record.subject || validLevel).slice(0, 64),
         subject: record.subject || '',
-        ownerUid: firebaseAuth.currentUser.uid,
+        lessonId: cleanLessonId,
+        lessonTitle: cleanLessonTitle,
+        linkToLessonDownload: flaggedForLesson,
+        ownerUid: String(existingData?.ownerUid || firebaseAuth.currentUser.uid),
         ownerName: record.ownerName || 'Teacher',
-        slideCount: record.slideCount,
+        slidesCount: record.slideCount,
         slidesJson: record.slidesJson,
-        createdAt: serverTimestamp(),
+        updatedBy: firebaseAuth.currentUser.uid,
+        createdAt: existingData?.createdAt || serverTimestamp(),
         updatedAt: serverTimestamp()
       });
       syncedToFirestore = true;
@@ -11209,6 +11931,35 @@ async function saveTeacherPresentation(
       } catch {
         // non-fatal Firestore fallback
       }
+    }
+
+    // Manage student download projection document
+    const dlDocRef = doc(firestoreDb, 'lessonSlideDownloads', cleanId);
+    try {
+      if (flaggedForLesson && cleanLessonId) {
+        const existingDlSnap = await getDoc(dlDocRef);
+        const existingDl = existingDlSnap.exists() ? (existingDlSnap.data() as Record<string, unknown>) : null;
+        await setDoc(dlDocRef, {
+          presentationId: cleanId,
+          title: record.title,
+          level: validLevel,
+          subject: record.subject || '',
+          lessonId: cleanLessonId,
+          lessonTitle: cleanLessonTitle,
+          linkToLessonDownload: true,
+          ownerUid: String(existingDl?.ownerUid || firebaseAuth.currentUser.uid),
+          ownerName: record.ownerName || 'Teacher',
+          slidesCount: record.slideCount,
+          slidesJson: record.slidesJson,
+          updatedBy: firebaseAuth.currentUser.uid,
+          createdAt: existingDl?.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      } else {
+        await deleteDoc(dlDocRef).catch(() => {});
+      }
+    } catch {
+      // non-fatal lesson download projection sync
     }
   }
 
@@ -11242,6 +11993,7 @@ async function deleteTeacherPresentation(presentationId: string): Promise<boolea
     const docPath = `teacherPresentations/${cleanId}`;
     try {
       await deleteDoc(doc(firestoreDb, 'teacherPresentations', cleanId));
+      await deleteDoc(doc(firestoreDb, 'lessonSlideDownloads', cleanId)).catch(() => {});
     } catch (err) {
       try {
         handleFirestoreError(err, OperationType.DELETE, docPath);
@@ -11249,6 +12001,460 @@ async function deleteTeacherPresentation(presentationId: string): Promise<boolea
         // non-fatal Firestore fallback
       }
     }
+  }
+  return true;
+}
+
+async function fetchStudentLessonSlideDecks(lessonId?: string): Promise<TeacherPresentationRecord[]> {
+  const targetKey = normalizeLessonIdKey(lessonId || '');
+  const results = new Map<string, TeacherPresentationRecord>();
+  const addIfFlagged = (raw: Partial<TeacherPresentationRecord> & Record<string, unknown>) => {
+    if (!raw || raw.linkToLessonDownload !== true) return;
+    const rawLId = String(raw.lessonId || '').trim();
+    if (!rawLId) return;
+    if (targetKey && normalizeLessonIdKey(rawLId) !== targetKey) return;
+    const id = String(raw.id || raw.presentationId || '').trim();
+    if (!id) return;
+    const existing = results.get(id);
+    const inTs = parseIsoTimestamp(raw.updatedAt);
+    const exTs = parseIsoTimestamp(existing?.updatedAt);
+    if (!existing || inTs >= exTs) {
+      results.set(id, {
+        id,
+        title: String(raw.title || 'Lesson Slides'),
+        templateLevel: String(raw.templateLevel || raw.level || 'HSK02'),
+        subject: String(raw.subject || ''),
+        lessonId: rawLId,
+        lessonTitle: String(raw.lessonTitle || ''),
+        linkToLessonDownload: true,
+        ownerUid: String(raw.ownerUid || ''),
+        ownerName: String(raw.ownerName || 'Teacher'),
+        slideCount: Number(raw.slideCount ?? raw.slidesCount) || 0,
+        slidesJson: String(raw.slidesJson || '[]'),
+        createdAt: String(raw.createdAt || ''),
+        updatedAt: String(raw.updatedAt || '')
+      });
+    }
+  };
+
+  // 1. Local cache fallback (only strictly flagged items)
+  readLocalTeacherPresentations().forEach((item) => addIfFlagged(item as unknown as Record<string, unknown>));
+
+  // 2. Backend public endpoint
+  const { hasBackend } = getBackendBridge();
+  if (hasBackend) {
+    try {
+      const qs = lessonId ? `?lessonId=${encodeURIComponent(lessonId)}` : '';
+      const res = await backendApiFetch(`/api/lessons/slide-downloads${qs}`, { method: 'GET' });
+      if (res.ok && res.data?.success && Array.isArray(res.data.decks)) {
+        res.data.decks.forEach((d: Record<string, unknown>) => addIfFlagged(d));
+      }
+    } catch {
+      // ignore offline backend
+    }
+  }
+
+  // 3. Firestore lessonSlideDownloads collection (publicly listable only when linkToLessonDownload == true)
+  if (!firestoreOfflineDetected && (await probeFirestoreReachable().catch(() => false))) {
+    try {
+      const q = query(collection(firestoreDb, 'lessonSlideDownloads'), where('linkToLessonDownload', '==', true));
+      const snap = await getDocs(q);
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        addIfFlagged({
+          ...d,
+          id: String(d.presentationId || docSnap.id),
+          createdAt: firestoreTimestampToIso(d.createdAt),
+          updatedAt: firestoreTimestampToIso(d.updatedAt)
+        });
+      });
+    } catch {
+      // ignore offline or restricted Firestore
+    }
+  }
+
+  return Array.from(results.values()).sort(
+    (a, b) => parseIsoTimestamp(b.updatedAt) - parseIsoTimestamp(a.updatedAt)
+  );
+}
+
+const TEACHER_CLASSES_STORAGE_KEY = 'linguapath_teacher_classes_cache_v1';
+
+function readLocalClassBatches(): ClassBatch[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(TEACHER_CLASSES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => x && x.batchId) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalClassBatches(list: ClassBatch[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    safeLocalStorageSetItem(TEACHER_CLASSES_STORAGE_KEY, JSON.stringify(list.slice(0, 60)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+async function fetchTeacherWorkspaceData(): Promise<{
+  batches: ClassBatch[];
+  studentSummaries: StudentProgressSummary[];
+}> {
+  if (!getComputedTeacher()) {
+    throw new Error('Teacher or Administrator access required.');
+  }
+  const callerUid = String(state.profile?.uid || state.user?.uid || '').trim();
+  const isAdm = getComputedAdmin();
+  const batchMap = new Map<string, ClassBatch>();
+  const summaryMap = new Map<string, StudentProgressSummary>();
+
+  const { hasBackend } = getBackendBridge();
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+  if (hasBackend && hasToken) {
+    try {
+      const res = await backendApiFetch('/api/teacher/classes', { method: 'GET' });
+      if (res.ok && res.data?.success) {
+        if (Array.isArray(res.data.batches)) {
+          res.data.batches.forEach((b: ClassBatch) => {
+            if (b && b.batchId) batchMap.set(b.batchId, b);
+          });
+        }
+        if (Array.isArray(res.data.studentSummaries)) {
+          res.data.studentSummaries.forEach((s: StudentProgressSummary) => {
+            if (s && s.uid) summaryMap.set(s.uid, s);
+          });
+        }
+      }
+    } catch {
+      // fallback to Firestore below
+    }
+  }
+
+  await waitForFirebaseAuthReady(900);
+  if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await probeFirestoreReachable().catch(() => false))) {
+    const fbUid = firebaseAuth.currentUser.uid;
+    try {
+      const q = isAdm
+        ? collection(firestoreDb, 'classBatches')
+        : query(collection(firestoreDb, 'classBatches'), where('teacherUid', '==', fbUid));
+      const snap = await getDocs(q);
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const batchId = String(d.batchId || docSnap.id || '').trim();
+        if (!batchId) return;
+        const fsUpdated = firestoreTimestampToIso(d.updatedAt);
+        const existing = batchMap.get(batchId);
+        if (!existing || parseIsoTimestamp(fsUpdated) > parseIsoTimestamp(existing.updatedAt)) {
+          batchMap.set(batchId, {
+            batchId,
+            name: String(d.name || 'Class Batch'),
+            courseLevel: String(d.courseLevel || 'HSK 2'),
+            teacherUid: String(d.teacherUid || ''),
+            teacherName: String(d.teacherName || 'Teacher'),
+            studentUids: Array.isArray(d.studentUids) ? (d.studentUids as string[]) : [],
+            attendanceByStudent: (d.attendanceByStudent && typeof d.attendanceByStudent === 'object'
+              ? d.attendanceByStudent
+              : {}) as Record<string, ClassAttendanceEntry>,
+            scheduleSlots: Array.isArray(d.scheduleSlots) ? (d.scheduleSlots as ClassScheduleSlot[]) : [],
+            sessionNotes: String(d.sessionNotes || ''),
+            updatedBy: String(d.updatedBy || ''),
+            createdAt: firestoreTimestampToIso(d.createdAt),
+            updatedAt: fsUpdated
+          });
+        }
+      });
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'classBatches');
+      } catch {
+        // non-fatal
+      }
+    }
+
+    try {
+      const sq = isAdm
+        ? collection(firestoreDb, 'studentProgressSummaries')
+        : query(collection(firestoreDb, 'studentProgressSummaries'), where('assignedTeacherUids', 'array-contains', fbUid));
+      const sSnap = await getDocs(sq);
+      sSnap.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const uid = String(d.uid || docSnap.id || '').trim();
+        if (!uid) return;
+        const fsUpdated = firestoreTimestampToIso(d.updatedAt);
+        const existing = summaryMap.get(uid);
+        if (!existing || parseIsoTimestamp(fsUpdated) > parseIsoTimestamp(existing.updatedAt)) {
+          summaryMap.set(uid, {
+            uid,
+            displayName: String(d.displayName || 'Student'),
+            batchIds: Array.isArray(d.batchIds) ? (d.batchIds as string[]) : [],
+            assignedTeacherUids: Array.isArray(d.assignedTeacherUids) ? (d.assignedTeacherUids as string[]) : [],
+            currentStreak: Number(d.currentStreak) || 0,
+            bestStreak: Number(d.bestStreak) || 0,
+            lastCompletedDate: String(d.lastCompletedDate || ''),
+            completedLessonIds: Array.isArray(d.completedLessonIds) ? (d.completedLessonIds as string[]) : [],
+            unlockedLevels: Array.isArray(d.unlockedLevels) ? (d.unlockedLevels as string[]) : ['Free Preview'],
+            attendanceStatus: String(d.attendanceStatus || 'Unmarked'),
+            lastActiveAt: String(d.lastActiveAt || fsUpdated),
+            skillProgress: sanitizeSkillProgressMap(d.skillProgress),
+            missedItems: sanitizeMissedItemsList(d.missedItems),
+            updatedAt: fsUpdated
+          });
+        }
+      });
+    } catch {
+      // non-fatal
+    }
+  }
+
+  if (batchMap.size === 0) {
+    readLocalClassBatches()
+      .filter((b) => isAdm || b.teacherUid === callerUid || b.teacherUid === firebaseAuth.currentUser?.uid)
+      .forEach((b) => batchMap.set(b.batchId, b));
+  } else {
+    writeLocalClassBatches(Array.from(batchMap.values()));
+  }
+
+  return {
+    batches: Array.from(batchMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+    studentSummaries: Array.from(summaryMap.values()).sort((a, b) => a.displayName.localeCompare(b.displayName))
+  };
+}
+
+async function saveTeacherOnlineClass(
+  batchId: string,
+  payload: { scheduleSlots: ClassScheduleSlot[]; sessionNotes: string }
+): Promise<ClassBatch> {
+  if (!getComputedTeacher() || !state.user) {
+    throw new Error('Teacher or Administrator access required.');
+  }
+  const cleanId = sanitizeDocId(batchId);
+  if (!cleanId) throw new Error('Invalid class batch ID.');
+
+  let updatedBatch: ClassBatch | null = null;
+  const { hasBackend } = getBackendBridge();
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+  if (hasBackend && hasToken) {
+    const res = await backendApiFetch(`/api/teacher/classes/${encodeURIComponent(cleanId)}/online-class`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok || !res.data?.success || !res.data.batch) {
+      throw new Error(String(res.data?.error || 'Could not save online class settings.'));
+    }
+    updatedBatch = res.data.batch as ClassBatch;
+  }
+
+  await waitForFirebaseAuthReady(800);
+  if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await probeFirestoreReachable().catch(() => false))) {
+    try {
+      const ref = doc(firestoreDb, 'classBatches', cleanId);
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        const cur = snap.data() as Record<string, unknown>;
+        await setDoc(ref, {
+          batchId: cleanId,
+          name: String(cur.name || updatedBatch?.name || 'Class Batch'),
+          courseLevel: String(cur.courseLevel || updatedBatch?.courseLevel || 'HSK 2'),
+          teacherUid: String(cur.teacherUid || updatedBatch?.teacherUid || ''),
+          teacherName: String(cur.teacherName || updatedBatch?.teacherName || ''),
+          studentUids: Array.isArray(cur.studentUids) ? cur.studentUids : [],
+          attendanceByStudent: (cur.attendanceByStudent && typeof cur.attendanceByStudent === 'object' ? cur.attendanceByStudent : {}),
+          scheduleSlots: Array.isArray(payload.scheduleSlots) ? payload.scheduleSlots.slice(0, 20) : [],
+          sessionNotes: String(payload.sessionNotes || '').slice(0, 4000),
+          updatedBy: firebaseAuth.currentUser.uid,
+          createdAt: cur.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      }
+    } catch {
+      // non-fatal Firestore fallback
+    }
+  }
+
+  if (!updatedBatch) {
+    const localList = readLocalClassBatches();
+    const idx = localList.findIndex((b) => b.batchId === cleanId);
+    if (idx >= 0) {
+      updatedBatch = {
+        ...localList[idx],
+        scheduleSlots: payload.scheduleSlots,
+        sessionNotes: payload.sessionNotes,
+        updatedAt: new Date().toISOString()
+      };
+      localList[idx] = updatedBatch;
+      writeLocalClassBatches(localList);
+    } else {
+      throw new Error('Class batch not found.');
+    }
+  } else {
+    const localList = readLocalClassBatches().filter((b) => b.batchId !== cleanId);
+    localList.push(updatedBatch);
+    writeLocalClassBatches(localList);
+  }
+  return updatedBatch;
+}
+
+async function adminFetchClassBatches(): Promise<{
+  batches: ClassBatch[];
+  teachers: Array<{ uid: string; displayName: string; role: string }>;
+  students: Array<{ uid: string; displayName: string; accountStatus?: string; unlockedLevels?: string[] }>;
+}> {
+  if (!getComputedAdmin()) {
+    throw new Error('Administrator access required.');
+  }
+  const { hasBackend } = getBackendBridge();
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+  if (hasBackend && hasToken) {
+    const res = await backendApiFetch('/api/admin/classes', { method: 'GET' });
+    if (res.ok && res.data?.success) {
+      const batches = Array.isArray(res.data.batches) ? (res.data.batches as ClassBatch[]) : [];
+      writeLocalClassBatches(batches);
+      return {
+        batches,
+        teachers: Array.isArray(res.data.teachers) ? res.data.teachers : [],
+        students: Array.isArray(res.data.students) ? res.data.students : []
+      };
+    }
+  }
+  const dataset = getMergedDataset();
+  const users = Object.values(dataset.users || {});
+  return {
+    batches: readLocalClassBatches(),
+    teachers: users
+      .filter((u) => {
+        const r = normalizeUserRole(u.role, u.email);
+        return (r === 'teacher' || r === 'admin') && normalizeAccountStatus(u.accountStatus, u.email) !== 'inactive';
+      })
+      .map((u) => ({ uid: u.uid, displayName: u.username, role: normalizeUserRole(u.role, u.email) })),
+    students: users
+      .filter((u) => normalizeUserRole(u.role, u.email) === 'student')
+      .map((u) => ({
+        uid: u.uid,
+        displayName: u.username,
+        accountStatus: normalizeAccountStatus(u.accountStatus, u.email),
+        unlockedLevels: buildUnlockedLevelsLabelsForSummary(u)
+      }))
+  };
+}
+
+async function adminSaveClassBatch(batch: Partial<ClassBatch>): Promise<ClassBatch> {
+  if (!getComputedAdmin()) {
+    throw new Error('Administrator access required.');
+  }
+  const cleanId = sanitizeDocId(batch.batchId || `batch_${Date.now()}`);
+  if (!cleanId) throw new Error('Invalid batch ID.');
+
+  let saved: ClassBatch | null = null;
+  const { hasBackend } = getBackendBridge();
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+  if (hasBackend && hasToken) {
+    const res = await backendApiFetch(`/api/admin/classes/${encodeURIComponent(cleanId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ ...batch, batchId: cleanId })
+    });
+    if (!res.ok || !res.data?.success || !res.data.batch) {
+      throw new Error(String(res.data?.error || 'Could not save class batch.'));
+    }
+    saved = res.data.batch as ClassBatch;
+  }
+
+  if (saved) {
+    const localList = readLocalClassBatches().filter((b) => b.batchId !== cleanId);
+    localList.push(saved);
+    writeLocalClassBatches(localList);
+  }
+
+  // Mirror to Firestore when Admin Google session is active
+  await waitForFirebaseAuthReady(800);
+  if (
+    saved &&
+    firebaseAuth.currentUser &&
+    (await canWriteFirestoreAsAdmin()) &&
+    !firestoreOfflineDetected &&
+    (await probeFirestoreReachable().catch(() => false))
+  ) {
+    try {
+      const batchRef = doc(firestoreDb, 'classBatches', cleanId);
+      const ex = await getDoc(batchRef);
+      const exData = ex.exists() ? (ex.data() as Record<string, unknown>) : null;
+      await setDoc(batchRef, {
+        batchId: saved.batchId,
+        name: saved.name,
+        courseLevel: saved.courseLevel,
+        teacherUid: saved.teacherUid,
+        teacherName: saved.teacherName,
+        studentUids: saved.studentUids.slice(0, 100),
+        attendanceByStudent: saved.attendanceByStudent || {},
+        scheduleSlots: saved.scheduleSlots.slice(0, 20),
+        sessionNotes: saved.sessionNotes || '',
+        updatedBy: firebaseAuth.currentUser.uid,
+        createdAt: exData?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+
+      // Refresh PII-free summaries for enrolled students so assigned teacher sees them cleanly in Firestore too
+      const allBatches = readLocalClassBatches();
+      const dataset = getMergedDataset();
+      for (const sUid of saved.studentUids) {
+        const stuProfile = dataset.users?.[sUid];
+        if (!stuProfile) continue;
+        const stuBatches = allBatches.filter((b) => Array.isArray(b.studentUids) && b.studentUids.includes(sUid));
+        const stuProg = normalizeUserProgress(dataset.progress?.[sUid], sUid);
+        const teacherUids = Array.from(new Set(stuBatches.map((b) => b.teacherUid).filter(Boolean))).slice(0, 20);
+        const att = saved.attendanceByStudent?.[sUid]?.status || 'Unmarked';
+        await setDoc(doc(firestoreDb, 'studentProgressSummaries', sUid), {
+          uid: sUid,
+          displayName: stuProfile.username || 'Student',
+          batchIds: stuBatches.map((b) => b.batchId).slice(0, 30),
+          assignedTeacherUids: teacherUids,
+          currentStreak: stuProg.currentStreak,
+          bestStreak: stuProg.bestStreak,
+          lastCompletedDate: stuProg.lastCompletedDate,
+          completedLessonIds: stuProg.completedLessonIds.slice(0, 200),
+          unlockedLevels: buildUnlockedLevelsLabelsForSummary(stuProfile),
+          attendanceStatus: String(att).slice(0, 40),
+          lastActiveAt: String(stuProfile.lastLessonUpdatedAt || stuProg.updatedAt || stuProfile.updatedAt || ''),
+          skillProgress: sanitizeSkillProgressMap(stuProg.skillProgress),
+          missedItems: sanitizeMissedItemsList(stuProg.missedItems),
+          updatedAt: serverTimestamp()
+        }).catch(() => {});
+      }
+    } catch {
+      // non-fatal Firestore batch mirror
+    }
+  }
+
+  if (!saved) {
+    throw new Error('Backend server is required to save class batches.');
+  }
+  return saved;
+}
+
+async function adminDeleteClassBatch(batchId: string): Promise<boolean> {
+  if (!getComputedAdmin()) {
+    throw new Error('Administrator access required.');
+  }
+  const cleanId = sanitizeDocId(batchId);
+  if (!cleanId) return false;
+  const { hasBackend } = getBackendBridge();
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+  if (hasBackend && hasToken) {
+    await backendApiFetch(`/api/admin/classes/${encodeURIComponent(cleanId)}`, { method: 'DELETE' });
+  }
+  writeLocalClassBatches(readLocalClassBatches().filter((b) => b.batchId !== cleanId));
+  await waitForFirebaseAuthReady(800);
+  if (
+    firebaseAuth.currentUser &&
+    (await canWriteFirestoreAsAdmin()) &&
+    !firestoreOfflineDetected &&
+    (await probeFirestoreReachable().catch(() => false))
+  ) {
+    await deleteDoc(doc(firestoreDb, 'classBatches', cleanId)).catch(() => {});
   }
   return true;
 }
@@ -11444,6 +12650,12 @@ const LinguaAuth = {
   fetchTeacherPresentations,
   saveTeacherPresentation,
   deleteTeacherPresentation,
+  fetchStudentLessonSlideDecks,
+  fetchTeacherWorkspaceData,
+  saveTeacherOnlineClass,
+  adminFetchClassBatches,
+  adminSaveClassBatch,
+  adminDeleteClassBatch,
   generateTeacherAiSlides,
   uploadTeacherMedia,
   importTeacherPptx,
@@ -11485,6 +12697,7 @@ const LinguaAuth = {
   getProgressSummary,
   isLessonCompleted,
   recordLessonCompletedProgress,
+  recordLessonSkillProgress,
   saveReminderPreferences,
   getLearningState,
   saveLearningState
