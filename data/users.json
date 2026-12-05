@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-05T12:24:30.196Z",
+  "updatedAt": "2026-12-05T12:24:42.143Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -48,14 +48,14 @@
       "practiceLessonIds": [],
       "practiceCourses": [],
       "mustChangePassword": false,
-      "isNewUser": true,
+      "isNewUser": false,
       "lastLessonId": "",
       "lastLessonTab": "",
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-03T11:51:10.721Z",
-      "updatedAt": "2026-12-03T11:51:10.721Z"
+      "updatedAt": "2026-12-05T12:24:41.723Z"
     },
     "usr_745e86ad94283d69a83b": {
       "uid": "usr_745e86ad94283d69a83b",
