@@ -34,6 +34,7 @@ import {
   query,
   where,
   setDoc,
+  updateDoc,
   deleteDoc,
   serverTimestamp,
   Timestamp,
@@ -298,8 +299,10 @@ export interface ClassScheduleSlot {
   roomLabel: string;
 }
 
+export type AttendanceStatusLabel = 'Unmarked' | 'Present' | 'Late' | 'Absent' | 'Excused';
+
 export interface ClassAttendanceEntry {
-  status: 'present' | 'active' | 'late' | 'absent' | 'excused';
+  status: AttendanceStatusLabel | 'present' | 'active' | 'late' | 'absent' | 'excused' | 'unmarked';
   attendedCount?: number;
   totalCount?: number;
   updatedAt?: string;
@@ -309,6 +312,8 @@ export interface ClassBatch {
   batchId: string;
   name: string;
   courseLevel: string;
+  lessonId?: string;
+  lessonTitle?: string;
   teacherUid: string;
   teacherName: string;
   studentUids: string[];
@@ -12154,6 +12159,8 @@ async function fetchTeacherWorkspaceData(): Promise<{
             batchId,
             name: String(d.name || 'Class Batch'),
             courseLevel: String(d.courseLevel || 'HSK 2'),
+            lessonId: String(d.lessonId || ''),
+            lessonTitle: String(d.lessonTitle || ''),
             teacherUid: String(d.teacherUid || ''),
             teacherName: String(d.teacherName || 'Teacher'),
             studentUids: Array.isArray(d.studentUids) ? (d.studentUids as string[]) : [],
@@ -12225,6 +12232,15 @@ async function fetchTeacherWorkspaceData(): Promise<{
   };
 }
 
+function normalizeAttendanceLabel(rawVal: unknown): AttendanceStatusLabel {
+  const key = String(rawVal || '').trim().toLowerCase();
+  if (key === 'present' || key === 'active') return 'Present';
+  if (key === 'late') return 'Late';
+  if (key === 'absent') return 'Absent';
+  if (key === 'excused') return 'Excused';
+  return 'Unmarked';
+}
+
 async function saveTeacherOnlineClass(
   batchId: string,
   payload: { scheduleSlots: ClassScheduleSlot[]; sessionNotes: string }
@@ -12260,6 +12276,8 @@ async function saveTeacherOnlineClass(
           batchId: cleanId,
           name: String(cur.name || updatedBatch?.name || 'Class Batch'),
           courseLevel: String(cur.courseLevel || updatedBatch?.courseLevel || 'HSK 2'),
+          lessonId: String(cur.lessonId || updatedBatch?.lessonId || ''),
+          lessonTitle: String(cur.lessonTitle || updatedBatch?.lessonTitle || ''),
           teacherUid: String(cur.teacherUid || updatedBatch?.teacherUid || ''),
           teacherName: String(cur.teacherName || updatedBatch?.teacherName || ''),
           studentUids: Array.isArray(cur.studentUids) ? cur.studentUids : [],
@@ -12299,10 +12317,112 @@ async function saveTeacherOnlineClass(
   return updatedBatch;
 }
 
+async function saveTeacherBatchAttendance(
+  batchId: string,
+  studentUid: string,
+  status: string
+): Promise<ClassBatch> {
+  if (!getComputedTeacher() || !state.user) {
+    throw new Error('Teacher or Administrator access required.');
+  }
+  const cleanBatchId = sanitizeDocId(batchId);
+  const cleanStudentUid = sanitizeDocId(studentUid);
+  if (!cleanBatchId || !cleanStudentUid) {
+    throw new Error('Invalid class batch or student ID.');
+  }
+  const normalizedStatus = normalizeAttendanceLabel(status);
+  const nowIso = new Date().toISOString();
+
+  let updatedBatch: ClassBatch | null = null;
+  const { hasBackend } = getBackendBridge();
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+  if (hasBackend && hasToken) {
+    const res = await backendApiFetch(`/api/teacher/classes/${encodeURIComponent(cleanBatchId)}/attendance`, {
+      method: 'PUT',
+      body: JSON.stringify({ studentUid: cleanStudentUid, status: normalizedStatus })
+    });
+    if (!res.ok || !res.data?.success || !res.data.batch) {
+      throw new Error(String(res.data?.error || 'Could not update student attendance.'));
+    }
+    updatedBatch = res.data.batch as ClassBatch;
+  }
+
+  await waitForFirebaseAuthReady(800);
+  if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await probeFirestoreReachable().catch(() => false))) {
+    try {
+      const ref = doc(firestoreDb, 'classBatches', cleanBatchId);
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        const cur = snap.data() as Record<string, unknown>;
+        const nextAttendance = {
+          ...((cur.attendanceByStudent && typeof cur.attendanceByStudent === 'object'
+            ? cur.attendanceByStudent
+            : {}) as Record<string, ClassAttendanceEntry>),
+          [cleanStudentUid]: {
+            status: normalizedStatus,
+            updatedAt: nowIso
+          }
+        };
+        await setDoc(ref, {
+          batchId: cleanBatchId,
+          name: String(cur.name || updatedBatch?.name || 'Class Batch'),
+          courseLevel: String(cur.courseLevel || updatedBatch?.courseLevel || 'HSK 2'),
+          lessonId: String(cur.lessonId || updatedBatch?.lessonId || ''),
+          lessonTitle: String(cur.lessonTitle || updatedBatch?.lessonTitle || ''),
+          teacherUid: String(cur.teacherUid || updatedBatch?.teacherUid || ''),
+          teacherName: String(cur.teacherName || updatedBatch?.teacherName || ''),
+          studentUids: Array.isArray(cur.studentUids) ? cur.studentUids : [],
+          attendanceByStudent: nextAttendance,
+          scheduleSlots: Array.isArray(cur.scheduleSlots) ? cur.scheduleSlots : [],
+          sessionNotes: String(cur.sessionNotes || ''),
+          updatedBy: firebaseAuth.currentUser.uid,
+          createdAt: cur.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      }
+      await updateDoc(doc(firestoreDb, 'studentProgressSummaries', cleanStudentUid), {
+        attendanceStatus: normalizedStatus,
+        updatedAt: serverTimestamp()
+      }).catch(() => {});
+    } catch {
+      // non-fatal Firestore fallback
+    }
+  }
+
+  if (!updatedBatch) {
+    const localList = readLocalClassBatches();
+    const idx = localList.findIndex((b) => b.batchId === cleanBatchId);
+    if (idx < 0) {
+      throw new Error('Class batch not found.');
+    }
+    const curBatch = localList[idx];
+    updatedBatch = {
+      ...curBatch,
+      attendanceByStudent: {
+        ...(curBatch.attendanceByStudent || {}),
+        [cleanStudentUid]: {
+          ...(curBatch.attendanceByStudent?.[cleanStudentUid] || {}),
+          status: normalizedStatus,
+          updatedAt: nowIso
+        }
+      },
+      updatedAt: nowIso
+    };
+    localList[idx] = updatedBatch;
+    writeLocalClassBatches(localList);
+  } else {
+    const localList = readLocalClassBatches().filter((b) => b.batchId !== cleanBatchId);
+    localList.push(updatedBatch);
+    writeLocalClassBatches(localList);
+  }
+
+  return updatedBatch;
+}
+
 async function adminFetchClassBatches(): Promise<{
   batches: ClassBatch[];
-  teachers: Array<{ uid: string; displayName: string; role: string }>;
-  students: Array<{ uid: string; displayName: string; accountStatus?: string; unlockedLevels?: string[] }>;
+  teachers: Array<{ uid: string; displayName: string; role: string; email?: string }>;
+  students: Array<{ uid: string; displayName: string; email?: string; accountStatus?: string; unlockedLevels?: string[] }>;
 }> {
   if (!getComputedAdmin()) {
     throw new Error('Administrator access required.');
@@ -12322,23 +12442,34 @@ async function adminFetchClassBatches(): Promise<{
     }
   }
   const dataset = getMergedDataset();
-  const users = Object.values(dataset.users || {});
+  const profiles = Object.values(dataset.users || {})
+    .map((entry) => ((entry as ExcelUserRecord)?.profile ? (entry as ExcelUserRecord).profile : (entry as unknown as UserProfile)))
+    .filter((p): p is UserProfile => Boolean(p && p.uid));
   return {
     batches: readLocalClassBatches(),
-    teachers: users
+    teachers: profiles
       .filter((u) => {
         const r = normalizeUserRole(u.role, u.email);
         return (r === 'teacher' || r === 'admin') && normalizeAccountStatus(u.accountStatus, u.email) !== 'inactive';
       })
-      .map((u) => ({ uid: u.uid, displayName: u.username, role: normalizeUserRole(u.role, u.email) })),
-    students: users
-      .filter((u) => normalizeUserRole(u.role, u.email) === 'student')
-      .map((u) => ({
-        uid: u.uid,
-        displayName: u.username,
-        accountStatus: normalizeAccountStatus(u.accountStatus, u.email),
-        unlockedLevels: buildUnlockedLevelsLabelsForSummary(u)
-      }))
+      .map((u) => {
+        const cleanEmail = String(u.email || '').trim();
+        const cleanName = String(u.username || '').trim() || cleanEmail.split('@')[0] || 'Teacher';
+        return { uid: u.uid, displayName: cleanName, role: normalizeUserRole(u.role, u.email), email: cleanEmail };
+      }),
+    students: profiles
+      .filter((u) => normalizeUserRole(u.role, u.email) === 'student' && normalizeAccountStatus(u.accountStatus, u.email) !== 'inactive')
+      .map((u) => {
+        const cleanEmail = String(u.email || '').trim();
+        const cleanName = String(u.username || '').trim() || cleanEmail.split('@')[0] || 'Student';
+        return {
+          uid: u.uid,
+          displayName: cleanName,
+          email: cleanEmail,
+          accountStatus: normalizeAccountStatus(u.accountStatus, u.email),
+          unlockedLevels: buildUnlockedLevelsLabelsForSummary(u)
+        };
+      })
   };
 }
 
@@ -12386,6 +12517,8 @@ async function adminSaveClassBatch(batch: Partial<ClassBatch>): Promise<ClassBat
         batchId: saved.batchId,
         name: saved.name,
         courseLevel: saved.courseLevel,
+        lessonId: saved.lessonId || '',
+        lessonTitle: saved.lessonTitle || '',
         teacherUid: saved.teacherUid,
         teacherName: saved.teacherName,
         studentUids: saved.studentUids.slice(0, 100),
@@ -12401,15 +12534,18 @@ async function adminSaveClassBatch(batch: Partial<ClassBatch>): Promise<ClassBat
       const allBatches = readLocalClassBatches();
       const dataset = getMergedDataset();
       for (const sUid of saved.studentUids) {
-        const stuProfile = dataset.users?.[sUid];
+        const rawEntry = dataset.users?.[sUid];
+        const stuProfile = (rawEntry as ExcelUserRecord)?.profile
+          ? (rawEntry as ExcelUserRecord).profile
+          : (rawEntry as unknown as UserProfile | undefined);
         if (!stuProfile) continue;
         const stuBatches = allBatches.filter((b) => Array.isArray(b.studentUids) && b.studentUids.includes(sUid));
         const stuProg = normalizeUserProgress(dataset.progress?.[sUid], sUid);
         const teacherUids = Array.from(new Set(stuBatches.map((b) => b.teacherUid).filter(Boolean))).slice(0, 20);
-        const att = saved.attendanceByStudent?.[sUid]?.status || 'Unmarked';
+        const att = normalizeAttendanceLabel(saved.attendanceByStudent?.[sUid]?.status || 'Unmarked');
         await setDoc(doc(firestoreDb, 'studentProgressSummaries', sUid), {
           uid: sUid,
-          displayName: stuProfile.username || 'Student',
+          displayName: String(stuProfile.username || '').trim() || String(stuProfile.email || '').split('@')[0] || 'Student',
           batchIds: stuBatches.map((b) => b.batchId).slice(0, 30),
           assignedTeacherUids: teacherUids,
           currentStreak: stuProg.currentStreak,
@@ -12653,6 +12789,7 @@ const LinguaAuth = {
   fetchStudentLessonSlideDecks,
   fetchTeacherWorkspaceData,
   saveTeacherOnlineClass,
+  saveTeacherBatchAttendance,
   adminFetchClassBatches,
   adminSaveClassBatch,
   adminDeleteClassBatch,

@@ -4411,14 +4411,105 @@
       if (missCount >= 3) {
         reasons.push(`${missCount} missed items`);
       }
-      if (stu.attendanceStatus && /absent|late|needs/i.test(stu.attendanceStatus)) {
-        reasons.push(`Attendance: ${stu.attendanceStatus}`);
+      const batchAtts = (appState.batches || [])
+        .filter((b) => Array.isArray(b.studentUids) && b.studentUids.includes(stu.uid))
+        .map((b) => normalizeTeacherAttendanceStatus(b.attendanceByStudent?.[stu.uid]?.status || ''))
+        .filter((s) => s !== 'Unmarked');
+      const effectiveAtt = batchAtts[0] || normalizeTeacherAttendanceStatus(stu.attendanceStatus);
+      if (effectiveAtt && /absent|late|needs/i.test(effectiveAtt)) {
+        reasons.push(`Attendance: ${effectiveAtt}`);
       }
       if (reasons.length > 0) {
         alerts.push({ student: stu, reasons: reasons.slice(0, 3) });
       }
     });
     return alerts;
+  }
+
+  const ATTENDANCE_STATUS_OPTIONS = ['Unmarked', 'Present', 'Late', 'Absent', 'Excused'];
+
+  function normalizeTeacherAttendanceStatus(rawVal) {
+    const key = String(rawVal || '').trim().toLowerCase();
+    if (key === 'present' || key === 'active') return 'Present';
+    if (key === 'late') return 'Late';
+    if (key === 'absent') return 'Absent';
+    if (key === 'excused') return 'Excused';
+    return 'Unmarked';
+  }
+
+  function getAttendanceSelectToneClass(statusVal) {
+    const norm = normalizeTeacherAttendanceStatus(statusVal).toLowerCase();
+    return `is-${norm}`;
+  }
+
+  function renderAttendanceSelectHtml(batchId, studentUid, studentName, currentStatus) {
+    const normalized = normalizeTeacherAttendanceStatus(currentStatus);
+    const toneClass = getAttendanceSelectToneClass(normalized);
+    return `
+      <select
+        class="teacher-attendance-select ${toneClass}"
+        data-att-batch="${escapeHTML(batchId)}"
+        data-att-stu="${escapeHTML(studentUid)}"
+        data-prev-att="${escapeHTML(normalized)}"
+        aria-label="Attendance for ${escapeHTML(studentName)}"
+      >
+        ${ATTENDANCE_STATUS_OPTIONS.map(
+          (opt) => `<option value="${opt}" ${normalized === opt ? 'selected' : ''}>${opt}</option>`
+        ).join('')}
+      </select>
+    `;
+  }
+
+  async function persistStudentAttendance(batchId, studentUid, nextStatus, selectEl) {
+    const api = getAuthApi();
+    if (!api || typeof api.saveTeacherBatchAttendance !== 'function') {
+      window.LinguaAuthUI?.showToast?.('Attendance sync API is unavailable.', 'error');
+      return;
+    }
+    const prevValue = selectEl?.getAttribute('data-prev-att') || 'Unmarked';
+    const normalizedNext = normalizeTeacherAttendanceStatus(nextStatus);
+    if (selectEl) {
+      selectEl.disabled = true;
+      selectEl.className = `teacher-attendance-select ${getAttendanceSelectToneClass(normalizedNext)}`;
+    }
+    try {
+      const updatedBatch = await api.saveTeacherBatchAttendance(batchId, studentUid, normalizedNext);
+      const bIdx = (appState.batches || []).findIndex((b) => b.batchId === batchId);
+      if (bIdx >= 0 && updatedBatch) {
+        appState.batches[bIdx] = updatedBatch;
+      }
+      const stu = (appState.studentSummaries || []).find((s) => s.uid === studentUid);
+      if (stu) {
+        stu.attendanceStatus = normalizedNext;
+      }
+      if (selectEl) {
+        selectEl.setAttribute('data-prev-att', normalizedNext);
+        selectEl.disabled = false;
+      }
+      window.LinguaAuthUI?.showToast?.(`Attendance saved: ${normalizedNext}.`);
+    } catch (err) {
+      if (selectEl) {
+        selectEl.value = prevValue;
+        selectEl.className = `teacher-attendance-select ${getAttendanceSelectToneClass(prevValue)}`;
+        selectEl.disabled = false;
+      }
+      window.LinguaAuthUI?.showToast?.(
+        err instanceof Error ? err.message : 'Could not save attendance.',
+        'error'
+      );
+    }
+  }
+
+  function wireAttendanceSelects(containerEl) {
+    if (!containerEl) return;
+    containerEl.querySelectorAll('select[data-att-batch][data-att-stu]').forEach((sel) => {
+      sel.onchange = () => {
+        const bId = sel.getAttribute('data-att-batch') || '';
+        const sUid = sel.getAttribute('data-att-stu') || '';
+        if (!bId || !sUid) return;
+        void persistStudentAttendance(bId, sUid, sel.value, sel);
+      };
+    });
   }
 
   // --- 1. Dashboard Section ---
@@ -4462,7 +4553,7 @@
         <div class="teacher-kpi-card">
           <div class="teacher-kpi-label">Assigned Classes</div>
           <div class="teacher-kpi-val">${batches.length}</div>
-          <div class="teacher-kpi-meta">${batches.map((b) => escapeHTML(b.courseLevel)).filter(Boolean).slice(0, 2).join(' · ') || 'Managed by Admin'}</div>
+          <div class="teacher-kpi-meta">${batches.map((b) => escapeHTML(b.lessonTitle ? `${b.courseLevel} (${b.lessonTitle})` : b.courseLevel)).filter(Boolean).slice(0, 2).join(' · ') || 'Managed by Admin'}</div>
         </div>
         <div class="teacher-kpi-card">
           <div class="teacher-kpi-label">Active Students</div>
@@ -4503,7 +4594,7 @@
                       return `
                       <div class="teacher-panel-row">
                         <div style="min-width:0; flex:1;">
-                          <div class="teacher-row-title">${escapeHTML(batch.name)} · ${escapeHTML(slot.topic || batch.courseLevel)}</div>
+                          <div class="teacher-row-title">${escapeHTML(batch.name)} · ${escapeHTML(slot.topic || batch.lessonTitle || batch.courseLevel)}</div>
                           <div class="teacher-inline-meta">${escapeHTML(slot.dayOfWeek || 'Weekly')} · ${escapeHTML(slot.timeRange || 'Time TBD')} · ${escapeHTML(slot.platform || 'Online Room')}</div>
                         </div>
                         ${
@@ -4566,7 +4657,7 @@
     });
   }
 
-  // --- 2. My Classes Section (Read-Only) ---
+  // --- 2. My Classes Section (Roster + Live Attendance) ---
   function renderMyClassesSection(mainEl) {
     const batches = appState.batches || [];
     const batchIdFilter = appState.classBatchFilter;
@@ -4578,10 +4669,12 @@
       (b.studentUids || []).forEach((sUid) => {
         const stu = (appState.studentSummaries || []).find((x) => x.uid === sUid);
         const displayName = stu?.displayName || sUid;
-        const att = b.attendanceByStudent?.[sUid]?.status || stu?.attendanceStatus || 'Unmarked';
+        const att = normalizeTeacherAttendanceStatus(
+          b.attendanceByStudent?.[sUid]?.status || stu?.attendanceStatus || 'Unmarked'
+        );
         const levels = Array.isArray(stu?.unlockedLevels) && stu.unlockedLevels.length > 0 ? stu.unlockedLevels : ['Free Preview'];
         if (q) {
-          const hay = `${displayName} ${b.name} ${b.courseLevel} ${att} ${levels.join(' ')}`.toLowerCase();
+          const hay = `${displayName} ${b.name} ${b.courseLevel} ${b.lessonTitle || ''} ${att} ${levels.join(' ')}`.toLowerCase();
           if (!hay.includes(q)) return;
         }
         rows.push({
@@ -4600,9 +4693,9 @@
     mainEl.innerHTML = `
       <section class="teacher-hero-bar">
         <div>
-          <span class="teacher-eyebrow">Read-Only Roster</span>
+          <span class="teacher-eyebrow">Class Roster &amp; Attendance</span>
           <h1>My Classes</h1>
-          <p class="teacher-hero-sub">Assigned batches, attendance status, daily streaks, and unlocked HSK 2 levels. Enrollments are managed by an Administrator.</p>
+          <p class="teacher-hero-sub">Assigned batches, live attendance marking (Present, Late, Absent, Excused), daily streaks, and unlocked HSK 2 levels. Enrollments are managed by an Administrator.</p>
         </div>
       </section>
 
@@ -4616,7 +4709,7 @@
             )
             .join('')}
         </div>
-        <input type="search" class="teacher-search-input" id="teacherClassSearchInput" value="${escapeHTML(appState.classSearch)}" placeholder="Search student or level…" aria-label="Search assigned students" />
+        <input type="search" class="teacher-search-input" id="teacherClassSearchInput" value="${escapeHTML(appState.classSearch)}" placeholder="Search student, lesson, or level…" aria-label="Search assigned students" />
       </div>
 
       ${
@@ -4631,7 +4724,7 @@
                    <tr>
                      <th>Student</th>
                      <th>Batch Group</th>
-                     <th>Course</th>
+                     <th>Course &amp; Focus Lesson</th>
                      <th>Attendance</th>
                      <th>Daily Streak</th>
                      <th>Last Active</th>
@@ -4648,8 +4741,11 @@
                            <tr>
                              <td><strong>${escapeHTML(r.displayName)}</strong></td>
                              <td>${escapeHTML(r.batch.name)}</td>
-                             <td>${escapeHTML(r.batch.courseLevel)}</td>
-                             <td>${escapeHTML(r.attendance)}</td>
+                             <td>
+                               <div>${escapeHTML(r.batch.courseLevel)}</div>
+                               ${r.batch.lessonTitle ? `<div class="teacher-muted-inline">${escapeHTML(r.batch.lessonTitle)}</div>` : ''}
+                             </td>
+                             <td>${renderAttendanceSelectHtml(r.batch.batchId, r.uid, r.displayName, r.attendance)}</td>
                              <td class="teacher-num-cell">${r.currentStreak}d <span class="teacher-muted-inline">(Best ${r.bestStreak}d)</span></td>
                              <td class="teacher-num-cell">${escapeHTML(formatRelativeDateShort(r.lastActiveAt))}</td>
                              <td>${escapeHTML(r.unlockedLevels.join(' · '))}</td>
@@ -4663,6 +4759,8 @@
              </div>`
       }
     `;
+
+    wireAttendanceSelects(mainEl);
 
     mainEl.querySelectorAll('[data-class-batch]').forEach((btn) => {
       btn.onclick = () => {
@@ -4898,13 +4996,14 @@
                ${batches
                  .map((b) => {
                    const slots = Array.isArray(b.scheduleSlots) ? b.scheduleSlots : [];
+                   const stuUids = Array.isArray(b.studentUids) ? b.studentUids : [];
                    const isSaving = appState.onlineSavingBatchId === b.batchId;
                    return `
                    <article class="teacher-panel" data-online-batch="${escapeHTML(b.batchId)}">
                      <div class="teacher-panel-head">
                        <div>
                          <h2>${escapeHTML(b.name)}</h2>
-                         <p class="teacher-panel-sub">${escapeHTML(b.courseLevel)} · ${escapeHTML(b.teacherName || 'Teacher')} · ${(b.studentUids || []).length} student${(b.studentUids || []).length === 1 ? '' : 's'}</p>
+                         <p class="teacher-panel-sub">${escapeHTML(b.courseLevel)}${b.lessonTitle ? ` · ${escapeHTML(b.lessonTitle)}` : ''} · ${escapeHTML(b.teacherName || 'Teacher')} · ${stuUids.length} student${stuUids.length === 1 ? '' : 's'}</p>
                        </div>
                        <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-add-slot-batch="${escapeHTML(b.batchId)}">+ Add Time Slot</button>
                      </div>
@@ -4939,6 +5038,37 @@
                        }
                      </div>
 
+                     <div class="teacher-online-attendance">
+                       <div class="teacher-online-att-head">
+                         <strong>Live Session Attendance (${stuUids.length})</strong>
+                         <span class="teacher-inline-meta">Mark Present, Late, Absent, or Excused</span>
+                       </div>
+                       ${
+                         stuUids.length === 0
+                           ? `<p class="teacher-empty-note" style="margin:6px 0 0;">No students enrolled in this batch yet.</p>`
+                           : `<div class="teacher-online-att-list">
+                               ${stuUids
+                                 .map((sUid) => {
+                                   const stu = (appState.studentSummaries || []).find((x) => x.uid === sUid);
+                                   const displayName = stu?.displayName || sUid;
+                                   const att = normalizeTeacherAttendanceStatus(
+                                     b.attendanceByStudent?.[sUid]?.status || stu?.attendanceStatus || 'Unmarked'
+                                   );
+                                   return `
+                                   <div class="teacher-online-att-row">
+                                     <div style="min-width:0; flex:1;">
+                                       <div class="teacher-row-title">${escapeHTML(displayName)}</div>
+                                       <div class="teacher-inline-meta">${stu?.currentStreak || 0}d streak · ${escapeHTML(formatRelativeDateShort(stu?.lastActiveAt))}</div>
+                                     </div>
+                                     ${renderAttendanceSelectHtml(b.batchId, sUid, displayName, att)}
+                                   </div>
+                                 `;
+                                 })
+                                 .join('')}
+                             </div>`
+                       }
+                     </div>
+
                      <div class="teacher-inspector-field" style="margin-top:14px;">
                        <label for="onlineNotes_${escapeHTML(b.batchId)}">Quick Lesson Notes for Live Session</label>
                        <textarea class="teacher-inspector-textarea" id="onlineNotes_${escapeHTML(b.batchId)}" style="min-height:90px;" data-online-notes="${escapeHTML(b.batchId)}" placeholder="Warm-up checklist, student turn order, or links to review in class…">${escapeHTML(b.sessionNotes || '')}</textarea>
@@ -4956,6 +5086,8 @@
              </div>`
       }
     `;
+
+    wireAttendanceSelects(mainEl);
 
     const persistBatchOnline = async (batch) => {
       const api = getAuthApi();

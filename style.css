@@ -21735,3 +21735,302 @@ video:-moz-full-screen {
     display: block;
   }
 }
+
+/* Admin Class Batch Searchable Active-Student Multi-Select Dropdown */
+.admin-multiselect-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.admin-multiselect-trigger {
+  width: 100%;
+  min-height: 42px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-family: inherit;
+  font-size: 0.88rem;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.admin-multiselect-trigger:hover {
+  border-color: #94a3b8;
+}
+
+.admin-multiselect-wrap.is-open .admin-multiselect-trigger,
+.admin-multiselect-trigger:focus-visible {
+  outline: none;
+  border-color: #ea580c;
+  box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.14);
+}
+
+.admin-multiselect-trigger-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-multiselect-caret {
+  font-size: 0.78rem;
+  color: #64748b;
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+.admin-multiselect-wrap.is-open .admin-multiselect-caret {
+  transform: rotate(180deg);
+}
+
+.admin-multiselect-panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 40;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+  overflow: hidden;
+}
+
+.admin-multiselect-search-bar {
+  padding: 8px 10px;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.admin-multiselect-list {
+  max-height: 230px;
+  overflow-y: auto;
+}
+
+.admin-multiselect-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #f1f5f9;
+  cursor: pointer;
+  font-weight: 500;
+  transition: background-color 0.12s ease;
+}
+
+.admin-multiselect-row:last-child {
+  border-bottom: none;
+}
+
+.admin-multiselect-row:hover {
+  background: #f8fafc;
+}
+
+.admin-multiselect-row.is-selected {
+  background: #fff7ed;
+}
+
+.admin-multiselect-row input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: #ea580c;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.admin-multiselect-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.admin-multiselect-name {
+  font-size: 0.87rem;
+  font-weight: 600;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-multiselect-email {
+  font-size: 0.78rem;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-multiselect-status {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #0f766e;
+  flex-shrink: 0;
+}
+
+.admin-multiselect-empty {
+  padding: 16px;
+  text-align: center;
+  font-size: 0.85rem;
+  color: #64748b;
+}
+
+[data-theme="dark"] .admin-multiselect-trigger,
+[data-theme="dark"] .admin-multiselect-panel {
+  background: #1e293b;
+  border-color: #334155;
+  color: #f8fafc;
+}
+
+[data-theme="dark"] .admin-multiselect-search-bar {
+  background: #0f172a;
+  border-color: #334155;
+}
+
+[data-theme="dark"] .admin-multiselect-row {
+  border-color: #334155;
+}
+
+[data-theme="dark"] .admin-multiselect-row:hover {
+  background: #273449;
+}
+
+[data-theme="dark"] .admin-multiselect-row.is-selected {
+  background: rgba(234, 88, 12, 0.16);
+}
+
+[data-theme="dark"] .admin-multiselect-name {
+  color: #f8fafc;
+}
+
+[data-theme="dark"] .admin-multiselect-email,
+[data-theme="dark"] .admin-multiselect-caret,
+[data-theme="dark"] .admin-multiselect-empty {
+  color: #94a3b8;
+}
+
+[data-theme="dark"] .admin-multiselect-status {
+  color: #5eead4;
+}
+
+/* Teacher Portal Live Attendance Controls */
+.teacher-attendance-select {
+  min-height: 40px;
+  min-width: 128px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.teacher-attendance-select:focus-visible {
+  outline: none;
+  border-color: #0d9488;
+  box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.14);
+}
+
+.teacher-attendance-select.is-present {
+  border-color: #0d9488;
+  color: #0f766e;
+}
+
+.teacher-attendance-select.is-late {
+  border-color: #d97706;
+  color: #b45309;
+}
+
+.teacher-attendance-select.is-absent {
+  border-color: #dc2626;
+  color: #b91c1c;
+}
+
+.teacher-attendance-select.is-excused {
+  border-color: #0284c7;
+  color: #0369a1;
+}
+
+.teacher-online-attendance {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color, #e2e8f0);
+}
+
+.teacher-online-att-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 0.88rem;
+}
+
+.teacher-online-att-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 8px;
+}
+
+.teacher-online-att-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-soft, #f8fafc);
+  border: 1px solid var(--border-color, #e2e8f0);
+}
+
+[data-theme="dark"] .teacher-attendance-select {
+  background: #0f172a;
+  border-color: #334155;
+  color: #f8fafc;
+}
+
+[data-theme="dark"] .teacher-attendance-select.is-present {
+  border-color: #14b8a6;
+  color: #5eead4;
+}
+
+[data-theme="dark"] .teacher-attendance-select.is-late {
+  border-color: #f59e0b;
+  color: #fbbf24;
+}
+
+[data-theme="dark"] .teacher-attendance-select.is-absent {
+  border-color: #f87171;
+  color: #fca5a5;
+}
+
+[data-theme="dark"] .teacher-attendance-select.is-excused {
+  border-color: #38bdf8;
+  color: #7dd3fc;
+}
+
+[data-theme="dark"] .teacher-online-attendance {
+  border-color: #334155;
+}
+
+[data-theme="dark"] .teacher-online-att-row {
+  background: #0f172a;
+  border-color: #334155;
+}
+

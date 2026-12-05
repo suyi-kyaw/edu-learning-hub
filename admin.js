@@ -17620,11 +17620,22 @@
   function openClassBatchModal(existingBatch) {
     const isEdit = Boolean(existingBatch);
     const teachers = state.classesData.teachers || [];
-    const students = state.classesData.students || [];
+    const activeStudents = (state.classesData.students || []).filter(
+      (s) => String(s.accountStatus || 'active').trim().toLowerCase() !== 'inactive'
+    );
+    const configuredCourses = getAdminCoursesList();
+    const initialCourse = String(existingBatch?.courseLevel || configuredCourses[0] || 'HSK 2').trim() || 'HSK 2';
+    const courseOptions = [...configuredCourses];
+    if (initialCourse && !courseOptions.some((c) => courseSlug(c) === courseSlug(initialCourse))) {
+      courseOptions.unshift(initialCourse);
+    }
+
     const batch = existingBatch || {
       batchId: `batch_${Date.now().toString(36)}`,
       name: '',
-      courseLevel: 'HSK 2',
+      courseLevel: initialCourse,
+      lessonId: '',
+      lessonTitle: '',
       teacherUid: teachers[0]?.uid || '',
       teacherName: teachers[0]?.displayName || '',
       studentUids: [],
@@ -17633,32 +17644,94 @@
       sessionNotes: ''
     };
     const selectedSet = new Set(Array.isArray(batch.studentUids) ? batch.studentUids : []);
-    const attendanceMap = Object.assign({}, batch.attendanceByStudent || {});
+    const existingAttendanceMap = Object.assign({}, batch.attendanceByStudent || {});
 
-    const renderStudentRows = (filterText) => {
+    const getLessonsForCourse = (courseName) => {
+      const targetSlug = courseSlug(courseName);
+      return (state.lessonsData.Lessons || [])
+        .filter((l) => !targetSlug || courseSlug(getLessonCourse(l)) === targetSlug)
+        .map((l) => {
+          const id = String(l.id || '').trim();
+          const title = String(l.title || id || 'Untitled Lesson').trim();
+          const cn = String(l.chineseTitle || '').trim();
+          return {
+            id,
+            title,
+            label: cn ? `${title} (${cn})` : title
+          };
+        })
+        .filter((l) => Boolean(l.id));
+    };
+
+    const formatStudentName = (s) =>
+      String(s?.displayName || '').trim() || String(s?.email || '').split('@')[0] || 'Student';
+
+    const buildTriggerLabel = () => {
+      const count = selectedSet.size;
+      if (count === 0) return 'Select active students (0 selected)';
+      const pickedNames = activeStudents
+        .filter((s) => selectedSet.has(s.uid))
+        .map((s) => formatStudentName(s));
+      const preview =
+        pickedNames.length > 2
+          ? `${pickedNames.slice(0, 2).join(', ')} +${pickedNames.length - 2} more`
+          : pickedNames.join(', ');
+      return `${count} active student${count === 1 ? '' : 's'} selected${preview ? ` · ${preview}` : ''}`;
+    };
+
+    const renderStudentDropdownRows = (filterText) => {
       const q = String(filterText || '').trim().toLowerCase();
-      return students
-        .filter((s) => !q || String(s.displayName || '').toLowerCase().includes(q) || String(s.uid || '').toLowerCase().includes(q))
+      const filtered = activeStudents.filter((s) => {
+        if (!q) return true;
+        const nm = formatStudentName(s).toLowerCase();
+        const em = String(s.email || '').toLowerCase();
+        const id = String(s.uid || '').toLowerCase();
+        return nm.includes(q) || em.includes(q) || id.includes(q);
+      });
+      if (!filtered.length) {
+        return '<div class="admin-multiselect-empty">No active students match this search.</div>';
+      }
+      return filtered
         .map((s) => {
           const checked = selectedSet.has(s.uid);
-          const att = attendanceMap[s.uid]?.status || 'Unmarked';
-          const lvls = Array.isArray(s.unlockedLevels) && s.unlockedLevels.length ? s.unlockedLevels.join(', ') : 'Free Preview';
+          const nameLabel = formatStudentName(s);
+          const emailLabel = String(s.email || '').trim();
           return `
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; border-bottom:1px solid #e2e8f0;">
-              <label style="display:flex; align-items:center; gap:8px; cursor:pointer; flex:1; min-width:0;">
-                <input type="checkbox" data-batch-stu-chk="${escapeHTML(s.uid)}" ${checked ? 'checked' : ''} />
-                <span style="font-weight:600; font-size:0.86rem;">${escapeHTML(s.displayName || s.uid)}</span>
-                <span style="font-size:0.76rem; color:#64748b;">(${escapeHTML(lvls)})</span>
-              </label>
-              <select data-batch-stu-att="${escapeHTML(s.uid)}" style="padding:4px 8px; border-radius:6px; border:1px solid #cbd5e1; font-size:0.78rem;">
-                ${['Unmarked', 'Present', 'Late', 'Absent', 'Excused']
-                  .map((st) => `<option value="${st}" ${att === st ? 'selected' : ''}>${st}</option>`)
-                  .join('')}
-              </select>
-            </div>
+            <label class="admin-multiselect-row ${checked ? 'is-selected' : ''}">
+              <input type="checkbox" data-batch-stu-chk="${escapeHTML(s.uid)}" ${checked ? 'checked' : ''} />
+              <div class="admin-multiselect-meta">
+                <span class="admin-multiselect-name">${escapeHTML(nameLabel)}</span>
+                ${emailLabel ? `<span class="admin-multiselect-email">${escapeHTML(emailLabel)}</span>` : ''}
+              </div>
+              <span class="admin-multiselect-status">Active</span>
+            </label>
           `;
         })
-        .join('') || '<div style="padding:14px; text-align:center; color:#64748b;">No student accounts match this search.</div>';
+        .join('');
+    };
+
+    const initialCourseLessons = getLessonsForCourse(batch.courseLevel || initialCourse);
+    const renderLessonOptionsHtml = (courseName, chosenLessonId, chosenLessonTitle) => {
+      const list = getLessonsForCourse(courseName);
+      const idKey = String(chosenLessonId || '').trim();
+      const titleKey = String(chosenLessonTitle || '').trim().toLowerCase();
+      let matchedId = '';
+      if (idKey && list.some((l) => l.id === idKey)) {
+        matchedId = idKey;
+      } else if (titleKey) {
+        const byTitle = list.find((l) => l.title.toLowerCase() === titleKey);
+        if (byTitle) matchedId = byTitle.id;
+      }
+      const opts = [
+        `<option value="" data-lesson-title="">-- General Course / All Lessons --</option>`,
+        ...list.map(
+          (l) =>
+            `<option value="${escapeHTML(l.id)}" data-lesson-title="${escapeHTML(l.title)}" ${
+              matchedId === l.id ? 'selected' : ''
+            }>${escapeHTML(l.label)}</option>`
+        )
+      ];
+      return opts.join('');
     };
 
     openModal(
@@ -17666,7 +17739,7 @@
       <div class="admin-modal-header">
         <div>
           <h2>${isEdit ? 'Edit Class Batch' : 'Create Class Batch'}</h2>
-          <p style="margin:2px 0 0; font-size:0.84rem; color:#64748b;">Assign a Teacher and select enrolled Students. Teachers view this roster read-only.</p>
+          <p style="margin:2px 0 0; font-size:0.84rem; color:#64748b;">Select Course Level, Focus Lesson, Assigned Teacher, and active Students. Attendance is marked by teachers inside the Teacher Portal.</p>
         </div>
         <button type="button" class="admin-modal-close" id="btnCloseBatchModal">✕</button>
       </div>
@@ -17674,40 +17747,66 @@
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
           <div class="admin-field">
             <label for="batchNameInp">Batch Name *</label>
-            <input type="text" id="batchNameInp" required maxlength="120" value="${escapeHTML(batch.name)}" placeholder="e.g. HSK 2 Evening Cohort A" />
+            <input type="text" class="admin-input" id="batchNameInp" required maxlength="120" value="${escapeHTML(batch.name)}" placeholder="e.g. HSK 2 Evening Cohort A" />
           </div>
           <div class="admin-field">
-            <label for="batchCourseInp">Course Level *</label>
-            <input type="text" id="batchCourseInp" required maxlength="80" value="${escapeHTML(batch.courseLevel || 'HSK 2')}" placeholder="e.g. HSK 2" />
+            <label for="batchCourseSel">Course Level *</label>
+            <select id="batchCourseSel" class="admin-select" required>
+              ${courseOptions
+                .map(
+                  (c) =>
+                    `<option value="${escapeHTML(c)}" ${
+                      courseSlug(batch.courseLevel || initialCourse) === courseSlug(c) ? 'selected' : ''
+                    }>${escapeHTML(c)}</option>`
+                )
+                .join('')}
+            </select>
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
+          <div class="admin-field">
+            <label for="batchLessonSel">Focus Lesson Title</label>
+            <select id="batchLessonSel" class="admin-select">
+              ${renderLessonOptionsHtml(batch.courseLevel || initialCourse, batch.lessonId, batch.lessonTitle)}
+            </select>
+          </div>
+          <div class="admin-field">
+            <label for="batchTeacherSel">Assigned Teacher *</label>
+            <select id="batchTeacherSel" class="admin-select">
+              <option value="">-- Unassigned --</option>
+              ${teachers
+                .map((t) => {
+                  const tName = String(t.displayName || '').trim() || String(t.email || '').split('@')[0] || 'Teacher';
+                  const tMeta = t.email ? `${tName} · ${t.email} (${t.role})` : `${tName} (${t.role})`;
+                  return `<option value="${escapeHTML(t.uid)}" ${batch.teacherUid === t.uid ? 'selected' : ''}>${escapeHTML(tMeta)}</option>`;
+                })
+                .join('')}
+            </select>
           </div>
         </div>
 
         <div class="admin-field" style="margin-bottom:12px;">
-          <label for="batchTeacherSel">Assigned Teacher</label>
-          <select id="batchTeacherSel">
-            <option value="">-- Unassigned --</option>
-            ${teachers
-              .map(
-                (t) =>
-                  `<option value="${escapeHTML(t.uid)}" ${batch.teacherUid === t.uid ? 'selected' : ''}>${escapeHTML(t.displayName)} (${escapeHTML(t.role)})</option>`
-              )
-              .join('')}
-          </select>
-        </div>
-
-        <div class="admin-field" style="margin-bottom:12px;">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
-            <label style="margin:0;">Enrolled Students &amp; Attendance (<span id="batchSelectedStuCount">${selectedSet.size}</span>)</label>
-            <input type="search" id="batchStuFilterInp" placeholder="Filter students…" style="padding:5px 9px; border-radius:8px; border:1px solid #cbd5e1; font-size:0.8rem; width:190px;" />
-          </div>
-          <div id="batchStudentChecklist" style="max-height:220px; overflow-y:auto; border:1px solid #cbd5e1; border-radius:10px; background:#fff;">
-            ${renderStudentRows('')}
+          <label for="batchStuDropdownTrigger">Active Students (<span id="batchSelectedStuCount">${selectedSet.size}</span> selected)</label>
+          <div id="batchStudentDropdownWrap" class="admin-multiselect-wrap">
+            <button type="button" id="batchStuDropdownTrigger" class="admin-multiselect-trigger" aria-expanded="false" aria-controls="batchStuDropdownPanel">
+              <span id="batchStuTriggerText" class="admin-multiselect-trigger-text">${escapeHTML(buildTriggerLabel())}</span>
+              <span class="admin-multiselect-caret" aria-hidden="true">▾</span>
+            </button>
+            <div id="batchStuDropdownPanel" class="admin-multiselect-panel" hidden>
+              <div class="admin-multiselect-search-bar">
+                <input type="search" id="batchStuFilterInp" class="admin-input" placeholder="Search active students by name or email…" />
+              </div>
+              <div id="batchStudentChecklist" class="admin-multiselect-list">
+                ${renderStudentDropdownRows('')}
+              </div>
+            </div>
           </div>
         </div>
 
         <div class="admin-field" style="margin-bottom:16px;">
           <label for="batchNotesInp">Session Notes (Optional)</label>
-          <textarea id="batchNotesInp" rows="2" maxlength="4000" placeholder="Shared notes for live online classes…">${escapeHTML(batch.sessionNotes || '')}</textarea>
+          <textarea id="batchNotesInp" class="admin-textarea" rows="2" maxlength="4000" placeholder="Shared notes for live online classes…">${escapeHTML(batch.sessionNotes || '')}</textarea>
         </div>
 
         <div class="admin-modal-actions">
@@ -17719,13 +17818,81 @@
       { guardUnsaved: false }
     );
 
-    const closeBtn = document.getElementById('btnCloseBatchModal');
-    const cancelBtn = document.getElementById('btnCancelBatchModal');
-    if (closeBtn) closeBtn.onclick = closeModal;
-    if (cancelBtn) cancelBtn.onclick = closeModal;
-
+    const dropdownWrap = document.getElementById('batchStudentDropdownWrap');
+    const dropdownTrigger = document.getElementById('batchStuDropdownTrigger');
+    const dropdownPanel = document.getElementById('batchStuDropdownPanel');
+    const triggerTextEl = document.getElementById('batchStuTriggerText');
     const checklistEl = document.getElementById('batchStudentChecklist');
     const countSpan = document.getElementById('batchSelectedStuCount');
+    const filterInp = document.getElementById('batchStuFilterInp');
+    const courseSel = document.getElementById('batchCourseSel');
+    const lessonSel = document.getElementById('batchLessonSel');
+
+    let isDropdownOpen = false;
+    const setDropdownOpen = (nextOpen) => {
+      isDropdownOpen = Boolean(nextOpen);
+      if (dropdownPanel) dropdownPanel.hidden = !isDropdownOpen;
+      if (dropdownTrigger) dropdownTrigger.setAttribute('aria-expanded', isDropdownOpen ? 'true' : 'false');
+      if (dropdownWrap) dropdownWrap.classList.toggle('is-open', isDropdownOpen);
+      if (isDropdownOpen && filterInp) {
+        setTimeout(() => filterInp.focus(), 10);
+      }
+    };
+
+    const handleOutsideClick = (evt) => {
+      if (!dropdownWrap || !dropdownWrap.isConnected) {
+        document.removeEventListener('mousedown', handleOutsideClick);
+        document.removeEventListener('keydown', handleEscapeDropdown);
+        return;
+      }
+      if (isDropdownOpen && !dropdownWrap.contains(evt.target)) {
+        setDropdownOpen(false);
+      }
+    };
+
+    const handleEscapeDropdown = (evt) => {
+      if (!dropdownWrap || !dropdownWrap.isConnected) {
+        document.removeEventListener('mousedown', handleOutsideClick);
+        document.removeEventListener('keydown', handleEscapeDropdown);
+        return;
+      }
+      if (evt.key === 'Escape' && isDropdownOpen) {
+        evt.stopPropagation();
+        setDropdownOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscapeDropdown);
+
+    const cleanupModalClose = () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscapeDropdown);
+      closeModal();
+    };
+
+    const closeBtn = document.getElementById('btnCloseBatchModal');
+    const cancelBtn = document.getElementById('btnCancelBatchModal');
+    if (closeBtn) closeBtn.onclick = cleanupModalClose;
+    if (cancelBtn) cancelBtn.onclick = cleanupModalClose;
+
+    if (dropdownTrigger) {
+      dropdownTrigger.onclick = () => setDropdownOpen(!isDropdownOpen);
+    }
+
+    if (courseSel && lessonSel) {
+      courseSel.onchange = () => {
+        const currentLessonId = lessonSel.value;
+        const currentTitle = lessonSel.selectedOptions?.[0]?.getAttribute('data-lesson-title') || '';
+        lessonSel.innerHTML = renderLessonOptionsHtml(courseSel.value, currentLessonId, currentTitle);
+      };
+    }
+
+    const syncSelectedSummaryUi = () => {
+      if (countSpan) countSpan.textContent = String(selectedSet.size);
+      if (triggerTextEl) triggerTextEl.textContent = buildTriggerLabel();
+    };
+
     const wireChecklistInputs = () => {
       if (!checklistEl) return;
       checklistEl.querySelectorAll('[data-batch-stu-chk]').forEach((chk) => {
@@ -17734,23 +17901,17 @@
           if (!uid) return;
           if (chk.checked) selectedSet.add(uid);
           else selectedSet.delete(uid);
-          if (countSpan) countSpan.textContent = String(selectedSet.size);
-        };
-      });
-      checklistEl.querySelectorAll('[data-batch-stu-att]').forEach((sel) => {
-        sel.onchange = () => {
-          const uid = sel.getAttribute('data-batch-stu-att');
-          if (!uid) return;
-          attendanceMap[uid] = { status: sel.value || 'Unmarked', updatedAt: new Date().toISOString() };
+          const rowEl = chk.closest('.admin-multiselect-row');
+          if (rowEl) rowEl.classList.toggle('is-selected', chk.checked);
+          syncSelectedSummaryUi();
         };
       });
     };
     wireChecklistInputs();
 
-    const filterInp = document.getElementById('batchStuFilterInp');
     if (filterInp && checklistEl) {
       filterInp.oninput = () => {
-        checklistEl.innerHTML = renderStudentRows(filterInp.value);
+        checklistEl.innerHTML = renderStudentDropdownRows(filterInp.value);
         wireChecklistInputs();
       };
     }
@@ -17764,19 +17925,27 @@
         const teacherUid = tSel ? tSel.value : '';
         const teacherObj = teachers.find((t) => t.uid === teacherUid);
         const studentUids = Array.from(selectedSet);
-        const cleanedAtt = {};
+        const preservedAtt = {};
         studentUids.forEach((uid) => {
-          if (attendanceMap[uid]) cleanedAtt[uid] = attendanceMap[uid];
+          if (existingAttendanceMap[uid]) preservedAtt[uid] = existingAttendanceMap[uid];
         });
+
+        const selectedCourse = String(courseSel?.value || initialCourse).trim();
+        const selectedLessonId = String(lessonSel?.value || '').trim();
+        const selectedLessonTitle = String(
+          lessonSel?.selectedOptions?.[0]?.getAttribute('data-lesson-title') || ''
+        ).trim();
 
         const payload = {
           batchId: batch.batchId,
           name: String(document.getElementById('batchNameInp')?.value || '').trim(),
-          courseLevel: String(document.getElementById('batchCourseInp')?.value || 'HSK 2').trim(),
+          courseLevel: selectedCourse || 'HSK 2',
+          lessonId: selectedLessonId,
+          lessonTitle: selectedLessonTitle,
           teacherUid,
           teacherName: teacherObj ? teacherObj.displayName : '',
           studentUids,
-          attendanceByStudent: cleanedAtt,
+          attendanceByStudent: preservedAtt,
           scheduleSlots: Array.isArray(batch.scheduleSlots) ? batch.scheduleSlots : [],
           sessionNotes: String(document.getElementById('batchNotesInp')?.value || '').trim()
         };
@@ -17792,7 +17961,7 @@
             ...(state.classesData.batches || []).filter((b) => b.batchId !== saved.batchId)
           ];
           updateNavCounts();
-          closeModal();
+          cleanupModalClose();
           toast(`Saved batch "${saved.name}".`, 'success');
           renderActiveTab();
         } catch (err) {
@@ -17830,7 +17999,7 @@
             <thead>
               <tr>
                 <th>Batch Name</th>
-                <th>Course Level</th>
+                <th>Course &amp; Focus Lesson</th>
                 <th>Assigned Teacher</th>
                 <th>Students</th>
                 <th>Schedule Slots</th>
@@ -17852,7 +18021,10 @@
                         return `
                         <tr>
                           <td><strong>${escapeHTML(b.name)}</strong></td>
-                          <td>${escapeHTML(b.courseLevel || 'HSK 2')}</td>
+                          <td>
+                            <div style="font-weight:600;">${escapeHTML(b.courseLevel || 'HSK 2')}</div>
+                            ${b.lessonTitle ? `<div style="font-size:0.78rem; color:#64748b; margin-top:2px;">${escapeHTML(b.lessonTitle)}</div>` : ''}
+                          </td>
                           <td>${escapeHTML(b.teacherName || 'Unassigned')}</td>
                           <td style="font-variant-numeric:tabular-nums;">${stuCount} student${stuCount === 1 ? '' : 's'}</td>
                           <td style="font-variant-numeric:tabular-nums;">${slotCount} slot${slotCount === 1 ? '' : 's'}</td>

@@ -844,7 +844,7 @@
     },
     "ClassBatch": {
       "title": "Teacher Class Batch & Online Class Timetable",
-      "description": "Admin-assigned student batch assigned to a teacher, including read-only attendance map and teacher-editable online class schedule slots and live session notes.",
+      "description": "Admin-assigned student batch assigned to a teacher, including course level, focus lesson, teacher-editable student attendance, online class schedule slots, and live session notes.",
       "type": "object",
       "properties": {
         "batchId": {
@@ -855,6 +855,17 @@
         },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "courseLevel": { "type": "string", "maxLength": 80 },
+        "lessonId": {
+          "type": "string",
+          "description": "Optional curriculum lesson ID assigned as the focus for this class batch",
+          "maxLength": 128,
+          "pattern": "^([a-zA-Z0-9_\\-]+)?$"
+        },
+        "lessonTitle": {
+          "type": "string",
+          "description": "Display title of the assigned focus lesson",
+          "maxLength": 160
+        },
         "teacherUid": {
           "type": "string",
           "maxLength": 128,
@@ -862,7 +873,7 @@
         },
         "teacherName": { "type": "string", "maxLength": 80 },
         "studentUids": { "type": "array", "description": "Enrolled student UIDs (max 100)" },
-        "attendanceByStudent": { "type": "object", "description": "Admin-managed attendance snapshot per student UID (max 100)" },
+        "attendanceByStudent": { "type": "object", "description": "Teacher-marked attendance snapshot per student UID (Present, Late, Absent, Excused, Unmarked; max 100)" },
         "scheduleSlots": { "type": "array", "description": "Scheduled online class slots with day, time, platform, link, and lesson focus (max 20)" },
         "sessionNotes": { "type": "string", "maxLength": 4000 },
         "updatedBy": {

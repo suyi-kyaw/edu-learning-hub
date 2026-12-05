@@ -5933,21 +5933,27 @@ function sanitizeScheduleSlotsServer(rawSlots) {
   return out;
 }
 
+function normalizeAttendanceStatusServer(rawVal) {
+  const s = String(rawVal || '').trim().toLowerCase();
+  if (s === 'present' || s === 'active') return 'Present';
+  if (s === 'late') return 'Late';
+  if (s === 'absent') return 'Absent';
+  if (s === 'excused' || s === 'execused') return 'Excused';
+  return 'Unmarked';
+}
+
 function sanitizeAttendanceMapServer(rawMap, allowedStudentUids) {
   const out = {};
   if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return out;
   const allowedSet = new Set(allowedStudentUids || []);
-  const validStatuses = new Set(['present', 'active', 'late', 'absent', 'excused']);
   for (const [uid, val] of Object.entries(rawMap)) {
     const cleanUid = String(uid || '').trim().slice(0, 128);
     if (!cleanUid || (allowedSet.size > 0 && !allowedSet.has(cleanUid))) continue;
     if (typeof val === 'string') {
-      const st = val.trim().toLowerCase();
-      out[cleanUid] = { status: validStatuses.has(st) ? st : 'present', updatedAt: new Date().toISOString() };
+      out[cleanUid] = { status: normalizeAttendanceStatusServer(val), updatedAt: new Date().toISOString() };
     } else if (val && typeof val === 'object') {
-      const st = String(val.status || 'present').trim().toLowerCase();
       out[cleanUid] = {
-        status: validStatuses.has(st) ? st : 'present',
+        status: normalizeAttendanceStatusServer(val.status),
         attendedCount: Math.max(0, Math.min(500, Math.round(Number(val.attendedCount) || 0))),
         totalCount: Math.max(0, Math.min(500, Math.round(Number(val.totalCount) || 0))),
         updatedAt: String(val.updatedAt || new Date().toISOString()).slice(0, 40)
@@ -5967,11 +5973,20 @@ function sanitizeClassBatchServer(raw, existing, callerUid) {
   const studentUids = Array.isArray(input.studentUids)
     ? Array.from(new Set(input.studentUids.map((u) => String(u || '').trim().slice(0, 128)).filter(Boolean))).slice(0, 100)
     : existing?.studentUids || [];
+  const rawLessonId = input.lessonId !== undefined ? input.lessonId : existing?.lessonId || '';
+  const cleanLessonId = String(rawLessonId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .slice(0, 128);
+  const rawLessonTitle = input.lessonTitle !== undefined ? input.lessonTitle : existing?.lessonTitle || '';
+  const cleanLessonTitle = cleanLessonId ? String(rawLessonTitle || '').trim().slice(0, 160) : '';
   const nowIso = new Date().toISOString();
   return {
     batchId,
     name: String(input.name || existing?.name || 'HSK 2 Class').trim().slice(0, 120) || 'HSK 2 Class',
     courseLevel: String(input.courseLevel || existing?.courseLevel || 'HSK 2').trim().slice(0, 80) || 'HSK 2',
+    lessonId: cleanLessonId,
+    lessonTitle: cleanLessonTitle,
     teacherUid: String(input.teacherUid ?? existing?.teacherUid ?? '').trim().slice(0, 128),
     teacherName: String(input.teacherName ?? existing?.teacherName ?? '').trim().slice(0, 80),
     studentUids,
@@ -6126,6 +6141,59 @@ app.put('/api/teacher/classes/:batchId/online-class', requireTeacherOrAdminToken
   }
 });
 
+app.put('/api/teacher/classes/:batchId/attendance', requireTeacherOrAdminToken, jsonParser, (req, res) => {
+  try {
+    const batchId = String(req.params.batchId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+    const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const callerUid = String(req.authUser?.uid || '').trim();
+    const classesStore = readClassesStore();
+    const existing = classesStore.batches[batchId];
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Class batch not found.' });
+    }
+    if (callerRole !== 'admin' && String(existing.teacherUid || '').trim() !== callerUid) {
+      return res.status(403).json({ success: false, error: 'You can only mark attendance for batches assigned to you.' });
+    }
+    const enrolled = Array.isArray(existing.studentUids) ? existing.studentUids : [];
+    const currentAtt =
+      existing.attendanceByStudent && typeof existing.attendanceByStudent === 'object'
+        ? { ...existing.attendanceByStudent }
+        : {};
+    const singleStudentUid = String(req.body?.studentUid || '').trim();
+    if (singleStudentUid) {
+      if (!enrolled.includes(singleStudentUid)) {
+        return res.status(400).json({ success: false, error: 'Student is not enrolled in this batch.' });
+      }
+      const nextStatus = normalizeAttendanceStatusServer(req.body?.status);
+      currentAtt[singleStudentUid] = {
+        ...(currentAtt[singleStudentUid] && typeof currentAtt[singleStudentUid] === 'object'
+          ? currentAtt[singleStudentUid]
+          : {}),
+        status: nextStatus,
+        updatedAt: new Date().toISOString()
+      };
+    } else if (req.body?.attendanceByStudent && typeof req.body.attendanceByStudent === 'object') {
+      Object.assign(currentAtt, req.body.attendanceByStudent);
+    } else {
+      return res.status(400).json({ success: false, error: 'Attendance update payload is required.' });
+    }
+    const nextBatch = sanitizeClassBatchServer(
+      {
+        ...existing,
+        attendanceByStudent: currentAtt
+      },
+      existing,
+      callerUid
+    );
+    classesStore.batches[batchId] = nextBatch;
+    writeClassesStore(classesStore);
+    res.json({ success: true, batch: nextBatch });
+  } catch (err) {
+    console.error('PUT /api/teacher/classes/:batchId/attendance error:', err);
+    res.status(500).json({ success: false, error: 'Failed to save class attendance.' });
+  }
+});
+
 app.get('/api/admin/classes', requireAdminToken, (_req, res) => {
   try {
     const classesStore = readClassesStore();
@@ -6142,17 +6210,22 @@ app.get('/api/admin/classes', requireAdminToken, (_req, res) => {
       })
       .map((u) => ({
         uid: u.uid,
-        displayName: String(u.username || u.email || 'Teacher'),
+        displayName: String(u.username || '').trim() || String(u.email || '').split('@')[0] || 'Teacher',
+        email: String(u.email || '').trim(),
         role: normalizeServerRole(u.role, u.email)
       }))
       .sort((a, b) => a.displayName.localeCompare(b.displayName));
 
     const students = allUsers
-      .filter((u) => normalizeServerRole(u.role, u.email) === 'student')
+      .filter((u) => {
+        const r = normalizeServerRole(u.role, u.email);
+        return r === 'student' && normalizeAccountStatusServer(u.accountStatus, u.email) !== 'inactive';
+      })
       .map((u) => ({
         uid: u.uid,
-        displayName: String(u.username || 'Student'),
-        accountStatus: normalizeAccountStatusServer(u.accountStatus, u.email),
+        displayName: String(u.username || '').trim() || String(u.email || '').split('@')[0] || 'Student',
+        email: String(u.email || '').trim(),
+        accountStatus: 'active',
         unlockedLevels: deriveUnlockedLevelsLabelServer(u)
       }))
       .sort((a, b) => a.displayName.localeCompare(b.displayName));

@@ -485,13 +485,15 @@ service cloud.firestore {
           'sessionNotes', 'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'batchId', 'name', 'courseLevel', 'teacherUid', 'teacherName',
-          'studentUids', 'attendanceByStudent', 'scheduleSlots',
-          'sessionNotes', 'updatedBy', 'createdAt', 'updatedAt'
+          'batchId', 'name', 'courseLevel', 'lessonId', 'lessonTitle',
+          'teacherUid', 'teacherName', 'studentUids', 'attendanceByStudent',
+          'scheduleSlots', 'sessionNotes', 'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.batchId) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.courseLevel is string && data.courseLevel.size() <= 80 &&
+        (!('lessonId' in data) || (data.lessonId is string && data.lessonId.size() <= 128 && data.lessonId.matches('^([a-zA-Z0-9_\\-]+)?$'))) &&
+        (!('lessonTitle' in data) || (data.lessonTitle is string && data.lessonTitle.size() <= 160)) &&
         data.teacherUid is string && data.teacherUid.size() <= 128 &&
         data.teacherUid.matches('^([a-zA-Z0-9_\\-]+)?$') &&
         data.teacherName is string && data.teacherName.size() <= 80 &&
@@ -964,7 +966,7 @@ service cloud.firestore {
             isTeacherOrAdmin() &&
             existing().teacherUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'scheduleSlots', 'sessionNotes', 'updatedBy', 'updatedAt'
+              'attendanceByStudent', 'scheduleSlots', 'sessionNotes', 'updatedBy', 'updatedAt'
             ])
           )
         );
@@ -1013,6 +1015,14 @@ service cloud.firestore {
               'displayName', 'currentStreak', 'bestStreak', 'lastCompletedDate',
               'completedLessonIds', 'unlockedLevels', 'lastActiveAt',
               'skillProgress', 'missedItems', 'updatedAt'
+            ])
+          ) ||
+          (
+            isTeacherOrAdmin() &&
+            request.auth.uid in existing().assignedTeacherUids &&
+            incoming().attendanceStatus in ['', 'Unmarked', 'Present', 'Late', 'Absent', 'Excused'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'attendanceStatus', 'updatedAt'
             ])
           )
         );
