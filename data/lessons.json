@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-06T12:58:18.979Z",
+  "updatedAt": "2026-12-06T13:06:29.640Z",
   "sheets": {
     "Lessons": [
       {
@@ -41,7 +41,7 @@
         "description": "Be able to understand and talk about basic information about a school. Be able to understand and use“多” to express approximate quantities. Master the use of the fixed pattern “还 是 ........... 吧\" to express choices. Learn about Peking University, a prestigious university in China.",
         "videoUrl": "",
         "videosJson": "",
-        "posterUrl": "",
+        "posterUrl": "assets/images/hsk-02-02-01-mxbuum26-mu1q.jpg",
         "fullAudio": "",
         "keywords": "HSK 2, 还是打车去北大吧, Peking University,",
         "pdfUrl": "assets/documents/hsk-2-workbook-mxbrwvz3-dpbg.pdf",
