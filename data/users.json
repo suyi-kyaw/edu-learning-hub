@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-06T11:45:48.972Z",
+  "updatedAt": "2026-12-06T12:01:28.788Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -451,6 +451,18 @@
       "hasExercises": true,
       "updatedBy": "",
       "updatedAt": "2026-12-04T04:40:52.394Z"
+    },
+    "hsk-4861": {
+      "lessonId": "hsk-4861",
+      "title": "Let's take a taxi to Peking University instead",
+      "course": "HSK 2",
+      "audience": "Adult",
+      "accessType": "paid",
+      "price": 75000,
+      "practicePrice": 0,
+      "hasExercises": false,
+      "updatedBy": "usr_99505b831dfb2780349f",
+      "updatedAt": "2026-12-06T12:01:28.608Z"
     }
   }
 }
