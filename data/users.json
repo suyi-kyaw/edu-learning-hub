@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-06T13:28:39.130Z",
+  "updatedAt": "2026-12-06T13:36:37.800Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -700,7 +700,7 @@
       "practicePrice": 55000,
       "hasExercises": true,
       "updatedBy": "system-sync",
-      "updatedAt": "2026-12-06T13:28:39.094Z"
+      "updatedAt": "2026-12-06T13:36:37.750Z"
     },
     "hsk-4861": {
       "lessonId": "hsk-4861",
@@ -711,7 +711,7 @@
       "practicePrice": 0,
       "hasExercises": true,
       "updatedBy": "system-sync",
-      "updatedAt": "2026-12-06T13:28:39.094Z"
+      "updatedAt": "2026-12-06T13:36:37.750Z"
     }
   }
 }
