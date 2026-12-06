@@ -265,6 +265,18 @@ function normalizeLessonVideosJson(rawSource: unknown, fallbackVideoUrl: string,
   };
 }
 
+function parseWorkerShowInLessonPageBool(val: unknown, defaultVal = true): boolean {
+  if (val === undefined || val === null) return defaultVal;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  const s = String(val).trim().toLowerCase();
+  if (!s) return defaultVal;
+  if (s === 'false' || s === '0' || s === 'no' || s === 'off' || s === 'hidden' || s === 'draft') {
+    return false;
+  }
+  return true;
+}
+
 function normalizeLessonRow(l: any) {
   if (!l || typeof l !== 'object') return l;
   const id = String(l.id || l.lessonId || l.lesson_id || '').trim();
@@ -288,6 +300,10 @@ function normalizeLessonRow(l: any) {
   const accessType = String(l.accessType || l.access_type || 'paid').toLowerCase() === 'free' ? 'free' : 'paid';
   const price = Number(l.price) || (accessType === 'paid' ? 75000 : 0);
   const practicePrice = Number(l.practicePrice) || 0;
+  const showInLessonPage = parseWorkerShowInLessonPageBool(
+    l.showInLessonPage ?? l.show_in_lesson_page ?? l['Show in Lesson Page'],
+    true
+  );
   const rawPdfUrl = String(l.pdfUrl || l.pdf_url || l.PdfUrl || l.pdf || '').trim();
   const rawPdfsJson = String(l.pdfsJson || l.pdfs_json || '').trim();
   let normalizedPdfsJson = '';
@@ -345,7 +361,9 @@ function normalizeLessonRow(l: any) {
     accessType,
     access_type: accessType,
     price,
-    practicePrice
+    practicePrice,
+    showInLessonPage,
+    show_in_lesson_page: showInLessonPage
   };
 }
 
@@ -652,7 +670,7 @@ function normalizeStorySceneRow(s: any, idx = 0) {
 }
 
 const D1_TABLE_STATEMENTS: readonly string[] = [
-  `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, course TEXT, category TEXT, categoryKey TEXT, categoryNum TEXT, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, videoUrl TEXT, videosJson TEXT, posterUrl TEXT, fullAudio TEXT, keywords TEXT, pdfUrl TEXT, pdfsJson TEXT, accessType TEXT, price REAL, practicePrice REAL, updated_at TEXT)`,
+  `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, course TEXT, category TEXT, categoryKey TEXT, categoryNum TEXT, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, videoUrl TEXT, videosJson TEXT, posterUrl TEXT, fullAudio TEXT, keywords TEXT, pdfUrl TEXT, pdfsJson TEXT, accessType TEXT, price REAL, practicePrice REAL, showInLessonPage TEXT DEFAULT 'true', updated_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, imageUrl TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
   `CREATE TABLE IF NOT EXISTS writing_characters (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, strokeCount INTEGER, radical TEXT, strokeAnimationUrl TEXT, svgPath TEXT, strokeOrderSteps TEXT)`,
   `CREATE TABLE IF NOT EXISTS vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT)`,
@@ -671,7 +689,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', membershipUpdatedAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS subscription_requests (requestId TEXT PRIMARY KEY, userId TEXT NOT NULL, username TEXT, userEmail TEXT, userPhone TEXT, planType TEXT, lessonId TEXT DEFAULT '', courseName TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', amountLabel TEXT DEFAULT '', contactChannel TEXT DEFAULT 'viber', contactHandle TEXT DEFAULT '', note TEXT DEFAULT '', status TEXT DEFAULT 'pending', adminNote TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS user_progress (uid TEXT PRIMARY KEY, currentStreak INTEGER DEFAULT 0, bestStreak INTEGER DEFAULT 0, lastCompletedDate TEXT DEFAULT '', streakDates TEXT DEFAULT '[]', completedLessonIds TEXT DEFAULT '[]', reminderEnabled INTEGER DEFAULT 1, reminderTime TEXT DEFAULT '18:00', lastNotifiedDate TEXT DEFAULT '', skillProgress TEXT DEFAULT '{}', missedItems TEXT DEFAULT '[]', updatedAt TEXT)`,
-  `CREATE TABLE IF NOT EXISTS lesson_catalog (lessonId TEXT PRIMARY KEY, title TEXT, course TEXT, audience TEXT DEFAULT 'Adult', accessType TEXT DEFAULT 'free', price REAL DEFAULT 0, practicePrice REAL DEFAULT 0, hasExercises INTEGER DEFAULT 1, updatedBy TEXT DEFAULT '', updatedAt TEXT)`,
+  `CREATE TABLE IF NOT EXISTS lesson_catalog (lessonId TEXT PRIMARY KEY, title TEXT, course TEXT, audience TEXT DEFAULT 'Adult', accessType TEXT DEFAULT 'free', price REAL DEFAULT 0, practicePrice REAL DEFAULT 0, hasExercises INTEGER DEFAULT 1, showInLessonPage INTEGER DEFAULT 1, updatedBy TEXT DEFAULT '', updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS d1_workbooks (name TEXT PRIMARY KEY, xlsx_b64 TEXT NOT NULL, row_count INTEGER DEFAULT 0, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS class_batches (batchId TEXT PRIMARY KEY, name TEXT NOT NULL, courseLevel TEXT DEFAULT 'HSK 2', lessonId TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', teacherUid TEXT DEFAULT '', teacherName TEXT DEFAULT '', studentUids TEXT DEFAULT '[]', attendanceByStudent TEXT DEFAULT '{}', scheduleSlots TEXT DEFAULT '[]', sessionNotes TEXT DEFAULT '', updatedBy TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS teacher_presentations (id TEXT PRIMARY KEY, title TEXT NOT NULL, templateLevel TEXT DEFAULT 'Raw', subject TEXT DEFAULT '', lessonId TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', linkToLessonDownload INTEGER DEFAULT 0, ownerUid TEXT DEFAULT '', ownerName TEXT DEFAULT 'Teacher', slideCount INTEGER DEFAULT 0, slidesJson TEXT DEFAULT '[]', createdAt TEXT, updatedAt TEXT)`
@@ -700,6 +718,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     accessType: "TEXT DEFAULT 'paid'",
     price: 'REAL DEFAULT 0',
     practicePrice: 'REAL DEFAULT 0',
+    showInLessonPage: "TEXT DEFAULT 'true'",
     updated_at: "TEXT DEFAULT ''"
   },
   exercises: {
@@ -929,6 +948,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     price: 'REAL DEFAULT 0',
     practicePrice: 'REAL DEFAULT 0',
     hasExercises: 'INTEGER DEFAULT 1',
+    showInLessonPage: 'INTEGER DEFAULT 1',
     pdfUrl: "TEXT DEFAULT ''",
     pdf_url: "TEXT DEFAULT ''",
     updatedBy: "TEXT DEFAULT ''",
@@ -2063,6 +2083,7 @@ function sanitizeWorkerCatalogRow(row: any) {
   if (!lessonId) return null;
   const accessRaw = String(getRowField(row, 'accessType', 'access_type') || 'free').trim().toLowerCase();
   const hasExRaw = getRowField(row, 'hasExercises', 'has_exercises');
+  const showRaw = getRowField(row, 'showInLessonPage', 'show_in_lesson_page');
   return {
     lessonId,
     title: String(getRowField(row, 'title') || lessonId),
@@ -2072,6 +2093,7 @@ function sanitizeWorkerCatalogRow(row: any) {
     price: Number(getRowField(row, 'price')) || 0,
     practicePrice: Number(getRowField(row, 'practicePrice', 'practice_price')) || 0,
     hasExercises: hasExRaw === undefined ? true : Boolean(Number(hasExRaw ?? 1)) && hasExRaw !== false && String(hasExRaw).toLowerCase() !== 'false',
+    showInLessonPage: parseWorkerShowInLessonPageBool(showRaw, true),
     pdfUrl: String(getRowField(row, 'pdfUrl', 'pdf_url') || ''),
     updatedBy: String(getRowField(row, 'updatedBy', 'updated_by') || ''),
     updatedAt: String(getRowField(row, 'updatedAt', 'updated_at') || '')
@@ -2089,6 +2111,7 @@ function buildD1CatalogColumnMap(fields: Record<string, unknown>): Record<string
   const practicePrice = bindNum(fields.practicePrice ?? fields.practice_price, 0);
   const rawHasEx = fields.hasExercises ?? fields.has_exercises;
   const hasExercises = rawHasEx === false || Number(rawHasEx) === 0 || String(rawHasEx).toLowerCase() === 'false' ? 0 : 1;
+  const showInLessonPage = parseWorkerShowInLessonPageBool(fields.showInLessonPage ?? fields.show_in_lesson_page, true) ? 1 : 0;
   const pdfUrl = bindStr(fields.pdfUrl ?? fields.pdf_url, '');
   const updatedBy = bindStr(fields.updatedBy ?? fields.updated_by, '');
   const updatedAt = bindStr(fields.updatedAt ?? fields.updated_at, nowIso);
@@ -2105,6 +2128,8 @@ function buildD1CatalogColumnMap(fields: Record<string, unknown>): Record<string
     practice_price: practicePrice,
     hasexercises: hasExercises,
     has_exercises: hasExercises,
+    showinlessonpage: showInLessonPage,
+    show_in_lesson_page: showInLessonPage,
     pdfurl: pdfUrl,
     pdf_url: pdfUrl,
     updatedby: updatedBy,
@@ -5582,6 +5607,12 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
       const accessType = bindStr(l.accessType || l.access_type, 'paid');
       const price = bindNum(l.price, 0);
       const practicePrice = bindNum(l.practicePrice || l.practice_price, 0);
+      const showInLessonPageStr = parseWorkerShowInLessonPageBool(
+        l.showInLessonPage ?? l.show_in_lesson_page ?? l['Show in Lesson Page'],
+        true
+      )
+        ? 'true'
+        : 'false';
       const audience = bindStr(l.audience, course);
 
       stmts.push(
@@ -5623,6 +5654,8 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
             price,
             practicePrice,
             practice_price: practicePrice,
+            showInLessonPage: showInLessonPageStr,
+            show_in_lesson_page: showInLessonPageStr,
             updated_at: nowIso
           },
           'id'
@@ -6515,7 +6548,7 @@ const DOMAIN_WORKBOOK_SPECS: Record<
         headers: [
           'id', 'course', 'category', 'categoryKey', 'categoryNum', 'title',
           'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
-          'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice'
+          'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice', 'showInLessonPage'
         ]
       },
       {
@@ -6829,6 +6862,7 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
               price: rawAccess === 'free' ? 0 : Number.isFinite(pNum) && pNum >= 0 ? Math.round(pNum) : 75000,
               practicePrice: rawAccess === 'free' ? 0 : Number.isFinite(pracNum) && pracNum >= 0 ? Math.round(pracNum) : 0,
               hasExercises: hasEx,
+              showInLessonPage: parseWorkerShowInLessonPageBool(l.showInLessonPage ?? l.show_in_lesson_page, true),
               updatedAt: nowIsoSync
             },
             { overwriteExisting: true }
@@ -7100,6 +7134,29 @@ function normalizeWorkerCourseIntroVideos(rawMap: unknown, coursesList?: unknown
   return out;
 }
 
+function normalizeWorkerHiddenCourses(rawHidden: unknown, coursesList?: unknown[]): string[] {
+  if (!Array.isArray(rawHidden)) return [];
+  const canonicalBySlug: Record<string, string> = {};
+  if (Array.isArray(coursesList)) {
+    for (const c of coursesList) {
+      const name = normalizeWorkerCourseName(c);
+      const slug = workerCourseSlug(name);
+      if (name && slug) canonicalBySlug[slug] = name;
+    }
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawHidden) {
+    const clean = normalizeWorkerCourseName(raw).slice(0, 80);
+    const slug = workerCourseSlug(clean);
+    if (!clean || !slug || seen.has(slug)) continue;
+    seen.add(slug);
+    out.push(canonicalBySlug[slug] || clean);
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
 function normalizeWorkerFeaturedIdList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const out: string[] = [];
@@ -7133,6 +7190,10 @@ async function handleWorkerGetSiteConfig(request: Request, env: Env, url: URL): 
     if (Array.isArray(out.featuredGameIds)) {
       out.featuredGameIds = normalizeWorkerFeaturedIdList(out.featuredGameIds);
     }
+    out.hiddenCourses = normalizeWorkerHiddenCourses(
+      out.hiddenCourses,
+      Array.isArray(out.courses) ? out.courses : undefined
+    );
     out.courseIntroVideos = normalizeWorkerCourseIntroVideos(
       out.courseIntroVideos,
       Array.isArray(out.courses) ? out.courses : undefined
@@ -7382,6 +7443,10 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
           ? Math.max(5, Math.min(1440, Math.round(rawTimeout)))
           : 60;
       }
+      nextCfg.hiddenCourses = normalizeWorkerHiddenCourses(
+        nextCfg.hiddenCourses,
+        Array.isArray(nextCfg.courses) ? nextCfg.courses : undefined
+      );
       nextCfg.courseIntroVideos = normalizeWorkerCourseIntroVideos(
         nextCfg.courseIntroVideos,
         Array.isArray(nextCfg.courses) ? nextCfg.courses : undefined
@@ -8007,6 +8072,7 @@ async function buildUsersWorkbookXlsxWorker(
     price: Number(c.price) || 0,
     practicePrice: Number(c.practicePrice) || 0,
     hasExercises: c.hasExercises === false ? 'false' : 'true',
+    showInLessonPage: parseWorkerShowInLessonPageBool(c.showInLessonPage, true) ? 'true' : 'false',
     updatedBy: String(c.updatedBy || ''),
     updatedAt: String(c.updatedAt || '')
   }));
@@ -8073,7 +8139,7 @@ async function buildUsersWorkbookXlsxWorker(
     {
       name: 'Catalog',
       rows: catSheetRows,
-      headers: ['lessonId', 'title', 'course', 'audience', 'accessType', 'price', 'practicePrice', 'hasExercises', 'updatedBy', 'updatedAt']
+      headers: ['lessonId', 'title', 'course', 'audience', 'accessType', 'price', 'practicePrice', 'hasExercises', 'showInLessonPage', 'updatedBy', 'updatedAt']
     },
     {
       name: 'MediaIndex',
@@ -8151,6 +8217,7 @@ async function buildUsersWorkbookXlsxWorker(
         price: c.price,
         practicePrice: c.practicePrice,
         hasExercises: c.hasExercises !== 'false',
+        showInLessonPage: c.showInLessonPage !== 'false',
         updatedBy: c.updatedBy,
         updatedAt: c.updatedAt
       };
@@ -12352,6 +12419,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         const price = accessType === 'free' ? 0 : Math.max(0, Math.round(Number(it?.price) || 0));
         const rawPrac = Number(it?.practicePrice);
         const practicePrice = accessType === 'free' ? 0 : Number.isFinite(rawPrac) && rawPrac >= 0 ? Math.round(rawPrac) : 0;
+        const showInLessonPageBool = parseWorkerShowInLessonPageBool(
+          it?.showInLessonPage ?? it?.show_in_lesson_page,
+          true
+        );
+        const showInLessonPageStr = showInLessonPageBool ? 'true' : 'false';
         await upsertD1CatalogRow(
           env.DB,
           {
@@ -12360,6 +12432,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             accessType,
             price,
             practicePrice,
+            showInLessonPage: showInLessonPageBool,
             updatedBy: String(admin.user.uid),
             updatedAt: nowIso
           },
@@ -12388,6 +12461,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           if (lessonsCols['practice_price'] && lessonsCols['practice_price'] !== lessonsCols['practiceprice']) {
             setClauses.push(`${lessonsCols['practice_price']} = ?`);
             bindVals.push(practicePrice);
+          }
+          if (lessonsCols['showinlessonpage']) {
+            setClauses.push(`${lessonsCols['showinlessonpage']} = ?`);
+            bindVals.push(showInLessonPageStr);
+          }
+          if (lessonsCols['show_in_lesson_page'] && lessonsCols['show_in_lesson_page'] !== lessonsCols['showinlessonpage']) {
+            setClauses.push(`${lessonsCols['show_in_lesson_page']} = ?`);
+            bindVals.push(showInLessonPageStr);
           }
           if (lessonsCols['updated_at']) {
             setClauses.push(`${lessonsCols['updated_at']} = ?`);

@@ -467,6 +467,7 @@ export interface LessonCatalogItem {
   price: number;
   practicePrice?: number;
   hasExercises?: boolean;
+  showInLessonPage?: boolean;
   updatedBy: string;
   updatedAt?: unknown;
 }
@@ -519,6 +520,7 @@ export interface SiteConfig {
   coursePrices?: Record<string, number>;
   coursePracticePrices?: Record<string, number>;
   courseIntroVideos?: Record<string, string>;
+  hiddenCourses?: string[];
   lessonPrice?: number;
   practicePrice?: number;
   adultBadge?: string;
@@ -652,6 +654,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   coursePrices: { 'HSK 2': 280000 },
   coursePracticePrices: { 'HSK 2': 200000 },
   courseIntroVideos: {},
+  hiddenCourses: [],
   lessonPrice: 75000,
   practicePrice: 55000,
   inactivityTimeoutMinutes: 60
@@ -1833,6 +1836,7 @@ async function fetchLessonCatalogFromFirestore(): Promise<Record<string, LessonC
         price: Math.max(0, Number(raw.price) || 0),
         practicePrice: Number.isFinite(rawPrac) && rawPrac > 0 ? Math.round(rawPrac) : 0,
         ...(typeof raw.hasExercises === 'boolean' ? { hasExercises: raw.hasExercises } : {}),
+        ...(typeof raw.showInLessonPage === 'boolean' ? { showInLessonPage: raw.showInLessonPage } : {}),
         updatedBy: String(raw.updatedBy || ''),
         updatedAt: firestoreTimestampToIso(raw.updatedAt)
       };
@@ -1989,6 +1993,7 @@ async function syncSiteConfigToFirestore(rawCfg: Partial<SiteConfig> | SiteConfi
       coursePrices: capNumberMap(cfg.coursePrices, { 'HSK 2': 280000 }),
       coursePracticePrices: capNumberMap(cfg.coursePracticePrices, { 'HSK 2': 200000 }),
       courseIntroVideos: capStringMap(cfg.courseIntroVideos),
+      hiddenCourses: strList(cfg.hiddenCourses, 50, 80, []),
       lessonPrice:
         typeof cfg.lessonPrice === 'number' && Number.isFinite(cfg.lessonPrice) && cfg.lessonPrice >= 0
           ? Math.min(10000000, Math.round(cfg.lessonPrice))
@@ -4766,6 +4771,7 @@ async function syncCatalogToFirestore(items: LessonCatalogItem[]): Promise<void>
         price: Math.max(0, Number(item.price) || 0),
         practicePrice: Math.max(0, Number(item.practicePrice) || 0),
         hasExercises: item.hasExercises !== false,
+        showInLessonPage: item.showInLessonPage !== false,
         updatedBy: fbUser.uid,
         updatedAt: serverTimestamp()
       });
@@ -4919,6 +4925,11 @@ function parseWorkbookToDataset(wb: { SheetNames: string[]; Sheets: Record<strin
         rawHasEx === '' || rawHasEx === undefined || rawHasEx === null
           ? undefined
           : normalizeBool(rawHasEx, true);
+      const rawShow = row.showInLessonPage;
+      const showParsed =
+        rawShow === '' || rawShow === undefined || rawShow === null
+          ? undefined
+          : normalizeBool(rawShow, true);
       dataset.lessonCatalog[lessonId] = {
         lessonId,
         title: String(row.title || lessonId).trim(),
@@ -4928,6 +4939,7 @@ function parseWorkbookToDataset(wb: { SheetNames: string[]; Sheets: Record<strin
         price: Math.max(0, Number(row.price) || 0),
         practicePrice: Number.isFinite(rawPrac) && rawPrac > 0 ? Math.round(rawPrac) : 0,
         ...(typeof hasExParsed === 'boolean' ? { hasExercises: hasExParsed } : {}),
+        ...(typeof showParsed === 'boolean' ? { showInLessonPage: showParsed } : {}),
         updatedBy: String(row.updatedBy || '').trim(),
         updatedAt: String(row.updatedAt || '').trim()
       };
@@ -5117,6 +5129,7 @@ async function loadUsersJsonFallback(
             price: Math.max(0, Number(rawC.price) || 0),
             practicePrice: Number.isFinite(rawPrac) && rawPrac >= 0 ? Math.round(rawPrac) : 0,
             ...(typeof rawC.hasExercises === 'boolean' ? { hasExercises: rawC.hasExercises } : {}),
+            ...(typeof rawC.showInLessonPage === 'boolean' ? { showInLessonPage: rawC.showInLessonPage } : {}),
             updatedBy: String(rawC.updatedBy || ''),
             updatedAt: String(rawC.updatedAt || candData.updatedAt || '')
           };
@@ -5789,6 +5802,20 @@ function normalizeSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteC
       }
       return cleanMap;
     })(),
+    hiddenCourses: (() => {
+      if (!Array.isArray(raw?.hiddenCourses)) return [];
+      const out: string[] = [];
+      const seen = new Set<string>();
+      for (const item of raw.hiddenCourses) {
+        const clean = normalizeCourseName(item).slice(0, 80);
+        const slug = courseSlug(clean);
+        if (!clean || !slug || seen.has(slug)) continue;
+        seen.add(slug);
+        out.push(clean);
+        if (out.length >= 50) break;
+      }
+      return out;
+    })(),
     lessonPrice: (() => {
       const n = typeof raw?.lessonPrice === 'string' ? Number(String(raw.lessonPrice).replace(/,/g, '').trim()) : Number(raw?.lessonPrice);
       return Number.isFinite(n) && n >= 0 ? Math.round(n) : 75000;
@@ -6376,6 +6403,8 @@ function updateActiveLessonsRegistry(
         price?: unknown;
         practicePrice?: unknown;
         practice_price?: unknown;
+        showInLessonPage?: unknown;
+        show_in_lesson_page?: unknown;
         updatedAt?: string;
         updated_at?: string;
       };
@@ -6391,7 +6420,14 @@ function updateActiveLessonsRegistry(
           nextCourseMap.set(key, cName);
         }
         const cleanId = sanitizeDocId(rawId);
+        const rawShow = obj.showInLessonPage ?? obj.show_in_lesson_page;
+        const hasShowProp = rawShow !== undefined;
+        const parsedShow =
+          rawShow === undefined || rawShow === null || String(rawShow).trim() === ''
+            ? true
+            : normalizeBool(rawShow, true);
         const hasPricingProps =
+          hasShowProp ||
           obj.accessType !== undefined ||
           obj.access_type !== undefined ||
           obj.price !== undefined ||
@@ -6416,6 +6452,7 @@ function updateActiveLessonsRegistry(
               accessType,
               price: accessType === 'free' ? 0 : Number.isFinite(pNum) && pNum > 0 ? Math.round(pNum) : getDefaultLessonPrice(),
               practicePrice: accessType === 'free' ? 0 : Number.isFinite(pracNum) && pracNum >= 0 ? Math.round(pracNum) : 0,
+              showInLessonPage: hasShowProp ? parsedShow : existingCat?.showInLessonPage ?? true,
               updatedBy: existingCat?.updatedBy || '',
               updatedAt: itemUpdatedAt || existingCat?.updatedAt || ''
             };
@@ -10144,6 +10181,7 @@ async function saveLessonCatalogItems(
     price: number;
     practicePrice?: number;
     hasExercises?: boolean;
+    showInLessonPage?: boolean;
   }>
 ): Promise<void> {
   if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
@@ -10152,6 +10190,13 @@ async function saveLessonCatalogItems(
   for (const item of items || []) {
     const id = sanitizeDocId(item.lessonId);
     const rawPrac = Number(item.practicePrice);
+    const prevEntry = state.lessonCatalog[id];
+    const resolvedShow =
+      typeof item.showInLessonPage === 'boolean'
+        ? item.showInLessonPage
+        : typeof prevEntry?.showInLessonPage === 'boolean'
+        ? prevEntry.showInLessonPage
+        : true;
     const entry: LessonCatalogItem = {
       lessonId: id,
       title: String(item.title || id).trim(),
@@ -10161,6 +10206,7 @@ async function saveLessonCatalogItems(
       price: Math.max(0, Number(item.price) || 0),
       practicePrice: Number.isFinite(rawPrac) && rawPrac >= 0 ? Math.round(rawPrac) : 0,
       ...(typeof item.hasExercises === 'boolean' ? { hasExercises: item.hasExercises } : {}),
+      showInLessonPage: resolvedShow,
       updatedBy: state.user.email,
       updatedAt: nowIso
     };
@@ -10485,7 +10531,8 @@ async function createCourseAdmin(
   price: number,
   _lessons?: any[],
   practicePrice?: number,
-  introVideoUrl?: string
+  introVideoUrl?: string,
+  showInLessonPage = false
 ): Promise<{ config: SiteConfig }> {
   if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
   const trimmed = String(courseName || '').trim();
@@ -10526,11 +10573,19 @@ async function createCourseAdmin(
     nextIntroVideos[trimmed] = cleanIntro;
   }
 
+  const nextHiddenCourses = (Array.isArray(cfg.hiddenCourses) ? cfg.hiddenCourses : []).filter(
+    (c) => courseSlug(c) !== newSlug
+  );
+  if (showInLessonPage !== true) {
+    nextHiddenCourses.push(trimmed);
+  }
+
   const updatedConfig = await saveSiteConfig({
     courses: nextCourses,
     coursePrices: nextPrices,
     coursePracticePrices: nextPracticePrices,
-    courseIntroVideos: nextIntroVideos
+    courseIntroVideos: nextIntroVideos,
+    hiddenCourses: nextHiddenCourses
   });
   return { config: updatedConfig };
 }
@@ -10541,7 +10596,8 @@ async function renameCourseAdmin(
   price: number,
   lessons?: any[],
   practicePrice?: number,
-  introVideoUrl?: string
+  introVideoUrl?: string,
+  showInLessonPage?: boolean
 ): Promise<{ config: SiteConfig; lessonsSheets?: { Lessons: any[] } }> {
   if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
   const oldTrimmed = String(oldCourseName || '').trim();
@@ -10602,6 +10658,17 @@ async function renameCourseAdmin(
     nextIntroVideos[newTrimmed] = resolvedIntro;
   }
 
+  const prevHiddenList = Array.isArray(cfg.hiddenCourses) ? cfg.hiddenCourses : [];
+  const wasHidden = prevHiddenList.some((c) => courseSlug(c) === oldSlug);
+  const resolvedShowInLessonPage = typeof showInLessonPage === 'boolean' ? showInLessonPage : !wasHidden;
+  const nextHiddenCourses = prevHiddenList.filter((c) => {
+    const cSlug = courseSlug(c);
+    return cSlug !== oldSlug && cSlug !== newSlug;
+  });
+  if (!resolvedShowInLessonPage) {
+    nextHiddenCourses.push(newTrimmed);
+  }
+
   // If overlay user subscriptions or course passes have oldCourseName, rename them as well
   const overlay = readOverlayStore();
   let overlayChanged = false;
@@ -10651,7 +10718,8 @@ async function renameCourseAdmin(
     courses: nextCourses,
     coursePrices: nextPrices,
     coursePracticePrices: nextPracticePrices,
-    courseIntroVideos: nextIntroVideos
+    courseIntroVideos: nextIntroVideos,
+    hiddenCourses: nextHiddenCourses
   });
 
   return {
@@ -10688,12 +10756,16 @@ async function deleteCourseAdmin(
       nextIntroVideos[k] = v.trim().slice(0, 1000);
     }
   });
+  const nextHiddenCourses = (Array.isArray(cfg.hiddenCourses) ? cfg.hiddenCourses : []).filter(
+    (c) => courseSlug(c) !== delSlug
+  );
 
   const updatedConfig = await saveSiteConfig({
     courses: nextCourses,
     coursePrices: nextPrices,
     coursePracticePrices: nextPracticePrices,
-    courseIntroVideos: nextIntroVideos
+    courseIntroVideos: nextIntroVideos,
+    hiddenCourses: nextHiddenCourses
   });
   return { config: updatedConfig };
 }
@@ -10824,6 +10896,7 @@ async function exportUsersWorkbook(): Promise<{
     price: Number(c.price) || 0,
     practicePrice: Number(c.practicePrice) || 0,
     hasExercises: typeof c.hasExercises === 'boolean' ? (c.hasExercises ? 'true' : 'false') : 'true',
+    showInLessonPage: typeof c.showInLessonPage === 'boolean' ? (c.showInLessonPage ? 'true' : 'false') : 'true',
     updatedBy: c.updatedBy || '',
     updatedAt: String(c.updatedAt || '')
   }));
@@ -10861,7 +10934,7 @@ async function exportUsersWorkbook(): Promise<{
     catRows.length
       ? xlsx.utils.json_to_sheet(catRows)
       : xlsx.utils.aoa_to_sheet([
-          ['lessonId', 'title', 'course', 'audience', 'accessType', 'price', 'practicePrice', 'hasExercises', 'updatedBy', 'updatedAt']
+          ['lessonId', 'title', 'course', 'audience', 'accessType', 'price', 'practicePrice', 'hasExercises', 'showInLessonPage', 'updatedBy', 'updatedAt']
         ]),
     'Catalog'
   );

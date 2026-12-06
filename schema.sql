@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS lessons (
   accessType TEXT,
   price REAL,
   practicePrice REAL,
+  showInLessonPage TEXT DEFAULT 'true',
   updated_at TEXT
 );
 
@@ -290,6 +291,7 @@ CREATE TABLE IF NOT EXISTS lesson_catalog (
   price REAL DEFAULT 0,
   practicePrice REAL DEFAULT 0,
   hasExercises INTEGER DEFAULT 1,
+  showInLessonPage INTEGER DEFAULT 1,
   updatedBy TEXT DEFAULT '',
   updatedAt TEXT
 );

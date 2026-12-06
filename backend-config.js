@@ -1847,7 +1847,7 @@
       Lessons: [
         'id', 'course', 'category', 'categoryKey', 'categoryNum', 'title',
         'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
-        'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice'
+        'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice', 'showInLessonPage'
       ],
       Vocabulary: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio'],
       Writing: [
@@ -2206,6 +2206,31 @@
     if (ct) {
       out.chineseTitle = ct;
       out.chinese_title = ct;
+    }
+    var rawShowFlag =
+      row.showInLessonPage !== undefined
+        ? row.showInLessonPage
+        : row.show_in_lesson_page !== undefined
+        ? row.show_in_lesson_page
+        : row['Show in Lesson Page'];
+    if (
+      rawShowFlag !== undefined ||
+      (row.id !== undefined && row.title !== undefined && (row.course !== undefined || row.accessType !== undefined))
+    ) {
+      var showNormStr = String(rawShowFlag === undefined || rawShowFlag === null ? '' : rawShowFlag).trim().toLowerCase();
+      var showBool =
+        rawShowFlag === undefined || rawShowFlag === null || showNormStr === ''
+          ? true
+          : rawShowFlag !== false &&
+            Number(rawShowFlag) !== 0 &&
+            showNormStr !== 'false' &&
+            showNormStr !== '0' &&
+            showNormStr !== 'no' &&
+            showNormStr !== 'off' &&
+            showNormStr !== 'hidden' &&
+            showNormStr !== 'draft';
+      out.showInLessonPage = showBool;
+      out.show_in_lesson_page = showBool;
     }
     var vUrl = canonicalizeMediaPath(
       String(row.videoUrl || row.video_url || row.VideoUrl || row.video || row.Video || row.video_path || row.videoPath || row.VideoPath || '').trim(),

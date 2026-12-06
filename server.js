@@ -463,6 +463,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
       price: Number(c.price) || 0,
       practicePrice: Number(c.practicePrice) || 0,
       hasExercises: c.hasExercises === false ? 'false' : 'true',
+      showInLessonPage: c.showInLessonPage === false ? 'false' : 'true',
       updatedBy: String(c.updatedBy || ''),
       updatedAt: String(c.updatedAt || '')
     }));
@@ -513,7 +514,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
       {
         name: 'Catalog',
         rows: catRows,
-        headers: ['lessonId', 'title', 'course', 'accessType', 'price', 'practicePrice', 'hasExercises', 'updatedBy', 'updatedAt']
+        headers: ['lessonId', 'title', 'course', 'accessType', 'price', 'practicePrice', 'hasExercises', 'showInLessonPage', 'updatedBy', 'updatedAt']
       }
     ];
     for (const spec of sheetSpecs) {
@@ -1475,6 +1476,7 @@ const DEFAULT_SITE_CONFIG = {
     'HSK 2': 200000
   },
   courseIntroVideos: {},
+  hiddenCourses: [],
   lessonPrice: 75000,
   practicePrice: 55000,
   contactEmail: 'jiedeedu@gmail.com',
@@ -1803,7 +1805,7 @@ const DEFAULT_SHEET_HEADERS = {
   Lessons: [
     'id', 'course', 'category', 'categoryKey', 'categoryNum', 'title',
     'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
-    'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice'
+    'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice', 'showInLessonPage'
   ],
   Story: ['lessonId', 'order', 'chinese', 'pinyin', 'english', 'image', 'audio'],
   Vocabulary: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio'],
@@ -2048,6 +2050,29 @@ function normalizeCoursePracticePricesServer(rawPrices, coursesList, defaultPrac
   return out;
 }
 
+function normalizeHiddenCoursesServer(rawHidden, coursesList) {
+  if (!Array.isArray(rawHidden)) return [];
+  const canonicalBySlug = {};
+  if (Array.isArray(coursesList)) {
+    for (const c of coursesList) {
+      const name = normalizeCourseNameServer(c);
+      const slug = courseSlugServer(name);
+      if (name && slug) canonicalBySlug[slug] = name;
+    }
+  }
+  const out = [];
+  const seen = new Set();
+  for (const raw of rawHidden) {
+    const clean = normalizeCourseNameServer(raw).slice(0, 80);
+    const slug = courseSlugServer(clean);
+    if (!clean || !slug || seen.has(slug)) continue;
+    seen.add(slug);
+    out.push(canonicalBySlug[slug] || clean);
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
 function normalizeCourseIntroVideosServer(rawMap, coursesList) {
   const out = {};
   const slugToKey = {};
@@ -2168,6 +2193,7 @@ function sanitizeSiteConfigInput(raw) {
     coursePrices: normalizeCoursePricesServer(input.coursePrices, courses),
     coursePracticePrices: normalizeCoursePracticePricesServer(input.coursePracticePrices, courses, 200000),
     courseIntroVideos: normalizeCourseIntroVideosServer(input.courseIntroVideos, courses),
+    hiddenCourses: normalizeHiddenCoursesServer(input.hiddenCourses, courses),
     lessonPrice: lessonDefault,
     practicePrice: practiceDefault,
     contactEmail: str('contactEmail', 160),
@@ -3629,15 +3655,21 @@ app.post('/api/admin/courses', requireAdminToken, jsonParser, (req, res) => {
     if (cleanIntroVideo) {
       nextIntroVideos[normName] = cleanIntroVideo;
     }
+    const showInLessonPage = req.body && req.body.showInLessonPage === true;
+    const nextHiddenCourses = (currentCfg.hiddenCourses || []).filter((c) => courseSlugServer(c) !== targetSlug);
+    if (!showInLessonPage) {
+      nextHiddenCourses.push(normName);
+    }
     const cleanCfg = sanitizeSiteConfigInput({
       ...currentCfg,
       courses: nextCourses,
       coursePrices: nextPrices,
       coursePracticePrices: nextPracticePrices,
-      courseIntroVideos: nextIntroVideos
+      courseIntroVideos: nextIntroVideos,
+      hiddenCourses: nextHiddenCourses
     });
     fs.writeFileSync(SITE_CONFIG_PATH, JSON.stringify(cleanCfg, null, 2), 'utf8');
-    res.status(201).json({ success: true, course: { name: normName, price, practicePrice, introVideoUrl: cleanIntroVideo, lessonCount: 0 }, config: cleanCfg });
+    res.status(201).json({ success: true, course: { name: normName, price, practicePrice, introVideoUrl: cleanIntroVideo, showInLessonPage, lessonCount: 0 }, config: cleanCfg });
   } catch (err) {
     console.error('POST /api/admin/courses error:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -3760,12 +3792,25 @@ app.put('/api/admin/courses/:courseName', requireAdminToken, jsonParser, (req, r
       nextIntroVideos[newNorm] = resolvedIntroVideo;
     }
 
+    const prevHiddenList = Array.isArray(currentCfg.hiddenCourses) ? currentCfg.hiddenCourses : [];
+    const wasHidden = prevHiddenList.some((c) => courseSlugServer(c) === oldSlug);
+    const resolvedShowInLessonPage =
+      req.body && typeof req.body.showInLessonPage === 'boolean' ? req.body.showInLessonPage : !wasHidden;
+    const nextHiddenCourses = prevHiddenList.filter((c) => {
+      const s = courseSlugServer(c);
+      return s !== oldSlug && s !== newSlug;
+    });
+    if (!resolvedShowInLessonPage) {
+      nextHiddenCourses.push(newNorm);
+    }
+
     const cleanCfg = sanitizeSiteConfigInput({
       ...currentCfg,
       courses: updatedCourses,
       coursePrices: nextPrices,
       coursePracticePrices: nextPracticePrices,
-      courseIntroVideos: nextIntroVideos
+      courseIntroVideos: nextIntroVideos,
+      hiddenCourses: nextHiddenCourses
     });
     fs.writeFileSync(SITE_CONFIG_PATH, JSON.stringify(cleanCfg, null, 2), 'utf8');
 
@@ -3903,12 +3948,15 @@ app.delete('/api/admin/courses/:courseName', requireAdminToken, (req, res) => {
       }
     });
 
+    const nextHiddenCourses = (currentCfg.hiddenCourses || []).filter((c) => courseSlugServer(c) !== targetSlug);
+
     const cleanCfg = sanitizeSiteConfigInput({
       ...currentCfg,
       courses: nextCourses,
       coursePrices: nextPrices,
       coursePracticePrices: nextPracticePrices,
-      courseIntroVideos: nextIntroVideos
+      courseIntroVideos: nextIntroVideos,
+      hiddenCourses: nextHiddenCourses
     });
     fs.writeFileSync(SITE_CONFIG_PATH, JSON.stringify(cleanCfg, null, 2), 'utf8');
     res.json({ success: true, config: cleanCfg });
@@ -4306,6 +4354,13 @@ function syncCatalogFromLessonsRows(lessonRows, adminUid, exercisesRows) {
         ? 0
         : Math.min(10000000, Math.max(0, Number.isFinite(rawPracticePrice) && rawPracticePrice > 0 ? Math.round(rawPracticePrice) : 0));
     const hasExercises = Array.isArray(exRows) ? (exCountMap.get(normKey) || 0) > 0 : true;
+    const rawShow = row.showInLessonPage ?? row.show_in_lesson_page ?? row['Show in Lesson Page'];
+    const showInLessonPage =
+      rawShow === undefined || rawShow === null || String(rawShow).trim() === ''
+        ? true
+        : rawShow !== false &&
+          Number(rawShow) !== 0 &&
+          !['false', '0', 'no', 'off', 'hidden', 'draft'].includes(String(rawShow).trim().toLowerCase());
     nextCatalog[lessonId] = {
       lessonId,
       title: String(row.title || lessonId).trim().slice(0, 160) || lessonId,
@@ -4314,6 +4369,7 @@ function syncCatalogFromLessonsRows(lessonRows, adminUid, exercisesRows) {
       price,
       practicePrice,
       hasExercises,
+      showInLessonPage,
       updatedBy: adminUid || 'admin',
       updatedAt: nowIso
     };
@@ -4996,6 +5052,7 @@ app.post('/api/admin/users/sync', requireAdminToken, jsonParser, async (req, res
         price: Number(c.price) || 0,
         practicePrice: Number(c.practicePrice) || 0,
         hasExercises: c.hasExercises !== false,
+        showInLessonPage: c.showInLessonPage !== false && String(c.showInLessonPage).toLowerCase() !== 'false',
         updatedBy: String(c.updatedBy || req.authUser.uid),
         updatedAt: String(c.updatedAt || nowIso)
       };
@@ -5325,6 +5382,15 @@ app.put('/api/admin/catalog', requireAdminToken, jsonParser, (req, res) => {
           ? prevEntry.hasExercises
           : true;
 
+      const showInLessonPage =
+        item.showInLessonPage === false || String(item.showInLessonPage).toLowerCase() === 'false'
+          ? false
+          : typeof item.showInLessonPage === 'boolean'
+          ? item.showInLessonPage
+          : typeof prevEntry?.showInLessonPage === 'boolean'
+          ? prevEntry.showInLessonPage
+          : true;
+
       store.lessonCatalog[lessonId] = {
         lessonId,
         title: String(item.title || lessonId).trim().slice(0, 160) || lessonId,
@@ -5333,6 +5399,7 @@ app.put('/api/admin/catalog', requireAdminToken, jsonParser, (req, res) => {
         price,
         practicePrice,
         hasExercises,
+        showInLessonPage,
         updatedBy: req.authUser.uid,
         updatedAt: nowIso
       };
@@ -5341,7 +5408,7 @@ app.put('/api/admin/catalog', requireAdminToken, jsonParser, (req, res) => {
     reconcileAuthStoreWithLessons(store, null, null, removeIds);
     writeAuthStore(store);
 
-    // Also update matching lesson pricing in data/lessons.xlsx and data/lessons.json
+    // Also update matching lesson pricing & visibility in data/lessons.xlsx and data/lessons.json
     try {
       if (items.length > 0) {
         const lSheets = readDomainWorkbookFromDisk('lessons');
@@ -5351,10 +5418,17 @@ app.put('/api/admin/catalog', requireAdminToken, jsonParser, (req, res) => {
             const lid = String(l?.id || l?.lessonId || '').trim().replace(/[^a-zA-Z0-9_\-]+/g, '-');
             const cat = lid ? store.lessonCatalog[lid] : null;
             if (cat) {
-              if (l.accessType !== cat.accessType || Number(l.price) !== Number(cat.price) || Number(l.practicePrice) !== Number(cat.practicePrice)) {
+              const curShow = l.showInLessonPage === undefined || l.showInLessonPage === '' ? true : l.showInLessonPage !== false && String(l.showInLessonPage).toLowerCase() !== 'false';
+              if (
+                l.accessType !== cat.accessType ||
+                Number(l.price) !== Number(cat.price) ||
+                Number(l.practicePrice) !== Number(cat.practicePrice) ||
+                curShow !== Boolean(cat.showInLessonPage)
+              ) {
                 l.accessType = cat.accessType;
                 l.price = cat.price;
                 l.practicePrice = cat.practicePrice;
+                l.showInLessonPage = cat.showInLessonPage ? 'true' : 'false';
                 l.updatedAt = nowIso;
                 lessonsDirty = true;
               }

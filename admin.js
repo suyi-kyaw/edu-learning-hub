@@ -770,6 +770,87 @@
     } catch (_) {}
   }
 
+  function parseShowInLessonPageAdmin(valOrRow, defaultVal = true) {
+    let raw = valOrRow;
+    if (valOrRow && typeof valOrRow === 'object') {
+      raw =
+        valOrRow.showInLessonPage !== undefined
+          ? valOrRow.showInLessonPage
+          : valOrRow.show_in_lesson_page !== undefined
+          ? valOrRow.show_in_lesson_page
+          : valOrRow['Show In Lesson Page'];
+    }
+    if (raw === undefined || raw === null || String(raw).trim() === '') {
+      return Boolean(defaultVal);
+    }
+    if (typeof raw === 'boolean') return raw;
+    if (typeof raw === 'number') return raw !== 0;
+    const s = String(raw).trim().toLowerCase();
+    if (s === 'false' || s === '0' || s === 'no' || s === 'off' || s === 'hidden' || s === 'draft') {
+      return false;
+    }
+    if (s === 'true' || s === '1' || s === 'yes' || s === 'on' || s === 'visible' || s === 'published') {
+      return true;
+    }
+    return Boolean(defaultVal);
+  }
+
+  function isCourseHiddenAdmin(courseName) {
+    const slug = courseSlug(courseName);
+    if (!slug) return false;
+    const cfg = state.siteConfig || (window.LinguaAuth && window.LinguaAuth.getSiteConfig ? window.LinguaAuth.getSiteConfig() : {});
+    const hiddenList = Array.isArray(cfg && cfg.hiddenCourses) ? cfg.hiddenCourses : [];
+    return hiddenList.some((c) => courseSlug(c) === slug);
+  }
+
+  function renderShowInLessonPageBanner({ checkboxId, badgeId, noteId = '', checked, noteHtml = '', warningHtml = '' }) {
+    const isChecked = Boolean(checked);
+    return `
+      <div style="margin-bottom:14px; padding:12px 14px; border-radius:10px; border:1px solid ${isChecked ? '#bbf7d0' : '#fde68a'}; background:${isChecked ? '#f0fdf4' : '#fffbeb'}; transition:background 0.15s, border-color 0.15s;" id="${escapeHTML(checkboxId)}_wrap">
+        <label for="${escapeHTML(checkboxId)}" style="display:flex; align-items:flex-start; gap:10px; margin:0; cursor:pointer;">
+          <input type="checkbox" id="${escapeHTML(checkboxId)}" ${isChecked ? 'checked' : ''} style="width:18px; height:18px; margin-top:2px; accent-color:#ea580c; cursor:pointer; flex-shrink:0;" />
+          <div style="flex:1; min-width:0;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <strong style="font-size:0.92rem; color:#0f172a;">Show in Lesson page for students</strong>
+              <span id="${escapeHTML(badgeId)}" style="display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:700; ${
+                isChecked
+                  ? 'background:#dcfce7; color:#15803d; border:1px solid #86efac;'
+                  : 'background:#fef3c7; color:#b45309; border:1px solid #fcd34d;'
+              }">
+                ${isChecked ? 'Visible to students' : 'Hidden draft'}
+              </span>
+            </div>
+            ${noteHtml ? `<div ${noteId ? `id="${escapeHTML(noteId)}"` : ''} style="font-size:0.78rem; color:#475569; margin-top:4px; line-height:1.4;">${noteHtml}</div>` : ''}
+            ${warningHtml ? `<div id="${escapeHTML(checkboxId)}_warn" style="font-size:0.76rem; color:#b45309; font-weight:600; margin-top:5px;">${warningHtml}</div>` : `<div id="${escapeHTML(checkboxId)}_warn" style="font-size:0.76rem; color:#b45309; font-weight:600; margin-top:5px;" hidden></div>`}
+          </div>
+        </label>
+      </div>
+    `;
+  }
+
+  function bindShowInLessonPageToggle(checkboxId, badgeId, onToggle) {
+    const cb = document.getElementById(checkboxId);
+    const badge = document.getElementById(badgeId);
+    const wrap = document.getElementById(`${checkboxId}_wrap`);
+    if (!cb) return;
+    const syncStyle = () => {
+      const isChecked = Boolean(cb.checked);
+      if (badge) {
+        badge.textContent = isChecked ? 'Visible to students' : 'Hidden draft';
+        badge.style.background = isChecked ? '#dcfce7' : '#fef3c7';
+        badge.style.color = isChecked ? '#15803d' : '#b45309';
+        badge.style.borderColor = isChecked ? '#86efac' : '#fcd34d';
+      }
+      if (wrap) {
+        wrap.style.background = isChecked ? '#f0fdf4' : '#fffbeb';
+        wrap.style.borderColor = isChecked ? '#bbf7d0' : '#fde68a';
+      }
+      if (typeof onToggle === 'function') onToggle(isChecked);
+    };
+    cb.addEventListener('change', syncStyle);
+    syncStyle();
+  }
+
   function getCourseIntroVideoAdmin(courseName) {
     const slug = courseSlug(courseName);
     if (!slug) return '';
@@ -783,14 +864,15 @@
     return '';
   }
 
-  async function doCreateCourse(name, price, lessons, practicePrice, introVideoUrl) {
+  async function doCreateCourse(name, price, lessons, practicePrice, introVideoUrl, showInLessonPage = false) {
     if (window.LinguaAuth && typeof window.LinguaAuth.createCourseAdmin === 'function') {
-      return await window.LinguaAuth.createCourseAdmin(name, price, lessons, practicePrice, introVideoUrl);
+      return await window.LinguaAuth.createCourseAdmin(name, price, lessons, practicePrice, introVideoUrl, Boolean(showInLessonPage));
     }
     const cfg = state.siteConfig || (window.LinguaAuth && window.LinguaAuth.getSiteConfig ? window.LinguaAuth.getSiteConfig() : {});
     const currentCourses = Array.isArray(cfg.courses) ? [...cfg.courses] : ['HSK 2'];
     const trimmed = normalizeCourseName(name);
-    const nextCourses = currentCourses.some((c) => courseSlug(c) === courseSlug(trimmed))
+    const slug = courseSlug(trimmed);
+    const nextCourses = currentCourses.some((c) => courseSlug(c) === slug)
       ? currentCourses
       : [...currentCourses, trimmed];
     const nextPrices = Object.assign({}, cfg.coursePrices || {});
@@ -803,27 +885,34 @@
     if (cleanIntro) {
       nextIntroVideos[trimmed] = cleanIntro;
     }
+    const nextHiddenCourses = (Array.isArray(cfg.hiddenCourses) ? cfg.hiddenCourses : [])
+      .filter((c) => courseSlug(c) !== slug);
+    if (!showInLessonPage) {
+      nextHiddenCourses.push(trimmed);
+    }
 
     let updatedConfig = Object.assign({}, cfg, {
       courses: nextCourses,
       coursePrices: nextPrices,
       coursePracticePrices: nextPracticePrices,
-      courseIntroVideos: nextIntroVideos
+      courseIntroVideos: nextIntroVideos,
+      hiddenCourses: nextHiddenCourses
     });
     if (window.LinguaAuth && typeof window.LinguaAuth.saveSiteConfig === 'function') {
       updatedConfig = await window.LinguaAuth.saveSiteConfig({
         courses: nextCourses,
         coursePrices: nextPrices,
         coursePracticePrices: nextPracticePrices,
-        courseIntroVideos: nextIntroVideos
+        courseIntroVideos: nextIntroVideos,
+        hiddenCourses: nextHiddenCourses
       });
     }
     return { config: updatedConfig };
   }
 
-  async function doRenameCourse(oldName, newName, price, lessons, practicePrice, introVideoUrl) {
+  async function doRenameCourse(oldName, newName, price, lessons, practicePrice, introVideoUrl, showInLessonPage) {
     if (window.LinguaAuth && typeof window.LinguaAuth.renameCourseAdmin === 'function') {
-      return await window.LinguaAuth.renameCourseAdmin(oldName, newName, price, lessons, practicePrice, introVideoUrl);
+      return await window.LinguaAuth.renameCourseAdmin(oldName, newName, price, lessons, practicePrice, introVideoUrl, showInLessonPage);
     }
     const cfg = state.siteConfig || (window.LinguaAuth && window.LinguaAuth.getSiteConfig ? window.LinguaAuth.getSiteConfig() : {});
     const currentCourses = Array.isArray(cfg.courses) ? [...cfg.courses] : ['HSK 2'];
@@ -863,18 +952,31 @@
       nextIntroVideos[newTrimmed] = resolvedIntro;
     }
 
+    const prevHidden = Array.isArray(cfg.hiddenCourses) ? cfg.hiddenCourses : [];
+    const wasHidden = prevHidden.some((c) => courseSlug(c) === oldSlug || courseSlug(c) === newSlug);
+    const shouldShow = showInLessonPage !== undefined ? Boolean(showInLessonPage) : !wasHidden;
+    const nextHiddenCourses = prevHidden.filter((c) => {
+      const s = courseSlug(c);
+      return s !== oldSlug && s !== newSlug;
+    });
+    if (!shouldShow) {
+      nextHiddenCourses.push(newTrimmed);
+    }
+
     let updatedConfig = Object.assign({}, cfg, {
       courses: nextCourses,
       coursePrices: nextPrices,
       coursePracticePrices: nextPracticePrices,
-      courseIntroVideos: nextIntroVideos
+      courseIntroVideos: nextIntroVideos,
+      hiddenCourses: nextHiddenCourses
     });
     if (window.LinguaAuth && typeof window.LinguaAuth.saveSiteConfig === 'function') {
       updatedConfig = await window.LinguaAuth.saveSiteConfig({
         courses: nextCourses,
         coursePrices: nextPrices,
         coursePracticePrices: nextPracticePrices,
-        courseIntroVideos: nextIntroVideos
+        courseIntroVideos: nextIntroVideos,
+        hiddenCourses: nextHiddenCourses
       });
     }
 
@@ -914,19 +1016,23 @@
         nextIntroVideos[k] = v.trim().slice(0, 1000);
       }
     });
+    const nextHiddenCourses = (Array.isArray(cfg.hiddenCourses) ? cfg.hiddenCourses : [])
+      .filter((c) => courseSlug(c) !== delSlug);
 
     let updatedConfig = Object.assign({}, cfg, {
       courses: nextCourses,
       coursePrices: nextPrices,
       coursePracticePrices: nextPracticePrices,
-      courseIntroVideos: nextIntroVideos
+      courseIntroVideos: nextIntroVideos,
+      hiddenCourses: nextHiddenCourses
     });
     if (window.LinguaAuth && typeof window.LinguaAuth.saveSiteConfig === 'function') {
       updatedConfig = await window.LinguaAuth.saveSiteConfig({
         courses: nextCourses,
         coursePrices: nextPrices,
         coursePracticePrices: nextPracticePrices,
-        courseIntroVideos: nextIntroVideos
+        courseIntroVideos: nextIntroVideos,
+        hiddenCourses: nextHiddenCourses
       });
     }
     return { config: updatedConfig };
@@ -10011,6 +10117,7 @@
                           fallbackPracPrice
                         );
                         const introVidUrl = getCourseIntroVideoAdmin(cName);
+                        const isCourseHidden = isCourseHiddenAdmin(cName);
                         const delDisabledAttr =
                           countInCourse > 0
                             ? `disabled title="Cannot delete '${escapeHTML(cName)}' while ${countInCourse} lesson(s) belong to it. Move or delete those lessons first."`
@@ -10019,6 +10126,11 @@
                           <tr>
                             <td>
                               <strong>${escapeHTML(cName)}</strong>
+                              ${
+                                isCourseHidden
+                                  ? `<span style="display:inline-block; margin-left:6px; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700; background:#fef3c7; color:#b45309; border:1px solid #fde68a;">Hidden from students</span>`
+                                  : ''
+                              }
                               ${
                                 introVidUrl
                                   ? `<div style="font-size:0.74rem; color:#0f766e; margin-top:2px; font-weight:600;">🎬 Intro video attached</div>`
@@ -10166,12 +10278,21 @@
                             : l.pdfUrl
                             ? [{ order: 1, title: l.title || 'Lesson PDF', url: l.pdfUrl }]
                             : [];
+                        const lessonShown = parseShowInLessonPageAdmin(l, true);
+                        const parentCourseHidden = isCourseHiddenAdmin(cName);
                         return `
                         <tr>
                           <td><code>${escapeHTML(l.id)}</code></td>
                           <td><strong>${escapeHTML(cName)}</strong></td>
                           <td>
                             <strong>${escapeHTML(l.title || '')}</strong>
+                            ${
+                              !lessonShown
+                                ? `<span style="display:inline-block; margin-left:6px; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700; background:#fef3c7; color:#b45309; border:1px solid #fde68a;">Hidden Draft</span>`
+                                : parentCourseHidden
+                                ? `<span style="display:inline-block; margin-left:6px; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700; background:#f1f5f9; color:#475569; border:1px solid #cbd5e1;">Course Hidden</span>`
+                                : ''
+                            }
                             <div style="font-size:0.78rem; color:#64748b;">${escapeHTML(l.chineseTitle || '')} · ${escapeHTML(
                           l.level || cName
                         )}${lessonVideos.length > 1 ? ` · ${lessonVideos.length} videos` : ''}${lessonPdfs.length > 0 ? ` · 📄 ${lessonPdfs.length} PDF${lessonPdfs.length === 1 ? '' : 's'}` : ''}</div>
@@ -10341,7 +10462,8 @@
             practicePrice: nextPracticePrice,
             coursePrices: nextPrices,
             coursePracticePrices: nextPracticePrices,
-            courseIntroVideos: state.siteConfig?.courseIntroVideos || {}
+            courseIntroVideos: state.siteConfig?.courseIntroVideos || {},
+            hiddenCourses: Array.isArray(state.siteConfig?.hiddenCourses) ? state.siteConfig.hiddenCourses : []
           });
           state.siteConfig = saved;
           await syncPaidLessonsWithDefaultPrices(
@@ -10387,7 +10509,8 @@
         );
         const courseExCount = getCourseExerciseCountAdmin(cname);
         const curIntroVideo = getCourseIntroVideoAdmin(cname);
-        openEditCourseModal(cname, curPrice, countInCourse, curPracPrice, courseExCount, curIntroVideo);
+        const curShowInLessonPage = !isCourseHiddenAdmin(cname);
+        openEditCourseModal(cname, curPrice, countInCourse, curPracPrice, courseExCount, curIntroVideo, curShowInLessonPage);
       };
     });
 
@@ -10449,7 +10572,7 @@
           existingIds: lessons.map((x) => x.id),
           helpText: 'Copies lesson metadata, pricing, video/audio/poster, vocabulary, writing characters, exercises, and pronunciation practice lines.',
           onConfirm: async ({ newTitle, newId }) => {
-            const copiedLesson = { ...src, id: newId, title: newTitle };
+            const copiedLesson = { ...src, id: newId, title: newTitle, showInLessonPage: false };
             const copiedVocab = (state.lessonsData.Vocabulary || [])
               .filter((r) => isSameId(r.lessonId, src.id))
               .map((r) => ({ ...r, lessonId: newId }));
@@ -10491,7 +10614,8 @@
                   accessType: pricing.accessType,
                   price: pricing.price,
                   practicePrice: Number(src.practicePrice) > 0 ? Number(src.practicePrice) : 0,
-                  hasExercises: copiedExercises.length > 0
+                  hasExercises: copiedExercises.length > 0,
+                  showInLessonPage: false
                 }
               ]);
             }
@@ -10597,6 +10721,12 @@
         <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="ccCloseBtn">✕</button>
       </div>
       <form id="createCourseForm">
+        ${renderShowInLessonPageBanner({
+          checkboxId: 'ccShowInLessonPage',
+          badgeId: 'ccShowInLessonPageBadge',
+          checked: false,
+          noteHtml: 'Unchecked by default for new courses. When unchecked, this course and all of its lessons remain hidden from students until you check this box.'
+        })}
         <div class="admin-grid-2">
           <div class="admin-field">
             <label for="ccName">Course Name *</label>
@@ -10627,6 +10757,7 @@
         </div>
       </form>
     `);
+    bindShowInLessonPageToggle('ccShowInLessonPage', 'ccShowInLessonPageBadge');
     document.getElementById('ccCloseBtn').onclick = requestCloseModal;
     document.getElementById('ccCancelBtn').onclick = requestCloseModal;
     document.getElementById('ccPrice').addEventListener('blur', (e) => {
@@ -10640,14 +10771,15 @@
       const name = (document.getElementById('ccName').value || '').trim();
       const price = parsePriceInput(document.getElementById('ccPrice').value);
       const introVideoUrl = getMediaInputValue(document.getElementById('ccIntroVideo'));
+      const showInLessonPage = Boolean(document.getElementById('ccShowInLessonPage')?.checked);
       submitBtn.disabled = true;
       submitBtn.textContent = 'Creating…';
       errBox.hidden = true;
       try {
-        const out = await doCreateCourse(name, price, state.lessonsData.Lessons || [], undefined, introVideoUrl);
+        const out = await doCreateCourse(name, price, state.lessonsData.Lessons || [], undefined, introVideoUrl, showInLessonPage);
         state.siteConfig = out.config;
         closeModal();
-        toast(`Created course "${normalizeCourseName(name)}" (${price.toLocaleString()} Kyat).`);
+        toast(`Created course "${normalizeCourseName(name)}" (${price.toLocaleString()} Kyat)${showInLessonPage ? '' : ' as Hidden Draft'}.`);
         renderActiveTab();
       } catch (err) {
         errBox.hidden = false;
@@ -10658,10 +10790,11 @@
     };
   }
 
-  function openEditCourseModal(courseName, curPrice, lessonCount, curPracticePrice, courseExCount, curIntroVideo = '') {
+  function openEditCourseModal(courseName, curPrice, lessonCount, curPracticePrice, courseExCount, curIntroVideo = '', curShowInLessonPage) {
     const hasEx = Number(courseExCount) > 0;
     const pracVal = Number(curPracticePrice) > 0 ? Number(curPracticePrice) : getDefaultPracticePriceAdmin();
     const introVal = String(curIntroVideo || getCourseIntroVideoAdmin(courseName) || '').trim();
+    const initialShown = curShowInLessonPage === undefined ? !isCourseHiddenAdmin(courseName) : Boolean(curShowInLessonPage);
     openModal(`
       <div class="admin-panel-head" style="margin-bottom:12px;">
         <div>
@@ -10675,6 +10808,12 @@
         <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="ecCloseBtn">✕</button>
       </div>
       <form id="editCourseForm">
+        ${renderShowInLessonPageBanner({
+          checkboxId: 'ecShowInLessonPage',
+          badgeId: 'ecShowInLessonPageBadge',
+          checked: initialShown,
+          noteHtml: 'When checked, this course and its visible lessons appear on the student Lesson page and Homepage. When unchecked, this course is hidden from students everywhere while remaining editable in Admin.'
+        })}
         <div class="admin-grid-3">
           <div class="admin-field">
             <label for="ecName">Course Name *</label>
@@ -10715,6 +10854,7 @@
         </div>
       </form>
     `);
+    bindShowInLessonPageToggle('ecShowInLessonPage', 'ecShowInLessonPageBadge');
     document.getElementById('ecCloseBtn').onclick = requestCloseModal;
     document.getElementById('ecCancelBtn').onclick = requestCloseModal;
     document.getElementById('ecPrice').addEventListener('blur', (e) => {
@@ -10741,6 +10881,7 @@
           ? parsePriceInput(pracPriceInputEl.value, 0) || getDefaultPracticePriceAdmin()
           : undefined;
       const introVideoUrl = getMediaInputValue(document.getElementById('ecIntroVideo'));
+      const showInLessonPage = Boolean(document.getElementById('ecShowInLessonPage')?.checked);
       submitBtn.disabled = true;
       submitBtn.textContent = 'Saving…';
       errBox.hidden = true;
@@ -10753,7 +10894,8 @@
           price,
           state.lessonsData.Lessons || [],
           practicePrice,
-          introVideoUrl
+          introVideoUrl,
+          showInLessonPage
         );
         state.siteConfig = out.config;
         if (out.lessonsSheets && Array.isArray(out.lessonsSheets.Lessons)) {
@@ -10781,7 +10923,7 @@
           state.filters.lessonCourse = newName;
         }
         closeModal();
-        toast(`Updated course "${newName}" (${price.toLocaleString()} Kyat)${newSlug !== oldSlug ? ' & cascaded to lessons and subscriptions' : ''}.`);
+        toast(`Updated course "${newName}" (${price.toLocaleString()} Kyat, ${showInLessonPage ? 'visible to students' : 'hidden from students'})${newSlug !== oldSlug ? ' & cascaded to lessons and subscriptions' : ''}.`);
         renderActiveTab();
       } catch (err) {
         errBox.hidden = false;
@@ -10811,9 +10953,20 @@
       videoUrl: 'assets/video/hsk01-ppt-01_04-mx4by40v-g1fo.mp4',
       posterUrl: 'assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg',
       fullAudio: '',
-      keywords: ''
+      keywords: '',
+      showInLessonPage: false
     };
     const baseCourse = getLessonCourse(base);
+    const catMap = window.LinguaAuth?.getState?.()?.lessonCatalog || null;
+    const catKey = String(base.id || '').trim().replace(/[^a-zA-Z0-9_\-]+/g, '-');
+    const catEntry = !isNew && catMap ? (catMap[base.id] || catMap[catKey] || null) : null;
+    const initialShowInLessonPage = isNew
+      ? false
+      : base.showInLessonPage !== undefined && String(base.showInLessonPage).trim() !== ''
+      ? parseShowInLessonPageAdmin(base, true)
+      : catEntry && typeof catEntry.showInLessonPage === 'boolean'
+      ? catEntry.showInLessonPage
+      : true;
     const lessonExCount = lesson ? getLessonExerciseCountAdmin(lesson.id) : 0;
     const defLessonFull = getDefaultLessonPriceAdmin();
     const defLessonPrac = getDefaultPracticePriceAdmin();
@@ -11408,6 +11561,14 @@
       </div>
 
       <form id="lessonEditForm">
+        ${renderShowInLessonPageBanner({
+          checkboxId: 'lsShowInLessonPage',
+          badgeId: 'lsShowInLessonPageBadge',
+          checked: initialShowInLessonPage,
+          noteHtml: isNew
+            ? 'Unchecked by default for new lessons. Leave unchecked while preparing content, then check this box when ready for students.'
+            : 'When checked, students can view this lesson on the Lesson page and Homepage (unless its parent course is hidden). Uncheck to hide it as a draft.'
+        })}
         <div class="admin-grid-3">
           <div class="admin-field">
             <label for="lsId">Lesson ID *</label>
@@ -11773,8 +11934,26 @@
       }
     };
     const lsCourseInputEl = document.getElementById('lsCourse');
+    const syncLessonCourseHiddenWarning = () => {
+      const warnEl = document.getElementById('lsShowInLessonPage_warn');
+      if (!warnEl) return;
+      const typedCourse = normalizeCourseName(lsCourseInputEl ? lsCourseInputEl.value : baseCourse);
+      const parentHidden = isCourseHiddenAdmin(typedCourse);
+      if (parentHidden) {
+        warnEl.hidden = false;
+        warnEl.textContent = `Note: Course "${typedCourse}" is currently hidden from students. Students won't see this lesson until "${typedCourse}" is also checked in Edit Course.`;
+      } else {
+        warnEl.hidden = true;
+        warnEl.textContent = '';
+      }
+    };
+    bindShowInLessonPageToggle('lsShowInLessonPage', 'lsShowInLessonPageBadge', syncLessonCourseHiddenWarning);
     if (lsCourseInputEl) {
-      lsCourseInputEl.addEventListener('change', refreshPracticeInputState);
+      lsCourseInputEl.addEventListener('change', () => {
+        refreshPracticeInputState();
+        syncLessonCourseHiddenWarning();
+      });
+      lsCourseInputEl.addEventListener('input', syncLessonCourseHiddenWarning);
     }
     if (lsAccessEl && lsPriceEl) {
       lsAccessEl.onchange = () => {
@@ -11892,6 +12071,8 @@
         const primaryPdfUrl = populatedPdfs[0] ? populatedPdfs[0].url : '';
         const pdfsJson = populatedPdfs.length ? JSON.stringify(populatedPdfs) : '';
 
+        const showInLessonPage = Boolean(document.getElementById('lsShowInLessonPage')?.checked);
+
         const rec = {
           id,
           course: courseName,
@@ -11914,6 +12095,7 @@
           accessType,
           price,
           practicePrice,
+          showInLessonPage,
           updatedAt: nowIso
         };
 
@@ -11958,7 +12140,7 @@
         if (!knownCourses.some((c) => courseSlug(c) === courseSlug(courseName))) {
           try {
             const defaultNewCoursePrice = courseSlug(courseName) === 'hsk2' ? 280000 : 120000;
-            const cOut = await doCreateCourse(courseName, defaultNewCoursePrice, state.lessonsData.Lessons || []);
+            const cOut = await doCreateCourse(courseName, defaultNewCoursePrice, state.lessonsData.Lessons || [], undefined, '', showInLessonPage);
             if (cOut && cOut.config) state.siteConfig = cOut.config;
           } catch (_) {}
         }
@@ -11972,7 +12154,8 @@
                 accessType,
                 price,
                 practicePrice,
-                hasExercises: lessonExCount > 0
+                hasExercises: lessonExCount > 0,
+                showInLessonPage
               }
             ]);
           } catch (catErr) {

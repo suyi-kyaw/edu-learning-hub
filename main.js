@@ -109,6 +109,15 @@ document.addEventListener("DOMContentLoaded", () => {
       if (typeof renderLearningHub === "function") renderLearningHub();
     }
   });
+
+  window.addEventListener("lingua-site-config-change", (e) => {
+    if (e && e.detail) cachedHomeSiteConfig = e.detail;
+    if (typeof renderLearningHub === "function") renderLearningHub();
+  });
+
+  window.addEventListener("linguapath-catalog-synced", () => {
+    if (typeof renderLearningHub === "function") renderLearningHub();
+  });
 });
 
 
@@ -1604,6 +1613,76 @@ function applySearchSuggestion(term) {
    LEARNING HUB (WITH INSTANT SEARCH & FAVORITES FILTERING)
 ========================================================= */
 
+function parseHomeLessonShowInLessonPage(row) {
+  if (!row || typeof row !== "object") return false;
+  const raw =
+    row.showInLessonPage !== undefined
+      ? row.showInLessonPage
+      : row.show_in_lesson_page !== undefined
+      ? row.show_in_lesson_page
+      : row["Show In Lesson Page"];
+  if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+    if (typeof raw === "boolean") return raw;
+    if (typeof raw === "number") return raw !== 0;
+    const s = String(raw).trim().toLowerCase();
+    if (s === "false" || s === "0" || s === "no" || s === "off" || s === "hidden" || s === "draft") return false;
+    if (s === "true" || s === "1" || s === "yes" || s === "on" || s === "visible" || s === "published") return true;
+  }
+  const lid = String(row.id || row.lessonId || row.lesson_id || "").trim();
+  const catMap = window.LinguaAuth?.getState?.()?.lessonCatalog || null;
+  if (lid && catMap) {
+    const catEntry = catMap[lid] || catMap[lid.replace(/[^a-zA-Z0-9_\-]+/g, "-")];
+    if (catEntry && typeof catEntry.showInLessonPage === "boolean") {
+      return catEntry.showInLessonPage;
+    }
+  }
+  return true;
+}
+
+function homeCourseKeySlug(name) {
+  return String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, "");
+}
+
+function getHomeSiteConfigForVisibility() {
+  if (window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === "function") {
+    const cfg = window.LinguaAuth.getSiteConfig();
+    if (cfg && typeof cfg === "object") return cfg;
+  }
+  if (typeof cachedHomeSiteConfig !== "undefined" && cachedHomeSiteConfig && typeof cachedHomeSiteConfig === "object") {
+    return cachedHomeSiteConfig;
+  }
+  try {
+    if (typeof window !== "undefined" && window.__INITIAL_SITE_CONFIG_CACHE__ && typeof window.__INITIAL_SITE_CONFIG_CACHE__ === "object") {
+      return window.__INITIAL_SITE_CONFIG_CACHE__;
+    }
+    const pubRaw = localStorage.getItem("linguapath_pub_cache_site_config_v1");
+    if (pubRaw) {
+      const p = JSON.parse(pubRaw);
+      if (p?.config) return p.config;
+    }
+    const rawCfg = localStorage.getItem("linguapath_site_config_v1");
+    if (rawCfg) return JSON.parse(rawCfg);
+  } catch (_) {}
+  return null;
+}
+
+function isHomeLessonVisibleToStudents(row) {
+  if (!row || typeof row !== "object") return false;
+  if (!parseHomeLessonShowInLessonPage(row)) return false;
+  const courseName =
+    window.LinguaAuth && typeof window.LinguaAuth.getLessonCourseName === "function"
+      ? window.LinguaAuth.getLessonCourseName(row)
+      : String(row.course || row.courseName || row.category || "HSK 2").trim();
+  const courseSlug = homeCourseKeySlug(courseName);
+  if (!courseSlug) return true;
+  const cfg = getHomeSiteConfigForVisibility();
+  const hiddenList = Array.isArray(cfg?.hiddenCourses) ? cfg.hiddenCourses : [];
+  return !hiddenList.some((c) => homeCourseKeySlug(c) === courseSlug);
+}
+
 function renderLearningHub() {
   const container = document.getElementById("lessonGrid");
   const countIndicator = document.getElementById("searchResultsCount");
@@ -1617,7 +1696,9 @@ function renderLearningHub() {
 
   container.innerHTML = "";
 
-  if (!lessonData.length) {
+  const visibleLessonPool = (lessonData || []).filter(isHomeLessonVisibleToStudents);
+
+  if (!visibleLessonPool.length) {
     container.innerHTML = `
       <div class="loading-message">
         No lessons available.
@@ -1641,7 +1722,7 @@ function renderLearningHub() {
     .split(/\s+/)
     .filter(Boolean);
 
-  const filteredLessons = lessonData.filter((row, index) => {
+  const filteredLessons = visibleLessonPool.filter((row, index) => {
     const rawId = row.id || row.lessonId || `lesson-0${index + 1}`;
     const lessonId = String(rawId).toLowerCase();
     const title = String(row.title || row.name || row.lesson || "");
@@ -3108,6 +3189,9 @@ function applyCountLayoutClass(el, prefix, count) {
 function applyHomepageSiteConfig(cfg) {
   if (!cfg || !document.getElementById("homeHeroEyebrow")) return;
   cachedHomeSiteConfig = cfg;
+  if (typeof renderLearningHub === "function") {
+    renderLearningHub();
+  }
 
   const setText = (id, val) => {
     const el = document.getElementById(id);
