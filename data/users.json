@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-06T13:55:47.444Z",
+  "updatedAt": "2026-12-06T14:10:39.447Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -454,7 +454,7 @@
       "membershipStatus": "active",
       "membershipPlan": "per_lesson",
       "membershipExpiresAt": "2026-12-31",
-      "membershipUpdatedAt": "2026-12-05T12:25:47.013Z",
+      "membershipUpdatedAt": "2026-12-06T13:07:12.200Z",
       "subscribedLessonIds": [
         "hsk2-01"
       ],
@@ -474,23 +474,29 @@
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
       "createdAt": "2026-12-04T17:56:56.621Z",
-      "updatedAt": "2026-12-05T12:25:54.349Z"
+      "updatedAt": "2026-12-06T13:07:18.882Z"
     }
   },
   "userProgress": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
-      "currentStreak": 0,
-      "bestStreak": 0,
-      "lastCompletedDate": "",
-      "streakDates": [],
-      "completedLessonIds": [],
+      "currentStreak": 2,
+      "bestStreak": 2,
+      "lastCompletedDate": "2026-12-05",
+      "streakDates": [
+        "2026-12-04",
+        "2026-12-05"
+      ],
+      "completedLessonIds": [
+        "lesson-01",
+        "hsk2-01"
+      ],
       "reminderEnabled": true,
       "reminderTime": "18:00",
       "lastNotifiedDate": "2026-12-06",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:30:05.981Z"
+      "updatedAt": "2026-12-06T14:10:39.447Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -699,8 +705,21 @@
       "price": 75000,
       "practicePrice": 55000,
       "hasExercises": true,
+      "showInLessonPage": true,
       "updatedBy": "system-sync",
-      "updatedAt": "2026-12-06T13:54:54.561Z"
+      "updatedAt": "2026-12-06T14:10:38.986Z"
+    },
+    "hsk-4861": {
+      "lessonId": "hsk-4861",
+      "title": "Let's take a taxi to Peking University instead",
+      "course": "HSK 2",
+      "accessType": "paid",
+      "price": 75000,
+      "practicePrice": 0,
+      "hasExercises": true,
+      "showInLessonPage": true,
+      "updatedBy": "system-sync",
+      "updatedAt": "2026-12-06T14:10:38.986Z"
     }
   }
 }
