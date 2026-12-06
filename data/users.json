@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-06T11:44:59.287Z",
+  "updatedAt": "2026-12-06T11:45:07.119Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -296,13 +296,13 @@
       "practiceCourses": [],
       "mustChangePassword": false,
       "isNewUser": false,
-      "lastLessonId": "",
-      "lastLessonTab": "",
+      "lastLessonId": "hsk2-01",
+      "lastLessonTab": "video",
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{}",
-      "lastLessonUpdatedAt": "",
+      "lastLessonUpdatedAt": "2026-12-06T11:45:06.733Z",
       "createdAt": "2026-11-19T12:00:32.939Z",
-      "updatedAt": "2026-12-04T07:48:39.654Z"
+      "updatedAt": "2026-12-06T11:45:06.946Z"
     },
     "usr_mwnid6b9_2e02": {
       "uid": "usr_mwnid6b9_2e02",
