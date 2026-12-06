@@ -1,8 +1,7 @@
 {
-  "sheetNames": [
-    "Videos"
-  ],
-  "updatedAt": "2026-12-04T07:53:20.103Z",
+  "domain": "reels",
+  "sourceOrigin": "admin-d1",
+  "updatedAt": "2026-12-06T11:25:51.975Z",
   "sheets": {
     "Videos": [
       {
@@ -74,6 +73,20 @@
         "text_pinyin": "Bié bǎ kuàizi chā zài fàn lǐ! Xiàng shàngxiāng, bù lǐmào. Fàng zài wǎn pángbiān",
         "text_en": "Don't stick chopsticks upright in rice! Looks like funeral incense (impolite). Place them neatly beside the bowl!",
         "text_my": "ထမင်းပန်းကန်ထဲ တူကို ထောင်မစိုက်ပါနဲ့။ အမွှေးတိုင်ထွန်းတာနဲ့တူလို့ မယဉ်ကျေးပါ။ တူကို ပန်းကန်ဘေးမှာ ချထားပါ။"
+      },
+      {
+        "id": "reel_0341",
+        "type": "reel",
+        "holiday_id": "fun-fact",
+        "title": "Why \"4\" Is Skipped in Elevators & \"8\" Is Lucky",
+        "video_path": "https://drive.google.com/file/d/1HBNiciY2X3z8XAAkohm0Wk527dzvuyYI/view?usp=drive_link",
+        "thumbnail_path": "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg",
+        "duration_sec": 1,
+        "status": "active",
+        "text_cn": "电梯里为什么没有4楼？8为什么很吉利？",
+        "text_pinyin": "Diàntī lǐ wèishénme méiyǒu sì lóu? Bā wèishénme hěn jílì?",
+        "text_en": "\"4\" (sì) sounds like \"death\" (sǐ)—so many elevators skip Floor 4!. \"8\" (bā) sounds like \"prosper/wealth\" (fā)—making 8 extra lucky!",
+        "text_my": "၄ (တရုတ်လို စွတ်) က \"သေခြင်း\" (死 sǐ)  နဲ့ အသံဆင်လို့ ဓာတ်လှေကားတွေမှာ (၄) ထပ်ကို ကျော်သွားလေ့ရှိပါတယ်။ ၈ (တရုတ်လို ပါး) က \"ကြီးပွားချမ်းသာခြင်း\" (发 fā) နဲ့ အသံဆင်တဲ့အတွက် (၈) ကို ကံကောင်းစေတဲ့ ဂဏန်းအဖြစ် သတ်မှတ်ကြပါတယ်။"
       }
     ]
   }
