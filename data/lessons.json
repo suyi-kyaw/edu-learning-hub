@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-06T12:50:46.582Z",
+  "updatedAt": "2026-12-06T12:56:41.093Z",
   "sheets": {
     "Lessons": [
       {
@@ -1798,6 +1798,30 @@
       }
     ],
     "Pronunciation": [
+      {
+        "lessonId": "hsk-4861",
+        "order": 1,
+        "chinese": "我们还是下次再去饭店吃饭吧。",
+        "pinyin": "Wǒmen háishì xià cì zài qù fàndiàn chīfàn ba.",
+        "meaning": "Let’s go to a restaurant another time instead.",
+        "focus": "Let's take a taxi to Peking University instead"
+      },
+      {
+        "lessonId": "hsk-4861",
+        "order": 2,
+        "chinese": "前边 有个公交站,我们去看一下有没有到学校的车。",
+        "pinyin": "Qiánbian yǒu gè gōngjiāo zhàn, wǒmen qù kàn yīxià yǒu méiyǒu dào xuéxiào de chē",
+        "meaning": "There’s a bus stop up ahead; let’s go check if there’s a bus that goes to the school.",
+        "focus": "Let's take a taxi to Peking University instead"
+      },
+      {
+        "lessonId": "hsk-4861",
+        "order": 3,
+        "chinese": "我们的火车是十点的,现在九点多了,打车去火车站吧。",
+        "pinyin": "Wǒmen de huǒchē shì shí diǎn de, xiànzài jiǔ diǎn duōle, dǎchē qù huǒchē zhàn ba.",
+        "meaning": "Our train is at ten o'clock; it's already past nine, so let's take a taxi to the train station.",
+        "focus": "Let's take a taxi to Peking University instead"
+      },
       {
         "lessonId": "hsk2-01",
         "order": 1,
