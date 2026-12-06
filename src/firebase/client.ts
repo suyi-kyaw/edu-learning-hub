@@ -12241,6 +12241,75 @@ function normalizeAttendanceLabel(rawVal: unknown): AttendanceStatusLabel {
   return 'Unmarked';
 }
 
+function isBackendRouteMissing(res: { status?: number; isHtml?: boolean } | null | undefined): boolean {
+  if (!res) return true;
+  return res.status === 404 || res.status === 405 || Boolean(res.isHtml);
+}
+
+function sanitizeClassBatchLocal(
+  raw: Partial<ClassBatch>,
+  existing: ClassBatch | null,
+  callerUid: string
+): ClassBatch {
+  const cleanId = sanitizeDocId(raw.batchId || existing?.batchId || `batch_${Date.now()}`) || `batch_${Date.now()}`;
+  const nowIso = new Date().toISOString();
+  const studentUids = Array.isArray(raw.studentUids)
+    ? Array.from(new Set(raw.studentUids.map((u) => String(u || '').trim().slice(0, 128)).filter(Boolean))).slice(0, 100)
+    : existing?.studentUids || [];
+  const allowedSet = new Set(studentUids);
+  const rawAtt = raw.attendanceByStudent !== undefined ? raw.attendanceByStudent : existing?.attendanceByStudent || {};
+  const attendanceByStudent: Record<string, ClassAttendanceEntry> = {};
+  if (rawAtt && typeof rawAtt === 'object') {
+    for (const [uid, val] of Object.entries(rawAtt)) {
+      const cleanUid = String(uid || '').trim().slice(0, 128);
+      if (!cleanUid || (allowedSet.size > 0 && !allowedSet.has(cleanUid))) continue;
+      if (val && typeof val === 'object') {
+        const entry = val as ClassAttendanceEntry;
+        attendanceByStudent[cleanUid] = {
+          status: normalizeAttendanceLabel(entry.status),
+          attendedCount: Math.max(0, Math.min(500, Math.round(Number(entry.attendedCount) || 0))),
+          totalCount: Math.max(0, Math.min(500, Math.round(Number(entry.totalCount) || 0))),
+          updatedAt: String(entry.updatedAt || nowIso).slice(0, 40)
+        };
+      }
+    }
+  }
+  const teacherUid = String(raw.teacherUid ?? existing?.teacherUid ?? '').trim().slice(0, 128);
+  let resolvedTeacherName = String(raw.teacherName ?? existing?.teacherName ?? '').trim().slice(0, 80);
+  if ((!resolvedTeacherName || resolvedTeacherName === 'Unassigned') && teacherUid) {
+    const dataset = getMergedDataset();
+    const rawTeacher = dataset.users?.[teacherUid];
+    const tProf = (rawTeacher as ExcelUserRecord)?.profile
+      ? (rawTeacher as ExcelUserRecord).profile
+      : (rawTeacher as unknown as UserProfile | undefined);
+    if (tProf) {
+      resolvedTeacherName =
+        String(tProf.username || '').trim() || String(tProf.email || '').split('@')[0] || 'Teacher';
+    }
+  }
+  const rawLessonId = raw.lessonId !== undefined ? raw.lessonId : existing?.lessonId || '';
+  const cleanLessonId = String(rawLessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  const rawLessonTitle = raw.lessonTitle !== undefined ? raw.lessonTitle : existing?.lessonTitle || '';
+  const cleanLessonTitle = cleanLessonId ? String(rawLessonTitle || '').trim().slice(0, 160) : '';
+  const rawSlots = raw.scheduleSlots !== undefined ? raw.scheduleSlots : existing?.scheduleSlots || [];
+  return {
+    batchId: cleanId,
+    name: String(raw.name || existing?.name || 'HSK 2 Class').trim().slice(0, 120) || 'HSK 2 Class',
+    courseLevel: String(raw.courseLevel || existing?.courseLevel || 'HSK 2').trim().slice(0, 80) || 'HSK 2',
+    lessonId: cleanLessonId,
+    lessonTitle: cleanLessonTitle,
+    teacherUid,
+    teacherName: resolvedTeacherName || 'Unassigned',
+    studentUids,
+    attendanceByStudent,
+    scheduleSlots: Array.isArray(rawSlots) ? rawSlots.slice(0, 20) : [],
+    sessionNotes: String(raw.sessionNotes !== undefined ? raw.sessionNotes : existing?.sessionNotes || '').trim().slice(0, 4000),
+    updatedBy: String(callerUid || 'admin').slice(0, 128),
+    createdAt: String(existing?.createdAt || raw.createdAt || nowIso),
+    updatedAt: nowIso
+  };
+}
+
 async function saveTeacherOnlineClass(
   batchId: string,
   payload: { scheduleSlots: ClassScheduleSlot[]; sessionNotes: string }
@@ -12255,14 +12324,20 @@ async function saveTeacherOnlineClass(
   const { hasBackend } = getBackendBridge();
   const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
   if (hasBackend && hasToken) {
-    const res = await backendApiFetch(`/api/teacher/classes/${encodeURIComponent(cleanId)}/online-class`, {
-      method: 'PUT',
-      body: JSON.stringify(payload)
-    });
-    if (!res.ok || !res.data?.success || !res.data.batch) {
+    let res: { ok: boolean; status: number; data: any; rawText: string; isHtml: boolean } | null = null;
+    try {
+      res = await backendApiFetch(`/api/teacher/classes/${encodeURIComponent(cleanId)}/online-class`, {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      });
+    } catch {
+      res = null;
+    }
+    if (res && res.ok && res.data?.success && res.data.batch) {
+      updatedBatch = res.data.batch as ClassBatch;
+    } else if (res && !isBackendRouteMissing(res)) {
       throw new Error(String(res.data?.error || 'Could not save online class settings.'));
     }
-    updatedBatch = res.data.batch as ClassBatch;
   }
 
   await waitForFirebaseAuthReady(800);
@@ -12288,6 +12363,28 @@ async function saveTeacherOnlineClass(
           createdAt: cur.createdAt || serverTimestamp(),
           updatedAt: serverTimestamp()
         });
+        if (!updatedBatch) {
+          updatedBatch = sanitizeClassBatchLocal(
+            {
+              batchId: cleanId,
+              name: String(cur.name || 'Class Batch'),
+              courseLevel: String(cur.courseLevel || 'HSK 2'),
+              lessonId: String(cur.lessonId || ''),
+              lessonTitle: String(cur.lessonTitle || ''),
+              teacherUid: String(cur.teacherUid || ''),
+              teacherName: String(cur.teacherName || ''),
+              studentUids: Array.isArray(cur.studentUids) ? (cur.studentUids as string[]) : [],
+              attendanceByStudent: (cur.attendanceByStudent && typeof cur.attendanceByStudent === 'object'
+                ? cur.attendanceByStudent
+                : {}) as Record<string, ClassAttendanceEntry>,
+              scheduleSlots: Array.isArray(payload.scheduleSlots) ? payload.scheduleSlots.slice(0, 20) : [],
+              sessionNotes: String(payload.sessionNotes || '').slice(0, 4000),
+              createdAt: firestoreTimestampToIso(cur.createdAt)
+            },
+            null,
+            firebaseAuth.currentUser.uid
+          );
+        }
       }
     } catch {
       // non-fatal Firestore fallback
@@ -12337,14 +12434,20 @@ async function saveTeacherBatchAttendance(
   const { hasBackend } = getBackendBridge();
   const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
   if (hasBackend && hasToken) {
-    const res = await backendApiFetch(`/api/teacher/classes/${encodeURIComponent(cleanBatchId)}/attendance`, {
-      method: 'PUT',
-      body: JSON.stringify({ studentUid: cleanStudentUid, status: normalizedStatus })
-    });
-    if (!res.ok || !res.data?.success || !res.data.batch) {
+    let res: { ok: boolean; status: number; data: any; rawText: string; isHtml: boolean } | null = null;
+    try {
+      res = await backendApiFetch(`/api/teacher/classes/${encodeURIComponent(cleanBatchId)}/attendance`, {
+        method: 'PUT',
+        body: JSON.stringify({ studentUid: cleanStudentUid, status: normalizedStatus })
+      });
+    } catch {
+      res = null;
+    }
+    if (res && res.ok && res.data?.success && res.data.batch) {
+      updatedBatch = res.data.batch as ClassBatch;
+    } else if (res && !isBackendRouteMissing(res)) {
       throw new Error(String(res.data?.error || 'Could not update student attendance.'));
     }
-    updatedBatch = res.data.batch as ClassBatch;
   }
 
   await waitForFirebaseAuthReady(800);
@@ -12379,6 +12482,26 @@ async function saveTeacherBatchAttendance(
           createdAt: cur.createdAt || serverTimestamp(),
           updatedAt: serverTimestamp()
         });
+        if (!updatedBatch) {
+          updatedBatch = sanitizeClassBatchLocal(
+            {
+              batchId: cleanBatchId,
+              name: String(cur.name || 'Class Batch'),
+              courseLevel: String(cur.courseLevel || 'HSK 2'),
+              lessonId: String(cur.lessonId || ''),
+              lessonTitle: String(cur.lessonTitle || ''),
+              teacherUid: String(cur.teacherUid || ''),
+              teacherName: String(cur.teacherName || ''),
+              studentUids: Array.isArray(cur.studentUids) ? (cur.studentUids as string[]) : [],
+              attendanceByStudent: nextAttendance,
+              scheduleSlots: Array.isArray(cur.scheduleSlots) ? (cur.scheduleSlots as ClassScheduleSlot[]) : [],
+              sessionNotes: String(cur.sessionNotes || ''),
+              createdAt: firestoreTimestampToIso(cur.createdAt)
+            },
+            null,
+            firebaseAuth.currentUser.uid
+          );
+        }
       }
       await updateDoc(doc(firestoreDb, 'studentProgressSummaries', cleanStudentUid), {
         attendanceStatus: normalizedStatus,
@@ -12430,23 +12553,79 @@ async function adminFetchClassBatches(): Promise<{
   const { hasBackend } = getBackendBridge();
   const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
   if (hasBackend && hasToken) {
-    const res = await backendApiFetch('/api/admin/classes', { method: 'GET' });
-    if (res.ok && res.data?.success) {
-      const batches = Array.isArray(res.data.batches) ? (res.data.batches as ClassBatch[]) : [];
-      writeLocalClassBatches(batches);
-      return {
-        batches,
-        teachers: Array.isArray(res.data.teachers) ? res.data.teachers : [],
-        students: Array.isArray(res.data.students) ? res.data.students : []
-      };
+    try {
+      const res = await backendApiFetch('/api/admin/classes', { method: 'GET' });
+      if (res.ok && res.data?.success) {
+        const batches = Array.isArray(res.data.batches) ? (res.data.batches as ClassBatch[]) : [];
+        writeLocalClassBatches(batches);
+        return {
+          batches,
+          teachers: Array.isArray(res.data.teachers) ? res.data.teachers : [],
+          students: Array.isArray(res.data.students) ? res.data.students : []
+        };
+      }
+    } catch {
+      // fall through cleanly to Firestore & local cache
     }
   }
+
+  const batchMap = new Map<string, ClassBatch>();
+  readLocalClassBatches().forEach((b) => {
+    if (b && b.batchId) batchMap.set(b.batchId, b);
+  });
+
+  await waitForFirebaseAuthReady(800);
+  if (
+    firebaseAuth.currentUser &&
+    (await canWriteFirestoreAsAdmin()) &&
+    !firestoreOfflineDetected &&
+    (await probeFirestoreReachable().catch(() => false))
+  ) {
+    try {
+      const snap = await getDocs(collection(firestoreDb, 'classBatches'));
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const batchId = String(d.batchId || docSnap.id || '').trim();
+        if (!batchId) return;
+        const fsUpdated = firestoreTimestampToIso(d.updatedAt);
+        const existing = batchMap.get(batchId);
+        if (!existing || parseIsoTimestamp(fsUpdated) >= parseIsoTimestamp(existing.updatedAt)) {
+          batchMap.set(batchId, {
+            batchId,
+            name: String(d.name || 'Class Batch'),
+            courseLevel: String(d.courseLevel || 'HSK 2'),
+            lessonId: String(d.lessonId || ''),
+            lessonTitle: String(d.lessonTitle || ''),
+            teacherUid: String(d.teacherUid || ''),
+            teacherName: String(d.teacherName || 'Teacher'),
+            studentUids: Array.isArray(d.studentUids) ? (d.studentUids as string[]) : [],
+            attendanceByStudent: (d.attendanceByStudent && typeof d.attendanceByStudent === 'object'
+              ? d.attendanceByStudent
+              : {}) as Record<string, ClassAttendanceEntry>,
+            scheduleSlots: Array.isArray(d.scheduleSlots) ? (d.scheduleSlots as ClassScheduleSlot[]) : [],
+            sessionNotes: String(d.sessionNotes || ''),
+            updatedBy: String(d.updatedBy || ''),
+            createdAt: firestoreTimestampToIso(d.createdAt),
+            updatedAt: fsUpdated
+          });
+        }
+      });
+    } catch {
+      // non-fatal Firestore list fallback
+    }
+  }
+
+  const mergedBatches = Array.from(batchMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+  if (mergedBatches.length > 0) {
+    writeLocalClassBatches(mergedBatches);
+  }
+
   const dataset = getMergedDataset();
   const profiles = Object.values(dataset.users || {})
     .map((entry) => ((entry as ExcelUserRecord)?.profile ? (entry as ExcelUserRecord).profile : (entry as unknown as UserProfile)))
     .filter((p): p is UserProfile => Boolean(p && p.uid));
   return {
-    batches: readLocalClassBatches(),
+    batches: mergedBatches,
     teachers: profiles
       .filter((u) => {
         const r = normalizeUserRole(u.role, u.email);
@@ -12480,18 +12659,33 @@ async function adminSaveClassBatch(batch: Partial<ClassBatch>): Promise<ClassBat
   const cleanId = sanitizeDocId(batch.batchId || `batch_${Date.now()}`);
   if (!cleanId) throw new Error('Invalid batch ID.');
 
+  const existingLocal = readLocalClassBatches().find((b) => b.batchId === cleanId) || null;
   let saved: ClassBatch | null = null;
   const { hasBackend } = getBackendBridge();
   const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
   if (hasBackend && hasToken) {
-    const res = await backendApiFetch(`/api/admin/classes/${encodeURIComponent(cleanId)}`, {
-      method: 'PUT',
-      body: JSON.stringify({ ...batch, batchId: cleanId })
-    });
-    if (!res.ok || !res.data?.success || !res.data.batch) {
+    let res: { ok: boolean; status: number; data: any; rawText: string; isHtml: boolean } | null = null;
+    try {
+      res = await backendApiFetch(`/api/admin/classes/${encodeURIComponent(cleanId)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ ...batch, batchId: cleanId })
+      });
+    } catch {
+      res = null;
+    }
+    if (res && res.ok && res.data?.success && res.data.batch) {
+      saved = res.data.batch as ClassBatch;
+    } else if (res && !isBackendRouteMissing(res)) {
       throw new Error(String(res.data?.error || 'Could not save class batch.'));
     }
-    saved = res.data.batch as ClassBatch;
+  }
+
+  if (!saved) {
+    saved = sanitizeClassBatchLocal(
+      { ...batch, batchId: cleanId },
+      existingLocal,
+      String(state.profile?.uid || state.user?.uid || 'admin')
+    );
   }
 
   if (saved) {
@@ -12565,9 +12759,6 @@ async function adminSaveClassBatch(batch: Partial<ClassBatch>): Promise<ClassBat
     }
   }
 
-  if (!saved) {
-    throw new Error('Backend server is required to save class batches.');
-  }
   return saved;
 }
 
@@ -12580,7 +12771,11 @@ async function adminDeleteClassBatch(batchId: string): Promise<boolean> {
   const { hasBackend } = getBackendBridge();
   const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
   if (hasBackend && hasToken) {
-    await backendApiFetch(`/api/admin/classes/${encodeURIComponent(cleanId)}`, { method: 'DELETE' });
+    try {
+      await backendApiFetch(`/api/admin/classes/${encodeURIComponent(cleanId)}`, { method: 'DELETE' });
+    } catch {
+      // non-fatal backend fallback
+    }
   }
   writeLocalClassBatches(readLocalClassBatches().filter((b) => b.batchId !== cleanId));
   await waitForFirebaseAuthReady(800);

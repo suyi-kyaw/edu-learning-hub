@@ -276,6 +276,8 @@ CREATE TABLE IF NOT EXISTS user_progress (
   reminderEnabled INTEGER DEFAULT 1,
   reminderTime TEXT DEFAULT '18:00',
   lastNotifiedDate TEXT DEFAULT '',
+  skillProgress TEXT DEFAULT '{}',
+  missedItems TEXT DEFAULT '[]',
   updatedAt TEXT
 );
 
@@ -299,3 +301,35 @@ CREATE TABLE IF NOT EXISTS d1_workbooks (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS class_batches (
+  batchId TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  courseLevel TEXT DEFAULT 'HSK 2',
+  lessonId TEXT DEFAULT '',
+  lessonTitle TEXT DEFAULT '',
+  teacherUid TEXT DEFAULT '',
+  teacherName TEXT DEFAULT '',
+  studentUids TEXT DEFAULT '[]',
+  attendanceByStudent TEXT DEFAULT '{}',
+  scheduleSlots TEXT DEFAULT '[]',
+  sessionNotes TEXT DEFAULT '',
+  updatedBy TEXT DEFAULT '',
+  createdAt TEXT,
+  updatedAt TEXT
+);
+
+CREATE TABLE IF NOT EXISTS teacher_presentations (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  templateLevel TEXT DEFAULT 'Raw',
+  subject TEXT DEFAULT '',
+  lessonId TEXT DEFAULT '',
+  lessonTitle TEXT DEFAULT '',
+  linkToLessonDownload INTEGER DEFAULT 0,
+  ownerUid TEXT DEFAULT '',
+  ownerName TEXT DEFAULT 'Teacher',
+  slideCount INTEGER DEFAULT 0,
+  slidesJson TEXT DEFAULT '[]',
+  createdAt TEXT,
+  updatedAt TEXT
+);

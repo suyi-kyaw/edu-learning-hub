@@ -670,9 +670,11 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS d1_meta (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', membershipUpdatedAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS subscription_requests (requestId TEXT PRIMARY KEY, userId TEXT NOT NULL, username TEXT, userEmail TEXT, userPhone TEXT, planType TEXT, lessonId TEXT DEFAULT '', courseName TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', amountLabel TEXT DEFAULT '', contactChannel TEXT DEFAULT 'viber', contactHandle TEXT DEFAULT '', note TEXT DEFAULT '', status TEXT DEFAULT 'pending', adminNote TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
-  `CREATE TABLE IF NOT EXISTS user_progress (uid TEXT PRIMARY KEY, currentStreak INTEGER DEFAULT 0, bestStreak INTEGER DEFAULT 0, lastCompletedDate TEXT DEFAULT '', streakDates TEXT DEFAULT '[]', completedLessonIds TEXT DEFAULT '[]', reminderEnabled INTEGER DEFAULT 1, reminderTime TEXT DEFAULT '18:00', lastNotifiedDate TEXT DEFAULT '', updatedAt TEXT)`,
+  `CREATE TABLE IF NOT EXISTS user_progress (uid TEXT PRIMARY KEY, currentStreak INTEGER DEFAULT 0, bestStreak INTEGER DEFAULT 0, lastCompletedDate TEXT DEFAULT '', streakDates TEXT DEFAULT '[]', completedLessonIds TEXT DEFAULT '[]', reminderEnabled INTEGER DEFAULT 1, reminderTime TEXT DEFAULT '18:00', lastNotifiedDate TEXT DEFAULT '', skillProgress TEXT DEFAULT '{}', missedItems TEXT DEFAULT '[]', updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS lesson_catalog (lessonId TEXT PRIMARY KEY, title TEXT, course TEXT, audience TEXT DEFAULT 'Adult', accessType TEXT DEFAULT 'free', price REAL DEFAULT 0, practicePrice REAL DEFAULT 0, hasExercises INTEGER DEFAULT 1, updatedBy TEXT DEFAULT '', updatedAt TEXT)`,
-  `CREATE TABLE IF NOT EXISTS d1_workbooks (name TEXT PRIMARY KEY, xlsx_b64 TEXT NOT NULL, row_count INTEGER DEFAULT 0, updated_at TEXT NOT NULL)`
+  `CREATE TABLE IF NOT EXISTS d1_workbooks (name TEXT PRIMARY KEY, xlsx_b64 TEXT NOT NULL, row_count INTEGER DEFAULT 0, updated_at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS class_batches (batchId TEXT PRIMARY KEY, name TEXT NOT NULL, courseLevel TEXT DEFAULT 'HSK 2', lessonId TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', teacherUid TEXT DEFAULT '', teacherName TEXT DEFAULT '', studentUids TEXT DEFAULT '[]', attendanceByStudent TEXT DEFAULT '{}', scheduleSlots TEXT DEFAULT '[]', sessionNotes TEXT DEFAULT '', updatedBy TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
+  `CREATE TABLE IF NOT EXISTS teacher_presentations (id TEXT PRIMARY KEY, title TEXT NOT NULL, templateLevel TEXT DEFAULT 'Raw', subject TEXT DEFAULT '', lessonId TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', linkToLessonDownload INTEGER DEFAULT 0, ownerUid TEXT DEFAULT '', ownerName TEXT DEFAULT 'Teacher', slideCount INTEGER DEFAULT 0, slidesJson TEXT DEFAULT '[]', createdAt TEXT, updatedAt TEXT)`
 ];
 
 const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
@@ -914,6 +916,8 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     reminderEnabled: 'INTEGER DEFAULT 1',
     reminderTime: "TEXT DEFAULT '18:00'",
     lastNotifiedDate: "TEXT DEFAULT ''",
+    skillProgress: "TEXT DEFAULT '{}'",
+    missedItems: "TEXT DEFAULT '[]'",
     updatedAt: "TEXT DEFAULT ''"
   },
   lesson_catalog: {
@@ -935,6 +939,37 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     xlsx_b64: "TEXT DEFAULT ''",
     row_count: 'INTEGER DEFAULT 0',
     updated_at: "TEXT DEFAULT ''"
+  },
+  class_batches: {
+    batchId: 'TEXT',
+    name: "TEXT DEFAULT ''",
+    courseLevel: "TEXT DEFAULT 'HSK 2'",
+    lessonId: "TEXT DEFAULT ''",
+    lessonTitle: "TEXT DEFAULT ''",
+    teacherUid: "TEXT DEFAULT ''",
+    teacherName: "TEXT DEFAULT ''",
+    studentUids: "TEXT DEFAULT '[]'",
+    attendanceByStudent: "TEXT DEFAULT '{}'",
+    scheduleSlots: "TEXT DEFAULT '[]'",
+    sessionNotes: "TEXT DEFAULT ''",
+    updatedBy: "TEXT DEFAULT ''",
+    createdAt: "TEXT DEFAULT ''",
+    updatedAt: "TEXT DEFAULT ''"
+  },
+  teacher_presentations: {
+    id: 'TEXT',
+    title: "TEXT DEFAULT ''",
+    templateLevel: "TEXT DEFAULT 'Raw'",
+    subject: "TEXT DEFAULT ''",
+    lessonId: "TEXT DEFAULT ''",
+    lessonTitle: "TEXT DEFAULT ''",
+    linkToLessonDownload: 'INTEGER DEFAULT 0',
+    ownerUid: "TEXT DEFAULT ''",
+    ownerName: "TEXT DEFAULT 'Teacher'",
+    slideCount: 'INTEGER DEFAULT 0',
+    slidesJson: "TEXT DEFAULT '[]'",
+    createdAt: "TEXT DEFAULT ''",
+    updatedAt: "TEXT DEFAULT ''"
   }
 };
 
@@ -1074,7 +1109,9 @@ const ALLOWED_D1_TABLES = new Set([
   'subscription_requests',
   'user_progress',
   'lesson_catalog',
-  'd1_workbooks'
+  'd1_workbooks',
+  'class_batches',
+  'teacher_presentations'
 ]);
 
 async function getD1TableColumns(db: D1Database, tableName: string): Promise<D1ColumnMeta[]> {
@@ -1889,6 +1926,8 @@ function buildD1ProgressColumnMap(clean: ReturnType<typeof sanitizeWorkerProgres
   const nowIso = String(clean.updatedAt || new Date().toISOString());
   const streakDates = JSON.stringify(Array.isArray(clean.streakDates) ? clean.streakDates : []);
   const completedLessonIds = JSON.stringify(Array.isArray(clean.completedLessonIds) ? clean.completedLessonIds : []);
+  const skillProgress = JSON.stringify(clean.skillProgress && typeof clean.skillProgress === 'object' ? clean.skillProgress : {});
+  const missedItems = JSON.stringify(Array.isArray(clean.missedItems) ? clean.missedItems : []);
   const reminderEnabled = clean.reminderEnabled ? 1 : 0;
   return {
     uid: clean.uid,
@@ -1910,6 +1949,10 @@ function buildD1ProgressColumnMap(clean: ReturnType<typeof sanitizeWorkerProgres
     reminder_time: clean.reminderTime,
     lastnotifieddate: clean.lastNotifiedDate,
     last_notified_date: clean.lastNotifiedDate,
+    skillprogress: skillProgress,
+    skill_progress: skillProgress,
+    misseditems: missedItems,
+    missed_items: missedItems,
     updatedat: nowIso,
     updated_at: nowIso
   };
@@ -1941,18 +1984,33 @@ async function upsertD1ProgressRow(
     throw new Error('Database user_progress table schema could not be inspected.');
   }
   const uid = String(uidInput || getRowField(rawFields, 'uid', 'userId', 'user_id') || '').trim();
-  const clean = sanitizeWorkerProgressRow(rawFields, uid);
-  const colMap = buildD1ProgressColumnMap(clean);
   const uidCols = cols
     .map((c) => c.name)
     .filter((n) => ['uid', 'userid', 'user_id'].includes(n.toLowerCase()));
-  const existing = uidCols.length
+  const existing = uidCols.length && uid
     ? await oneStrict<any>(
         db,
         `SELECT * FROM "user_progress" WHERE ${uidCols.map((c) => `"${c}" = ?`).join(' OR ')} LIMIT 1`,
-        ...uidCols.map(() => clean.uid)
+        ...uidCols.map(() => uid)
       )
     : null;
+
+  const mergedFields = existing && rawFields && typeof rawFields === 'object'
+    ? {
+        ...rawFields,
+        skillProgress:
+          rawFields.skillProgress !== undefined
+            ? rawFields.skillProgress
+            : getRowField(existing, 'skillProgress', 'skill_progress'),
+        missedItems:
+          rawFields.missedItems !== undefined
+            ? rawFields.missedItems
+            : getRowField(existing, 'missedItems', 'missed_items')
+      }
+    : rawFields;
+
+  const clean = sanitizeWorkerProgressRow(mergedFields, uid);
+  const colMap = buildD1ProgressColumnMap(clean);
 
   if (existing) {
     if (!options.overwriteExisting) return clean;
@@ -7597,6 +7655,78 @@ function sanitizeWorkerUserRow(row: any) {
   };
 }
 
+function sanitizeWorkerSkillProgressMap(raw: unknown): Record<string, Record<string, { attempted: number; correct: number; bestScore: number; completed: boolean; updatedAt: string }>> {
+  let obj: any = null;
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    if (!t) return {};
+    try { obj = JSON.parse(t); } catch (_) { return {}; }
+  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    obj = raw;
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const out: Record<string, Record<string, { attempted: number; correct: number; bestScore: number; completed: boolean; updatedAt: string }>> = {};
+  const skills = ['listening', 'reading', 'writing', 'speaking'];
+  for (const [rawLessonId, rawEntry] of Object.entries(obj).slice(0, 100)) {
+    const cleanLessonId = String(rawLessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    if (!cleanLessonId || !rawEntry || typeof rawEntry !== 'object') continue;
+    const lessonObj: Record<string, { attempted: number; correct: number; bestScore: number; completed: boolean; updatedAt: string }> = {};
+    for (const sk of skills) {
+      const src = (rawEntry as any)[sk];
+      if (!src || typeof src !== 'object') continue;
+      const attempted = Math.max(0, Math.min(10000, Math.round(Number(src.attempted) || 0)));
+      const correct = Math.max(0, Math.min(attempted || 10000, Math.round(Number(src.correct) || 0)));
+      const bestScore = Math.max(0, Math.min(100, Math.round(Number(src.bestScore) || 0)));
+      lessonObj[sk] = {
+        attempted,
+        correct,
+        bestScore,
+        completed: Boolean(src.completed || bestScore >= 60 || correct > 0),
+        updatedAt: String(src.updatedAt || '').trim().slice(0, 40)
+      };
+    }
+    if (Object.keys(lessonObj).length > 0) {
+      out[cleanLessonId] = lessonObj;
+    }
+  }
+  return out;
+}
+
+function sanitizeWorkerMissedItemsList(raw: unknown): Array<{ key: string; text: string; pinyin: string; meaning: string; skill: string; lessonId: string; count: number; lastMissedAt: string }> {
+  let arr: any[] = [];
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    if (!t) return [];
+    try { const p = JSON.parse(t); if (Array.isArray(p)) arr = p; } catch (_) { return []; }
+  } else if (Array.isArray(raw)) {
+    arr = raw;
+  }
+  if (!arr.length) return [];
+  const byKey = new Map<string, { key: string; text: string; pinyin: string; meaning: string; skill: string; lessonId: string; count: number; lastMissedAt: string }>();
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const text = String(item.text || '').trim().slice(0, 120);
+    if (!text) continue;
+    const rawSkill = String(item.skill || '').toLowerCase();
+    const skill = ['listening', 'reading', 'writing', 'speaking'].includes(rawSkill) ? rawSkill : 'reading';
+    const lessonId = String(item.lessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    const key = String(item.key || `${lessonId}:${skill}:${text}`).trim().slice(0, 160);
+    const prev = byKey.get(key);
+    const count = Math.max(1, Math.min(5000, Math.round(Number(item.count) || 1)));
+    byKey.set(key, {
+      key,
+      text,
+      pinyin: String(item.pinyin || '').trim().slice(0, 140),
+      meaning: String(item.meaning || '').trim().slice(0, 180),
+      skill,
+      lessonId,
+      count: prev ? Math.max(prev.count, count) : count,
+      lastMissedAt: String(item.lastMissedAt || '').trim().slice(0, 40)
+    });
+  }
+  return Array.from(byKey.values()).sort((a, b) => b.count - a.count).slice(0, 80);
+}
+
 function sanitizeWorkerProgressRow(row: any, uid: string) {
   const cleanDate = (v: unknown) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '').trim()) ? String(v).trim() : '');
   const cleanTime = (v: unknown) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || '').trim()) ? String(v).trim() : '18:00');
@@ -7612,6 +7742,8 @@ function sanitizeWorkerProgressRow(row: any, uid: string) {
     reminderEnabled: row ? Boolean(remRaw === undefined ? true : Number(remRaw ?? 1) && remRaw !== false && String(remRaw).toLowerCase() !== 'false') : true,
     reminderTime: cleanTime(getRowField(row, 'reminderTime', 'reminder_time')),
     lastNotifiedDate: cleanDate(getRowField(row, 'lastNotifiedDate', 'last_notified_date')),
+    skillProgress: sanitizeWorkerSkillProgressMap(getRowField(row, 'skillProgress', 'skill_progress')),
+    missedItems: sanitizeWorkerMissedItemsList(getRowField(row, 'missedItems', 'missed_items')),
     updatedAt: row ? String(getRowField(row, 'updatedAt', 'updated_at') || '') : ''
   };
 }
@@ -10527,6 +10659,439 @@ async function requireAdminWorker(request: Request, env: Env): Promise<{ user: a
   return authResult;
 }
 
+async function requireTeacherOrAdminWorker(
+  request: Request,
+  env: Env
+): Promise<{ user: any; role: 'admin' | 'teacher' } | Response> {
+  const authResult = await requireAuthWorker(request, env);
+  if (authResult instanceof Response) {
+    return authResult;
+  }
+  const email = String(authResult.user.email || '').trim().toLowerCase();
+  const rawRole = String(authResult.user.role || '').trim().toLowerCase();
+  const isAdmin = rawRole === 'admin' || email === ADMIN_EMAIL.toLowerCase();
+  const isTeacher = rawRole === 'teacher';
+  const accountStatus = String(getRowField(authResult.user, 'accountStatus', 'account_status') || 'active')
+    .trim()
+    .toLowerCase();
+  if (!isAdmin && accountStatus === 'inactive') {
+    return fail('Your account is currently inactive. Please contact the administrator.', 403);
+  }
+  if (!isAdmin && !isTeacher) {
+    return fail('Teacher or administrator privileges required.', 403);
+  }
+  return { user: authResult.user, role: isAdmin ? 'admin' : 'teacher' };
+}
+
+function sanitizeScheduleSlotsWorker(rawSlots: unknown) {
+  let arr: any[] = [];
+  if (typeof rawSlots === 'string') {
+    try {
+      const p = JSON.parse(rawSlots);
+      if (Array.isArray(p)) arr = p;
+    } catch (_) {}
+  } else if (Array.isArray(rawSlots)) {
+    arr = rawSlots;
+  }
+  const out: Array<{
+    id: string;
+    dayOfWeek: string;
+    startTime: string;
+    endTime: string;
+    platform: string;
+    meetingUrl: string;
+    topic: string;
+    roomLabel: string;
+  }> = [];
+  const allowedDays = new Set(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday', 'Daily']);
+  for (let i = 0; i < arr.length && out.length < 20; i++) {
+    const slot = arr[i];
+    if (!slot || typeof slot !== 'object') continue;
+    const rawUrl = String(slot.meetingUrl || '').trim().slice(0, 400);
+    const safeUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
+    const dayRaw = String(slot.dayOfWeek || 'Monday').trim();
+    const dayOfWeek = allowedDays.has(dayRaw) ? dayRaw : 'Monday';
+    const startTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(slot.startTime || '').trim())
+      ? String(slot.startTime).trim()
+      : '19:00';
+    const endTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(slot.endTime || '').trim())
+      ? String(slot.endTime).trim()
+      : '20:00';
+    out.push({
+      id: String(slot.id || `slot_${i + 1}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64),
+      dayOfWeek,
+      startTime,
+      endTime,
+      platform: String(slot.platform || 'Zoom').trim().slice(0, 40) || 'Zoom',
+      meetingUrl: safeUrl,
+      topic: String(slot.topic || '').trim().slice(0, 140),
+      roomLabel: String(slot.roomLabel || '').trim().slice(0, 80)
+    });
+  }
+  return out;
+}
+
+function normalizeAttendanceStatusWorker(rawVal: unknown): 'Present' | 'Late' | 'Absent' | 'Excused' | 'Unmarked' {
+  const s = String(rawVal || '').trim().toLowerCase();
+  if (s === 'present' || s === 'active') return 'Present';
+  if (s === 'late') return 'Late';
+  if (s === 'absent') return 'Absent';
+  if (s === 'excused' || s === 'execused') return 'Excused';
+  return 'Unmarked';
+}
+
+function sanitizeAttendanceMapWorker(rawMap: unknown, allowedStudentUids: string[]) {
+  let obj: any = null;
+  if (typeof rawMap === 'string') {
+    try {
+      const p = JSON.parse(rawMap);
+      if (p && typeof p === 'object' && !Array.isArray(p)) obj = p;
+    } catch (_) {}
+  } else if (rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap)) {
+    obj = rawMap;
+  }
+  const out: Record<string, { status: string; attendedCount?: number; totalCount?: number; updatedAt: string }> = {};
+  if (!obj) return out;
+  const allowedSet = new Set(allowedStudentUids || []);
+  for (const [uid, val] of Object.entries(obj)) {
+    const cleanUid = String(uid || '').trim().slice(0, 128);
+    if (!cleanUid || (allowedSet.size > 0 && !allowedSet.has(cleanUid))) continue;
+    if (typeof val === 'string') {
+      out[cleanUid] = { status: normalizeAttendanceStatusWorker(val), updatedAt: new Date().toISOString() };
+    } else if (val && typeof val === 'object') {
+      const entry = val as Record<string, unknown>;
+      out[cleanUid] = {
+        status: normalizeAttendanceStatusWorker(entry.status),
+        attendedCount: Math.max(0, Math.min(500, Math.round(Number(entry.attendedCount) || 0))),
+        totalCount: Math.max(0, Math.min(500, Math.round(Number(entry.totalCount) || 0))),
+        updatedAt: String(entry.updatedAt || new Date().toISOString()).slice(0, 40)
+      };
+    }
+  }
+  return out;
+}
+
+function sanitizeClassBatchWorker(raw: any, existing: any, callerUid: string) {
+  const input = raw && typeof raw === 'object' ? raw : {};
+  const batchId = String(input.batchId || input.id || existing?.batchId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
+  if (!batchId || batchId.length < 2) return null;
+  const studentUids = Array.isArray(input.studentUids)
+    ? Array.from(new Set(input.studentUids.map((u: unknown) => String(u || '').trim().slice(0, 128)).filter(Boolean))).slice(0, 100)
+    : parseJsonStrArray(existing?.studentUids).slice(0, 100);
+  const rawLessonId = input.lessonId !== undefined ? input.lessonId : existing?.lessonId || '';
+  const cleanLessonId = String(rawLessonId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .slice(0, 128);
+  const rawLessonTitle = input.lessonTitle !== undefined ? input.lessonTitle : existing?.lessonTitle || '';
+  const cleanLessonTitle = cleanLessonId ? String(rawLessonTitle || '').trim().slice(0, 160) : '';
+  const nowIso = new Date().toISOString();
+  return {
+    batchId,
+    name: String(input.name || existing?.name || 'HSK 2 Class').trim().slice(0, 120) || 'HSK 2 Class',
+    courseLevel: String(input.courseLevel || existing?.courseLevel || 'HSK 2').trim().slice(0, 80) || 'HSK 2',
+    lessonId: cleanLessonId,
+    lessonTitle: cleanLessonTitle,
+    teacherUid: String(input.teacherUid ?? existing?.teacherUid ?? '').trim().slice(0, 128),
+    teacherName: String(input.teacherName ?? existing?.teacherName ?? '').trim().slice(0, 80),
+    studentUids,
+    attendanceByStudent: sanitizeAttendanceMapWorker(
+      input.attendanceByStudent !== undefined ? input.attendanceByStudent : existing?.attendanceByStudent,
+      studentUids
+    ),
+    scheduleSlots: sanitizeScheduleSlotsWorker(
+      input.scheduleSlots !== undefined ? input.scheduleSlots : existing?.scheduleSlots
+    ),
+    sessionNotes: String(
+      input.sessionNotes !== undefined ? input.sessionNotes : existing?.sessionNotes || ''
+    ).trim().slice(0, 4000),
+    updatedBy: String(callerUid || 'admin').slice(0, 128),
+    createdAt: String(existing?.createdAt || input.createdAt || nowIso),
+    updatedAt: nowIso
+  };
+}
+
+function rowToClassBatchWorker(row: any) {
+  if (!row || typeof row !== 'object') return null;
+  const batchId = String(getRowField(row, 'batchId', 'batch_id', 'id') || '').trim();
+  if (!batchId) return null;
+  const studentUids = parseJsonStrArray(getRowField(row, 'studentUids', 'student_uids')).slice(0, 100);
+  return {
+    batchId,
+    name: String(getRowField(row, 'name') || 'HSK 2 Class').trim() || 'HSK 2 Class',
+    courseLevel: String(getRowField(row, 'courseLevel', 'course_level') || 'HSK 2').trim() || 'HSK 2',
+    lessonId: String(getRowField(row, 'lessonId', 'lesson_id') || '').trim(),
+    lessonTitle: String(getRowField(row, 'lessonTitle', 'lesson_title') || '').trim(),
+    teacherUid: String(getRowField(row, 'teacherUid', 'teacher_uid') || '').trim(),
+    teacherName: String(getRowField(row, 'teacherName', 'teacher_name') || '').trim(),
+    studentUids,
+    attendanceByStudent: sanitizeAttendanceMapWorker(
+      getRowField(row, 'attendanceByStudent', 'attendance_by_student'),
+      studentUids
+    ),
+    scheduleSlots: sanitizeScheduleSlotsWorker(getRowField(row, 'scheduleSlots', 'schedule_slots')),
+    sessionNotes: String(getRowField(row, 'sessionNotes', 'session_notes') || ''),
+    updatedBy: String(getRowField(row, 'updatedBy', 'updated_by') || ''),
+    createdAt: String(getRowField(row, 'createdAt', 'created_at') || ''),
+    updatedAt: String(getRowField(row, 'updatedAt', 'updated_at') || '')
+  };
+}
+
+async function selectAllD1ClassBatches(db: D1Database) {
+  const rows = await withD1TableRepair(db, () =>
+    allStrict<any>(db, `SELECT * FROM "class_batches" ORDER BY name ASC`)
+  );
+  return rows.map(rowToClassBatchWorker).filter((b): b is NonNullable<ReturnType<typeof rowToClassBatchWorker>> => Boolean(b));
+}
+
+async function selectD1ClassBatchById(db: D1Database, batchId: string) {
+  const row = await withD1TableRepair(db, () =>
+    oneStrict<any>(db, `SELECT * FROM "class_batches" WHERE batchId = ? LIMIT 1`, batchId)
+  );
+  return rowToClassBatchWorker(row);
+}
+
+async function upsertD1ClassBatchRow(db: D1Database, batch: NonNullable<ReturnType<typeof sanitizeClassBatchWorker>>) {
+  await withD1TableRepair(db, async () => {
+    await db
+      .prepare(
+        `INSERT INTO "class_batches" (batchId, name, courseLevel, lessonId, lessonTitle, teacherUid, teacherName, studentUids, attendanceByStudent, scheduleSlots, sessionNotes, updatedBy, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(batchId) DO UPDATE SET
+           name = excluded.name,
+           courseLevel = excluded.courseLevel,
+           lessonId = excluded.lessonId,
+           lessonTitle = excluded.lessonTitle,
+           teacherUid = excluded.teacherUid,
+           teacherName = excluded.teacherName,
+           studentUids = excluded.studentUids,
+           attendanceByStudent = excluded.attendanceByStudent,
+           scheduleSlots = excluded.scheduleSlots,
+           sessionNotes = excluded.sessionNotes,
+           updatedBy = excluded.updatedBy,
+           updatedAt = excluded.updatedAt`
+      )
+      .bind(
+        batch.batchId,
+        batch.name,
+        batch.courseLevel,
+        batch.lessonId || '',
+        batch.lessonTitle || '',
+        batch.teacherUid || '',
+        batch.teacherName || '',
+        JSON.stringify(batch.studentUids || []),
+        JSON.stringify(batch.attendanceByStudent || {}),
+        JSON.stringify(batch.scheduleSlots || []),
+        batch.sessionNotes || '',
+        batch.updatedBy || 'admin',
+        batch.createdAt || batch.updatedAt,
+        batch.updatedAt
+      )
+      .run();
+  });
+}
+
+async function deleteD1ClassBatchById(db: D1Database, batchId: string): Promise<boolean> {
+  const existing = await selectD1ClassBatchById(db, batchId);
+  if (!existing) return false;
+  await withD1TableRepair(db, async () => {
+    await db.prepare(`DELETE FROM "class_batches" WHERE batchId = ?`).bind(batchId).run();
+  });
+  return true;
+}
+
+function deriveUnlockedLevelsLabelWorker(cleanUser: any): string[] {
+  const out: string[] = [];
+  const rawStatus = String(cleanUser?.membershipStatus || 'free').trim().toLowerCase();
+  const expMs = parseWorkerMembershipMs(cleanUser?.membershipExpiresAt);
+  const effectiveStatus =
+    rawStatus === 'active' && expMs > 0 && Date.now() > expMs
+      ? 'expired'
+      : rawStatus;
+  const isPaidActive = effectiveStatus === 'active' || effectiveStatus === 'grace_period';
+  if (!isPaidActive) {
+    return ['Free Preview'];
+  }
+  const courses = Array.isArray(cleanUser?.subscribedCourses) ? cleanUser.subscribedCourses : [];
+  const pracCourses = Array.isArray(cleanUser?.practiceCourses) ? cleanUser.practiceCourses : [];
+  const lessonIds = Array.isArray(cleanUser?.subscribedLessonIds) ? cleanUser.subscribedLessonIds : [];
+  const pracLessons = Array.isArray(cleanUser?.practiceLessonIds) ? cleanUser.practiceLessonIds : [];
+  for (const c of courses) {
+    if (c) out.push(`${c} Full`);
+  }
+  for (const c of pracCourses) {
+    if (c && !courses.includes(c)) out.push(`${c} Practice`);
+  }
+  if (lessonIds.length > 0) {
+    out.push(`${lessonIds.length} Full Lesson${lessonIds.length === 1 ? '' : 's'}`);
+  }
+  if (pracLessons.length > 0) {
+    out.push(`${pracLessons.length} Practice Lesson${pracLessons.length === 1 ? '' : 's'}`);
+  }
+  if (out.length === 0) {
+    out.push(cleanUser?.membershipPlan && cleanUser.membershipPlan !== 'none' ? String(cleanUser.membershipPlan) : 'Active Plan');
+  }
+  return out.slice(0, 12);
+}
+
+function buildPiiFreeStudentSummaryWorker(rawUserRow: any, rawProgRow: any, assignedBatches: any[]) {
+  const cleanUser = sanitizeWorkerUserRow(rawUserRow);
+  const uid = String(cleanUser?.uid || '').trim();
+  const prog = sanitizeWorkerProgressRow(rawProgRow || {}, uid);
+  const batchIds = (assignedBatches || []).map((b) => b.batchId);
+  const assignedTeacherUids = Array.from(
+    new Set((assignedBatches || []).map((b) => String(b.teacherUid || '').trim()).filter(Boolean))
+  ).slice(0, 20);
+  let attendanceStatus = 'Unmarked';
+  for (const b of assignedBatches || []) {
+    const entry = b.attendanceByStudent && b.attendanceByStudent[uid];
+    if (entry && entry.status) {
+      attendanceStatus = String(entry.status);
+      break;
+    }
+  }
+  return {
+    uid,
+    displayName: String(cleanUser?.username || 'Student').trim().slice(0, 80) || 'Student',
+    accountStatus: cleanUser?.accountStatus || 'active',
+    batchIds,
+    assignedTeacherUids,
+    currentStreak: prog.currentStreak,
+    bestStreak: prog.bestStreak,
+    lastCompletedDate: prog.lastCompletedDate,
+    completedLessonIds: prog.completedLessonIds,
+    unlockedLevels: deriveUnlockedLevelsLabelWorker(cleanUser),
+    attendanceStatus,
+    lastActiveAt: String(cleanUser?.lastLessonUpdatedAt || prog.updatedAt || cleanUser?.updatedAt || '').slice(0, 40),
+    skillProgress: prog.skillProgress || {},
+    missedItems: prog.missedItems || [],
+    updatedAt: prog.updatedAt || new Date().toISOString()
+  };
+}
+
+function sanitizeTeacherPresentationWorker(raw: any, fallbackOwnerUid = '', fallbackOwnerName = '') {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || raw.presentationId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  if (!id || id.length < 3) return null;
+  const allowedLevels = new Set(['Raw', 'HSK-Basic', 'HSK01', 'HSK02', 'HSK03', 'HSK04', 'HSK05', 'HSK06']);
+  const rawLevel = String(raw.templateLevel || raw.level || 'Raw').trim();
+  const normalizedLevel = rawLevel === 'HKS01' ? 'HSK01' : rawLevel;
+  const templateLevel = allowedLevels.has(normalizedLevel) ? normalizedLevel : 'Raw';
+  const slidesJson = typeof raw.slidesJson === 'string' ? raw.slidesJson : JSON.stringify(Array.isArray(raw.slides) ? raw.slides : []);
+  if (slidesJson.length > 1500000) {
+    throw new Error('Presentation slides payload exceeds 1.5 MB limit.');
+  }
+  const lessonId = String(raw.lessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  const lessonTitle = String(raw.lessonTitle || '').trim().slice(0, 160);
+  const linkToLessonDownload = Boolean(raw.linkToLessonDownload && lessonId);
+  const nowIso = new Date().toISOString();
+  return {
+    id,
+    title: String(raw.title || 'Untitled Presentation').trim().slice(0, 160) || 'Untitled Presentation',
+    templateLevel,
+    subject: String(raw.subject || '').trim().slice(0, 160),
+    lessonId,
+    lessonTitle,
+    linkToLessonDownload,
+    ownerUid: String(raw.ownerUid || fallbackOwnerUid || '').trim().slice(0, 128),
+    ownerName: String(raw.ownerName || fallbackOwnerName || 'Teacher').trim().slice(0, 80),
+    slideCount: Math.max(0, Math.min(200, Number(raw.slideCount ?? raw.slidesCount) || 0)),
+    slidesJson,
+    createdAt: String(raw.createdAt || nowIso),
+    updatedAt: String(raw.updatedAt || nowIso)
+  };
+}
+
+function rowToTeacherPresentationWorker(row: any) {
+  if (!row || typeof row !== 'object') return null;
+  const id = String(getRowField(row, 'id') || '').trim();
+  if (!id) return null;
+  const lessonId = String(getRowField(row, 'lessonId', 'lesson_id') || '').trim();
+  const linkFlag = Boolean(Number(getRowField(row, 'linkToLessonDownload', 'link_to_lesson_download')) && lessonId);
+  return {
+    id,
+    title: String(getRowField(row, 'title') || 'Untitled Presentation').trim(),
+    templateLevel: String(getRowField(row, 'templateLevel', 'template_level') || 'Raw').trim(),
+    subject: String(getRowField(row, 'subject') || '').trim(),
+    lessonId,
+    lessonTitle: String(getRowField(row, 'lessonTitle', 'lesson_title') || '').trim(),
+    linkToLessonDownload: linkFlag,
+    ownerUid: String(getRowField(row, 'ownerUid', 'owner_uid') || '').trim(),
+    ownerName: String(getRowField(row, 'ownerName', 'owner_name') || 'Teacher').trim(),
+    slideCount: Math.max(0, Math.min(200, Number(getRowField(row, 'slideCount', 'slide_count')) || 0)),
+    slidesJson: String(getRowField(row, 'slidesJson', 'slides_json') || '[]'),
+    createdAt: String(getRowField(row, 'createdAt', 'created_at') || ''),
+    updatedAt: String(getRowField(row, 'updatedAt', 'updated_at') || '')
+  };
+}
+
+async function selectAllD1Presentations(db: D1Database) {
+  const rows = await withD1TableRepair(db, () =>
+    allStrict<any>(db, `SELECT * FROM "teacher_presentations" ORDER BY updatedAt DESC`)
+  );
+  return rows.map(rowToTeacherPresentationWorker).filter((p): p is NonNullable<ReturnType<typeof rowToTeacherPresentationWorker>> => Boolean(p));
+}
+
+async function selectD1PresentationById(db: D1Database, id: string) {
+  const row = await withD1TableRepair(db, () =>
+    oneStrict<any>(db, `SELECT * FROM "teacher_presentations" WHERE id = ? LIMIT 1`, id)
+  );
+  return rowToTeacherPresentationWorker(row);
+}
+
+async function upsertD1PresentationRow(
+  db: D1Database,
+  pres: NonNullable<ReturnType<typeof sanitizeTeacherPresentationWorker>>
+) {
+  await withD1TableRepair(db, async () => {
+    await db
+      .prepare(
+        `INSERT INTO "teacher_presentations" (id, title, templateLevel, subject, lessonId, lessonTitle, linkToLessonDownload, ownerUid, ownerName, slideCount, slidesJson, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           templateLevel = excluded.templateLevel,
+           subject = excluded.subject,
+           lessonId = excluded.lessonId,
+           lessonTitle = excluded.lessonTitle,
+           linkToLessonDownload = excluded.linkToLessonDownload,
+           ownerUid = excluded.ownerUid,
+           ownerName = excluded.ownerName,
+           slideCount = excluded.slideCount,
+           slidesJson = excluded.slidesJson,
+           updatedAt = excluded.updatedAt`
+      )
+      .bind(
+        pres.id,
+        pres.title,
+        pres.templateLevel,
+        pres.subject || '',
+        pres.lessonId || '',
+        pres.lessonTitle || '',
+        pres.linkToLessonDownload ? 1 : 0,
+        pres.ownerUid || '',
+        pres.ownerName || 'Teacher',
+        pres.slideCount || 0,
+        pres.slidesJson || '[]',
+        pres.createdAt || pres.updatedAt,
+        pres.updatedAt
+      )
+      .run();
+  });
+}
+
+async function deleteD1PresentationById(db: D1Database, id: string): Promise<boolean> {
+  const existing = await selectD1PresentationById(db, id);
+  if (!existing) return false;
+  await withD1TableRepair(db, async () => {
+    await db.prepare(`DELETE FROM "teacher_presentations" WHERE id = ?`).bind(id).run();
+  });
+  return true;
+}
+
 async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
   const path = url.pathname.replace(/\/+$/, '') || '/api';
   const method = request.method;
@@ -11847,6 +12412,359 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const lessonCatalog: Record<string, any> = {};
     for (const c of catRows) lessonCatalog[c.lessonId] = c;
     return json({ success: true, lessonCatalog });
+  }
+
+  // --- Public Lesson Slide Downloads & Teacher / Admin Class Batches ---
+  if (path === '/api/lessons/slide-downloads' && method === 'GET') {
+    if (!env.DB) return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
+    try {
+      const requestedLessonId = String(url.searchParams.get('lessonId') || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase();
+      const allPres = await selectAllD1Presentations(env.DB);
+      const decks = allPres
+        .filter((p) => p && p.linkToLessonDownload === true && String(p.lessonId || '').trim())
+        .filter((p) => {
+          if (!requestedLessonId) return true;
+          return String(p.lessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase() === requestedLessonId;
+        })
+        .map((p) => ({
+          id: p.id,
+          title: p.title,
+          templateLevel: p.templateLevel,
+          subject: p.subject || '',
+          lessonId: p.lessonId,
+          lessonTitle: p.lessonTitle || '',
+          linkToLessonDownload: true,
+          ownerName: p.ownerName || 'Teacher',
+          slideCount: Number(p.slideCount) || 0,
+          slidesJson: p.slidesJson || '[]',
+          updatedAt: p.updatedAt || ''
+        }));
+      return json({ success: true, decks });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to load downloadable lesson slides.', 500);
+    }
+  }
+
+  if (path === '/api/teacher/presentations' && method === 'GET') {
+    const auth = await requireTeacherOrAdminWorker(request, env);
+    if (auth instanceof Response) return auth;
+    try {
+      const presentations = await selectAllD1Presentations(env.DB);
+      return json({ success: true, presentations });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to load presentations.', 500);
+    }
+  }
+
+  const teacherPresMatch = path.match(/^\/api\/teacher\/presentations\/([^/]+)$/);
+  if (teacherPresMatch && method === 'PUT') {
+    const auth = await requireTeacherOrAdminWorker(request, env);
+    if (auth instanceof Response) return auth;
+    try {
+      const rawId = decodeURIComponent(teacherPresMatch[1]).trim();
+      if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawId)) {
+        return fail('Invalid presentation ID.', 400);
+      }
+      const existing = await selectD1PresentationById(env.DB, rawId);
+      const callerUid = String(auth.user.uid || '');
+      if (existing && existing.ownerUid && existing.ownerUid !== callerUid && auth.role !== 'admin') {
+        return fail('Only the creator or an administrator can modify this presentation.', 403);
+      }
+      const body = (await request.json().catch(() => ({}))) as any;
+      const sanitized = sanitizeTeacherPresentationWorker(
+        {
+          ...(body || {}),
+          id: rawId,
+          ownerUid: existing?.ownerUid || callerUid,
+          ownerName: existing?.ownerName || auth.user.username || 'Teacher',
+          createdAt: existing?.createdAt || body?.createdAt || new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        },
+        callerUid,
+        auth.user.username || 'Teacher'
+      );
+      if (!sanitized) return fail('Invalid presentation data.', 400);
+      await upsertD1PresentationRow(env.DB, sanitized);
+      return json({ success: true, presentation: sanitized });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to save presentation.', 400);
+    }
+  }
+
+  if (teacherPresMatch && method === 'DELETE') {
+    const auth = await requireTeacherOrAdminWorker(request, env);
+    if (auth instanceof Response) return auth;
+    try {
+      const rawId = decodeURIComponent(teacherPresMatch[1]).trim();
+      if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawId)) {
+        return fail('Invalid presentation ID.', 400);
+      }
+      const existing = await selectD1PresentationById(env.DB, rawId);
+      if (!existing) {
+        return json({ success: true, deleted: false });
+      }
+      const callerUid = String(auth.user.uid || '');
+      if (existing.ownerUid && existing.ownerUid !== callerUid && auth.role !== 'admin') {
+        return fail('Only the creator or an administrator can delete this presentation.', 403);
+      }
+      const deleted = await deleteD1PresentationById(env.DB, rawId);
+      return json({ success: true, deleted });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to delete presentation.', 500);
+    }
+  }
+
+  if (path === '/api/teacher/classes' && method === 'GET') {
+    const auth = await requireTeacherOrAdminWorker(request, env);
+    if (auth instanceof Response) return auth;
+    try {
+      const callerUid = String(auth.user.uid || '').trim();
+      const [allBatches, userRows, progRows] = await Promise.all([
+        selectAllD1ClassBatches(env.DB),
+        allStrict<any>(env.DB, `SELECT * FROM users`),
+        selectAllD1Progress(env.DB)
+      ]);
+      const visibleBatches =
+        auth.role === 'admin'
+          ? allBatches
+          : allBatches.filter((b) => String(b.teacherUid || '').trim() === callerUid);
+      const userByUid = new Map<string, any>();
+      for (const u of userRows) {
+        const uid = String(getRowField(u, 'uid') || '').trim();
+        if (uid) userByUid.set(uid, u);
+      }
+      const progByUid = new Map<string, any>();
+      for (const p of progRows) {
+        const uid = String(getRowField(p, 'uid', 'userId', 'user_id') || '').trim();
+        if (uid) progByUid.set(uid, p);
+      }
+      const enrolledUids = new Set<string>();
+      visibleBatches.forEach((b) => {
+        (Array.isArray(b.studentUids) ? b.studentUids : []).forEach((u) => {
+          if (u) enrolledUids.add(String(u).trim());
+        });
+      });
+      const studentSummaries: any[] = [];
+      for (const uid of enrolledUids) {
+        const userRow = userByUid.get(uid);
+        if (!userRow) continue;
+        const progRow = progByUid.get(uid) || null;
+        const studentBatches = visibleBatches.filter((b) => Array.isArray(b.studentUids) && b.studentUids.includes(uid));
+        studentSummaries.push(buildPiiFreeStudentSummaryWorker(userRow, progRow, studentBatches));
+      }
+      studentSummaries.sort((a, b) => a.displayName.localeCompare(b.displayName));
+      return json({
+        success: true,
+        batches: visibleBatches.sort((a, b) => a.name.localeCompare(b.name)),
+        studentSummaries
+      });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to load assigned classes.', 500);
+    }
+  }
+
+  const teacherOnlineMatch = path.match(/^\/api\/teacher\/classes\/([^/]+)\/online-class$/);
+  if (teacherOnlineMatch && method === 'PUT') {
+    const auth = await requireTeacherOrAdminWorker(request, env);
+    if (auth instanceof Response) return auth;
+    try {
+      const batchId = decodeURIComponent(teacherOnlineMatch[1]).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+      const existing = await selectD1ClassBatchById(env.DB, batchId);
+      if (!existing) {
+        return fail('Class batch not found.', 404);
+      }
+      const callerUid = String(auth.user.uid || '').trim();
+      if (auth.role !== 'admin' && String(existing.teacherUid || '').trim() !== callerUid) {
+        return fail('You can only update online class details for batches assigned to you.', 403);
+      }
+      const body = (await request.json().catch(() => ({}))) as any;
+      const nextBatch = sanitizeClassBatchWorker(
+        {
+          ...existing,
+          scheduleSlots: body?.scheduleSlots !== undefined ? body.scheduleSlots : existing.scheduleSlots,
+          sessionNotes: body?.sessionNotes !== undefined ? body.sessionNotes : existing.sessionNotes
+        },
+        existing,
+        callerUid
+      );
+      if (!nextBatch) return fail('Invalid online class payload.', 400);
+      await upsertD1ClassBatchRow(env.DB, nextBatch);
+      return json({ success: true, batch: nextBatch });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to update online class settings.', 500);
+    }
+  }
+
+  const teacherAttMatch = path.match(/^\/api\/teacher\/classes\/([^/]+)\/attendance$/);
+  if (teacherAttMatch && method === 'PUT') {
+    const auth = await requireTeacherOrAdminWorker(request, env);
+    if (auth instanceof Response) return auth;
+    try {
+      const batchId = decodeURIComponent(teacherAttMatch[1]).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+      const existing = await selectD1ClassBatchById(env.DB, batchId);
+      if (!existing) {
+        return fail('Class batch not found.', 404);
+      }
+      const callerUid = String(auth.user.uid || '').trim();
+      if (auth.role !== 'admin' && String(existing.teacherUid || '').trim() !== callerUid) {
+        return fail('You can only mark attendance for batches assigned to you.', 403);
+      }
+      const body = (await request.json().catch(() => ({}))) as any;
+      const enrolled = Array.isArray(existing.studentUids) ? existing.studentUids : [];
+      const currentAtt: Record<string, any> =
+        existing.attendanceByStudent && typeof existing.attendanceByStudent === 'object'
+          ? { ...existing.attendanceByStudent }
+          : {};
+      const singleStudentUid = String(body?.studentUid || '').trim();
+      if (singleStudentUid) {
+        if (!enrolled.includes(singleStudentUid)) {
+          return fail('Student is not enrolled in this batch.', 400);
+        }
+        const nextStatus = normalizeAttendanceStatusWorker(body?.status);
+        currentAtt[singleStudentUid] = {
+          ...(currentAtt[singleStudentUid] && typeof currentAtt[singleStudentUid] === 'object'
+            ? currentAtt[singleStudentUid]
+            : {}),
+          status: nextStatus,
+          updatedAt: new Date().toISOString()
+        };
+      } else if (body?.attendanceByStudent && typeof body.attendanceByStudent === 'object') {
+        Object.assign(currentAtt, body.attendanceByStudent);
+      } else {
+        return fail('Attendance update payload is required.', 400);
+      }
+      const nextBatch = sanitizeClassBatchWorker(
+        {
+          ...existing,
+          attendanceByStudent: currentAtt
+        },
+        existing,
+        callerUid
+      );
+      if (!nextBatch) return fail('Failed to save class attendance.', 400);
+      await upsertD1ClassBatchRow(env.DB, nextBatch);
+      return json({ success: true, batch: nextBatch });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to save class attendance.', 500);
+    }
+  }
+
+  if (path === '/api/admin/classes' && method === 'GET') {
+    const admin = await requireAdminWorker(request, env);
+    if (admin instanceof Response) return admin;
+    try {
+      await ensureD1UsersSeeded(env, url.origin);
+      const [batches, userRows] = await Promise.all([
+        selectAllD1ClassBatches(env.DB),
+        allStrict<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`)
+      ]);
+      const allCleanUsers = userRows.map(sanitizeWorkerUserRow).filter(Boolean) as any[];
+      const teachers = allCleanUsers
+        .filter((u) => (u.role === 'teacher' || u.role === 'admin') && u.accountStatus !== 'inactive')
+        .map((u) => ({
+          uid: u.uid,
+          displayName: String(u.username || '').trim() || String(u.email || '').split('@')[0] || 'Teacher',
+          email: String(u.email || '').trim(),
+          role: u.role
+        }))
+        .sort((a, b) => a.displayName.localeCompare(b.displayName));
+      const students = allCleanUsers
+        .filter((u) => u.role === 'student' && u.accountStatus !== 'inactive')
+        .map((u) => ({
+          uid: u.uid,
+          displayName: String(u.username || '').trim() || String(u.email || '').split('@')[0] || 'Student',
+          email: String(u.email || '').trim(),
+          accountStatus: 'active',
+          unlockedLevels: deriveUnlockedLevelsLabelWorker(u)
+        }))
+        .sort((a, b) => a.displayName.localeCompare(b.displayName));
+      return json({
+        success: true,
+        batches: batches.sort((a, b) => a.name.localeCompare(b.name)),
+        teachers,
+        students
+      });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to load class batches.', 500);
+    }
+  }
+
+  if (path === '/api/admin/classes' && method === 'POST') {
+    const admin = await requireAdminWorker(request, env);
+    if (admin instanceof Response) return admin;
+    try {
+      const body = (await request.json().catch(() => ({}))) as any;
+      const rawId = String(body?.batchId || `batch_${Date.now()}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+      const existing = await selectD1ClassBatchById(env.DB, rawId);
+      const teacherUid = String(body?.teacherUid || '').trim();
+      const teacherRow = teacherUid
+        ? await oneStrict<any>(env.DB, `SELECT username, email FROM users WHERE uid = ? LIMIT 1`, teacherUid).catch(() => null)
+        : null;
+      const clean = sanitizeClassBatchWorker(
+        {
+          ...(body || {}),
+          batchId: rawId,
+          teacherName:
+            body?.teacherName ||
+            (teacherRow ? String(getRowField(teacherRow, 'username', 'email') || '').trim() : '') ||
+            'Unassigned'
+        },
+        existing,
+        String(admin.user.uid || 'admin')
+      );
+      if (!clean) return fail('Invalid class batch data.', 400);
+      await upsertD1ClassBatchRow(env.DB, clean);
+      return json({ success: true, batch: clean });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to create class batch.', 500);
+    }
+  }
+
+  const adminClassBatchMatch = path.match(/^\/api\/admin\/classes\/([^/]+)$/);
+  if (adminClassBatchMatch && method === 'PUT') {
+    const admin = await requireAdminWorker(request, env);
+    if (admin instanceof Response) return admin;
+    try {
+      const batchId = decodeURIComponent(adminClassBatchMatch[1]).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+      const body = (await request.json().catch(() => ({}))) as any;
+      const existing = await selectD1ClassBatchById(env.DB, batchId);
+      const teacherUid =
+        body?.teacherUid !== undefined ? String(body.teacherUid || '').trim() : existing?.teacherUid || '';
+      const teacherRow = teacherUid
+        ? await oneStrict<any>(env.DB, `SELECT username, email FROM users WHERE uid = ? LIMIT 1`, teacherUid).catch(() => null)
+        : null;
+      const clean = sanitizeClassBatchWorker(
+        {
+          ...(body || {}),
+          batchId,
+          teacherUid,
+          teacherName:
+            body?.teacherName ||
+            (teacherRow ? String(getRowField(teacherRow, 'username', 'email') || '').trim() : '') ||
+            existing?.teacherName ||
+            'Unassigned'
+        },
+        existing,
+        String(admin.user.uid || 'admin')
+      );
+      if (!clean) return fail('Invalid class batch update.', 400);
+      await upsertD1ClassBatchRow(env.DB, clean);
+      return json({ success: true, batch: clean });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to update class batch.', 500);
+    }
+  }
+
+  if (adminClassBatchMatch && method === 'DELETE') {
+    const admin = await requireAdminWorker(request, env);
+    if (admin instanceof Response) return admin;
+    try {
+      const batchId = decodeURIComponent(adminClassBatchMatch[1]).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+      const deleted = await deleteD1ClassBatchById(env.DB, batchId);
+      return json({ success: true, deleted });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to delete class batch.', 500);
+    }
   }
 
   if (path === '/api/admin/sync-status' && method === 'GET') {
