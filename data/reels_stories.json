@@ -1,7 +1,7 @@
 {
   "domain": "reels",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-06T11:25:51.975Z",
+  "updatedAt": "2026-12-06T11:26:14.466Z",
   "sheets": {
     "Videos": [
       {
@@ -67,7 +67,7 @@
         "title": "Why You Never Stick Chopsticks Upright — 筷子礼仪",
         "video_path": "https://drive.google.com/file/d/1zZXfmMnMWeXhbFDApxrrnvCcFZXbwMWR/view?usp=sharing",
         "thumbnail_path": "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg",
-        "duration_sec": 15,
+        "duration_sec": 10,
         "status": "active",
         "text_cn": "别把筷子插在饭里！像上香，不礼貌 . 放在碗旁边 ✅",
         "text_pinyin": "Bié bǎ kuàizi chā zài fàn lǐ! Xiàng shàngxiāng, bù lǐmào. Fàng zài wǎn pángbiān",
