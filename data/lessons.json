@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-06T13:27:42.679Z",
+  "updatedAt": "2026-12-06T13:31:41.335Z",
   "sheets": {
     "Lessons": [
       {
@@ -2054,6 +2054,30 @@
         "pinyin": "Tā qǐng wǒmen chī le Běijīng kǎoyā.",
         "meaning": "She treated us to Peking Duck.",
         "focus": "HSK 2 Treating guests (请…吃…)"
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 2,
+        "chinese": "他喜欢喝茶,我就给他买了个茶杯",
+        "pinyin": "Tā xǐhuān hē chá, wǒ jiù gěi tā mǎile gè chábēi",
+        "meaning": "He likes drinking tea, so I bought him a teacup.",
+        "focus": "She treated us to Peking Duck"
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 3,
+        "chinese": "下雨了,她穿了一件雨衣",
+        "pinyin": "Xià yǔle, tā chuānle yī jiàn yǔyī",
+        "meaning": "It started to rain, and she put on a raincoat.",
+        "focus": "She treated us to Peking Duck"
+      },
+      {
+        "lessonId": "hsk2-01",
+        "order": 4,
+        "chinese": "牛奶很好喝,你是在哪儿买 的?",
+        "pinyin": "Niúnǎi hěn hǎo hē, nǐ shì zài nǎ'er mǎi de?",
+        "meaning": "The milk is delicious, where did you buy it?",
+        "focus": "She treated us to Peking Duck"
       }
     ],
     "Bonus": [
