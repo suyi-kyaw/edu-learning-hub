@@ -31,13 +31,16 @@
   ],
   "lessonsCta": "Go to Lessons →",
   "courses": [
-    "HSK 2"
+    "HSK 2",
+    "HSK 1 (Basic)"
   ],
   "coursePrices": {
-    "HSK 2": 280000
+    "HSK 2": 280000,
+    "HSK 1 (Basic)": 120000
   },
   "coursePracticePrices": {
-    "HSK 2": 200000
+    "HSK 2": 200000,
+    "HSK 1 (Basic)": 55000
   },
   "courseIntroVideos": {
     "HSK 2": "https://drive.google.com/file/d/1QdwcSfBD8gj0FWDRUt7Vr2sy7ICwjJnN/view?usp=drive_link"
@@ -60,7 +63,7 @@
   ],
   "inactivityTimeoutMinutes": 30,
   "workerApiBaseUrl": "",
-  "updatedAt": "2026-12-06T11:26:45.098Z",
+  "updatedAt": "2026-12-07T06:16:50.507Z",
   "adultBadge": "Adults • Comprehensive",
   "adultTitle": "Mandarin for Adults & Professionals",
   "adultSubtitle": "实用成人汉语 • Practical Proficiency",
@@ -105,5 +108,8 @@
     }
   ],
   "footerDescription": "杰德语玉 — 用短片、故事、词汇和互动游戏，轻松快乐学中文。\nJiede Education — Learn Chinese step by step through short reels, stories, vocabulary, and interactive games.\nJiede Education — တိုတောင်းသော ဗီဒီယိုများ၊ ပုံပြင်များ၊ ဝေါဟာရများနှင့် ဂိမ်းများဖြင့် တရုတ်စာကို လွယ်ကူပျော်ရွှင်စွာ လေ့လာပါ။",
-  "footerCopyright": "© 2026 JiedeEdu. All rights reserved. Practical Chinese Learning."
+  "footerCopyright": "© 2026 JiedeEdu. All rights reserved. Practical Chinese Learning.",
+  "hiddenCourses": [
+    "HSK 1 (Basic)"
+  ]
 }
