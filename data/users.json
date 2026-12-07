@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-07T11:04:22.499Z",
+  "updatedAt": "2026-12-07T11:06:16.274Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -26,13 +26,13 @@
       "passwordSalt": "b0105f8c1c0deeea1c0b92e3f7f9fb06",
       "passwordHash": "sha256$b0105f8c1c0deeea1c0b92e3f7f9fb06$b203c3444d568c20ebf8a0c0a5354685c8e7e9b65276f180b2a02602d621dbe9",
       "lastLessonId": "hsk2-01",
-      "lastLessonTab": "speaking",
+      "lastLessonTab": "video",
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"in_progress\",\"maxPct\":10,\"updatedAt\":\"2026-12-04T08:02:48.301Z\"}}}",
-      "lastLessonUpdatedAt": "2026-12-05T13:35:55.022Z",
+      "lastLessonUpdatedAt": "2026-12-07T11:00:49.380Z",
       "isNewUser": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-07T10:33:05.187Z"
+      "updatedAt": "2026-12-07T11:00:50.011Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -486,11 +486,14 @@
       "dob": "1999-11-02",
       "role": "student",
       "accountStatus": "active",
-      "membershipStatus": "free",
-      "membershipPlan": "none",
-      "membershipExpiresAt": "",
-      "membershipUpdatedAt": "2026-12-07T10:26:03.309Z",
-      "subscribedLessonIds": [],
+      "membershipStatus": "active",
+      "membershipPlan": "per_lesson",
+      "membershipExpiresAt": "2026-12-31",
+      "membershipUpdatedAt": "2026-12-07T10:55:27.031Z",
+      "subscribedLessonIds": [
+        "hsk2-01",
+        "hsk-4861"
+      ],
       "subscribedCourses": [],
       "practiceLessonIds": [],
       "practiceCourses": [],
@@ -507,7 +510,7 @@
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
       "createdAt": "2026-12-07T08:58:44.117Z",
-      "updatedAt": "2026-12-07T10:16:17.040Z"
+      "updatedAt": "2026-12-07T10:55:35.903Z"
     }
   },
   "userProgress": {
