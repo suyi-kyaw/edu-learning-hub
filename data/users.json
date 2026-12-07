@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-07T06:21:54.150Z",
+  "updatedAt": "2026-12-07T06:22:48.185Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -447,11 +447,11 @@
       "audience": "Adult",
       "accessType": "paid",
       "price": 20000,
-      "practicePrice": 55000,
+      "practicePrice": 15000,
       "hasExercises": true,
       "showInLessonPage": true,
       "updatedBy": "usr_99505b831dfb2780349f",
-      "updatedAt": "2026-12-07T06:21:24.926Z"
+      "updatedAt": "2026-12-07T06:22:48.009Z"
     },
     "hsk-4861": {
       "lessonId": "hsk-4861",
