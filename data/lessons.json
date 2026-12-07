@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-07T06:23:09.693Z",
+  "updatedAt": "2026-12-07T06:45:59.197Z",
   "sheets": {
     "Lessons": [
       {
@@ -61,18 +61,18 @@
         "title": "I want to visit Xi'an",
         "chineseTitle": "我想去西安旅游",
         "pinyin": "Wỏ xiăng qù Xian lüyóu",
-        "meaning": "",
+        "meaning": "I want to visit Xi'an",
         "level": "HSK 2",
-        "description": "",
+        "description": "Be able to understand and ask about the reasons for something. Master the use of the complement of result\ndescribe the results of actions. Master the use\nverb reduplication to express brief actions, limited repetitions, or simple attempts. Learn about the tourist attractions in Xi’an.",
         "videoUrl": "",
         "videosJson": "",
-        "posterUrl": "assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg",
+        "posterUrl": "assets/images/hsk02-03-mxcwaq49-llld.jpg",
         "fullAudio": "",
-        "keywords": "",
-        "pdfUrl": "",
-        "pdfsJson": "",
+        "keywords": "HSK 2, 我想去西安旅游, Xi'an,",
+        "pdfUrl": "assets/documents/hsk-2-workbook-mxcwetwf-hlfn.pdf",
+        "pdfsJson": "[{\"order\":1,\"title\":\"HSK 2 Workbook\",\"url\":\"assets/documents/hsk-2-workbook-mxcwetwf-hlfn.pdf\",\"filename\":\"HSK 2 Workbook.pdf\"},{\"order\":2,\"title\":\"NEW HSK 2 Workbook 3.0\",\"url\":\"assets/documents/new-hsk-2-workbook-3-0-mxcwf7um-j59s.pdf\",\"filename\":\"NEW HSK 2 Workbook 3.0.pdf\"}]",
         "accessType": "paid",
-        "price": 18750,
+        "price": 20000,
         "practicePrice": 0,
         "showInLessonPage": false
       }
@@ -108,6 +108,30 @@
         "character": "北大",
         "pinyin": "Beida",
         "meaning": "Peking University",
+        "audio": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 1,
+        "character": "我想去",
+        "pinyin": "Wǒ xiǎng qù",
+        "meaning": "I want to go",
+        "audio": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 2,
+        "character": "西安",
+        "pinyin": "Xī'ān",
+        "meaning": "Xi'an (City Name)",
+        "audio": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 3,
+        "character": "旅游",
+        "pinyin": "Lǚyóu",
+        "meaning": "travel",
         "audio": ""
       },
       {
@@ -228,6 +252,78 @@
         "meaning": "far, distant",
         "strokeCount": 7,
         "radical": "辶",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 1,
+        "character": "氵",
+        "pinyin": "shuǐ",
+        "meaning": "water",
+        "strokeCount": 3,
+        "radical": "氵",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 2,
+        "character": "汉",
+        "pinyin": "hàn",
+        "meaning": "Chinese language",
+        "strokeCount": 5,
+        "radical": "氵",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 3,
+        "character": "洗",
+        "pinyin": "xǐ",
+        "meaning": "to wash",
+        "strokeCount": 9,
+        "radical": "氵",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 4,
+        "character": "宀",
+        "pinyin": "mián",
+        "meaning": "roof",
+        "strokeCount": 3,
+        "radical": "宀",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 5,
+        "character": "家",
+        "pinyin": "jiā",
+        "meaning": "home, family, or specialist",
+        "strokeCount": 10,
+        "radical": "宀",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 6,
+        "character": "完",
+        "pinyin": "wán",
+        "meaning": "to finish or complete",
+        "strokeCount": 7,
+        "radical": "宀",
         "strokeAnimationUrl": "",
         "svgPath": "",
         "strokeOrderSteps": ""
