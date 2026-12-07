@@ -7256,6 +7256,31 @@ app.use((req, res, next) => {
   next();
 });
 
+const CLEAN_PAGE_ROUTES = {
+  '/story': 'story.html',
+  '/admin': 'admin.html',
+  '/teacher': 'teacher.html',
+  '/lessons': 'lessons.html',
+  '/reels': 'reels.html',
+  '/games': 'games.html'
+};
+
+// Redirect trailing-slash clean page URLs (e.g. /admin/ -> /admin) so relative script/asset URLs resolve from root
+app.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    const rawPath = String(req.path || '');
+    if (rawPath.length > 1 && rawPath.endsWith('/')) {
+      const stripped = rawPath.replace(/\/+$/, '');
+      if (Object.prototype.hasOwnProperty.call(CLEAN_PAGE_ROUTES, stripped)) {
+        const qsIdx = req.originalUrl.indexOf('?');
+        const qs = qsIdx >= 0 ? req.originalUrl.slice(qsIdx) : '';
+        return res.redirect(302, stripped + qs);
+      }
+    }
+  }
+  next();
+});
+
 // Serve static files from root directory (no-cache on code/markup + CORP cross-origin for uploads)
 app.use(
   express.static(__dirname, {
@@ -7276,16 +7301,19 @@ app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
 });
 
-app.get('/story', (req, res) => {
-  res.sendFile(path.join(__dirname, 'story.html'));
+for (const [routePath, fileName] of Object.entries(CLEAN_PAGE_ROUTES)) {
+  app.get(routePath, (req, res) => {
+    res.sendFile(path.join(__dirname, fileName));
+  });
+}
+
+// Never return Express's HTML 404 page for /api/* or missing JS/MJS/JSON/static assets
+app.use('/api', (req, res) => {
+  res.status(404).json({ ok: false, success: false, error: 'Not found' });
 });
 
-app.get('/admin', (req, res) => {
-  res.sendFile(path.join(__dirname, 'admin.html'));
-});
-
-app.get('/teacher', (req, res) => {
-  res.sendFile(path.join(__dirname, 'teacher.html'));
+app.use((req, res) => {
+  res.status(404).type('text/plain').send('Not found');
 });
 
 app.listen(PORT, '0.0.0.0', () => {

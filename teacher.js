@@ -879,7 +879,8 @@
         try {
           const url = window.LinguaBackend?.apiUrl ? window.LinguaBackend.apiUrl('/api/lessons') : '/api/lessons';
           const res = await fetch(url);
-          if (res.ok) {
+          const ct = res && res.headers ? String(res.headers.get('content-type') || '') : '';
+          if (res.ok && !/text\/html/i.test(ct)) {
             const payload = await res.json();
             if (payload && payload.sheets) wb = payload;
           }
@@ -888,7 +889,8 @@
       if (!wb || !wb.sheets) {
         try {
           const res = await fetch(`data/lessons.json?t=${Date.now()}`, { cache: 'no-store' });
-          if (res.ok) wb = await res.json();
+          const ct = res && res.headers ? String(res.headers.get('content-type') || '') : '';
+          if (res.ok && !/text\/html/i.test(ct)) wb = await res.json();
         } catch (_) {}
       }
       if (wb && wb.sheets) {

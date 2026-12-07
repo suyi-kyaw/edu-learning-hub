@@ -56,6 +56,8 @@
     lastSyncNotice: null
   };
 
+  let classesLoadPromise = null;
+
   // --- Utilities ---
   function cloneArray(arr) {
     if (!Array.isArray(arr)) return [];
@@ -2297,6 +2299,9 @@
       if (force && window.LinguaAuth && typeof window.LinguaAuth.reloadSiteConfig === 'function') {
         void window.LinguaAuth.reloadSiteConfig().catch(() => {});
       }
+      void loadAdminClassesData(Boolean(force), {
+        silent: state.activeTab !== 'classes'
+      });
 
       const [storiesRes, reelsRes, lessonsRes, fastSiteCfg] = await Promise.all([
         store.loadStoriesWorkbook(loadOpts),
@@ -16767,7 +16772,8 @@
           const ghRes = await fetch('https://api.github.com/repos/suyi-kyaw/edu-learning-hub/git/trees/main?recursive=1', {
             headers: { Accept: 'application/vnd.github+json' }
           });
-          if (ghRes.ok) {
+          const ghCt = ghRes && ghRes.headers ? String(ghRes.headers.get('content-type') || '') : '';
+          if (ghRes.ok && !/text\/html/i.test(ghCt)) {
             const ghData = await ghRes.json();
             if (ghData && Array.isArray(ghData.tree)) {
               ghBlobs = ghData.tree.filter(
@@ -17801,28 +17807,39 @@
     void loadConnectionMatrix();
   }
 
-  async function loadAdminClassesData(forceReload = false) {
-    if (state.classesData.loading) return;
+  async function loadAdminClassesData(forceReload = false, options = {}) {
+    const silent = Boolean(options && options.silent);
+    if (state.classesData.loading && classesLoadPromise) {
+      if (!forceReload) return classesLoadPromise;
+      await classesLoadPromise.catch(() => {});
+    }
     if (state.classesData.loaded && !forceReload) return;
     const auth = window.LinguaAuth;
     if (!auth || typeof auth.adminFetchClassBatches !== 'function') return;
     state.classesData.loading = true;
-    try {
-      const res = await auth.adminFetchClassBatches();
-      state.classesData.batches = Array.isArray(res?.batches) ? res.batches : [];
-      state.classesData.teachers = Array.isArray(res?.teachers) ? res.teachers : [];
-      state.classesData.students = Array.isArray(res?.students) ? res.students : [];
-      state.classesData.loaded = true;
-      updateNavCounts();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed to load class batches.', 'error');
-    } finally {
-      state.classesData.loading = false;
-      if (state.activeTab === 'classes') {
-        const vp = document.getElementById('adminViewport');
-        if (vp) renderClassesTab(vp);
+    classesLoadPromise = (async () => {
+      try {
+        const res = await auth.adminFetchClassBatches();
+        state.classesData.batches = Array.isArray(res?.batches) ? res.batches : [];
+        state.classesData.teachers = Array.isArray(res?.teachers) ? res.teachers : [];
+        state.classesData.students = Array.isArray(res?.students) ? res.students : [];
+        state.classesData.loaded = true;
+        updateNavCounts();
+      } catch (err) {
+        if (!silent || state.activeTab === 'classes') {
+          toast(err instanceof Error ? err.message : 'Failed to load class batches.', 'error');
+        }
+      } finally {
+        state.classesData.loading = false;
+        classesLoadPromise = null;
+        updateNavCounts();
+        if (state.activeTab === 'classes') {
+          const vp = document.getElementById('adminViewport');
+          if (vp) renderClassesTab(vp);
+        }
       }
-    }
+    })();
+    return classesLoadPromise;
   }
 
   function openClassBatchModal(existingBatch) {
@@ -18352,12 +18369,19 @@
       updateNavCounts();
       if (!state.loadedOnce) {
         loadAllContentData(false);
-      } else if (state.activeTab === 'users') {
-        renderActiveTab();
+      } else {
+        if (!state.classesData.loaded && !state.classesData.loading) {
+          void loadAdminClassesData(false, { silent: state.activeTab !== 'classes' });
+        }
+        if (state.activeTab === 'users') {
+          renderActiveTab();
+        }
       }
       return;
     }
 
+    classesLoadPromise = null;
+    state.classesData = { batches: [], teachers: [], students: [], loaded: false, loading: false };
     gate.hidden = false;
     workspace.hidden = true;
 
@@ -18546,6 +18570,9 @@
     window.addEventListener('linguapath-admin-verified', (e) => {
       const detail = (e && e.detail) || {};
       updateBackendBadge();
+      if (!state.classesData.loaded && !state.classesData.loading && state.authState?.user) {
+        void loadAdminClassesData(false, { silent: state.activeTab !== 'classes' });
+      }
       if (detail.fromRedirect && detail.resumeKey === 'upload_drafts') {
         toast('Google Admin verified (syndkyaw@gmail.com) — uploading pending drafts to Firebase Cloud…', 'info');
         setTimeout(() => {

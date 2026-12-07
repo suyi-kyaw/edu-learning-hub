@@ -453,6 +453,7 @@
     const strokeAnimationUrl = String(w.strokeAnimationUrl || w.stroke_animation_url || '').trim();
     const svgPath = String(w.svgPath || w.svg_path || '').trim();
     const strokeOrderSteps = String(w.strokeOrderSteps || w.stroke_order_steps || w.StrokeOrderSteps || '').trim();
+    const audioUrl = String(w.audioUrl || w.audio_url || w.AudioUrl || w.audio || w.Audio || '').trim();
     return {
       ...w,
       lessonId,
@@ -469,7 +470,9 @@
       svgPath,
       svg_path: svgPath,
       strokeOrderSteps,
-      stroke_order_steps: strokeOrderSteps
+      stroke_order_steps: strokeOrderSteps,
+      audioUrl,
+      audio_url: audioUrl
     };
   }
 
@@ -503,6 +506,7 @@
     const pinyin = String(p.pinyin || p.Pinyin || '').trim();
     const meaning = String(p.meaning || p.Meaning || '').trim();
     const focus = String(p.focus || p.Focus || '').trim();
+    const audioUrl = String(p.audioUrl || p.audio_url || p.AudioUrl || p.audio || p.Audio || '').trim();
     return {
       ...p,
       lessonId,
@@ -511,7 +515,9 @@
       chinese,
       pinyin,
       meaning,
-      focus
+      focus,
+      audioUrl,
+      audio_url: audioUrl
     };
   }
 
@@ -957,6 +963,33 @@
     }
   }
 
+  function playUploadedAudioUrl(rawUrl, rate = 1.0, onEnd = null) {
+    const cleanRaw = String(rawUrl || '').trim();
+    const resolved = cleanRaw ? backendAssetUrl(cleanRaw) : '';
+    if (!resolved || typeof window === 'undefined') {
+      if (typeof onEnd === 'function') onEnd();
+      return;
+    }
+    const cleanRate = Number(rate) > 0 ? Number(rate) : 1.0;
+    if (window.LinguaAudio && typeof window.LinguaAudio.playAudioFile === 'function' && cleanRate === 1.0) {
+      window.LinguaAudio.playAudioFile(resolved, '', null, onEnd);
+      return;
+    }
+    try {
+      const audio = new Audio(resolved);
+      audio.playbackRate = cleanRate;
+      if (typeof onEnd === 'function') {
+        audio.onended = onEnd;
+        audio.onerror = onEnd;
+      }
+      audio.play().catch(() => {
+        if (typeof onEnd === 'function') onEnd();
+      });
+    } catch (_) {
+      if (typeof onEnd === 'function') onEnd();
+    }
+  }
+
   // Sound Chimes using Web Audio API
   function playSound(type) {
     try {
@@ -1067,7 +1100,8 @@
     if (!loaded) {
       try {
         const res = await fetch('data/lessons.json?t=' + Date.now());
-        if (res.ok) {
+        const ct = res && res.headers ? String(res.headers.get('content-type') || '') : '';
+        if (res.ok && !/text\/html/i.test(ct)) {
           const data = await res.json();
           if (data && data.sheets) {
             allLessons = Array.isArray(data.sheets.Lessons) ? data.sheets.Lessons : [];
@@ -3160,7 +3194,7 @@
           <span class="workspace-chinese-text chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif;">${escapeHTML(lesson.chineseTitle)}</span>
           ${lesson.pinyin ? `<span class="workspace-pinyin-text">${escapeHTML(lesson.pinyin)}</span>` : ''}
           ${lesson.meaning ? `<span class="workspace-meaning-text">• "${escapeHTML(lesson.meaning)}"</span>` : ''}
-          <button type="button" class="btn-speak-line" title="Listen" id="btnSpeakLessonTitle" style="width: 32px; height: 32px; font-size: 0.9rem;">🔊</button>
+          ${String(lesson.fullAudio || lesson.full_audio || '').trim() ? `<button type="button" class="btn-speak-line" title="Listen to uploaded audio" id="btnSpeakLessonTitle" style="width: 32px; height: 32px; font-size: 0.9rem;">🔊</button>` : ''}
         </div>
       ` : ''}
 
@@ -3272,8 +3306,9 @@
       heroFinishBtn.onclick = () => completeCurriculumLesson(lesson, { score: 100 });
     }
     const speakBtn = document.getElementById('btnSpeakLessonTitle');
-    if (speakBtn && lesson.chineseTitle) {
-      speakBtn.onclick = () => speakChinese(lesson.chineseTitle);
+    const heroUploadedAudio = String(lesson.fullAudio || lesson.full_audio || '').trim();
+    if (speakBtn && heroUploadedAudio) {
+      speakBtn.onclick = () => playUploadedAudioUrl(heroUploadedAudio);
     }
     const upgradeBannerBtn = document.getElementById('btnUpgradeFromWorkspaceBanner');
     if (upgradeBannerBtn) {
@@ -3636,34 +3671,45 @@
         }
 
         <!-- Dialogue & Vocabulary Breakdown Card -->
+        ${(() => {
+          const heroFallbackAudio = String(lesson.fullAudio || lesson.full_audio || '').trim();
+          const hasAnyVocabAudio = vocabItems.length
+            ? vocabItems.some((item) => Boolean(String(item.audioUrl || item.audio || '').trim()))
+            : Boolean(heroFallbackAudio);
+          return `
         <div class="transcript-card">
           <div class="transcript-header">
             <h4>📖 Core Dialogue &amp; Key Vocabulary (${vocabItems.length || 'Featured'})</h4>
-            <span style="font-size: 0.85rem; color: #64748b;">Click 🔊 to hear native pronunciation</span>
+            ${hasAnyVocabAudio ? `<span style="font-size: 0.85rem; color: #64748b;">Click 🔊 to hear uploaded audio</span>` : ''}
           </div>
 
           <div class="dialogue-lines-list">
-            ${vocabItems.length ? vocabItems.map(item => `
+            ${vocabItems.length ? vocabItems.map(item => {
+              const itemAudio = String(item.audioUrl || item.audio || '').trim();
+              return `
               <div class="dialogue-line-item">
                 <div class="dialogue-text-content">
                   <div class="dialogue-chinese">${escapeHTML(item.character)}</div>
                   <div class="dialogue-pinyin">${escapeHTML(item.pinyin)}</div>
                   <div class="dialogue-english">${escapeHTML(item.meaning)}</div>
                 </div>
-                <button type="button" class="btn-speak-line" onclick="window.LinguaLessons.speakChinese('${escapeHTML(item.character)}')">🔊</button>
+                ${itemAudio ? `<button type="button" class="btn-speak-line" data-audio-url="${escapeHTML(itemAudio)}" title="Play uploaded audio">🔊</button>` : ''}
               </div>
-            `).join('') : `
+            `;
+            }).join('') : `
               <div class="dialogue-line-item">
                 <div class="dialogue-text-content">
                   <div class="dialogue-chinese">${escapeHTML(lesson.chineseTitle || lesson.title)}</div>
                   <div class="dialogue-pinyin">${escapeHTML(lesson.pinyin || '')}</div>
                   <div class="dialogue-english">${escapeHTML(lesson.meaning || lesson.description)}</div>
                 </div>
-                <button type="button" class="btn-speak-line" onclick="window.LinguaLessons.speakChinese('${escapeHTML(lesson.chineseTitle || lesson.title)}')">🔊</button>
+                ${heroFallbackAudio ? `<button type="button" class="btn-speak-line" data-audio-url="${escapeHTML(heroFallbackAudio)}" title="Play uploaded audio">🔊</button>` : ''}
               </div>
             `}
           </div>
         </div>
+          `;
+        })()}
 
         <div class="video-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 32px;">
           <button type="button" class="btn btn-primary btn-lg" id="btnBottomNextToExercises">
@@ -3672,6 +3718,13 @@
         </div>
       </div>
     `;
+
+    panel.querySelectorAll('.btn-speak-line[data-audio-url]').forEach((btn) => {
+      btn.onclick = () => {
+        const audioUrl = btn.getAttribute('data-audio-url') || '';
+        if (audioUrl) playUploadedAudioUrl(audioUrl);
+      };
+    });
 
     const switchLessonVideo = (nextIdx) => {
       if (!hasMultipleVideos) return;
@@ -4066,10 +4119,23 @@
     };
 
     const buildExerciseAudioHTML = (ex, qNum = '') => {
+      const isListeningSection = sectionKey === 'listening';
       const exTypeNorm = String(ex.type || '').trim().toLowerCase();
       const isFillType =
         exTypeNorm === 'fill-blank' || exTypeNorm === 'pinyin-write' || exTypeNorm === 'write-hanzi';
       const audioSrc = ex.audioUrl ? backendAssetUrl(ex.audioUrl) : '';
+
+      // Non-Listening tabs (Reading, Writing Fill-in-Blank, Writing Component Assembly):
+      // Only show audio player if an audio file is uploaded; never render TTS speaker buttons.
+      if (!isListeningSection) {
+        if (!audioSrc) return '';
+        return `
+          <div class="quiz-audio-bar">
+            <audio src="${escapeHTML(audioSrc)}" controls preload="none" class="quiz-audio-player" onerror="${mediaFbGuard}"></audio>
+          </div>
+        `;
+      }
+
       // For Fill in Blank, audioText stores the optional Pinyin hint rather than a listening script
       const audioSentence = isFillType ? '' : String(ex.audioText || '').trim();
       const isListening = isListeningExerciseType(ex.type);
@@ -4451,7 +4517,10 @@
                   <div class="quiz-shared-questions-list">
                     ${block.items.map(({ ex, qNum }) => {
                       const domId = `${sectionKey}-${qNum}`;
-                      const hasAudioControls = Boolean(ex.audioUrl || ex.audioText);
+                      const hasAudioControls =
+                        sectionKey === 'listening'
+                          ? Boolean(ex.audioUrl || ex.audioText)
+                          : Boolean(ex.audioUrl);
                       const cleanRowQ = String(ex.question || '').trim();
                       const cleanGroupT = String(block.groupTitle || '').trim();
                       const isRedundantRowPrompt =
@@ -5274,7 +5343,7 @@
     const textEl = document.getElementById(`feedbackText-${domId}`);
     const actionsEl = ensureFeedbackActionsContainer(feedbackBox, domId);
 
-    const transcript = card.dataset.audioText || '';
+    const transcript = sectionKey === 'listening' ? (card.dataset.audioText || '') : '';
     const buildExplanationHtml = (fallbackMsg) => {
       const baseExplanation = wrapChineseInKaiti(escapeHTML(explanation || fallbackMsg));
       return transcript
@@ -5694,7 +5763,7 @@
               <div class="char-meta-row">
                 <span class="char-stat-pill" id="charStrokeCountDisplay" style="font-variant-numeric: tabular-nums;">✏️ ${initialStrokeCount} Strokes</span>
                 ${currentChar.radical ? `<span class="char-stat-pill" id="charRadicalDisplay">Radical: <span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif; font-size: 1.15em; font-weight: bold; margin-left: 2px;">${escapeHTML(currentChar.radical)}</span></span>` : ''}
-                <button type="button" class="btn-canvas-action" id="btnSpeakWritingChar">🔊 Pronounce</button>
+                ${String(currentChar.audioUrl || currentChar.audio_url || currentChar.audio || '').trim() ? `<button type="button" class="btn-canvas-action" id="btnSpeakWritingChar">🔊 Pronounce</button>` : ''}
               </div>
             </div>
 
@@ -5780,13 +5849,10 @@
     }
 
     const speakCharBtn = document.getElementById('btnSpeakWritingChar');
-    if (speakCharBtn) {
+    const writingCharAudioUrl = String(currentChar.audioUrl || currentChar.audio_url || currentChar.audio || '').trim();
+    if (speakCharBtn && writingCharAudioUrl) {
       speakCharBtn.onclick = () => {
-        if (window.LinguaAudio) {
-          window.LinguaAudio.speak(currentChar.character);
-        } else {
-          speakChinese(currentChar.character);
-        }
+        playUploadedAudioUrl(writingCharAudioUrl);
       };
     }
 
@@ -7132,7 +7198,8 @@
                 }
                 fetch(`https://cdn.jsdelivr.net/npm/hanzi-writer-data@2.0.1/${encodeURIComponent(charToLoad)}.json`)
                   .then(res => {
-                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    const ct = res && res.headers ? String(res.headers.get('content-type') || '') : '';
+                    if (!res.ok || /text\/html/i.test(ct)) throw new Error(`HTTP ${res.status}`);
                     return res.json();
                   })
                   .then(data => {
@@ -7502,7 +7569,8 @@
         chinese: String(p.chinese || '').trim(),
         pinyin: String(p.pinyin || '').trim(),
         meaning: String(p.meaning || '').trim(),
-        focus: String(p.focus || lesson.title || 'Mandarin Speech').trim()
+        focus: String(p.focus || lesson.title || 'Mandarin Speech').trim(),
+        audioUrl: String(p.audioUrl || p.audio_url || p.audio || '').trim()
       }));
   }
 
@@ -7974,10 +8042,13 @@
     const feedbackBox = document.getElementById('pronFeedbackContainer');
     if (!feedbackBox) return;
 
+    const pronAudioUrl = String(sentence.audioUrl || '').trim();
     let scoreClass = 'score-needs-work';
     let fillClass = 'fill-needs-work';
     let titleMsg = '加油！Keep Practicing!';
-    let detailMsg = 'Listen to the native speaker and practice the highlighted red characters.';
+    let detailMsg = pronAudioUrl
+      ? 'Listen to the uploaded audio and practice the highlighted red characters.'
+      : 'Review your character breakdown and practice the highlighted red characters.';
 
     if (result.score >= 90) {
       scoreClass = 'score-excellent';
@@ -8003,7 +8074,7 @@
       if (m.status === 'miss') badgeLabel = '✗ Check';
 
       return `
-        <div class="pron-char-card ${m.status}" title="Click to hear '${escapeHTML(m.char)}'" data-char="${escapeHTML(m.char)}">
+        <div class="pron-char-card ${m.status}" data-char="${escapeHTML(m.char)}">
           <span class="pron-char-pinyin">${escapeHTML(m.pinyin || '')}</span>
           <span class="pron-char-text chinese-kaiti">${escapeHTML(m.char)}</span>
           <span class="pron-char-badge">${badgeLabel}</span>
@@ -8024,11 +8095,15 @@
             <p>${detailMsg}</p>
           </div>
         </div>
-        <div class="pron-audio-controls">
-          <button type="button" class="btn-pron-audio" id="btnPronListenTarget">
-            <span>🔊 Native Audio</span>
-          </button>
-        </div>
+        ${
+          pronAudioUrl
+            ? `<div class="pron-audio-controls">
+                 <button type="button" class="btn-pron-audio" id="btnPronListenTarget">
+                   <span>🔊 Native Audio</span>
+                 </button>
+               </div>`
+            : ''
+        }
       </div>
 
       <div class="pron-progress-meter" role="progressbar" aria-valuenow="${result.score}" aria-valuemin="0" aria-valuemax="100">
@@ -8071,17 +8146,9 @@
 
     feedbackBox.style.display = 'block';
 
-    // Hook listeners
-    feedbackBox.querySelectorAll('.pron-char-card').forEach(card => {
-      card.onclick = () => {
-        const char = card.dataset.char;
-        if (char) speakChinese(char);
-      };
-    });
-
     const btnListen = document.getElementById('btnPronListenTarget');
-    if (btnListen) {
-      btnListen.onclick = () => speakChinese(sentence.chinese);
+    if (btnListen && pronAudioUrl) {
+      btnListen.onclick = () => playUploadedAudioUrl(pronAudioUrl);
     }
 
     const btnRetry = document.getElementById('btnPronRetry');
@@ -8150,6 +8217,11 @@
     if (pinyinEl) pinyinEl.textContent = sentence.pinyin || '';
     if (chineseEl) chineseEl.textContent = sentence.chinese || '';
     if (meaningEl) meaningEl.textContent = sentence.meaning ? `"${sentence.meaning}"` : '';
+
+    const pronAudioControls = document.getElementById('pronAudioControls');
+    if (pronAudioControls) {
+      pronAudioControls.hidden = !String(sentence.audioUrl || '').trim();
+    }
 
     // Reset Mic UI & Hide Feedback from previous sentence
     updatePronunciationMicUI(false);
@@ -8256,8 +8328,8 @@
             "${escapeHTML(currentSentence.meaning)}"
           </div>
 
-          <!-- Native Audio Reference Player -->
-          <div class="pron-audio-controls">
+          <!-- Uploaded Audio Reference Player (shown only when an audio file is uploaded) -->
+          <div class="pron-audio-controls" id="pronAudioControls" ${String(currentSentence.audioUrl || '').trim() ? '' : 'hidden'}>
             <button type="button" class="btn-pron-audio" id="btnPronListenNormal">
               <span>🔊 Listen Native (1.0x)</span>
             </button>
@@ -8334,12 +8406,12 @@
       };
     });
 
-    // Hook Audio Buttons
+    // Hook Audio Buttons (uploaded audio file only)
     const btnNormal = document.getElementById('btnPronListenNormal');
     if (btnNormal) {
       btnNormal.onclick = () => {
         const sentence = activePronunciationSentences[currentPronunciationIndex];
-        if (sentence && sentence.chinese) speakChinese(sentence.chinese);
+        if (sentence && sentence.audioUrl) playUploadedAudioUrl(sentence.audioUrl, 1.0);
       };
     }
 
@@ -8347,15 +8419,7 @@
     if (btnSlow) {
       btnSlow.onclick = () => {
         const sentence = activePronunciationSentences[currentPronunciationIndex];
-        if (sentence && sentence.chinese) {
-          if (window.speechSynthesis) {
-            window.speechSynthesis.cancel();
-            const utt = new SpeechSynthesisUtterance(sentence.chinese);
-            utt.lang = 'zh-CN';
-            utt.rate = 0.6;
-            window.speechSynthesis.speak(utt);
-          }
-        }
+        if (sentence && sentence.audioUrl) playUploadedAudioUrl(sentence.audioUrl, 0.6);
       };
     }
 

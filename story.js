@@ -2447,7 +2447,8 @@ async function loadStoryLesson() {
     if (!loaded) {
       try {
         const jsonResponse = await fetch("data/stories.json", { cache: "no-cache" });
-        if (jsonResponse.ok) {
+        const jsonCt = jsonResponse && jsonResponse.headers ? String(jsonResponse.headers.get("content-type") || "") : "";
+        if (jsonResponse.ok && !/text\/html/i.test(jsonCt)) {
           const jsonData = await jsonResponse.json();
           if (jsonData.sheets) {
             lessons = jsonData.sheets["Lessons"] || [];
@@ -3862,7 +3863,8 @@ async function loadReelCategoriesFromConfig() {
 
   try {
     const res = await fetch(`data/site-config.json?t=${Date.now()}`, { cache: "no-store" });
-    if (res.ok) {
+    const ct = res && res.headers ? String(res.headers.get("content-type") || "") : "";
+    if (res.ok && !/text\/html/i.test(ct)) {
       const cfg = await res.json();
       if (cfg && Array.isArray(cfg.reelCategories)) {
         loadedReelCategories = normalizeStudentReelCategories(cfg.reelCategories);
@@ -4582,7 +4584,8 @@ async function loadReelsAndStoriesWorkbook() {
   if (!loaded) {
     try {
       const jsonRes = await fetch(`data/reels_stories.json?t=${Date.now()}`, { cache: "no-store" });
-      if (jsonRes.ok) {
+      const jsonCt = jsonRes && jsonRes.headers ? String(jsonRes.headers.get("content-type") || "") : "";
+      if (jsonRes.ok && !/text\/html/i.test(jsonCt)) {
         const jsonData = await jsonRes.json();
         if (jsonData && jsonData.sheets && Array.isArray(jsonData.sheets.Videos)) {
           allLoadedVideos = jsonData.sheets.Videos;

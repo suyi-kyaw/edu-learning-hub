@@ -1,6 +1,19 @@
 import * as pdfjsLib from 'pdfjs-dist';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.mjs';
+const PDF_IMPORTER_SRC =
+  typeof document !== 'undefined' && document.currentScript && 'src' in document.currentScript
+    ? String((document.currentScript as HTMLScriptElement).src || '')
+    : '';
+
+let resolvedWorkerSrc = '/vendor/pdf.worker.min.mjs';
+if (PDF_IMPORTER_SRC) {
+  try {
+    resolvedWorkerSrc = new URL('pdf.worker.min.mjs', PDF_IMPORTER_SRC).href;
+  } catch {
+    resolvedWorkerSrc = '/vendor/pdf.worker.min.mjs';
+  }
+}
+pdfjsLib.GlobalWorkerOptions.workerSrc = resolvedWorkerSrc;
 
 export interface RenderedPdfSlidePage {
   pageNumber: number;

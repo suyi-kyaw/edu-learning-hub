@@ -31,6 +31,34 @@ function escapeHTML(value) {
     .replace(/'/g, "&#039;");
 }
 
+function escapeXmlText(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+window.__lpHandleLessonCardImgError = function (img) {
+  if (!img) return;
+  try {
+    const src = String(img.src || "");
+    if (src.endsWith(".jpg")) {
+      img.src = src.replace(/\.jpg$/, ".svg");
+      return;
+    }
+    if (src.endsWith(".svg")) {
+      img.src = src.replace(/\.svg$/, ".png");
+      return;
+    }
+    img.onerror = null;
+    const rawTitle = img.getAttribute("data-fallback-title") || "Chinese Lesson";
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" width="100%" height="100%"><rect width="800" height="450" fill="#fff7ed"/><text x="50%" y="45%" font-size="56" text-anchor="middle">📖</text><text x="50%" y="65%" font-size="28" font-weight="bold" fill="#ea580c" text-anchor="middle">${escapeXmlText(rawTitle)}</text></svg>`;
+    img.src = "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+  } catch (_) {}
+};
+
 function backendApiUrl(path) {
   if (window.LinguaBackend && typeof window.LinguaBackend.apiUrl === "function") {
     return window.LinguaBackend.apiUrl(path);
@@ -207,7 +235,8 @@ async function loadWorkbook() {
     try {
       const jsonResponse = await fetch("data/lessons.json");
 
-      if (jsonResponse.ok) {
+      const ct = jsonResponse && jsonResponse.headers ? String(jsonResponse.headers.get("content-type") || "") : "";
+      if (jsonResponse.ok && !/text\/html/i.test(ct)) {
         const jsonData = await jsonResponse.json();
 
         if (jsonData.sheets) {
@@ -1909,7 +1938,7 @@ function renderLearningHub() {
       <div class="lesson-card-image">
         ${
           poster
-            ? `<img src="${escapeHTML(poster)}" alt="${escapeHTML(title)}" loading="lazy" onerror="if (this.src.endsWith('.jpg')) { this.src = this.src.replace(/\\.jpg$/, '.svg'); } else if (this.src.endsWith('.svg')) { this.src = this.src.replace(/\\.svg$/, '.png'); } else { this.onerror=null; this.src='data:image/svg+xml;utf8,<svg xmlns=\\'http://www.w3.org/2000/svg\\' viewBox=\\'0 0 800 450\\' width=\\'100%25\\' height=\\'100%25\\'><rect width=\\'800\\' height=\\'450\\' fill=\\'%23fff7ed\\'/><text x=\\'50%25\\' y=\\'45%25\\' font-size=\\'56\\' text-anchor=\\'middle\\'>📖</text><text x=\\'50%25\\' y=\\'65%25\\' font-size=\\'28\\' font-weight=\\'bold\\' fill=\\'%23ea580c\\' text-anchor=\\'middle\\'>${encodeURIComponent(title || 'Chinese Lesson')}</text></svg>'; }">`
+            ? `<img src="${escapeHTML(poster)}" alt="${escapeHTML(title)}" data-fallback-title="${escapeHTML(title || "Chinese Lesson")}" loading="lazy" onerror="window.__lpHandleLessonCardImgError && window.__lpHandleLessonCardImgError(this)">`
             : `<div class="lesson-card-placeholder">文</div>`
         }
         <button
@@ -3649,7 +3678,8 @@ function initHanziWriter(containerElementOrId, characterInput, customOptions = {
             // Fallback: network fetch if character is outside pre-bundled curriculum
             fetch(`https://cdn.jsdelivr.net/npm/hanzi-writer-data@2.0.1/${encodeURIComponent(charToLoad)}.json`)
               .then(res => {
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const ct = res && res.headers ? String(res.headers.get("content-type") || "") : "";
+                if (!res.ok || /text\/html/i.test(ct)) throw new Error(`HTTP ${res.status}`);
                 return res.json();
               })
               .then(data => onComplete(data))

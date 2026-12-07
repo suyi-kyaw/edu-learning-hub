@@ -9,6 +9,21 @@
 (function () {
   'use strict';
 
+  const FOOTER_SCRIPT_SRC =
+    typeof document !== 'undefined' && document.currentScript && document.currentScript.src
+      ? String(document.currentScript.src)
+      : '';
+
+  function resolveFooterAppUrl(relPath) {
+    const clean = String(relPath || '').replace(/^\/+/, '');
+    if (FOOTER_SCRIPT_SRC) {
+      try {
+        return new URL(clean, FOOTER_SCRIPT_SRC).href;
+      } catch (_) {}
+    }
+    return '/' + clean;
+  }
+
   const FALLBACK_FOOTER_HTML = `
   <footer class="site-footer">
     <div class="container footer-content">
@@ -232,8 +247,9 @@
       } catch (_) {}
     }
     try {
-      const res = await fetch('data/site-config.json', { cache: 'no-cache' });
-      if (res && res.ok) {
+      const res = await fetch(resolveFooterAppUrl('data/site-config.json'), { cache: 'no-cache' });
+      const ct = res && res.headers ? String(res.headers.get('content-type') || '') : '';
+      if (res && res.ok && !/text\/html/i.test(ct)) {
         const cfg = await res.json();
         if (cfg && typeof cfg === 'object') hydrateFooterContact(cfg);
       }
@@ -249,7 +265,7 @@
   async function injectFooter() {
     let htmlContent = FALLBACK_FOOTER_HTML;
     try {
-      const res = await fetch('footer.html?v=excel62', { cache: 'no-cache' });
+      const res = await fetch(resolveFooterAppUrl('footer.html?v=excel62'), { cache: 'no-cache' });
       if (res.ok) {
         const text = await res.text();
         if (text && text.trim().startsWith('<footer')) {

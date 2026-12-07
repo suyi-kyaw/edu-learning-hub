@@ -10,6 +10,21 @@
 (function (global) {
   'use strict';
 
+  var BACKEND_SCRIPT_SRC =
+    typeof document !== 'undefined' && document.currentScript && document.currentScript.src
+      ? String(document.currentScript.src)
+      : '';
+
+  function resolveBackendAppUrl(relPath) {
+    var clean = String(relPath || '').replace(/^\/+/, '');
+    if (BACKEND_SCRIPT_SRC) {
+      try {
+        return new URL(clean, BACKEND_SCRIPT_SRC).href;
+      } catch (_) {}
+    }
+    return '/' + clean;
+  }
+
   var STORAGE_KEY = 'linguapath_backend_url';
   var DEFAULT_PRODUCTION_BACKEND_URL = (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : '';
 
@@ -2660,7 +2675,7 @@
     if (existing) return existing;
     if (!xlsxScriptPromise) {
       xlsxScriptPromise = (async function () {
-        await loadExternalScript('vendor/xlsx.full.min.js');
+        await loadExternalScript(resolveBackendAppUrl('vendor/xlsx.full.min.js'));
         if (getXlsx()) return getXlsx();
         await loadExternalScript('https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js');
         return getXlsx();
@@ -4750,8 +4765,9 @@
     for (var j = 0; j < jsonUrls.length; j++) {
       try {
         var jsonRes = await fetch(jsonUrls[j], { cache: 'no-store' });
-        if (jsonRes && jsonRes.ok) {
-          var jsonData = await jsonRes.json();
+        var jsonCt = jsonRes && jsonRes.headers ? String(jsonRes.headers.get('content-type') || '') : '';
+        if (jsonRes && jsonRes.ok && !/text\/html/i.test(jsonCt)) {
+          var jsonData = await jsonRes.json().catch(function () { return null; });
           if (jsonData && jsonData.sheets && countRowsInSheets(jsonData.sheets) > 0) {
             consider({
               sheets: normalizeSheetsForDomain(domain, jsonData.sheets),

@@ -9,6 +9,21 @@
 (function () {
   'use strict';
 
+  const HEADER_SCRIPT_SRC =
+    typeof document !== 'undefined' && document.currentScript && document.currentScript.src
+      ? String(document.currentScript.src)
+      : '';
+
+  function resolveHeaderAppUrl(relPath) {
+    const clean = String(relPath || '').replace(/^\/+/, '');
+    if (HEADER_SCRIPT_SRC) {
+      try {
+        return new URL(clean, HEADER_SCRIPT_SRC).href;
+      } catch (_) {}
+    }
+    return '/' + clean;
+  }
+
   // --- Theme Management ---
   function getStoredTheme() {
     try {
@@ -468,7 +483,7 @@
 
     let htmlContent = FALLBACK_HEADER_HTML;
     try {
-      const res = await fetch('header.html?t=' + Date.now());
+      const res = await fetch(resolveHeaderAppUrl('header.html?t=' + Date.now()));
       if (res.ok) {
         const text = await res.text();
         if (text && text.trim().includes('<header')) {
@@ -577,8 +592,9 @@
       } catch (_) {}
     }
     try {
-      const res = await fetch('data/site-config.json', { cache: 'no-cache' });
-      if (res && res.ok) {
+      const res = await fetch(resolveHeaderAppUrl('data/site-config.json'), { cache: 'no-cache' });
+      const ct = res && res.headers ? String(res.headers.get('content-type') || '') : '';
+      if (res && res.ok && !/text\/html/i.test(ct)) {
         const cfg = await res.json();
         if (cfg && typeof cfg === 'object') hydrateHeaderLogo(cfg);
       }
@@ -659,7 +675,7 @@
     const loadAuthUi = () => {
       if (!window.LinguaAuthUI && !document.querySelector('script[src*="auth-ui.js"]')) {
         const s3 = document.createElement('script');
-        s3.src = 'auth-ui.js?v=excel10';
+        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel72');
         s3.defer = true;
         document.body.appendChild(s3);
       }
@@ -667,7 +683,7 @@
     const loadFastAuth = () => {
       if (!window.__linguaFastAuthInstalled && !document.querySelector('script[src*="fast-auth.js"]')) {
         const s2 = document.createElement('script');
-        s2.src = 'fast-auth.js?v=excel23';
+        s2.src = resolveHeaderAppUrl('fast-auth.js?v=excel66');
         s2.defer = true;
         s2.onload = loadAuthUi;
         s2.onerror = loadAuthUi;
@@ -678,7 +694,7 @@
     };
     if (!window.LinguaAuth && !document.querySelector('script[src*="vendor/firebase-app.js"]')) {
       const s1 = document.createElement('script');
-      s1.src = 'vendor/firebase-app.js?v=excel28';
+      s1.src = resolveHeaderAppUrl('vendor/firebase-app.js?v=excel77');
       s1.defer = true;
       s1.onload = loadFastAuth;
       document.body.appendChild(s1);

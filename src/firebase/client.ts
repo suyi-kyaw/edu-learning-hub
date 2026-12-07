@@ -24,6 +24,7 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
   collection,
   doc,
   getDoc,
@@ -42,11 +43,38 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+const CLIENT_BUNDLE_SRC =
+  typeof document !== 'undefined' && document.currentScript && 'src' in document.currentScript
+    ? String((document.currentScript as HTMLScriptElement).src || '')
+    : '';
+
+function resolveVendorAssetUrl(vendorFilename: string, fallbackRelative: string): string {
+  if (CLIENT_BUNDLE_SRC) {
+    try {
+      return new URL(vendorFilename, CLIENT_BUNDLE_SRC).href;
+    } catch {
+      // fall through
+    }
+  }
+  return fallbackRelative;
+}
+
 const firebaseApp = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
 const firebaseAuth = getAuth(firebaseApp);
 
 function createFirestoreClient(): Firestore {
-  return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+  try {
+    return initializeFirestore(
+      firebaseApp,
+      {
+        experimentalForceLongPolling: true,
+        useFetchStreams: false
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+  }
 }
 
 const firestoreDb = createFirestoreClient();
@@ -745,7 +773,7 @@ async function ensureXlsxLoaded(): Promise<XlsxModuleLike | null> {
   if (existing) return existing;
   if (!xlsxLoadPromise) {
     xlsxLoadPromise = (async () => {
-      await loadScriptTag('vendor/xlsx.full.min.js');
+      await loadScriptTag(resolveVendorAssetUrl('xlsx.full.min.js', 'vendor/xlsx.full.min.js'));
       if (getXlsxGlobal()) return getXlsxGlobal();
       await loadScriptTag('https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js');
       return getXlsxGlobal();
