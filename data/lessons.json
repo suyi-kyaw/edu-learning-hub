@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-07T06:14:29.643Z",
+  "updatedAt": "2026-12-07T06:18:54.436Z",
   "sheets": {
     "Lessons": [
       {
@@ -51,6 +51,30 @@
         "price": 75000,
         "practicePrice": 0,
         "showInLessonPage": true
+      },
+      {
+        "id": "hsk-8071",
+        "course": "HSK 2",
+        "category": "HSK 2",
+        "categoryKey": "hsk2",
+        "categoryNum": "HSK 2",
+        "title": "I want to visit Xi'an",
+        "chineseTitle": "我想去西安旅游",
+        "pinyin": "Wỏ xiăng qù Xian lüyóu",
+        "meaning": "",
+        "level": "HSK 2",
+        "description": "",
+        "videoUrl": "",
+        "videosJson": "",
+        "posterUrl": "assets/images/hsk02-ppt-01-cover-mx3ni0xj-lo14.jpg",
+        "fullAudio": "",
+        "keywords": "",
+        "pdfUrl": "",
+        "pdfsJson": "",
+        "accessType": "paid",
+        "price": 18750,
+        "practicePrice": 0,
+        "showInLessonPage": false
       }
     ],
     "Vocabulary": [
