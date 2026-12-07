@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-07T06:14:57.159Z",
+  "updatedAt": "2026-12-07T06:19:03.825Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -465,6 +465,19 @@
       "showInLessonPage": true,
       "updatedBy": "syndkyaw@gmail.com",
       "updatedAt": "2026-12-07T05:21:59.583Z"
+    },
+    "hsk-8071": {
+      "lessonId": "hsk-8071",
+      "title": "I want to visit Xi'an",
+      "course": "HSK 2",
+      "audience": "Adult",
+      "accessType": "paid",
+      "price": 18750,
+      "practicePrice": 0,
+      "hasExercises": false,
+      "showInLessonPage": false,
+      "updatedBy": "usr_99505b831dfb2780349f",
+      "updatedAt": "2026-12-07T06:19:03.650Z"
     }
   }
 }
