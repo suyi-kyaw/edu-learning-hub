@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-07T06:50:53.795Z",
+  "updatedAt": "2026-12-07T07:02:57.339Z",
   "sheets": {
     "Lessons": [
       {
@@ -2417,6 +2417,14 @@
         "chinese": "我们的火车是十点的,现在九点多了,打车去火车站吧。",
         "pinyin": "Wǒmen de huǒchē shì shí diǎn de, xiànzài jiǔ diǎn duōle, dǎchē qù huǒchē zhàn ba.",
         "meaning": "Our train is at ten o'clock; it's already past nine, so let's take a taxi to the train station.",
+        "focus": "Let's take a taxi to Peking University instead"
+      },
+      {
+        "lessonId": "hsk-4861",
+        "order": 4,
+        "chinese": "还是打车去北大吧",
+        "pinyin": "Háishi dăche qu Beida ba",
+        "meaning": "Let's take a taxi to Peking University instead",
         "focus": "Let's take a taxi to Peking University instead"
       },
       {
