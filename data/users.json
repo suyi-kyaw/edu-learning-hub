@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-07T02:59:16.898Z",
+  "updatedAt": "2026-12-07T03:05:07.134Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -25,11 +25,11 @@
       "mustChangePassword": false,
       "passwordSalt": "b0105f8c1c0deeea1c0b92e3f7f9fb06",
       "passwordHash": "sha256$b0105f8c1c0deeea1c0b92e3f7f9fb06$b203c3444d568c20ebf8a0c0a5354685c8e7e9b65276f180b2a02602d621dbe9",
-      "lastLessonId": "",
-      "lastLessonTab": "",
+      "lastLessonId": "hsk2-01",
+      "lastLessonTab": "speaking",
       "lastLessonVideoIndex": 0,
-      "videoProgressJson": "{}",
-      "lastLessonUpdatedAt": "",
+      "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"in_progress\",\"maxPct\":10,\"updatedAt\":\"2026-12-04T08:02:48.301Z\"}}}",
+      "lastLessonUpdatedAt": "2026-12-05T13:35:55.022Z",
       "isNewUser": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
       "updatedAt": "2026-12-05T13:35:55.555Z"
