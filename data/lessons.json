@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-07T06:45:59.197Z",
+  "updatedAt": "2026-12-07T06:50:53.795Z",
   "sheets": {
     "Lessons": [
       {
@@ -2418,6 +2418,38 @@
         "pinyin": "Wǒmen de huǒchē shì shí diǎn de, xiànzài jiǔ diǎn duōle, dǎchē qù huǒchē zhàn ba.",
         "meaning": "Our train is at ten o'clock; it's already past nine, so let's take a taxi to the train station.",
         "focus": "Let's take a taxi to Peking University instead"
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 1,
+        "chinese": "我想去西安旅游",
+        "pinyin": "Wỏ xiăng qù Xian lüyóu",
+        "meaning": "I want to visit Xi'an",
+        "focus": "Lesson Core Phrase"
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 2,
+        "chinese": "明天 有雨, 你别去洗车了。",
+        "pinyin": "Míngtian you yu, ni bié qù xíche le",
+        "meaning": "It’s going to rain tomorrow, so don’t bother getting your car washed.",
+        "focus": "I want to visit Xi'an"
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 3,
+        "chinese": "我的书桌是在网上 买的。",
+        "pinyin": "Wǒ de shūzhuō shì zài wǎngshàng mǎi de.",
+        "meaning": "I bought my desk online.",
+        "focus": "I want to visit Xi'an"
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 4,
+        "chinese": "安妮有点儿事,她明天 要回国。",
+        "pinyin": "Ānnī yǒudiǎn er shì, tā míngtiān yào huíguó.",
+        "meaning": "Annie has something to take care of; she’s returning to her home country tomorrow.",
+        "focus": "I want to visit Xi'an"
       },
       {
         "lessonId": "hsk2-01",
