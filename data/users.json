@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-07T09:00:33.543Z",
+  "updatedAt": "2026-12-07T09:01:07.249Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -370,7 +370,7 @@
       "email": "zinhninht034@gmail.com",
       "phoneNumber": "+971528339530",
       "dob": "1999-11-02",
-      "passwordHash": "sha256$bc69b14558da481d165a3dfae67adb14$1c5c89962ade4a2adc577ef93e47e9862ffc71c50b72f4d07477206607a50225",
+      "passwordHash": "sha256$8fb2b8e0bc96f48dd4cd9361dfed2fa5$8a793eafd7e8acafe784be3144039a521be00e96a228f2ca109a166330af1920",
       "role": "student",
       "accountStatus": "active",
       "membershipStatus": "free",
@@ -389,7 +389,7 @@
       "videoProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-07T08:58:44.117Z",
-      "updatedAt": "2026-12-07T09:00:32.991Z"
+      "updatedAt": "2026-12-07T09:01:06.672Z"
     },
     "usr_efc1f711789e32bc": {
       "uid": "usr_efc1f711789e32bc",
