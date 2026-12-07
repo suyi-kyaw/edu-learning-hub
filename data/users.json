@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-07T06:20:27.012Z",
+  "updatedAt": "2026-12-07T06:21:25.115Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -446,12 +446,12 @@
       "course": "HSK 2",
       "audience": "Adult",
       "accessType": "paid",
-      "price": 18750,
+      "price": 20000,
       "practicePrice": 55000,
       "hasExercises": true,
       "showInLessonPage": true,
       "updatedBy": "usr_99505b831dfb2780349f",
-      "updatedAt": "2026-12-07T06:19:36.697Z"
+      "updatedAt": "2026-12-07T06:21:24.926Z"
     },
     "hsk-4861": {
       "lessonId": "hsk-4861",
