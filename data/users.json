@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-07T10:58:42.594Z",
+  "updatedAt": "2026-12-07T10:58:50.138Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -23,12 +23,12 @@
       "mustChangePassword": false,
       "isNewUser": false,
       "lastLessonId": "hsk2-01",
-      "lastLessonTab": "reading",
+      "lastLessonTab": "bonus",
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"in_progress\",\"maxPct\":10,\"updatedAt\":\"2026-12-04T08:02:48.301Z\"}}}",
-      "lastLessonUpdatedAt": "2026-12-07T10:58:42.241Z",
+      "lastLessonUpdatedAt": "2026-12-07T10:58:49.777Z",
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-07T10:58:42.425Z"
+      "updatedAt": "2026-12-07T10:58:49.969Z"
     },
     "usr_427afa7b5d631ff77cd1": {
       "uid": "usr_427afa7b5d631ff77cd1",
