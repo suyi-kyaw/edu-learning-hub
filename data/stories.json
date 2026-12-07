@@ -1,11 +1,7 @@
 {
-  "sheetNames": [
-    "Lessons",
-    "Story",
-    "Vocabulary",
-    "Exercises"
-  ],
-  "updatedAt": "2026-12-07T11:31:00.656Z",
+  "domain": "stories",
+  "sourceOrigin": "admin-d1",
+  "updatedAt": "2026-12-07T12:00:55.894Z",
   "sheets": {
     "Lessons": [
       {
@@ -17,8 +13,7 @@
         "level": "Beginner",
         "description": "Learn Chinese through a simple story about Xiaoming's daily routine.",
         "video": "https://drive.google.com/file/d/1x-SvbTP9UGjH36Lsnu4Xzei1AyyzkrBq/view?usp=sharing",
-        "poster": "assets/images/story-01-cover-mx1lzo87-kjr0.jpg",
-        "showInStoryPage": true
+        "poster": "assets/images/story-01-cover-mx1lzo87-kjr0.jpg"
       },
       {
         "id": "lesson-02",
@@ -29,8 +24,7 @@
         "level": "Beginner",
         "description": "Follow Xiaoming to the lively fruit market as he buys fresh sweet apples.",
         "video": "https://drive.google.com/file/d/1PFitIKgIQr3IYpenJtyhfa4EEssdo2mD/view?usp=sharing",
-        "poster": "assets/images/story-02-cover-mx1m2p1a-t0gs.jpg",
-        "showInStoryPage": true
+        "poster": "assets/images/story-02-cover-mx1m2p1a-t0gs.jpg"
       },
       {
         "id": "lesson-03",
@@ -40,9 +34,8 @@
         "meaning": "Xiao Ming Takes a Taxi",
         "level": "Beginner",
         "description": "Learn practical travel vocabulary, giving directions in Mandarin, and politely asking a taxi driver where to stop.",
-        "video": "",
-        "poster": "",
-        "showInStoryPage": false
+        "video": "https://drive.google.com/file/d/19jow5PbLDauk4OTS6e4_owVWVe6QWzHl/view?usp=sharing",
+        "poster": "assets/images/story-03-cover-mxd7silk-1o3n.jpg"
       }
     ],
     "Story": [
@@ -142,7 +135,7 @@
         "chinese": "今天小明要去火车站，他在路边等出租车。",
         "pinyin": "Jīntiān Xiǎomíng yào qù huǒchēzhàn, tā zài lùbiān děng chūzūchē.",
         "english": "Today Xiao Ming is going to the train station, so he waits for a taxi by the roadside.",
-        "image": "",
+        "image": "assets/images/vlcsnap-2026-12-07-18h27m19s786-mxd7x4ht-rxym.jpg",
         "audio": ""
       },
       {
@@ -151,7 +144,7 @@
         "chinese": "出租车停下来了，小明上车后对司机说：“师傅，我去火车站。”",
         "pinyin": "Chūzūchē tíng xiàlái le, Xiǎomíng shàngchē hòu duì sījī shuō: “Shīfu, wǒ qù huǒchēzhàn.”",
         "english": "The taxi stops; after getting in, Xiao Ming says to the driver: \"Driver, I am going to the train station.\"",
-        "image": "",
+        "image": "assets/images/vlcsnap-2026-12-07-18h27m44s081-mxd7xius-ay8t.jpg",
         "audio": ""
       },
       {
@@ -160,7 +153,7 @@
         "chinese": "司机问他怎么走，小明说：“先一直往前走，然后在红绿灯那里左转。”",
         "pinyin": "Sījī wèn tā zěnme zǒu, Xiǎomíng shuō: “Xiān yìzhí wǎng qián zǒu, ránhòu zài hónglǜdēng nàlǐ zuǒzhuǎn.”",
         "english": "The driver asks how to go, and Xiao Ming says: \"Go straight ahead first, then turn left at the traffic light.\"",
-        "image": "",
+        "image": "assets/images/vlcsnap-2026-12-07-18h27m56s189-mxd7xo3f-c8oz.jpg",
         "audio": ""
       },
       {
@@ -169,7 +162,7 @@
         "chinese": "过了路口以后，小明告诉司机：“前面那条街请右转。”",
         "pinyin": "Guò le lùkǒu yǐhòu, Xiǎomíng gàosu sījī: “Qiánmiàn nà tiáo jiē qǐng yòuzhuǎn.”",
         "english": "After passing the intersection, Xiao Ming tells the driver: \"Please turn right on the street ahead.\"",
-        "image": "",
+        "image": "assets/images/vlcsnap-2026-12-07-18h28m14s618-mxd7xv7s-s08n.jpg",
         "audio": ""
       },
       {
@@ -178,7 +171,7 @@
         "chinese": "快到火车站时，小明礼貌地说：“师傅，麻烦您就在前面路口停一下。”",
         "pinyin": "Kuài dào huǒchēzhàn shí, Xiǎomíng lǐmào de shuō: “Shīfu, máfan nín jiù zài qiánmiàn lùkǒu tíng yíxià.”",
         "english": "When almost at the train station, Xiao Ming says politely: \"Driver, could you please stop right at the intersection ahead?\"",
-        "image": "",
+        "image": "assets/images/vlcsnap-2026-12-07-18h28m28s486-mxd7y2m1-ums4.jpg",
         "audio": ""
       },
       {
@@ -187,7 +180,7 @@
         "chinese": "车停稳后，小明付了车费，笑着对司机说：“谢谢师傅，再见！”",
         "pinyin": "Chē tíngwěn hòu, Xiǎomíng fù le chēfèi, xiào zhe duì sījī shuō: “Xièxie shīfu, zàijiàn!”",
         "english": "After the taxi stops safely, Xiao Ming pays the fare and smiles at the driver: \"Thank you, driver, goodbye!\"",
-        "image": "",
+        "image": "assets/images/vlcsnap-2026-12-07-18h28m43s932-mxd7y7kb-pxr1.jpg",
         "audio": ""
       }
     ],
@@ -445,10 +438,14 @@
         "groupId": "",
         "groupTitle": "",
         "pinyin": "",
+        "question": "Where does Xiao Ming want to go by taxi?",
         "imageUrl": "",
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
+        "optionA": "火车站 — Train station",
+        "optionB": "水果市场 — Fruit market",
+        "optionC": "学校 — School",
         "optionD": "",
         "optionE": "",
         "optionAImage": "",
@@ -456,10 +453,6 @@
         "optionCImage": "",
         "optionDImage": "",
         "optionEImage": "",
-        "question": "Where does Xiao Ming want to go by taxi?",
-        "optionA": "火车站 — Train station",
-        "optionB": "水果市场 — Fruit market",
-        "optionC": "学校 — School",
         "answer": "火车站 — Train station",
         "explanation": "小明对司机说：“师傅，我去火车站。” (Xiao Ming tells the driver he is going to the train station.)"
       },
@@ -470,10 +463,14 @@
         "groupId": "",
         "groupTitle": "",
         "pinyin": "",
+        "question": "How does Xiao Ming politely address the taxi driver?",
         "imageUrl": "",
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
+        "optionA": "先生 — Mister",
+        "optionB": "师傅 — Shīfu (Driver)",
+        "optionC": "同学 — Classmate",
         "optionD": "",
         "optionE": "",
         "optionAImage": "",
@@ -481,10 +478,6 @@
         "optionCImage": "",
         "optionDImage": "",
         "optionEImage": "",
-        "question": "How does Xiao Ming politely address the taxi driver?",
-        "optionA": "先生 — Mister",
-        "optionB": "师傅 — Shīfu (Driver)",
-        "optionC": "同学 — Classmate",
         "answer": "师傅 — Shīfu (Driver)",
         "explanation": "师傅 (shīfu) is the natural, polite way to address a taxi driver in Mandarin."
       },
@@ -495,10 +488,14 @@
         "groupId": "",
         "groupTitle": "",
         "pinyin": "",
+        "question": "What does Xiao Ming tell the driver to do at the traffic light (红绿灯)?",
         "imageUrl": "",
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
+        "optionA": "左转 — Turn left",
+        "optionB": "右转 — Turn right",
+        "optionC": "停一下 — Stop",
         "optionD": "",
         "optionE": "",
         "optionAImage": "",
@@ -506,10 +503,6 @@
         "optionCImage": "",
         "optionDImage": "",
         "optionEImage": "",
-        "question": "What does Xiao Ming tell the driver to do at the traffic light (红绿灯)?",
-        "optionA": "左转 — Turn left",
-        "optionB": "右转 — Turn right",
-        "optionC": "停一下 — Stop",
         "answer": "左转 — Turn left",
         "explanation": "先一直往前走，然后在红绿灯那里左转 means go straight ahead first, then turn left at the traffic light."
       },
@@ -520,10 +513,14 @@
         "groupId": "",
         "groupTitle": "",
         "pinyin": "",
+        "question": "After passing the intersection (路口), which direction should the taxi turn on the street ahead?",
         "imageUrl": "",
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
+        "optionA": "左转 — Turn left",
+        "optionB": "一直往前走 — Keep going straight",
+        "optionC": "右转 — Turn right",
         "optionD": "",
         "optionE": "",
         "optionAImage": "",
@@ -531,10 +528,6 @@
         "optionCImage": "",
         "optionDImage": "",
         "optionEImage": "",
-        "question": "After passing the intersection (路口), which direction should the taxi turn on the street ahead?",
-        "optionA": "左转 — Turn left",
-        "optionB": "一直往前走 — Keep going straight",
-        "optionC": "右转 — Turn right",
         "answer": "右转 — Turn right",
         "explanation": "前面那条街请右转 means \"Please turn right on the street ahead.\""
       },
@@ -545,10 +538,14 @@
         "groupId": "",
         "groupTitle": "",
         "pinyin": "",
+        "question": "How does Xiao Ming politely ask the driver to stop at the intersection ahead?",
         "imageUrl": "",
         "videoUrl": "",
         "audioUrl": "",
         "audioText": "",
+        "optionA": "现在停！— Stop right now!",
+        "optionB": "麻烦您就在前面路口停一下 — Could you please stop at the intersection ahead?",
+        "optionC": "一直往前走 — Go straight ahead",
         "optionD": "",
         "optionE": "",
         "optionAImage": "",
@@ -556,10 +553,6 @@
         "optionCImage": "",
         "optionDImage": "",
         "optionEImage": "",
-        "question": "How does Xiao Ming politely ask the driver to stop at the intersection ahead?",
-        "optionA": "现在停！— Stop right now!",
-        "optionB": "麻烦您就在前面路口停一下 — Could you please stop at the intersection ahead?",
-        "optionC": "一直往前走 — Go straight ahead",
         "answer": "麻烦您就在前面路口停一下 — Could you please stop at the intersection ahead?",
         "explanation": "Using 麻烦您 (máfan nín) with 停一下 (tíng yíxià) is a polite way to ask a driver where to pull over."
       }
