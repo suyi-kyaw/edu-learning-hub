@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-07T05:21:50.975Z",
+  "updatedAt": "2026-12-07T06:14:01.620Z",
   "sheets": {
     "Lessons": [
       {
@@ -2333,6 +2333,17 @@
       }
     ],
     "Bonus": [
+      {
+        "lessonId": "hsk-4861",
+        "order": 1,
+        "category": "video",
+        "title": "第2课 中国著名学府 — 北京大学",
+        "description": "",
+        "url": "https://drive.google.com/file/d/1JJPS_qEB0yIhqrxShrfqfoxMF_NQNt7q/view?usp=sharing",
+        "filename": "",
+        "mimeType": "",
+        "content": ""
+      },
       {
         "lessonId": "hsk2-01",
         "order": 1,
