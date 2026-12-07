@@ -797,6 +797,33 @@
     return Boolean(defaultVal);
   }
 
+  function parseShowInStoryPageAdmin(valOrRow, defaultVal = true) {
+    let raw = valOrRow;
+    if (valOrRow && typeof valOrRow === 'object') {
+      raw =
+        valOrRow.showInStoryPage !== undefined
+          ? valOrRow.showInStoryPage
+          : valOrRow.show_in_story_page !== undefined
+          ? valOrRow.show_in_story_page
+          : valOrRow['Show In Story Page'] !== undefined
+          ? valOrRow['Show In Story Page']
+          : valOrRow['Show in Story Page'];
+    }
+    if (raw === undefined || raw === null || String(raw).trim() === '') {
+      return Boolean(defaultVal);
+    }
+    if (typeof raw === 'boolean') return raw;
+    if (typeof raw === 'number') return raw !== 0;
+    const s = String(raw).trim().toLowerCase();
+    if (s === 'false' || s === '0' || s === 'no' || s === 'off' || s === 'hidden' || s === 'draft') {
+      return false;
+    }
+    if (s === 'true' || s === '1' || s === 'yes' || s === 'on' || s === 'visible' || s === 'published') {
+      return true;
+    }
+    return Boolean(defaultVal);
+  }
+
   function isCourseHiddenAdmin(courseName) {
     const slug = courseSlug(courseName);
     if (!slug) return false;
@@ -805,7 +832,7 @@
     return hiddenList.some((c) => courseSlug(c) === slug);
   }
 
-  function renderShowInLessonPageBanner({ checkboxId, badgeId, noteId = '', checked, noteHtml = '', warningHtml = '' }) {
+  function renderShowInLessonPageBanner({ checkboxId, badgeId, noteId = '', checked, label = 'Show in Lesson page for students', noteHtml = '', warningHtml = '' }) {
     const isChecked = Boolean(checked);
     return `
       <div style="margin-bottom:14px; padding:12px 14px; border-radius:10px; border:1px solid ${isChecked ? '#bbf7d0' : '#fde68a'}; background:${isChecked ? '#f0fdf4' : '#fffbeb'}; transition:background 0.15s, border-color 0.15s;" id="${escapeHTML(checkboxId)}_wrap">
@@ -813,7 +840,7 @@
           <input type="checkbox" id="${escapeHTML(checkboxId)}" ${isChecked ? 'checked' : ''} style="width:18px; height:18px; margin-top:2px; accent-color:#ea580c; cursor:pointer; flex-shrink:0;" />
           <div style="flex:1; min-width:0;">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-              <strong style="font-size:0.92rem; color:#0f172a;">Show in Lesson page for students</strong>
+              <strong style="font-size:0.92rem; color:#0f172a;">${escapeHTML(label)}</strong>
               <span id="${escapeHTML(badgeId)}" style="display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:700; ${
                 isChecked
                   ? 'background:#dcfce7; color:#15803d; border:1px solid #86efac;'
@@ -5223,16 +5250,17 @@
               ${
                 stories.length
                   ? stories
-                      .map(
-                        (s) => `
+                      .map((s) => {
+                        const storyShown = parseShowInStoryPageAdmin(s, true);
+                        return `
                   <label class="admin-featured-item">
                     <input type="checkbox" name="featStory" value="${escapeHTML(s.id)}" ${
                           featStories.has(String(s.id || '').trim().toLowerCase()) ? 'checked' : ''
                         } />
-                    <span>${escapeHTML(s.title || s.id)} (${escapeHTML(s.chineseTitle || '')})</span>
+                    <span>${escapeHTML(s.title || s.id)} (${escapeHTML(s.chineseTitle || '')})${!storyShown ? ' <em style="color:#b45309; font-style:normal; font-size:0.76rem; font-weight:600;">· Hidden draft</em>' : ''}</span>
                   </label>
-                `
-                      )
+                `;
+                      })
                       .join('')
                   : `<span style="font-size:0.84rem; color:#64748b;">No stories uploaded yet.</span>`
               }
@@ -8622,6 +8650,7 @@
                         const sScenes = scenes.filter((r) => isSameId(r.lessonId, s.id)).length;
                         const sEx = exercises.filter((r) => isSameId(r.lessonId, s.id)).length;
                         const isFeat = featSet.has(String(s.id || '').toLowerCase());
+                        const storyShown = parseShowInStoryPageAdmin(s, true);
                         return `
                         <tr>
                           <td>
@@ -8632,6 +8661,11 @@
                           <td><code>${escapeHTML(s.id)}</code></td>
                           <td>
                             <strong>${escapeHTML(s.title || '')}</strong>
+                            ${
+                              !storyShown
+                                ? `<span style="display:inline-block; margin-left:6px; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700; background:#fef3c7; color:#b45309; border:1px solid #fde68a;">Hidden Draft</span>`
+                                : ''
+                            }
                             <div style="font-size:0.78rem; color:#64748b;">${escapeHTML(s.chineseTitle || '')} · ${escapeHTML(
                           s.pinyin || ''
                         )}</div>
@@ -8698,7 +8732,7 @@
           existingIds: stories.map((x) => x.id),
           helpText: 'Copies story metadata, video & poster, all reading scenes, vocabulary rows, and exercises into a new editable story.',
           onConfirm: async ({ newTitle, newId }) => {
-            const copiedStory = { ...src, id: newId, title: newTitle };
+            const copiedStory = { ...src, id: newId, title: newTitle, showInStoryPage: false };
             const copiedScenes = (state.storiesData.Story || [])
               .filter((r) => isSameId(r.lessonId, src.id))
               .map((r) => ({ ...r, lessonId: newId }));
@@ -8786,8 +8820,11 @@
           level: 'Beginner',
           description: '',
           video: '',
-          poster: 'assets/images/story-01-cover-mx1lzo87-kjr0.jpg'
+          poster: 'assets/images/story-01-cover-mx1lzo87-kjr0.jpg',
+          showInStoryPage: false
         };
+
+    const initialShowInStoryPage = isNew ? false : parseShowInStoryPageAdmin(base, true);
 
     state.editingStoryScenes = story
       ? state.storiesData.Story.filter((r) => isSameId(r.lessonId, story.id)).map((r) => ({ ...r }))
@@ -8937,6 +8974,15 @@
       </div>
 
       <form id="storyEditForm">
+        ${renderShowInLessonPageBanner({
+          checkboxId: 'stShowInStoryPage',
+          badgeId: 'stShowInStoryPageBadge',
+          label: 'Show in Story page for students',
+          checked: initialShowInStoryPage,
+          noteHtml: isNew
+            ? 'Unchecked by default for new stories. Leave unchecked while preparing scenes, vocabulary, and exercises, then check this box when ready for students.'
+            : 'When checked, students can view this story on the Story page and Homepage (if featured). Uncheck to hide it from students everywhere as a draft.'
+        })}
         <div class="admin-grid-3">
           <div class="admin-field">
             <label for="stId">Story ID *</label>
@@ -9016,6 +9062,7 @@
     `);
 
     renderSubLists();
+    bindShowInLessonPageToggle('stShowInStoryPage', 'stShowInStoryPageBadge');
     setModalDirtySnapshot(() =>
       JSON.stringify({
         form: serializeModalFormSnapshot(document.getElementById('adminModalDialog')),
@@ -9064,6 +9111,7 @@
 
       const id = document.getElementById('stId').value.trim();
       const isFeaturedChecked = Boolean(document.getElementById('stFeatured')?.checked);
+      const showInStoryPage = Boolean(document.getElementById('stShowInStoryPage')?.checked);
       const record = {
         id,
         title: document.getElementById('stTitle').value.trim(),
@@ -9073,7 +9121,8 @@
         level: document.getElementById('stLevel').value.trim() || 'Beginner',
         description: document.getElementById('stDesc').value.trim(),
         video: getMediaInputValue(document.getElementById('stVideo')),
-        poster: getMediaInputValue(document.getElementById('stPoster'))
+        poster: getMediaInputValue(document.getElementById('stPoster')),
+        showInStoryPage
       };
 
       const existingLessons = Array.isArray(state.storiesData?.Lessons) ? [...state.storiesData.Lessons] : [];

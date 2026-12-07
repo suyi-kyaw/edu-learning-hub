@@ -677,7 +677,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS games (id TEXT PRIMARY KEY, "order" INTEGER, title TEXT, category TEXT, badge TEXT, description TEXT, embed_code TEXT, embed_url TEXT, width INTEGER, height INTEGER, active TEXT)`,
   `CREATE TABLE IF NOT EXISTS pronunciation (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, chinese TEXT, pinyin TEXT, meaning TEXT, focus TEXT)`,
   `CREATE TABLE IF NOT EXISTS lesson_bonus (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, category TEXT, title TEXT, description TEXT, url TEXT, filename TEXT, mimeType TEXT, content TEXT)`,
-  `CREATE TABLE IF NOT EXISTS stories_lessons (id TEXT PRIMARY KEY, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, video TEXT, poster TEXT)`,
+  `CREATE TABLE IF NOT EXISTS stories_lessons (id TEXT PRIMARY KEY, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, video TEXT, poster TEXT, showInStoryPage TEXT DEFAULT 'true')`,
   `CREATE TABLE IF NOT EXISTS story_scenes (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, chinese TEXT, pinyin TEXT, english TEXT, image TEXT, audio TEXT)`,
   `CREATE TABLE IF NOT EXISTS stories_vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT)`,
   `CREATE TABLE IF NOT EXISTS stories_exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, imageUrl TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
@@ -807,7 +807,8 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     level: "TEXT DEFAULT 'Beginner'",
     description: "TEXT DEFAULT ''",
     video: "TEXT DEFAULT ''",
-    poster: "TEXT DEFAULT ''"
+    poster: "TEXT DEFAULT ''",
+    showInStoryPage: "TEXT DEFAULT 'true'"
   },
   story_scenes: {
     lessonId: "TEXT DEFAULT ''",
@@ -5913,6 +5914,10 @@ function normalizeStoryLessonRow(l: any) {
   const rawPoster = firstNonEmptyStr(l.poster, l.posterUrl, l.poster_url, l.Poster, l.PosterUrl, l.thumbnail_path, l.thumbnailPath);
   const video = canonicalizeD1MediaPath(rawVideo, id);
   const poster = canonicalizeD1MediaPath(rawPoster, id);
+  const showInStoryPage = parseWorkerShowInLessonPageBool(
+    l.showInStoryPage ?? l.show_in_story_page ?? l['Show In Story Page'] ?? l['Show in Story Page'],
+    true
+  );
   return {
     ...l,
     id,
@@ -5928,7 +5933,9 @@ function normalizeStoryLessonRow(l: any) {
     video_url: video,
     poster,
     posterUrl: poster,
-    poster_url: poster
+    poster_url: poster,
+    showInStoryPage,
+    show_in_story_page: showInStoryPage
   };
 }
 
@@ -5955,6 +5962,12 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
       const chineseTitle = String(l.chineseTitle || l.chinese_title || '');
       const video = String(l.video || l.videoUrl || l.video_url || l.Video || l.VideoUrl || l.video_path || l.videoPath || l.VideoPath || '').trim();
       const poster = String(l.poster || l.posterUrl || l.poster_url || l.Poster || l.PosterUrl || l.thumbnail_path || '').trim();
+      const showInStoryPageStr = parseWorkerShowInLessonPageBool(
+        l.showInStoryPage ?? l.show_in_story_page ?? l['Show In Story Page'] ?? l['Show in Story Page'],
+        true
+      )
+        ? 'true'
+        : 'false';
       stmts.push(
         buildSchemaAwareStatement(
           db,
@@ -5974,7 +5987,9 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
             video_url: video,
             poster,
             posterUrl: poster,
-            poster_url: poster
+            poster_url: poster,
+            showInStoryPage: showInStoryPageStr,
+            show_in_story_page: showInStoryPageStr
           },
           'id'
         )

@@ -1880,7 +1880,7 @@
       Bonus: ['lessonId', 'order', 'category', 'title', 'description', 'url', 'filename', 'mimeType', 'content']
     },
     stories: {
-      Lessons: ['id', 'title', 'chineseTitle', 'pinyin', 'meaning', 'level', 'description', 'video', 'poster'],
+      Lessons: ['id', 'title', 'chineseTitle', 'pinyin', 'meaning', 'level', 'description', 'video', 'poster', 'showInStoryPage'],
       Story: ['lessonId', 'order', 'chinese', 'pinyin', 'english', 'image', 'audio'],
       Vocabulary: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio'],
       Exercises: [
@@ -2246,6 +2246,33 @@
             showNormStr !== 'draft';
       out.showInLessonPage = showBool;
       out.show_in_lesson_page = showBool;
+    }
+    var rawShowStoryFlag =
+      row.showInStoryPage !== undefined
+        ? row.showInStoryPage
+        : row.show_in_story_page !== undefined
+        ? row.show_in_story_page
+        : row['Show In Story Page'] !== undefined
+        ? row['Show In Story Page']
+        : row['Show in Story Page'];
+    if (
+      rawShowStoryFlag !== undefined ||
+      (row.id !== undefined && row.title !== undefined && row.course === undefined && row.accessType === undefined && (row.poster !== undefined || row.video !== undefined || row.level !== undefined))
+    ) {
+      var storyShowNormStr = String(rawShowStoryFlag === undefined || rawShowStoryFlag === null ? '' : rawShowStoryFlag).trim().toLowerCase();
+      var storyShowBool =
+        rawShowStoryFlag === undefined || rawShowStoryFlag === null || storyShowNormStr === ''
+          ? true
+          : rawShowStoryFlag !== false &&
+            Number(rawShowStoryFlag) !== 0 &&
+            storyShowNormStr !== 'false' &&
+            storyShowNormStr !== '0' &&
+            storyShowNormStr !== 'no' &&
+            storyShowNormStr !== 'off' &&
+            storyShowNormStr !== 'hidden' &&
+            storyShowNormStr !== 'draft';
+      out.showInStoryPage = storyShowBool;
+      out.show_in_story_page = storyShowBool;
     }
     var vUrl = canonicalizeMediaPath(
       String(row.videoUrl || row.video_url || row.VideoUrl || row.video || row.Video || row.video_path || row.videoPath || row.VideoPath || '').trim(),

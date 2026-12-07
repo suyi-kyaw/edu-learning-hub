@@ -2493,14 +2493,15 @@ async function loadStoryLesson() {
         },
         {
           id: "lesson-03",
-          title: "Xiaoming Takes a Taxi",
+          title: "Xiao Ming Takes a Taxi",
           chineseTitle: "小明坐出租车",
           pinyin: "Xiǎomíng zuò chūzūchē",
-          meaning: "Xiaoming Takes a Taxi",
+          meaning: "Xiao Ming Takes a Taxi",
           level: "Beginner",
-          description: "Follow Xiaoming on a rainy day as he hails a taxi, talks with the driver, and arrives safely at the library.",
+          description: "Learn practical travel vocabulary, giving directions in Mandarin, and politely asking a taxi driver where to stop.",
           video: "",
-          poster: "assets/images/story-03-cover-taxi.jpg"
+          poster: "",
+          showInStoryPage: false
         }
       ];
       allStoryRows = [
@@ -2516,11 +2517,12 @@ async function loadStoryLesson() {
         { lessonId: "lesson-02", order: 4, chinese: "他买了三个大苹果。", pinyin: "Tā mǎi le sān gè dà píngguǒ.", english: "He bought three big apples.", image: "assets/images/s02-04-mx1m38tb-exdx.jpg", audio: "assets/audio/story2-04.mp3" },
         { lessonId: "lesson-02", order: 5, chinese: "苹果又甜又好吃，他真开心！", pinyin: "Píngguǒ yòu tián yòu hǎochī, tā zhēn kāixīn!", english: "The apples are sweet and delicious, he is really happy!", image: "assets/images/s02-05-mx1m3ej3-n5rh.jpg", audio: "assets/audio/story2-05.mp3" },
 
-        { lessonId: "lesson-03", order: 1, chinese: "今天下雨了，小明要出去。", pinyin: "Jīntiān xiàyǔ le, Xiǎomíng yào chūqù.", english: "It is raining today, and Xiaoming needs to go out.", image: "assets/images/s03-01-taxi.jpg", audio: "" },
-        { lessonId: "lesson-03", order: 2, chinese: "他在路边等出租车。", pinyin: "Tā zài lùbiān děng chūzūchē.", english: "He waits for a taxi on the roadside.", image: "assets/images/s03-02-taxi.jpg", audio: "" },
-        { lessonId: "lesson-03", order: 3, chinese: "出租车来了，小明坐上车。", pinyin: "Chūzūchē lái le, Xiǎomíng zuò shàng chē.", english: "The taxi arrives, and Xiaoming gets in.", image: "assets/images/s03-03-taxi.jpg", audio: "" },
-        { lessonId: "lesson-03", order: 4, chinese: "他对司机说：“我去图书馆。”", pinyin: "Tā duì sījī shuō: “Wǒ qù túshūguǎn.”", english: "He says to the driver: \"I am going to the library.\"", image: "assets/images/s03-04-taxi.jpg", audio: "" },
-        { lessonId: "lesson-03", order: 5, chinese: "很快到了，小明谢谢司机。", pinyin: "Hěn kuài dào le, Xiǎomíng xièxie sījī.", english: "They arrive quickly, and Xiaoming thanks the driver.", image: "assets/images/s03-05-taxi.jpg", audio: "" }
+        { lessonId: "lesson-03", order: 1, chinese: "今天小明要去火车站，他在路边等出租车。", pinyin: "Jīntiān Xiǎomíng yào qù huǒchēzhàn, tā zài lùbiān děng chūzūchē.", english: "Today Xiao Ming is going to the train station, so he waits for a taxi by the roadside.", image: "", audio: "" },
+        { lessonId: "lesson-03", order: 2, chinese: "出租车停下来了，小明上车后对司机说：“师傅，我去火车站。”", pinyin: "Chūzūchē tíng xiàlái le, Xiǎomíng shàngchē hòu duì sījī shuō: “Shīfu, wǒ qù huǒchēzhàn.”", english: "The taxi stops; after getting in, Xiao Ming says to the driver: \"Driver, I am going to the train station.\"", image: "", audio: "" },
+        { lessonId: "lesson-03", order: 3, chinese: "司机问他怎么走，小明说：“先一直往前走，然后在红绿灯那里左转。”", pinyin: "Sījī wèn tā zěnme zǒu, Xiǎomíng shuō: “Xiān yìzhí wǎng qián zǒu, ránhòu zài hónglǜdēng nàlǐ zuǒzhuǎn.”", english: "The driver asks how to go, and Xiao Ming says: \"Go straight ahead first, then turn left at the traffic light.\"", image: "", audio: "" },
+        { lessonId: "lesson-03", order: 4, chinese: "过了路口以后，小明告诉司机：“前面那条街请右转。”", pinyin: "Guò le lùkǒu yǐhòu, Xiǎomíng gàosu sījī: “Qiánmiàn nà tiáo jiē qǐng yòuzhuǎn.”", english: "After passing the intersection, Xiao Ming tells the driver: \"Please turn right on the street ahead.\"", image: "", audio: "" },
+        { lessonId: "lesson-03", order: 5, chinese: "快到火车站时，小明礼貌地说：“师傅，麻烦您就在前面路口停一下。”", pinyin: "Kuài dào huǒchēzhàn shí, Xiǎomíng lǐmào de shuō: “Shīfu, máfan nín jiù zài qiánmiàn lùkǒu tíng yíxià.”", english: "When almost at the train station, Xiao Ming says politely: \"Driver, could you please stop right at the intersection ahead?\"", image: "", audio: "" },
+        { lessonId: "lesson-03", order: 6, chinese: "车停稳后，小明付了车费，笑着对司机说：“谢谢师傅，再见！”", pinyin: "Chē tíngwěn hòu, Xiǎomíng fù le chēfèi, xiào zhe duì sījī shuō: “Xièxie shīfu, zàijiàn!”", english: "After the taxi stops safely, Xiao Ming pays the fare and smiles at the driver: \"Thank you, driver, goodbye!\"", image: "", audio: "" }
       ];
       allVocabularyRows = [
         { lessonId: "lesson-01", order: 1, character: "早上", pinyin: "zǎoshang", meaning: "morning", audio: "assets/audio/zaoshang.mp3" },
@@ -2534,10 +2536,15 @@ async function loadStoryLesson() {
         { lessonId: "lesson-02", order: 4, character: "新鲜", pinyin: "xīnxiān", meaning: "fresh", audio: "assets/audio/xinxian.mp3" },
 
         { lessonId: "lesson-03", order: 1, character: "出租车", pinyin: "chūzūchē", meaning: "taxi", audio: "" },
-        { lessonId: "lesson-03", order: 2, character: "下雨", pinyin: "xiàyǔ", meaning: "to rain", audio: "" },
-        { lessonId: "lesson-03", order: 3, character: "司机", pinyin: "sījī", meaning: "driver", audio: "" },
-        { lessonId: "lesson-03", order: 4, character: "图书馆", pinyin: "túshūguǎn", meaning: "library", audio: "" },
-        { lessonId: "lesson-03", order: 5, character: "谢谢", pinyin: "xièxie", meaning: "thank you", audio: "" }
+        { lessonId: "lesson-03", order: 2, character: "师傅", pinyin: "shīfu", meaning: "driver (polite form of address)", audio: "" },
+        { lessonId: "lesson-03", order: 3, character: "火车站", pinyin: "huǒchēzhàn", meaning: "train station", audio: "" },
+        { lessonId: "lesson-03", order: 4, character: "一直往前走", pinyin: "yìzhí wǎng qián zǒu", meaning: "go straight ahead", audio: "" },
+        { lessonId: "lesson-03", order: 5, character: "红绿灯", pinyin: "hónglǜdēng", meaning: "traffic light", audio: "" },
+        { lessonId: "lesson-03", order: 6, character: "左转", pinyin: "zuǒzhuǎn", meaning: "turn left", audio: "" },
+        { lessonId: "lesson-03", order: 7, character: "右转", pinyin: "yòuzhuǎn", meaning: "turn right", audio: "" },
+        { lessonId: "lesson-03", order: 8, character: "路口", pinyin: "lùkǒu", meaning: "intersection", audio: "" },
+        { lessonId: "lesson-03", order: 9, character: "麻烦您", pinyin: "máfan nín", meaning: "excuse me / may I trouble you", audio: "" },
+        { lessonId: "lesson-03", order: 10, character: "停一下", pinyin: "tíng yíxià", meaning: "stop for a moment / pull over", audio: "" }
       ];
       allExerciseRows = [
         { lessonId: "lesson-01", order: 1, type: "multiple-choice", question: "Where does Xiaoming go?", optionA: "家 — Home", optionB: "学校 — School", optionC: "商店 — Shop", answer: "学校 — School" },
@@ -2546,9 +2553,11 @@ async function loadStoryLesson() {
         { lessonId: "lesson-02", order: 2, type: "multiple-choice", question: "What fruit did Xiaoming buy?", optionA: "苹果 — Apples", optionB: "香蕉 — Bananas", optionC: "西瓜 — Watermelon", answer: "苹果 — Apples" },
         { lessonId: "lesson-02", order: 3, type: "multiple-choice", question: "How do the apples taste?", optionA: "又甜又好吃 — Sweet and delicious", optionB: "很酸 — Very sour", optionC: "不新鲜 — Not fresh", answer: "又甜又好吃 — Sweet and delicious" },
 
-        { lessonId: "lesson-03", order: 1, type: "multiple-choice", question: "How is the weather today?", optionA: "下雨 — Raining", optionB: "下雪 — Snowing", optionC: "很热 — Very hot", answer: "下雨 — Raining", explanation: "今天下雨了 (Jīntiān xiàyǔ le) means \"It is raining today.\"" },
-        { lessonId: "lesson-03", order: 2, type: "multiple-choice", question: "Where is Xiaoming going by taxi?", optionA: "学校 — School", optionB: "图书馆 — Library", optionC: "水果市场 — Fruit market", answer: "图书馆 — Library", explanation: "Xiaoming tells the driver: 我去图书馆 (I am going to the library)." },
-        { lessonId: "lesson-03", order: 3, type: "multiple-choice", question: "Who does Xiaoming talk to in the taxi?", optionA: "老师 — Teacher", optionB: "司机 — Driver", optionC: "朋友 — Friend", answer: "司机 — Driver", explanation: "司机 (sījī) means driver." }
+        { lessonId: "lesson-03", order: 1, type: "multiple-choice", question: "Where does Xiao Ming want to go by taxi?", optionA: "火车站 — Train station", optionB: "水果市场 — Fruit market", optionC: "学校 — School", answer: "火车站 — Train station", explanation: "小明对司机说：“师傅，我去火车站。” (Xiao Ming tells the driver he is going to the train station.)" },
+        { lessonId: "lesson-03", order: 2, type: "multiple-choice", question: "How does Xiao Ming politely address the taxi driver?", optionA: "先生 — Mister", optionB: "师傅 — Shīfu (Driver)", optionC: "同学 — Classmate", answer: "师傅 — Shīfu (Driver)", explanation: "师傅 (shīfu) is the natural, polite way to address a taxi driver in Mandarin." },
+        { lessonId: "lesson-03", order: 3, type: "multiple-choice", question: "What does Xiao Ming tell the driver to do at the traffic light (红绿灯)?", optionA: "左转 — Turn left", optionB: "右转 — Turn right", optionC: "停一下 — Stop", answer: "左转 — Turn left", explanation: "先一直往前走，然后在红绿灯那里左转 means go straight ahead first, then turn left at the traffic light." },
+        { lessonId: "lesson-03", order: 4, type: "multiple-choice", question: "After passing the intersection (路口), which direction should the taxi turn on the street ahead?", optionA: "左转 — Turn left", optionB: "一直往前走 — Keep going straight", optionC: "右转 — Turn right", answer: "右转 — Turn right", explanation: "前面那条街请右转 means \"Please turn right on the street ahead.\"" },
+        { lessonId: "lesson-03", order: 5, type: "multiple-choice", question: "How does Xiao Ming politely ask the driver to stop at the intersection ahead?", optionA: "现在停！— Stop right now!", optionB: "麻烦您就在前面路口停一下 — Could you please stop at the intersection ahead?", optionC: "一直往前走 — Go straight ahead", answer: "麻烦您就在前面路口停一下 — Could you please stop at the intersection ahead?", explanation: "Using 麻烦您 (máfan nín) with 停一下 (tíng yíxià) is a polite way to ask a driver where to pull over." }
       ];
       loaded = true;
     }
@@ -2577,23 +2586,90 @@ async function loadStoryLesson() {
   }
 }
 
+function isStoryVisibleForStudents(story) {
+  if (!story || typeof story !== "object") return false;
+  const raw =
+    story.showInStoryPage !== undefined
+      ? story.showInStoryPage
+      : story.show_in_story_page !== undefined
+      ? story.show_in_story_page
+      : story["Show In Story Page"] !== undefined
+      ? story["Show In Story Page"]
+      : story["Show in Story Page"];
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return true;
+  }
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw === "number") return raw !== 0;
+  const s = String(raw).trim().toLowerCase();
+  if (s === "false" || s === "0" || s === "no" || s === "off" || s === "hidden" || s === "draft") {
+    return false;
+  }
+  return true;
+}
+
 function renderActiveStoryById(lessonId) {
-  const lessons = cachedStoryWorkbook.lessons || [];
+  const rawLessons = cachedStoryWorkbook.lessons || [];
+  const lessons = rawLessons.filter(isStoryVisibleForStudents);
   const allStoryRows = cachedStoryWorkbook.allStoryRows || [];
   const allVocabularyRows = cachedStoryWorkbook.allVocabularyRows || [];
   const allExerciseRows = cachedStoryWorkbook.allExerciseRows || [];
 
-  // Match lesson by ID or fall back to first lesson
-  const lesson = lessons.find(row => {
-    const id = getValue(row, "id", "ID", "lessonId");
-    return storyIdsMatch(id, lessonId);
-  }) || lessons[0];
+  if (!lessons.length) {
+    currentLoadedLessonId = "";
+    currentLoadedLesson = null;
+    currentLoadedAllLessons = [];
 
-  if (!lesson) {
-    throw new Error(`Lesson "${lessonId}" was not found in the Lessons sheet.`);
+    const titleEl = document.getElementById("storyTitle");
+    const pinyinEl = document.getElementById("storyPinyin");
+    const meaningEl = document.getElementById("storyMeaning");
+    const descEl = document.getElementById("storyDescription");
+    if (titleEl) titleEl.textContent = "Chinese Stories";
+    if (pinyinEl) pinyinEl.textContent = "";
+    if (meaningEl) meaningEl.textContent = "";
+    if (descEl) descEl.textContent = "No published stories are currently available.";
+    document.title = "JiedeEdu | Chinese Stories";
+
+    renderVideo({}, []);
+    renderStoryImages([]);
+    renderStoryReading([]);
+    renderVocabulary([]);
+    renderExercises([]);
+    updateLessonNavigation([], [], []);
+    renderStorySidebar([], "");
+    renderStoryPagination([], "");
+
+    const readingBox = document.getElementById("storyContent");
+    if (readingBox) {
+      readingBox.innerHTML = `
+        <div class="error-card">
+          <h3>No published stories available yet</h3>
+          <p>New stories are currently being prepared. Please check back soon or explore Lessons in the Learning Hub.</p>
+          <a href="index.html#lessons" class="btn btn-primary" style="margin-top:12px;">Back to Learning Hub</a>
+        </div>
+      `;
+    }
+    return "";
   }
 
+  // Match visible lesson by ID or fall back to first visible lesson
+  const matchedExplicit = lessons.find(row => {
+    const id = getValue(row, "id", "ID", "lessonId");
+    return storyIdsMatch(id, lessonId);
+  });
+  const lesson = matchedExplicit || lessons[0];
+
   const currentLessonId = getValue(lesson, "id", "ID", "lessonId") || lessonId;
+
+  if (!matchedExplicit && lessonId) {
+    try {
+      const cleanUrl = new URL(window.location.href);
+      if (cleanUrl.searchParams.has("id") || cleanUrl.searchParams.has("lesson") || cleanUrl.searchParams.has("story")) {
+        cleanUrl.searchParams.set("id", currentLessonId);
+        window.history.replaceState({ storyId: currentLessonId }, "", cleanUrl.toString());
+      }
+    } catch (_) {}
+  }
 
   // Filter strictly by active lesson ID so deleted or unassigned rows never leak from another story
   const storyRows = sortByOrder(filterByLesson(allStoryRows, currentLessonId));

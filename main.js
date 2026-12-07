@@ -3352,18 +3352,39 @@ function renderHomepageFeaturedReels(cfg) {
   setupReelsInteractions();
 }
 
+function isHomeStoryVisibleToStudents(story) {
+  if (!story || typeof story !== "object") return false;
+  const raw =
+    story.showInStoryPage !== undefined
+      ? story.showInStoryPage
+      : story.show_in_story_page !== undefined
+      ? story.show_in_story_page
+      : story["Show In Story Page"] !== undefined
+      ? story["Show In Story Page"]
+      : story["Show in Story Page"];
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return true;
+  }
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw === "number") return raw !== 0;
+  const s = String(raw).trim().toLowerCase();
+  if (s === "false" || s === "0" || s === "no" || s === "off" || s === "hidden" || s === "draft") {
+    return false;
+  }
+  return true;
+}
+
 function renderHomepageFeaturedStories(cfg) {
   const strip = document.getElementById("homeFeaturedStoriesGrid");
   if (!strip || !homeDatasetsLoaded) return;
 
-  const { hasExplicitList, picked } = pickExactFeaturedItems(cachedHomeStories, cfg?.featuredStoryIds, 3);
+  const visibleStoryPool = (cachedHomeStories || []).filter(isHomeStoryVisibleToStudents);
+  const { picked } = pickExactFeaturedItems(visibleStoryPool, cfg?.featuredStoryIds, 3);
 
   if (picked.length === 0) {
-    if (hasExplicitList || cachedHomeStories.length === 0) {
-      strip.innerHTML = "";
-      strip.hidden = true;
-      applyCountLayoutClass(strip, "stories-count", 0);
-    }
+    strip.innerHTML = "";
+    strip.hidden = true;
+    applyCountLayoutClass(strip, "stories-count", 0);
     return;
   }
 
