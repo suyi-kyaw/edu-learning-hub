@@ -672,6 +672,72 @@
     return sorted;
   }
 
+  function isPortalAdminUser(authState) {
+    if (!authState || !authState.user) return false;
+    const email = String(authState.user.email || authState.profile?.email || '').trim().toLowerCase();
+    return Boolean(
+      authState.isAdmin ||
+        authState.user?.role === 'admin' ||
+        authState.profile?.role === 'admin' ||
+        email === 'syndkyaw@gmail.com'
+    );
+  }
+
+  function normalizeGuideMatchKey(val) {
+    return String(val || '').trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '');
+  }
+
+  function isSameGuideLessonId(a, b) {
+    const na = normalizeGuideMatchKey(a);
+    const nb = normalizeGuideMatchKey(b);
+    if (!na || !nb) return false;
+    return na === nb || na === `lesson${nb}` || nb === `lesson${na}`;
+  }
+
+  function resolveLessonGuidesForCurrentUser() {
+    const allLessons = resolveLessonOptionList();
+    if (isPortalAdminUser(appState.auth)) {
+      return allLessons;
+    }
+
+    const teacherUids = new Set(
+      [appState.auth?.profile?.uid, appState.auth?.user?.uid]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+    );
+    const assignedBatches = (appState.batches || []).filter((b) => {
+      if (!b) return false;
+      const bTeacherUid = String(b.teacherUid || '').trim();
+      if (!bTeacherUid) return false;
+      return teacherUids.size === 0 || teacherUids.has(bTeacherUid);
+    });
+
+    if (assignedBatches.length === 0) {
+      return [];
+    }
+
+    return allLessons.filter((lesson) => {
+      const lId = String(lesson?.id || '').trim();
+      const lTitle = String(lesson?.title || '').trim().toLowerCase();
+      const lCourseKey = normalizeGuideMatchKey(lesson?.course || lesson?.level || 'HSK 2');
+
+      return assignedBatches.some((batch) => {
+        const bLessonId = String(batch.lessonId || '').trim();
+        const bLessonTitle = String(batch.lessonTitle || '').trim().toLowerCase();
+        const bCourseKey = normalizeGuideMatchKey(batch.courseLevel || '');
+
+        if (bLessonId) {
+          return isSameGuideLessonId(lId, bLessonId);
+        }
+        if (bLessonTitle) {
+          return Boolean(lTitle && lTitle === bLessonTitle);
+        }
+        // General Course / All Lessons selected on the batch
+        return Boolean(bCourseKey && lCourseKey && bCourseKey === lCourseKey);
+      });
+    });
+  }
+
   const appState = {
     auth: null,
     activeNav: resolveInitialNavFromHash(),
@@ -5253,11 +5319,15 @@
   // --- 6. Lesson Guides Section (Read-Only Teacher Reference) ---
   function renderLessonGuidesSection(mainEl) {
     const sheets = appState.workbook?.sheets || {};
-    const allLessons = resolveLessonOptionList();
-    const courseSet = Array.from(new Set(allLessons.map((l) => String(l.course || 'HSK 2').trim()).filter(Boolean)));
+    const isAdminViewer = isPortalAdminUser(appState.auth);
+    const availableLessons = resolveLessonGuidesForCurrentUser();
+    const courseSet = Array.from(new Set(availableLessons.map((l) => String(l.course || 'HSK 2').trim()).filter(Boolean)));
+    if (appState.guideCourseFilter !== 'All' && !courseSet.includes(appState.guideCourseFilter)) {
+      appState.guideCourseFilter = 'All';
+    }
     const q = appState.guideSearch.trim().toLowerCase();
 
-    const filteredLessons = allLessons.filter((l) => {
+    const filteredLessons = availableLessons.filter((l) => {
       if (appState.guideCourseFilter !== 'All' && String(l.course || 'HSK 2').trim() !== appState.guideCourseFilter) {
         return false;
       }
@@ -5270,8 +5340,12 @@
       );
     });
 
-    let activeLesson = filteredLessons.find((l) => String(l.id) === appState.guideLessonId) || filteredLessons[0] || allLessons[0] || null;
-    if (activeLesson) appState.guideLessonId = String(activeLesson.id || '');
+    let activeLesson = filteredLessons.find((l) => String(l.id) === appState.guideLessonId) || filteredLessons[0] || null;
+    if (activeLesson) {
+      appState.guideLessonId = String(activeLesson.id || '');
+    } else if (filteredLessons.length === 0) {
+      appState.guideLessonId = '';
+    }
 
     const activeId = activeLesson ? String(activeLesson.id || '').trim() : '';
     const vocabRows = (sheets.Vocabulary || []).filter((r) => String(r.lessonId || '').trim() === activeId);
@@ -5288,12 +5362,18 @@
       return ans || '—';
     };
 
+    const stillLoadingGuides = appState.loadingWorkbook || (!isAdminViewer && appState.loadingWorkspace);
+
     mainEl.innerHTML = `
       <section class="teacher-hero-bar">
         <div>
-          <span class="teacher-eyebrow">Read-Only Educator Reference</span>
+          <span class="teacher-eyebrow">${isAdminViewer ? 'Read-Only Educator Reference · All Lessons' : 'Read-Only Educator Reference · Assigned Lessons'}</span>
           <h1>Lesson Guides</h1>
-          <p class="teacher-hero-sub">Browse lesson vocabulary, grammar and sentence points, writing radicals, and complete exercise answer keys for teaching.</p>
+          <p class="teacher-hero-sub">${
+            isAdminViewer
+              ? 'Browse lesson vocabulary, grammar and sentence points, writing radicals, and complete exercise answer keys across all curriculum lessons.'
+              : 'Browse vocabulary, grammar points, writing radicals, and answer keys for the lessons linked to your assigned class batches.'
+          }</p>
         </div>
       </section>
 
@@ -5311,8 +5391,17 @@
       </div>
 
       ${
-        allLessons.length === 0
-          ? `<div class="teacher-gate-card"><p>${appState.loadingWorkbook ? 'Loading lesson guides…' : 'No curriculum lessons available yet.'}</p></div>`
+        availableLessons.length === 0
+          ? `<div class="teacher-gate-card">
+               ${
+                 stillLoadingGuides
+                   ? `<p>Loading ${isAdminViewer ? 'lesson guides' : 'your assigned lesson guides'}…</p>`
+                   : isAdminViewer
+                   ? `<p>No curriculum lessons available yet.</p>`
+                   : `<h2>No Lesson Guides Linked Yet</h2>
+                      <p>Only lessons linked to your assigned Class Batches appear here. Ask an Administrator to assign a class batch (Focus Lesson or General Course) to your teacher account in Admin Console → Classes &amp; Batches.</p>`
+               }
+             </div>`
           : `<div class="teacher-guides-layout">
                <aside class="teacher-guides-list" aria-label="Lesson Guide List">
                  ${
@@ -5802,14 +5891,22 @@
     const handleAuthUpdate = (nextAuth) => {
       appState.auth = nextAuth;
       const isAuthorized = isTeacherPortalAuthorized(nextAuth);
-      const authKey = `${nextAuth?.user?.uid || 'guest'}:${isAuthorized ? '1' : '0'}`;
-      if (isAuthorized && authKey !== lastAuthKey) {
+      const isAdminFlag = isPortalAdminUser(nextAuth) ? '1' : '0';
+      const authKey = `${nextAuth?.user?.uid || 'guest'}:${isAuthorized ? '1' : '0'}:${isAdminFlag}`;
+      if (authKey !== lastAuthKey) {
         lastAuthKey = authKey;
-        void loadDecksForUser();
-        void loadTeacherPortalWorkspace();
-        void loadCurriculumWorkbookForPortal();
+        appState.batches = [];
+        appState.studentSummaries = [];
+        appState.guideCourseFilter = 'All';
+        appState.guideLessonId = '';
+        if (isAuthorized) {
+          void loadDecksForUser();
+          void loadTeacherPortalWorkspace();
+          void loadCurriculumWorkbookForPortal();
+        } else {
+          renderRoot();
+        }
       } else {
-        lastAuthKey = authKey;
         renderRoot();
       }
     };
