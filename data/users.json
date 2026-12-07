@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-07T07:06:01.925Z",
+  "updatedAt": "2026-12-07T08:58:45.774Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -363,6 +363,33 @@
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-04T17:56:56.621Z",
       "updatedAt": "2026-12-07T07:05:20.313Z"
+    },
+    "usr_17e0c5005849f3bd": {
+      "uid": "usr_17e0c5005849f3bd",
+      "username": "Zin Hnin Htet",
+      "email": "zinhninht034@gmail.com",
+      "phoneNumber": "+971528339530",
+      "dob": "1999-11-02",
+      "passwordHash": "sha256$bc69b14558da481d165a3dfae67adb14$1c5c89962ade4a2adc577ef93e47e9862ffc71c50b72f4d07477206607a50225",
+      "role": "student",
+      "accountStatus": "active",
+      "membershipStatus": "free",
+      "membershipPlan": "none",
+      "membershipExpiresAt": "",
+      "membershipUpdatedAt": "2026-12-07T08:58:44.117Z",
+      "subscribedLessonIds": [],
+      "subscribedCourses": [],
+      "practiceLessonIds": [],
+      "practiceCourses": [],
+      "mustChangePassword": false,
+      "isNewUser": true,
+      "lastLessonId": "",
+      "lastLessonTab": "",
+      "lastLessonVideoIndex": 0,
+      "videoProgressJson": "{}",
+      "lastLessonUpdatedAt": "",
+      "createdAt": "2026-12-07T08:58:44.117Z",
+      "updatedAt": "2026-12-07T08:58:44.117Z"
     },
     "usr_efc1f711789e32bc": {
       "uid": "usr_efc1f711789e32bc",
