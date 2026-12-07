@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-07T07:05:20.452Z",
+  "updatedAt": "2026-12-07T07:05:39.104Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -231,9 +231,10 @@
       "membershipStatus": "active",
       "membershipPlan": "per_lesson",
       "membershipExpiresAt": "2026-12-31",
-      "membershipUpdatedAt": "",
+      "membershipUpdatedAt": "2026-12-07T07:05:38.967Z",
       "subscribedLessonIds": [
-        "hsk2-01"
+        "hsk2-01",
+        "hsk-4861"
       ],
       "subscribedCourses": [],
       "practiceLessonIds": [],
@@ -246,7 +247,7 @@
       "videoProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-04T02:17:58.003Z",
-      "updatedAt": "2026-12-04T03:41:29.725Z"
+      "updatedAt": "2026-12-07T07:05:38.967Z"
     },
     "usr_291bc2134e9ff105": {
       "uid": "usr_291bc2134e9ff105",
