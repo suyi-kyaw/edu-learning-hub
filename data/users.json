@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-06T14:48:45.480Z",
+  "updatedAt": "2026-12-07T02:52:30.034Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -25,11 +25,11 @@
       "mustChangePassword": false,
       "passwordSalt": "b0105f8c1c0deeea1c0b92e3f7f9fb06",
       "passwordHash": "sha256$b0105f8c1c0deeea1c0b92e3f7f9fb06$b203c3444d568c20ebf8a0c0a5354685c8e7e9b65276f180b2a02602d621dbe9",
-      "lastLessonId": "hsk2-01",
-      "lastLessonTab": "speaking",
+      "lastLessonId": "",
+      "lastLessonTab": "",
       "lastLessonVideoIndex": 0,
-      "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"in_progress\",\"maxPct\":10,\"updatedAt\":\"2026-12-04T08:02:48.301Z\"}}}",
-      "lastLessonUpdatedAt": "2026-12-05T13:35:55.022Z",
+      "videoProgressJson": "{}",
+      "lastLessonUpdatedAt": "",
       "isNewUser": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
       "updatedAt": "2026-12-05T13:35:55.555Z"
@@ -480,23 +480,17 @@
   "userProgress": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
-      "currentStreak": 2,
-      "bestStreak": 2,
-      "lastCompletedDate": "2026-12-05",
-      "streakDates": [
-        "2026-12-04",
-        "2026-12-05"
-      ],
-      "completedLessonIds": [
-        "lesson-01",
-        "hsk2-01"
-      ],
+      "currentStreak": 0,
+      "bestStreak": 0,
+      "lastCompletedDate": "",
+      "streakDates": [],
+      "completedLessonIds": [],
       "reminderEnabled": true,
       "reminderTime": "18:00",
-      "lastNotifiedDate": "2026-12-06",
+      "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T14:10:39.447Z"
+      "updatedAt": "2026-12-07T02:52:29.996Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -510,7 +504,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:13:05.207Z"
+      "updatedAt": "2026-12-07T02:52:29.997Z"
     },
     "user-4fd58521c657a818": {
       "uid": "user-4fd58521c657a818",
@@ -524,7 +518,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:13:05.207Z"
+      "updatedAt": "2026-12-07T02:52:29.997Z"
     },
     "usr_291bc2134e9ff105": {
       "uid": "usr_291bc2134e9ff105",
@@ -538,7 +532,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:13:05.207Z"
+      "updatedAt": "2026-12-07T02:52:29.997Z"
     },
     "usr_mwni0pey_0c6d": {
       "uid": "usr_mwni0pey_0c6d",
@@ -552,7 +546,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:13:05.207Z"
+      "updatedAt": "2026-12-07T02:52:29.997Z"
     },
     "usr_mwnid6b9_2e02": {
       "uid": "usr_mwnid6b9_2e02",
@@ -566,7 +560,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:13:05.207Z"
+      "updatedAt": "2026-12-07T02:52:29.997Z"
     },
     "usr_efc1f711789e32bc": {
       "uid": "usr_efc1f711789e32bc",
@@ -580,7 +574,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:13:05.207Z"
+      "updatedAt": "2026-12-07T02:52:29.997Z"
     },
     "usr_mwyj1wbg_f04939d8": {
       "uid": "usr_mwyj1wbg_f04939d8",
@@ -594,7 +588,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:13:05.207Z"
+      "updatedAt": "2026-12-07T02:52:29.997Z"
     },
     "usr_427afa7b5d631ff77cd1": {
       "uid": "usr_427afa7b5d631ff77cd1",
@@ -608,7 +602,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:13:05.207Z"
+      "updatedAt": "2026-12-07T02:52:29.997Z"
     },
     "usr_745e86ad94283d69a83b": {
       "uid": "usr_745e86ad94283d69a83b",
@@ -622,7 +616,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:13:05.207Z"
+      "updatedAt": "2026-12-07T02:52:29.997Z"
     },
     "usr_98a0b30835cf8647e77f": {
       "uid": "usr_98a0b30835cf8647e77f",
@@ -636,7 +630,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:13:05.207Z"
+      "updatedAt": "2026-12-07T02:52:29.997Z"
     },
     "usr_0f8147e000a2abbf572a": {
       "uid": "usr_0f8147e000a2abbf572a",
@@ -650,7 +644,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:13:05.207Z"
+      "updatedAt": "2026-12-07T02:52:29.997Z"
     },
     "usr_996fbd48ae48ce330179": {
       "uid": "usr_996fbd48ae48ce330179",
@@ -664,7 +658,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:13:05.207Z"
+      "updatedAt": "2026-12-07T02:52:29.997Z"
     },
     "usr_269afd778ca23dd7": {
       "uid": "usr_269afd778ca23dd7",
@@ -678,7 +672,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:13:05.207Z"
+      "updatedAt": "2026-12-07T02:52:29.997Z"
     },
     "usr_c97365f8094bd643": {
       "uid": "usr_c97365f8094bd643",
@@ -692,34 +686,9 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-06T11:13:05.207Z"
+      "updatedAt": "2026-12-07T02:52:29.997Z"
     }
   },
   "subscriptionRequests": [],
-  "lessonCatalog": {
-    "hsk2-01": {
-      "lessonId": "hsk2-01",
-      "title": "She treated us to Peking Duck",
-      "course": "HSK 2",
-      "accessType": "paid",
-      "price": 75000,
-      "practicePrice": 55000,
-      "hasExercises": true,
-      "showInLessonPage": true,
-      "updatedBy": "system-sync",
-      "updatedAt": "2026-12-06T14:48:45.419Z"
-    },
-    "hsk-4861": {
-      "lessonId": "hsk-4861",
-      "title": "Let's take a taxi to Peking University instead",
-      "course": "HSK 2",
-      "accessType": "paid",
-      "price": 75000,
-      "practicePrice": 0,
-      "hasExercises": true,
-      "showInLessonPage": false,
-      "updatedBy": "system-sync",
-      "updatedAt": "2026-12-06T14:48:45.419Z"
-    }
-  }
+  "lessonCatalog": {}
 }
