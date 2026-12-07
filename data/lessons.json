@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-07T06:19:27.447Z",
+  "updatedAt": "2026-12-07T06:20:19.071Z",
   "sheets": {
     "Lessons": [
       {
@@ -48,7 +48,7 @@
         "pdfUrl": "assets/documents/hsk-2-workbook-mxbrwvz3-dpbg.pdf",
         "pdfsJson": "[{\"order\":1,\"title\":\"HSK 2 Workbook\",\"url\":\"assets/documents/hsk-2-workbook-mxbrwvz3-dpbg.pdf\",\"filename\":\"HSK 2 Workbook.pdf\"},{\"order\":2,\"title\":\"HSK 2 Workbook 3.0\",\"url\":\"assets/documents/new-hsk-2-workbook-3-0-mxbrxb12-00t8.pdf\",\"filename\":\"NEW HSK 2 Workbook 3.0.pdf\"}]",
         "accessType": "paid",
-        "price": 75000,
+        "price": 18750,
         "practicePrice": 0,
         "showInLessonPage": true
       },
