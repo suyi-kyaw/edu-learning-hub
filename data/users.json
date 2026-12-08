@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-08T10:33:51.605Z",
+  "updatedAt": "2026-12-08T10:33:53.312Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -525,7 +525,8 @@
         "2026-12-08"
       ],
       "completedLessonIds": [
-        "lesson-01"
+        "lesson-01",
+        "hsk2-01"
       ],
       "reminderEnabled": true,
       "reminderTime": "18:00",
@@ -537,12 +538,12 @@
             "highestUnlockedTab": "video",
             "lastCompletedTab": "",
             "progressPct": 0,
-            "updatedAt": "2026-12-08T10:33:50.448Z"
+            "updatedAt": "2026-12-08T10:33:39.159Z"
           }
         }
       },
       "missedItems": [],
-      "updatedAt": "2026-12-08T10:33:50.799Z"
+      "updatedAt": "2026-12-08T10:33:53.312Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
