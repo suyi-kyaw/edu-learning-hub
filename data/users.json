@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-08T10:39:07.163Z",
+  "updatedAt": "2026-12-08T10:39:34.266Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -22,13 +22,13 @@
       "practiceCourses": [],
       "mustChangePassword": false,
       "isNewUser": false,
-      "lastLessonId": "hsk-4861",
-      "lastLessonTab": "writing",
+      "lastLessonId": "hsk2-01",
+      "lastLessonTab": "listening",
       "lastLessonVideoIndex": 0,
-      "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"in_progress\",\"maxPct\":10,\"updatedAt\":\"2026-12-04T08:02:48.301Z\"}}}",
-      "lastLessonUpdatedAt": "2026-12-08T08:39:18.134Z",
+      "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"in_progress\",\"maxPct\":10,\"updatedAt\":\"2026-12-08T10:33:54.059Z\"}}}",
+      "lastLessonUpdatedAt": "2026-12-08T10:34:08.855Z",
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-08T08:39:20.199Z"
+      "updatedAt": "2026-12-08T10:34:09.605Z"
     },
     "usr_427afa7b5d631ff77cd1": {
       "uid": "usr_427afa7b5d631ff77cd1",
