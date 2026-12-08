@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-08T13:02:36.080Z",
+  "updatedAt": "2026-12-08T13:27:01.702Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -482,8 +482,8 @@
       "practicePrice": 15000,
       "hasExercises": true,
       "showInLessonPage": true,
-      "updatedBy": "",
-      "updatedAt": "2026-12-08T08:21:59.501Z"
+      "updatedBy": "usr_99505b831dfb2780349f",
+      "updatedAt": "2026-12-08T13:27:01.064Z"
     },
     "hsk-4861": {
       "lessonId": "hsk-4861",
@@ -495,8 +495,8 @@
       "practicePrice": 15000,
       "hasExercises": true,
       "showInLessonPage": true,
-      "updatedBy": "",
-      "updatedAt": "2026-12-08T08:21:59.501Z"
+      "updatedBy": "usr_99505b831dfb2780349f",
+      "updatedAt": "2026-12-08T13:27:01.064Z"
     },
     "hsk-8071": {
       "lessonId": "hsk-8071",
@@ -506,10 +506,10 @@
       "accessType": "paid",
       "price": 20000,
       "practicePrice": 0,
-      "hasExercises": false,
+      "hasExercises": true,
       "showInLessonPage": false,
-      "updatedBy": "",
-      "updatedAt": "2026-12-08T08:21:59.501Z"
+      "updatedBy": "usr_99505b831dfb2780349f",
+      "updatedAt": "2026-12-08T13:27:01.064Z"
     }
   }
 }
