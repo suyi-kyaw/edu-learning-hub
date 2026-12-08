@@ -8,7 +8,7 @@
     "Pronunciation",
     "Bonus"
   ],
-  "updatedAt": "2026-12-08T03:42:07.524Z",
+  "updatedAt": "2026-12-08T08:21:33.057Z",
   "sheets": {
     "Lessons": [
       {
@@ -4083,6 +4083,26 @@
         "radical": "辶",
         "strokeOrderSteps": "",
         "order_num": 6,
+        "lessonId": "hsk-4861",
+        "stroke_order_steps": ""
+      },
+      {
+        "sort_order": "",
+        "pinyin": "",
+        "strokeAnimationUrl": "",
+        "lesson_id": "hsk-4861",
+        "id": "",
+        "svgPath": "",
+        "stroke_count": "",
+        "character": "火车站",
+        "meaning": "",
+        "svg_path": "",
+        "order": 7,
+        "stroke_animation_url": "",
+        "strokeCount": 6,
+        "radical": "",
+        "strokeOrderSteps": "",
+        "order_num": 7,
         "lessonId": "hsk-4861",
         "stroke_order_steps": ""
       }
