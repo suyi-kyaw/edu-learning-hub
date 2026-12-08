@@ -1,6 +1,7 @@
 {
-  "domain": "reels",
-  "sourceOrigin": "admin-d1",
+  "sheetNames": [
+    "Videos"
+  ],
   "updatedAt": "2026-12-08T03:18:44.675Z",
   "sheets": {
     "Videos": [
