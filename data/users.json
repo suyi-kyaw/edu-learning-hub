@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-08T10:39:01.157Z",
+  "updatedAt": "2026-12-08T10:39:04.237Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -298,12 +298,12 @@
       "mustChangePassword": false,
       "isNewUser": false,
       "lastLessonId": "hsk2-01",
-      "lastLessonTab": "video",
+      "lastLessonTab": "listening",
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"complete\",\"maxPct\":100,\"updatedAt\":\"2026-12-08T10:38:52.954Z\"}}}",
-      "lastLessonUpdatedAt": "2026-12-08T10:39:00.755Z",
+      "lastLessonUpdatedAt": "2026-12-08T10:39:03.872Z",
       "createdAt": "2026-11-19T12:00:32.939Z",
-      "updatedAt": "2026-12-08T10:39:00.986Z"
+      "updatedAt": "2026-12-08T10:39:04.066Z"
     },
     "usr_mwnid6b9_2e02": {
       "uid": "usr_mwnid6b9_2e02",
