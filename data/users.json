@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-08T09:02:40.230Z",
+  "updatedAt": "2026-12-08T09:03:43.063Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -751,7 +751,7 @@
       "hasExercises": true,
       "showInLessonPage": true,
       "updatedBy": "system-sync",
-      "updatedAt": "2026-12-08T09:02:40.187Z"
+      "updatedAt": "2026-12-08T09:03:43.026Z"
     },
     "hsk-4861": {
       "lessonId": "hsk-4861",
@@ -763,7 +763,7 @@
       "hasExercises": true,
       "showInLessonPage": true,
       "updatedBy": "system-sync",
-      "updatedAt": "2026-12-08T09:02:40.187Z"
+      "updatedAt": "2026-12-08T09:03:43.026Z"
     },
     "hsk-8071": {
       "lessonId": "hsk-8071",
@@ -775,7 +775,7 @@
       "hasExercises": false,
       "showInLessonPage": false,
       "updatedBy": "system-sync",
-      "updatedAt": "2026-12-08T09:02:40.187Z"
+      "updatedAt": "2026-12-08T09:03:43.026Z"
     }
   }
 }
