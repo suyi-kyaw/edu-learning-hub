@@ -10196,6 +10196,55 @@ a {
   margin-left: auto;
 }
 
+.writing-sequence-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1.5px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.writing-sequence-toggle:hover {
+  border-color: #ea580c;
+  color: #c2410c;
+  background: #fff7ed;
+}
+
+.writing-sequence-toggle.active {
+  background: #ea580c;
+  border-color: #ea580c;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(234, 88, 12, 0.22);
+}
+
+[data-theme="dark"] .writing-sequence-toggle {
+  background: #1e293b;
+  border-color: #475569;
+  color: #e2e8f0;
+}
+
+[data-theme="dark"] .writing-sequence-toggle:hover {
+  border-color: #f97316;
+  color: #fdba74;
+  background: rgba(249, 115, 22, 0.14);
+}
+
+[data-theme="dark"] .writing-sequence-toggle.active {
+  background: #ea580c;
+  border-color: #f97316;
+  color: #ffffff;
+}
+
 .writing-word-slots-bar {
   display: flex;
   flex-direction: column;
@@ -10231,6 +10280,21 @@ a {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.writing-slot-word-sep {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2px;
+  font-size: 1.2rem;
+  font-weight: 900;
+  color: #94a3b8;
+  user-select: none;
+}
+
+[data-theme="dark"] .writing-slot-word-sep {
+  color: #64748b;
 }
 
 .writing-glyph-slot {
