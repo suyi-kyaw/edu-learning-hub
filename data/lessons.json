@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-08T13:41:26.278Z",
+  "updatedAt": "2026-12-08T13:48:20.812Z",
   "sheets": {
     "Lessons": [
       {
@@ -420,6 +420,102 @@
         "meaning": "to finish or complete",
         "strokeCount": 7,
         "radical": "宀",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 7,
+        "character": "汉字",
+        "pinyin": "Hànzì",
+        "meaning": "Chinese characters",
+        "strokeCount": 11,
+        "radical": "",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 8,
+        "character": "我每天都会写写汉字",
+        "pinyin": "Wǒ měitiān dōu huì xiěxie Hànzì",
+        "meaning": "I write Chinese characters every day",
+        "strokeCount": 44,
+        "radical": "",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 9,
+        "character": "洗手",
+        "pinyin": "xǐshǒu",
+        "meaning": "wash hands",
+        "strokeCount": 13,
+        "radical": "",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 10,
+        "character": "饭前要洗洗手",
+        "pinyin": "Fàn qián yào xǐxi shǒu",
+        "meaning": "Wash your hands before a meal",
+        "strokeCount": 47,
+        "radical": "",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 11,
+        "character": "在家",
+        "pinyin": "zài jiā",
+        "meaning": "at home",
+        "strokeCount": 16,
+        "radical": "",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 12,
+        "character": "你在家休息休息吧",
+        "pinyin": "Nǐ zài jiā xiūxi xiūxi ba",
+        "meaning": "You should stay home and rest a bit",
+        "strokeCount": 62,
+        "radical": "",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 13,
+        "character": "做完",
+        "pinyin": "zuòwán",
+        "meaning": "done/finished",
+        "strokeCount": 18,
+        "radical": "",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 14,
+        "character": "我的工作做完了",
+        "pinyin": "Wǒ de gōngzuò zuòwán le",
+        "meaning": "My work is finished",
+        "strokeCount": 45,
+        "radical": "",
         "strokeAnimationUrl": "",
         "svgPath": "",
         "strokeOrderSteps": ""
