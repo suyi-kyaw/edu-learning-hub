@@ -4437,6 +4437,173 @@
     };
   }
 
+  const TEACHER_TAB_ORDER = ['video', 'listening', 'reading', 'writing', 'speaking', 'bonus'];
+  const TEACHER_TAB_LABELS = {
+    video: 'Video',
+    listening: 'Listening',
+    reading: 'Reading',
+    writing: 'Writing',
+    speaking: 'Speaking',
+    bonus: 'Bonus'
+  };
+
+  function resolveTeacherLessonTitle(lessonId) {
+    const clean = String(lessonId || '').trim();
+    if (!clean) return 'Lesson';
+    const options = resolveLessonOptionList();
+    const norm = clean.toLowerCase();
+    const match = options.find((l) => String(l.id || '').trim().toLowerCase() === norm);
+    return match ? String(match.title || match.id || clean).trim() : clean;
+  }
+
+  function formatTeacherLessonTabEntry(lessonId, lessonMap, completedSet) {
+    const cleanId = String(lessonId || '').trim();
+    const normId = cleanId.toLowerCase();
+    const isCompleted = completedSet.has(normId);
+    const tp = lessonMap && typeof lessonMap === 'object' && lessonMap.tabProgress && typeof lessonMap.tabProgress === 'object'
+      ? lessonMap.tabProgress
+      : null;
+
+    if (isCompleted || (tp && Number(tp.progressPct) >= 100)) {
+      return {
+        lessonId: cleanId,
+        title: resolveTeacherLessonTitle(cleanId),
+        pct: 100,
+        isCompleted: true,
+        statusLabel: '✓ Completed (All Tabs)',
+        detailLabel: '100% finished',
+        badgeClass: 'is-done',
+        updatedAt: String(tp?.updatedAt || '')
+      };
+    }
+
+    if (tp) {
+      const doneTabs = Array.isArray(tp.completedTabs)
+        ? tp.completedTabs.map((t) => String(t || '').trim().toLowerCase()).filter((t) => TEACHER_TAB_ORDER.includes(t))
+        : [];
+      const lastTab = String(tp.lastCompletedTab || '').trim().toLowerCase() || (doneTabs.length ? doneTabs[doneTabs.length - 1] : '');
+      const highestTab = String(tp.highestUnlockedTab || 'video').trim().toLowerCase();
+      const pct = Math.max(0, Math.min(99, Math.round(Number(tp.progressPct) || 0)));
+      if (lastTab && TEACHER_TAB_LABELS[lastTab]) {
+        const nextLabel = highestTab && highestTab !== lastTab && TEACHER_TAB_LABELS[highestTab]
+          ? ` → ${TEACHER_TAB_LABELS[highestTab]}`
+          : '';
+        return {
+          lessonId: cleanId,
+          title: resolveTeacherLessonTitle(cleanId),
+          pct,
+          isCompleted: false,
+          statusLabel: `Up to ${TEACHER_TAB_LABELS[lastTab]}${nextLabel}`,
+          detailLabel: `${pct}% done`,
+          badgeClass: 'is-active',
+          updatedAt: String(tp.updatedAt || '')
+        };
+      }
+      if (pct > 0 || (highestTab && highestTab !== 'video')) {
+        return {
+          lessonId: cleanId,
+          title: resolveTeacherLessonTitle(cleanId),
+          pct,
+          isCompleted: false,
+          statusLabel: `At ${TEACHER_TAB_LABELS[highestTab] || 'Video'}`,
+          detailLabel: `${pct}% done`,
+          badgeClass: 'is-active',
+          updatedAt: String(tp.updatedAt || '')
+        };
+      }
+    }
+
+    if (lessonMap && typeof lessonMap === 'object') {
+      const activeSkills = ['speaking', 'writing', 'reading', 'listening'].filter((sk) => {
+        const st = lessonMap[sk];
+        return st && (Number(st.attempts) > 0 || Number(st.scorePct) > 0);
+      });
+      if (activeSkills.length > 0) {
+        const furthest = activeSkills[0];
+        const idx = Math.max(1, TEACHER_TAB_ORDER.indexOf(furthest));
+        const approxPct = Math.min(95, Math.round((idx / 5) * 100));
+        return {
+          lessonId: cleanId,
+          title: resolveTeacherLessonTitle(cleanId),
+          pct: approxPct,
+          isCompleted: false,
+          statusLabel: `In ${TEACHER_TAB_LABELS[furthest] || furthest}`,
+          detailLabel: `${approxPct}% est.`,
+          badgeClass: 'is-active',
+          updatedAt: ''
+        };
+      }
+    }
+
+    return null;
+  }
+
+  function computeStudentLessonTabTrace(student, lessonFilterId) {
+    const skillProgress = student?.skillProgress && typeof student.skillProgress === 'object' ? student.skillProgress : {};
+    const completedIds = Array.isArray(student?.completedLessonIds) ? student.completedLessonIds : [];
+    const completedSet = new Set(completedIds.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean));
+
+    if (lessonFilterId && lessonFilterId !== 'all') {
+      const targetNorm = String(lessonFilterId).trim().toLowerCase();
+      const matchedKey = Object.keys(skillProgress).find((k) => String(k || '').trim().toLowerCase() === targetNorm) || lessonFilterId;
+      const entry = formatTeacherLessonTabEntry(matchedKey, skillProgress[matchedKey] || null, completedSet);
+      if (entry) return entry;
+      return {
+        lessonId: lessonFilterId,
+        title: resolveTeacherLessonTitle(lessonFilterId),
+        pct: 0,
+        isCompleted: false,
+        statusLabel: 'Not started',
+        detailLabel: '0%',
+        badgeClass: 'is-idle',
+        updatedAt: ''
+      };
+    }
+
+    const allKeys = new Set([...Object.keys(skillProgress), ...completedIds]);
+    const tracked = [];
+    allKeys.forEach((lid) => {
+      const item = formatTeacherLessonTabEntry(lid, skillProgress[lid] || null, completedSet);
+      if (item) tracked.push(item);
+    });
+
+    const inProgress = tracked
+      .filter((it) => !it.isCompleted)
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const doneList = tracked.filter((it) => it.isCompleted);
+
+    if (inProgress.length > 0) {
+      const latest = inProgress[0];
+      return {
+        ...latest,
+        statusLabel: `${latest.title}: ${latest.statusLabel}`,
+        detailLabel: doneList.length > 0 ? `${latest.pct}% · ${doneList.length} done` : `${latest.pct}% done`
+      };
+    }
+    if (doneList.length > 0) {
+      return {
+        lessonId: doneList[0].lessonId,
+        title: doneList[0].title,
+        pct: 100,
+        isCompleted: true,
+        statusLabel: `✓ ${doneList.length} lesson${doneList.length === 1 ? '' : 's'} completed`,
+        detailLabel: '100%',
+        badgeClass: 'is-done',
+        updatedAt: doneList[0].updatedAt
+      };
+    }
+    return {
+      lessonId: '',
+      title: '',
+      pct: 0,
+      isCompleted: false,
+      statusLabel: 'Not started',
+      detailLabel: '0%',
+      badgeClass: 'is-idle',
+      updatedAt: ''
+    };
+  }
+
   function formatRelativeDateShort(isoStr) {
     const clean = String(isoStr || '').trim();
     if (!clean) return 'No recent activity';
@@ -4949,16 +5116,18 @@
                 <th>Writing</th>
                 <th>Speaking</th>
                 <th>Quiz Avg</th>
+                <th>Lesson Tab Progress</th>
                 <th>Completed</th>
               </tr>
             </thead>
             <tbody>
               ${
                 students.length === 0
-                  ? `<tr><td colspan="8" class="teacher-table-empty">No assigned student progress data matches this filter.</td></tr>`
+                  ? `<tr><td colspan="9" class="teacher-table-empty">No assigned student progress data matches this filter.</td></tr>`
                   : students
                       .map((stu) => {
                         const m = computeStudentSkillSummary(stu, lessonFilter);
+                        const trace = computeStudentLessonTabTrace(stu, lessonFilter);
                         const compCount = Array.isArray(stu.completedLessonIds) ? stu.completedLessonIds.length : 0;
                         return `
                         <tr>
@@ -4969,6 +5138,17 @@
                           <td>${fmtSkill(m.skills.writing)}</td>
                           <td>${fmtSkill(m.skills.speaking)}</td>
                           <td class="teacher-num-cell">${m.overallPct !== null ? `${m.overallPct}%` : '—'}</td>
+                          <td>
+                            <div class="teacher-tab-trace-cell">
+                              <div class="teacher-tab-trace-top">
+                                <span class="teacher-tab-trace-pill ${escapeHTML(trace.badgeClass)}">${escapeHTML(trace.statusLabel)}</span>
+                                <span class="teacher-tab-trace-pct">${trace.pct}%</span>
+                              </div>
+                              <div class="teacher-tab-trace-bar">
+                                <div class="teacher-tab-trace-fill ${escapeHTML(trace.badgeClass)}" style="width:${trace.pct}%;"></div>
+                              </div>
+                            </div>
+                          </td>
                           <td class="teacher-num-cell">${compCount} lesson${compCount === 1 ? '' : 's'}</td>
                         </tr>
                       `;

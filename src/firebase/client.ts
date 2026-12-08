@@ -355,6 +355,16 @@ export interface ClassBatch {
 
 export type SkillCategory = 'listening' | 'reading' | 'writing' | 'speaking';
 
+export type LessonTabKey = 'video' | 'listening' | 'reading' | 'writing' | 'speaking' | 'bonus';
+
+export interface LessonTabProgress {
+  completedTabs: LessonTabKey[];
+  highestUnlockedTab: LessonTabKey;
+  lastCompletedTab: LessonTabKey | '';
+  progressPct: number;
+  updatedAt: string;
+}
+
 export interface SkillAttemptStats {
   attempted: number;
   correct: number;
@@ -363,7 +373,9 @@ export interface SkillAttemptStats {
   updatedAt: string;
 }
 
-export type LessonSkillMap = Partial<Record<SkillCategory, SkillAttemptStats>>;
+export type LessonSkillMap = Partial<Record<SkillCategory, SkillAttemptStats>> & {
+  tabProgress?: LessonTabProgress;
+};
 
 export interface MissedItemEntry {
   key: string;
@@ -404,7 +416,7 @@ export interface AuthUserSummary {
 }
 
 export interface VideoWatchEntry {
-  status: 'in_progress' | 'complete';
+  status: 'in_progress' | 'complete' | 'new';
   maxPct: number;
   updatedAt: string;
 }
@@ -3072,13 +3084,15 @@ function parseVideoProgressMap(raw: unknown): VideoProgressMap {
       const entry = vidRec[vidKey] as Record<string, unknown> | undefined;
       if (!cleanVidKey || !entry || typeof entry !== 'object') continue;
       const rawStatus = String(entry.status || '').trim().toLowerCase();
-      if (rawStatus !== 'complete' && rawStatus !== 'in_progress') continue;
+      if (rawStatus !== 'complete' && rawStatus !== 'in_progress' && rawStatus !== 'new') continue;
       const pctNum = Number(entry.maxPct);
-      const maxPct = Number.isFinite(pctNum)
+      const maxPct = rawStatus === 'new'
+        ? 0
+        : Number.isFinite(pctNum)
         ? Math.max(0, Math.min(100, Math.round(pctNum)))
         : (rawStatus === 'complete' ? 100 : 0);
       cleanVideos[cleanVidKey] = {
-        status: rawStatus,
+        status: rawStatus as 'complete' | 'in_progress' | 'new',
         maxPct: rawStatus === 'complete' ? Math.max(90, maxPct) : maxPct,
         updatedAt: String(entry.updatedAt || '').trim().slice(0, 40)
       };
@@ -3120,16 +3134,26 @@ function mergeVideoProgressMaps(existingRaw: unknown, incomingRaw: unknown): Vid
       } else if (!b) {
         outVids[vk] = { ...a };
       } else {
-        const status: 'complete' | 'in_progress' =
-          a.status === 'complete' || b.status === 'complete' ? 'complete' : 'in_progress';
-        const maxPct = Math.min(100, Math.max(a.maxPct || 0, b.maxPct || 0, status === 'complete' ? 90 : 0));
         const aMs = parseIsoTimestamp(a.updatedAt);
         const bMs = parseIsoTimestamp(b.updatedAt);
-        outVids[vk] = {
-          status,
-          maxPct,
-          updatedAt: bMs >= aMs ? (b.updatedAt || a.updatedAt) : (a.updatedAt || b.updatedAt)
-        };
+        if (bMs > aMs && b.status === 'new') {
+          outVids[vk] = { status: 'new', maxPct: 0, updatedAt: b.updatedAt };
+        } else if (aMs > bMs && a.status === 'new') {
+          outVids[vk] = { status: 'new', maxPct: 0, updatedAt: a.updatedAt };
+        } else if (a.status === 'new' && bMs >= aMs) {
+          outVids[vk] = { ...b };
+        } else if (b.status === 'new' && aMs >= bMs) {
+          outVids[vk] = { ...a };
+        } else {
+          const status: 'complete' | 'in_progress' =
+            a.status === 'complete' || b.status === 'complete' ? 'complete' : 'in_progress';
+          const maxPct = Math.min(100, Math.max(a.maxPct || 0, b.maxPct || 0, status === 'complete' ? 90 : 0));
+          outVids[vk] = {
+            status,
+            maxPct,
+            updatedAt: bMs >= aMs ? (b.updatedAt || a.updatedAt) : (a.updatedAt || b.updatedAt)
+          };
+        }
       }
     }
     if (Object.keys(outVids).length > 0) {
@@ -4069,6 +4093,42 @@ async function pullFirestoreRequestsAndUsersForAdmin(
       }
     }
 
+    try {
+      const upSnap = await getDocs(collection(firestoreDb, 'userProgress'));
+      upSnap.forEach((docSnap) => {
+        const rawFs = docSnap.data() as Record<string, unknown>;
+        const fsUid = String(rawFs.uid || docSnap.id || '').trim();
+        if (!fsUid) return;
+        const matchedKey = findMatchingUserKey(fsUid, '', '') || fsUid;
+        const updatedIso = firestoreTimestampToIso(rawFs.updatedAt);
+        const normalizedFs = normalizeUserProgress(
+          {
+            uid: matchedKey,
+            currentStreak: Number(rawFs.currentStreak) || 0,
+            bestStreak: Number(rawFs.bestStreak) || 0,
+            lastCompletedDate: String(rawFs.lastCompletedDate || ''),
+            streakDates: Array.isArray(rawFs.streakDates) ? (rawFs.streakDates as string[]) : [],
+            completedLessonIds: Array.isArray(rawFs.completedLessonIds) ? (rawFs.completedLessonIds as string[]) : [],
+            reminderEnabled: rawFs.reminderEnabled !== false,
+            reminderTime: String(rawFs.reminderTime || '18:00'),
+            lastNotifiedDate: String(rawFs.lastNotifiedDate || ''),
+            skillProgress: sanitizeSkillProgressMap(rawFs.skillProgress),
+            missedItems: sanitizeMissedItemsList(rawFs.missedItems),
+            updatedAt: updatedIso
+          },
+          matchedKey
+        );
+        const existingLocal = overlay.progress[matchedKey] || dataset.progress[matchedKey] || null;
+        const best = pickBestUserProgress(matchedKey, normalizedFs, existingLocal);
+        if (best) {
+          overlay.progress[matchedKey] = best;
+          overlayChanged = true;
+        }
+      });
+    } catch {
+      // non-fatal Firestore admin progress pull
+    }
+
     lastAdminFirestorePullAt = Date.now();
     if (overlayChanged) {
       writeOverlayStore(overlay);
@@ -4629,7 +4689,13 @@ async function refreshStudentAccessAndRequests(
             const curLocal = state.userProgress || ovProg.progress?.[state.user.uid] || null;
             const fsTs = parseIsoTimestamp(normalizedFs.updatedAt);
             const localTs = parseIsoTimestamp(curLocal?.updatedAt);
-            if (!curLocal || (fsTs > localTs && (normalizedFs.completedLessonIds.length > 0 || localTs === 0))) {
+            if (
+              !curLocal ||
+              (fsTs > localTs &&
+                (normalizedFs.completedLessonIds.length > 0 ||
+                  Object.keys(normalizedFs.skillProgress || {}).length > 0 ||
+                  localTs === 0))
+            ) {
               ovProg.progress[state.user.uid] = normalizedFs;
               writeOverlayStore(ovProg);
               state.userProgress = normalizedFs;
@@ -5468,7 +5534,8 @@ function buildSessionPayload(dataset: ExcelDataset, uid: string): Record<string,
     lessonCatalog: dataset.lessonCatalog || {},
     adminClaimed: isAdminClaimedInDataset(dataset),
     allUsers,
-    allRequests: isAdm ? allReqs : []
+    allRequests: isAdm ? allReqs : [],
+    allProgress: isAdm ? (dataset.progress || {}) : {}
   };
 }
 
@@ -5486,6 +5553,7 @@ export interface AuthState {
   myRequests: SubscriptionRequest[];
   allRequests: SubscriptionRequest[];
   allUsers: UserProfile[];
+  allProgress: Record<string, UserProgress>;
   lessonCatalog: Record<string, LessonCatalogItem>;
   siteConfig: SiteConfig;
   lastError: string | null;
@@ -5606,6 +5674,7 @@ const state: AuthState = {
   myRequests: [],
   allRequests: [],
   allUsers: [],
+  allProgress: {},
   lessonCatalog: {},
   siteConfig: initialBootCfg ? { ...DEFAULT_SITE_CONFIG, ...initialBootCfg } : { ...DEFAULT_SITE_CONFIG },
   lastError: null
@@ -7063,9 +7132,27 @@ function applySessionPayload(
     if (Array.isArray(data.allUsers)) {
       state.allUsers = mergeIncomingAllUsersWithOverlay(data.allUsers as UserProfile[]);
     }
+    const nextProgressMap: Record<string, UserProgress> = { ...(state.allProgress || {}) };
+    if (data.allProgress && typeof data.allProgress === 'object' && !Array.isArray(data.allProgress)) {
+      for (const [pUid, pVal] of Object.entries(data.allProgress as Record<string, Partial<UserProgress>>)) {
+        if (!pUid || !pVal) continue;
+        const picked = pickBestUserProgress(pUid, pVal, nextProgressMap[pUid]);
+        if (picked) nextProgressMap[pUid] = picked;
+      }
+    }
+    if (Array.isArray(data.progress)) {
+      for (const pVal of data.progress as Array<Partial<UserProgress>>) {
+        const pUid = String(pVal?.uid || '').trim();
+        if (!pUid) continue;
+        const picked = pickBestUserProgress(pUid, pVal, nextProgressMap[pUid]);
+        if (picked) nextProgressMap[pUid] = picked;
+      }
+    }
+    state.allProgress = nextProgressMap;
   } else {
     state.allRequests = [];
     state.allUsers = [];
+    state.allProgress = {};
   }
   state.isAdmin = getComputedAdmin();
   state.isTeacher = getComputedTeacher();
@@ -7109,6 +7196,7 @@ function clearAuthSession(): void {
   state.myRequests = [];
   state.allRequests = [];
   state.allUsers = [];
+  state.allProgress = {};
 }
 
 async function forceSignOutDisabledAccount(reasonMsg = ACCOUNT_DISABLED_MESSAGE): Promise<void> {
@@ -7150,6 +7238,7 @@ function syncMemoryFromDataset(dataset: ExcelDataset, uidOverride?: string | nul
     state.myRequests = [];
     state.allRequests = [];
     state.allUsers = [];
+    state.allProgress = {};
     return;
   }
   const cached = readSessionCache();
@@ -7681,9 +7770,11 @@ async function pushPendingLocalProgressIfNeeded(serverProgress?: UserProgress | 
   const serverIds = new Set((serverProgress?.completedLessonIds || []).map((id) => normalizeLessonIdKey(id)));
   const localIds = dedupeCompletedLessonIds(localProg.completedLessonIds);
   const hasMoreLessons = localIds.some((id) => !serverIds.has(normalizeLessonIdKey(id)));
+  const hasMoreSkillKeys =
+    Object.keys(localProg.skillProgress || {}).length > Object.keys(serverProgress?.skillProgress || {}).length;
   const localTs = parseIsoTimestamp(localProg.updatedAt);
   const serverTs = parseIsoTimestamp(serverProgress?.updatedAt);
-  if (!hasMoreLessons && localTs <= serverTs) return serverProgress || null;
+  if (!hasMoreLessons && !hasMoreSkillKeys && localTs <= serverTs) return serverProgress || null;
 
   // When local timestamp is strictly newer (e.g. an uncomplete toggle happened locally),
   // trust local completedLessonIds rather than re-unioning stale server IDs back in.
@@ -9388,9 +9479,10 @@ async function saveLearningState(
     videoProgressPatch?: {
       lessonId: string;
       videoKey: string;
-      status: 'in_progress' | 'complete';
+      status: 'in_progress' | 'complete' | 'new';
       maxPct?: number;
     };
+    clearVideoLessonId?: string;
     clearLastLesson?: boolean;
   },
   options: { immediate?: boolean; silent?: boolean } = {}
@@ -9405,16 +9497,43 @@ async function saveLearningState(
       patch.videoProgress !== undefined ? patch.videoProgress : patch.videoProgressJson
     );
   }
+  if (patch.clearVideoLessonId) {
+    const rawTarget = String(patch.clearVideoLessonId || '').trim();
+    const targetNorm = normalizeLessonIdKey(rawTarget);
+    const matchingKeys = Object.keys(nextProgress).filter(
+      (k) => k === rawTarget || (targetNorm && normalizeLessonIdKey(k) === targetNorm)
+    );
+    const keysToReset = matchingKeys.length > 0 ? matchingKeys : (rawTarget ? [rawTarget] : []);
+    for (const lk of keysToReset) {
+      const existingVidMap = nextProgress[lk] || {};
+      const vidKeys = Object.keys(existingVidMap);
+      const resetVidMap: Record<string, VideoWatchEntry> = {};
+      (vidKeys.length > 0 ? vidKeys : ['0']).forEach((vk) => {
+        resetVidMap[vk] = { status: 'new', maxPct: 0, updatedAt: nowIso };
+      });
+      nextProgress[lk] = resetVidMap;
+    }
+  }
   if (patch.videoProgressPatch) {
     const vp = patch.videoProgressPatch;
     const cleanLessonId = String(vp.lessonId || '').trim().slice(0, 128);
     const cleanVideoKey = String(vp.videoKey ?? '').trim().slice(0, 80);
     if (cleanLessonId && cleanVideoKey) {
       const existingEntry = nextProgress[cleanLessonId]?.[cleanVideoKey];
-      const nextStatus: 'complete' | 'in_progress' =
-        existingEntry?.status === 'complete' || vp.status === 'complete' ? 'complete' : 'in_progress';
-      const incomingPct = Number.isFinite(Number(vp.maxPct)) ? Math.max(0, Math.min(100, Math.round(Number(vp.maxPct)))) : (nextStatus === 'complete' ? 100 : 0);
-      const nextPct = Math.min(100, Math.max(existingEntry?.maxPct || 0, incomingPct, nextStatus === 'complete' ? 90 : 0));
+      const existingMs = parseIsoTimestamp(existingEntry?.updatedAt);
+      let nextStatus: 'complete' | 'in_progress' | 'new';
+      let nextPct = 0;
+      if (vp.status === 'new') {
+        nextStatus = 'new';
+        nextPct = 0;
+      } else {
+        const wasComplete = existingEntry?.status === 'complete' && existingMs >= 0;
+        nextStatus = wasComplete || vp.status === 'complete' ? 'complete' : 'in_progress';
+        const incomingPct = Number.isFinite(Number(vp.maxPct))
+          ? Math.max(0, Math.min(100, Math.round(Number(vp.maxPct))))
+          : (nextStatus === 'complete' ? 100 : 0);
+        nextPct = Math.min(100, Math.max(existingEntry?.maxPct || 0, incomingPct, nextStatus === 'complete' ? 90 : 0));
+      }
       nextProgress = {
         ...nextProgress,
         [cleanLessonId]: {
@@ -11379,6 +11498,38 @@ function getRankInfo(completedCount?: number): RankInfo {
   };
 }
 
+const VALID_LESSON_TABS: LessonTabKey[] = ['video', 'listening', 'reading', 'writing', 'speaking', 'bonus'];
+
+function sanitizeLessonTabProgress(rawTp: unknown): LessonTabProgress | undefined {
+  if (!rawTp || typeof rawTp !== 'object' || Array.isArray(rawTp)) return undefined;
+  const tp = rawTp as Record<string, unknown>;
+  const completedTabs = Array.isArray(tp.completedTabs)
+    ? Array.from(
+        new Set(
+          tp.completedTabs
+            .map((t) => String(t || '').trim().toLowerCase())
+            .filter((t): t is LessonTabKey => VALID_LESSON_TABS.includes(t as LessonTabKey))
+        )
+      ).slice(0, 8)
+    : [];
+  const rawHighest = String(tp.highestUnlockedTab || '').trim().toLowerCase() as LessonTabKey;
+  const rawLast = String(tp.lastCompletedTab || '').trim().toLowerCase() as LessonTabKey;
+  const highestUnlockedTab: LessonTabKey = VALID_LESSON_TABS.includes(rawHighest)
+    ? rawHighest
+    : completedTabs[completedTabs.length - 1] || 'video';
+  const lastCompletedTab: LessonTabKey | '' = VALID_LESSON_TABS.includes(rawLast)
+    ? rawLast
+    : completedTabs[completedTabs.length - 1] || '';
+  const progressPct = Math.max(0, Math.min(100, Math.round(Number(tp.progressPct) || 0)));
+  return {
+    completedTabs,
+    highestUnlockedTab,
+    lastCompletedTab,
+    progressPct,
+    updatedAt: String(tp.updatedAt || '').trim().slice(0, 40)
+  };
+}
+
 function sanitizeSkillProgressMap(raw: unknown): Record<string, LessonSkillMap> {
   const out: Record<string, LessonSkillMap> = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
@@ -11401,6 +11552,10 @@ function sanitizeSkillProgressMap(raw: unknown): Record<string, LessonSkillMap> 
         completed: Boolean(obj.completed || bestScore >= 60 || correct > 0),
         updatedAt: String(obj.updatedAt || '').trim().slice(0, 40)
       };
+    }
+    const tabProg = sanitizeLessonTabProgress((rawEntry as Record<string, unknown>).tabProgress);
+    if (tabProg) {
+      lessonObj.tabProgress = tabProg;
     }
     if (Object.keys(lessonObj).length > 0) {
       out[cleanLessonId] = lessonObj;
@@ -11509,17 +11664,21 @@ function pickBestUserProgress(
     if (!cand || typeof cand !== 'object') continue;
     const norm = normalizeUserProgress(cand, uid);
     const ts = parseIsoTimestamp(norm.updatedAt);
+    const skillCount = Object.keys(norm.skillProgress || {}).length;
     const hasActivity =
       norm.completedLessonIds.length > 0 ||
       norm.currentStreak > 0 ||
       norm.bestStreak > 0 ||
+      skillCount > 0 ||
       Boolean(norm.lastCompletedDate);
     // Prefer candidates with explicit updatedAt; treat timestamp-less activity-free defaults as lowest priority (0).
     const score = ts > 0 ? ts : hasActivity ? 1 : 0;
+    const bestSkillCount = best ? Object.keys(best.skillProgress || {}).length : 0;
     if (
       !best ||
       score > bestScore ||
-      (score === bestScore && norm.completedLessonIds.length > best.completedLessonIds.length)
+      (score === bestScore &&
+        (norm.completedLessonIds.length > best.completedLessonIds.length || skillCount > bestSkillCount))
     ) {
       best = norm;
       bestScore = score;
@@ -11706,13 +11865,32 @@ async function recordLessonCompletedProgress(lessonId: string, completed = true)
     lastCompletedDate = '';
   }
 
+  const nextSkills = sanitizeSkillProgressMap(current.skillProgress || {});
+  if (completed && cleanId) {
+    const existingTp = nextSkills[cleanId]?.tabProgress;
+    nextSkills[cleanId] = {
+      ...(nextSkills[cleanId] || {}),
+      tabProgress: {
+        completedTabs:
+          existingTp && existingTp.completedTabs.length > 0
+            ? existingTp.completedTabs
+            : ['video', 'listening', 'reading', 'writing', 'speaking', 'bonus'],
+        highestUnlockedTab: 'bonus',
+        lastCompletedTab: existingTp?.lastCompletedTab || 'speaking',
+        progressPct: 100,
+        updatedAt: new Date().toISOString()
+      }
+    };
+  }
+
   return persistUserProgress({
     ...current,
     currentStreak,
     bestStreak,
     lastCompletedDate,
     streakDates: streakDates.slice(-366),
-    completedLessonIds: Array.from(completedMap.values()).slice(-200)
+    completedLessonIds: Array.from(completedMap.values()).slice(-200),
+    skillProgress: nextSkills
   });
 }
 
@@ -11816,6 +11994,139 @@ async function recordLessonSkillProgress(input: {
     skillProgress: nextSkillMap,
     missedItems: nextMissed
   });
+}
+
+async function recordLessonTabProgress(input: {
+  lessonId: string;
+  completedTabs?: LessonTabKey[];
+  highestUnlockedTab?: LessonTabKey;
+  lastCompletedTab?: LessonTabKey | '';
+  progressPct?: number;
+}): Promise<UserProgress | null> {
+  if (!ensureActiveSessionFromBridge() || !state.user) return null;
+  const cleanLessonId = String(input?.lessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  if (!cleanLessonId) return null;
+
+  const current = getUserProgress() || createDefaultUserProgress(state.user.uid);
+  const nowIso = new Date().toISOString();
+  const nextSkillMap = sanitizeSkillProgressMap(current.skillProgress || {});
+  const lessonEntry: LessonSkillMap = { ...(nextSkillMap[cleanLessonId] || {}) };
+  const prevTp: LessonTabProgress = lessonEntry.tabProgress || {
+    completedTabs: [],
+    highestUnlockedTab: 'video',
+    lastCompletedTab: '',
+    progressPct: 0,
+    updatedAt: nowIso
+  };
+
+  const mergedTabs = Array.from(
+    new Set(
+      [...(prevTp.completedTabs || []), ...(Array.isArray(input.completedTabs) ? input.completedTabs : [])]
+        .map((t) => String(t || '').trim().toLowerCase())
+        .filter((t): t is LessonTabKey => VALID_LESSON_TABS.includes(t as LessonTabKey))
+    )
+  ).slice(0, 8);
+
+  const inHighest = String(input.highestUnlockedTab || '').trim().toLowerCase() as LessonTabKey;
+  const prevHighestIdx = VALID_LESSON_TABS.indexOf(prevTp.highestUnlockedTab);
+  const inHighestIdx = VALID_LESSON_TABS.indexOf(inHighest);
+  const nextHighest: LessonTabKey =
+    inHighestIdx >= prevHighestIdx && inHighestIdx !== -1 ? inHighest : prevTp.highestUnlockedTab;
+
+  const inLast = String(input.lastCompletedTab || '').trim().toLowerCase() as LessonTabKey;
+  const prevLastIdx = prevTp.lastCompletedTab ? VALID_LESSON_TABS.indexOf(prevTp.lastCompletedTab) : -1;
+  const inLastIdx = VALID_LESSON_TABS.indexOf(inLast);
+  const nextLast: LessonTabKey | '' =
+    inLastIdx >= prevLastIdx && inLastIdx !== -1
+      ? inLast
+      : prevTp.lastCompletedTab || mergedTabs[mergedTabs.length - 1] || '';
+
+  const inPct = Math.max(0, Math.min(100, Math.round(Number(input.progressPct) || 0)));
+  const nextPct = Math.max(Number(prevTp.progressPct) || 0, inPct);
+
+  lessonEntry.tabProgress = {
+    completedTabs: mergedTabs,
+    highestUnlockedTab: nextHighest,
+    lastCompletedTab: nextLast,
+    progressPct: nextPct,
+    updatedAt: nowIso
+  };
+  nextSkillMap[cleanLessonId] = lessonEntry;
+
+  return persistUserProgress({
+    ...current,
+    skillProgress: nextSkillMap
+  });
+}
+
+async function resetLessonProgress(
+  lessonId: string,
+  initialTab: LessonTabKey = 'video'
+): Promise<UserProgress | null> {
+  if (!ensureActiveSessionFromBridge() || !state.user) return null;
+  const cleanId = String(lessonId || '').trim().slice(0, 128);
+  const cleanSkillKey = cleanId.replace(/[^a-zA-Z0-9_-]/g, '-');
+  const targetKey = normalizeLessonIdKey(cleanId);
+  if (!cleanId || !targetKey) return null;
+
+  const firstTab: LessonTabKey = VALID_LESSON_TABS.includes(initialTab) ? initialTab : 'video';
+  const current = getUserProgress() || createDefaultUserProgress(state.user.uid);
+  const nextCompleted = dedupeCompletedLessonIds(current.completedLessonIds).filter(
+    (id) => normalizeLessonIdKey(id) !== targetKey
+  );
+
+  const nowIso = new Date().toISOString();
+  const nextSkillMap = sanitizeSkillProgressMap(current.skillProgress || {});
+  const resetTp: LessonTabProgress = {
+    completedTabs: [],
+    highestUnlockedTab: firstTab,
+    lastCompletedTab: '',
+    progressPct: 0,
+    updatedAt: nowIso
+  };
+
+  let matchedSkillEntry = false;
+  for (const skKey of Object.keys(nextSkillMap)) {
+    if (skKey === cleanSkillKey || normalizeLessonIdKey(skKey) === targetKey) {
+      nextSkillMap[skKey] = {
+        ...nextSkillMap[skKey],
+        tabProgress: { ...resetTp }
+      };
+      matchedSkillEntry = true;
+    }
+  }
+  if (!matchedSkillEntry && cleanSkillKey) {
+    nextSkillMap[cleanSkillKey] = {
+      tabProgress: { ...resetTp }
+    };
+  }
+
+  void saveLearningState(
+    {
+      lastLessonId: cleanId,
+      lastLessonTab: firstTab,
+      lastLessonVideoIndex: 0,
+      clearVideoLessonId: cleanId
+    },
+    { immediate: true, silent: true }
+  ).catch(() => {});
+
+  return persistUserProgress({
+    ...current,
+    completedLessonIds: nextCompleted,
+    skillProgress: nextSkillMap
+  });
+}
+
+function getAdminAllUserProgress(): Record<string, UserProgress> {
+  if (!getComputedAdmin()) return {};
+  const dataset = getMergedDataset();
+  const out: Record<string, UserProgress> = { ...(dataset.progress || {}) };
+  for (const [uid, prog] of Object.entries(state.allProgress || {})) {
+    const picked = pickBestUserProgress(uid, prog, out[uid]);
+    if (picked) out[uid] = picked;
+  }
+  return out;
 }
 
 function subscribe(cb: (s: AuthState) => void): () => void {
@@ -13131,6 +13442,9 @@ const LinguaAuth = {
   isLessonCompleted,
   recordLessonCompletedProgress,
   recordLessonSkillProgress,
+  recordLessonTabProgress,
+  resetLessonProgress,
+  getAdminAllUserProgress,
   saveReminderPreferences,
   getLearningState,
   saveLearningState

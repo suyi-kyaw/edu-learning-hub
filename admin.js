@@ -14460,6 +14460,178 @@
     return `${mins} minutes`;
   }
 
+  const ADMIN_TAB_ORDER = ['video', 'listening', 'reading', 'writing', 'speaking', 'bonus'];
+  const ADMIN_TAB_LABELS = {
+    video: 'Video',
+    listening: 'Listening',
+    reading: 'Reading',
+    writing: 'Writing',
+    speaking: 'Speaking',
+    bonus: 'Bonus'
+  };
+
+  function getAdminAllUserProgressMap() {
+    if (window.LinguaAuth && typeof window.LinguaAuth.getAdminAllUserProgress === 'function') {
+      try {
+        const res = window.LinguaAuth.getAdminAllUserProgress();
+        if (res && typeof res === 'object') return res;
+      } catch (_) {}
+    }
+    return state.authState?.allProgress && typeof state.authState.allProgress === 'object' ? state.authState.allProgress : {};
+  }
+
+  function getAdminUserProgressRecord(user, allProgMap) {
+    if (!user || !allProgMap || typeof allProgMap !== 'object') return null;
+    const candidates = [user.uid, user.studentUid, user.firestoreUid]
+      .map((v) => String(v || '').trim())
+      .filter(Boolean);
+    for (const id of candidates) {
+      if (allProgMap[id]) return allProgMap[id];
+    }
+    const lowerSet = new Set(candidates.map((c) => c.toLowerCase()));
+    for (const [k, v] of Object.entries(allProgMap)) {
+      if (lowerSet.has(String(k || '').trim().toLowerCase())) return v;
+    }
+    return null;
+  }
+
+  function summarizeUserLessonProgressAdmin(user, allProgMap) {
+    const prog = getAdminUserProgressRecord(user, allProgMap);
+    const lessonsList = Array.isArray(state.lessonsData?.Lessons) ? state.lessonsData.Lessons : [];
+    const lessonLookup = new Map();
+    lessonsList.forEach((l) => {
+      const id = String(l?.id || l?.lessonId || '').trim();
+      if (id) lessonLookup.set(id.toLowerCase(), l);
+    });
+
+    if (!prog) {
+      return {
+        entries: [],
+        completedCount: 0,
+        activeCount: 0,
+        summaryText: 'No activity yet',
+        summaryPct: 0,
+        summaryBadge: 'is-idle'
+      };
+    }
+
+    const completedIds = Array.isArray(prog.completedLessonIds) ? prog.completedLessonIds : [];
+    const completedSet = new Set(completedIds.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean));
+    const skillMap = prog.skillProgress && typeof prog.skillProgress === 'object' ? prog.skillProgress : {};
+    const allLessonKeys = new Set([...completedIds, ...Object.keys(skillMap)]);
+
+    const entries = [];
+    allLessonKeys.forEach((rawId) => {
+      const cleanId = String(rawId || '').trim();
+      if (!cleanId) return;
+      const normId = cleanId.toLowerCase();
+      const lessonMeta = lessonLookup.get(normId);
+      const title = lessonMeta ? String(lessonMeta.title || lessonMeta.id || cleanId).trim() : cleanId;
+      const skillEntry = skillMap[cleanId] || skillMap[Object.keys(skillMap).find((k) => k.toLowerCase() === normId) || ''] || null;
+      const tp = skillEntry && skillEntry.tabProgress && typeof skillEntry.tabProgress === 'object' ? skillEntry.tabProgress : null;
+      const isCompleted = completedSet.has(normId) || Boolean(tp && Number(tp.progressPct) >= 100);
+
+      if (isCompleted) {
+        entries.push({
+          lessonId: cleanId,
+          title,
+          isCompleted: true,
+          pct: 100,
+          tabStatusText: '✓ Completed (All Tabs)',
+          updatedAt: String(tp?.updatedAt || '')
+        });
+        return;
+      }
+
+      if (tp) {
+        const doneTabs = Array.isArray(tp.completedTabs)
+          ? tp.completedTabs.map((t) => String(t || '').trim().toLowerCase()).filter((t) => ADMIN_TAB_ORDER.includes(t))
+          : [];
+        const lastTab = String(tp.lastCompletedTab || '').trim().toLowerCase() || (doneTabs[doneTabs.length - 1] || '');
+        const highestTab = String(tp.highestUnlockedTab || 'video').trim().toLowerCase();
+        const pct = Math.max(0, Math.min(99, Math.round(Number(tp.progressPct) || 0)));
+        const lastLbl = ADMIN_TAB_LABELS[lastTab] || '';
+        const nextLbl = ADMIN_TAB_LABELS[highestTab] || '';
+        const tabStatusText = lastLbl
+          ? nextLbl && highestTab !== lastTab
+            ? `Finished ${lastLbl} · Next: ${nextLbl}`
+            : `Finished up to ${lastLbl}`
+          : pct > 0 || (highestTab && highestTab !== 'video')
+          ? `At ${nextLbl || 'Video'}`
+          : 'Started';
+        entries.push({
+          lessonId: cleanId,
+          title,
+          isCompleted: false,
+          pct,
+          tabStatusText,
+          updatedAt: String(tp.updatedAt || '')
+        });
+        return;
+      }
+
+      if (skillEntry && typeof skillEntry === 'object') {
+        const activeSkills = ['speaking', 'writing', 'reading', 'listening'].filter((sk) => {
+          const st = skillEntry[sk];
+          return st && (Number(st.attempted) > 0 || Number(st.bestScore) > 0);
+        });
+        if (activeSkills.length > 0) {
+          const furthest = activeSkills[0];
+          const idx = Math.max(1, ADMIN_TAB_ORDER.indexOf(furthest));
+          const approxPct = Math.min(95, Math.round((idx / 5) * 100));
+          entries.push({
+            lessonId: cleanId,
+            title,
+            isCompleted: false,
+            pct: approxPct,
+            tabStatusText: `In ${ADMIN_TAB_LABELS[furthest] || furthest}`,
+            updatedAt: String(skillEntry[furthest]?.updatedAt || '')
+          });
+        }
+      }
+    });
+
+    entries.sort((a, b) => {
+      if (a.isCompleted !== b.isCompleted) return a.isCompleted ? 1 : -1;
+      const cmp = String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+      if (cmp !== 0) return cmp;
+      return a.title.localeCompare(b.title);
+    });
+
+    const completedCount = entries.filter((e) => e.isCompleted).length;
+    const inProgress = entries.filter((e) => !e.isCompleted);
+    if (entries.length === 0) {
+      return {
+        entries,
+        completedCount: 0,
+        activeCount: 0,
+        summaryText: 'No activity yet',
+        summaryPct: 0,
+        summaryBadge: 'is-idle'
+      };
+    }
+    if (inProgress.length > 0) {
+      const latest = inProgress[0];
+      const prefix = completedCount > 0 ? `${completedCount} done · ` : '';
+      return {
+        entries,
+        completedCount,
+        activeCount: inProgress.length,
+        summaryText: `${prefix}${latest.title}: ${latest.tabStatusText}`,
+        summaryPct: latest.pct,
+        summaryBadge: 'is-active'
+      };
+    }
+    return {
+      entries,
+      completedCount,
+      activeCount: 0,
+      summaryText: `✓ ${completedCount} lesson${completedCount === 1 ? '' : 's'} completed`,
+      summaryPct: 100,
+      summaryBadge: 'is-done'
+    };
+  }
+
   function openUserDetailModal(user, viewportRef = null) {
     if (!user) return;
     const liveUsers = window.LinguaAuth?.getState?.().allUsers || state.authState?.allUsers || [];
@@ -14478,6 +14650,7 @@
       : 'student';
     const curAccStatus = normalizeAccountStatusAdmin(user.accountStatus, userEmailLower);
     const registeredFormatted = formatRegistrationDateTimeAdmin(pickEarliestRegistrationMsAdmin(user));
+    const userProgSummary = summarizeUserLessonProgressAdmin(user, getAdminAllUserProgressMap());
 
     openModal(`
       <div class="admin-panel-head" style="margin-bottom:14px;">
@@ -14525,6 +14698,35 @@
             <label for="udCreatedAt">Registered Date &amp; Time</label>
             <input type="text" class="admin-input admin-input-readonly" id="udCreatedAt" value="${escapeHTML(registeredFormatted)}" readonly />
           </div>
+        </div>
+
+        <div class="admin-user-progress-panel">
+          <div class="admin-user-progress-panel-head">
+            <strong>Lesson Progress &amp; Tab Trace</strong>
+            <span>${userProgSummary.completedCount} completed · ${userProgSummary.activeCount} in progress</span>
+          </div>
+          ${
+            userProgSummary.entries.length === 0
+              ? '<p class="admin-user-progress-empty">No lesson activity recorded yet for this account.</p>'
+              : `<div class="admin-user-progress-list">
+                  ${userProgSummary.entries
+                    .map(
+                      (item) => `
+                    <div class="admin-user-progress-row">
+                      <div class="admin-user-progress-row-top">
+                        <span class="admin-user-progress-lesson">${escapeHTML(item.title)}</span>
+                        <span class="admin-user-progress-pct ${item.isCompleted ? 'is-done' : 'is-active'}">${item.pct}%</span>
+                      </div>
+                      <div class="admin-user-progress-status">${escapeHTML(item.tabStatusText)}</div>
+                      <div class="admin-user-progress-bar">
+                        <div class="admin-user-progress-fill ${item.isCompleted ? 'is-done' : 'is-active'}" style="width:${item.pct}%;"></div>
+                      </div>
+                    </div>
+                  `
+                    )
+                    .join('')}
+                </div>`
+          }
         </div>
 
         <div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px; border-top:1px solid #e2e8f0; padding-top:14px;">
@@ -14861,6 +15063,7 @@
     const requests = authState.allRequests || [];
     const pendingReqs = requests.filter((r) => r.status === 'pending');
     const users = authState.allUsers || [];
+    const allProgMap = getAdminAllUserProgressMap();
     const q = state.filters.userSearch.toLowerCase();
     const roleFilter = state.filters.userRole || 'all';
     const accFilter = state.filters.userAccountStatus || 'active';
@@ -15113,6 +15316,7 @@
                 <th>Plan</th>
                 <th>Expiry Date</th>
                 <th>Unlocked Lessons</th>
+                <th>Lesson Progress</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -15145,6 +15349,7 @@
                         const tempTag = u.mustChangePassword ? ' · Temp PW active' : '';
                         const regParts = formatRegistrationDatePartsAdmin(pickEarliestRegistrationMsAdmin(u));
                         const isNewFlag = u.isNewUser === true;
+                        const uProg = summarizeUserLessonProgressAdmin(u, allProgMap);
                         return `
                         <tr class="${uAccStatus === 'inactive' ? 'admin-row-inactive' : ''}${isNewFlag ? ' admin-row-new-user' : ''}">
                           <td>
@@ -15187,6 +15392,19 @@
                             </div>
                           </td>
                           <td>
+                            <div class="admin-user-progress-cell">
+                              <div class="admin-user-progress-cell-top">
+                                <span class="admin-user-progress-pill ${escapeHTML(uProg.summaryBadge)}">${escapeHTML(uProg.summaryText)}</span>
+                                ${uProg.entries.length > 0 ? `<span class="admin-user-progress-pct-sm">${uProg.summaryPct}%</span>` : ''}
+                              </div>
+                              ${
+                                uProg.entries.length > 0
+                                  ? `<div class="admin-user-progress-bar-sm"><div class="admin-user-progress-fill-sm ${escapeHTML(uProg.summaryBadge)}" style="width:${uProg.summaryPct}%;"></div></div>`
+                                  : ''
+                              }
+                            </div>
+                          </td>
+                          <td>
                             <div style="display:flex; gap:6px; flex-wrap:wrap;">
                               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-u-edit="${escapeHTML(
                                 u.uid
@@ -15203,7 +15421,7 @@
                       `;
                       })
                       .join('')
-                  : `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No registered users match your current filters.${
+                  : `<tr><td colspan="8" style="text-align:center; color:#64748b; padding:24px;">No registered users match your current filters.${
                       accFilter !== 'all' || roleFilter !== 'all' || memFilter !== 'all' || q
                         ? ` <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnResetUserFilters" style="margin-left:8px;">Show All Users</button>`
                         : ''

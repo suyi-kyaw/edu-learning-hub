@@ -257,6 +257,94 @@
     return order.map(function (k) { return byKey[k]; }).slice(-200);
   }
 
+  function sanitizeSkillProgressFast(rawSkillMap) {
+    var out = {};
+    if (!rawSkillMap || typeof rawSkillMap !== 'object' || Array.isArray(rawSkillMap)) return out;
+    var skillKeys = ['listening', 'reading', 'writing', 'speaking'];
+    var validTabs = ['video', 'listening', 'reading', 'writing', 'speaking', 'bonus'];
+    var keys = Object.keys(rawSkillMap).slice(0, 100);
+    for (var i = 0; i < keys.length; i++) {
+      var rawLessonId = keys[i];
+      var rawEntry = rawSkillMap[rawLessonId];
+      var cleanLessonId = String(rawLessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+      if (!cleanLessonId || !rawEntry || typeof rawEntry !== 'object') continue;
+      var lessonObj = {};
+      for (var s = 0; s < skillKeys.length; s++) {
+        var sk = skillKeys[s];
+        var src = rawEntry[sk];
+        if (!src || typeof src !== 'object') continue;
+        var attempted = Math.max(0, Math.min(10000, Math.round(Number(src.attempted) || 0)));
+        var correct = Math.max(0, Math.min(attempted || 10000, Math.round(Number(src.correct) || 0)));
+        var bestScore = Math.max(0, Math.min(100, Math.round(Number(src.bestScore) || 0)));
+        lessonObj[sk] = {
+          attempted: attempted,
+          correct: correct,
+          bestScore: bestScore,
+          completed: Boolean(src.completed || bestScore >= 60 || correct > 0),
+          updatedAt: String(src.updatedAt || '').trim().slice(0, 40)
+        };
+      }
+      if (rawEntry.tabProgress && typeof rawEntry.tabProgress === 'object' && !Array.isArray(rawEntry.tabProgress)) {
+        var tp = rawEntry.tabProgress;
+        var seenTab = {};
+        var completedTabs = [];
+        if (Array.isArray(tp.completedTabs)) {
+          for (var t = 0; t < tp.completedTabs.length; t++) {
+            var tn = String(tp.completedTabs[t] || '').trim().toLowerCase();
+            if (validTabs.indexOf(tn) !== -1 && !seenTab[tn]) {
+              seenTab[tn] = true;
+              completedTabs.push(tn);
+            }
+          }
+          completedTabs = completedTabs.slice(0, 8);
+        }
+        var rawHighest = String(tp.highestUnlockedTab || '').trim().toLowerCase();
+        var rawLast = String(tp.lastCompletedTab || '').trim().toLowerCase();
+        lessonObj.tabProgress = {
+          completedTabs: completedTabs,
+          highestUnlockedTab: validTabs.indexOf(rawHighest) !== -1 ? rawHighest : (completedTabs[completedTabs.length - 1] || 'video'),
+          lastCompletedTab: validTabs.indexOf(rawLast) !== -1 ? rawLast : (completedTabs[completedTabs.length - 1] || ''),
+          progressPct: Math.max(0, Math.min(100, Math.round(Number(tp.progressPct) || 0))),
+          updatedAt: String(tp.updatedAt || '').trim().slice(0, 40)
+        };
+      }
+      if (Object.keys(lessonObj).length > 0) {
+        out[cleanLessonId] = lessonObj;
+      }
+    }
+    return out;
+  }
+
+  function sanitizeMissedItemsFast(rawList) {
+    if (!Array.isArray(rawList)) return [];
+    var byKey = {};
+    var order = [];
+    for (var i = 0; i < rawList.length; i++) {
+      var item = rawList[i];
+      if (!item || typeof item !== 'object') continue;
+      var text = String(item.text || '').trim().slice(0, 120);
+      if (!text) continue;
+      var rawSkill = String(item.skill || '').toLowerCase();
+      var skill = ['listening', 'reading', 'writing', 'speaking'].indexOf(rawSkill) !== -1 ? rawSkill : 'reading';
+      var lessonId = String(item.lessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+      var key = String(item.key || (lessonId + ':' + skill + ':' + text)).trim().slice(0, 160);
+      var prev = byKey[key];
+      var count = Math.max(1, Math.min(5000, Math.round(Number(item.count) || 1)));
+      if (!prev) order.push(key);
+      byKey[key] = {
+        key: key,
+        text: text,
+        pinyin: String(item.pinyin || '').trim().slice(0, 140),
+        meaning: String(item.meaning || '').trim().slice(0, 180),
+        skill: skill,
+        lessonId: lessonId,
+        count: prev ? Math.max(prev.count, count) : count,
+        lastMissedAt: String(item.lastMissedAt || '').trim().slice(0, 40)
+      };
+    }
+    return order.map(function (k) { return byKey[k]; }).sort(function (a, b) { return b.count - a.count; }).slice(0, 80);
+  }
+
   function createDefaultUserProgressFast(uid) {
     return {
       uid: String(uid || ''),
@@ -267,7 +355,9 @@
       completedLessonIds: [],
       reminderEnabled: true,
       reminderTime: '18:00',
-      lastNotifiedDate: ''
+      lastNotifiedDate: '',
+      skillProgress: {},
+      missedItems: []
     };
   }
 
@@ -315,6 +405,8 @@
       reminderEnabled: raw.reminderEnabled !== false,
       reminderTime: sanitizeTimeStrFast(raw.reminderTime),
       lastNotifiedDate: sanitizeDateStrFast(raw.lastNotifiedDate),
+      skillProgress: sanitizeSkillProgressFast(raw.skillProgress),
+      missedItems: sanitizeMissedItemsFast(raw.missedItems),
       updatedAt: raw.updatedAt ? String(raw.updatedAt).trim() : undefined
     };
   }
@@ -327,16 +419,20 @@
       if (!cand || typeof cand !== 'object') continue;
       var norm = normalizeUserProgressFast(cand, uid);
       var ts = parseTsFast(norm.updatedAt);
+      var skillCount = norm.skillProgress ? Object.keys(norm.skillProgress).length : 0;
       var hasActivity =
         norm.completedLessonIds.length > 0 ||
         norm.currentStreak > 0 ||
         norm.bestStreak > 0 ||
+        skillCount > 0 ||
         Boolean(norm.lastCompletedDate);
       var score = ts > 0 ? ts : hasActivity ? 1 : 0;
       if (
         !best ||
         score > bestScore ||
-        (score === bestScore && norm.completedLessonIds.length > best.completedLessonIds.length)
+        (score === bestScore &&
+          (norm.completedLessonIds.length > best.completedLessonIds.length ||
+            skillCount > (best.skillProgress ? Object.keys(best.skillProgress).length : 0)))
       ) {
         best = norm;
         bestScore = score;
@@ -1208,6 +1304,7 @@
           myRequests: [],
           allRequests: [],
           allUsers: [],
+          allProgress: {},
           lessonCatalog: (base && base.lessonCatalog) || {},
           siteConfig: base && base.siteConfig,
           lastError: base && base.lastError ? base.lastError : null
@@ -1236,6 +1333,7 @@
           myRequests: [],
           allRequests: [],
           allUsers: [],
+          allProgress: {},
           lessonCatalog: (base && base.lessonCatalog) || {},
           siteConfig: base && base.siteConfig,
           lastError: (base && base.lastError) || ACCOUNT_DISABLED_MSG
@@ -1302,6 +1400,7 @@
       if (!mergedAdmin) {
         merged.allUsers = [];
         merged.allRequests = [];
+        merged.allProgress = {};
       } else {
         if (!fastSessionOverride.allUsers && Array.isArray(base.allUsers) && base.allUsers.length > 0) {
           merged.allUsers = base.allUsers;
@@ -1309,6 +1408,13 @@
         if (!fastSessionOverride.allRequests && Array.isArray(base.allRequests)) {
           merged.allRequests = base.allRequests;
         }
+        var ovAllProg = readLocalOverlaySafe().progress || {};
+        var mergedAllProg = Object.assign({}, (base && base.allProgress) || {}, (fastSessionOverride && fastSessionOverride.allProgress) || {});
+        Object.keys(ovAllProg).forEach(function (pUid) {
+          var picked = pickBestUserProgressFast(pUid, ovAllProg[pUid], mergedAllProg[pUid]);
+          if (picked) mergedAllProg[pUid] = picked;
+        });
+        merged.allProgress = mergedAllProg;
       }
       return merged;
     }
@@ -1353,7 +1459,8 @@
                 myRequests: Array.isArray(nextBase.myRequests) ? nextBase.myRequests : fastSessionOverride.myRequests,
                 userProgress: mergedProgSub || fastSessionOverride.userProgress,
                 allUsers: Array.isArray(nextBase.allUsers) && nextBase.allUsers.length > 0 ? nextBase.allUsers : fastSessionOverride.allUsers,
-                allRequests: Array.isArray(nextBase.allRequests) ? nextBase.allRequests : fastSessionOverride.allRequests
+                allRequests: Array.isArray(nextBase.allRequests) ? nextBase.allRequests : fastSessionOverride.allRequests,
+                allProgress: nextBase.allProgress || fastSessionOverride.allProgress
               });
             }
           }
@@ -1839,6 +1946,12 @@
       typeof api.recordLessonCompletedProgress === 'function' ? api.recordLessonCompletedProgress.bind(api) : null;
     var origSaveReminderPreferences =
       typeof api.saveReminderPreferences === 'function' ? api.saveReminderPreferences.bind(api) : null;
+    var origRecordLessonSkillProgress =
+      typeof api.recordLessonSkillProgress === 'function' ? api.recordLessonSkillProgress.bind(api) : null;
+    var origRecordLessonTabProgress =
+      typeof api.recordLessonTabProgress === 'function' ? api.recordLessonTabProgress.bind(api) : null;
+    var origResetLessonProgress =
+      typeof api.resetLessonProgress === 'function' ? api.resetLessonProgress.bind(api) : null;
 
     function getCanonicalProgressFromSnap(snap) {
       if (!snap || !snap.user || !snap.user.uid) return null;
@@ -2006,6 +2119,24 @@
         lastCompletedDate = '';
       }
 
+      var nextSkills = sanitizeSkillProgressFast(current.skillProgress || {});
+      if (isDone && cleanId) {
+        var existingTabProg = (nextSkills[cleanId] && nextSkills[cleanId].tabProgress) || null;
+        nextSkills[cleanId] = Object.assign({}, nextSkills[cleanId] || {}, {
+          tabProgress: {
+            completedTabs:
+              existingTabProg && Array.isArray(existingTabProg.completedTabs) && existingTabProg.completedTabs.length > 0
+                ? existingTabProg.completedTabs
+                : ['video', 'listening', 'reading', 'writing', 'speaking', 'bonus'],
+            highestUnlockedTab: 'bonus',
+            lastCompletedTab:
+              (existingTabProg && existingTabProg.lastCompletedTab) || 'speaking',
+            progressPct: 100,
+            updatedAt: new Date().toISOString()
+          }
+        });
+      }
+
       var mutEpoch = authSessionEpoch;
       var savedLocal = persistFastProgressLocally(uid, {
         uid: uid,
@@ -2016,7 +2147,9 @@
         completedLessonIds: completedLessonIds,
         reminderEnabled: current.reminderEnabled,
         reminderTime: current.reminderTime,
-        lastNotifiedDate: current.lastNotifiedDate
+        lastNotifiedDate: current.lastNotifiedDate,
+        skillProgress: nextSkills,
+        missedItems: current.missedItems || []
       });
 
       if (origRecordLessonCompletedProgress) {
@@ -2056,7 +2189,9 @@
         completedLessonIds: current.completedLessonIds,
         reminderEnabled: typeof p.enabled === 'boolean' ? p.enabled : current.reminderEnabled,
         reminderTime: p.time !== undefined ? sanitizeTimeStrFast(p.time) : current.reminderTime,
-        lastNotifiedDate: p.lastNotifiedDate !== undefined ? sanitizeDateStrFast(p.lastNotifiedDate) : current.lastNotifiedDate
+        lastNotifiedDate: p.lastNotifiedDate !== undefined ? sanitizeDateStrFast(p.lastNotifiedDate) : current.lastNotifiedDate,
+        skillProgress: current.skillProgress || {},
+        missedItems: current.missedItems || []
       });
 
       if (origSaveReminderPreferences) {
@@ -2078,6 +2213,199 @@
         } catch (_) {}
       }
       return savedLocal;
+    };
+
+    api.recordLessonTabProgress = async function (input) {
+      var snap = computeMergedState();
+      if (!snap || !snap.user || !snap.user.uid) return null;
+      var uid = String(snap.user.uid);
+      var cleanLessonId = String((input && input.lessonId) || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+      if (!cleanLessonId) return null;
+      var validTabs = ['video', 'listening', 'reading', 'writing', 'speaking', 'bonus'];
+      var current = getCanonicalProgressFromSnap(snap) || createDefaultUserProgressFast(uid);
+      var nextSkills = sanitizeSkillProgressFast(current.skillProgress || {});
+      var existingEntry = nextSkills[cleanLessonId] || {};
+      var prevTp = existingEntry.tabProgress || { completedTabs: [], highestUnlockedTab: 'video', lastCompletedTab: '', progressPct: 0, updatedAt: '' };
+      var tabMap = {};
+      var mergedTabs = [];
+      (Array.isArray(prevTp.completedTabs) ? prevTp.completedTabs : []).concat(
+        Array.isArray(input && input.completedTabs) ? input.completedTabs : []
+      ).forEach(function (t) {
+        var tn = String(t || '').trim().toLowerCase();
+        if (validTabs.indexOf(tn) !== -1 && !tabMap[tn]) {
+          tabMap[tn] = true;
+          mergedTabs.push(tn);
+        }
+      });
+      var inHighest = String((input && input.highestUnlockedTab) || '').trim().toLowerCase();
+      var prevHighestIdx = validTabs.indexOf(String(prevTp.highestUnlockedTab || 'video'));
+      var inHighestIdx = validTabs.indexOf(inHighest);
+      var nextHighest = inHighestIdx >= prevHighestIdx && inHighestIdx !== -1 ? inHighest : (prevTp.highestUnlockedTab || 'video');
+      var inLast = String((input && input.lastCompletedTab) || '').trim().toLowerCase();
+      var prevLastIdx = validTabs.indexOf(String(prevTp.lastCompletedTab || ''));
+      var inLastIdx = validTabs.indexOf(inLast);
+      var nextLast = inLastIdx >= prevLastIdx && inLastIdx !== -1 ? inLast : (prevTp.lastCompletedTab || mergedTabs[mergedTabs.length - 1] || '');
+      var inPct = Math.max(0, Math.min(100, Math.round(Number(input && input.progressPct) || 0)));
+      var nextPct = Math.max(Number(prevTp.progressPct) || 0, inPct);
+      var nowIso = new Date().toISOString();
+      nextSkills[cleanLessonId] = Object.assign({}, existingEntry, {
+        tabProgress: {
+          completedTabs: mergedTabs,
+          highestUnlockedTab: nextHighest,
+          lastCompletedTab: nextLast,
+          progressPct: nextPct,
+          updatedAt: nowIso
+        }
+      });
+
+      var mutEpoch = authSessionEpoch;
+      var savedLocal = persistFastProgressLocally(uid, {
+        uid: uid,
+        currentStreak: current.currentStreak,
+        bestStreak: current.bestStreak,
+        lastCompletedDate: current.lastCompletedDate,
+        streakDates: current.streakDates,
+        completedLessonIds: current.completedLessonIds,
+        reminderEnabled: current.reminderEnabled,
+        reminderTime: current.reminderTime,
+        lastNotifiedDate: current.lastNotifiedDate,
+        skillProgress: nextSkills,
+        missedItems: current.missedItems || []
+      });
+
+      if (origRecordLessonTabProgress) {
+        try {
+          var remoteRes = await origRecordLessonTabProgress(input);
+          if (explicitLoggedOut || isLoggingOut || authSessionEpoch !== mutEpoch) {
+            return null;
+          }
+          if (remoteRes) {
+            var bestAfter = pickBestUserProgressFast(uid, remoteRes, savedLocal);
+            if (bestAfter) {
+              if (fastSessionOverride && fastSessionOverride.user && fastSessionOverride.user.uid === uid) {
+                fastSessionOverride = Object.assign({}, fastSessionOverride, { userProgress: bestAfter });
+              }
+              notifyAllListeners();
+              return bestAfter;
+            }
+          }
+        } catch (_) {}
+      }
+      return savedLocal;
+    };
+
+    api.resetLessonProgress = async function (lessonId, initialTab) {
+      var snap = computeMergedState();
+      if (!snap || !snap.user || !snap.user.uid) return null;
+      var uid = String(snap.user.uid);
+      var cleanId = String(lessonId || '').trim().slice(0, 128);
+      var cleanSkillKey = cleanId.replace(/[^a-zA-Z0-9_-]/g, '-');
+      var targetKey = normalizeLessonIdKeyFast(cleanId);
+      if (!cleanId || !targetKey) return null;
+
+      var validTabs = ['video', 'listening', 'reading', 'writing', 'speaking', 'bonus'];
+      var firstTab = validTabs.indexOf(String(initialTab || '').trim().toLowerCase()) !== -1
+        ? String(initialTab).trim().toLowerCase()
+        : 'video';
+      var current = getCanonicalProgressFromSnap(snap) || createDefaultUserProgressFast(uid);
+      var nextCompleted = dedupeCompletedLessonIdsFast(current.completedLessonIds).filter(function (id) {
+        return normalizeLessonIdKeyFast(id) !== targetKey;
+      });
+      var nowIso = new Date().toISOString();
+      var nextSkills = sanitizeSkillProgressFast(current.skillProgress || {});
+      var resetTp = {
+        completedTabs: [],
+        highestUnlockedTab: firstTab,
+        lastCompletedTab: '',
+        progressPct: 0,
+        updatedAt: nowIso
+      };
+      var matched = false;
+      Object.keys(nextSkills).forEach(function (sk) {
+        if (sk === cleanSkillKey || normalizeLessonIdKeyFast(sk) === targetKey) {
+          nextSkills[sk] = Object.assign({}, nextSkills[sk], { tabProgress: Object.assign({}, resetTp) });
+          matched = true;
+        }
+      });
+      if (!matched && cleanSkillKey) {
+        nextSkills[cleanSkillKey] = { tabProgress: Object.assign({}, resetTp) };
+      }
+
+      var mutEpoch = authSessionEpoch;
+      var savedLocal = persistFastProgressLocally(uid, {
+        uid: uid,
+        currentStreak: current.currentStreak,
+        bestStreak: current.bestStreak,
+        lastCompletedDate: current.lastCompletedDate,
+        streakDates: current.streakDates,
+        completedLessonIds: nextCompleted,
+        reminderEnabled: current.reminderEnabled,
+        reminderTime: current.reminderTime,
+        lastNotifiedDate: current.lastNotifiedDate,
+        skillProgress: nextSkills,
+        missedItems: current.missedItems || []
+      });
+
+      if (origResetLessonProgress) {
+        try {
+          var remoteRes = await origResetLessonProgress(cleanId, firstTab);
+          if (explicitLoggedOut || isLoggingOut || authSessionEpoch !== mutEpoch) {
+            return null;
+          }
+          if (remoteRes) {
+            var bestAfter = pickBestUserProgressFast(uid, remoteRes, savedLocal);
+            if (bestAfter) {
+              if (fastSessionOverride && fastSessionOverride.user && fastSessionOverride.user.uid === uid) {
+                fastSessionOverride = Object.assign({}, fastSessionOverride, { userProgress: bestAfter });
+              }
+              notifyAllListeners();
+              return bestAfter;
+            }
+          }
+        } catch (_) {}
+      }
+      return savedLocal;
+    };
+
+    if (origRecordLessonSkillProgress) {
+      api.recordLessonSkillProgress = async function (input) {
+        var snap = computeMergedState();
+        var uid = snap && snap.user && snap.user.uid ? String(snap.user.uid) : '';
+        var mutEpoch = authSessionEpoch;
+        try {
+          var res = await origRecordLessonSkillProgress(input);
+          if (explicitLoggedOut || isLoggingOut || authSessionEpoch !== mutEpoch) {
+            return null;
+          }
+          if (res && uid) {
+            var synced = persistFastProgressLocally(uid, res);
+            return synced || res;
+          }
+          return res;
+        } catch (_) {
+          return null;
+        }
+      };
+    }
+
+    api.getAdminAllUserProgress = function () {
+      var snap = computeMergedState();
+      if (!snap || !snap.isAdmin) return {};
+      var baseMap = {};
+      if (origApi && typeof origApi.getAdminAllUserProgress === 'function') {
+        try {
+          baseMap = origApi.getAdminAllUserProgress() || {};
+        } catch (_) {
+          baseMap = {};
+        }
+      }
+      var ovProg = readLocalOverlaySafe().progress || {};
+      var mergedMap = Object.assign({}, snap.allProgress || {}, baseMap);
+      Object.keys(ovProg).forEach(function (uid) {
+        var picked = pickBestUserProgressFast(uid, ovProg[uid], mergedMap[uid]);
+        if (picked) mergedMap[uid] = picked;
+      });
+      return mergedMap;
     };
 
     // Expose pre-warm helper for diagnostics

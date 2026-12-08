@@ -3233,8 +3233,30 @@ function applyHomepageSiteConfig(cfg) {
   setText("homeHeroTitleLine1", cfg.heroTitleLine1);
   setText("homeHeroTitleHighlight", cfg.heroTitleHighlight);
   setText("homeHeroSubtitle", cfg.heroSubtitle);
-  setText("homeHeroPrimaryCta", cfg.heroPrimaryCta);
-  setText("homeHeroSecondaryCta", cfg.heroSecondaryCta);
+  const resolveHeroCtaHref = (label, defaultHref) => {
+    const text = String(label || "").trim().toLowerCase();
+    if (!text) return defaultHref;
+    if (text.includes("lesson") && !text.includes("stor") && !text.includes("reel")) {
+      return "lessons.html";
+    }
+    if (text.includes("stor") || text.includes("reel")) {
+      return "story.html";
+    }
+    if (text.includes("game")) {
+      return "#games";
+    }
+    return defaultHref;
+  };
+  const primaryCtaEl = document.getElementById("homeHeroPrimaryCta");
+  if (primaryCtaEl) {
+    setText("homeHeroPrimaryCta", cfg.heroPrimaryCta);
+    primaryCtaEl.setAttribute("href", resolveHeroCtaHref(cfg.heroPrimaryCta || primaryCtaEl.textContent, "story.html"));
+  }
+  const secondaryCtaEl = document.getElementById("homeHeroSecondaryCta");
+  if (secondaryCtaEl) {
+    setText("homeHeroSecondaryCta", cfg.heroSecondaryCta);
+    secondaryCtaEl.setAttribute("href", resolveHeroCtaHref(cfg.heroSecondaryCta || secondaryCtaEl.textContent, "lessons.html"));
+  }
 
   const bannerEl = document.getElementById("homeHeroBannerImg");
   if (bannerEl && cfg.heroBannerUrl) {

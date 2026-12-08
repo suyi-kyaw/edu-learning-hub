@@ -280,9 +280,11 @@ function parseServerVideoProgressMap(raw) {
       const entry = rawVideos[vidKey];
       if (!cleanVidKey || !entry || typeof entry !== 'object') continue;
       const rawStatus = String(entry.status || '').trim().toLowerCase();
-      if (rawStatus !== 'complete' && rawStatus !== 'in_progress') continue;
+      if (rawStatus !== 'complete' && rawStatus !== 'in_progress' && rawStatus !== 'new') continue;
       const pctNum = Number(entry.maxPct);
-      const maxPct = Number.isFinite(pctNum)
+      const maxPct = rawStatus === 'new'
+        ? 0
+        : Number.isFinite(pctNum)
         ? Math.max(0, Math.min(100, Math.round(pctNum)))
         : (rawStatus === 'complete' ? 100 : 0);
       cleanVideos[cleanVidKey] = {
@@ -328,15 +330,25 @@ function mergeServerVideoProgressJson(existingRaw, incomingRaw) {
       } else if (!b) {
         outVids[vk] = { ...a };
       } else {
-        const status = a.status === 'complete' || b.status === 'complete' ? 'complete' : 'in_progress';
-        const maxPct = Math.max(a.maxPct || 0, b.maxPct || 0, status === 'complete' ? 90 : 0);
         const aMs = Date.parse(a.updatedAt || '') || 0;
         const bMs = Date.parse(b.updatedAt || '') || 0;
-        outVids[vk] = {
-          status,
-          maxPct: Math.min(100, maxPct),
-          updatedAt: bMs >= aMs ? (b.updatedAt || a.updatedAt) : (a.updatedAt || b.updatedAt)
-        };
+        if (bMs > aMs && b.status === 'new') {
+          outVids[vk] = { status: 'new', maxPct: 0, updatedAt: b.updatedAt };
+        } else if (aMs > bMs && a.status === 'new') {
+          outVids[vk] = { status: 'new', maxPct: 0, updatedAt: a.updatedAt };
+        } else if (a.status === 'new' && bMs >= aMs) {
+          outVids[vk] = { ...b };
+        } else if (b.status === 'new' && aMs >= bMs) {
+          outVids[vk] = { ...a };
+        } else {
+          const status = a.status === 'complete' || b.status === 'complete' ? 'complete' : 'in_progress';
+          const maxPct = Math.max(a.maxPct || 0, b.maxPct || 0, status === 'complete' ? 90 : 0);
+          outVids[vk] = {
+            status,
+            maxPct: Math.min(100, maxPct),
+            updatedAt: bMs >= aMs ? (b.updatedAt || a.updatedAt) : (a.updatedAt || b.updatedAt)
+          };
+        }
       }
     }
     if (Object.keys(outVids).length > 0) {
@@ -1514,6 +1526,7 @@ function sanitizeSkillProgressServer(rawSkillMap) {
     return out;
   }
   const skillKeys = ['listening', 'reading', 'writing', 'speaking'];
+  const validTabs = ['video', 'listening', 'reading', 'writing', 'speaking', 'bonus'];
   const entries = Object.entries(rawSkillMap).slice(0, 100);
   for (const [rawLessonId, rawEntry] of entries) {
     const cleanLessonId = String(rawLessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
@@ -1531,6 +1544,34 @@ function sanitizeSkillProgressServer(rawSkillMap) {
         bestScore,
         completed: Boolean(src.completed || bestScore >= 60 || correct > 0),
         updatedAt: String(src.updatedAt || '').trim().slice(0, 40)
+      };
+    }
+    if (rawEntry.tabProgress && typeof rawEntry.tabProgress === 'object' && !Array.isArray(rawEntry.tabProgress)) {
+      const tp = rawEntry.tabProgress;
+      const completedTabs = Array.isArray(tp.completedTabs)
+        ? Array.from(
+            new Set(
+              tp.completedTabs
+                .map((t) => String(t || '').trim().toLowerCase())
+                .filter((t) => validTabs.includes(t))
+            )
+          ).slice(0, 8)
+        : [];
+      const rawHighest = String(tp.highestUnlockedTab || '').trim().toLowerCase();
+      const rawLast = String(tp.lastCompletedTab || '').trim().toLowerCase();
+      const highestUnlockedTab = validTabs.includes(rawHighest)
+        ? rawHighest
+        : (completedTabs[completedTabs.length - 1] || 'video');
+      const lastCompletedTab = validTabs.includes(rawLast)
+        ? rawLast
+        : (completedTabs[completedTabs.length - 1] || '');
+      const progressPct = Math.max(0, Math.min(100, Math.round(Number(tp.progressPct) || 0)));
+      lessonObj.tabProgress = {
+        completedTabs,
+        highestUnlockedTab,
+        lastCompletedTab,
+        progressPct,
+        updatedAt: String(tp.updatedAt || '').trim().slice(0, 40)
       };
     }
     if (Object.keys(lessonObj).length > 0) {
@@ -1645,6 +1686,7 @@ function buildSessionResponse(store, user, token) {
     payload.allUsers = Object.values(store.users || {})
       .map(sanitizeUserPublic)
       .sort((a, b) => (a.username || '').localeCompare(b.username || ''));
+    payload.allProgress = store.userProgress || {};
   }
   return payload;
 }
