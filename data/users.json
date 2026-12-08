@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-08T08:23:42.712Z",
+  "updatedAt": "2026-12-08T08:23:44.043Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -26,13 +26,13 @@
       "passwordSalt": "b0105f8c1c0deeea1c0b92e3f7f9fb06",
       "passwordHash": "sha256$b0105f8c1c0deeea1c0b92e3f7f9fb06$b203c3444d568c20ebf8a0c0a5354685c8e7e9b65276f180b2a02602d621dbe9",
       "lastLessonId": "hsk-4861",
-      "lastLessonTab": "video",
+      "lastLessonTab": "writing",
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"in_progress\",\"maxPct\":10,\"updatedAt\":\"2026-12-04T08:02:48.301Z\"}}}",
-      "lastLessonUpdatedAt": "2026-12-08T08:23:42.447Z",
+      "lastLessonUpdatedAt": "2026-12-08T08:23:43.947Z",
       "isNewUser": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-08T08:23:42.711Z"
+      "updatedAt": "2026-12-08T08:23:44.041Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
