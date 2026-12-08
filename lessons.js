@@ -26,6 +26,23 @@
   let activeWorkspaceTab = 'video'; // 'video', 'listening', 'reading', 'writing', 'speaking', 'bonus'
   let activeWritingCharIndex = 0;
   let activeWritingMode = 'stroke'; // 'stroke' | 'pinyin-write' | 'component-match'
+  let activeWritingSource = 'admin'; // 'admin' | 'vocab' | 'custom'
+  let activeWritingGlyphIndex = 0;
+  let activeWritingWordKey = '';
+  let activeWordSlotScores = {};
+  let customWritingWordsByLesson = {};
+  let writingAutoAdvanceTimer = null;
+  let writingCustomInputNotice = '';
+  const CUSTOM_WRITING_STORAGE_KEY = 'linguapath_custom_writing_words_v1';
+  try {
+    const savedCustomWords = localStorage.getItem(CUSTOM_WRITING_STORAGE_KEY);
+    if (savedCustomWords) {
+      const parsed = JSON.parse(savedCustomWords);
+      if (parsed && typeof parsed === 'object') {
+        customWritingWordsByLesson = parsed;
+      }
+    }
+  } catch (_) {}
   let exerciseAnswersState = { listening: {}, reading: {} }; // { listening: { qNum: bool }, reading: { qNum: bool } }
   const autoReviewedLessons = new Set();
   let studentSlideDecks = [];
@@ -3079,6 +3096,15 @@
     activeWorkspaceTab = initialTab;
     activeLessonVideoIndex = requestedVideoIdx;
     activeWritingCharIndex = 0;
+    activeWritingSource = 'admin';
+    activeWritingGlyphIndex = 0;
+    activeWritingWordKey = '';
+    activeWordSlotScores = {};
+    writingCustomInputNotice = '';
+    if (writingAutoAdvanceTimer) {
+      clearTimeout(writingAutoAdvanceTimer);
+      writingAutoAdvanceTimer = null;
+    }
     exerciseAnswersState = { listening: {}, reading: {} };
 
     saveUserLearningState(
@@ -3399,6 +3425,14 @@
     // Stop active speech recognition recording if user leaves speaking tab
     if (tabName !== 'speaking') {
       stopPronunciationRecording();
+    }
+
+    // Cancel pending stroke auto-advance or stroke animation when leaving writing tab
+    if (tabName !== 'writing') {
+      clearWritingAutoAdvanceTimer();
+      if (typeof isStrokeAnimating !== 'undefined' && isStrokeAnimating) {
+        stopStrokeAnimation();
+      }
     }
 
     const tabsBarEl = document.querySelector('.workspace-tabs-bar');
@@ -5433,6 +5467,7 @@
   let currentStrokePoints = [];
   let strokeOrderDemoTimer = null;
   let currentHanziWriter = null;
+  let activeWritingWord = null;
   let activeWritingChar = null;
   let activeWritingLesson = null;
   let activeWritingChars = [];
@@ -5442,6 +5477,104 @@
   let writingHintFlashTimer = null;
   let activeCanvasLoadToken = 0;
   const hanziCharDataCache = Object.create(null);
+  const glyphStrokeCounts = Object.create(null);
+
+  function clearWritingAutoAdvanceTimer() {
+    if (writingAutoAdvanceTimer) {
+      clearTimeout(writingAutoAdvanceTimer);
+      writingAutoAdvanceTimer = null;
+    }
+  }
+
+  function extractHanziGlyphs(rawText) {
+    const matches = String(rawText || '').match(/[\u4e00-\u9fa5]/g);
+    return matches ? matches : [];
+  }
+
+  function buildWordAutoPinyin(hanziText) {
+    const glyphs = extractHanziGlyphs(hanziText);
+    if (!glyphs.length) return '';
+    const mapObj = typeof HANZI_PINYIN_MAP !== 'undefined' ? HANZI_PINYIN_MAP : {};
+    const syllables = glyphs.map(ch => mapObj[ch] || '').filter(Boolean);
+    return syllables.length === glyphs.length ? syllables.join(' ') : syllables.join(' ');
+  }
+
+  function getWritingSlotPinyin(glyph, fullWordPinyin, slotIdx) {
+    const tokens = String(fullWordPinyin || '')
+      .replace(/[!,?.;:'"—\-()（）]/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (tokens.length > 0 && tokens[slotIdx]) {
+      return tokens[slotIdx];
+    }
+    const mapObj = typeof HANZI_PINYIN_MAP !== 'undefined' ? HANZI_PINYIN_MAP : {};
+    return mapObj[glyph] || '';
+  }
+
+  function getCustomWordsForLesson(lessonId) {
+    const key = String(lessonId || 'global').trim().toLowerCase() || 'global';
+    const list = customWritingWordsByLesson[key];
+    return Array.isArray(list) ? list : [];
+  }
+
+  function saveCustomWordsForLesson(lessonId, list) {
+    const key = String(lessonId || 'global').trim().toLowerCase() || 'global';
+    customWritingWordsByLesson[key] = list;
+    try {
+      localStorage.setItem(CUSTOM_WRITING_STORAGE_KEY, JSON.stringify(customWritingWordsByLesson));
+    } catch (_) {}
+  }
+
+  function getLessonWritingPools(lesson) {
+    const lessonId = lesson && lesson.id;
+    const adminChars = allWriting
+      .filter(w => isSameLessonId(w.lessonId || w.lesson_id, lessonId) && extractHanziGlyphs(w.character).length > 0)
+      .slice()
+      .sort((a, b) => (Number(a.order || a.order_num) || 0) - (Number(b.order || b.order_num) || 0))
+      .map(w => ({
+        ...w,
+        character: String(w.character || '').trim(),
+        source: 'admin'
+      }));
+
+    const vocabChars = allVocabulary
+      .filter(v => isSameLessonId(v.lessonId || v.lesson_id, lessonId) && extractHanziGlyphs(v.character).length > 0)
+      .slice()
+      .sort((a, b) => (Number(a.order || a.order_num) || 0) - (Number(b.order || b.order_num) || 0))
+      .map(v => ({
+        ...v,
+        character: String(v.character || '').trim(),
+        strokeCount: 0,
+        radical: '',
+        strokeOrderSteps: '',
+        source: 'vocab'
+      }));
+
+    const customChars = getCustomWordsForLesson(lessonId)
+      .filter(c => extractHanziGlyphs(c && c.character).length > 0)
+      .map(c => ({
+        ...c,
+        character: String(c.character || '').trim(),
+        source: 'custom'
+      }));
+
+    return { adminChars, vocabChars, customChars };
+  }
+
+  function renderHeroWordDisplay(wordText, glyphs, activeIdx, slotScores) {
+    if (!glyphs || glyphs.length <= 1) {
+      return escapeHTML(wordText || (glyphs && glyphs[0]) || '');
+    }
+    return glyphs
+      .map((g, idx) => {
+        const isDone = Boolean(slotScores && slotScores[idx] && slotScores[idx].completed);
+        const isAct = idx === activeIdx;
+        const cls = `hero-word-glyph${isAct ? ' is-active' : ''}${isDone ? ' is-done' : ''}`;
+        return `<span class="${cls}" data-hero-glyph-index="${idx}">${escapeHTML(g)}</span>`;
+      })
+      .join('');
+  }
 
   // --- STROKE ORDER RULES ENGINE (HanziStroke Standard) ---
   function getCharacterStrokeRule(char) {
@@ -5585,6 +5718,10 @@
     const panel = document.getElementById('panel-writing');
     if (!panel) return;
 
+    clearWritingAutoAdvanceTimer();
+    if (isStrokeAnimating) {
+      stopStrokeAnimation();
+    }
     drawnStrokes = [];
     strokeScores = [];
     currentStrokePoints = [];
@@ -5599,10 +5736,8 @@
       return t === 'component-match';
     });
 
-    const chars = allWriting
-      .filter(w => isSameLessonId(w.lessonId || w.lesson_id, lesson.id) && String(w.character || '').trim())
-      .slice()
-      .sort((a, b) => (Number(a.order || a.order_num) || 0) - (Number(b.order || b.order_num) || 0));
+    const { adminChars, vocabChars, customChars } = getLessonWritingPools(lesson);
+    const totalStrokePoolCount = adminChars.length + vocabChars.length + customChars.length;
 
     const switcherHtml = `
       <div class="writing-workspace" style="display:flex; gap:24px; align-items:flex-start; flex-wrap:wrap;">
@@ -5610,7 +5745,7 @@
           <div style="font-size:0.85rem; font-weight:800; color:#1e293b; margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid #e2e8f0;">Writing Modes (3)</div>
           <div style="display:flex; flex-direction:column; gap:8px;">
             <button type="button" class="btn ${activeWritingMode === 'stroke' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="stroke" style="text-align:left; justify-content:flex-start; width:100%;">
-              🖌️ Stroke Writing <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${chars.length})</span>
+              🖌️ Stroke Writing <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${totalStrokePoolCount})</span>
             </button>
             <button type="button" class="btn ${activeWritingMode === 'pinyin-write' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="pinyin-write" style="text-align:left; justify-content:flex-start; width:100%;">
               ✍️ Fill in Blank <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${pinyinWriteEx.length})</span>
@@ -5704,15 +5839,119 @@
       return;
     }
 
-    // Default: 'stroke' mode
+    // Default: 'stroke' mode — smart fallback across Admin Focus -> Lesson Vocab -> Custom Words
+    if (activeWritingSource === 'admin' && !adminChars.length) {
+      activeWritingSource = vocabChars.length ? 'vocab' : 'custom';
+      activeWritingCharIndex = 0;
+    } else if (activeWritingSource === 'vocab' && !vocabChars.length) {
+      activeWritingSource = adminChars.length ? 'admin' : 'custom';
+      activeWritingCharIndex = 0;
+    }
+
+    const chars =
+      activeWritingSource === 'vocab'
+        ? vocabChars
+        : activeWritingSource === 'custom'
+        ? customChars
+        : adminChars;
+
+    const sourceToolbarHtml = `
+      <div class="writing-source-toolbar">
+        <div class="writing-source-tabs" role="tablist" aria-label="Writing Word Sources">
+          <button type="button" role="tab" aria-selected="${activeWritingSource === 'admin' ? 'true' : 'false'}" class="writing-source-tab ${activeWritingSource === 'admin' ? 'active' : ''}" data-writing-source="admin">
+            Focus Words (${adminChars.length})
+          </button>
+          <button type="button" role="tab" aria-selected="${activeWritingSource === 'vocab' ? 'true' : 'false'}" class="writing-source-tab ${activeWritingSource === 'vocab' ? 'active' : ''}" data-writing-source="vocab">
+            Lesson Vocab (${vocabChars.length})
+          </button>
+          <button type="button" role="tab" aria-selected="${activeWritingSource === 'custom' ? 'true' : 'false'}" class="writing-source-tab ${activeWritingSource === 'custom' ? 'active' : ''}" data-writing-source="custom">
+            Custom Words (${customChars.length})
+          </button>
+        </div>
+        <form class="writing-custom-form" id="customWritingWordForm" autocomplete="off">
+          <input type="text" id="customWritingWordInput" class="writing-custom-input" maxlength="24" placeholder="Enter Chinese word(s), e.g. 你好, 出租车" aria-label="Custom Chinese word or phrase to practice" />
+          <button type="submit" class="btn-canvas-action writing-custom-submit" id="btnPracticeCustomWord">
+            Practice Word
+          </button>
+        </form>
+      </div>
+      ${writingCustomInputNotice ? `<div class="writing-custom-notice" id="customWritingWordNotice" role="alert">${escapeHTML(writingCustomInputNotice)}</div>` : ''}
+    `;
+
+    const bindSourceAndCustomHandlers = () => {
+      contentContainer.querySelectorAll('[data-writing-source]').forEach(btn => {
+        btn.onclick = () => {
+          const nextSource = btn.dataset.writingSource || 'admin';
+          if (nextSource !== activeWritingSource) {
+            activeWritingSource = nextSource;
+            activeWritingCharIndex = 0;
+            activeWritingGlyphIndex = 0;
+            activeWordSlotScores = {};
+            activeWritingWordKey = '';
+            writingCustomInputNotice = '';
+            renderWritingSection(lesson);
+          }
+        };
+      });
+
+      const customForm = document.getElementById('customWritingWordForm');
+      const customInput = document.getElementById('customWritingWordInput');
+      if (customForm && customInput) {
+        customForm.onsubmit = (evt) => {
+          evt.preventDefault();
+          const rawVal = String(customInput.value || '').trim();
+          const glyphs = extractHanziGlyphs(rawVal);
+          if (!glyphs.length) {
+            writingCustomInputNotice = 'Please enter at least one Chinese character (Hanzi), for example 你好 or 火车站.';
+            renderWritingSection(lesson);
+            const focusEl = document.getElementById('customWritingWordInput');
+            if (focusEl) focusEl.focus();
+            return;
+          }
+          const cleanWord = glyphs.join('');
+          writingCustomInputNotice = '';
+          const currentList = getCustomWordsForLesson(lesson.id).slice();
+          let existingIdx = currentList.findIndex(item => item && String(item.character || '').trim() === cleanWord);
+          if (existingIdx < 0) {
+            currentList.push({
+              lessonId: lesson.id || '',
+              order: currentList.length + 1,
+              character: cleanWord,
+              pinyin: buildWordAutoPinyin(cleanWord),
+              meaning: 'Custom practice word',
+              strokeCount: 0,
+              radical: '',
+              strokeOrderSteps: '',
+              source: 'custom'
+            });
+            saveCustomWordsForLesson(lesson.id, currentList);
+            existingIdx = currentList.length - 1;
+          }
+          activeWritingSource = 'custom';
+          activeWritingCharIndex = existingIdx;
+          activeWritingGlyphIndex = 0;
+          activeWordSlotScores = {};
+          activeWritingWordKey = '';
+          renderWritingSection(lesson);
+        };
+      }
+    };
+
     if (!chars.length) {
       contentContainer.innerHTML = `
         <div class="writing-workspace">
-          <div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px;">
+          ${sourceToolbarHtml}
+          <div class="quiz-card-item" style="text-align:center; padding:44px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px;">
             <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">🖌️</div>
-            <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Writing Characters Yet</h3>
-            <p style="margin:0 auto; max-width:460px; color:#64748b; font-size:0.95rem; line-height:1.6;">
-              There are currently no character writing exercises added for this lesson. Continue to Speaking to keep practicing.
+            <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">${
+              activeWritingSource === 'custom' ? 'No Custom Words Added Yet' : 'No Writing Words in This List'
+            }</h3>
+            <p style="margin:0 auto; max-width:480px; color:#64748b; font-size:0.95rem; line-height:1.6;">
+              ${
+                activeWritingSource === 'custom'
+                  ? 'Type any single character or multi-character Chinese word above (such as 你好 or 出租车) and click Practice Word.'
+                  : 'Switch to Lesson Vocab above or enter any custom Chinese word in the box above to start practicing stroke order.'
+              }
             </p>
           </div>
           <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
@@ -5722,6 +5961,7 @@
           </div>
         </div>
       `;
+      bindSourceAndCustomHandlers();
       const bottomNextPronBtnEmpty = document.getElementById('btnBottomNextToPronunciation');
       if (bottomNextPronBtnEmpty) {
         bottomNextPronBtnEmpty.onclick = () => switchWorkspaceTab('speaking');
@@ -5732,44 +5972,129 @@
     if (activeWritingCharIndex >= chars.length) {
       activeWritingCharIndex = 0;
     }
-    const currentChar = chars[activeWritingCharIndex] || chars[0];
+    const currentWord = chars[activeWritingCharIndex] || chars[0];
+    const wordGlyphs = extractHanziGlyphs(currentWord.character);
+    const wordKey = `${String(lesson.id || '')}::${activeWritingSource}::${currentWord.character}::${activeWritingCharIndex}`;
+    if (wordKey !== activeWritingWordKey) {
+      activeWritingWordKey = wordKey;
+      activeWritingGlyphIndex = 0;
+      activeWordSlotScores = {};
+    }
+    if (activeWritingGlyphIndex >= wordGlyphs.length || activeWritingGlyphIndex < 0) {
+      activeWritingGlyphIndex = 0;
+    }
+
+    const activeGlyph = wordGlyphs[activeWritingGlyphIndex] || '早';
+    const isMultiCharWord = wordGlyphs.length >= 2;
+    const ruleInfo = getCharacterStrokeRule(activeGlyph);
+    const activeSlotPinyin = getWritingSlotPinyin(activeGlyph, currentWord.pinyin, activeWritingGlyphIndex);
+    const currentChar = {
+      ...currentWord,
+      word: currentWord.character,
+      character: activeGlyph,
+      activeGlyphIndex: activeWritingGlyphIndex,
+      totalGlyphs: wordGlyphs.length,
+      glyphs: wordGlyphs,
+      glyphPinyin: activeSlotPinyin,
+      strokeCount: isMultiCharWord ? 0 : currentWord.strokeCount,
+      strokeOrderSteps: isMultiCharWord ? ruleInfo.steps : (currentWord.strokeOrderSteps || ruleInfo.steps),
+      resolvedStrokeCount: glyphStrokeCounts[activeGlyph] || (isMultiCharWord ? 0 : currentWord.resolvedStrokeCount)
+    };
+
+    activeWritingWord = currentWord;
     activeWritingChar = currentChar;
     activeWritingLesson = lesson;
     activeWritingChars = chars;
 
-    const ruleInfo = getCharacterStrokeRule(currentChar.character);
     const initialVectors = getCharacterStrokeVectors(currentChar);
     const initialStrokeCount = getAuthoritativeStrokeCount(currentChar, initialVectors);
+    const completedSlotsCount = wordGlyphs.reduce((sum, _, idx) => sum + (activeWordSlotScores[idx]?.completed ? 1 : 0), 0);
+    const wordDisplayLen = wordGlyphs.length;
+    const giantDisplaySizeClass =
+      wordDisplayLen >= 4 ? 'is-word-long' : wordDisplayLen === 3 ? 'is-word-3' : wordDisplayLen === 2 ? 'is-word-2' : '';
 
     contentContainer.innerHTML = `
       <div class="writing-workspace">
+        ${sourceToolbarHtml}
+
         <div class="writing-char-picker">
-          <span class="writing-char-picker-label">Select Character to Practice:</span>
-          ${chars.map((c, i) => `
-            <button type="button" class="writing-char-chip chinese-kaiti ${i === activeWritingCharIndex ? 'active' : ''}" data-index="${i}" title="${escapeHTML(c.pinyin || '')}" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif;">
-              <span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif; font-size: 1.45rem;">${escapeHTML(c.character)}</span>
-            </button>
-          `).join('')}
+          <span class="writing-char-picker-label">Select ${activeWritingSource === 'vocab' ? 'Word' : 'Character / Word'} to Practice:</span>
+          ${chars.map((c, i) => {
+            const cGlyphs = extractHanziGlyphs(c.character);
+            const isMulti = cGlyphs.length >= 2;
+            return `
+              <button type="button" class="writing-char-chip chinese-kaiti ${isMulti ? 'is-multi-char' : ''} ${i === activeWritingCharIndex ? 'active' : ''}" data-index="${i}" title="${escapeHTML(c.pinyin ? `${c.pinyin}${c.meaning ? ` · ${c.meaning}` : ''}` : c.meaning || '')}" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif;">
+                <span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif; font-size: ${isMulti ? '1.18rem' : '1.45rem'};">${escapeHTML(c.character)}</span>
+              </button>
+            `;
+          }).join('')}
+          ${
+            activeWritingSource === 'custom'
+              ? `<button type="button" class="btn-canvas-action writing-remove-custom-btn" id="btnRemoveCustomWord" title="Remove selected custom word">Remove Word</button>`
+              : ''
+          }
         </div>
+
+        ${
+          isMultiCharWord
+            ? `
+          <div class="writing-word-slots-bar" id="writingWordSlotsBar">
+            <div class="writing-word-slots-meta">
+              <span>Word Sequence</span>
+              <span aria-hidden="true">·</span>
+              <span style="font-variant-numeric: tabular-nums;">Character ${activeWritingGlyphIndex + 1} of ${wordGlyphs.length}</span>
+              <span aria-hidden="true">·</span>
+              <span style="font-variant-numeric: tabular-nums;">${completedSlotsCount}/${wordGlyphs.length} Done</span>
+            </div>
+            <div class="writing-word-slots-row">
+              ${wordGlyphs
+                .map((g, gIdx) => {
+                  const slotData = activeWordSlotScores[gIdx];
+                  const isSlotDone = Boolean(slotData && slotData.completed);
+                  const isSlotActive = gIdx === activeWritingGlyphIndex;
+                  const stateLabel = isSlotDone ? `✓ ${slotData.score}%` : isSlotActive ? 'Writing' : 'Next';
+                  return `
+                    <button type="button" class="writing-glyph-slot ${isSlotActive ? 'active' : ''} ${isSlotDone ? 'is-done' : ''}" data-glyph-index="${gIdx}">
+                      <span class="writing-glyph-slot-num">${gIdx + 1}.</span>
+                      <span class="writing-glyph-slot-char chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif;">${escapeHTML(g)}</span>
+                      <span class="writing-glyph-slot-status">${escapeHTML(stateLabel)}</span>
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+        `
+            : ''
+        }
 
         <div class="writing-stage-grid">
           <!-- Left Column: Character Breakdown & Stroke Rules -->
           <div class="writing-info-col">
             <div class="writing-character-hero-card">
-              <div class="char-giant-display chinese-kaiti" id="charBigDisplay" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif;">${escapeHTML(currentChar.character)}</div>
-              <div class="char-pinyin-badge" id="charPinyinDisplay">${escapeHTML(currentChar.pinyin || '')}</div>
-              <div class="char-meaning-badge" id="charMeaningDisplay">"${escapeHTML(currentChar.meaning || '')}"</div>
+              <div class="char-giant-display ${giantDisplaySizeClass} chinese-kaiti" id="charBigDisplay" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif;">${renderHeroWordDisplay(currentWord.character, wordGlyphs, activeWritingGlyphIndex, activeWordSlotScores)}</div>
+              ${currentWord.pinyin ? `<div class="char-pinyin-badge" id="charPinyinDisplay">${escapeHTML(currentWord.pinyin)}</div>` : ''}
+              ${currentWord.meaning ? `<div class="char-meaning-badge" id="charMeaningDisplay">"${escapeHTML(currentWord.meaning)}"</div>` : ''}
               
-              <div class="char-meta-row">
-                <span class="char-stat-pill" id="charStrokeCountDisplay" style="font-variant-numeric: tabular-nums;">✏️ ${initialStrokeCount} Strokes</span>
-                ${currentChar.radical ? `<span class="char-stat-pill" id="charRadicalDisplay">Radical: <span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif; font-size: 1.15em; font-weight: bold; margin-left: 2px;">${escapeHTML(currentChar.radical)}</span></span>` : ''}
-                ${String(currentChar.audioUrl || currentChar.audio_url || currentChar.audio || '').trim() ? `<button type="button" class="btn-canvas-action" id="btnSpeakWritingChar">🔊 Pronounce</button>` : ''}
+              <div class="char-meta-row writing-meta-strip">
+                <span class="writing-meta-item" id="charStrokeCountDisplay" style="font-variant-numeric: tabular-nums;">✏️ ${initialStrokeCount} Strokes${isMultiCharWord ? ` (${escapeHTML(activeGlyph)})` : ''}</span>
+                ${
+                  isMultiCharWord
+                    ? `<span aria-hidden="true">·</span><span class="writing-meta-item">Active: <strong class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', serif;">${escapeHTML(activeGlyph)}</strong>${activeSlotPinyin ? ` (${escapeHTML(activeSlotPinyin)})` : ''}</span>`
+                    : ''
+                }
+                ${
+                  !isMultiCharWord && currentWord.radical
+                    ? `<span aria-hidden="true">·</span><span class="writing-meta-item" id="charRadicalDisplay">Radical: <span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif; font-size: 1.12em; font-weight: bold;">${escapeHTML(currentWord.radical)}</span></span>`
+                    : ''
+                }
+                ${String(currentWord.audioUrl || currentWord.audio_url || currentWord.audio || '').trim() ? `<button type="button" class="btn-canvas-action" id="btnSpeakWritingChar">🔊 Pronounce</button>` : ''}
               </div>
             </div>
 
             <div class="stroke-steps-card">
               <div class="stroke-rule-header-row">
-                <span class="stroke-rule-badge-pill">📌 Rule: <span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', serif;">${escapeHTML(ruleInfo.name)}</span></span>
+                <span class="stroke-rule-badge-pill">📌 ${isMultiCharWord ? `Rule (${escapeHTML(activeGlyph)}):` : 'Rule:'} <span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', serif;">${escapeHTML(ruleInfo.name)}</span></span>
                 <button type="button" class="btn-stroke-rules-trigger" id="btnOpenStrokeRulesModal">
                   📜 All 7 Rules
                 </button>
@@ -5780,7 +6105,7 @@
               </div>
 
               <h4 style="margin-top: 10px; margin-bottom: 6px; font-size: 0.88rem; color: #1e293b;">
-                🖌️ Stroke-by-Stroke Sequence
+                🖌️ Stroke-by-Stroke Sequence${isMultiCharWord ? ` — <span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', serif;">${escapeHTML(activeGlyph)}</span>` : ''}
               </h4>
               <div class="stroke-steps-wrapper chinese-kaiti-block" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif; background: #fff7ed; border: 1.5px solid #fed7aa; border-radius: 12px; padding: 12px 14px; margin-top: 6px;">
                 <p class="stroke-steps-text chinese-kaiti" id="charStepsDisplay" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif; margin: 0; color: #1e293b; font-size: 0.98rem; line-height: 1.75; font-weight: 600;">
@@ -5794,7 +6119,7 @@
           <div class="writing-canvas-col">
             <div class="stroke-order-indicator-bar" id="strokeOrderStepBar" role="status" aria-live="polite">
               <div class="stroke-order-bar-top">
-                <span class="stroke-order-step-badge" id="strokeStepBadge">Stroke 1 / ${initialStrokeCount}</span>
+                <span class="stroke-order-step-badge" id="strokeStepBadge">${isMultiCharWord ? `Char ${activeWritingGlyphIndex + 1}/${wordGlyphs.length} · ` : ''}Stroke 1 / ${initialStrokeCount}</span>
                 <span class="stroke-order-step-rule" id="strokeStepRuleTag">Strict Sequence Mode</span>
               </div>
               <div class="stroke-order-hint-line" id="strokeOrderHintText">Follow stroke-by-stroke sequence</div>
@@ -5815,11 +6140,16 @@
                 ▶️ Stroke Animation
               </button>
               <button type="button" class="btn-canvas-action" id="btnGradeWriting">
-                ✨ Grade Writing
+                ✨ ${isMultiCharWord ? 'Grade Word' : 'Grade Writing'}
               </button>
               <button type="button" class="btn-canvas-action" id="btnClearCanvas">
                 🧹 Clear
               </button>
+              ${
+                isMultiCharWord
+                  ? `<button type="button" class="btn-canvas-action" id="btnResetWordWriting" title="Restart full word from character 1">↺ Reset Word</button>`
+                  : ''
+              }
               <button type="button" class="btn-canvas-action" id="btnToggleGhostChar">
                 ${showGhostChar ? '👁️ Hide Guide' : '👁️ Show Guide'}
               </button>
@@ -5835,13 +6165,43 @@
       </div>
     `;
 
-    // Character selector chips
+    bindSourceAndCustomHandlers();
+
+    // Word selector chips
     contentContainer.querySelectorAll('.writing-char-chip').forEach(btn => {
       btn.onclick = () => {
         activeWritingCharIndex = parseInt(btn.dataset.index, 10) || 0;
+        activeWritingGlyphIndex = 0;
+        activeWordSlotScores = {};
+        activeWritingWordKey = '';
         renderWritingSection(lesson);
       };
     });
+
+    // Character slot tabs within a multi-character word
+    contentContainer.querySelectorAll('.writing-glyph-slot').forEach(btn => {
+      btn.onclick = () => {
+        const nextGlyphIdx = parseInt(btn.dataset.glyphIndex, 10) || 0;
+        if (nextGlyphIdx !== activeWritingGlyphIndex) {
+          activeWritingGlyphIndex = nextGlyphIdx;
+          renderWritingSection(lesson);
+        }
+      };
+    });
+
+    const removeCustomBtn = document.getElementById('btnRemoveCustomWord');
+    if (removeCustomBtn && activeWritingSource === 'custom') {
+      removeCustomBtn.onclick = () => {
+        const list = getCustomWordsForLesson(lesson.id).slice();
+        list.splice(activeWritingCharIndex, 1);
+        saveCustomWordsForLesson(lesson.id, list);
+        activeWritingCharIndex = Math.max(0, activeWritingCharIndex - 1);
+        activeWritingGlyphIndex = 0;
+        activeWordSlotScores = {};
+        activeWritingWordKey = '';
+        renderWritingSection(lesson);
+      };
+    }
 
     const openRulesBtn = document.getElementById('btnOpenStrokeRulesModal');
     if (openRulesBtn) {
@@ -5849,7 +6209,7 @@
     }
 
     const speakCharBtn = document.getElementById('btnSpeakWritingChar');
-    const writingCharAudioUrl = String(currentChar.audioUrl || currentChar.audio_url || currentChar.audio || '').trim();
+    const writingCharAudioUrl = String(currentWord.audioUrl || currentWord.audio_url || currentWord.audio || '').trim();
     if (speakCharBtn && writingCharAudioUrl) {
       speakCharBtn.onclick = () => {
         playUploadedAudioUrl(writingCharAudioUrl);
@@ -5859,6 +6219,15 @@
     const clearBtn = document.getElementById('btnClearCanvas');
     if (clearBtn) {
       clearBtn.onclick = () => clearCanvas(currentChar);
+    }
+
+    const resetWordBtn = document.getElementById('btnResetWordWriting');
+    if (resetWordBtn) {
+      resetWordBtn.onclick = () => {
+        activeWordSlotScores = {};
+        activeWritingGlyphIndex = 0;
+        renderWritingSection(lesson);
+      };
     }
 
     const animateBtn = document.getElementById('btnAnimateStroke');
@@ -5892,7 +6261,7 @@
 
     const gradeBtn = document.getElementById('btnGradeWriting');
     if (gradeBtn) {
-      gradeBtn.onclick = () => openPracticeResultModal(currentChar, lesson, chars);
+      gradeBtn.onclick = () => openPracticeResultModal(currentWord, lesson, chars);
     }
 
     const bottomNextPronBtn = document.getElementById('btnBottomNextToPronunciation');
@@ -6329,8 +6698,12 @@
       stepBar.classList.remove('is-error', 'is-complete', 'stroke-error-shake');
     }
 
+    const isMultiCharWord = Boolean(currentChar && Number(currentChar.totalGlyphs) >= 2);
+    const slotPrefix = isMultiCharWord
+      ? `Char ${Number(currentChar.activeGlyphIndex || 0) + 1}/${Number(currentChar.totalGlyphs)} · `
+      : '';
     const firstVector = vectors[0] || { label: '1st Stroke', direction: 'Follow stroke order' };
-    if (stepBadge) stepBadge.textContent = `Stroke 1 / ${total}`;
+    if (stepBadge) stepBadge.textContent = `${slotPrefix}Stroke 1 / ${total}`;
     if (stepHint) {
       stepHint.innerHTML = `Draw <strong>Stroke 1</strong>: <span class="chinese-kaiti" style="color: #ea580c; font-weight: bold;">${escapeHTML(firstVector.label || '1st Stroke')}</span> (${escapeHTML(firstVector.direction || 'Follow stroke order')})`;
     }
@@ -7219,12 +7592,14 @@
                 if (loadToken !== activeCanvasLoadToken) return;
                 if (loadedData && Array.isArray(loadedData.medians) && loadedData.medians.length > 0) {
                   hanziCharDataCache[validChar] = loadedData;
+                  glyphStrokeCounts[validChar] = loadedData.medians.length;
                   if (activeWritingChar) {
                     activeWritingChar.resolvedStrokeCount = loadedData.medians.length;
                   }
                   const strokeCountEl = document.getElementById('charStrokeCountDisplay');
                   if (strokeCountEl) {
-                    strokeCountEl.textContent = `✏️ ${loadedData.medians.length} Strokes`;
+                    const isMultiWord = Boolean(activeWritingChar && Number(activeWritingChar.totalGlyphs) >= 2);
+                    strokeCountEl.textContent = `✏️ ${loadedData.medians.length} Strokes${isMultiWord ? ` (${validChar})` : ''}`;
                   }
                 }
                 if (drawnStrokes.length === 0) {
@@ -7359,28 +7734,81 @@
         const stepBar = document.getElementById('strokeOrderStepBar');
         const stepBadge = document.getElementById('strokeStepBadge');
         const stepHint = document.getElementById('strokeOrderHintText');
+        const totalGlyphs = Number(activeWritingChar && activeWritingChar.totalGlyphs) || 1;
+        const curGlyphIdx = Number(activeWritingChar && activeWritingChar.activeGlyphIndex) || 0;
+        const isMultiWord = totalGlyphs >= 2;
+        const slotPrefix = isMultiWord ? `Char ${curGlyphIdx + 1}/${totalGlyphs} · ` : '';
         if (stepBar) stepBar.classList.remove('is-error');
 
         if (nextIdx < totalExpected) {
           const nextVector = strokeVectors[nextIdx] || { label: `Stroke ${nextIdx + 1}` };
-          if (stepBadge) stepBadge.textContent = `Stroke ${nextIdx + 1} / ${totalExpected}`;
+          if (stepBadge) stepBadge.textContent = `${slotPrefix}Stroke ${nextIdx + 1} / ${totalExpected}`;
           if (stepHint) {
             stepHint.innerHTML = `✅ Step ${strokeIdx + 1} Correct! Next: <strong class="chinese-kaiti" style="color: #ea580c;">${escapeHTML(nextVector.label || `Stroke ${nextIdx + 1}`)}</strong> (${escapeHTML(nextVector.direction || 'Follow stroke order')})`;
           }
         } else {
-          if (stepBar) stepBar.classList.add('is-complete');
-          if (stepBadge) stepBadge.textContent = `Completed (${totalExpected} / ${totalExpected})`;
-          if (stepHint) stepHint.innerHTML = `🎉 <strong>Character Completed!</strong> Great handwriting!`;
-
           const accuracy = Math.max(50, Math.round(strokeScores.reduce((a, b) => a + b, 0) / totalExpected));
-          if (activeWritingLesson && activeWritingLesson.id) {
-            saveLessonProgressRecord(activeWritingLesson.id, accuracy, true);
-          }
-          saveUserScore(20);
+          let snapshotUrl = '';
+          try {
+            if (canvas) snapshotUrl = canvas.toDataURL('image/png');
+          } catch (_) {}
+          const activeGlyphChar = (activeWritingChar && activeWritingChar.character) || '';
+          activeWordSlotScores[curGlyphIdx] = {
+            char: activeGlyphChar,
+            score: accuracy,
+            strokeScores: [...strokeScores],
+            snapshotUrl,
+            completed: true
+          };
 
-          setTimeout(() => {
-            openPracticeResultModal(activeWritingChar, activeWritingLesson, activeWritingChars, accuracy);
-          }, 550);
+          const slotBtn = document.querySelector(`.writing-glyph-slot[data-glyph-index="${curGlyphIdx}"]`);
+          if (slotBtn) {
+            slotBtn.classList.add('is-done');
+            const stEl = slotBtn.querySelector('.writing-glyph-slot-status');
+            if (stEl) stEl.textContent = `✓ ${accuracy}%`;
+          }
+          const heroGlyphEl = document.querySelector(`[data-hero-glyph-index="${curGlyphIdx}"]`);
+          if (heroGlyphEl) heroGlyphEl.classList.add('is-done');
+
+          if (stepBar) stepBar.classList.add('is-complete');
+
+          if (isMultiWord && curGlyphIdx < totalGlyphs - 1) {
+            const nextGlyphIdx = curGlyphIdx + 1;
+            const nextGlyph = (activeWritingChar.glyphs && activeWritingChar.glyphs[nextGlyphIdx]) || '';
+            if (stepBadge) stepBadge.textContent = `Char ${curGlyphIdx + 1}/${totalGlyphs} Complete`;
+            if (stepHint) {
+              stepHint.innerHTML = `🎉 <strong>"${escapeHTML(activeGlyphChar)}" Complete (${accuracy}%)</strong> · Next: <strong class="chinese-kaiti">${escapeHTML(nextGlyph)}</strong>...`;
+            }
+            clearWritingAutoAdvanceTimer();
+            writingAutoAdvanceTimer = setTimeout(() => {
+              writingAutoAdvanceTimer = null;
+              activeWritingGlyphIndex = nextGlyphIdx;
+              renderWritingSection(activeWritingLesson);
+            }, 650);
+          } else {
+            if (stepBadge) stepBadge.textContent = `${slotPrefix}Completed (${totalExpected} / ${totalExpected})`;
+            if (stepHint) {
+              stepHint.innerHTML = isMultiWord
+                ? `🎉 <strong>Word Completed!</strong> Great handwriting!`
+                : `🎉 <strong>Character Completed!</strong> Great handwriting!`;
+            }
+
+            const slotList = Object.values(activeWordSlotScores).filter(s => s && s.completed);
+            const wordAccuracy = isMultiWord && slotList.length
+              ? Math.round(slotList.reduce((sum, s) => sum + (Number(s.score) || 0), 0) / totalGlyphs)
+              : accuracy;
+
+            if (activeWritingLesson && activeWritingLesson.id) {
+              saveLessonProgressRecord(activeWritingLesson.id, wordAccuracy, true);
+            }
+            saveUserScore(isMultiWord ? Math.min(60, 15 * totalGlyphs) : 20);
+
+            clearWritingAutoAdvanceTimer();
+            writingAutoAdvanceTimer = setTimeout(() => {
+              writingAutoAdvanceTimer = null;
+              openPracticeResultModal(activeWritingWord || activeWritingChar, activeWritingLesson, activeWritingChars);
+            }, 550);
+          }
         }
       }
     }
@@ -7417,12 +7845,16 @@
     const stepHint = document.getElementById('strokeOrderHintText');
     const liveScoresRow = document.getElementById('strokeLiveScoresRow');
 
+    const totalGlyphs = Number(currentChar && currentChar.totalGlyphs) || 1;
+    const curGlyphIdx = Number(currentChar && currentChar.activeGlyphIndex) || 0;
+    const slotPrefix = totalGlyphs >= 2 ? `Char ${curGlyphIdx + 1}/${totalGlyphs} · ` : '';
+
     const nextStrokeNum = Math.min(drawnStrokes.length + 1, totalExpected);
 
     if (stepBadge) {
       stepBadge.textContent = drawnStrokes.length >= totalExpected
-        ? `Completed (${totalExpected} / ${totalExpected})`
-        : `Stroke ${nextStrokeNum} / ${totalExpected}`;
+        ? `${slotPrefix}Completed (${totalExpected} / ${totalExpected})`
+        : `${slotPrefix}Stroke ${nextStrokeNum} / ${totalExpected}`;
     }
     if (stepHint) {
       if (drawnStrokes.length >= totalExpected) {
@@ -7445,6 +7877,7 @@
   }
 
   function clearCanvas(currentChar) {
+    clearWritingAutoAdvanceTimer();
     clearCanvasSurface();
     drawnStrokes = [];
     strokeScores = [];
@@ -9072,20 +9505,68 @@
   }
 
   // --- PRACTICE RESULT MODAL ---
-  function openPracticeResultModal(currentChar, lesson, chars) {
-    const strokeVectors = getCharacterStrokeVectors(currentChar);
-    const totalExpected = getAuthoritativeStrokeCount(currentChar, strokeVectors);
+  function openPracticeResultModal(currentWordOrChar, lesson, chars) {
+    const wordText = String((currentWordOrChar && (currentWordOrChar.word || currentWordOrChar.character)) || '').trim();
+    const glyphs = extractHanziGlyphs(wordText);
+    const isMultiWord = glyphs.length >= 2;
 
-    const fullStrokeScores = [];
-    for (let i = 0; i < totalExpected; i++) {
-      if (i < drawnStrokes.length) {
-        fullStrokeScores.push(strokeScores[i] !== undefined ? strokeScores[i] : evaluateSingleStroke(drawnStrokes[i], i, currentChar));
-      } else {
-        fullStrokeScores.push(0); // Un-drawn strokes score 0
+    let totalScore = 0;
+    let badgesHtml = '';
+    let exportMetaList = [];
+
+    if (!isMultiWord) {
+      const targetCharObj = activeWritingChar || currentWordOrChar;
+      const strokeVectors = getCharacterStrokeVectors(targetCharObj);
+      const totalExpected = getAuthoritativeStrokeCount(targetCharObj, strokeVectors);
+
+      const fullStrokeScores = [];
+      for (let i = 0; i < totalExpected; i++) {
+        if (i < drawnStrokes.length) {
+          fullStrokeScores.push(strokeScores[i] !== undefined ? strokeScores[i] : evaluateSingleStroke(drawnStrokes[i], i, targetCharObj));
+        } else {
+          fullStrokeScores.push(0); // Un-drawn strokes score 0
+        }
       }
-    }
 
-    const totalScore = Math.round(fullStrokeScores.reduce((a, b) => a + b, 0) / totalExpected);
+      totalScore = Math.round(fullStrokeScores.reduce((a, b) => a + b, 0) / totalExpected);
+      badgesHtml = fullStrokeScores.map(s => `<span class="stroke-badge-pill">${s}</span>`).join('');
+      exportMetaList = fullStrokeScores.map(s => `[${s}]`);
+    } else {
+      // Combine completed character slots + current active canvas slot if partially drawn
+      const slotSummaries = glyphs.map((g, idx) => {
+        const stored = activeWordSlotScores[idx];
+        if (stored && stored.completed) {
+          return { char: g, score: Number(stored.score) || 0, completed: true, snapshotUrl: stored.snapshotUrl || '' };
+        }
+        if (idx === activeWritingGlyphIndex && activeWritingChar) {
+          const strokeVectors = getCharacterStrokeVectors(activeWritingChar);
+          const totalExpected = Math.max(1, getAuthoritativeStrokeCount(activeWritingChar, strokeVectors));
+          let curScore = 0;
+          if (drawnStrokes.length > 0) {
+            let sum = 0;
+            for (let i = 0; i < totalExpected; i++) {
+              if (i < drawnStrokes.length) {
+                sum += strokeScores[i] !== undefined ? strokeScores[i] : evaluateSingleStroke(drawnStrokes[i], i, activeWritingChar);
+              }
+            }
+            curScore = Math.round(sum / totalExpected);
+          }
+          let snap = '';
+          try {
+            if (canvas && drawnStrokes.length > 0) snap = canvas.toDataURL('image/png');
+          } catch (_) {}
+          return { char: g, score: curScore, completed: drawnStrokes.length >= totalExpected, snapshotUrl: snap };
+        }
+        return { char: g, score: 0, completed: false, snapshotUrl: '' };
+      });
+
+      totalScore = Math.round(slotSummaries.reduce((sum, s) => sum + s.score, 0) / Math.max(1, slotSummaries.length));
+      badgesHtml = slotSummaries
+        .map(s => `<span class="stroke-badge-pill">${escapeHTML(s.char)} · ${s.score}%</span>`)
+        .join('');
+      exportMetaList = slotSummaries.map(s => `${s.char} ${s.score}%`);
+      currentWordOrChar._slotSummaries = slotSummaries;
+    }
 
     const writingLessonId =
       (lesson && lesson.id) || (activeWritingLesson && activeWritingLesson.id) || (activeLesson && activeLesson.id) || '';
@@ -9098,11 +9579,11 @@
         scorePct: totalScore,
         completed: totalScore >= 60,
         missedItem:
-          totalScore < 70 && currentChar && currentChar.character
+          totalScore < 70 && wordText
             ? {
-                text: String(currentChar.character).trim().slice(0, 40),
-                pinyin: String(currentChar.pinyin || '').trim().slice(0, 80),
-                meaning: String(currentChar.meaning || '').trim().slice(0, 120)
+                text: wordText.slice(0, 40),
+                pinyin: String((currentWordOrChar && currentWordOrChar.pinyin) || '').trim().slice(0, 80),
+                meaning: String((currentWordOrChar && currentWordOrChar.meaning) || '').trim().slice(0, 120)
               }
             : null
       });
@@ -9136,16 +9617,18 @@
       }
     }
 
-    const badgesHtml = fullStrokeScores.map(s => `<span class="stroke-badge-pill">${s}</span>`).join('');
-
-    const tryAnotherChars = chars.filter(c => c.character !== currentChar.character);
+    const tryAnotherChars = (chars || []).filter(c => c.character !== wordText);
     if (!tryAnotherChars.length) {
       tryAnotherChars.push(
-        { character: "坐", pinyin: "zuò" },
-        { character: "做", pinyin: "zuò" },
-        { character: "爱", pinyin: "ài" }
+        { character: "你好", pinyin: "nǐ hǎo" },
+        { character: "谢谢", pinyin: "xiè xie" },
+        { character: "再见", pinyin: "zài jiàn" }
       );
     }
+
+    const watermarkFontSize = glyphs.length >= 2
+      ? Math.max(72, Math.round(210 / Math.max(1.2, glyphs.length * 0.78)))
+      : 210;
 
     const existing = document.getElementById('practiceResultModal');
     if (existing) existing.remove();
@@ -9157,13 +9640,13 @@
       <div class="practice-modal-card">
         <div class="practice-modal-header">
           <div class="practice-modal-title">
-            <span>Practice <span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif; font-size: 1.3em;">${escapeHTML(currentChar.character)}</span></span>
+            <span>Practice <span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif; font-size: 1.28em;">${escapeHTML(wordText)}</span></span>
           </div>
           <button type="button" class="practice-modal-close-btn" id="btnClosePracticeModal" aria-label="Close">✕</button>
         </div>
 
         <div class="practice-modal-inner-frame">
-          <div class="practice-inner-watermark chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif;">${escapeHTML(currentChar.character)}</div>
+          <div class="practice-inner-watermark chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif; font-size: ${watermarkFontSize}px;">${escapeHTML(wordText)}</div>
           
           <div class="practice-stroke-badges-top">
             ${badgesHtml}
@@ -9206,7 +9689,7 @@
           <div class="practice-try-another-grid">
             ${tryAnotherChars.slice(0, 4).map(c => `
               <div class="try-another-char-box chinese-kaiti" data-char="${escapeHTML(c.character)}" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif;">
-                <span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif; font-size: 1.45rem;">${escapeHTML(c.character)}</span>
+                <span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif; font-size: ${extractHanziGlyphs(c.character).length >= 2 ? '1.1rem' : '1.45rem'};">${escapeHTML(c.character)}</span>
               </div>
             `).join('')}
           </div>
@@ -9234,7 +9717,13 @@
     if (againBtn) {
       againBtn.onclick = () => {
         modal.remove();
-        clearCanvas(currentChar);
+        if (isMultiWord) {
+          activeWordSlotScores = {};
+          activeWritingGlyphIndex = 0;
+          renderWritingSection(lesson);
+        } else {
+          clearCanvas(activeWritingChar || currentWordOrChar);
+        }
       };
     }
 
@@ -9242,25 +9731,55 @@
     if (saveBtn) {
       saveBtn.onclick = () => {
         const userName = document.getElementById('practiceUserName')?.value.trim() || 'Learner';
-        exportPracticeCardImage(currentChar, userName, totalScore, starCount, fullStrokeScores);
+        exportPracticeCardImage(currentWordOrChar, userName, totalScore, starCount, exportMetaList);
       };
     }
 
     modal.querySelectorAll('.try-another-char-box').forEach(box => {
       box.onclick = () => {
-        const targetChar = box.dataset.char;
+        const targetChar = String(box.dataset.char || '').trim();
         modal.remove();
-        const charIndex = chars.findIndex(c => c.character === targetChar);
+        const charIndex = (chars || []).findIndex(c => c.character === targetChar);
         if (charIndex >= 0) {
           activeWritingCharIndex = charIndex;
+        } else if (targetChar) {
+          const customList = getCustomWordsForLesson(lesson && lesson.id).slice();
+          let customIdx = customList.findIndex(item => item && item.character === targetChar);
+          if (customIdx < 0) {
+            customList.push({
+              lessonId: (lesson && lesson.id) || '',
+              order: customList.length + 1,
+              character: targetChar,
+              pinyin: buildWordAutoPinyin(targetChar),
+              meaning: 'Practice word',
+              strokeCount: 0,
+              radical: '',
+              strokeOrderSteps: '',
+              source: 'custom'
+            });
+            saveCustomWordsForLesson(lesson && lesson.id, customList);
+            customIdx = customList.length - 1;
+          }
+          activeWritingSource = 'custom';
+          activeWritingCharIndex = customIdx;
         }
+        activeWritingGlyphIndex = 0;
+        activeWordSlotScores = {};
+        activeWritingWordKey = '';
         renderWritingSection(lesson);
       };
     });
   }
 
   // Export Practice Image Card Download
-  function exportPracticeCardImage(currentChar, userName, totalScore, starCount, strokeScores) {
+  function exportPracticeCardImage(currentWordOrChar, userName, totalScore, starCount, badgeLabels) {
+    const wordText = String((currentWordOrChar && (currentWordOrChar.word || currentWordOrChar.character)) || '').trim();
+    const glyphs = extractHanziGlyphs(wordText);
+    const isMultiWord = glyphs.length >= 2;
+    const slotSummaries = Array.isArray(currentWordOrChar && currentWordOrChar._slotSummaries)
+      ? currentWordOrChar._slotSummaries
+      : [];
+
     const exportCanvas = document.createElement('canvas');
     exportCanvas.width = 600;
     exportCanvas.height = 700;
@@ -9280,22 +9799,24 @@
     ectx.textAlign = 'center';
     ectx.textBaseline = 'middle';
 
-    ectx.font = '700 240px "KaiTi", "STKaiti", "楷体", "Kaiti SC", "Ma Shan Zheng", "Noto Serif SC", serif';
+    const wmSize = glyphs.length >= 2 ? Math.max(84, Math.round(240 / Math.max(1.2, glyphs.length * 0.8))) : 240;
+    ectx.font = `700 ${wmSize}px "KaiTi", "STKaiti", "楷体", "Kaiti SC", "Ma Shan Zheng", "Noto Serif SC", serif`;
     ectx.fillStyle = 'rgba(28, 25, 23, 0.05)';
-    ectx.fillText(currentChar.character, 300, 320);
+    ectx.fillText(wordText, 300, 320);
 
     ectx.font = '700 22px "KaiTi", "STKaiti", "楷体", "Plus Jakarta Sans", sans-serif';
     ectx.fillStyle = '#292524';
-    ectx.fillText(`JiedeEdu Practice: ${currentChar.character} (${currentChar.pinyin || ''})`, 300, 95);
+    const pinyinStr = (currentWordOrChar && currentWordOrChar.pinyin) || '';
+    ectx.fillText(`JiedeEdu Practice: ${wordText}${pinyinStr ? ` (${pinyinStr})` : ''}`, 300, 95);
 
     ectx.font = '600 16px "Plus Jakarta Sans", sans-serif';
     ectx.fillStyle = '#78716c';
     ectx.fillText(`Student: ${userName}`, 300, 125);
 
-    ectx.font = 'bold 16px monospace';
-    const badgesText = strokeScores.map(s => `[${s}]`).join('  ');
+    ectx.font = 'bold 15px monospace';
+    const badgesText = (badgeLabels || []).join('  ');
     ectx.fillStyle = '#c2410c';
-    ectx.fillText(badgesText, 300, 165);
+    ectx.fillText(badgesText.slice(0, 52), 300, 165);
 
     ectx.font = '26px sans-serif';
     let starsStr = '';
@@ -9319,14 +9840,46 @@
     ectx.fillStyle = '#ef4444';
     ectx.fillText(`${totalScore}%`, 300, 302);
 
+    const drawSnapshots = () => {
+      const link = document.createElement('a');
+      link.download = `${wordText || 'writing'}_practice_${userName.replace(/\s+/g, '_')}.png`;
+      link.href = exportCanvas.toDataURL('image/png');
+      link.click();
+    };
+
+    const withSnapshots = isMultiWord ? slotSummaries.filter(s => s && s.snapshotUrl) : [];
+    if (isMultiWord && withSnapshots.length > 0) {
+      const count = Math.min(4, withSnapshots.length);
+      const boxSize = Math.min(180, Math.floor(440 / count) - 10);
+      const totalWidth = count * boxSize + (count - 1) * 12;
+      const startX = Math.round((600 - totalWidth) / 2);
+      const yPos = 405;
+      let loadedCount = 0;
+
+      withSnapshots.slice(0, count).forEach((slot, idx) => {
+        const img = new Image();
+        img.onload = () => {
+          const xPos = startX + idx * (boxSize + 12);
+          ectx.strokeStyle = '#fed7aa';
+          ectx.lineWidth = 2;
+          ectx.strokeRect(xPos, yPos, boxSize, boxSize);
+          ectx.drawImage(img, xPos, yPos, boxSize, boxSize);
+          loadedCount++;
+          if (loadedCount === count) drawSnapshots();
+        };
+        img.onerror = () => {
+          loadedCount++;
+          if (loadedCount === count) drawSnapshots();
+        };
+        img.src = slot.snapshotUrl;
+      });
+      return;
+    }
+
     if (canvas) {
       ectx.drawImage(canvas, 180, 380, 240, 240);
     }
-
-    const link = document.createElement('a');
-    link.download = `${currentChar.character}_practice_${userName.replace(/\s+/g, '_')}.png`;
-    link.href = exportCanvas.toDataURL('image/png');
-    link.click();
+    drawSnapshots();
   }
 
   // --- Active "Continue Lesson" Banner ---

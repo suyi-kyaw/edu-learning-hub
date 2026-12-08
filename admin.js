@@ -11219,12 +11219,12 @@
             <div class="admin-subrow">
               <div class="admin-grid-3">
                 <div class="admin-field">
-                  <label>Hanzi</label>
-                  <input type="text" class="admin-input" data-lw="${i}:character" value="${escapeHTML(w.character || '')}" />
+                  <label>Hanzi (Character or Word)</label>
+                  <input type="text" class="admin-input" data-lw="${i}:character" value="${escapeHTML(w.character || '')}" placeholder="e.g. 打 or 打电话" />
                 </div>
                 <div class="admin-field">
                   <label>Pinyin</label>
-                  <input type="text" class="admin-input" data-lw="${i}:pinyin" value="${escapeHTML(w.pinyin || '')}" />
+                  <input type="text" class="admin-input" data-lw="${i}:pinyin" value="${escapeHTML(w.pinyin || '')}" placeholder="e.g. dǎ diànhuà" />
                 </div>
                 <div class="admin-field">
                   <label>Meaning</label>
@@ -11233,10 +11233,10 @@
               </div>
               <div class="admin-grid-3">
                 <div class="admin-field">
-                  <label>Strokes</label>
+                  <label>Strokes (single char)</label>
                   <input type="number" class="admin-input" data-lw="${i}:strokeCount" value="${escapeHTML(
                   w.strokeCount || ''
-                )}" />
+                )}" placeholder="Auto for words" />
                 </div>
                 <div class="admin-field">
                   <label>Radical</label>
@@ -11760,8 +11760,8 @@
 
         <div style="margin:14px 0;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <strong>Writing Practice Characters (${state.editingLessonWriting.length})</strong>
-            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnAddLessonWriting">+ Add Character</button>
+            <strong>Writing Practice Words & Characters (${state.editingLessonWriting.length})</strong>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnAddLessonWriting">+ Add Character / Word</button>
           </div>
           <div id="lsWritingList" class="admin-sublist-box"></div>
         </div>
