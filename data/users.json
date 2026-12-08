@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-08T10:33:11.608Z",
+  "updatedAt": "2026-12-08T10:33:39.758Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -26,13 +26,13 @@
       "passwordSalt": "b0105f8c1c0deeea1c0b92e3f7f9fb06",
       "passwordHash": "sha256$b0105f8c1c0deeea1c0b92e3f7f9fb06$b203c3444d568c20ebf8a0c0a5354685c8e7e9b65276f180b2a02602d621dbe9",
       "lastLessonId": "hsk2-01",
-      "lastLessonTab": "bonus",
+      "lastLessonTab": "video",
       "lastLessonVideoIndex": 0,
-      "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"in_progress\",\"maxPct\":10,\"updatedAt\":\"2026-12-04T08:02:48.301Z\"}}}",
-      "lastLessonUpdatedAt": "2026-12-08T10:21:26.805Z",
+      "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"new\",\"maxPct\":0,\"updatedAt\":\"2026-12-08T10:33:39.159Z\"}}}",
+      "lastLessonUpdatedAt": "2026-12-08T10:33:39.208Z",
       "isNewUser": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-08T10:21:27.761Z"
+      "updatedAt": "2026-12-08T10:33:39.757Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -525,15 +525,24 @@
         "2026-12-08"
       ],
       "completedLessonIds": [
-        "lesson-01",
-        "hsk2-01"
+        "lesson-01"
       ],
       "reminderEnabled": true,
       "reminderTime": "18:00",
       "lastNotifiedDate": "2026-12-07",
-      "skillProgress": {},
+      "skillProgress": {
+        "hsk2-01": {
+          "tabProgress": {
+            "completedTabs": [],
+            "highestUnlockedTab": "video",
+            "lastCompletedTab": "",
+            "progressPct": 0,
+            "updatedAt": "2026-12-08T10:33:39.159Z"
+          }
+        }
+      },
       "missedItems": [],
-      "updatedAt": "2026-12-08T10:22:30.617Z"
+      "updatedAt": "2026-12-08T10:33:39.507Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
