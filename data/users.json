@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-08T08:39:54.795Z",
+  "updatedAt": "2026-12-08T08:47:28.597Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -32,7 +32,7 @@
       "lastLessonUpdatedAt": "2026-12-08T08:23:28.647Z",
       "isNewUser": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-08T08:23:28.683Z"
+      "updatedAt": "2026-12-08T08:39:20.199Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
