@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-08T08:53:38.527Z",
+  "updatedAt": "2026-12-08T08:54:39.238Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -29,7 +29,7 @@
       "lastLessonTab": "writing",
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"in_progress\",\"maxPct\":10,\"updatedAt\":\"2026-12-04T08:02:48.301Z\"}}}",
-      "lastLessonUpdatedAt": "2026-12-08T08:23:28.647Z",
+      "lastLessonUpdatedAt": "2026-12-08T08:39:18.134Z",
       "isNewUser": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
       "updatedAt": "2026-12-08T08:39:20.199Z"
