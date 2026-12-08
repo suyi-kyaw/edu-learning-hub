@@ -4568,6 +4568,7 @@
     const backdrop = document.getElementById('adminModalBackdrop');
     const dialog = document.getElementById('adminModalDialog');
     if (!backdrop || !dialog) return;
+    dialog.classList.toggle('admin-modal-dialog--wide', Boolean(options && options.wide));
     dialog.innerHTML = html;
     backdrop.classList.add('is-open');
     backdrop.setAttribute('aria-hidden', 'false');
@@ -4590,7 +4591,10 @@
       backdrop.classList.remove('is-open');
       backdrop.setAttribute('aria-hidden', 'true');
     }
-    if (dialog) dialog.innerHTML = '';
+    if (dialog) {
+      dialog.classList.remove('admin-modal-dialog--wide');
+      dialog.innerHTML = '';
+    }
   }
 
   function ensureSubModalDOM() {
@@ -12309,33 +12313,30 @@
           <div style="display:flex; justify-content:flex-end; margin-bottom:10px;">
             <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="wmAddCharBtn">+ Add Character</button>
           </div>
-          <div class="admin-table-wrap" style="max-height:380px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:10px;">
-            <table class="admin-table" style="font-size:0.85rem;">
+          <div class="admin-table-wrap admin-wm-table-wrap" style="max-height:400px; overflow-y:auto; overflow-x:auto;">
+            <table class="admin-table admin-wm-table" style="font-size:0.85rem;">
               <thead>
                 <tr>
-                  <th style="width:55px;">#</th>
-                  <th style="width:120px;">Hanzi Character</th>
-                  <th style="width:130px;">Pinyin</th>
-                  <th>English Meaning</th>
-                  <th style="width:85px;">Strokes</th>
-                  <th style="width:125px;">Radical</th>
-                  <th style="width:70px;">Action</th>
+                  <th style="width:68px;">#</th>
+                  <th style="min-width:250px;">Hanzi Character</th>
+                  <th style="min-width:190px;">Pinyin</th>
+                  <th style="min-width:220px;">English Meaning</th>
+                  <th style="width:84px;">Strokes</th>
+                  <th style="width:104px;">Radical</th>
+                  <th style="width:80px;">Action</th>
                 </tr>
               </thead>
               <tbody>
                 ${lessonWriting.length ? lessonWriting.map((w, idx) => `
                   <tr>
-                    <td><input type="number" class="admin-input" style="width:48px;" data-wm-field="${idx}:order" value="${escapeHTML(w.order || idx + 1)}" /></td>
+                    <td><input type="number" class="admin-input admin-wm-num-input" data-wm-field="${idx}:order" value="${escapeHTML(w.order || idx + 1)}" /></td>
                     <td>
-                      <div style="display:flex; align-items:center; gap:6px;">
-                        <input type="text" class="admin-input" style="width:55px; text-align:center; font-size:1.15rem; font-weight:700;" data-wm-field="${idx}:character" value="${escapeHTML(w.character || '')}" placeholder="字" />
-                        <span class="chinese-kaiti" style="font-size:1.35rem; min-width:24px; color:#1e293b;">${escapeHTML(w.character || '')}</span>
-                      </div>
+                      <input type="text" class="admin-input chinese-kaiti admin-wm-hanzi-input" data-wm-field="${idx}:character" value="${escapeHTML(w.character || '')}" placeholder="字 or 词语" />
                     </td>
-                    <td><input type="text" class="admin-input" data-wm-field="${idx}:pinyin" value="${escapeHTML(w.pinyin || '')}" placeholder="e.g. zǎo" /></td>
-                    <td><input type="text" class="admin-input" data-wm-field="${idx}:meaning" value="${escapeHTML(w.meaning || '')}" placeholder="e.g. morning" /></td>
-                    <td><input type="number" class="admin-input" style="width:65px;" data-wm-field="${idx}:strokeCount" value="${escapeHTML(w.strokeCount || 6)}" min="1" max="64" /></td>
-                    <td><input type="text" class="admin-input" data-wm-field="${idx}:radical" value="${escapeHTML(w.radical || '')}" placeholder="e.g. 日" /></td>
+                    <td><input type="text" class="admin-input admin-wm-text-input" data-wm-field="${idx}:pinyin" value="${escapeHTML(w.pinyin || '')}" placeholder="e.g. zǎo" /></td>
+                    <td><input type="text" class="admin-input admin-wm-text-input" data-wm-field="${idx}:meaning" value="${escapeHTML(w.meaning || '')}" placeholder="e.g. morning" /></td>
+                    <td><input type="number" class="admin-input admin-wm-num-input" data-wm-field="${idx}:strokeCount" value="${escapeHTML(w.strokeCount || 6)}" min="1" max="64" /></td>
+                    <td><input type="text" class="admin-input chinese-kaiti" style="min-width:80px;" data-wm-field="${idx}:radical" value="${escapeHTML(w.radical || '')}" placeholder="e.g. 日" /></td>
                     <td><button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-del="${idx}">Delete</button></td>
                   </tr>
                 `).join('') : `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No characters configured. Click "+ Add Character".</td></tr>`}
@@ -12501,11 +12502,6 @@
             const idx = Number(idxStr);
             if (lessonWriting[idx]) {
               lessonWriting[idx][fieldKey] = inp.value;
-              if (fieldKey === 'character') {
-                const row = inp.closest('tr');
-                const preview = row ? row.querySelector('.chinese-kaiti') : null;
-                if (preview) preview.textContent = inp.value;
-              }
             }
           };
         });
@@ -12743,7 +12739,7 @@
         <button type="button" class="admin-btn admin-btn-secondary" id="wmCancelBtn">Cancel</button>
         <button type="button" class="admin-btn admin-btn-primary" id="wmSaveBtn">💾 Save Writing Data</button>
       </div>
-    `);
+    `, { wide: true });
 
     renderWritingModalContent();
     setModalDirtySnapshot(() => JSON.stringify({ writing: lessonWriting, pinyinWrite: lessonPinyinWrite, compMatch: lessonComponentMatch }));

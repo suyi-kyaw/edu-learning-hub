@@ -15919,6 +15919,47 @@ body.admin-page {
   padding: 22px;
 }
 
+.admin-modal-dialog.admin-modal-dialog--wide {
+  max-width: min(1240px, 95vw);
+}
+
+.admin-wm-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.admin-wm-table {
+  min-width: 980px;
+}
+
+.admin-wm-table th {
+  white-space: nowrap;
+}
+
+.admin-wm-num-input {
+  width: 64px;
+  min-width: 60px;
+  padding: 8px 6px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-wm-hanzi-input {
+  width: 100%;
+  min-width: 226px;
+  font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif;
+  font-size: 1.15rem;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.admin-wm-text-input {
+  width: 100%;
+  min-width: 170px;
+}
+
 [data-theme="dark"] .admin-modal-dialog {
   background: #0f172a;
   border-color: #334155;
