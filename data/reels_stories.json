@@ -1,7 +1,7 @@
 {
   "domain": "reels",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-08T03:17:52.460Z",
+  "updatedAt": "2026-12-08T03:18:44.675Z",
   "sheets": {
     "Videos": [
       {
@@ -80,7 +80,7 @@
         "holiday_id": "fun-fact",
         "title": "Why \"4\" Is Skipped in Elevators & \"8\" Is Lucky",
         "video_path": "https://drive.google.com/file/d/1HBNiciY2X3z8XAAkohm0Wk527dzvuyYI/view?usp=drive_link",
-        "thumbnail_path": "assets/images/reel-01-cover-mx1bhupi-8mg4.jpg",
+        "thumbnail_path": "assets/images/reel-06-cover-mxe4qj8d-q63j.jpg",
         "duration_sec": 10,
         "status": "active",
         "text_cn": "电梯里为什么没有4楼？8为什么很吉利？",
