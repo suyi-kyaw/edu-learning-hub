@@ -1,14 +1,7 @@
 {
-  "sheetNames": [
-    "Lessons",
-    "Vocabulary",
-    "Writing",
-    "Exercises",
-    "Games",
-    "Pronunciation",
-    "Bonus"
-  ],
-  "updatedAt": "2026-12-08T03:40:52.502Z",
+  "domain": "lessons",
+  "sourceOrigin": "admin-d1",
+  "updatedAt": "2026-12-08T08:38:10.162Z",
   "sheets": {
     "Lessons": [
       {
@@ -256,7 +249,7 @@
         "order": 6,
         "character": "远",
         "pinyin": "yuǎn",
-        "meaning": "far, distant",
+        "meaning": "far or distant",
         "strokeCount": 7,
         "radical": "辶",
         "strokeAnimationUrl": "",
@@ -266,9 +259,45 @@
       {
         "lessonId": "hsk-4861",
         "order": 7,
-        "character": "火车站",
-        "pinyin": "",
-        "meaning": "",
+        "character": "这儿有二十多间教室",
+        "pinyin": "Zhè'er yǒu èrshí duō jiān jiàoshì",
+        "meaning": "There are over twenty classrooms here.",
+        "strokeCount": 6,
+        "radical": "",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-4861",
+        "order": 8,
+        "character": "你还是问一下老师吧",
+        "pinyin": "Nǐ háishì wèn yīxià lǎoshī ba",
+        "meaning": "You should probably ask the teacher.",
+        "strokeCount": 6,
+        "radical": "",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-4861",
+        "order": 9,
+        "character": "你还是过来吧",
+        "pinyin": "Nǐ háishì guòlái ba",
+        "meaning": "You should just come over.",
+        "strokeCount": 6,
+        "radical": "",
+        "strokeAnimationUrl": "",
+        "svgPath": "",
+        "strokeOrderSteps": ""
+      },
+      {
+        "lessonId": "hsk-4861",
+        "order": 10,
+        "character": "不远,十多分钟就到了",
+        "pinyin": "Bù yuǎn, shí duō fēnzhōng jiù dàole",
+        "meaning": "It’s not far; it only takes about ten minutes or so to get there.",
         "strokeCount": 6,
         "radical": "",
         "strokeAnimationUrl": "",
