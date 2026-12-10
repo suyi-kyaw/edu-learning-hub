@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-10T11:56:25.970Z",
+  "updatedAt": "2026-12-10T11:57:25.417Z",
   "sheets": {
     "Lessons": [
       {
@@ -3260,7 +3260,7 @@
         "lessonId": "hsk-4861",
         "order": 1,
         "category": "video",
-        "title": "第2课 中国著名学府 — 北京大学",
+        "title": "HSK 02 - Lesson 2 - Let's take a taxi to Peking University instead (Bonus Video)",
         "description": "",
         "url": "https://drive.google.com/file/d/1JJPS_qEB0yIhqrxShrfqfoxMF_NQNt7q/view?usp=sharing",
         "filename": "",
