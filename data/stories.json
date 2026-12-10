@@ -5,7 +5,7 @@
     "Vocabulary",
     "Exercises"
   ],
-  "updatedAt": "2026-12-10T10:14:37.483Z",
+  "updatedAt": "2026-12-10T10:20:49.417Z",
   "sheets": {
     "Lessons": [
       {
@@ -259,7 +259,7 @@
         "character": "出租车",
         "pinyin": "chūzūchē",
         "meaning": "taxi",
-        "audio": ""
+        "audio": "assets/audio/story-vocab-lesson-03-01-05fd21a5.mp3"
       },
       {
         "lessonId": "lesson-03",
@@ -267,7 +267,7 @@
         "character": "师傅",
         "pinyin": "shīfu",
         "meaning": "driver (polite form of address)",
-        "audio": ""
+        "audio": "assets/audio/story-vocab-lesson-03-02-a1d1cd10.mp3"
       },
       {
         "lessonId": "lesson-03",
@@ -275,7 +275,7 @@
         "character": "火车站",
         "pinyin": "huǒchēzhàn",
         "meaning": "train station",
-        "audio": ""
+        "audio": "assets/audio/story-vocab-lesson-03-03-4a13586d.mp3"
       },
       {
         "lessonId": "lesson-03",
@@ -283,7 +283,7 @@
         "character": "一直往前走",
         "pinyin": "yìzhí wǎng qián zǒu",
         "meaning": "go straight ahead",
-        "audio": ""
+        "audio": "assets/audio/story-vocab-lesson-03-04-9cd38794.mp3"
       },
       {
         "lessonId": "lesson-03",
@@ -291,7 +291,7 @@
         "character": "红绿灯",
         "pinyin": "hónglǜdēng",
         "meaning": "traffic light",
-        "audio": ""
+        "audio": "assets/audio/story-vocab-lesson-03-05-504c54f9.mp3"
       },
       {
         "lessonId": "lesson-03",
@@ -299,7 +299,7 @@
         "character": "左转",
         "pinyin": "zuǒzhuǎn",
         "meaning": "turn left",
-        "audio": ""
+        "audio": "assets/audio/story-vocab-lesson-03-06-ffad0169.mp3"
       },
       {
         "lessonId": "lesson-03",
@@ -307,7 +307,7 @@
         "character": "右转",
         "pinyin": "yòuzhuǎn",
         "meaning": "turn right",
-        "audio": ""
+        "audio": "assets/audio/story-vocab-lesson-03-07-6b5d5378.mp3"
       },
       {
         "lessonId": "lesson-03",
@@ -315,7 +315,7 @@
         "character": "路口",
         "pinyin": "lùkǒu",
         "meaning": "intersection",
-        "audio": ""
+        "audio": "assets/audio/story-vocab-lesson-03-08-8416d463.mp3"
       },
       {
         "lessonId": "lesson-03",
@@ -323,7 +323,7 @@
         "character": "麻烦您",
         "pinyin": "máfan nín",
         "meaning": "excuse me / may I trouble you",
-        "audio": ""
+        "audio": "assets/audio/story-vocab-lesson-03-09-3b0b3f49.mp3"
       },
       {
         "lessonId": "lesson-03",
@@ -331,7 +331,7 @@
         "character": "停一下",
         "pinyin": "tíng yíxià",
         "meaning": "stop for a moment / pull over",
-        "audio": ""
+        "audio": "assets/audio/story-vocab-lesson-03-10-109a1e46.mp3"
       }
     ],
     "Exercises": [
