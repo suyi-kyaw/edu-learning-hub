@@ -10609,7 +10609,14 @@
       state.filters.lessonCourse = e.target.value;
       renderLessonsTab(viewport);
     };
-    document.getElementById('btnAddLesson').onclick = () => openLessonEditorModal(null);
+    document.getElementById('btnAddLesson').onclick = () => {
+      const currentCourses = getAdminCoursesList();
+      if (!currentCourses.length) {
+        openRequireCourseModal();
+        return;
+      }
+      openLessonEditorModal(null);
+    };
     document.getElementById('btnUploadLessonExercises').onclick = () => openExerciseSpreadsheetModal('lessons', '');
 
     viewport.querySelectorAll('[data-edit-lesson]').forEach((btn) => {
@@ -10992,10 +10999,119 @@
     };
   }
 
-  function openLessonEditorModal(lesson) {
+  function openRequireCourseModal() {
+    openModal(`
+      <div class="admin-panel-head" style="margin-bottom:12px;">
+        <div>
+          <h2>Create a Course First</h2>
+          <p>Lessons must be assigned to a course listed in the Courses section above.</p>
+        </div>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="lcReqCloseBtn">✕</button>
+      </div>
+      <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:14px 16px; color:#334155; font-size:0.9rem; line-height:1.5;">
+        There are currently <strong>0 courses</strong>. Create your first course below (for example: <em>HSK 1</em>, <em>HSK 2</em>, or <em>Business Mandarin</em>), then continue creating your lesson.
+      </div>
+      <form id="lcQuickCreateForm" style="margin-top:14px;">
+        <div class="admin-grid-2">
+          <div class="admin-field">
+            <label for="lcQuickCourseName">New Course Name *</label>
+            <input type="text" class="admin-input" id="lcQuickCourseName" placeholder="e.g. HSK 2" maxlength="80" required />
+          </div>
+          <div class="admin-field">
+            <label for="lcQuickCoursePrice">Course Pass Price (Kyat) *</label>
+            <input type="text" inputmode="numeric" class="admin-input" id="lcQuickCoursePrice" value="120,000" placeholder="e.g. 120,000" required />
+          </div>
+        </div>
+        <div id="lcQuickErrorBox" class="admin-backend-status is-error" hidden style="margin-top:10px;"></div>
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:14px;">
+          <button type="button" class="admin-btn admin-btn-secondary" id="lcReqCancelBtn">Go to Courses</button>
+          <button type="submit" class="admin-btn admin-btn-primary" id="lcQuickCreateBtn">Create Course &amp; Continue</button>
+        </div>
+      </form>
+    `);
+
+    const closeAndFocusCourses = () => {
+      closeModal();
+      setTimeout(() => {
+        const addCourseBtn = document.getElementById('btnAddCourse');
+        if (addCourseBtn) {
+          addCourseBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          try {
+            addCourseBtn.focus();
+          } catch (_) {}
+        }
+      }, 80);
+    };
+    document.getElementById('lcReqCloseBtn').onclick = closeModal;
+    document.getElementById('lcReqCancelBtn').onclick = closeAndFocusCourses;
+
+    const quickNameInput = document.getElementById('lcQuickCourseName');
+    const quickPriceInput = document.getElementById('lcQuickCoursePrice');
+    if (quickPriceInput) {
+      quickPriceInput.addEventListener('blur', (e) => {
+        e.target.value = formatPriceInput(e.target.value);
+      });
+    }
+    if (quickNameInput) quickNameInput.focus();
+
+    let creating = false;
+    document.getElementById('lcQuickCreateForm').onsubmit = async (e) => {
+      e.preventDefault();
+      if (creating) return;
+      const errBox = document.getElementById('lcQuickErrorBox');
+      const submitBtn = document.getElementById('lcQuickCreateBtn');
+      const rawName = String(quickNameInput ? quickNameInput.value : '').trim();
+      const name = normalizeCourseName(rawName);
+      const price = parsePriceInput(quickPriceInput ? quickPriceInput.value : '0');
+      if (!name) {
+        if (errBox) {
+          errBox.hidden = false;
+          errBox.textContent = 'Please enter a course name.';
+        }
+        return;
+      }
+      creating = true;
+      if (errBox) errBox.hidden = true;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Creating…';
+      }
+      try {
+        const out = await doCreateCourse(name, price, state.lessonsData.Lessons || [], undefined, '', false);
+        state.siteConfig = out.config;
+        closeModal();
+        toast(`Created course "${name}" (${price.toLocaleString()} Kyat) as Hidden Draft.`);
+        renderActiveTab();
+        setTimeout(() => openLessonEditorModal(null, name), 60);
+      } catch (err) {
+        creating = false;
+        if (errBox) {
+          errBox.hidden = false;
+          errBox.textContent = err instanceof Error ? err.message : 'Failed to create course.';
+        }
+        if (submitBtn && submitBtn.isConnected) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Create Course & Continue';
+        }
+      }
+    };
+  }
+
+  function openLessonEditorModal(lesson, preferredCourseName) {
     const isNew = !lesson;
     const coursesList = getAdminCoursesList();
-    const defaultCourse = state.filters.lessonCourse !== 'all' ? state.filters.lessonCourse : 'HSK 2';
+    if (isNew && !coursesList.length) {
+      openRequireCourseModal();
+      return;
+    }
+    const preferredMatch = preferredCourseName
+      ? coursesList.find((c) => courseSlug(c) === courseSlug(preferredCourseName))
+      : '';
+    const filterMatch =
+      state.filters.lessonCourse !== 'all'
+        ? coursesList.find((c) => courseSlug(c) === courseSlug(state.filters.lessonCourse))
+        : '';
+    const defaultCourse = preferredMatch || filterMatch || coursesList[0] || '';
     const base = lesson || {
       id: `hsk-${Date.now().toString().slice(-4)}`,
       course: defaultCourse,
@@ -11014,7 +11130,14 @@
       keywords: '',
       showInLessonPage: false
     };
-    const baseCourse = getLessonCourse(base);
+    const rawBaseCourse = isNew
+      ? defaultCourse
+      : String(base.course || base.courseName || base.category || '').trim();
+    const baseCourse = rawBaseCourse ? normalizeCourseName(rawBaseCourse) : '';
+    const matchedCourse = baseCourse
+      ? coursesList.find((c) => courseSlug(c) === courseSlug(baseCourse)) || ''
+      : '';
+    const selectedCourseValue = matchedCourse || (isNew ? defaultCourse : '');
     const catMap = window.LinguaAuth?.getState?.()?.lessonCatalog || null;
     const catKey = String(base.id || '').trim().replace(/[^a-zA-Z0-9_\-]+/g, '-');
     const catEntry = !isNew && catMap ? (catMap[base.id] || catMap[catKey] || null) : null;
@@ -11633,15 +11756,27 @@
             <input type="text" class="admin-input" id="lsId" value="${escapeHTML(base.id)}" ${isNew ? '' : 'readonly'} required />
           </div>
           <div class="admin-field">
-            <label for="lsCourse">Course Name * (e.g. HSK 2)</label>
-            <input type="text" class="admin-input" id="lsCourse" list="lsCourseOptions" value="${escapeHTML(baseCourse)}" placeholder="HSK 2" required />
-            <datalist id="lsCourseOptions">
-              ${coursesList.map((c) => `<option value="${escapeHTML(c)}"></option>`).join('')}
-            </datalist>
+            <label for="lsCourse">Course Name *</label>
+            <select class="admin-select" id="lsCourse" required>
+              <option value="" ${!matchedCourse ? 'selected' : ''}>-- Select a course --</option>
+              ${coursesList
+                .map((c) => {
+                  const isSelected = matchedCourse && courseSlug(matchedCourse) === courseSlug(c);
+                  return `<option value="${escapeHTML(c)}" ${isSelected ? 'selected' : ''}>${escapeHTML(c)}</option>`;
+                })
+                .join('')}
+            </select>
+            ${
+              !isNew && baseCourse && !matchedCourse
+                ? `<div style="font-size:0.74rem; color:#b45309; margin-top:4px;">Previous course "${escapeHTML(
+                    baseCourse
+                  )}" is not in your created courses list. Please select a course above.</div>`
+                : ''
+            }
           </div>
           <div class="admin-field">
             <label for="lsLevel">Level Label</label>
-            <input type="text" class="admin-input" id="lsLevel" value="${escapeHTML(base.level || baseCourse)}" />
+            <input type="text" class="admin-input" id="lsLevel" value="${escapeHTML(base.level || selectedCourseValue || baseCourse)}" />
           </div>
           <div class="admin-field">
             <label for="lsTitle">Title *</label>
@@ -11991,12 +12126,29 @@
         }
       }
     };
-    const lsCourseInputEl = document.getElementById('lsCourse');
+    const lsCourseSelectEl = document.getElementById('lsCourse');
+    const lsLevelEl = document.getElementById('lsLevel');
+    let lastSyncedCourseForLevel = selectedCourseValue || baseCourse || '';
+    let lsLevelManuallyEdited = (() => {
+      if (isNew || !lsLevelEl) return false;
+      const initialLevel = String(lsLevelEl.value || '').trim();
+      if (!initialLevel) return false;
+      const baseSlug = courseSlug(lastSyncedCourseForLevel);
+      return !(baseSlug && courseSlug(initialLevel) === baseSlug);
+    })();
+    if (lsLevelEl) {
+      lsLevelEl.addEventListener('input', () => {
+        const typedLevel = String(lsLevelEl.value || '').trim();
+        const curCourseSlug = courseSlug(lsCourseSelectEl ? lsCourseSelectEl.value : lastSyncedCourseForLevel);
+        lsLevelManuallyEdited = Boolean(typedLevel) && !(curCourseSlug && courseSlug(typedLevel) === curCourseSlug);
+      });
+    }
     const syncLessonCourseHiddenWarning = () => {
       const warnEl = document.getElementById('lsShowInLessonPage_warn');
       if (!warnEl) return;
-      const typedCourse = normalizeCourseName(lsCourseInputEl ? lsCourseInputEl.value : baseCourse);
-      const parentHidden = isCourseHiddenAdmin(typedCourse);
+      const rawCourseVal = String(lsCourseSelectEl ? lsCourseSelectEl.value : selectedCourseValue || '').trim();
+      const typedCourse = rawCourseVal ? normalizeCourseName(rawCourseVal) : '';
+      const parentHidden = typedCourse ? isCourseHiddenAdmin(typedCourse) : false;
       if (parentHidden) {
         warnEl.hidden = false;
         warnEl.textContent = `Note: Course "${typedCourse}" is currently hidden from students. Students won't see this lesson until "${typedCourse}" is also checked in Edit Course.`;
@@ -12006,12 +12158,23 @@
       }
     };
     bindShowInLessonPageToggle('lsShowInLessonPage', 'lsShowInLessonPageBadge', syncLessonCourseHiddenWarning);
-    if (lsCourseInputEl) {
-      lsCourseInputEl.addEventListener('change', () => {
+    if (lsCourseSelectEl) {
+      lsCourseSelectEl.addEventListener('change', () => {
+        const nextCourseRaw = String(lsCourseSelectEl.value || '').trim();
+        const nextCourseNorm = nextCourseRaw ? normalizeCourseName(nextCourseRaw) : '';
+        if (lsLevelEl && nextCourseNorm) {
+          const curLevel = String(lsLevelEl.value || '').trim();
+          const prevCourseSlug = courseSlug(lastSyncedCourseForLevel);
+          const matchesPrevCourse = !curLevel || (prevCourseSlug && courseSlug(curLevel) === prevCourseSlug);
+          if (!lsLevelManuallyEdited || matchesPrevCourse) {
+            lsLevelEl.value = nextCourseNorm;
+            lsLevelManuallyEdited = false;
+          }
+        }
+        lastSyncedCourseForLevel = nextCourseNorm;
         refreshPracticeInputState();
         syncLessonCourseHiddenWarning();
       });
-      lsCourseInputEl.addEventListener('input', syncLessonCourseHiddenWarning);
     }
     if (lsAccessEl && lsPriceEl) {
       lsAccessEl.onchange = () => {
@@ -12041,7 +12204,19 @@
       }
       try {
         const id = document.getElementById('lsId').value.trim();
-        const courseName = normalizeCourseName(document.getElementById('lsCourse').value);
+        const selectedCourseRaw = String(document.getElementById('lsCourse')?.value || '').trim();
+        const validCourse = coursesList.find((c) => courseSlug(c) === courseSlug(selectedCourseRaw));
+        if (!selectedCourseRaw || !validCourse) {
+          toast('Please select a created course before saving.', 'error');
+          const courseSel = document.getElementById('lsCourse');
+          if (courseSel && typeof courseSel.focus === 'function') courseSel.focus();
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = origText;
+          }
+          return;
+        }
+        const courseName = normalizeCourseName(validCourse);
         const accessType = document.getElementById('lsAccess').value === 'paid' ? 'paid' : 'free';
         const price = accessType === 'free' ? 0 : parsePriceInput(document.getElementById('lsPrice').value, getDefaultLessonPriceAdmin());
         const rawPracStr = String(document.getElementById('lsPracticePrice')?.value || '').trim();
@@ -12192,15 +12367,6 @@
             allowEmpty: true,
             exercises: state.lessonsData.Exercises || []
           });
-        }
-        // Ensure any custom course typed in the Lesson Editor is registered in Courses Manager
-        const knownCourses = getAdminCoursesList();
-        if (!knownCourses.some((c) => courseSlug(c) === courseSlug(courseName))) {
-          try {
-            const defaultNewCoursePrice = courseSlug(courseName) === 'hsk2' ? 280000 : 120000;
-            const cOut = await doCreateCourse(courseName, defaultNewCoursePrice, state.lessonsData.Lessons || [], undefined, '', showInLessonPage);
-            if (cOut && cOut.config) state.siteConfig = cOut.config;
-          } catch (_) {}
         }
         if (window.LinguaAuth && typeof window.LinguaAuth.saveLessonCatalogItems === 'function') {
           try {
