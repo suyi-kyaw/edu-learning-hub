@@ -8,7 +8,7 @@
     "Pronunciation",
     "Bonus"
   ],
-  "updatedAt": "2026-12-10T10:46:43.631Z",
+  "updatedAt": "2026-12-10T11:37:43.269Z",
   "sheets": {
     "Lessons": [
       {
@@ -3171,7 +3171,8 @@
         "chinese": "我们还是下次再去饭店吃饭吧。",
         "pinyin": "Wǒmen háishì xià cì zài qù fàndiàn chīfàn ba.",
         "meaning": "Let’s go to a restaurant another time instead.",
-        "focus": "Let's take a taxi to Peking University instead"
+        "focus": "Let's take a taxi to Peking University instead",
+        "audioUrl": "assets/audio/lesson-pron-hsk-4861-01-5521e939.mp3"
       },
       {
         "lessonId": "hsk-4861",
@@ -3179,7 +3180,8 @@
         "chinese": "前边 有个公交站,我们去看一下有没有到学校的车。",
         "pinyin": "Qiánbian yǒu gè gōngjiāo zhàn, wǒmen qù kàn yīxià yǒu méiyǒu dào xuéxiào de chē",
         "meaning": "There’s a bus stop up ahead; let’s go check if there’s a bus that goes to the school.",
-        "focus": "Let's take a taxi to Peking University instead"
+        "focus": "Let's take a taxi to Peking University instead",
+        "audioUrl": "assets/audio/lesson-pron-hsk-4861-02-7411b740.mp3"
       },
       {
         "lessonId": "hsk-4861",
@@ -3187,7 +3189,8 @@
         "chinese": "我们的火车是十点的,现在九点多了,打车去火车站吧。",
         "pinyin": "Wǒmen de huǒchē shì shí diǎn de, xiànzài jiǔ diǎn duōle, dǎchē qù huǒchē zhàn ba.",
         "meaning": "Our train is at ten o'clock; it's already past nine, so let's take a taxi to the train station.",
-        "focus": "Let's take a taxi to Peking University instead"
+        "focus": "Let's take a taxi to Peking University instead",
+        "audioUrl": "assets/audio/lesson-pron-hsk-4861-03-bcf7e446.mp3"
       },
       {
         "lessonId": "hsk-4861",
@@ -3195,7 +3198,8 @@
         "chinese": "还是打车去北大吧",
         "pinyin": "Háishi dăche qu Beida ba",
         "meaning": "Let's take a taxi to Peking University instead",
-        "focus": "Let's take a taxi to Peking University instead"
+        "focus": "Let's take a taxi to Peking University instead",
+        "audioUrl": "assets/audio/lesson-pron-hsk-4861-04-2ba20e45.mp3"
       },
       {
         "lessonId": "hsk-8071",
@@ -3203,7 +3207,8 @@
         "chinese": "我想去西安旅游",
         "pinyin": "Wỏ xiăng qù Xian lüyóu",
         "meaning": "I want to visit Xi'an",
-        "focus": "Lesson Core Phrase"
+        "focus": "Lesson Core Phrase",
+        "audioUrl": "assets/audio/lesson-pron-hsk-8071-01-d85fce6d.mp3"
       },
       {
         "lessonId": "hsk-8071",
@@ -3211,7 +3216,8 @@
         "chinese": "明天 有雨, 你别去洗车了。",
         "pinyin": "Míngtian you yu, ni bié qù xíche le",
         "meaning": "It’s going to rain tomorrow, so don’t bother getting your car washed.",
-        "focus": "I want to visit Xi'an"
+        "focus": "I want to visit Xi'an",
+        "audioUrl": "assets/audio/lesson-pron-hsk-8071-02-4bf7e870.mp3"
       },
       {
         "lessonId": "hsk-8071",
@@ -3219,7 +3225,8 @@
         "chinese": "我的书桌是在网上 买的。",
         "pinyin": "Wǒ de shūzhuō shì zài wǎngshàng mǎi de.",
         "meaning": "I bought my desk online.",
-        "focus": "I want to visit Xi'an"
+        "focus": "I want to visit Xi'an",
+        "audioUrl": "assets/audio/lesson-pron-hsk-8071-03-888cc3d8.mp3"
       },
       {
         "lessonId": "hsk-8071",
@@ -3227,7 +3234,8 @@
         "chinese": "安妮有点儿事,她明天 要回国。",
         "pinyin": "Ānnī yǒudiǎn er shì, tā míngtiān yào huíguó.",
         "meaning": "Annie has something to take care of; she’s returning to her home country tomorrow.",
-        "focus": "I want to visit Xi'an"
+        "focus": "I want to visit Xi'an",
+        "audioUrl": "assets/audio/lesson-pron-hsk-8071-04-48ed9e38.mp3"
       },
       {
         "lessonId": "hsk2-01",
@@ -3235,7 +3243,8 @@
         "chinese": "她请我们吃了北京烤鸭。",
         "pinyin": "Tā qǐng wǒmen chī le Běijīng kǎoyā.",
         "meaning": "She treated us to Peking Duck.",
-        "focus": "HSK 2 Treating guests (请…吃…)"
+        "focus": "HSK 2 Treating guests (请…吃…)",
+        "audioUrl": "assets/audio/lesson-pron-hsk2-01-01-2c7fe63a.mp3"
       },
       {
         "lessonId": "hsk2-01",
@@ -3243,7 +3252,8 @@
         "chinese": "他喜欢喝茶,我就给他买了个茶杯",
         "pinyin": "Tā xǐhuān hē chá, wǒ jiù gěi tā mǎile gè chábēi",
         "meaning": "He likes drinking tea, so I bought him a teacup.",
-        "focus": "She treated us to Peking Duck"
+        "focus": "She treated us to Peking Duck",
+        "audioUrl": "assets/audio/lesson-pron-hsk2-01-02-caeb9f0c.mp3"
       },
       {
         "lessonId": "hsk2-01",
@@ -3251,7 +3261,8 @@
         "chinese": "下雨了,她穿了一件雨衣",
         "pinyin": "Xià yǔle, tā chuānle yī jiàn yǔyī",
         "meaning": "It started to rain, and she put on a raincoat.",
-        "focus": "She treated us to Peking Duck"
+        "focus": "She treated us to Peking Duck",
+        "audioUrl": "assets/audio/lesson-pron-hsk2-01-03-e754a9be.mp3"
       },
       {
         "lessonId": "hsk2-01",
@@ -3259,7 +3270,8 @@
         "chinese": "牛奶很好喝,你是在哪儿买的?",
         "pinyin": "Niúnǎi hěn hǎo hē, nǐ shì zài nǎ'er mǎi de?",
         "meaning": "The milk is delicious, where did you buy it?",
-        "focus": "She treated us to Peking Duck"
+        "focus": "She treated us to Peking Duck",
+        "audioUrl": "assets/audio/lesson-pron-hsk2-01-04-253e9e22.mp3"
       }
     ],
     "Bonus": [
