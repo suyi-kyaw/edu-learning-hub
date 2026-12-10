@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-10T10:15:56.187Z",
+  "updatedAt": "2026-12-10T10:17:31.098Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -532,7 +532,7 @@
       "lastNotifiedDate": "2026-12-09",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-10T10:13:48.770Z"
+      "updatedAt": "2026-12-10T10:17:31.098Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -757,7 +757,7 @@
       "hasExercises": true,
       "showInLessonPage": true,
       "updatedBy": "system-sync",
-      "updatedAt": "2026-12-10T10:13:47.628Z"
+      "updatedAt": "2026-12-10T10:17:29.500Z"
     },
     "hsk-4861": {
       "lessonId": "hsk-4861",
@@ -769,7 +769,7 @@
       "hasExercises": true,
       "showInLessonPage": true,
       "updatedBy": "system-sync",
-      "updatedAt": "2026-12-10T10:13:47.628Z"
+      "updatedAt": "2026-12-10T10:17:29.500Z"
     },
     "hsk-8071": {
       "lessonId": "hsk-8071",
@@ -781,7 +781,7 @@
       "hasExercises": true,
       "showInLessonPage": false,
       "updatedBy": "system-sync",
-      "updatedAt": "2026-12-10T10:13:47.628Z"
+      "updatedAt": "2026-12-10T10:17:29.500Z"
     }
   }
 }
