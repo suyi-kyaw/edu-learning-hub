@@ -447,6 +447,8 @@ function normalizeExerciseRow(r: any, idx = 0) {
     r['Audio Sentence'],
     r['Listening Sentence']
   );
+  const rawVoice = firstNonEmptyStr(r.audioVoice, r.audio_voice, r.AudioVoice).toLowerCase();
+  const audioVoice = rawVoice === 'male' ? 'male' : rawVoice === 'female' ? 'female' : '';
   const optionA = firstNonEmptyStr(r.optionA, r.OptionA, r['Option A'], r.option_a);
   const optionB = firstNonEmptyStr(r.optionB, r.OptionB, r['Option B'], r.option_b);
   const optionC = firstNonEmptyStr(r.optionC, r.OptionC, r['Option C'], r.option_c);
@@ -479,6 +481,8 @@ function normalizeExerciseRow(r: any, idx = 0) {
     audio_url: audioUrl,
     audioText,
     audio_text: audioText,
+    audioVoice,
+    audio_voice: audioVoice,
     optionA,
     option_a: optionA,
     optionB,
@@ -544,6 +548,8 @@ function normalizeVocabularyRow(v: any, idx = 0) {
   const pinyin = firstNonEmptyStr(v.pinyin, v.Pinyin);
   const meaning = firstNonEmptyStr(v.meaning, v.Meaning, v.english);
   const audio = firstNonEmptyStr(v.audio, v.Audio, v.audio_url, v.audioUrl);
+  const rawVoice = firstNonEmptyStr(v.audioVoice, v.audio_voice, v.AudioVoice).toLowerCase();
+  const audioVoice = rawVoice === 'male' ? 'male' : rawVoice === 'female' ? 'female' : '';
   return {
     ...v,
     lessonId,
@@ -554,7 +560,9 @@ function normalizeVocabularyRow(v: any, idx = 0) {
     meaning,
     audio,
     audioUrl: audio,
-    audio_url: audio
+    audio_url: audio,
+    audioVoice,
+    audio_voice: audioVoice
   };
 }
 
@@ -566,6 +574,9 @@ function normalizePronunciationRow(p: any, idx = 0) {
   const pinyin = firstNonEmptyStr(p.pinyin, p.Pinyin);
   const meaning = firstNonEmptyStr(p.meaning, p.Meaning);
   const focus = firstNonEmptyStr(p.focus, p.Focus);
+  const audioUrl = firstNonEmptyStr(p.audioUrl, p.audio_url, p.AudioUrl, p.audio, p.Audio);
+  const rawVoice = firstNonEmptyStr(p.audioVoice, p.audio_voice, p.AudioVoice).toLowerCase();
+  const audioVoice = rawVoice === 'male' ? 'male' : rawVoice === 'female' ? 'female' : '';
   return {
     ...p,
     lessonId,
@@ -574,7 +585,11 @@ function normalizePronunciationRow(p: any, idx = 0) {
     chinese,
     pinyin,
     meaning,
-    focus
+    focus,
+    audioUrl,
+    audio_url: audioUrl,
+    audioVoice,
+    audio_voice: audioVoice
   };
 }
 
@@ -656,6 +671,8 @@ function normalizeStorySceneRow(s: any, idx = 0) {
   const rawImg = firstNonEmptyStr(s.image, s.imageUrl, s.image_url);
   const image = rawImg ? canonicalizeD1MediaPath(rawImg, lessonId) : '';
   const audio = firstNonEmptyStr(s.audio, s.audioUrl, s.audio_url);
+  const rawVoice = firstNonEmptyStr(s.audioVoice, s.audio_voice, s.AudioVoice).toLowerCase();
+  const audioVoice = rawVoice === 'male' ? 'male' : rawVoice === 'female' ? 'female' : '';
   return {
     ...s,
     lessonId,
@@ -665,22 +682,24 @@ function normalizeStorySceneRow(s: any, idx = 0) {
     pinyin: firstNonEmptyStr(s.pinyin, s.Pinyin),
     english: firstNonEmptyStr(s.english, s.English, s.meaning),
     image,
-    audio
+    audio,
+    audioVoice,
+    audio_voice: audioVoice
   };
 }
 
 const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, course TEXT, category TEXT, categoryKey TEXT, categoryNum TEXT, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, videoUrl TEXT, videosJson TEXT, posterUrl TEXT, fullAudio TEXT, keywords TEXT, pdfUrl TEXT, pdfsJson TEXT, accessType TEXT, price REAL, practicePrice REAL, showInLessonPage TEXT DEFAULT 'true', updated_at TEXT)`,
-  `CREATE TABLE IF NOT EXISTS exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, imageUrl TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
+  `CREATE TABLE IF NOT EXISTS exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, imageUrl TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, audioVoice TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
   `CREATE TABLE IF NOT EXISTS writing_characters (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, strokeCount INTEGER, radical TEXT, strokeAnimationUrl TEXT, svgPath TEXT, strokeOrderSteps TEXT)`,
-  `CREATE TABLE IF NOT EXISTS vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT)`,
+  `CREATE TABLE IF NOT EXISTS vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT, audioVoice TEXT)`,
   `CREATE TABLE IF NOT EXISTS games (id TEXT PRIMARY KEY, "order" INTEGER, title TEXT, category TEXT, badge TEXT, description TEXT, embed_code TEXT, embed_url TEXT, width INTEGER, height INTEGER, active TEXT)`,
-  `CREATE TABLE IF NOT EXISTS pronunciation (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, chinese TEXT, pinyin TEXT, meaning TEXT, focus TEXT)`,
+  `CREATE TABLE IF NOT EXISTS pronunciation (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, chinese TEXT, pinyin TEXT, meaning TEXT, focus TEXT, audioUrl TEXT, audioVoice TEXT)`,
   `CREATE TABLE IF NOT EXISTS lesson_bonus (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, category TEXT, title TEXT, description TEXT, url TEXT, filename TEXT, mimeType TEXT, content TEXT)`,
   `CREATE TABLE IF NOT EXISTS stories_lessons (id TEXT PRIMARY KEY, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, video TEXT, poster TEXT, showInStoryPage TEXT DEFAULT 'true')`,
-  `CREATE TABLE IF NOT EXISTS story_scenes (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, chinese TEXT, pinyin TEXT, english TEXT, image TEXT, audio TEXT)`,
-  `CREATE TABLE IF NOT EXISTS stories_vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT)`,
-  `CREATE TABLE IF NOT EXISTS stories_exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, imageUrl TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
+  `CREATE TABLE IF NOT EXISTS story_scenes (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, chinese TEXT, pinyin TEXT, english TEXT, image TEXT, audio TEXT, audioVoice TEXT)`,
+  `CREATE TABLE IF NOT EXISTS stories_vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT, audioVoice TEXT)`,
+  `CREATE TABLE IF NOT EXISTS stories_exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, imageUrl TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, audioVoice TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
   `CREATE TABLE IF NOT EXISTS reels_videos (id TEXT PRIMARY KEY, type TEXT, holiday_id TEXT, title TEXT, video_path TEXT, thumbnail_path TEXT, duration_sec INTEGER, status TEXT, text_cn TEXT, text_pinyin TEXT, text_en TEXT, text_my TEXT)`,
   `CREATE TABLE IF NOT EXISTS media_files (id TEXT PRIMARY KEY, filename TEXT, mime_type TEXT, media_type TEXT, size_bytes INTEGER, chunk_size INTEGER, chunk_count INTEGER, storage_mode TEXT DEFAULT 'd1', object_key TEXT DEFAULT '', upload_id TEXT DEFAULT '', status TEXT DEFAULT 'ready', github_path TEXT DEFAULT '', github_url TEXT DEFAULT '', github_synced INTEGER DEFAULT 0, cloudflare_url TEXT DEFAULT '', created_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS media_chunks (media_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, data_b64 TEXT NOT NULL, PRIMARY KEY (media_id, chunk_index))`,
@@ -733,6 +752,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     videoUrl: "TEXT DEFAULT ''",
     audioUrl: "TEXT DEFAULT ''",
     audioText: "TEXT DEFAULT ''",
+    audioVoice: "TEXT DEFAULT ''",
     optionA: "TEXT DEFAULT ''",
     optionB: "TEXT DEFAULT ''",
     optionC: "TEXT DEFAULT ''",
@@ -764,7 +784,8 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     character: "TEXT DEFAULT ''",
     pinyin: "TEXT DEFAULT ''",
     meaning: "TEXT DEFAULT ''",
-    audio: "TEXT DEFAULT ''"
+    audio: "TEXT DEFAULT ''",
+    audioVoice: "TEXT DEFAULT ''"
   },
   games: {
     id: 'TEXT',
@@ -785,7 +806,9 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     chinese: "TEXT DEFAULT ''",
     pinyin: "TEXT DEFAULT ''",
     meaning: "TEXT DEFAULT ''",
-    focus: "TEXT DEFAULT ''"
+    focus: "TEXT DEFAULT ''",
+    audioUrl: "TEXT DEFAULT ''",
+    audioVoice: "TEXT DEFAULT ''"
   },
   lesson_bonus: {
     lessonId: "TEXT DEFAULT ''",
@@ -817,7 +840,8 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     pinyin: "TEXT DEFAULT ''",
     english: "TEXT DEFAULT ''",
     image: "TEXT DEFAULT ''",
-    audio: "TEXT DEFAULT ''"
+    audio: "TEXT DEFAULT ''",
+    audioVoice: "TEXT DEFAULT ''"
   },
   stories_vocabulary: {
     lessonId: "TEXT DEFAULT ''",
@@ -825,7 +849,8 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     character: "TEXT DEFAULT ''",
     pinyin: "TEXT DEFAULT ''",
     meaning: "TEXT DEFAULT ''",
-    audio: "TEXT DEFAULT ''"
+    audio: "TEXT DEFAULT ''",
+    audioVoice: "TEXT DEFAULT ''"
   },
   stories_exercises: {
     lessonId: "TEXT DEFAULT ''",
@@ -839,6 +864,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     videoUrl: "TEXT DEFAULT ''",
     audioUrl: "TEXT DEFAULT ''",
     audioText: "TEXT DEFAULT ''",
+    audioVoice: "TEXT DEFAULT ''",
     optionA: "TEXT DEFAULT ''",
     optionB: "TEXT DEFAULT ''",
     optionC: "TEXT DEFAULT ''",
@@ -5703,6 +5729,8 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
           audio_url: bindStr(ex.audioUrl),
           audioText: bindStr(ex.audioText),
           audio_text: bindStr(ex.audioText),
+          audioVoice: bindStr(ex.audioVoice),
+          audio_voice: bindStr(ex.audioVoice),
           optionA: bindStr(ex.optionA),
           option_a: bindStr(ex.optionA),
           optionB: bindStr(ex.optionB),
@@ -5772,6 +5800,8 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
       const lessonId = bindStr(v.lessonId || v.lesson_id, 'hsk2-01');
       const ord = bindNum(v.order || v.sort_order || v.order_num, i + 1);
       const audio = bindStr(v.audio || v.audio_url || v.audioUrl);
+      const rawVoice = bindStr(v.audioVoice || v.audio_voice).trim().toLowerCase();
+      const audioVoice = rawVoice === 'male' ? 'male' : rawVoice === 'female' ? 'female' : '';
       stmts.push(
         buildSchemaAwareStatement(db, 'vocabulary', vocabCols, {
           lessonId,
@@ -5782,7 +5812,9 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
           pinyin: bindStr(v.pinyin),
           meaning: bindStr(v.meaning),
           audio,
-          audio_url: audio
+          audio_url: audio,
+          audioVoice,
+          audio_voice: audioVoice
         })
       );
     }
@@ -5848,7 +5880,11 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
           chinese: bindStr(p.chinese),
           pinyin: bindStr(p.pinyin),
           meaning: bindStr(p.meaning),
-          focus: bindStr(p.focus)
+          focus: bindStr(p.focus),
+          audioUrl: bindStr(p.audioUrl || p.audio_url || p.audio),
+          audio_url: bindStr(p.audioUrl || p.audio_url || p.audio),
+          audioVoice: bindStr(p.audioVoice || p.audio_voice).trim().toLowerCase() === 'male' ? 'male' : '',
+          audio_voice: bindStr(p.audioVoice || p.audio_voice).trim().toLowerCase() === 'male' ? 'male' : ''
         })
       );
     }
@@ -6019,7 +6055,9 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
           pinyin: String(s.pinyin || ''),
           english: String(s.english || s.meaning || ''),
           image: String(s.image || ''),
-          audio: String(s.audio || '')
+          audio: String(s.audio || ''),
+          audioVoice: String(s.audioVoice || s.audio_voice || '').trim().toLowerCase() === 'male' ? 'male' : (String(s.audioVoice || s.audio_voice || '').trim().toLowerCase() === 'female' ? 'female' : ''),
+          audio_voice: String(s.audioVoice || s.audio_voice || '').trim().toLowerCase() === 'male' ? 'male' : (String(s.audioVoice || s.audio_voice || '').trim().toLowerCase() === 'female' ? 'female' : '')
         })
       );
     }
@@ -6032,6 +6070,8 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
       const lessonId = String(v.lessonId || v.lesson_id || 'lesson-01');
       const ord = Number(v.order || v.order_num || v.sort_order) || i + 1;
       const audio = String(v.audio || v.audio_url || v.audioUrl || '');
+      const rawVoice = String(v.audioVoice || v.audio_voice || '').trim().toLowerCase();
+      const audioVoice = rawVoice === 'male' ? 'male' : rawVoice === 'female' ? 'female' : '';
       stmts.push(
         buildSchemaAwareStatement(db, 'stories_vocabulary', storiesVocabCols, {
           lessonId,
@@ -6042,7 +6082,9 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
           pinyin: String(v.pinyin || ''),
           meaning: String(v.meaning || ''),
           audio,
-          audio_url: audio
+          audio_url: audio,
+          audioVoice,
+          audio_voice: audioVoice
         })
       );
     }
@@ -6078,6 +6120,8 @@ async function syncStoriesSheetsToD1(db: D1Database, sheets: Record<string, any[
           audio_url: bindStr(ex.audioUrl),
           audioText: bindStr(ex.audioText),
           audio_text: bindStr(ex.audioText),
+          audioVoice: bindStr(ex.audioVoice),
+          audio_voice: bindStr(ex.audioVoice),
           optionA: bindStr(ex.optionA),
           option_a: bindStr(ex.optionA),
           optionB: bindStr(ex.optionB),
@@ -13439,6 +13483,12 @@ export default {
         console.error('API error', err);
         return fail(err?.message || 'Internal server error', 500);
       }
+    }
+
+    if (url.pathname.startsWith('/audio/')) {
+      const mappedUrl = new URL('/assets' + url.pathname, url.origin);
+      const audioRes = await env.ASSETS.fetch(new Request(mappedUrl, request));
+      if (audioRes.ok) return audioRes;
     }
 
     const assetRes = await env.ASSETS.fetch(request);

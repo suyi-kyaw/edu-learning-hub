@@ -1,0 +1,82 @@
+name: Generate Missing Mandarin Audio
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "data/lessons.json"
+      - "data/lessons.xlsx"
+      - "data/stories.json"
+      - "data/stories.xlsx"
+      - "scripts/generate-audio.py"
+  workflow_dispatch:
+    inputs:
+      default_voice:
+        description: "Default voice when an item leaves audioVoice empty"
+        required: false
+        default: "female"
+        type: choice
+        options:
+          - female
+          - male
+      speaking_rate:
+        description: "Edge-TTS speaking rate adjustment (e.g. -8%, +0%)"
+        required: false
+        default: "-8%"
+        type: string
+      dry_run:
+        description: "Preview missing items without synthesizing or committing"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  generate-audio:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install edge-tts openpyxl
+
+      - name: Generate missing Mandarin MP3 audio
+        env:
+          DEFAULT_VOICE: ${{ inputs.default_voice || 'female' }}
+          SPEAKING_RATE: ${{ inputs.speaking_rate || '-8%' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          ARGS="--default-voice ${DEFAULT_VOICE} --rate ${SPEAKING_RATE}"
+          if [ "${DRY_RUN}" = "true" ]; then
+            ARGS="${ARGS} --dry-run"
+          fi
+          python scripts/generate-audio.py ${ARGS}
+
+      - name: Commit and push generated MP3s and data updates
+        if: "${{ inputs.dry_run != true }}"
+        run: |
+          if [ -z "$(git status --porcelain assets/audio data/)" ]; then
+            echo "No new Mandarin MP3 files or dataset updates to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/audio data/lessons.json data/lessons.xlsx data/stories.json data/stories.xlsx
+          git commit -m "Auto-generate missing Mandarin MP3 audio [skip ci]"
+          git pull --rebase origin main || true
+          git push

@@ -6486,6 +6486,10 @@
             r['Audio Sentence'],
             r['Listening Sentence']
           ),
+          audioVoice: (() => {
+            const rawV = firstNonEmptyEx(r.audioVoice, r.audio_voice, r.AudioVoice).toLowerCase();
+            return rawV === 'male' ? 'male' : rawV === 'female' ? 'female' : '';
+          })(),
           optionA: firstNonEmptyEx(r.optionA, r.OptionA, r['Option A'], r.option_a),
           optionB: firstNonEmptyEx(r.optionB, r.OptionB, r['Option B'], r.option_b),
           optionC: firstNonEmptyEx(r.optionC, r.OptionC, r['Option C'], r.option_c),
@@ -7023,6 +7027,7 @@
                     ).trim();
                     const ansVal = String(mEx.answer || '').trim();
                     const ansUpper = ansVal.toUpperCase();
+                    const mAudioVoiceVal = String(mEx.audioVoice || mEx.audio_voice || '').trim().toLowerCase();
                     return `
                       <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:8px;">
                         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; border-bottom:1px solid #fed7aa; padding-bottom:6px;">
@@ -7084,9 +7089,9 @@
 
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; align-items:start;">
                           <div>
-                            <label style="display:block; font-size:0.72rem; font-weight:700; color:#64748b; margin-bottom:2px;">Optional Audio File (overrides TTS if uploaded)</label>
+                            <label style="display:block; font-size:0.72rem; font-weight:700; color:#64748b; margin-bottom:2px;">Optional Audio File (e.g. /audio/q01.mp3 or assets/audio/...)</label>
                             <div style="display:flex; gap:6px; align-items:center;">
-                              <input type="text" class="admin-input" style="font-size:0.78rem;" placeholder="assets/audio/... (optional)" data-ex-field="${gIdx}:audioUrl" value="${escapeHTML(audioVal)}" />
+                              <input type="text" class="admin-input" style="font-size:0.78rem;" placeholder="/audio/q01.mp3 or assets/audio/... (optional)" data-ex-field="${gIdx}:audioUrl" value="${escapeHTML(audioVal)}" />
                               <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
                                 <span>Upload Audio</span>
                                 <input type="file" accept="audio/*" data-ex-upload="${gIdx}:audioUrl" hidden />
@@ -7096,6 +7101,13 @@
                                   ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-img="${gIdx}:audioUrl" title="Clear audio" style="white-space:nowrap; color:#b91c1c;">Clear</button>`
                                   : ''
                               }
+                            </div>
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px;">
+                              <span style="font-size:0.71rem; font-weight:700; color:#64748b;">Auto-Generate Voice (if audio empty)</span>
+                              <select class="admin-select" style="width:auto; min-width:180px; font-size:0.74rem; padding:3px 8px;" data-ex-field="${gIdx}:audioVoice">
+                                <option value="" ${mAudioVoiceVal !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (Default)</option>
+                                <option value="male" ${mAudioVoiceVal === 'male' ? 'selected' : ''}>Male — Yunxi</option>
+                              </select>
                             </div>
                             ${
                               audioVal
@@ -7249,6 +7261,7 @@
                       ).trim();
                       const ansVal = String(ex.answer || '').trim();
                       const ansUpper = ansVal.toUpperCase();
+                      const audioVoiceVal = String(ex.audioVoice || ex.audio_voice || '').trim().toLowerCase();
 
                       const optionsGridBlockHTML = isFillBlank
                         ? ''
@@ -7379,9 +7392,9 @@
                                 </div>
                               </div>
                               <div>
-                                <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Audio Recording File (overrides speech playback if provided)</label>
+                                <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Audio File (e.g. /audio/q01.mp3 or assets/audio/...)</label>
                                 <div style="display:flex; gap:6px; align-items:center;">
-                                  <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="assets/audio/... or https://... (optional)" data-ex-field="${globalIndex}:audioUrl" value="${escapeHTML(
+                                  <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="/audio/q01.mp3 or assets/audio/... (optional)" data-ex-field="${globalIndex}:audioUrl" value="${escapeHTML(
                                     audioVal
                                   )}" />
                                   <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
@@ -7393,6 +7406,13 @@
                                       ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-img="${globalIndex}:audioUrl" title="Clear audio" style="white-space:nowrap; color:#b91c1c;">Clear</button>`
                                       : ''
                                   }
+                                </div>
+                                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px;">
+                                  <span style="font-size:0.72rem; font-weight:700; color:#64748b;">Auto-Generate Voice (if audio empty)</span>
+                                  <select class="admin-select" style="width:auto; min-width:190px; font-size:0.76rem; padding:3px 8px;" data-ex-field="${globalIndex}:audioVoice">
+                                    <option value="" ${audioVoiceVal !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (Default)</option>
+                                    <option value="male" ${audioVoiceVal === 'male' ? 'selected' : ''}>Male — Yunxi</option>
+                                  </select>
                                 </div>
                                 ${
                                   audioVal
@@ -7474,7 +7494,7 @@
                                 )}" />
                               </div>
                               <div>
-                                <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Audio File or Audio Sentence</label>
+                                <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Audio File (/audio/q01.mp3) or Audio Sentence</label>
                                 <div style="display:flex; gap:6px; align-items:center; margin-bottom:4px;">
                                   <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="Optional spoken Chinese sentence..." data-ex-field="${globalIndex}:audioText" value="${escapeHTML(
                                     audioTextVal
@@ -7482,7 +7502,7 @@
                                   <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-speak="${globalIndex}" title="Preview audio" style="white-space:nowrap;">▶</button>
                                 </div>
                                 <div style="display:flex; gap:6px; align-items:center;">
-                                  <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="assets/audio/... or https://..." data-ex-field="${globalIndex}:audioUrl" value="${escapeHTML(
+                                  <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="/audio/q01.mp3 or assets/audio/... (optional)" data-ex-field="${globalIndex}:audioUrl" value="${escapeHTML(
                                     audioVal
                                   )}" />
                                   <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
@@ -7494,6 +7514,13 @@
                                       ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-clear-img="${globalIndex}:audioUrl" title="Clear audio" style="white-space:nowrap; color:#b91c1c;">Clear</button>`
                                       : ''
                                   }
+                                </div>
+                                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px;">
+                                  <span style="font-size:0.72rem; font-weight:700; color:#64748b;">Auto-Generate Voice</span>
+                                  <select class="admin-select" style="width:auto; min-width:185px; font-size:0.75rem; padding:3px 8px;" data-ex-field="${globalIndex}:audioVoice">
+                                    <option value="" ${audioVoiceVal !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (Default)</option>
+                                    <option value="male" ${audioVoiceVal === 'male' ? 'selected' : ''}>Male — Yunxi</option>
+                                  </select>
                                 </div>
                                 ${
                                   audioVal
@@ -7609,6 +7636,7 @@
             videoUrl: '',
             audioUrl: '',
             audioText: '',
+            audioVoice: '',
             optionA: '',
             optionB: '',
             optionC: '',
@@ -7852,6 +7880,7 @@
               videoUrl: '',
               audioUrl: '',
               audioText: '',
+              audioVoice: '',
               optionA: rep.optionA || '',
               optionB: rep.optionB || '',
               optionC: rep.optionC || '',
@@ -8121,6 +8150,8 @@
           const [, fk] = inp.getAttribute('data-ex-field').split(':');
           if (fk === 'imageUrl' || fk === 'audioUrl' || fk === 'videoUrl') {
             inp.onchange = () => renderEditorBody();
+          } else if (inp.tagName === 'SELECT') {
+            inp.onchange = inp.oninput;
           }
         });
 
@@ -8832,7 +8863,7 @@
 
     state.editingStoryScenes = story
       ? state.storiesData.Story.filter((r) => isSameId(r.lessonId, story.id)).map((r) => ({ ...r }))
-      : [{ lessonId: base.id, order: 1, chinese: '', pinyin: '', english: '', image: 'assets/images/s01-01-mx1lzwyi-d8nu.jpg', audio: '' }];
+      : [{ lessonId: base.id, order: 1, chinese: '', pinyin: '', english: '', image: 'assets/images/s01-01-mx1lzwyi-d8nu.jpg', audio: '', audioVoice: '' }];
 
     state.editingStoryVocab = story
       ? state.storiesData.Vocabulary.filter((r) => isSameId(r.lessonId, story.id)).map((r) => ({ ...r }))
@@ -8876,11 +8907,18 @@
               })}
               ${renderMediaPickerField({
                 id: `scAud_${i}`,
-                label: 'Scene Audio (Upload or URL)',
+                label: 'Scene Audio (Upload or /audio/... URL)',
                 value: sc.audio || '',
                 accept: 'audio/*',
                 kind: 'audio'
               })}
+            </div>
+            <div class="admin-field" style="margin-top:6px; max-width:280px;">
+              <label style="font-size:0.74rem; font-weight:700; color:#475569;">Auto-Generate Voice (if scene audio empty)</label>
+              <select class="admin-select" style="font-size:0.8rem;" data-sc="${i}:audioVoice">
+                <option value="" ${String(sc.audioVoice || sc.audio_voice || '').trim().toLowerCase() !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (Default)</option>
+                <option value="male" ${String(sc.audioVoice || sc.audio_voice || '').trim().toLowerCase() === 'male' ? 'selected' : ''}>Male — Yunxi</option>
+              </select>
             </div>
           </div>
         `
@@ -8892,6 +8930,9 @@
             const [idx, key] = inp.getAttribute('data-sc').split(':');
             state.editingStoryScenes[Number(idx)][key] = inp.value;
           };
+          if (inp.tagName === 'SELECT') {
+            inp.onchange = inp.oninput;
+          }
         });
         scenesBox.querySelectorAll('[id^="scImg_"], [id^="scAud_"]').forEach((inp) => {
           inp.addEventListener('input', () => {
@@ -8930,15 +8971,23 @@
                 <input type="text" class="admin-input" data-sv="${i}:meaning" value="${escapeHTML(v.meaning || '')}" />
               </div>
             </div>
-            <div style="display:flex; justify-content:space-between; align-items:end; gap:10px;">
-              <div style="flex:1;">
+            <div style="display:flex; justify-content:space-between; align-items:end; gap:10px; flex-wrap:wrap;">
+              <div style="flex:1; min-width:220px;">
                 ${renderMediaPickerField({
                   id: `svAud_${i}`,
                   label: 'Audio Path / Upload (Optional)',
                   value: v.audio || '',
                   accept: 'audio/*',
-                  kind: 'audio'
+                  kind: 'audio',
+                  placeholder: '/audio/vocab.mp3 or assets/audio/... (empty auto-generates in GitHub)'
                 })}
+              </div>
+              <div class="admin-field" style="min-width:170px;">
+                <label>Voice (if no Audio)</label>
+                <select class="admin-select" data-sv="${i}:audioVoice">
+                  <option value="" ${String(v.audioVoice || '').toLowerCase() !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (Default)</option>
+                  <option value="male" ${String(v.audioVoice || '').toLowerCase() === 'male' ? 'selected' : ''}>Male — Yunxi</option>
+                </select>
               </div>
               <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-rm-sv="${i}">Remove</button>
             </div>
@@ -8952,6 +9001,7 @@
             const [idx, key] = inp.getAttribute('data-sv').split(':');
             state.editingStoryVocab[Number(idx)][key] = inp.value;
           };
+          if (inp.tagName === 'SELECT') inp.onchange = inp.oninput;
         });
         vocabBox.querySelectorAll('[id^="svAud_"]').forEach((inp) => {
           inp.addEventListener('input', () => {
@@ -9084,7 +9134,8 @@
         pinyin: '',
         english: '',
         image: '',
-        audio: ''
+        audio: '',
+        audioVoice: ''
       });
       renderSubLists();
     };
@@ -9095,7 +9146,8 @@
         character: '',
         pinyin: '',
         meaning: '',
-        audio: ''
+        audio: '',
+        audioVoice: ''
       });
       renderSubLists();
     };
@@ -9149,12 +9201,28 @@
       const keptScenes = (Array.isArray(state.storiesData?.Story) ? state.storiesData.Story : []).filter((x) => !isSameId(x.lessonId, id));
       const cleanScenes = state.editingStoryScenes
         .filter((sc) => sc.chinese || sc.english || sc.pinyin || sc.image || sc.audio)
-        .map((sc, i) => ({ ...sc, lessonId: id, order: i + 1 }));
+        .map((sc, i) => {
+          const rawV = String(sc.audioVoice || sc.audio_voice || '').trim().toLowerCase();
+          return {
+            ...sc,
+            lessonId: id,
+            order: i + 1,
+            audioVoice: rawV === 'male' ? 'male' : rawV === 'female' ? 'female' : ''
+          };
+        });
 
       const keptVocab = (Array.isArray(state.storiesData?.Vocabulary) ? state.storiesData.Vocabulary : []).filter((x) => !isSameId(x.lessonId, id));
       const cleanVocab = state.editingStoryVocab
         .filter((v) => v.character || v.meaning || v.pinyin || v.audio)
-        .map((v, i) => ({ ...v, lessonId: id, order: i + 1 }));
+        .map((v, i) => {
+          const rawV = String(v.audioVoice || v.audio_voice || '').trim().toLowerCase();
+          return {
+            ...v,
+            lessonId: id,
+            order: i + 1,
+            audioVoice: rawV === 'male' ? 'male' : rawV === 'female' ? 'female' : ''
+          };
+        });
 
       try {
         setSyncStatus('Saving story…');
@@ -11299,15 +11367,23 @@
                   <input type="text" class="admin-input" data-lv="${i}:meaning" value="${escapeHTML(v.meaning || '')}" />
                 </div>
               </div>
-              <div style="display:flex; justify-content:space-between; align-items:end; gap:10px;">
-                <div style="flex:1;">
+              <div style="display:flex; justify-content:space-between; align-items:end; gap:10px; flex-wrap:wrap;">
+                <div style="flex:1; min-width:220px;">
                   ${renderMediaPickerField({
                     id: `lvAud_${i}`,
-                    label: 'Audio (Optional)',
+                    label: 'Audio Path / Upload (Optional)',
                     value: v.audio || '',
                     accept: 'audio/*',
-                    kind: 'audio'
+                    kind: 'audio',
+                    placeholder: '/audio/vocab.mp3 or assets/audio/... (empty auto-generates in GitHub)'
                   })}
+                </div>
+                <div class="admin-field" style="min-width:170px;">
+                  <label>Voice (if no Audio)</label>
+                  <select class="admin-select" data-lv="${i}:audioVoice">
+                    <option value="" ${String(v.audioVoice || '').toLowerCase() !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (Default)</option>
+                    <option value="male" ${String(v.audioVoice || '').toLowerCase() === 'male' ? 'selected' : ''}>Male — Yunxi</option>
+                  </select>
                 </div>
                 <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-rm-lv="${i}">Remove</button>
               </div>
@@ -11322,6 +11398,7 @@
             const [idx, key] = inp.getAttribute('data-lv').split(':');
             state.editingLessonVocab[Number(idx)][key] = inp.value;
           };
+          if (inp.tagName === 'SELECT') inp.onchange = inp.oninput;
         });
         vocabBox.querySelectorAll('[id^="lvAud_"]').forEach((inp) => {
           inp.addEventListener('input', () => {
@@ -12087,7 +12164,8 @@
         character: '',
         pinyin: '',
         meaning: '',
-        audio: ''
+        audio: '',
+        audioVoice: ''
       });
       renderSubLists();
     };
@@ -12340,7 +12418,15 @@
         const keptVocab = state.lessonsData.Vocabulary.filter((x) => !isSameId(x.lessonId, id));
         const cleanVocab = state.editingLessonVocab
           .filter((v) => v.character || v.meaning)
-          .map((v, i) => ({ ...v, lessonId: id, order: i + 1 }));
+          .map((v, i) => {
+            const rawV = String(v.audioVoice || v.audio_voice || '').trim().toLowerCase();
+            return {
+              ...v,
+              lessonId: id,
+              order: i + 1,
+              audioVoice: rawV === 'male' ? 'male' : rawV === 'female' ? 'female' : ''
+            };
+          });
 
         const keptWriting = state.lessonsData.Writing.filter((x) => !isSameId(x.lessonId, id));
         const cleanWriting = state.editingLessonWriting
@@ -13107,7 +13193,8 @@
                   <th style="width:240px;">Chinese Speech Target</th>
                   <th style="width:200px;">Pinyin &amp; Tones</th>
                   <th>English Translation</th>
-                  <th style="width:160px;">Focus / Topic Tag</th>
+                  <th style="width:150px;">Focus Tag</th>
+                  <th style="width:210px;">Audio &amp; Voice (Optional)</th>
                   <th style="width:70px;">Action</th>
                 </tr>
               </thead>
@@ -13144,13 +13231,22 @@
                           )}" placeholder="e.g. Greetings" />
                           </td>
                           <td>
+                            <input type="text" class="admin-input" style="margin-bottom:4px; font-size:0.78rem;" data-pm-field="${idx}:audioUrl" value="${escapeHTML(
+                            p.audioUrl || p.audio_url || p.audio || ''
+                          )}" placeholder="Auto-generated if empty" />
+                            <select class="admin-select" style="font-size:0.78rem; padding:4px 6px;" data-pm-field="${idx}:audioVoice">
+                              <option value="" ${String(p.audioVoice || '').toLowerCase() !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (Default)</option>
+                              <option value="male" ${String(p.audioVoice || '').toLowerCase() === 'male' ? 'selected' : ''}>Male — Yunxi</option>
+                            </select>
+                          </td>
+                          <td>
                             <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-pm-del="${idx}">Delete</button>
                           </td>
                         </tr>
                       `
                         )
                         .join('')
-                    : `<tr><td colspan="6" style="text-align:center; color:#64748b; padding:24px;">No pronunciation practice lines configured yet. Click "+ Add Practice Line" above.</td></tr>`
+                    : `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No pronunciation practice lines configured yet. Click "+ Add Practice Line" above.</td></tr>`
                 }
               </tbody>
             </table>
@@ -13173,6 +13269,7 @@
               lessonPron[idx][fieldKey] = inp.value;
             }
           };
+          if (inp.tagName === 'SELECT') inp.onchange = inp.oninput;
         });
 
         container.querySelectorAll('[data-pm-del]').forEach((btn) => {
@@ -13192,7 +13289,9 @@
               chinese: '',
               pinyin: '',
               meaning: '',
-              focus: lesson.title || 'Mandarin Speech'
+              focus: lesson.title || 'Mandarin Speech',
+              audioUrl: '',
+              audioVoice: ''
             });
             renderPronList();
           };
@@ -13232,14 +13331,19 @@
         try {
           const cleaned = lessonPron
             .filter((p) => String(p.chinese || '').trim())
-            .map((p, i) => ({
-              lessonId: currentLessonId,
-              order: Number(p.order) || i + 1,
-              chinese: String(p.chinese || '').trim(),
-              pinyin: String(p.pinyin || '').trim(),
-              meaning: String(p.meaning || '').trim(),
-              focus: String(p.focus || '').trim() || lesson.title
-            }));
+            .map((p, i) => {
+              const rawV = String(p.audioVoice || p.audio_voice || '').trim().toLowerCase();
+              return {
+                lessonId: currentLessonId,
+                order: Number(p.order) || i + 1,
+                chinese: String(p.chinese || '').trim(),
+                pinyin: String(p.pinyin || '').trim(),
+                meaning: String(p.meaning || '').trim(),
+                focus: String(p.focus || '').trim() || lesson.title,
+                audioUrl: String(p.audioUrl || p.audio_url || p.audio || '').trim(),
+                audioVoice: rawV === 'male' ? 'male' : rawV === 'female' ? 'female' : ''
+              };
+            });
 
           const otherPron = (state.lessonsData.Pronunciation || []).filter((p) => !isSameId(p.lessonId, currentLessonId));
           const nextPron = [...otherPron, ...cleaned];

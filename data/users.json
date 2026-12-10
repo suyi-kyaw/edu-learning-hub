@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-10T10:30:42.946Z",
+  "updatedAt": "2026-12-10T10:30:14.296Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -32,7 +32,7 @@
       "lastLessonUpdatedAt": "2026-12-10T10:30:13.901Z",
       "isNewUser": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-10T10:30:15.068Z"
+      "updatedAt": "2026-12-10T10:30:14.296Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -532,7 +532,7 @@
       "lastNotifiedDate": "2026-12-09",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-10T10:30:42.945Z"
+      "updatedAt": "2026-12-10T10:30:07.692Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",

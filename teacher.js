@@ -1033,6 +1033,10 @@
   function speakChinese(text) {
     const clean = String(text || '').trim();
     if (!clean) return;
+    if (window.LinguaAudio && typeof window.LinguaAudio.speak === 'function') {
+      window.LinguaAudio.speak(clean, null, null, 0.90);
+      return;
+    }
     try {
       if ('speechSynthesis' in window) {
         window.speechSynthesis.cancel();

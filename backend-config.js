@@ -395,6 +395,9 @@
     }
 
     clean = clean.replace(/^\/+/, '');
+    if (/^audio\//i.test(clean)) {
+      clean = 'assets/' + clean;
+    }
     if (/^(assets|public|data)\//i.test(clean)) {
       try {
         return decodeURIComponent(clean);
@@ -752,8 +755,8 @@
     var repoPath = extractRepoMediaPath(trimmed);
     if (repoPath) {
       var encRepo = encodeRepoPathSegments(repoPath);
-      // Local disk uploads on self-hosted dev server should resolve locally first
-      if (isSelfHostedBackend() && /^assets\/uploads\//i.test(repoPath)) {
+      // Local disk uploads & generated audio on self-hosted dev server resolve locally first
+      if (isSelfHostedBackend() && /^assets\/(?:uploads|audio)\//i.test(repoPath)) {
         add(encRepo);
       }
       // 1. Primary: GitHub custom domain (https://jiede-edu.com/...)
@@ -2437,6 +2440,12 @@
       );
       if (atVal || row.audioText !== undefined || row.audio_text !== undefined) {
         out.audioText = atVal;
+      }
+      var rawVoiceVal = String(firstNonEmptyStr(row.audioVoice, row.audio_voice, row.AudioVoice) || '')
+        .trim()
+        .toLowerCase();
+      if (rawVoiceVal || row.audioVoice !== undefined || row.audio_voice !== undefined) {
+        out.audioVoice = rawVoiceVal === 'male' ? 'male' : rawVoiceVal === 'female' ? 'female' : '';
       }
       if (row.groupId !== undefined || row.group_id !== undefined || row.GroupId !== undefined) {
         out.groupId = isSharedBankEx ? firstNonEmptyStr(row.groupId, row.group_id, row.GroupId) : '';

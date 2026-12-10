@@ -1849,20 +1849,20 @@ const DEFAULT_SHEET_HEADERS = {
     'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
     'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice', 'showInLessonPage'
   ],
-  Story: ['lessonId', 'order', 'chinese', 'pinyin', 'english', 'image', 'audio'],
-  Vocabulary: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio'],
+  Story: ['lessonId', 'order', 'chinese', 'pinyin', 'english', 'image', 'audio', 'audioVoice'],
+  Vocabulary: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio', 'audioVoice'],
   Writing: [
     'lessonId', 'order', 'character', 'pinyin', 'meaning', 'strokeCount',
     'radical', 'strokeAnimationUrl', 'svgPath', 'strokeOrderSteps'
   ],
   Exercises: [
-    'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'imageUrl', 'videoUrl', 'audioUrl', 'audioText',
+    'lessonId', 'order', 'type', 'groupId', 'groupTitle', 'pinyin', 'question', 'imageUrl', 'videoUrl', 'audioUrl', 'audioText', 'audioVoice',
     'optionA', 'optionB', 'optionC', 'optionD', 'optionE',
     'optionAImage', 'optionBImage', 'optionCImage', 'optionDImage', 'optionEImage',
     'answer', 'explanation'
   ],
   Games: ['id', 'order', 'title', 'category', 'badge', 'description', 'embed_code', 'embed_url', 'width', 'height', 'active'],
-  Pronunciation: ['lessonId', 'order', 'chinese', 'pinyin', 'meaning', 'focus'],
+  Pronunciation: ['lessonId', 'order', 'chinese', 'pinyin', 'meaning', 'focus', 'audioUrl', 'audioVoice'],
   Bonus: ['lessonId', 'order', 'category', 'title', 'description', 'url', 'filename', 'mimeType', 'content'],
   Videos: [
     'id', 'type', 'holiday_id', 'title', 'video_path', 'thumbnail_path',
@@ -4679,6 +4679,10 @@ app.post(
             videoUrl,
             audioUrl,
             audioText,
+            audioVoice: (() => {
+              const rawVoice = String(r.audioVoice || r.AudioVoice || r.audio_voice || '').trim().toLowerCase();
+              return rawVoice === 'male' ? 'male' : rawVoice === 'female' ? 'female' : '';
+            })(),
             optionA: String(r.optionA ?? r.OptionA ?? '').trim(),
             optionB: String(r.optionB ?? r.OptionB ?? '').trim(),
             optionC: String(r.optionC ?? r.OptionC ?? '').trim(),
@@ -7322,6 +7326,16 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+// Serve static files from /audio directly mapped to assets/audio (for /audio/q01.mp3 style paths)
+app.use(
+  '/audio',
+  express.static(path.join(__dirname, 'assets', 'audio'), {
+    setHeaders(res) {
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    }
+  })
+);
 
 // Serve static files from root directory (no-cache on code/markup + CORP cross-origin for uploads)
 app.use(

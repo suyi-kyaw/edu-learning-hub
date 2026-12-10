@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS exercises (
   videoUrl TEXT,
   audioUrl TEXT,
   audioText TEXT,
+  audioVoice TEXT,
   optionA TEXT,
   optionB TEXT,
   optionC TEXT,
@@ -74,7 +75,8 @@ CREATE TABLE IF NOT EXISTS vocabulary (
   character TEXT,
   pinyin TEXT,
   meaning TEXT,
-  audio TEXT
+  audio TEXT,
+  audioVoice TEXT
 );
 
 CREATE TABLE IF NOT EXISTS games (
@@ -98,7 +100,9 @@ CREATE TABLE IF NOT EXISTS pronunciation (
   chinese TEXT,
   pinyin TEXT,
   meaning TEXT,
-  focus TEXT
+  focus TEXT,
+  audioUrl TEXT,
+  audioVoice TEXT
 );
 
 CREATE TABLE IF NOT EXISTS lesson_bonus (
@@ -134,7 +138,8 @@ CREATE TABLE IF NOT EXISTS story_scenes (
   pinyin TEXT,
   english TEXT,
   image TEXT,
-  audio TEXT
+  audio TEXT,
+  audioVoice TEXT
 );
 
 CREATE TABLE IF NOT EXISTS stories_vocabulary (
@@ -144,7 +149,8 @@ CREATE TABLE IF NOT EXISTS stories_vocabulary (
   character TEXT,
   pinyin TEXT,
   meaning TEXT,
-  audio TEXT
+  audio TEXT,
+  audioVoice TEXT
 );
 
 CREATE TABLE IF NOT EXISTS stories_exercises (
@@ -160,6 +166,7 @@ CREATE TABLE IF NOT EXISTS stories_exercises (
   videoUrl TEXT,
   audioUrl TEXT,
   audioText TEXT,
+  audioVoice TEXT,
   optionA TEXT,
   optionB TEXT,
   optionC TEXT,

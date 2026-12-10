@@ -240,6 +240,12 @@ function stopCurrentStoryAudio() {
 
   }
 
+  if (window.LinguaAudio && typeof window.LinguaAudio.stop === "function") {
+    try {
+      window.LinguaAudio.stop();
+    } catch (_) {}
+  }
+
   if ("speechSynthesis" in window) {
 
     window.speechSynthesis.cancel();
@@ -284,17 +290,11 @@ function speakText(
   text,
   button
 ) {
-
-  if (
-    !("speechSynthesis" in window)
-  ) {
-
-    return;
-  }
+  if (!text) return;
 
   stopCurrentStoryAudio();
 
-  if (window.LinguaAudio) {
+  if (window.LinguaAudio && typeof window.LinguaAudio.speak === "function") {
     if (button) {
       currentPlayingButton = button;
       button.textContent = "⏸ Playing...";
@@ -309,8 +309,16 @@ function speakText(
           button.classList.remove("playing");
           if (currentPlayingButton === button) currentPlayingButton = null;
         }
-      }
+      },
+      0.90
     );
+    return;
+  }
+
+  if (
+    !("speechSynthesis" in window)
+  ) {
+
     return;
   }
 
@@ -1235,15 +1243,22 @@ function renderStoryImages(
                   : ""
               }
 
-              <button
-                type="button"
-                class="audio-button understand-audio"
-                data-audio="${escapeHTML(getValue(row, "audio", "Audio"))}"
-                data-text="${escapeHTML(chinese)}"
-                style="margin-top: 10px; font-size: 0.8rem; padding: 5px 12px; min-height: 32px;"
-              >
-                ▶ Play Sound
-              </button>
+              ${(() => {
+                const rawRowAudio = getValue(row, "audio", "Audio", "audioUrl", "audio_url");
+                const resolvedRowAudio = rawRowAudio ? backendAssetUrl(rawRowAudio) : "";
+                if (resolvedRowAudio) {
+                  return `<audio src="${escapeHTML(resolvedRowAudio)}" data-tts-text="${escapeHTML(chinese)}" controls preload="metadata" class="story-line-audio-player" style="height:34px; max-width:100%; margin-top:10px; display:block;" onerror="if(window.LinguaBackend&&window.LinguaBackend.tryNextMediaFallback&&window.LinguaBackend.tryNextMediaFallback(this))return;"></audio>`;
+                }
+                return `<button
+                  type="button"
+                  class="audio-button understand-audio"
+                  data-audio=""
+                  data-text="${escapeHTML(chinese)}"
+                  style="margin-top: 10px; font-size: 0.8rem; padding: 5px 12px; min-height: 32px;"
+                >
+                  ▶ Play Sound
+                </button>`;
+              })()}
 
             </div>
 
@@ -1253,6 +1268,13 @@ function renderStoryImages(
 
       }
     ).join("");
+
+  if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === "function") {
+    window.LinguaBackend.hydrateMediaElements(container);
+  }
+  if (window.LinguaAudio && typeof window.LinguaAudio.enhanceInlineAudioPlayers === "function") {
+    window.LinguaAudio.enhanceInlineAudioPlayers(container);
+  }
 
   container
     .querySelectorAll(".understand-audio")
@@ -1344,8 +1366,11 @@ function renderStoryReading(
           getValue(
             row,
             "audio",
-            "Audio"
+            "Audio",
+            "audioUrl",
+            "audio_url"
           );
+        const resolvedLineAudio = audio ? backendAssetUrl(audio) : "";
 
 
         return `
@@ -1386,14 +1411,18 @@ function renderStoryReading(
               }
 
 
-              <button
-                class="audio-button reading-audio"
-                type="button"
-                data-audio="${escapeHTML(audio)}"
-                data-text="${escapeHTML(chinese)}"
-              >
-                ▶ Play
-              </button>
+              ${
+                resolvedLineAudio
+                  ? `<audio src="${escapeHTML(resolvedLineAudio)}" data-tts-text="${escapeHTML(chinese)}" controls preload="metadata" class="story-line-audio-player" style="height:36px; max-width:100%; margin-top:8px; display:block;" onerror="if(window.LinguaBackend&&window.LinguaBackend.tryNextMediaFallback&&window.LinguaBackend.tryNextMediaFallback(this))return;"></audio>`
+                  : `<button
+                      class="audio-button reading-audio"
+                      type="button"
+                      data-audio=""
+                      data-text="${escapeHTML(chinese)}"
+                    >
+                      ▶ Play
+                    </button>`
+              }
 
             </div>
 
@@ -1404,6 +1433,12 @@ function renderStoryReading(
       }
     ).join("");
 
+  if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === "function") {
+    window.LinguaBackend.hydrateMediaElements(container);
+  }
+  if (window.LinguaAudio && typeof window.LinguaAudio.enhanceInlineAudioPlayers === "function") {
+    window.LinguaAudio.enhanceInlineAudioPlayers(container);
+  }
 
   container
     .querySelectorAll(
@@ -1505,8 +1540,11 @@ function renderVocabulary(
           getValue(
             row,
             "audio",
-            "Audio"
+            "Audio",
+            "audioUrl",
+            "audio_url"
           );
+        const resolvedVocabAudio = audio ? backendAssetUrl(audio) : "";
 
 
         return `
@@ -1533,14 +1571,18 @@ function renderVocabulary(
             </div>
 
 
-            <button
-              class="audio-button vocabulary-audio"
-              type="button"
-              data-audio="${escapeHTML(audio)}"
-              data-text="${escapeHTML(character)}"
-            >
-              ▶ Play
-            </button>
+            ${
+              resolvedVocabAudio
+                ? `<audio src="${escapeHTML(resolvedVocabAudio)}" data-tts-text="${escapeHTML(character)}" controls preload="metadata" class="story-line-audio-player vocabulary-audio-player" style="height:34px; max-width:100%; width:100%; margin-top:8px; display:block;" onerror="if(window.LinguaBackend&&window.LinguaBackend.tryNextMediaFallback&&window.LinguaBackend.tryNextMediaFallback(this))return;"></audio>`
+                : `<button
+                    class="audio-button vocabulary-audio"
+                    type="button"
+                    data-audio=""
+                    data-text="${escapeHTML(character)}"
+                  >
+                    ▶ Play
+                  </button>`
+            }
 
           </article>
 
@@ -1548,6 +1590,13 @@ function renderVocabulary(
 
       }
     ).join("");
+
+  if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === "function") {
+    window.LinguaBackend.hydrateMediaElements(container);
+  }
+  if (window.LinguaAudio && typeof window.LinguaAudio.enhanceInlineAudioPlayers === "function") {
+    window.LinguaAudio.enhanceInlineAudioPlayers(container);
+  }
 
 
   container
@@ -2003,11 +2052,8 @@ function renderExercises(
             <div class="exercise-audio-wrap" style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:8px 0 12px;">
               ${
                 resolvedAudioSrc
-                  ? `<audio src="${escapeHTML(resolvedAudioSrc)}" data-tts-text="${escapeHTML(audioText || "")}" controls preload="none" style="height:36px; max-width:100%;" onerror="${mediaFbGuard}"></audio>`
-                  : ""
-              }
-              ${
-                audioText
+                  ? `<audio src="${escapeHTML(resolvedAudioSrc)}" data-tts-text="${escapeHTML(audioText || "")}" controls preload="metadata" style="height:36px; max-width:100%;" onerror="${mediaFbGuard}"></audio>`
+                  : audioText
                   ? `<button type="button" class="btn btn-secondary story-ex-speak-btn" data-speak-text="${escapeHTML(audioText)}" style="padding:6px 12px; font-size:0.85rem;">🔊 Listen</button>`
                   : ""
               }

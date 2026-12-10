@@ -14,6 +14,7 @@
   let isUnlocked = false;
   const audioCache = new Map();
   let activeAudioEl = null;
+  let activeEndCallback = null;
   let activePlaybackToken = 0;
   let activeStallTimer = null;
 
@@ -99,6 +100,13 @@
         window.speechSynthesis.cancel();
       } catch (_) {}
     }
+    if (typeof activeEndCallback === 'function') {
+      const cb = activeEndCallback;
+      activeEndCallback = null;
+      try {
+        cb();
+      } catch (_) {}
+    }
   }
 
   // Pre-buffer audio file into cache
@@ -121,6 +129,9 @@
     const onLoading = typeof options.onLoading === 'function' ? options.onLoading : null;
     const onFallback = typeof options.onFallback === 'function' ? options.onFallback : null;
     const slowTimeoutMs = Number(options.slowTimeoutMs) > 0 ? Number(options.slowTimeoutMs) : 4500;
+    const rawPlaybackRate = Number(options.playbackRate);
+    const cleanPlaybackRate =
+      Number.isFinite(rawPlaybackRate) && rawPlaybackRate > 0 ? Math.max(0.4, Math.min(2.0, rawPlaybackRate)) : 1.0;
     const token = activePlaybackToken;
 
     let finished = false;
@@ -153,7 +164,8 @@
           () => {
             if (token === activePlaybackToken && onPlay) onPlay('tts');
           },
-          finishOnce
+          finishOnce,
+          cleanPlaybackRate
         );
       } else {
         if (onFallback) onFallback('unavailable');
@@ -178,6 +190,10 @@
             audio.currentTime = 0;
           } catch (_) {}
         }
+
+        try {
+          audio.playbackRate = cleanPlaybackRate;
+        } catch (_) {}
 
         activeAudioEl = audio;
         let hasStartedPlaying = false;
@@ -250,22 +266,20 @@
         () => {
           if (token === activePlaybackToken && onPlay) onPlay('tts');
         },
-        finishOnce
+        finishOnce,
+        cleanPlaybackRate
       );
     } else {
       finishOnce();
     }
   }
 
-  // Chinese Mandarin Text-to-Speech synthesis
-  function speakChinese(text, onStart = null, onEnd = null, rate = 0.88) {
-    if (!text || typeof window === 'undefined' || !window.speechSynthesis) {
-      if (onEnd) onEnd();
+  function speakWithBrowserFallback(text, onStart, finishOnce, rate, token) {
+    if (token !== activePlaybackToken) return false;
+    if (!text || typeof window === 'undefined' || !window.speechSynthesis || typeof window.SpeechSynthesisUtterance === 'undefined') {
+      finishOnce();
       return false;
     }
-
-    unlockAudio();
-
     try {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
@@ -278,25 +292,49 @@
         utterance.voice = zhVoice;
       }
 
-      let ended = false;
-      const done = () => {
-        if (ended) return;
-        ended = true;
-        if (onEnd) onEnd();
-      };
-
       utterance.onstart = () => {
-        if (onStart) onStart();
+        if (token === activePlaybackToken && typeof onStart === 'function') onStart();
       };
-      utterance.onend = done;
-      utterance.onerror = done;
+      utterance.onend = finishOnce;
+      utterance.onerror = finishOnce;
 
       window.speechSynthesis.speak(utterance);
       return true;
     } catch (_) {
-      if (onEnd) onEnd();
+      finishOnce();
       return false;
     }
+  }
+
+  // Chinese Mandarin Text-to-Speech synthesis fallback via browser speechSynthesis
+  function speakChinese(text, onStart = null, onEnd = null, rate = 0.92) {
+    const cleanText = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!cleanText || typeof window === 'undefined') {
+      if (typeof onEnd === 'function') onEnd();
+      return false;
+    }
+
+    unlockAudio();
+    stopAllPlayback();
+
+    const numRate = Number(rate);
+    const cleanRate = Number.isFinite(numRate) ? Math.max(0.6, Math.min(1.4, numRate)) : 0.92;
+    const token = activePlaybackToken;
+
+    let ended = false;
+    const finishOnce = () => {
+      if (ended) return;
+      ended = true;
+      if (activeEndCallback === finishOnce) activeEndCallback = null;
+      if (typeof onEnd === 'function') onEnd();
+    };
+    activeEndCallback = finishOnce;
+
+    return speakWithBrowserFallback(cleanText, onStart, finishOnce, cleanRate, token);
+  }
+
+  function resetTtsState() {
+    audioCache.clear();
   }
 
   // Unified slow-network video buffering, retry, and Mandarin TTS/text fallback controller
@@ -826,6 +864,7 @@
     stop: stopAllPlayback,
     playFile: playAudioFile,
     speak: speakChinese,
+    resetTtsState: resetTtsState,
     playTone: playMandarinTone,
     playChime: playChime,
     prebuffer: prebufferAudio,

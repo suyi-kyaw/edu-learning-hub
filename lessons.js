@@ -395,6 +395,8 @@
         r['Listening Sentence'] ||
         ''
     ).trim();
+    const rawVoice = String(r.audioVoice || r.audio_voice || r.AudioVoice || '').trim().toLowerCase();
+    const audioVoice = rawVoice === 'male' ? 'male' : rawVoice === 'female' ? 'female' : '';
     const pickNonEmpty = (...vals) => {
       for (const v of vals) {
         if (v === undefined || v === null) continue;
@@ -435,6 +437,8 @@
       audio_url: audioUrl,
       audioText,
       audio_text: audioText,
+      audioVoice,
+      audio_voice: audioVoice,
       optionA,
       option_a: optionA,
       optionB,
@@ -503,6 +507,8 @@
     const pinyin = String(v.pinyin || v.Pinyin || '').trim();
     const meaning = String(v.meaning || v.Meaning || v.english || '').trim();
     const audio = String(v.audio || v.Audio || v.audioUrl || v.audio_url || '').trim();
+    const rawVoice = String(v.audioVoice || v.audio_voice || '').trim().toLowerCase();
+    const audioVoice = rawVoice === 'male' ? 'male' : rawVoice === 'female' ? 'female' : '';
     return {
       ...v,
       lessonId,
@@ -513,7 +519,9 @@
       meaning,
       audio,
       audioUrl: audio,
-      audio_url: audio
+      audio_url: audio,
+      audioVoice,
+      audio_voice: audioVoice
     };
   }
 
@@ -526,6 +534,8 @@
     const meaning = String(p.meaning || p.Meaning || '').trim();
     const focus = String(p.focus || p.Focus || '').trim();
     const audioUrl = String(p.audioUrl || p.audio_url || p.AudioUrl || p.audio || p.Audio || '').trim();
+    const rawVoice = String(p.audioVoice || p.audio_voice || '').trim().toLowerCase();
+    const audioVoice = rawVoice === 'male' ? 'male' : rawVoice === 'female' ? 'female' : '';
     return {
       ...p,
       lessonId,
@@ -536,7 +546,9 @@
       meaning,
       focus,
       audioUrl,
-      audio_url: audioUrl
+      audio_url: audioUrl,
+      audioVoice,
+      audio_voice: audioVoice
     };
   }
 
@@ -982,30 +994,66 @@
     }
   }
 
-  function playUploadedAudioUrl(rawUrl, rate = 1.0, onEnd = null) {
+  function playUploadedAudioUrl(rawUrl, rate = 1.0, onEnd = null, textFallback = '') {
     const cleanRaw = String(rawUrl || '').trim();
+    const cleanFallback = String(textFallback || '').trim();
     const resolved = cleanRaw ? backendAssetUrl(cleanRaw) : '';
-    if (!resolved || typeof window === 'undefined') {
+    const rawRate = Number(rate);
+    const cleanRate = Number.isFinite(rawRate) && rawRate > 0 ? Math.max(0.4, Math.min(2.0, rawRate)) : 1.0;
+
+    if (typeof window === 'undefined') {
       if (typeof onEnd === 'function') onEnd();
       return;
     }
-    const cleanRate = Number(rate) > 0 ? Number(rate) : 1.0;
-    if (window.LinguaAudio && typeof window.LinguaAudio.playAudioFile === 'function' && cleanRate === 1.0) {
-      window.LinguaAudio.playAudioFile(resolved, '', null, onEnd);
+
+    if (!resolved) {
+      if (cleanFallback) {
+        speakChinese(cleanFallback, cleanRate, onEnd);
+      } else if (typeof onEnd === 'function') {
+        onEnd();
+      }
       return;
     }
+
+    if (window.LinguaAudio && typeof window.LinguaAudio.playFile === 'function') {
+      window.LinguaAudio.playFile(resolved, cleanFallback, null, onEnd, { playbackRate: cleanRate });
+      return;
+    }
+
     try {
+      if (window.LinguaAudio && typeof window.LinguaAudio.stop === 'function') {
+        window.LinguaAudio.stop();
+      }
       const audio = new Audio(resolved);
       audio.playbackRate = cleanRate;
-      if (typeof onEnd === 'function') {
-        audio.onended = onEnd;
-        audio.onerror = onEnd;
-      }
-      audio.play().catch(() => {
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
         if (typeof onEnd === 'function') onEnd();
+      };
+      audio.onended = done;
+      audio.onerror = () => {
+        if (window.LinguaBackend && typeof window.LinguaBackend.tryNextMediaFallback === 'function') {
+          if (window.LinguaBackend.tryNextMediaFallback(audio, resolved)) {
+            audio.playbackRate = cleanRate;
+            audio.play().catch(() => {
+              if (cleanFallback) speakChinese(cleanFallback, cleanRate, done);
+              else done();
+            });
+            return;
+          }
+        }
+        if (cleanFallback) speakChinese(cleanFallback, cleanRate, done);
+        else done();
+      };
+      audio.play().catch(() => {
+        if (cleanFallback) speakChinese(cleanFallback, cleanRate, done);
+        else done();
       });
     } catch (_) {
-      if (typeof onEnd === 'function') onEnd();
+      if (cleanFallback) speakChinese(cleanFallback, cleanRate, onEnd);
+      else if (typeof onEnd === 'function') onEnd();
     }
   }
 
@@ -4909,39 +4957,55 @@
       const isFillType =
         exTypeNorm === 'fill-blank' || exTypeNorm === 'pinyin-write' || exTypeNorm === 'write-hanzi';
       const audioSrc = ex.audioUrl ? backendAssetUrl(ex.audioUrl) : '';
-
-      // Non-Listening tabs (Reading, Writing Fill-in-Blank, Writing Component Assembly):
-      // Only show audio player if an audio file is uploaded; never render TTS speaker buttons.
-      if (!isListeningSection) {
-        if (!audioSrc) return '';
-        return `
-          <div class="quiz-audio-bar">
-            <audio src="${escapeHTML(audioSrc)}" controls preload="none" class="quiz-audio-player" onerror="${mediaFbGuard}"></audio>
-          </div>
-        `;
-      }
-
-      // For Fill in Blank, audioText stores the optional Pinyin hint rather than a listening script
       const audioSentence = isFillType ? '' : String(ex.audioText || '').trim();
       const isListening = isListeningExerciseType(ex.type);
       const fallbackChinese = !isFillType && /[\u4e00-\u9fa5]/.test(ex.question || '') ? ex.question : '';
       const spokenSentence = audioSentence || fallbackChinese;
       const domId = `${sectionKey}-${qNum}`;
 
+      // Non-Listening tabs: render standard HTML5 audio player only when static audioUrl is set
+      if (!isListeningSection) {
+        if (!audioSrc) return '';
+        return `
+          <div class="quiz-audio-bar">
+            <audio src="${escapeHTML(audioSrc)}" controls preload="metadata" class="quiz-audio-player" id="quizAudioPlayer-${domId}" onerror="${mediaFbGuard}"></audio>
+          </div>
+        `;
+      }
+
       if (!audioSrc && !spokenSentence) return '';
+
+      if (audioSrc) {
+        return `
+          <div class="quiz-listening-card" id="quizListenBox-${domId}">
+            <audio src="${escapeHTML(audioSrc)}" data-tts-text="${escapeHTML(audioSentence || spokenSentence || '')}" controls preload="metadata" class="quiz-audio-player" id="quizAudioPlayer-${domId}" onerror="${mediaFbGuard}"></audio>
+            ${
+              audioSentence
+                ? `<div class="quiz-listening-controls" style="margin-top:8px;">
+                     <button type="button" class="quiz-transcript-toggle" data-toggle-transcript="${domId}">👁 Show Sentence</button>
+                   </div>
+                   <div class="quiz-listening-transcript" id="quizTranscript-${domId}" hidden>
+                     <span class="quiz-transcript-kicker">Audio Sentence:</span>
+                     <span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif;">${escapeHTML(audioSentence)}</span>
+                   </div>`
+                : ''
+            }
+          </div>
+        `;
+      }
 
       if (isListening || audioSentence) {
         return `
           <div class="quiz-listening-card" id="quizListenBox-${domId}">
             <div class="quiz-listening-controls">
               ${
-                spokenSentence || audioSrc
+                spokenSentence
                   ? `
                 <button
                   type="button"
                   class="quiz-listening-play-btn"
                   data-listen-play="${domId}"
-                  data-audio-url="${escapeHTML(audioSrc)}"
+                  data-audio-url=""
                   data-speak-text="${escapeHTML(spokenSentence)}"
                   data-rate="0.85"
                 >
@@ -4951,7 +5015,7 @@
                   type="button"
                   class="quiz-tts-btn quiz-listening-slow-btn"
                   data-listen-play="${domId}"
-                  data-audio-url="${escapeHTML(audioSrc)}"
+                  data-audio-url=""
                   data-speak-text="${escapeHTML(spokenSentence)}"
                   data-rate="0.62"
                   title="Listen slowly"
@@ -4968,11 +5032,6 @@
               }
             </div>
             ${
-              audioSrc
-                ? `<audio src="${escapeHTML(audioSrc)}" data-tts-text="${escapeHTML(audioSentence || spokenSentence || '')}" controls preload="none" class="quiz-audio-player" id="quizAudioPlayer-${domId}" onerror="${mediaFbGuard}"></audio>`
-                : ''
-            }
-            ${
               audioSentence
                 ? `<div class="quiz-listening-transcript" id="quizTranscript-${domId}" hidden>
                      <span class="quiz-transcript-kicker">Audio Sentence:</span>
@@ -4986,11 +5045,6 @@
 
       return `
         <div class="quiz-audio-bar">
-          ${
-            audioSrc
-              ? `<audio src="${escapeHTML(audioSrc)}" data-tts-text="${escapeHTML(spokenSentence || '')}" controls preload="none" class="quiz-audio-player" onerror="${mediaFbGuard}"></audio>`
-              : ''
-          }
           ${
             spokenSentence
               ? `<button type="button" class="quiz-tts-btn" data-speak-text="${escapeHTML(spokenSentence)}">🔊 Listen</button>`
@@ -5660,7 +5714,11 @@
         const cardPlayer = document.getElementById(`quizAudioPlayer-${domId}`);
         if (audioUrl && cardPlayer) {
           try {
-            if (window.speechSynthesis) window.speechSynthesis.cancel();
+            if (window.LinguaAudio && typeof window.LinguaAudio.stop === 'function') {
+              window.LinguaAudio.stop();
+            } else if (window.speechSynthesis) {
+              window.speechSynthesis.cancel();
+            }
             cardPlayer.pause();
             cardPlayer.currentTime = 0;
             cardPlayer.playbackRate = rate;
@@ -8978,7 +9036,8 @@
         pinyin: String(p.pinyin || '').trim(),
         meaning: String(p.meaning || '').trim(),
         focus: String(p.focus || lesson.title || 'Mandarin Speech').trim(),
-        audioUrl: String(p.audioUrl || p.audio_url || p.audio || '').trim()
+        audioUrl: String(p.audioUrl || p.audio_url || p.audio || '').trim(),
+        audioVoice: String(p.audioVoice || p.audio_voice || '').trim().toLowerCase() === 'male' ? 'male' : ''
       }));
   }
 
@@ -9559,8 +9618,8 @@
     feedbackBox.style.display = 'block';
 
     const btnListen = document.getElementById('btnPronListenTarget');
-    if (btnListen && pronAudioUrl) {
-      btnListen.onclick = () => playUploadedAudioUrl(pronAudioUrl);
+    if (btnListen && (pronAudioUrl || sentence.chinese)) {
+      btnListen.onclick = () => playUploadedAudioUrl(pronAudioUrl, 1.0, null, sentence.chinese || '');
     }
 
     const btnRetry = document.getElementById('btnPronRetry');
@@ -9632,7 +9691,7 @@
 
     const pronAudioControls = document.getElementById('pronAudioControls');
     if (pronAudioControls) {
-      pronAudioControls.hidden = !String(sentence.audioUrl || '').trim();
+      pronAudioControls.hidden = !(String(sentence.audioUrl || '').trim() || String(sentence.chinese || '').trim());
     }
 
     // Reset Mic UI & Hide Feedback from previous sentence
@@ -9741,8 +9800,8 @@
             "${escapeHTML(currentSentence.meaning)}"
           </div>
 
-          <!-- Uploaded Audio Reference Player (shown only when an audio file is uploaded) -->
-          <div class="pron-audio-controls" id="pronAudioControls" ${String(currentSentence.audioUrl || '').trim() ? '' : 'hidden'}>
+          <!-- Audio Reference Player -->
+          <div class="pron-audio-controls" id="pronAudioControls" ${(String(currentSentence.audioUrl || '').trim() || String(currentSentence.chinese || '').trim()) ? '' : 'hidden'}>
             <button type="button" class="btn-pron-audio" id="btnPronListenNormal">
               <span>🔊 Listen Native (1.0x)</span>
             </button>
@@ -9819,12 +9878,13 @@
       };
     });
 
-    // Hook Audio Buttons (uploaded audio file only)
+    // Hook Audio Buttons (static natural Xiaoxiao -8% MP3 at 1.0x / 0.6x speed, with speech fallback)
     const btnNormal = document.getElementById('btnPronListenNormal');
     if (btnNormal) {
       btnNormal.onclick = () => {
         const sentence = activePronunciationSentences[currentPronunciationIndex];
-        if (sentence && sentence.audioUrl) playUploadedAudioUrl(sentence.audioUrl, 1.0);
+        if (!sentence) return;
+        playUploadedAudioUrl(sentence.audioUrl || '', 1.0, null, sentence.chinese || '');
       };
     }
 
@@ -9832,7 +9892,8 @@
     if (btnSlow) {
       btnSlow.onclick = () => {
         const sentence = activePronunciationSentences[currentPronunciationIndex];
-        if (sentence && sentence.audioUrl) playUploadedAudioUrl(sentence.audioUrl, 0.6);
+        if (!sentence) return;
+        playUploadedAudioUrl(sentence.audioUrl || '', 0.6, null, sentence.chinese || '');
       };
     }
 
