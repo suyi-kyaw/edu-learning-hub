@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-10T10:07:14.369Z",
+  "updatedAt": "2026-12-10T10:09:32.816Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -746,5 +746,42 @@
     }
   },
   "subscriptionRequests": [],
-  "lessonCatalog": {}
+  "lessonCatalog": {
+    "hsk2-01": {
+      "lessonId": "hsk2-01",
+      "title": "She treated us to Peking Duck",
+      "course": "HSK 2",
+      "accessType": "paid",
+      "price": 20000,
+      "practicePrice": 15000,
+      "hasExercises": true,
+      "showInLessonPage": true,
+      "updatedBy": "system-sync",
+      "updatedAt": "2026-12-10T10:09:32.747Z"
+    },
+    "hsk-4861": {
+      "lessonId": "hsk-4861",
+      "title": "Let's take a taxi to Peking University instead",
+      "course": "HSK 2",
+      "accessType": "paid",
+      "price": 20000,
+      "practicePrice": 15000,
+      "hasExercises": true,
+      "showInLessonPage": true,
+      "updatedBy": "system-sync",
+      "updatedAt": "2026-12-10T10:09:32.747Z"
+    },
+    "hsk-8071": {
+      "lessonId": "hsk-8071",
+      "title": "I want to visit Xi'an",
+      "course": "HSK 2",
+      "accessType": "paid",
+      "price": 20000,
+      "practicePrice": 0,
+      "hasExercises": true,
+      "showInLessonPage": false,
+      "updatedBy": "system-sync",
+      "updatedAt": "2026-12-10T10:09:32.747Z"
+    }
+  }
 }
