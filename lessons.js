@@ -3994,7 +3994,7 @@
           <span class="workspace-chinese-text chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif;">${escapeHTML(lesson.chineseTitle)}</span>
           ${lesson.pinyin ? `<span class="workspace-pinyin-text">${escapeHTML(lesson.pinyin)}</span>` : ''}
           ${lesson.meaning ? `<span class="workspace-meaning-text">• "${escapeHTML(lesson.meaning)}"</span>` : ''}
-          ${String(lesson.fullAudio || lesson.full_audio || '').trim() ? `<button type="button" class="btn-speak-line" title="Listen to uploaded audio" id="btnSpeakLessonTitle" style="width: 32px; height: 32px; font-size: 0.9rem;">🔊</button>` : ''}
+          ${String(lesson.fullAudio || lesson.full_audio || '').trim() || lesson.chineseTitle ? `<button type="button" class="btn-speak-line" title="Listen to lesson audio" id="btnSpeakLessonTitle" style="width: 32px; height: 32px; font-size: 0.9rem;">🔊</button>` : ''}
         </div>
       ` : ''}
 
@@ -4109,8 +4109,9 @@
     }
     const speakBtn = document.getElementById('btnSpeakLessonTitle');
     const heroUploadedAudio = String(lesson.fullAudio || lesson.full_audio || '').trim();
-    if (speakBtn && heroUploadedAudio) {
-      speakBtn.onclick = () => playUploadedAudioUrl(heroUploadedAudio);
+    const heroSpeakText = String(lesson.chineseTitle || '').trim();
+    if (speakBtn && (heroUploadedAudio || heroSpeakText)) {
+      speakBtn.onclick = () => playUploadedAudioUrl(heroUploadedAudio, 1.0, null, heroSpeakText);
     }
     const upgradeBannerBtn = document.getElementById('btnUpgradeFromWorkspaceBanner');
     if (upgradeBannerBtn) {
@@ -4505,19 +4506,21 @@
         <!-- Dialogue & Vocabulary Breakdown Card -->
         ${(() => {
           const heroFallbackAudio = String(lesson.fullAudio || lesson.full_audio || '').trim();
+          const heroFallbackSpeak = String(lesson.chineseTitle || '').trim();
           const hasAnyVocabAudio = vocabItems.length
-            ? vocabItems.some((item) => Boolean(String(item.audioUrl || item.audio || '').trim()))
-            : Boolean(heroFallbackAudio);
+            ? vocabItems.some((item) => Boolean(String(item.audioUrl || item.audio || item.character || '').trim()))
+            : Boolean(heroFallbackAudio || heroFallbackSpeak);
           return `
         <div class="transcript-card">
           <div class="transcript-header">
             <h4>📖 Core Dialogue &amp; Key Vocabulary (${vocabItems.length || 'Featured'})</h4>
-            ${hasAnyVocabAudio ? `<span style="font-size: 0.85rem; color: #64748b;">Click 🔊 to hear uploaded audio</span>` : ''}
+            ${hasAnyVocabAudio ? `<span style="font-size: 0.85rem; color: #64748b;">Click 🔊 to listen</span>` : ''}
           </div>
 
           <div class="dialogue-lines-list">
             ${vocabItems.length ? vocabItems.map(item => {
               const itemAudio = String(item.audioUrl || item.audio || '').trim();
+              const itemSpeak = String(item.character || '').trim();
               return `
               <div class="dialogue-line-item">
                 <div class="dialogue-text-content">
@@ -4525,7 +4528,7 @@
                   <div class="dialogue-pinyin">${escapeHTML(item.pinyin)}</div>
                   <div class="dialogue-english">${escapeHTML(item.meaning)}</div>
                 </div>
-                ${itemAudio ? `<button type="button" class="btn-speak-line" data-audio-url="${escapeHTML(itemAudio)}" title="Play uploaded audio">🔊</button>` : ''}
+                ${itemAudio || itemSpeak ? `<button type="button" class="btn-speak-line" data-audio-url="${escapeHTML(itemAudio)}" data-speak-text="${escapeHTML(itemSpeak)}" title="Play audio">🔊</button>` : ''}
               </div>
             `;
             }).join('') : `
@@ -4535,7 +4538,7 @@
                   <div class="dialogue-pinyin">${escapeHTML(lesson.pinyin || '')}</div>
                   <div class="dialogue-english">${escapeHTML(lesson.meaning || lesson.description)}</div>
                 </div>
-                ${heroFallbackAudio ? `<button type="button" class="btn-speak-line" data-audio-url="${escapeHTML(heroFallbackAudio)}" title="Play uploaded audio">🔊</button>` : ''}
+                ${heroFallbackAudio || heroFallbackSpeak ? `<button type="button" class="btn-speak-line" data-audio-url="${escapeHTML(heroFallbackAudio)}" data-speak-text="${escapeHTML(heroFallbackSpeak)}" title="Play audio">🔊</button>` : ''}
               </div>
             `}
           </div>
@@ -4551,10 +4554,11 @@
       </div>
     `;
 
-    panel.querySelectorAll('.btn-speak-line[data-audio-url]').forEach((btn) => {
+    panel.querySelectorAll('.btn-speak-line').forEach((btn) => {
       btn.onclick = () => {
         const audioUrl = btn.getAttribute('data-audio-url') || '';
-        if (audioUrl) playUploadedAudioUrl(audioUrl);
+        const speakTxt = btn.getAttribute('data-speak-text') || '';
+        if (audioUrl || speakTxt) playUploadedAudioUrl(audioUrl, 1.0, null, speakTxt);
       };
     });
 
@@ -4963,14 +4967,23 @@
       const spokenSentence = audioSentence || fallbackChinese;
       const domId = `${sectionKey}-${qNum}`;
 
-      // Non-Listening tabs: render standard HTML5 audio player only when static audioUrl is set
+      // Non-Listening tabs: render HTML5 audio player when static audioUrl is set, or speech fallback when audioText was cleared awaiting generation
       if (!isListeningSection) {
-        if (!audioSrc) return '';
-        return `
-          <div class="quiz-audio-bar">
-            <audio src="${escapeHTML(audioSrc)}" controls preload="metadata" class="quiz-audio-player" id="quizAudioPlayer-${domId}" onerror="${mediaFbGuard}"></audio>
-          </div>
-        `;
+        if (audioSrc) {
+          return `
+            <div class="quiz-audio-bar">
+              <audio src="${escapeHTML(audioSrc)}" data-tts-text="${escapeHTML(audioSentence || spokenSentence || '')}" controls preload="metadata" class="quiz-audio-player" id="quizAudioPlayer-${domId}" onerror="${mediaFbGuard}"></audio>
+            </div>
+          `;
+        }
+        if (audioSentence) {
+          return `
+            <div class="quiz-audio-bar">
+              <button type="button" class="quiz-tts-btn" data-speak-text="${escapeHTML(audioSentence)}">🔊 Listen</button>
+            </div>
+          `;
+        }
+        return '';
       }
 
       if (!audioSrc && !spokenSentence) return '';
@@ -5358,10 +5371,10 @@
                   <div class="quiz-shared-questions-list">
                     ${block.items.map(({ ex, qNum }) => {
                       const domId = `${sectionKey}-${qNum}`;
-                      const hasAudioControls =
-                        sectionKey === 'listening'
-                          ? Boolean(ex.audioUrl || ex.audioText)
-                          : Boolean(ex.audioUrl);
+                      const exTypeSharedNorm = String(ex.type || '').trim().toLowerCase();
+                      const isSharedFill =
+                        exTypeSharedNorm === 'fill-blank' || exTypeSharedNorm === 'pinyin-write' || exTypeSharedNorm === 'write-hanzi';
+                      const hasAudioControls = Boolean(ex.audioUrl || (!isSharedFill && ex.audioText));
                       const cleanRowQ = String(ex.question || '').trim();
                       const cleanGroupT = String(block.groupTitle || '').trim();
                       const isRedundantRowPrompt =
@@ -7073,7 +7086,7 @@
                     ? `<span aria-hidden="true">·</span><span class="writing-meta-item" id="charRadicalDisplay">Radical: <span class="chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif; font-size: 1.12em; font-weight: bold;">${escapeHTML(activeSlot.radical)}</span></span>`
                     : ''
                 }
-                ${activeSlot.audioUrl ? `<button type="button" class="btn-canvas-action" id="btnSpeakWritingChar">🔊 Pronounce</button>` : ''}
+                ${activeSlot.audioUrl || activeSlot.wordText || activeGlyph ? `<button type="button" class="btn-canvas-action" id="btnSpeakWritingChar">🔊 Pronounce</button>` : ''}
               </div>
             </div>
 
@@ -7219,9 +7232,10 @@
 
     const speakCharBtn = document.getElementById('btnSpeakWritingChar');
     const writingCharAudioUrl = String(activeSlot.audioUrl || '').trim();
-    if (speakCharBtn && writingCharAudioUrl) {
+    const writingCharSpeakText = String(activeSlot.wordText || activeGlyph || '').trim();
+    if (speakCharBtn && (writingCharAudioUrl || writingCharSpeakText)) {
       speakCharBtn.onclick = () => {
-        playUploadedAudioUrl(writingCharAudioUrl);
+        playUploadedAudioUrl(writingCharAudioUrl, 1.0, null, writingCharSpeakText);
       };
     }
 

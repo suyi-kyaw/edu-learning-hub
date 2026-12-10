@@ -66,6 +66,160 @@
     });
   }
 
+  const audioBaselineMap = new WeakMap();
+
+  function normVoiceForAudioTracker(v) {
+    return String(v || '').trim().toLowerCase() === 'male' ? 'male' : '';
+  }
+
+  function normTextForAudioTracker(t) {
+    return String(t || '').trim();
+  }
+
+  function getRowAudioValByField(row, audioKey) {
+    if (!row || typeof row !== 'object') return '';
+    if (audioKey === 'audioUrl') {
+      return String(row.audioUrl || row.audio_url || row.audio || '').trim();
+    }
+    return String(row.audio || row.audioUrl || row.audio_url || '').trim();
+  }
+
+  function setRowAudioValByField(row, audioKey, val) {
+    if (!row || typeof row !== 'object') return;
+    const clean = String(val || '').trim();
+    if (audioKey === 'audioUrl') {
+      row.audioUrl = clean;
+      if ('audio_url' in row) row.audio_url = clean;
+      if ('audio' in row) row.audio = clean;
+    } else {
+      row.audio = clean;
+      if ('audioUrl' in row) row.audioUrl = clean;
+      if ('audio_url' in row) row.audio_url = clean;
+    }
+  }
+
+  function computeExerciseSpokenTrackerText(row) {
+    if (!row || typeof row !== 'object') return '';
+    const qType = String(row.type || 'multiple-choice').trim().toLowerCase();
+    const isFill = qType === 'fill-blank' || qType === 'pinyin-write' || qType === 'write-hanzi';
+    if (isFill) return '';
+    const rawAudioText = String(
+      row.audioText ||
+        row.audio_text ||
+        row.listeningSentence ||
+        row.listening_sentence ||
+        row.audioSentence ||
+        ''
+    ).trim();
+    if (rawAudioText) return rawAudioText;
+    const q = String(row.question || '').trim();
+    return /[\u4e00-\u9fa5]/.test(q) ? q : '';
+  }
+
+  function initAudioBaseline(rows, { getText, audioKey = 'audio' }) {
+    (Array.isArray(rows) ? rows : []).forEach((row) => {
+      if (!row || typeof row !== 'object') return;
+      audioBaselineMap.set(row, {
+        origText: normTextForAudioTracker(getText(row)),
+        origVoice: normVoiceForAudioTracker(row.audioVoice || row.audio_voice),
+        origAudio: getRowAudioValByField(row, audioKey),
+        manualAudioEdited: false,
+        autoCleared: false
+      });
+    });
+  }
+
+  function markManualAudioEdit(row, nextAudioVal, audioKey = 'audio') {
+    if (!row || typeof row !== 'object') return;
+    setRowAudioValByField(row, audioKey, nextAudioVal);
+    let meta = audioBaselineMap.get(row);
+    if (!meta) {
+      meta = {
+        origText: '',
+        origVoice: normVoiceForAudioTracker(row.audioVoice || row.audio_voice),
+        origAudio: '',
+        manualAudioEdited: true,
+        autoCleared: false
+      };
+      audioBaselineMap.set(row, meta);
+    } else {
+      meta.manualAudioEdited = true;
+      meta.autoCleared = false;
+    }
+  }
+
+  function reconcileRowAudioOnTextOrVoiceChange(row, { getText, audioKey = 'audio' }) {
+    if (!row || typeof row !== 'object') return { changed: false, autoCleared: false, restored: false, nextAudio: '' };
+    const meta = audioBaselineMap.get(row);
+    if (!meta || meta.manualAudioEdited) {
+      return { changed: false, autoCleared: false, restored: false, nextAudio: getRowAudioValByField(row, audioKey) };
+    }
+    const curText = normTextForAudioTracker(getText(row));
+    const curVoice = normVoiceForAudioTracker(row.audioVoice || row.audio_voice);
+    const matchesOrig = curText === meta.origText && curVoice === meta.origVoice;
+    const curAudio = getRowAudioValByField(row, audioKey);
+
+    if (!matchesOrig) {
+      if (meta.origAudio && curAudio === meta.origAudio) {
+        setRowAudioValByField(row, audioKey, '');
+        meta.autoCleared = true;
+        return { changed: true, autoCleared: true, restored: false, nextAudio: '' };
+      }
+      return { changed: false, autoCleared: Boolean(meta.autoCleared), restored: false, nextAudio: curAudio };
+    }
+
+    if (meta.autoCleared && meta.origAudio && !curAudio) {
+      setRowAudioValByField(row, audioKey, meta.origAudio);
+      meta.autoCleared = false;
+      return { changed: true, autoCleared: false, restored: true, nextAudio: meta.origAudio };
+    }
+    meta.autoCleared = false;
+    return { changed: false, autoCleared: false, restored: false, nextAudio: curAudio };
+  }
+
+  function syncPickerAudioInputUi(inp, nextAudio, autoCleared) {
+    if (!inp) return;
+    if (!inp.dataset.origPlaceholder) {
+      inp.dataset.origPlaceholder = inp.getAttribute('placeholder') || '';
+    }
+    inp.dataset.programmaticAudioSync = '1';
+    applyMediaInputValue(inp, nextAudio || '', 'audio');
+    inp.placeholder = autoCleared
+      ? 'Audio cleared for edit — will auto-regenerate on save/sync'
+      : inp.dataset.origPlaceholder;
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function syncExerciseAudioPreviewUi(container, gIdx, nextAudio, autoCleared) {
+    if (!container) return;
+    const audInp = container.querySelector(`[data-ex-field="${gIdx}:audioUrl"]`);
+    if (!audInp) return;
+    audInp.value = nextAudio || '';
+    if (!audInp.dataset.origPlaceholder) {
+      audInp.dataset.origPlaceholder = audInp.getAttribute('placeholder') || '/audio/q01.mp3 or assets/audio/... (optional)';
+    }
+    audInp.placeholder = autoCleared
+      ? 'Audio cleared for edit — will auto-regenerate on save/sync'
+      : audInp.dataset.origPlaceholder;
+
+    const fieldWrap = audInp.closest('div')?.parentElement;
+    if (!fieldWrap) return;
+    const clearBtn = fieldWrap.querySelector(`[data-ex-clear-img="${gIdx}:audioUrl"]`);
+    const previewAudio = fieldWrap.querySelector('audio');
+    if (!nextAudio) {
+      if (clearBtn) clearBtn.hidden = true;
+      if (previewAudio) {
+        try {
+          previewAudio.pause();
+        } catch (_) {}
+        previewAudio.hidden = true;
+      }
+    } else {
+      if (clearBtn) clearBtn.hidden = false;
+      if (previewAudio) previewAudio.hidden = false;
+    }
+  }
+
   function escapeHTML(str) {
     return String(str ?? '')
       .replace(/&/g, '&amp;')
@@ -6625,6 +6779,10 @@
       state.editingExercisesTarget = target;
       state.editingExercisesLessonId = presetLessonId || (lessonsList[0] ? lessonsList[0].id : '');
       state.editingExercisesList = allExercises;
+      initAudioBaseline(state.editingExercisesList, {
+        getText: computeExerciseSpokenTrackerText,
+        audioKey: 'audioUrl'
+      });
       const normalizedInitTab = String(initialTab || '').trim().toLowerCase();
       const lockedTab =
         normalizedInitTab === 'listening' || normalizedInitTab === 'reading' ? normalizedInitTab : '';
@@ -7611,7 +7769,7 @@
           const isSharedPreset = isSharedBankExType(typePreset);
           const isListeningSharedPreset = typePreset === 'listening-shared-image';
           const isListeningPreset = isListeningExType(typePreset);
-          state.editingExercisesList.push({
+          const newRow = {
             lessonId: targetLesson,
             order: lessonCount + 1,
             type: typePreset,
@@ -7650,7 +7808,12 @@
             answer: isListeningPreset || typePreset === 'image-choice' || isSharedPreset ? 'A' : '',
             explanation: '',
             ...extra
+          };
+          initAudioBaseline([newRow], {
+            getText: computeExerciseSpokenTrackerText,
+            audioKey: 'audioUrl'
           });
+          state.editingExercisesList.push(newRow);
           renderEditorBody();
         };
 
@@ -7827,6 +7990,10 @@
                   nextType === 'listening-shared-image' ? 'listen-part' : 'part'
                 );
               }
+              reconcileRowAudioOnTextOrVoiceChange(row, {
+                getText: computeExerciseSpokenTrackerText,
+                audioKey: 'audioUrl'
+              });
               renderEditorBody();
               if (hadImages && isTextOnlyExType(nextType)) {
                 toast('Switched to text-only question type and cleared attached option images.');
@@ -7894,6 +8061,10 @@
               answer: 'A',
               explanation: ''
             };
+            initAudioBaseline([newRow], {
+              getText: computeExerciseSpokenTrackerText,
+              audioKey: 'audioUrl'
+            });
             state.editingExercisesList.splice(lastMemberGlobalIdx + 1, 0, newRow);
             renderEditorBody();
           };
@@ -8015,7 +8186,11 @@
               });
               setExProgress(false);
               if (state.editingExercisesList[gIdx]) {
-                state.editingExercisesList[gIdx][fieldKey] = result.url;
+                if (fieldKey === 'audioUrl') {
+                  markManualAudioEdit(state.editingExercisesList[gIdx], result.url, 'audioUrl');
+                } else {
+                  state.editingExercisesList[gIdx][fieldKey] = result.url;
+                }
                 // If uploading an image for a shared-bank group (reading or listening), propagate to matching groupId siblings of the SAME type
                 if (
                   isSharedBankExType(state.editingExercisesList[gIdx].type) &&
@@ -8091,6 +8266,21 @@
             const prevVal = String(row[fieldKey] || '');
             const nextVal = inp.value;
             row[fieldKey] = nextVal;
+
+            if (fieldKey === 'audioUrl') {
+              markManualAudioEdit(row, nextVal, 'audioUrl');
+              if (inp.dataset.origPlaceholder) {
+                inp.placeholder = inp.dataset.origPlaceholder;
+              }
+            } else if (fieldKey === 'question' || fieldKey === 'audioText' || fieldKey === 'audioVoice') {
+              const rec = reconcileRowAudioOnTextOrVoiceChange(row, {
+                getText: computeExerciseSpokenTrackerText,
+                audioKey: 'audioUrl'
+              });
+              if (rec.changed) {
+                syncExerciseAudioPreviewUi(container, gIdx, rec.nextAudio, rec.autoCleared);
+              }
+            }
 
             if (fieldKey === 'videoUrl') {
               const parsedVal = parseAdminVideoSource(nextVal);
@@ -8273,7 +8463,11 @@
             const gIdx = Number(gIdxStr);
             const row = state.editingExercisesList[gIdx];
             if (!row || !fieldKey) return;
-            row[fieldKey] = '';
+            if (fieldKey === 'audioUrl') {
+              markManualAudioEdit(row, '', 'audioUrl');
+            } else {
+              row[fieldKey] = '';
+            }
             if (fieldKey === 'videoUrl') {
               exVideoUploadStashMap.delete(row);
               exVideoLinkStashMap.delete(row);
@@ -8396,6 +8590,11 @@
                   question: newTitle,
                   order: nextOrder
                 };
+                if (computeExerciseSpokenTrackerText(clone) !== computeExerciseSpokenTrackerText(src)) {
+                  clone.audioUrl = '';
+                  if ('audio' in clone) clone.audio = '';
+                  if ('audio_url' in clone) clone.audio_url = '';
+                }
                 if (sameLesson) {
                   state.editingExercisesList.splice(gIdx + 1, 0, clone);
                 } else {
@@ -8419,6 +8618,10 @@
                   }
                 }
                 state.editingExercisesList = cloneArray(res.exercises || cleaned);
+                initAudioBaseline(state.editingExercisesList, {
+                  getText: computeExerciseSpokenTrackerText,
+                  audioKey: 'audioUrl'
+                });
                 renderEditorBody();
                 updateNavCounts();
                 renderActiveTab();
@@ -8470,6 +8673,10 @@
                   i
                 )
               );
+              initAudioBaseline(parsed, {
+                getText: computeExerciseSpokenTrackerText,
+                audioKey: 'audioUrl'
+              });
               state.editingExercisesList = state.editingExercisesList.concat(parsed);
               renderEditorBody();
               toast(`Imported ${parsed.length} exercise rows from ${file.name}. Review and click Save All Exercises to persist.`);
@@ -8569,6 +8776,12 @@
           commitBtn.disabled = true;
           commitBtn.textContent = 'Saving…';
           try {
+            (state.editingExercisesList || []).forEach((row) => {
+              reconcileRowAudioOnTextOrVoiceChange(row, {
+                getText: computeExerciseSpokenTrackerText,
+                audioKey: 'audioUrl'
+              });
+            });
             const cleaned = prepareCleanedExercises(state.editingExercisesList, { strictValidate: true });
 
             const res = await getContentStore().importExercisesLocal({
@@ -8869,6 +9082,15 @@
       ? state.storiesData.Vocabulary.filter((r) => isSameId(r.lessonId, story.id)).map((r) => ({ ...r }))
       : [{ lessonId: base.id, order: 1, character: '', pinyin: '', meaning: '', audio: '' }];
 
+    initAudioBaseline(state.editingStoryScenes, {
+      getText: (r) => r.chinese,
+      audioKey: 'audio'
+    });
+    initAudioBaseline(state.editingStoryVocab, {
+      getText: (r) => r.character,
+      audioKey: 'audio'
+    });
+
     const featSet = new Set(((state.siteConfig && state.siteConfig.featuredStoryIds) || []).map((x) => x.toLowerCase()));
     const isFeatured = featSet.has(String(base.id).toLowerCase());
 
@@ -8927,8 +9149,20 @@
         wireMediaPickers(scenesBox);
         scenesBox.querySelectorAll('[data-sc]').forEach((inp) => {
           inp.oninput = () => {
-            const [idx, key] = inp.getAttribute('data-sc').split(':');
-            state.editingStoryScenes[Number(idx)][key] = inp.value;
+            const [idxStr, key] = inp.getAttribute('data-sc').split(':');
+            const idx = Number(idxStr);
+            const row = state.editingStoryScenes[idx];
+            if (!row) return;
+            row[key] = inp.value;
+            if (key === 'chinese' || key === 'audioVoice') {
+              const rec = reconcileRowAudioOnTextOrVoiceChange(row, {
+                getText: (r) => r.chinese,
+                audioKey: 'audio'
+              });
+              if (rec.changed) {
+                syncPickerAudioInputUi(document.getElementById(`scAud_${idx}`), rec.nextAudio, rec.autoCleared);
+              }
+            }
           };
           if (inp.tagName === 'SELECT') {
             inp.onchange = inp.oninput;
@@ -8938,8 +9172,17 @@
           inp.addEventListener('input', () => {
             const [prefix, idx] = inp.id.split('_');
             const key = prefix === 'scImg' ? 'image' : 'audio';
-            if (state.editingStoryScenes[Number(idx)]) {
-              state.editingStoryScenes[Number(idx)][key] = getMediaInputValue(inp);
+            const row = state.editingStoryScenes[Number(idx)];
+            if (!row) return;
+            if (key === 'audio') {
+              if (inp.dataset.programmaticAudioSync === '1') {
+                delete inp.dataset.programmaticAudioSync;
+                return;
+              }
+              markManualAudioEdit(row, getMediaInputValue(inp), 'audio');
+              if (inp.dataset.origPlaceholder) inp.placeholder = inp.dataset.origPlaceholder;
+            } else {
+              row[key] = getMediaInputValue(inp);
             }
           });
         });
@@ -8998,15 +9241,34 @@
         wireMediaPickers(vocabBox);
         vocabBox.querySelectorAll('[data-sv]').forEach((inp) => {
           inp.oninput = () => {
-            const [idx, key] = inp.getAttribute('data-sv').split(':');
-            state.editingStoryVocab[Number(idx)][key] = inp.value;
+            const [idxStr, key] = inp.getAttribute('data-sv').split(':');
+            const idx = Number(idxStr);
+            const row = state.editingStoryVocab[idx];
+            if (!row) return;
+            row[key] = inp.value;
+            if (key === 'character' || key === 'audioVoice') {
+              const rec = reconcileRowAudioOnTextOrVoiceChange(row, {
+                getText: (r) => r.character,
+                audioKey: 'audio'
+              });
+              if (rec.changed) {
+                syncPickerAudioInputUi(document.getElementById(`svAud_${idx}`), rec.nextAudio, rec.autoCleared);
+              }
+            }
           };
           if (inp.tagName === 'SELECT') inp.onchange = inp.oninput;
         });
         vocabBox.querySelectorAll('[id^="svAud_"]').forEach((inp) => {
           inp.addEventListener('input', () => {
             const idx = Number(inp.id.split('_')[1]);
-            if (state.editingStoryVocab[idx]) state.editingStoryVocab[idx].audio = getMediaInputValue(inp);
+            const row = state.editingStoryVocab[idx];
+            if (!row) return;
+            if (inp.dataset.programmaticAudioSync === '1') {
+              delete inp.dataset.programmaticAudioSync;
+              return;
+            }
+            markManualAudioEdit(row, getMediaInputValue(inp), 'audio');
+            if (inp.dataset.origPlaceholder) inp.placeholder = inp.dataset.origPlaceholder;
           });
         });
         vocabBox.querySelectorAll('[data-rm-sv]').forEach((b) => {
@@ -9127,7 +9389,7 @@
     document.getElementById('stCloseModalBtn').onclick = requestCloseModal;
     document.getElementById('stCancelBtn').onclick = requestCloseModal;
     document.getElementById('btnAddScene').onclick = () => {
-      state.editingStoryScenes.push({
+      const newScene = {
         lessonId: document.getElementById('stId').value.trim(),
         order: state.editingStoryScenes.length + 1,
         chinese: '',
@@ -9136,11 +9398,13 @@
         image: '',
         audio: '',
         audioVoice: ''
-      });
+      };
+      initAudioBaseline([newScene], { getText: (r) => r.chinese, audioKey: 'audio' });
+      state.editingStoryScenes.push(newScene);
       renderSubLists();
     };
     document.getElementById('btnAddStoryVocab').onclick = () => {
-      state.editingStoryVocab.push({
+      const newVocab = {
         lessonId: document.getElementById('stId').value.trim(),
         order: state.editingStoryVocab.length + 1,
         character: '',
@@ -9148,7 +9412,9 @@
         meaning: '',
         audio: '',
         audioVoice: ''
-      });
+      };
+      initAudioBaseline([newVocab], { getText: (r) => r.character, audioKey: 'audio' });
+      state.editingStoryVocab.push(newVocab);
       renderSubLists();
     };
 
@@ -9192,10 +9458,12 @@
         const audInp = document.getElementById(`scAud_${i}`);
         if (imgInp) sc.image = getMediaInputValue(imgInp);
         if (audInp) sc.audio = getMediaInputValue(audInp);
+        reconcileRowAudioOnTextOrVoiceChange(sc, { getText: (r) => r.chinese, audioKey: 'audio' });
       });
       state.editingStoryVocab.forEach((v, i) => {
         const audInp = document.getElementById(`svAud_${i}`);
         if (audInp) v.audio = getMediaInputValue(audInp);
+        reconcileRowAudioOnTextOrVoiceChange(v, { getText: (r) => r.character, audioKey: 'audio' });
       });
 
       const keptScenes = (Array.isArray(state.storiesData?.Story) ? state.storiesData.Story : []).filter((x) => !isSameId(x.lessonId, id));
@@ -11341,6 +11609,10 @@
     state.editingLessonVocab = lesson
       ? state.lessonsData.Vocabulary.filter((r) => isSameId(r.lessonId, lesson.id)).map((r) => ({ ...r }))
       : [];
+    initAudioBaseline(state.editingLessonVocab, {
+      getText: (r) => r.character,
+      audioKey: 'audio'
+    });
     state.editingLessonWriting = lesson
       ? state.lessonsData.Writing.filter((r) => isSameId(r.lessonId, lesson.id)).map((r) => ({ ...r }))
       : [];
@@ -11395,15 +11667,34 @@
         wireMediaPickers(vocabBox);
         vocabBox.querySelectorAll('[data-lv]').forEach((inp) => {
           inp.oninput = () => {
-            const [idx, key] = inp.getAttribute('data-lv').split(':');
-            state.editingLessonVocab[Number(idx)][key] = inp.value;
+            const [idxStr, key] = inp.getAttribute('data-lv').split(':');
+            const idx = Number(idxStr);
+            const row = state.editingLessonVocab[idx];
+            if (!row) return;
+            row[key] = inp.value;
+            if (key === 'character' || key === 'audioVoice') {
+              const rec = reconcileRowAudioOnTextOrVoiceChange(row, {
+                getText: (r) => r.character,
+                audioKey: 'audio'
+              });
+              if (rec.changed) {
+                syncPickerAudioInputUi(document.getElementById(`lvAud_${idx}`), rec.nextAudio, rec.autoCleared);
+              }
+            }
           };
           if (inp.tagName === 'SELECT') inp.onchange = inp.oninput;
         });
         vocabBox.querySelectorAll('[id^="lvAud_"]').forEach((inp) => {
           inp.addEventListener('input', () => {
             const idx = Number(inp.id.split('_')[1]);
-            if (state.editingLessonVocab[idx]) state.editingLessonVocab[idx].audio = getMediaInputValue(inp);
+            const row = state.editingLessonVocab[idx];
+            if (!row) return;
+            if (inp.dataset.programmaticAudioSync === '1') {
+              delete inp.dataset.programmaticAudioSync;
+              return;
+            }
+            markManualAudioEdit(row, getMediaInputValue(inp), 'audio');
+            if (inp.dataset.origPlaceholder) inp.placeholder = inp.dataset.origPlaceholder;
           });
         });
         vocabBox.querySelectorAll('[data-rm-lv]').forEach((b) => {
@@ -12158,7 +12449,7 @@
       };
     }
     document.getElementById('btnAddLessonVocab').onclick = () => {
-      state.editingLessonVocab.push({
+      const newVocab = {
         lessonId: document.getElementById('lsId').value.trim(),
         order: state.editingLessonVocab.length + 1,
         character: '',
@@ -12166,7 +12457,9 @@
         meaning: '',
         audio: '',
         audioVoice: ''
-      });
+      };
+      initAudioBaseline([newVocab], { getText: (r) => r.character, audioKey: 'audio' });
+      state.editingLessonVocab.push(newVocab);
       renderSubLists();
     };
     document.getElementById('btnAddLessonWriting').onclick = () => {
@@ -12414,6 +12707,12 @@
         const idx = nextLessons.findIndex((x) => isSameId(x.id, id));
         if (idx >= 0) nextLessons[idx] = rec;
         else nextLessons.push(rec);
+
+        state.editingLessonVocab.forEach((v, i) => {
+          const audInp = document.getElementById(`lvAud_${i}`);
+          if (audInp) v.audio = getMediaInputValue(audInp);
+          reconcileRowAudioOnTextOrVoiceChange(v, { getText: (r) => r.character, audioKey: 'audio' });
+        });
 
         const keptVocab = state.lessonsData.Vocabulary.filter((x) => !isSameId(x.lessonId, id));
         const cleanVocab = state.editingLessonVocab
@@ -13163,6 +13462,11 @@
         }
       }
 
+      initAudioBaseline(lessonPron, {
+        getText: (r) => r.chinese,
+        audioKey: 'audioUrl'
+      });
+
       const renderPronList = () => {
         const container = document.getElementById('pmPronTableContainer');
         if (!container) return;
@@ -13265,8 +13569,26 @@
           inp.oninput = () => {
             const [idxStr, fieldKey] = inp.getAttribute('data-pm-field').split(':');
             const idx = Number(idxStr);
-            if (lessonPron[idx]) {
-              lessonPron[idx][fieldKey] = inp.value;
+            const row = lessonPron[idx];
+            if (!row) return;
+            row[fieldKey] = inp.value;
+            if (fieldKey === 'audioUrl') {
+              markManualAudioEdit(row, inp.value, 'audioUrl');
+              inp.placeholder = 'Auto-generated if empty';
+            } else if (fieldKey === 'chinese' || fieldKey === 'audioVoice') {
+              const rec = reconcileRowAudioOnTextOrVoiceChange(row, {
+                getText: (r) => r.chinese,
+                audioKey: 'audioUrl'
+              });
+              if (rec.changed) {
+                const audInp = container.querySelector(`[data-pm-field="${idx}:audioUrl"]`);
+                if (audInp) {
+                  audInp.value = rec.nextAudio;
+                  audInp.placeholder = rec.autoCleared
+                    ? 'Audio cleared — will auto-regenerate on save/sync'
+                    : 'Auto-generated if empty';
+                }
+              }
             }
           };
           if (inp.tagName === 'SELECT') inp.onchange = inp.oninput;
@@ -13283,7 +13605,7 @@
         const addBtn = document.getElementById('pmAddLineBtn');
         if (addBtn) {
           addBtn.onclick = () => {
-            lessonPron.push({
+            const newPron = {
               lessonId: currentLessonId,
               order: lessonPron.length + 1,
               chinese: '',
@@ -13292,7 +13614,9 @@
               focus: lesson.title || 'Mandarin Speech',
               audioUrl: '',
               audioVoice: ''
-            });
+            };
+            initAudioBaseline([newPron], { getText: (r) => r.chinese, audioKey: 'audioUrl' });
+            lessonPron.push(newPron);
             renderPronList();
           };
         }
@@ -13329,6 +13653,12 @@
         saveBtn.textContent = 'Saving…';
 
         try {
+          lessonPron.forEach((p) => {
+            reconcileRowAudioOnTextOrVoiceChange(p, {
+              getText: (r) => r.chinese,
+              audioKey: 'audioUrl'
+            });
+          });
           const cleaned = lessonPron
             .filter((p) => String(p.chinese || '').trim())
             .map((p, i) => {

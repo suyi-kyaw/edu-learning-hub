@@ -1,4 +1,4 @@
-name: Generate Missing Mandarin Audio
+name: Generate & Sync Mandarin Audio
 
 on:
   push:
@@ -26,7 +26,7 @@ on:
         default: "-8%"
         type: string
       dry_run:
-        description: "Preview missing items without synthesizing or committing"
+        description: "Preview missing or updated items without synthesizing or committing"
         required: false
         default: false
         type: boolean
@@ -55,7 +55,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install edge-tts openpyxl
 
-      - name: Generate missing Mandarin MP3 audio
+      - name: Generate and update Mandarin MP3 audio
         env:
           DEFAULT_VOICE: ${{ inputs.default_voice || 'female' }}
           SPEAKING_RATE: ${{ inputs.speaking_rate || '-8%' }}
@@ -71,12 +71,13 @@ jobs:
         if: "${{ inputs.dry_run != true }}"
         run: |
           if [ -z "$(git status --porcelain assets/audio data/)" ]; then
-            echo "No new Mandarin MP3 files or dataset updates to commit."
+            echo "No new, updated, or pruned Mandarin MP3 files or dataset updates to commit."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add assets/audio data/lessons.json data/lessons.xlsx data/stories.json data/stories.xlsx
-          git commit -m "Auto-generate missing Mandarin MP3 audio [skip ci]"
+          git add -A assets/audio
+          git add data/lessons.json data/lessons.xlsx data/stories.json data/stories.xlsx
+          git commit -m "Sync Mandarin MP3 audio for new and updated sentences [skip ci]"
           git pull --rebase origin main || true
           git push
