@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-10T07:48:38.095Z",
+  "updatedAt": "2026-12-10T07:51:23.826Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -530,21 +530,9 @@
       "reminderEnabled": true,
       "reminderTime": "18:00",
       "lastNotifiedDate": "2026-12-09",
-      "skillProgress": {
-        "hsk2-01": {
-          "tabProgress": {
-            "completedTabs": [
-              "video"
-            ],
-            "highestUnlockedTab": "listening",
-            "lastCompletedTab": "video",
-            "progressPct": 17,
-            "updatedAt": "2026-12-08T10:34:08.795Z"
-          }
-        }
-      },
+      "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-10T07:46:11.579Z"
+      "updatedAt": "2026-12-10T07:51:23.825Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
