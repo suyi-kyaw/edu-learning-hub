@@ -204,8 +204,10 @@
 
     const fieldWrap = audInp.closest('div')?.parentElement;
     if (!fieldWrap) return;
-    const clearBtn = fieldWrap.querySelector(`[data-ex-clear-img="${gIdx}:audioUrl"]`);
-    const previewAudio = fieldWrap.querySelector('audio');
+    const inputRow = audInp.parentElement;
+    let clearBtn = fieldWrap.querySelector(`[data-ex-clear-img="${gIdx}:audioUrl"]`);
+    let previewAudio = fieldWrap.querySelector('audio');
+
     if (!nextAudio) {
       if (clearBtn) clearBtn.hidden = true;
       if (previewAudio) {
@@ -214,10 +216,206 @@
         } catch (_) {}
         previewAudio.hidden = true;
       }
-    } else {
-      if (clearBtn) clearBtn.hidden = false;
-      if (previewAudio) previewAudio.hidden = false;
+      return;
     }
+
+    if (!clearBtn && inputRow) {
+      clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'admin-btn admin-btn-secondary admin-btn-sm';
+      clearBtn.setAttribute('data-ex-clear-img', `${gIdx}:audioUrl`);
+      clearBtn.title = 'Clear audio';
+      clearBtn.style.cssText = 'white-space:nowrap; color:#b91c1c;';
+      clearBtn.textContent = 'Clear';
+      clearBtn.onclick = () => {
+        const row = state.editingExercisesList[gIdx];
+        if (!row) return;
+        markManualAudioEdit(row, '', 'audioUrl');
+        syncExerciseAudioPreviewUi(container, gIdx, '', false);
+        toast('Cleared question audio. Click Save All Exercises to persist.');
+      };
+      inputRow.appendChild(clearBtn);
+    }
+    if (clearBtn) clearBtn.hidden = false;
+
+    const resolvedSrc = assetUrl(nextAudio);
+    if (!previewAudio) {
+      previewAudio = document.createElement('audio');
+      previewAudio.controls = true;
+      previewAudio.preload = 'none';
+      previewAudio.style.cssText = 'height:28px; width:100%; margin-top:4px;';
+      previewAudio.setAttribute(
+        'onerror',
+        'if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;'
+      );
+      fieldWrap.appendChild(previewAudio);
+    }
+    previewAudio.setAttribute('src', resolvedSrc);
+    previewAudio.setAttribute('data-lp-media-raw', nextAudio);
+    previewAudio.hidden = false;
+    try {
+      previewAudio.load();
+    } catch (_) {}
+  }
+
+  async function requestAdminGenerateAudioItems(items) {
+    const cleanItems = Array.isArray(items) ? items : [];
+    if (!cleanItems.length) {
+      return { success: true, generatedCount: 0, reusedCount: 0, failedCount: 0, results: [] };
+    }
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, await buildAdminAuthHeaders());
+    const body = JSON.stringify({ items: cleanItems });
+    let res;
+    let json = null;
+    if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+      const attempt = await window.LinguaBackend.fetchApiWithFailover(
+        '/api/admin/generate-audio',
+        { method: 'POST', headers, body },
+        { retries: 0, timeoutMs: 60000 }
+      );
+      res = attempt.res;
+      json = attempt.parsed && attempt.parsed.data ? attempt.parsed.data : null;
+    } else {
+      res = await fetch(apiUrl('/api/admin/generate-audio'), { method: 'POST', headers, body });
+      json = await res.json().catch(() => null);
+    }
+    if (!res || !res.ok || !json || !json.success) {
+      throw new Error((json && json.error) || `Audio generation failed (HTTP ${res ? res.status : 'error'}).`);
+    }
+    return json;
+  }
+
+  function syncAudioBaselineAfterGenerate(row, { spokenText, voice, url, audioKey = 'audio' }) {
+    if (!row || typeof row !== 'object') return;
+    setRowAudioValByField(row, audioKey, url);
+    audioBaselineMap.set(row, {
+      origText: normTextForAudioTracker(spokenText),
+      origVoice: normVoiceForAudioTracker(voice),
+      origAudio: String(url || '').trim(),
+      manualAudioEdited: false,
+      autoCleared: false
+    });
+  }
+
+  async function generateAndSelectAudioForRow({ row, prefix, lessonId, order, text, voice, audioKey = 'audio' }) {
+    const cleanText = normTextForAudioTracker(text);
+    if (!cleanText) {
+      throw new Error('Enter a Mandarin sentence or word first before generating audio.');
+    }
+    const voiceNorm = normVoiceForAudioTracker(voice) || 'female';
+    const json = await requestAdminGenerateAudioItems([
+      {
+        prefix,
+        lessonId: String(lessonId || 'item').trim() || 'item',
+        order: Number.isFinite(Number(order)) ? Number(order) : 1,
+        text: cleanText,
+        voice: voiceNorm
+      }
+    ]);
+    const first = Array.isArray(json.results) ? json.results[0] : null;
+    if (!first || !first.ok || !first.url) {
+      throw new Error((first && (first.error || first.reason)) || 'Could not generate natural Mandarin audio.');
+    }
+    if (row) {
+      syncAudioBaselineAfterGenerate(row, {
+        spokenText: cleanText,
+        voice: voiceNorm,
+        url: first.url,
+        audioKey
+      });
+    }
+    return {
+      url: first.url,
+      reused: Boolean(first.reused),
+      voice: voiceNorm,
+      githubSynced: Boolean(first.githubSynced)
+    };
+  }
+
+  async function autoGeneratePendingRowsForSave({
+    rows,
+    prefix,
+    lessonId,
+    audioKey = 'audio',
+    getText,
+    getOrder,
+    onProgress
+  }) {
+    const list = Array.isArray(rows) ? rows : [];
+    const pending = [];
+    list.forEach((row, idx) => {
+      if (!row || typeof row !== 'object') return;
+      const text = normTextForAudioTracker(typeof getText === 'function' ? getText(row, idx) : '');
+      const existingAudio = getRowAudioValByField(row, audioKey);
+      if (!text || existingAudio) return;
+      const itemLessonId = String(row.lessonId || lessonId || 'item').trim() || 'item';
+      const itemOrder = typeof getOrder === 'function' ? getOrder(row, idx) : Number(row.order) || idx + 1;
+      const voice = normVoiceForAudioTracker(row.audioVoice || row.audio_voice) || 'female';
+      pending.push({ row, idx, prefix, lessonId: itemLessonId, order: itemOrder, text, voice });
+    });
+
+    if (!pending.length) {
+      return { total: 0, generatedCount: 0, reusedCount: 0, failedCount: 0, updatedIndices: [] };
+    }
+
+    let generatedCount = 0;
+    let reusedCount = 0;
+    let failedCount = 0;
+    let lastError = '';
+    const updatedIndices = [];
+    const batchSize = 8;
+
+    try {
+      for (let start = 0; start < pending.length; start += batchSize) {
+        const chunk = pending.slice(start, start + batchSize);
+        if (typeof onProgress === 'function') {
+          onProgress({ done: start, total: pending.length });
+        }
+        const json = await requestAdminGenerateAudioItems(
+          chunk.map((item, cIdx) => ({
+            id: cIdx,
+            prefix: item.prefix,
+            lessonId: item.lessonId,
+            order: item.order,
+            text: item.text,
+            voice: item.voice
+          }))
+        );
+        const results = Array.isArray(json.results) ? json.results : [];
+        chunk.forEach((item, cIdx) => {
+          const r = results[cIdx];
+          if (r && r.ok && r.url) {
+            syncAudioBaselineAfterGenerate(item.row, {
+              spokenText: item.text,
+              voice: item.voice,
+              url: r.url,
+              audioKey
+            });
+            updatedIndices.push(item.idx);
+            if (r.reused) reusedCount += 1;
+            else generatedCount += 1;
+          } else {
+            failedCount += 1;
+            if (r && r.error) lastError = r.error;
+          }
+        });
+      }
+      if (typeof onProgress === 'function') {
+        onProgress({ done: pending.length, total: pending.length });
+      }
+    } catch (err) {
+      failedCount = Math.max(failedCount, pending.length - generatedCount - reusedCount);
+      lastError = err instanceof Error ? err.message : 'Audio generation unavailable.';
+    }
+
+    return {
+      total: pending.length,
+      generatedCount,
+      reusedCount,
+      failedCount,
+      lastError,
+      updatedIndices
+    };
   }
 
   function escapeHTML(str) {
@@ -7260,12 +7458,15 @@
                                   : ''
                               }
                             </div>
-                            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px;">
-                              <span style="font-size:0.71rem; font-weight:700; color:#64748b;">Auto-Generate Voice (if audio empty)</span>
-                              <select class="admin-select" style="width:auto; min-width:180px; font-size:0.74rem; padding:3px 8px;" data-ex-field="${gIdx}:audioVoice">
-                                <option value="" ${mAudioVoiceVal !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (Default)</option>
-                                <option value="male" ${mAudioVoiceVal === 'male' ? 'selected' : ''}>Male — Yunxi</option>
-                              </select>
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px; flex-wrap:wrap;">
+                              <span style="font-size:0.71rem; font-weight:700; color:#64748b;">Natural Mandarin Voice</span>
+                              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                <select class="admin-select" style="width:auto; min-width:185px; font-size:0.74rem; padding:3px 8px;" data-ex-field="${gIdx}:audioVoice">
+                                  <option value="" ${mAudioVoiceVal !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (-8%, Default)</option>
+                                  <option value="male" ${mAudioVoiceVal === 'male' ? 'selected' : ''}>Male — Yunxi (-8%)</option>
+                                </select>
+                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-gen-audio="${gIdx}" title="Generate and select natural Mandarin audio MP3">🔊 Generate Natural MP3</button>
+                              </div>
                             </div>
                             ${
                               audioVal
@@ -7345,7 +7546,12 @@
                   .join('')}
               </select>
             </div>
-            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+              ${
+                activeExEditorTab !== 'writing'
+                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exGenMissingAudioBtn" title="Generate natural Mandarin audio MP3s for spoken exercises missing audio">✨ Generate Missing Audio</button>`
+                  : ''
+              }
               ${
                 activeExEditorTab === 'listening'
                   ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exAddListeningSharedBtn">+ Listening: Top Images (A–E)</button>
@@ -7565,12 +7771,15 @@
                                       : ''
                                   }
                                 </div>
-                                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px;">
-                                  <span style="font-size:0.72rem; font-weight:700; color:#64748b;">Auto-Generate Voice (if audio empty)</span>
-                                  <select class="admin-select" style="width:auto; min-width:190px; font-size:0.76rem; padding:3px 8px;" data-ex-field="${globalIndex}:audioVoice">
-                                    <option value="" ${audioVoiceVal !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (Default)</option>
-                                    <option value="male" ${audioVoiceVal === 'male' ? 'selected' : ''}>Male — Yunxi</option>
-                                  </select>
+                                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px; flex-wrap:wrap;">
+                                  <span style="font-size:0.72rem; font-weight:700; color:#64748b;">Natural Mandarin Voice</span>
+                                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                    <select class="admin-select" style="width:auto; min-width:195px; font-size:0.76rem; padding:3px 8px;" data-ex-field="${globalIndex}:audioVoice">
+                                      <option value="" ${audioVoiceVal !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (-8%, Default)</option>
+                                      <option value="male" ${audioVoiceVal === 'male' ? 'selected' : ''}>Male — Yunxi (-8%)</option>
+                                    </select>
+                                    <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-gen-audio="${globalIndex}" title="Generate and select natural Mandarin audio MP3">🔊 Generate Natural MP3</button>
+                                  </div>
                                 </div>
                                 ${
                                   audioVal
@@ -7673,12 +7882,15 @@
                                       : ''
                                   }
                                 </div>
-                                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px;">
-                                  <span style="font-size:0.72rem; font-weight:700; color:#64748b;">Auto-Generate Voice</span>
-                                  <select class="admin-select" style="width:auto; min-width:185px; font-size:0.75rem; padding:3px 8px;" data-ex-field="${globalIndex}:audioVoice">
-                                    <option value="" ${audioVoiceVal !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (Default)</option>
-                                    <option value="male" ${audioVoiceVal === 'male' ? 'selected' : ''}>Male — Yunxi</option>
-                                  </select>
+                                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px; flex-wrap:wrap;">
+                                  <span style="font-size:0.72rem; font-weight:700; color:#64748b;">Natural Mandarin Voice</span>
+                                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                    <select class="admin-select" style="width:auto; min-width:190px; font-size:0.75rem; padding:3px 8px;" data-ex-field="${globalIndex}:audioVoice">
+                                      <option value="" ${audioVoiceVal !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (-8%, Default)</option>
+                                      <option value="male" ${audioVoiceVal === 'male' ? 'selected' : ''}>Male — Yunxi (-8%)</option>
+                                    </select>
+                                    <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-gen-audio="${globalIndex}" title="Generate and select natural Mandarin audio MP3">🔊 Generate Natural MP3</button>
+                                  </div>
                                 </div>
                                 ${
                                   audioVal
@@ -7922,6 +8134,96 @@
             }
           };
         });
+
+        container.querySelectorAll('[data-ex-gen-audio]').forEach((btn) => {
+          btn.onclick = async () => {
+            const gIdx = Number(btn.getAttribute('data-ex-gen-audio'));
+            const exRow = state.editingExercisesList[gIdx];
+            if (!exRow) return;
+            const spoken = computeExerciseSpokenTrackerText(exRow);
+            if (!spoken) {
+              toast('Enter a Mandarin listening sentence or Chinese question prompt first.', 'info');
+              return;
+            }
+            const origLabel = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = 'Generating…';
+            try {
+              const exLessonId = String(exRow.lessonId || activeLessonId || 'lesson-01').trim();
+              const gen = await generateAndSelectAudioForRow({
+                row: exRow,
+                prefix: isStories ? 'story-ex' : 'lesson-ex',
+                lessonId: exLessonId,
+                order: Number(exRow.order) || gIdx + 1,
+                text: spoken,
+                voice: exRow.audioVoice || exRow.audio_voice || '',
+                audioKey: 'audioUrl'
+              });
+              syncExerciseAudioPreviewUi(container, gIdx, gen.url, false);
+              toast(`Generated & selected natural ${gen.voice === 'male' ? 'Yunxi' : 'Xiaoxiao (-8%)'} audio. Click Save All Exercises to persist.`);
+            } catch (err) {
+              toast(err instanceof Error ? err.message : 'Failed to generate exercise audio.', 'error');
+            } finally {
+              if (btn.isConnected) {
+                btn.disabled = false;
+                btn.textContent = origLabel;
+              }
+            }
+          };
+        });
+
+        const exGenMissingBtn = document.getElementById('exGenMissingAudioBtn');
+        if (exGenMissingBtn) {
+          exGenMissingBtn.onclick = async () => {
+            const visibleIndices = [];
+            filtered.forEach((row) => {
+              const gIdx = state.editingExercisesList.indexOf(row);
+              if (gIdx < 0) return;
+              reconcileRowAudioOnTextOrVoiceChange(row, {
+                getText: computeExerciseSpokenTrackerText,
+                audioKey: 'audioUrl'
+              });
+              if (computeExerciseSpokenTrackerText(row) && !getRowAudioValByField(row, 'audioUrl')) {
+                visibleIndices.push(gIdx);
+              }
+            });
+            if (!visibleIndices.length) {
+              toast('All spoken exercises in this view already have audio selected.');
+              return;
+            }
+            const targetRows = visibleIndices.map((gIdx) => state.editingExercisesList[gIdx]);
+            const origLabel = exGenMissingBtn.textContent;
+            exGenMissingBtn.disabled = true;
+            try {
+              const batchRes = await autoGeneratePendingRowsForSave({
+                rows: targetRows,
+                prefix: isStories ? 'story-ex' : 'lesson-ex',
+                lessonId: activeLessonId || 'lesson-01',
+                audioKey: 'audioUrl',
+                getText: computeExerciseSpokenTrackerText,
+                getOrder: (r, i) => Number(r.order) || visibleIndices[i] + 1,
+                onProgress: ({ done, total }) => {
+                  exGenMissingBtn.textContent = `Generating ${Math.min(done + 1, total)}/${total}…`;
+                }
+              });
+              (batchRes.updatedIndices || []).forEach((subIdx) => {
+                const gIdx = visibleIndices[subIdx];
+                const r = state.editingExercisesList[gIdx];
+                if (r) syncExerciseAudioPreviewUi(container, gIdx, getRowAudioValByField(r, 'audioUrl'), false);
+              });
+              if (batchRes.failedCount > 0) {
+                toast(`Generated ${batchRes.generatedCount + batchRes.reusedCount} audio file(s); ${batchRes.failedCount} failed (${batchRes.lastError || 'retry'}).`, 'info');
+              } else {
+                toast(`Generated & selected natural audio for ${batchRes.generatedCount + batchRes.reusedCount} exercise(s). Click Save All Exercises to persist.`);
+              }
+            } finally {
+              if (exGenMissingBtn.isConnected) {
+                exGenMissingBtn.disabled = false;
+                exGenMissingBtn.textContent = origLabel;
+              }
+            }
+          };
+        }
 
         container.querySelectorAll('[data-ex-clone-group]').forEach((btn) => {
           btn.onclick = () => {
@@ -8784,6 +9086,20 @@
             });
             const cleaned = prepareCleanedExercises(state.editingExercisesList, { strictValidate: true });
 
+            setSyncStatus('Generating natural audio…');
+            const exGen = await autoGeneratePendingRowsForSave({
+              rows: cleaned,
+              prefix: isStories ? 'story-ex' : 'lesson-ex',
+              lessonId: activeLessonId || 'lesson-01',
+              audioKey: 'audioUrl',
+              getText: computeExerciseSpokenTrackerText,
+              getOrder: (r, i) => Number(r.order) || i + 1,
+              onProgress: ({ done, total }) => {
+                commitBtn.textContent = `Generating audio ${Math.min(done + 1, total)}/${total}…`;
+              }
+            });
+            commitBtn.textContent = 'Saving…';
+
             const res = await getContentStore().importExercisesLocal({
               target: target,
               mode: 'replace_all',
@@ -8821,11 +9137,16 @@
             }
 
             closeModal();
+            const genAudioTotal = (exGen.generatedCount || 0) + (exGen.reusedCount || 0);
+            const audioNote = genAudioTotal > 0 ? ` Selected natural audio for ${genAudioTotal} exercise(s).` : '';
             applySyncFeedback(
               res,
-              `Saved ${cleaned.length} exercise(s) to Excel & DB!`,
-              `Saved ${cleaned.length} exercise(s) locally.`
+              `Saved ${cleaned.length} exercise(s) to Excel & DB!${audioNote}`,
+              `Saved ${cleaned.length} exercise(s) locally.${audioNote}`
             );
+            if (exGen.failedCount > 0) {
+              toast(`Exercises saved, but ${exGen.failedCount} audio file(s) could not be synthesized right now (${exGen.lastError || 'retry Generate'}).`, 'info');
+            }
             renderActiveTab();
           } catch (err) {
             commitBtn.disabled = false;
@@ -9135,12 +9456,15 @@
                 kind: 'audio'
               })}
             </div>
-            <div class="admin-field" style="margin-top:6px; max-width:280px;">
-              <label style="font-size:0.74rem; font-weight:700; color:#475569;">Auto-Generate Voice (if scene audio empty)</label>
-              <select class="admin-select" style="font-size:0.8rem;" data-sc="${i}:audioVoice">
-                <option value="" ${String(sc.audioVoice || sc.audio_voice || '').trim().toLowerCase() !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (Default)</option>
-                <option value="male" ${String(sc.audioVoice || sc.audio_voice || '').trim().toLowerCase() === 'male' ? 'selected' : ''}>Male — Yunxi</option>
-              </select>
+            <div class="admin-field" style="margin-top:6px;">
+              <label style="font-size:0.74rem; font-weight:700; color:#475569;">Natural Mandarin Voice</label>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <select class="admin-select" style="font-size:0.8rem; max-width:260px;" data-sc="${i}:audioVoice">
+                  <option value="" ${String(sc.audioVoice || sc.audio_voice || '').trim().toLowerCase() !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (-8%, Default)</option>
+                  <option value="male" ${String(sc.audioVoice || sc.audio_voice || '').trim().toLowerCase() === 'male' ? 'selected' : ''}>Male — Yunxi (-8%)</option>
+                </select>
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-gen-sc="${i}" title="Generate and select natural Mandarin audio MP3 for this scene">🔊 Generate Natural MP3</button>
+              </div>
             </div>
           </div>
         `
@@ -9186,6 +9510,42 @@
             }
           });
         });
+        scenesBox.querySelectorAll('[data-gen-sc]').forEach((btn) => {
+          btn.onclick = async () => {
+            const idx = Number(btn.getAttribute('data-gen-sc'));
+            const row = state.editingStoryScenes[idx];
+            if (!row) return;
+            const storyId = String(document.getElementById('stId')?.value || row.lessonId || 'story').trim();
+            const chineseText = String(row.chinese || '').trim();
+            if (!chineseText) {
+              toast('Enter the Chinese sentence for this scene first.', 'info');
+              return;
+            }
+            const origLabel = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = 'Generating…';
+            try {
+              const gen = await generateAndSelectAudioForRow({
+                row,
+                prefix: 'story-line',
+                lessonId: storyId,
+                order: Number(row.order) || idx + 1,
+                text: chineseText,
+                voice: row.audioVoice || row.audio_voice || '',
+                audioKey: 'audio'
+              });
+              syncPickerAudioInputUi(document.getElementById(`scAud_${idx}`), gen.url, false);
+              toast(`Generated & selected natural ${gen.voice === 'male' ? 'Yunxi' : 'Xiaoxiao (-8%)'} audio for Scene #${idx + 1}. Click Save Story to persist.`);
+            } catch (err) {
+              toast(err instanceof Error ? err.message : 'Failed to generate scene audio.', 'error');
+            } finally {
+              if (btn.isConnected) {
+                btn.disabled = false;
+                btn.textContent = origLabel;
+              }
+            }
+          };
+        });
         scenesBox.querySelectorAll('[data-rm-scene]').forEach((b) => {
           b.onclick = () => {
             state.editingStoryScenes.splice(Number(b.getAttribute('data-rm-scene')), 1);
@@ -9222,16 +9582,17 @@
                   value: v.audio || '',
                   accept: 'audio/*',
                   kind: 'audio',
-                  placeholder: '/audio/vocab.mp3 or assets/audio/... (empty auto-generates in GitHub)'
+                  placeholder: '/audio/vocab.mp3 or assets/audio/... (auto-generates on save if empty)'
                 })}
               </div>
               <div class="admin-field" style="min-width:170px;">
-                <label>Voice (if no Audio)</label>
+                <label>Natural Mandarin Voice</label>
                 <select class="admin-select" data-sv="${i}:audioVoice">
-                  <option value="" ${String(v.audioVoice || '').toLowerCase() !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (Default)</option>
-                  <option value="male" ${String(v.audioVoice || '').toLowerCase() === 'male' ? 'selected' : ''}>Male — Yunxi</option>
+                  <option value="" ${String(v.audioVoice || '').toLowerCase() !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (-8%, Default)</option>
+                  <option value="male" ${String(v.audioVoice || '').toLowerCase() === 'male' ? 'selected' : ''}>Male — Yunxi (-8%)</option>
                 </select>
               </div>
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-gen-sv="${i}" title="Generate and select natural Mandarin audio MP3 for this word">🔊 Generate Natural MP3</button>
               <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-rm-sv="${i}">Remove</button>
             </div>
           </div>
@@ -9270,6 +9631,42 @@
             markManualAudioEdit(row, getMediaInputValue(inp), 'audio');
             if (inp.dataset.origPlaceholder) inp.placeholder = inp.dataset.origPlaceholder;
           });
+        });
+        vocabBox.querySelectorAll('[data-gen-sv]').forEach((btn) => {
+          btn.onclick = async () => {
+            const idx = Number(btn.getAttribute('data-gen-sv'));
+            const row = state.editingStoryVocab[idx];
+            if (!row) return;
+            const storyId = String(document.getElementById('stId')?.value || row.lessonId || 'story').trim();
+            const wordText = String(row.character || '').trim();
+            if (!wordText) {
+              toast('Enter the Mandarin character or word first.', 'info');
+              return;
+            }
+            const origLabel = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = 'Generating…';
+            try {
+              const gen = await generateAndSelectAudioForRow({
+                row,
+                prefix: 'story-vocab',
+                lessonId: storyId,
+                order: Number(row.order) || idx + 1,
+                text: wordText,
+                voice: row.audioVoice || row.audio_voice || '',
+                audioKey: 'audio'
+              });
+              syncPickerAudioInputUi(document.getElementById(`svAud_${idx}`), gen.url, false);
+              toast(`Generated & selected natural ${gen.voice === 'male' ? 'Yunxi' : 'Xiaoxiao (-8%)'} audio for "${wordText}".`);
+            } catch (err) {
+              toast(err instanceof Error ? err.message : 'Failed to generate vocabulary audio.', 'error');
+            } finally {
+              if (btn.isConnected) {
+                btn.disabled = false;
+                btn.textContent = origLabel;
+              }
+            }
+          };
         });
         vocabBox.querySelectorAll('[data-rm-sv]').forEach((b) => {
           b.onclick = () => {
@@ -9493,6 +9890,30 @@
         });
 
       try {
+        setSyncStatus('Generating natural audio…');
+        const sceneGen = await autoGeneratePendingRowsForSave({
+          rows: cleanScenes,
+          prefix: 'story-line',
+          lessonId: id,
+          audioKey: 'audio',
+          getText: (r) => r.chinese,
+          getOrder: (r, i) => Number(r.order) || i + 1,
+          onProgress: ({ done, total }) => {
+            if (saveBtn) saveBtn.textContent = `Generating scene audio ${Math.min(done + 1, total)}/${total}…`;
+          }
+        });
+        const vocabGen = await autoGeneratePendingRowsForSave({
+          rows: cleanVocab,
+          prefix: 'story-vocab',
+          lessonId: id,
+          audioKey: 'audio',
+          getText: (r) => r.character,
+          getOrder: (r, i) => Number(r.order) || i + 1,
+          onProgress: ({ done, total }) => {
+            if (saveBtn) saveBtn.textContent = `Generating vocab audio ${Math.min(done + 1, total)}/${total}…`;
+          }
+        });
+        if (saveBtn) saveBtn.textContent = 'Saving…';
         setSyncStatus('Saving story…');
         const res = await getContentStore().saveStoriesSheets({
           Lessons: existingLessons,
@@ -9505,11 +9926,17 @@
           closeModal();
         }
         updateNavCounts();
+        const totalGenAudio = (sceneGen.generatedCount || 0) + (vocabGen.generatedCount || 0);
+        const totalFailedAudio = (sceneGen.failedCount || 0) + (vocabGen.failedCount || 0);
+        const audioNote = totalGenAudio > 0 ? ` Generated & selected ${totalGenAudio} natural audio file(s).` : '';
         applySyncFeedback(
           res,
-          `Saved story "${record.title}" to Excel & DB.`,
-          `Saved story "${record.title}" locally.`
+          `Saved story "${record.title}" to Excel & DB.${audioNote}`,
+          `Saved story "${record.title}" locally.${audioNote}`
         );
+        if (totalFailedAudio > 0) {
+          toast(`Story saved, but ${totalFailedAudio} audio line(s) could not be synthesized right now (${sceneGen.lastError || vocabGen.lastError || 'retry Generate'}).`, 'info');
+        }
         renderActiveTab();
       } catch (err) {
         isStorySaving = false;
@@ -11647,16 +12074,17 @@
                     value: v.audio || '',
                     accept: 'audio/*',
                     kind: 'audio',
-                    placeholder: '/audio/vocab.mp3 or assets/audio/... (empty auto-generates in GitHub)'
+                    placeholder: '/audio/vocab.mp3 or assets/audio/... (auto-generates on save if empty)'
                   })}
                 </div>
                 <div class="admin-field" style="min-width:170px;">
-                  <label>Voice (if no Audio)</label>
+                  <label>Natural Mandarin Voice</label>
                   <select class="admin-select" data-lv="${i}:audioVoice">
-                    <option value="" ${String(v.audioVoice || '').toLowerCase() !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (Default)</option>
-                    <option value="male" ${String(v.audioVoice || '').toLowerCase() === 'male' ? 'selected' : ''}>Male — Yunxi</option>
+                    <option value="" ${String(v.audioVoice || '').toLowerCase() !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (-8%, Default)</option>
+                    <option value="male" ${String(v.audioVoice || '').toLowerCase() === 'male' ? 'selected' : ''}>Male — Yunxi (-8%)</option>
                   </select>
                 </div>
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-gen-lv="${i}" title="Generate and select natural Mandarin audio MP3 for this word">🔊 Generate Natural MP3</button>
                 <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-rm-lv="${i}">Remove</button>
               </div>
             </div>
@@ -11696,6 +12124,42 @@
             markManualAudioEdit(row, getMediaInputValue(inp), 'audio');
             if (inp.dataset.origPlaceholder) inp.placeholder = inp.dataset.origPlaceholder;
           });
+        });
+        vocabBox.querySelectorAll('[data-gen-lv]').forEach((btn) => {
+          btn.onclick = async () => {
+            const idx = Number(btn.getAttribute('data-gen-lv'));
+            const row = state.editingLessonVocab[idx];
+            if (!row) return;
+            const lessonIdVal = String(document.getElementById('lsId')?.value || row.lessonId || 'lesson-01').trim();
+            const wordText = String(row.character || '').trim();
+            if (!wordText) {
+              toast('Enter the Mandarin character or word first.', 'info');
+              return;
+            }
+            const origLabel = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = 'Generating…';
+            try {
+              const gen = await generateAndSelectAudioForRow({
+                row,
+                prefix: 'lesson-vocab',
+                lessonId: lessonIdVal,
+                order: Number(row.order) || idx + 1,
+                text: wordText,
+                voice: row.audioVoice || row.audio_voice || '',
+                audioKey: 'audio'
+              });
+              syncPickerAudioInputUi(document.getElementById(`lvAud_${idx}`), gen.url, false);
+              toast(`Generated & selected natural ${gen.voice === 'male' ? 'Yunxi' : 'Xiaoxiao (-8%)'} audio for "${wordText}".`);
+            } catch (err) {
+              toast(err instanceof Error ? err.message : 'Failed to generate vocabulary audio.', 'error');
+            } finally {
+              if (btn.isConnected) {
+                btn.disabled = false;
+                btn.textContent = origLabel;
+              }
+            }
+          };
         });
         vocabBox.querySelectorAll('[data-rm-lv]').forEach((b) => {
           b.onclick = () => {
@@ -12232,13 +12696,22 @@
             accept: 'image/*',
             kind: 'image'
           })}
-          ${renderMediaPickerField({
-            id: 'lsAudio',
-            label: 'Full Audio (Upload or URL)',
-            value: base.fullAudio || '',
-            accept: 'audio/*',
-            kind: 'audio'
-          })}
+          <div>
+            ${renderMediaPickerField({
+              id: 'lsAudio',
+              label: 'Full Audio (Upload or URL)',
+              value: base.fullAudio || '',
+              accept: 'audio/*',
+              kind: 'audio'
+            })}
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:6px;">
+              <select class="admin-select" id="lsFullAudioVoice" style="width:auto; min-width:210px; font-size:0.78rem; padding:4px 8px;">
+                <option value="">Female — Xiaoxiao (-8%, Default)</option>
+                <option value="male">Male — Yunxi (-8%)</option>
+              </select>
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnGenLessonFullAudio" title="Generate natural Mandarin MP3 from the Lesson Chinese Title">🔊 Generate Full Audio</button>
+            </div>
+          </div>
         </div>
 
         <div style="margin:14px 0;">
@@ -12294,6 +12767,41 @@
     );
     document.getElementById('lsCloseModalBtn').onclick = requestCloseModal;
     document.getElementById('lsCancelBtn').onclick = requestCloseModal;
+    const genFullAudioBtn = document.getElementById('btnGenLessonFullAudio');
+    if (genFullAudioBtn) {
+      genFullAudioBtn.onclick = async () => {
+        const cnTitle = String(document.getElementById('lsCn')?.value || '').trim();
+        if (!cnTitle) {
+          toast('Enter the Lesson Chinese Title first before generating Full Audio.', 'info');
+          return;
+        }
+        const lid = String(document.getElementById('lsId')?.value || base.id || 'lesson').trim();
+        const voiceVal = String(document.getElementById('lsFullAudioVoice')?.value || '').trim() || 'female';
+        const origLabel = genFullAudioBtn.textContent;
+        genFullAudioBtn.disabled = true;
+        genFullAudioBtn.textContent = 'Generating…';
+        try {
+          const gen = await generateAndSelectAudioForRow({
+            row: null,
+            prefix: 'lesson-pron',
+            lessonId: lid,
+            order: 0,
+            text: cnTitle,
+            voice: voiceVal,
+            audioKey: 'audio'
+          });
+          syncPickerAudioInputUi(document.getElementById('lsAudio'), gen.url, false);
+          toast(`Generated & selected natural ${voiceVal === 'male' ? 'Yunxi' : 'Xiaoxiao (-8%)'} Full Audio for "${cnTitle}".`);
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Failed to generate Full Audio.', 'error');
+        } finally {
+          if (genFullAudioBtn.isConnected) {
+            genFullAudioBtn.disabled = false;
+            genFullAudioBtn.textContent = origLabel;
+          }
+        }
+      };
+    }
     const addVideoBtn = document.getElementById('btnAddLessonVideo');
     if (addVideoBtn) {
       addVideoBtn.onclick = () => {
@@ -12732,6 +13240,20 @@
           .filter((w) => w.character)
           .map((w, i) => ({ ...w, lessonId: id, order: i + 1 }));
 
+        setSyncStatus('Generating vocabulary audio…');
+        const lvGen = await autoGeneratePendingRowsForSave({
+          rows: cleanVocab,
+          prefix: 'lesson-vocab',
+          lessonId: id,
+          audioKey: 'audio',
+          getText: (r) => r.character,
+          getOrder: (r, i) => Number(r.order) || i + 1,
+          onProgress: ({ done, total }) => {
+            if (submitBtn) submitBtn.textContent = `Generating audio ${Math.min(done + 1, total)}/${total}…`;
+          }
+        });
+        if (submitBtn) submitBtn.textContent = 'Saving... ⏳';
+
         setSyncStatus('Saving lesson…');
         const res = await getContentStore().saveLessonsSheets({
           Lessons: nextLessons,
@@ -12784,11 +13306,16 @@
         closeModal();
         updateNavCounts();
         const priceLabel = accessType === 'paid' ? `${Number(price).toLocaleString()} Kyat` : 'Free';
+        const lvGenTotal = (lvGen.generatedCount || 0) + (lvGen.reusedCount || 0);
+        const lvAudioNote = lvGenTotal > 0 ? ` Selected natural audio for ${lvGenTotal} vocabulary word(s).` : '';
         applySyncFeedback(
           res,
-          `Saved "${rec.title}" under ${courseName} (${priceLabel}) and synced to Excel & DB.`,
-          `Saved "${rec.title}" under ${courseName} (${priceLabel}) locally.`
+          `Saved "${rec.title}" under ${courseName} (${priceLabel}) and synced to Excel & DB.${lvAudioNote}`,
+          `Saved "${rec.title}" under ${courseName} (${priceLabel}) locally.${lvAudioNote}`
         );
+        if (lvGen.failedCount > 0) {
+          toast(`Lesson saved, but ${lvGen.failedCount} vocabulary audio file(s) failed to generate (${lvGen.lastError || 'retry Generate'}).`, 'info');
+        }
         renderActiveTab();
       } catch (err) {
         setSyncStatus('Save failed');
@@ -13486,7 +14013,10 @@
                   .join('')}
               </select>
             </div>
-            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="pmAddLineBtn">+ Add Practice Line</button>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pmGenMissingBtn" title="Generate natural Mandarin MP3s for all lines missing audio">✨ Generate Missing Audio</button>
+              <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="pmAddLineBtn">+ Add Practice Line</button>
+            </div>
           </div>
 
           <div class="admin-table-wrap" style="max-height:420px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:10px;">
@@ -13494,11 +14024,11 @@
               <thead>
                 <tr>
                   <th style="width:55px;">#</th>
-                  <th style="width:240px;">Chinese Speech Target</th>
-                  <th style="width:200px;">Pinyin &amp; Tones</th>
+                  <th style="width:230px;">Chinese Speech Target</th>
+                  <th style="width:190px;">Pinyin &amp; Tones</th>
                   <th>English Translation</th>
-                  <th style="width:150px;">Focus Tag</th>
-                  <th style="width:210px;">Audio &amp; Voice (Optional)</th>
+                  <th style="width:140px;">Focus Tag</th>
+                  <th style="width:255px;">Audio &amp; Natural Voice</th>
                   <th style="width:70px;">Action</th>
                 </tr>
               </thead>
@@ -13507,7 +14037,9 @@
                   lessonPron.length
                     ? lessonPron
                         .map(
-                          (p, idx) => `
+                          (p, idx) => {
+                            const pmAudioVal = String(p.audioUrl || p.audio_url || p.audio || '').trim();
+                            return `
                         <tr>
                           <td>
                             <input type="number" class="admin-input" style="width:48px;" data-pm-field="${idx}:order" value="${escapeHTML(
@@ -13535,19 +14067,31 @@
                           )}" placeholder="e.g. Greetings" />
                           </td>
                           <td>
-                            <input type="text" class="admin-input" style="margin-bottom:4px; font-size:0.78rem;" data-pm-field="${idx}:audioUrl" value="${escapeHTML(
-                            p.audioUrl || p.audio_url || p.audio || ''
+                            <div style="display:flex; gap:4px; align-items:center; margin-bottom:4px;">
+                              <input type="text" class="admin-input" style="font-size:0.78rem; min-width:0;" data-pm-field="${idx}:audioUrl" value="${escapeHTML(
+                            pmAudioVal
                           )}" placeholder="Auto-generated if empty" />
-                            <select class="admin-select" style="font-size:0.78rem; padding:4px 6px;" data-pm-field="${idx}:audioVoice">
-                              <option value="" ${String(p.audioVoice || '').toLowerCase() !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (Default)</option>
-                              <option value="male" ${String(p.audioVoice || '').toLowerCase() === 'male' ? 'selected' : ''}>Male — Yunxi</option>
-                            </select>
+                              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-pm-clear-audio="${idx}" title="Clear audio" style="padding:4px 7px; color:#b91c1c;" ${
+                            pmAudioVal ? '' : 'hidden'
+                          }>✕</button>
+                            </div>
+                            <div style="display:flex; gap:4px; align-items:center; margin-bottom:4px;">
+                              <select class="admin-select" style="font-size:0.76rem; padding:4px 6px; min-width:0; flex:1;" data-pm-field="${idx}:audioVoice">
+                                <option value="" ${String(p.audioVoice || '').toLowerCase() !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (-8%)</option>
+                                <option value="male" ${String(p.audioVoice || '').toLowerCase() === 'male' ? 'selected' : ''}>Male — Yunxi (-8%)</option>
+                              </select>
+                              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-pm-gen="${idx}" title="Generate and select natural Mandarin audio MP3">🔊 Generate</button>
+                            </div>
+                            <audio data-pm-preview="${idx}" ${
+                            pmAudioVal ? `src="${escapeHTML(assetUrl(pmAudioVal))}" data-lp-media-raw="${escapeHTML(pmAudioVal)}"` : 'hidden'
+                          } controls preload="none" style="height:28px; width:100%;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></audio>
                           </td>
                           <td>
                             <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-pm-del="${idx}">Delete</button>
                           </td>
                         </tr>
-                      `
+                      `;
+                          }
                         )
                         .join('')
                     : `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No pronunciation practice lines configured yet. Click "+ Add Practice Line" above.</td></tr>`
@@ -13556,6 +14100,35 @@
             </table>
           </div>
         `;
+
+        const syncPronRowAudioPreviewUi = (idx, nextAudio, autoCleared) => {
+          const audInp = container.querySelector(`[data-pm-field="${idx}:audioUrl"]`);
+          const clearBtn = container.querySelector(`[data-pm-clear-audio="${idx}"]`);
+          const previewAudio = container.querySelector(`[data-pm-preview="${idx}"]`);
+          if (audInp) {
+            audInp.value = nextAudio || '';
+            audInp.placeholder = autoCleared
+              ? 'Audio cleared — will auto-regenerate on save'
+              : 'Auto-generated if empty';
+          }
+          if (clearBtn) clearBtn.hidden = !nextAudio;
+          if (previewAudio) {
+            if (!nextAudio) {
+              try {
+                previewAudio.pause();
+              } catch (_) {}
+              previewAudio.hidden = true;
+              previewAudio.removeAttribute('src');
+            } else {
+              previewAudio.setAttribute('src', assetUrl(nextAudio));
+              previewAudio.setAttribute('data-lp-media-raw', nextAudio);
+              previewAudio.hidden = false;
+              try {
+                previewAudio.load();
+              } catch (_) {}
+            }
+          }
+        };
 
         const switcher = document.getElementById('pmLessonSwitcher');
         if (switcher) {
@@ -13574,25 +14147,108 @@
             row[fieldKey] = inp.value;
             if (fieldKey === 'audioUrl') {
               markManualAudioEdit(row, inp.value, 'audioUrl');
-              inp.placeholder = 'Auto-generated if empty';
+              syncPronRowAudioPreviewUi(idx, inp.value, false);
             } else if (fieldKey === 'chinese' || fieldKey === 'audioVoice') {
               const rec = reconcileRowAudioOnTextOrVoiceChange(row, {
                 getText: (r) => r.chinese,
                 audioKey: 'audioUrl'
               });
               if (rec.changed) {
-                const audInp = container.querySelector(`[data-pm-field="${idx}:audioUrl"]`);
-                if (audInp) {
-                  audInp.value = rec.nextAudio;
-                  audInp.placeholder = rec.autoCleared
-                    ? 'Audio cleared — will auto-regenerate on save/sync'
-                    : 'Auto-generated if empty';
-                }
+                syncPronRowAudioPreviewUi(idx, rec.nextAudio, rec.autoCleared);
               }
             }
           };
           if (inp.tagName === 'SELECT') inp.onchange = inp.oninput;
         });
+
+        container.querySelectorAll('[data-pm-clear-audio]').forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.getAttribute('data-pm-clear-audio'));
+            const row = lessonPron[idx];
+            if (!row) return;
+            markManualAudioEdit(row, '', 'audioUrl');
+            syncPronRowAudioPreviewUi(idx, '', false);
+          };
+        });
+
+        container.querySelectorAll('[data-pm-gen]').forEach((btn) => {
+          btn.onclick = async () => {
+            const idx = Number(btn.getAttribute('data-pm-gen'));
+            const row = lessonPron[idx];
+            if (!row) return;
+            const chineseText = String(row.chinese || '').trim();
+            if (!chineseText) {
+              toast('Enter the Chinese sentence first before generating audio.', 'info');
+              return;
+            }
+            const origLabel = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = 'Generating…';
+            try {
+              const gen = await generateAndSelectAudioForRow({
+                row,
+                prefix: 'lesson-pron',
+                lessonId: currentLessonId,
+                order: Number(row.order) || idx + 1,
+                text: chineseText,
+                voice: row.audioVoice || row.audio_voice || '',
+                audioKey: 'audioUrl'
+              });
+              syncPronRowAudioPreviewUi(idx, gen.url, false);
+              toast(`Generated & selected natural ${gen.voice === 'male' ? 'Yunxi' : 'Xiaoxiao (-8%)'} audio for line #${idx + 1}. Click Save to persist.`);
+            } catch (err) {
+              toast(err instanceof Error ? err.message : 'Failed to generate pronunciation audio.', 'error');
+            } finally {
+              if (btn.isConnected) {
+                btn.disabled = false;
+                btn.textContent = origLabel;
+              }
+            }
+          };
+        });
+
+        const genMissingBtn = document.getElementById('pmGenMissingBtn');
+        if (genMissingBtn) {
+          genMissingBtn.onclick = async () => {
+            lessonPron.forEach((p) => {
+              reconcileRowAudioOnTextOrVoiceChange(p, {
+                getText: (r) => r.chinese,
+                audioKey: 'audioUrl'
+              });
+            });
+            const origLabel = genMissingBtn.textContent;
+            genMissingBtn.disabled = true;
+            try {
+              const batchRes = await autoGeneratePendingRowsForSave({
+                rows: lessonPron,
+                prefix: 'lesson-pron',
+                lessonId: currentLessonId,
+                audioKey: 'audioUrl',
+                getText: (r) => r.chinese,
+                getOrder: (r, idx) => Number(r.order) || idx + 1,
+                onProgress: ({ done, total }) => {
+                  genMissingBtn.textContent = `Generating ${Math.min(done + 1, total)}/${total}…`;
+                }
+              });
+              (batchRes.updatedIndices || []).forEach((idx) => {
+                const row = lessonPron[idx];
+                if (row) syncPronRowAudioPreviewUi(idx, row.audioUrl || '', false);
+              });
+              if (batchRes.total === 0) {
+                toast('All speaking lines with Chinese text already have audio selected.');
+              } else if (batchRes.failedCount > 0) {
+                toast(`Generated ${batchRes.generatedCount + batchRes.reusedCount} audio file(s); ${batchRes.failedCount} failed (${batchRes.lastError || 'retry'}).`, 'info');
+              } else {
+                toast(`Generated & selected natural audio for ${batchRes.generatedCount + batchRes.reusedCount} speaking line(s). Click Save to persist.`);
+              }
+            } finally {
+              if (genMissingBtn.isConnected) {
+                genMissingBtn.disabled = false;
+                genMissingBtn.textContent = origLabel;
+              }
+            }
+          };
+        }
 
         container.querySelectorAll('[data-pm-del]').forEach((btn) => {
           btn.onclick = () => {
@@ -13626,9 +14282,9 @@
         <div class="admin-panel-head" style="margin-bottom:14px;">
           <div>
             <h2>Pronunciation Check Lines: ${escapeHTML(lesson.title || currentLessonId)}</h2>
-            <p>Configure speech recognition practice lines for lesson <code>${escapeHTML(
+            <p>Configure speech practice lines for lesson <code>${escapeHTML(
               currentLessonId
-            )}</code>. Stored in <code>Pronunciation</code> sheet of <code>lessons.xlsx</code>.</p>
+            )}</code>. Click <strong>Generate</strong> for instant natural Mandarin voice MP3s, or Save to auto-generate any missing lines.</p>
           </div>
           <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pmCloseBtn">✕</button>
         </div>
@@ -13675,6 +14331,20 @@
               };
             });
 
+          setSyncStatus('Generating speaking audio…');
+          const pronGen = await autoGeneratePendingRowsForSave({
+            rows: cleaned,
+            prefix: 'lesson-pron',
+            lessonId: currentLessonId,
+            audioKey: 'audioUrl',
+            getText: (r) => r.chinese,
+            getOrder: (r, i) => Number(r.order) || i + 1,
+            onProgress: ({ done, total }) => {
+              saveBtn.textContent = `Generating audio ${Math.min(done + 1, total)}/${total}…`;
+            }
+          });
+          saveBtn.textContent = 'Saving…';
+
           const otherPron = (state.lessonsData.Pronunciation || []).filter((p) => !isSameId(p.lessonId, currentLessonId));
           const nextPron = [...otherPron, ...cleaned];
 
@@ -13684,11 +14354,16 @@
           });
           state.lessonsData = { ...state.lessonsData, ...res.sheets };
           closeModal();
+          const genAudioTotal = (pronGen.generatedCount || 0) + (pronGen.reusedCount || 0);
+          const audioNote = genAudioTotal > 0 ? ` Selected natural audio for ${genAudioTotal} line(s).` : '';
           applySyncFeedback(
             res,
-            `Saved ${cleaned.length} pronunciation practice line(s) for "${lesson.title}" to Excel & DB.`,
-            `Saved ${cleaned.length} pronunciation practice line(s) for "${lesson.title}" locally.`
+            `Saved ${cleaned.length} pronunciation practice line(s) for "${lesson.title}" to Excel & DB.${audioNote}`,
+            `Saved ${cleaned.length} pronunciation practice line(s) for "${lesson.title}" locally.${audioNote}`
           );
+          if (pronGen.failedCount > 0) {
+            toast(`Saved speaking lines, but ${pronGen.failedCount} audio file(s) failed to generate (${pronGen.lastError || 'retry Generate'}).`, 'info');
+          }
           renderActiveTab();
         } catch (err) {
           saveBtn.disabled = false;

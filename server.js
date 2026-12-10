@@ -8,6 +8,12 @@ const nodemailer = require('nodemailer');
 const { GoogleGenAI, Type } = require('@google/genai');
 const JSZip = require('jszip');
 const { XMLParser } = require('fast-xml-parser');
+const {
+  buildDeterministicAudioMeta,
+  synthesizeEdgeTtsMp3,
+  normalizeVoiceKey,
+  DEFAULT_RATE
+} = require('./lib/edge-tts.js');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -4236,6 +4242,212 @@ app.all('/api/admin/upload-media/abort', requireAdminToken, jsonParser, (req, re
   return res.json({ success: true });
 });
 
+const NODE_AUTO_AUDIO_FILENAME_RE = /^(?:lesson-vocab|lesson-pron|lesson-ex|story-line|story-vocab|story-ex)-.+-[a-f0-9]{8}\.mp3$/i;
+
+function normalizeNodeAudioAssetRel(rawUrl) {
+  let s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      s = u.pathname || '';
+    } catch (_) {}
+  }
+  s = s.replace(/\\/g, '/').replace(/^\/+/, '').split('?')[0].split('#')[0];
+  if (s.startsWith('api/media-by-path/')) {
+    s = s.slice('api/media-by-path/'.length);
+  }
+  try {
+    s = decodeURIComponent(s);
+  } catch (_) {}
+  return s;
+}
+
+function collectNodeReferencedAudioBasenames() {
+  const used = new Set();
+  const scanValue = (val) => {
+    if (!val) return;
+    if (typeof val === 'string') {
+      const rel = normalizeNodeAudioAssetRel(val);
+      if (/^assets\/audio\/[^/]+\.mp3$/i.test(rel)) {
+        used.add(path.basename(rel).toLowerCase());
+      }
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const item of val) scanValue(item);
+      return;
+    }
+    if (typeof val === 'object') {
+      for (const v of Object.values(val)) scanValue(v);
+    }
+  };
+  for (const relJson of ['lessons.json', 'stories.json', 'reels_stories.json', 'site-config.json']) {
+    const full = path.join(DATA_DIR, relJson);
+    if (!fs.existsSync(full)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+      scanValue(parsed);
+    } catch (_) {}
+  }
+  return used;
+}
+
+function pruneUnusedAutoAudioNode() {
+  const audioDir = path.join(__dirname, 'assets', 'audio');
+  if (!fs.existsSync(audioDir)) return [];
+  const usedNames = collectNodeReferencedAudioBasenames();
+  if (usedNames.size === 0) return [];
+  const removed = [];
+  for (const entry of fs.readdirSync(audioDir)) {
+    if (!NODE_AUTO_AUDIO_FILENAME_RE.test(entry)) continue;
+    if (usedNames.has(entry.toLowerCase())) continue;
+    const full = path.join(audioDir, entry);
+    try {
+      const stat = fs.statSync(full);
+      if (stat.isFile()) {
+        fs.unlinkSync(full);
+        removed.push(`assets/audio/${entry}`);
+      }
+    } catch (_) {}
+  }
+  return removed;
+}
+
+async function generateSingleAdminAudioNode(rawItem) {
+  const item = rawItem && typeof rawItem === 'object' ? rawItem : {};
+  const text = String(item.text || '').trim();
+  if (!text) {
+    return { ok: false, skipped: true, reason: 'Empty Mandarin text.' };
+  }
+  const prefix = String(item.prefix || 'lesson-pron').trim() || 'lesson-pron';
+  const lessonId = String(item.lessonId || 'item').trim() || 'item';
+  const order = item.order !== undefined ? item.order : 0;
+  const voice = normalizeVoiceKey(item.voice, 'female');
+  const rate = item.rate ? String(item.rate).trim() : DEFAULT_RATE;
+
+  const meta = await buildDeterministicAudioMeta({ prefix, lessonId, order, text, voice, rate });
+  const audioDir = path.join(__dirname, 'assets', 'audio');
+  fs.mkdirSync(audioDir, { recursive: true });
+  const diskPath = path.join(audioDir, meta.filename);
+
+  let reused = false;
+  let buf = null;
+  try {
+    if (fs.existsSync(diskPath)) {
+      const st = fs.statSync(diskPath);
+      if (st.isFile() && st.size > 128) {
+        reused = true;
+        buf = fs.readFileSync(diskPath);
+      }
+    }
+  } catch (_) {}
+
+  if (!reused) {
+    const rawBytes = await synthesizeEdgeTtsMp3(meta.text, meta.voiceKey, meta.rate);
+    buf = Buffer.from(rawBytes);
+    const tmpPath = `${diskPath}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+    fs.writeFileSync(tmpPath, buf, { mode: 0o644 });
+    fs.renameSync(tmpPath, diskPath);
+    try {
+      fs.chmodSync(diskPath, 0o644);
+    } catch (_) {}
+  }
+
+  let ghRes = { ok: false, skipped: true };
+  if (process.env.GITHUB_TOKEN && buf && (!reused || item.forceGithubSync)) {
+    try {
+      ghRes = await commitBufferToGitHubNode(
+        meta.repoPath,
+        buf,
+        `Generate Mandarin audio: ${meta.repoPath}`
+      );
+    } catch (ghErr) {
+      ghRes = { ok: false, error: ghErr?.message || '' };
+    }
+  }
+
+  return {
+    ok: true,
+    reused,
+    url: meta.repoPath,
+    repoPath: meta.repoPath,
+    filename: meta.filename,
+    voice: meta.voiceKey,
+    voiceName: meta.voiceName,
+    rate: meta.rate,
+    size: buf ? buf.length : 0,
+    githubSynced: Boolean(ghRes.ok),
+    githubUrl: ghRes.ok ? ghRes.githubUrl : '',
+    storage: ghRes.ok ? 'github+local' : 'local-disk'
+  };
+}
+
+app.post('/api/admin/generate-audio', requireAdminToken, jsonParser, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const isBatch = Array.isArray(body.items);
+    const rawItems = isBatch ? body.items.slice(0, 80) : [body];
+    if (!rawItems.length) {
+      return res.status(400).json({ success: false, error: 'No audio generation items supplied.' });
+    }
+
+    const results = new Array(rawItems.length);
+    let cursor = 0;
+    const workerCount = Math.min(3, rawItems.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (true) {
+          const idx = cursor++;
+          if (idx >= rawItems.length) break;
+          const item = rawItems[idx];
+          try {
+            const out = await generateSingleAdminAudioNode(item);
+            results[idx] = { index: idx, id: item?.id ?? null, ...out };
+          } catch (err) {
+            results[idx] = {
+              index: idx,
+              id: item?.id ?? null,
+              ok: false,
+              error: err?.message || 'Audio synthesis failed.'
+            };
+          }
+        }
+      })
+    );
+
+    if (!isBatch) {
+      const first = results[0] || { ok: false, error: 'Audio synthesis failed.' };
+      if (!first.ok) {
+        return res.status(first.skipped ? 400 : 502).json({
+          success: false,
+          error: first.error || first.reason || 'Audio synthesis failed.',
+          results
+        });
+      }
+      return res.json({
+        success: true,
+        ...first,
+        results
+      });
+    }
+
+    const generatedCount = results.filter((r) => r && r.ok && !r.reused).length;
+    const reusedCount = results.filter((r) => r && r.ok && r.reused).length;
+    const failedCount = results.filter((r) => !r || (!r.ok && !r.skipped)).length;
+    return res.json({
+      success: true,
+      generatedCount,
+      reusedCount,
+      failedCount,
+      results
+    });
+  } catch (err) {
+    console.error('POST /api/admin/generate-audio error:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Audio generation failed.' });
+  }
+});
+
 app.post('/api/admin/upload-media', requireAdminToken, (req, res) => {
   uploadMediaMiddleware.single('file')(req, res, async (err) => {
     if (err) {
@@ -4446,6 +4658,7 @@ app.put('/api/admin/workbook/:domain', requireAdminToken, jsonParser, (req, res)
       const excelPath = path.join(__dirname, 'data', 'lessons.xlsx');
       const result = writeUpdatedWorkbook(excelPath, updates, allowed);
       syncLessonsJson();
+      const prunedAutoAudio = pruneUnusedAutoAudioNode();
       let lessonCatalog = readAuthStore().lessonCatalog || {};
       if (Array.isArray(updates.Lessons)) {
         lessonCatalog = syncCatalogFromLessonsRows(updates.Lessons, req.authUser.uid, updates.Exercises);
@@ -4453,7 +4666,7 @@ app.put('/api/admin/workbook/:domain', requireAdminToken, jsonParser, (req, res)
         const currentLessons = parseLessonsWorkbook().sheets.Lessons || [];
         lessonCatalog = syncCatalogFromLessonsRows(currentLessons, req.authUser.uid, updates.Exercises);
       }
-      return res.json({ success: true, domain, syncedToServer: true, ...result, lessonCatalog });
+      return res.json({ success: true, domain, syncedToServer: true, prunedAutoAudioCount: prunedAutoAudio.length, ...result, lessonCatalog });
     }
 
     if (domain === 'stories') {
@@ -4470,7 +4683,8 @@ app.put('/api/admin/workbook/:domain', requireAdminToken, jsonParser, (req, res)
       const excelPath = path.join(__dirname, 'data', 'stories.xlsx');
       const result = writeUpdatedWorkbook(excelPath, updates, allowed);
       syncStoriesJson();
-      return res.json({ success: true, domain, syncedToServer: true, ...result });
+      const prunedAutoAudio = pruneUnusedAutoAudioNode();
+      return res.json({ success: true, domain, syncedToServer: true, prunedAutoAudioCount: prunedAutoAudio.length, ...result });
     }
 
     if (domain === 'reels') {
@@ -4515,8 +4729,9 @@ app.put('/api/admin/content/lessons', requireAdminToken, jsonParser, (req, res) 
       'Bonus'
     ]);
     syncLessonsJson();
+    const prunedAutoAudio = pruneUnusedAutoAudioNode();
     const lessonCatalog = syncCatalogFromLessonsRows(lessons, req.authUser.uid, updates.Exercises);
-    res.json({ success: true, syncedToServer: true, ...result, lessonCatalog });
+    res.json({ success: true, syncedToServer: true, prunedAutoAudioCount: prunedAutoAudio.length, ...result, lessonCatalog });
   } catch (err) {
     console.error('PUT /api/admin/content/lessons error:', err);
     res.status(err.status || 500).json({ success: false, error: err.message });
@@ -4537,7 +4752,8 @@ app.put('/api/admin/content/stories', requireAdminToken, jsonParser, (req, res) 
     const excelPath = path.join(__dirname, 'data', 'stories.xlsx');
     const result = writeUpdatedWorkbook(excelPath, updates, ['Lessons', 'Story', 'Vocabulary', 'Exercises']);
     syncStoriesJson();
-    res.json({ success: true, syncedToServer: true, ...result });
+    const prunedAutoAudio = pruneUnusedAutoAudioNode();
+    res.json({ success: true, syncedToServer: true, prunedAutoAudioCount: prunedAutoAudio.length, ...result });
   } catch (err) {
     console.error('PUT /api/admin/content/stories error:', err);
     res.status(err.status || 500).json({ success: false, error: err.message });

@@ -6,6 +6,8 @@
  */
 
 import * as XLSX from 'xlsx';
+// @ts-ignore CommonJS module shared with Node server
+import edgeTts from '../lib/edge-tts.js';
 
 export interface R2MultipartUploadLike {
   uploadId: string;
@@ -5140,6 +5142,231 @@ async function handleWorkerMediaUpload(request: Request, env: Env): Promise<Resp
     githubError: ghRes.ok || ghRes.skipped ? '' : String(ghRes.error || ''),
     cloudflareStorage,
     storage: ghRes.ok ? 'github+cloudflare' : 'cloudflare-only',
+  });
+}
+
+async function generateSingleWorkerAudioItem(
+  env: Env,
+  origin: string,
+  rawItem: any
+): Promise<Record<string, any>> {
+  const item = rawItem && typeof rawItem === 'object' ? rawItem : {};
+  const text = String(item.text || '').trim();
+  if (!text) {
+    return { ok: false, skipped: true, reason: 'Empty Mandarin text.' };
+  }
+  const { buildDeterministicAudioMeta, synthesizeEdgeTtsMp3, normalizeVoiceKey, DEFAULT_RATE } = edgeTts as any;
+  const prefix = String(item.prefix || 'lesson-pron').trim() || 'lesson-pron';
+  const lessonId = String(item.lessonId || 'item').trim() || 'item';
+  const order = item.order !== undefined ? item.order : 0;
+  const voice = normalizeVoiceKey(item.voice, 'female');
+  const rate = item.rate ? String(item.rate).trim() : DEFAULT_RATE;
+
+  const meta = await buildDeterministicAudioMeta({ prefix, lessonId, order, text, voice, rate });
+  const ghCfg = getGitHubConfig(env);
+
+  // 1. Check if already registered in D1 media_files
+  if (env.DB) {
+    const existing = await withD1TableRepair(env.DB, () =>
+      one<{
+        id: string;
+        cloudflare_url: string;
+        github_path: string;
+        github_url: string;
+        github_synced: number;
+        size_bytes: number;
+      }>(
+        env.DB,
+        `SELECT id, cloudflare_url, github_path, github_url, github_synced, size_bytes
+         FROM media_files WHERE github_path = ? AND (status IS NULL OR status = 'ready')
+         ORDER BY created_at DESC LIMIT 1`,
+        meta.repoPath
+      )
+    ).catch(() => null);
+    if (existing?.id) {
+      const cfUrl =
+        existing.cloudflare_url ||
+        `/api/media/${encodeURIComponent(existing.id)}/${encodeURIComponent(meta.filename)}`;
+      const ghSynced = Number(existing.github_synced) === 1;
+      return {
+        ok: true,
+        reused: true,
+        url: ghSynced ? meta.repoPath : cfUrl,
+        repoPath: meta.repoPath,
+        filename: meta.filename,
+        cloudflareUrl: cfUrl,
+        githubSynced: ghSynced,
+        githubUrl: existing.github_url || (ghSynced ? `${ghCfg.publicBaseUrl}/${meta.repoPath}` : ''),
+        voice: meta.voiceKey,
+        voiceName: meta.voiceName,
+        rate: meta.rate,
+        size: Number(existing.size_bytes) || 0,
+        storage: ghSynced ? 'github+cloudflare' : 'cloudflare-only',
+      };
+    }
+  }
+
+  // 2. Check if already deployed in static ASSETS bundle
+  if (env.ASSETS && origin) {
+    try {
+      const assetCheck = await env.ASSETS.fetch(
+        new Request(new URL('/' + meta.repoPath, origin), { method: 'HEAD' })
+      );
+      if (assetCheck.ok) {
+        return {
+          ok: true,
+          reused: true,
+          url: meta.repoPath,
+          repoPath: meta.repoPath,
+          filename: meta.filename,
+          cloudflareUrl: `/api/media-by-path/${meta.repoPath}`,
+          githubSynced: true,
+          githubUrl: `${ghCfg.publicBaseUrl}/${meta.repoPath}`,
+          voice: meta.voiceKey,
+          voiceName: meta.voiceName,
+          rate: meta.rate,
+          size: Number(assetCheck.headers.get('content-length') || 0) || 0,
+          storage: 'assets',
+        };
+      }
+    } catch (_) {}
+  }
+
+  // 3. Synthesize live MP3 bytes via Edge Neural TTS
+  const bytes: Uint8Array = await synthesizeEdgeTtsMp3(meta.text, meta.voiceKey, meta.rate);
+  const mediaId = `tts-${meta.filename.replace(/\.mp3$/i, '').slice(0, 72)}`;
+  const cloudflareUrl = `/api/media/${encodeURIComponent(mediaId)}/${encodeURIComponent(meta.filename)}`;
+  const nowIso = new Date().toISOString();
+
+  if (env.DB) {
+    if (env.MEDIA_BUCKET) {
+      const objectKey = `media/${mediaId}/${meta.filename}`;
+      await env.MEDIA_BUCKET.put(objectKey, bytes, {
+        httpMetadata: { contentType: 'audio/mpeg' },
+      });
+      await withD1TableRepair(env.DB, () =>
+        env.DB.prepare(
+          `INSERT OR REPLACE INTO media_files (id, filename, mime_type, media_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, upload_id, status, github_path, cloudflare_url, created_at)
+           VALUES (?, ?, 'audio/mpeg', 'audio', ?, ?, 1, 'r2', ?, '', 'ready', ?, ?, ?)`
+        )
+          .bind(mediaId, meta.filename, bytes.byteLength, bytes.byteLength, objectKey, meta.repoPath, cloudflareUrl, nowIso)
+          .run()
+      );
+    } else {
+      const chunkSize = WORKER_MEDIA_CHUNK_BYTES;
+      const chunkCount = Math.max(1, Math.ceil(bytes.byteLength / chunkSize));
+      await withD1TableRepair(env.DB, async () => {
+        await env.DB.prepare(`DELETE FROM media_chunks WHERE media_id = ?`).bind(mediaId).run().catch(() => {});
+        await env.DB.prepare(
+          `INSERT OR REPLACE INTO media_files (id, filename, mime_type, media_type, size_bytes, chunk_size, chunk_count, storage_mode, object_key, upload_id, status, github_path, cloudflare_url, created_at)
+           VALUES (?, ?, 'audio/mpeg', 'audio', ?, ?, ?, 'd1', '', '', 'ready', ?, ?, ?)`
+        )
+          .bind(mediaId, meta.filename, bytes.byteLength, chunkSize, chunkCount, meta.repoPath, cloudflareUrl, nowIso)
+          .run();
+        const chunkStmts: D1PreparedStatement[] = [];
+        for (let idx = 0; idx < chunkCount; idx++) {
+          const start = idx * chunkSize;
+          const end = Math.min(bytes.byteLength, start + chunkSize);
+          chunkStmts.push(
+            env.DB.prepare(`INSERT INTO media_chunks (media_id, chunk_index, data_b64) VALUES (?, ?, ?)`).bind(
+              mediaId,
+              idx,
+              uint8ToBase64(bytes.subarray(start, end))
+            )
+          );
+        }
+        if (chunkStmts.length) await env.DB.batch(chunkStmts);
+      });
+    }
+  }
+
+  const ghRes = await commitFileToGitHub(env, meta.repoPath, bytes, `Generate Mandarin audio: ${meta.repoPath}`);
+  const ghSyncedInt = ghRes.ok ? 1 : 0;
+  const savedGithubUrl = ghRes.ok ? String(ghRes.githubUrl || '') : '';
+  if (env.DB) {
+    await withD1TableRepair(env.DB, () =>
+      env.DB.prepare(
+        `UPDATE media_files SET github_path = ?, github_url = ?, github_synced = ?, cloudflare_url = ? WHERE id = ?`
+      )
+        .bind(meta.repoPath, savedGithubUrl, ghSyncedInt, cloudflareUrl, mediaId)
+        .run()
+    ).catch(() => {});
+  }
+
+  const primaryUrl = ghRes.ok ? meta.repoPath : env.DB ? cloudflareUrl : meta.repoPath;
+  return {
+    ok: true,
+    reused: false,
+    url: primaryUrl,
+    repoPath: meta.repoPath,
+    filename: meta.filename,
+    cloudflareUrl,
+    githubPath: ghRes.ok ? meta.repoPath : '',
+    githubUrl: savedGithubUrl,
+    githubSynced: Boolean(ghRes.ok),
+    voice: meta.voiceKey,
+    voiceName: meta.voiceName,
+    rate: meta.rate,
+    size: bytes.byteLength,
+    storage: ghRes.ok ? 'github+cloudflare' : 'cloudflare-only',
+  };
+}
+
+async function handleWorkerGenerateAudio(request: Request, env: Env, url: URL): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as any;
+  const isBatch = Array.isArray(body?.items);
+  const rawItems: any[] = isBatch ? body.items.slice(0, 80) : [body];
+  if (!rawItems.length) {
+    return fail('No audio generation items supplied.', 400);
+  }
+
+  const results: any[] = new Array(rawItems.length);
+  let cursor = 0;
+  const workerCount = Math.min(3, rawItems.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= rawItems.length) break;
+        const item = rawItems[idx];
+        try {
+          const out = await generateSingleWorkerAudioItem(env, url.origin, item);
+          results[idx] = { index: idx, id: item?.id ?? null, ...out };
+        } catch (err: any) {
+          results[idx] = {
+            index: idx,
+            id: item?.id ?? null,
+            ok: false,
+            error: err?.message || 'Audio synthesis failed.',
+          };
+        }
+      }
+    })
+  );
+
+  if (!isBatch) {
+    const first = results[0] || { ok: false, error: 'Audio synthesis failed.' };
+    if (!first.ok) {
+      return fail(first.error || first.reason || 'Audio synthesis failed.', first.skipped ? 400 : 502, {
+        results,
+      });
+    }
+    return json({
+      success: true,
+      ...first,
+      results,
+    });
+  }
+
+  const generatedCount = results.filter((r) => r && r.ok && !r.reused).length;
+  const reusedCount = results.filter((r) => r && r.ok && r.reused).length;
+  const failedCount = results.filter((r) => !r || (!r.ok && !r.skipped)).length;
+  return json({
+    success: true,
+    generatedCount,
+    reusedCount,
+    failedCount,
+    results,
   });
 }
 
@@ -13005,6 +13232,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         return await handleWorkerMediaUpload(request, env);
       } catch (err: any) {
         return fail(err?.message || 'Media upload failed.', 500);
+      }
+    }
+    if (path === '/api/admin/generate-audio') {
+      const admin = await requireAdminWorker(request, env);
+      if (admin instanceof Response) return admin;
+      try {
+        return await handleWorkerGenerateAudio(request, env, url);
+      } catch (err: any) {
+        return fail(err?.message || 'Audio generation failed.', 500);
       }
     }
     if (path === '/api/admin/github-test') {
