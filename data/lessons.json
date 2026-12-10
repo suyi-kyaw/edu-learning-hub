@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-10T11:45:48.701Z",
+  "updatedAt": "2026-12-10T11:56:25.970Z",
   "sheets": {
     "Lessons": [
       {
@@ -3263,6 +3263,17 @@
         "title": "第2课 中国著名学府 — 北京大学",
         "description": "",
         "url": "https://drive.google.com/file/d/1JJPS_qEB0yIhqrxShrfqfoxMF_NQNt7q/view?usp=sharing",
+        "filename": "",
+        "mimeType": "",
+        "content": ""
+      },
+      {
+        "lessonId": "hsk-8071",
+        "order": 1,
+        "category": "video",
+        "title": "第3课 西安的旅游景点",
+        "description": "",
+        "url": "https://drive.google.com/file/d/1bclmIalrQ9zz2q7GZjLrtqZFW6XoT1z8/view?usp=sharing",
         "filename": "",
         "mimeType": "",
         "content": ""
