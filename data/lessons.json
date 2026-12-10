@@ -8,7 +8,7 @@
     "Pronunciation",
     "Bonus"
   ],
-  "updatedAt": "2026-12-10T10:26:30.128Z",
+  "updatedAt": "2026-12-10T11:00:39.355Z",
   "sheets": {
     "Lessons": [
       {
@@ -198,7 +198,7 @@
         "option_e": "",
         "option_c_image": "assets/images/ex-10-c-mxbstb74-d19l.png",
         "order_num": 1,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk-4861-01-d05900bf.mp3",
         "audio_url": "",
         "optionA": "",
         "option_b_image": "assets/images/ex-10-b-mxbst5t9-052k.png",
@@ -428,7 +428,7 @@
         "option_e": "",
         "option_c_image": "assets/images/ex-11-13-c-mxeptl1w-fopi.png",
         "order_num": 1,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk-8071-01-5dca092e.mp3",
         "audio_url": "",
         "optionA": "",
         "option_b_image": "assets/images/ex-11-13-b-mxeptfst-tisb.png",
@@ -520,7 +520,7 @@
         "option_e": "",
         "option_c_image": "assets/images/ex-10-c-mxbstb74-d19l.png",
         "order_num": 2,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk-4861-02-7afd8c3a.mp3",
         "audio_url": "",
         "optionA": "",
         "option_b_image": "assets/images/ex-10-b-mxbst5t9-052k.png",
@@ -750,7 +750,7 @@
         "option_e": "",
         "option_c_image": "assets/images/ex-11-13-c-mxeptl1w-fopi.png",
         "order_num": 2,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk-8071-02-362beb76.mp3",
         "audio_url": "",
         "optionA": "",
         "option_b_image": "assets/images/ex-11-13-b-mxeptfst-tisb.png",
@@ -842,7 +842,7 @@
         "option_e": "",
         "option_c_image": "assets/images/ex-10-c-mxbstb74-d19l.png",
         "order_num": 3,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk-4861-03-43d11d8b.mp3",
         "audio_url": "",
         "optionA": "",
         "option_b_image": "assets/images/ex-10-b-mxbst5t9-052k.png",
@@ -1072,7 +1072,7 @@
         "option_e": "",
         "option_c_image": "assets/images/ex-11-13-c-mxeptl1w-fopi.png",
         "order_num": 3,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk-8071-03-cdec60e1.mp3",
         "audio_url": "",
         "optionA": "",
         "option_b_image": "assets/images/ex-11-13-b-mxeptfst-tisb.png",
@@ -2314,7 +2314,7 @@
         "option_e": "",
         "option_c_image": "assets/images/ex-05-c-mx2s34ae-ujxn.png",
         "order_num": 10,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk2-01-10-795ae813.mp3",
         "audio_url": "",
         "optionA": "",
         "option_b_image": "assets/images/ex-05-b-mx2s2yie-xw7n.png",
@@ -2498,7 +2498,7 @@
         "option_e": "",
         "option_c_image": "assets/images/ex-05-c-mx2s34ae-ujxn.png",
         "order_num": 11,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk2-01-11-1088c631.mp3",
         "audio_url": "",
         "optionA": "",
         "option_b_image": "assets/images/ex-05-b-mx2s2yie-xw7n.png",
@@ -2636,7 +2636,7 @@
         "option_e": "",
         "option_c_image": "assets/images/ex-05-c-mx2s34ae-ujxn.png",
         "order_num": 12,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk2-01-12-7e42b697.mp3",
         "audio_url": "",
         "optionA": "",
         "option_b_image": "assets/images/ex-05-b-mx2s2yie-xw7n.png",
@@ -2682,7 +2682,7 @@
         "option_e": "",
         "option_c_image": "",
         "order_num": 12,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk-4861-12-29097d2b.mp3",
         "audio_url": "",
         "optionA": "找朋友",
         "option_b_image": "",
@@ -2728,7 +2728,7 @@
         "option_e": "",
         "option_c_image": "",
         "order_num": 12,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk-8071-12-34d5f39e.mp3",
         "audio_url": "",
         "optionA": "朋友",
         "option_b_image": "",
@@ -2820,7 +2820,7 @@
         "option_e": "",
         "option_c_image": "",
         "order_num": 13,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk-4861-13-2257a939.mp3",
         "audio_url": "",
         "optionA": "旅游",
         "option_b_image": "",
@@ -2866,7 +2866,7 @@
         "option_e": "",
         "option_c_image": "",
         "order_num": 13,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk-8071-13-18b033e1.mp3",
         "audio_url": "",
         "optionA": "自己",
         "option_b_image": "",
@@ -2958,7 +2958,7 @@
         "option_e": "",
         "option_c_image": "",
         "order_num": 14,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk-4861-14-3950bc87.mp3",
         "audio_url": "",
         "optionA": "开车上班",
         "option_b_image": "",
@@ -3004,7 +3004,7 @@
         "option_e": "",
         "option_c_image": "",
         "order_num": 14,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk-8071-14-840ce4b6.mp3",
         "audio_url": "",
         "optionA": "旅游",
         "option_b_image": "",
@@ -3556,7 +3556,7 @@
         "option_e": "",
         "option_c_image": "",
         "order_num": 21,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk2-01-21-dfefe1a5.mp3",
         "audio_url": "",
         "optionA": "车",
         "option_b_image": "",
@@ -3648,7 +3648,7 @@
         "option_e": "",
         "option_c_image": "",
         "order_num": 22,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk2-01-22-7d2f7906.mp3",
         "audio_url": "",
         "optionA": "请他吃饭",
         "option_b_image": "",
@@ -3740,7 +3740,7 @@
         "option_e": "",
         "option_c_image": "",
         "order_num": 23,
-        "audioUrl": "",
+        "audioUrl": "assets/audio/lesson-ex-hsk2-01-23-f2d05338.mp3",
         "audio_url": "",
         "optionA": "北京",
         "option_b_image": "",
@@ -5463,7 +5463,7 @@
         "id": 1371,
         "pinyin": "Háishi",
         "sort_order": 1,
-        "audio": "",
+        "audio": "assets/audio/lesson-vocab-hsk-4861-01-86ecc344.mp3",
         "character": "还是",
         "audio_url": "",
         "order": 1,
@@ -5477,7 +5477,7 @@
         "id": 1372,
         "pinyin": "Wǒ xiǎng qù",
         "sort_order": 1,
-        "audio": "",
+        "audio": "assets/audio/lesson-vocab-hsk-8071-01-9eace420.mp3",
         "character": "我想去",
         "audio_url": "",
         "order": 1,
@@ -5505,7 +5505,7 @@
         "id": 1374,
         "pinyin": "dăche",
         "sort_order": 2,
-        "audio": "",
+        "audio": "assets/audio/lesson-vocab-hsk-4861-02-dd25d32a.mp3",
         "character": "打车",
         "audio_url": "",
         "order": 2,
@@ -5519,7 +5519,7 @@
         "id": 1375,
         "pinyin": "Xī'ān",
         "sort_order": 2,
-        "audio": "",
+        "audio": "assets/audio/lesson-vocab-hsk-8071-02-0ba1afa8.mp3",
         "character": "西安",
         "audio_url": "",
         "order": 2,
@@ -5547,7 +5547,7 @@
         "id": 1377,
         "pinyin": "qu",
         "sort_order": 3,
-        "audio": "",
+        "audio": "assets/audio/lesson-vocab-hsk-4861-03-50484285.mp3",
         "character": "去",
         "audio_url": "",
         "order": 3,
@@ -5561,7 +5561,7 @@
         "id": 1378,
         "pinyin": "Lǚyóu",
         "sort_order": 3,
-        "audio": "",
+        "audio": "assets/audio/lesson-vocab-hsk-8071-03-97445afd.mp3",
         "character": "旅游",
         "audio_url": "",
         "order": 3,
@@ -5589,7 +5589,7 @@
         "id": 1380,
         "pinyin": "Beida",
         "sort_order": 4,
-        "audio": "",
+        "audio": "assets/audio/lesson-vocab-hsk-4861-04-c03affc9.mp3",
         "character": "北大",
         "audio_url": "",
         "order": 4,
@@ -5690,7 +5690,8 @@
         "focus": "HSK 2 Treating guests (请…吃…)",
         "order": 1,
         "id": 585,
-        "lesson_id": "hsk2-01"
+        "lesson_id": "hsk2-01",
+        "audioUrl": "assets/audio/lesson-pron-hsk2-01-01-2c7fe63a.mp3"
       },
       {
         "order_num": 1,
@@ -5703,7 +5704,8 @@
         "focus": "Lesson Core Phrase",
         "order": 1,
         "id": 586,
-        "lesson_id": "hsk-8071"
+        "lesson_id": "hsk-8071",
+        "audioUrl": "assets/audio/lesson-pron-hsk-8071-01-d85fce6d.mp3"
       },
       {
         "order_num": 1,
@@ -5716,7 +5718,8 @@
         "focus": "Let's take a taxi to Peking University instead",
         "order": 1,
         "id": 587,
-        "lesson_id": "hsk-4861"
+        "lesson_id": "hsk-4861",
+        "audioUrl": "assets/audio/lesson-pron-hsk-4861-01-5521e939.mp3"
       },
       {
         "order_num": 2,
@@ -5729,7 +5732,8 @@
         "focus": "She treated us to Peking Duck",
         "order": 2,
         "id": 588,
-        "lesson_id": "hsk2-01"
+        "lesson_id": "hsk2-01",
+        "audioUrl": "assets/audio/lesson-pron-hsk2-01-02-caeb9f0c.mp3"
       },
       {
         "order_num": 2,
@@ -5742,7 +5746,8 @@
         "focus": "I want to visit Xi'an",
         "order": 2,
         "id": 589,
-        "lesson_id": "hsk-8071"
+        "lesson_id": "hsk-8071",
+        "audioUrl": "assets/audio/lesson-pron-hsk-8071-02-4bf7e870.mp3"
       },
       {
         "order_num": 2,
@@ -5755,7 +5760,8 @@
         "focus": "Let's take a taxi to Peking University instead",
         "order": 2,
         "id": 590,
-        "lesson_id": "hsk-4861"
+        "lesson_id": "hsk-4861",
+        "audioUrl": "assets/audio/lesson-pron-hsk-4861-02-7411b740.mp3"
       },
       {
         "order_num": 3,
@@ -5768,7 +5774,8 @@
         "focus": "She treated us to Peking Duck",
         "order": 3,
         "id": 591,
-        "lesson_id": "hsk2-01"
+        "lesson_id": "hsk2-01",
+        "audioUrl": "assets/audio/lesson-pron-hsk2-01-03-e754a9be.mp3"
       },
       {
         "order_num": 3,
@@ -5781,7 +5788,8 @@
         "focus": "I want to visit Xi'an",
         "order": 3,
         "id": 592,
-        "lesson_id": "hsk-8071"
+        "lesson_id": "hsk-8071",
+        "audioUrl": "assets/audio/lesson-pron-hsk-8071-03-888cc3d8.mp3"
       },
       {
         "order_num": 3,
@@ -5794,7 +5802,8 @@
         "focus": "Let's take a taxi to Peking University instead",
         "order": 3,
         "id": 593,
-        "lesson_id": "hsk-4861"
+        "lesson_id": "hsk-4861",
+        "audioUrl": "assets/audio/lesson-pron-hsk-4861-03-bcf7e446.mp3"
       },
       {
         "order_num": 4,
@@ -5807,7 +5816,8 @@
         "focus": "She treated us to Peking Duck",
         "order": 4,
         "id": 594,
-        "lesson_id": "hsk2-01"
+        "lesson_id": "hsk2-01",
+        "audioUrl": "assets/audio/lesson-pron-hsk2-01-04-519e8d8d.mp3"
       },
       {
         "order_num": 4,
@@ -5820,7 +5830,8 @@
         "focus": "I want to visit Xi'an",
         "order": 4,
         "id": 595,
-        "lesson_id": "hsk-8071"
+        "lesson_id": "hsk-8071",
+        "audioUrl": "assets/audio/lesson-pron-hsk-8071-04-48ed9e38.mp3"
       },
       {
         "order_num": 4,
@@ -5833,7 +5844,8 @@
         "focus": "Let's take a taxi to Peking University instead",
         "order": 4,
         "id": 596,
-        "lesson_id": "hsk-4861"
+        "lesson_id": "hsk-4861",
+        "audioUrl": "assets/audio/lesson-pron-hsk-4861-04-2ba20e45.mp3"
       }
     ],
     "Bonus": [
