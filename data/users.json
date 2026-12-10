@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-10T10:42:39.088Z",
+  "updatedAt": "2026-12-10T10:45:19.762Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -26,9 +26,9 @@
       "lastLessonTab": "video",
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"complete\",\"maxPct\":100,\"updatedAt\":\"2026-12-09T05:21:58.710Z\"}}}",
-      "lastLessonUpdatedAt": "2026-12-10T10:42:27.777Z",
+      "lastLessonUpdatedAt": "2026-12-10T10:45:18.507Z",
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-10T10:42:31.225Z"
+      "updatedAt": "2026-12-10T10:45:19.112Z"
     },
     "usr_427afa7b5d631ff77cd1": {
       "uid": "usr_427afa7b5d631ff77cd1",
