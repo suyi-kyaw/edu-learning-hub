@@ -9090,7 +9090,7 @@
             const exGen = await autoGeneratePendingRowsForSave({
               rows: cleaned,
               prefix: isStories ? 'story-ex' : 'lesson-ex',
-              lessonId: activeLessonId || 'lesson-01',
+              lessonId: state.editingExercisesLessonId || 'lesson-01',
               audioKey: 'audioUrl',
               getText: computeExerciseSpokenTrackerText,
               getOrder: (r, i) => Number(r.order) || i + 1,
