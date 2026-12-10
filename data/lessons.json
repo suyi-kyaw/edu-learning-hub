@@ -8,7 +8,7 @@
     "Pronunciation",
     "Bonus"
   ],
-  "updatedAt": "2026-12-10T10:08:15.559Z",
+  "updatedAt": "2026-12-10T10:20:43.166Z",
   "sheets": {
     "Lessons": [
       {
@@ -91,7 +91,7 @@
         "character": "还是",
         "pinyin": "Háishi",
         "meaning": "still",
-        "audio": ""
+        "audio": "assets/audio/lesson-vocab-hsk-4861-01-86ecc344.mp3"
       },
       {
         "lessonId": "hsk-4861",
@@ -99,7 +99,7 @@
         "character": "打车",
         "pinyin": "dăche",
         "meaning": "Taking a taxi",
-        "audio": ""
+        "audio": "assets/audio/lesson-vocab-hsk-4861-02-dd25d32a.mp3"
       },
       {
         "lessonId": "hsk-4861",
@@ -107,7 +107,7 @@
         "character": "去",
         "pinyin": "qu",
         "meaning": "go",
-        "audio": ""
+        "audio": "assets/audio/lesson-vocab-hsk-4861-03-50484285.mp3"
       },
       {
         "lessonId": "hsk-4861",
@@ -115,7 +115,7 @@
         "character": "北大",
         "pinyin": "Beida",
         "meaning": "Peking University",
-        "audio": ""
+        "audio": "assets/audio/lesson-vocab-hsk-4861-04-c03affc9.mp3"
       },
       {
         "lessonId": "hsk-8071",
@@ -123,7 +123,7 @@
         "character": "我想去",
         "pinyin": "Wǒ xiǎng qù",
         "meaning": "I want to go",
-        "audio": ""
+        "audio": "assets/audio/lesson-vocab-hsk-8071-01-9eace420.mp3"
       },
       {
         "lessonId": "hsk-8071",
@@ -131,7 +131,7 @@
         "character": "西安",
         "pinyin": "Xī'ān",
         "meaning": "Xi'an (City Name)",
-        "audio": ""
+        "audio": "assets/audio/lesson-vocab-hsk-8071-02-0ba1afa8.mp3"
       },
       {
         "lessonId": "hsk-8071",
@@ -139,7 +139,7 @@
         "character": "旅游",
         "pinyin": "Lǚyóu",
         "meaning": "travel",
-        "audio": ""
+        "audio": "assets/audio/lesson-vocab-hsk-8071-03-97445afd.mp3"
       },
       {
         "lessonId": "hsk2-01",
