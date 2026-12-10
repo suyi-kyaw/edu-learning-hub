@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-10T10:22:11.268Z",
+  "updatedAt": "2026-12-10T10:22:46.057Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -29,10 +29,10 @@
       "lastLessonTab": "speaking",
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"complete\",\"maxPct\":100,\"updatedAt\":\"2026-12-09T05:21:58.710Z\"}}}",
-      "lastLessonUpdatedAt": "2026-12-10T10:17:52.417Z",
+      "lastLessonUpdatedAt": "2026-12-10T10:22:45.632Z",
       "isNewUser": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-10T10:17:53.140Z"
+      "updatedAt": "2026-12-10T10:22:46.057Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -532,7 +532,7 @@
       "lastNotifiedDate": "2026-12-09",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-10T10:17:31.098Z"
+      "updatedAt": "2026-12-10T10:22:44.514Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -757,7 +757,7 @@
       "hasExercises": true,
       "showInLessonPage": true,
       "updatedBy": "system-sync",
-      "updatedAt": "2026-12-10T10:17:29.500Z"
+      "updatedAt": "2026-12-10T10:22:42.402Z"
     },
     "hsk-4861": {
       "lessonId": "hsk-4861",
@@ -769,7 +769,7 @@
       "hasExercises": true,
       "showInLessonPage": true,
       "updatedBy": "system-sync",
-      "updatedAt": "2026-12-10T10:17:29.500Z"
+      "updatedAt": "2026-12-10T10:22:42.402Z"
     },
     "hsk-8071": {
       "lessonId": "hsk-8071",
@@ -781,7 +781,7 @@
       "hasExercises": true,
       "showInLessonPage": false,
       "updatedBy": "system-sync",
-      "updatedAt": "2026-12-10T10:17:29.500Z"
+      "updatedAt": "2026-12-10T10:22:42.402Z"
     }
   }
 }
