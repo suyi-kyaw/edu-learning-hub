@@ -20786,7 +20786,7 @@
       ${
         state.reviewsData.error
           ? `<div class="admin-inline-alert is-error" role="alert" style="margin-bottom: 14px; display:flex; align-items:center; justify-content:space-between; gap:12px;">
-               <span>${escapeHtml(state.reviewsData.error)}</span>
+               <span>${escapeHTML(state.reviewsData.error)}</span>
                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRetryReviews">Retry</button>
              </div>`
           : ''
@@ -20798,7 +20798,7 @@
           id="adminReviewSearch"
           class="admin-search-input"
           placeholder="Search username, review text, or story/lesson title..."
-          value="${escapeHtml(state.filters.reviewSearch || '')}"
+          value="${escapeHTML(state.filters.reviewSearch || '')}"
         />
         <select id="adminReviewSourceFilter" class="admin-select" aria-label="Filter by source">
           <option value="all" ${sourceFilter === 'all' ? 'selected' : ''}>All Sources</option>
@@ -20847,16 +20847,16 @@
                       const starsStr = '★'.repeat(starsCount) + '☆'.repeat(5 - starsCount);
                       const sourceLabel = r.source === 'stories' ? 'Stories' : 'Lessons';
                       const typeLabel = r.reviewerType === 'student' ? 'Student' : 'Guest';
-                      const safeReviewHtml = escapeHtml(r.reviewText || '').replace(/\n/g, '<br>');
+                      const safeReviewHtml = escapeHTML(r.reviewText || '').replace(/\n/g, '<br>');
                       return `
                         <tr>
                           <td>
-                            <div class="admin-review-user-name">${escapeHtml(r.username || (r.reviewerType === 'student' ? 'Student' : 'Guest'))}</div>
-                            <div class="admin-review-meta-sub">${escapeHtml(typeLabel)}</div>
+                            <div class="admin-review-user-name">${escapeHTML(r.username || (r.reviewerType === 'student' ? 'Student' : 'Guest'))}</div>
+                            <div class="admin-review-meta-sub">${escapeHTML(typeLabel)}</div>
                           </td>
                           <td>
-                            <div class="admin-review-item-title">${escapeHtml(r.itemTitle || r.itemId || sourceLabel)}</div>
-                            <div class="admin-review-meta-sub">${escapeHtml(sourceLabel)}</div>
+                            <div class="admin-review-item-title">${escapeHTML(r.itemTitle || r.itemId || sourceLabel)}</div>
+                            <div class="admin-review-meta-sub">${escapeHTML(sourceLabel)}</div>
                           </td>
                           <td>
                             <div class="admin-review-stars" aria-label="${starsCount} out of 5 stars">${starsStr}</div>
@@ -20866,10 +20866,10 @@
                             <div class="admin-review-body">${safeReviewHtml}</div>
                           </td>
                           <td class="admin-review-date admin-tabular">
-                            ${escapeHtml(formatReviewDateTimeAdmin(r.createdAt))}
+                            ${escapeHTML(formatReviewDateTimeAdmin(r.createdAt))}
                           </td>
                           <td style="text-align: right;">
-                            <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-delete-review-id="${escapeHtml(r.id)}">Delete</button>
+                            <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-delete-review-id="${escapeHTML(r.id)}">Delete</button>
                           </td>
                         </tr>
                       `;
