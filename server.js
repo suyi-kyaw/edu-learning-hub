@@ -1457,6 +1457,7 @@ const DEFAULT_LEARNING_RANKS = [
 ];
 
 const SITE_CONFIG_PATH = path.join(__dirname, 'data', 'site-config.json');
+const REVIEWS_PATH = path.join(__dirname, 'data', 'reviews.json');
 const DEFAULT_SITE_CONFIG = {
   configId: 'homepage',
   heroEyebrow: 'Learn Chinese Step by Step',
@@ -2001,6 +2002,122 @@ function readSiteConfigFile() {
     console.warn('Could not read data/site-config.json:', err.message);
   }
   return { ...DEFAULT_SITE_CONFIG };
+}
+
+function normalizeReviewSourceServer(rawSource, rawAudience) {
+  const s = String(rawSource || '').trim().toLowerCase();
+  if (s === 'stories' || s === 'story' || s === 'story-lesson' || s === 'story lesson') return 'stories';
+  if (s === 'lessons' || s === 'lesson' || s === 'curriculum') return 'lessons';
+  const aud = String(rawAudience || '').trim().toLowerCase();
+  if (aud.includes('story') || aud.includes('stories')) return 'stories';
+  return 'lessons';
+}
+
+function normalizeReviewRecordServer(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim().slice(0, 80);
+  const reviewText = String(raw.reviewText ?? raw.comment ?? raw.review ?? '').trim().slice(0, 1500);
+  if (!id || !reviewText) return null;
+  const source = normalizeReviewSourceServer(raw.source, raw.audience);
+  const reviewerType = String(raw.reviewerType || '').trim().toLowerCase() === 'student' ? 'student' : 'guest';
+  const username = String(raw.username || raw.reviewerName || (reviewerType === 'student' ? 'Student' : 'Guest')).trim().slice(0, 80);
+  const parsedRating = Math.round(Number(raw.rating));
+  const rating = Number.isFinite(parsedRating) ? Math.max(1, Math.min(5, parsedRating)) : 5;
+  const itemId = String(raw.itemId || raw.lessonId || '').trim().slice(0, 120);
+  const itemTitle = String(raw.itemTitle || raw.title || itemId || (source === 'stories' ? 'Story' : 'Lesson')).trim().slice(0, 200);
+  const userId = reviewerType === 'student' ? String(raw.userId || '').trim().slice(0, 120) : '';
+  const rawDate = String(raw.createdAt || '').trim();
+  const createdAt = rawDate && Number.isFinite(Date.parse(rawDate)) ? new Date(rawDate).toISOString() : new Date().toISOString();
+  return {
+    id,
+    source,
+    itemId,
+    itemTitle,
+    reviewerType,
+    userId,
+    username,
+    rating,
+    reviewText,
+    createdAt
+  };
+}
+
+function readReviewsFile() {
+  try {
+    if (fs.existsSync(REVIEWS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(REVIEWS_PATH, 'utf8'));
+      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.reviews) ? parsed.reviews : [];
+      return list
+        .map(normalizeReviewRecordServer)
+        .filter(Boolean)
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    }
+  } catch (err) {
+    console.warn('Could not read data/reviews.json:', err.message);
+  }
+  return [];
+}
+
+function writeReviewsFile(list) {
+  const clean = (Array.isArray(list) ? list : [])
+    .map(normalizeReviewRecordServer)
+    .filter(Boolean)
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const payload = JSON.stringify({ updatedAt: new Date().toISOString(), reviews: clean }, null, 2);
+  fs.writeFileSync(REVIEWS_PATH, payload, 'utf8');
+  return { reviews: clean, serialized: payload };
+}
+
+function summarizeReviewsList(reviews) {
+  const list = Array.isArray(reviews) ? reviews : [];
+  const total = list.length;
+  let ratingSum = 0;
+  let storiesCount = 0;
+  let lessonsCount = 0;
+  let studentCount = 0;
+  let guestCount = 0;
+  for (const r of list) {
+    ratingSum += Number(r.rating) || 0;
+    if (r.source === 'stories') storiesCount++;
+    else lessonsCount++;
+    if (r.reviewerType === 'student') studentCount++;
+    else guestCount++;
+  }
+  const avgRating = total > 0 ? Math.round((ratingSum / total) * 10) / 10 : 0;
+  return { total, avgRating, storiesCount, lessonsCount, studentCount, guestCount };
+}
+
+function resolveOptionalAuthUserServer(req) {
+  try {
+    const authHeader = String(req.headers.authorization || '');
+    if (!authHeader.startsWith('Bearer ') || !authHeader.slice(7).trim()) return null;
+    const token = authHeader.slice(7).trim();
+    const decoded = verifyAuthToken(token);
+    if (!decoded || !decoded.uid) return null;
+    const store = readAuthStore();
+    const user = store.users && store.users[decoded.uid];
+    if (!user) return null;
+    if (normalizeAccountStatusServer(user.accountStatus, user.email) === 'inactive') return null;
+    return user;
+  } catch (_) {
+    return null;
+  }
+}
+
+const reviewRateBuckets = new Map();
+function checkReviewRateLimitServer(req) {
+  const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const maxPerWindow = 15;
+  const list = (reviewRateBuckets.get(ip) || []).filter((ts) => now - ts < windowMs);
+  if (list.length >= maxPerWindow) {
+    reviewRateBuckets.set(ip, list);
+    return false;
+  }
+  list.push(now);
+  reviewRateBuckets.set(ip, list);
+  return true;
 }
 
 function normalizeCoursesServer(rawCourses, rawPrices) {
@@ -2901,6 +3018,107 @@ app.get('/api/catalog', (req, res) => {
   const store = readAuthStore();
   res.setHeader('Cache-Control', 'no-cache');
   res.json({ success: true, lessonCatalog: store.lessonCatalog || {} });
+});
+
+// --- Student & Guest Reviews API (Stories & Lessons) ---
+app.post('/api/reviews', jsonParser, async (req, res) => {
+  try {
+    if (!checkReviewRateLimitServer(req)) {
+      return res.status(429).json({ success: false, error: 'Too many review submissions. Please wait a few minutes and try again.' });
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const source = normalizeReviewSourceServer(body.source, body.audience);
+    const itemId = String(body.itemId || body.lessonId || '').trim().slice(0, 120);
+    const itemTitle = String(body.itemTitle || body.title || itemId || (source === 'stories' ? 'Story' : 'Lesson')).trim().slice(0, 200);
+    const reviewText = String(body.reviewText ?? body.comment ?? body.review ?? '').trim().slice(0, 1500);
+    const parsedRating = Math.round(Number(body.rating));
+    const rating = Number.isFinite(parsedRating) ? Math.max(1, Math.min(5, parsedRating)) : 5;
+
+    if (!reviewText || reviewText.length < 2) {
+      return res.status(400).json({ success: false, error: 'Please write a short review before submitting.' });
+    }
+
+    const authUser = resolveOptionalAuthUserServer(req);
+    let reviewerType = 'guest';
+    let userId = '';
+    let username = '';
+
+    if (authUser) {
+      reviewerType = 'student';
+      userId = String(authUser.uid || '').trim();
+      const emailPrefix = String(authUser.email || '').includes('@') ? String(authUser.email).split('@')[0] : '';
+      username = String(authUser.username || emailPrefix || 'Student').trim().slice(0, 80);
+    } else {
+      reviewerType = 'guest';
+      username = String(body.guestName || body.username || body.name || '').trim().slice(0, 80);
+      if (!username) {
+        return res.status(400).json({ success: false, error: 'Please enter your name before submitting your review.' });
+      }
+    }
+
+    const record = normalizeReviewRecordServer({
+      id: `rev_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      source,
+      itemId,
+      itemTitle,
+      reviewerType,
+      userId,
+      username,
+      rating,
+      reviewText,
+      createdAt: new Date().toISOString()
+    });
+
+    const existing = readReviewsFile();
+    existing.unshift(record);
+    const { serialized } = writeReviewsFile(existing);
+    commitBufferToGitHubNode('data/reviews.json', Buffer.from(serialized, 'utf8'), 'Add review entry').catch(() => {});
+
+    return res.status(201).json({ success: true, review: record });
+  } catch (err) {
+    console.error('POST /api/reviews error:', err);
+    return res.status(500).json({ success: false, error: 'Could not save review right now.' });
+  }
+});
+
+app.get('/api/admin/reviews', requireAdminToken, (req, res) => {
+  try {
+    const reviews = readReviewsFile();
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      reviews,
+      summary: summarizeReviewsList(reviews)
+    });
+  } catch (err) {
+    console.error('GET /api/admin/reviews error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to load reviews.' });
+  }
+});
+
+app.delete('/api/admin/reviews/:reviewId', requireAdminToken, async (req, res) => {
+  try {
+    const reviewId = String(req.params.reviewId || '').trim();
+    if (!reviewId) {
+      return res.status(400).json({ success: false, error: 'Missing review ID.' });
+    }
+    const existing = readReviewsFile();
+    const next = existing.filter((r) => r.id !== reviewId);
+    if (next.length === existing.length) {
+      return res.status(404).json({ success: false, error: 'Review not found.' });
+    }
+    const { reviews, serialized } = writeReviewsFile(next);
+    commitBufferToGitHubNode('data/reviews.json', Buffer.from(serialized, 'utf8'), `Delete review ${reviewId}`).catch(() => {});
+    return res.json({
+      success: true,
+      deleted: true,
+      reviewId,
+      summary: summarizeReviewsList(reviews)
+    });
+  } catch (err) {
+    console.error('DELETE /api/admin/reviews error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to delete review.' });
+  }
 });
 
 // --- Native Email & Password Auth, Profile, Progress & Subscription APIs ---

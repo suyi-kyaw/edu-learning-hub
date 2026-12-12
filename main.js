@@ -959,7 +959,8 @@ function showCompletionModal(lessonTitle, lessonId) {
         window.LinguaReview.openLessonReviewModal({
           lessonId: lessonId || "lesson",
           title: lessonTitle || "Chinese Lesson",
-          audience: "Lesson"
+          audience: "Lesson",
+          source: "lessons"
         });
       }
     };

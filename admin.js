@@ -23,6 +23,7 @@
     games: 'Wordwall Games',
     users: 'Users & Memberships',
     classes: 'Classes & Batches',
+    reviews: 'Reviews',
     connection: 'Connection'
   };
 
@@ -36,6 +37,13 @@
     reelsData: { Videos: [] },
     lessonsData: { Lessons: [], Vocabulary: [], Writing: [], Exercises: [], Games: [], Pronunciation: [], Bonus: [] },
     classesData: { batches: [], teachers: [], students: [], loaded: false, loading: false },
+    reviewsData: {
+      items: [],
+      summary: { total: 0, avgRating: 0, storiesCount: 0, lessonsCount: 0, studentCount: 0, guestCount: 0 },
+      loaded: false,
+      loading: false,
+      error: ''
+    },
     filters: {
       storySearch: '',
       reelSearch: '',
@@ -46,7 +54,10 @@
       userSearch: '',
       userRole: 'all',
       userAccountStatus: 'active',
-      userMembershipStatus: 'all'
+      userMembershipStatus: 'all',
+      reviewSearch: '',
+      reviewSource: 'all',
+      reviewType: 'all'
     },
     editingStoryScenes: [],
     editingStoryVocab: [],
@@ -58,6 +69,7 @@
   };
 
   let classesLoadPromise = null;
+  let reviewsLoadPromise = null;
 
   // --- Utilities ---
   function cloneArray(arr) {
@@ -2772,6 +2784,7 @@
       updateNavCounts();
       renderActiveTab();
       hydrateUntouchedHomepageFormFields(state.siteConfig);
+      void loadAdminReviewsData(force, { silent: state.activeTab !== 'reviews' });
       void checkAdminSyncAlertInBackground();
     } catch (err) {
       setSyncStatus('Load warning');
@@ -2870,12 +2883,14 @@
     const cGames = document.getElementById('countGames');
     const cUsers = document.getElementById('countUsers');
     const cClasses = document.getElementById('countClasses');
+    const cReviews = document.getElementById('countReviews');
     if (cStories) cStories.textContent = String(state.storiesData.Lessons.length);
     if (cReels) cReels.textContent = String(state.reelsData.Videos.length);
     if (cLessons) cLessons.textContent = String(state.lessonsData.Lessons.length);
     if (cRanks) cRanks.textContent = String(getAdminLearningRanks().length);
     if (cGames) cGames.textContent = String(state.lessonsData.Games.length);
     if (cClasses) cClasses.textContent = String((state.classesData?.batches || []).length);
+    if (cReviews) cReviews.textContent = String((state.reviewsData?.items || []).length);
     if (cUsers) {
       const pending = (state.authState?.allRequests || []).filter((r) => r.status === 'pending').length;
       const totalU = (state.authState?.allUsers || []).length;
@@ -20509,6 +20524,418 @@
     });
   }
 
+  function computeReviewsSummaryAdmin(items) {
+    const list = Array.isArray(items) ? items : [];
+    const total = list.length;
+    let ratingSum = 0;
+    let storiesCount = 0;
+    let lessonsCount = 0;
+    let studentCount = 0;
+    let guestCount = 0;
+    for (const r of list) {
+      ratingSum += Number(r?.rating) || 0;
+      if (r?.source === 'stories') storiesCount++;
+      else lessonsCount++;
+      if (r?.reviewerType === 'student') studentCount++;
+      else guestCount++;
+    }
+    const avgRating = total > 0 ? Math.round((ratingSum / total) * 10) / 10 : 0;
+    return { total, avgRating, storiesCount, lessonsCount, studentCount, guestCount };
+  }
+
+  function formatReviewDateTimeAdmin(isoStr) {
+    const raw = String(isoStr || '').trim();
+    if (!raw) return '—';
+    const dt = new Date(raw);
+    if (!Number.isFinite(dt.getTime())) return '—';
+    try {
+      const datePart = new Intl.DateTimeFormat(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: '2-digit'
+      }).format(dt);
+      const timePart = new Intl.DateTimeFormat(undefined, {
+        hour: '2-digit',
+        minute: '2-digit'
+      }).format(dt);
+      return `${datePart} · ${timePart}`;
+    } catch (_) {
+      return dt.toLocaleString();
+    }
+  }
+
+  async function loadAdminReviewsData(forceReload = false, options = {}) {
+    const silent = Boolean(options && options.silent);
+    if (state.reviewsData.loading && reviewsLoadPromise) {
+      if (!forceReload) return reviewsLoadPromise;
+      await reviewsLoadPromise.catch(() => {});
+    }
+    if (state.reviewsData.loaded && !forceReload) return;
+    if (!state.authState || !state.authState.isAdmin) return;
+
+    state.reviewsData.loading = true;
+    state.reviewsData.error = '';
+    if (state.activeTab === 'reviews') {
+      const vp = document.getElementById('adminViewport');
+      if (vp && !state.reviewsData.loaded) renderReviewsTab(vp);
+    }
+
+    reviewsLoadPromise = (async () => {
+      try {
+        const authHeaders = await buildAdminAuthHeaders();
+        const pathWithBust = '/api/admin/reviews?t=' + Date.now();
+        let res = null;
+        let data = null;
+
+        if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+          const attempt = await window.LinguaBackend.fetchApiWithFailover(
+            pathWithBust,
+            { method: 'GET', headers: authHeaders, cache: 'no-store' },
+            { retries: 0, timeoutMs: 8000 }
+          ).catch(() => null);
+          if (attempt && attempt.res) {
+            res = attempt.res;
+            data = attempt.parsed && attempt.parsed.data ? attempt.parsed.data : null;
+          }
+        }
+        if (!res || res.status === 404) {
+          const fallbackRes = await fetch(apiUrl('/api/admin/reviews') + '?t=' + Date.now(), {
+            method: 'GET',
+            headers: authHeaders,
+            cache: 'no-store'
+          }).catch(() => null);
+          if (fallbackRes) {
+            res = fallbackRes;
+            data = await fallbackRes.json().catch(() => null);
+          }
+        }
+        if ((!res || res.status === 404) && apiUrl('/api/admin/reviews') !== '/api/admin/reviews') {
+          const localRes = await fetch('/api/admin/reviews?t=' + Date.now(), {
+            method: 'GET',
+            headers: authHeaders,
+            cache: 'no-store'
+          }).catch(() => null);
+          if (localRes) {
+            res = localRes;
+            data = await localRes.json().catch(() => null);
+          }
+        }
+
+        if (!res) throw new Error('Could not reach the reviews endpoint.');
+        if (!data) data = await res.json().catch(() => ({}));
+        if (!res.ok || data.success === false) {
+          throw new Error(data?.error || 'Failed to load reviews.');
+        }
+
+        const list = Array.isArray(data.reviews) ? data.reviews : [];
+        state.reviewsData.items = list;
+        state.reviewsData.summary = data.summary || computeReviewsSummaryAdmin(list);
+        state.reviewsData.loaded = true;
+        state.reviewsData.error = '';
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to load reviews.';
+        state.reviewsData.error = msg;
+        if (!silent || state.activeTab === 'reviews') {
+          toast(msg, 'error');
+        }
+      } finally {
+        state.reviewsData.loading = false;
+        reviewsLoadPromise = null;
+        updateNavCounts();
+        if (state.activeTab === 'reviews') {
+          const vp = document.getElementById('adminViewport');
+          if (vp) renderReviewsTab(vp);
+        }
+      }
+    })();
+
+    return reviewsLoadPromise;
+  }
+
+  function deleteAdminReview(review) {
+    if (!review || !review.id) return;
+    const labelName = String(review.username || 'Reviewer').trim();
+    const labelTitle = String(review.itemTitle || (review.source === 'stories' ? 'Story' : 'Lesson')).trim();
+    openConfirmDialog({
+      title: 'Delete Review?',
+      message: `Remove the ${review.rating}/5 review by "${labelName}" on "${labelTitle}"? This cannot be undone.`,
+      confirmLabel: 'Delete Review',
+      onConfirm: async () => {
+        try {
+          const authHeaders = await buildAdminAuthHeaders();
+          const deletePath = `/api/admin/reviews/${encodeURIComponent(review.id)}`;
+          let res = null;
+          let data = null;
+
+          if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+            const attempt = await window.LinguaBackend.fetchApiWithFailover(
+              deletePath,
+              { method: 'DELETE', headers: authHeaders },
+              { retries: 0, timeoutMs: 8000 }
+            ).catch(() => null);
+            if (attempt && attempt.res) {
+              res = attempt.res;
+              data = attempt.parsed && attempt.parsed.data ? attempt.parsed.data : null;
+            }
+          }
+          if (!res || res.status === 404) {
+            const fallbackRes = await fetch(apiUrl(deletePath), {
+              method: 'DELETE',
+              headers: authHeaders
+            }).catch(() => null);
+            if (fallbackRes) {
+              res = fallbackRes;
+              data = await fallbackRes.json().catch(() => null);
+            }
+          }
+          if ((!res || res.status === 404) && apiUrl(deletePath) !== deletePath) {
+            const localRes = await fetch(deletePath, {
+              method: 'DELETE',
+              headers: authHeaders
+            }).catch(() => null);
+            if (localRes) {
+              res = localRes;
+              data = await localRes.json().catch(() => null);
+            }
+          }
+
+          if (!res) throw new Error('Could not reach the server to delete this review.');
+          if (!data) data = await res.json().catch(() => ({}));
+          if (!res.ok || data.success === false) {
+            throw new Error(data?.error || 'Could not delete review.');
+          }
+
+          state.reviewsData.items = (state.reviewsData.items || []).filter((r) => r.id !== review.id);
+          state.reviewsData.summary = data.summary || computeReviewsSummaryAdmin(state.reviewsData.items);
+          updateNavCounts();
+          toast('Review deleted.');
+          if (state.activeTab === 'reviews') {
+            const vp = document.getElementById('adminViewport');
+            if (vp) renderReviewsTab(vp);
+          }
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Failed to delete review.', 'error');
+        }
+      }
+    });
+  }
+
+  function renderReviewsTab(viewport) {
+    if (!state.reviewsData.loaded && !state.reviewsData.loading) {
+      void loadAdminReviewsData(false);
+    }
+
+    const allReviews = Array.isArray(state.reviewsData.items) ? state.reviewsData.items : [];
+    const summary = computeReviewsSummaryAdmin(allReviews);
+    const searchQ = String(state.filters.reviewSearch || '').trim().toLowerCase();
+    const sourceFilter = String(state.filters.reviewSource || 'all');
+    const typeFilter = String(state.filters.reviewType || 'all');
+    const hasActiveFilters = Boolean(searchQ || sourceFilter !== 'all' || typeFilter !== 'all');
+
+    const filtered = allReviews.filter((r) => {
+      if (sourceFilter !== 'all' && r.source !== sourceFilter) return false;
+      if (typeFilter !== 'all' && r.reviewerType !== typeFilter) return false;
+      if (searchQ) {
+        const hay = `${r.username || ''} ${r.reviewText || ''} ${r.itemTitle || ''} ${r.itemId || ''} ${r.source || ''} ${r.reviewerType || ''}`.toLowerCase();
+        if (!hay.includes(searchQ)) return false;
+      }
+      return true;
+    });
+
+    const activeEl = document.activeElement;
+    const preserveSearchFocus = activeEl && activeEl.id === 'adminReviewSearch';
+    const selStart = preserveSearchFocus && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
+    const selEnd = preserveSearchFocus && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
+
+    viewport.innerHTML = `
+      <div class="admin-panel-header">
+        <div>
+          <h1>Student &amp; Guest Reviews</h1>
+          <p>Feedback submitted from Stories (students and guests) and Lessons (students).</p>
+        </div>
+        <div class="admin-panel-actions">
+          <button type="button" class="admin-btn admin-btn-secondary" id="btnRefreshReviews" ${state.reviewsData.loading ? 'disabled' : ''}>
+            ${state.reviewsData.loading ? 'Refreshing...' : 'Refresh Reviews'}
+          </button>
+        </div>
+      </div>
+
+      <div class="admin-reviews-summary-strip" aria-label="Reviews summary">
+        <div class="admin-reviews-stat">
+          <span class="admin-reviews-stat-label">Total Reviews</span>
+          <strong class="admin-reviews-stat-value">${summary.total.toLocaleString()}</strong>
+          <span class="admin-reviews-stat-note">${summary.studentCount.toLocaleString()} Students · ${summary.guestCount.toLocaleString()} Guests</span>
+        </div>
+        <div class="admin-reviews-stat">
+          <span class="admin-reviews-stat-label">Average Rating</span>
+          <strong class="admin-reviews-stat-value">${summary.total > 0 ? `${summary.avgRating.toFixed(1)} / 5` : '—'}</strong>
+          <span class="admin-reviews-stat-note">${summary.total > 0 ? 'Across all submissions' : 'No ratings yet'}</span>
+        </div>
+        <div class="admin-reviews-stat">
+          <span class="admin-reviews-stat-label">Stories</span>
+          <strong class="admin-reviews-stat-value">${summary.storiesCount.toLocaleString()}</strong>
+          <span class="admin-reviews-stat-note">Students &amp; Guests</span>
+        </div>
+        <div class="admin-reviews-stat">
+          <span class="admin-reviews-stat-label">Lessons</span>
+          <strong class="admin-reviews-stat-value">${summary.lessonsCount.toLocaleString()}</strong>
+          <span class="admin-reviews-stat-note">Curriculum Courses</span>
+        </div>
+      </div>
+
+      ${
+        state.reviewsData.error
+          ? `<div class="admin-inline-alert is-error" role="alert" style="margin-bottom: 14px; display:flex; align-items:center; justify-content:space-between; gap:12px;">
+               <span>${escapeHtml(state.reviewsData.error)}</span>
+               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRetryReviews">Retry</button>
+             </div>`
+          : ''
+      }
+
+      <div class="admin-toolbar admin-reviews-toolbar">
+        <input
+          type="search"
+          id="adminReviewSearch"
+          class="admin-search-input"
+          placeholder="Search username, review text, or story/lesson title..."
+          value="${escapeHtml(state.filters.reviewSearch || '')}"
+        />
+        <select id="adminReviewSourceFilter" class="admin-select" aria-label="Filter by source">
+          <option value="all" ${sourceFilter === 'all' ? 'selected' : ''}>All Sources</option>
+          <option value="stories" ${sourceFilter === 'stories' ? 'selected' : ''}>Stories</option>
+          <option value="lessons" ${sourceFilter === 'lessons' ? 'selected' : ''}>Lessons</option>
+        </select>
+        <select id="adminReviewTypeFilter" class="admin-select" aria-label="Filter by reviewer type">
+          <option value="all" ${typeFilter === 'all' ? 'selected' : ''}>All Reviewers</option>
+          <option value="student" ${typeFilter === 'student' ? 'selected' : ''}>Students</option>
+          <option value="guest" ${typeFilter === 'guest' ? 'selected' : ''}>Guests</option>
+        </select>
+        ${
+          hasActiveFilters
+            ? '<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnResetReviewFilters">Reset Filters</button>'
+            : ''
+        }
+      </div>
+
+      <div class="admin-table-wrap">
+        <table class="admin-table admin-reviews-table">
+          <thead>
+            <tr>
+              <th style="width: 170px;">Username</th>
+              <th style="width: 220px;">Source &amp; Title</th>
+              <th style="width: 110px;">Rating</th>
+              <th>Review</th>
+              <th style="width: 175px;">Date &amp; Time</th>
+              <th style="width: 96px; text-align: right;">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              state.reviewsData.loading && !state.reviewsData.loaded
+                ? `<tr><td colspan="6" style="text-align:center; padding: 36px 16px; color: var(--admin-muted, #64748b);">Loading reviews...</td></tr>`
+                : filtered.length === 0
+                ? `<tr><td colspan="6" style="text-align:center; padding: 40px 16px; color: var(--admin-muted, #64748b);">
+                     ${
+                       hasActiveFilters
+                         ? 'No reviews match your current search or filters.'
+                         : 'No reviews submitted yet. Reviews from Stories and Lessons will appear here automatically.'
+                     }
+                   </td></tr>`
+                : filtered
+                    .map((r) => {
+                      const starsCount = Math.max(1, Math.min(5, Math.round(Number(r.rating) || 5)));
+                      const starsStr = '★'.repeat(starsCount) + '☆'.repeat(5 - starsCount);
+                      const sourceLabel = r.source === 'stories' ? 'Stories' : 'Lessons';
+                      const typeLabel = r.reviewerType === 'student' ? 'Student' : 'Guest';
+                      const safeReviewHtml = escapeHtml(r.reviewText || '').replace(/\n/g, '<br>');
+                      return `
+                        <tr>
+                          <td>
+                            <div class="admin-review-user-name">${escapeHtml(r.username || (r.reviewerType === 'student' ? 'Student' : 'Guest'))}</div>
+                            <div class="admin-review-meta-sub">${escapeHtml(typeLabel)}</div>
+                          </td>
+                          <td>
+                            <div class="admin-review-item-title">${escapeHtml(r.itemTitle || r.itemId || sourceLabel)}</div>
+                            <div class="admin-review-meta-sub">${escapeHtml(sourceLabel)}</div>
+                          </td>
+                          <td>
+                            <div class="admin-review-stars" aria-label="${starsCount} out of 5 stars">${starsStr}</div>
+                            <div class="admin-review-meta-sub admin-tabular">${starsCount} / 5</div>
+                          </td>
+                          <td>
+                            <div class="admin-review-body">${safeReviewHtml}</div>
+                          </td>
+                          <td class="admin-review-date admin-tabular">
+                            ${escapeHtml(formatReviewDateTimeAdmin(r.createdAt))}
+                          </td>
+                          <td style="text-align: right;">
+                            <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-delete-review-id="${escapeHtml(r.id)}">Delete</button>
+                          </td>
+                        </tr>
+                      `;
+                    })
+                    .join('')
+            }
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    const refreshBtn = document.getElementById('btnRefreshReviews');
+    if (refreshBtn) refreshBtn.onclick = () => loadAdminReviewsData(true);
+
+    const retryBtn = document.getElementById('btnRetryReviews');
+    if (retryBtn) retryBtn.onclick = () => loadAdminReviewsData(true);
+
+    const searchInput = document.getElementById('adminReviewSearch');
+    if (searchInput) {
+      searchInput.oninput = (e) => {
+        state.filters.reviewSearch = e.target.value || '';
+        renderReviewsTab(viewport);
+      };
+      if (preserveSearchFocus) {
+        searchInput.focus();
+        if (selStart !== null && selEnd !== null && typeof searchInput.setSelectionRange === 'function') {
+          try { searchInput.setSelectionRange(selStart, selEnd); } catch (_) {}
+        }
+      }
+    }
+
+    const srcSelect = document.getElementById('adminReviewSourceFilter');
+    if (srcSelect) {
+      srcSelect.onchange = (e) => {
+        state.filters.reviewSource = e.target.value || 'all';
+        renderReviewsTab(viewport);
+      };
+    }
+
+    const typeSelect = document.getElementById('adminReviewTypeFilter');
+    if (typeSelect) {
+      typeSelect.onchange = (e) => {
+        state.filters.reviewType = e.target.value || 'all';
+        renderReviewsTab(viewport);
+      };
+    }
+
+    const resetBtn = document.getElementById('btnResetReviewFilters');
+    if (resetBtn) {
+      resetBtn.onclick = () => {
+        state.filters.reviewSearch = '';
+        state.filters.reviewSource = 'all';
+        state.filters.reviewType = 'all';
+        renderReviewsTab(viewport);
+      };
+    }
+
+    viewport.querySelectorAll('[data-delete-review-id]').forEach((btn) => {
+      btn.onclick = () => {
+        const rid = btn.getAttribute('data-delete-review-id');
+        const target = allReviews.find((item) => item.id === rid);
+        if (target) deleteAdminReview(target);
+      };
+    });
+  }
+
   // --- Tab Routing & Auth Gate ---
   function renderActiveTab() {
     const viewport = document.getElementById('adminViewport');
@@ -20535,6 +20962,7 @@
     else if (state.activeTab === 'games') renderGamesTab(viewport);
     else if (state.activeTab === 'users') renderUsersTab(viewport);
     else if (state.activeTab === 'classes') renderClassesTab(viewport);
+    else if (state.activeTab === 'reviews') renderReviewsTab(viewport);
     else if (state.activeTab === 'connection') renderConnectionTab(viewport);
   }
 
@@ -20571,6 +20999,9 @@
         if (!state.classesData.loaded && !state.classesData.loading) {
           void loadAdminClassesData(false, { silent: state.activeTab !== 'classes' });
         }
+        if (!state.reviewsData.loaded && !state.reviewsData.loading) {
+          void loadAdminReviewsData(false, { silent: state.activeTab !== 'reviews' });
+        }
         if (state.activeTab === 'users') {
           renderActiveTab();
         }
@@ -20579,7 +21010,15 @@
     }
 
     classesLoadPromise = null;
+    reviewsLoadPromise = null;
     state.classesData = { batches: [], teachers: [], students: [], loaded: false, loading: false };
+    state.reviewsData = {
+      items: [],
+      summary: { total: 0, avgRating: 0, storiesCount: 0, lessonsCount: 0, studentCount: 0, guestCount: 0 },
+      loaded: false,
+      loading: false,
+      error: ''
+    };
     gate.hidden = false;
     workspace.hidden = true;
 

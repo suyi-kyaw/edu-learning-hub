@@ -4233,9 +4233,13 @@
     lessonId: '',
     title: 'Mandarin Lesson',
     audience: 'Lesson',
+    source: 'lessons',
     rating: 5,
+    submitting: false,
     submitted: false,
-    mailtoUrl: '',
+    savedReview: null,
+    isSignedIn: false,
+    studentUsername: '',
     errorMsg: ''
   };
 
@@ -4252,7 +4256,7 @@
       document.body.appendChild(backdrop);
 
       backdrop.addEventListener('click', (e) => {
-        if (e.target === backdrop) {
+        if (e.target === backdrop && !reviewState.submitting) {
           closeLessonReviewModal();
         }
       });
@@ -4262,6 +4266,7 @@
 
   function closeLessonReviewModal() {
     reviewState.open = false;
+    reviewState.submitting = false;
     const backdrop = document.getElementById('linguaReviewModal');
     if (backdrop) {
       backdrop.classList.remove('is-open');
@@ -4276,51 +4281,69 @@
     const rawId = String(lessonInfo.lessonId || lessonInfo.id || 'lesson').trim();
     const rawTitle = String(lessonInfo.title || rawId || 'Mandarin Lesson').trim();
     const rawAudience = String(lessonInfo.audience || 'Curriculum').trim();
+    const rawSource = String(lessonInfo.source || '').trim().toLowerCase();
+    const resolvedSource =
+      rawSource === 'stories' || rawSource === 'story'
+        ? 'stories'
+        : rawSource === 'lessons' || rawSource === 'lesson'
+        ? 'lessons'
+        : /story|stories/i.test(rawAudience)
+        ? 'stories'
+        : 'lessons';
+
+    const isSignedIn = Boolean(authState && authState.user);
+    const emailStr = String(authState?.profile?.email || authState?.user?.email || '').trim();
+    const emailPrefix = emailStr.includes('@') ? emailStr.split('@')[0] : '';
+    const studentUsername = isSignedIn
+      ? String(authState?.profile?.username || authState?.user?.displayName || emailPrefix || 'Student').trim()
+      : '';
 
     reviewState.open = true;
     reviewState.lessonId = rawId;
     reviewState.title = rawTitle;
     reviewState.audience = rawAudience;
+    reviewState.source = resolvedSource;
     reviewState.rating = 5;
+    reviewState.submitting = false;
     reviewState.submitted = false;
-    reviewState.mailtoUrl = '';
+    reviewState.savedReview = null;
+    reviewState.isSignedIn = isSignedIn;
+    reviewState.studentUsername = studentUsername;
     reviewState.errorMsg = '';
 
-    const defaultName =
-      authState?.profile?.username || authState?.user?.displayName || '';
-    const defaultEmail =
-      authState?.profile?.email || authState?.user?.email || '';
-
-    renderReviewModal(defaultName, defaultEmail, '');
+    renderReviewModal('', '');
   }
 
-  function renderReviewModal(prefillName = '', prefillEmail = '', prefillComment = '') {
+  function renderReviewModal(prefillGuestName = '', prefillComment = '') {
     if (!reviewState.open) return;
     const backdrop = ensureReviewModalRoot();
     const ratingText = RATING_LABELS[reviewState.rating] || 'Excellent';
+    const sourceLabel = reviewState.source === 'stories' ? 'Stories' : 'Lessons';
 
     if (reviewState.submitted) {
+      const saved = reviewState.savedReview || {};
+      const displayUser = saved.username || reviewState.studentUsername || prefillGuestName || 'Guest';
+      const displayRating = Number(saved.rating) || reviewState.rating;
+      const displayRatingText = RATING_LABELS[displayRating] || ratingText;
       backdrop.innerHTML = `
         <div class="lp-review-card">
           <div class="lp-modal-header">
             <div>
-              <span class="lp-modal-eyebrow">${escapeHTML(reviewState.audience)} · Lesson Review</span>
-              <h2 id="lpReviewModalTitle">Email Draft Opened</h2>
+              <span class="lp-modal-eyebrow">${escapeHTML(sourceLabel)} · Review Saved</span>
+              <h2 id="lpReviewModalTitle">Thank You for Your Review</h2>
             </div>
             <button type="button" class="lp-modal-close" id="lpCloseReviewModalBtn" aria-label="Close review modal">✕</button>
           </div>
 
           <div class="lp-review-sent-box">
-            <div class="lp-review-sent-icon" aria-hidden="true">✉️</div>
-            <h3>Thank you for reviewing "${escapeHTML(reviewState.title)}"</h3>
+            <div class="lp-review-sent-icon" aria-hidden="true">✓</div>
+            <h3>Review submitted for "${escapeHTML(reviewState.title)}"</h3>
             <p class="lp-muted">
-              Your email app has been opened with a prefilled review addressed to
-              <strong>${escapeHTML(getSiteContact().contactEmail)}</strong> (${reviewState.rating}/5 · ${escapeHTML(ratingText)}).
-              Please click Send in your email client to deliver it.
+              Saved under <strong>${escapeHTML(displayUser)}</strong> (${displayRating}/5 · ${escapeHTML(displayRatingText)}).
+              Thank you for helping us improve our Mandarin lessons and stories.
             </p>
             <div class="lp-review-sent-actions">
-              <a class="lp-btn lp-btn-primary" href="${escapeHTML(reviewState.mailtoUrl)}">Open Email App Again</a>
-              <button type="button" class="lp-btn lp-btn-secondary" id="lpReviewDoneCloseBtn">Back to Lesson</button>
+              <button type="button" class="lp-btn lp-btn-primary" id="lpReviewDoneCloseBtn">Done</button>
             </div>
           </div>
         </div>
@@ -4330,14 +4353,14 @@
         <div class="lp-review-card">
           <div class="lp-modal-header">
             <div>
-              <span class="lp-modal-eyebrow">${escapeHTML(reviewState.audience)} · Lesson Completed</span>
-              <h2 id="lpReviewModalTitle">Share Your Lesson Review</h2>
+              <span class="lp-modal-eyebrow">${escapeHTML(sourceLabel)} · Share Feedback</span>
+              <h2 id="lpReviewModalTitle">Leave a Review</h2>
             </div>
             <button type="button" class="lp-modal-close" id="lpCloseReviewModalBtn" aria-label="Close review modal">✕</button>
           </div>
 
           <p class="lp-review-lesson-subtitle">
-            Finished: <strong>${escapeHTML(reviewState.title)}</strong>
+            Reviewing: <strong>${escapeHTML(reviewState.title)}</strong>
           </p>
 
           ${
@@ -4370,25 +4393,31 @@
               </div>
             </div>
 
-            <div class="lp-form-grid-2">
-              <div class="lp-field">
-                <label for="lpReviewName">Your Name (Optional)</label>
-                <input type="text" id="lpReviewName" maxlength="60" value="${escapeHTML(prefillName)}" placeholder="Guest or Learner name" />
-              </div>
-              <div class="lp-field">
-                <label for="lpReviewEmail">Your Email (Optional)</label>
-                <input type="email" id="lpReviewEmail" maxlength="160" value="${escapeHTML(prefillEmail)}" placeholder="you@example.com" />
-              </div>
-            </div>
+            ${
+              reviewState.isSignedIn
+                ? `
+                  <div class="lp-review-identity-bar">
+                    <span class="lp-review-identity-label">Posting as</span>
+                    <strong class="lp-review-identity-name">${escapeHTML(reviewState.studentUsername)}</strong>
+                    <span class="lp-review-identity-role">· Student</span>
+                  </div>
+                `
+                : `
+                  <div class="lp-field">
+                    <label for="lpReviewName">Your Name *</label>
+                    <input type="text" id="lpReviewName" maxlength="80" value="${escapeHTML(prefillGuestName)}" placeholder="Enter your name" required />
+                  </div>
+                `
+            }
 
             <div class="lp-field">
-              <label for="lpReviewComment">Lesson Review &amp; Feedback *</label>
-              <textarea id="lpReviewComment" rows="4" maxlength="1200" placeholder="How clear were the explanations, exercises, or pronunciation prompts?" required>${escapeHTML(prefillComment)}</textarea>
+              <label for="lpReviewComment">Your Review *</label>
+              <textarea id="lpReviewComment" rows="4" maxlength="1500" placeholder="Share what you liked or what we can improve..." required>${escapeHTML(prefillComment)}</textarea>
             </div>
 
             <div class="lp-review-footer-actions">
-              <button type="button" class="lp-btn lp-btn-secondary" id="lpReviewSkipBtn">Maybe Later</button>
-              <button type="submit" class="lp-btn lp-btn-primary" id="lpReviewSubmitBtn">Submit Review</button>
+              <button type="button" class="lp-btn lp-btn-secondary" id="lpReviewSkipBtn" ${reviewState.submitting ? 'disabled' : ''}>Maybe Later</button>
+              <button type="submit" class="lp-btn lp-btn-primary" id="lpReviewSubmitBtn" ${reviewState.submitting ? 'disabled' : ''}>${reviewState.submitting ? 'Submitting...' : 'Submit Review'}</button>
             </div>
           </form>
         </div>
@@ -4403,16 +4432,17 @@
 
   function bindReviewModalEvents() {
     const closeBtn = document.getElementById('lpCloseReviewModalBtn');
-    if (closeBtn) closeBtn.onclick = closeLessonReviewModal;
+    if (closeBtn) closeBtn.onclick = () => { if (!reviewState.submitting) closeLessonReviewModal(); };
 
     const skipBtn = document.getElementById('lpReviewSkipBtn');
-    if (skipBtn) skipBtn.onclick = closeLessonReviewModal;
+    if (skipBtn) skipBtn.onclick = () => { if (!reviewState.submitting) closeLessonReviewModal(); };
 
     const doneBtn = document.getElementById('lpReviewDoneCloseBtn');
     if (doneBtn) doneBtn.onclick = closeLessonReviewModal;
 
     document.querySelectorAll('[data-review-star]').forEach((starBtn) => {
       starBtn.onclick = () => {
+        if (reviewState.submitting) return;
         const val = parseInt(starBtn.dataset.reviewStar, 10);
         if (val >= 1 && val <= 5) {
           reviewState.rating = val;
@@ -4432,52 +4462,90 @@
 
     const form = document.getElementById('lpLessonReviewForm');
     if (form) {
-      form.onsubmit = (e) => {
+      form.onsubmit = async (e) => {
         e.preventDefault();
-        const nameVal = document.getElementById('lpReviewName')?.value?.trim() || '';
-        const emailVal = document.getElementById('lpReviewEmail')?.value?.trim() || '';
+        if (reviewState.submitting) return;
+
+        const guestNameVal = reviewState.isSignedIn
+          ? ''
+          : (document.getElementById('lpReviewName')?.value?.trim() || '');
         const commentVal = document.getElementById('lpReviewComment')?.value?.trim() || '';
 
+        if (!reviewState.isSignedIn && !guestNameVal) {
+          reviewState.errorMsg = 'Please enter your name before submitting your review.';
+          renderReviewModal(guestNameVal, commentVal);
+          return;
+        }
         if (!commentVal || commentVal.length < 2) {
-          reviewState.errorMsg = 'Please write a short comment about this lesson before submitting.';
-          renderReviewModal(nameVal, emailVal, commentVal);
+          reviewState.errorMsg = 'Please write a short review before submitting.';
+          renderReviewModal(guestNameVal, commentVal);
           return;
         }
 
-        const ratingLabel = RATING_LABELS[reviewState.rating] || 'Rated';
-        const subjectText = `JiedeEdu Lesson Review: ${reviewState.title} (${reviewState.rating}/5)`;
-        const bodyText = [
-          `Lesson: ${reviewState.title}`,
-          `Lesson ID: ${reviewState.lessonId}`,
-          `Track: ${reviewState.audience}`,
-          `Rating: ${reviewState.rating} / 5 (${ratingLabel})`,
-          `Reviewer Name: ${nameVal || 'Guest Visitor'}`,
-          `Reviewer Email: ${emailVal || 'Not provided'}`,
-          '',
-          'Review Feedback:',
-          commentVal
-        ].join('\n');
-
-        const targetEmail = getSiteContact().contactEmail || 'jiedeedu@gmail.com';
-        const mailtoHref = `mailto:${encodeURIComponent(targetEmail)}?subject=${encodeURIComponent(subjectText)}&body=${encodeURIComponent(bodyText)}`;
-        reviewState.mailtoUrl = mailtoHref;
-        reviewState.submitted = true;
+        reviewState.submitting = true;
         reviewState.errorMsg = '';
+        renderReviewModal(guestNameVal, commentVal);
 
-        // Open prefilled mailto email draft without using window.open
         try {
-          const tempLink = document.createElement('a');
-          tempLink.href = mailtoHref;
-          tempLink.style.display = 'none';
-          document.body.appendChild(tempLink);
-          tempLink.click();
-          setTimeout(() => tempLink.remove(), 120);
-        } catch (err) {
-          window.location.href = mailtoHref;
-        }
+          const api = getAuthApi();
+          const token =
+            reviewState.isSignedIn && api && typeof api.getIdToken === 'function'
+              ? await api.getIdToken().catch(() => '')
+              : '';
+          const headers = { 'Content-Type': 'application/json' };
+          if (token) headers.Authorization = `Bearer ${token}`;
 
-        showToast('Email draft ready for your lesson review.');
-        renderReviewModal();
+          const payload = {
+            source: reviewState.source,
+            itemId: reviewState.lessonId,
+            itemTitle: reviewState.title,
+            audience: reviewState.audience,
+            rating: reviewState.rating,
+            reviewText: commentVal,
+            guestName: guestNameVal
+          };
+
+          const primaryUrl =
+            window.LinguaBackend && typeof window.LinguaBackend.apiUrl === 'function'
+              ? window.LinguaBackend.apiUrl('/api/reviews')
+              : '/api/reviews';
+
+          let res = await fetch(primaryUrl, {
+            method: 'POST',
+            headers,
+            credentials: 'same-origin',
+            body: JSON.stringify(payload)
+          }).catch(() => null);
+
+          if ((!res || res.status === 404) && primaryUrl !== '/api/reviews') {
+            const localRes = await fetch('/api/reviews', {
+              method: 'POST',
+              headers,
+              credentials: 'same-origin',
+              body: JSON.stringify(payload)
+            }).catch(() => null);
+            if (localRes) res = localRes;
+          }
+
+          if (!res) {
+            throw new Error('Could not reach the server. Please check your connection and try again.');
+          }
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data || data.success === false) {
+            throw new Error(data?.error || 'Could not save your review. Please try again.');
+          }
+
+          reviewState.submitting = false;
+          reviewState.submitted = true;
+          reviewState.savedReview = data.review || null;
+          reviewState.errorMsg = '';
+          showToast('Thank you! Your review has been saved.');
+          renderReviewModal(guestNameVal, '');
+        } catch (err) {
+          reviewState.submitting = false;
+          reviewState.errorMsg = err?.message || 'Could not save your review. Please try again.';
+          renderReviewModal(guestNameVal, commentVal);
+        }
       };
     }
   }

@@ -716,7 +716,8 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS lesson_catalog (lessonId TEXT PRIMARY KEY, title TEXT, course TEXT, audience TEXT DEFAULT 'Adult', accessType TEXT DEFAULT 'free', price REAL DEFAULT 0, practicePrice REAL DEFAULT 0, xp INTEGER DEFAULT 0, hasExercises INTEGER DEFAULT 1, showInLessonPage INTEGER DEFAULT 1, updatedBy TEXT DEFAULT '', updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS d1_workbooks (name TEXT PRIMARY KEY, xlsx_b64 TEXT NOT NULL, row_count INTEGER DEFAULT 0, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS class_batches (batchId TEXT PRIMARY KEY, name TEXT NOT NULL, courseLevel TEXT DEFAULT 'HSK 2', lessonId TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', teacherUid TEXT DEFAULT '', teacherName TEXT DEFAULT '', studentUids TEXT DEFAULT '[]', attendanceByStudent TEXT DEFAULT '{}', scheduleSlots TEXT DEFAULT '[]', sessionNotes TEXT DEFAULT '', updatedBy TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
-  `CREATE TABLE IF NOT EXISTS teacher_presentations (id TEXT PRIMARY KEY, title TEXT NOT NULL, templateLevel TEXT DEFAULT 'Raw', subject TEXT DEFAULT '', lessonId TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', linkToLessonDownload INTEGER DEFAULT 0, ownerUid TEXT DEFAULT '', ownerName TEXT DEFAULT 'Teacher', slideCount INTEGER DEFAULT 0, slidesJson TEXT DEFAULT '[]', createdAt TEXT, updatedAt TEXT)`
+  `CREATE TABLE IF NOT EXISTS teacher_presentations (id TEXT PRIMARY KEY, title TEXT NOT NULL, templateLevel TEXT DEFAULT 'Raw', subject TEXT DEFAULT '', lessonId TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', linkToLessonDownload INTEGER DEFAULT 0, ownerUid TEXT DEFAULT '', ownerName TEXT DEFAULT 'Teacher', slideCount INTEGER DEFAULT 0, slidesJson TEXT DEFAULT '[]', createdAt TEXT, updatedAt TEXT)`,
+  `CREATE TABLE IF NOT EXISTS reviews (id TEXT PRIMARY KEY, source TEXT NOT NULL DEFAULT 'lessons', itemId TEXT DEFAULT '', itemTitle TEXT DEFAULT '', reviewerType TEXT NOT NULL DEFAULT 'guest', userId TEXT DEFAULT '', username TEXT NOT NULL DEFAULT 'Guest', rating INTEGER NOT NULL DEFAULT 5, reviewText TEXT NOT NULL DEFAULT '', createdAt TEXT NOT NULL)`
 ];
 
 const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
@@ -1024,6 +1025,18 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     slidesJson: "TEXT DEFAULT '[]'",
     createdAt: "TEXT DEFAULT ''",
     updatedAt: "TEXT DEFAULT ''"
+  },
+  reviews: {
+    id: 'TEXT',
+    source: "TEXT DEFAULT 'lessons'",
+    itemId: "TEXT DEFAULT ''",
+    itemTitle: "TEXT DEFAULT ''",
+    reviewerType: "TEXT DEFAULT 'guest'",
+    userId: "TEXT DEFAULT ''",
+    username: "TEXT DEFAULT 'Guest'",
+    rating: 'INTEGER DEFAULT 5',
+    reviewText: "TEXT DEFAULT ''",
+    createdAt: "TEXT DEFAULT ''"
   }
 };
 
@@ -11460,6 +11473,122 @@ async function deleteD1ClassBatchById(db: D1Database, batchId: string): Promise<
   return true;
 }
 
+function normalizeReviewSourceWorker(rawSource: unknown, rawAudience?: unknown): 'stories' | 'lessons' {
+  const s = String(rawSource || '').trim().toLowerCase();
+  if (s === 'stories' || s === 'story' || s === 'story-lesson' || s === 'story lesson') return 'stories';
+  if (s === 'lessons' || s === 'lesson' || s === 'curriculum') return 'lessons';
+  const aud = String(rawAudience || '').trim().toLowerCase();
+  if (aud.includes('story') || aud.includes('stories')) return 'stories';
+  return 'lessons';
+}
+
+function normalizeReviewRecordWorker(raw: any): {
+  id: string;
+  source: 'stories' | 'lessons';
+  itemId: string;
+  itemTitle: string;
+  reviewerType: 'student' | 'guest';
+  userId: string;
+  username: string;
+  rating: number;
+  reviewText: string;
+  createdAt: string;
+} | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim().slice(0, 80);
+  const reviewText = String(raw.reviewText ?? raw.comment ?? raw.review ?? '').trim().slice(0, 1500);
+  if (!id || !reviewText) return null;
+  const source = normalizeReviewSourceWorker(raw.source, raw.audience);
+  const reviewerType: 'student' | 'guest' =
+    String(raw.reviewerType || '').trim().toLowerCase() === 'student' ? 'student' : 'guest';
+  const username = String(raw.username || raw.reviewerName || (reviewerType === 'student' ? 'Student' : 'Guest'))
+    .trim()
+    .slice(0, 80);
+  const parsedRating = Math.round(Number(raw.rating));
+  const rating = Number.isFinite(parsedRating) ? Math.max(1, Math.min(5, parsedRating)) : 5;
+  const itemId = String(raw.itemId || raw.lessonId || '').trim().slice(0, 120);
+  const itemTitle = String(raw.itemTitle || raw.title || itemId || (source === 'stories' ? 'Story' : 'Lesson'))
+    .trim()
+    .slice(0, 200);
+  const userId = reviewerType === 'student' ? String(raw.userId || '').trim().slice(0, 120) : '';
+  const rawDate = String(raw.createdAt || '').trim();
+  const createdAt = rawDate && Number.isFinite(Date.parse(rawDate)) ? new Date(rawDate).toISOString() : new Date().toISOString();
+  return {
+    id,
+    source,
+    itemId,
+    itemTitle,
+    reviewerType,
+    userId,
+    username,
+    rating,
+    reviewText,
+    createdAt
+  };
+}
+
+function summarizeReviewsListWorker(reviews: any[]) {
+  const list = Array.isArray(reviews) ? reviews : [];
+  const total = list.length;
+  let ratingSum = 0;
+  let storiesCount = 0;
+  let lessonsCount = 0;
+  let studentCount = 0;
+  let guestCount = 0;
+  for (const r of list) {
+    ratingSum += Number(r?.rating) || 0;
+    if (r?.source === 'stories') storiesCount++;
+    else lessonsCount++;
+    if (r?.reviewerType === 'student') studentCount++;
+    else guestCount++;
+  }
+  const avgRating = total > 0 ? Math.round((ratingSum / total) * 10) / 10 : 0;
+  return { total, avgRating, storiesCount, lessonsCount, studentCount, guestCount };
+}
+
+async function selectAllD1Reviews(db: D1Database): Promise<any[]> {
+  return await withD1TableRepair(db, async () => {
+    const res = await db
+      .prepare(
+        `SELECT id, source, itemId, itemTitle, reviewerType, userId, username, rating, reviewText, createdAt FROM "reviews" ORDER BY createdAt DESC`
+      )
+      .all<any>();
+    const rows = Array.isArray(res?.results) ? res.results : [];
+    return rows.map((r: any) => normalizeReviewRecordWorker(r)).filter(Boolean);
+  });
+}
+
+async function insertD1Review(db: D1Database, rec: any): Promise<void> {
+  await withD1TableRepair(db, async () => {
+    await db
+      .prepare(
+        `INSERT OR REPLACE INTO "reviews" (id, source, itemId, itemTitle, reviewerType, userId, username, rating, reviewText, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        rec.id,
+        rec.source,
+        rec.itemId || '',
+        rec.itemTitle || '',
+        rec.reviewerType,
+        rec.userId || '',
+        rec.username,
+        rec.rating,
+        rec.reviewText,
+        rec.createdAt
+      )
+      .run();
+  });
+}
+
+async function deleteD1ReviewById(db: D1Database, reviewId: string): Promise<boolean> {
+  return await withD1TableRepair(db, async () => {
+    const existing = await db.prepare(`SELECT id FROM "reviews" WHERE id = ?`).bind(reviewId).first<any>();
+    if (!existing) return false;
+    await db.prepare(`DELETE FROM "reviews" WHERE id = ?`).bind(reviewId).run();
+    return true;
+  });
+}
+
 function deriveUnlockedLevelsLabelWorker(cleanUser: any): string[] {
   const out: string[] = [];
   const rawStatus = String(cleanUser?.membershipStatus || 'free').trim().toLowerCase();
@@ -13387,6 +13516,108 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       return json({ success: true, deleted });
     } catch (err: any) {
       return fail(err?.message || 'Failed to delete class batch.', 500);
+    }
+  }
+
+  // --- Student & Guest Reviews API (Stories & Lessons) ---
+  if (path === '/api/reviews' && method === 'POST') {
+    try {
+      const body = (await request.json().catch(() => ({}))) as any;
+      const source = normalizeReviewSourceWorker(body?.source, body?.audience);
+      const itemId = String(body?.itemId || body?.lessonId || '').trim().slice(0, 120);
+      const itemTitle = String(body?.itemTitle || body?.title || itemId || (source === 'stories' ? 'Story' : 'Lesson'))
+        .trim()
+        .slice(0, 200);
+      const reviewText = String(body?.reviewText ?? body?.comment ?? body?.review ?? '').trim().slice(0, 1500);
+      const parsedRating = Math.round(Number(body?.rating));
+      const rating = Number.isFinite(parsedRating) ? Math.max(1, Math.min(5, parsedRating)) : 5;
+
+      if (!reviewText || reviewText.length < 2) {
+        return fail('Please write a short review before submitting.', 400);
+      }
+
+      let reviewerType: 'student' | 'guest' = 'guest';
+      let userId = '';
+      let username = '';
+      const hasBearer = String(request.headers.get('authorization') || '').startsWith('Bearer ');
+      if (hasBearer) {
+        const authRes = await requireAuthWorker(request, env);
+        if (!(authRes instanceof Response) && authRes?.user) {
+          reviewerType = 'student';
+          userId = String(authRes.user.uid || '').trim();
+          const emailStr = String(authRes.user.email || '');
+          const emailPrefix = emailStr.includes('@') ? emailStr.split('@')[0] : '';
+          username = String(authRes.user.username || emailPrefix || 'Student').trim().slice(0, 80);
+        }
+      }
+
+      if (reviewerType === 'guest') {
+        username = String(body?.guestName || body?.username || body?.name || '').trim().slice(0, 80);
+        if (!username) {
+          return fail('Please enter your name before submitting your review.', 400);
+        }
+      }
+
+      const randBytes = new Uint8Array(4);
+      crypto.getRandomValues(randBytes);
+      const randHex = Array.from(randBytes)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      const record = normalizeReviewRecordWorker({
+        id: `rev_${Date.now()}_${randHex}`,
+        source,
+        itemId,
+        itemTitle,
+        reviewerType,
+        userId,
+        username,
+        rating,
+        reviewText,
+        createdAt: new Date().toISOString()
+      });
+      if (!record) {
+        return fail('Invalid review payload.', 400);
+      }
+      await insertD1Review(env.DB, record);
+      return json({ success: true, review: record }, 201);
+    } catch (err: any) {
+      return fail(err?.message || 'Could not save review right now.', 500);
+    }
+  }
+
+  if (path === '/api/admin/reviews' && method === 'GET') {
+    const admin = await requireAdminWorker(request, env);
+    if (admin instanceof Response) return admin;
+    try {
+      const reviews = await selectAllD1Reviews(env.DB);
+      return json({
+        success: true,
+        reviews,
+        summary: summarizeReviewsListWorker(reviews)
+      });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to load reviews.', 500);
+    }
+  }
+
+  const adminReviewDeleteMatch = path.match(/^\/api\/admin\/reviews\/([^/]+)$/);
+  if (adminReviewDeleteMatch && method === 'DELETE') {
+    const admin = await requireAdminWorker(request, env);
+    if (admin instanceof Response) return admin;
+    try {
+      const reviewId = decodeURIComponent(adminReviewDeleteMatch[1]).trim();
+      if (!reviewId) return fail('Missing review ID.', 400);
+      const deleted = await deleteD1ReviewById(env.DB, reviewId);
+      if (!deleted) return fail('Review not found.', 404);
+      const reviews = await selectAllD1Reviews(env.DB);
+      return json({
+        success: true,
+        deleted: true,
+        reviewId,
+        summary: summarizeReviewsListWorker(reviews)
+      });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to delete review.', 500);
     }
   }
 

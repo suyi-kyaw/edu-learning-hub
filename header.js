@@ -590,7 +590,7 @@
     const loadAuthUi = () => {
       if (!window.LinguaAuthUI && !document.querySelector('script[src*="auth-ui.js"]')) {
         const s3 = document.createElement('script');
-        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel74');
+        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel75');
         s3.defer = true;
         document.body.appendChild(s3);
       }

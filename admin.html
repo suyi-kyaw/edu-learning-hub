@@ -19,7 +19,7 @@
   <link rel="preload" href="data/lessons.json" as="fetch" crossorigin>
   <link rel="preload" href="data/stories.json" as="fetch" crossorigin>
   <link rel="preload" href="data/reels_stories.json" as="fetch" crossorigin>
-  <link rel="stylesheet" href="style.css?v=excel79">
+  <link rel="stylesheet" href="style.css?v=excel80">
   <!-- Early theme application to avoid flash of incorrect theme on reload -->
   <script>
     (function () {
@@ -120,6 +120,10 @@
           <span>Classes &amp; Batches</span>
           <span class="admin-nav-count" id="countClasses">0</span>
         </button>
+        <button type="button" class="admin-nav-btn" data-admin-tab="reviews" role="tab" aria-selected="false">
+          <span>Reviews</span>
+          <span class="admin-nav-count" id="countReviews">0</span>
+        </button>
         <button type="button" class="admin-nav-btn" data-admin-tab="connection" role="tab" aria-selected="false">
           <span>Connection</span>
           <span class="admin-nav-count" id="countConnection">Sync</span>
@@ -187,12 +191,12 @@
   <!-- Excel Auth & Membership Client -->
   <script src="vendor/firebase-app.js?v=excel77"></script>
   <script src="fast-auth.js?v=excel67"></script>
-  <script src="auth-ui.js?v=excel74"></script>
+  <script src="auth-ui.js?v=excel75"></script>
 
   <!-- Shared Header Controller -->
   <script src="header.js?v=excel64" defer></script>
 
   <!-- Admin CMS Controller -->
-  <script src="admin.js?v=excel83" defer></script>
+  <script src="admin.js?v=excel84" defer></script>
 </body>
 </html>

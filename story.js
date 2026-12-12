@@ -3107,7 +3107,8 @@ function finishStoryLessonAndReview() {
     window.LinguaReview.openLessonReviewModal({
       lessonId: currentLoadedLessonId || "story-lesson",
       title,
-      audience: "Story Lesson"
+      audience: "Story Lesson",
+      source: "stories"
     });
   } else {
     showStoryCompletionModal(title, currentLoadedLessonId, currentLoadedAllLessons);
@@ -3227,7 +3228,8 @@ function showStoryCompletionModal(lessonTitle, lessonId, lessons) {
         window.LinguaReview.openLessonReviewModal({
           lessonId: lessonId || currentLoadedLessonId || "story-lesson",
           title: lessonTitle || getCurrentStoryDisplayTitle(),
-          audience: "Story Lesson"
+          audience: "Story Lesson",
+          source: "stories"
         });
       }
     });

@@ -7625,7 +7625,8 @@
       window.LinguaReview.openLessonReviewModal({
         lessonId: lesson.id || 'lesson',
         title: lessonTitle,
-        audience: `${getLessonCourse(lesson) || activeCourseName || 'HSK 2'} Track`
+        audience: `${getLessonCourse(lesson) || activeCourseName || 'HSK 2'} Track`,
+        source: 'lessons'
       });
     }
   }
