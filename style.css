@@ -24523,5 +24523,73 @@ video:-moz-full-screen {
   }
 }
 
+.admin-reviews-title-select {
+  max-width: 260px;
+}
+
+.admin-reviews-date-range {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.admin-reviews-date-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.admin-reviews-date-sep {
+  font-size: 0.78rem;
+  color: #64748b;
+}
+
+.admin-date-input {
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  background: #f8fafc;
+  color: #0f172a;
+  font-size: 0.82rem;
+  font-family: inherit;
+  padding: 5px 8px;
+  min-height: 32px;
+}
+
+.admin-date-input:focus {
+  outline: 2px solid rgba(234, 88, 12, 0.25);
+  border-color: #ea580c;
+}
+
+.admin-reviews-filter-count {
+  font-size: 0.8rem;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+[data-theme="dark"] .admin-reviews-date-range {
+  background: #1e293b;
+  border-color: #475569;
+}
+
+[data-theme="dark"] .admin-reviews-date-label,
+[data-theme="dark"] .admin-reviews-date-sep,
+[data-theme="dark"] .admin-reviews-filter-count {
+  color: #94a3b8;
+}
+
+[data-theme="dark"] .admin-date-input {
+  background: #0f172a;
+  border-color: #334155;
+  color: #f8fafc;
+  color-scheme: dark;
+}
+
+
 
 

@@ -57,7 +57,10 @@
       userMembershipStatus: 'all',
       reviewSearch: '',
       reviewSource: 'all',
-      reviewType: 'all'
+      reviewTitle: 'all',
+      reviewType: 'all',
+      reviewDateFrom: '',
+      reviewDateTo: ''
     },
     editingStoryScenes: [],
     editingStoryVocab: [],
@@ -20720,6 +20723,17 @@
     });
   }
 
+  function toLocalReviewDateYMD(isoStr) {
+    const raw = String(isoStr || '').trim();
+    if (!raw) return '';
+    const dt = new Date(raw);
+    if (!Number.isFinite(dt.getTime())) return '';
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
   function renderReviewsTab(viewport) {
     if (!state.reviewsData.loaded && !state.reviewsData.loading) {
       void loadAdminReviewsData(false);
@@ -20730,11 +20744,44 @@
     const searchQ = String(state.filters.reviewSearch || '').trim().toLowerCase();
     const sourceFilter = String(state.filters.reviewSource || 'all');
     const typeFilter = String(state.filters.reviewType || 'all');
-    const hasActiveFilters = Boolean(searchQ || sourceFilter !== 'all' || typeFilter !== 'all');
+    const dateFrom = String(state.filters.reviewDateFrom || '').trim();
+    const dateTo = String(state.filters.reviewDateTo || '').trim();
+
+    // Build distinct Title dropdown options synced to the active Source filter
+    const titleCounts = new Map();
+    for (const r of allReviews) {
+      if (sourceFilter !== 'all' && r.source !== sourceFilter) continue;
+      const t = String(r.itemTitle || r.itemId || (r.source === 'stories' ? 'Story' : 'Lesson')).trim();
+      if (!t) continue;
+      titleCounts.set(t, (titleCounts.get(t) || 0) + 1);
+    }
+    const availableTitles = Array.from(titleCounts.keys()).sort((a, b) => a.localeCompare(b));
+    let titleFilter = String(state.filters.reviewTitle || 'all');
+    if (titleFilter !== 'all' && !titleCounts.has(titleFilter)) {
+      titleFilter = 'all';
+      state.filters.reviewTitle = 'all';
+    }
+
+    const hasActiveFilters = Boolean(
+      searchQ ||
+        sourceFilter !== 'all' ||
+        titleFilter !== 'all' ||
+        typeFilter !== 'all' ||
+        dateFrom ||
+        dateTo
+    );
 
     const filtered = allReviews.filter((r) => {
       if (sourceFilter !== 'all' && r.source !== sourceFilter) return false;
+      const resolvedTitle = String(r.itemTitle || r.itemId || (r.source === 'stories' ? 'Story' : 'Lesson')).trim();
+      if (titleFilter !== 'all' && resolvedTitle !== titleFilter) return false;
       if (typeFilter !== 'all' && r.reviewerType !== typeFilter) return false;
+      if (dateFrom || dateTo) {
+        const reviewYmd = toLocalReviewDateYMD(r.createdAt);
+        if (!reviewYmd) return false;
+        if (dateFrom && reviewYmd < dateFrom) return false;
+        if (dateTo && reviewYmd > dateTo) return false;
+      }
       if (searchQ) {
         const hay = `${r.username || ''} ${r.reviewText || ''} ${r.itemTitle || ''} ${r.itemId || ''} ${r.source || ''} ${r.reviewerType || ''}`.toLowerCase();
         if (!hay.includes(searchQ)) return false;
@@ -20805,14 +20852,44 @@
           <option value="stories" ${sourceFilter === 'stories' ? 'selected' : ''}>Stories</option>
           <option value="lessons" ${sourceFilter === 'lessons' ? 'selected' : ''}>Lessons</option>
         </select>
+        <select id="adminReviewTitleFilter" class="admin-select admin-reviews-title-select" aria-label="Filter by title">
+          <option value="all" ${titleFilter === 'all' ? 'selected' : ''}>All Titles${availableTitles.length ? ` (${availableTitles.length})` : ''}</option>
+          ${availableTitles
+            .map(
+              (t) =>
+                `<option value="${escapeHTML(t)}" ${titleFilter === t ? 'selected' : ''}>${escapeHTML(t)} (${titleCounts.get(t)})</option>`
+            )
+            .join('')}
+        </select>
         <select id="adminReviewTypeFilter" class="admin-select" aria-label="Filter by reviewer type">
           <option value="all" ${typeFilter === 'all' ? 'selected' : ''}>All Reviewers</option>
           <option value="student" ${typeFilter === 'student' ? 'selected' : ''}>Students</option>
           <option value="guest" ${typeFilter === 'guest' ? 'selected' : ''}>Guests</option>
         </select>
+        <div class="admin-reviews-date-range" role="group" aria-label="Filter by reviewed date range">
+          <label class="admin-reviews-date-label" for="adminReviewDateFrom">Reviewed Date</label>
+          <input
+            type="date"
+            id="adminReviewDateFrom"
+            class="admin-date-input admin-tabular"
+            aria-label="Reviewed date from"
+            value="${escapeHTML(dateFrom)}"
+            ${dateTo ? `max="${escapeHTML(dateTo)}"` : ''}
+          />
+          <span class="admin-reviews-date-sep" aria-hidden="true">to</span>
+          <input
+            type="date"
+            id="adminReviewDateTo"
+            class="admin-date-input admin-tabular"
+            aria-label="Reviewed date to"
+            value="${escapeHTML(dateTo)}"
+            ${dateFrom ? `min="${escapeHTML(dateFrom)}"` : ''}
+          />
+        </div>
         ${
           hasActiveFilters
-            ? '<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnResetReviewFilters">Reset Filters</button>'
+            ? `<span class="admin-reviews-filter-count admin-tabular">Showing ${filtered.length.toLocaleString()} of ${allReviews.length.toLocaleString()}</span>
+               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnResetReviewFilters">Reset Filters</button>`
             : ''
         }
       </div>
@@ -20909,10 +20986,42 @@
       };
     }
 
+    const titleSelect = document.getElementById('adminReviewTitleFilter');
+    if (titleSelect) {
+      titleSelect.onchange = (e) => {
+        state.filters.reviewTitle = e.target.value || 'all';
+        renderReviewsTab(viewport);
+      };
+    }
+
     const typeSelect = document.getElementById('adminReviewTypeFilter');
     if (typeSelect) {
       typeSelect.onchange = (e) => {
         state.filters.reviewType = e.target.value || 'all';
+        renderReviewsTab(viewport);
+      };
+    }
+
+    const dateFromInput = document.getElementById('adminReviewDateFrom');
+    if (dateFromInput) {
+      dateFromInput.onchange = (e) => {
+        const nextFrom = String(e.target.value || '').trim();
+        state.filters.reviewDateFrom = nextFrom;
+        if (nextFrom && state.filters.reviewDateTo && nextFrom > state.filters.reviewDateTo) {
+          state.filters.reviewDateTo = nextFrom;
+        }
+        renderReviewsTab(viewport);
+      };
+    }
+
+    const dateToInput = document.getElementById('adminReviewDateTo');
+    if (dateToInput) {
+      dateToInput.onchange = (e) => {
+        const nextTo = String(e.target.value || '').trim();
+        state.filters.reviewDateTo = nextTo;
+        if (nextTo && state.filters.reviewDateFrom && nextTo < state.filters.reviewDateFrom) {
+          state.filters.reviewDateFrom = nextTo;
+        }
         renderReviewsTab(viewport);
       };
     }
@@ -20922,7 +21031,10 @@
       resetBtn.onclick = () => {
         state.filters.reviewSearch = '';
         state.filters.reviewSource = 'all';
+        state.filters.reviewTitle = 'all';
         state.filters.reviewType = 'all';
+        state.filters.reviewDateFrom = '';
+        state.filters.reviewDateTo = '';
         renderReviewsTab(viewport);
       };
     }
