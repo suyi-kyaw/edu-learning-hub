@@ -480,6 +480,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
       accessType: String(c.accessType || 'free'),
       price: Number(c.price) || 0,
       practicePrice: Number(c.practicePrice) || 0,
+      xp: Math.max(0, Math.min(1000000, Math.round(Number(c.xp) || 0))),
       hasExercises: c.hasExercises === false ? 'false' : 'true',
       showInLessonPage: c.showInLessonPage === false ? 'false' : 'true',
       updatedBy: String(c.updatedBy || ''),
@@ -532,7 +533,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
       {
         name: 'Catalog',
         rows: catRows,
-        headers: ['lessonId', 'title', 'course', 'accessType', 'price', 'practicePrice', 'hasExercises', 'showInLessonPage', 'updatedBy', 'updatedAt']
+        headers: ['lessonId', 'title', 'course', 'accessType', 'price', 'practicePrice', 'xp', 'hasExercises', 'showInLessonPage', 'updatedBy', 'updatedAt']
       }
     ];
     for (const spec of sheetSpecs) {
@@ -1447,6 +1448,14 @@ for (const dir of Object.values(UPLOAD_SUBDIRS)) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
+const DEFAULT_LEARNING_RANKS = [
+  { id: 'starter', name: 'Starter', chineseName: '入门者', xpRequired: 0, icon: '🌱' },
+  { id: 'beginner', name: 'Beginner', chineseName: '初学者', xpRequired: 100, icon: '📘' },
+  { id: 'steady-learner', name: 'Steady Learner', chineseName: '稳步学者', xpRequired: 300, icon: '🌿' },
+  { id: 'rising-speaker', name: 'Rising Speaker', chineseName: '口语新星', xpRequired: 600, icon: '🗣️' },
+  { id: 'mandarin-pro', name: 'Mandarin Pro', chineseName: '中文达人', xpRequired: 1000, icon: '👑' }
+];
+
 const SITE_CONFIG_PATH = path.join(__dirname, 'data', 'site-config.json');
 const DEFAULT_SITE_CONFIG = {
   configId: 'homepage',
@@ -1497,6 +1506,7 @@ const DEFAULT_SITE_CONFIG = {
   hiddenCourses: [],
   lessonPrice: 75000,
   practicePrice: 55000,
+  learningRanks: DEFAULT_LEARNING_RANKS.map((r) => ({ ...r })),
   contactEmail: 'jiedeedu@gmail.com',
   contactPhone: '+95 9 773 914 087',
   contactTelegram: '+95 9 773 914 087',
@@ -1853,7 +1863,7 @@ const DEFAULT_SHEET_HEADERS = {
   Lessons: [
     'id', 'course', 'category', 'categoryKey', 'categoryNum', 'title',
     'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
-    'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice', 'showInLessonPage'
+    'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice', 'xp', 'showInLessonPage'
   ],
   Story: ['lessonId', 'order', 'chinese', 'pinyin', 'english', 'image', 'audio', 'audioVoice'],
   Vocabulary: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio', 'audioVoice'],
@@ -2164,6 +2174,60 @@ function sanitizeLogoUrlServer(val) {
   return clean.slice(0, 1000);
 }
 
+function sanitizeLearningRanksServer(raw) {
+  if (!Array.isArray(raw)) {
+    return DEFAULT_LEARNING_RANKS.map((r) => ({ ...r }));
+  }
+  const out = [];
+  const seenIds = new Set();
+  const seenXp = new Set();
+  for (let i = 0; i < raw.length; i++) {
+    if (out.length >= 30) break;
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || item.rank || '').trim().slice(0, 48);
+    if (!name) continue;
+    const rawXp = Number(String(item.xpRequired ?? item.xp_required ?? item.minXp ?? '').replace(/,/g, '').trim());
+    if (!Number.isFinite(rawXp) || rawXp < 0) continue;
+    const xpRequired = Math.max(0, Math.min(1000000, Math.round(rawXp)));
+    if (seenXp.has(xpRequired)) continue;
+    let baseId = String(item.id || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+    if (!baseId) {
+      baseId = name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 42) || `rank-${i + 1}`;
+    }
+    let cleanId = baseId;
+    let suffix = 2;
+    while (seenIds.has(cleanId)) {
+      cleanId = `${baseId.slice(0, 42)}-${suffix++}`;
+    }
+    seenIds.add(cleanId);
+    seenXp.add(xpRequired);
+    const chineseName = String(item.chineseName || item.chineseRank || item.chinese_name || '').trim().slice(0, 24);
+    const icon = String(item.icon || '').trim().slice(0, 8);
+    out.push({
+      id: cleanId,
+      name,
+      chineseName,
+      xpRequired,
+      icon
+    });
+  }
+  if (out.length === 0) {
+    return DEFAULT_LEARNING_RANKS.map((r) => ({ ...r }));
+  }
+  out.sort((a, b) => a.xpRequired - b.xpRequired);
+  return out;
+}
+
 function sanitizeSiteConfigInput(raw) {
   const input = raw && typeof raw === 'object' ? raw : {};
   const str = (key, maxLen) => {
@@ -2244,6 +2308,7 @@ function sanitizeSiteConfigInput(raw) {
     hiddenCourses: normalizeHiddenCoursesServer(input.hiddenCourses, courses),
     lessonPrice: lessonDefault,
     practicePrice: practiceDefault,
+    learningRanks: sanitizeLearningRanksServer(input.learningRanks),
     contactEmail: str('contactEmail', 160),
     contactPhone: str('contactPhone', 40),
     contactTelegram: (() => {
@@ -4615,6 +4680,8 @@ function syncCatalogFromLessonsRows(lessonRows, adminUid, exercisesRows) {
         : rawShow !== false &&
           Number(rawShow) !== 0 &&
           !['false', '0', 'no', 'off', 'hidden', 'draft'].includes(String(rawShow).trim().toLowerCase());
+    const rawXp = Number(String(row.xp ?? row.xpPoints ?? row.xp_points ?? 0).replace(/,/g, '').trim());
+    const xp = Number.isFinite(rawXp) && rawXp >= 0 ? Math.min(1000000, Math.round(rawXp)) : 0;
     nextCatalog[lessonId] = {
       lessonId,
       title: String(row.title || lessonId).trim().slice(0, 160) || lessonId,
@@ -4622,6 +4689,7 @@ function syncCatalogFromLessonsRows(lessonRows, adminUid, exercisesRows) {
       accessType,
       price,
       practicePrice,
+      xp,
       hasExercises,
       showInLessonPage,
       updatedBy: adminUid || 'admin',
@@ -5313,6 +5381,7 @@ app.post('/api/admin/users/sync', requireAdminToken, jsonParser, async (req, res
         accessType: c.accessType === 'paid' ? 'paid' : 'free',
         price: Number(c.price) || 0,
         practicePrice: Number(c.practicePrice) || 0,
+        xp: Math.max(0, Math.min(1000000, Math.round(Number(c.xp) || 0))),
         hasExercises: c.hasExercises !== false,
         showInLessonPage: c.showInLessonPage !== false && String(c.showInLessonPage).toLowerCase() !== 'false',
         updatedBy: String(c.updatedBy || req.authUser.uid),
@@ -5653,6 +5722,9 @@ app.put('/api/admin/catalog', requireAdminToken, jsonParser, (req, res) => {
           ? prevEntry.showInLessonPage
           : true;
 
+      const rawXpItem = item.xp !== undefined ? Number(item.xp) : Number(prevEntry?.xp);
+      const xp = Number.isFinite(rawXpItem) && rawXpItem >= 0 ? Math.min(1000000, Math.round(rawXpItem)) : 0;
+
       store.lessonCatalog[lessonId] = {
         lessonId,
         title: String(item.title || lessonId).trim().slice(0, 160) || lessonId,
@@ -5660,6 +5732,7 @@ app.put('/api/admin/catalog', requireAdminToken, jsonParser, (req, res) => {
         accessType,
         price,
         practicePrice,
+        xp,
         hasExercises,
         showInLessonPage,
         updatedBy: req.authUser.uid,
@@ -5670,7 +5743,7 @@ app.put('/api/admin/catalog', requireAdminToken, jsonParser, (req, res) => {
     reconcileAuthStoreWithLessons(store, null, null, removeIds);
     writeAuthStore(store);
 
-    // Also update matching lesson pricing & visibility in data/lessons.xlsx and data/lessons.json
+    // Also update matching lesson pricing, XP & visibility in data/lessons.xlsx and data/lessons.json
     try {
       if (items.length > 0) {
         const lSheets = readDomainWorkbookFromDisk('lessons');
@@ -5681,15 +5754,18 @@ app.put('/api/admin/catalog', requireAdminToken, jsonParser, (req, res) => {
             const cat = lid ? store.lessonCatalog[lid] : null;
             if (cat) {
               const curShow = l.showInLessonPage === undefined || l.showInLessonPage === '' ? true : l.showInLessonPage !== false && String(l.showInLessonPage).toLowerCase() !== 'false';
+              const curXp = Math.max(0, Math.min(1000000, Math.round(Number(l.xp) || 0)));
               if (
                 l.accessType !== cat.accessType ||
                 Number(l.price) !== Number(cat.price) ||
                 Number(l.practicePrice) !== Number(cat.practicePrice) ||
+                curXp !== Number(cat.xp || 0) ||
                 curShow !== Boolean(cat.showInLessonPage)
               ) {
                 l.accessType = cat.accessType;
                 l.price = cat.price;
                 l.practicePrice = cat.practicePrice;
+                l.xp = Number(cat.xp || 0);
                 l.showInLessonPage = cat.showInLessonPage ? 'true' : 'false';
                 l.updatedAt = nowIso;
                 lessonsDirty = true;
@@ -6477,6 +6553,54 @@ function buildPiiFreeStudentSummaryServer(user, progress, assignedBatches) {
     updatedAt: prog.updatedAt || new Date().toISOString()
   };
 }
+
+app.get('/api/my-classes', requireAuthToken, (req, res) => {
+  try {
+    const callerUid = String(req.authUser?.uid || '').trim();
+    if (!callerUid) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    const classesStore = readClassesStore();
+    const allBatches = Object.values(classesStore.batches || {}).filter(Boolean);
+    const myBatches = allBatches
+      .filter((b) => {
+        const isEnrolled = Array.isArray(b.studentUids) && b.studentUids.includes(callerUid);
+        const isTeacher = String(b.teacherUid || '').trim() === callerUid;
+        return isEnrolled || isTeacher;
+      })
+      .map((b) => {
+        const isTeacher = String(b.teacherUid || '').trim() === callerUid;
+        const att = b.attendanceByStudent && b.attendanceByStudent[callerUid] ? b.attendanceByStudent[callerUid] : null;
+        return {
+          batchId: String(b.batchId || ''),
+          name: String(b.name || 'Class'),
+          courseLevel: String(b.courseLevel || ''),
+          lessonId: String(b.lessonId || ''),
+          lessonTitle: String(b.lessonTitle || ''),
+          teacherName: String(b.teacherName || ''),
+          studentCount: Array.isArray(b.studentUids) ? b.studentUids.length : 0,
+          roleInClass: isTeacher ? 'teacher' : 'student',
+          myAttendance: att
+            ? {
+                status: normalizeAttendanceStatusServer(att.status),
+                attendedCount: Math.max(0, Number(att.attendedCount) || 0),
+                totalCount: Math.max(0, Number(att.totalCount) || 0),
+                updatedAt: String(att.updatedAt || '')
+              }
+            : { status: 'Unmarked', attendedCount: 0, totalCount: 0, updatedAt: '' },
+          scheduleSlots: Array.isArray(b.scheduleSlots) ? b.scheduleSlots : [],
+          sessionNotes: String(b.sessionNotes || ''),
+          updatedAt: String(b.updatedAt || '')
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    res.json({ success: true, batches: myBatches });
+  } catch (err) {
+    console.error('GET /api/my-classes error:', err);
+    res.status(500).json({ success: false, error: 'Failed to load your enrolled classes.' });
+  }
+});
 
 app.get('/api/teacher/classes', requireTeacherOrAdminToken, (req, res) => {
   try {

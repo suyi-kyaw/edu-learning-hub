@@ -204,11 +204,166 @@
     return bestIso;
   }
 
-  var RANK_DEFINITIONS_FAST = [
-    { level: 1, rank: 'Novice', chineseRank: '初学者', minCompleted: 0, icon: '🌱', cls: 'rank-novice', nextRequired: 1 },
-    { level: 2, rank: 'Scholar', chineseRank: '学者', minCompleted: 1, icon: '📚', cls: 'rank-scholar', nextRequired: 2 },
-    { level: 3, rank: 'Master', chineseRank: '大师', minCompleted: 2, icon: '👑', cls: 'rank-master', nextRequired: null }
+  var DEFAULT_LEARNING_RANKS_FAST = [
+    { id: 'starter', name: 'Starter', chineseName: '入门者', xpRequired: 0, icon: '🌱' },
+    { id: 'beginner', name: 'Beginner', chineseName: '初学者', xpRequired: 100, icon: '📘' },
+    { id: 'steady-learner', name: 'Steady Learner', chineseName: '稳步学者', xpRequired: 300, icon: '🌿' },
+    { id: 'rising-speaker', name: 'Rising Speaker', chineseName: '口语新星', xpRequired: 600, icon: '🗣️' },
+    { id: 'mandarin-pro', name: 'Mandarin Pro', chineseName: '中文达人', xpRequired: 1000, icon: '👑' }
   ];
+
+  var RANK_CLASSES_FAST = ['rank-starter', 'rank-beginner', 'rank-steady', 'rank-rising', 'rank-pro'];
+  var fastLearningRanksCache = null;
+  var fastLessonXpMapCache = {};
+  var fastLessonTitleMapCache = {};
+  var fastXpHydratePromise = null;
+
+  function cloneDefaultRanksFast() {
+    return DEFAULT_LEARNING_RANKS_FAST.map(function (r) {
+      return { id: r.id, name: r.name, chineseName: r.chineseName, xpRequired: r.xpRequired, icon: r.icon };
+    });
+  }
+
+  function sanitizeLearningRanksFast(raw) {
+    if (!Array.isArray(raw)) return cloneDefaultRanksFast();
+    var out = [];
+    var seenIds = {};
+    var seenXp = {};
+    for (var i = 0; i < raw.length; i++) {
+      if (out.length >= 30) break;
+      var item = raw[i];
+      if (!item || typeof item !== 'object') continue;
+      var name = String(item.name || item.rank || '').trim().slice(0, 48);
+      if (!name) continue;
+      var rawXp = Number(String(item.xpRequired !== undefined ? item.xpRequired : (item.xp_required !== undefined ? item.xp_required : (item.minXp !== undefined ? item.minXp : ''))).replace(/,/g, '').trim());
+      if (!Number.isFinite(rawXp) || rawXp < 0) continue;
+      var xpRequired = Math.max(0, Math.min(1000000, Math.round(rawXp)));
+      if (seenXp[xpRequired]) continue;
+      var baseId = String(item.id || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48);
+      if (!baseId) {
+        baseId = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 42) || ('rank-' + (i + 1));
+      }
+      var cleanId = baseId;
+      var suffix = 2;
+      while (seenIds[cleanId]) {
+        cleanId = baseId.slice(0, 42) + '-' + suffix++;
+      }
+      seenIds[cleanId] = true;
+      seenXp[xpRequired] = true;
+      out.push({
+        id: cleanId,
+        name: name,
+        chineseName: String(item.chineseName || item.chineseRank || item.chinese_name || '').trim().slice(0, 24),
+        xpRequired: xpRequired,
+        icon: String(item.icon || '').trim().slice(0, 8)
+      });
+    }
+    if (out.length === 0) return cloneDefaultRanksFast();
+    out.sort(function (a, b) {
+      return a.xpRequired - b.xpRequired;
+    });
+    return out;
+  }
+
+  function resolveActiveLearningRanksFast(ranksOverride, snapOverride) {
+    if (Array.isArray(ranksOverride) && ranksOverride.length > 0) {
+      return sanitizeLearningRanksFast(ranksOverride);
+    }
+    if (snapOverride && snapOverride.siteConfig && Array.isArray(snapOverride.siteConfig.learningRanks) && snapOverride.siteConfig.learningRanks.length > 0) {
+      return sanitizeLearningRanksFast(snapOverride.siteConfig.learningRanks);
+    }
+    if (Array.isArray(fastLearningRanksCache) && fastLearningRanksCache.length > 0) {
+      return sanitizeLearningRanksFast(fastLearningRanksCache);
+    }
+    try {
+      var ov = readLocalOverlaySafe();
+      if (ov && ov.siteConfig && Array.isArray(ov.siteConfig.learningRanks) && ov.siteConfig.learningRanks.length > 0) {
+        return sanitizeLearningRanksFast(ov.siteConfig.learningRanks);
+      }
+    } catch (_) {}
+    try {
+      if (global.LinguaSiteConfig && Array.isArray(global.LinguaSiteConfig.learningRanks) && global.LinguaSiteConfig.learningRanks.length > 0) {
+        return sanitizeLearningRanksFast(global.LinguaSiteConfig.learningRanks);
+      }
+    } catch (_) {}
+    return cloneDefaultRanksFast();
+  }
+
+  function ingestLessonXpSourceFast(source) {
+    if (!source) return;
+    if (Array.isArray(source)) {
+      for (var i = 0; i < source.length; i++) {
+        var row = source[i];
+        if (!row || typeof row !== 'object') continue;
+        var id = String(row.id || row.lessonId || row.lesson_id || '').trim();
+        var key = normalizeLessonIdKeyFast(id);
+        if (!key) continue;
+        var xpNum = Number(row.xp !== undefined ? row.xp : (row.xpPoints !== undefined ? row.xpPoints : (row.xp_points !== undefined ? row.xp_points : 0)));
+        fastLessonXpMapCache[key] = Number.isFinite(xpNum) && xpNum >= 0 ? Math.min(1000000, Math.round(xpNum)) : 0;
+        if (row.title) fastLessonTitleMapCache[key] = String(row.title).trim();
+      }
+      return;
+    }
+    if (typeof source === 'object') {
+      var keys = Object.keys(source);
+      for (var j = 0; j < keys.length; j++) {
+        var k = keys[j];
+        var item = source[k];
+        if (!item || typeof item !== 'object') continue;
+        var cid = String(item.lessonId || item.id || k || '').trim();
+        var ckey = normalizeLessonIdKeyFast(cid);
+        if (!ckey) continue;
+        if (item.xp !== undefined || item.xpPoints !== undefined || item.xp_points !== undefined) {
+          var cxp = Number(item.xp !== undefined ? item.xp : (item.xpPoints !== undefined ? item.xpPoints : item.xp_points));
+          fastLessonXpMapCache[ckey] = Number.isFinite(cxp) && cxp >= 0 ? Math.min(1000000, Math.round(cxp)) : 0;
+        }
+        if (item.title && !fastLessonTitleMapCache[ckey]) {
+          fastLessonTitleMapCache[ckey] = String(item.title).trim();
+        }
+      }
+    }
+  }
+
+  function resolveLessonXpFast(lessonId, opts) {
+    var key = normalizeLessonIdKeyFast(lessonId);
+    if (!key) return 0;
+    if (opts && opts.lessonXpMap && typeof opts.lessonXpMap === 'object') {
+      if (opts.lessonXpMap[lessonId] !== undefined) return Math.max(0, Math.round(Number(opts.lessonXpMap[lessonId]) || 0));
+      if (opts.lessonXpMap[key] !== undefined) return Math.max(0, Math.round(Number(opts.lessonXpMap[key]) || 0));
+    }
+    if (opts && Array.isArray(opts.lessons)) {
+      for (var i = 0; i < opts.lessons.length; i++) {
+        var l = opts.lessons[i];
+        if (!l) continue;
+        if (normalizeLessonIdKeyFast(l.id || l.lessonId || l.lesson_id) === key) {
+          var raw = Number(l.xp !== undefined ? l.xp : (l.xpPoints !== undefined ? l.xpPoints : (l.xp_points !== undefined ? l.xp_points : 0)));
+          return Number.isFinite(raw) && raw >= 0 ? Math.min(1000000, Math.round(raw)) : 0;
+        }
+      }
+    }
+    if (opts && opts.lessonCatalog && typeof opts.lessonCatalog === 'object') {
+      var direct = opts.lessonCatalog[lessonId];
+      if (direct && direct.xp !== undefined) {
+        return Math.max(0, Math.min(1000000, Math.round(Number(direct.xp) || 0)));
+      }
+      var ckeys = Object.keys(opts.lessonCatalog);
+      for (var j = 0; j < ckeys.length; j++) {
+        var entry = opts.lessonCatalog[ckeys[j]];
+        if (entry && normalizeLessonIdKeyFast(entry.lessonId || entry.id || ckeys[j]) === key && entry.xp !== undefined) {
+          return Math.max(0, Math.min(1000000, Math.round(Number(entry.xp) || 0)));
+        }
+      }
+    }
+    if (fastLessonXpMapCache[key] !== undefined) {
+      return Math.max(0, Math.min(1000000, Math.round(Number(fastLessonXpMapCache[key]) || 0)));
+    }
+    return 0;
+  }
 
   function getLocalDateStrFast(date) {
     var d = date ? new Date(date) : new Date();
@@ -441,56 +596,233 @@
     return best;
   }
 
-  function getRankInfoFast(completedCount) {
-    var count = typeof completedCount === 'number' && Number.isFinite(completedCount)
-      ? Math.max(0, Math.floor(completedCount))
+  function getRankInfoFast(totalXpInput, ranksOverride, snapOverride) {
+    var xp = typeof totalXpInput === 'number' && Number.isFinite(totalXpInput)
+      ? Math.max(0, Math.round(totalXpInput))
       : 0;
-    var current = RANK_DEFINITIONS_FAST[0];
-    for (var i = RANK_DEFINITIONS_FAST.length - 1; i >= 0; i--) {
-      if (count >= RANK_DEFINITIONS_FAST[i].minCompleted) {
-        current = RANK_DEFINITIONS_FAST[i];
+    var ranks = resolveActiveLearningRanksFast(ranksOverride, snapOverride);
+    var currentIdx = 0;
+    for (var i = ranks.length - 1; i >= 0; i--) {
+      if (xp >= ranks[i].xpRequired) {
+        currentIdx = i;
         break;
       }
     }
+    var current = ranks[currentIdx] || ranks[0];
+    var nextDef = currentIdx + 1 < ranks.length ? ranks[currentIdx + 1] : null;
+    var level = currentIdx + 1;
+    var cls = RANK_CLASSES_FAST[Math.min(currentIdx, RANK_CLASSES_FAST.length - 1)] || 'rank-starter';
+    var defaultIcons = ['🌱', '📘', '🌿', '🗣️', '👑'];
+    var icon = current.icon || defaultIcons[Math.min(currentIdx, defaultIcons.length - 1)] || '⭐';
+
     var progressPercent = 100;
-    var progressText = 'Maximum Rank Achieved!';
+    var progressText = xp.toLocaleString() + ' XP · Maximum Rank';
     var nextRankName = 'Max Rank';
     var nextRankLabel = 'Max Rank';
     var neededForNext = 0;
-    if (current.nextRequired !== null) {
-      var prevMin = current.minCompleted;
-      var nextReq = current.nextRequired;
-      var numerator = Math.max(0, count - prevMin);
-      var denominator = Math.max(1, nextReq - prevMin);
-      progressPercent = Math.min(100, Math.round((numerator / denominator) * 100));
-      progressText = count + ' / ' + nextReq + ' completed';
-      var nextDef = null;
-      for (var j = 0; j < RANK_DEFINITIONS_FAST.length; j++) {
-        if (RANK_DEFINITIONS_FAST[j].minCompleted === current.nextRequired) {
-          nextDef = RANK_DEFINITIONS_FAST[j];
-          break;
-        }
-      }
-      nextRankLabel = nextDef ? nextDef.rank : 'Next Rank';
+    var nextRequired = null;
+
+    if (nextDef) {
+      nextRequired = nextDef.xpRequired;
+      var prevMin = xp < current.xpRequired ? 0 : current.xpRequired;
+      var numerator = Math.max(0, xp - prevMin);
+      var denominator = Math.max(1, nextRequired - prevMin);
+      progressPercent = Math.max(0, Math.min(100, Math.round((numerator / denominator) * 100)));
+      progressText = xp.toLocaleString() + ' / ' + nextRequired.toLocaleString() + ' XP';
+      nextRankLabel = nextDef.name;
       nextRankName = 'Next: ' + nextRankLabel;
-      neededForNext = Math.max(1, nextReq - count);
+      neededForNext = Math.max(0, nextRequired - xp);
     }
+
     return {
-      level: current.level,
-      rank: current.rank,
-      chineseRank: current.chineseRank,
-      minCompleted: current.minCompleted,
-      icon: current.icon,
-      cls: current.cls,
-      class: current.cls,
-      nextRequired: current.nextRequired,
-      count: count,
+      id: current.id,
+      level: level,
+      rank: current.name,
+      name: current.name,
+      chineseRank: current.chineseName || '',
+      chineseName: current.chineseName || '',
+      xpRequired: current.xpRequired,
+      minXp: current.xpRequired,
+      minCompleted: current.xpRequired,
+      icon: icon,
+      cls: cls,
+      class: cls,
+      nextRequired: nextRequired,
+      totalXp: xp,
+      xp: xp,
+      count: xp,
       progressPercent: progressPercent,
       progressText: progressText,
       nextRankName: nextRankName,
       nextRankLabel: nextRankLabel,
-      neededForNext: neededForNext
+      neededForNext: neededForNext,
+      xpNeeded: neededForNext,
+      isMaxRank: nextRequired === null,
+      ranks: ranks.map(function (r, idx) {
+        return {
+          id: r.id,
+          level: idx + 1,
+          name: r.name,
+          chineseName: r.chineseName || '',
+          xpRequired: r.xpRequired,
+          icon: r.icon || defaultIcons[Math.min(idx, defaultIcons.length - 1)] || '⭐',
+          achieved: xp >= r.xpRequired,
+          isCurrent: idx === currentIdx
+        };
+      })
     };
+  }
+
+  function computeUserXpAndRankFast(prog, opts) {
+    var safeProg = prog && typeof prog === 'object' ? prog : {};
+    var completedIds = dedupeCompletedLessonIdsFast(safeProg.completedLessonIds);
+    var completedMap = {};
+    for (var i = 0; i < completedIds.length; i++) {
+      var ck = normalizeLessonIdKeyFast(completedIds[i]);
+      if (ck) completedMap[ck] = completedIds[i];
+    }
+
+    var sp = safeProg.skillProgress && typeof safeProg.skillProgress === 'object' ? safeProg.skillProgress : {};
+    var lpSources = [sp];
+    if (sp.lessonProgress && typeof sp.lessonProgress === 'object') {
+      lpSources.push(sp.lessonProgress);
+    }
+
+    var combinedByKey = {};
+    var orderedKeys = [];
+    function ensureKey(rawId) {
+      var clean = String(rawId || '').trim();
+      var k = normalizeLessonIdKeyFast(clean);
+      if (!k) return null;
+      if (!combinedByKey[k]) {
+        orderedKeys.push(k);
+        combinedByKey[k] = { lessonId: clean, progressPct: 0, isCompleted: false };
+      }
+      return combinedByKey[k];
+    }
+
+    for (var c = 0; c < completedIds.length; c++) {
+      var recC = ensureKey(completedIds[c]);
+      if (recC) {
+        recC.isCompleted = true;
+        recC.progressPct = 100;
+      }
+    }
+
+    for (var sIdx = 0; sIdx < lpSources.length; sIdx++) {
+      var lp = lpSources[sIdx];
+      var lpKeys = Object.keys(lp);
+      for (var j = 0; j < lpKeys.length; j++) {
+        var lId = lpKeys[j];
+        if (lId === 'lessonProgress') continue;
+        var entry = lp[lId];
+        if (!entry || typeof entry !== 'object') continue;
+        var tp = entry.tabProgress && typeof entry.tabProgress === 'object' ? entry.tabProgress : null;
+        var pct = 0;
+        if (tp && tp.progressPct !== undefined) {
+          pct = Math.max(0, Math.min(100, Math.round(Number(tp.progressPct) || 0)));
+        } else if (typeof entry.progressPct === 'number') {
+          pct = Math.max(0, Math.min(100, Math.round(entry.progressPct)));
+        } else {
+          continue;
+        }
+        var recL = ensureKey(lId);
+        if (recL) {
+          if (pct > recL.progressPct) recL.progressPct = pct;
+          if (recL.progressPct >= 100) recL.isCompleted = true;
+        }
+      }
+    }
+
+    var totalXp = 0;
+    var lessonXpBreakdown = [];
+    for (var m = 0; m < orderedKeys.length; m++) {
+      var key = orderedKeys[m];
+      var item = combinedByKey[key];
+      var pctFinal = item.isCompleted ? 100 : Math.max(0, Math.min(100, Math.round(item.progressPct || 0)));
+      var lessonXp = resolveLessonXpFast(item.lessonId, opts);
+      var earnedXp = lessonXp > 0 && pctFinal > 0 ? Math.round((lessonXp * pctFinal) / 100) : 0;
+      totalXp += earnedXp;
+      var title = fastLessonTitleMapCache[key] || item.lessonId;
+      if (opts && opts.lessonCatalog && opts.lessonCatalog[item.lessonId] && opts.lessonCatalog[item.lessonId].title) {
+        title = String(opts.lessonCatalog[item.lessonId].title);
+      }
+      lessonXpBreakdown.push({
+        lessonId: item.lessonId,
+        title: title,
+        xp: lessonXp,
+        progressPct: pctFinal,
+        earnedXp: earnedXp,
+        isCompleted: item.isCompleted
+      });
+    }
+
+    var rank = getRankInfoFast(totalXp, opts && opts.ranks, opts && opts.snap);
+    return {
+      totalXp: totalXp,
+      lessonXpBreakdown: lessonXpBreakdown,
+      ranks: rank.ranks,
+      rank: rank
+    };
+  }
+
+  function hydrateXpConfigFromBackendFast(onUpdated) {
+    if (fastXpHydratePromise) return fastXpHydratePromise;
+    fastXpHydratePromise = (async function () {
+      var changed = false;
+      var cfgUrls = ['/api/site-config', 'data/site-config.json'];
+      try {
+        if (global.LinguaBackend && typeof global.LinguaBackend.getApiBaseUrl === 'function') {
+          var apiBase = String(global.LinguaBackend.getApiBaseUrl() || '').replace(/\/+$/, '');
+          if (apiBase) cfgUrls.unshift(apiBase + '/api/site-config');
+        }
+      } catch (_) {}
+      for (var i = 0; i < cfgUrls.length; i++) {
+        try {
+          var res = await fetchWithTimeout(cfgUrls[i], { cache: 'no-store' }, 4000);
+          if (res && res.ok) {
+            var data = await res.json();
+            var cfg = data && data.config && typeof data.config === 'object' ? data.config : data;
+            if (cfg && Array.isArray(cfg.learningRanks) && cfg.learningRanks.length > 0) {
+              fastLearningRanksCache = sanitizeLearningRanksFast(cfg.learningRanks);
+              changed = true;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+
+      var lessonUrls = ['/api/lessons-data', 'data/lessons.json'];
+      try {
+        if (global.LinguaBackend && typeof global.LinguaBackend.getApiBaseUrl === 'function') {
+          var apiBaseL = String(global.LinguaBackend.getApiBaseUrl() || '').replace(/\/+$/, '');
+          if (apiBaseL) lessonUrls.unshift(apiBaseL + '/api/lessons-data');
+        }
+      } catch (_) {}
+      for (var j = 0; j < lessonUrls.length; j++) {
+        try {
+          var lres = await fetchWithTimeout(lessonUrls[j], { cache: 'no-store' }, 4500);
+          if (lres && lres.ok) {
+            var ldata = await lres.json();
+            var rows = (ldata && ldata.sheets && Array.isArray(ldata.sheets.Lessons))
+              ? ldata.sheets.Lessons
+              : (Array.isArray(ldata && ldata.lessons) ? ldata.lessons : []);
+            if (rows.length > 0) {
+              ingestLessonXpSourceFast(rows);
+              changed = true;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+      if (changed && typeof onUpdated === 'function') {
+        try { onUpdated(); } catch (_) {}
+      }
+      return changed;
+    })().catch(function () {
+      return false;
+    });
+    return fastXpHydratePromise;
   }
 
   function normalizeUserRecord(rawU) {
@@ -2007,24 +2339,79 @@
       });
     };
 
-    api.getRankInfo = function (completedCount) {
-      if (typeof completedCount === 'number' && Number.isFinite(completedCount)) {
-        return getRankInfoFast(completedCount);
-      }
+    api.getDefaultLearningRanks = function () {
+      return cloneDefaultRanksFast();
+    };
+
+    api.getLearningRanks = function (ranksOverride) {
       var snap = computeMergedState();
-      if (!snap || !snap.user) return getRankInfoFast(0);
+      return resolveActiveLearningRanksFast(ranksOverride, snap);
+    };
+
+    api.setLearningRanksCache = function (ranks) {
+      if (Array.isArray(ranks)) {
+        fastLearningRanksCache = sanitizeLearningRanksFast(ranks);
+        try {
+          var ov = readLocalOverlaySafe();
+          ov.siteConfig = Object.assign({}, ov.siteConfig || {}, { learningRanks: fastLearningRanksCache });
+          writeLocalOverlaySafe(ov);
+        } catch (_) {}
+        notifyAllListeners();
+      }
+      return api.getLearningRanks();
+    };
+
+    api.setLessonXpMap = function (lessonsOrCatalog) {
+      ingestLessonXpSourceFast(lessonsOrCatalog);
+      notifyAllListeners();
+    };
+
+    api.getLessonXp = function (lessonId, lessonsOverride) {
+      var snap = computeMergedState();
+      if (snap && snap.lessonCatalog) ingestLessonXpSourceFast(snap.lessonCatalog);
+      return resolveLessonXpFast(lessonId, {
+        lessons: Array.isArray(lessonsOverride) ? lessonsOverride : undefined,
+        lessonCatalog: snap && snap.lessonCatalog
+      });
+    };
+
+    api.computeUserXpAndRank = function (userProgressObj, opts) {
+      var snap = computeMergedState();
+      if (snap && snap.lessonCatalog) ingestLessonXpSourceFast(snap.lessonCatalog);
+      return computeUserXpAndRankFast(userProgressObj, Object.assign({
+        lessonCatalog: snap && snap.lessonCatalog,
+        snap: snap
+      }, opts || {}));
+    };
+
+    api.getRankInfo = function (xpOverride, ranksOverride) {
+      var snap = computeMergedState();
+      if (typeof xpOverride === 'number' && Number.isFinite(xpOverride)) {
+        return getRankInfoFast(xpOverride, ranksOverride, snap);
+      }
+      if (!snap || !snap.user) return getRankInfoFast(0, ranksOverride, snap);
       var prog = getCanonicalProgressFromSnap(snap);
-      return getRankInfoFast(prog && Array.isArray(prog.completedLessonIds) ? prog.completedLessonIds.length : 0);
+      if (snap.lessonCatalog) ingestLessonXpSourceFast(snap.lessonCatalog);
+      return computeUserXpAndRankFast(prog, {
+        lessonCatalog: snap.lessonCatalog,
+        ranks: ranksOverride,
+        snap: snap
+      }).rank;
     };
 
     api.getProgressSummary = function () {
       var snap = computeMergedState();
+      if (snap && snap.lessonCatalog) ingestLessonXpSourceFast(snap.lessonCatalog);
       if (!snap || !snap.user || !snap.user.uid) {
+        var emptyRank = getRankInfoFast(0, null, snap);
         return {
           isSignedIn: false,
           uid: '',
           totalCompleted: 0,
           completedLessonIds: [],
+          totalXp: 0,
+          lessonXpBreakdown: [],
+          ranks: emptyRank.ranks,
           currentStreak: 0,
           bestStreak: 0,
           lastCompletedDate: '',
@@ -2033,7 +2420,7 @@
           reminderEnabled: false,
           reminderTime: '18:00',
           lastNotifiedDate: '',
-          rank: getRankInfoFast(0)
+          rank: emptyRank
         };
       }
       var prog = getCanonicalProgressFromSnap(snap) || createDefaultUserProgressFast(snap.user.uid);
@@ -2041,11 +2428,18 @@
       var totalCompleted = completedIds.length;
       var lastCompletedDate = prog.lastCompletedDate || '';
       var today = getLocalDateStrFast();
+      var xpSummary = computeUserXpAndRankFast(prog, {
+        lessonCatalog: snap.lessonCatalog,
+        snap: snap
+      });
       return {
         isSignedIn: true,
         uid: String(snap.user.uid),
         totalCompleted: totalCompleted,
         completedLessonIds: completedIds,
+        totalXp: xpSummary.totalXp,
+        lessonXpBreakdown: xpSummary.lessonXpBreakdown,
+        ranks: xpSummary.ranks,
         currentStreak: Number(prog.currentStreak) || 0,
         bestStreak: Number(prog.bestStreak) || 0,
         lastCompletedDate: lastCompletedDate,
@@ -2054,9 +2448,24 @@
         reminderEnabled: prog.reminderEnabled !== false,
         reminderTime: prog.reminderTime || '18:00',
         lastNotifiedDate: prog.lastNotifiedDate || '',
-        rank: getRankInfoFast(totalCompleted)
+        rank: xpSummary.rank
       };
     };
+
+    void hydrateXpConfigFromBackendFast(function () {
+      notifyAllListeners();
+    });
+
+    if (typeof window !== 'undefined' && !window.__lpXpSiteConfigListenerBound) {
+      window.__lpXpSiteConfigListenerBound = true;
+      window.addEventListener('lingua-site-config-change', function (ev) {
+        var cfg = ev && ev.detail && (ev.detail.config || ev.detail);
+        if (cfg && Array.isArray(cfg.learningRanks) && cfg.learningRanks.length > 0) {
+          fastLearningRanksCache = sanitizeLearningRanksFast(cfg.learningRanks);
+          notifyAllListeners();
+        }
+      });
+    }
 
     api.recordLessonCompletedProgress = async function (lessonId, completed) {
       var isDone = completed !== false;

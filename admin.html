@@ -19,7 +19,7 @@
   <link rel="preload" href="data/lessons.json" as="fetch" crossorigin>
   <link rel="preload" href="data/stories.json" as="fetch" crossorigin>
   <link rel="preload" href="data/reels_stories.json" as="fetch" crossorigin>
-  <link rel="stylesheet" href="style.css?v=excel76">
+  <link rel="stylesheet" href="style.css?v=excel79">
   <!-- Early theme application to avoid flash of incorrect theme on reload -->
   <script>
     (function () {
@@ -101,6 +101,10 @@
           <span>Lessons &amp; Exercises</span>
           <span class="admin-nav-count" id="countLessons">0</span>
         </button>
+        <button type="button" class="admin-nav-btn" data-admin-tab="ranks" role="tab" aria-selected="false">
+          <span>Learning Rank</span>
+          <span class="admin-nav-count" id="countRanks">5</span>
+        </button>
         <button type="button" class="admin-nav-btn" data-admin-tab="games" role="tab" aria-selected="false">
           <span>Wordwall Games</span>
           <span class="admin-nav-count" id="countGames">0</span>
@@ -178,17 +182,17 @@
   <script src="audio-engine.js?v=static1"></script>
 
   <!-- Runtime Backend URL & Media Asset Resolver -->
-  <script src="backend-config.js?v=excel62"></script>
+  <script src="backend-config.js?v=excel64"></script>
 
   <!-- Excel Auth & Membership Client -->
   <script src="vendor/firebase-app.js?v=excel77"></script>
-  <script src="fast-auth.js?v=excel66"></script>
-  <script src="auth-ui.js?v=excel72"></script>
+  <script src="fast-auth.js?v=excel67"></script>
+  <script src="auth-ui.js?v=excel74"></script>
 
   <!-- Shared Header Controller -->
-  <script src="header.js?v=excel62" defer></script>
+  <script src="header.js?v=excel64" defer></script>
 
   <!-- Admin CMS Controller -->
-  <script src="admin.js?v=excel82" defer></script>
+  <script src="admin.js?v=excel83" defer></script>
 </body>
 </html>

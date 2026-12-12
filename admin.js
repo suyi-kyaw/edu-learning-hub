@@ -19,6 +19,7 @@
     stories: 'Stories & Exercises',
     reels: 'Short Reels',
     lessons: 'Lessons & Exercises',
+    ranks: 'Learning Rank',
     games: 'Wordwall Games',
     users: 'Users & Memberships',
     classes: 'Classes & Batches',
@@ -2760,6 +2761,14 @@
       } else {
         setSyncStatus('Static Excel Loaded');
       }
+      if (window.LinguaAuth) {
+        if (typeof window.LinguaAuth.setLessonXpMap === 'function') {
+          window.LinguaAuth.setLessonXpMap(state.lessonsData.Lessons || []);
+        }
+        if (typeof window.LinguaAuth.setLearningRanksCache === 'function' && Array.isArray(state.siteConfig?.learningRanks)) {
+          window.LinguaAuth.setLearningRanksCache(state.siteConfig.learningRanks);
+        }
+      }
       updateNavCounts();
       renderActiveTab();
       hydrateUntouchedHomepageFormFields(state.siteConfig);
@@ -2772,16 +2781,99 @@
     }
   }
 
+  const DEFAULT_ADMIN_LEARNING_RANKS = [
+    { id: 'starter', name: 'Starter', chineseName: '入门者', xpRequired: 0, icon: '🌱' },
+    { id: 'beginner', name: 'Beginner', chineseName: '初学者', xpRequired: 100, icon: '📘' },
+    { id: 'steady-learner', name: 'Steady Learner', chineseName: '稳步学者', xpRequired: 300, icon: '🌿' },
+    { id: 'rising-speaker', name: 'Rising Speaker', chineseName: '口语新星', xpRequired: 600, icon: '🗣️' },
+    { id: 'mandarin-pro', name: 'Mandarin Pro', chineseName: '中文达人', xpRequired: 1000, icon: '👑' }
+  ];
+
+  function sanitizeAdminLearningRanks(raw) {
+    if (!Array.isArray(raw)) {
+      return DEFAULT_ADMIN_LEARNING_RANKS.map((r) => ({ ...r }));
+    }
+    const out = [];
+    const seenIds = new Set();
+    const seenXp = new Set();
+    for (let i = 0; i < raw.length; i++) {
+      if (out.length >= 30) break;
+      const item = raw[i];
+      if (!item || typeof item !== 'object') continue;
+      const name = String(item.name || item.rank || '').trim().slice(0, 48);
+      if (!name) continue;
+      const rawXp = Number(String(item.xpRequired ?? item.xp_required ?? item.minXp ?? '').replace(/,/g, '').trim());
+      if (!Number.isFinite(rawXp) || rawXp < 0) continue;
+      const xpRequired = Math.max(0, Math.min(1000000, Math.round(rawXp)));
+      if (seenXp.has(xpRequired)) continue;
+      let baseId = String(item.id || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48);
+      if (!baseId) {
+        baseId = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 42) || `rank-${i + 1}`;
+      }
+      let cleanId = baseId;
+      let suffix = 2;
+      while (seenIds.has(cleanId)) cleanId = `${baseId.slice(0, 42)}-${suffix++}`;
+      seenIds.add(cleanId);
+      seenXp.add(xpRequired);
+      out.push({
+        id: cleanId,
+        name,
+        chineseName: String(item.chineseName || item.chineseRank || item.chinese_name || '').trim().slice(0, 24),
+        xpRequired,
+        icon: String(item.icon || '').trim().slice(0, 8)
+      });
+    }
+    if (!out.length) return DEFAULT_ADMIN_LEARNING_RANKS.map((r) => ({ ...r }));
+    out.sort((a, b) => a.xpRequired - b.xpRequired);
+    return out;
+  }
+
+  function getAdminLearningRanks() {
+    if (state.siteConfig && Array.isArray(state.siteConfig.learningRanks) && state.siteConfig.learningRanks.length > 0) {
+      return sanitizeAdminLearningRanks(state.siteConfig.learningRanks);
+    }
+    if (window.LinguaAuth && typeof window.LinguaAuth.getLearningRanks === 'function') {
+      return sanitizeAdminLearningRanks(window.LinguaAuth.getLearningRanks());
+    }
+    return DEFAULT_ADMIN_LEARNING_RANKS.map((r) => ({ ...r }));
+  }
+
+  async function saveAdminLearningRanks(nextRanks, successMessage) {
+    const cleanRanks = sanitizeAdminLearningRanks(nextRanks);
+    const mergedPayload = {
+      ...(state.siteConfig && typeof state.siteConfig === 'object' ? state.siteConfig : {}),
+      learningRanks: cleanRanks
+    };
+    setSyncStatus('Saving learning ranks…');
+    const saved = await window.LinguaAuth.saveSiteConfig(mergedPayload);
+    const finalRanks = sanitizeAdminLearningRanks(saved?.learningRanks || cleanRanks);
+    state.siteConfig = { ...(saved || mergedPayload), learningRanks: finalRanks };
+    if (window.LinguaAuth && typeof window.LinguaAuth.setLearningRanksCache === 'function') {
+      window.LinguaAuth.setLearningRanksCache(finalRanks);
+    }
+    updateNavCounts();
+    setSyncStatus(saved && saved._savedLocallyOnly ? 'Saved locally' : 'Saved & Synced');
+    toast(successMessage || 'Learning Ranks saved and synced.');
+    return finalRanks;
+  }
+
   function updateNavCounts() {
     const cStories = document.getElementById('countStories');
     const cReels = document.getElementById('countReels');
     const cLessons = document.getElementById('countLessons');
+    const cRanks = document.getElementById('countRanks');
     const cGames = document.getElementById('countGames');
     const cUsers = document.getElementById('countUsers');
     const cClasses = document.getElementById('countClasses');
     if (cStories) cStories.textContent = String(state.storiesData.Lessons.length);
     if (cReels) cReels.textContent = String(state.reelsData.Videos.length);
     if (cLessons) cLessons.textContent = String(state.lessonsData.Lessons.length);
+    if (cRanks) cRanks.textContent = String(getAdminLearningRanks().length);
     if (cGames) cGames.textContent = String(state.lessonsData.Games.length);
     if (cClasses) cClasses.textContent = String((state.classesData?.batches || []).length);
     if (cUsers) {
@@ -6464,6 +6556,7 @@
         coursePrices,
         coursePracticePrices,
         courseIntroVideos: state.siteConfig?.courseIntroVideos || {},
+        learningRanks: getAdminLearningRanks(),
         contactEmail: val('cfgContactEmail'),
         contactPhone: val('cfgContactPhone'),
         contactTelegram: val('cfgContactTelegram') || val('cfgContactPhone'),
@@ -11077,6 +11170,7 @@
                 <th>Course</th>
                 <th>Lesson Title</th>
                 <th>Access / Price</th>
+                <th class="num">XP</th>
                 <th class="num">Listening</th>
                 <th class="num">Reading</th>
                 <th class="num">Writing</th>
@@ -11147,6 +11241,7 @@
                             </span>
                             ${pracLine}
                           </td>
+                          <td class="num" style="font-variant-numeric:tabular-nums; font-weight:${Math.max(0, Math.round(Number(l.xp) || 0)) > 0 ? '700' : '500'}; color:${Math.max(0, Math.round(Number(l.xp) || 0)) > 0 ? '#0f172a' : '#94a3b8'};">${Math.max(0, Math.round(Number(l.xp) || 0)).toLocaleString()} XP</td>
                           <td class="num">${listeningCount}</td>
                           <td class="num">${readingCount}</td>
                           <td class="num">${writingCount}</td>
@@ -11184,7 +11279,7 @@
                       `;
                       })
                       .join('')
-                  : `<tr><td colspan="10" style="text-align:center; color:#64748b; padding:24px;">No matching lessons found.</td></tr>`
+                  : `<tr><td colspan="11" style="text-align:center; color:#64748b; padding:24px;">No matching lessons found.</td></tr>`
               }
             </tbody>
           </table>
@@ -12684,9 +12779,20 @@
           </div>
         </div>
 
-        <div class="admin-field" style="margin-top:10px;">
-          <label for="lsMeaning">Meaning</label>
-          <input type="text" class="admin-input" id="lsMeaning" value="${escapeHTML(base.meaning || '')}" />
+        <div class="admin-grid-2" style="margin-top:10px;">
+          <div class="admin-field">
+            <label for="lsMeaning">Meaning</label>
+            <input type="text" class="admin-input" id="lsMeaning" value="${escapeHTML(base.meaning || '')}" />
+          </div>
+          <div class="admin-field">
+            <label for="lsXp">Lesson XP Reward</label>
+            <input type="number" class="admin-input" id="lsXp" min="0" max="1000000" step="1" value="${escapeHTML(
+              String(Math.max(0, Math.min(1000000, Math.round(Number(base.xp ?? base.xpPoints ?? base.xp_points ?? 0) || 0))))
+            )}" placeholder="0" style="font-variant-numeric:tabular-nums;" />
+            <div style="font-size:0.74rem; color:#64748b; margin-top:3px;">
+              Default 0 XP. Learners earn XP proportionally from this lesson's progress bar (e.g., 50% of 100 XP = 50 XP).
+            </div>
+          </div>
         </div>
 
         <div class="admin-grid-2" style="margin-top:10px;">
@@ -13207,6 +13313,8 @@
         const pdfsJson = populatedPdfs.length ? JSON.stringify(populatedPdfs) : '';
 
         const showInLessonPage = Boolean(document.getElementById('lsShowInLessonPage')?.checked);
+        const rawXpInput = Number(String(document.getElementById('lsXp')?.value ?? 0).replace(/,/g, '').trim());
+        const xp = Number.isFinite(rawXpInput) && rawXpInput >= 0 ? Math.min(1000000, Math.round(rawXpInput)) : 0;
 
         const rec = {
           id,
@@ -13230,6 +13338,7 @@
           accessType,
           price,
           practicePrice,
+          xp,
           showInLessonPage,
           updatedAt: nowIso
         };
@@ -13298,6 +13407,9 @@
             exercises: state.lessonsData.Exercises || []
           });
         }
+        if (window.LinguaAuth && typeof window.LinguaAuth.setLessonXpMap === 'function') {
+          window.LinguaAuth.setLessonXpMap(state.lessonsData.Lessons || []);
+        }
         if (window.LinguaAuth && typeof window.LinguaAuth.saveLessonCatalogItems === 'function') {
           try {
             await window.LinguaAuth.saveLessonCatalogItems([
@@ -13308,6 +13420,7 @@
                 accessType,
                 price,
                 practicePrice,
+                xp,
                 hasExercises: lessonExCount > 0,
                 showInLessonPage
               }
@@ -15802,11 +15915,37 @@
       if (id) lessonLookup.set(id.toLowerCase(), l);
     });
 
+    const resolveAdminRankFromXp = (totalXpVal) => {
+      const ranks = getAdminLearningRanks();
+      if (window.LinguaAuth && typeof window.LinguaAuth.getRankInfo === 'function') {
+        return window.LinguaAuth.getRankInfo(totalXpVal, ranks);
+      }
+      const xpSafe = Math.max(0, Math.round(Number(totalXpVal) || 0));
+      let curIdx = 0;
+      for (let i = ranks.length - 1; i >= 0; i--) {
+        if (xpSafe >= ranks[i].xpRequired) {
+          curIdx = i;
+          break;
+        }
+      }
+      const cur = ranks[curIdx] || ranks[0];
+      return {
+        level: curIdx + 1,
+        rank: cur.name,
+        chineseRank: cur.chineseName || '',
+        icon: cur.icon || '🌱',
+        xpRequired: cur.xpRequired,
+        totalXp: xpSafe
+      };
+    };
+
     if (!prog) {
       return {
         entries: [],
         completedCount: 0,
         activeCount: 0,
+        totalXp: 0,
+        rankInfo: resolveAdminRankFromXp(0),
         summaryText: 'No activity yet',
         summaryPct: 0,
         summaryBadge: 'is-idle'
@@ -15819,12 +15958,16 @@
     const allLessonKeys = new Set([...completedIds, ...Object.keys(skillMap)]);
 
     const entries = [];
+    const seenNormKeys = new Set();
     allLessonKeys.forEach((rawId) => {
       const cleanId = String(rawId || '').trim();
-      if (!cleanId) return;
+      if (!cleanId || cleanId === 'lessonProgress') return;
       const normId = cleanId.toLowerCase();
+      if (seenNormKeys.has(normId)) return;
+      seenNormKeys.add(normId);
       const lessonMeta = lessonLookup.get(normId);
       const title = lessonMeta ? String(lessonMeta.title || lessonMeta.id || cleanId).trim() : cleanId;
+      const lessonXp = lessonMeta ? Math.max(0, Math.min(1000000, Math.round(Number(lessonMeta.xp ?? lessonMeta.xpPoints ?? lessonMeta.xp_points ?? 0) || 0))) : 0;
       const skillEntry = skillMap[cleanId] || skillMap[Object.keys(skillMap).find((k) => k.toLowerCase() === normId) || ''] || null;
       const tp = skillEntry && skillEntry.tabProgress && typeof skillEntry.tabProgress === 'object' ? skillEntry.tabProgress : null;
       const isCompleted = completedSet.has(normId) || Boolean(tp && Number(tp.progressPct) >= 100);
@@ -15835,6 +15978,8 @@
           title,
           isCompleted: true,
           pct: 100,
+          xp: lessonXp,
+          earnedXp: lessonXp,
           tabStatusText: '✓ Completed (All Tabs)',
           updatedAt: String(tp?.updatedAt || '')
         });
@@ -15848,6 +15993,7 @@
         const lastTab = String(tp.lastCompletedTab || '').trim().toLowerCase() || (doneTabs[doneTabs.length - 1] || '');
         const highestTab = String(tp.highestUnlockedTab || 'video').trim().toLowerCase();
         const pct = Math.max(0, Math.min(99, Math.round(Number(tp.progressPct) || 0)));
+        const earnedXp = lessonXp > 0 && pct > 0 ? Math.round((lessonXp * pct) / 100) : 0;
         const lastLbl = ADMIN_TAB_LABELS[lastTab] || '';
         const nextLbl = ADMIN_TAB_LABELS[highestTab] || '';
         const tabStatusText = lastLbl
@@ -15862,6 +16008,8 @@
           title,
           isCompleted: false,
           pct,
+          xp: lessonXp,
+          earnedXp,
           tabStatusText,
           updatedAt: String(tp.updatedAt || '')
         });
@@ -15877,11 +16025,14 @@
           const furthest = activeSkills[0];
           const idx = Math.max(1, ADMIN_TAB_ORDER.indexOf(furthest));
           const approxPct = Math.min(95, Math.round((idx / 5) * 100));
+          const earnedXp = lessonXp > 0 && approxPct > 0 ? Math.round((lessonXp * approxPct) / 100) : 0;
           entries.push({
             lessonId: cleanId,
             title,
             isCompleted: false,
             pct: approxPct,
+            xp: lessonXp,
+            earnedXp,
             tabStatusText: `In ${ADMIN_TAB_LABELS[furthest] || furthest}`,
             updatedAt: String(skillEntry[furthest]?.updatedAt || '')
           });
@@ -15896,6 +16047,8 @@
       return a.title.localeCompare(b.title);
     });
 
+    const totalXp = entries.reduce((sum, e) => sum + (Number(e.earnedXp) || 0), 0);
+    const rankInfo = resolveAdminRankFromXp(totalXp);
     const completedCount = entries.filter((e) => e.isCompleted).length;
     const inProgress = entries.filter((e) => !e.isCompleted);
     if (entries.length === 0) {
@@ -15903,6 +16056,8 @@
         entries,
         completedCount: 0,
         activeCount: 0,
+        totalXp: 0,
+        rankInfo,
         summaryText: 'No activity yet',
         summaryPct: 0,
         summaryBadge: 'is-idle'
@@ -15915,6 +16070,8 @@
         entries,
         completedCount,
         activeCount: inProgress.length,
+        totalXp,
+        rankInfo,
         summaryText: `${prefix}${latest.title}: ${latest.tabStatusText}`,
         summaryPct: latest.pct,
         summaryBadge: 'is-active'
@@ -15924,6 +16081,8 @@
       entries,
       completedCount,
       activeCount: 0,
+      totalXp,
+      rankInfo,
       summaryText: `✓ ${completedCount} lesson${completedCount === 1 ? '' : 's'} completed`,
       summaryPct: 100,
       summaryBadge: 'is-done'
@@ -16000,8 +16159,8 @@
 
         <div class="admin-user-progress-panel">
           <div class="admin-user-progress-panel-head">
-            <strong>Lesson Progress &amp; Tab Trace</strong>
-            <span>${userProgSummary.completedCount} completed · ${userProgSummary.activeCount} in progress</span>
+            <strong>Lesson Progress &amp; Learning Rank</strong>
+            <span style="font-variant-numeric:tabular-nums;">${escapeHTML(userProgSummary.rankInfo?.rank || 'Starter')} · ${Number(userProgSummary.totalXp || 0).toLocaleString()} XP · ${userProgSummary.completedCount} completed · ${userProgSummary.activeCount} in progress</span>
           </div>
           ${
             userProgSummary.entries.length === 0
@@ -16013,7 +16172,7 @@
                     <div class="admin-user-progress-row">
                       <div class="admin-user-progress-row-top">
                         <span class="admin-user-progress-lesson">${escapeHTML(item.title)}</span>
-                        <span class="admin-user-progress-pct ${item.isCompleted ? 'is-done' : 'is-active'}">${item.pct}%</span>
+                        <span class="admin-user-progress-pct ${item.isCompleted ? 'is-done' : 'is-active'}" style="font-variant-numeric:tabular-nums;">${item.pct}%${item.xp > 0 ? ` · ${item.earnedXp.toLocaleString()} / ${item.xp.toLocaleString()} XP` : ''}</span>
                       </div>
                       <div class="admin-user-progress-status">${escapeHTML(item.tabStatusText)}</div>
                       <div class="admin-user-progress-bar">
@@ -16614,6 +16773,7 @@
                 <th>Plan</th>
                 <th>Expiry Date</th>
                 <th>Unlocked Lessons</th>
+                <th>Rank &amp; XP</th>
                 <th>Lesson Progress</th>
                 <th>Actions</th>
               </tr>
@@ -16690,6 +16850,12 @@
                             </div>
                           </td>
                           <td>
+                            <div class="admin-user-rank-cell" style="font-variant-numeric:tabular-nums;">
+                              <div style="font-weight:700; color:#0f172a; font-size:0.84rem; white-space:nowrap;">${escapeHTML(uProg.rankInfo?.rank || 'Starter')}</div>
+                              <div style="font-size:0.76rem; color:#64748b; white-space:nowrap;">Lvl ${Number(uProg.rankInfo?.level || 1)} · ${Number(uProg.totalXp || 0).toLocaleString()} XP</div>
+                            </div>
+                          </td>
+                          <td>
                             <div class="admin-user-progress-cell">
                               <div class="admin-user-progress-cell-top">
                                 <span class="admin-user-progress-pill ${escapeHTML(uProg.summaryBadge)}">${escapeHTML(uProg.summaryText)}</span>
@@ -16719,7 +16885,7 @@
                       `;
                       })
                       .join('')
-                  : `<tr><td colspan="8" style="text-align:center; color:#64748b; padding:24px;">No registered users match your current filters.${
+                  : `<tr><td colspan="9" style="text-align:center; color:#64748b; padding:24px;">No registered users match your current filters.${
                       accFilter !== 'all' || roleFilter !== 'all' || memFilter !== 'all' || q
                         ? ` <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnResetUserFilters" style="margin-left:8px;">Show All Users</button>`
                         : ''
@@ -20074,6 +20240,275 @@
     });
   }
 
+  // --- Learning Rank Management Tab (Create / Edit / Delete Ranks & XP Required) ---
+  function openLearningRankModal(existingRank) {
+    const isEdit = Boolean(existingRank);
+    const ranks = getAdminLearningRanks();
+    const suggestedXp = isEdit
+      ? Number(existingRank.xpRequired || 0)
+      : ranks.length > 0
+      ? Number(ranks[ranks.length - 1].xpRequired || 0) + 250
+      : 0;
+
+    openModal(`
+      <div class="admin-panel-head" style="margin-bottom:14px;">
+        <div>
+          <h2>${isEdit ? `Edit Learning Rank: ${escapeHTML(existingRank.name)}` : 'Add Learning Rank'}</h2>
+          <p>Set the rank title and minimum XP required. Ranks are automatically ordered from lowest to highest XP.</p>
+        </div>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="lrCloseModalBtn">Close</button>
+      </div>
+
+      <form id="learningRankForm">
+        <div class="admin-grid-2">
+          <div class="admin-field">
+            <label for="lrName">Rank Name *</label>
+            <input type="text" class="admin-input" id="lrName" value="${escapeHTML(existingRank?.name || '')}" placeholder="e.g. Rising Speaker" maxlength="48" required />
+          </div>
+          <div class="admin-field">
+            <label for="lrXp">XP Required *</label>
+            <input type="number" class="admin-input" id="lrXp" min="0" max="1000000" step="1" value="${escapeHTML(String(suggestedXp))}" required style="font-variant-numeric:tabular-nums;" />
+            <div style="font-size:0.74rem; color:#64748b; margin-top:3px;">Must be a unique non-negative integer across all ranks.</div>
+          </div>
+          <div class="admin-field">
+            <label for="lrChineseName">Chinese Label (Optional)</label>
+            <input type="text" class="admin-input" id="lrChineseName" value="${escapeHTML(existingRank?.chineseName || '')}" placeholder="e.g. 口语新星" maxlength="24" />
+          </div>
+          <div class="admin-field">
+            <label for="lrIcon">Icon / Symbol (Optional)</label>
+            <input type="text" class="admin-input" id="lrIcon" value="${escapeHTML(existingRank?.icon || '')}" placeholder="e.g. 🌱 📘 🌿 🗣️ 👑" maxlength="8" />
+          </div>
+        </div>
+        <div id="lrFormError" style="display:none; margin-top:10px; padding:8px 10px; border-radius:8px; background:#fef2f2; color:#b91c1c; border:1px solid #fecaca; font-size:0.82rem; font-weight:600;"></div>
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:18px; border-top:1px solid #e2e8f0; padding-top:14px;">
+          <button type="button" class="admin-btn admin-btn-secondary" id="lrCancelBtn">Cancel</button>
+          <button type="submit" class="admin-btn admin-btn-primary" id="lrSaveBtn">${isEdit ? 'Save Rank' : 'Create Rank'}</button>
+        </div>
+      </form>
+    `);
+
+    document.getElementById('lrCloseModalBtn').onclick = requestCloseModal;
+    document.getElementById('lrCancelBtn').onclick = requestCloseModal;
+    const errBox = document.getElementById('lrFormError');
+    const showErr = (msg) => {
+      if (!errBox) return;
+      errBox.textContent = msg;
+      errBox.style.display = msg ? 'block' : 'none';
+    };
+
+    document.getElementById('learningRankForm').onsubmit = async (e) => {
+      e.preventDefault();
+      showErr('');
+      const name = String(document.getElementById('lrName')?.value || '').trim().slice(0, 48);
+      const chineseName = String(document.getElementById('lrChineseName')?.value || '').trim().slice(0, 24);
+      const icon = String(document.getElementById('lrIcon')?.value || '').trim().slice(0, 8);
+      const rawXp = Number(String(document.getElementById('lrXp')?.value ?? '').replace(/,/g, '').trim());
+      if (!name) {
+        showErr('Please enter a Rank Name.');
+        return;
+      }
+      if (!Number.isFinite(rawXp) || rawXp < 0 || rawXp > 1000000) {
+        showErr('XP Required must be a valid number between 0 and 1,000,000.');
+        return;
+      }
+      const xpRequired = Math.round(rawXp);
+      const currentList = getAdminLearningRanks();
+      const dupXp = currentList.find((r) => r.xpRequired === xpRequired && (!isEdit || r.id !== existingRank.id));
+      if (dupXp) {
+        showErr(`"${dupXp.name}" already uses ${xpRequired.toLocaleString()} XP. Choose a unique XP threshold.`);
+        return;
+      }
+      const dupName = currentList.find((r) => r.name.toLowerCase() === name.toLowerCase() && (!isEdit || r.id !== existingRank.id));
+      if (dupName) {
+        showErr(`A rank named "${dupName.name}" already exists.`);
+        return;
+      }
+
+      const saveBtn = document.getElementById('lrSaveBtn');
+      const origLabel = saveBtn ? saveBtn.textContent : 'Save';
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving…';
+      }
+      try {
+        let nextList;
+        if (isEdit) {
+          nextList = currentList.map((r) =>
+            r.id === existingRank.id ? { ...r, name, chineseName, xpRequired, icon } : r
+          );
+        } else {
+          const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || `rank-${Date.now()}`;
+          nextList = [...currentList, { id: `${slug}-${Date.now().toString(36).slice(-4)}`, name, chineseName, xpRequired, icon }];
+        }
+        await saveAdminLearningRanks(nextList, isEdit ? `Updated rank "${name}".` : `Created rank "${name}".`);
+        closeModal();
+        renderActiveTab();
+      } catch (err) {
+        showErr(err instanceof Error ? err.message : 'Failed to save Learning Rank.');
+      } finally {
+        if (saveBtn && saveBtn.isConnected) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = origLabel;
+        }
+      }
+    };
+  }
+
+  function renderLearningRanksTab(viewport) {
+    const ranks = getAdminLearningRanks();
+    const lessons = Array.isArray(state.lessonsData?.Lessons) ? state.lessonsData.Lessons : [];
+    const totalCurriculumXp = lessons.reduce((sum, l) => sum + Math.max(0, Math.round(Number(l?.xp) || 0)), 0);
+    const lessonsWithXp = lessons.filter((l) => Math.max(0, Math.round(Number(l?.xp) || 0)) > 0).length;
+    const minXp = ranks.length > 0 ? ranks[0].xpRequired : 0;
+    const maxXp = ranks.length > 0 ? ranks[ranks.length - 1].xpRequired : 0;
+
+    viewport.innerHTML = `
+      <div class="admin-panel">
+        <div class="admin-panel-head">
+          <div>
+            <h2>Learning Rank</h2>
+            <p>Manage learner rank names and XP Required thresholds. Learner XP is calculated proportionally from each lesson's progress bar and configured XP reward.</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnResetDefaultRanks">Reset Default 5 Ranks</button>
+            <button type="button" class="admin-btn admin-btn-primary" id="btnAddLearningRank">+ Add Rank</button>
+          </div>
+        </div>
+
+        <div class="admin-grid-3" style="margin-bottom:16px;">
+          <div style="padding:12px 14px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc;">
+            <div style="font-size:0.74rem; color:#64748b; font-weight:600;">Configured Ranks</div>
+            <div style="font-size:1.35rem; font-weight:800; color:#0f172a; font-variant-numeric:tabular-nums; margin-top:2px;">${ranks.length}</div>
+            <div style="font-size:0.75rem; color:#64748b; font-variant-numeric:tabular-nums;">${minXp.toLocaleString()} XP to ${maxXp.toLocaleString()} XP</div>
+          </div>
+          <div style="padding:12px 14px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc;">
+            <div style="font-size:0.74rem; color:#64748b; font-weight:600;">Total Curriculum XP</div>
+            <div style="font-size:1.35rem; font-weight:800; color:#0f172a; font-variant-numeric:tabular-nums; margin-top:2px;">${totalCurriculumXp.toLocaleString()} XP</div>
+            <div style="font-size:0.75rem; color:#64748b; font-variant-numeric:tabular-nums;">${lessonsWithXp} of ${lessons.length} lessons have XP set</div>
+          </div>
+          <div style="padding:12px 14px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc;">
+            <div style="font-size:0.74rem; color:#64748b; font-weight:600;">XP Formula</div>
+            <div style="font-size:0.9rem; font-weight:700; color:#0f172a; margin-top:6px;">round(Lesson XP × Progress %)</div>
+            <div style="font-size:0.75rem; color:#64748b; margin-top:2px;">Edit lesson XP inside Lessons &amp; Exercises</div>
+          </div>
+        </div>
+
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th style="width:80px;">Level</th>
+                <th>Rank Name</th>
+                <th>Chinese Label</th>
+                <th class="num" style="width:160px;">XP Required</th>
+                <th style="width:180px;">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${ranks
+                .map((r, idx) => {
+                  const nextR = ranks[idx + 1] || null;
+                  const rangeNote = nextR
+                    ? `${r.xpRequired.toLocaleString()} – ${(nextR.xpRequired - 1).toLocaleString()} XP`
+                    : `${r.xpRequired.toLocaleString()}+ XP (Top Rank)`;
+                  return `
+                  <tr>
+                    <td style="font-variant-numeric:tabular-nums; font-weight:700; color:#475569;">Lvl ${idx + 1}</td>
+                    <td>
+                      <div style="display:flex; align-items:center; gap:8px;">
+                        ${r.icon ? `<span aria-hidden="true" style="font-size:1.1rem;">${escapeHTML(r.icon)}</span>` : ''}
+                        <div>
+                          <strong style="color:#0f172a;">${escapeHTML(r.name)}</strong>
+                          <div style="font-size:0.75rem; color:#64748b; font-variant-numeric:tabular-nums;">${escapeHTML(rangeNote)}</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td><span class="chinese-kaiti" style="font-size:0.95rem; color:#334155;">${escapeHTML(r.chineseName || '—')}</span></td>
+                    <td class="num" style="font-variant-numeric:tabular-nums; font-weight:700; color:#0f172a;">${Number(r.xpRequired || 0).toLocaleString()} XP</td>
+                    <td>
+                      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-edit-rank="${escapeHTML(r.id)}">Edit</button>
+                        <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-del-rank="${escapeHTML(r.id)}" ${ranks.length <= 1 ? 'disabled title="At least 1 rank is required"' : ''}>Delete</button>
+                      </div>
+                    </td>
+                  </tr>`;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    const addBtn = document.getElementById('btnAddLearningRank');
+    if (addBtn) addBtn.onclick = () => openLearningRankModal(null);
+
+    const resetBtn = document.getElementById('btnResetDefaultRanks');
+    if (resetBtn) {
+      resetBtn.onclick = async () => {
+        if (resetBtn.dataset.confirmReset !== '1') {
+          resetBtn.dataset.confirmReset = '1';
+          resetBtn.textContent = 'Confirm Reset?';
+          setTimeout(() => {
+            if (resetBtn.isConnected && resetBtn.dataset.confirmReset === '1') {
+              resetBtn.dataset.confirmReset = '';
+              resetBtn.textContent = 'Reset Default 5 Ranks';
+            }
+          }, 3500);
+          return;
+        }
+        resetBtn.disabled = true;
+        resetBtn.textContent = 'Resetting…';
+        try {
+          await saveAdminLearningRanks(DEFAULT_ADMIN_LEARNING_RANKS, 'Restored the 5 default Learning Ranks.');
+          renderActiveTab();
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Failed to reset ranks.', 'error');
+        }
+      };
+    }
+
+    viewport.querySelectorAll('[data-edit-rank]').forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.getAttribute('data-edit-rank');
+        const found = ranks.find((r) => r.id === id);
+        if (found) openLearningRankModal(found);
+      };
+    });
+
+    viewport.querySelectorAll('[data-del-rank]').forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.getAttribute('data-del-rank');
+        const current = getAdminLearningRanks();
+        if (current.length <= 1) {
+          toast('At least 1 Learning Rank is required.', 'error');
+          return;
+        }
+        const target = current.find((r) => r.id === id);
+        if (!target) return;
+        if (btn.dataset.confirmDelete !== '1') {
+          btn.dataset.confirmDelete = '1';
+          btn.textContent = 'Confirm?';
+          setTimeout(() => {
+            if (btn.isConnected && btn.dataset.confirmDelete === '1') {
+              btn.dataset.confirmDelete = '';
+              btn.textContent = 'Delete';
+            }
+          }, 3000);
+          return;
+        }
+        btn.disabled = true;
+        try {
+          const nextList = current.filter((r) => r.id !== id);
+          await saveAdminLearningRanks(nextList, `Deleted rank "${target.name}".`);
+          renderActiveTab();
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Failed to delete rank.', 'error');
+        }
+      };
+    });
+  }
+
   // --- Tab Routing & Auth Gate ---
   function renderActiveTab() {
     const viewport = document.getElementById('adminViewport');
@@ -20096,6 +20531,7 @@
     else if (state.activeTab === 'stories') renderStoriesTab(viewport);
     else if (state.activeTab === 'reels') renderReelsTab(viewport);
     else if (state.activeTab === 'lessons') renderLessonsTab(viewport);
+    else if (state.activeTab === 'ranks') renderLearningRanksTab(viewport);
     else if (state.activeTab === 'games') renderGamesTab(viewport);
     else if (state.activeTab === 'users') renderUsersTab(viewport);
     else if (state.activeTab === 'classes') renderClassesTab(viewport);

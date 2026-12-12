@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" type="image/jpeg" href="assets/images/favicon.jpg">
+  <link rel="apple-touch-icon" href="assets/images/favicon.jpg">
+
+  <title>My Account · JiedeEdu</title>
+  <meta
+    name="description"
+    content="Manage your JiedeEdu profile, membership plans, learning progress, enrolled classes, and study reminder settings."
+  >
+  <meta property="og:title" content="My Account · JiedeEdu">
+  <meta property="og:description" content="Manage your JiedeEdu profile, membership plans, learning progress, enrolled classes, and study reminder settings.">
+  <meta property="og:type" content="website">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css?v=excel79">
+
+  <!-- Early theme application to avoid flash of incorrect theme on reload -->
+  <script>
+    (function () {
+      try {
+        var savedTheme = localStorage.getItem("linguapath_theme") || localStorage.getItem("theme");
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var activeTheme = (savedTheme === "dark" || savedTheme === "light") ? savedTheme : (prefersDark ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", activeTheme);
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body class="ah-body">
+  <div id="sharedHeader"></div>
+
+  <main id="accountHubRoot" class="ah-page-main" aria-live="polite">
+    <div class="ah-container">
+      <div class="ah-loading-shell">
+        <div class="ah-skeleton-line ah-skeleton-title"></div>
+        <div class="ah-skeleton-line ah-skeleton-sub"></div>
+        <div class="ah-skeleton-block"></div>
+      </div>
+    </div>
+  </main>
+
+  <div id="sharedFooter"></div>
+
+  <!-- Runtime Backend URL & Media Asset Resolver -->
+  <script src="backend-config.js?v=excel64"></script>
+
+  <!-- Firebase + Fast Auth & Account Hub Controller -->
+  <script src="vendor/firebase-app.js?v=excel77"></script>
+  <script src="fast-auth.js?v=excel67"></script>
+  <script src="auth-ui.js?v=excel74"></script>
+
+  <!-- Shared Header & Footer -->
+  <script src="header.js?v=excel64" defer></script>
+  <script src="footer.js?v=excel68" defer></script>
+</body>
+</html>

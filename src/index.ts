@@ -302,6 +302,8 @@ function normalizeLessonRow(l: any) {
   const accessType = String(l.accessType || l.access_type || 'paid').toLowerCase() === 'free' ? 'free' : 'paid';
   const price = Number(l.price) || (accessType === 'paid' ? 75000 : 0);
   const practicePrice = Number(l.practicePrice) || 0;
+  const rawXp = Number(String(l.xp ?? l.xpPoints ?? l.xp_points ?? 0).replace(/,/g, '').trim());
+  const xp = Number.isFinite(rawXp) && rawXp >= 0 ? Math.min(1000000, Math.round(rawXp)) : 0;
   const showInLessonPage = parseWorkerShowInLessonPageBool(
     l.showInLessonPage ?? l.show_in_lesson_page ?? l['Show in Lesson Page'],
     true
@@ -364,6 +366,7 @@ function normalizeLessonRow(l: any) {
     access_type: accessType,
     price,
     practicePrice,
+    xp,
     showInLessonPage,
     show_in_lesson_page: showInLessonPage
   };
@@ -691,7 +694,7 @@ function normalizeStorySceneRow(s: any, idx = 0) {
 }
 
 const D1_TABLE_STATEMENTS: readonly string[] = [
-  `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, course TEXT, category TEXT, categoryKey TEXT, categoryNum TEXT, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, videoUrl TEXT, videosJson TEXT, posterUrl TEXT, fullAudio TEXT, keywords TEXT, pdfUrl TEXT, pdfsJson TEXT, accessType TEXT, price REAL, practicePrice REAL, showInLessonPage TEXT DEFAULT 'true', updated_at TEXT)`,
+  `CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, course TEXT, category TEXT, categoryKey TEXT, categoryNum TEXT, title TEXT, chineseTitle TEXT, pinyin TEXT, meaning TEXT, level TEXT, description TEXT, videoUrl TEXT, videosJson TEXT, posterUrl TEXT, fullAudio TEXT, keywords TEXT, pdfUrl TEXT, pdfsJson TEXT, accessType TEXT, price REAL, practicePrice REAL, xp INTEGER DEFAULT 0, showInLessonPage TEXT DEFAULT 'true', updated_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS exercises (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, type TEXT, groupId TEXT, groupTitle TEXT, pinyin TEXT, question TEXT, imageUrl TEXT, videoUrl TEXT, audioUrl TEXT, audioText TEXT, audioVoice TEXT, optionA TEXT, optionB TEXT, optionC TEXT, optionD TEXT, optionE TEXT, optionAImage TEXT, optionBImage TEXT, optionCImage TEXT, optionDImage TEXT, optionEImage TEXT, answer TEXT, explanation TEXT)`,
   `CREATE TABLE IF NOT EXISTS writing_characters (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, strokeCount INTEGER, radical TEXT, strokeAnimationUrl TEXT, svgPath TEXT, strokeOrderSteps TEXT)`,
   `CREATE TABLE IF NOT EXISTS vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, lessonId TEXT, "order" INTEGER, character TEXT, pinyin TEXT, meaning TEXT, audio TEXT, audioVoice TEXT)`,
@@ -710,7 +713,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', membershipUpdatedAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS subscription_requests (requestId TEXT PRIMARY KEY, userId TEXT NOT NULL, username TEXT, userEmail TEXT, userPhone TEXT, planType TEXT, lessonId TEXT DEFAULT '', courseName TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', amountLabel TEXT DEFAULT '', contactChannel TEXT DEFAULT 'viber', contactHandle TEXT DEFAULT '', note TEXT DEFAULT '', status TEXT DEFAULT 'pending', adminNote TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS user_progress (uid TEXT PRIMARY KEY, currentStreak INTEGER DEFAULT 0, bestStreak INTEGER DEFAULT 0, lastCompletedDate TEXT DEFAULT '', streakDates TEXT DEFAULT '[]', completedLessonIds TEXT DEFAULT '[]', reminderEnabled INTEGER DEFAULT 1, reminderTime TEXT DEFAULT '18:00', lastNotifiedDate TEXT DEFAULT '', skillProgress TEXT DEFAULT '{}', missedItems TEXT DEFAULT '[]', updatedAt TEXT)`,
-  `CREATE TABLE IF NOT EXISTS lesson_catalog (lessonId TEXT PRIMARY KEY, title TEXT, course TEXT, audience TEXT DEFAULT 'Adult', accessType TEXT DEFAULT 'free', price REAL DEFAULT 0, practicePrice REAL DEFAULT 0, hasExercises INTEGER DEFAULT 1, showInLessonPage INTEGER DEFAULT 1, updatedBy TEXT DEFAULT '', updatedAt TEXT)`,
+  `CREATE TABLE IF NOT EXISTS lesson_catalog (lessonId TEXT PRIMARY KEY, title TEXT, course TEXT, audience TEXT DEFAULT 'Adult', accessType TEXT DEFAULT 'free', price REAL DEFAULT 0, practicePrice REAL DEFAULT 0, xp INTEGER DEFAULT 0, hasExercises INTEGER DEFAULT 1, showInLessonPage INTEGER DEFAULT 1, updatedBy TEXT DEFAULT '', updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS d1_workbooks (name TEXT PRIMARY KEY, xlsx_b64 TEXT NOT NULL, row_count INTEGER DEFAULT 0, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS class_batches (batchId TEXT PRIMARY KEY, name TEXT NOT NULL, courseLevel TEXT DEFAULT 'HSK 2', lessonId TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', teacherUid TEXT DEFAULT '', teacherName TEXT DEFAULT '', studentUids TEXT DEFAULT '[]', attendanceByStudent TEXT DEFAULT '{}', scheduleSlots TEXT DEFAULT '[]', sessionNotes TEXT DEFAULT '', updatedBy TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS teacher_presentations (id TEXT PRIMARY KEY, title TEXT NOT NULL, templateLevel TEXT DEFAULT 'Raw', subject TEXT DEFAULT '', lessonId TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', linkToLessonDownload INTEGER DEFAULT 0, ownerUid TEXT DEFAULT '', ownerName TEXT DEFAULT 'Teacher', slideCount INTEGER DEFAULT 0, slidesJson TEXT DEFAULT '[]', createdAt TEXT, updatedAt TEXT)`
@@ -739,6 +742,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     accessType: "TEXT DEFAULT 'paid'",
     price: 'REAL DEFAULT 0',
     practicePrice: 'REAL DEFAULT 0',
+    xp: 'INTEGER DEFAULT 0',
     showInLessonPage: "TEXT DEFAULT 'true'",
     updated_at: "TEXT DEFAULT ''"
   },
@@ -976,6 +980,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     accessType: "TEXT DEFAULT 'free'",
     price: 'REAL DEFAULT 0',
     practicePrice: 'REAL DEFAULT 0',
+    xp: 'INTEGER DEFAULT 0',
     hasExercises: 'INTEGER DEFAULT 1',
     showInLessonPage: 'INTEGER DEFAULT 1',
     pdfUrl: "TEXT DEFAULT ''",
@@ -2121,6 +2126,7 @@ function sanitizeWorkerCatalogRow(row: any) {
     accessType: accessRaw === 'paid' ? 'paid' : 'free',
     price: Number(getRowField(row, 'price')) || 0,
     practicePrice: Number(getRowField(row, 'practicePrice', 'practice_price')) || 0,
+    xp: Math.max(0, Math.min(1000000, Math.round(Number(getRowField(row, 'xp', 'xp_points')) || 0))),
     hasExercises: hasExRaw === undefined ? true : Boolean(Number(hasExRaw ?? 1)) && hasExRaw !== false && String(hasExRaw).toLowerCase() !== 'false',
     showInLessonPage: parseWorkerShowInLessonPageBool(showRaw, true),
     pdfUrl: String(getRowField(row, 'pdfUrl', 'pdf_url') || ''),
@@ -2138,6 +2144,7 @@ function buildD1CatalogColumnMap(fields: Record<string, unknown>): Record<string
   const accessType = String(fields.accessType ?? fields.access_type ?? 'free').trim().toLowerCase() === 'paid' ? 'paid' : 'free';
   const price = bindNum(fields.price, 0);
   const practicePrice = bindNum(fields.practicePrice ?? fields.practice_price, 0);
+  const xp = Math.max(0, Math.min(1000000, Math.round(bindNum(fields.xp ?? fields.xp_points, 0))));
   const rawHasEx = fields.hasExercises ?? fields.has_exercises;
   const hasExercises = rawHasEx === false || Number(rawHasEx) === 0 || String(rawHasEx).toLowerCase() === 'false' ? 0 : 1;
   const showInLessonPage = parseWorkerShowInLessonPageBool(fields.showInLessonPage ?? fields.show_in_lesson_page, true) ? 1 : 0;
@@ -2155,6 +2162,8 @@ function buildD1CatalogColumnMap(fields: Record<string, unknown>): Record<string
     price,
     practiceprice: practicePrice,
     practice_price: practicePrice,
+    xp,
+    xp_points: xp,
     hasexercises: hasExercises,
     has_exercises: hasExercises,
     showinlessonpage: showInLessonPage,
@@ -5931,6 +5940,7 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
       const accessType = bindStr(l.accessType || l.access_type, 'paid');
       const price = bindNum(l.price, 0);
       const practicePrice = bindNum(l.practicePrice || l.practice_price, 0);
+      const xp = Math.max(0, Math.min(1000000, Math.round(bindNum(l.xp ?? l.xpPoints ?? l.xp_points, 0))));
       const showInLessonPageStr = parseWorkerShowInLessonPageBool(
         l.showInLessonPage ?? l.show_in_lesson_page ?? l['Show in Lesson Page'],
         true
@@ -5978,6 +5988,7 @@ async function syncLessonsSheetsToD1(db: D1Database, sheets: Record<string, any[
             price,
             practicePrice,
             practice_price: practicePrice,
+            xp,
             showInLessonPage: showInLessonPageStr,
             show_in_lesson_page: showInLessonPageStr,
             updated_at: nowIso
@@ -6904,7 +6915,7 @@ const DOMAIN_WORKBOOK_SPECS: Record<
         headers: [
           'id', 'course', 'category', 'categoryKey', 'categoryNum', 'title',
           'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
-          'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice', 'showInLessonPage'
+          'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice', 'xp', 'showInLessonPage'
         ]
       },
       {
@@ -7207,6 +7218,7 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
           const rawAccess = String(l.accessType || l.access_type || 'paid').trim().toLowerCase() === 'free' ? 'free' : 'paid';
           const pNum = Number(String(l.price ?? '').replace(/,/g, '').trim());
           const pracNum = Number(String(l.practicePrice ?? l.practice_price ?? '').replace(/,/g, '').trim());
+          const xpNum = Number(String(l.xp ?? l.xpPoints ?? l.xp_points ?? 0).replace(/,/g, '').trim());
           await upsertD1CatalogRow(
             env.DB,
             {
@@ -7217,6 +7229,7 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
               accessType: rawAccess,
               price: rawAccess === 'free' ? 0 : Number.isFinite(pNum) && pNum >= 0 ? Math.round(pNum) : 75000,
               practicePrice: rawAccess === 'free' ? 0 : Number.isFinite(pracNum) && pracNum >= 0 ? Math.round(pracNum) : 0,
+              xp: Number.isFinite(xpNum) && xpNum >= 0 ? Math.min(1000000, Math.round(xpNum)) : 0,
               hasExercises: hasEx,
               showInLessonPage: parseWorkerShowInLessonPageBool(l.showInLessonPage ?? l.show_in_lesson_page, true),
               updatedAt: nowIsoSync
@@ -7592,6 +7605,54 @@ async function handleWorkerGetSiteConfig(request: Request, env: Env, url: URL): 
       }
       out.reelCategories = cleanCats;
     }
+    const defaultRanks = [
+      { id: 'starter', name: 'Starter', chineseName: '入门者', xpRequired: 0, icon: '🌱' },
+      { id: 'beginner', name: 'Beginner', chineseName: '初学者', xpRequired: 100, icon: '📘' },
+      { id: 'steady-learner', name: 'Steady Learner', chineseName: '稳步学者', xpRequired: 300, icon: '🌿' },
+      { id: 'rising-speaker', name: 'Rising Speaker', chineseName: '口语新星', xpRequired: 600, icon: '🗣️' },
+      { id: 'mandarin-pro', name: 'Mandarin Pro', chineseName: '中文达人', xpRequired: 1000, icon: '👑' }
+    ];
+    if (Array.isArray(out.learningRanks)) {
+      const cleanRanks: Array<{ id: string; name: string; chineseName: string; xpRequired: number; icon: string }> = [];
+      const seenIds = new Set<string>();
+      const seenXp = new Set<number>();
+      for (let i = 0; i < out.learningRanks.length; i++) {
+        if (cleanRanks.length >= 30) break;
+        const item = out.learningRanks[i];
+        if (!item || typeof item !== 'object') continue;
+        const name = String((item as any).name || (item as any).rank || '').trim().slice(0, 48);
+        if (!name) continue;
+        const rawXp = Number(String((item as any).xpRequired ?? (item as any).xp_required ?? (item as any).minXp ?? '').replace(/,/g, '').trim());
+        if (!Number.isFinite(rawXp) || rawXp < 0) continue;
+        const xpRequired = Math.max(0, Math.min(1000000, Math.round(rawXp)));
+        if (seenXp.has(xpRequired)) continue;
+        let baseId = String((item as any).id || '')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 48);
+        if (!baseId) {
+          baseId = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 42) || `rank-${i + 1}`;
+        }
+        let cleanId = baseId;
+        let suffix = 2;
+        while (seenIds.has(cleanId)) cleanId = `${baseId.slice(0, 42)}-${suffix++}`;
+        seenIds.add(cleanId);
+        seenXp.add(xpRequired);
+        cleanRanks.push({
+          id: cleanId,
+          name,
+          chineseName: String((item as any).chineseName || (item as any).chineseRank || (item as any).chinese_name || '').trim().slice(0, 24),
+          xpRequired,
+          icon: String((item as any).icon || '').trim().slice(0, 8)
+        });
+      }
+      cleanRanks.sort((a, b) => a.xpRequired - b.xpRequired);
+      out.learningRanks = cleanRanks.length > 0 ? cleanRanks : defaultRanks;
+    } else {
+      out.learningRanks = defaultRanks;
+    }
     const rawTimeout = Number(out.inactivityTimeoutMinutes);
     out.inactivityTimeoutMinutes = Number.isFinite(rawTimeout)
       ? Math.max(5, Math.min(1440, Math.round(rawTimeout)))
@@ -7792,6 +7853,56 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
           cleanCats.push({ id: cleanId, name: cleanName });
         }
         nextCfg.reelCategories = cleanCats;
+      }
+      {
+        const defaultRanks = [
+          { id: 'starter', name: 'Starter', chineseName: '入门者', xpRequired: 0, icon: '🌱' },
+          { id: 'beginner', name: 'Beginner', chineseName: '初学者', xpRequired: 100, icon: '📘' },
+          { id: 'steady-learner', name: 'Steady Learner', chineseName: '稳步学者', xpRequired: 300, icon: '🌿' },
+          { id: 'rising-speaker', name: 'Rising Speaker', chineseName: '口语新星', xpRequired: 600, icon: '🗣️' },
+          { id: 'mandarin-pro', name: 'Mandarin Pro', chineseName: '中文达人', xpRequired: 1000, icon: '👑' }
+        ];
+        if (Array.isArray(nextCfg.learningRanks)) {
+          const cleanRanks: Array<{ id: string; name: string; chineseName: string; xpRequired: number; icon: string }> = [];
+          const seenIds = new Set<string>();
+          const seenXp = new Set<number>();
+          for (let i = 0; i < nextCfg.learningRanks.length; i++) {
+            if (cleanRanks.length >= 30) break;
+            const item = nextCfg.learningRanks[i];
+            if (!item || typeof item !== 'object') continue;
+            const name = String((item as any).name || (item as any).rank || '').trim().slice(0, 48);
+            if (!name) continue;
+            const rawXp = Number(String((item as any).xpRequired ?? (item as any).xp_required ?? (item as any).minXp ?? '').replace(/,/g, '').trim());
+            if (!Number.isFinite(rawXp) || rawXp < 0) continue;
+            const xpRequired = Math.max(0, Math.min(1000000, Math.round(rawXp)));
+            if (seenXp.has(xpRequired)) continue;
+            let baseId = String((item as any).id || '')
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9_-]+/g, '-')
+              .replace(/^-+|-+$/g, '')
+              .slice(0, 48);
+            if (!baseId) {
+              baseId = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 42) || `rank-${i + 1}`;
+            }
+            let cleanId = baseId;
+            let suffix = 2;
+            while (seenIds.has(cleanId)) cleanId = `${baseId.slice(0, 42)}-${suffix++}`;
+            seenIds.add(cleanId);
+            seenXp.add(xpRequired);
+            cleanRanks.push({
+              id: cleanId,
+              name,
+              chineseName: String((item as any).chineseName || (item as any).chineseRank || (item as any).chinese_name || '').trim().slice(0, 24),
+              xpRequired,
+              icon: String((item as any).icon || '').trim().slice(0, 8)
+            });
+          }
+          cleanRanks.sort((a, b) => a.xpRequired - b.xpRequired);
+          nextCfg.learningRanks = cleanRanks.length > 0 ? cleanRanks : defaultRanks;
+        } else {
+          nextCfg.learningRanks = defaultRanks;
+        }
       }
       {
         const rawTimeout = Number(nextCfg.inactivityTimeoutMinutes);
@@ -8427,6 +8538,7 @@ async function buildUsersWorkbookXlsxWorker(
     accessType: c.accessType === 'paid' ? 'paid' : 'free',
     price: Number(c.price) || 0,
     practicePrice: Number(c.practicePrice) || 0,
+    xp: Math.max(0, Math.min(1000000, Math.round(Number(c.xp) || 0))),
     hasExercises: c.hasExercises === false ? 'false' : 'true',
     showInLessonPage: parseWorkerShowInLessonPageBool(c.showInLessonPage, true) ? 'true' : 'false',
     updatedBy: String(c.updatedBy || ''),
@@ -8495,7 +8607,7 @@ async function buildUsersWorkbookXlsxWorker(
     {
       name: 'Catalog',
       rows: catSheetRows,
-      headers: ['lessonId', 'title', 'course', 'audience', 'accessType', 'price', 'practicePrice', 'hasExercises', 'showInLessonPage', 'updatedBy', 'updatedAt']
+      headers: ['lessonId', 'title', 'course', 'audience', 'accessType', 'price', 'practicePrice', 'xp', 'hasExercises', 'showInLessonPage', 'updatedBy', 'updatedAt']
     },
     {
       name: 'MediaIndex',
@@ -8572,6 +8684,7 @@ async function buildUsersWorkbookXlsxWorker(
         accessType: c.accessType,
         price: c.price,
         practicePrice: c.practicePrice,
+        xp: c.xp,
         hasExercises: c.hasExercises !== 'false',
         showInLessonPage: c.showInLessonPage !== 'false',
         updatedBy: c.updatedBy,
@@ -12796,6 +12909,9 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         const price = accessType === 'free' ? 0 : Math.max(0, Math.round(Number(it?.price) || 0));
         const rawPrac = Number(it?.practicePrice);
         const practicePrice = accessType === 'free' ? 0 : Number.isFinite(rawPrac) && rawPrac >= 0 ? Math.round(rawPrac) : 0;
+        const rawXpCat = Number(it?.xp);
+        const hasExplicitXp = it?.xp !== undefined && Number.isFinite(rawXpCat) && rawXpCat >= 0;
+        const xpVal = hasExplicitXp ? Math.min(1000000, Math.round(rawXpCat)) : undefined;
         const showInLessonPageBool = parseWorkerShowInLessonPageBool(
           it?.showInLessonPage ?? it?.show_in_lesson_page,
           true
@@ -12809,6 +12925,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             accessType,
             price,
             practicePrice,
+            ...(xpVal !== undefined ? { xp: xpVal } : {}),
             showInLessonPage: showInLessonPageBool,
             updatedBy: String(admin.user.uid),
             updatedAt: nowIso
@@ -12838,6 +12955,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           if (lessonsCols['practice_price'] && lessonsCols['practice_price'] !== lessonsCols['practiceprice']) {
             setClauses.push(`${lessonsCols['practice_price']} = ?`);
             bindVals.push(practicePrice);
+          }
+          if (xpVal !== undefined && lessonsCols['xp']) {
+            setClauses.push(`${lessonsCols['xp']} = ?`);
+            bindVals.push(xpVal);
           }
           if (lessonsCols['showinlessonpage']) {
             setClauses.push(`${lessonsCols['showinlessonpage']} = ?`);
@@ -12969,6 +13090,50 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       return json({ success: true, deleted });
     } catch (err: any) {
       return fail(err?.message || 'Failed to delete presentation.', 500);
+    }
+  }
+
+  if (path === '/api/my-classes' && method === 'GET') {
+    const auth = await requireAuthWorker(request, env);
+    if (auth instanceof Response) return auth;
+    try {
+      const callerUid = String(auth.user.uid || '').trim();
+      const allBatches = await selectAllD1ClassBatches(env.DB);
+      const myBatches = allBatches
+        .filter((b) => {
+          const isEnrolled = Array.isArray(b.studentUids) && b.studentUids.includes(callerUid);
+          const isTeacher = String(b.teacherUid || '').trim() === callerUid;
+          return isEnrolled || isTeacher;
+        })
+        .map((b) => {
+          const isTeacher = String(b.teacherUid || '').trim() === callerUid;
+          const att = b.attendanceByStudent && b.attendanceByStudent[callerUid] ? b.attendanceByStudent[callerUid] : null;
+          return {
+            batchId: String(b.batchId || ''),
+            name: String(b.name || 'Class'),
+            courseLevel: String(b.courseLevel || ''),
+            lessonId: String(b.lessonId || ''),
+            lessonTitle: String(b.lessonTitle || ''),
+            teacherName: String(b.teacherName || ''),
+            studentCount: Array.isArray(b.studentUids) ? b.studentUids.length : 0,
+            roleInClass: isTeacher ? 'teacher' : 'student',
+            myAttendance: att
+              ? {
+                  status: normalizeAttendanceStatusWorker(att.status),
+                  attendedCount: Math.max(0, Number(att.attendedCount) || 0),
+                  totalCount: Math.max(0, Number(att.totalCount) || 0),
+                  updatedAt: String(att.updatedAt || '')
+                }
+              : { status: 'Unmarked', attendedCount: 0, totalCount: 0, updatedAt: '' },
+            scheduleSlots: Array.isArray(b.scheduleSlots) ? b.scheduleSlots : [],
+            sessionNotes: String(b.sessionNotes || ''),
+            updatedAt: String(b.updatedAt || '')
+          };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name));
+      return json({ success: true, batches: myBatches });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to load your enrolled classes.', 500);
     }
   }
 

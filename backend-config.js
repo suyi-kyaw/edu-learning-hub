@@ -1865,7 +1865,7 @@
       Lessons: [
         'id', 'course', 'category', 'categoryKey', 'categoryNum', 'title',
         'chineseTitle', 'pinyin', 'meaning', 'level', 'description',
-        'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice', 'showInLessonPage'
+        'videoUrl', 'videosJson', 'posterUrl', 'fullAudio', 'keywords', 'pdfUrl', 'pdfsJson', 'accessType', 'price', 'practicePrice', 'showInLessonPage', 'xp'
       ],
       Vocabulary: ['lessonId', 'order', 'character', 'pinyin', 'meaning', 'audio'],
       Writing: [
@@ -2249,6 +2249,9 @@
             showNormStr !== 'draft';
       out.showInLessonPage = showBool;
       out.show_in_lesson_page = showBool;
+      var rawXp = row.xp !== undefined ? row.xp : (row.xpPoints !== undefined ? row.xpPoints : (row.xp_points !== undefined ? row.xp_points : row.XP));
+      var xpNum = Number(String(rawXp === undefined || rawXp === null ? '0' : rawXp).replace(/,/g, '').trim());
+      out.xp = Number.isFinite(xpNum) && xpNum > 0 ? Math.min(1000000, Math.round(xpNum)) : 0;
     }
     var rawShowStoryFlag =
       row.showInStoryPage !== undefined

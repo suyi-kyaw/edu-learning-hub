@@ -494,18 +494,77 @@
     document.body.classList.remove('lp-modal-open');
   }
 
+  const ACCOUNT_HUB_VALID_TABS = ['profile', 'membership', 'progress', 'classes', 'settings'];
+  let accountHubTab = 'profile';
+  let accountHubMembershipMode = 'plans';
+  let accountHubClassesState = {
+    loading: false,
+    loadedUid: '',
+    error: '',
+    batches: []
+  };
+
+  function normalizeAccountHubTab(rawTab) {
+    const clean = String(rawTab || '').replace(/^#/, '').trim().toLowerCase();
+    if (ACCOUNT_HUB_VALID_TABS.includes(clean)) return clean;
+    if (clean === 'plans' || clean === 'subscribe' || clean === 'admin' || clean === 'billing') return 'membership';
+    if (clean === 'streak' || clean === 'rank' || clean === 'stats') return 'progress';
+    if (clean === 'class' || clean === 'schedule') return 'classes';
+    if (clean === 'reminder' || clean === 'preferences' || clean === 'appearance') return 'settings';
+    return 'profile';
+  }
+
+  function isAccountPageMounted() {
+    return Boolean(document.getElementById('accountHubRoot'));
+  }
+
+  function resolveAccountPageUrl(section) {
+    const tab = normalizeAccountHubTab(section);
+    const relative = `account.html#${tab}`;
+    if (window.LinguaBackend && typeof window.LinguaBackend.appUrl === 'function') {
+      return window.LinguaBackend.appUrl(relative);
+    }
+    return relative;
+  }
+
+  function navigateToAccountPage(section = 'profile') {
+    const raw = String(section || '').replace(/^#/, '').trim().toLowerCase();
+    const tab = normalizeAccountHubTab(raw);
+    if (raw === 'admin') {
+      accountHubMembershipMode = 'admin';
+    } else if (raw === 'plans' || raw === 'subscribe') {
+      accountHubMembershipMode = 'plans';
+    }
+    if (isAccountPageMounted()) {
+      if (modalMode !== 'closed') {
+        closeModal();
+      }
+      accountHubTab = tab;
+      feedbackBanner = null;
+      if (window.location.hash !== `#${tab}`) {
+        try {
+          window.history.replaceState(null, '', `#${tab}`);
+        } catch (_) {
+          window.location.hash = tab;
+        }
+      }
+      renderAccountPage();
+      return;
+    }
+    window.location.href = resolveAccountPageUrl(tab);
+  }
+
   function openAuthModal(initialTab = 'signin') {
     const api = getAuthApi();
     const state = api ? api.getState() : null;
     feedbackBanner = null;
     resetRegistrationState(true);
     if (state && state.user) {
-      modalMode = 'account';
-      accountTab = 'profile';
-    } else {
-      modalMode = 'auth';
-      authTab = initialTab === 'register' ? 'register' : 'signin';
+      navigateToAccountPage('profile');
+      return;
     }
+    modalMode = 'auth';
+    authTab = initialTab === 'register' ? 'register' : 'signin';
     renderModal();
   }
 
@@ -518,9 +577,7 @@
       openAuthModal('signin');
       return;
     }
-    modalMode = 'account';
-    accountTab = tab;
-    renderModal();
+    navigateToAccountPage(tab);
   }
 
   function getAvailableCoursesList() {
@@ -2203,10 +2260,21 @@
   }
 
   function renderModal() {
-    if (modalMode === 'closed') return;
+    if (modalMode === 'closed') {
+      if (isAccountPageMounted()) {
+        renderAccountPage();
+      }
+      return;
+    }
     const backdrop = ensureModalRoot();
     const api = getAuthApi();
     const state = api ? api.getState() : { ready: false, user: null, profile: null, myRequests: [], allRequests: [], allUsers: [] };
+
+    if (modalMode === 'account' && state.user) {
+      closeModal();
+      navigateToAccountPage(accountTab || 'profile');
+      return;
+    }
 
     let inner = '';
     let isFullscreen = false;
@@ -2215,8 +2283,6 @@
       inner = renderRegisteringView(state);
     } else if (modalMode === 'subscribe') {
       inner = renderSubscribeView(state);
-    } else if (modalMode === 'account' && state.user) {
-      inner = renderAccountView(state);
     } else {
       modalMode = 'auth';
       inner = renderAuthView(state);
@@ -2601,18 +2667,42 @@
     const openPlansBtn = document.getElementById('lpOpenPlansFromProfileBtn');
     if (openPlansBtn) {
       openPlansBtn.onclick = () => {
-        accountTab = 'plans';
         feedbackBanner = null;
-        renderModal();
+        if (isAccountPageMounted()) {
+          accountHubTab = 'membership';
+          accountHubMembershipMode = 'plans';
+          try {
+            window.history.replaceState(null, '', '#membership');
+          } catch (_) {
+            window.location.hash = 'membership';
+          }
+          renderAccountPage();
+          const subEl = document.getElementById('ahSubscribeSection');
+          if (subEl) subEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
+        navigateToAccountPage('membership');
       };
     }
 
     const renewFromGraceBtn = document.getElementById('lpRenewFromGraceBtn');
     if (renewFromGraceBtn) {
       renewFromGraceBtn.onclick = () => {
-        accountTab = 'plans';
         feedbackBanner = null;
-        renderModal();
+        if (isAccountPageMounted()) {
+          accountHubTab = 'membership';
+          accountHubMembershipMode = 'plans';
+          try {
+            window.history.replaceState(null, '', '#membership');
+          } catch (_) {
+            window.location.hash = 'membership';
+          }
+          renderAccountPage();
+          const subEl = document.getElementById('ahSubscribeSection');
+          if (subEl) subEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
+        navigateToAccountPage('membership');
       };
     }
 
@@ -3132,9 +3222,11 @@
 
   // --- Member Menu Gate & Live Badge Sync (Daily Streak, Learning Rank, Daily Reminder) ---
   const RANK_DEFS = [
-    { level: 1, rank: 'Novice', chineseRank: '初学者', minCompleted: 0, icon: '🌱', cls: 'rank-novice', nextRequired: 1 },
-    { level: 2, rank: 'Scholar', chineseRank: '学者', minCompleted: 1, icon: '📚', cls: 'rank-scholar', nextRequired: 2 },
-    { level: 3, rank: 'Master', chineseRank: '大师', minCompleted: 2, icon: '👑', cls: 'rank-master', nextRequired: null }
+    { id: 'starter', level: 1, rank: 'Starter', name: 'Starter', chineseRank: '入门者', chineseName: '入门者', xpRequired: 0, icon: '🌱', cls: 'rank-starter', nextRequired: 100 },
+    { id: 'beginner', level: 2, rank: 'Beginner', name: 'Beginner', chineseRank: '初学者', chineseName: '初学者', xpRequired: 100, icon: '📘', cls: 'rank-beginner', nextRequired: 300 },
+    { id: 'steady-learner', level: 3, rank: 'Steady Learner', name: 'Steady Learner', chineseRank: '稳步学者', chineseName: '稳步学者', xpRequired: 300, icon: '🌿', cls: 'rank-steady', nextRequired: 600 },
+    { id: 'rising-speaker', level: 4, rank: 'Rising Speaker', name: 'Rising Speaker', chineseRank: '口语新星', chineseName: '口语新星', xpRequired: 600, icon: '🗣️', cls: 'rank-rising', nextRequired: 1000 },
+    { id: 'mandarin-pro', level: 5, rank: 'Mandarin Pro', name: 'Mandarin Pro', chineseRank: '中文达人', chineseName: '中文达人', xpRequired: 1000, icon: '👑', cls: 'rank-pro', nextRequired: null }
   ];
 
   function localDateStr(date = new Date()) {
@@ -3161,6 +3253,18 @@
       isSignedIn,
       totalCompleted: 0,
       completedLessonIds: [],
+      totalXp: 0,
+      lessonXpBreakdown: [],
+      ranks: RANK_DEFS.map((r, idx) => ({
+        id: r.id,
+        level: idx + 1,
+        name: r.name,
+        chineseName: r.chineseName,
+        xpRequired: r.xpRequired,
+        icon: r.icon,
+        achieved: idx === 0,
+        isCurrent: idx === 0
+      })),
       currentStreak: 0,
       bestStreak: 0,
       lastCompletedDate: '',
@@ -3170,12 +3274,26 @@
       rank: {
         ...rankInfo,
         class: rankInfo.cls,
+        totalXp: 0,
+        xp: 0,
         count: 0,
         progressPercent: 0,
-        progressText: '0 / 1 completed',
-        nextRankLabel: 'Scholar',
-        nextRankName: 'Next: Scholar',
-        neededForNext: 1
+        progressText: '0 / 100 XP',
+        nextRankLabel: 'Beginner',
+        nextRankName: 'Next: Beginner',
+        neededForNext: 100,
+        xpNeeded: 100,
+        isMaxRank: false,
+        ranks: RANK_DEFS.map((r, idx) => ({
+          id: r.id,
+          level: idx + 1,
+          name: r.name,
+          chineseName: r.chineseName,
+          xpRequired: r.xpRequired,
+          icon: r.icon,
+          achieved: idx === 0,
+          isCurrent: idx === 0
+        }))
       }
     };
   }
@@ -3214,20 +3332,20 @@
       if (streakTitle) streakTitle.textContent = '🔥 Start Your Daily Streak';
       if (streakDesc) streakDesc.textContent = 'Sign in and complete any lesson today to ignite your streak!';
       if (levelBadge) {
-        levelBadge.classList.remove('rank-scholar', 'rank-master', 'show-tooltip');
-        levelBadge.classList.add('rank-novice');
-        levelBadge.setAttribute('aria-label', 'User Level: Novice (Level 1)');
-        levelBadge.setAttribute('title', 'User Learning Rank: Novice (初学者)');
+        levelBadge.classList.remove('rank-novice', 'rank-scholar', 'rank-master', 'rank-starter', 'rank-beginner', 'rank-steady', 'rank-rising', 'rank-pro', 'show-tooltip');
+        levelBadge.classList.add('rank-starter');
+        levelBadge.setAttribute('aria-label', 'User Level: Starter (Level 1)');
+        levelBadge.setAttribute('title', 'User Learning Rank: Starter (入门者)');
       }
       if (levelIcon) levelIcon.textContent = '🌱';
-      if (levelRank) levelRank.textContent = 'Novice';
+      if (levelRank) levelRank.textContent = 'Starter';
       if (levelSub) levelSub.textContent = 'Lvl 1';
-      if (lvlTitle) lvlTitle.textContent = '🌱 Novice (Level 1)';
-      if (lvlCn) lvlCn.textContent = '初学者';
-      if (lvlDesc) lvlDesc.textContent = 'Complete 1 more lesson to reach Scholar rank!';
+      if (lvlTitle) lvlTitle.textContent = '🌱 Starter (Level 1)';
+      if (lvlCn) lvlCn.textContent = '入门者';
+      if (lvlDesc) lvlDesc.textContent = 'Earn 100 XP from lessons to reach Beginner rank!';
       if (lvlBar) lvlBar.style.width = '0%';
-      if (lvlProg) lvlProg.textContent = '0 / 1 completed';
-      if (lvlNext) lvlNext.textContent = 'Next: Scholar';
+      if (lvlProg) lvlProg.textContent = '0 / 100 XP';
+      if (lvlNext) lvlNext.textContent = 'Next: Beginner';
       const remDot = document.getElementById('reminderStatusDot');
       const remBell = document.getElementById('reminderBellBtn');
       if (remDot) remDot.classList.remove('active');
@@ -3276,34 +3394,34 @@
     }
 
     // 2. Sync Learning Rank Badge
-    const completedCount = summary.totalCompleted;
-    const rankInfo = summary.rank;
-    const rankCls = rankInfo.cls || rankInfo.class || 'rank-novice';
+    const totalXp = Number(summary.totalXp) || 0;
+    const rankInfo = summary.rank || RANK_DEFS[0];
+    const rankCls = rankInfo.cls || rankInfo.class || 'rank-starter';
 
     if (levelBadge) {
-      levelBadge.classList.remove('rank-novice', 'rank-scholar', 'rank-master');
+      levelBadge.classList.remove('rank-novice', 'rank-scholar', 'rank-master', 'rank-starter', 'rank-beginner', 'rank-steady', 'rank-rising', 'rank-pro');
       levelBadge.classList.add(rankCls);
       levelBadge.setAttribute('aria-label', `User Level: ${rankInfo.rank} (Level ${rankInfo.level})`);
-      levelBadge.setAttribute('title', `User Learning Rank: ${rankInfo.rank} (${rankInfo.chineseRank})`);
+      levelBadge.setAttribute('title', `User Learning Rank: ${rankInfo.rank}${rankInfo.chineseRank ? ` (${rankInfo.chineseRank})` : ''} · ${totalXp.toLocaleString()} XP`);
     }
-    if (levelIcon) levelIcon.textContent = rankInfo.icon;
+    if (levelIcon) levelIcon.textContent = rankInfo.icon || '🌱';
     if (levelRank) levelRank.textContent = rankInfo.rank;
-    if (levelSub) levelSub.textContent = `Lvl ${rankInfo.level}`;
-    if (lvlTitle) lvlTitle.textContent = `${rankInfo.icon} ${rankInfo.rank} (Level ${rankInfo.level})`;
-    if (lvlCn) lvlCn.textContent = rankInfo.chineseRank;
+    if (levelSub) levelSub.textContent = `Lvl ${rankInfo.level} · ${totalXp.toLocaleString()} XP`;
+    if (lvlTitle) lvlTitle.textContent = `${rankInfo.icon || '🌱'} ${rankInfo.rank} (Level ${rankInfo.level})`;
+    if (lvlCn) lvlCn.textContent = rankInfo.chineseRank || '';
 
-    if (rankInfo.nextRequired !== null) {
+    if (rankInfo.nextRequired !== null && rankInfo.nextRequired !== undefined) {
       const nextName = rankInfo.nextRankLabel || String(rankInfo.nextRankName || 'Next Rank').replace(/^Next:\s*/i, '');
-      const needed = Math.max(1, rankInfo.nextRequired - completedCount);
+      const neededXp = Math.max(0, Number(rankInfo.xpNeeded ?? rankInfo.neededForNext ?? (Number(rankInfo.nextRequired) - totalXp)));
       if (lvlBar) lvlBar.style.width = `${rankInfo.progressPercent}%`;
       if (lvlProg) lvlProg.textContent = rankInfo.progressText;
       if (lvlNext) lvlNext.textContent = rankInfo.nextRankName;
-      if (lvlDesc) lvlDesc.textContent = `Complete ${needed} more ${needed === 1 ? 'lesson' : 'lessons'} to reach ${nextName} rank!`;
+      if (lvlDesc) lvlDesc.textContent = `Earn ${neededXp.toLocaleString()} more XP to reach ${nextName} rank!`;
     } else {
       if (lvlBar) lvlBar.style.width = '100%';
-      if (lvlProg) lvlProg.textContent = 'Maximum Rank Achieved!';
+      if (lvlProg) lvlProg.textContent = `${totalXp.toLocaleString()} XP · Maximum Rank Achieved!`;
       if (lvlNext) lvlNext.textContent = 'Max Rank';
-      if (lvlDesc) lvlDesc.textContent = 'Congratulations! You have reached Master rank!';
+      if (lvlDesc) lvlDesc.textContent = `Congratulations! You have reached ${rankInfo.rank} rank!`;
     }
 
     // 3. Sync Daily Reminder Bell Dot & Goal Status
@@ -4373,7 +4491,14 @@
       if (typeof window.closeLinguaMenu === 'function') {
         window.closeLinguaMenu();
       }
-      openAuthModal('signin');
+      const api = getAuthApi();
+      const state = api ? api.getState() : null;
+      if (state && state.user) {
+        const targetSection = trigger.getAttribute('data-account-section') || 'profile';
+        navigateToAccountPage(targetSection);
+      } else {
+        openAuthModal('signin');
+      }
       return;
     }
 
@@ -4384,7 +4509,13 @@
       if (typeof window.closeLinguaMenu === 'function') {
         window.closeLinguaMenu();
       }
-      openUniversalReminderModal();
+      const api = getAuthApi();
+      const state = api ? api.getState() : null;
+      if (state && state.user) {
+        navigateToAccountPage('settings');
+      } else {
+        openAuthModal('signin');
+      }
       return;
     }
   });
@@ -4825,18 +4956,1357 @@
       return;
     }
 
+    if (authUserChanged) {
+      accountHubClassesState = { loading: false, loadedUid: '', error: '', batches: [] };
+    }
+
     if (modalMode !== 'closed') {
       // Avoid blowing away typed input unless the user signed in/out or changed tabs explicitly
       if (authUserChanged || (modalMode === 'account' && accountTab === 'profile')) {
-        // Only re-render automatically when auth status changes or profile isn't mid-edit
         const activeEl = document.activeElement;
         const isEditingInput = activeEl && activeEl.closest('#linguaAuthModal') && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName);
         if (!isEditingInput || authUserChanged) {
           renderModal();
         }
       }
+    } else if (isAccountPageMounted()) {
+      const activeEl = document.activeElement;
+      const isEditingHubInput =
+        activeEl && activeEl.closest('#accountHubRoot') && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName);
+      if (!isEditingHubInput || authUserChanged) {
+        renderAccountPage();
+      }
     }
   }
+
+  // =========================================================================
+  // Dedicated Account Hub Page (account.html)
+  // 5 Sub-Pages: Profile, Membership, My Progress, My Classes, Settings
+  // =========================================================================
+  const ACCOUNT_HUB_NAV_ITEMS = [
+    {
+      id: 'profile',
+      label: 'Profile',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="8" r="4"/></svg>'
+    },
+    {
+      id: 'membership',
+      label: 'Membership',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>'
+    },
+    {
+      id: 'progress',
+      label: 'My Progress',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>'
+    },
+    {
+      id: 'classes',
+      label: 'My Classes',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>'
+    },
+    {
+      id: 'settings',
+      label: 'Settings',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>'
+    }
+  ];
+
+  async function fetchMyClassesData(force = false) {
+    const api = getAuthApi();
+    const state = api ? api.getState() : null;
+    const uid = String(state?.user?.uid || '').trim();
+    if (!uid) return;
+    if (accountHubClassesState.loading) return;
+    if (!force && accountHubClassesState.loadedUid === uid && !accountHubClassesState.error) return;
+
+    accountHubClassesState = {
+      ...accountHubClassesState,
+      loading: true,
+      error: ''
+    };
+    if (isAccountPageMounted() && accountHubTab === 'classes') {
+      renderAccountPage();
+    }
+
+    try {
+      const token = api && typeof api.getIdToken === 'function' ? await api.getIdToken() : '';
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const primaryUrl =
+        window.LinguaBackend && typeof window.LinguaBackend.apiUrl === 'function'
+          ? window.LinguaBackend.apiUrl('/api/my-classes')
+          : '/api/my-classes';
+
+      let res = await fetch(primaryUrl, { method: 'GET', headers, credentials: 'same-origin' }).catch(() => null);
+      if ((!res || res.status === 404 || !res.ok) && primaryUrl !== '/api/my-classes') {
+        const localRes = await fetch('/api/my-classes', { method: 'GET', headers, credentials: 'same-origin' }).catch(() => null);
+        if (localRes && localRes.ok) {
+          res = localRes;
+        }
+      }
+      if (!res) {
+        throw new Error('Could not reach the classes server. Please check your connection and try again.');
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data || data.success === false) {
+        throw new Error((data && data.error) || `Unable to load your classes (HTTP ${res.status}).`);
+      }
+
+      accountHubClassesState = {
+        loading: false,
+        loadedUid: uid,
+        error: '',
+        batches: Array.isArray(data.batches) ? data.batches : []
+      };
+    } catch (err) {
+      accountHubClassesState = {
+        loading: false,
+        loadedUid: uid,
+        error: err instanceof Error ? err.message : 'Unable to load your classes right now.',
+        batches: accountHubClassesState.batches || []
+      };
+    }
+
+    if (isAccountPageMounted() && accountHubTab === 'classes') {
+      renderAccountPage();
+    }
+  }
+
+  function renderHubProfileSection(state) {
+    const api = getAuthApi();
+    const user = state.user;
+    const profile = state.profile;
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const age = profile?.dob && api ? api.calculateAge(profile.dob) : null;
+    const mustChangePw = Boolean(profile?.mustChangePassword || user?.mustChangePassword);
+    const isTeacherAccount = Boolean(
+      state.isTeacher || state.user?.role === 'teacher' || profile?.role === 'teacher'
+    );
+
+    return `
+      <header class="ah-section-head">
+        <div>
+          <h1 class="ah-section-title">Profile</h1>
+          <p class="ah-section-subtitle">Manage your personal details and sign-in password.</p>
+        </div>
+        <div class="ah-section-actions">
+          ${state.isAdmin ? '<a href="admin.html" class="ah-btn ah-btn-secondary">Admin Portal</a>' : ''}
+          ${state.isAdmin || isTeacherAccount ? '<a href="teacher.html" class="ah-btn ah-btn-secondary">Teacher Portal</a>' : ''}
+        </div>
+      </header>
+
+      ${renderFeedbackHTML()}
+
+      ${
+        mustChangePw
+          ? `<div class="lp-context-callout" role="status">
+               <strong>Temporary Password Active:</strong> You signed in with a temporary password. Please set a new personal password below.
+             </div>`
+          : ''
+      }
+
+      <section class="ah-panel">
+        <div class="ah-panel-head">
+          <h2>Personal Information</h2>
+          <p>Keep your learner display name, contact number, and date of birth up to date.</p>
+        </div>
+        <form id="lpProfileForm" class="lp-form">
+          <div class="lp-form-grid-2">
+            <div class="lp-field">
+              <label for="lpProfUsername">User Name *</label>
+              <input type="text" id="lpProfUsername" maxlength="60" value="${escapeHTML(
+                profile?.username || user.displayName || ''
+              )}" required />
+            </div>
+            <div class="lp-field">
+              <label for="lpProfEmail">Email Address</label>
+              <input type="email" id="lpProfEmail" value="${escapeHTML(profile?.email || user.email || '')}" disabled />
+            </div>
+          </div>
+
+          <div class="lp-form-grid-2">
+            <div class="lp-field">
+              <label for="lpProfPhone">Phone / Telegram Number</label>
+              <input type="tel" id="lpProfPhone" maxlength="32" value="${escapeHTML(
+                profile?.phoneNumber || ''
+              )}" placeholder="+95 9 xxx xxx xxx" />
+            </div>
+            <div class="lp-field">
+              <div class="lp-field-label-row">
+                <label for="lpProfDob">Date of Birth</label>
+                <span class="lp-age-readout ah-tabular" id="lpProfAgePreview">Age: ${age !== null ? `${age} yrs` : '--'}</span>
+              </div>
+              <input type="date" id="lpProfDob" max="${todayIso}" value="${escapeHTML(profile?.dob || '')}" />
+            </div>
+          </div>
+
+          <div class="ah-form-actions">
+            <button type="submit" class="lp-btn lp-btn-primary" id="lpSaveProfileBtn">Save Profile</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="ah-panel" id="ahPasswordSection">
+        <div class="ah-panel-head">
+          <h2>Change Password</h2>
+          <p>Update your sign-in password anytime (minimum 6 characters).</p>
+        </div>
+        <form id="lpChangePasswordForm" class="lp-form">
+          <div class="lp-field">
+            <label for="lpCurrentPassword">Current Password *</label>
+            <input type="password" id="lpCurrentPassword" autocomplete="current-password" placeholder="Enter current or temporary password" required />
+          </div>
+          <div class="lp-form-grid-2">
+            <div class="lp-field">
+              <label for="lpNewPassword">New Password *</label>
+              <input type="password" id="lpNewPassword" minlength="6" autocomplete="new-password" placeholder="Min. 6 characters" required />
+            </div>
+            <div class="lp-field">
+              <label for="lpConfirmNewPassword">Confirm New Password *</label>
+              <input type="password" id="lpConfirmNewPassword" minlength="6" autocomplete="new-password" placeholder="Repeat new password" required />
+            </div>
+          </div>
+          <div class="ah-form-actions">
+            <button type="submit" class="lp-btn lp-btn-secondary" id="lpChangePasswordBtn">Update Password</button>
+          </div>
+        </form>
+      </section>
+    `;
+  }
+
+  function renderHubMembershipSection(state) {
+    const api = getAuthApi();
+    const profile = state.profile;
+    const myRequests = state.myRequests || [];
+    const pendingReq = myRequests.find((r) => r.status === 'pending');
+    const pendingAdminCount = (state.allRequests || []).filter((r) => r.status === 'pending').length;
+
+    const ent = getValidatedEntitlements(state, profile);
+    const unlockedCourses = ent.unlockedCourses;
+    const practiceCourses = ent.practiceCourses;
+    const unlockedLessons = ent.unlockedLessons;
+    const practiceLessons = ent.practiceLessons;
+    const unlockedLessonLabels = unlockedLessons.map(formatLessonLabelUI);
+    const practiceLessonLabels = practiceLessons.map(formatLessonLabelUI);
+
+    const isTeacherAccount = Boolean(
+      state.isTeacher || state.user?.role === 'teacher' || profile?.role === 'teacher'
+    );
+
+    let membershipHeadline = 'Free Learner Plan';
+    let membershipSub = 'Access free starter lessons. Subscribe to individual lessons, courses, or Practice-Only tiers anytime.';
+    let membershipTone = 'free';
+
+    if (state.isAdmin) {
+      membershipHeadline = 'Administrator · Full Access';
+      membershipSub = 'You have full access to all courses, lessons, Teacher Presentation Studio, pricing settings, and member approvals.';
+      membershipTone = 'active';
+    } else if (ent.isMembershipExpired) {
+      membershipTone = 'expired';
+      membershipHeadline = 'Membership Inactive (Expired)';
+      membershipSub = profile?.membershipExpiresAt
+        ? `Your subscription expired on ${profile.membershipExpiresAt}. Renew a Lesson, Practice-Only, or Full Course pass to restore paid access.`
+        : 'Your subscription has expired. Renew a Lesson, Practice-Only, or Full Course pass to restore paid access.';
+    } else if (isTeacherAccount && !unlockedCourses.length && !unlockedLessons.length && !ent.isGracePeriod) {
+      membershipHeadline = 'Teacher · Presentation Studio Access';
+      membershipSub = 'Create HSK-Basic / HSK01–HSK06 or custom Mandarin slides, present fullscreen, and manage assigned classes.';
+      membershipTone = 'active';
+    } else if (unlockedCourses.length > 0 && (profile?.membershipPlan !== 'practice_course' || practiceCourses.length === 0)) {
+      membershipTone = ent.isGracePeriod ? 'grace' : 'active';
+      membershipHeadline = `${ent.isGracePeriod ? 'Grace Period · ' : 'Active '}Course Access · ${unlockedCourses.join(', ')}`;
+      membershipSub = `All lessons inside ${unlockedCourses.join(', ')} remain unlocked (Video + Practice).`;
+    } else if (practiceCourses.length > 0) {
+      membershipTone = ent.isGracePeriod ? 'grace' : 'active';
+      membershipHeadline = `${ent.isGracePeriod ? 'Grace Period · ' : ''}Practice-Only Course · ${practiceCourses.join(', ')}`;
+      membershipSub = `Exercises, Writing & Pronunciation unlocked for ${practiceCourses.join(', ')} (No Video). Upgrade anytime for Video Lessons.`;
+    } else if (unlockedLessons.length > 0) {
+      membershipTone = ent.isGracePeriod ? 'grace' : 'active';
+      membershipHeadline = `${ent.isGracePeriod ? 'Grace Period · ' : 'Active · '}${unlockedLessons.length} Lesson${unlockedLessons.length > 1 ? 's' : ''} Unlocked`;
+      membershipSub = `Unlocked Lessons: ${unlockedLessonLabels.join(', ')}`;
+    } else if (practiceLessons.length > 0) {
+      membershipTone = ent.isGracePeriod ? 'grace' : 'active';
+      membershipHeadline = `${ent.isGracePeriod ? 'Grace Period · ' : ''}Practice-Only · ${practiceLessons.length} Lesson${practiceLessons.length > 1 ? 's' : ''} Unlocked`;
+      membershipSub = `Exercises, Writing & Pronunciation unlocked (No Video) for: ${practiceLessonLabels.join(', ')}`;
+    } else if (ent.hasTimePass) {
+      membershipTone = ent.isGracePeriod ? 'grace' : 'active';
+      membershipHeadline = ent.isGracePeriod ? 'Grace Period · All-Access Pass Ending Soon' : 'Active All-Access Pass';
+      membershipSub = profile?.membershipExpiresAt
+        ? `All curriculum lessons unlocked through ${profile.membershipExpiresAt}.`
+        : 'All curriculum lessons unlocked.';
+    } else if (ent.isGracePeriod) {
+      membershipTone = 'grace';
+      membershipHeadline = 'Membership Ending Soon (Grace Period)';
+      membershipSub = profile?.membershipExpiresAt
+        ? `Your membership expires on ${profile.membershipExpiresAt}. Please renew soon to keep access uninterrupted.`
+        : 'Your membership is ending soon. Please renew soon to avoid interruption.';
+    } else if (pendingReq) {
+      membershipTone = 'pending';
+      membershipHeadline = `Pending QR Verification · ${pendingReq.lessonTitle}`;
+      membershipSub = `Requested ${pendingReq.amountLabel} via ${pendingReq.contactChannel.toUpperCase()}. Waiting for admin confirmation.`;
+    }
+
+    const graceDaysNote =
+      typeof ent.daysRemaining === 'number'
+        ? ent.daysRemaining === 0
+          ? 'Expires today'
+          : `Ends in ${ent.daysRemaining} day${ent.daysRemaining === 1 ? '' : 's'}`
+        : 'Ending soon';
+
+    return `
+      <header class="ah-section-head">
+        <div>
+          <h1 class="ah-section-title">Membership</h1>
+          <p class="ah-section-subtitle">View your unlocked access, subscribe via QR, and track payment requests.</p>
+        </div>
+        <div class="ah-section-actions">
+          ${
+            !state.isAdmin
+              ? '<button type="button" class="ah-btn ah-btn-secondary" id="lpProfileRefreshAccessBtn">Check Access / Refresh</button>'
+              : ''
+          }
+          ${
+            state.isAdmin
+              ? `<div class="ah-segmented" role="tablist" aria-label="Membership view mode">
+                   <button type="button" class="ah-seg-btn ${accountHubMembershipMode !== 'admin' ? 'is-active' : ''}" data-ah-mem-mode="plans">Plans &amp; QR</button>
+                   <button type="button" class="ah-seg-btn ${accountHubMembershipMode === 'admin' ? 'is-active' : ''}" data-ah-mem-mode="admin">Approvals${pendingAdminCount > 0 ? ` (${pendingAdminCount})` : ''}</button>
+                 </div>`
+              : ''
+          }
+        </div>
+      </header>
+
+      ${renderFeedbackHTML()}
+
+      ${
+        !state.isAdmin && ent.isGracePeriod
+          ? `<div class="lp-grace-renewal-banner" role="alert">
+               <div class="lp-grace-renewal-copy">
+                 <strong>Grace Period Renewal Notice (${escapeHTML(graceDaysNote)})</strong>
+                 <span>Your unlocked lessons and courses remain accessible${
+                   profile?.membershipExpiresAt ? ` through ${escapeHTML(profile.membershipExpiresAt)}` : ''
+                 }. Please renew soon so your access continues uninterrupted.</span>
+               </div>
+               <button type="button" class="lp-btn lp-btn-primary lp-btn-sm" id="lpRenewFromGraceBtn">Renew Membership</button>
+             </div>`
+          : ''
+      }
+
+      <section class="ah-panel">
+        <div class="lp-membership-card lp-membership-${membershipTone}">
+          <div class="lp-membership-row">
+            <div>
+              <span class="lp-membership-kicker">Current Status${profile?.membershipExpiresAt ? ` · Valid until ${escapeHTML(profile.membershipExpiresAt)}` : ''}</span>
+              <h3>${escapeHTML(membershipHeadline)}</h3>
+              <p>${escapeHTML(membershipSub)}</p>
+            </div>
+          </div>
+          ${
+            unlockedLessons.length > 0 && unlockedCourses.length > 0 && !ent.isMembershipExpired
+              ? `<div class="lp-membership-extra">Full Lesson Passes: ${escapeHTML(unlockedLessonLabels.join(', '))}</div>`
+              : ''
+          }
+          ${
+            practiceCourses.length > 0 && unlockedCourses.length > 0 && !ent.isMembershipExpired
+              ? `<div class="lp-membership-extra">Practice-Only Courses (No Video): ${escapeHTML(practiceCourses.join(', '))}</div>`
+              : ''
+          }
+          ${
+            practiceLessons.length > 0 && (unlockedLessons.length > 0 || unlockedCourses.length > 0 || practiceCourses.length > 0) && !ent.isMembershipExpired
+              ? `<div class="lp-membership-extra">Practice-Only Lessons (No Video): ${escapeHTML(practiceLessonLabels.join(', '))}</div>`
+              : ''
+          }
+        </div>
+      </section>
+
+      ${
+        state.isAdmin && accountHubMembershipMode === 'admin'
+          ? `<section class="ah-panel">${renderAdminTab(state)}</section>`
+          : `<section class="ah-panel" id="ahSubscribeSection">
+               <div class="ah-panel-head">
+                 <h2>Subscribe &amp; QR Payment</h2>
+                 <p>Select a lesson, practice pass, or full course and submit your QR payment confirmation.</p>
+               </div>
+               ${renderPlanSelectionAndQrStep(state)}
+             </section>`
+      }
+
+      ${
+        myRequests.length > 0
+          ? `<section class="ah-panel">
+               <div class="ah-panel-head">
+                 <h2>Subscription Requests</h2>
+                 <p>Track verification status or copy your reference code for Telegram / Viber / Email.</p>
+               </div>
+               <div class="lp-request-list">
+                 ${myRequests
+                   .map((req) => {
+                     const reqCode =
+                       req.status === 'pending'
+                         ? req.requestCode ||
+                           (api && typeof api.encodeSubscriptionRequestCode === 'function'
+                             ? api.encodeSubscriptionRequestCode(req)
+                             : '')
+                         : '';
+                     const syncNote =
+                       req.deliveredVia === 'firestore'
+                         ? 'Sent via Cloud Queue'
+                         : req._pendingServerSync
+                         ? 'Saved locally'
+                         : 'Synced';
+                     return `
+                       <div class="lp-request-item">
+                         <div>
+                           <div class="lp-request-title">${escapeHTML(req.lessonTitle)} · <span class="ah-tabular">${escapeHTML(req.amountLabel)}</span></div>
+                           <div class="lp-request-meta">
+                             Via ${escapeHTML(req.contactChannel.toUpperCase())} (${escapeHTML(req.contactHandle)}) · ${escapeHTML(syncNote)}${
+                               req.adminNote ? ` · Note: ${escapeHTML(req.adminNote)}` : ''
+                             }
+                           </div>
+                         </div>
+                         <div class="lp-request-right">
+                           <span class="lp-status-text lp-status-${escapeHTML(req.status)}">${escapeHTML(
+                             req.status.toUpperCase()
+                           )}</span>
+                           ${
+                             req.status === 'pending' && reqCode
+                               ? `<button type="button" class="lp-link-btn" data-copy-text="${escapeHTML(reqCode)}">Copy Code</button>`
+                               : ''
+                           }
+                           ${
+                             req.status === 'pending'
+                               ? `<button type="button" class="lp-link-btn" data-cancel-req="${escapeHTML(req.requestId)}">Cancel</button>`
+                               : ''
+                           }
+                         </div>
+                       </div>
+                     `;
+                   })
+                   .join('')}
+               </div>
+             </section>`
+          : ''
+      }
+    `;
+  }
+
+  function renderHubProgressSection(state) {
+    const api = getAuthApi();
+    const summary = getUnifiedProgressSummary(api);
+    const rank = summary.rank || RANK_DEFS[0];
+    const totalXp = Number(summary.totalXp ?? rank.totalXp ?? 0) || 0;
+    const rankLadder = Array.isArray(summary.ranks) && summary.ranks.length > 0
+      ? summary.ranks
+      : Array.isArray(rank.ranks) && rank.ranks.length > 0
+      ? rank.ranks
+      : RANK_DEFS;
+    const completedIds = Array.isArray(summary.completedLessonIds) ? summary.completedLessonIds : [];
+    const lessonBreakdown = Array.isArray(summary.lessonXpBreakdown) && summary.lessonXpBreakdown.length > 0
+      ? summary.lessonXpBreakdown
+      : completedIds.map((lessonId) => ({
+          lessonId,
+          title: formatLessonLabelUI(lessonId),
+          xp: 0,
+          progressPct: 100,
+          earnedXp: 0,
+          isCompleted: true
+        }));
+    const inProgressCount = lessonBreakdown.filter((item) => !item.isCompleted && item.progressPct > 0).length;
+    const streak = Number(summary.currentStreak) || 0;
+    const bestStreak = Math.max(streak, Number(summary.bestStreak) || 0);
+    const hasNextRank = rank.nextRequired !== null && rank.nextRequired !== undefined;
+    const progressPct = hasNextRank ? Math.min(100, Math.max(0, Number(rank.progressPercent) || 0)) : 100;
+    const neededXp = hasNextRank
+      ? Math.max(0, Number(rank.xpNeeded ?? rank.neededForNext ?? (Number(rank.nextRequired) - totalXp)))
+      : 0;
+    const nextRankClean = hasNextRank
+      ? String(rank.nextRankLabel || rank.nextRankName || 'Next Rank').replace(/^Next:\s*/i, '')
+      : 'Max Rank';
+
+    const rawProg = state.userProgress || (api && typeof api.getState === 'function' ? api.getState()?.userProgress : null) || {};
+    const skillObj = rawProg && typeof rawProg.skillProgress === 'object' && rawProg.skillProgress ? rawProg.skillProgress : {};
+    const skillRows = Object.entries(skillObj)
+      .filter(([k, val]) => {
+        if (k === 'lessonProgress' || val === null || val === undefined) return false;
+        if (typeof val === 'object' && val.tabProgress) return false;
+        return true;
+      })
+      .map(([k, val]) => {
+        const label = k.charAt(0).toUpperCase() + k.slice(1).replace(/[_-]+/g, ' ');
+        let pct = 0;
+        let detail = '';
+        if (typeof val === 'number') {
+          pct = Math.max(0, Math.min(100, Math.round(val)));
+          detail = `${pct}%`;
+        } else if (val && typeof val === 'object') {
+          const done = Number(val.completed || val.correct || val.score || 0);
+          const total = Number(val.total || val.attempts || 0);
+          if (typeof val.percent === 'number') {
+            pct = Math.max(0, Math.min(100, Math.round(val.percent)));
+            detail = total > 0 ? `${done}/${total} (${pct}%)` : `${pct}%`;
+          } else if (total > 0) {
+            pct = Math.max(0, Math.min(100, Math.round((done / total) * 100)));
+            detail = `${done}/${total} (${pct}%)`;
+          } else {
+            pct = Math.max(0, Math.min(100, Math.round(done)));
+            detail = `${done}`;
+          }
+        }
+        return { label, pct, detail };
+      });
+    const missedItems = Array.isArray(rawProg.missedItems) ? rawProg.missedItems : [];
+
+    return `
+      <header class="ah-section-head">
+        <div>
+          <h1 class="ah-section-title">My Progress</h1>
+          <p class="ah-section-subtitle">Track your earned XP, learning rank, daily streak, and lesson completion in one place.</p>
+        </div>
+        <div class="ah-section-actions">
+          <a href="lessons.html" class="ah-btn ah-btn-primary">Continue Learning</a>
+        </div>
+      </header>
+
+      <section class="ah-stat-strip" aria-label="Learning summary metrics">
+        <div class="ah-stat-cell">
+          <span class="ah-stat-label">Total XP</span>
+          <strong class="ah-stat-value ah-tabular">${totalXp.toLocaleString()} XP</strong>
+          <span class="ah-stat-note ah-tabular">${
+            hasNextRank ? `${neededXp.toLocaleString()} XP to ${escapeHTML(nextRankClean)}` : 'Top rank achieved'
+          }</span>
+        </div>
+        <div class="ah-stat-cell">
+          <span class="ah-stat-label">Learning Rank</span>
+          <strong class="ah-stat-value">${escapeHTML(rank.rank)}${
+            rank.chineseRank ? ` <span class="chinese-kaiti ah-rank-cn">${escapeHTML(rank.chineseRank)}</span>` : ''
+          }</strong>
+          <span class="ah-stat-note ah-tabular">Level ${rank.level || 1} · ${Number(rank.xpRequired || 0).toLocaleString()} XP+</span>
+        </div>
+        <div class="ah-stat-cell">
+          <span class="ah-stat-label">Completed Lessons</span>
+          <strong class="ah-stat-value ah-tabular">${summary.totalCompleted || 0}</strong>
+          <span class="ah-stat-note">${
+            inProgressCount > 0
+              ? `${inProgressCount} in progress`
+              : completedIds.length > 0
+              ? 'Synced to your account'
+              : 'Start your first lesson'
+          }</span>
+        </div>
+        <div class="ah-stat-cell">
+          <span class="ah-stat-label">Daily Streak</span>
+          <strong class="ah-stat-value ah-tabular">${streak} ${streak === 1 ? 'day' : 'days'}</strong>
+          <span class="ah-stat-note ah-tabular">${summary.completedToday ? 'Completed today' : 'Pending today'} · Best ${bestStreak}d</span>
+        </div>
+      </section>
+
+      <div class="ah-two-col-grid">
+        <section class="ah-panel ah-stretch-panel">
+          <div class="ah-panel-head">
+            <h2>Your Daily Streak</h2>
+            <p>${
+              streak > 0
+                ? summary.completedToday
+                  ? `You finished a lesson today and protected your ${streak}-day streak.`
+                  : `Finish 1 lesson today to extend your streak to ${streak + 1} days.`
+                : 'Complete any lesson today to start your daily study streak.'
+            }</p>
+          </div>
+          <div class="ah-streak-showcase">
+            <div class="ah-streak-big ah-tabular">
+              <span class="ah-streak-emoji" aria-hidden="true">🔥</span>
+              <span>${streak}</span>
+              <span class="ah-streak-unit">${streak === 1 ? 'Day' : 'Days'}</span>
+            </div>
+            <div class="ah-meta-line">
+              <span>Today's Goal: <strong class="${summary.completedToday ? 'ah-tone-ok' : 'ah-tone-warn'}">${
+                summary.completedToday ? 'Completed' : 'Not yet completed'
+              }</strong></span>
+              <span aria-hidden="true">·</span>
+              <span class="ah-tabular">Personal Best: ${bestStreak} ${bestStreak === 1 ? 'day' : 'days'}</span>
+            </div>
+          </div>
+          <div class="ah-panel-foot">
+            <a href="lessons.html" class="ah-text-link">Practice a lesson now →</a>
+            <a href="#settings" class="ah-text-link" data-ah-jump="settings">Configure daily reminder</a>
+          </div>
+        </section>
+
+        <section class="ah-panel ah-stretch-panel">
+          <div class="ah-panel-head">
+            <h2>Your Learning Rank</h2>
+            <p>${
+              hasNextRank
+                ? `Earn ${neededXp.toLocaleString()} more XP across your lessons to reach ${escapeHTML(nextRankClean)} rank.`
+                : `You have achieved the highest ${escapeHTML(rank.rank)} learning rank.`
+            }</p>
+          </div>
+          <div class="ah-rank-showcase">
+            <div class="ah-rank-row">
+              <span class="ah-rank-icon" aria-hidden="true">${escapeHTML(rank.icon || '🌱')}</span>
+              <div>
+                <div class="ah-rank-title">
+                  ${escapeHTML(rank.rank)}
+                  ${rank.chineseRank ? `<span class="chinese-kaiti ah-rank-cn">${escapeHTML(rank.chineseRank)}</span>` : ''}
+                </div>
+                <div class="ah-meta-line ah-tabular">
+                  <span>Level ${rank.level || 1}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>${escapeHTML(rank.progressText || `${totalXp.toLocaleString()} XP`)}</span>
+                </div>
+              </div>
+            </div>
+            <div class="ah-progress-track" role="progressbar" aria-valuenow="${progressPct}" aria-valuemin="0" aria-valuemax="100">
+              <div class="ah-progress-fill" style="width:${progressPct}%;"></div>
+            </div>
+            <div class="ah-progress-caption ah-tabular">
+              <span>${progressPct}%</span>
+              <span>${
+                hasNextRank
+                  ? `Next: ${escapeHTML(nextRankClean)} (${Number(rank.nextRequired).toLocaleString()} XP)`
+                  : 'Maximum Rank Achieved'
+              }</span>
+            </div>
+
+            <div class="ah-rank-ladder" aria-label="Learning rank tiers">
+              ${rankLadder
+                .map((tier, idx) => {
+                  const isCurrent = Boolean(tier.isCurrent || (tier.id && rank.id && tier.id === rank.id));
+                  const achieved = Boolean(tier.achieved || totalXp >= Number(tier.xpRequired || 0));
+                  return `
+                    <div class="ah-rank-step ${isCurrent ? 'is-current' : achieved ? 'is-achieved' : 'is-upcoming'}">
+                      <span class="ah-rank-step-left">
+                        <span class="ah-rank-step-lvl ah-tabular">L${tier.level || idx + 1}</span>
+                        <span class="ah-rank-step-name">${escapeHTML(tier.name || tier.rank || '')}</span>
+                      </span>
+                      <span class="ah-rank-step-xp ah-tabular">${Number(tier.xpRequired || 0).toLocaleString()} XP${
+                        isCurrent ? ' · Current' : achieved ? ' · Reached' : ''
+                      }</span>
+                    </div>`;
+                })
+                .join('')}
+            </div>
+          </div>
+        </section>
+      </div>
+
+      ${
+        skillRows.length > 0
+          ? `<section class="ah-panel">
+               <div class="ah-panel-head">
+                 <h2>Skill Breakdown</h2>
+                 <p>Performance recorded across your completed lesson exercises.</p>
+               </div>
+               <div class="ah-skill-grid">
+                 ${skillRows
+                   .map(
+                     (sk) => `
+                   <div class="ah-skill-row">
+                     <div class="ah-skill-top">
+                       <span class="ah-skill-name">${escapeHTML(sk.label)}</span>
+                       <span class="ah-skill-val ah-tabular">${escapeHTML(sk.detail)}</span>
+                     </div>
+                     <div class="ah-progress-track">
+                       <div class="ah-progress-fill" style="width:${sk.pct}%;"></div>
+                     </div>
+                   </div>`
+                   )
+                   .join('')}
+               </div>
+               ${
+                 missedItems.length > 0
+                   ? `<p class="ah-meta-note ah-tabular" style="margin-top:12px;">${missedItems.length} item${
+                       missedItems.length === 1 ? '' : 's'
+                     } flagged for review in your recent exercises.</p>`
+                   : ''
+               }
+             </section>`
+          : ''
+      }
+
+      <section class="ah-panel">
+        <div class="ah-panel-head">
+          <h2>Lesson Progress &amp; XP</h2>
+          <p>Each lesson contributes XP proportionally to your completion bar.</p>
+        </div>
+        ${
+          lessonBreakdown.length > 0
+            ? `<div class="ah-list-table">
+                 ${lessonBreakdown
+                   .map((item, idx) => {
+                     const label = item.title && item.title !== item.lessonId ? item.title : formatLessonLabelUI(item.lessonId);
+                     const xpPart =
+                       Number(item.xp || 0) > 0
+                         ? `${Number(item.earnedXp || 0).toLocaleString()} / ${Number(item.xp).toLocaleString()} XP`
+                         : '0 XP';
+                     const statusPart = item.isCompleted ? 'Completed' : `${item.progressPct}% complete`;
+                     return `
+                   <div class="ah-list-row">
+                     <div class="ah-list-main">
+                       <span class="ah-list-index ah-tabular">${String(idx + 1).padStart(2, '0')}</span>
+                       <div style="flex:1; min-width:0;">
+                         <div class="ah-list-title">${escapeHTML(label)}</div>
+                         <div class="ah-list-sub ah-tabular">${escapeHTML(statusPart)} · ${escapeHTML(xpPart)}</div>
+                       </div>
+                     </div>
+                     <a href="lessons.html?lesson=${encodeURIComponent(item.lessonId)}" class="ah-btn ah-btn-secondary ah-btn-sm">${
+                       item.isCompleted ? 'Review Lesson' : 'Continue'
+                     }</a>
+                   </div>`;
+                   })
+                   .join('')}
+               </div>`
+            : `<div class="ah-empty-state">
+                 <h3>No lesson progress yet</h3>
+                 <p>Start your first Mandarin lesson to earn XP, build your daily streak, and climb toward ${escapeHTML(
+                   hasNextRank ? nextRankClean : rank.rank
+                 )} rank.</p>
+                 <a href="lessons.html" class="ah-btn ah-btn-primary">Browse Lessons</a>
+               </div>`
+        }
+      </section>
+    `;
+  }
+
+  function renderHubClassesSection(state) {
+    const uid = String(state?.user?.uid || '').trim();
+    if (uid && !accountHubClassesState.loading && accountHubClassesState.loadedUid !== uid) {
+      setTimeout(() => fetchMyClassesData(false), 0);
+    }
+
+    const { loading, error, batches } = accountHubClassesState;
+
+    const attendanceToneClass = (status) => {
+      const s = String(status || '').toLowerCase();
+      if (s === 'present') return 'ah-tone-ok';
+      if (s === 'late' || s === 'excused') return 'ah-tone-warn';
+      if (s === 'absent') return 'ah-tone-err';
+      return 'ah-tone-muted';
+    };
+
+    const formatAttendanceDate = (iso) => {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
+      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    };
+
+    let bodyHtml = '';
+    if (loading) {
+      bodyHtml = `
+        <div class="ah-panel">
+          <div class="ah-skeleton-line ah-skeleton-title"></div>
+          <div class="ah-skeleton-line ah-skeleton-sub"></div>
+          <div class="ah-skeleton-block"></div>
+        </div>
+      `;
+    } else if (error) {
+      bodyHtml = `
+        <div class="ah-panel">
+          <div class="ah-empty-state">
+            <h3>Could not load your classes</h3>
+            <p>${escapeHTML(error)}</p>
+            <button type="button" class="ah-btn ah-btn-primary" id="ahRetryClassesBtn">Try Again</button>
+          </div>
+        </div>
+      `;
+    } else if (!batches || batches.length === 0) {
+      bodyHtml = `
+        <div class="ah-panel">
+          <div class="ah-empty-state">
+            <h3>No classes assigned yet</h3>
+            <p>Once your teacher or administrator enrolls you in a live class batch, your teacher details, Zoom/Meet links, schedule, and attendance will appear here.</p>
+            <a href="lessons.html" class="ah-btn ah-btn-primary">Explore Self-Paced Lessons</a>
+          </div>
+        </div>
+      `;
+    } else {
+      bodyHtml = batches
+        .map((batch) => {
+          const att = batch.myAttendance || { status: 'Unmarked', attendedCount: 0, totalCount: 0, updatedAt: '' };
+          const slots = Array.isArray(batch.scheduleSlots) ? batch.scheduleSlots : [];
+          const attUpdated = formatAttendanceDate(att.updatedAt);
+          const roleText = batch.roleInClass === 'teacher' ? 'Instructor' : 'Enrolled Learner';
+          const sessionRatio =
+            att.totalCount > 0 ? `${att.attendedCount} / ${att.totalCount} sessions attended` : 'Attendance counter starts when sessions are logged';
+
+          return `
+            <section class="ah-panel ah-class-card">
+              <div class="ah-class-head">
+                <div>
+                  <h2 class="ah-class-title">${escapeHTML(batch.name)}</h2>
+                  <div class="ah-meta-line">
+                    <span>${escapeHTML(batch.courseLevel || 'Mandarin Class')}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>Teacher: <strong>${escapeHTML(batch.teacherName || 'TBA')}</strong></span>
+                    <span aria-hidden="true">·</span>
+                    <span class="ah-tabular">${batch.studentCount || 0} ${batch.studentCount === 1 ? 'learner' : 'learners'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>${escapeHTML(roleText)}</span>
+                  </div>
+                </div>
+                <div class="ah-class-head-actions">
+                  ${
+                    batch.lessonId
+                      ? `<a href="lessons.html?lesson=${encodeURIComponent(batch.lessonId)}" class="ah-btn ah-btn-secondary ah-btn-sm">Open ${escapeHTML(
+                          batch.lessonTitle || 'Lesson'
+                        )}</a>`
+                      : ''
+                  }
+                  ${
+                    batch.roleInClass === 'teacher'
+                      ? '<a href="teacher.html" class="ah-btn ah-btn-primary ah-btn-sm">Manage in Teacher Portal</a>'
+                      : ''
+                  }
+                </div>
+              </div>
+
+              ${
+                batch.roleInClass !== 'teacher'
+                  ? `<div class="ah-attendance-strip">
+                       <div class="ah-attendance-item">
+                         <span class="ah-stat-label">Latest Attendance</span>
+                         <strong class="${attendanceToneClass(att.status)}">${escapeHTML(att.status || 'Unmarked')}</strong>
+                       </div>
+                       <div class="ah-attendance-item">
+                         <span class="ah-stat-label">Sessions</span>
+                         <span class="ah-tabular">${escapeHTML(sessionRatio)}</span>
+                       </div>
+                       ${
+                         attUpdated
+                           ? `<div class="ah-attendance-item">
+                                <span class="ah-stat-label">Updated</span>
+                                <span class="ah-tabular">${escapeHTML(attUpdated)}</span>
+                              </div>`
+                           : ''
+                       }
+                     </div>`
+                  : ''
+              }
+
+              <div class="ah-sub-block">
+                <h3 class="ah-sub-heading">Live Class Schedule</h3>
+                ${
+                  slots.length > 0
+                    ? `<div class="ah-list-table">
+                         ${slots
+                           .map((slot) => {
+                             const hasLink = /^https?:\/\//i.test(String(slot.meetingUrl || '').trim());
+                             return `
+                               <div class="ah-list-row">
+                                 <div class="ah-list-main">
+                                   <div>
+                                     <div class="ah-list-title">
+                                       ${escapeHTML(slot.dayOfWeek || 'Schedule')} · <span class="ah-tabular">${escapeHTML(
+                                         slot.startTime || '--:--'
+                                       )} – ${escapeHTML(slot.endTime || '--:--')}</span>
+                                     </div>
+                                     <div class="ah-list-sub">
+                                       ${escapeHTML(slot.platform || 'Online Class')}${
+                                         slot.topic ? ` · ${escapeHTML(slot.topic)}` : ''
+                                       }${slot.roomLabel ? ` · ${escapeHTML(slot.roomLabel)}` : ''}
+                                     </div>
+                                   </div>
+                                 </div>
+                                 ${
+                                   hasLink
+                                     ? `<a href="${escapeHTML(slot.meetingUrl)}" target="_blank" rel="noopener noreferrer" class="ah-btn ah-btn-primary ah-btn-sm">Join Live Class</a>`
+                                     : '<span class="ah-meta-note">Link posted before class</span>'
+                                 }
+                               </div>
+                             `;
+                           })
+                           .join('')}
+                       </div>`
+                    : '<p class="ah-meta-note">No weekly live schedule slots have been posted for this class yet.</p>'
+                }
+              </div>
+
+              ${
+                batch.sessionNotes
+                  ? `<div class="ah-sub-block">
+                       <h3 class="ah-sub-heading">Teacher Notes</h3>
+                       <p class="ah-notes-copy">${escapeHTML(batch.sessionNotes)}</p>
+                     </div>`
+                  : ''
+              }
+            </section>
+          `;
+        })
+        .join('');
+    }
+
+    return `
+      <header class="ah-section-head">
+        <div>
+          <h1 class="ah-section-title">My Classes</h1>
+          <p class="ah-section-subtitle">Enrolled batches, assigned teacher, weekly live links, and your attendance record.</p>
+        </div>
+        <div class="ah-section-actions">
+          <button type="button" class="ah-btn ah-btn-secondary" id="ahRefreshClassesBtn" ${loading ? 'disabled' : ''}>${
+            loading ? 'Refreshing…' : 'Refresh Classes'
+          }</button>
+        </div>
+      </header>
+
+      ${bodyHtml}
+    `;
+  }
+
+  function renderHubSettingsSection(state) {
+    const api = getAuthApi();
+    const summary = getUnifiedProgressSummary(api);
+    const remEnabled = Boolean(summary.reminderEnabled);
+    const remTime = summary.reminderTime || '18:00';
+    const doneToday = Boolean(summary.completedToday);
+    const cap = detectNotificationCapability();
+    const currentTheme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+    const presets = [
+      { time: '08:00', label: '08:00 AM' },
+      { time: '12:00', label: '12:00 PM' },
+      { time: '18:00', label: '06:00 PM' },
+      { time: '20:30', label: '08:30 PM' },
+      { time: '21:30', label: '09:30 PM' }
+    ];
+
+    let permTitle = 'Browser alerts unavailable';
+    let permDesc = 'Use Calendar reminders below for reliable daily phone alarms.';
+    if (cap.permission === 'granted') {
+      permTitle = 'Browser notifications enabled';
+      permDesc = 'Open tabs can alert you automatically at your scheduled study time.';
+    } else if (cap.canRequestPermission) {
+      permTitle = 'Browser notifications not enabled yet';
+      permDesc = 'Allow notifications so open tabs can prompt you at your chosen practice time.';
+    } else if (cap.permission === 'denied') {
+      permTitle = 'Browser notifications blocked';
+      permDesc = 'Re-enable notifications in your browser site settings, or add the alarm to your calendar.';
+    }
+
+    return `
+      <header class="ah-section-head">
+        <div>
+          <h1 class="ah-section-title">Settings</h1>
+          <p class="ah-section-subtitle">Configure your daily practice reminder, appearance mode, and account session.</p>
+        </div>
+      </header>
+
+      <section class="ah-panel">
+        <div class="ah-panel-head">
+          <h2>Daily Practice Reminder</h2>
+          <p>Set a daily time to stay consistent with your Mandarin lessons.</p>
+        </div>
+
+        <div class="ah-goal-bar">
+          <div>
+            <strong>${doneToday ? 'Daily Goal Completed' : 'Daily Goal Pending'}</strong>
+            <p>${
+              doneToday
+                ? 'You have already completed a lesson today — your daily streak is safe.'
+                : remEnabled
+                ? `Scheduled reminder active for ${escapeHTML(formatTime12h(remTime))}.`
+                : 'Enable the reminder below to get prompted for daily practice.'
+            }</p>
+          </div>
+          <span class="${doneToday ? 'ah-tone-ok' : 'ah-tone-warn'} ah-tabular">${doneToday ? 'Done Today' : escapeHTML(formatTime12h(remTime))}</span>
+        </div>
+
+        <div class="ah-setting-row">
+          <div>
+            <label for="ahReminderToggle" class="ah-setting-label">Enable Daily Reminder</label>
+            <p class="ah-setting-desc">Prompt me if I have not completed a lesson by my selected time.</p>
+          </div>
+          <label class="ah-switch">
+            <input type="checkbox" id="ahReminderToggle" ${remEnabled ? 'checked' : ''} />
+            <span class="ah-switch-track" aria-hidden="true"></span>
+          </label>
+        </div>
+
+        <div id="ahReminderTimeWrap" class="ah-reminder-controls" style="${remEnabled ? '' : 'opacity:0.55;'}">
+          <div class="ah-preset-row" id="ahReminderPresets" role="group" aria-label="Quick reminder times">
+            ${presets
+              .map(
+                (p) =>
+                  `<button type="button" class="ah-seg-btn ah-tabular ${remTime === p.time ? 'is-active' : ''}" data-ah-rem-time="${p.time}">${p.label}</button>`
+              )
+              .join('')}
+          </div>
+
+          <div class="ah-time-input-row">
+            <label for="ahReminderTime" class="ah-setting-label">Custom Reminder Time</label>
+            <input type="time" id="ahReminderTime" class="ah-time-input ah-tabular" value="${escapeHTML(remTime)}" />
+          </div>
+        </div>
+
+        <div class="ah-form-actions ah-form-actions-wrap">
+          <button type="button" class="ah-btn ah-btn-primary" id="ahSaveReminderBtn">Save Reminder</button>
+          <button type="button" class="ah-btn ah-btn-secondary" id="ahTestReminderBtn">Send Test Alert</button>
+          <button type="button" class="ah-btn ah-btn-secondary" id="ahDownloadIcsBtn">Download .ics Alarm</button>
+          <a href="${escapeHTML(buildGoogleCalendarUrl(remTime))}" target="_blank" rel="noopener noreferrer" class="ah-btn ah-btn-secondary" id="ahGoogleCalLink">Add to Google Calendar</a>
+        </div>
+
+        <div class="ah-sub-block ah-perm-row">
+          <div>
+            <strong>${escapeHTML(permTitle)}</strong>
+            <p class="ah-meta-note">${escapeHTML(permDesc)}</p>
+          </div>
+          ${
+            cap.canRequestPermission
+              ? '<button type="button" class="ah-btn ah-btn-secondary ah-btn-sm" id="ahEnableNotifBtn">Allow Notifications</button>'
+              : ''
+          }
+        </div>
+      </section>
+
+      <section class="ah-panel">
+        <div class="ah-panel-head">
+          <h2>Appearance</h2>
+          <p>Choose how JiedeEdu looks across all pages on this device.</p>
+        </div>
+        <div class="ah-setting-row">
+          <div>
+            <span class="ah-setting-label">Theme Mode</span>
+            <p class="ah-setting-desc" id="ahThemeDesc">${
+              currentTheme === 'dark' ? 'Dark Mode is currently active.' : 'Light Mode is currently active.'
+            }</p>
+          </div>
+          <div class="ah-segmented" role="group" aria-label="Theme Mode">
+            <button type="button" class="ah-seg-btn ${currentTheme === 'light' ? 'is-active' : ''}" data-ah-theme="light">Light</button>
+            <button type="button" class="ah-seg-btn ${currentTheme === 'dark' ? 'is-active' : ''}" data-ah-theme="dark">Dark</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="ah-panel">
+        <div class="ah-panel-head">
+          <h2>Account Security &amp; Session</h2>
+          <p>Manage your password or sign out from this browser.</p>
+        </div>
+        <div class="ah-form-actions ah-form-actions-wrap">
+          <button type="button" class="ah-btn ah-btn-secondary" id="ahJumpPasswordBtn">Change Password</button>
+          <button type="button" class="ah-btn ah-btn-danger" id="lpLogoutBtn">Sign Out</button>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderAccountPage() {
+    const root = document.getElementById('accountHubRoot');
+    if (!root) return;
+
+    const api = getAuthApi();
+    const state = api
+      ? api.getState()
+      : { ready: false, user: null, profile: null, myRequests: [], allRequests: [], allUsers: [], userProgress: null };
+
+    if (!state.ready && !state.user) {
+      root.innerHTML = `
+        <div class="ah-container">
+          <div class="ah-loading-shell">
+            <div class="ah-skeleton-line ah-skeleton-title"></div>
+            <div class="ah-skeleton-line ah-skeleton-sub"></div>
+            <div class="ah-skeleton-block"></div>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (!state.user) {
+      root.innerHTML = `
+        <div class="ah-container">
+          <section class="ah-signed-out-card">
+            <h1>Sign in to your JiedeEdu account</h1>
+            <p>Access your profile, membership status, daily streak, learning rank, enrolled classes, and practice reminder settings in one place.</p>
+            <div class="ah-form-actions" style="justify-content:center;">
+              <button type="button" class="ah-btn ah-btn-primary" id="ahSignInNowBtn">Sign In</button>
+              <button type="button" class="ah-btn ah-btn-secondary" id="ahRegisterNowBtn">Create Account</button>
+            </div>
+          </section>
+        </div>
+      `;
+      const signInBtn = document.getElementById('ahSignInNowBtn');
+      const regBtn = document.getElementById('ahRegisterNowBtn');
+      if (signInBtn) signInBtn.onclick = () => openAuthModal('signin');
+      if (regBtn) regBtn.onclick = () => openAuthModal('register');
+      return;
+    }
+
+    const hashTab = window.location.hash ? normalizeAccountHubTab(window.location.hash) : accountHubTab;
+    accountHubTab = ACCOUNT_HUB_VALID_TABS.includes(hashTab) ? hashTab : 'profile';
+
+    const displayName =
+      state.profile?.username ||
+      state.user.displayName ||
+      (state.user.email ? state.user.email.split('@')[0] : 'Learner');
+    const initial = (displayName.trim()[0] || 'L').toUpperCase();
+    const roleLabel = state.isAdmin
+      ? 'Administrator'
+      : state.isTeacher || state.user?.role === 'teacher' || state.profile?.role === 'teacher'
+      ? 'Teacher'
+      : 'Learner';
+    const emailText = state.profile?.email || state.user.email || '';
+
+    let activeContentHtml = '';
+    if (accountHubTab === 'membership') {
+      activeContentHtml = renderHubMembershipSection(state);
+    } else if (accountHubTab === 'progress') {
+      activeContentHtml = renderHubProgressSection(state);
+    } else if (accountHubTab === 'classes') {
+      activeContentHtml = renderHubClassesSection(state);
+    } else if (accountHubTab === 'settings') {
+      activeContentHtml = renderHubSettingsSection(state);
+    } else {
+      activeContentHtml = renderHubProfileSection(state);
+    }
+
+    root.innerHTML = `
+      <div class="ah-container">
+        <div class="ah-layout">
+          <aside class="ah-sidebar" aria-label="Account sections">
+            <div class="ah-identity-block">
+              <span class="ah-avatar" aria-hidden="true">${escapeHTML(initial)}</span>
+              <div class="ah-identity-text">
+                <strong class="ah-identity-name">${escapeHTML(displayName)}</strong>
+                <span class="ah-identity-meta">${escapeHTML(roleLabel)}${emailText ? ` · ${escapeHTML(emailText)}` : ''}</span>
+              </div>
+            </div>
+
+            <nav class="ah-nav-list" role="tablist" aria-label="Account sub-pages">
+              ${ACCOUNT_HUB_NAV_ITEMS.map(
+                (item) => `
+                <button
+                  type="button"
+                  role="tab"
+                  class="ah-nav-item ${accountHubTab === item.id ? 'is-active' : ''}"
+                  aria-selected="${accountHubTab === item.id ? 'true' : 'false'}"
+                  data-ah-tab="${item.id}"
+                >
+                  <span class="ah-nav-icon">${item.icon}</span>
+                  <span>${escapeHTML(item.label)}</span>
+                </button>`
+              ).join('')}
+            </nav>
+
+            <div class="ah-sidebar-foot">
+              <button type="button" class="ah-sidebar-signout" id="ahSidebarSignOutBtn">Sign Out</button>
+            </div>
+          </aside>
+
+          <div class="ah-content" role="tabpanel">
+            ${activeContentHtml}
+          </div>
+        </div>
+      </div>
+    `;
+
+    bindModalEvents(state);
+    bindAccountHubEvents(state);
+  }
+
+  function bindAccountHubEvents(state) {
+    const api = getAuthApi();
+
+    document.querySelectorAll('[data-ah-tab]').forEach((btn) => {
+      btn.onclick = () => {
+        const nextTab = normalizeAccountHubTab(btn.getAttribute('data-ah-tab'));
+        if (nextTab === accountHubTab) return;
+        accountHubTab = nextTab;
+        feedbackBanner = null;
+        try {
+          window.history.replaceState(null, '', `#${nextTab}`);
+        } catch (_) {
+          window.location.hash = nextTab;
+        }
+        renderAccountPage();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      };
+    });
+
+    document.querySelectorAll('[data-ah-jump]').forEach((link) => {
+      link.onclick = (ev) => {
+        ev.preventDefault();
+        navigateToAccountPage(link.getAttribute('data-ah-jump') || 'profile');
+      };
+    });
+
+    document.querySelectorAll('[data-ah-mem-mode]').forEach((btn) => {
+      btn.onclick = () => {
+        accountHubMembershipMode = btn.getAttribute('data-ah-mem-mode') === 'admin' ? 'admin' : 'plans';
+        feedbackBanner = null;
+        renderAccountPage();
+      };
+    });
+
+    const sidebarSignOut = document.getElementById('ahSidebarSignOutBtn');
+    if (sidebarSignOut) {
+      sidebarSignOut.onclick = async () => {
+        if (!api) return;
+        await api.logout();
+        showToast('Signed out.', 'info');
+      };
+    }
+
+    const refreshClassesBtn = document.getElementById('ahRefreshClassesBtn');
+    if (refreshClassesBtn) {
+      refreshClassesBtn.onclick = () => fetchMyClassesData(true);
+    }
+    const retryClassesBtn = document.getElementById('ahRetryClassesBtn');
+    if (retryClassesBtn) {
+      retryClassesBtn.onclick = () => fetchMyClassesData(true);
+    }
+
+    // Settings: Daily Practice Reminder controls
+    const remToggle = document.getElementById('ahReminderToggle');
+    const remTimeWrap = document.getElementById('ahReminderTimeWrap');
+    const remTimeInput = document.getElementById('ahReminderTime');
+    const remPresets = document.querySelectorAll('[data-ah-rem-time]');
+    const remGoogleLink = document.getElementById('ahGoogleCalLink');
+    const saveRemBtn = document.getElementById('ahSaveReminderBtn');
+    const testRemBtn = document.getElementById('ahTestReminderBtn');
+    const icsRemBtn = document.getElementById('ahDownloadIcsBtn');
+    const enableNotifBtn = document.getElementById('ahEnableNotifBtn');
+
+    const syncSettingsCalLink = (timeVal) => {
+      if (remGoogleLink) {
+        remGoogleLink.href = buildGoogleCalendarUrl(timeVal || '18:00');
+      }
+    };
+
+    if (remToggle) {
+      remToggle.onchange = () => {
+        if (remTimeWrap) {
+          remTimeWrap.style.opacity = remToggle.checked ? '1' : '0.55';
+        }
+        const cap = detectNotificationCapability();
+        if (remToggle.checked && cap.canRequestPermission) {
+          requestUnifiedNotificationPermission().then(() => {
+            if (isAccountPageMounted() && accountHubTab === 'settings') renderAccountPage();
+          });
+        }
+      };
+    }
+
+    remPresets.forEach((chip) => {
+      chip.onclick = () => {
+        const t = chip.getAttribute('data-ah-rem-time') || '18:00';
+        remPresets.forEach((c) => c.classList.toggle('is-active', c === chip));
+        if (remTimeInput) remTimeInput.value = t;
+        syncSettingsCalLink(t);
+      };
+    });
+
+    if (remTimeInput) {
+      remTimeInput.oninput = () => {
+        const val = remTimeInput.value || '18:00';
+        remPresets.forEach((c) => c.classList.toggle('is-active', c.getAttribute('data-ah-rem-time') === val));
+        syncSettingsCalLink(val);
+      };
+    }
+
+    if (saveRemBtn) {
+      saveRemBtn.onclick = async () => {
+        const enabled = remToggle ? remToggle.checked : true;
+        const time = (remTimeInput && remTimeInput.value) || '18:00';
+        saveRemBtn.disabled = true;
+        saveRemBtn.textContent = 'Saving…';
+        try {
+          if (api && typeof api.saveReminderPreferences === 'function') {
+            await api.saveReminderPreferences({ enabled, time });
+          }
+          syncMemberMenuTools();
+          showToast(
+            enabled
+              ? `Daily reminder saved for ${formatTime12h(time)}.`
+              : 'Daily reminder paused.',
+            'success'
+          );
+        } catch (err) {
+          showToast(formatAuthError(err, 'Could not save reminder settings.'), 'error');
+        } finally {
+          renderAccountPage();
+        }
+      };
+    }
+
+    if (testRemBtn) {
+      testRemBtn.onclick = async () => {
+        const cap = detectNotificationCapability();
+        if (cap.canRequestPermission) {
+          await requestUnifiedNotificationPermission();
+        }
+        const timeVal = (remTimeInput && remTimeInput.value) || '18:00';
+        sendReminderNotification('JiedeEdu Daily Reminder 🔔', {
+          isTest: true,
+          formattedTime: formatTime12h(timeVal),
+          url: 'lessons.html'
+        });
+      };
+    }
+
+    if (icsRemBtn) {
+      icsRemBtn.onclick = () => {
+        const timeVal = (remTimeInput && remTimeInput.value) || '18:00';
+        const ok = downloadDailyReminderIcs(timeVal);
+        if (ok) {
+          showToast(`Downloaded daily ${formatTime12h(timeVal)} calendar reminder (.ics).`, 'success');
+        } else {
+          showToast('Could not generate the calendar file on this device.', 'error');
+        }
+      };
+    }
+
+    if (enableNotifBtn) {
+      enableNotifBtn.onclick = async () => {
+        await requestUnifiedNotificationPermission();
+        renderAccountPage();
+      };
+    }
+
+    // Settings: Theme Mode switch
+    document.querySelectorAll('[data-ah-theme]').forEach((btn) => {
+      btn.onclick = () => {
+        const nextTheme = btn.getAttribute('data-ah-theme') === 'dark' ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', nextTheme);
+        try {
+          localStorage.setItem('linguapath_theme', nextTheme);
+          localStorage.setItem('theme', nextTheme);
+        } catch (_) {}
+        const headerThemeBtn = document.getElementById('themeToggleBtn');
+        const mobileThemeBtn = document.getElementById('mobileThemeToggleBtn');
+        const mobileThemeText = document.getElementById('mobileThemeStatusText');
+        const isDark = nextTheme === 'dark';
+        [headerThemeBtn, mobileThemeBtn].forEach((b) => {
+          if (b) {
+            b.setAttribute('aria-checked', isDark ? 'true' : 'false');
+            b.setAttribute('aria-label', isDark ? 'Switch to light mode' : 'Switch to dark mode');
+          }
+        });
+        if (mobileThemeText) {
+          mobileThemeText.textContent = isDark ? 'Dark Mode (Active)' : 'Light Mode (Active)';
+        }
+        renderAccountPage();
+      };
+    });
+
+    const jumpPwBtn = document.getElementById('ahJumpPasswordBtn');
+    if (jumpPwBtn) {
+      jumpPwBtn.onclick = () => {
+        navigateToAccountPage('profile');
+        setTimeout(() => {
+          const pwEl = document.getElementById('ahPasswordSection');
+          if (pwEl) pwEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 40);
+      };
+    }
+  }
+
+  window.addEventListener('hashchange', () => {
+    if (!isAccountPageMounted()) return;
+    const nextTab = normalizeAccountHubTab(window.location.hash);
+    if (nextTab !== accountHubTab) {
+      accountHubTab = nextTab;
+      feedbackBanner = null;
+      renderAccountPage();
+    }
+  });
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
@@ -4860,20 +6330,26 @@
   });
 
   function refreshSubscribeModalPreservingInputs() {
-    if (modalMode !== 'subscribe') return;
+    const isHubMem = isAccountPageMounted() && modalMode === 'closed' && accountHubTab === 'membership';
+    if (modalMode !== 'subscribe' && !isHubMem) return;
     const handleInput = document.getElementById('lpSubHandle');
     const noteInput = document.getElementById('lpSubNote');
     const savedHandle = handleInput ? handleInput.value : null;
     const savedNote = noteInput ? noteInput.value : null;
     const activeEl = document.activeElement;
-    const activeId = activeEl && activeEl.closest('#linguaAuthModal') ? activeEl.id : '';
+    const activeContainer = isHubMem ? '#accountHubRoot' : '#linguaAuthModal';
+    const activeId = activeEl && activeEl.closest(activeContainer) ? activeEl.id : '';
     const selStart = activeEl && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
     const selEnd = activeEl && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
 
     if (savedHandle !== null) subscribeContext.contactHandle = savedHandle;
     if (savedNote !== null) subscribeContext.note = savedNote;
 
-    renderModal();
+    if (isHubMem) {
+      renderAccountPage();
+    } else {
+      renderModal();
+    }
 
     const nextHandle = document.getElementById('lpSubHandle');
     if (nextHandle && savedHandle !== null) nextHandle.value = savedHandle;
@@ -4906,6 +6382,10 @@
     updateHeaderAccountUI();
     syncMemberMenuTools();
     startUnifiedDailyReminderScheduler();
+    if (isAccountPageMounted()) {
+      accountHubTab = normalizeAccountHubTab(window.location.hash || 'profile');
+      renderAccountPage();
+    }
     const api = getAuthApi();
     if (api && typeof api.getState === 'function') {
       const initialState = api.getState();
@@ -4941,6 +6421,8 @@
   window.LinguaAuthUI = {
     openAuthModal,
     openAccountModal,
+    navigateToAccountPage,
+    renderAccountPage,
     openSubscribeModal,
     openSubscribeCourseModal,
     closeModal,

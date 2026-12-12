@@ -297,6 +297,8 @@
     const price = Number(l.price) || (accessType === 'paid' ? 75000 : 0);
     const rawPracticePrice = Number(String(l.practicePrice ?? l.practice_price ?? '').replace(/,/g, '').trim());
     const practicePrice = Number.isFinite(rawPracticePrice) && rawPracticePrice > 0 ? Math.round(rawPracticePrice) : 0;
+    const rawXp = Number(String(l.xp ?? l.xpPoints ?? l.xp_points ?? l.XP ?? 0).replace(/,/g, '').trim());
+    const xp = Number.isFinite(rawXp) && rawXp > 0 ? Math.min(1000000, Math.round(rawXp)) : 0;
     const rawShow =
       l.showInLessonPage !== undefined
         ? l.showInLessonPage
@@ -337,8 +339,19 @@
       access_type: accessType,
       price,
       practicePrice,
+      xp,
       showInLessonPage
     };
+  }
+
+  function getLessonXpValue(lesson) {
+    const raw = Number(String(lesson?.xp ?? lesson?.xpPoints ?? lesson?.xp_points ?? lesson?.XP ?? 0).replace(/,/g, '').trim());
+    if (Number.isFinite(raw) && raw > 0) return Math.min(1000000, Math.round(raw));
+    const id = String(lesson?.id || lesson?.lessonId || '').trim();
+    if (id && window.LinguaAuth && typeof window.LinguaAuth.getLessonXp === 'function') {
+      return window.LinguaAuth.getLessonXp(id);
+    }
+    return 0;
   }
 
   function parseLessonShowInLessonPage(val, defaultVal = true) {
@@ -1207,9 +1220,14 @@
     // Apply any saved local pricing overrides onto in-memory lessons
     applyLocalPricingOverrides(allLessons);
 
-    // Sync active lessons & exercises registry with LinguaAuth so deleted lesson passes & exercise gates update cleanly
-    if (loadedFromStoreOrRepo && window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
-      window.LinguaAuth.syncValidLessonIds(allLessons, { allowEmpty: true, exercises: allExercises });
+    // Sync active lessons & exercises registry with LinguaAuth so deleted lesson passes, exercise gates & XP map update cleanly
+    if (loadedFromStoreOrRepo && window.LinguaAuth) {
+      if (typeof window.LinguaAuth.setLessonXpMap === 'function') {
+        window.LinguaAuth.setLessonXpMap(allLessons);
+      }
+      if (typeof window.LinguaAuth.syncValidLessonIds === 'function') {
+        window.LinguaAuth.syncValidLessonIds(allLessons, { allowEmpty: true, exercises: allExercises });
+      }
     }
   }
 
@@ -1242,6 +1260,10 @@
         const catMs = catEntry.updatedAt ? Date.parse(catEntry.updatedAt) : 0;
         if (Number.isFinite(cp) && cp >= 0) {
           l.practicePrice = cp === 0 && catMs > 0 && catMs < legacyCutoff ? defPracPrice : Math.round(cp);
+        }
+        if (catEntry.xp !== undefined && Number(l.xp || 0) === 0) {
+          const cxp = Number(catEntry.xp);
+          if (Number.isFinite(cxp) && cxp > 0) l.xp = Math.min(1000000, Math.round(cxp));
         }
         return;
       }
@@ -2061,6 +2083,8 @@
       const isLessonDone = isCurriculumLessonCompleted(lessonId);
       const cardTabState = computeLessonTabProgressState(lesson);
       const cardProgPct = isLessonDone ? 100 : cardTabState.progressPct;
+      const lessonXp = getLessonXpValue(lesson);
+      const earnedXp = lessonXp > 0 && cardProgPct > 0 ? Math.round((lessonXp * cardProgPct) / 100) : 0;
       const launchInfo = getLessonLaunchInfo(lesson);
       const btnText = isLocked
         ? pendingReq
@@ -2101,7 +2125,7 @@
               ${isLessonDone ? '<span class="lesson-access-tag is-free">✓ Completed</span>' : ''}
               <span class="lesson-access-tag ${accessTagClass}">${escapeHTML(accessMetaText)}</span>
             </div>
-            <span class="lesson-level">${escapeHTML(level)}</span>
+            <span class="lesson-level">${escapeHTML(level)}${lessonXp > 0 && !(cardProgPct > 0 || isLessonDone) ? ` · <span class="lesson-xp-inline">${lessonXp.toLocaleString()} XP</span>` : ''}</span>
             <h3>${escapeHTML(title)}</h3>
             ${cnTitle ? `<div class="lesson-chinese-title chinese-kaiti" style="font-family: 'KaiTi', 'STKaiti', '楷体', 'Kaiti SC', 'Ma Shan Zheng', serif;">${escapeHTML(cnTitle)}</div>` : ''}
             ${pinyin ? `<div class="lesson-pinyin">${escapeHTML(pinyin)}</div>` : ''}
@@ -2110,10 +2134,10 @@
 
             ${
               cardProgPct > 0 || isLessonDone
-                ? `<div class="lesson-card-progress-wrap" aria-label="Lesson progress ${cardProgPct}%">
+                ? `<div class="lesson-card-progress-wrap" aria-label="Lesson progress ${cardProgPct}%${lessonXp > 0 ? `, ${earnedXp} of ${lessonXp} XP` : ''}">
                      <div class="lesson-card-progress-meta">
                        <span>${cardFurthestLabel ? escapeHTML(cardFurthestLabel) : 'In Progress'}</span>
-                       <span style="font-variant-numeric: tabular-nums;">${cardProgPct}%</span>
+                       <span class="lesson-card-progress-stats">${cardProgPct}%${lessonXp > 0 ? ` · ${earnedXp.toLocaleString()} / ${lessonXp.toLocaleString()} XP` : ''}</span>
                      </div>
                      <div class="lesson-card-progress-bar">
                        <div class="lesson-card-progress-fill ${isLessonDone ? 'is-complete' : ''}" style="width: ${cardProgPct}%;"></div>
@@ -3538,6 +3562,8 @@
     if (strip) {
       const doneCount = state.completedTabs.length;
       const totalCount = ordered.length;
+      const lessonXp = getLessonXpValue(lesson);
+      const earnedXp = lessonXp > 0 && state.progressPct > 0 ? Math.round((lessonXp * state.progressPct) / 100) : 0;
       const statusText = state.isCompleted
         ? 'All sections completed'
         : state.lastCompletedTab
@@ -3547,7 +3573,7 @@
       strip.innerHTML = `
         <div class="workspace-progress-strip-top">
           <div class="workspace-progress-summary">
-            <span class="workspace-progress-badge">${state.progressPct}%</span>
+            <span class="workspace-progress-badge">${state.progressPct}%${lessonXp > 0 ? ` · ${earnedXp.toLocaleString()} / ${lessonXp.toLocaleString()} XP` : ''}</span>
             <strong>Lesson Progress</strong>
             <span class="workspace-progress-dot" aria-hidden="true">·</span>
             <span>${escapeHTML(statusText)} (${doneCount}/${totalCount})</span>
