@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-12T04:56:23.920Z",
+  "updatedAt": "2026-12-12T04:56:58.804Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -480,6 +480,7 @@
       "accessType": "paid",
       "price": 20000,
       "practicePrice": 15000,
+      "xp": 0,
       "hasExercises": true,
       "showInLessonPage": true,
       "updatedBy": "syndkyaw@gmail.com",
@@ -493,6 +494,7 @@
       "accessType": "paid",
       "price": 20000,
       "practicePrice": 15000,
+      "xp": 0,
       "hasExercises": true,
       "showInLessonPage": true,
       "updatedBy": "syndkyaw@gmail.com",
@@ -506,6 +508,7 @@
       "accessType": "paid",
       "price": 20000,
       "practicePrice": 0,
+      "xp": 0,
       "hasExercises": true,
       "showInLessonPage": false,
       "updatedBy": "syndkyaw@gmail.com",
