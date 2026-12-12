@@ -254,10 +254,7 @@ function stopCurrentStoryAudio() {
 
   if (currentPlayingButton) {
 
-    currentPlayingButton.textContent =
-      currentPlayingButton.id === "fullStoryAudioBtn"
-        ? "▶ Play Full Story"
-        : "▶ Play";
+    currentPlayingButton.textContent = "▶ Play";
     currentPlayingButton.classList.remove("playing");
     currentPlayingButton.classList.remove("is-loading");
     currentPlayingButton = null;
@@ -277,12 +274,6 @@ function stopAllStoryPlayback() {
     } catch (e) {
       /* ignore */
     }
-  }
-
-  const fullStoryBtn = document.getElementById("fullStoryAudioBtn");
-  if (fullStoryBtn) {
-    fullStoryBtn.textContent = "▶ Play Full Story";
-    fullStoryBtn.classList.remove("playing");
   }
 }
 
@@ -429,7 +420,7 @@ function playAudio(
   stopCurrentStoryAudio();
 
   if (window.LinguaAudio) {
-    const idleLabel = button && button.id === "fullStoryAudioBtn" ? "▶ Play Full Story" : "▶ Play";
+    const idleLabel = "▶ Play";
     if (button) {
       currentPlayingButton = button;
       button.textContent = audioPath ? "⏳ Loading…" : "⏸ Playing...";
@@ -1058,41 +1049,6 @@ function renderVideo(
       title ||
       "Chinese Story";
 
-  }
-
-  /*
-    Full Story Audio Player
-  */
-  const fullStoryBtn =
-    document.getElementById("fullStoryAudioBtn");
-
-  if (fullStoryBtn) {
-    const lessonId =
-      getValue(lesson, "id", "ID", "lessonId") || "lesson-01";
-
-    const fullAudioPath =
-      getValue(lesson, "fullAudio", "FullAudio") ||
-      (lessonId === "lesson-02"
-        ? "assets/audio/lesson-02-full.mp3"
-        : lessonId === "lesson-01"
-        ? "assets/audio/story-01.mp3"
-        : "");
-
-    const activeStorySentences = Array.isArray(storyRows)
-      ? storyRows.map((r) => getValue(r, "chinese", "Chinese")).filter(Boolean).join(" ")
-      : "";
-    const fullStoryText =
-      activeStorySentences ||
-      getValue(lesson, "chineseTitle", "ChineseTitle", "title") ||
-      "Chinese Story";
-
-    fullStoryBtn.onclick = () => {
-      playAudio(
-        fullAudioPath,
-        fullStoryText,
-        fullStoryBtn
-      );
-    };
   }
 
 }
