@@ -6045,11 +6045,78 @@ app.all('/api/admin/media-cleanup-preview', requireAdminToken, jsonParser, (req,
 app.post('/api/admin/media-cleanup-execute', requireAdminToken, jsonParser, (req, res) => {
   const body = req.body || {};
   const audit = scanLocalMediaCleanupAudit(body);
+
+  const hasSelectedItems = Array.isArray(body.selectedItems);
+  const hasSelectedPaths = Array.isArray(body.selectedPaths);
+  const hasSelectedMediaIds = Array.isArray(body.selectedMediaIds);
+  const hasSelectedKeys = Array.isArray(body.selectedKeys);
+  const isSelective = hasSelectedItems || hasSelectedPaths || hasSelectedMediaIds || hasSelectedKeys;
+
+  const normPath = (v) => String(v || '').trim().replace(/^\/+/, '').toLowerCase();
+  const normKey = (v) => String(v || '').trim().toLowerCase();
+  const normId = (v) => String(v || '').trim();
+
+  let itemsToDelete = audit.unusedItems;
+  if (isSelective) {
+    const selectedKeySet = new Set();
+    const selectedPathSet = new Set();
+    const selectedMediaIdSet = new Set();
+
+    if (hasSelectedItems) {
+      for (const entry of body.selectedItems) {
+        if (!entry || typeof entry !== 'object') continue;
+        const k = normKey(entry.key);
+        const p = normPath(entry.path);
+        const id = normId(entry.mediaId);
+        if (k) selectedKeySet.add(k);
+        if (p) {
+          selectedPathSet.add(p);
+          selectedKeySet.add(p);
+        }
+        if (id) selectedMediaIdSet.add(id);
+      }
+    }
+    if (hasSelectedKeys) {
+      for (const k of body.selectedKeys) {
+        const nk = normKey(k);
+        if (nk) selectedKeySet.add(nk);
+      }
+    }
+    if (hasSelectedPaths) {
+      for (const p of body.selectedPaths) {
+        const np = normPath(p);
+        if (np) {
+          selectedPathSet.add(np);
+          selectedKeySet.add(np);
+        }
+      }
+    }
+    if (hasSelectedMediaIds) {
+      for (const id of body.selectedMediaIds) {
+        const nid = normId(id);
+        if (nid) selectedMediaIdSet.add(nid);
+      }
+    }
+
+    itemsToDelete = audit.unusedItems.filter((item) => {
+      const k = normKey(item.key);
+      const p = normPath(item.path);
+      const id = normId(item.mediaId);
+      return (
+        (k && selectedKeySet.has(k)) ||
+        (p && selectedPathSet.has(p)) ||
+        (id && selectedMediaIdSet.has(id))
+      );
+    });
+  }
+
   let deleted = 0;
   const deletedPathSet = new Set();
   const deletedIdSet = new Set();
+  let reclaimedBytes = 0;
 
-  for (const item of audit.unusedItems) {
+  for (const item of itemsToDelete) {
+    reclaimedBytes += Math.max(0, Number(item.sizeBytes || 0));
     const relPath = String(item.path || '').replace(/^\/+/, '');
     if (relPath && relPath.startsWith('assets/') && !relPath.includes('..')) {
       const full = path.join(__dirname, relPath);
@@ -6064,6 +6131,7 @@ app.post('/api/admin/media-cleanup-execute', requireAdminToken, jsonParser, (req
     if (item.mediaId) deletedIdSet.add(String(item.mediaId));
   }
 
+  let removedFromIndex = 0;
   const mediaIdxFile = path.join(__dirname, 'data', 'media-index.json');
   if (fs.existsSync(mediaIdxFile) && (deletedPathSet.size > 0 || deletedIdSet.size > 0)) {
     try {
@@ -6075,7 +6143,8 @@ app.post('/api/admin/media-cleanup-execute', requireAdminToken, jsonParser, (req
           const id = String(entry.id || entry.mediaId || '').trim();
           return !deletedPathSet.has(rel) && !deletedIdSet.has(id);
         });
-        if (idxJson.items.length !== beforeLen) {
+        removedFromIndex = Math.max(0, beforeLen - idxJson.items.length);
+        if (removedFromIndex > 0) {
           idxJson.updatedAt = new Date().toISOString();
           fs.writeFileSync(mediaIdxFile, JSON.stringify(idxJson, null, 2), 'utf8');
         }
@@ -6083,15 +6152,19 @@ app.post('/api/admin/media-cleanup-execute', requireAdminToken, jsonParser, (req
     } catch (_) {}
   }
 
+  const effectiveDeleted = Math.max(deleted, removedFromIndex, itemsToDelete.length);
+  const reclaimedMb = Number((reclaimedBytes / (1024 * 1024)).toFixed(2));
+
   return res.json({
     success: true,
     ok: true,
-    deletedCloudflareCount: deleted,
+    selective: isSelective,
+    deletedCloudflareCount: deleted || removedFromIndex,
     deletedGitHubCount: deleted,
-    totalDeletedCount: Math.max(deleted, audit.unusedItems.length),
-    reclaimedBytes: audit.summary.totalUnusedBytes,
-    reclaimedMb: audit.summary.totalUnusedMb,
-    deletedItems: audit.unusedItems,
+    totalDeletedCount: itemsToDelete.length > 0 ? effectiveDeleted : 0,
+    reclaimedBytes,
+    reclaimedMb,
+    deletedItems: itemsToDelete,
     githubCommitSha: '',
     timestamp: new Date().toISOString()
   });

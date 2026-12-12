@@ -7458,6 +7458,9 @@
                                   : ''
                               }
                             </div>
+                            ${
+                              isStories
+                                ? `
                             <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px; flex-wrap:wrap;">
                               <span style="font-size:0.71rem; font-weight:700; color:#64748b;">Natural Mandarin Voice</span>
                               <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
@@ -7468,6 +7471,9 @@
                                 <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-gen-audio="${gIdx}" title="Generate and select natural Mandarin audio MP3">🔊 Generate Natural MP3</button>
                               </div>
                             </div>
+                            `
+                                : ''
+                            }
                             ${
                               audioVal
                                 ? `<audio src="${escapeHTML(assetUrl(audioVal))}" controls preload="none" style="height:28px; width:100%; margin-top:4px;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></audio>`
@@ -7548,8 +7554,8 @@
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
               ${
-                activeExEditorTab !== 'writing'
-                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exGenMissingAudioBtn" title="Generate natural Mandarin audio MP3s for spoken exercises missing audio">✨ Generate Missing Audio</button>`
+                isStories && activeExEditorTab !== 'writing'
+                  ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="exGenMissingAudioBtn" title="Generate natural Mandarin audio MP3s for spoken story exercises missing audio">✨ Generate Missing Audio</button>`
                   : ''
               }
               ${
@@ -7771,6 +7777,9 @@
                                       : ''
                                   }
                                 </div>
+                                ${
+                                  isStories
+                                    ? `
                                 <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px; flex-wrap:wrap;">
                                   <span style="font-size:0.72rem; font-weight:700; color:#64748b;">Natural Mandarin Voice</span>
                                   <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
@@ -7781,6 +7790,9 @@
                                     <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-gen-audio="${globalIndex}" title="Generate and select natural Mandarin audio MP3">🔊 Generate Natural MP3</button>
                                   </div>
                                 </div>
+                                `
+                                    : ''
+                                }
                                 ${
                                   audioVal
                                     ? `<audio src="${escapeHTML(assetUrl(audioVal))}" controls preload="none" style="height:28px; width:100%; margin-top:4px;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></audio>`
@@ -7882,6 +7894,9 @@
                                       : ''
                                   }
                                 </div>
+                                ${
+                                  isStories
+                                    ? `
                                 <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px; flex-wrap:wrap;">
                                   <span style="font-size:0.72rem; font-weight:700; color:#64748b;">Natural Mandarin Voice</span>
                                   <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
@@ -7892,6 +7907,9 @@
                                     <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-ex-gen-audio="${globalIndex}" title="Generate and select natural Mandarin audio MP3">🔊 Generate Natural MP3</button>
                                   </div>
                                 </div>
+                                `
+                                    : ''
+                                }
                                 ${
                                   audioVal
                                     ? `<audio src="${escapeHTML(assetUrl(audioVal))}" controls preload="none" style="height:28px; width:100%; margin-top:4px;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></audio>`
@@ -8574,7 +8592,7 @@
               if (inp.dataset.origPlaceholder) {
                 inp.placeholder = inp.dataset.origPlaceholder;
               }
-            } else if (fieldKey === 'question' || fieldKey === 'audioText' || fieldKey === 'audioVoice') {
+            } else if (isStories && (fieldKey === 'question' || fieldKey === 'audioText' || fieldKey === 'audioVoice')) {
               const rec = reconcileRowAudioOnTextOrVoiceChange(row, {
                 getText: computeExerciseSpokenTrackerText,
                 audioKey: 'audioUrl'
@@ -9078,27 +9096,32 @@
           commitBtn.disabled = true;
           commitBtn.textContent = 'Saving…';
           try {
-            (state.editingExercisesList || []).forEach((row) => {
-              reconcileRowAudioOnTextOrVoiceChange(row, {
-                getText: computeExerciseSpokenTrackerText,
-                audioKey: 'audioUrl'
+            if (isStories) {
+              (state.editingExercisesList || []).forEach((row) => {
+                reconcileRowAudioOnTextOrVoiceChange(row, {
+                  getText: computeExerciseSpokenTrackerText,
+                  audioKey: 'audioUrl'
+                });
               });
-            });
+            }
             const cleaned = prepareCleanedExercises(state.editingExercisesList, { strictValidate: true });
 
-            setSyncStatus('Generating natural audio…');
-            const exGen = await autoGeneratePendingRowsForSave({
-              rows: cleaned,
-              prefix: isStories ? 'story-ex' : 'lesson-ex',
-              lessonId: state.editingExercisesLessonId || 'lesson-01',
-              audioKey: 'audioUrl',
-              getText: computeExerciseSpokenTrackerText,
-              getOrder: (r, i) => Number(r.order) || i + 1,
-              onProgress: ({ done, total }) => {
-                commitBtn.textContent = `Generating audio ${Math.min(done + 1, total)}/${total}…`;
-              }
-            });
-            commitBtn.textContent = 'Saving…';
+            let exGen = { generatedCount: 0, reusedCount: 0, failedCount: 0 };
+            if (isStories) {
+              setSyncStatus('Generating natural audio…');
+              exGen = await autoGeneratePendingRowsForSave({
+                rows: cleaned,
+                prefix: 'story-ex',
+                lessonId: state.editingExercisesLessonId || 'story-01',
+                audioKey: 'audioUrl',
+                getText: computeExerciseSpokenTrackerText,
+                getOrder: (r, i) => Number(r.order) || i + 1,
+                onProgress: ({ done, total }) => {
+                  commitBtn.textContent = `Generating audio ${Math.min(done + 1, total)}/${total}…`;
+                }
+              });
+              commitBtn.textContent = 'Saving…';
+            }
 
             const res = await getContentStore().importExercisesLocal({
               target: target,
@@ -18476,16 +18499,57 @@
           return '<span style="background:#ede9fe; color:#5b21b6; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700;">GitHub Only</span>';
         };
 
-        const rowsHtml = unusedItems
+        const getCleanupRowKey = (item, idx) =>
+          String(
+            (item && (item.key || item.path || (item.mediaId ? `cf:${item.mediaId}` : '') || item.name)) ||
+              `row-${idx}`
+          )
+            .trim()
+            .toLowerCase();
+
+        const getLocationText = (loc) => {
+          if (loc === 'both') return 'Cloudflare D1/R2 & GitHub';
+          if (loc === 'cloudflare') return 'Cloudflare D1/R2';
+          return 'GitHub';
+        };
+
+        const rowEntries = unusedItems.map((item, idx) => ({
+          item,
+          rowKey: getCleanupRowKey(item, idx),
+          index: idx
+        }));
+        const entryByKey = new Map(rowEntries.map((entry) => [entry.rowKey, entry]));
+        const selectedKeys = new Set();
+        let isExecutingCleanup = false;
+
+        const rowsHtml = rowEntries
           .map(
-            (item, idx) => `
-            <tr style="border-top:1px solid #e2e8f0;">
-              <td style="padding:7px 8px; color:#64748b; font-variant-numeric:tabular-nums;">${idx + 1}</td>
+            ({ item, rowKey, index }) => `
+            <tr data-cleanup-row-key="${escapeHTML(rowKey)}" style="border-top:1px solid #e2e8f0; transition:background-color 0.12s ease;">
+              <td style="padding:7px 8px; color:#64748b; font-variant-numeric:tabular-nums;">${index + 1}</td>
               <td style="padding:7px 8px; font-weight:700; text-transform:uppercase; font-size:0.72rem; color:#475569;">${escapeHTML(item.category || 'file')}</td>
               <td style="padding:7px 8px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:0.76rem; color:#0f172a; word-break:break-all;">${escapeHTML(item.path || item.name || item.mediaId)}</td>
               <td style="padding:7px 8px; white-space:nowrap; font-weight:600; font-variant-numeric:tabular-nums; color:#0f172a;">${escapeHTML(item.sizeLabel || '0 B')}</td>
               <td style="padding:7px 8px; white-space:nowrap;">${locBadgeHtml(item.location)}</td>
               <td style="padding:7px 8px; font-size:0.75rem; color:${item.isDuplicate ? '#b45309' : '#64748b'};">${escapeHTML(item.reason || 'Unused media file')}</td>
+              <td style="padding:7px 8px; white-space:nowrap; text-align:right;">
+                <div style="display:inline-flex; align-items:center; justify-content:flex-end; gap:8px;">
+                  <input
+                    type="checkbox"
+                    class="conn-cleanup-row-chk"
+                    data-cleanup-key="${escapeHTML(rowKey)}"
+                    aria-label="Select ${escapeHTML(item.path || item.name || item.mediaId)}"
+                    style="width:15px; height:15px; margin:0; cursor:pointer; accent-color:#dc2626;"
+                  />
+                  <button
+                    type="button"
+                    class="conn-cleanup-row-delete"
+                    data-cleanup-key="${escapeHTML(rowKey)}"
+                    title="Delete this file only"
+                    style="padding:3px 9px; font-size:0.72rem; font-weight:700; color:#dc2626; background:#fff1f2; border:1px solid #fecdd3; border-radius:6px; cursor:pointer;"
+                  >Delete</button>
+                </div>
+              </td>
             </tr>`
           )
           .join('');
@@ -18510,10 +18574,10 @@
                 </p>
                 ${catBadges ? `<div style="margin-top:8px; display:flex; gap:6px; flex-wrap:wrap;">${catBadges}</div>` : ''}
               </div>
-              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
                 ${
                   unusedItems.length > 0
-                    ? `<button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnConnExecuteMediaCleanup" style="background:#dc2626; border-color:#dc2626;">Clean &amp; Delete All ${summary.totalUnusedCount} Unused Files (${summary.totalUnusedMb} MB)</button>`
+                    ? `<button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnConnExecuteMediaCleanup" disabled style="background:#dc2626; border-color:#dc2626; opacity:0.55; cursor:not-allowed;">Delete Selected (0)</button>`
                     : `<span style="background:#d1fae5; color:#047857; padding:6px 12px; border-radius:6px; font-size:0.8rem; font-weight:700;">All Cloudflare &amp; GitHub Media Clean</span>`
                 }
                 <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnConnCloseCleanupPreview">Close</button>
@@ -18525,13 +18589,24 @@
                 ? `<div style="max-height:360px; overflow-y:auto; margin-top:12px; border:1px solid #e2e8f0; border-radius:8px;">
                     <table style="width:100%; border-collapse:collapse; font-size:0.78rem;">
                       <thead>
-                        <tr style="text-align:left; background:#f8fafc; color:#475569; position:sticky; top:0;">
+                        <tr style="text-align:left; background:#f8fafc; color:#475569; position:sticky; top:0; z-index:2; box-shadow:0 1px 0 #e2e8f0;">
                           <th style="padding:8px;">#</th>
                           <th style="padding:8px;">Type</th>
                           <th style="padding:8px;">File Path / Media ID</th>
                           <th style="padding:8px;">Size</th>
                           <th style="padding:8px;">Location</th>
                           <th style="padding:8px;">Status / Duplicate Info</th>
+                          <th style="padding:8px; text-align:right; white-space:nowrap;">
+                            <label style="display:inline-flex; align-items:center; justify-content:flex-end; gap:6px; cursor:pointer; user-select:none; font-weight:700; color:#334155;">
+                              <input
+                                type="checkbox"
+                                id="chkConnCleanupSelectAll"
+                                title="Select or deselect all unused files"
+                                style="width:15px; height:15px; margin:0; cursor:pointer; accent-color:#dc2626;"
+                              />
+                              <span>Select All</span>
+                            </label>
+                          </th>
                         </tr>
                       </thead>
                       <tbody>${rowsHtml}</tbody>
@@ -18559,27 +18634,111 @@
         }
 
         const execBtn = document.getElementById('btnConnExecuteMediaCleanup');
-        if (execBtn) {
-          execBtn.onclick = async () => {
-            execBtn.disabled = true;
-            execBtn.textContent = `Cleaning ${summary.totalUnusedCount} Unused Files across Cloudflare & GitHub…`;
-            try {
-              await promotePendingLocalDraftsBeforeScan();
-              const authHeaders = await buildAdminAuthHeaders();
-              const preserveMediaIds = collectActiveInMemoryMediaIds();
-              const { authoritativeActivePaths } = collectAuthoritativeClientActiveSet(preserveMediaIds);
-              const unusedPaths = unusedItems.map((u) => u.path || u.mediaId).filter(Boolean);
-              let { res, data: execData, error } = await connFetchJson(
-                '/api/admin/media-cleanup-execute',
-                {
-                  method: 'POST',
-                  headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-                  body: JSON.stringify({ preserveMediaIds, authoritativeActivePaths, unusedPaths })
-                },
-                { retries: 1, timeoutMs: 180000 }
-              );
-              // Fallback for older Cloudflare Worker deployments before npx wrangler deploy
-              if (res && res.status === 404) {
+        const selectAllChk = document.getElementById('chkConnCleanupSelectAll');
+        const rowCheckboxes = Array.from(cleanupPreviewWrap.querySelectorAll('.conn-cleanup-row-chk'));
+        const rowDeleteBtns = Array.from(cleanupPreviewWrap.querySelectorAll('.conn-cleanup-row-delete'));
+
+        const getSelectedItems = () =>
+          rowEntries.filter((entry) => selectedKeys.has(entry.rowKey)).map((entry) => entry.item);
+
+        const syncSelectionUi = () => {
+          const total = rowEntries.length;
+          const selectedCount = selectedKeys.size;
+          let selectedBytes = 0;
+
+          rowCheckboxes.forEach((chk) => {
+            const key = String(chk.getAttribute('data-cleanup-key') || '');
+            const isChecked = selectedKeys.has(key);
+            chk.checked = isChecked;
+            const tr = chk.closest('tr');
+            if (tr) {
+              tr.style.backgroundColor = isChecked ? '#fff1f2' : '';
+            }
+          });
+
+          for (const key of selectedKeys) {
+            const entry = entryByKey.get(key);
+            if (entry && entry.item) {
+              selectedBytes += Math.max(0, Number(entry.item.sizeBytes || 0));
+            }
+          }
+
+          if (selectAllChk) {
+            selectAllChk.checked = total > 0 && selectedCount === total;
+            selectAllChk.indeterminate = selectedCount > 0 && selectedCount < total;
+          }
+
+          if (execBtn && !isExecutingCleanup) {
+            if (selectedCount === 0) {
+              execBtn.disabled = true;
+              execBtn.style.opacity = '0.55';
+              execBtn.style.cursor = 'not-allowed';
+              execBtn.textContent = 'Delete Selected (0)';
+            } else {
+              execBtn.disabled = false;
+              execBtn.style.opacity = '1';
+              execBtn.style.cursor = 'pointer';
+              execBtn.textContent = `Delete Selected (${selectedCount} · ${formatCleanupSizeLabel(selectedBytes)})`;
+            }
+          }
+        };
+
+        const setCleanupControlsBusy = (busy, label) => {
+          isExecutingCleanup = Boolean(busy);
+          if (selectAllChk) selectAllChk.disabled = isExecutingCleanup;
+          rowCheckboxes.forEach((chk) => {
+            chk.disabled = isExecutingCleanup;
+          });
+          rowDeleteBtns.forEach((btn) => {
+            btn.disabled = isExecutingCleanup;
+            btn.style.opacity = isExecutingCleanup ? '0.5' : '1';
+            btn.style.cursor = isExecutingCleanup ? 'not-allowed' : 'pointer';
+          });
+          if (execBtn) {
+            if (isExecutingCleanup) {
+              execBtn.disabled = true;
+              execBtn.style.opacity = '0.75';
+              execBtn.style.cursor = 'wait';
+              execBtn.textContent = label || 'Deleting selected files…';
+            } else {
+              syncSelectionUi();
+            }
+          }
+        };
+
+        const executeCleanupForItems = async (targetItems) => {
+          const items = Array.isArray(targetItems) ? targetItems.filter(Boolean) : [];
+          if (!items.length || isExecutingCleanup) return;
+          const countLabel = items.length === 1 ? '1 Selected File' : `${items.length} Selected Files`;
+          setCleanupControlsBusy(true, `Deleting ${countLabel} across Cloudflare & GitHub…`);
+          try {
+            await promotePendingLocalDraftsBeforeScan();
+            const authHeaders = await buildAdminAuthHeaders();
+            const preserveMediaIds = collectActiveInMemoryMediaIds();
+            const { authoritativeActivePaths } = collectAuthoritativeClientActiveSet(preserveMediaIds);
+            const selectedItemsPayload = items.map((u, idx) => ({
+              key: getCleanupRowKey(u, idx),
+              path: String(u.path || '').trim(),
+              mediaId: String(u.mediaId || '').trim()
+            }));
+            const unusedPaths = items.map((u) => u.path || u.mediaId).filter(Boolean);
+            let { res, data: execData, error } = await connFetchJson(
+              '/api/admin/media-cleanup-execute',
+              {
+                method: 'POST',
+                headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+                body: JSON.stringify({
+                  preserveMediaIds,
+                  authoritativeActivePaths,
+                  selectedItems: selectedItemsPayload,
+                  unusedPaths
+                })
+              },
+              { retries: 1, timeoutMs: 180000 }
+            );
+            // Only allow legacy fallback if ALL unused items were selected; never wipe unselected files on older deployments
+            if (res && res.status === 404) {
+              if (items.length === unusedItems.length) {
                 const recData = await runBatchedAdminReclaimStorage({
                   authHeaders,
                   aggressive: true,
@@ -18597,42 +18756,107 @@
                   reclaimedMb: Number(recData.freedMb || 0)
                 };
                 res = { ok: true, status: 200 };
-              }
-              if (!res.ok || !execData || !execData.ok) {
-                throw new Error(error || (execData && execData.error) || `Media cleanup failed (HTTP ${res.status}).`);
-              }
-              const doneMsg = `Cleaned ${execData.totalDeletedCount || 0} unused/duplicate media file(s) (${execData.reclaimedMb || 0} MB reclaimed: ${execData.deletedCloudflareCount || 0} removed from Cloudflare D1/R2, ${execData.deletedGitHubCount || 0} deleted from GitHub).`;
-              if (workerStatusEl) {
-                workerStatusEl.style.color = '#059669';
-                workerStatusEl.textContent = doneMsg;
-              }
-              toast(doneMsg);
-              // Re-scan to show the clean post-deletion state
-              const refreshRes = await connFetchJson(
-                '/api/admin/media-cleanup-preview',
-                {
-                  method: 'POST',
-                  headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
-                  body: JSON.stringify({ preserveMediaIds, authoritativeActivePaths })
-                },
-                { retries: 0, timeoutMs: 60000 }
-              );
-              if (refreshRes.res.ok && refreshRes.data && refreshRes.data.ok) {
-                renderCleanupPreviewPanel(refreshRes.data);
               } else {
-                const fbPreview = await buildFallbackMediaCleanupPreview(authHeaders, preserveMediaIds);
-                renderCleanupPreviewPanel(fbPreview);
+                throw new Error(
+                  'Selective deletion requires the updated cleanup endpoint. Please deploy the latest Worker or use the local Admin server.'
+                );
               }
-              void updateBackendBadge();
-              await loadConnectionMatrix();
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : 'Failed to clean unused media.';
-              toast(msg, 'error');
-              execBtn.disabled = false;
-              execBtn.textContent = `Retry Clean (${summary.totalUnusedCount} Files)`;
             }
+            if (!res.ok || !execData || !execData.ok) {
+              throw new Error(error || (execData && execData.error) || `Media cleanup failed (HTTP ${res.status}).`);
+            }
+            const ghWarn = execData.githubError ? ` (GitHub note: ${execData.githubError})` : '';
+            const doneMsg = `Deleted ${execData.totalDeletedCount || 0} selected media file(s) (${execData.reclaimedMb || 0} MB reclaimed: ${execData.deletedCloudflareCount || 0} removed from Cloudflare D1/R2, ${execData.deletedGitHubCount || 0} deleted from GitHub).${ghWarn}`;
+            if (workerStatusEl) {
+              workerStatusEl.style.color = '#059669';
+              workerStatusEl.textContent = doneMsg;
+            }
+            toast(doneMsg);
+            // Re-scan to show the clean post-deletion state (resets checkboxes cleanly to unchecked)
+            const refreshRes = await connFetchJson(
+              '/api/admin/media-cleanup-preview',
+              {
+                method: 'POST',
+                headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
+                body: JSON.stringify({ preserveMediaIds, authoritativeActivePaths })
+              },
+              { retries: 0, timeoutMs: 60000 }
+            );
+            if (refreshRes.res.ok && refreshRes.data && refreshRes.data.ok) {
+              renderCleanupPreviewPanel(refreshRes.data);
+            } else {
+              const fbPreview = await buildFallbackMediaCleanupPreview(authHeaders, preserveMediaIds);
+              renderCleanupPreviewPanel(fbPreview);
+            }
+            void updateBackendBadge();
+            await loadConnectionMatrix();
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Failed to delete selected unused media.';
+            toast(msg, 'error');
+            setCleanupControlsBusy(false);
+          }
+        };
+
+        if (selectAllChk) {
+          selectAllChk.onchange = () => {
+            if (isExecutingCleanup) return;
+            if (selectAllChk.checked) {
+              rowEntries.forEach((entry) => selectedKeys.add(entry.rowKey));
+            } else {
+              selectedKeys.clear();
+            }
+            syncSelectionUi();
           };
         }
+
+        rowCheckboxes.forEach((chk) => {
+          chk.onchange = () => {
+            if (isExecutingCleanup) return;
+            const key = String(chk.getAttribute('data-cleanup-key') || '');
+            if (!key) return;
+            if (chk.checked) {
+              selectedKeys.add(key);
+            } else {
+              selectedKeys.delete(key);
+            }
+            syncSelectionUi();
+          };
+        });
+
+        rowDeleteBtns.forEach((btn) => {
+          btn.onclick = () => {
+            if (isExecutingCleanup) return;
+            const key = String(btn.getAttribute('data-cleanup-key') || '');
+            const entry = entryByKey.get(key);
+            if (!entry || !entry.item) return;
+            const target = entry.item;
+            const label = target.path || target.name || target.mediaId || 'this file';
+            openConfirmDialog({
+              title: 'Delete Unused Media File',
+              message: `Permanently delete "${label}" (${target.sizeLabel || '0 B'}) from ${getLocationText(target.location)}? Other unused files and protected active media will stay untouched.`,
+              confirmLabel: 'Delete File',
+              onConfirm: () => executeCleanupForItems([target])
+            });
+          };
+        });
+
+        if (execBtn) {
+          execBtn.onclick = () => {
+            if (isExecutingCleanup) return;
+            const chosenItems = getSelectedItems();
+            if (!chosenItems.length) return;
+            const chosenBytes = chosenItems.reduce((sum, u) => sum + Math.max(0, Number(u.sizeBytes || 0)), 0);
+            const chosenSizeLabel = formatCleanupSizeLabel(chosenBytes);
+            openConfirmDialog({
+              title: 'Delete Selected Unused Media',
+              message: `Permanently delete ${chosenItems.length} selected unused file${chosenItems.length === 1 ? '' : 's'} (${chosenSizeLabel}) from Cloudflare D1/R2 and GitHub? Unselected files and protected active media will not be touched.`,
+              confirmLabel: `Delete ${chosenItems.length} File${chosenItems.length === 1 ? '' : 's'}`,
+              onConfirm: () => executeCleanupForItems(chosenItems)
+            });
+          };
+        }
+
+        syncSelectionUi();
       };
 
       scanUnusedBtn.onclick = async () => {

@@ -676,12 +676,6 @@ async def async_main(args: argparse.Namespace) -> int:
                 "prefix": "lesson-pron",
                 "extractor": extract_pronunciation_text,
             },
-            {
-                "sheet": "Exercises",
-                "audio_field": "audioUrl",
-                "prefix": "lesson-ex",
-                "extractor": extract_exercise_text,
-            },
         ],
         default_voice=default_voice,
         rate=rate,

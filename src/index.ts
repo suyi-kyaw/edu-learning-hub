@@ -4304,9 +4304,13 @@ async function buildMediaCleanupAudit(
 
 async function executeMediaCleanup(
   env: Env,
-  options?: { preserveMediaIds?: string[] }
+  options?: {
+    preserveMediaIds?: string[];
+    selectedItems?: Array<{ key?: string; path?: string; mediaId?: string }>;
+  }
 ): Promise<{
   ok: boolean;
+  selective: boolean;
   deletedCloudflareCount: number;
   deletedGitHubCount: number;
   totalDeletedCount: number;
@@ -4318,12 +4322,69 @@ async function executeMediaCleanup(
   reclaimStats: Awaited<ReturnType<typeof reclaimD1MediaStorage>>;
 }> {
   const audit = await buildMediaCleanupAudit(env, options?.preserveMediaIds);
+  const isSelective = Array.isArray(options?.selectedItems);
+
+  const normPath = (v: unknown) => String(v || '').trim().replace(/^\/+/, '').toLowerCase();
+  const normKey = (v: unknown) => String(v || '').trim().toLowerCase();
+  const normId = (v: unknown) => String(v || '').trim();
+
+  let targetUnusedItems = audit.unusedItems;
+  let targetCfRows = audit.cfUnusedRows;
+  let targetGhPaths = audit.ghUnusedPaths;
+
+  if (isSelective) {
+    const selectedKeySet = new Set<string>();
+    const selectedPathSet = new Set<string>();
+    const selectedMediaIdSet = new Set<string>();
+
+    for (const entry of options?.selectedItems || []) {
+      if (!entry || typeof entry !== 'object') continue;
+      const k = normKey(entry.key);
+      const p = normPath(entry.path);
+      const mid = normId(entry.mediaId);
+      if (k) selectedKeySet.add(k);
+      if (p) {
+        selectedPathSet.add(p);
+        selectedKeySet.add(p);
+      }
+      if (mid) selectedMediaIdSet.add(mid);
+    }
+
+    targetUnusedItems = audit.unusedItems.filter((item) => {
+      const k = normKey(item.key);
+      const p = normPath(item.path);
+      const mid = normId(item.mediaId);
+      return (
+        (k && selectedKeySet.has(k)) ||
+        (p && selectedPathSet.has(p)) ||
+        (mid && selectedMediaIdSet.has(mid))
+      );
+    });
+
+    targetCfRows = audit.cfUnusedRows.filter((row) => {
+      const rid = normId(row.id);
+      const ghPath = normPath(row.github_path);
+      const cfKey = ghPath || `cf:${rid}`.toLowerCase();
+      const apiPath = normPath(`/api/media/${rid}/${row.filename || ''}`);
+      return (
+        (rid && selectedMediaIdSet.has(rid)) ||
+        (ghPath && (selectedPathSet.has(ghPath) || selectedKeySet.has(ghPath))) ||
+        selectedKeySet.has(cfKey) ||
+        (apiPath && (selectedPathSet.has(apiPath) || selectedKeySet.has(apiPath) || selectedKeySet.has(`/${apiPath}`)))
+      );
+    });
+
+    targetGhPaths = audit.ghUnusedPaths.filter((ghPath) => {
+      const p = normPath(ghPath);
+      return Boolean(p && (selectedPathSet.has(p) || selectedKeySet.has(p)));
+    });
+  }
 
   // 1. Delete unused/duplicate rows from Cloudflare R2 & D1
   let deletedCloudflareCount = 0;
-  if (env.DB && audit.cfUnusedRows.length > 0) {
+  if (env.DB && targetCfRows.length > 0) {
     const delStmts: D1PreparedStatement[] = [];
-    for (const row of audit.cfUnusedRows) {
+    for (const row of targetCfRows) {
       const rid = String(row.id || '').trim();
       if (!rid) continue;
       if (row.storage_mode === 'r2' && row.object_key && env.MEDIA_BUCKET) {
@@ -4334,37 +4395,46 @@ async function executeMediaCleanup(
     }
     if (delStmts.length > 0) {
       await executeD1Batch(env.DB, delStmts).catch(() => {});
-      deletedCloudflareCount = audit.cfUnusedRows.length;
+      deletedCloudflareCount = targetCfRows.length;
     }
   }
 
   // 2. Delete unused/duplicate asset paths from GitHub repository in a single atomic commit
-  const ghDelRes = await deleteUnusedGitHubAssetPaths(env, audit.ghUnusedPaths);
+  const ghDelRes =
+    targetGhPaths.length > 0
+      ? await deleteUnusedGitHubAssetPaths(env, targetGhPaths)
+      : { ok: true, deletedCount: 0, deletedPaths: [] as string[], commitSha: '' };
 
-  // 3. Reclaim remaining D1 chunks (offload synced active files, sweep orphan chunks)
+  // 3. Reclaim remaining D1 chunks (never sweep unselected unused duplicates during selective deletion)
   const reclaimStats = await reclaimD1MediaStorage(env, {
-    aggressive: true,
-    offloadSynced: true,
-    migrateToR2: true,
-    cleanupUnusedDuplicates: true,
+    aggressive: !isSelective,
+    offloadSynced: !isSelective,
+    migrateToR2: !isSelective,
+    cleanupUnusedDuplicates: !isSelective,
     preserveMediaIds: options?.preserveMediaIds,
-    maxOffloadBatch: 15,
+    maxOffloadBatch: isSelective ? 0 : 15,
   });
 
   // 4. Rebuild lessons workbook (with deduplicated ex-04 images) and sync MediaIndex
-  if (env.DB) {
-    await rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch(() => {});
+  if (env.DB && (!isSelective || deletedCloudflareCount > 0 || ghDelRes.deletedCount > 0)) {
+    if (!isSelective) {
+      await rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch(() => {});
+    }
     await syncMediaIndexToGitHub(env).catch(() => {});
   }
 
+  const reclaimedBytes = targetUnusedItems.reduce((sum, item) => sum + Math.max(0, Number(item.sizeBytes || 0)), 0);
+  const reclaimedMb = Number((reclaimedBytes / (1024 * 1024)).toFixed(2));
+
   return {
     ok: true,
+    selective: isSelective,
     deletedCloudflareCount,
     deletedGitHubCount: ghDelRes.deletedCount,
-    totalDeletedCount: audit.unusedItems.length,
-    reclaimedBytes: audit.summary.totalUnusedBytes,
-    reclaimedMb: audit.summary.totalUnusedMb,
-    deletedItems: audit.unusedItems,
+    totalDeletedCount: targetUnusedItems.length,
+    reclaimedBytes,
+    reclaimedMb,
+    deletedItems: targetUnusedItems,
     githubCommitSha: ghDelRes.commitSha || '',
     githubError: ghDelRes.ok ? undefined : ghDelRes.error,
     reclaimStats,
@@ -10384,7 +10454,28 @@ async function handleAdminMediaCleanupExecute(request: Request, env: Env): Promi
   await ensureD1Tables(env.DB);
   const body = (await request.json().catch(() => ({}))) as any;
   const preserveIds = Array.isArray(body?.preserveMediaIds) ? body.preserveMediaIds.map(String) : [];
-  const res = await executeMediaCleanup(env, { preserveMediaIds: preserveIds });
+  let selectedItems: Array<{ key?: string; path?: string; mediaId?: string }> | undefined;
+  if (Array.isArray(body?.selectedItems)) {
+    selectedItems = body.selectedItems
+      .filter((x: any) => x && typeof x === 'object')
+      .map((x: any) => ({
+        key: String(x.key || ''),
+        path: String(x.path || ''),
+        mediaId: String(x.mediaId || ''),
+      }));
+  } else if (Array.isArray(body?.selectedPaths) || Array.isArray(body?.selectedMediaIds) || Array.isArray(body?.selectedKeys)) {
+    selectedItems = [];
+    if (Array.isArray(body?.selectedKeys)) {
+      for (const k of body.selectedKeys) selectedItems.push({ key: String(k || '') });
+    }
+    if (Array.isArray(body?.selectedPaths)) {
+      for (const p of body.selectedPaths) selectedItems.push({ path: String(p || '') });
+    }
+    if (Array.isArray(body?.selectedMediaIds)) {
+      for (const mid of body.selectedMediaIds) selectedItems.push({ mediaId: String(mid || '') });
+    }
+  }
+  const res = await executeMediaCleanup(env, { preserveMediaIds: preserveIds, selectedItems });
   return json({
     success: true,
     ok: true,

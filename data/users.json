@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-12T04:08:28.689Z",
+  "updatedAt": "2026-12-12T04:05:38.428Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -25,14 +25,14 @@
       "mustChangePassword": false,
       "passwordSalt": "b0105f8c1c0deeea1c0b92e3f7f9fb06",
       "passwordHash": "sha256$b0105f8c1c0deeea1c0b92e3f7f9fb06$b203c3444d568c20ebf8a0c0a5354685c8e7e9b65276f180b2a02602d621dbe9",
-      "lastLessonId": "hsk2-01",
-      "lastLessonTab": "video",
+      "lastLessonId": "",
+      "lastLessonTab": "",
       "lastLessonVideoIndex": 0,
-      "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"complete\",\"maxPct\":100,\"updatedAt\":\"2026-12-09T05:21:58.710Z\"}}}",
-      "lastLessonUpdatedAt": "2026-12-12T02:50:57.418Z",
+      "videoProgressJson": "{}",
+      "lastLessonUpdatedAt": "",
       "isNewUser": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-12T02:50:58.733Z"
+      "updatedAt": "2026-12-10T11:17:14.116Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -151,11 +151,11 @@
       "mustChangePassword": false,
       "passwordSalt": "8450d49f9bbab10816ab1455caa5bd1f",
       "passwordHash": "sha256$8450d49f9bbab10816ab1455caa5bd1f$a52a61d8f1b13fa65484b72f46acf53d719f293b8f9dae51c4995b76ea6702b1",
-      "lastLessonId": "hsk2-01",
-      "lastLessonTab": "listening",
+      "lastLessonId": "",
+      "lastLessonTab": "",
       "lastLessonVideoIndex": 0,
-      "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"complete\",\"maxPct\":100,\"updatedAt\":\"2026-12-08T10:38:52.954Z\"}}}",
-      "lastLessonUpdatedAt": "2026-12-08T10:40:02.259Z",
+      "videoProgressJson": "{}",
+      "lastLessonUpdatedAt": "",
       "isNewUser": false,
       "createdAt": "2026-11-19T12:00:32.939Z",
       "updatedAt": "2026-12-08T10:40:02.471Z"
@@ -517,22 +517,16 @@
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
       "currentStreak": 0,
-      "bestStreak": 2,
-      "lastCompletedDate": "2026-12-08",
-      "streakDates": [
-        "2026-12-04",
-        "2026-12-05",
-        "2026-12-08"
-      ],
-      "completedLessonIds": [
-        "lesson-01"
-      ],
+      "bestStreak": 0,
+      "lastCompletedDate": "",
+      "streakDates": [],
+      "completedLessonIds": [],
       "reminderEnabled": true,
       "reminderTime": "18:00",
-      "lastNotifiedDate": "2026-12-11",
+      "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-12T04:08:28.688Z"
+      "updatedAt": "2026-12-12T04:05:38.356Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
