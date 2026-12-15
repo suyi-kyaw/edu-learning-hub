@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" type="image/jpeg" href="assets/images/favicon.jpg">
+  <link rel="apple-touch-icon" href="assets/images/favicon.jpg">
+
+  <title>Course Mock Exams - JiedeEdu Mandarin</title>
+  <meta
+    name="description"
+    content="Take timed Mandarin Chinese course mock exams covering Listening, Reading, and Writing with post-completion grading and detailed feedback."
+  >
+  <meta property="og:title" content="Course Mock Exams - JiedeEdu Mandarin">
+  <meta
+    property="og:description"
+    content="Take timed Mandarin Chinese course mock exams covering Listening, Reading, and Writing with post-completion grading and detailed feedback."
+  >
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&display=swap"
+    rel="stylesheet"
+  >
+
+  <link rel="stylesheet" href="style.css?v=excel83">
+  <!-- Early theme application to prevent light/dark flash -->
+  <script>
+    (function () {
+      try {
+        var savedTheme = localStorage.getItem("linguapath_theme") || localStorage.getItem("theme");
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var activeTheme = (savedTheme === "dark" || savedTheme === "light") ? savedTheme : (prefersDark ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", activeTheme);
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <div id="sharedHeader"></div>
+
+  <main class="mock-exam-page-main">
+    <div class="container mock-exam-shell" id="mockExamRoot">
+      <div class="me-loading-card">
+        <h1>Loading Course Mock Exams…</h1>
+        <p>Preparing available timed exam papers for your course.</p>
+      </div>
+    </div>
+  </main>
+
+  <div id="sharedFooter"></div>
+
+  <script src="audio-engine.js?v=static2"></script>
+  <script src="backend-config.js?v=excel64"></script>
+  <script src="vendor/firebase-app.js?v=excel77"></script>
+  <script src="fast-auth.js?v=excel67"></script>
+  <script src="auth-ui.js?v=excel75"></script>
+  <script src="header.js?v=excel64" defer></script>
+  <script src="footer.js?v=excel68" defer></script>
+  <script src="mock-exam.js?v=excel88" defer></script>
+</body>
+</html>

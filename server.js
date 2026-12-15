@@ -7933,13 +7933,1743 @@ app.use((req, res, next) => {
   next();
 });
 
+// =============================================================================
+// Course Mock Exam System (Listening, Reading, Writing + Timed Grading)
+// =============================================================================
+const MOCK_EXAMS_PATH = path.join(DATA_DIR, 'mock-exams.json');
+const MOCK_EXAM_ATTEMPTS_PATH = path.join(DATA_DIR, 'mock-exam-attempts.json');
+
+const MOCK_EXAM_ACCESS_POLICIES = new Set(['any_signed_in', 'lesson_buyers', 'course_buyers']);
+const MOCK_EXAM_WRITING_MODES = new Set(['ai_and_teacher', 'teacher_only']);
+
+function normalizeMockExamAccessPolicyServer(val) {
+  const clean = String(val || 'any_signed_in').trim().toLowerCase();
+  return MOCK_EXAM_ACCESS_POLICIES.has(clean) ? clean : 'any_signed_in';
+}
+
+function normalizeMockExamWritingModeServer(val) {
+  const clean = String(val || 'ai_and_teacher').trim().toLowerCase();
+  return MOCK_EXAM_WRITING_MODES.has(clean) ? clean : 'ai_and_teacher';
+}
+
+function sanitizeMockExamMediaUrlServer(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^(https?:\/\/|\/|assets\/|api\/)/i.test(s)) return s.slice(0, 600);
+  return '';
+}
+
+function normalizeAcceptedAnswersListServer(raw) {
+  if (Array.isArray(raw)) {
+    return Array.from(
+      new Set(
+        raw
+          .map((item) => String(item || '').trim().slice(0, 400))
+          .filter(Boolean)
+      )
+    ).slice(0, 30);
+  }
+  const str = String(raw || '').trim();
+  if (!str) return [];
+  return Array.from(
+    new Set(
+      str
+        .split(/\r?\n|\|/)
+        .map((s) => s.trim().slice(0, 400))
+        .filter(Boolean)
+    )
+  ).slice(0, 30);
+}
+
+function normalizeMockExamOptionServer(raw) {
+  if (raw && typeof raw === 'object') {
+    return {
+      text: String(raw.text ?? raw.label ?? '').trim().slice(0, 400),
+      imageUrl: sanitizeMockExamMediaUrlServer(raw.imageUrl)
+    };
+  }
+  return {
+    text: String(raw || '').trim().slice(0, 400),
+    imageUrl: ''
+  };
+}
+
+function formatMockExamOptionDisplayServer(opt, idx, type) {
+  const normalized = normalizeMockExamOptionServer(opt);
+  if (type === 'true_false') {
+    if (normalized.text) return normalized.text;
+    return idx === 0 ? 'Right (✓)' : 'Wrong (✗)';
+  }
+  const letter = String.fromCharCode(65 + Math.max(0, Math.min(25, idx)));
+  if (normalized.text) return `${letter}. ${normalized.text}`;
+  if (normalized.imageUrl) return `${letter} (Image)`;
+  return letter;
+}
+
+function normalizeOrderItemsListServer(raw) {
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item) => String(item || '').trim().slice(0, 120))
+      .filter(Boolean)
+      .slice(0, 24);
+  }
+  const str = String(raw || '').trim();
+  if (!str) return [];
+  return str
+    .split(/[\/／|\r\n]+/)
+    .map((s) => s.trim().slice(0, 120))
+    .filter(Boolean)
+    .slice(0, 24);
+}
+
+function normalizeCompleteSentenceGradingModeServer(raw) {
+  const clean = String(raw || 'auto_or_ai').trim().toLowerCase();
+  if (clean === 'auto_only' || clean === 'ai_or_teacher' || clean === 'auto_or_ai') return clean;
+  return 'auto_or_ai';
+}
+
+function normalizeMockExamQuestionServer(raw, sectionKey, idx) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const id = String(src.id || `q_${sectionKey}_${Date.now().toString(36)}_${idx}_${crypto.randomBytes(2).toString('hex')}`)
+    .trim()
+    .slice(0, 96);
+  const rawPoints = Number(src.points);
+  const points = Number.isFinite(rawPoints) ? Math.max(0.5, Math.min(100, Math.round(rawPoints * 2) / 2)) : sectionKey === 'writing' ? 5 : 2;
+  const prompt = String(src.prompt || src.question || '').trim().slice(0, 2000);
+  const promptImageUrl = sanitizeMockExamMediaUrlServer(src.promptImageUrl);
+  const explanation = String(src.explanation || '').trim().slice(0, 1500);
+
+  if (sectionKey === 'listening' || sectionKey === 'reading') {
+    const rawType = String(src.type || 'mcq').trim().toLowerCase();
+    let type = 'mcq';
+    if (rawType === 'true_false') type = 'true_false';
+    else if (rawType === 'top_choice_group') type = 'top_choice_group';
+    else if (sectionKey === 'reading' && rawType === 'fill_blank') type = 'fill_blank';
+
+    if (type === 'top_choice_group') {
+      let topChoices = (Array.isArray(src.topChoices) ? src.topChoices : [{ text: '', imageUrl: '' }, { text: '', imageUrl: '' }, { text: '', imageUrl: '' }, { text: '', imageUrl: '' }])
+        .map(normalizeMockExamOptionServer)
+        .slice(0, 10);
+      while (topChoices.length < 2) topChoices.push({ text: '', imageUrl: '' });
+      const maxChoiceIdx = Math.max(0, topChoices.length - 1);
+      const rawSubs = Array.isArray(src.subQuestions) && src.subQuestions.length > 0 ? src.subQuestions : [{}];
+      const subQuestions = rawSubs.slice(0, 20).map((subRaw, subIdx) => {
+        const sub = subRaw && typeof subRaw === 'object' ? subRaw : {};
+        const subId = String(sub.id || `${id}_sub_${subIdx}_${crypto.randomBytes(2).toString('hex')}`)
+          .trim()
+          .slice(0, 96);
+        const subPtsRaw = Number(sub.points);
+        const subPoints = Number.isFinite(subPtsRaw) ? Math.max(0.5, Math.min(100, Math.round(subPtsRaw * 2) / 2)) : 2;
+        const parsedCi = Math.round(Number(sub.correctOptionIndex));
+        const correctOptionIndex = Number.isFinite(parsedCi) ? Math.max(0, Math.min(maxChoiceIdx, parsedCi)) : 0;
+        const parsedRep = Math.round(Number(sub.maxReplays));
+        const maxReplays = Number.isFinite(parsedRep) ? Math.max(0, Math.min(20, parsedRep)) : 2;
+        if (sectionKey === 'listening') {
+          return {
+            id: subId,
+            prompt: String(sub.prompt || '').trim().slice(0, 2000),
+            promptImageUrl: sanitizeMockExamMediaUrlServer(sub.promptImageUrl),
+            promptPinyin: String(sub.promptPinyin || '').trim().slice(0, 600),
+            audioUrl: sanitizeMockExamMediaUrlServer(sub.audioUrl),
+            ttsText: String(sub.ttsText || '').trim().slice(0, 2000),
+            maxReplays,
+            transcript: String(sub.transcript || '').trim().slice(0, 3000),
+            correctOptionIndex,
+            points: subPoints,
+            explanation: String(sub.explanation || '').trim().slice(0, 1500)
+          };
+        }
+        return {
+          id: subId,
+          passage: String(sub.passage || '').trim().slice(0, 5000),
+          prompt: String(sub.prompt || '').trim().slice(0, 2000),
+          promptImageUrl: sanitizeMockExamMediaUrlServer(sub.promptImageUrl),
+          correctOptionIndex,
+          points: subPoints,
+          explanation: String(sub.explanation || '').trim().slice(0, 1500)
+        };
+      });
+      const groupPoints = Math.round(subQuestions.reduce((acc, s) => acc + (Number(s.points) || 0), 0) * 10) / 10;
+      return {
+        id,
+        section: sectionKey,
+        type: 'top_choice_group',
+        title: String(src.title || '').trim().slice(0, 180),
+        instructions: String(src.instructions || '').trim().slice(0, 1200),
+        topChoices,
+        subQuestions,
+        points: groupPoints
+      };
+    }
+
+    if (type === 'true_false') {
+      const options = [
+        { text: 'Right (✓)', imageUrl: '' },
+        { text: 'Wrong (✗)', imageUrl: '' }
+      ];
+      const parsedCorrect = Math.round(Number(src.correctOptionIndex));
+      const correctOptionIndex = Number.isFinite(parsedCorrect) && parsedCorrect === 1 ? 1 : 0;
+      if (sectionKey === 'listening') {
+        const parsedReplays = Math.round(Number(src.maxReplays));
+        const maxReplays = Number.isFinite(parsedReplays) ? Math.max(0, Math.min(20, parsedReplays)) : 2;
+        return {
+          id,
+          section: 'listening',
+          type: 'true_false',
+          prompt,
+          promptImageUrl,
+          promptPinyin: String(src.promptPinyin || '').trim().slice(0, 600),
+          audioUrl: sanitizeMockExamMediaUrlServer(src.audioUrl),
+          ttsText: String(src.ttsText || '').trim().slice(0, 2000),
+          maxReplays,
+          transcript: String(src.transcript || '').trim().slice(0, 3000),
+          options,
+          correctOptionIndex,
+          points,
+          explanation
+        };
+      }
+      return {
+        id,
+        section: 'reading',
+        type: 'true_false',
+        passage: String(src.passage || '').trim().slice(0, 5000),
+        prompt,
+        promptImageUrl,
+        options,
+        correctOptionIndex,
+        acceptedAnswers: [],
+        points,
+        explanation
+      };
+    }
+
+    if (sectionKey === 'reading' && type === 'fill_blank') {
+      return {
+        id,
+        section: 'reading',
+        type: 'fill_blank',
+        passage: String(src.passage || '').trim().slice(0, 5000),
+        prompt,
+        promptImageUrl,
+        options: [],
+        correctOptionIndex: 0,
+        acceptedAnswers: normalizeAcceptedAnswersListServer(src.acceptedAnswers),
+        points,
+        explanation
+      };
+    }
+
+    // Standard MCQ with text and/or image options
+    let options = (Array.isArray(src.options) ? src.options : ['', '', '', ''])
+      .map(normalizeMockExamOptionServer)
+      .slice(0, 6);
+    while (options.length < 2) options.push({ text: '', imageUrl: '' });
+    const maxIdx = Math.max(0, options.length - 1);
+    const parsedCorrect = Math.round(Number(src.correctOptionIndex));
+    const correctOptionIndex = Number.isFinite(parsedCorrect) ? Math.max(0, Math.min(maxIdx, parsedCorrect)) : 0;
+
+    if (sectionKey === 'listening') {
+      const parsedReplays = Math.round(Number(src.maxReplays));
+      const maxReplays = Number.isFinite(parsedReplays) ? Math.max(0, Math.min(20, parsedReplays)) : 2;
+      return {
+        id,
+        section: 'listening',
+        type: 'mcq',
+        prompt,
+        promptImageUrl,
+        promptPinyin: String(src.promptPinyin || '').trim().slice(0, 600),
+        audioUrl: sanitizeMockExamMediaUrlServer(src.audioUrl),
+        ttsText: String(src.ttsText || '').trim().slice(0, 2000),
+        maxReplays,
+        transcript: String(src.transcript || '').trim().slice(0, 3000),
+        options,
+        correctOptionIndex,
+        points,
+        explanation
+      };
+    }
+
+    return {
+      id,
+      section: 'reading',
+      type: 'mcq',
+      passage: String(src.passage || '').trim().slice(0, 5000),
+      prompt,
+      promptImageUrl,
+      options,
+      correctOptionIndex,
+      acceptedAnswers: [],
+      points,
+      explanation
+    };
+  }
+
+  // Writing section: pinyin_to_hanzi | sentence_order | complete_sentence | free_writing | legacy auto_short
+  const rawType = String(src.type || 'pinyin_to_hanzi').trim().toLowerCase();
+  let type = 'pinyin_to_hanzi';
+  if (rawType === 'pinyin_to_hanzi' || rawType === 'sentence_order' || rawType === 'complete_sentence' || rawType === 'free_writing' || rawType === 'auto_short') {
+    type = rawType;
+  }
+  const acceptedAnswers = type === 'free_writing' ? [] : normalizeAcceptedAnswersListServer(src.acceptedAnswers);
+  const orderItems = type === 'sentence_order' ? normalizeOrderItemsListServer(src.orderItems) : [];
+  const targetPinyin = type === 'pinyin_to_hanzi' ? String(src.targetPinyin || '').trim().slice(0, 120) : '';
+  const gradingMode = type === 'complete_sentence' ? normalizeCompleteSentenceGradingModeServer(src.gradingMode) : 'auto_only';
+  const parsedMin = Math.round(Number(src.minChars));
+  const parsedMax = Math.round(Number(src.maxChars));
+  const minChars = Number.isFinite(parsedMin) ? Math.max(0, Math.min(2000, parsedMin)) : 0;
+  const maxChars = Number.isFinite(parsedMax) ? Math.max(20, Math.min(5000, parsedMax)) : type === 'free_writing' ? 1200 : 300;
+
+  return {
+    id,
+    section: 'writing',
+    type,
+    prompt,
+    promptImageUrl,
+    targetPinyin,
+    orderItems,
+    gradingMode,
+    referenceHint: String(src.referenceHint || '').trim().slice(0, 800),
+    acceptedAnswers,
+    rubric: String(src.rubric || '').trim().slice(0, 2000),
+    minChars,
+    maxChars,
+    points,
+    explanation
+  };
+}
+
+function normalizeMockExamSectionsServer(rawSections) {
+  const src = rawSections && typeof rawSections === 'object' ? rawSections : {};
+  const buildSection = (key, defaultTitle) => {
+    const sec = src[key] && typeof src[key] === 'object' ? src[key] : {};
+    const questions = Array.isArray(sec.questions)
+      ? sec.questions.slice(0, 80).map((q, idx) => normalizeMockExamQuestionServer(q, key, idx))
+      : [];
+    return {
+      title: String(sec.title || defaultTitle).trim().slice(0, 120) || defaultTitle,
+      instructions: String(sec.instructions || '').trim().slice(0, 1200),
+      questions
+    };
+  };
+
+  return {
+    listening: buildSection('listening', 'Listening'),
+    reading: buildSection('reading', 'Reading'),
+    writing: buildSection('writing', 'Writing')
+  };
+}
+
+function computeMockExamMetricsServer(sections) {
+  const calcSec = (qs) => {
+    let pts = 0;
+    let count = 0;
+    for (const q of Array.isArray(qs) ? qs : []) {
+      if (q && q.type === 'top_choice_group' && Array.isArray(q.subQuestions)) {
+        count += q.subQuestions.length;
+        for (const sub of q.subQuestions) {
+          pts += Number(sub?.points) || 0;
+        }
+      } else {
+        count += 1;
+        pts += Number(q?.points) || 0;
+      }
+    }
+    return { pts: Math.round(pts * 10) / 10, count };
+  };
+  const l = calcSec(sections?.listening?.questions);
+  const r = calcSec(sections?.reading?.questions);
+  const w = calcSec(sections?.writing?.questions);
+  const totalPoints = Math.round((l.pts + r.pts + w.pts) * 10) / 10;
+  return {
+    totalPoints,
+    sectionPoints: { listening: l.pts, reading: r.pts, writing: w.pts },
+    questionCounts: {
+      listening: l.count,
+      reading: r.count,
+      writing: w.count,
+      total: l.count + r.count + w.count
+    }
+  };
+}
+
+function normalizeMockExamRecordServer(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const nowIso = new Date().toISOString();
+  const id = String(raw.id || `exam_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`)
+    .trim()
+    .slice(0, 96);
+  const title = String(raw.title || '').trim().slice(0, 180);
+  if (!title) return null;
+  const course = normalizeCourseNameServer(raw.course || 'HSK 2') || 'HSK 2';
+  const durationNum = Math.round(Number(raw.durationMinutes));
+  const durationMinutes = Number.isFinite(durationNum) ? Math.max(1, Math.min(240, durationNum)) : 45;
+  const passNum = Math.round(Number(raw.passScorePercent));
+  const passScorePercent = Number.isFinite(passNum) ? Math.max(0, Math.min(100, passNum)) : 60;
+  const showInLessonPage = Boolean(
+    raw.showInLessonPage === true ||
+      raw.showInLessonPage === 1 ||
+      String(raw.showInLessonPage || '').toLowerCase() === 'true'
+  );
+  const accessPolicy = normalizeMockExamAccessPolicyServer(raw.accessPolicy);
+  const writingGradingMode = normalizeMockExamWritingModeServer(raw.writingGradingMode);
+  const sections = normalizeMockExamSectionsServer(raw.sections);
+  const metrics = computeMockExamMetricsServer(sections);
+
+  return {
+    id,
+    title,
+    course,
+    description: String(raw.description || '').trim().slice(0, 800),
+    instructions: String(raw.instructions || '').trim().slice(0, 2000),
+    durationMinutes,
+    passScorePercent,
+    showInLessonPage,
+    accessPolicy,
+    writingGradingMode,
+    sections,
+    totalPoints: metrics.totalPoints,
+    sectionPoints: metrics.sectionPoints,
+    questionCounts: metrics.questionCounts,
+    createdByUid: String(raw.createdByUid || '').trim().slice(0, 128),
+    createdByName: String(raw.createdByName || 'Teacher').trim().slice(0, 120),
+    createdAt: String(raw.createdAt || nowIso).trim(),
+    updatedAt: String(raw.updatedAt || nowIso).trim()
+  };
+}
+
+function readMockExamsFile() {
+  try {
+    if (fs.existsSync(MOCK_EXAMS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(MOCK_EXAMS_PATH, 'utf8'));
+      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.exams) ? parsed.exams : [];
+      return list
+        .map(normalizeMockExamRecordServer)
+        .filter(Boolean)
+        .sort((a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt));
+    }
+  } catch (err) {
+    console.warn('Could not read data/mock-exams.json:', err.message);
+  }
+  return [];
+}
+
+function writeMockExamsFile(list) {
+  const clean = (Array.isArray(list) ? list : [])
+    .map(normalizeMockExamRecordServer)
+    .filter(Boolean)
+    .sort((a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt));
+  const payload = JSON.stringify({ updatedAt: new Date().toISOString(), exams: clean }, null, 2);
+  fs.writeFileSync(MOCK_EXAMS_PATH, payload, 'utf8');
+  return { exams: clean, serialized: payload };
+}
+
+function readMockExamAttemptsFile() {
+  try {
+    if (fs.existsSync(MOCK_EXAM_ATTEMPTS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(MOCK_EXAM_ATTEMPTS_PATH, 'utf8'));
+      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.attempts) ? parsed.attempts : [];
+      return list
+        .filter((a) => a && typeof a === 'object' && a.id && a.examId)
+        .sort((a, b) => Date.parse(b.submittedAt || 0) - Date.parse(a.submittedAt || 0));
+    }
+  } catch (err) {
+    console.warn('Could not read data/mock-exam-attempts.json:', err.message);
+  }
+  return [];
+}
+
+function writeMockExamAttemptsFile(list) {
+  const clean = (Array.isArray(list) ? list : [])
+    .filter((a) => a && typeof a === 'object' && a.id && a.examId)
+    .sort((a, b) => Date.parse(b.submittedAt || 0) - Date.parse(a.submittedAt || 0));
+  const payload = JSON.stringify({ updatedAt: new Date().toISOString(), attempts: clean }, null, 2);
+  fs.writeFileSync(MOCK_EXAM_ATTEMPTS_PATH, payload, 'utf8');
+  return { attempts: clean, serialized: payload };
+}
+
+function stripMockExamAnswerKeysServer(exam) {
+  if (!exam) return null;
+  const cleanQuestion = (q) => {
+    if (q.type === 'top_choice_group') {
+      return {
+        id: q.id,
+        section: q.section,
+        type: 'top_choice_group',
+        title: q.title || '',
+        instructions: q.instructions || '',
+        topChoices: Array.isArray(q.topChoices) ? q.topChoices : [],
+        subQuestions: (Array.isArray(q.subQuestions) ? q.subQuestions : []).map((sub) =>
+          q.section === 'listening'
+            ? {
+                id: sub.id,
+                prompt: sub.prompt || '',
+                promptImageUrl: sub.promptImageUrl || '',
+                promptPinyin: sub.promptPinyin || '',
+                audioUrl: sub.audioUrl || '',
+                ttsText: sub.ttsText || '',
+                maxReplays: sub.maxReplays,
+                points: sub.points
+              }
+            : {
+                id: sub.id,
+                passage: sub.passage || '',
+                prompt: sub.prompt || '',
+                promptImageUrl: sub.promptImageUrl || '',
+                points: sub.points
+              }
+        ),
+        points: q.points
+      };
+    }
+    if (q.section === 'listening') {
+      return {
+        id: q.id,
+        section: 'listening',
+        type: q.type,
+        prompt: q.prompt,
+        promptImageUrl: q.promptImageUrl || '',
+        promptPinyin: q.promptPinyin,
+        audioUrl: q.audioUrl,
+        ttsText: q.ttsText,
+        maxReplays: q.maxReplays,
+        options: Array.isArray(q.options) ? q.options : [],
+        points: q.points
+      };
+    }
+    if (q.section === 'reading') {
+      return {
+        id: q.id,
+        section: 'reading',
+        type: q.type,
+        passage: q.passage,
+        prompt: q.prompt,
+        promptImageUrl: q.promptImageUrl || '',
+        options: Array.isArray(q.options) ? q.options : [],
+        points: q.points
+      };
+    }
+    return {
+      id: q.id,
+      section: 'writing',
+      type: q.type,
+      prompt: q.prompt,
+      promptImageUrl: q.promptImageUrl || '',
+      targetPinyin: q.targetPinyin || '',
+      orderItems: Array.isArray(q.orderItems) ? q.orderItems : [],
+      gradingMode: q.gradingMode || 'auto_only',
+      referenceHint: q.referenceHint,
+      minChars: q.minChars,
+      maxChars: q.maxChars,
+      points: q.points
+    };
+  };
+
+  return {
+    id: exam.id,
+    title: exam.title,
+    course: exam.course,
+    description: exam.description,
+    instructions: exam.instructions,
+    durationMinutes: exam.durationMinutes,
+    passScorePercent: exam.passScorePercent,
+    showInLessonPage: exam.showInLessonPage,
+    accessPolicy: exam.accessPolicy,
+    writingGradingMode: exam.writingGradingMode,
+    totalPoints: exam.totalPoints,
+    sectionPoints: exam.sectionPoints,
+    questionCounts: exam.questionCounts,
+    sections: {
+      listening: {
+        title: exam.sections.listening.title,
+        instructions: exam.sections.listening.instructions,
+        questions: exam.sections.listening.questions.map(cleanQuestion)
+      },
+      reading: {
+        title: exam.sections.reading.title,
+        instructions: exam.sections.reading.instructions,
+        questions: exam.sections.reading.questions.map(cleanQuestion)
+      },
+      writing: {
+        title: exam.sections.writing.title,
+        instructions: exam.sections.writing.instructions,
+        questions: exam.sections.writing.questions.map(cleanQuestion)
+      }
+    },
+    updatedAt: exam.updatedAt
+  };
+}
+
+function summarizeMockExamForStudentServer(exam, eligibility, studentAttempts) {
+  const mine = (Array.isArray(studentAttempts) ? studentAttempts : []).filter((a) => a.examId === exam.id);
+  const latest = mine[0] || null;
+  let best = null;
+  for (const a of mine) {
+    if (!best || (Number(a.percentage) || 0) > (Number(best.percentage) || 0)) {
+      best = a;
+    }
+  }
+  return {
+    id: exam.id,
+    title: exam.title,
+    course: exam.course,
+    description: exam.description,
+    instructions: exam.instructions,
+    durationMinutes: exam.durationMinutes,
+    passScorePercent: exam.passScorePercent,
+    accessPolicy: exam.accessPolicy,
+    writingGradingMode: exam.writingGradingMode,
+    totalPoints: exam.totalPoints,
+    sectionPoints: exam.sectionPoints,
+    questionCounts: exam.questionCounts,
+    updatedAt: exam.updatedAt,
+    eligibility,
+    attemptCount: mine.length,
+    latestAttempt: latest
+      ? {
+          id: latest.id,
+          submittedAt: latest.submittedAt,
+          totalScore: latest.totalScore,
+          maxScore: latest.maxScore,
+          percentage: latest.percentage,
+          passed: latest.passed,
+          status: latest.status
+        }
+      : null,
+    bestPercentage: best ? best.percentage : null
+  };
+}
+
+function collectLessonCourseMapServer(authStore) {
+  const map = new Map();
+  if (authStore && authStore.lessonCatalog && typeof authStore.lessonCatalog === 'object') {
+    for (const [key, item] of Object.entries(authStore.lessonCatalog)) {
+      const lid = String(item?.lessonId || key || '').trim().toLowerCase();
+      const course = courseSlugServer(item?.course || 'HSK 2');
+      if (lid && course) map.set(lid, course);
+    }
+  }
+  try {
+    const lessonsJsonPath = path.join(DATA_DIR, 'lessons.json');
+    if (fs.existsSync(lessonsJsonPath)) {
+      const parsed = JSON.parse(fs.readFileSync(lessonsJsonPath, 'utf8'));
+      const rows = Array.isArray(parsed?.sheets?.Lessons)
+        ? parsed.sheets.Lessons
+        : Array.isArray(parsed?.Lessons)
+        ? parsed.Lessons
+        : [];
+      for (const row of rows) {
+        const lid = String(row?.id || '').trim().toLowerCase();
+        const course = courseSlugServer(row?.course || row?.level || 'HSK 2');
+        if (lid && course) map.set(lid, course);
+      }
+    }
+  } catch (_) {}
+  return map;
+}
+
+function collectAvailableCoursesForMockExamServer(authStore, exams) {
+  const out = [];
+  const seen = new Set();
+  const addCourse = (raw) => {
+    const norm = normalizeCourseNameServer(raw);
+    const slug = courseSlugServer(norm);
+    if (!norm || !slug || seen.has(slug)) return;
+    seen.add(slug);
+    out.push(norm);
+  };
+  addCourse('HSK 2');
+  try {
+    const cfg = typeof readSiteConfigFile === 'function' ? readSiteConfigFile() : null;
+    if (cfg && Array.isArray(cfg.courses)) {
+      cfg.courses.forEach(addCourse);
+    }
+  } catch (_) {}
+  if (authStore && authStore.lessonCatalog && typeof authStore.lessonCatalog === 'object') {
+    Object.values(authStore.lessonCatalog).forEach((item) => addCourse(item?.course));
+  }
+  try {
+    const lessonsJsonPath = path.join(DATA_DIR, 'lessons.json');
+    if (fs.existsSync(lessonsJsonPath)) {
+      const parsed = JSON.parse(fs.readFileSync(lessonsJsonPath, 'utf8'));
+      const rows = Array.isArray(parsed?.sheets?.Lessons)
+        ? parsed.sheets.Lessons
+        : Array.isArray(parsed?.Lessons)
+        ? parsed.Lessons
+        : [];
+      rows.forEach((row) => addCourse(row?.course || row?.level));
+    }
+  } catch (_) {}
+  (Array.isArray(exams) ? exams : []).forEach((ex) => addCourse(ex?.course));
+  return out;
+}
+
+function evaluateMockExamAccessServer(exam, user, authStore) {
+  const policy = normalizeMockExamAccessPolicyServer(exam?.accessPolicy);
+  if (!user) {
+    return {
+      eligible: false,
+      policy,
+      reasonCode: 'sign_in_required',
+      reason: 'Sign in with your student account to take this mock exam.'
+    };
+  }
+  const role = normalizeServerRole(user.role, user.email);
+  if (role === 'admin' || role === 'teacher') {
+    return {
+      eligible: true,
+      policy,
+      reasonCode: 'staff',
+      reason: 'Staff preview access'
+    };
+  }
+  if (policy === 'any_signed_in') {
+    return {
+      eligible: true,
+      policy,
+      reasonCode: 'any_signed_in',
+      reason: 'Open to all signed-in students'
+    };
+  }
+
+  const lifecycle = evaluateMembershipLifecycleServer(user.membershipStatus, user.membershipExpiresAt);
+  const hasAllAccess = lifecycle.status === 'active' || lifecycle.status === 'grace_period';
+  const targetSlug = courseSlugServer(exam?.course || 'HSK 2');
+  const ownedCourses = new Set(
+    [
+      ...(Array.isArray(user.subscribedCourses) ? user.subscribedCourses : []),
+      ...(Array.isArray(user.practiceCourses) ? user.practiceCourses : [])
+    ]
+      .map((c) => courseSlugServer(c))
+      .filter(Boolean)
+  );
+  const hasFullCourse = hasAllAccess || (targetSlug && ownedCourses.has(targetSlug));
+
+  if (hasFullCourse) {
+    return {
+      eligible: true,
+      policy,
+      reasonCode: 'course_owned',
+      reason: 'Unlocked via course ownership'
+    };
+  }
+
+  if (policy === 'course_buyers') {
+    return {
+      eligible: false,
+      policy,
+      reasonCode: 'course_purchase_required',
+      reason: `Available to students who have purchased the ${exam.course} course.`
+    };
+  }
+
+  // policy === 'lesson_buyers'
+  const lessonCourseMap = collectLessonCourseMapServer(authStore);
+  const ownedLessonIds = [
+    ...(Array.isArray(user.subscribedLessonIds) ? user.subscribedLessonIds : []),
+    ...(Array.isArray(user.practiceLessonIds) ? user.practiceLessonIds : [])
+  ]
+    .map((id) => String(id || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  const hasCourseLesson = ownedLessonIds.some((lid) => {
+    const mappedCourse = lessonCourseMap.get(lid);
+    if (mappedCourse && targetSlug) return mappedCourse === targetSlug;
+    return targetSlug ? courseSlugServer(lid).includes(targetSlug) : false;
+  });
+
+  if (hasCourseLesson) {
+    return {
+      eligible: true,
+      policy,
+      reasonCode: 'lesson_owned',
+      reason: 'Unlocked via lesson purchase'
+    };
+  }
+
+  return {
+    eligible: false,
+    policy,
+    reasonCode: 'lesson_purchase_required',
+    reason: `Available to students who have purchased a lesson or the full ${exam.course} course.`
+  };
+}
+
+function normalizeAnswerForComparisonServer(text) {
+  return String(text || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\u3000\s]+/g, ' ')
+    .replace(/[，、]/g, ',')
+    .replace(/[。．]/g, '.')
+    .replace(/[！]/g, '!')
+    .replace(/[？]/g, '?')
+    .replace(/[；]/g, ';')
+    .replace(/[：]/g, ':')
+    .replace(/[.!?。！？]+$/g, '')
+    .trim();
+}
+
+function isAcceptedTextAnswerServer(studentText, acceptedList) {
+  const normStudent = normalizeAnswerForComparisonServer(studentText);
+  if (!normStudent) return false;
+  const compactStudent = normStudent.replace(/\s+/g, '');
+  const list = Array.isArray(acceptedList) ? acceptedList : [];
+  return list.some((acc) => {
+    const normAcc = normalizeAnswerForComparisonServer(acc);
+    if (!normAcc) return false;
+    if (normStudent === normAcc) return true;
+    // Allow matching Chinese sentences with or without spaces between characters
+    if (/[\u4e00-\u9fa5]/.test(normAcc) && compactStudent === normAcc.replace(/\s+/g, '')) {
+      return true;
+    }
+    return false;
+  });
+}
+
+async function gradeFreeWritingWithGeminiServer(question, studentText, exam) {
+  const maxPoints = Number(question?.points) || 5;
+  const answer = String(studentText || '').trim();
+  if (!answer) {
+    return {
+      ok: true,
+      score: 0,
+      gradingSource: 'auto',
+      needsTeacherReview: false,
+      aiFeedback: 'No response was submitted for this writing prompt.',
+      aiStrengths: '',
+      aiImprovements: ''
+    };
+  }
+
+  const ai = getTeacherGeminiClient();
+  if (!ai) {
+    return {
+      ok: false,
+      score: 0,
+      gradingSource: 'pending_teacher',
+      needsTeacherReview: true,
+      aiFeedback: '',
+      aiStrengths: '',
+      aiImprovements: '',
+      note: 'AI grading service is not configured on the server. Queued for teacher review.'
+    };
+  }
+
+  try {
+    const systemInstruction = [
+      'You are an experienced Mandarin Chinese (HSK) examiner grading a student free-writing mock exam response.',
+      'Grade fairly, constructively, and consistently against the prompt, course level, and rubric.',
+      `Score strictly between 0 and ${maxPoints} (in increments of 0.5).`,
+      'Evaluate task completion, Mandarin grammar/vocabulary accuracy, character correctness, and naturalness.',
+      'Keep feedback concise, encouraging, and specific in clear English (quoting short Chinese phrases where helpful).'
+    ].join('\n');
+
+    const userPrompt = [
+      `Course: ${exam?.course || 'Mandarin'}`,
+      `Exam: ${exam?.title || 'Mock Exam'}`,
+      `Task Type: ${question.type === 'complete_sentence' ? 'Completing Short Sentence' : 'Free Writing'}`,
+      `Writing Prompt: ${question.prompt || ''}`,
+      question.referenceHint ? `Reference Hint / Keywords: ${question.referenceHint}` : '',
+      Array.isArray(question.acceptedAnswers) && question.acceptedAnswers.length > 0
+        ? `Sample Acceptable Answer(s): ${question.acceptedAnswers.join(' / ')}`
+        : '',
+      question.rubric ? `Teacher Grading Rubric: ${question.rubric}` : '',
+      question.minChars > 0 ? `Suggested minimum characters: ${question.minChars}` : '',
+      `Maximum Points: ${maxPoints}`,
+      `Student Response:\n"""\n${answer.slice(0, 3000)}\n"""`
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const responseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        score: {
+          type: Type.NUMBER,
+          description: `Awarded score from 0 to ${maxPoints}.`
+        },
+        feedback: {
+          type: Type.STRING,
+          description: 'Concise overall grading comment (2-3 sentences).'
+        },
+        strengths: {
+          type: Type.STRING,
+          description: 'What the student did well (1-2 sentences).'
+        },
+        improvements: {
+          type: Type.STRING,
+          description: 'Key grammar, character, or phrasing suggestions (1-2 sentences).'
+        }
+      },
+      required: ['score', 'feedback']
+    };
+
+    const result = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: userPrompt,
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema
+      }
+    });
+
+    const rawText = String(result?.text || '').trim();
+    const parsed = JSON.parse(rawText);
+    const rawScore = Number(parsed?.score);
+    const clampedScore = Number.isFinite(rawScore)
+      ? Math.max(0, Math.min(maxPoints, Math.round(rawScore * 2) / 2))
+      : 0;
+
+    return {
+      ok: true,
+      score: clampedScore,
+      gradingSource: 'ai',
+      needsTeacherReview: false,
+      aiFeedback: String(parsed?.feedback || '').trim().slice(0, 1200),
+      aiStrengths: String(parsed?.strengths || '').trim().slice(0, 600),
+      aiImprovements: String(parsed?.improvements || '').trim().slice(0, 600)
+    };
+  } catch (err) {
+    console.warn('Gemini free-writing grading error:', err?.message || err);
+    return {
+      ok: false,
+      score: 0,
+      gradingSource: 'pending_teacher',
+      needsTeacherReview: true,
+      aiFeedback: '',
+      aiStrengths: '',
+      aiImprovements: '',
+      note: 'AI grading was temporarily unavailable. Queued for teacher grading.'
+    };
+  }
+}
+
+function recalculateAttemptSummaryServer(attempt) {
+  const items = Array.isArray(attempt?.grading?.items) ? attempt.grading.items : [];
+  const totals = {
+    listening: { score: 0, max: 0 },
+    reading: { score: 0, max: 0 },
+    writing: { score: 0, max: 0 }
+  };
+  let pendingCount = 0;
+
+  for (const item of items) {
+    const sec = item.section === 'listening' || item.section === 'reading' ? item.section : 'writing';
+    const maxPts = Number(item.maxPoints) || 0;
+    const pts = Number(item.score) || 0;
+    totals[sec].max = Math.round((totals[sec].max + maxPts) * 10) / 10;
+    totals[sec].score = Math.round((totals[sec].score + pts) * 10) / 10;
+    if (item.needsTeacherReview) pendingCount++;
+  }
+
+  const totalScore = Math.round((totals.listening.score + totals.reading.score + totals.writing.score) * 10) / 10;
+  const maxScore = Math.round((totals.listening.max + totals.reading.max + totals.writing.max) * 10) / 10;
+  const percentage = maxScore > 0 ? Math.round((totalScore / maxScore) * 1000) / 10 : 0;
+  const passScorePercent = Number(attempt.passScorePercent ?? 60);
+  const status = pendingCount > 0 ? 'pending_teacher_review' : 'graded';
+  const passed = status === 'graded' ? percentage >= passScorePercent : false;
+
+  attempt.listeningScore = totals.listening.score;
+  attempt.listeningMax = totals.listening.max;
+  attempt.readingScore = totals.reading.score;
+  attempt.readingMax = totals.reading.max;
+  attempt.writingScore = totals.writing.score;
+  attempt.writingMax = totals.writing.max;
+  attempt.totalScore = totalScore;
+  attempt.maxScore = maxScore;
+  attempt.percentage = percentage;
+  attempt.passed = passed;
+  attempt.status = status;
+  attempt.pendingReviewCount = pendingCount;
+  return attempt;
+}
+
+async function gradeMockExamSubmissionServer(exam, rawAnswers) {
+  const answers = rawAnswers && typeof rawAnswers === 'object' ? rawAnswers : {};
+  const items = [];
+
+  const gradeChoiceItem = (sectionKey, qObj, rawAns, opts, meta = {}) => {
+    const choiceList = (Array.isArray(opts) ? opts : []).map(normalizeMockExamOptionServer);
+    const hasSelection = rawAns !== undefined && rawAns !== null && rawAns !== '';
+    const selectedIdx = hasSelection ? Math.round(Number(rawAns)) : -1;
+    const isCorrect = Number.isFinite(selectedIdx) && selectedIdx === qObj.correctOptionIndex;
+    const studentOpt = Number.isFinite(selectedIdx) && selectedIdx >= 0 && selectedIdx < choiceList.length ? choiceList[selectedIdx] : null;
+    const correctOpt = qObj.correctOptionIndex >= 0 && qObj.correctOptionIndex < choiceList.length ? choiceList[qObj.correctOptionIndex] : null;
+    const qType = meta.type || qObj.type || 'mcq';
+
+    items.push({
+      questionId: qObj.id,
+      section: sectionKey,
+      type: qType,
+      groupId: meta.groupId || '',
+      groupTitle: meta.groupTitle || '',
+      passage: qObj.passage || '',
+      prompt: qObj.prompt || '',
+      promptImageUrl: qObj.promptImageUrl || '',
+      promptPinyin: qObj.promptPinyin || '',
+      audioUrl: qObj.audioUrl || '',
+      ttsText: qObj.ttsText || '',
+      transcript: qObj.transcript || '',
+      options: choiceList,
+      studentAnswer: hasSelection ? selectedIdx : null,
+      studentAnswerDisplay: studentOpt ? formatMockExamOptionDisplayServer(studentOpt, selectedIdx, qType) : '',
+      studentOptionImageUrl: studentOpt?.imageUrl || '',
+      correctOptionIndex: qObj.correctOptionIndex,
+      correctAnswerDisplay: correctOpt ? formatMockExamOptionDisplayServer(correctOpt, qObj.correctOptionIndex, qType) : '',
+      correctOptionImageUrl: correctOpt?.imageUrl || '',
+      isCorrect,
+      score: isCorrect ? qObj.points : 0,
+      maxPoints: qObj.points,
+      gradingSource: 'auto',
+      needsTeacherReview: false,
+      explanation: qObj.explanation || '',
+      aiFeedback: '',
+      aiStrengths: '',
+      aiImprovements: '',
+      teacherFeedback: ''
+    });
+  };
+
+  // 1. Listening
+  for (const q of exam.sections.listening.questions) {
+    if (q.type === 'top_choice_group') {
+      for (const sub of Array.isArray(q.subQuestions) ? q.subQuestions : []) {
+        gradeChoiceItem('listening', sub, answers[sub.id], q.topChoices, {
+          type: 'top_choice_group',
+          groupId: q.id,
+          groupTitle: q.title || 'Shared Choice Bank'
+        });
+      }
+    } else {
+      gradeChoiceItem('listening', q, answers[q.id], q.options);
+    }
+  }
+
+  // 2. Reading
+  for (const q of exam.sections.reading.questions) {
+    if (q.type === 'top_choice_group') {
+      for (const sub of Array.isArray(q.subQuestions) ? q.subQuestions : []) {
+        gradeChoiceItem('reading', sub, answers[sub.id], q.topChoices, {
+          type: 'top_choice_group',
+          groupId: q.id,
+          groupTitle: q.title || 'Shared Choice Bank'
+        });
+      }
+    } else if (q.type === 'mcq' || q.type === 'true_false') {
+      gradeChoiceItem('reading', q, answers[q.id], q.options);
+    } else {
+      const studentText = String(answers[q.id] || '').trim().slice(0, 1000);
+      const isCorrect = isAcceptedTextAnswerServer(studentText, q.acceptedAnswers);
+      items.push({
+        questionId: q.id,
+        section: 'reading',
+        type: 'fill_blank',
+        passage: q.passage || '',
+        prompt: q.prompt,
+        promptImageUrl: q.promptImageUrl || '',
+        studentAnswer: studentText,
+        studentAnswerDisplay: studentText,
+        acceptedAnswers: q.acceptedAnswers || [],
+        correctAnswerDisplay: (q.acceptedAnswers || []).join(' / '),
+        isCorrect,
+        score: isCorrect ? q.points : 0,
+        maxPoints: q.points,
+        gradingSource: 'auto',
+        needsTeacherReview: false,
+        explanation: q.explanation || '',
+        aiFeedback: '',
+        aiStrengths: '',
+        aiImprovements: '',
+        teacherFeedback: ''
+      });
+    }
+  }
+
+  // 3. Writing
+  for (const q of exam.sections.writing.questions) {
+    const studentText = String(answers[q.id] || '').trim().slice(0, 4000);
+    if (q.type === 'pinyin_to_hanzi' || q.type === 'sentence_order' || q.type === 'auto_short') {
+      const isCorrect = isAcceptedTextAnswerServer(studentText, q.acceptedAnswers);
+      items.push({
+        questionId: q.id,
+        section: 'writing',
+        type: q.type,
+        prompt: q.prompt,
+        promptImageUrl: q.promptImageUrl || '',
+        targetPinyin: q.targetPinyin || '',
+        orderItems: Array.isArray(q.orderItems) ? q.orderItems : [],
+        referenceHint: q.referenceHint || '',
+        studentAnswer: studentText,
+        studentAnswerDisplay: studentText,
+        acceptedAnswers: q.acceptedAnswers || [],
+        correctAnswerDisplay: (q.acceptedAnswers || []).join(' / '),
+        isCorrect,
+        score: isCorrect ? q.points : 0,
+        maxPoints: q.points,
+        gradingSource: 'auto',
+        needsTeacherReview: false,
+        explanation: q.explanation || '',
+        aiFeedback: '',
+        aiStrengths: '',
+        aiImprovements: '',
+        teacherFeedback: ''
+      });
+    } else if (q.type === 'complete_sentence') {
+      const gMode = normalizeCompleteSentenceGradingModeServer(q.gradingMode);
+      const accList = Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : [];
+      if (!studentText) {
+        items.push({
+          questionId: q.id,
+          section: 'writing',
+          type: 'complete_sentence',
+          gradingMode: gMode,
+          prompt: q.prompt,
+          promptImageUrl: q.promptImageUrl || '',
+          referenceHint: q.referenceHint || '',
+          rubric: q.rubric || '',
+          acceptedAnswers: accList,
+          correctAnswerDisplay: accList.join(' / '),
+          studentAnswer: '',
+          studentAnswerDisplay: '',
+          isCorrect: false,
+          score: 0,
+          maxPoints: q.points,
+          gradingSource: 'auto',
+          needsTeacherReview: false,
+          explanation: q.explanation || '',
+          aiFeedback: 'No response submitted.',
+          aiStrengths: '',
+          aiImprovements: '',
+          teacherFeedback: ''
+        });
+      } else if (gMode !== 'ai_or_teacher' && accList.length > 0 && isAcceptedTextAnswerServer(studentText, accList)) {
+        items.push({
+          questionId: q.id,
+          section: 'writing',
+          type: 'complete_sentence',
+          gradingMode: gMode,
+          prompt: q.prompt,
+          promptImageUrl: q.promptImageUrl || '',
+          referenceHint: q.referenceHint || '',
+          rubric: q.rubric || '',
+          acceptedAnswers: accList,
+          correctAnswerDisplay: accList.join(' / '),
+          studentAnswer: studentText,
+          studentAnswerDisplay: studentText,
+          isCorrect: true,
+          score: q.points,
+          maxPoints: q.points,
+          gradingSource: 'auto',
+          needsTeacherReview: false,
+          explanation: q.explanation || '',
+          aiFeedback: '',
+          aiStrengths: '',
+          aiImprovements: '',
+          teacherFeedback: ''
+        });
+      } else if (gMode === 'auto_only') {
+        items.push({
+          questionId: q.id,
+          section: 'writing',
+          type: 'complete_sentence',
+          gradingMode: gMode,
+          prompt: q.prompt,
+          promptImageUrl: q.promptImageUrl || '',
+          referenceHint: q.referenceHint || '',
+          rubric: q.rubric || '',
+          acceptedAnswers: accList,
+          correctAnswerDisplay: accList.join(' / '),
+          studentAnswer: studentText,
+          studentAnswerDisplay: studentText,
+          isCorrect: false,
+          score: 0,
+          maxPoints: q.points,
+          gradingSource: 'auto',
+          needsTeacherReview: false,
+          explanation: q.explanation || '',
+          aiFeedback: '',
+          aiStrengths: '',
+          aiImprovements: '',
+          teacherFeedback: ''
+        });
+      } else if (exam.writingGradingMode === 'ai_and_teacher') {
+        const aiRes = await gradeFreeWritingWithGeminiServer(q, studentText, exam);
+        items.push({
+          questionId: q.id,
+          section: 'writing',
+          type: 'complete_sentence',
+          gradingMode: gMode,
+          prompt: q.prompt,
+          promptImageUrl: q.promptImageUrl || '',
+          referenceHint: q.referenceHint || '',
+          rubric: q.rubric || '',
+          acceptedAnswers: accList,
+          correctAnswerDisplay: accList.join(' / '),
+          studentAnswer: studentText,
+          studentAnswerDisplay: studentText,
+          isCorrect: aiRes.ok ? aiRes.score >= q.points * 0.6 : false,
+          score: aiRes.score,
+          maxPoints: q.points,
+          gradingSource: aiRes.gradingSource,
+          needsTeacherReview: aiRes.needsTeacherReview,
+          explanation: q.explanation || '',
+          aiFeedback: aiRes.aiFeedback || aiRes.note || '',
+          aiStrengths: aiRes.aiStrengths || '',
+          aiImprovements: aiRes.aiImprovements || '',
+          teacherFeedback: ''
+        });
+      } else {
+        items.push({
+          questionId: q.id,
+          section: 'writing',
+          type: 'complete_sentence',
+          gradingMode: gMode,
+          prompt: q.prompt,
+          promptImageUrl: q.promptImageUrl || '',
+          referenceHint: q.referenceHint || '',
+          rubric: q.rubric || '',
+          acceptedAnswers: accList,
+          correctAnswerDisplay: accList.join(' / '),
+          studentAnswer: studentText,
+          studentAnswerDisplay: studentText,
+          isCorrect: false,
+          score: 0,
+          maxPoints: q.points,
+          gradingSource: 'pending_teacher',
+          needsTeacherReview: true,
+          explanation: q.explanation || '',
+          aiFeedback: 'Submitted. Waiting for teacher grading.',
+          aiStrengths: '',
+          aiImprovements: '',
+          teacherFeedback: ''
+        });
+      }
+    } else {
+      // free_writing
+      if (!studentText) {
+        items.push({
+          questionId: q.id,
+          section: 'writing',
+          type: 'free_writing',
+          prompt: q.prompt,
+          promptImageUrl: q.promptImageUrl || '',
+          referenceHint: q.referenceHint || '',
+          rubric: q.rubric || '',
+          studentAnswer: '',
+          studentAnswerDisplay: '',
+          isCorrect: false,
+          score: 0,
+          maxPoints: q.points,
+          gradingSource: 'auto',
+          needsTeacherReview: false,
+          explanation: q.explanation || '',
+          aiFeedback: 'No response submitted.',
+          aiStrengths: '',
+          aiImprovements: '',
+          teacherFeedback: ''
+        });
+      } else if (exam.writingGradingMode === 'ai_and_teacher') {
+        const aiRes = await gradeFreeWritingWithGeminiServer(q, studentText, exam);
+        items.push({
+          questionId: q.id,
+          section: 'writing',
+          type: 'free_writing',
+          prompt: q.prompt,
+          promptImageUrl: q.promptImageUrl || '',
+          referenceHint: q.referenceHint || '',
+          rubric: q.rubric || '',
+          studentAnswer: studentText,
+          studentAnswerDisplay: studentText,
+          isCorrect: aiRes.ok ? aiRes.score >= q.points * 0.6 : false,
+          score: aiRes.score,
+          maxPoints: q.points,
+          gradingSource: aiRes.gradingSource,
+          needsTeacherReview: aiRes.needsTeacherReview,
+          explanation: q.explanation || '',
+          aiFeedback: aiRes.aiFeedback || aiRes.note || '',
+          aiStrengths: aiRes.aiStrengths || '',
+          aiImprovements: aiRes.aiImprovements || '',
+          teacherFeedback: ''
+        });
+      } else {
+        items.push({
+          questionId: q.id,
+          section: 'writing',
+          type: 'free_writing',
+          prompt: q.prompt,
+          promptImageUrl: q.promptImageUrl || '',
+          referenceHint: q.referenceHint || '',
+          rubric: q.rubric || '',
+          studentAnswer: studentText,
+          studentAnswerDisplay: studentText,
+          isCorrect: false,
+          score: 0,
+          maxPoints: q.points,
+          gradingSource: 'pending_teacher',
+          needsTeacherReview: true,
+          explanation: q.explanation || '',
+          aiFeedback: 'Submitted. Waiting for teacher grading.',
+          aiStrengths: '',
+          aiImprovements: '',
+          teacherFeedback: ''
+        });
+      }
+    }
+  }
+
+  return { items, teacherSummaryNote: '' };
+}
+
+// --- Teacher & Admin Mock Exam Management APIs ---
+app.get('/api/teacher/mock-exams', requireTeacherOrAdminToken, (req, res) => {
+  try {
+    const exams = readMockExamsFile();
+    const attempts = readMockExamAttemptsFile();
+    const authStore = readAuthStore();
+    const availableCourses = collectAvailableCoursesForMockExamServer(authStore, exams);
+    const attemptStats = {};
+    for (const a of attempts) {
+      if (!attemptStats[a.examId]) {
+        attemptStats[a.examId] = { total: 0, pending: 0 };
+      }
+      attemptStats[a.examId].total++;
+      if (a.status === 'pending_teacher_review') {
+        attemptStats[a.examId].pending++;
+      }
+    }
+    const enriched = exams.map((ex) => ({
+      ...ex,
+      attemptCount: attemptStats[ex.id]?.total || 0,
+      pendingGradingCount: attemptStats[ex.id]?.pending || 0
+    }));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      exams: enriched,
+      availableCourses,
+      pendingGradingTotal: attempts.filter((a) => a.status === 'pending_teacher_review').length,
+      totalAttempts: attempts.length
+    });
+  } catch (err) {
+    console.error('GET /api/teacher/mock-exams error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to load mock exams.' });
+  }
+});
+
+app.post('/api/teacher/mock-exams', requireTeacherOrAdminToken, jsonParser, (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const isAdmin = req.authUser?.role === 'admin';
+    const nowIso = new Date().toISOString();
+    const record = normalizeMockExamRecordServer({
+      ...body,
+      id: `exam_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      // Only Admins may set custom purchase/access policies; teachers default to any_signed_in
+      accessPolicy: isAdmin ? body.accessPolicy : 'any_signed_in',
+      createdByUid: String(req.authUser?.uid || ''),
+      createdByName: String(req.authUser?.username || req.authUser?.email || 'Teacher'),
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+    if (!record) {
+      return res.status(400).json({ success: false, error: 'Please provide a valid exam title.' });
+    }
+    const exams = readMockExamsFile();
+    exams.unshift(record);
+    const { serialized } = writeMockExamsFile(exams);
+    commitBufferToGitHubNode('data/mock-exams.json', Buffer.from(serialized, 'utf8'), `Create mock exam: ${record.title}`).catch(() => {});
+    return res.status(201).json({ success: true, exam: record });
+  } catch (err) {
+    console.error('POST /api/teacher/mock-exams error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to create mock exam.' });
+  }
+});
+
+app.put('/api/teacher/mock-exams/:examId', requireTeacherOrAdminToken, jsonParser, (req, res) => {
+  try {
+    const examId = String(req.params.examId || '').trim();
+    const exams = readMockExamsFile();
+    const idx = exams.findIndex((ex) => ex.id === examId);
+    if (idx < 0) {
+      return res.status(404).json({ success: false, error: 'Mock exam not found.' });
+    }
+    const existing = exams[idx];
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const isAdmin = req.authUser?.role === 'admin';
+
+    const updated = normalizeMockExamRecordServer({
+      ...existing,
+      ...body,
+      id: existing.id,
+      // Enforce Admin-only control over accessPolicy
+      accessPolicy: isAdmin ? (body.accessPolicy ?? existing.accessPolicy) : existing.accessPolicy,
+      createdByUid: existing.createdByUid,
+      createdByName: existing.createdByName,
+      createdAt: existing.createdAt,
+      updatedAt: new Date().toISOString()
+    });
+    if (!updated) {
+      return res.status(400).json({ success: false, error: 'Invalid mock exam details.' });
+    }
+    exams[idx] = updated;
+    const { serialized } = writeMockExamsFile(exams);
+    commitBufferToGitHubNode('data/mock-exams.json', Buffer.from(serialized, 'utf8'), `Update mock exam: ${updated.title}`).catch(() => {});
+    return res.json({ success: true, exam: updated });
+  } catch (err) {
+    console.error('PUT /api/teacher/mock-exams/:examId error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to update mock exam.' });
+  }
+});
+
+app.delete('/api/teacher/mock-exams/:examId', requireTeacherOrAdminToken, (req, res) => {
+  try {
+    const examId = String(req.params.examId || '').trim();
+    const exams = readMockExamsFile();
+    const nextExams = exams.filter((ex) => ex.id !== examId);
+    if (nextExams.length === exams.length) {
+      return res.status(404).json({ success: false, error: 'Mock exam not found.' });
+    }
+    const { serialized } = writeMockExamsFile(nextExams);
+    commitBufferToGitHubNode('data/mock-exams.json', Buffer.from(serialized, 'utf8'), `Delete mock exam ${examId}`).catch(() => {});
+
+    const attempts = readMockExamAttemptsFile();
+    const nextAttempts = attempts.filter((a) => a.examId !== examId);
+    if (nextAttempts.length !== attempts.length) {
+      const { serialized: attSerialized } = writeMockExamAttemptsFile(nextAttempts);
+      commitBufferToGitHubNode('data/mock-exam-attempts.json', Buffer.from(attSerialized, 'utf8'), `Prune attempts for deleted mock exam ${examId}`).catch(() => {});
+    }
+
+    return res.json({ success: true, deleted: true, examId });
+  } catch (err) {
+    console.error('DELETE /api/teacher/mock-exams/:examId error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to delete mock exam.' });
+  }
+});
+
+app.get('/api/teacher/mock-exam-attempts', requireTeacherOrAdminToken, (req, res) => {
+  try {
+    const examIdFilter = String(req.query.examId || '').trim();
+    let attempts = readMockExamAttemptsFile();
+    if (examIdFilter) {
+      attempts = attempts.filter((a) => a.examId === examIdFilter);
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ success: true, attempts });
+  } catch (err) {
+    console.error('GET /api/teacher/mock-exam-attempts error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to load student attempts.' });
+  }
+});
+
+app.put('/api/teacher/mock-exam-attempts/:attemptId/grade', requireTeacherOrAdminToken, jsonParser, (req, res) => {
+  try {
+    const attemptId = String(req.params.attemptId || '').trim();
+    const attempts = readMockExamAttemptsFile();
+    const idx = attempts.findIndex((a) => a.id === attemptId);
+    if (idx < 0) {
+      return res.status(404).json({ success: false, error: 'Student attempt not found.' });
+    }
+    const attempt = attempts[idx];
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const questionGrades = body.questionGrades && typeof body.questionGrades === 'object' ? body.questionGrades : {};
+
+    if (!attempt.grading || !Array.isArray(attempt.grading.items)) {
+      return res.status(400).json({ success: false, error: 'Attempt grading data is missing.' });
+    }
+
+    for (const item of attempt.grading.items) {
+      const patch = questionGrades[item.questionId];
+      if (!patch || typeof patch !== 'object') continue;
+      if (patch.score !== undefined && patch.score !== null && patch.score !== '') {
+        const parsedScore = Number(patch.score);
+        if (Number.isFinite(parsedScore)) {
+          const maxPts = Number(item.maxPoints) || 0;
+          item.score = Math.max(0, Math.min(maxPts, Math.round(parsedScore * 2) / 2));
+          item.isCorrect = maxPts > 0 ? item.score >= maxPts * 0.6 : false;
+          item.gradingSource = 'teacher';
+          item.needsTeacherReview = false;
+        }
+      }
+      if (patch.teacherFeedback !== undefined) {
+        item.teacherFeedback = String(patch.teacherFeedback || '').trim().slice(0, 1500);
+      }
+    }
+
+    if (body.teacherSummaryNote !== undefined) {
+      attempt.grading.teacherSummaryNote = String(body.teacherSummaryNote || '').trim().slice(0, 1500);
+    }
+
+    attempt.gradedByUid = String(req.authUser?.uid || '');
+    attempt.gradedByName = String(req.authUser?.username || req.authUser?.email || 'Teacher');
+    attempt.gradedAt = new Date().toISOString();
+    recalculateAttemptSummaryServer(attempt);
+
+    attempts[idx] = attempt;
+    const { serialized } = writeMockExamAttemptsFile(attempts);
+    commitBufferToGitHubNode('data/mock-exam-attempts.json', Buffer.from(serialized, 'utf8'), `Grade mock exam attempt ${attemptId}`).catch(() => {});
+
+    return res.json({ success: true, attempt });
+  } catch (err) {
+    console.error('PUT /api/teacher/mock-exam-attempts/:attemptId/grade error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to save manual grades.' });
+  }
+});
+
+app.post('/api/teacher/mock-exam-attempts/:attemptId/ai-grade', requireTeacherOrAdminToken, async (req, res) => {
+  try {
+    const attemptId = String(req.params.attemptId || '').trim();
+    const attempts = readMockExamAttemptsFile();
+    const idx = attempts.findIndex((a) => a.id === attemptId);
+    if (idx < 0) {
+      return res.status(404).json({ success: false, error: 'Student attempt not found.' });
+    }
+    const attempt = attempts[idx];
+    const exams = readMockExamsFile();
+    const exam = exams.find((e) => e.id === attempt.examId) || { title: attempt.examTitle, course: attempt.course };
+    const items = Array.isArray(attempt?.grading?.items) ? attempt.grading.items : [];
+    const aiEligibleItems = items.filter(
+      (it) =>
+        it.section === 'writing' &&
+        String(it.studentAnswer || '').trim() &&
+        (it.type === 'free_writing' ||
+          (it.type === 'complete_sentence' && it.gradingMode !== 'auto_only' && it.gradingSource !== 'auto'))
+    );
+
+    if (aiEligibleItems.length === 0) {
+      return res.status(400).json({ success: false, error: 'No AI-gradable writing responses found in this attempt.' });
+    }
+
+    let gradedCount = 0;
+    for (const item of aiEligibleItems) {
+      const qRef = {
+        type: item.type,
+        prompt: item.prompt,
+        referenceHint: item.referenceHint,
+        acceptedAnswers: item.acceptedAnswers,
+        rubric: item.rubric,
+        points: item.maxPoints
+      };
+      const aiRes = await gradeFreeWritingWithGeminiServer(qRef, item.studentAnswer, exam);
+      if (aiRes.ok) {
+        item.score = aiRes.score;
+        item.isCorrect = item.maxPoints > 0 ? aiRes.score >= item.maxPoints * 0.6 : false;
+        item.gradingSource = 'ai';
+        item.needsTeacherReview = false;
+        item.aiFeedback = aiRes.aiFeedback;
+        item.aiStrengths = aiRes.aiStrengths;
+        item.aiImprovements = aiRes.aiImprovements;
+        gradedCount++;
+      }
+    }
+
+    if (gradedCount === 0) {
+      return res.status(503).json({
+        success: false,
+        error: 'AI grading could not complete right now. Please verify GEMINI_API_KEY or enter grades manually.'
+      });
+    }
+
+    attempt.gradedByUid = String(req.authUser?.uid || '');
+    attempt.gradedByName = `AI (triggered by ${req.authUser?.username || 'Teacher'})`;
+    attempt.gradedAt = new Date().toISOString();
+    recalculateAttemptSummaryServer(attempt);
+
+    attempts[idx] = attempt;
+    const { serialized } = writeMockExamAttemptsFile(attempts);
+    commitBufferToGitHubNode('data/mock-exam-attempts.json', Buffer.from(serialized, 'utf8'), `AI grade mock exam attempt ${attemptId}`).catch(() => {});
+
+    return res.json({ success: true, attempt, gradedCount });
+  } catch (err) {
+    console.error('POST /api/teacher/mock-exam-attempts/:attemptId/ai-grade error:', err);
+    return res.status(500).json({ success: false, error: 'AI grading request failed.' });
+  }
+});
+
+// --- Student & Public Mock Exam APIs ---
+app.get('/api/mock-exams', (req, res) => {
+  try {
+    const courseQuery = String(req.query.course || '').trim();
+    const courseSlugFilter = courseQuery ? courseSlugServer(courseQuery) : '';
+    const authUser = resolveOptionalAuthUserServer(req);
+    const authStore = readAuthStore();
+    const allVisible = readMockExamsFile().filter((ex) => ex.showInLessonPage === true);
+
+    const byCourse = {};
+    const courses = [];
+    const seenCourse = new Set();
+    for (const ex of allVisible) {
+      const slug = courseSlugServer(ex.course);
+      byCourse[slug] = (byCourse[slug] || 0) + 1;
+      byCourse[ex.course] = (byCourse[ex.course] || 0) + 1;
+      if (slug && !seenCourse.has(slug)) {
+        seenCourse.add(slug);
+        courses.push({ name: ex.course, slug, count: 0 });
+      }
+    }
+    courses.forEach((c) => {
+      c.count = byCourse[c.slug] || 0;
+    });
+
+    const filtered = courseSlugFilter
+      ? allVisible.filter((ex) => courseSlugServer(ex.course) === courseSlugFilter)
+      : allVisible;
+
+    const studentAttempts = authUser
+      ? readMockExamAttemptsFile().filter((a) => a.studentUid === authUser.uid)
+      : [];
+
+    const exams = filtered.map((ex) => {
+      const eligibility = evaluateMockExamAccessServer(ex, authUser, authStore);
+      return summarizeMockExamForStudentServer(ex, eligibility, studentAttempts);
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      exams,
+      courses,
+      byCourse
+    });
+  } catch (err) {
+    console.error('GET /api/mock-exams error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to load mock exams.' });
+  }
+});
+
+app.get('/api/mock-exams/:examId/take', requireAuthToken, (req, res) => {
+  try {
+    const examId = String(req.params.examId || '').trim();
+    const exams = readMockExamsFile();
+    const exam = exams.find((ex) => ex.id === examId);
+    if (!exam) {
+      return res.status(404).json({ success: false, error: 'Mock exam not found.' });
+    }
+    const role = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const isStaff = role === 'admin' || role === 'teacher';
+    if (!exam.showInLessonPage && !isStaff) {
+      return res.status(403).json({ success: false, error: 'This mock exam is not currently published for students.' });
+    }
+    const authStore = readAuthStore();
+    const eligibility = evaluateMockExamAccessServer(exam, req.authUser, authStore);
+    if (!eligibility.eligible) {
+      return res.status(403).json({
+        success: false,
+        code: eligibility.reasonCode,
+        error: eligibility.reason
+      });
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      exam: stripMockExamAnswerKeysServer(exam),
+      serverNow: new Date().toISOString()
+    });
+  } catch (err) {
+    console.error('GET /api/mock-exams/:examId/take error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to load mock exam paper.' });
+  }
+});
+
+app.post('/api/mock-exams/:examId/submit', requireAuthToken, jsonParser, async (req, res) => {
+  try {
+    const examId = String(req.params.examId || '').trim();
+    const exams = readMockExamsFile();
+    const exam = exams.find((ex) => ex.id === examId);
+    if (!exam) {
+      return res.status(404).json({ success: false, error: 'Mock exam not found.' });
+    }
+    const role = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const isStaff = role === 'admin' || role === 'teacher';
+    if (!exam.showInLessonPage && !isStaff) {
+      return res.status(403).json({ success: false, error: 'This mock exam is not currently open for submissions.' });
+    }
+    const authStore = readAuthStore();
+    const eligibility = evaluateMockExamAccessServer(exam, req.authUser, authStore);
+    if (!eligibility.eligible) {
+      return res.status(403).json({
+        success: false,
+        code: eligibility.reasonCode,
+        error: eligibility.reason
+      });
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const answers = body.answers && typeof body.answers === 'object' ? body.answers : {};
+    const nowIso = new Date().toISOString();
+    const startedAtRaw = String(body.startedAt || '').trim();
+    const startedMs = Date.parse(startedAtRaw);
+    const maxAllowedSec = Math.max(60, exam.durationMinutes * 60);
+    let elapsedSeconds = Number.isFinite(startedMs)
+      ? Math.max(1, Math.round((Date.now() - startedMs) / 1000))
+      : Math.max(1, Math.round(Number(body.elapsedSeconds) || 1));
+    const autoSubmitted = Boolean(body.autoSubmitted) || elapsedSeconds >= maxAllowedSec;
+    elapsedSeconds = Math.min(elapsedSeconds, maxAllowedSec);
+
+    const grading = await gradeMockExamSubmissionServer(exam, answers);
+    const emailPrefix = String(req.authUser?.email || '').includes('@')
+      ? String(req.authUser.email).split('@')[0]
+      : '';
+    const attempt = recalculateAttemptSummaryServer({
+      id: `att_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      examId: exam.id,
+      examTitle: exam.title,
+      course: exam.course,
+      studentUid: String(req.authUser?.uid || ''),
+      studentName: String(req.authUser?.username || emailPrefix || 'Student').trim().slice(0, 100),
+      studentEmail: String(req.authUser?.email || '').trim().slice(0, 160),
+      startedAt: Number.isFinite(startedMs) ? new Date(startedMs).toISOString() : nowIso,
+      submittedAt: nowIso,
+      elapsedSeconds,
+      durationMinutes: exam.durationMinutes,
+      autoSubmitted,
+      passScorePercent: exam.passScorePercent,
+      answers,
+      grading,
+      gradedByUid: '',
+      gradedByName: '',
+      gradedAt: ''
+    });
+
+    const existing = readMockExamAttemptsFile();
+    existing.unshift(attempt);
+    const { serialized } = writeMockExamAttemptsFile(existing);
+    commitBufferToGitHubNode('data/mock-exam-attempts.json', Buffer.from(serialized, 'utf8'), `Submit mock exam attempt: ${exam.title}`).catch(() => {});
+
+    return res.status(201).json({ success: true, attempt });
+  } catch (err) {
+    console.error('POST /api/mock-exams/:examId/submit error:', err);
+    return res.status(500).json({ success: false, error: 'Could not grade and save your mock exam right now.' });
+  }
+});
+
+app.get('/api/my-mock-exam-attempts', requireAuthToken, (req, res) => {
+  try {
+    const examIdFilter = String(req.query.examId || '').trim();
+    const uid = String(req.authUser?.uid || '');
+    let attempts = readMockExamAttemptsFile().filter((a) => a.studentUid === uid);
+    if (examIdFilter) {
+      attempts = attempts.filter((a) => a.examId === examIdFilter);
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ success: true, attempts });
+  } catch (err) {
+    console.error('GET /api/my-mock-exam-attempts error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to load your exam attempts.' });
+  }
+});
+
 const CLEAN_PAGE_ROUTES = {
   '/story': 'story.html',
   '/admin': 'admin.html',
   '/teacher': 'teacher.html',
   '/lessons': 'lessons.html',
   '/reels': 'reels.html',
-  '/games': 'games.html'
+  '/games': 'games.html',
+  '/mock-exam': 'mock-exam.html',
+  '/mock-exams': 'mock-exam.html'
 };
 
 // Redirect trailing-slash clean page URLs (e.g. /admin/ -> /admin) so relative script/asset URLs resolve from root

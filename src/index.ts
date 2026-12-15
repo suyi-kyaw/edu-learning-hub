@@ -51,6 +51,7 @@ export interface Env {
   GITHUB_REPO?: string;
   GITHUB_BRANCH?: string;
   GITHUB_PUBLIC_BASE_URL?: string;
+  GEMINI_API_KEY?: string;
 }
 
 const ADMIN_EMAIL = 'syndkyaw@gmail.com';
@@ -717,7 +718,9 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS d1_workbooks (name TEXT PRIMARY KEY, xlsx_b64 TEXT NOT NULL, row_count INTEGER DEFAULT 0, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS class_batches (batchId TEXT PRIMARY KEY, name TEXT NOT NULL, courseLevel TEXT DEFAULT 'HSK 2', lessonId TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', teacherUid TEXT DEFAULT '', teacherName TEXT DEFAULT '', studentUids TEXT DEFAULT '[]', attendanceByStudent TEXT DEFAULT '{}', scheduleSlots TEXT DEFAULT '[]', sessionNotes TEXT DEFAULT '', updatedBy TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS teacher_presentations (id TEXT PRIMARY KEY, title TEXT NOT NULL, templateLevel TEXT DEFAULT 'Raw', subject TEXT DEFAULT '', lessonId TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', linkToLessonDownload INTEGER DEFAULT 0, ownerUid TEXT DEFAULT '', ownerName TEXT DEFAULT 'Teacher', slideCount INTEGER DEFAULT 0, slidesJson TEXT DEFAULT '[]', createdAt TEXT, updatedAt TEXT)`,
-  `CREATE TABLE IF NOT EXISTS reviews (id TEXT PRIMARY KEY, source TEXT NOT NULL DEFAULT 'lessons', itemId TEXT DEFAULT '', itemTitle TEXT DEFAULT '', reviewerType TEXT NOT NULL DEFAULT 'guest', userId TEXT DEFAULT '', username TEXT NOT NULL DEFAULT 'Guest', rating INTEGER NOT NULL DEFAULT 5, reviewText TEXT NOT NULL DEFAULT '', createdAt TEXT NOT NULL)`
+  `CREATE TABLE IF NOT EXISTS reviews (id TEXT PRIMARY KEY, source TEXT NOT NULL DEFAULT 'lessons', itemId TEXT DEFAULT '', itemTitle TEXT DEFAULT '', reviewerType TEXT NOT NULL DEFAULT 'guest', userId TEXT DEFAULT '', username TEXT NOT NULL DEFAULT 'Guest', rating INTEGER NOT NULL DEFAULT 5, reviewText TEXT NOT NULL DEFAULT '', createdAt TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS mock_exams (id TEXT PRIMARY KEY, title TEXT NOT NULL, course TEXT NOT NULL DEFAULT 'HSK 2', description TEXT DEFAULT '', instructions TEXT DEFAULT '', durationMinutes INTEGER NOT NULL DEFAULT 45, passScorePercent INTEGER NOT NULL DEFAULT 60, showInLessonPage INTEGER NOT NULL DEFAULT 0, accessPolicy TEXT NOT NULL DEFAULT 'any_signed_in', writingGradingMode TEXT NOT NULL DEFAULT 'ai_and_teacher', sectionsJson TEXT NOT NULL DEFAULT '{}', totalPoints REAL NOT NULL DEFAULT 0, createdByUid TEXT DEFAULT '', createdByName TEXT DEFAULT 'Teacher', createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS mock_exam_attempts (id TEXT PRIMARY KEY, examId TEXT NOT NULL, examTitle TEXT NOT NULL DEFAULT '', course TEXT NOT NULL DEFAULT 'HSK 2', studentUid TEXT NOT NULL, studentName TEXT NOT NULL DEFAULT 'Student', studentEmail TEXT DEFAULT '', startedAt TEXT NOT NULL, submittedAt TEXT NOT NULL, elapsedSeconds INTEGER NOT NULL DEFAULT 0, durationMinutes INTEGER NOT NULL DEFAULT 45, autoSubmitted INTEGER NOT NULL DEFAULT 0, passScorePercent INTEGER NOT NULL DEFAULT 60, answersJson TEXT NOT NULL DEFAULT '{}', gradingJson TEXT NOT NULL DEFAULT '{}', listeningScore REAL NOT NULL DEFAULT 0, listeningMax REAL NOT NULL DEFAULT 0, readingScore REAL NOT NULL DEFAULT 0, readingMax REAL NOT NULL DEFAULT 0, writingScore REAL NOT NULL DEFAULT 0, writingMax REAL NOT NULL DEFAULT 0, totalScore REAL NOT NULL DEFAULT 0, maxScore REAL NOT NULL DEFAULT 0, percentage REAL NOT NULL DEFAULT 0, passed INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'graded', gradedByUid TEXT DEFAULT '', gradedByName TEXT DEFAULT '', gradedAt TEXT DEFAULT '')`
 ];
 
 const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
@@ -1065,7 +1068,9 @@ const CORE_REQUIRED_TABLES = [
   'site_config',
   'subscription_requests',
   'user_progress',
-  'lesson_catalog'
+  'lesson_catalog',
+  'mock_exams',
+  'mock_exam_attempts'
 ];
 
 async function ensureD1Tables(db: D1Database, force = false): Promise<void> {
@@ -13618,6 +13623,988 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       });
     } catch (err: any) {
       return fail(err?.message || 'Failed to delete review.', 500);
+    }
+  }
+
+  // --- Course Mock Exam System (Worker D1 Parity) ---
+  if (
+    path === '/api/teacher/mock-exams' ||
+    path.startsWith('/api/teacher/mock-exams/') ||
+    path === '/api/teacher/mock-exam-attempts' ||
+    path.startsWith('/api/teacher/mock-exam-attempts/') ||
+    path === '/api/mock-exams' ||
+    path.startsWith('/api/mock-exams/') ||
+    path === '/api/my-mock-exam-attempts'
+  ) {
+    const courseSlug = (v: any) =>
+      String(v || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '');
+    const normCourse = (v: any) => {
+      const s = String(v || '').trim().slice(0, 80);
+      return s || 'HSK 2';
+    };
+    const normPolicy = (v: any) => {
+      const c = String(v || 'any_signed_in').trim().toLowerCase();
+      return c === 'lesson_buyers' || c === 'course_buyers' ? c : 'any_signed_in';
+    };
+    const normWMode = (v: any) => {
+      const c = String(v || 'ai_and_teacher').trim().toLowerCase();
+      return c === 'teacher_only' ? 'teacher_only' : 'ai_and_teacher';
+    };
+    const normAccepted = (raw: any): string[] => {
+      if (Array.isArray(raw)) {
+        return Array.from(new Set(raw.map((x) => String(x || '').trim().slice(0, 400)).filter(Boolean))).slice(0, 30);
+      }
+      return Array.from(
+        new Set(
+          String(raw || '')
+            .split(/\r?\n|\|/)
+            .map((x) => x.trim().slice(0, 400))
+            .filter(Boolean)
+        )
+      ).slice(0, 30);
+    };
+    const randHex = () => {
+      const b = new Uint8Array(4);
+      crypto.getRandomValues(b);
+      return Array.from(b)
+        .map((x) => x.toString(16).padStart(2, '0'))
+        .join('');
+    };
+    const normMediaUrl = (raw: any) => {
+      const s = String(raw || '').trim();
+      return /^(https?:\/\/|\/|assets\/|api\/)/i.test(s) ? s.slice(0, 600) : '';
+    };
+    const normOpt = (raw: any) => {
+      if (raw && typeof raw === 'object') {
+        return {
+          text: String(raw.text ?? raw.label ?? '').trim().slice(0, 400),
+          imageUrl: normMediaUrl(raw.imageUrl)
+        };
+      }
+      return { text: String(raw || '').trim().slice(0, 400), imageUrl: '' };
+    };
+    const fmtOpt = (raw: any, idx: number, qType: string) => {
+      const o = normOpt(raw);
+      if (qType === 'true_false') return o.text || (idx === 0 ? 'Right (✓)' : 'Wrong (✗)');
+      const letter = String.fromCharCode(65 + Math.max(0, Math.min(25, idx)));
+      if (o.text) return `${letter}. ${o.text}`;
+      if (o.imageUrl) return `${letter} (Image)`;
+      return letter;
+    };
+    const normOrderItems = (raw: any): string[] => {
+      if (Array.isArray(raw)) return raw.map((x) => String(x || '').trim().slice(0, 120)).filter(Boolean).slice(0, 24);
+      return String(raw || '').split(/[\/／|\r\n]+/).map((x) => x.trim().slice(0, 120)).filter(Boolean).slice(0, 24);
+    };
+    const normCsMode = (raw: any) => {
+      const c = String(raw || 'auto_or_ai').trim().toLowerCase();
+      return c === 'auto_only' || c === 'ai_or_teacher' ? c : 'auto_or_ai';
+    };
+    const calcSecMetrics = (arr: any[]) => {
+      let pts = 0;
+      let count = 0;
+      for (const q of Array.isArray(arr) ? arr : []) {
+        if (q?.type === 'top_choice_group' && Array.isArray(q.subQuestions)) {
+          count += q.subQuestions.length;
+          for (const sub of q.subQuestions) pts += Number(sub?.points) || 0;
+        } else {
+          count += 1;
+          pts += Number(q?.points) || 0;
+        }
+      }
+      return { pts: Math.round(pts * 10) / 10, count };
+    };
+    const normSections = (rawSec: any) => {
+      const src = rawSec && typeof rawSec === 'object' ? rawSec : {};
+      const mkQ = (q: any, secKey: string, idx: number) => {
+        const s = q && typeof q === 'object' ? q : {};
+        const id = String(s.id || `q_${secKey}_${Date.now().toString(36)}_${idx}_${randHex()}`).trim().slice(0, 96);
+        const ptsNum = Number(s.points);
+        const points = Number.isFinite(ptsNum) ? Math.max(0.5, Math.min(100, Math.round(ptsNum * 2) / 2)) : secKey === 'writing' ? 5 : 2;
+        const prompt = String(s.prompt || s.question || '').trim().slice(0, 2000);
+        const promptImageUrl = normMediaUrl(s.promptImageUrl);
+        const explanation = String(s.explanation || '').trim().slice(0, 1500);
+        if (secKey === 'listening' || secKey === 'reading') {
+          const rawType = String(s.type || 'mcq').toLowerCase();
+          let type = 'mcq';
+          if (rawType === 'true_false') type = 'true_false';
+          else if (rawType === 'top_choice_group') type = 'top_choice_group';
+          else if (secKey === 'reading' && rawType === 'fill_blank') type = 'fill_blank';
+
+          if (type === 'top_choice_group') {
+            const topChoices = (Array.isArray(s.topChoices) ? s.topChoices : [{ text: '', imageUrl: '' }, { text: '', imageUrl: '' }, { text: '', imageUrl: '' }, { text: '', imageUrl: '' }]).map(normOpt).slice(0, 10);
+            while (topChoices.length < 2) topChoices.push({ text: '', imageUrl: '' });
+            const rawSubs = Array.isArray(s.subQuestions) && s.subQuestions.length > 0 ? s.subQuestions : [{}];
+            const subQuestions = rawSubs.slice(0, 20).map((subRaw: any, subIdx: number) => {
+              const sub = subRaw && typeof subRaw === 'object' ? subRaw : {};
+              const subId = String(sub.id || `${id}_sub_${subIdx}_${randHex()}`).trim().slice(0, 96);
+              const subPtsNum = Number(sub.points);
+              const subPoints = Number.isFinite(subPtsNum) ? Math.max(0.5, Math.min(100, Math.round(subPtsNum * 2) / 2)) : 2;
+              const ci = Math.max(0, Math.min(topChoices.length - 1, Math.round(Number(sub.correctOptionIndex) || 0)));
+              if (secKey === 'listening') {
+                return {
+                  id: subId,
+                  prompt: String(sub.prompt || '').trim().slice(0, 2000),
+                  promptImageUrl: normMediaUrl(sub.promptImageUrl),
+                  promptPinyin: String(sub.promptPinyin || '').trim().slice(0, 600),
+                  audioUrl: normMediaUrl(sub.audioUrl),
+                  ttsText: String(sub.ttsText || '').trim().slice(0, 2000),
+                  maxReplays: Math.max(0, Math.min(20, Math.round(Number(sub.maxReplays ?? 2)))),
+                  transcript: String(sub.transcript || '').trim().slice(0, 3000),
+                  correctOptionIndex: ci,
+                  points: subPoints,
+                  explanation: String(sub.explanation || '').trim().slice(0, 1500)
+                };
+              }
+              return {
+                id: subId,
+                passage: String(sub.passage || '').trim().slice(0, 5000),
+                prompt: String(sub.prompt || '').trim().slice(0, 2000),
+                promptImageUrl: normMediaUrl(sub.promptImageUrl),
+                correctOptionIndex: ci,
+                points: subPoints,
+                explanation: String(sub.explanation || '').trim().slice(0, 1500)
+              };
+            });
+            const grpPts = Math.round(subQuestions.reduce((a: number, sq: any) => a + (Number(sq.points) || 0), 0) * 10) / 10;
+            return {
+              id,
+              section: secKey,
+              type: 'top_choice_group',
+              title: String(s.title || '').trim().slice(0, 180),
+              instructions: String(s.instructions || '').trim().slice(0, 1200),
+              topChoices,
+              subQuestions,
+              points: grpPts
+            };
+          }
+
+          if (type === 'true_false') {
+            const options = [{ text: 'Right (✓)', imageUrl: '' }, { text: 'Wrong (✗)', imageUrl: '' }];
+            const ci = Math.round(Number(s.correctOptionIndex)) === 1 ? 1 : 0;
+            if (secKey === 'listening') {
+              return {
+                id, section: 'listening', type: 'true_false', prompt, promptImageUrl,
+                promptPinyin: String(s.promptPinyin || '').trim().slice(0, 600),
+                audioUrl: normMediaUrl(s.audioUrl),
+                ttsText: String(s.ttsText || '').trim().slice(0, 2000),
+                maxReplays: Math.max(0, Math.min(20, Math.round(Number(s.maxReplays ?? 2)))),
+                transcript: String(s.transcript || '').trim().slice(0, 3000),
+                options, correctOptionIndex: ci, points, explanation
+              };
+            }
+            return {
+              id, section: 'reading', type: 'true_false', passage: String(s.passage || '').trim().slice(0, 5000),
+              prompt, promptImageUrl, options, correctOptionIndex: ci, acceptedAnswers: [], points, explanation
+            };
+          }
+
+          if (secKey === 'reading' && type === 'fill_blank') {
+            return {
+              id, section: 'reading', type: 'fill_blank', passage: String(s.passage || '').trim().slice(0, 5000),
+              prompt, promptImageUrl, options: [], correctOptionIndex: 0, acceptedAnswers: normAccepted(s.acceptedAnswers), points, explanation
+            };
+          }
+
+          const options = (Array.isArray(s.options) ? s.options : ['', '', '', '']).map(normOpt).slice(0, 6);
+          while (options.length < 2) options.push({ text: '', imageUrl: '' });
+          const ci = Math.max(0, Math.min(options.length - 1, Math.round(Number(s.correctOptionIndex) || 0)));
+          if (secKey === 'listening') {
+            return {
+              id, section: 'listening', type: 'mcq', prompt, promptImageUrl,
+              promptPinyin: String(s.promptPinyin || '').trim().slice(0, 600),
+              audioUrl: normMediaUrl(s.audioUrl),
+              ttsText: String(s.ttsText || '').trim().slice(0, 2000),
+              maxReplays: Math.max(0, Math.min(20, Math.round(Number(s.maxReplays ?? 2)))),
+              transcript: String(s.transcript || '').trim().slice(0, 3000),
+              options, correctOptionIndex: ci, points, explanation
+            };
+          }
+          return {
+            id, section: 'reading', type: 'mcq', passage: String(s.passage || '').trim().slice(0, 5000),
+            prompt, promptImageUrl, options, correctOptionIndex: ci, acceptedAnswers: [], points, explanation
+          };
+        }
+        const rawType = String(s.type || 'pinyin_to_hanzi').toLowerCase();
+        const type =
+          rawType === 'pinyin_to_hanzi' || rawType === 'sentence_order' || rawType === 'complete_sentence' || rawType === 'free_writing' || rawType === 'auto_short'
+            ? rawType
+            : 'pinyin_to_hanzi';
+        return {
+          id,
+          section: 'writing',
+          type,
+          prompt,
+          promptImageUrl,
+          targetPinyin: type === 'pinyin_to_hanzi' ? String(s.targetPinyin || '').trim().slice(0, 120) : '',
+          orderItems: type === 'sentence_order' ? normOrderItems(s.orderItems) : [],
+          gradingMode: type === 'complete_sentence' ? normCsMode(s.gradingMode) : 'auto_only',
+          referenceHint: String(s.referenceHint || '').trim().slice(0, 800),
+          acceptedAnswers: type === 'free_writing' ? [] : normAccepted(s.acceptedAnswers),
+          rubric: String(s.rubric || '').trim().slice(0, 2000),
+          minChars: Math.max(0, Math.min(2000, Math.round(Number(s.minChars) || 0))),
+          maxChars: Math.max(20, Math.min(5000, Math.round(Number(s.maxChars) || (type === 'free_writing' ? 1200 : 300)))),
+          points,
+          explanation
+        };
+      };
+      const mkSec = (k: string, dTitle: string) => {
+        const sc = src[k] && typeof src[k] === 'object' ? src[k] : {};
+        return {
+          title: String(sc.title || dTitle).trim().slice(0, 120) || dTitle,
+          instructions: String(sc.instructions || '').trim().slice(0, 1200),
+          questions: Array.isArray(sc.questions) ? sc.questions.slice(0, 80).map((q: any, i: number) => mkQ(q, k, i)) : []
+        };
+      };
+      return {
+        listening: mkSec('listening', 'Listening'),
+        reading: mkSec('reading', 'Reading'),
+        writing: mkSec('writing', 'Writing')
+      };
+    };
+    const hydrateExamRow = (row: any) => {
+      if (!row) return null;
+      let parsedSec: any = {};
+      try {
+        parsedSec = JSON.parse(String(row.sectionsJson || '{}'));
+      } catch (_) {}
+      const sections = normSections(parsedSec);
+      const lm = calcSecMetrics(sections.listening.questions);
+      const rm = calcSecMetrics(sections.reading.questions);
+      const wm = calcSecMetrics(sections.writing.questions);
+      return {
+        id: String(row.id),
+        title: String(row.title || ''),
+        course: normCourse(row.course),
+        description: String(row.description || ''),
+        instructions: String(row.instructions || ''),
+        durationMinutes: Math.max(1, Math.min(240, Number(row.durationMinutes) || 45)),
+        passScorePercent: Math.max(0, Math.min(100, Number(row.passScorePercent ?? 60))),
+        showInLessonPage: Boolean(Number(row.showInLessonPage) === 1 || row.showInLessonPage === true),
+        accessPolicy: normPolicy(row.accessPolicy),
+        writingGradingMode: normWMode(row.writingGradingMode),
+        sections,
+        totalPoints: Math.round((lm.pts + rm.pts + wm.pts) * 10) / 10,
+        sectionPoints: { listening: lm.pts, reading: rm.pts, writing: wm.pts },
+        questionCounts: {
+          listening: lm.count,
+          reading: rm.count,
+          writing: wm.count,
+          total: lm.count + rm.count + wm.count
+        },
+        createdByUid: String(row.createdByUid || ''),
+        createdByName: String(row.createdByName || 'Teacher'),
+        createdAt: String(row.createdAt || ''),
+        updatedAt: String(row.updatedAt || '')
+      };
+    };
+    const hydrateAttemptRow = (row: any) => {
+      if (!row) return null;
+      let answers: any = {};
+      let grading: any = { items: [], teacherSummaryNote: '' };
+      try { answers = JSON.parse(String(row.answersJson || '{}')); } catch (_) {}
+      try { grading = JSON.parse(String(row.gradingJson || '{"items":[]}')); } catch (_) {}
+      return {
+        id: String(row.id),
+        examId: String(row.examId),
+        examTitle: String(row.examTitle || ''),
+        course: normCourse(row.course),
+        studentUid: String(row.studentUid || ''),
+        studentName: String(row.studentName || 'Student'),
+        studentEmail: String(row.studentEmail || ''),
+        startedAt: String(row.startedAt || ''),
+        submittedAt: String(row.submittedAt || ''),
+        elapsedSeconds: Number(row.elapsedSeconds) || 0,
+        durationMinutes: Number(row.durationMinutes) || 45,
+        autoSubmitted: Boolean(Number(row.autoSubmitted) === 1 || row.autoSubmitted === true),
+        passScorePercent: Number(row.passScorePercent ?? 60),
+        answers,
+        grading,
+        listeningScore: Number(row.listeningScore) || 0,
+        listeningMax: Number(row.listeningMax) || 0,
+        readingScore: Number(row.readingScore) || 0,
+        readingMax: Number(row.readingMax) || 0,
+        writingScore: Number(row.writingScore) || 0,
+        writingMax: Number(row.writingMax) || 0,
+        totalScore: Number(row.totalScore) || 0,
+        maxScore: Number(row.maxScore) || 0,
+        percentage: Number(row.percentage) || 0,
+        passed: Boolean(Number(row.passed) === 1 || row.passed === true),
+        status: String(row.status || 'graded'),
+        gradedByUid: String(row.gradedByUid || ''),
+        gradedByName: String(row.gradedByName || ''),
+        gradedAt: String(row.gradedAt || '')
+      };
+    };
+    const stripExam = (ex: any) => {
+      const cleanQ = (q: any) => {
+        if (q.type === 'top_choice_group') {
+          return {
+            id: q.id,
+            section: q.section,
+            type: 'top_choice_group',
+            title: q.title || '',
+            instructions: q.instructions || '',
+            topChoices: Array.isArray(q.topChoices) ? q.topChoices : [],
+            subQuestions: (Array.isArray(q.subQuestions) ? q.subQuestions : []).map((sub: any) =>
+              q.section === 'listening'
+                ? { id: sub.id, prompt: sub.prompt || '', promptImageUrl: sub.promptImageUrl || '', promptPinyin: sub.promptPinyin || '', audioUrl: sub.audioUrl || '', ttsText: sub.ttsText || '', maxReplays: sub.maxReplays, points: sub.points }
+                : { id: sub.id, passage: sub.passage || '', prompt: sub.prompt || '', promptImageUrl: sub.promptImageUrl || '', points: sub.points }
+            ),
+            points: q.points
+          };
+        }
+        if (q.section === 'listening') {
+          return { id: q.id, section: 'listening', type: q.type, prompt: q.prompt, promptImageUrl: q.promptImageUrl || '', promptPinyin: q.promptPinyin, audioUrl: q.audioUrl, ttsText: q.ttsText, maxReplays: q.maxReplays, options: q.options, points: q.points };
+        }
+        if (q.section === 'reading') {
+          return { id: q.id, section: 'reading', type: q.type, passage: q.passage, prompt: q.prompt, promptImageUrl: q.promptImageUrl || '', options: q.options, points: q.points };
+        }
+        return { id: q.id, section: 'writing', type: q.type, prompt: q.prompt, promptImageUrl: q.promptImageUrl || '', targetPinyin: q.targetPinyin || '', orderItems: q.orderItems || [], gradingMode: q.gradingMode || 'auto_only', referenceHint: q.referenceHint, minChars: q.minChars, maxChars: q.maxChars, points: q.points };
+      };
+      return {
+        id: ex.id,
+        title: ex.title,
+        course: ex.course,
+        description: ex.description,
+        instructions: ex.instructions,
+        durationMinutes: ex.durationMinutes,
+        passScorePercent: ex.passScorePercent,
+        showInLessonPage: ex.showInLessonPage,
+        accessPolicy: ex.accessPolicy,
+        writingGradingMode: ex.writingGradingMode,
+        totalPoints: ex.totalPoints,
+        sectionPoints: ex.sectionPoints,
+        questionCounts: ex.questionCounts,
+        updatedAt: ex.updatedAt,
+        sections: {
+          listening: { title: ex.sections.listening.title, instructions: ex.sections.listening.instructions, questions: ex.sections.listening.questions.map(cleanQ) },
+          reading: { title: ex.sections.reading.title, instructions: ex.sections.reading.instructions, questions: ex.sections.reading.questions.map(cleanQ) },
+          writing: { title: ex.sections.writing.title, instructions: ex.sections.writing.instructions, questions: ex.sections.writing.questions.map(cleanQ) }
+        }
+      };
+    };
+    const evalAccess = async (ex: any, user: any) => {
+      const policy = normPolicy(ex.accessPolicy);
+      if (!user) return { eligible: false, policy, reasonCode: 'sign_in_required', reason: 'Sign in with your student account to take this mock exam.' };
+      const role = String(user.role || '').toLowerCase();
+      const email = String(user.email || '').toLowerCase();
+      if (role === 'admin' || role === 'teacher' || email === ADMIN_EMAIL.toLowerCase()) {
+        return { eligible: true, policy, reasonCode: 'staff', reason: 'Staff preview access' };
+      }
+      if (policy === 'any_signed_in') {
+        return { eligible: true, policy, reasonCode: 'any_signed_in', reason: 'Open to all signed-in students' };
+      }
+      const mStatus = String(user.membershipStatus || 'free').toLowerCase();
+      const hasAllAccess = mStatus === 'active' || mStatus === 'grace_period';
+      const targetSlug = courseSlug(ex.course);
+      const parseArr = (val: any): string[] => {
+        if (Array.isArray(val)) return val.map(String);
+        try {
+          const p = JSON.parse(String(val || '[]'));
+          return Array.isArray(p) ? p.map(String) : [];
+        } catch (_) {
+          return [];
+        }
+      };
+      const ownedCourses = new Set(
+        [...parseArr(user.subscribedCourses), ...parseArr(user.practiceCourses)].map(courseSlug).filter(Boolean)
+      );
+      if (hasAllAccess || (targetSlug && ownedCourses.has(targetSlug))) {
+        return { eligible: true, policy, reasonCode: 'course_owned', reason: 'Unlocked via course ownership' };
+      }
+      if (policy === 'course_buyers') {
+        return { eligible: false, policy, reasonCode: 'course_purchase_required', reason: `Available to students who have purchased the ${ex.course} course.` };
+      }
+      const ownedLessons = [...parseArr(user.subscribedLessonIds), ...parseArr(user.practiceLessonIds)]
+        .map((id) => id.trim().toLowerCase())
+        .filter(Boolean);
+      if (ownedLessons.length > 0) {
+        const catRes = await env.DB.prepare('SELECT lessonId, course FROM lesson_catalog').all<any>().catch(() => ({ results: [] }));
+        const map = new Map<string, string>();
+        for (const r of catRes?.results || []) {
+          map.set(String(r.lessonId || '').trim().toLowerCase(), courseSlug(r.course || 'HSK 2'));
+        }
+        const ok = ownedLessons.some((lid) => {
+          const c = map.get(lid);
+          return c ? c === targetSlug : courseSlug(lid).includes(targetSlug);
+        });
+        if (ok) {
+          return { eligible: true, policy, reasonCode: 'lesson_owned', reason: 'Unlocked via lesson purchase' };
+        }
+      }
+      return { eligible: false, policy, reasonCode: 'lesson_purchase_required', reason: `Available to students who have purchased a lesson or the full ${ex.course} course.` };
+    };
+    const normCmp = (t: any) =>
+      String(t || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[\u3000\s]+/g, ' ')
+        .replace(/[，、]/g, ',')
+        .replace(/[。．]/g, '.')
+        .replace(/[！]/g, '!')
+        .replace(/[？]/g, '?')
+        .replace(/[.!?。！？]+$/g, '')
+        .trim();
+    const matchAccepted = (ans: string, accList: string[]) => {
+      const ns = normCmp(ans);
+      if (!ns) return false;
+      const cs = ns.replace(/\s+/g, '');
+      return (accList || []).some((a) => {
+        const na = normCmp(a);
+        if (!na) return false;
+        if (ns === na) return true;
+        return /[\u4e00-\u9fa5]/.test(na) && cs === na.replace(/\s+/g, '');
+      });
+    };
+    const gradeFreeWritingWorker = async (q: any, studentText: string, ex: any) => {
+      const maxPoints = Number(q.points) || 5;
+      const apiKey = String(env.GEMINI_API_KEY || '').trim();
+      if (!apiKey) {
+        return { ok: false, score: 0, gradingSource: 'pending_teacher', needsTeacherReview: true, aiFeedback: 'Queued for teacher review.', aiStrengths: '', aiImprovements: '' };
+      }
+      try {
+        const promptText = [
+          `Course: ${ex.course}`,
+          `Exam: ${ex.title}`,
+          `Task Type: ${q.type === 'complete_sentence' ? 'Completing Short Sentence' : 'Free Writing'}`,
+          `Prompt: ${q.prompt}`,
+          Array.isArray(q.acceptedAnswers) && q.acceptedAnswers.length > 0 ? `Sample Acceptable Answer(s): ${q.acceptedAnswers.join(' / ')}` : '',
+          q.rubric ? `Rubric: ${q.rubric}` : '',
+          `Max Points: ${maxPoints}`,
+          `Student Response:\n"""\n${studentText.slice(0, 3000)}\n"""`
+        ].filter(Boolean).join('\n');
+        const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=${encodeURIComponent(apiKey)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'User-Agent': 'aistudio-build' },
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: `You are an experienced Mandarin HSK examiner. Grade fairly from 0 to ${maxPoints} (0.5 increments). Return JSON with keys: score (number), feedback (string), strengths (string), improvements (string).` }]
+            },
+            contents: [{ role: 'user', parts: [{ text: promptText }] }],
+            generationConfig: { responseMimeType: 'application/json' }
+          })
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data: any = await resp.json();
+        const txt = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+        const parsed = JSON.parse(txt);
+        const sVal = Number(parsed?.score);
+        const score = Number.isFinite(sVal) ? Math.max(0, Math.min(maxPoints, Math.round(sVal * 2) / 2)) : 0;
+        return {
+          ok: true,
+          score,
+          gradingSource: 'ai',
+          needsTeacherReview: false,
+          aiFeedback: String(parsed?.feedback || '').trim().slice(0, 1200),
+          aiStrengths: String(parsed?.strengths || '').trim().slice(0, 600),
+          aiImprovements: String(parsed?.improvements || '').trim().slice(0, 600)
+        };
+      } catch (_) {
+        return { ok: false, score: 0, gradingSource: 'pending_teacher', needsTeacherReview: true, aiFeedback: 'AI grading unavailable. Queued for teacher review.', aiStrengths: '', aiImprovements: '' };
+      }
+    };
+    const recalcAttemptWorker = (att: any) => {
+      const items = Array.isArray(att?.grading?.items) ? att.grading.items : [];
+      const t: any = { listening: { s: 0, m: 0 }, reading: { s: 0, m: 0 }, writing: { s: 0, m: 0 } };
+      let pend = 0;
+      for (const it of items) {
+        const k = it.section === 'listening' || it.section === 'reading' ? it.section : 'writing';
+        t[k].s = Math.round((t[k].s + (Number(it.score) || 0)) * 10) / 10;
+        t[k].m = Math.round((t[k].m + (Number(it.maxPoints) || 0)) * 10) / 10;
+        if (it.needsTeacherReview) pend++;
+      }
+      att.listeningScore = t.listening.s;
+      att.listeningMax = t.listening.m;
+      att.readingScore = t.reading.s;
+      att.readingMax = t.reading.m;
+      att.writingScore = t.writing.s;
+      att.writingMax = t.writing.m;
+      att.totalScore = Math.round((t.listening.s + t.reading.s + t.writing.s) * 10) / 10;
+      att.maxScore = Math.round((t.listening.m + t.reading.m + t.writing.m) * 10) / 10;
+      att.percentage = att.maxScore > 0 ? Math.round((att.totalScore / att.maxScore) * 1000) / 10 : 0;
+      att.status = pend > 0 ? 'pending_teacher_review' : 'graded';
+      att.passed = att.status === 'graded' ? att.percentage >= Number(att.passScorePercent ?? 60) : false;
+      att.pendingReviewCount = pend;
+      return att;
+    };
+
+    // Teacher/Admin CRUD
+    if (path === '/api/teacher/mock-exams' && method === 'GET') {
+      const auth = await requireTeacherOrAdminWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const exRows = await env.DB.prepare('SELECT * FROM mock_exams ORDER BY updatedAt DESC').all<any>();
+      const attRows = await env.DB.prepare('SELECT examId, status FROM mock_exam_attempts').all<any>();
+      const catRows = await env.DB.prepare('SELECT DISTINCT course FROM lesson_catalog').all<any>().catch(() => ({ results: [] }));
+      const stats: Record<string, { total: number; pending: number }> = {};
+      let pendingTotal = 0;
+      for (const a of attRows?.results || []) {
+        const eid = String(a.examId || '');
+        if (!stats[eid]) stats[eid] = { total: 0, pending: 0 };
+        stats[eid].total++;
+        if (String(a.status) === 'pending_teacher_review') {
+          stats[eid].pending++;
+          pendingTotal++;
+        }
+      }
+      const exams = (exRows?.results || []).map(hydrateExamRow).filter(Boolean).map((ex: any) => ({
+        ...ex,
+        attemptCount: stats[ex.id]?.total || 0,
+        pendingGradingCount: stats[ex.id]?.pending || 0
+      }));
+      const courseSet = new Set<string>(['HSK 2']);
+      for (const r of catRows?.results || []) if (r?.course) courseSet.add(normCourse(r.course));
+      exams.forEach((ex: any) => courseSet.add(ex.course));
+      return json({
+        success: true,
+        exams,
+        availableCourses: Array.from(courseSet),
+        pendingGradingTotal: pendingTotal,
+        totalAttempts: (attRows?.results || []).length
+      });
+    }
+
+    if (path === '/api/teacher/mock-exams' && method === 'POST') {
+      const auth = await requireTeacherOrAdminWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const body = (await request.json().catch(() => ({}))) as any;
+      const title = String(body?.title || '').trim().slice(0, 180);
+      if (!title) return fail('Please provide a valid exam title.', 400);
+      const isAdmin = String(auth.user?.role || '').toLowerCase() === 'admin' || String(auth.user?.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase();
+      const nowIso = new Date().toISOString();
+      const id = `exam_${Date.now()}_${randHex()}`;
+      const sections = normSections(body?.sections);
+      const totalPoints = Math.round((calcSecMetrics(sections.listening.questions).pts + calcSecMetrics(sections.reading.questions).pts + calcSecMetrics(sections.writing.questions).pts) * 10) / 10;
+      const row = {
+        id,
+        title,
+        course: normCourse(body?.course),
+        description: String(body?.description || '').trim().slice(0, 800),
+        instructions: String(body?.instructions || '').trim().slice(0, 2000),
+        durationMinutes: Math.max(1, Math.min(240, Math.round(Number(body?.durationMinutes) || 45))),
+        passScorePercent: Math.max(0, Math.min(100, Math.round(Number(body?.passScorePercent ?? 60)))),
+        showInLessonPage: body?.showInLessonPage === true || body?.showInLessonPage === 1 ? 1 : 0,
+        accessPolicy: isAdmin ? normPolicy(body?.accessPolicy) : 'any_signed_in',
+        writingGradingMode: normWMode(body?.writingGradingMode),
+        sectionsJson: JSON.stringify(sections),
+        totalPoints,
+        createdByUid: String(auth.user?.uid || ''),
+        createdByName: String(auth.user?.username || auth.user?.email || 'Teacher'),
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      await env.DB.prepare(
+        `INSERT INTO mock_exams (id, title, course, description, instructions, durationMinutes, passScorePercent, showInLessonPage, accessPolicy, writingGradingMode, sectionsJson, totalPoints, createdByUid, createdByName, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(row.id, row.title, row.course, row.description, row.instructions, row.durationMinutes, row.passScorePercent, row.showInLessonPage, row.accessPolicy, row.writingGradingMode, row.sectionsJson, row.totalPoints, row.createdByUid, row.createdByName, row.createdAt, row.updatedAt)
+        .run();
+      return json({ success: true, exam: hydrateExamRow(row) }, 201);
+    }
+
+    const teacherExamMatch = path.match(/^\/api\/teacher\/mock-exams\/([^/]+)$/);
+    if (teacherExamMatch && method === 'PUT') {
+      const auth = await requireTeacherOrAdminWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const examId = decodeURIComponent(teacherExamMatch[1]).trim();
+      const existingRow = await env.DB.prepare('SELECT * FROM mock_exams WHERE id = ?').bind(examId).first<any>();
+      if (!existingRow) return fail('Mock exam not found.', 404);
+      const existing = hydrateExamRow(existingRow)!;
+      const body = (await request.json().catch(() => ({}))) as any;
+      const isAdmin = String(auth.user?.role || '').toLowerCase() === 'admin' || String(auth.user?.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase();
+      const title = String(body?.title ?? existing.title).trim().slice(0, 180);
+      if (!title) return fail('Please provide a valid exam title.', 400);
+      const sections = body?.sections ? normSections(body.sections) : existing.sections;
+      const totalPoints = Math.round((calcSecMetrics(sections.listening.questions).pts + calcSecMetrics(sections.reading.questions).pts + calcSecMetrics(sections.writing.questions).pts) * 10) / 10;
+      const showVal = body?.showInLessonPage !== undefined ? (body.showInLessonPage ? 1 : 0) : existing.showInLessonPage ? 1 : 0;
+      const nowIso = new Date().toISOString();
+      const updatedRow = {
+        ...existingRow,
+        title,
+        course: body?.course !== undefined ? normCourse(body.course) : existing.course,
+        description: body?.description !== undefined ? String(body.description || '').trim().slice(0, 800) : existing.description,
+        instructions: body?.instructions !== undefined ? String(body.instructions || '').trim().slice(0, 2000) : existing.instructions,
+        durationMinutes: body?.durationMinutes !== undefined ? Math.max(1, Math.min(240, Math.round(Number(body.durationMinutes) || 45))) : existing.durationMinutes,
+        passScorePercent: body?.passScorePercent !== undefined ? Math.max(0, Math.min(100, Math.round(Number(body.passScorePercent) || 60))) : existing.passScorePercent,
+        showInLessonPage: showVal,
+        accessPolicy: isAdmin && body?.accessPolicy !== undefined ? normPolicy(body.accessPolicy) : existing.accessPolicy,
+        writingGradingMode: body?.writingGradingMode !== undefined ? normWMode(body.writingGradingMode) : existing.writingGradingMode,
+        sectionsJson: JSON.stringify(sections),
+        totalPoints,
+        updatedAt: nowIso
+      };
+      await env.DB.prepare(
+        `UPDATE mock_exams SET title=?, course=?, description=?, instructions=?, durationMinutes=?, passScorePercent=?, showInLessonPage=?, accessPolicy=?, writingGradingMode=?, sectionsJson=?, totalPoints=?, updatedAt=? WHERE id=?`
+      )
+        .bind(updatedRow.title, updatedRow.course, updatedRow.description, updatedRow.instructions, updatedRow.durationMinutes, updatedRow.passScorePercent, updatedRow.showInLessonPage, updatedRow.accessPolicy, updatedRow.writingGradingMode, updatedRow.sectionsJson, updatedRow.totalPoints, updatedRow.updatedAt, examId)
+        .run();
+      return json({ success: true, exam: hydrateExamRow(updatedRow) });
+    }
+
+    if (teacherExamMatch && method === 'DELETE') {
+      const auth = await requireTeacherOrAdminWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const examId = decodeURIComponent(teacherExamMatch[1]).trim();
+      await env.DB.prepare('DELETE FROM mock_exams WHERE id = ?').bind(examId).run();
+      await env.DB.prepare('DELETE FROM mock_exam_attempts WHERE examId = ?').bind(examId).run();
+      return json({ success: true, deleted: true, examId });
+    }
+
+    if (path === '/api/teacher/mock-exam-attempts' && method === 'GET') {
+      const auth = await requireTeacherOrAdminWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const examIdFilter = String(url.searchParams.get('examId') || '').trim();
+      const rows = examIdFilter
+        ? await env.DB.prepare('SELECT * FROM mock_exam_attempts WHERE examId = ? ORDER BY submittedAt DESC').bind(examIdFilter).all<any>()
+        : await env.DB.prepare('SELECT * FROM mock_exam_attempts ORDER BY submittedAt DESC').all<any>();
+      return json({ success: true, attempts: (rows?.results || []).map(hydrateAttemptRow).filter(Boolean) });
+    }
+
+    const gradeAttMatch = path.match(/^\/api\/teacher\/mock-exam-attempts\/([^/]+)\/grade$/);
+    if (gradeAttMatch && method === 'PUT') {
+      const auth = await requireTeacherOrAdminWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const attId = decodeURIComponent(gradeAttMatch[1]).trim();
+      const row = await env.DB.prepare('SELECT * FROM mock_exam_attempts WHERE id = ?').bind(attId).first<any>();
+      if (!row) return fail('Student attempt not found.', 404);
+      const attempt = hydrateAttemptRow(row)!;
+      const body = (await request.json().catch(() => ({}))) as any;
+      const qGrades = body?.questionGrades && typeof body.questionGrades === 'object' ? body.questionGrades : {};
+      for (const item of attempt.grading.items || []) {
+        const patch = qGrades[item.questionId];
+        if (!patch || typeof patch !== 'object') continue;
+        if (patch.score !== undefined && patch.score !== null && patch.score !== '') {
+          const pVal = Number(patch.score);
+          if (Number.isFinite(pVal)) {
+            const mp = Number(item.maxPoints) || 0;
+            item.score = Math.max(0, Math.min(mp, Math.round(pVal * 2) / 2));
+            item.isCorrect = mp > 0 ? item.score >= mp * 0.6 : false;
+            item.gradingSource = 'teacher';
+            item.needsTeacherReview = false;
+          }
+        }
+        if (patch.teacherFeedback !== undefined) {
+          item.teacherFeedback = String(patch.teacherFeedback || '').trim().slice(0, 1500);
+        }
+      }
+      if (body?.teacherSummaryNote !== undefined) {
+        attempt.grading.teacherSummaryNote = String(body.teacherSummaryNote || '').trim().slice(0, 1500);
+      }
+      attempt.gradedByUid = String(auth.user?.uid || '');
+      attempt.gradedByName = String(auth.user?.username || auth.user?.email || 'Teacher');
+      attempt.gradedAt = new Date().toISOString();
+      recalcAttemptWorker(attempt);
+      await env.DB.prepare(
+        `UPDATE mock_exam_attempts SET gradingJson=?, listeningScore=?, listeningMax=?, readingScore=?, readingMax=?, writingScore=?, writingMax=?, totalScore=?, maxScore=?, percentage=?, passed=?, status=?, gradedByUid=?, gradedByName=?, gradedAt=? WHERE id=?`
+      )
+        .bind(JSON.stringify(attempt.grading), attempt.listeningScore, attempt.listeningMax, attempt.readingScore, attempt.readingMax, attempt.writingScore, attempt.writingMax, attempt.totalScore, attempt.maxScore, attempt.percentage, attempt.passed ? 1 : 0, attempt.status, attempt.gradedByUid, attempt.gradedByName, attempt.gradedAt, attId)
+        .run();
+      return json({ success: true, attempt });
+    }
+
+    const aiGradeAttMatch = path.match(/^\/api\/teacher\/mock-exam-attempts\/([^/]+)\/ai-grade$/);
+    if (aiGradeAttMatch && method === 'POST') {
+      const auth = await requireTeacherOrAdminWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const attId = decodeURIComponent(aiGradeAttMatch[1]).trim();
+      const row = await env.DB.prepare('SELECT * FROM mock_exam_attempts WHERE id = ?').bind(attId).first<any>();
+      if (!row) return fail('Student attempt not found.', 404);
+      const attempt = hydrateAttemptRow(row)!;
+      const aiEligible = (attempt.grading.items || []).filter(
+        (it: any) =>
+          it.section === 'writing' &&
+          String(it.studentAnswer || '').trim() &&
+          (it.type === 'free_writing' || (it.type === 'complete_sentence' && it.gradingMode !== 'auto_only' && it.gradingSource !== 'auto'))
+      );
+      if (aiEligible.length === 0) return fail('No AI-gradable writing responses found in this attempt.', 400);
+      let gradedCount = 0;
+      for (const item of aiEligible) {
+        const resAi = await gradeFreeWritingWorker({ type: item.type, prompt: item.prompt, acceptedAnswers: item.acceptedAnswers, rubric: item.rubric, points: item.maxPoints }, item.studentAnswer, { title: attempt.examTitle, course: attempt.course });
+        if (resAi.ok) {
+          item.score = resAi.score;
+          item.isCorrect = item.maxPoints > 0 ? resAi.score >= item.maxPoints * 0.6 : false;
+          item.gradingSource = 'ai';
+          item.needsTeacherReview = false;
+          item.aiFeedback = resAi.aiFeedback;
+          item.aiStrengths = resAi.aiStrengths;
+          item.aiImprovements = resAi.aiImprovements;
+          gradedCount++;
+        }
+      }
+      if (gradedCount === 0) return fail('AI grading is unavailable on this worker. Please grade manually.', 503);
+      attempt.gradedByUid = String(auth.user?.uid || '');
+      attempt.gradedByName = `AI (triggered by ${auth.user?.username || 'Teacher'})`;
+      attempt.gradedAt = new Date().toISOString();
+      recalcAttemptWorker(attempt);
+      await env.DB.prepare(
+        `UPDATE mock_exam_attempts SET gradingJson=?, listeningScore=?, listeningMax=?, readingScore=?, readingMax=?, writingScore=?, writingMax=?, totalScore=?, maxScore=?, percentage=?, passed=?, status=?, gradedByUid=?, gradedByName=?, gradedAt=? WHERE id=?`
+      )
+        .bind(JSON.stringify(attempt.grading), attempt.listeningScore, attempt.listeningMax, attempt.readingScore, attempt.readingMax, attempt.writingScore, attempt.writingMax, attempt.totalScore, attempt.maxScore, attempt.percentage, attempt.passed ? 1 : 0, attempt.status, attempt.gradedByUid, attempt.gradedByName, attempt.gradedAt, attId)
+        .run();
+      return json({ success: true, attempt, gradedCount });
+    }
+
+    // Student / Public routes
+    if (path === '/api/mock-exams' && method === 'GET') {
+      const courseQuery = String(url.searchParams.get('course') || '').trim();
+      const slugFilter = courseQuery ? courseSlug(courseQuery) : '';
+      let authUser: any = null;
+      if (String(request.headers.get('authorization') || '').startsWith('Bearer ')) {
+        const ar = await requireAuthWorker(request, env);
+        if (!(ar instanceof Response)) authUser = ar.user;
+      }
+      const exRows = await env.DB.prepare('SELECT * FROM mock_exams WHERE showInLessonPage = 1 ORDER BY updatedAt DESC').all<any>();
+      const allVisible = (exRows?.results || []).map(hydrateExamRow).filter(Boolean) as any[];
+      const byCourse: Record<string, number> = {};
+      const courses: Array<{ name: string; slug: string; count: number }> = [];
+      const seen = new Set<string>();
+      for (const ex of allVisible) {
+        const s = courseSlug(ex.course);
+        byCourse[s] = (byCourse[s] || 0) + 1;
+        byCourse[ex.course] = (byCourse[ex.course] || 0) + 1;
+        if (s && !seen.has(s)) {
+          seen.add(s);
+          courses.push({ name: ex.course, slug: s, count: 0 });
+        }
+      }
+      courses.forEach((c) => (c.count = byCourse[c.slug] || 0));
+      const filtered = slugFilter ? allVisible.filter((ex) => courseSlug(ex.course) === slugFilter) : allVisible;
+      const myAtts = authUser
+        ? ((await env.DB.prepare('SELECT * FROM mock_exam_attempts WHERE studentUid = ? ORDER BY submittedAt DESC').bind(String(authUser.uid)).all<any>())?.results || []).map(hydrateAttemptRow).filter(Boolean)
+        : [];
+      const exams = [];
+      for (const ex of filtered) {
+        const eligibility = await evalAccess(ex, authUser);
+        const mine = myAtts.filter((a: any) => a.examId === ex.id);
+        const latest: any = mine[0] || null;
+        let bestPct: number | null = null;
+        for (const a of mine as any[]) {
+          if (bestPct === null || (Number(a.percentage) || 0) > bestPct) bestPct = Number(a.percentage) || 0;
+        }
+        exams.push({
+          id: ex.id,
+          title: ex.title,
+          course: ex.course,
+          description: ex.description,
+          instructions: ex.instructions,
+          durationMinutes: ex.durationMinutes,
+          passScorePercent: ex.passScorePercent,
+          accessPolicy: ex.accessPolicy,
+          writingGradingMode: ex.writingGradingMode,
+          totalPoints: ex.totalPoints,
+          sectionPoints: ex.sectionPoints,
+          questionCounts: ex.questionCounts,
+          updatedAt: ex.updatedAt,
+          eligibility,
+          attemptCount: mine.length,
+          latestAttempt: latest
+            ? { id: latest.id, submittedAt: latest.submittedAt, totalScore: latest.totalScore, maxScore: latest.maxScore, percentage: latest.percentage, passed: latest.passed, status: latest.status }
+            : null,
+          bestPercentage: bestPct
+        });
+      }
+      return json({ success: true, exams, courses, byCourse });
+    }
+
+    const takeMatch = path.match(/^\/api\/mock-exams\/([^/]+)\/take$/);
+    if (takeMatch && method === 'GET') {
+      const auth = await requireAuthWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const examId = decodeURIComponent(takeMatch[1]).trim();
+      const row = await env.DB.prepare('SELECT * FROM mock_exams WHERE id = ?').bind(examId).first<any>();
+      const exam = hydrateExamRow(row);
+      if (!exam) return fail('Mock exam not found.', 404);
+      const role = String(auth.user?.role || '').toLowerCase();
+      const isStaff = role === 'admin' || role === 'teacher' || String(auth.user?.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase();
+      if (!exam.showInLessonPage && !isStaff) return fail('This mock exam is not currently published for students.', 403);
+      const elig = await evalAccess(exam, auth.user);
+      if (!elig.eligible) return fail(elig.reason, 403);
+      return json({ success: true, exam: stripExam(exam), serverNow: new Date().toISOString() });
+    }
+
+    const submitMatch = path.match(/^\/api\/mock-exams\/([^/]+)\/submit$/);
+    if (submitMatch && method === 'POST') {
+      const auth = await requireAuthWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const examId = decodeURIComponent(submitMatch[1]).trim();
+      const row = await env.DB.prepare('SELECT * FROM mock_exams WHERE id = ?').bind(examId).first<any>();
+      const exam = hydrateExamRow(row);
+      if (!exam) return fail('Mock exam not found.', 404);
+      const role = String(auth.user?.role || '').toLowerCase();
+      const isStaff = role === 'admin' || role === 'teacher' || String(auth.user?.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase();
+      if (!exam.showInLessonPage && !isStaff) return fail('This mock exam is not currently open for submissions.', 403);
+      const elig = await evalAccess(exam, auth.user);
+      if (!elig.eligible) return fail(elig.reason, 403);
+
+      const body = (await request.json().catch(() => ({}))) as any;
+      const answers = body?.answers && typeof body.answers === 'object' ? body.answers : {};
+      const items: any[] = [];
+      const pushChoiceItem = (secKey: string, qObj: any, rawAns: any, opts: any[], meta: any = {}) => {
+        const list = (Array.isArray(opts) ? opts : []).map(normOpt);
+        const hasSel = rawAns !== undefined && rawAns !== null && rawAns !== '';
+        const idx = hasSel ? Math.round(Number(rawAns)) : -1;
+        const ok = Number.isFinite(idx) && idx === qObj.correctOptionIndex;
+        const sOpt = idx >= 0 && idx < list.length ? list[idx] : null;
+        const cOpt = qObj.correctOptionIndex >= 0 && qObj.correctOptionIndex < list.length ? list[qObj.correctOptionIndex] : null;
+        const qType = meta.type || qObj.type || 'mcq';
+        items.push({
+          questionId: qObj.id, section: secKey, type: qType, groupId: meta.groupId || '', groupTitle: meta.groupTitle || '',
+          passage: qObj.passage || '', prompt: qObj.prompt || '', promptImageUrl: qObj.promptImageUrl || '',
+          promptPinyin: qObj.promptPinyin || '', audioUrl: qObj.audioUrl || '', ttsText: qObj.ttsText || '', transcript: qObj.transcript || '',
+          options: list, studentAnswer: hasSel ? idx : null,
+          studentAnswerDisplay: sOpt ? fmtOpt(sOpt, idx, qType) : '', studentOptionImageUrl: sOpt?.imageUrl || '',
+          correctOptionIndex: qObj.correctOptionIndex,
+          correctAnswerDisplay: cOpt ? fmtOpt(cOpt, qObj.correctOptionIndex, qType) : '', correctOptionImageUrl: cOpt?.imageUrl || '',
+          isCorrect: ok, score: ok ? qObj.points : 0, maxPoints: qObj.points, gradingSource: 'auto', needsTeacherReview: false,
+          explanation: qObj.explanation || '', aiFeedback: '', aiStrengths: '', aiImprovements: '', teacherFeedback: ''
+        });
+      };
+      for (const q of exam.sections.listening.questions) {
+        if (q.type === 'top_choice_group') {
+          for (const sub of q.subQuestions || []) pushChoiceItem('listening', sub, answers[sub.id], q.topChoices, { type: 'top_choice_group', groupId: q.id, groupTitle: q.title || 'Shared Choice Bank' });
+        } else {
+          pushChoiceItem('listening', q, answers[q.id], q.options);
+        }
+      }
+      for (const q of exam.sections.reading.questions) {
+        if (q.type === 'top_choice_group') {
+          for (const sub of q.subQuestions || []) pushChoiceItem('reading', sub, answers[sub.id], q.topChoices, { type: 'top_choice_group', groupId: q.id, groupTitle: q.title || 'Shared Choice Bank' });
+        } else if (q.type === 'mcq' || q.type === 'true_false') {
+          pushChoiceItem('reading', q, answers[q.id], q.options);
+        } else {
+          const st = String(answers[q.id] || '').trim().slice(0, 1000);
+          const ok = matchAccepted(st, q.acceptedAnswers);
+          items.push({
+            questionId: q.id, section: 'reading', type: 'fill_blank', passage: q.passage, prompt: q.prompt, promptImageUrl: q.promptImageUrl || '',
+            studentAnswer: st, studentAnswerDisplay: st, acceptedAnswers: q.acceptedAnswers, correctAnswerDisplay: (q.acceptedAnswers || []).join(' / '),
+            isCorrect: ok, score: ok ? q.points : 0, maxPoints: q.points, gradingSource: 'auto', needsTeacherReview: false,
+            explanation: q.explanation, aiFeedback: '', aiStrengths: '', aiImprovements: '', teacherFeedback: ''
+          });
+        }
+      }
+      for (const q of exam.sections.writing.questions) {
+        const st = String(answers[q.id] || '').trim().slice(0, 4000);
+        if (q.type === 'pinyin_to_hanzi' || q.type === 'sentence_order' || q.type === 'auto_short') {
+          const ok = matchAccepted(st, q.acceptedAnswers);
+          items.push({
+            questionId: q.id, section: 'writing', type: q.type, prompt: q.prompt, promptImageUrl: q.promptImageUrl || '',
+            targetPinyin: q.targetPinyin || '', orderItems: q.orderItems || [], referenceHint: q.referenceHint,
+            studentAnswer: st, studentAnswerDisplay: st, acceptedAnswers: q.acceptedAnswers, correctAnswerDisplay: (q.acceptedAnswers || []).join(' / '),
+            isCorrect: ok, score: ok ? q.points : 0, maxPoints: q.points, gradingSource: 'auto', needsTeacherReview: false,
+            explanation: q.explanation, aiFeedback: '', aiStrengths: '', aiImprovements: '', teacherFeedback: ''
+          });
+        } else if (q.type === 'complete_sentence') {
+          const gMode = normCsMode(q.gradingMode);
+          const acc = q.acceptedAnswers || [];
+          if (!st) {
+            items.push({
+              questionId: q.id, section: 'writing', type: 'complete_sentence', gradingMode: gMode, prompt: q.prompt, promptImageUrl: q.promptImageUrl || '',
+              referenceHint: q.referenceHint, rubric: q.rubric, acceptedAnswers: acc, correctAnswerDisplay: acc.join(' / '),
+              studentAnswer: '', studentAnswerDisplay: '', isCorrect: false, score: 0, maxPoints: q.points, gradingSource: 'auto', needsTeacherReview: false,
+              explanation: q.explanation, aiFeedback: 'No response submitted.', aiStrengths: '', aiImprovements: '', teacherFeedback: ''
+            });
+          } else if (gMode !== 'ai_or_teacher' && acc.length > 0 && matchAccepted(st, acc)) {
+            items.push({
+              questionId: q.id, section: 'writing', type: 'complete_sentence', gradingMode: gMode, prompt: q.prompt, promptImageUrl: q.promptImageUrl || '',
+              referenceHint: q.referenceHint, rubric: q.rubric, acceptedAnswers: acc, correctAnswerDisplay: acc.join(' / '),
+              studentAnswer: st, studentAnswerDisplay: st, isCorrect: true, score: q.points, maxPoints: q.points, gradingSource: 'auto', needsTeacherReview: false,
+              explanation: q.explanation, aiFeedback: '', aiStrengths: '', aiImprovements: '', teacherFeedback: ''
+            });
+          } else if (gMode === 'auto_only') {
+            items.push({
+              questionId: q.id, section: 'writing', type: 'complete_sentence', gradingMode: gMode, prompt: q.prompt, promptImageUrl: q.promptImageUrl || '',
+              referenceHint: q.referenceHint, rubric: q.rubric, acceptedAnswers: acc, correctAnswerDisplay: acc.join(' / '),
+              studentAnswer: st, studentAnswerDisplay: st, isCorrect: false, score: 0, maxPoints: q.points, gradingSource: 'auto', needsTeacherReview: false,
+              explanation: q.explanation, aiFeedback: '', aiStrengths: '', aiImprovements: '', teacherFeedback: ''
+            });
+          } else if (exam.writingGradingMode === 'ai_and_teacher') {
+            const aiRes = await gradeFreeWritingWorker(q, st, exam);
+            items.push({
+              questionId: q.id, section: 'writing', type: 'complete_sentence', gradingMode: gMode, prompt: q.prompt, promptImageUrl: q.promptImageUrl || '',
+              referenceHint: q.referenceHint, rubric: q.rubric, acceptedAnswers: acc, correctAnswerDisplay: acc.join(' / '),
+              studentAnswer: st, studentAnswerDisplay: st, isCorrect: aiRes.ok ? aiRes.score >= q.points * 0.6 : false,
+              score: aiRes.score, maxPoints: q.points, gradingSource: aiRes.gradingSource, needsTeacherReview: aiRes.needsTeacherReview,
+              explanation: q.explanation, aiFeedback: aiRes.aiFeedback, aiStrengths: aiRes.aiStrengths, aiImprovements: aiRes.aiImprovements, teacherFeedback: ''
+            });
+          } else {
+            items.push({
+              questionId: q.id, section: 'writing', type: 'complete_sentence', gradingMode: gMode, prompt: q.prompt, promptImageUrl: q.promptImageUrl || '',
+              referenceHint: q.referenceHint, rubric: q.rubric, acceptedAnswers: acc, correctAnswerDisplay: acc.join(' / '),
+              studentAnswer: st, studentAnswerDisplay: st, isCorrect: false, score: 0, maxPoints: q.points, gradingSource: 'pending_teacher', needsTeacherReview: true,
+              explanation: q.explanation, aiFeedback: 'Submitted. Waiting for teacher grading.', aiStrengths: '', aiImprovements: '', teacherFeedback: ''
+            });
+          }
+        } else if (!st) {
+          items.push({
+            questionId: q.id, section: 'writing', type: 'free_writing', prompt: q.prompt, promptImageUrl: q.promptImageUrl || '', referenceHint: q.referenceHint, rubric: q.rubric,
+            studentAnswer: '', studentAnswerDisplay: '', isCorrect: false, score: 0, maxPoints: q.points,
+            gradingSource: 'auto', needsTeacherReview: false, explanation: q.explanation, aiFeedback: 'No response submitted.',
+            aiStrengths: '', aiImprovements: '', teacherFeedback: ''
+          });
+        } else if (exam.writingGradingMode === 'ai_and_teacher') {
+          const aiRes = await gradeFreeWritingWorker(q, st, exam);
+          items.push({
+            questionId: q.id, section: 'writing', type: 'free_writing', prompt: q.prompt, promptImageUrl: q.promptImageUrl || '', referenceHint: q.referenceHint, rubric: q.rubric,
+            studentAnswer: st, studentAnswerDisplay: st, isCorrect: aiRes.ok ? aiRes.score >= q.points * 0.6 : false,
+            score: aiRes.score, maxPoints: q.points, gradingSource: aiRes.gradingSource, needsTeacherReview: aiRes.needsTeacherReview,
+            explanation: q.explanation, aiFeedback: aiRes.aiFeedback, aiStrengths: aiRes.aiStrengths, aiImprovements: aiRes.aiImprovements, teacherFeedback: ''
+          });
+        } else {
+          items.push({
+            questionId: q.id, section: 'writing', type: 'free_writing', prompt: q.prompt, promptImageUrl: q.promptImageUrl || '', referenceHint: q.referenceHint, rubric: q.rubric,
+            studentAnswer: st, studentAnswerDisplay: st, isCorrect: false, score: 0, maxPoints: q.points,
+            gradingSource: 'pending_teacher', needsTeacherReview: true, explanation: q.explanation, aiFeedback: 'Submitted. Waiting for teacher grading.',
+            aiStrengths: '', aiImprovements: '', teacherFeedback: ''
+          });
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const startedMs = Date.parse(String(body?.startedAt || ''));
+      const maxSec = Math.max(60, exam.durationMinutes * 60);
+      let elapsed = Number.isFinite(startedMs) ? Math.max(1, Math.round((Date.now() - startedMs) / 1000)) : Math.max(1, Math.round(Number(body?.elapsedSeconds) || 1));
+      const autoSub = Boolean(body?.autoSubmitted) || elapsed >= maxSec;
+      elapsed = Math.min(elapsed, maxSec);
+      const emailStr = String(auth.user?.email || '');
+      const attempt = recalcAttemptWorker({
+        id: `att_${Date.now()}_${randHex()}`,
+        examId: exam.id,
+        examTitle: exam.title,
+        course: exam.course,
+        studentUid: String(auth.user?.uid || ''),
+        studentName: String(auth.user?.username || (emailStr.includes('@') ? emailStr.split('@')[0] : 'Student')).trim().slice(0, 100),
+        studentEmail: emailStr,
+        startedAt: Number.isFinite(startedMs) ? new Date(startedMs).toISOString() : nowIso,
+        submittedAt: nowIso,
+        elapsedSeconds: elapsed,
+        durationMinutes: exam.durationMinutes,
+        autoSubmitted: autoSub,
+        passScorePercent: exam.passScorePercent,
+        answers,
+        grading: { items, teacherSummaryNote: '' },
+        gradedByUid: '',
+        gradedByName: '',
+        gradedAt: ''
+      });
+      await env.DB.prepare(
+        `INSERT INTO mock_exam_attempts (id, examId, examTitle, course, studentUid, studentName, studentEmail, startedAt, submittedAt, elapsedSeconds, durationMinutes, autoSubmitted, passScorePercent, answersJson, gradingJson, listeningScore, listeningMax, readingScore, readingMax, writingScore, writingMax, totalScore, maxScore, percentage, passed, status, gradedByUid, gradedByName, gradedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(attempt.id, attempt.examId, attempt.examTitle, attempt.course, attempt.studentUid, attempt.studentName, attempt.studentEmail, attempt.startedAt, attempt.submittedAt, attempt.elapsedSeconds, attempt.durationMinutes, attempt.autoSubmitted ? 1 : 0, attempt.passScorePercent, JSON.stringify(attempt.answers), JSON.stringify(attempt.grading), attempt.listeningScore, attempt.listeningMax, attempt.readingScore, attempt.readingMax, attempt.writingScore, attempt.writingMax, attempt.totalScore, attempt.maxScore, attempt.percentage, attempt.passed ? 1 : 0, attempt.status, '', '', '')
+        .run();
+      return json({ success: true, attempt }, 201);
+    }
+
+    if (path === '/api/my-mock-exam-attempts' && method === 'GET') {
+      const auth = await requireAuthWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const examIdFilter = String(url.searchParams.get('examId') || '').trim();
+      const rows = examIdFilter
+        ? await env.DB.prepare('SELECT * FROM mock_exam_attempts WHERE studentUid = ? AND examId = ? ORDER BY submittedAt DESC').bind(String(auth.user?.uid), examIdFilter).all<any>()
+        : await env.DB.prepare('SELECT * FROM mock_exam_attempts WHERE studentUid = ? ORDER BY submittedAt DESC').bind(String(auth.user?.uid)).all<any>();
+      return json({ success: true, attempts: (rows?.results || []).map(hydrateAttemptRow).filter(Boolean) });
     }
   }
 

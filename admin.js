@@ -23,6 +23,7 @@
     games: 'Wordwall Games',
     users: 'Users & Memberships',
     classes: 'Classes & Batches',
+    mockExams: 'Mock Exams',
     reviews: 'Reviews',
     connection: 'Connection'
   };
@@ -21074,8 +21075,52 @@
     else if (state.activeTab === 'games') renderGamesTab(viewport);
     else if (state.activeTab === 'users') renderUsersTab(viewport);
     else if (state.activeTab === 'classes') renderClassesTab(viewport);
+    else if (state.activeTab === 'mockExams') renderMockExamsTab(viewport);
     else if (state.activeTab === 'reviews') renderReviewsTab(viewport);
     else if (state.activeTab === 'connection') renderConnectionTab(viewport);
+  }
+
+  let adminMockExamManager = null;
+
+  function renderMockExamsTab(viewport) {
+    if (!window.LinguaMockExamManager || typeof window.LinguaMockExamManager.create !== 'function') {
+      viewport.innerHTML = `<div class="admin-card"><p>Mock Exam manager script did not load. Please refresh the page.</p></div>`;
+      return;
+    }
+    if (!adminMockExamManager) {
+      adminMockExamManager = window.LinguaMockExamManager.create({
+        isAdmin: () => true,
+        getApiBase: () => {
+          if (typeof getBackendApiBase === 'function') return getBackendApiBase();
+          return window.LinguaBackendConfig && typeof window.LinguaBackendConfig.getApiBase === 'function'
+            ? window.LinguaBackendConfig.getApiBase()
+            : '';
+        },
+        getAuthHeaders: async () => {
+          if (typeof buildAdminAuthHeaders === 'function') {
+            return await buildAdminAuthHeaders({ forceRefresh: false });
+          }
+          const tok = window.LinguaAuth?.getAuthToken ? window.LinguaAuth.getAuthToken() : '';
+          return tok ? { Authorization: `Bearer ${tok}` } : {};
+        },
+        getAvailableCourses: () => {
+          const out = [];
+          if (Array.isArray(state.siteConfig?.courses)) out.push(...state.siteConfig.courses);
+          (state.lessonsData?.Lessons || []).forEach((l) => {
+            if (l && (l.course || l.level)) out.push(l.course || l.level);
+          });
+          return out;
+        },
+        onCountChange: (count) => {
+          const el = document.getElementById('countMockExams');
+          if (el) el.textContent = String(count || 0);
+        },
+        showToast: (msg, type) => {
+          if (typeof toast === 'function') toast(msg, type === 'error' ? 'error' : 'success');
+        }
+      });
+    }
+    adminMockExamManager.mount(viewport);
   }
 
   function updateAuthGateUI(s) {

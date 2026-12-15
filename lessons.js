@@ -1408,6 +1408,7 @@
             const count = visibleLessons.filter((l) => courseKeySlug(getLessonCourse(l)) === slug).length;
             const isActive = courseKeySlug(activeCourseName) === slug;
             const cInfo = getCoursePricingInfo(courseName);
+            const mockCount = getCourseMockExamCount(courseName);
             return `
               <button
                 type="button"
@@ -1418,7 +1419,7 @@
               >
                 <span class="course-nav-main">
                   <span class="course-nav-name">${escapeHTML(courseName)}</span>
-                  <span class="course-nav-meta">${cInfo.unlocked ? 'Unlocked' : cInfo.isPracticeOnly ? 'Practice Only' : `${Number(cInfo.price || 0).toLocaleString('en-US')} Kyat`}</span>
+                  <span class="course-nav-meta">${cInfo.unlocked ? 'Unlocked' : cInfo.isPracticeOnly ? 'Practice Only' : `${Number(cInfo.price || 0).toLocaleString('en-US')} Kyat`}${mockCount > 0 ? ` · ${mockCount} Mock Exam${mockCount === 1 ? '' : 's'}` : ''}</span>
                 </span>
                 <span class="course-nav-count">${count}</span>
               </button>
@@ -1471,12 +1472,19 @@
     const fullPriceFmt = Number(info.price || 0).toLocaleString('en-US');
     const hasCourseExercises = Boolean(info.hasExercises);
 
+    const mockExamCount = getCourseMockExamCount(info.courseName);
+    const mockExamHref = `mock-exam.html?course=${encodeURIComponent(info.courseName)}`;
+
     header.innerHTML = `
       <div class="course-banner-info">
         <div class="course-banner-kicker">Active Course</div>
         <h2 class="course-banner-title">${escapeHTML(info.courseName)}</h2>
         <p class="course-banner-desc">
           <span class="tabular-nums">${courseLessonCount}</span> lesson${courseLessonCount === 1 ? '' : 's'} available${
+            mockExamCount > 0
+              ? ` · <span class="tabular-nums">${mockExamCount}</span> timed mock exam paper${mockExamCount === 1 ? '' : 's'} ready`
+              : ''
+          }${
             hasCourseExercises
               ? ` · Unlock full lessons (with Video) or choose <strong>Practice Only (${practicePriceFmt} Kyat)</strong> for Exercises, Writing &amp; Pronunciation.`
               : ` · Unlock full lessons (with Video, Writing &amp; Pronunciation).`
@@ -1484,6 +1492,11 @@
         </p>
       </div>
       <div class="course-banner-actions">
+        ${
+          mockExamCount > 0
+            ? `<a href="${escapeHTML(mockExamHref)}" class="btn course-mock-exam-btn" id="btnCourseMockExams">Mock Exam Papers (<span class="tabular-nums">${mockExamCount}</span>) →</a>`
+            : ''
+        }
         ${
           isUnlocked
             ? `<span class="course-unlocked-badge">✓ Full Course Unlocked</span>`
@@ -11836,8 +11849,47 @@
       });
     }
 
-    await Promise.all([loadLessonsWorkbook(), loadStudentSlideDecks()]);
+    await Promise.all([loadLessonsWorkbook(), loadStudentSlideDecks(), loadCourseMockExamCounts()]);
     handleUrlParams();
+  }
+
+  let mockExamsByCourseSlug = {};
+
+  function getCourseMockExamCount(courseName) {
+    const slug = courseKeySlug(courseName || '');
+    if (!slug) return 0;
+    return Number(mockExamsByCourseSlug[slug] || 0);
+  }
+
+  async function loadCourseMockExamCounts() {
+    try {
+      const base =
+        window.LinguaBackendConfig && typeof window.LinguaBackendConfig.getApiBase === 'function'
+          ? String(window.LinguaBackendConfig.getApiBase() || '').replace(/\/+$/, '')
+          : '';
+      const resp = await fetch(`${base}/api/mock-exams`, { cache: 'no-store' });
+      if (!resp.ok) return;
+      const data = await resp.json().catch(() => null);
+      if (!data || !data.success) return;
+      const nextMap = {};
+      const byCourse = data.byCourse && typeof data.byCourse === 'object' ? data.byCourse : {};
+      for (const [k, v] of Object.entries(byCourse)) {
+        const slug = courseKeySlug(k);
+        if (slug) nextMap[slug] = Math.max(Number(nextMap[slug] || 0), Number(v) || 0);
+      }
+      if (Array.isArray(data.courses)) {
+        data.courses.forEach((c) => {
+          const slug = courseKeySlug(c?.name || c?.slug || '');
+          if (slug) nextMap[slug] = Number(c?.count) || 0;
+        });
+      }
+      mockExamsByCourseSlug = nextMap;
+      renderCourseSidebar();
+      const visible = getVisibleLessonsList().filter(
+        (l) => courseKeySlug(getLessonCourse(l)) === courseKeySlug(activeCourseName)
+      );
+      renderActiveCourseHeader(visible.length);
+    } catch (_) {}
   }
 
   // Expose global controller

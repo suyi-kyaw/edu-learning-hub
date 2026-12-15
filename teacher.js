@@ -635,6 +635,7 @@
     { id: 'classes', label: 'My Classes' },
     { id: 'progress', label: 'Student Progress' },
     { id: 'slides', label: 'Teaching Slides' },
+    { id: 'mock-exams', label: 'Mock Exams' },
     { id: 'online', label: 'Online Class' },
     { id: 'guides', label: 'Lesson Guides' }
   ];
@@ -5904,6 +5905,8 @@
       renderMyClassesSection(mainEl);
     } else if (appState.activeNav === 'progress') {
       renderStudentProgressSection(mainEl);
+    } else if (appState.activeNav === 'mock-exams') {
+      renderMockExamsSection(mainEl);
     } else if (appState.activeNav === 'online') {
       renderOnlineClassSection(mainEl);
     } else if (appState.activeNav === 'guides') {
@@ -5911,6 +5914,54 @@
     } else {
       renderDashboardSection(mainEl);
     }
+  }
+
+  let teacherMockExamManager = null;
+
+  function renderMockExamsSection(container) {
+    if (!window.LinguaMockExamManager || typeof window.LinguaMockExamManager.create !== 'function') {
+      container.innerHTML = `<div class="teacher-empty-state">Mock Exam manager script did not load. Please refresh the page.</div>`;
+      return;
+    }
+    if (!teacherMockExamManager) {
+      teacherMockExamManager = window.LinguaMockExamManager.create({
+        isAdmin: () => isPortalAdminUser(appState.auth),
+        getApiBase: () =>
+          window.LinguaBackendConfig && typeof window.LinguaBackendConfig.getApiBase === 'function'
+            ? window.LinguaBackendConfig.getApiBase()
+            : '',
+        getAuthHeaders: async () => {
+          const hdrs = {};
+          const api = getAuthApi();
+          let tok = '';
+          if (api && typeof api.getAuthToken === 'function') {
+            tok = api.getAuthToken() || '';
+          }
+          if (!tok && api && typeof api.ensureWorkerAuthToken === 'function') {
+            try {
+              tok = (await api.ensureWorkerAuthToken({ forceRefresh: false })) || '';
+            } catch (_) {}
+          }
+          if (tok) hdrs['Authorization'] = `Bearer ${tok}`;
+          const uid = appState.auth?.user?.uid || appState.auth?.profile?.uid || '';
+          if (uid) {
+            hdrs['X-User-Uid'] = uid;
+            if (isPortalAdminUser(appState.auth)) hdrs['X-Admin-Uid'] = uid;
+          }
+          return hdrs;
+        },
+        getAvailableCourses: () => {
+          const lessons = Array.isArray(appState.workbookLessons) ? appState.workbookLessons : [];
+          return lessons.map((l) => l?.course || l?.level).filter(Boolean);
+        },
+        showToast: (msg, type) => {
+          if (window.LinguaAuthUI && typeof window.LinguaAuthUI.showToast === 'function') {
+            window.LinguaAuthUI.showToast(msg, type === 'error' ? 'error' : 'success');
+          }
+        }
+      });
+    }
+    teacherMockExamManager.mount(container);
   }
 
   // Keyboard navigation during Fullscreen Present Stage & Slide Studio Shortcuts
