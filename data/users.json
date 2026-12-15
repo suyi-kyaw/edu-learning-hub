@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-15T13:11:10.604Z",
+  "updatedAt": "2026-12-15T13:13:05.078Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -474,7 +474,7 @@
   "lessonCatalog": {
     "hsk2-01": {
       "lessonId": "hsk2-01",
-      "title": "She treated us to Peking Duck",
+      "title": "Lesson 1 - She treated us to Peking Duck",
       "course": "HSK 2",
       "audience": "Adult",
       "accessType": "paid",
@@ -483,8 +483,8 @@
       "xp": 0,
       "hasExercises": true,
       "showInLessonPage": true,
-      "updatedBy": "syndkyaw@gmail.com",
-      "updatedAt": "2026-12-15T12:14:40.511Z"
+      "updatedBy": "usr_99505b831dfb2780349f",
+      "updatedAt": "2026-12-15T13:13:04.851Z"
     },
     "hsk-4861": {
       "lessonId": "hsk-4861",
