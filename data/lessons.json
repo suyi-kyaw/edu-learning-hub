@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-15T13:13:32.202Z",
+  "updatedAt": "2026-12-15T13:14:15.094Z",
   "sheets": {
     "Lessons": [
       {
@@ -35,8 +35,8 @@
         "category": "HSK 2",
         "categoryKey": "hsk2",
         "categoryNum": "HSK 2",
-        "title": "Let's take a taxi to Peking University instead",
-        "chineseTitle": "还是打车去北大吧",
+        "title": "Lesson 2 - Let's take a taxi to Peking University instead",
+        "chineseTitle": "第 2 课 - 还是打车去北大吧",
         "pinyin": "Háishi dăche qu Beida ba",
         "meaning": "Let's take a taxi to Peking University instead",
         "level": "HSK 2",
