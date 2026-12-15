@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-15T13:12:55.820Z",
+  "updatedAt": "2026-12-15T13:13:32.202Z",
   "sheets": {
     "Lessons": [
       {
@@ -11,7 +11,7 @@
         "categoryKey": "hsk2",
         "categoryNum": "HSK 2",
         "title": "Lesson 1 - She treated us to Peking Duck",
-        "chineseTitle": "她请我们吃了北京烤鸭",
+        "chineseTitle": "第 1 课 - 她请我们吃了北京烤鸭",
         "pinyin": "Tā qǐng wǒmen chī le Běijīng kǎoyā",
         "meaning": "She treated us to Peking Duck",
         "level": "HSK 2",
