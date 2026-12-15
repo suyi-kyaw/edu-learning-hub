@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-15T13:14:25.988Z",
+  "updatedAt": "2026-12-15T13:15:15.508Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -502,7 +502,7 @@
     },
     "hsk-8071": {
       "lessonId": "hsk-8071",
-      "title": "I want to visit Xi'an",
+      "title": "Lesson 3 - I want to visit Xi'an",
       "course": "HSK 2",
       "audience": "Adult",
       "accessType": "paid",
@@ -511,8 +511,8 @@
       "xp": 0,
       "hasExercises": true,
       "showInLessonPage": false,
-      "updatedBy": "syndkyaw@gmail.com",
-      "updatedAt": "2026-12-15T12:14:40.511Z"
+      "updatedBy": "usr_99505b831dfb2780349f",
+      "updatedAt": "2026-12-15T13:15:15.323Z"
     }
   }
 }
