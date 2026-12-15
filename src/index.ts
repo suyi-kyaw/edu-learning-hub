@@ -8,6 +8,8 @@
 import * as XLSX from 'xlsx';
 // @ts-ignore CommonJS module shared with Node server
 import edgeTts from '../lib/edge-tts.js';
+// @ts-ignore Bundled official mock exam seed
+import defaultMockExamsSeed from '../data/mock-exams.json';
 
 export interface R2MultipartUploadLike {
   uploadId: string;
@@ -13636,6 +13638,45 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     path.startsWith('/api/mock-exams/') ||
     path === '/api/my-mock-exam-attempts'
   ) {
+    // One-time idempotent seed of bundled HSK 2 Mockup Test 1 (H20901) into D1
+    try {
+      const seedKey = 'seed_hsk2_h20901_mock1_v1';
+      const metaRow = await env.DB.prepare('SELECT value FROM d1_meta WHERE key = ?').bind(seedKey).first<any>();
+      if (!metaRow) {
+        const seedExams = Array.isArray((defaultMockExamsSeed as any)?.exams) ? (defaultMockExamsSeed as any).exams : [];
+        const nowSeedIso = new Date().toISOString();
+        for (const se of seedExams) {
+          if (!se || !se.id || !se.title) continue;
+          await env.DB.prepare(
+            `INSERT OR IGNORE INTO mock_exams (id, title, course, description, instructions, durationMinutes, passScorePercent, showInLessonPage, accessPolicy, writingGradingMode, sectionsJson, totalPoints, createdByUid, createdByName, createdAt, updatedAt)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+            .bind(
+              String(se.id),
+              String(se.title),
+              String(se.course || 'HSK 2'),
+              String(se.description || ''),
+              String(se.instructions || ''),
+              Math.round(Number(se.durationMinutes) || 55),
+              Math.round(Number(se.passScorePercent ?? 60)),
+              se.showInLessonPage ? 1 : 0,
+              String(se.accessPolicy || 'any_signed_in'),
+              String(se.writingGradingMode || 'ai_and_teacher'),
+              JSON.stringify(se.sections || {}),
+              Number(se.totalPoints) || 0,
+              String(se.createdByUid || 'system_seed_hsk2'),
+              String(se.createdByName || 'HSK 2 Official Paper (H20901)'),
+              String(se.createdAt || nowSeedIso),
+              String(se.updatedAt || nowSeedIso)
+            )
+            .run();
+        }
+        await env.DB.prepare('INSERT OR REPLACE INTO d1_meta (key, value, updated_at) VALUES (?, ?, ?)')
+          .bind(seedKey, '1', nowSeedIso)
+          .run();
+      }
+    } catch (_) {}
+
     const courseSlug = (v: any) =>
       String(v || '')
         .trim()

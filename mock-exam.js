@@ -302,6 +302,16 @@
     ];
   }
 
+  function getActiveSectionOrder(exam) {
+    const order = ['listening', 'reading', 'writing'];
+    const active = order.filter((k) => flattenSectionItems(exam, k).length > 0);
+    return active.length > 0 ? active : ['listening'];
+  }
+
+  function formatMultiline(text) {
+    return escapeHTML(text || '').replace(/\n/g, '<br>');
+  }
+
   function isItemIdAnswered(id) {
     const val = state.answers[id];
     if (val === undefined || val === null) return false;
@@ -656,11 +666,13 @@
                         <h2 class="me-exam-card-title">${escapeHTML(ex.title)}</h2>
                         ${ex.description ? `<p class="me-exam-card-desc">${escapeHTML(ex.description)}</p>` : ''}
                         <div class="me-section-summary me-tabular">
-                          <span>Listening (${qc.listening})</span>
-                          <span>·</span>
-                          <span>Reading (${qc.reading})</span>
-                          <span>·</span>
-                          <span>Writing (${qc.writing})</span>
+                          ${[
+                            qc.listening > 0 ? `<span>Listening (${qc.listening})</span>` : '',
+                            qc.reading > 0 ? `<span>Reading (${qc.reading})</span>` : '',
+                            qc.writing > 0 ? `<span>Writing (${qc.writing})</span>` : ''
+                          ]
+                            .filter(Boolean)
+                            .join('<span>·</span>')}
                         </div>
                       </div>
 
@@ -745,18 +757,21 @@
           </div>
 
           <div class="me-briefing-sections">
-            <div class="me-briefing-sec-row">
-              <strong>1. Listening</strong>
-              <span class="me-tabular">${qc.listening} question${qc.listening === 1 ? '' : 's'} · ${sp.listening} pts</span>
-            </div>
-            <div class="me-briefing-sec-row">
-              <strong>2. Reading</strong>
-              <span class="me-tabular">${qc.reading} question${qc.reading === 1 ? '' : 's'} · ${sp.reading} pts</span>
-            </div>
-            <div class="me-briefing-sec-row">
-              <strong>3. Writing</strong>
-              <span class="me-tabular">${qc.writing} question${qc.writing === 1 ? '' : 's'} · ${sp.writing} pts</span>
-            </div>
+            ${[
+              { key: 'listening', label: 'Listening', count: qc.listening, pts: sp.listening },
+              { key: 'reading', label: 'Reading', count: qc.reading, pts: sp.reading },
+              { key: 'writing', label: 'Writing', count: qc.writing, pts: sp.writing }
+            ]
+              .filter((s) => s.count > 0)
+              .map(
+                (s, idx) => `
+                  <div class="me-briefing-sec-row">
+                    <strong>${idx + 1}. ${s.label}</strong>
+                    <span class="me-tabular">${s.count} question${s.count === 1 ? '' : 's'} · ${s.pts} pts</span>
+                  </div>
+                `
+              )
+              .join('')}
           </div>
 
           ${ex.instructions ? `<div class="me-briefing-note"><strong>Exam Instructions:</strong> ${escapeHTML(ex.instructions)}</div>` : ''}
@@ -764,7 +779,7 @@
           <div class="me-rules-box">
             <strong>Before You Begin:</strong>
             <ul>
-              <li>The countdown timer starts immediately and runs continuously across Listening, Reading, and Writing.</li>
+              <li>The countdown timer starts immediately and runs continuously across all exam sections.</li>
               <li>Grades, correct answers, and feedback are revealed <strong>only after you submit</strong>.</li>
               <li>If the timer reaches <strong>00:00</strong>, your current answers are submitted automatically and graded immediately.</li>
             </ul>
@@ -785,7 +800,13 @@
 
   function renderAudioBox(q) {
     const hasAudio = Boolean(q.audioUrl || q.ttsText);
-    if (!hasAudio) return '';
+    if (!hasAudio) {
+      return `
+        <div class="me-audio-box is-pending">
+          <span class="me-audio-pending-note">Audio recording pending teacher upload</span>
+        </div>
+      `;
+    }
     const maxR = Number(q.maxReplays) || 0;
     const used = Number(state.replays[q.id]) || 0;
     const exhausted = maxR > 0 && used >= maxR;
@@ -919,7 +940,7 @@
                       ? `<div class="me-prompt-img-frame"><img src="${escapeHTML(resolveMediaUrl(sub.promptImageUrl))}" alt="Question ${num} visual" loading="lazy"></div>`
                       : ''
                   }
-                  ${sub.prompt ? `<div class="me-q-prompt">${escapeHTML(sub.prompt)}</div>` : ''}
+                  ${sub.prompt ? `<div class="me-q-prompt">${formatMultiline(sub.prompt)}</div>` : ''}
                   ${sub.promptPinyin ? `<div class="me-q-pinyin">${escapeHTML(sub.promptPinyin)}</div>` : ''}
                   <div class="me-bank-pick-row" data-me-opt-group="${escapeHTML(sub.id)}">
                     <span class="me-bank-pick-label">Choose from top bank:</span>
@@ -1060,8 +1081,11 @@
     const allItems = getAllExamQuestions(exam);
     const answeredCount = allItems.filter((x) => isItemIdAnswered(x.id)).length;
     const unansweredCount = allItems.length - answeredCount;
-    const secOrder = ['listening', 'reading', 'writing'];
-    const activeSec = exam.sections[state.activeSection] || exam.sections.listening;
+    const secOrder = getActiveSectionOrder(exam);
+    if (!secOrder.includes(state.activeSection)) {
+      state.activeSection = secOrder[0];
+    }
+    const activeSec = exam.sections[state.activeSection] || exam.sections[secOrder[0]] || exam.sections.listening;
     const secIdx = secOrder.indexOf(state.activeSection);
     const prevSec = secIdx > 0 ? secOrder[secIdx - 1] : null;
     const nextSec = secIdx < secOrder.length - 1 ? secOrder[secIdx + 1] : null;
@@ -1094,7 +1118,7 @@
                 ? `<div class="me-prompt-img-frame"><img src="${escapeHTML(resolveMediaUrl(q.promptImageUrl))}" alt="Question ${globalNum} visual" loading="lazy"></div>`
                 : ''
             }
-            ${q.prompt ? `<div class="me-q-prompt">${escapeHTML(q.prompt)}</div>` : ''}
+            ${q.prompt ? `<div class="me-q-prompt">${formatMultiline(q.prompt)}</div>` : ''}
             ${q.promptPinyin ? `<div class="me-q-pinyin">${escapeHTML(q.promptPinyin)}</div>` : ''}
             ${renderChoiceOptionsHtml(q, ans)}
           `;
@@ -1106,7 +1130,7 @@
                 ? `<div class="me-prompt-img-frame"><img src="${escapeHTML(resolveMediaUrl(q.promptImageUrl))}" alt="Question ${globalNum} visual" loading="lazy"></div>`
                 : ''
             }
-            ${q.prompt ? `<div class="me-q-prompt">${escapeHTML(q.prompt)}</div>` : ''}
+            ${q.prompt ? `<div class="me-q-prompt">${formatMultiline(q.prompt)}</div>` : ''}
             ${
               q.type === 'fill_blank'
                 ? `<div class="me-text-answer-wrap">
@@ -1191,7 +1215,7 @@
         <aside class="me-runner-sidebar" aria-label="Question Navigator">
           <div class="me-nav-card">
             <div class="me-nav-title">Question Navigator</div>
-            ${secOrder
+            ${['listening', 'reading', 'writing']
               .map((secKey, sIdx) => {
                 const flat = flattenSectionItems(exam, secKey);
                 if (flat.length === 0) return '';
@@ -1300,18 +1324,21 @@
         </section>
 
         <div class="me-report-kpis">
-          <div class="me-stat-box">
-            <div class="me-stat-label">Listening Score</div>
-            <div class="me-stat-val me-tabular">${a.listeningScore} / ${a.listeningMax}</div>
-          </div>
-          <div class="me-stat-box">
-            <div class="me-stat-label">Reading Score</div>
-            <div class="me-stat-val me-tabular">${a.readingScore} / ${a.readingMax}</div>
-          </div>
-          <div class="me-stat-box">
-            <div class="me-stat-label">Writing Score</div>
-            <div class="me-stat-val me-tabular">${a.writingScore} / ${a.writingMax}</div>
-          </div>
+          ${[
+            { label: 'Listening Score', score: a.listeningScore, max: a.listeningMax },
+            { label: 'Reading Score', score: a.readingScore, max: a.readingMax },
+            { label: 'Writing Score', score: a.writingScore, max: a.writingMax }
+          ]
+            .filter((k) => Number(k.max) > 0)
+            .map(
+              (k) => `
+                <div class="me-stat-box">
+                  <div class="me-stat-label">${k.label}</div>
+                  <div class="me-stat-val me-tabular">${k.score} / ${k.max}</div>
+                </div>
+              `
+            )
+            .join('')}
         </div>
 
         ${
@@ -1364,7 +1391,7 @@
                             </div>
                             ${it.passage ? `<div class="me-reading-passage">${escapeHTML(it.passage).replace(/\n/g, '<br>')}</div>` : ''}
                             ${it.promptImageUrl ? `<div class="me-review-img-wrap"><img src="${escapeHTML(resolveMediaUrl(it.promptImageUrl))}" alt="Question visual" class="me-review-img"></div>` : ''}
-                            ${it.prompt ? `<div class="me-q-prompt">${escapeHTML(it.prompt)}</div>` : ''}
+                            ${it.prompt ? `<div class="me-q-prompt">${formatMultiline(it.prompt)}</div>` : ''}
                             ${
                               Array.isArray(it.orderItems) && it.orderItems.length > 0
                                 ? `<div class="me-review-extra"><strong>Word Bank:</strong> ${escapeHTML(it.orderItems.join(' / '))}</div>`

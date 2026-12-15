@@ -1,0 +1,1038 @@
+{
+  "updatedAt": "2026-12-15T00:52:00.000Z",
+  "exams": [
+    {
+      "id": "exam_hsk2_h20901_mock1",
+      "title": "HSK 2 Mockup Test 1 (H20901)",
+      "course": "HSK 2",
+      "description": "Official HSK Level 2 Mock Exam Paper (H20901) with 60 questions covering Listening (Q1–Q35) and Reading (Q36–Q60). Upload Listening audio recordings in the Mock Exam Editor before publishing to students.",
+      "instructions": "This official HSK Level 2 mock test has two sections: Listening (35 questions, ~25 minutes) and Reading (25 questions, ~22 minutes), with 55 minutes total including review time. A score of 60% or higher passes. Your detailed grading report and answer key will be revealed after submission.",
+      "durationMinutes": 55,
+      "passScorePercent": 60,
+      "showInLessonPage": false,
+      "accessPolicy": "any_signed_in",
+      "writingGradingMode": "ai_and_teacher",
+      "sections": {
+        "listening": {
+          "title": "Listening (一、听力)",
+          "instructions": "Listening consists of 4 parts (35 questions). Listen carefully to each recording (maximum 2 replays per item) and select the best answer.",
+          "questions": [
+            {
+              "id": "h20901_q01",
+              "section": "listening",
+              "type": "true_false",
+              "prompt": "Part 1 · Question 1 — Listen to the recording and decide if it matches the picture.",
+              "promptImageUrl": "assets/images/mock-hsk2-test1/q01.jpg",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 1,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q1 = ✗ (Wrong)."
+            },
+            {
+              "id": "h20901_q02",
+              "section": "listening",
+              "type": "true_false",
+              "prompt": "Part 1 · Question 2 — Listen to the recording and decide if it matches the picture.",
+              "promptImageUrl": "assets/images/mock-hsk2-test1/q02.jpg",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 0,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q2 = ✓ (Right)."
+            },
+            {
+              "id": "h20901_q03",
+              "section": "listening",
+              "type": "true_false",
+              "prompt": "Part 1 · Question 3 — Listen to the recording and decide if it matches the picture.",
+              "promptImageUrl": "assets/images/mock-hsk2-test1/q03.jpg",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 1,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q3 = ✗ (Wrong)."
+            },
+            {
+              "id": "h20901_q04",
+              "section": "listening",
+              "type": "true_false",
+              "prompt": "Part 1 · Question 4 — Listen to the recording and decide if it matches the picture.",
+              "promptImageUrl": "assets/images/mock-hsk2-test1/q04.jpg",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 1,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q4 = ✗ (Wrong)."
+            },
+            {
+              "id": "h20901_q05",
+              "section": "listening",
+              "type": "true_false",
+              "prompt": "Part 1 · Question 5 — Listen to the recording and decide if it matches the picture.",
+              "promptImageUrl": "assets/images/mock-hsk2-test1/q05.jpg",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 0,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q5 = ✓ (Right)."
+            },
+            {
+              "id": "h20901_q06",
+              "section": "listening",
+              "type": "true_false",
+              "prompt": "Part 1 · Question 6 — Listen to the recording and decide if it matches the picture.",
+              "promptImageUrl": "assets/images/mock-hsk2-test1/q06.jpg",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 0,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q6 = ✓ (Right)."
+            },
+            {
+              "id": "h20901_q07",
+              "section": "listening",
+              "type": "true_false",
+              "prompt": "Part 1 · Question 7 — Listen to the recording and decide if it matches the picture.",
+              "promptImageUrl": "assets/images/mock-hsk2-test1/q07.jpg",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 1,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q7 = ✗ (Wrong)."
+            },
+            {
+              "id": "h20901_q08",
+              "section": "listening",
+              "type": "true_false",
+              "prompt": "Part 1 · Question 8 — Listen to the recording and decide if it matches the picture.",
+              "promptImageUrl": "assets/images/mock-hsk2-test1/q08.jpg",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 0,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q8 = ✓ (Right)."
+            },
+            {
+              "id": "h20901_q09",
+              "section": "listening",
+              "type": "true_false",
+              "prompt": "Part 1 · Question 9 — Listen to the recording and decide if it matches the picture.",
+              "promptImageUrl": "assets/images/mock-hsk2-test1/q09.jpg",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 1,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q9 = ✗ (Wrong)."
+            },
+            {
+              "id": "h20901_q10",
+              "section": "listening",
+              "type": "true_false",
+              "prompt": "Part 1 · Question 10 — Listen to the recording and decide if it matches the picture.",
+              "promptImageUrl": "assets/images/mock-hsk2-test1/q10.jpg",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 0,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q10 = ✓ (Right)."
+            },
+            {
+              "id": "h20901_grp_l2a",
+              "section": "listening",
+              "type": "top_choice_group",
+              "title": "Part 2 · Set 1 (Questions 11–15)",
+              "instructions": "Listen to each short dialogue and choose the matching picture (A–F) from the top bank. (Note: Picture D is used as the example in the official booklet.)",
+              "topChoices": [
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/l2a_A.jpg" },
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/l2a_B.jpg" },
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/l2a_C.jpg" },
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/l2a_D.jpg" },
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/l2a_E.jpg" },
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/l2a_F.jpg" }
+              ],
+              "subQuestions": [
+                {
+                  "id": "h20901_q11",
+                  "prompt": "Listen to dialogue 11 and select the matching picture (A–F).",
+                  "promptImageUrl": "",
+                  "promptPinyin": "",
+                  "audioUrl": "",
+                  "ttsText": "",
+                  "maxReplays": 2,
+                  "transcript": "",
+                  "correctOptionIndex": 5,
+                  "points": 2,
+                  "explanation": "Official H20901 Answer Key: Q11 = F."
+                },
+                {
+                  "id": "h20901_q12",
+                  "prompt": "Listen to dialogue 12 and select the matching picture (A–F).",
+                  "promptImageUrl": "",
+                  "promptPinyin": "",
+                  "audioUrl": "",
+                  "ttsText": "",
+                  "maxReplays": 2,
+                  "transcript": "",
+                  "correctOptionIndex": 0,
+                  "points": 2,
+                  "explanation": "Official H20901 Answer Key: Q12 = A."
+                },
+                {
+                  "id": "h20901_q13",
+                  "prompt": "Listen to dialogue 13 and select the matching picture (A–F).",
+                  "promptImageUrl": "",
+                  "promptPinyin": "",
+                  "audioUrl": "",
+                  "ttsText": "",
+                  "maxReplays": 2,
+                  "transcript": "",
+                  "correctOptionIndex": 2,
+                  "points": 2,
+                  "explanation": "Official H20901 Answer Key: Q13 = C."
+                },
+                {
+                  "id": "h20901_q14",
+                  "prompt": "Listen to dialogue 14 and select the matching picture (A–F).",
+                  "promptImageUrl": "",
+                  "promptPinyin": "",
+                  "audioUrl": "",
+                  "ttsText": "",
+                  "maxReplays": 2,
+                  "transcript": "",
+                  "correctOptionIndex": 4,
+                  "points": 2,
+                  "explanation": "Official H20901 Answer Key: Q14 = E."
+                },
+                {
+                  "id": "h20901_q15",
+                  "prompt": "Listen to dialogue 15 and select the matching picture (A–F).",
+                  "promptImageUrl": "",
+                  "promptPinyin": "",
+                  "audioUrl": "",
+                  "ttsText": "",
+                  "maxReplays": 2,
+                  "transcript": "",
+                  "correctOptionIndex": 1,
+                  "points": 2,
+                  "explanation": "Official H20901 Answer Key: Q15 = B."
+                }
+              ],
+              "points": 10
+            },
+            {
+              "id": "h20901_grp_l2b",
+              "section": "listening",
+              "type": "top_choice_group",
+              "title": "Part 2 · Set 2 (Questions 16–20)",
+              "instructions": "Listen to each short dialogue and choose the matching picture (A–E) from the top bank.",
+              "topChoices": [
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/l2b_A.jpg" },
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/l2b_B.jpg" },
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/l2b_C.jpg" },
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/l2b_D.jpg" },
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/l2b_E.jpg" }
+              ],
+              "subQuestions": [
+                {
+                  "id": "h20901_q16",
+                  "prompt": "Listen to dialogue 16 and select the matching picture (A–E).",
+                  "promptImageUrl": "",
+                  "promptPinyin": "",
+                  "audioUrl": "",
+                  "ttsText": "",
+                  "maxReplays": 2,
+                  "transcript": "",
+                  "correctOptionIndex": 1,
+                  "points": 2,
+                  "explanation": "Official H20901 Answer Key: Q16 = B."
+                },
+                {
+                  "id": "h20901_q17",
+                  "prompt": "Listen to dialogue 17 and select the matching picture (A–E).",
+                  "promptImageUrl": "",
+                  "promptPinyin": "",
+                  "audioUrl": "",
+                  "ttsText": "",
+                  "maxReplays": 2,
+                  "transcript": "",
+                  "correctOptionIndex": 4,
+                  "points": 2,
+                  "explanation": "Official H20901 Answer Key: Q17 = E."
+                },
+                {
+                  "id": "h20901_q18",
+                  "prompt": "Listen to dialogue 18 and select the matching picture (A–E).",
+                  "promptImageUrl": "",
+                  "promptPinyin": "",
+                  "audioUrl": "",
+                  "ttsText": "",
+                  "maxReplays": 2,
+                  "transcript": "",
+                  "correctOptionIndex": 2,
+                  "points": 2,
+                  "explanation": "Official H20901 Answer Key: Q18 = C."
+                },
+                {
+                  "id": "h20901_q19",
+                  "prompt": "Listen to dialogue 19 and select the matching picture (A–E).",
+                  "promptImageUrl": "",
+                  "promptPinyin": "",
+                  "audioUrl": "",
+                  "ttsText": "",
+                  "maxReplays": 2,
+                  "transcript": "",
+                  "correctOptionIndex": 0,
+                  "points": 2,
+                  "explanation": "Official H20901 Answer Key: Q19 = A."
+                },
+                {
+                  "id": "h20901_q20",
+                  "prompt": "Listen to dialogue 20 and select the matching picture (A–E).",
+                  "promptImageUrl": "",
+                  "promptPinyin": "",
+                  "audioUrl": "",
+                  "ttsText": "",
+                  "maxReplays": 2,
+                  "transcript": "",
+                  "correctOptionIndex": 3,
+                  "points": 2,
+                  "explanation": "Official H20901 Answer Key: Q20 = D."
+                }
+              ],
+              "points": 10
+            },
+            {
+              "id": "h20901_q21",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 3 · Question 21 — Listen to the short dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "牛奶 (niúnǎi)", "imageUrl": "" },
+                { "text": "苹果 (píngguǒ)", "imageUrl": "" },
+                { "text": "西瓜 (xīguā)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 2,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q21 = C (西瓜)."
+            },
+            {
+              "id": "h20901_q22",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 3 · Question 22 — Listen to the short dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "一次 (yí cì)", "imageUrl": "" },
+                { "text": "两次 (liǎng cì)", "imageUrl": "" },
+                { "text": "9次 (9 cì)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 1,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q22 = B (两次)."
+            },
+            {
+              "id": "h20901_q23",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 3 · Question 23 — Listen to the short dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "学校 (xuéxiào)", "imageUrl": "" },
+                { "text": "公司 (gōngsī)", "imageUrl": "" },
+                { "text": "哥哥家 (gēge jiā)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 0,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q23 = A (学校)."
+            },
+            {
+              "id": "h20901_q24",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 3 · Question 24 — Listen to the short dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "想喝水 (xiǎng hē shuǐ)", "imageUrl": "" },
+                { "text": "生病了 (shēngbìng le)", "imageUrl": "" },
+                { "text": "不睡了 (bú shuì le)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 2,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q24 = C (不睡了)."
+            },
+            {
+              "id": "h20901_q25",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 3 · Question 25 — Listen to the short dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "儿子 (érzi)", "imageUrl": "" },
+                { "text": "妈妈 (māma)", "imageUrl": "" },
+                { "text": "丈夫 (zhàngfu)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 0,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q25 = A (儿子)."
+            },
+            {
+              "id": "h20901_q26",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 3 · Question 26 — Listen to the short dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "太晚了 (tài wǎn le)", "imageUrl": "" },
+                { "text": "小张不在 (Xiǎo Zhāng bú zài)", "imageUrl": "" },
+                { "text": "不认识路 (bú rènshi lù)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 0,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q26 = A (太晚了)."
+            },
+            {
+              "id": "h20901_q27",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 3 · Question 27 — Listen to the short dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "两块钱 (liǎng kuài qián)", "imageUrl": "" },
+                { "text": "三块钱 (sān kuài qián)", "imageUrl": "" },
+                { "text": "4块钱 (4 kuài qián)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 1,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q27 = B (三块钱)."
+            },
+            {
+              "id": "h20901_q28",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 3 · Question 28 — Listen to the short dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "晴天 (qíngtiān)", "imageUrl": "" },
+                { "text": "阴天 (yīntiān)", "imageUrl": "" },
+                { "text": "下雨了 (xià yǔ le)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 1,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q28 = B (阴天)."
+            },
+            {
+              "id": "h20901_q29",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 3 · Question 29 — Listen to the short dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "茶 (chá)", "imageUrl": "" },
+                { "text": "菜 (cài)", "imageUrl": "" },
+                { "text": "水果 (shuǐguǒ)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 2,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q29 = C (水果)."
+            },
+            {
+              "id": "h20901_q30",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 3 · Question 30 — Listen to the short dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "唱歌 (chànggē)", "imageUrl": "" },
+                { "text": "跳舞 (tiàowǔ)", "imageUrl": "" },
+                { "text": "上课 (shàngkè)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 2,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q30 = C (上课)."
+            },
+            {
+              "id": "h20901_q31",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 4 · Question 31 — Listen to the longer dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "说得好 (shuō de hǎo)", "imageUrl": "" },
+                { "text": "写得好 (xiě de hǎo)", "imageUrl": "" },
+                { "text": "不会写 (bú huì xiě)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 0,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q31 = A (说得好)."
+            },
+            {
+              "id": "h20901_q32",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 4 · Question 32 — Listen to the longer dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "太高 (tài gāo)", "imageUrl": "" },
+                { "text": "太贵 (tài guì)", "imageUrl": "" },
+                { "text": "颜色不好 (yánsè bù hǎo)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 0,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q32 = A (太高)."
+            },
+            {
+              "id": "h20901_q33",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 4 · Question 33 — Listen to the longer dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "200多 (200 duō)", "imageUrl": "" },
+                { "text": "2000多 (2000 duō)", "imageUrl": "" },
+                { "text": "3000多 (3000 duō)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 1,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q33 = B (2000多)."
+            },
+            {
+              "id": "h20901_q34",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 4 · Question 34 — Listen to the longer dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "学校 (xuéxiào)", "imageUrl": "" },
+                { "text": "医院 (yīyuàn)", "imageUrl": "" },
+                { "text": "饭店 (fàndiàn)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 1,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q34 = B (医院)."
+            },
+            {
+              "id": "h20901_q35",
+              "section": "listening",
+              "type": "mcq",
+              "prompt": "Part 4 · Question 35 — Listen to the longer dialogue and question, then choose the best answer.",
+              "promptImageUrl": "",
+              "promptPinyin": "",
+              "audioUrl": "",
+              "ttsText": "",
+              "maxReplays": 2,
+              "transcript": "",
+              "options": [
+                { "text": "13号 (13 hào)", "imageUrl": "" },
+                { "text": "14号 (14 hào)", "imageUrl": "" },
+                { "text": "15号 (15 hào)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 2,
+              "points": 2,
+              "explanation": "Official H20901 Answer Key: Q35 = C (15号)."
+            }
+          ]
+        },
+        "reading": {
+          "title": "Reading (二、阅读)",
+          "instructions": "Reading consists of 4 parts (25 questions). Read each sentence, dialogue, and short passage carefully and choose the best answer.",
+          "questions": [
+            {
+              "id": "h20901_grp_r1",
+              "section": "reading",
+              "type": "top_choice_group",
+              "title": "Part 1 · Match Sentences to Pictures (Questions 36–40)",
+              "instructions": "Read each sentence and choose the matching picture (A–F) from the bank above. (Note: Picture D is used as the example in the official booklet.)",
+              "topChoices": [
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/r1_A.jpg" },
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/r1_B.jpg" },
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/r1_C.jpg" },
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/r1_D.jpg" },
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/r1_E.jpg" },
+                { "text": "", "imageUrl": "assets/images/mock-hsk2-test1/r1_F.jpg" }
+              ],
+              "subQuestions": [
+                {
+                  "id": "h20901_q36",
+                  "passage": "",
+                  "prompt": "给您介绍一下，这是我们公司的李先生。\nGěi nín jièshào yíxià, zhè shì wǒmen gōngsī de Lǐ xiānsheng.",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 5,
+                  "points": 2,
+                  "explanation": "Picture F shows colleagues being introduced and shaking hands (介绍)."
+                },
+                {
+                  "id": "h20901_q37",
+                  "passage": "",
+                  "prompt": "看书时间长了，眼睛得休息休息。\nKàn shū shíjiān cháng le, yǎnjing děi xiūxi xiūxi.",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 4,
+                  "points": 2,
+                  "explanation": "Picture E shows a woman using eye drops to rest her eyes (眼睛)."
+                },
+                {
+                  "id": "h20901_q38",
+                  "passage": "",
+                  "prompt": "那是我孩子，她爱跳舞。\nNà shì wǒ háizi, tā ài tiàowǔ.",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 2,
+                  "points": 2,
+                  "explanation": "Picture C shows a girl dancing (跳舞)."
+                },
+                {
+                  "id": "h20901_q39",
+                  "passage": "",
+                  "prompt": "今天下雪了，天气很冷。\nJīntiān xià xuě le, tiānqì hěn lěng.",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 1,
+                  "points": 2,
+                  "explanation": "Picture B shows a girl dressed warmly in a winter hood in cold snowy weather (下雪, 很冷)."
+                },
+                {
+                  "id": "h20901_q40",
+                  "passage": "",
+                  "prompt": "因为我不会游泳，所以，小鱼，你好！\nYīnwèi wǒ bú huì yóuyǒng, suǒyǐ, xiǎoyú, nǐ hǎo!",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 0,
+                  "points": 2,
+                  "explanation": "Picture A shows a cat peering at a little goldfish (小鱼) inside a fishbowl."
+                }
+              ],
+              "points": 10
+            },
+            {
+              "id": "h20901_grp_r2",
+              "section": "reading",
+              "type": "top_choice_group",
+              "title": "Part 2 · Fill in the Blanks from Word Bank (Questions 41–45)",
+              "instructions": "Choose the correct word (A–F) from the top bank to complete each sentence. (Note: Word E 贵 is used as the example in the official booklet.)",
+              "topChoices": [
+                { "text": "完 (wán)", "imageUrl": "" },
+                { "text": "进 (jìn)", "imageUrl": "" },
+                { "text": "过 (guo)", "imageUrl": "" },
+                { "text": "千 (qiān)", "imageUrl": "" },
+                { "text": "贵 (guì)", "imageUrl": "" },
+                { "text": "自行车 (zìxíngchē)", "imageUrl": "" }
+              ],
+              "subQuestions": [
+                {
+                  "id": "h20901_q41",
+                  "passage": "",
+                  "prompt": "这个船非常大，可以坐几（ ）人。\nZhège chuán fēicháng dà, kěyǐ zuò jǐ ( ) rén.",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 3,
+                  "points": 2,
+                  "explanation": "几千人 (jǐ qiān rén) = several thousand people. Correct answer: D (千)."
+                },
+                {
+                  "id": "h20901_q42",
+                  "passage": "",
+                  "prompt": "请（ ），这就是我的房间。\nQǐng ( ), zhè jiù shì wǒ de fángjiān.",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 1,
+                  "points": 2,
+                  "explanation": "请进 (qǐng jìn) = please come in. Correct answer: B (进)."
+                },
+                {
+                  "id": "h20901_q43",
+                  "passage": "",
+                  "prompt": "昨天的考试题太多，我没有做（ ）。\nZuótiān de kǎoshì tí tài duō, wǒ méiyǒu zuò ( ).",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 0,
+                  "points": 2,
+                  "explanation": "没有做完 (méiyǒu zuò wán) = did not finish doing. Correct answer: A (完)."
+                },
+                {
+                  "id": "h20901_q44",
+                  "passage": "",
+                  "prompt": "我没去（ ）中国，我希望今年能去中国旅游。\nWǒ méi qù ( ) Zhōngguó, wǒ xīwàng jīnnián néng qù Zhōngguó lǚyóu.",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 2,
+                  "points": 2,
+                  "explanation": "没去过中国 (méi qù guo Zhōngguó) = have never been to China. Correct answer: C (过)."
+                },
+                {
+                  "id": "h20901_q45",
+                  "passage": "女：对不起，我不能和你一起去买（ ）了。\n男：没关系，我知道你很忙。",
+                  "prompt": "Nǚ: Duìbuqǐ, wǒ bù néng hé nǐ yìqǐ qù mǎi ( ) le.\nNán: Méi guānxi, wǒ zhīdào nǐ hěn máng.",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 5,
+                  "points": 2,
+                  "explanation": "买自行车 (mǎi zìxíngchē) = buy a bicycle. Correct answer: F (自行车)."
+                }
+              ],
+              "points": 10
+            },
+            {
+              "id": "h20901_q46",
+              "section": "reading",
+              "type": "true_false",
+              "passage": "我上午去外面买了个新手机，九百多块钱，很便宜。\nWǒ shàngwǔ qù wàimiàn mǎi le ge xīn shǒujī, jiǔbǎi duō kuài qián, hěn piányi.",
+              "prompt": "★ 那个手机不到一千元。\n(Nàge shǒujī bú dào yìqiān yuán.)",
+              "promptImageUrl": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 0,
+              "acceptedAnswers": [],
+              "points": 2,
+              "explanation": "The phone cost 九百多块钱 (900+ yuan), which is less than 1,000 yuan (不到一千元). Answer: ✓ (Right)."
+            },
+            {
+              "id": "h20901_q47",
+              "section": "reading",
+              "type": "true_false",
+              "passage": "时间过得真快，我来北京10年了。我女儿已经5岁多了，都开始学习写汉字了。\nShíjiān guò de zhēn kuài, wǒ lái Běijīng 10 nián le. Wǒ nǚ'ér yǐjīng 5 suì duō le, dōu kāishǐ xuéxí xiě Hànzì le.",
+              "prompt": "★ 我有两个孩子。\n(Wǒ yǒu liǎng ge háizi.)",
+              "promptImageUrl": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 1,
+              "acceptedAnswers": [],
+              "points": 2,
+              "explanation": "The passage only mentions one daughter (我女儿), not two children. Answer: ✗ (Wrong)."
+            },
+            {
+              "id": "h20901_q48",
+              "section": "reading",
+              "type": "true_false",
+              "passage": "今天是7月12日，再有三天就是我爸爸的生日了。我想送他一个电脑。\nJīntiān shì 7 yuè 12 rì, zài yǒu sān tiān jiù shì wǒ bàba de shēngrì le. Wǒ xiǎng sòng tā yí ge diànnǎo.",
+              "prompt": "★ 7月15日是我的生日。\n(7 yuè 15 rì shì wǒ de shēngrì.)",
+              "promptImageUrl": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 1,
+              "acceptedAnswers": [],
+              "points": 2,
+              "explanation": "July 15 is the speaker's father's birthday (我爸爸的生日), not the speaker's own birthday. Answer: ✗ (Wrong)."
+            },
+            {
+              "id": "h20901_q49",
+              "section": "reading",
+              "type": "true_false",
+              "passage": "喂，姐，我的飞机是十点零七的，再有20分钟我就到机场了。我们下午见。\nWèi, jiě, wǒ de fēijī shì shí diǎn líng qī de, zài yǒu 20 fēnzhōng wǒ jiù dào jīchǎng le. Wǒmen xiàwǔ jiàn.",
+              "prompt": "★ 我在去机场的路上。\n(Wǒ zài qù jīchǎng de lùshang.)",
+              "promptImageUrl": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 0,
+              "acceptedAnswers": [],
+              "points": 2,
+              "explanation": "再有20分钟我就到机场了 means the speaker will arrive at the airport in 20 minutes, so they are on the way there. Answer: ✓ (Right)."
+            },
+            {
+              "id": "h20901_q50",
+              "section": "reading",
+              "type": "true_false",
+              "passage": "昨天和朋友们在外面玩儿了一个晚上，很累，但是很高兴。\nZuótiān hé péngyoumen zài wàimiàn wánr le yí ge wǎnshang, hěn lèi, dànshì hěn gāoxìng.",
+              "prompt": "★ 昨天玩儿得不高兴。\n(Zuótiān wánr de bù gāoxìng.)",
+              "promptImageUrl": "",
+              "options": [
+                { "text": "Right (✓)", "imageUrl": "" },
+                { "text": "Wrong (✗)", "imageUrl": "" }
+              ],
+              "correctOptionIndex": 1,
+              "acceptedAnswers": [],
+              "points": 2,
+              "explanation": "The passage says 但是很高兴 (but very happy), contradicting 不高兴. Answer: ✗ (Wrong)."
+            },
+            {
+              "id": "h20901_grp_r4a",
+              "section": "reading",
+              "type": "top_choice_group",
+              "title": "Part 4 · Set 1 — Match Sentences (Questions 51–55)",
+              "instructions": "Choose the matching sentence (A–F) from the top bank to pair with each sentence below. (Note: Sentence E is used as the example in the official booklet.)",
+              "topChoices": [
+                { "text": "它不认识你。(Tā bú rènshi nǐ.)", "imageUrl": "" },
+                { "text": "很近，从这儿坐出租车，六七分钟就到了。(Hěn jìn, cóng zhèr zuò chūzūchē, liù qī fēnzhōng jiù dào le.)", "imageUrl": "" },
+                { "text": "她三年的时间里，写了4本书。(Tā sān nián de shíjiān lǐ, xiě le 4 běn shū.)", "imageUrl": "" },
+                { "text": "你比他大一岁。(Nǐ bǐ tā dà yí suì.)", "imageUrl": "" },
+                { "text": "他在哪儿呢？你看见他了吗？(Tā zài nǎr ne? Nǐ kànjiàn tā le ma?)", "imageUrl": "" },
+                { "text": "小刘叫我一起去跑步。(Xiǎo Liú jiào wǒ yìqǐ qù pǎobù.)", "imageUrl": "" }
+              ],
+              "subQuestions": [
+                {
+                  "id": "h20901_q51",
+                  "passage": "",
+                  "prompt": "我们要向您学习！\nWǒmen yào xiàng nín xuéxí!",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 2,
+                  "points": 2,
+                  "explanation": "C (She wrote 4 books in three years) pairs naturally with 'We should learn from you!' Answer: C."
+                },
+                {
+                  "id": "h20901_q52",
+                  "passage": "",
+                  "prompt": "火车站离这儿远吗？\nHuǒchēzhàn lí zhèr yuǎn ma?",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 1,
+                  "points": 2,
+                  "explanation": "B answers the distance question about the train station ('Very close, 6–7 minutes by taxi'). Answer: B."
+                },
+                {
+                  "id": "h20901_q53",
+                  "passage": "",
+                  "prompt": "已经快8点了，你还出去做什么？\nYǐjīng kuài 8 diǎn le, nǐ hái chūqù zuò shénme?",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 5,
+                  "points": 2,
+                  "explanation": "F explains why they are going out ('Xiao Liu invited me to go jogging together'). Answer: F."
+                },
+                {
+                  "id": "h20901_q54",
+                  "passage": "",
+                  "prompt": "小狗怎么了？为什么不吃东西？\nXiǎogǒu zěnme le? Wèishénme bù chī dōngxi?",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 0,
+                  "points": 2,
+                  "explanation": "A ('It doesn't know you') explains why the puppy (它) isn't eating. Answer: A."
+                },
+                {
+                  "id": "h20901_q55",
+                  "passage": "",
+                  "prompt": "但是，你知道，你没有他高。\nDànshì, nǐ zhīdào, nǐ méiyǒu tā gāo.",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 3,
+                  "points": 2,
+                  "explanation": "D ('You are one year older than him') sets up the contrast 'but you know, you are not as tall as him.' Answer: D."
+                }
+              ],
+              "points": 10
+            },
+            {
+              "id": "h20901_grp_r4b",
+              "section": "reading",
+              "type": "top_choice_group",
+              "title": "Part 4 · Set 2 — Match Sentences (Questions 56–60)",
+              "instructions": "Choose the matching sentence (A–E) from the top bank to pair with each sentence below.",
+              "topChoices": [
+                { "text": "他是我弟弟的中学同学。(Tā shì wǒ dìdi de zhōngxué tóngxué.)", "imageUrl": "" },
+                { "text": "谢谢您给我们的帮助！(Xièxie nín gěi wǒmen de bāngzhù!)", "imageUrl": "" },
+                { "text": "他现在每天工作10个小时，星期六也不休息。(Tā xiànzài měitiān gōngzuò 10 ge xiǎoshí, xīngqīliù yě bù xiūxi.)", "imageUrl": "" },
+                { "text": "你们听懂我说的话了吗？(Nǐmen tīngdǒng wǒ shuō de huà le ma?)", "imageUrl": "" },
+                { "text": "等一下。你怎么回来这么晚？(Děng yíxià. Nǐ zěnme huílai zhème wǎn?)", "imageUrl": "" }
+              ],
+              "subQuestions": [
+                {
+                  "id": "h20901_q56",
+                  "passage": "",
+                  "prompt": "大家好！我姓王，是新来的汉语老师。\nDàjiā hǎo! Wǒ xìng Wáng, shì xīn lái de Hànyǔ lǎoshī.",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 3,
+                  "points": 2,
+                  "explanation": "D ('Did you all understand what I said?') follows the new Chinese teacher's introduction. Answer: D."
+                },
+                {
+                  "id": "h20901_q57",
+                  "passage": "",
+                  "prompt": "这个月真的非常忙。\nZhège yuè zhēnde fēicháng máng.",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 2,
+                  "points": 2,
+                  "explanation": "C ('He works 10 hours a day and doesn't even rest on Saturday') elaborates on being very busy this month. Answer: C."
+                },
+                {
+                  "id": "h20901_q58",
+                  "passage": "",
+                  "prompt": "开门，快开门。\nKāimén, kuài kāimén.",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 4,
+                  "points": 2,
+                  "explanation": "E ('Wait a second. Why are you back so late?') responds to 'Open the door, quick!' Answer: E."
+                },
+                {
+                  "id": "h20901_q59",
+                  "passage": "",
+                  "prompt": "她笑着对我说：“不客气。”\nTā xiào zhe duì wǒ shuō: \"Bú kèqi.\"",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 1,
+                  "points": 2,
+                  "explanation": "B ('Thank you for your help!') precedes her smiling and saying 'You're welcome.' Answer: B."
+                },
+                {
+                  "id": "h20901_q60",
+                  "passage": "",
+                  "prompt": "我的天！你们认识？这怎么可能？\nWǒ de tiān! Nǐmen rènshi? Zhè zěnme kěnéng?",
+                  "promptImageUrl": "",
+                  "correctOptionIndex": 0,
+                  "points": 2,
+                  "explanation": "A ('He is my younger brother's middle school classmate') explains how they know each other. Answer: A."
+                }
+              ],
+              "points": 10
+            }
+          ]
+        },
+        "writing": {
+          "title": "Writing",
+          "instructions": "",
+          "questions": []
+        }
+      },
+      "totalPoints": 120,
+      "sectionPoints": {
+        "listening": 70,
+        "reading": 50,
+        "writing": 0
+      },
+      "questionCounts": {
+        "listening": 35,
+        "reading": 25,
+        "writing": 0,
+        "total": 60
+      },
+      "createdByUid": "system_seed_hsk2",
+      "createdByName": "HSK 2 Official Paper (H20901)",
+      "createdAt": "2026-12-15T00:52:00.000Z",
+      "updatedAt": "2026-12-15T00:52:00.000Z"
+    }
+  ]
+}
