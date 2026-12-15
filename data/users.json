@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-15T12:11:16.460Z",
+  "updatedAt": "2026-12-15T12:11:21.657Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -523,10 +523,10 @@
       "completedLessonIds": [],
       "reminderEnabled": true,
       "reminderTime": "18:00",
-      "lastNotifiedDate": "",
+      "lastNotifiedDate": "2026-12-15",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-15T12:11:16.358Z"
+      "updatedAt": "2026-12-15T12:11:21.657Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
