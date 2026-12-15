@@ -18321,48 +18321,93 @@
       const detectCleanupCategory = (p, mime) => {
         const lower = String(p || '').toLowerCase();
         const m = String(mime || '').toLowerCase();
-        if (lower.includes('assets/video/') || m.startsWith('video/') || /\.(mp4|webm|mov)$/.test(lower)) return 'video';
-        if (lower.includes('assets/documents/') || m.includes('pdf') || /\.pdf$/.test(lower)) return 'pdf';
-        if (lower.includes('assets/audio/') || m.startsWith('audio/') || /\.(mp3|wav|ogg|m4a)$/.test(lower)) return 'audio';
+        if (lower.includes('assets/video/') || lower.includes('assets/uploads/videos/') || m.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/.test(lower)) return 'video';
+        if (lower.includes('assets/documents/') || lower.includes('assets/uploads/documents/') || m.includes('pdf') || /\.pdf$/.test(lower)) return 'pdf';
+        if (lower.includes('assets/audio/') || lower.includes('assets/uploads/audio/') || m.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac)$/.test(lower)) return 'audio';
         return 'image';
       };
 
       const stripUploadHash = (filename) =>
         String(filename || '').replace(/-[a-z0-9]{7,10}-[a-z0-9]{4}(?=\.[a-z0-9]+$|$)/i, '');
 
+      const refreshExtraPortalMediaStores = async (authHeaders) => {
+        try {
+          const [mockRes, presRes] = await Promise.all([
+            connFetchJson('/api/teacher/mock-exams', { method: 'GET', headers: authHeaders }, { retries: 0, timeoutMs: 20000 }).catch(() => null),
+            connFetchJson('/api/teacher/presentations', { method: 'GET', headers: authHeaders }, { retries: 0, timeoutMs: 20000 }).catch(() => null)
+          ]);
+          if (mockRes && mockRes.res && mockRes.res.ok && mockRes.data && Array.isArray(mockRes.data.exams)) {
+            state.mockExamsData = mockRes.data.exams;
+          }
+          if (presRes && presRes.res && presRes.res.ok && presRes.data && Array.isArray(presRes.data.presentations)) {
+            state.presentationsData = presRes.data.presentations;
+          }
+        } catch (_) {}
+      };
+
       const collectAuthoritativeClientActiveSet = (extraPreserveIds) => {
         const activeSet = new Set(Array.isArray(extraPreserveIds) ? extraPreserveIds : collectActiveInMemoryMediaIds());
+        const activeSetLower = new Set();
+        activeSet.forEach((v) => {
+          const s = String(v || '').trim();
+          if (s) activeSetLower.add(s.toLowerCase());
+        });
         const activePathSet = new Set([
           'assets/images/favicon.jpg',
           'assets/images/logo.jpeg',
           'assets/images/logo-01.png',
           'assets/images/default-avatar.svg'
         ]);
+        const activePathSetLower = new Set(Array.from(activePathSet).map((p) => p.toLowerCase()));
+        const extraMediaIdTokens = new Set();
+
+        const recordAssetPath = (rawPath) => {
+          let clean = String(rawPath || '').replace(/\\/g, '/').split('?')[0].split('#')[0].replace(/^\/+/, '').trim();
+          if (clean.startsWith('api/media-by-path/')) {
+            clean = clean.slice('api/media-by-path/'.length).replace(/^\/+/, '');
+          }
+          if (!clean) return;
+          try { clean = decodeURIComponent(clean); } catch (_) {}
+          activePathSet.add(clean);
+          activePathSetLower.add(clean.toLowerCase());
+          const base = clean.split('/').pop() || '';
+          const noExt = base.replace(/\.[a-z0-9]+$/i, '');
+          if (noExt && /-[a-z0-9]{6,}/i.test(noExt)) {
+            activeSet.add(base);
+            activeSet.add(noExt);
+            activeSetLower.add(base.toLowerCase());
+            activeSetLower.add(noExt.toLowerCase());
+          }
+        };
+
         const scanPaths = (val) => {
           if (!val) return;
           if (typeof val === 'string') {
-            const pRe = /(?:^|\/)(assets\/(?:video|images|audio|documents)\/[^\s"'<>?#)]+)/gi;
+            const trimmed = val.trim();
+            if (!trimmed) return;
+            const pRe = /(?:^|\/)(assets\/(?:uploads\/)?(?:video|videos|images|audio|documents)\/[^\s"'<>?#)\\]+)/gi;
             let pm;
-            while ((pm = pRe.exec(val)) !== null) {
-              if (pm[1]) {
-                let clean = pm[1].replace(/^\/+/, '');
-                try { clean = decodeURIComponent(clean); } catch (_) {}
-                activePathSet.add(clean);
-                const base = clean.split('/').pop() || '';
-                if (base) {
-                  activeSet.add(base);
-                  activeSet.add(base.replace(/\.[a-z0-9]+$/i, ''));
-                }
+            while ((pm = pRe.exec(trimmed)) !== null) {
+              if (pm[1]) recordAssetPath(pm[1]);
+            }
+            const mRe = /\/?api\/media\/([a-z0-9][a-z0-9._\-]{2,140})/gi;
+            let mm;
+            while ((mm = mRe.exec(trimmed)) !== null) {
+              if (mm[1]) {
+                let raw = mm[1];
+                try { raw = decodeURIComponent(raw); } catch (_) {}
+                const noExt = raw.replace(/\.[a-z0-9]+$/i, '');
+                activeSet.add(raw);
+                activeSet.add(noExt);
+                activeSetLower.add(raw.toLowerCase());
+                activeSetLower.add(noExt.toLowerCase());
+                extraMediaIdTokens.add(raw);
               }
             }
-            const mRe = /\/api\/media\/([a-z0-9][a-z0-9._-]{2,140})/gi;
-            let mm;
-            while ((mm = mRe.exec(val)) !== null) {
-              if (mm[1]) {
-                const raw = mm[1];
-                activeSet.add(raw);
-                activeSet.add(raw.replace(/\.[a-z0-9]+$/i, ''));
-              }
+            if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+              try {
+                scanPaths(JSON.parse(trimmed));
+              } catch (_) {}
             }
             return;
           }
@@ -18378,24 +18423,32 @@
         scanPaths(state.storiesData);
         scanPaths(state.reelsData);
         scanPaths(state.siteConfig);
+        scanPaths(state.mockExamsData);
+        scanPaths(state.presentationsData);
 
         const isItemActive = (mediaId, filePath) => {
           const idStr = String(mediaId || '').trim();
-          let normPath = String(filePath || '').replace(/^\/+/, '').trim();
+          let normPath = String(filePath || '').replace(/\\/g, '/').split('?')[0].split('#')[0].replace(/^\/+/, '').trim();
           try { normPath = decodeURIComponent(normPath); } catch (_) {}
           const base = normPath ? normPath.split('/').pop() : '';
           const noExt = base ? base.replace(/\.[a-z0-9]+$/i, '') : '';
-          if (normPath && activePathSet.has(normPath)) return true;
-          if (idStr && activeSet.has(idStr)) return true;
-          if (base && activeSet.has(base)) return true;
-          if (noExt && activeSet.has(noExt)) return true;
+          if (normPath && (activePathSet.has(normPath) || activePathSetLower.has(normPath.toLowerCase()))) return true;
+          if (idStr && (activeSet.has(idStr) || activeSetLower.has(idStr.toLowerCase()))) return true;
+          if (base && (activeSet.has(base) || activeSetLower.has(base.toLowerCase()))) return true;
+          if (noExt && (activeSet.has(noExt) || activeSetLower.has(noExt.toLowerCase()))) return true;
           return false;
         };
+
+        const mergedPreserveIds = Array.from(new Set([
+          ...(Array.isArray(extraPreserveIds) ? extraPreserveIds : []),
+          ...Array.from(extraMediaIdTokens)
+        ]));
 
         return {
           activeSet,
           activePathSet,
           authoritativeActivePaths: Array.from(activePathSet),
+          preserveMediaIds: mergedPreserveIds,
           isItemActive
         };
       };
@@ -18403,37 +18456,34 @@
       const reconcileCleanupAuditWithClientState = (serverData, extraPreserveIds) => {
         if (!serverData || typeof serverData !== 'object' || !state.loadedOnce) return serverData;
         const { isItemActive } = collectAuthoritativeClientActiveSet(extraPreserveIds);
-        const rawUnused = Array.isArray(serverData.unusedItems) ? serverData.unusedItems.slice() : [];
-        const rawActive = Array.isArray(serverData.activeItems) ? serverData.activeItems : [];
-        const seenUnusedKeys = new Set(
-          rawUnused.map((u) => String(u.path || u.mediaId || u.name || '').toLowerCase()).filter(Boolean)
+        const serverUnused = Array.isArray(serverData.unusedItems) ? serverData.unusedItems : [];
+        const keptActive = Array.isArray(serverData.activeItems) ? serverData.activeItems.slice() : [];
+        const activeKeySet = new Set(
+          keptActive.map((a) => String(a.path || a.mediaId || '').replace(/^\/+/, '').toLowerCase()).filter(Boolean)
         );
-        const keptActive = [];
-        for (const item of rawActive) {
+        const rawUnused = [];
+
+        // Union-based protection: never demote server-confirmed active assets (e.g. Mock Exams,
+        // Teacher Presentations, Pronunciation, Games), and additionally protect any media active
+        // in current in-memory client state/drafts.
+        for (const item of serverUnused) {
           const itemPath = String(item.path || '').replace(/^\/+/, '').trim();
           const itemMediaId = String(item.mediaId || '').trim();
           if (isItemActive(itemMediaId, itemPath)) {
-            keptActive.push(item);
-          } else {
             const key = (itemPath || itemMediaId).toLowerCase();
-            if (key && !seenUnusedKeys.has(key)) {
-              seenUnusedKeys.add(key);
+            if (key && !activeKeySet.has(key)) {
+              activeKeySet.add(key);
               const sizeBytes = Math.max(0, Number(item.sizeBytes || 0));
-              const name = itemPath ? itemPath.split('/').pop() || itemPath : itemMediaId;
-              const category = item.category || detectCleanupCategory(itemPath || name, '');
-              rawUnused.push({
-                key,
-                mediaId: itemMediaId || name.replace(/\.[a-z0-9]+$/i, ''),
-                name,
+              keptActive.push({
+                mediaId: itemMediaId,
                 path: itemPath || itemMediaId,
-                category,
+                category: item.category || detectCleanupCategory(itemPath || item.name, ''),
                 sizeBytes,
-                sizeLabel: item.sizeLabel || formatCleanupSizeLabel(sizeBytes),
-                location: item.location || 'both',
-                isDuplicate: stripUploadHash(name) !== name,
-                reason: 'Unattached media (cleared from content)'
+                sizeLabel: item.sizeLabel || formatCleanupSizeLabel(sizeBytes)
               });
             }
+          } else {
+            rawUnused.push(item);
           }
         }
 
@@ -18526,7 +18576,7 @@
                 (node) =>
                   node &&
                   node.type === 'blob' &&
-                  /^assets\/(video|images|audio|documents)\//i.test(String(node.path || '')) &&
+                  /^assets\/(?:uploads\/)?(video|videos|images|audio|documents)\//i.test(String(node.path || '')) &&
                   !/\.gitkeep$/i.test(String(node.path || ''))
               );
             }
@@ -18899,8 +18949,9 @@
           try {
             await promotePendingLocalDraftsBeforeScan();
             const authHeaders = await buildAdminAuthHeaders();
-            const preserveMediaIds = collectActiveInMemoryMediaIds();
-            const { authoritativeActivePaths } = collectAuthoritativeClientActiveSet(preserveMediaIds);
+            await refreshExtraPortalMediaStores(authHeaders);
+            const basePreserveIds = collectActiveInMemoryMediaIds();
+            const { authoritativeActivePaths, preserveMediaIds } = collectAuthoritativeClientActiveSet(basePreserveIds);
             const selectedItemsPayload = items.map((u, idx) => ({
               key: getCleanupRowKey(u, idx),
               path: String(u.path || '').trim(),
@@ -19053,8 +19104,9 @@
         try {
           await promotePendingLocalDraftsBeforeScan();
           const authHeaders = await buildAdminAuthHeaders();
-          const preserveMediaIds = collectActiveInMemoryMediaIds();
-          const { authoritativeActivePaths } = collectAuthoritativeClientActiveSet(preserveMediaIds);
+          await refreshExtraPortalMediaStores(authHeaders);
+          const basePreserveIds = collectActiveInMemoryMediaIds();
+          const { authoritativeActivePaths, preserveMediaIds } = collectAuthoritativeClientActiveSet(basePreserveIds);
           let { res, data, error } = await connFetchJson(
             '/api/admin/media-cleanup-preview',
             {

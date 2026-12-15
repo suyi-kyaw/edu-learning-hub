@@ -1436,7 +1436,7 @@ async function sendSmtpMail({ to, subject, text, html }) {
   });
 }
 
-// Ensure local upload directories exist
+// Ensure local upload and canonical direct asset directories exist
 const UPLOADS_ROOT = path.join(__dirname, 'assets', 'uploads');
 const UPLOAD_SUBDIRS = {
   images: path.join(UPLOADS_ROOT, 'images'),
@@ -1444,7 +1444,19 @@ const UPLOAD_SUBDIRS = {
   audio: path.join(UPLOADS_ROOT, 'audio'),
   documents: path.join(UPLOADS_ROOT, 'documents')
 };
-for (const dir of Object.values(UPLOAD_SUBDIRS)) {
+const DIRECT_ASSET_SUBDIRS = {
+  images: path.join(__dirname, 'assets', 'images'),
+  videos: path.join(__dirname, 'assets', 'video'),
+  audio: path.join(__dirname, 'assets', 'audio'),
+  documents: path.join(__dirname, 'assets', 'documents')
+};
+const MEDIA_BUCKET_PUBLIC_FOLDER = {
+  images: 'images',
+  videos: 'video',
+  audio: 'audio',
+  documents: 'documents'
+};
+for (const dir of [...Object.values(UPLOAD_SUBDIRS), ...Object.values(DIRECT_ASSET_SUBDIRS)]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -4330,7 +4342,9 @@ const mediaStorage = multer.diskStorage({
     if (!bucket) {
       return cb(new Error('Unsupported file extension.'));
     }
-    cb(null, UPLOAD_SUBDIRS[bucket]);
+    const targetDir = DIRECT_ASSET_SUBDIRS[bucket] || DIRECT_ASSET_SUBDIRS.images;
+    fs.mkdirSync(targetDir, { recursive: true });
+    cb(null, targetDir);
   },
   filename(req, file, cb) {
     const ext = path.extname(file.originalname || '').toLowerCase();
@@ -4456,7 +4470,7 @@ app.post(['/api/admin/upload-media/complete', '/api/teacher/upload-media/complet
         return res.status(400).json({ success: false, error: `Upload incomplete: missing chunk #${i}.` });
       }
     }
-    const targetDir = UPLOAD_SUBDIRS[session.mediaType] || UPLOAD_SUBDIRS.images;
+    const targetDir = DIRECT_ASSET_SUBDIRS[session.mediaType] || DIRECT_ASSET_SUBDIRS.images;
     fs.mkdirSync(targetDir, { recursive: true });
     const destPath = path.join(targetDir, session.filename);
     const outStream = fs.createWriteStream(destPath);
@@ -4468,21 +4482,13 @@ app.post(['/api/admin/upload-media/complete', '/api/teacher/upload-media/complet
     outStream.on('finish', async () => {
       fs.rmSync(session.stageDir, { recursive: true, force: true });
       expressChunkSessions.delete(mediaId);
-      const relativeUrl = `assets/uploads/${session.mediaType}/${session.filename}`;
-      const ghFolder =
-        session.mediaType === 'videos'
-          ? 'video'
-          : session.mediaType === 'audio'
-          ? 'audio'
-          : session.mediaType === 'documents'
-          ? 'documents'
-          : 'images';
-      const githubPath = `assets/${ghFolder}/${session.filename}`;
+      const ghFolder = MEDIA_BUCKET_PUBLIC_FOLDER[session.mediaType] || 'images';
+      const canonicalPath = `assets/${ghFolder}/${session.filename}`;
       let ghRes = { ok: false, skipped: true };
       if (process.env.GITHUB_TOKEN && session.size <= NODE_MAX_GITHUB_UPLOAD_BYTES) {
         try {
           const finalBuf = fs.readFileSync(destPath);
-          ghRes = await commitBufferToGitHubNode(githubPath, finalBuf, `Upload media: ${githubPath}`);
+          ghRes = await commitBufferToGitHubNode(canonicalPath, finalBuf, `Upload media: ${canonicalPath}`);
         } catch (ghErr) {
           ghRes = { ok: false, error: ghErr?.message || '' };
         }
@@ -4491,10 +4497,11 @@ app.post(['/api/admin/upload-media/complete', '/api/teacher/upload-media/complet
       }
       res.json({
         success: true,
-        url: ghRes.ok ? githubPath : relativeUrl,
-        githubPath: ghRes.ok ? githubPath : '',
+        url: canonicalPath,
+        relativeUrl: canonicalPath,
+        githubPath: ghRes.ok ? canonicalPath : '',
         githubUrl: ghRes.ok ? ghRes.githubUrl : '',
-        cloudflareUrl: relativeUrl,
+        cloudflareUrl: canonicalPath,
         mediaType: session.mediaType,
         filename: session.filename,
         size: session.size,
@@ -4565,7 +4572,7 @@ function collectNodeReferencedAudioBasenames() {
       for (const v of Object.values(val)) scanValue(v);
     }
   };
-  for (const relJson of ['lessons.json', 'stories.json', 'reels_stories.json', 'site-config.json']) {
+  for (const relJson of ['lessons.json', 'stories.json', 'reels_stories.json', 'site-config.json', 'mock-exams.json', 'presentations.json']) {
     const full = path.join(DATA_DIR, relJson);
     if (!fs.existsSync(full)) continue;
     try {
@@ -4741,24 +4748,24 @@ app.post('/api/admin/upload-media', requireAdminToken, (req, res) => {
     }
     const ext = path.extname(req.file.originalname || '').toLowerCase();
     const mediaType = ALLOWED_MEDIA[ext] || 'images';
-    const relativeUrl = `assets/uploads/${mediaType}/${req.file.filename}`;
-    const ghFolder = mediaType === 'videos' ? 'video' : mediaType === 'audio' ? 'audio' : mediaType === 'documents' ? 'documents' : 'images';
-    const githubPath = `assets/${ghFolder}/${req.file.filename}`;
+    const ghFolder = MEDIA_BUCKET_PUBLIC_FOLDER[mediaType] || 'images';
+    const canonicalPath = `assets/${ghFolder}/${req.file.filename}`;
     let ghRes = { ok: false, skipped: true };
     if (process.env.GITHUB_TOKEN && req.file.size <= NODE_MAX_GITHUB_UPLOAD_BYTES) {
       try {
         const buf = fs.readFileSync(req.file.path);
-        ghRes = await commitBufferToGitHubNode(githubPath, buf, `Upload media: ${githubPath}`);
+        ghRes = await commitBufferToGitHubNode(canonicalPath, buf, `Upload media: ${canonicalPath}`);
       } catch (ghErr) {
         ghRes = { ok: false, error: ghErr?.message || '' };
       }
     }
     res.json({
       success: true,
-      url: ghRes.ok ? githubPath : relativeUrl,
-      githubPath: ghRes.ok ? githubPath : '',
+      url: canonicalPath,
+      relativeUrl: canonicalPath,
+      githubPath: ghRes.ok ? canonicalPath : '',
       githubUrl: ghRes.ok ? ghRes.githubUrl : '',
-      cloudflareUrl: relativeUrl,
+      cloudflareUrl: canonicalPath,
       mediaType,
       filename: req.file.filename,
       size: req.file.size,
@@ -6156,7 +6163,8 @@ app.post('/api/admin/github-test', requireAdminToken, jsonParser, async (_req, r
 });
 
 function scanLocalMediaCleanupAudit(opts = {}) {
-  const dataFiles = ['data/site-config.json', 'data/reels_stories.json', 'data/stories.json', 'data/lessons.json'];
+  const cmsDataFiles = ['data/site-config.json', 'data/reels_stories.json', 'data/stories.json', 'data/lessons.json'];
+  const alwaysProtectedDataFiles = ['data/mock-exams.json', 'data/presentations.json', 'data/reviews.json'];
   const activeUrls = new Set([
     'assets/images/favicon.jpg',
     'assets/images/logo.jpeg',
@@ -6166,42 +6174,91 @@ function scanLocalMediaCleanupAudit(opts = {}) {
   const activeIds = new Set();
 
   const addActiveRef = (rawVal) => {
-    const str = String(rawVal || '').trim().replace(/^\/+/, '');
+    let str = String(rawVal || '').trim();
     if (!str) return;
+    if (/^https?:\/\//i.test(str)) {
+      try {
+        const u = new URL(str);
+        str = u.pathname || str;
+      } catch (_) {}
+    }
+    str = str.replace(/\\/g, '/').split('?')[0].split('#')[0].replace(/^\/+/, '');
+    if (str.startsWith('api/media-by-path/')) {
+      str = str.slice('api/media-by-path/'.length).replace(/^\/+/, '');
+    }
+    if (!str) return;
+    const isMediaApiToken = /^api\/media\//i.test(str);
+    const isAssetPath = /^assets\//i.test(str);
+    if (isMediaApiToken) {
+      const idPart = str.slice('api/media/'.length).split('/')[0] || '';
+      if (idPart) {
+        activeIds.add(idPart);
+        activeIds.add(idPart.toLowerCase());
+        try {
+          const decId = decodeURIComponent(idPart);
+          activeIds.add(decId);
+          activeIds.add(decId.toLowerCase());
+        } catch (_) {}
+      }
+      return;
+    }
     activeUrls.add(str);
-    try { activeUrls.add(decodeURIComponent(str)); } catch (_) {}
-    const base = str.split('/').pop() || '';
-    if (base) {
+    activeUrls.add(str.toLowerCase());
+    let decodedStr = str;
+    try {
+      decodedStr = decodeURIComponent(str);
+      activeUrls.add(decodedStr);
+      activeUrls.add(decodedStr.toLowerCase());
+    } catch (_) {}
+    if (!isAssetPath) {
+      // Raw preserveMediaIds token (e.g. Cloudflare mediaId)
+      activeIds.add(decodedStr);
+      activeIds.add(decodedStr.toLowerCase());
+      return;
+    }
+    const base = decodedStr.split('/').pop() || '';
+    const noExt = base.replace(/\.[a-z0-9]+$/i, '');
+    // Only index basename as an ID when it carries a unique upload/hash stamp (avoids false matches on generic names like q01.jpg across unrelated folders)
+    if (noExt && /-[a-z0-9]{6,}/i.test(noExt)) {
       activeIds.add(base);
-      activeIds.add(base.replace(/\.[a-z0-9]+$/i, ''));
+      activeIds.add(base.toLowerCase());
+      activeIds.add(noExt);
+      activeIds.add(noExt.toLowerCase());
+    }
+  };
+
+  const collectUrlsFromJson = (obj) => {
+    if (!obj) return;
+    if (typeof obj === 'string') {
+      const matches = obj.match(/(?:assets\/[^\s"'<>?#)\\]+|\/?api\/media\/[a-zA-Z0-9_.\-%]+)/g);
+      if (matches) matches.forEach(addActiveRef);
+    } else if (Array.isArray(obj)) {
+      obj.forEach(collectUrlsFromJson);
+    } else if (typeof obj === 'object') {
+      Object.values(obj).forEach(collectUrlsFromJson);
+    }
+  };
+
+  const scanJsonFileList = (fileList) => {
+    for (const f of fileList) {
+      const full = path.join(__dirname, f);
+      if (fs.existsSync(full)) {
+        try {
+          collectUrlsFromJson(JSON.parse(fs.readFileSync(full, 'utf8')));
+        } catch (_) {}
+      }
     }
   };
 
   if (Array.isArray(opts.authoritativeActivePaths) && opts.authoritativeActivePaths.length > 0) {
     opts.authoritativeActivePaths.forEach(addActiveRef);
-    if (Array.isArray(opts.preserveMediaIds)) {
-      opts.preserveMediaIds.forEach(addActiveRef);
-    }
+    // Always union non-CMS server stores (Mock Exams, Teacher Presentations, Reviews) so client-scoped scans never orphan them
+    scanJsonFileList(alwaysProtectedDataFiles);
   } else {
-    const collectUrls = (obj) => {
-      if (!obj) return;
-      if (typeof obj === 'string') {
-        const matches = obj.match(/(?:assets\/[^\s"'<>?#)]+|\/api\/media\/[a-zA-Z0-9_.\-]+)/g);
-        if (matches) matches.forEach(addActiveRef);
-      } else if (Array.isArray(obj)) obj.forEach(collectUrls);
-      else if (typeof obj === 'object') Object.values(obj).forEach(collectUrls);
-    };
-    for (const f of dataFiles) {
-      const full = path.join(__dirname, f);
-      if (fs.existsSync(full)) {
-        try {
-          collectUrls(JSON.parse(fs.readFileSync(full, 'utf8')));
-        } catch (_) {}
-      }
-    }
-    if (Array.isArray(opts.preserveMediaIds)) {
-      opts.preserveMediaIds.forEach(addActiveRef);
-    }
+    scanJsonFileList([...cmsDataFiles, ...alwaysProtectedDataFiles]);
+  }
+  if (Array.isArray(opts.preserveMediaIds)) {
+    opts.preserveMediaIds.forEach(addActiveRef);
   }
 
   const walkDir = (dir) => {
@@ -6209,6 +6266,7 @@ function scanLocalMediaCleanupAudit(opts = {}) {
     const fullDir = path.join(__dirname, dir);
     if (!fs.existsSync(fullDir)) return out;
     for (const entry of fs.readdirSync(fullDir, { withFileTypes: true })) {
+      if (entry.name === '.staging') continue;
       const rel = path.posix.join(dir, entry.name);
       if (entry.isDirectory()) out = out.concat(walkDir(rel));
       else if (!rel.endsWith('/.gitkeep') && !rel.endsWith('.DS_Store')) out.push(rel);
@@ -6216,7 +6274,7 @@ function scanLocalMediaCleanupAudit(opts = {}) {
     return out;
   };
   const fmtBytes = (b) => (b >= 1024 * 1024 ? `${(b / (1024 * 1024)).toFixed(2)} MB` : b >= 1024 ? `${(b / 1024).toFixed(1)} KB` : `${b} B`);
-  const catOf = (p) => (p.endsWith('.pdf') ? 'pdf' : /\.(mp4|webm|mov)$/i.test(p) ? 'video' : /\.(mp3|wav|ogg|m4a)$/i.test(p) ? 'audio' : 'image');
+  const catOf = (p) => (p.endsWith('.pdf') ? 'pdf' : /\.(mp4|webm|mov)$/i.test(p) ? 'video' : /\.(mp3|wav|ogg|m4a|aac)$/i.test(p) ? 'audio' : 'image');
   const unusedItems = [];
   const activeItems = [];
   const seenPaths = new Set();
@@ -6229,13 +6287,16 @@ function scanLocalMediaCleanupAudit(opts = {}) {
   let totalUnusedBytes = 0;
 
   const isRelActive = (rel, mediaId = '') => {
-    const norm = String(rel || '').replace(/^\/+/, '');
+    const norm = String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const normLower = norm.toLowerCase();
     const base = norm.split('/').pop() || '';
+    const baseLower = base.toLowerCase();
     const noExt = base.replace(/\.[a-z0-9]+$/i, '');
-    if (activeUrls.has(norm)) return true;
-    if (mediaId && activeIds.has(mediaId)) return true;
-    if (base && activeIds.has(base)) return true;
-    if (noExt && activeIds.has(noExt)) return true;
+    const noExtLower = noExt.toLowerCase();
+    if (norm && (activeUrls.has(norm) || activeUrls.has(normLower))) return true;
+    if (mediaId && (activeIds.has(mediaId) || activeIds.has(String(mediaId).toLowerCase()))) return true;
+    if (base && (activeIds.has(base) || activeIds.has(baseLower))) return true;
+    if (noExt && (activeIds.has(noExt) || activeIds.has(noExtLower))) return true;
     return false;
   };
 
@@ -7372,27 +7433,30 @@ app.post('/api/teacher/upload-media', requireTeacherOrAdminToken, (req, res) => 
     }
     const ext = path.extname(req.file.filename || req.file.originalname || '').toLowerCase();
     const mediaType = ALLOWED_MEDIA[ext] === 'audio' ? 'audio' : 'images';
-    const relativeUrl = `assets/uploads/${mediaType}/${req.file.filename}`;
     const ghFolder = mediaType === 'audio' ? 'audio' : 'images';
-    const githubPath = `assets/${ghFolder}/${req.file.filename}`;
+    const canonicalPath = `assets/${ghFolder}/${req.file.filename}`;
     let ghRes = { ok: false, skipped: true };
     if (process.env.GITHUB_TOKEN && req.file.size <= NODE_MAX_GITHUB_UPLOAD_BYTES) {
       try {
         const buf = fs.readFileSync(req.file.path);
-        ghRes = await commitBufferToGitHubNode(githubPath, buf, `Teacher slide media: ${githubPath}`);
+        ghRes = await commitBufferToGitHubNode(canonicalPath, buf, `Teacher media: ${canonicalPath}`);
       } catch (ghErr) {
         ghRes = { ok: false, error: ghErr?.message || '' };
       }
     }
     return res.json({
       success: true,
-      url: relativeUrl,
-      relativeUrl,
-      githubPath: ghRes.ok ? githubPath : '',
-      cloudflareUrl: relativeUrl,
+      url: canonicalPath,
+      relativeUrl: canonicalPath,
+      githubPath: ghRes.ok ? canonicalPath : '',
+      githubUrl: ghRes.ok ? ghRes.githubUrl : '',
+      cloudflareUrl: canonicalPath,
       mediaType,
       filename: req.file.filename,
-      size: req.file.size
+      size: req.file.size,
+      githubSynced: Boolean(ghRes.ok),
+      githubSkipped: Boolean(ghRes.skipped),
+      storage: ghRes.ok ? 'github+cloudflare' : 'local-disk'
     });
   });
 });
@@ -7476,7 +7540,7 @@ async function saveImportedPptMediaEntry(zip, zipPath, allowedType, savedMediaCa
   if (!buf || buf.length === 0 || buf.length > 20 * 1024 * 1024) return '';
 
   const folderBucket = allowedType === 'audio' ? 'audio' : 'images';
-  const targetDir = UPLOAD_SUBDIRS[folderBucket];
+  const targetDir = DIRECT_ASSET_SUBDIRS[folderBucket];
   fs.mkdirSync(targetDir, { recursive: true });
   const baseName =
     path
@@ -7489,7 +7553,7 @@ async function saveImportedPptMediaEntry(zip, zipPath, allowedType, savedMediaCa
   const outPath = path.resolve(targetDir, outName);
   if (!outPath.startsWith(path.resolve(targetDir) + path.sep)) return '';
   fs.writeFileSync(outPath, buf);
-  const relUrl = `assets/uploads/${folderBucket}/${outName}`;
+  const relUrl = `assets/${folderBucket}/${outName}`;
   savedMediaCache.set(zipPath, relUrl);
   return relUrl;
 }

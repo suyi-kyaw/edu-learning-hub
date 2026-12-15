@@ -3678,14 +3678,38 @@ async function collectAllReferencedMediaTokens(
   const mediaIds = new Set<string>(await collectActiveCloudflareMediaIds(db));
   const urlStrings = new Set<string>();
 
+  const addNormalizedAssetToken = (rawToken: string) => {
+    let s = String(rawToken || '').trim();
+    if (!s || /^(data:|blob:)/i.test(s)) return;
+    if (/^https?:\/\//i.test(s)) {
+      urlStrings.add(s.toLowerCase());
+      try {
+        const u = new URL(s);
+        s = u.pathname || s;
+      } catch (_) {}
+    }
+    s = s.replace(/\\/g, '/').split('?')[0].split('#')[0].replace(/^\/+/, '');
+    if (s.startsWith('api/media-by-path/')) {
+      s = s.slice('api/media-by-path/'.length).replace(/^\/+/, '');
+    }
+    if (!s) return;
+    urlStrings.add(s.toLowerCase());
+    try {
+      const dec = decodeURIComponent(s);
+      if (dec) urlStrings.add(dec.toLowerCase());
+    } catch (_) {}
+  };
+
   for (const rawItem of preserveIdsInput || []) {
     const s = String(rawItem || '').trim();
     if (!s) continue;
-    urlStrings.add(s.toLowerCase());
-    if (s.includes('/api/media/')) {
+    addNormalizedAssetToken(s);
+    if (s.includes('/api/media/') || s.startsWith('api/media/')) {
       for (const id of extractAllCloudflareMediaIds(s)) mediaIds.add(id);
-    } else {
+    } else if (!s.includes('/')) {
       mediaIds.add(s);
+    } else {
+      for (const id of extractAllCloudflareMediaIds(s)) mediaIds.add(id);
     }
   }
 
@@ -3693,12 +3717,39 @@ async function collectAllReferencedMediaTokens(
     if (typeof raw !== 'string') return;
     const trimmed = raw.trim();
     if (!trimmed || /^(data:|blob:)/i.test(trimmed)) return;
-    urlStrings.add(trimmed.toLowerCase());
+    addNormalizedAssetToken(trimmed);
     for (const id of extractAllCloudflareMediaIds(trimmed)) mediaIds.add(id);
+
+    // Extract any embedded assets/... or /api/media/... URLs inside HTML, markdown, or JSON strings
+    const embeddedMatches = trimmed.match(/(?:assets\/[^\s"'<>?#)\\]+|\/?api\/media\/[a-zA-Z0-9_.\-%]+)/gi);
+    if (embeddedMatches) {
+      for (const match of embeddedMatches) {
+        addNormalizedAssetToken(match);
+        for (const id of extractAllCloudflareMediaIds(match)) mediaIds.add(id);
+      }
+    }
+
     const relMatch = trimmed.match(/\/releases\/download\/[^/]+\/([^/?#]+)/i);
     if (relMatch && relMatch[1]) {
       const assetBase = decodeURIComponent(relMatch[1]).replace(/\.[a-z0-9]+$/i, '').toLowerCase();
       if (assetBase) urlStrings.add(assetBase);
+    }
+  };
+
+  const scanNodeRecursive = (node: any) => {
+    if (typeof node === 'string') {
+      const trimmed = node.trim();
+      if (!trimmed) return;
+      recordRawString(trimmed);
+      if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+        try {
+          scanNodeRecursive(JSON.parse(trimmed));
+        } catch (_) {}
+      }
+    } else if (Array.isArray(node)) {
+      for (const x of node) scanNodeRecursive(x);
+    } else if (node && typeof node === 'object') {
+      for (const k of Object.keys(node)) scanNodeRecursive(node[k]);
     }
   };
 
@@ -3710,7 +3761,7 @@ async function collectAllReferencedMediaTokens(
       const rows = await all<Record<string, any>>(db, `SELECT ${selectCols} FROM "${spec.table}"`);
       for (const row of rows) {
         for (const col of cols) {
-          recordRawString(row[col]);
+          scanNodeRecursive(row[col]);
         }
       }
     } catch (_) {}
@@ -3718,19 +3769,8 @@ async function collectAllReferencedMediaTokens(
 
   try {
     const siteRows = await all<{ config_json: string }>(db, `SELECT config_json FROM site_config`);
-    const scanNode = (node: any) => {
-      if (typeof node === 'string') {
-        recordRawString(node);
-      } else if (Array.isArray(node)) {
-        for (const x of node) scanNode(x);
-      } else if (node && typeof node === 'object') {
-        for (const k of Object.keys(node)) scanNode(node[k]);
-      }
-    };
     for (const sRow of siteRows) {
-      try {
-        if (sRow.config_json) scanNode(JSON.parse(sRow.config_json));
-      } catch (_) {}
+      if (sRow.config_json) scanNodeRecursive(sRow.config_json);
     }
   } catch (_) {}
 
@@ -3744,6 +3784,8 @@ async function collectAllReferencedMediaTokens(
 const PROTECTED_STATIC_ASSET_PATHS = [
   'assets/images/favicon.jpg',
   'assets/images/logo.jpeg',
+  'assets/images/logo-01.png',
+  'assets/images/default-avatar.svg',
 ];
 
 const DUPLICATE_EX04_CANONICAL_MAP: Record<string, string> = {
@@ -9105,13 +9147,17 @@ const MEDIA_URL_TABLE_COLUMNS: ReadonlyArray<{
     | 'vocabulary'
     | 'writing_characters'
     | 'exercises'
+    | 'pronunciation'
     | 'lesson_bonus'
+    | 'games'
     | 'stories_lessons'
     | 'story_scenes'
     | 'stories_vocabulary'
     | 'stories_exercises'
-    | 'reels_videos';
-  domain: 'lessons' | 'stories' | 'reels';
+    | 'reels_videos'
+    | 'teacher_presentations'
+    | 'mock_exams';
+  domain: 'lessons' | 'stories' | 'reels' | 'presentations' | 'mock_exams';
   columns: readonly string[];
 }> = [
   {
@@ -9135,7 +9181,9 @@ const MEDIA_URL_TABLE_COLUMNS: ReadonlyArray<{
       'optionEImage', 'option_e_image'
     ]
   },
+  { table: 'pronunciation', domain: 'lessons', columns: ['audioUrl', 'audio_url', 'audio'] },
   { table: 'lesson_bonus', domain: 'lessons', columns: ['url', 'fileUrl', 'file_url', 'content'] },
+  { table: 'games', domain: 'lessons', columns: ['embed_url', 'embed_code'] },
   { table: 'stories_lessons', domain: 'stories', columns: ['video', 'videoUrl', 'video_url', 'poster', 'posterUrl', 'poster_url'] },
   { table: 'story_scenes', domain: 'stories', columns: ['image', 'imageUrl', 'image_url', 'audio', 'audioUrl', 'audio_url'] },
   { table: 'stories_vocabulary', domain: 'stories', columns: ['audio', 'audio_url', 'audioUrl'] },
@@ -9149,7 +9197,9 @@ const MEDIA_URL_TABLE_COLUMNS: ReadonlyArray<{
       'optionEImage', 'option_e_image'
     ]
   },
-  { table: 'reels_videos', domain: 'reels', columns: ['video_path', 'videoPath', 'thumbnail_path', 'thumbnailPath'] }
+  { table: 'reels_videos', domain: 'reels', columns: ['video_path', 'videoPath', 'thumbnail_path', 'thumbnailPath'] },
+  { table: 'teacher_presentations', domain: 'presentations', columns: ['slidesJson'] },
+  { table: 'mock_exams', domain: 'mock_exams', columns: ['sectionsJson'] }
 ];
 
 function escapeRegexChars(value: string): string {
@@ -9202,7 +9252,7 @@ function extractAllCloudflareMediaIds(rawVal: unknown): string[] {
     }
   }
   if (trimmed.includes('assets/')) {
-    const assetRe = /(?:^|\/)assets\/(?:video|images|audio|documents)\/([a-zA-Z0-9._\-]+-[a-z0-9]{7,10}-[a-z0-9]{4})(?:\.[a-z0-9]+)?(?=[/?#"'\s\\<>)]|$)/gi;
+    const assetRe = /(?:^|\/)assets\/(?:uploads\/)?(?:video|videos|images|audio|documents)\/(?:[^/?#"'\s\\<>)]+\/)*([a-zA-Z0-9._\-]+-[a-z0-9]{7,10}-[a-z0-9]{4})(?:\.[a-z0-9]+)?(?=[/?#"'\s\\<>)]|$)/gi;
     let am: RegExpExecArray | null;
     while ((am = assetRe.exec(trimmed)) !== null) {
       if (am[1]) ids.push(am[1].trim());
@@ -9545,7 +9595,15 @@ async function rewriteMigratedMediaUrlsInD1(
       const values: unknown[] = [];
       for (const col of cols) {
         const colLow = col.toLowerCase();
-        const res = rewriteValue(row[col], colLow === 'content' || colLow === 'videosjson');
+        const isInlineCol =
+          colLow === 'content' ||
+          colLow === 'videosjson' ||
+          colLow === 'pdfsjson' ||
+          colLow === 'pdfs_json' ||
+          colLow === 'sectionsjson' ||
+          colLow === 'slidesjson' ||
+          colLow === 'embed_code';
+        const res = rewriteValue(row[col], isInlineCol);
         if (res.changed) {
           updates.push(`"${col}" = ?`);
           values.push(res.next);
@@ -9558,7 +9616,9 @@ async function rewriteMigratedMediaUrlsInD1(
           .prepare(`UPDATE "${spec.table}" SET ${updates.join(', ')} WHERE "${pkCol}" = ?`)
           .bind(...values)
           .run();
-        touchedDomains.add(spec.domain);
+        if (spec.domain === 'lessons' || spec.domain === 'stories' || spec.domain === 'reels') {
+          touchedDomains.add(spec.domain);
+        }
       }
     }
   }
@@ -10562,7 +10622,10 @@ async function handleAdminMediaCleanupPreview(request: Request, env: Env): Promi
   if (request.method === 'POST') {
     const body = (await request.json().catch(() => ({}))) as any;
     if (Array.isArray(body?.preserveMediaIds)) {
-      preserveIds = body.preserveMediaIds.map(String);
+      preserveIds.push(...body.preserveMediaIds.map(String));
+    }
+    if (Array.isArray(body?.authoritativeActivePaths)) {
+      preserveIds.push(...body.authoritativeActivePaths.map(String));
     }
   }
   const audit = await buildMediaCleanupAudit(env, preserveIds);
@@ -10586,7 +10649,10 @@ async function handleAdminMediaCleanupExecute(request: Request, env: Env): Promi
   }
   await ensureD1Tables(env.DB);
   const body = (await request.json().catch(() => ({}))) as any;
-  const preserveIds = Array.isArray(body?.preserveMediaIds) ? body.preserveMediaIds.map(String) : [];
+  const preserveIds: string[] = [
+    ...(Array.isArray(body?.preserveMediaIds) ? body.preserveMediaIds.map(String) : []),
+    ...(Array.isArray(body?.authoritativeActivePaths) ? body.authoritativeActivePaths.map(String) : []),
+  ];
   let selectedItems: Array<{ key?: string; path?: string; mediaId?: string }> | undefined;
   if (Array.isArray(body?.selectedItems)) {
     selectedItems = body.selectedItems
