@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2026-12-15T13:14:15.094Z",
+  "updatedAt": "2026-12-15T13:15:06.099Z",
   "sheets": {
     "Lessons": [
       {
@@ -60,8 +60,8 @@
         "category": "HSK 2",
         "categoryKey": "hsk2",
         "categoryNum": "HSK 2",
-        "title": "I want to visit Xi'an",
-        "chineseTitle": "我想去西安旅游",
+        "title": "Lesson 3 - I want to visit Xi'an",
+        "chineseTitle": "第 3 课 - 我想去西安旅游",
         "pinyin": "Wỏ xiăng qù Xian lüyóu",
         "meaning": "I want to visit Xi'an",
         "level": "HSK 2",
