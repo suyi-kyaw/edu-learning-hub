@@ -115,6 +115,11 @@
           "description": "JSON-serialized per-lesson video watch progress map (status complete or in_progress, maxPct, updatedAt)",
           "maxLength": 20000
         },
+        "lessonProgressJson": {
+          "type": "string",
+          "description": "JSON-serialized canonical per-lesson progress bar map stored on the user record (completedTabs, totalTabs, highestUnlockedTab, lastCompletedTab, progressPct, isCompleted, updatedAt)",
+          "maxLength": 30000
+        },
         "lastLessonUpdatedAt": {
           "type": "string",
           "description": "ISO timestamp of the most recent lesson or video progress update",
@@ -927,6 +932,11 @@
         "attendanceStatus": { "type": "string", "maxLength": 40 },
         "lastActiveAt": { "type": "string", "maxLength": 40 },
         "skillProgress": { "type": "object", "description": "Per-lesson 4-skill telemetry map (max 100)" },
+        "lessonProgressJson": {
+          "type": "string",
+          "description": "JSON-serialized canonical per-lesson progress bar map mirrored from the user record for teacher/admin reporting",
+          "maxLength": 30000
+        },
         "missedItems": { "type": "array", "description": "Aggregated missed words/tones (max 80)" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

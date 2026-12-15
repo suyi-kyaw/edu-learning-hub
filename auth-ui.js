@@ -5467,16 +5467,47 @@
       ? rank.ranks
       : RANK_DEFS;
     const completedIds = Array.isArray(summary.completedLessonIds) ? summary.completedLessonIds : [];
-    const lessonBreakdown = Array.isArray(summary.lessonXpBreakdown) && summary.lessonXpBreakdown.length > 0
-      ? summary.lessonXpBreakdown
-      : completedIds.map((lessonId) => ({
+    const userLpMap = api && typeof api.getLessonProgressMap === 'function' ? api.getLessonProgressMap() || {} : {};
+    const breakdownMap = new Map();
+    if (Array.isArray(summary.lessonXpBreakdown) && summary.lessonXpBreakdown.length > 0) {
+      summary.lessonXpBreakdown.forEach((item) => {
+        if (item && item.lessonId) breakdownMap.set(String(item.lessonId).trim().toLowerCase(), { ...item });
+      });
+    } else {
+      completedIds.forEach((lessonId) => {
+        const norm = String(lessonId || '').trim().toLowerCase();
+        if (!norm) return;
+        breakdownMap.set(norm, {
           lessonId,
           title: formatLessonLabelUI(lessonId),
           xp: 0,
           progressPct: 100,
           earnedXp: 0,
           isCompleted: true
-        }));
+        });
+      });
+    }
+    Object.entries(userLpMap).forEach(([lid, entry]) => {
+      const norm = String(lid || '').trim().toLowerCase();
+      if (!norm || !entry || typeof entry !== 'object') return;
+      const pct = entry.isCompleted ? 100 : Math.max(0, Math.min(100, Math.round(Number(entry.progressPct) || 0)));
+      if (pct <= 0 && !entry.isCompleted) return;
+      const existing = breakdownMap.get(norm);
+      if (existing) {
+        existing.progressPct = Math.max(Number(existing.progressPct) || 0, pct);
+        existing.isCompleted = Boolean(existing.isCompleted || entry.isCompleted || existing.progressPct >= 100);
+      } else {
+        breakdownMap.set(norm, {
+          lessonId: lid,
+          title: formatLessonLabelUI(lid),
+          xp: 0,
+          progressPct: pct,
+          earnedXp: 0,
+          isCompleted: Boolean(entry.isCompleted || pct >= 100)
+        });
+      }
+    });
+    const lessonBreakdown = Array.from(breakdownMap.values());
     const inProgressCount = lessonBreakdown.filter((item) => !item.isCompleted && item.progressPct > 0).length;
     const streak = Number(summary.currentStreak) || 0;
     const bestStreak = Math.max(streak, Number(summary.bestStreak) || 0);

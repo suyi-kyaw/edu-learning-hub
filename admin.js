@@ -15958,7 +15958,28 @@
       };
     };
 
-    if (!prog) {
+    const parseAdminUserLessonProgressMap = (raw) => {
+      if (!raw) return {};
+      if (window.LinguaAuth && typeof window.LinguaAuth.parseLessonProgressMap === 'function') {
+        try {
+          return window.LinguaAuth.parseLessonProgressMap(raw) || {};
+        } catch (_) {}
+      }
+      if (typeof raw === 'string') {
+        try {
+          const parsed = JSON.parse(raw);
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch (_) {
+          return {};
+        }
+      }
+      return typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    };
+
+    const userLpMap = parseAdminUserLessonProgressMap(user?.lessonProgressJson);
+    const hasUserLp = Object.keys(userLpMap).length > 0;
+
+    if (!prog && !hasUserLp) {
       return {
         entries: [],
         completedCount: 0,
@@ -15971,10 +15992,10 @@
       };
     }
 
-    const completedIds = Array.isArray(prog.completedLessonIds) ? prog.completedLessonIds : [];
+    const completedIds = Array.isArray(prog?.completedLessonIds) ? prog.completedLessonIds : [];
     const completedSet = new Set(completedIds.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean));
-    const skillMap = prog.skillProgress && typeof prog.skillProgress === 'object' ? prog.skillProgress : {};
-    const allLessonKeys = new Set([...completedIds, ...Object.keys(skillMap)]);
+    const skillMap = prog?.skillProgress && typeof prog.skillProgress === 'object' ? prog.skillProgress : {};
+    const allLessonKeys = new Set([...Object.keys(userLpMap), ...completedIds, ...Object.keys(skillMap)]);
 
     const entries = [];
     const seenNormKeys = new Set();
@@ -15988,8 +16009,33 @@
       const title = lessonMeta ? String(lessonMeta.title || lessonMeta.id || cleanId).trim() : cleanId;
       const lessonXp = lessonMeta ? Math.max(0, Math.min(1000000, Math.round(Number(lessonMeta.xp ?? lessonMeta.xpPoints ?? lessonMeta.xp_points ?? 0) || 0))) : 0;
       const skillEntry = skillMap[cleanId] || skillMap[Object.keys(skillMap).find((k) => k.toLowerCase() === normId) || ''] || null;
-      const tp = skillEntry && skillEntry.tabProgress && typeof skillEntry.tabProgress === 'object' ? skillEntry.tabProgress : null;
-      const isCompleted = completedSet.has(normId) || Boolean(tp && Number(tp.progressPct) >= 100);
+      const userLpEntry = userLpMap[cleanId] || userLpMap[Object.keys(userLpMap).find((k) => k.toLowerCase() === normId) || ''] || null;
+      const skillTp = skillEntry && skillEntry.tabProgress && typeof skillEntry.tabProgress === 'object' ? skillEntry.tabProgress : null;
+      let tp = userLpEntry || skillTp || null;
+      if (userLpEntry && skillTp) {
+        const uMs = Date.parse(String(userLpEntry.updatedAt || '')) || 0;
+        const sMs = Date.parse(String(skillTp.updatedAt || '')) || 0;
+        const mergedTabs = Array.from(new Set([
+          ...(Array.isArray(userLpEntry.completedTabs) ? userLpEntry.completedTabs : []),
+          ...(Array.isArray(skillTp.completedTabs) ? skillTp.completedTabs : [])
+        ]));
+        const totalTabs = Math.max(Number(userLpEntry.totalTabs) || 0, Number(skillTp.totalTabs) || 0, mergedTabs.length);
+        const isDoneMerged = Boolean(userLpEntry.isCompleted || skillTp.isCompleted || (totalTabs > 0 && mergedTabs.length >= totalTabs));
+        const pctMerged = isDoneMerged
+          ? 100
+          : totalTabs > 0 && mergedTabs.length > 0
+          ? Math.round((mergedTabs.length / totalTabs) * 100)
+          : Math.max(Number(userLpEntry.progressPct) || 0, Number(skillTp.progressPct) || 0);
+        tp = {
+          ...(uMs >= sMs ? userLpEntry : skillTp),
+          completedTabs: mergedTabs,
+          totalTabs: totalTabs || undefined,
+          progressPct: pctMerged,
+          isCompleted: isDoneMerged,
+          updatedAt: uMs >= sMs ? (userLpEntry.updatedAt || skillTp.updatedAt) : (skillTp.updatedAt || userLpEntry.updatedAt)
+        };
+      }
+      const isCompleted = completedSet.has(normId) || Boolean(tp && (tp.isCompleted || Number(tp.progressPct) >= 100));
 
       if (isCompleted) {
         entries.push({
@@ -16011,7 +16057,12 @@
           : [];
         const lastTab = String(tp.lastCompletedTab || '').trim().toLowerCase() || (doneTabs[doneTabs.length - 1] || '');
         const highestTab = String(tp.highestUnlockedTab || 'video').trim().toLowerCase();
-        const pct = Math.max(0, Math.min(99, Math.round(Number(tp.progressPct) || 0)));
+        const totalTabs = Number(tp.totalTabs) || 0;
+        const computedPct =
+          totalTabs > 0 && doneTabs.length > 0
+            ? Math.round((doneTabs.length / totalTabs) * 100)
+            : Math.round(Number(tp.progressPct) || 0);
+        const pct = Math.max(0, Math.min(99, computedPct));
         const earnedXp = lessonXp > 0 && pct > 0 ? Math.round((lessonXp * pct) / 100) : 0;
         const lastLbl = ADMIN_TAB_LABELS[lastTab] || '';
         const nextLbl = ADMIN_TAB_LABELS[highestTab] || '';
@@ -16038,7 +16089,7 @@
       if (skillEntry && typeof skillEntry === 'object') {
         const activeSkills = ['speaking', 'writing', 'reading', 'listening'].filter((sk) => {
           const st = skillEntry[sk];
-          return st && (Number(st.attempted) > 0 || Number(st.bestScore) > 0);
+          return st && (Number(st.attempted ?? st.attempts) > 0 || Number(st.bestScore ?? st.scorePct) > 0);
         });
         if (activeSkills.length > 0) {
           const furthest = activeSkills[0];

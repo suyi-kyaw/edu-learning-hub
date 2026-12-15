@@ -99,7 +99,7 @@ service cloud.firestore {
           'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
           'linkedProviders', 'mustChangePassword',
           'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
-          'videoProgressJson', 'lastLessonUpdatedAt', 'isNewUser', 'registeredAt',
+          'videoProgressJson', 'lessonProgressJson', 'lastLessonUpdatedAt', 'isNewUser', 'registeredAt',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
@@ -120,6 +120,7 @@ service cloud.firestore {
         (!('lastLessonTab' in data) || (data.lastLessonTab is string && data.lastLessonTab in ['', 'video', 'listening', 'reading', 'writing', 'speaking', 'bonus'])) &&
         (!('lastLessonVideoIndex' in data) || (data.lastLessonVideoIndex is int && data.lastLessonVideoIndex >= 0 && data.lastLessonVideoIndex <= 50)) &&
         (!('videoProgressJson' in data) || (data.videoProgressJson is string && data.videoProgressJson.size() <= 20000)) &&
+        (!('lessonProgressJson' in data) || (data.lessonProgressJson is string && data.lessonProgressJson.size() <= 30000)) &&
         (!('lastLessonUpdatedAt' in data) || (data.lastLessonUpdatedAt is string && data.lastLessonUpdatedAt.size() <= 40)) &&
         (!('isNewUser' in data) || data.isNewUser is bool) &&
         (!('registeredAt' in data) || (data.registeredAt is string && data.registeredAt.size() <= 40)) &&
@@ -525,7 +526,7 @@ service cloud.firestore {
           'uid', 'displayName', 'batchIds', 'assignedTeacherUids',
           'currentStreak', 'bestStreak', 'lastCompletedDate',
           'completedLessonIds', 'unlockedLevels', 'attendanceStatus',
-          'lastActiveAt', 'skillProgress', 'missedItems', 'updatedAt'
+          'lastActiveAt', 'skillProgress', 'lessonProgressJson', 'missedItems', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
@@ -543,6 +544,7 @@ service cloud.firestore {
         data.attendanceStatus is string && data.attendanceStatus.size() <= 40 &&
         data.lastActiveAt is string && data.lastActiveAt.size() <= 40 &&
         data.skillProgress is map && data.skillProgress.size() <= 100 &&
+        (!('lessonProgressJson' in data) || (data.lessonProgressJson is string && data.lessonProgressJson.size() <= 30000)) &&
         data.missedItems is list && data.missedItems.size() <= 80 &&
         (data.missedItems.size() == 0 || data.missedItems[0] is map) &&
         data.updatedAt is timestamp;
@@ -596,7 +598,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'studentUid', 'username', 'email', 'phoneNumber', 'dob', 'linkedProviders', 'mustChangePassword',
               'registeredAt',
-              'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex', 'videoProgressJson', 'lastLessonUpdatedAt',
+              'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex', 'videoProgressJson', 'lessonProgressJson', 'lastLessonUpdatedAt',
               'updatedAt'
             ]) &&
             (!('registeredAt' in existing()) || existing().registeredAt == '' || ('registeredAt' in incoming() && incoming().registeredAt == existing().registeredAt)) &&
@@ -1020,7 +1022,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'currentStreak', 'bestStreak', 'lastCompletedDate',
               'completedLessonIds', 'unlockedLevels', 'lastActiveAt',
-              'skillProgress', 'missedItems', 'updatedAt'
+              'skillProgress', 'lessonProgressJson', 'missedItems', 'updatedAt'
             ])
           ) ||
           (

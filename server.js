@@ -364,11 +364,371 @@ function mergeServerVideoProgressJson(existingRaw, incomingRaw) {
   return serializeServerVideoProgressMap(merged);
 }
 
+const SERVER_LESSON_TAB_ORDER = ['video', 'listening', 'reading', 'writing', 'speaking', 'bonus'];
+const SERVER_LESSON_TAB_SET = new Set(SERVER_LESSON_TAB_ORDER);
+
+function getLessonTabsMetaFromLessonsJsonServer() {
+  const meta = {};
+  try {
+    const lessonsJsonPath = path.join(DATA_DIR, 'lessons.json');
+    if (!fs.existsSync(lessonsJsonPath)) return meta;
+    const raw = JSON.parse(fs.readFileSync(lessonsJsonPath, 'utf8'));
+    const lessons = Array.isArray(raw?.sheets?.Lessons) ? raw.sheets.Lessons : [];
+    const bonuses = Array.isArray(raw?.sheets?.Bonus) ? raw.sheets.Bonus : [];
+    const bonusCountByLesson = {};
+    for (const b of bonuses) {
+      const lid = String(b?.lessonId || '').trim();
+      if (!lid) continue;
+      const key = lid.toLowerCase();
+      bonusCountByLesson[key] = (bonusCountByLesson[key] || 0) + 1;
+    }
+    for (const l of lessons) {
+      const lid = String(l?.id || l?.lessonId || '').trim();
+      if (!lid) continue;
+      const key = lid.toLowerCase();
+      let videoCount = 0;
+      try {
+        const parsedVids = JSON.parse(String(l?.videosJson || '[]'));
+        if (Array.isArray(parsedVids)) {
+          videoCount = parsedVids.filter((v) => v && String(v.url || '').trim()).length;
+        }
+      } catch (_) {}
+      if (!videoCount && String(l?.videoUrl || '').trim()) videoCount = 1;
+      const hasBonus = (bonusCountByLesson[key] || 0) > 0;
+      const info = {
+        lessonId: lid,
+        videoCount,
+        hasBonus,
+        totalTabsFull: 5 + (hasBonus ? 1 : 0),
+        totalTabsPractice: 4 + (hasBonus ? 1 : 0)
+      };
+      meta[lid] = info;
+      meta[key] = info;
+    }
+  } catch (_) {}
+  return meta;
+}
+
+function normalizeServerLessonProgressEntry(rawEntry, fallbackTotalTabs) {
+  if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return null;
+  const completedSet = new Set();
+  if (Array.isArray(rawEntry.completedTabs)) {
+    for (const t of rawEntry.completedTabs) {
+      const clean = String(t || '').trim().toLowerCase();
+      if (SERVER_LESSON_TAB_SET.has(clean)) completedSet.add(clean);
+    }
+  }
+  const completedTabs = SERVER_LESSON_TAB_ORDER.filter((t) => completedSet.has(t));
+  const rawHighest = String(rawEntry.highestUnlockedTab || '').trim().toLowerCase();
+  const rawLast = String(rawEntry.lastCompletedTab || '').trim().toLowerCase();
+  const rawTotal = Math.round(Number(rawEntry.totalTabs) || 0);
+  const inferredTotal =
+    rawTotal >= 1 && rawTotal <= 8
+      ? Math.max(completedTabs.length, rawTotal)
+      : fallbackTotalTabs && fallbackTotalTabs >= 1 && fallbackTotalTabs <= 8
+      ? Math.max(completedTabs.length, fallbackTotalTabs)
+      : completedTabs.includes('bonus') || rawHighest === 'bonus'
+      ? 6
+      : 5;
+  const rawPctNum = Number(rawEntry.progressPct);
+  const hasRawPct = Number.isFinite(rawPctNum);
+  const isExplicitZero =
+    completedTabs.length === 0 &&
+    !rawEntry.isCompleted &&
+    hasRawPct &&
+    Math.round(rawPctNum) === 0;
+  const isCompleted =
+    !isExplicitZero &&
+    Boolean(
+      rawEntry.isCompleted ||
+        (inferredTotal > 0 && completedTabs.length >= inferredTotal) ||
+        (hasRawPct && Math.round(rawPctNum) >= 100)
+    );
+  const computedPct = isExplicitZero
+    ? 0
+    : isCompleted
+    ? 100
+    : completedTabs.length > 0 && inferredTotal > 0
+    ? Math.max(0, Math.min(100, Math.round((completedTabs.length / inferredTotal) * 100)))
+    : hasRawPct
+    ? Math.max(0, Math.min(100, Math.round(rawPctNum)))
+    : 0;
+  const lastCompletedTab = SERVER_LESSON_TAB_SET.has(rawLast)
+    ? rawLast
+    : completedTabs[completedTabs.length - 1] || '';
+  const highestUnlockedTab = SERVER_LESSON_TAB_SET.has(rawHighest)
+    ? rawHighest
+    : completedTabs[completedTabs.length - 1] || 'video';
+  return {
+    completedTabs,
+    totalTabs: inferredTotal,
+    highestUnlockedTab,
+    lastCompletedTab,
+    progressPct: computedPct,
+    isCompleted,
+    updatedAt: String(rawEntry.updatedAt || '').trim().slice(0, 40)
+  };
+}
+
+function parseServerLessonProgressMap(raw) {
+  let obj = null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (_) {
+      return {};
+    }
+  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    obj = raw;
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const clean = {};
+  for (const rawKey of Object.keys(obj).slice(0, 120)) {
+    const cleanLessonId = String(rawKey || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    if (!cleanLessonId) continue;
+    const entry = normalizeServerLessonProgressEntry(obj[rawKey]);
+    if (entry) clean[cleanLessonId] = entry;
+  }
+  return clean;
+}
+
+function serializeServerLessonProgressMap(map) {
+  const clean = parseServerLessonProgressMap(map);
+  let jsonStr = JSON.stringify(clean);
+  if (jsonStr.length <= 29000) return jsonStr;
+  const trimmed = { ...clean };
+  const keysByAge = Object.keys(trimmed).sort(
+    (a, b) => (Date.parse(trimmed[a]?.updatedAt || '') || 0) - (Date.parse(trimmed[b]?.updatedAt || '') || 0)
+  );
+  for (const k of keysByAge) {
+    delete trimmed[k];
+    jsonStr = JSON.stringify(trimmed);
+    if (jsonStr.length <= 29000) return jsonStr;
+  }
+  return '{}';
+}
+
+function mergeServerLessonProgressEntries(aRaw, bRaw) {
+  const a = normalizeServerLessonProgressEntry(aRaw);
+  const b = normalizeServerLessonProgressEntry(bRaw);
+  if (!a) return b;
+  if (!b) return a;
+  const aMs = Date.parse(a.updatedAt || '') || 0;
+  const bMs = Date.parse(b.updatedAt || '') || 0;
+  const aReset = a.completedTabs.length === 0 && !a.isCompleted && a.progressPct === 0 && aMs > 0;
+  const bReset = b.completedTabs.length === 0 && !b.isCompleted && b.progressPct === 0 && bMs > 0;
+  if (bReset && bMs > aMs) return { ...b };
+  if (aReset && aMs > bMs) return { ...a };
+  if (aReset && bMs >= aMs) return { ...b };
+  if (bReset && aMs >= bMs) return { ...a };
+
+  const unionSet = new Set([...a.completedTabs, ...b.completedTabs]);
+  const completedTabs = SERVER_LESSON_TAB_ORDER.filter((t) => unionSet.has(t));
+  const totalTabs = Math.max(
+    completedTabs.length,
+    bMs > aMs ? b.totalTabs : aMs > bMs ? a.totalTabs : Math.max(a.totalTabs, b.totalTabs),
+    1
+  );
+  const aHighIdx = Math.max(0, SERVER_LESSON_TAB_ORDER.indexOf(a.highestUnlockedTab));
+  const bHighIdx = Math.max(0, SERVER_LESSON_TAB_ORDER.indexOf(b.highestUnlockedTab));
+  const lastDoneIdx = completedTabs.length
+    ? SERVER_LESSON_TAB_ORDER.indexOf(completedTabs[completedTabs.length - 1])
+    : -1;
+  const unlockedIdx = Math.min(
+    SERVER_LESSON_TAB_ORDER.length - 1,
+    Math.max(aHighIdx, bHighIdx, lastDoneIdx >= 0 ? lastDoneIdx + 1 : 0)
+  );
+  const highestUnlockedTab = SERVER_LESSON_TAB_ORDER[unlockedIdx] || 'video';
+  const lastCompletedTab =
+    completedTabs[completedTabs.length - 1] ||
+    (SERVER_LESSON_TAB_ORDER.indexOf(b.lastCompletedTab) >= SERVER_LESSON_TAB_ORDER.indexOf(a.lastCompletedTab)
+      ? b.lastCompletedTab
+      : a.lastCompletedTab) ||
+    '';
+  const isCompleted = Boolean(a.isCompleted || b.isCompleted || (totalTabs > 0 && completedTabs.length >= totalTabs));
+  const progressPct = isCompleted
+    ? 100
+    : completedTabs.length > 0 && totalTabs > 0
+    ? Math.max(0, Math.min(100, Math.round((completedTabs.length / totalTabs) * 100)))
+    : Math.max(a.progressPct, b.progressPct);
+  return {
+    completedTabs,
+    totalTabs,
+    highestUnlockedTab,
+    lastCompletedTab,
+    progressPct,
+    isCompleted,
+    updatedAt: bMs >= aMs ? (b.updatedAt || a.updatedAt) : (a.updatedAt || b.updatedAt)
+  };
+}
+
+function mergeServerLessonProgressJson(existingRaw, incomingRaw) {
+  const base = parseServerLessonProgressMap(existingRaw);
+  const inc = parseServerLessonProgressMap(incomingRaw);
+  const merged = {};
+  const lessonIds = new Set([...Object.keys(base), ...Object.keys(inc)]);
+  for (const lessonId of lessonIds) {
+    const entry = mergeServerLessonProgressEntries(base[lessonId], inc[lessonId]);
+    if (entry) merged[lessonId] = entry;
+  }
+  return serializeServerLessonProgressMap(merged);
+}
+
+function deriveServerLessonProgressMap(user, progress, lessonsMetaOverride = null) {
+  const lessonsMeta = lessonsMetaOverride || getLessonTabsMetaFromLessonsJsonServer();
+  let map = parseServerLessonProgressMap(user?.lessonProgressJson);
+
+  // 1. Merge any existing tabProgress entries from userProgress.skillProgress
+  const skillMap = progress && progress.skillProgress && typeof progress.skillProgress === 'object'
+    ? progress.skillProgress
+    : {};
+  for (const [rawLid, rawEntry] of Object.entries(skillMap)) {
+    const cleanLid = String(rawLid || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    if (!cleanLid || !rawEntry || typeof rawEntry !== 'object') continue;
+    const meta = lessonsMeta[cleanLid] || lessonsMeta[cleanLid.toLowerCase()] || null;
+    const fallbackTotal = meta ? meta.totalTabsFull : 6;
+    if (rawEntry.tabProgress && typeof rawEntry.tabProgress === 'object') {
+      const normalized = normalizeServerLessonProgressEntry(rawEntry.tabProgress, fallbackTotal);
+      if (normalized) {
+        map[cleanLid] = mergeServerLessonProgressEntries(map[cleanLid], normalized);
+      }
+    }
+    // Also backfill completed skills into completedTabs if not explicitly reset newer
+    const doneSkills = [];
+    let latestSkillIso = '';
+    for (const sk of ['listening', 'reading', 'writing', 'speaking']) {
+      const s = rawEntry[sk];
+      if (!s || typeof s !== 'object') continue;
+      const best = Math.max(Number(s.bestScore) || 0, Number(s.scorePct) || 0);
+      if (s.completed || best >= 60 || (Number(s.correct) || 0) > 0) {
+        doneSkills.push(sk);
+        if (s.updatedAt && (Date.parse(s.updatedAt) || 0) > (Date.parse(latestSkillIso) || 0)) {
+          latestSkillIso = String(s.updatedAt).trim().slice(0, 40);
+        }
+      }
+    }
+    if (doneSkills.length > 0) {
+      const existing = map[cleanLid];
+      const existingMs = Date.parse(existing?.updatedAt || '') || 0;
+      const skillMs = Date.parse(latestSkillIso || progress?.updatedAt || '') || 0;
+      const isNewerReset =
+        existing &&
+        existing.completedTabs.length === 0 &&
+        !existing.isCompleted &&
+        existing.progressPct === 0 &&
+        existingMs > skillMs;
+      if (!isNewerReset) {
+        const candidate = normalizeServerLessonProgressEntry(
+          {
+            completedTabs: doneSkills,
+            totalTabs: existing?.totalTabs || fallbackTotal,
+            updatedAt: latestSkillIso || String(progress?.updatedAt || '').slice(0, 40)
+          },
+          fallbackTotal
+        );
+        map[cleanLid] = mergeServerLessonProgressEntries(existing, candidate);
+      }
+    }
+  }
+
+  // 2. Backfill completed video tab from user.videoProgressJson
+  const videoMap = parseServerVideoProgressMap(user?.videoProgressJson);
+  for (const [lid, vidEntries] of Object.entries(videoMap)) {
+    const cleanLid = String(lid || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    if (!cleanLid || !vidEntries || typeof vidEntries !== 'object') continue;
+    const meta = lessonsMeta[cleanLid] || lessonsMeta[cleanLid.toLowerCase()] || null;
+    const requiredVideos = meta && meta.videoCount > 0 ? meta.videoCount : 1;
+    let completedVideos = 0;
+    let latestVidIso = '';
+    for (const v of Object.values(vidEntries)) {
+      if (!v || typeof v !== 'object') continue;
+      if (v.status === 'complete' || Number(v.maxPct) >= 90) {
+        completedVideos += 1;
+        if (v.updatedAt && (Date.parse(v.updatedAt) || 0) > (Date.parse(latestVidIso) || 0)) {
+          latestVidIso = String(v.updatedAt).trim().slice(0, 40);
+        }
+      }
+    }
+    if (completedVideos >= requiredVideos) {
+      const existing = map[cleanLid];
+      const existingMs = Date.parse(existing?.updatedAt || '') || 0;
+      const vidMs = Date.parse(latestVidIso || user?.lastLessonUpdatedAt || '') || 0;
+      const isNewerReset =
+        existing &&
+        existing.completedTabs.length === 0 &&
+        !existing.isCompleted &&
+        existing.progressPct === 0 &&
+        existingMs > vidMs;
+      if (!isNewerReset) {
+        const totalTabs = meta ? meta.totalTabsFull : (existing?.totalTabs || 6);
+        const lastTab = normalizeServerLessonTab(user?.lastLessonId === cleanLid ? user?.lastLessonTab : '');
+        const highestUnlockedTab =
+          lastTab && SERVER_LESSON_TAB_ORDER.indexOf(lastTab) > 1 ? lastTab : 'listening';
+        const candidate = normalizeServerLessonProgressEntry(
+          {
+            completedTabs: ['video'],
+            totalTabs,
+            highestUnlockedTab,
+            lastCompletedTab: 'video',
+            updatedAt: latestVidIso || String(user?.lastLessonUpdatedAt || '').slice(0, 40)
+          },
+          totalTabs
+        );
+        map[cleanLid] = mergeServerLessonProgressEntries(existing, candidate);
+      }
+    }
+  }
+
+  // 3. Backfill 100% for lessons in progress.completedLessonIds
+  const completedIds = Array.isArray(progress?.completedLessonIds) ? progress.completedLessonIds : [];
+  for (const rawLid of completedIds) {
+    const cleanLid = String(rawLid || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    if (!cleanLid) continue;
+    const meta = lessonsMeta[cleanLid] || lessonsMeta[cleanLid.toLowerCase()] || null;
+    const totalTabs = meta ? meta.totalTabsFull : 6;
+    const allTabs = SERVER_LESSON_TAB_ORDER.slice(0, totalTabs);
+    const existing = map[cleanLid];
+    const candidate = normalizeServerLessonProgressEntry(
+      {
+        completedTabs: allTabs,
+        totalTabs,
+        highestUnlockedTab: allTabs[allTabs.length - 1] || 'speaking',
+        lastCompletedTab: allTabs[allTabs.length - 1] || 'speaking',
+        progressPct: 100,
+        isCompleted: true,
+        updatedAt: String(progress?.updatedAt || user?.lastLessonUpdatedAt || '').slice(0, 40)
+      },
+      totalTabs
+    );
+    map[cleanLid] = mergeServerLessonProgressEntries(existing, candidate);
+  }
+
+  return map;
+}
+
+function hydrateSkillProgressWithLessonProgressServer(skillProgress, lessonProgressMap) {
+  const out = {};
+  if (skillProgress && typeof skillProgress === 'object' && !Array.isArray(skillProgress)) {
+    for (const [k, v] of Object.entries(skillProgress)) {
+      if (v && typeof v === 'object') out[k] = { ...v };
+    }
+  }
+  const lpMap = parseServerLessonProgressMap(lessonProgressMap);
+  for (const [lid, entry] of Object.entries(lpMap)) {
+    if (!out[lid] || typeof out[lid] !== 'object') out[lid] = {};
+    out[lid].tabProgress = mergeServerLessonProgressEntries(out[lid].tabProgress, entry);
+  }
+  return out;
+}
+
 function syncUsersFilesFromStore(store, syncOpts = {}) {
   try {
     if (!store || typeof store !== 'object') return;
     const usersList = Object.values(store.users || {}).filter((u) => u && u.email && u.uid);
     const jsonUsers = {};
+    const lessonsMetaForSync = getLessonTabsMetaFromLessonsJsonServer();
     const userSheetRows = usersList.map((u) => {
       const portableHash = formatPortablePasswordHash(u);
       const resolvedRole = normalizeServerRole(u.role, u.email);
@@ -381,6 +741,13 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
       const lastLessonTab = normalizeServerLessonTab(u.lastLessonTab);
       const lastLessonVideoIndex = normalizeServerLessonVideoIndex(u.lastLessonVideoIndex);
       const videoProgressJson = serializeServerVideoProgressMap(parseServerVideoProgressMap(u.videoProgressJson));
+      const userProg = store.userProgress && store.userProgress[u.uid] ? store.userProgress[u.uid] : null;
+      const derivedLessonMap = deriveServerLessonProgressMap(u, userProg, lessonsMetaForSync);
+      const lessonProgressJson = serializeServerLessonProgressMap(derivedLessonMap);
+      u.lessonProgressJson = lessonProgressJson;
+      if (userProg && Object.keys(derivedLessonMap).length > 0) {
+        userProg.skillProgress = hydrateSkillProgressWithLessonProgressServer(userProg.skillProgress, derivedLessonMap);
+      }
       const lastLessonUpdatedAt = String(u.lastLessonUpdatedAt || '').trim().slice(0, 40);
       jsonUsers[u.uid] = {
         uid: String(u.uid),
@@ -406,6 +773,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         lastLessonTab,
         lastLessonVideoIndex,
         videoProgressJson,
+        lessonProgressJson,
         lastLessonUpdatedAt,
         isNewUser: Boolean(u.isNewUser),
         createdAt: pickEarliestRegistrationIsoServer(u.registeredAt, u.createdAt) || '',
@@ -434,6 +802,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         lastLessonTab,
         lastLessonVideoIndex,
         videoProgressJson,
+        lessonProgressJson,
         lastLessonUpdatedAt,
         createdAt: pickEarliestRegistrationIsoServer(u.registeredAt, u.createdAt) || '',
         updatedAt: u.updatedAt || ''
@@ -467,6 +836,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
       lastCompletedDate: String(p.lastCompletedDate || ''),
       streakDates: Array.isArray(p.streakDates) ? p.streakDates.join(',') : '',
       completedLessonIds: Array.isArray(p.completedLessonIds) ? p.completedLessonIds.join(',') : '',
+      skillProgress: JSON.stringify(sanitizeSkillProgressServer(p.skillProgress || {})),
       reminderEnabled: p.reminderEnabled !== false ? 'true' : 'false',
       reminderTime: String(p.reminderTime || '18:00'),
       lastNotifiedDate: String(p.lastNotifiedDate || ''),
@@ -510,7 +880,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
           'membershipStatus', 'membershipPlan', 'membershipExpiresAt', 'membershipUpdatedAt',
           'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
           'mustChangePassword', 'isNewUser', 'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
-          'videoProgressJson', 'lastLessonUpdatedAt', 'createdAt', 'updatedAt'
+          'videoProgressJson', 'lessonProgressJson', 'lastLessonUpdatedAt', 'createdAt', 'updatedAt'
         ]
       },
       {
@@ -527,7 +897,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         rows: progRows,
         headers: [
           'uid', 'currentStreak', 'bestStreak', 'lastCompletedDate', 'streakDates',
-          'completedLessonIds', 'reminderEnabled', 'reminderTime', 'lastNotifiedDate', 'updatedAt'
+          'completedLessonIds', 'skillProgress', 'reminderEnabled', 'reminderTime', 'lastNotifiedDate', 'updatedAt'
         ]
       },
       {
@@ -1071,6 +1441,7 @@ function sanitizeUserPublic(u) {
     lastLessonTab: normalizeServerLessonTab(u.lastLessonTab),
     lastLessonVideoIndex: normalizeServerLessonVideoIndex(u.lastLessonVideoIndex),
     videoProgressJson: serializeServerVideoProgressMap(parseServerVideoProgressMap(u.videoProgressJson)),
+    lessonProgressJson: serializeServerLessonProgressMap(parseServerLessonProgressMap(u.lessonProgressJson)),
     lastLessonUpdatedAt: String(u.lastLessonUpdatedAt || '').trim().slice(0, 40),
     createdAt: pickEarliestRegistrationIsoServer(u.registeredAt, u.createdAt) || null,
     updatedAt: u.updatedAt || null
@@ -1223,6 +1594,12 @@ function findAndSyncExcelUser(store, email, password) {
       linkedProviders: ['password'],
       mustChangePassword: String(row.mustChangePassword || '').toLowerCase() === 'true',
       isNewUser: String(row.isNewUser || '').toLowerCase() === 'true',
+      lastLessonId: String(row.lastLessonId || '').trim().slice(0, 128),
+      lastLessonTab: normalizeServerLessonTab(row.lastLessonTab),
+      lastLessonVideoIndex: normalizeServerLessonVideoIndex(row.lastLessonVideoIndex),
+      videoProgressJson: serializeServerVideoProgressMap(parseServerVideoProgressMap(row.videoProgressJson)),
+      lessonProgressJson: serializeServerLessonProgressMap(parseServerLessonProgressMap(row.lessonProgressJson)),
+      lastLessonUpdatedAt: String(row.lastLessonUpdatedAt || '').trim().slice(0, 40),
       passwordSalt: salt,
       passwordHash: hash,
       createdAt: pickEarliestRegistrationIsoServer(row.registeredAt, row.createdAt),
@@ -1294,6 +1671,12 @@ function syncAllExcelUsers(store) {
               linkedProviders: ['password'],
               mustChangePassword: String(row.mustChangePassword || '').toLowerCase() === 'true',
               isNewUser: String(row.isNewUser || '').toLowerCase() === 'true',
+              lastLessonId: String(row.lastLessonId || '').trim().slice(0, 128),
+              lastLessonTab: normalizeServerLessonTab(row.lastLessonTab),
+              lastLessonVideoIndex: normalizeServerLessonVideoIndex(row.lastLessonVideoIndex),
+              videoProgressJson: serializeServerVideoProgressMap(parseServerVideoProgressMap(row.videoProgressJson)),
+              lessonProgressJson: serializeServerLessonProgressMap(parseServerLessonProgressMap(row.lessonProgressJson)),
+              lastLessonUpdatedAt: String(row.lastLessonUpdatedAt || '').trim().slice(0, 40),
               passwordSalt: salt,
               passwordHash: hash,
               createdAt: pickEarliestRegistrationIsoServer(row.registeredAt, row.createdAt),
@@ -1309,6 +1692,46 @@ function syncAllExcelUsers(store) {
             const earlyMs = parseRegistrationMsServer(earliest);
             if (earliest && (curMs === 0 || (earlyMs > 0 && earlyMs < curMs))) {
               store.users[uid].createdAt = earliest;
+              changed = true;
+            }
+            if (row.videoProgressJson) {
+              const mergedVid = mergeServerVideoProgressJson(store.users[uid].videoProgressJson, row.videoProgressJson);
+              if (mergedVid !== (store.users[uid].videoProgressJson || '{}')) {
+                store.users[uid].videoProgressJson = mergedVid;
+                changed = true;
+              }
+            }
+            if (row.lessonProgressJson) {
+              const mergedLp = mergeServerLessonProgressJson(store.users[uid].lessonProgressJson, row.lessonProgressJson);
+              if (mergedLp !== (store.users[uid].lessonProgressJson || '{}')) {
+                store.users[uid].lessonProgressJson = mergedLp;
+                changed = true;
+              }
+            }
+          }
+        }
+        // Backfill lessonProgressJson across all users from videoProgressJson, skillProgress & completedLessonIds
+        const lessonsMeta = getLessonTabsMetaFromLessonsJsonServer();
+        for (const uid of Object.keys(store.users || {})) {
+          const u = store.users[uid];
+          if (!u) continue;
+          const prog = store.userProgress?.[uid] || null;
+          const derivedMap = deriveServerLessonProgressMap(u, prog, lessonsMeta);
+          const nextLpJson = serializeServerLessonProgressMap(derivedMap);
+          if (nextLpJson !== String(u.lessonProgressJson || '{}')) {
+            u.lessonProgressJson = nextLpJson;
+            changed = true;
+          }
+          if (Object.keys(derivedMap).length > 0) {
+            if (!store.userProgress[uid]) {
+              store.userProgress[uid] = sanitizeProgressInput(null, uid);
+            }
+            const beforeSkillStr = JSON.stringify(store.userProgress[uid].skillProgress || {});
+            store.userProgress[uid].skillProgress = hydrateSkillProgressWithLessonProgressServer(
+              store.userProgress[uid].skillProgress,
+              derivedMap
+            );
+            if (JSON.stringify(store.userProgress[uid].skillProgress || {}) !== beforeSkillStr) {
               changed = true;
             }
           }
@@ -1564,9 +1987,9 @@ function sanitizeSkillProgressServer(rawSkillMap) {
     for (const sk of skillKeys) {
       const src = rawEntry[sk];
       if (!src || typeof src !== 'object') continue;
-      const attempted = Math.max(0, Math.min(10000, Math.round(Number(src.attempted) || 0)));
+      const attempted = Math.max(0, Math.min(10000, Math.round(Number(src.attempted ?? src.attempts) || 0)));
       const correct = Math.max(0, Math.min(attempted || 10000, Math.round(Number(src.correct) || 0)));
-      const bestScore = Math.max(0, Math.min(100, Math.round(Number(src.bestScore) || 0)));
+      const bestScore = Math.max(0, Math.min(100, Math.round(Number(src.bestScore ?? src.scorePct) || 0)));
       lessonObj[sk] = {
         attempted,
         correct,
@@ -1576,32 +1999,10 @@ function sanitizeSkillProgressServer(rawSkillMap) {
       };
     }
     if (rawEntry.tabProgress && typeof rawEntry.tabProgress === 'object' && !Array.isArray(rawEntry.tabProgress)) {
-      const tp = rawEntry.tabProgress;
-      const completedTabs = Array.isArray(tp.completedTabs)
-        ? Array.from(
-            new Set(
-              tp.completedTabs
-                .map((t) => String(t || '').trim().toLowerCase())
-                .filter((t) => validTabs.includes(t))
-            )
-          ).slice(0, 8)
-        : [];
-      const rawHighest = String(tp.highestUnlockedTab || '').trim().toLowerCase();
-      const rawLast = String(tp.lastCompletedTab || '').trim().toLowerCase();
-      const highestUnlockedTab = validTabs.includes(rawHighest)
-        ? rawHighest
-        : (completedTabs[completedTabs.length - 1] || 'video');
-      const lastCompletedTab = validTabs.includes(rawLast)
-        ? rawLast
-        : (completedTabs[completedTabs.length - 1] || '');
-      const progressPct = Math.max(0, Math.min(100, Math.round(Number(tp.progressPct) || 0)));
-      lessonObj.tabProgress = {
-        completedTabs,
-        highestUnlockedTab,
-        lastCompletedTab,
-        progressPct,
-        updatedAt: String(tp.updatedAt || '').trim().slice(0, 40)
-      };
+      const normalizedTp = normalizeServerLessonProgressEntry(rawEntry.tabProgress);
+      if (normalizedTp) {
+        lessonObj.tabProgress = normalizedTp;
+      }
     }
     if (Object.keys(lessonObj).length > 0) {
       out[cleanLessonId] = lessonObj;
@@ -1684,10 +2085,16 @@ function buildSessionResponse(store, user, token) {
     .filter((r) => r.userId === pubUser.uid)
     .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
 
-  const userProgress =
+  const baseProgress =
     store.userProgress && store.userProgress[pubUser.uid]
-      ? store.userProgress[pubUser.uid]
+      ? { ...store.userProgress[pubUser.uid] }
       : { ...sanitizeProgressInput(null, pubUser.uid), updatedAt: '' };
+  const derivedLp = deriveServerLessonProgressMap(user, baseProgress);
+  pubUser.lessonProgressJson = serializeServerLessonProgressMap(derivedLp);
+  const userProgress = {
+    ...baseProgress,
+    skillProgress: hydrateSkillProgressWithLessonProgressServer(baseProgress.skillProgress, derivedLp)
+  };
 
   const payload = {
     success: true,
@@ -3640,11 +4047,24 @@ app.put('/api/auth/learning-state', requireAuthToken, jsonParser, (req, res) => 
       const incoming = body.videoProgressJson !== undefined ? body.videoProgressJson : body.videoProgress;
       user.videoProgressJson = mergeServerVideoProgressJson(user.videoProgressJson, incoming);
     }
+    if (body.lessonProgressJson !== undefined || body.lessonProgress !== undefined) {
+      const incomingLp = body.lessonProgressJson !== undefined ? body.lessonProgressJson : body.lessonProgress;
+      user.lessonProgressJson = mergeServerLessonProgressJson(user.lessonProgressJson, incomingLp);
+    }
     user.lastLessonUpdatedAt = String(body.lastLessonUpdatedAt || nowIso).trim().slice(0, 40) || nowIso;
     user.updatedAt = nowIso;
 
+    // Keep user.lessonProgressJson and store.userProgress[uid].skillProgress[lid].tabProgress in lockstep
+    const userProg = store.userProgress[req.authUser.uid] || sanitizeProgressInput(null, req.authUser.uid);
+    const derivedLp = deriveServerLessonProgressMap(user, userProg);
+    user.lessonProgressJson = serializeServerLessonProgressMap(derivedLp);
+    if (Object.keys(derivedLp).length > 0) {
+      userProg.skillProgress = hydrateSkillProgressWithLessonProgressServer(userProg.skillProgress, derivedLp);
+      store.userProgress[req.authUser.uid] = userProg;
+    }
+
     writeAuthStore(store);
-    res.json({ success: true, profile: sanitizeUserPublic(user) });
+    res.json({ success: true, profile: sanitizeUserPublic(user), userProgress: store.userProgress[req.authUser.uid] });
   } catch (err) {
     console.error('PUT /api/auth/learning-state error:', err);
     res.status(500).json({ success: false, error: 'Unable to save lesson learning state.' });
@@ -3663,9 +4083,22 @@ app.put('/api/progress', requireAuthToken, jsonParser, (req, res) => {
       body.missedItems = existing.missedItems;
     }
     const clean = sanitizeProgressInput(body, req.authUser.uid);
+    const user = store.users[req.authUser.uid];
+    if (user) {
+      if (body.lessonProgressJson !== undefined || body.lessonProgress !== undefined) {
+        user.lessonProgressJson = mergeServerLessonProgressJson(
+          user.lessonProgressJson,
+          body.lessonProgressJson !== undefined ? body.lessonProgressJson : body.lessonProgress
+        );
+      }
+      const derivedLp = deriveServerLessonProgressMap(user, clean);
+      user.lessonProgressJson = serializeServerLessonProgressMap(derivedLp);
+      clean.skillProgress = hydrateSkillProgressWithLessonProgressServer(clean.skillProgress, derivedLp);
+      user.updatedAt = new Date().toISOString();
+    }
     store.userProgress[req.authUser.uid] = clean;
     writeAuthStore(store);
-    res.json({ success: true, userProgress: clean });
+    res.json({ success: true, userProgress: clean, profile: user ? sanitizeUserPublic(user) : undefined });
   } catch (err) {
     console.error('PUT /api/progress error:', err);
     res.status(500).json({ success: false, error: 'Unable to save progress.' });
@@ -5447,13 +5880,26 @@ app.get('/api/admin/users', requireAdminToken, (req, res) => {
     if (reconciled.changed) {
       writeAuthStore(store);
     }
+    const lessonsMeta = getLessonTabsMetaFromLessonsJsonServer();
     const allUsers = Object.values(store.users || {})
-      .map(sanitizeUserPublic)
+      .map((u) => {
+        const prog = store.userProgress?.[u.uid] || null;
+        const derivedLp = deriveServerLessonProgressMap(u, prog, lessonsMeta);
+        u.lessonProgressJson = serializeServerLessonProgressMap(derivedLp);
+        return sanitizeUserPublic(u);
+      })
       .sort((a, b) => (a.username || '').localeCompare(b.username || ''));
     const allRequests = [...(store.subscriptionRequests || [])].sort(
       (a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || '')
     );
-    const progress = Object.values(store.userProgress || {});
+    const progress = Object.values(store.users || {}).map((u) => {
+      const existingProg = store.userProgress?.[u.uid]
+        ? sanitizeProgressInput(store.userProgress[u.uid], u.uid)
+        : sanitizeProgressInput(null, u.uid);
+      const derivedLp = deriveServerLessonProgressMap(u, existingProg, lessonsMeta);
+      existingProg.skillProgress = hydrateSkillProgressWithLessonProgressServer(existingProg.skillProgress, derivedLp);
+      return existingProg;
+    });
     res.json({
       success: true,
       allUsers,
@@ -5565,6 +6011,7 @@ app.post('/api/admin/users/sync', requireAdminToken, jsonParser, async (req, res
           lastLessonTab: normalizeServerLessonTab(metaBase.lastLessonTab ?? existing?.lastLessonTab),
           lastLessonVideoIndex: normalizeServerLessonVideoIndex(metaBase.lastLessonVideoIndex ?? existing?.lastLessonVideoIndex),
           videoProgressJson: mergeServerVideoProgressJson(existing?.videoProgressJson, u.videoProgressJson),
+          lessonProgressJson: mergeServerLessonProgressJson(existing?.lessonProgressJson, u.lessonProgressJson),
           lastLessonUpdatedAt: String(metaBase.lastLessonUpdatedAt ?? existing?.lastLessonUpdatedAt ?? '').trim().slice(0, 40),
           passwordSalt: rawSalt,
           passwordHash: rawHash,
@@ -6802,6 +7249,9 @@ function deriveUnlockedLevelsLabelServer(user) {
 function buildPiiFreeStudentSummaryServer(user, progress, assignedBatches) {
   const uid = String(user?.uid || '').trim();
   const prog = sanitizeProgressInput(progress || {}, uid);
+  const derivedLp = deriveServerLessonProgressMap(user, prog);
+  const lessonProgressJson = serializeServerLessonProgressMap(derivedLp);
+  const hydratedSkills = hydrateSkillProgressWithLessonProgressServer(prog.skillProgress, derivedLp);
   const batchIds = (assignedBatches || []).map((b) => b.batchId);
   const assignedTeacherUids = Array.from(
     new Set((assignedBatches || []).map((b) => String(b.teacherUid || '').trim()).filter(Boolean))
@@ -6826,8 +7276,11 @@ function buildPiiFreeStudentSummaryServer(user, progress, assignedBatches) {
     completedLessonIds: prog.completedLessonIds,
     unlockedLevels: deriveUnlockedLevelsLabelServer(user),
     attendanceStatus,
+    lastLessonId: String(user?.lastLessonId || '').trim().slice(0, 128),
+    lastLessonTab: normalizeServerLessonTab(user?.lastLessonTab),
+    lessonProgressJson,
     lastActiveAt: String(user?.lastLessonUpdatedAt || prog.updatedAt || user?.updatedAt || '').slice(0, 40),
-    skillProgress: prog.skillProgress || {},
+    skillProgress: hydratedSkills,
     missedItems: prog.missedItems || [],
     updatedAt: prog.updatedAt || new Date().toISOString()
   };

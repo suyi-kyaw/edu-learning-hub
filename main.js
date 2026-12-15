@@ -790,16 +790,30 @@ function getLessonProgress(lessonId) {
   }
   const all = getAllLessonProgress();
   const cleanId = String(lessonId || "").trim();
+  const normId = cleanId.toLowerCase();
   const localItem = all[cleanId] || { completed: false, percent: 0 };
   if (window.LinguaAuth && typeof window.LinguaAuth.isLessonCompleted === "function") {
     const cloudCompleted = window.LinguaAuth.isLessonCompleted(cleanId);
     if (cloudCompleted) {
       return { ...localItem, completed: true, percent: 100 };
     }
+    let cloudPct = 0;
+    if (typeof window.LinguaAuth.getLessonProgressMap === "function") {
+      const lpMap = window.LinguaAuth.getLessonProgressMap() || {};
+      const matchedKey = Object.keys(lpMap).find((k) => String(k || "").trim().toLowerCase() === normId);
+      const entry = matchedKey ? lpMap[matchedKey] : null;
+      if (entry && typeof entry === "object") {
+        if (entry.isCompleted || Number(entry.progressPct) >= 100) {
+          return { ...localItem, completed: true, percent: 100 };
+        }
+        cloudPct = Math.max(0, Math.min(99, Math.round(Number(entry.progressPct) || 0)));
+      }
+    }
+    const localPct = localItem.percent >= 100 ? 0 : (localItem.percent || 0);
     return {
       ...localItem,
       completed: false,
-      percent: localItem.percent >= 100 ? 0 : (localItem.percent || 0)
+      percent: Math.max(cloudPct, localPct)
     };
   }
   return localItem;

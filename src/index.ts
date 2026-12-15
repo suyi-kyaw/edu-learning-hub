@@ -713,7 +713,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS media_chunks (media_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, data_b64 TEXT NOT NULL, PRIMARY KEY (media_id, chunk_index))`,
   `CREATE TABLE IF NOT EXISTS site_config (id TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS d1_meta (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`,
-  `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', membershipUpdatedAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
+  `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', membershipUpdatedAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lessonProgressJson TEXT DEFAULT '{}', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS subscription_requests (requestId TEXT PRIMARY KEY, userId TEXT NOT NULL, username TEXT, userEmail TEXT, userPhone TEXT, planType TEXT, lessonId TEXT DEFAULT '', courseName TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', amountLabel TEXT DEFAULT '', contactChannel TEXT DEFAULT 'viber', contactHandle TEXT DEFAULT '', note TEXT DEFAULT '', status TEXT DEFAULT 'pending', adminNote TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS user_progress (uid TEXT PRIMARY KEY, currentStreak INTEGER DEFAULT 0, bestStreak INTEGER DEFAULT 0, lastCompletedDate TEXT DEFAULT '', streakDates TEXT DEFAULT '[]', completedLessonIds TEXT DEFAULT '[]', reminderEnabled INTEGER DEFAULT 1, reminderTime TEXT DEFAULT '18:00', lastNotifiedDate TEXT DEFAULT '', skillProgress TEXT DEFAULT '{}', missedItems TEXT DEFAULT '[]', updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS lesson_catalog (lessonId TEXT PRIMARY KEY, title TEXT, course TEXT, audience TEXT DEFAULT 'Adult', accessType TEXT DEFAULT 'free', price REAL DEFAULT 0, practicePrice REAL DEFAULT 0, xp INTEGER DEFAULT 0, hasExercises INTEGER DEFAULT 1, showInLessonPage INTEGER DEFAULT 1, updatedBy TEXT DEFAULT '', updatedAt TEXT)`,
@@ -941,6 +941,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     lastLessonTab: "TEXT DEFAULT ''",
     lastLessonVideoIndex: 'INTEGER DEFAULT 0',
     videoProgressJson: "TEXT DEFAULT '{}'",
+    lessonProgressJson: "TEXT DEFAULT '{}'",
     lastLessonUpdatedAt: "TEXT DEFAULT ''",
     createdAt: "TEXT DEFAULT ''",
     updatedAt: "TEXT DEFAULT ''"
@@ -1342,6 +1343,391 @@ function mergeWorkerVideoProgressJson(existingRaw: unknown, incomingRaw: unknown
   return serializeWorkerVideoProgressMap(merged);
 }
 
+interface WorkerLessonTabProgressEntry {
+  completedTabs: string[];
+  totalTabs: number;
+  highestUnlockedTab: string;
+  lastCompletedTab: string;
+  progressPct: number;
+  isCompleted: boolean;
+  updatedAt: string;
+}
+
+const WORKER_LESSON_TAB_ORDER = ['video', 'listening', 'reading', 'writing', 'speaking', 'bonus'];
+const WORKER_LESSON_TAB_SET = new Set(WORKER_LESSON_TAB_ORDER);
+
+function normalizeWorkerLessonProgressEntry(
+  rawEntry: unknown,
+  fallbackTotalTabs?: number
+): WorkerLessonTabProgressEntry | null {
+  if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return null;
+  const src = rawEntry as Record<string, any>;
+  const completedSet = new Set<string>();
+  if (Array.isArray(src.completedTabs)) {
+    for (const t of src.completedTabs) {
+      const clean = String(t || '').trim().toLowerCase();
+      if (WORKER_LESSON_TAB_SET.has(clean)) completedSet.add(clean);
+    }
+  }
+  const completedTabs = WORKER_LESSON_TAB_ORDER.filter((t) => completedSet.has(t));
+  const rawHighest = String(src.highestUnlockedTab || '').trim().toLowerCase();
+  const rawLast = String(src.lastCompletedTab || '').trim().toLowerCase();
+  const rawTotal = Math.round(Number(src.totalTabs) || 0);
+  const inferredTotal =
+    rawTotal >= 1 && rawTotal <= 8
+      ? Math.max(completedTabs.length, rawTotal)
+      : fallbackTotalTabs && fallbackTotalTabs >= 1 && fallbackTotalTabs <= 8
+      ? Math.max(completedTabs.length, fallbackTotalTabs)
+      : completedTabs.includes('bonus') || rawHighest === 'bonus'
+      ? 6
+      : 5;
+  const rawPctNum = Number(src.progressPct);
+  const hasRawPct = Number.isFinite(rawPctNum);
+  const isExplicitZero =
+    completedTabs.length === 0 &&
+    !src.isCompleted &&
+    hasRawPct &&
+    Math.round(rawPctNum) === 0;
+  const isCompleted =
+    !isExplicitZero &&
+    Boolean(
+      src.isCompleted ||
+        (inferredTotal > 0 && completedTabs.length >= inferredTotal) ||
+        (hasRawPct && Math.round(rawPctNum) >= 100)
+    );
+  const progressPct = isExplicitZero
+    ? 0
+    : isCompleted
+    ? 100
+    : completedTabs.length > 0 && inferredTotal > 0
+    ? Math.max(0, Math.min(100, Math.round((completedTabs.length / inferredTotal) * 100)))
+    : hasRawPct
+    ? Math.max(0, Math.min(100, Math.round(rawPctNum)))
+    : 0;
+  const lastCompletedTab = WORKER_LESSON_TAB_SET.has(rawLast)
+    ? rawLast
+    : completedTabs[completedTabs.length - 1] || '';
+  const highestUnlockedTab = WORKER_LESSON_TAB_SET.has(rawHighest)
+    ? rawHighest
+    : completedTabs[completedTabs.length - 1] || 'video';
+  return {
+    completedTabs,
+    totalTabs: inferredTotal,
+    highestUnlockedTab,
+    lastCompletedTab,
+    progressPct,
+    isCompleted,
+    updatedAt: String(src.updatedAt || '').trim().slice(0, 40)
+  };
+}
+
+function parseWorkerLessonProgressMap(raw: unknown): Record<string, WorkerLessonTabProgressEntry> {
+  let obj: any = null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (_) {
+      return {};
+    }
+  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    obj = raw;
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const clean: Record<string, WorkerLessonTabProgressEntry> = {};
+  for (const rawKey of Object.keys(obj).slice(0, 120)) {
+    const cleanLessonId = String(rawKey || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    if (!cleanLessonId) continue;
+    const entry = normalizeWorkerLessonProgressEntry(obj[rawKey]);
+    if (entry) clean[cleanLessonId] = entry;
+  }
+  return clean;
+}
+
+function serializeWorkerLessonProgressMap(map: unknown): string {
+  const clean = parseWorkerLessonProgressMap(map);
+  let jsonStr = JSON.stringify(clean);
+  if (jsonStr.length <= 29000) return jsonStr;
+  const trimmed: Record<string, WorkerLessonTabProgressEntry> = { ...clean };
+  const keysByAge = Object.keys(trimmed).sort(
+    (a, b) => (Date.parse(trimmed[a]?.updatedAt || '') || 0) - (Date.parse(trimmed[b]?.updatedAt || '') || 0)
+  );
+  for (const k of keysByAge) {
+    delete trimmed[k];
+    jsonStr = JSON.stringify(trimmed);
+    if (jsonStr.length <= 29000) return jsonStr;
+  }
+  return '{}';
+}
+
+function mergeWorkerLessonProgressEntries(
+  aRaw: unknown,
+  bRaw: unknown
+): WorkerLessonTabProgressEntry | null {
+  const a = normalizeWorkerLessonProgressEntry(aRaw);
+  const b = normalizeWorkerLessonProgressEntry(bRaw);
+  if (!a) return b;
+  if (!b) return a;
+  const aMs = Date.parse(a.updatedAt || '') || 0;
+  const bMs = Date.parse(b.updatedAt || '') || 0;
+  const aReset = a.completedTabs.length === 0 && !a.isCompleted && a.progressPct === 0 && aMs > 0;
+  const bReset = b.completedTabs.length === 0 && !b.isCompleted && b.progressPct === 0 && bMs > 0;
+  if (bReset && bMs > aMs) return { ...b };
+  if (aReset && aMs > bMs) return { ...a };
+  if (aReset && bMs >= aMs) return { ...b };
+  if (bReset && aMs >= bMs) return { ...a };
+
+  const unionSet = new Set([...a.completedTabs, ...b.completedTabs]);
+  const completedTabs = WORKER_LESSON_TAB_ORDER.filter((t) => unionSet.has(t));
+  const totalTabs = Math.max(
+    completedTabs.length,
+    bMs > aMs ? b.totalTabs : aMs > bMs ? a.totalTabs : Math.max(a.totalTabs, b.totalTabs),
+    1
+  );
+  const aHighIdx = Math.max(0, WORKER_LESSON_TAB_ORDER.indexOf(a.highestUnlockedTab));
+  const bHighIdx = Math.max(0, WORKER_LESSON_TAB_ORDER.indexOf(b.highestUnlockedTab));
+  const lastDoneIdx = completedTabs.length
+    ? WORKER_LESSON_TAB_ORDER.indexOf(completedTabs[completedTabs.length - 1])
+    : -1;
+  const unlockedIdx = Math.min(
+    WORKER_LESSON_TAB_ORDER.length - 1,
+    Math.max(aHighIdx, bHighIdx, lastDoneIdx >= 0 ? lastDoneIdx + 1 : 0)
+  );
+  const highestUnlockedTab = WORKER_LESSON_TAB_ORDER[unlockedIdx] || 'video';
+  const lastCompletedTab =
+    completedTabs[completedTabs.length - 1] ||
+    (WORKER_LESSON_TAB_ORDER.indexOf(b.lastCompletedTab) >= WORKER_LESSON_TAB_ORDER.indexOf(a.lastCompletedTab)
+      ? b.lastCompletedTab
+      : a.lastCompletedTab) ||
+    '';
+  const isCompleted = Boolean(a.isCompleted || b.isCompleted || (totalTabs > 0 && completedTabs.length >= totalTabs));
+  const progressPct = isCompleted
+    ? 100
+    : completedTabs.length > 0 && totalTabs > 0
+    ? Math.max(0, Math.min(100, Math.round((completedTabs.length / totalTabs) * 100)))
+    : Math.max(a.progressPct, b.progressPct);
+  return {
+    completedTabs,
+    totalTabs,
+    highestUnlockedTab,
+    lastCompletedTab,
+    progressPct,
+    isCompleted,
+    updatedAt: bMs >= aMs ? (b.updatedAt || a.updatedAt) : (a.updatedAt || b.updatedAt)
+  };
+}
+
+function mergeWorkerLessonProgressJson(existingRaw: unknown, incomingRaw: unknown): string {
+  const base = parseWorkerLessonProgressMap(existingRaw);
+  const inc = parseWorkerLessonProgressMap(incomingRaw);
+  const merged: Record<string, WorkerLessonTabProgressEntry> = {};
+  const lessonIds = new Set([...Object.keys(base), ...Object.keys(inc)]);
+  for (const lessonId of lessonIds) {
+    const entry = mergeWorkerLessonProgressEntries(base[lessonId], inc[lessonId]);
+    if (entry) merged[lessonId] = entry;
+  }
+  return serializeWorkerLessonProgressMap(merged);
+}
+
+async function loadLessonTabsMetaFromD1Worker(
+  db: D1Database | undefined
+): Promise<Record<string, { videoCount: number; hasBonus: boolean; totalTabsFull: number }>> {
+  const meta: Record<string, { videoCount: number; hasBonus: boolean; totalTabsFull: number }> = {};
+  if (!db) return meta;
+  try {
+    const [lessonsRows, bonusRows] = await Promise.all([
+      all<any>(db, `SELECT id, videoUrl, videosJson FROM lessons`).catch(() => []),
+      all<any>(db, `SELECT lessonId FROM bonus`).catch(() => [])
+    ]);
+    const bonusCounts: Record<string, number> = {};
+    for (const b of bonusRows) {
+      const lid = String(b?.lessonId || '').trim().toLowerCase();
+      if (lid) bonusCounts[lid] = (bonusCounts[lid] || 0) + 1;
+    }
+    for (const l of lessonsRows) {
+      const lid = String(l?.id || '').trim();
+      if (!lid) continue;
+      const key = lid.toLowerCase();
+      let videoCount = 0;
+      try {
+        const parsed = JSON.parse(String(l?.videosJson || '[]'));
+        if (Array.isArray(parsed)) {
+          videoCount = parsed.filter((v: any) => v && String(v.url || '').trim()).length;
+        }
+      } catch (_) {}
+      if (!videoCount && String(l?.videoUrl || '').trim()) videoCount = 1;
+      const hasBonus = (bonusCounts[key] || 0) > 0;
+      const info = { videoCount, hasBonus, totalTabsFull: 5 + (hasBonus ? 1 : 0) };
+      meta[lid] = info;
+      meta[key] = info;
+    }
+  } catch (_) {}
+  return meta;
+}
+
+function deriveWorkerLessonProgressMap(
+  userLike: any,
+  progressLike: any,
+  lessonsMeta: Record<string, { videoCount: number; hasBonus: boolean; totalTabsFull: number }> = {}
+): Record<string, WorkerLessonTabProgressEntry> {
+  const map = parseWorkerLessonProgressMap(
+    getRowField(userLike, 'lessonProgressJson', 'lesson_progress_json')
+  );
+  const skillMap =
+    progressLike && progressLike.skillProgress && typeof progressLike.skillProgress === 'object'
+      ? progressLike.skillProgress
+      : {};
+  for (const [rawLid, rawEntry] of Object.entries(skillMap)) {
+    const cleanLid = String(rawLid || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    if (!cleanLid || !rawEntry || typeof rawEntry !== 'object') continue;
+    const meta = lessonsMeta[cleanLid] || lessonsMeta[cleanLid.toLowerCase()] || null;
+    const fallbackTotal = meta ? meta.totalTabsFull : 6;
+    const entryObj = rawEntry as Record<string, any>;
+    if (entryObj.tabProgress && typeof entryObj.tabProgress === 'object') {
+      const norm = normalizeWorkerLessonProgressEntry(entryObj.tabProgress, fallbackTotal);
+      if (norm) {
+        const merged = mergeWorkerLessonProgressEntries(map[cleanLid], norm);
+        if (merged) map[cleanLid] = merged;
+      }
+    }
+    const doneSkills: string[] = [];
+    let latestSkillIso = '';
+    for (const sk of ['listening', 'reading', 'writing', 'speaking']) {
+      const s = entryObj[sk];
+      if (!s || typeof s !== 'object') continue;
+      const best = Math.max(Number(s.bestScore) || 0, Number(s.scorePct) || 0);
+      if (s.completed || best >= 60 || (Number(s.correct) || 0) > 0) {
+        doneSkills.push(sk);
+        if (s.updatedAt && (Date.parse(s.updatedAt) || 0) > (Date.parse(latestSkillIso) || 0)) {
+          latestSkillIso = String(s.updatedAt).trim().slice(0, 40);
+        }
+      }
+    }
+    if (doneSkills.length > 0) {
+      const existing = map[cleanLid];
+      const existingMs = Date.parse(existing?.updatedAt || '') || 0;
+      const skillMs = Date.parse(latestSkillIso || progressLike?.updatedAt || '') || 0;
+      const isNewerReset =
+        existing &&
+        existing.completedTabs.length === 0 &&
+        !existing.isCompleted &&
+        existing.progressPct === 0 &&
+        existingMs > skillMs;
+      if (!isNewerReset) {
+        const cand = normalizeWorkerLessonProgressEntry(
+          {
+            completedTabs: doneSkills,
+            totalTabs: existing?.totalTabs || fallbackTotal,
+            updatedAt: latestSkillIso || String(progressLike?.updatedAt || '').slice(0, 40)
+          },
+          fallbackTotal
+        );
+        const merged = mergeWorkerLessonProgressEntries(existing, cand);
+        if (merged) map[cleanLid] = merged;
+      }
+    }
+  }
+
+  const videoMap = parseWorkerVideoProgressMap(
+    getRowField(userLike, 'videoProgressJson', 'video_progress_json')
+  );
+  const lastLessonId = String(getRowField(userLike, 'lastLessonId', 'last_lesson_id') || '').trim();
+  const lastLessonTab = normalizeWorkerLessonTab(getRowField(userLike, 'lastLessonTab', 'last_lesson_tab'));
+  const lastLessonUpdatedAt = String(getRowField(userLike, 'lastLessonUpdatedAt', 'last_lesson_updated_at') || '').trim().slice(0, 40);
+  for (const [lid, vidEntries] of Object.entries(videoMap)) {
+    const cleanLid = String(lid || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    if (!cleanLid || !vidEntries || typeof vidEntries !== 'object') continue;
+    const meta = lessonsMeta[cleanLid] || lessonsMeta[cleanLid.toLowerCase()] || null;
+    const requiredVideos = meta && meta.videoCount > 0 ? meta.videoCount : 1;
+    let completedVideos = 0;
+    let latestVidIso = '';
+    for (const v of Object.values(vidEntries)) {
+      if (!v || typeof v !== 'object') continue;
+      if (v.status === 'complete' || Number(v.maxPct) >= 90) {
+        completedVideos += 1;
+        if (v.updatedAt && (Date.parse(v.updatedAt) || 0) > (Date.parse(latestVidIso) || 0)) {
+          latestVidIso = String(v.updatedAt).trim().slice(0, 40);
+        }
+      }
+    }
+    if (completedVideos >= requiredVideos) {
+      const existing = map[cleanLid];
+      const existingMs = Date.parse(existing?.updatedAt || '') || 0;
+      const vidMs = Date.parse(latestVidIso || lastLessonUpdatedAt || '') || 0;
+      const isNewerReset =
+        existing &&
+        existing.completedTabs.length === 0 &&
+        !existing.isCompleted &&
+        existing.progressPct === 0 &&
+        existingMs > vidMs;
+      if (!isNewerReset) {
+        const totalTabs = meta ? meta.totalTabsFull : (existing?.totalTabs || 6);
+        const highestUnlockedTab =
+          lastLessonId === cleanLid && lastLessonTab && WORKER_LESSON_TAB_ORDER.indexOf(lastLessonTab) > 1
+            ? lastLessonTab
+            : 'listening';
+        const cand = normalizeWorkerLessonProgressEntry(
+          {
+            completedTabs: ['video'],
+            totalTabs,
+            highestUnlockedTab,
+            lastCompletedTab: 'video',
+            updatedAt: latestVidIso || lastLessonUpdatedAt
+          },
+          totalTabs
+        );
+        const merged = mergeWorkerLessonProgressEntries(existing, cand);
+        if (merged) map[cleanLid] = merged;
+      }
+    }
+  }
+
+  const completedIds = Array.isArray(progressLike?.completedLessonIds) ? progressLike.completedLessonIds : [];
+  for (const rawLid of completedIds) {
+    const cleanLid = String(rawLid || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    if (!cleanLid) continue;
+    const meta = lessonsMeta[cleanLid] || lessonsMeta[cleanLid.toLowerCase()] || null;
+    const totalTabs = meta ? meta.totalTabsFull : 6;
+    const allTabs = WORKER_LESSON_TAB_ORDER.slice(0, totalTabs);
+    const cand = normalizeWorkerLessonProgressEntry(
+      {
+        completedTabs: allTabs,
+        totalTabs,
+        highestUnlockedTab: allTabs[allTabs.length - 1] || 'speaking',
+        lastCompletedTab: allTabs[allTabs.length - 1] || 'speaking',
+        progressPct: 100,
+        isCompleted: true,
+        updatedAt: String(progressLike?.updatedAt || lastLessonUpdatedAt || '').slice(0, 40)
+      },
+      totalTabs
+    );
+    const merged = mergeWorkerLessonProgressEntries(map[cleanLid], cand);
+    if (merged) map[cleanLid] = merged;
+  }
+
+  return map;
+}
+
+function hydrateSkillProgressWithLessonProgressWorker(
+  skillProgress: Record<string, any>,
+  lessonProgressMap: Record<string, WorkerLessonTabProgressEntry>
+): Record<string, any> {
+  const out: Record<string, any> = {};
+  if (skillProgress && typeof skillProgress === 'object' && !Array.isArray(skillProgress)) {
+    for (const [k, v] of Object.entries(skillProgress)) {
+      if (v && typeof v === 'object') out[k] = { ...v };
+    }
+  }
+  const lpMap = parseWorkerLessonProgressMap(lessonProgressMap);
+  for (const [lid, entry] of Object.entries(lpMap)) {
+    if (!out[lid] || typeof out[lid] !== 'object') out[lid] = {};
+    const merged = mergeWorkerLessonProgressEntries(out[lid].tabProgress, entry);
+    if (merged) out[lid].tabProgress = merged;
+  }
+  return out;
+}
+
 function parseRegistrationMsWorker(val: unknown): number {
   if (val === null || val === undefined || val === '') return 0;
   if (typeof val === 'number') {
@@ -1470,6 +1856,7 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
   const lastLessonTab = normalizeWorkerLessonTab(fields.lastLessonTab);
   const lastLessonVideoIndex = normalizeWorkerLessonVideoIndex(fields.lastLessonVideoIndex);
   const videoProgressJson = serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(fields.videoProgressJson));
+  const lessonProgressJson = serializeWorkerLessonProgressMap(parseWorkerLessonProgressMap(fields.lessonProgressJson));
   const lastLessonUpdatedAt = String(fields.lastLessonUpdatedAt ?? '').trim().slice(0, 40);
   const nowIso = new Date().toISOString();
   const createdAt =
@@ -1530,6 +1917,8 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
     last_lesson_video_index: lastLessonVideoIndex,
     videoprogressjson: videoProgressJson,
     video_progress_json: videoProgressJson,
+    lessonprogressjson: lessonProgressJson,
+    lesson_progress_json: lessonProgressJson,
     lastlessonupdatedat: lastLessonUpdatedAt,
     last_lesson_updated_at: lastLessonUpdatedAt,
     createdat: createdAt,
@@ -1616,6 +2005,7 @@ async function prepareUpdateD1UserByUid(
     { check: () => partialFields.lastLessonTab !== undefined, colKeys: ['lastlessontab', 'last_lesson_tab'] },
     { check: () => partialFields.lastLessonVideoIndex !== undefined, colKeys: ['lastlessonvideoindex', 'last_lesson_video_index'] },
     { check: () => partialFields.videoProgressJson !== undefined, colKeys: ['videoprogressjson', 'video_progress_json'] },
+    { check: () => partialFields.lessonProgressJson !== undefined, colKeys: ['lessonprogressjson', 'lesson_progress_json'] },
     { check: () => partialFields.lastLessonUpdatedAt !== undefined, colKeys: ['lastlessonupdatedat', 'last_lesson_updated_at'] },
     { check: () => partialFields.createdAt !== undefined, colKeys: ['createdat', 'created_at'] },
     { check: () => partialFields.updatedAt !== undefined, colKeys: ['updatedat', 'updated_at'] }
@@ -1668,6 +2058,11 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
       ? mergeWorkerVideoProgressJson(existingVideoProgress, rawFields.videoProgressJson)
       : serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(existingVideoProgress));
 
+    const existingLessonProgress = getRowField(existing, 'lessonProgressJson', 'lesson_progress_json') ?? '{}';
+    const mergedLessonProgress = rawFields.lessonProgressJson !== undefined
+      ? mergeWorkerLessonProgressJson(existingLessonProgress, rawFields.lessonProgressJson)
+      : serializeWorkerLessonProgressMap(parseWorkerLessonProgressMap(existingLessonProgress));
+
     const existingCreatedRaw = getRowField(existing, 'createdAt', 'created_at');
     const existingCreatedMs = parseRegistrationMsWorker(existingCreatedRaw);
     const earliestCreatedIso = pickEarliestRegistrationIsoWorker(existingCreatedRaw, rawFields.registeredAt, rawFields.createdAt);
@@ -1701,6 +2096,7 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
       lastLessonTab: rawFields.lastLessonTab ?? getRowField(existing, 'lastLessonTab', 'last_lesson_tab') ?? '',
       lastLessonVideoIndex: rawFields.lastLessonVideoIndex ?? getRowField(existing, 'lastLessonVideoIndex', 'last_lesson_video_index') ?? 0,
       videoProgressJson: mergedVideoProgress,
+      lessonProgressJson: mergedLessonProgress,
       lastLessonUpdatedAt: rawFields.lastLessonUpdatedAt ?? getRowField(existing, 'lastLessonUpdatedAt', 'last_lesson_updated_at') ?? '',
       ...(shouldRepairCreatedAt ? { createdAt: earliestCreatedIso } : {}),
       updatedAt: rawFields.updatedAt || new Date().toISOString()
@@ -8243,13 +8639,14 @@ function sanitizeWorkerUserRow(row: any) {
     lastLessonTab: normalizeWorkerLessonTab(getRowField(row, 'lastLessonTab', 'last_lesson_tab')),
     lastLessonVideoIndex: normalizeWorkerLessonVideoIndex(getRowField(row, 'lastLessonVideoIndex', 'last_lesson_video_index')),
     videoProgressJson: serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(getRowField(row, 'videoProgressJson', 'video_progress_json'))),
+    lessonProgressJson: serializeWorkerLessonProgressMap(parseWorkerLessonProgressMap(getRowField(row, 'lessonProgressJson', 'lesson_progress_json'))),
     lastLessonUpdatedAt: String(getRowField(row, 'lastLessonUpdatedAt', 'last_lesson_updated_at') || '').trim().slice(0, 40),
     createdAt: pickEarliestRegistrationIsoWorker(getRowField(row, 'createdAt', 'created_at')) || null,
     updatedAt: getRowField(row, 'updatedAt', 'updated_at') || null
   };
 }
 
-function sanitizeWorkerSkillProgressMap(raw: unknown): Record<string, Record<string, { attempted: number; correct: number; bestScore: number; completed: boolean; updatedAt: string }>> {
+function sanitizeWorkerSkillProgressMap(raw: unknown): Record<string, Record<string, any>> {
   let obj: any = null;
   if (typeof raw === 'string') {
     const t = raw.trim();
@@ -8259,18 +8656,18 @@ function sanitizeWorkerSkillProgressMap(raw: unknown): Record<string, Record<str
     obj = raw;
   }
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
-  const out: Record<string, Record<string, { attempted: number; correct: number; bestScore: number; completed: boolean; updatedAt: string }>> = {};
+  const out: Record<string, Record<string, any>> = {};
   const skills = ['listening', 'reading', 'writing', 'speaking'];
   for (const [rawLessonId, rawEntry] of Object.entries(obj).slice(0, 100)) {
     const cleanLessonId = String(rawLessonId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
     if (!cleanLessonId || !rawEntry || typeof rawEntry !== 'object') continue;
-    const lessonObj: Record<string, { attempted: number; correct: number; bestScore: number; completed: boolean; updatedAt: string }> = {};
+    const lessonObj: Record<string, any> = {};
     for (const sk of skills) {
       const src = (rawEntry as any)[sk];
       if (!src || typeof src !== 'object') continue;
-      const attempted = Math.max(0, Math.min(10000, Math.round(Number(src.attempted) || 0)));
+      const attempted = Math.max(0, Math.min(10000, Math.round(Number(src.attempted ?? src.attempts) || 0)));
       const correct = Math.max(0, Math.min(attempted || 10000, Math.round(Number(src.correct) || 0)));
-      const bestScore = Math.max(0, Math.min(100, Math.round(Number(src.bestScore) || 0)));
+      const bestScore = Math.max(0, Math.min(100, Math.round(Number(src.bestScore ?? src.scorePct) || 0)));
       lessonObj[sk] = {
         attempted,
         correct,
@@ -8278,6 +8675,13 @@ function sanitizeWorkerSkillProgressMap(raw: unknown): Record<string, Record<str
         completed: Boolean(src.completed || bestScore >= 60 || correct > 0),
         updatedAt: String(src.updatedAt || '').trim().slice(0, 40)
       };
+    }
+    const rawTp = (rawEntry as any).tabProgress;
+    if (rawTp && typeof rawTp === 'object' && !Array.isArray(rawTp)) {
+      const cleanTp = normalizeWorkerLessonProgressEntry(rawTp);
+      if (cleanTp) {
+        lessonObj.tabProgress = cleanTp;
+      }
     }
     if (Object.keys(lessonObj).length > 0) {
       out[cleanLessonId] = lessonObj;
@@ -8426,6 +8830,7 @@ async function ensureD1UsersSeeded(env: Env, origin: string): Promise<void> {
           lastLessonTab: normalizeWorkerLessonTab(u.lastLessonTab),
           lastLessonVideoIndex: normalizeWorkerLessonVideoIndex(u.lastLessonVideoIndex),
           videoProgressJson: serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(u.videoProgressJson)),
+          lessonProgressJson: serializeWorkerLessonProgressMap(parseWorkerLessonProgressMap(u.lessonProgressJson)),
           lastLessonUpdatedAt: bindStr(u.lastLessonUpdatedAt),
           createdAt: pickEarliestRegistrationIsoWorker(u.registeredAt, u.createdAt),
           updatedAt: bindStr(u.updatedAt, nowIso)
@@ -8550,6 +8955,7 @@ async function buildUsersWorkbookXlsxWorker(
       lastLessonTab: clean.lastLessonTab || '',
       lastLessonVideoIndex: Number(clean.lastLessonVideoIndex) || 0,
       videoProgressJson: clean.videoProgressJson || '{}',
+      lessonProgressJson: clean.lessonProgressJson || '{}',
       lastLessonUpdatedAt: clean.lastLessonUpdatedAt || '',
       createdAt: String(clean.createdAt || ''),
       updatedAt: String(clean.updatedAt || '')
@@ -8585,6 +8991,7 @@ async function buildUsersWorkbookXlsxWorker(
       lastCompletedDate: String(clean.lastCompletedDate || ''),
       streakDates: (clean.streakDates || []).join(','),
       completedLessonIds: (clean.completedLessonIds || []).join(','),
+      skillProgress: JSON.stringify(clean.skillProgress || {}),
       reminderEnabled: clean.reminderEnabled ? 'true' : 'false',
       reminderTime: String(clean.reminderTime || '18:00'),
       lastNotifiedDate: String(clean.lastNotifiedDate || ''),
@@ -8646,7 +9053,7 @@ async function buildUsersWorkbookXlsxWorker(
         'membershipStatus', 'membershipPlan', 'membershipExpiresAt', 'membershipUpdatedAt',
         'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
         'mustChangePassword', 'isNewUser', 'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
-        'videoProgressJson', 'lastLessonUpdatedAt', 'createdAt', 'updatedAt'
+        'videoProgressJson', 'lessonProgressJson', 'lastLessonUpdatedAt', 'createdAt', 'updatedAt'
       ]
     },
     {
@@ -8663,7 +9070,7 @@ async function buildUsersWorkbookXlsxWorker(
       rows: progSheetRows,
       headers: [
         'uid', 'currentStreak', 'bestStreak', 'lastCompletedDate', 'streakDates',
-        'completedLessonIds', 'reminderEnabled', 'reminderTime', 'lastNotifiedDate', 'updatedAt'
+        'completedLessonIds', 'skillProgress', 'reminderEnabled', 'reminderTime', 'lastNotifiedDate', 'updatedAt'
       ]
     },
     {
@@ -8729,6 +9136,7 @@ async function buildUsersWorkbookXlsxWorker(
         lastLessonTab: normalizeWorkerLessonTab(u.lastLessonTab),
         lastLessonVideoIndex: normalizeWorkerLessonVideoIndex(u.lastLessonVideoIndex),
         videoProgressJson: serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(u.videoProgressJson)),
+        lessonProgressJson: serializeWorkerLessonProgressMap(parseWorkerLessonProgressMap(u.lessonProgressJson)),
         lastLessonUpdatedAt: String(u.lastLessonUpdatedAt || ''),
         createdAt: u.createdAt,
         updatedAt: u.updatedAt
@@ -11132,6 +11540,15 @@ async function buildWorkerSessionResponse(env: Env, userRow: any, token: string 
     }
   }
 
+  const baseUserProg = sanitizeWorkerProgressRow(progRow, pubUser.uid);
+  const sessionLessonsMeta = await loadLessonTabsMetaFromD1Worker(env.DB);
+  const derivedSessionLp = deriveWorkerLessonProgressMap(pubUser, baseUserProg, sessionLessonsMeta);
+  const sessionLessonProgressJson = serializeWorkerLessonProgressMap(derivedSessionLp);
+  const hydratedSessionProg = {
+    ...baseUserProg,
+    skillProgress: hydrateSkillProgressWithLessonProgressWorker(baseUserProg.skillProgress, derivedSessionLp)
+  };
+
   const payload: Record<string, unknown> = {
     success: true,
     user: {
@@ -11143,9 +11560,10 @@ async function buildWorkerSessionResponse(env: Env, userRow: any, token: string 
     },
     profile: {
       ...pubUser,
+      lessonProgressJson: sessionLessonProgressJson,
       role: isAdmin ? 'admin' : pubUser.role
     },
-    userProgress: sanitizeWorkerProgressRow(progRow, pubUser.uid),
+    userProgress: hydratedSessionProg,
     myRequests: myReqRows,
     lessonCatalog,
     adminClaimed: Boolean(adminRow || isAdmin),
@@ -11696,10 +12114,18 @@ function deriveUnlockedLevelsLabelWorker(cleanUser: any): string[] {
   return out.slice(0, 12);
 }
 
-function buildPiiFreeStudentSummaryWorker(rawUserRow: any, rawProgRow: any, assignedBatches: any[]) {
+function buildPiiFreeStudentSummaryWorker(
+  rawUserRow: any,
+  rawProgRow: any,
+  assignedBatches: any[],
+  lessonsMeta: Record<string, { videoCount: number; hasBonus: boolean; totalTabsFull: number }> = {}
+) {
   const cleanUser = sanitizeWorkerUserRow(rawUserRow);
   const uid = String(cleanUser?.uid || '').trim();
   const prog = sanitizeWorkerProgressRow(rawProgRow || {}, uid);
+  const derivedLp = deriveWorkerLessonProgressMap(cleanUser, prog, lessonsMeta);
+  const lessonProgressJson = serializeWorkerLessonProgressMap(derivedLp);
+  const hydratedSkills = hydrateSkillProgressWithLessonProgressWorker(prog.skillProgress, derivedLp);
   const batchIds = (assignedBatches || []).map((b) => b.batchId);
   const assignedTeacherUids = Array.from(
     new Set((assignedBatches || []).map((b) => String(b.teacherUid || '').trim()).filter(Boolean))
@@ -11724,8 +12150,11 @@ function buildPiiFreeStudentSummaryWorker(rawUserRow: any, rawProgRow: any, assi
     completedLessonIds: prog.completedLessonIds,
     unlockedLevels: deriveUnlockedLevelsLabelWorker(cleanUser),
     attendanceStatus,
+    lastLessonId: String(cleanUser?.lastLessonId || '').trim().slice(0, 128),
+    lastLessonTab: normalizeWorkerLessonTab(cleanUser?.lastLessonTab),
+    lessonProgressJson,
     lastActiveAt: String(cleanUser?.lastLessonUpdatedAt || prog.updatedAt || cleanUser?.updatedAt || '').slice(0, 40),
-    skillProgress: prog.skillProgress || {},
+    skillProgress: hydratedSkills,
     missedItems: prog.missedItems || [],
     updatedAt: prog.updatedAt || new Date().toISOString()
   };
@@ -12325,8 +12754,33 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           ? mergeWorkerVideoProgressJson(existingVideoProgress, body.videoProgress)
           : serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(existingVideoProgress));
 
+    const existingLessonProgress = getRowField(existingRow, 'lessonProgressJson', 'lesson_progress_json') ?? '{}';
+    const mergedIncomingLp =
+      body.lessonProgressJson !== undefined
+        ? mergeWorkerLessonProgressJson(existingLessonProgress, body.lessonProgressJson)
+        : body.lessonProgress !== undefined
+          ? mergeWorkerLessonProgressJson(existingLessonProgress, body.lessonProgress)
+          : serializeWorkerLessonProgressMap(parseWorkerLessonProgressMap(existingLessonProgress));
+
+    const [existingProgRow, lessonsMeta] = await Promise.all([
+      selectD1ProgressByUid(env.DB, String(auth.user.uid)).catch(() => null),
+      loadLessonTabsMetaFromD1Worker(env.DB)
+    ]);
+    const cleanProg = sanitizeWorkerProgressRow(existingProgRow || {}, String(auth.user.uid));
+    const candidateUser = {
+      ...existingRow,
+      lastLessonId: body.lastLessonId !== undefined ? String(body.lastLessonId || '').trim().slice(0, 128) : getRowField(existingRow, 'lastLessonId', 'last_lesson_id'),
+      lastLessonTab: body.lastLessonTab !== undefined ? normalizeWorkerLessonTab(body.lastLessonTab) : getRowField(existingRow, 'lastLessonTab', 'last_lesson_tab'),
+      videoProgressJson: nextVideoProgress,
+      lessonProgressJson: mergedIncomingLp,
+      lastLessonUpdatedAt: String(body.lastLessonUpdatedAt || nowIso).trim().slice(0, 40) || nowIso
+    };
+    const derivedLp = deriveWorkerLessonProgressMap(candidateUser, cleanProg, lessonsMeta);
+    const nextLessonProgress = serializeWorkerLessonProgressMap(derivedLp);
+
     const updatePayload: Record<string, unknown> = {
       videoProgressJson: nextVideoProgress,
+      lessonProgressJson: nextLessonProgress,
       lastLessonUpdatedAt: String(body.lastLessonUpdatedAt || nowIso).trim().slice(0, 40) || nowIso,
       updatedAt: nowIso
     };
@@ -12343,6 +12797,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     await withD1TableRepair(env.DB, async () => {
       const stmt = await prepareUpdateD1UserByUid(env.DB, String(auth.user.uid), updatePayload);
       await stmt.run();
+      if (Object.keys(derivedLp).length > 0) {
+        const hydratedSkills = hydrateSkillProgressWithLessonProgressWorker(cleanProg.skillProgress, derivedLp);
+        await upsertD1ProgressRow(
+          env.DB,
+          { ...cleanProg, skillProgress: hydratedSkills, updatedAt: nowIso },
+          String(auth.user.uid),
+          { overwriteExisting: true }
+        );
+      }
     });
     await rebuildAndPersistUsersWorkbookD1(env, { backgroundGitHubCtx: ctx }).catch(() => {});
     const updated = await oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, String(auth.user.uid));
@@ -12381,11 +12844,52 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const auth = await requireAuthWorker(request, env);
     if (auth instanceof Response) return auth;
     const body = (await request.json().catch(() => ({}))) as any;
-    const clean = await withD1TableRepair(env.DB, () =>
-      upsertD1ProgressRow(env.DB, body, String(auth.user.uid), { overwriteExisting: true })
+    const uid = String(auth.user.uid);
+    const [existingUserRow, lessonsMeta] = await Promise.all([
+      oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid).catch(() => null),
+      loadLessonTabsMetaFromD1Worker(env.DB)
+    ]);
+    let clean = await withD1TableRepair(env.DB, () =>
+      upsertD1ProgressRow(env.DB, body, uid, { overwriteExisting: true })
     );
-    await rebuildAndPersistUsersWorkbookD1(env);
-    return json({ success: true, userProgress: clean });
+    let updatedProfile: any = null;
+    if (existingUserRow) {
+      const incomingLp =
+        body.lessonProgressJson !== undefined
+          ? body.lessonProgressJson
+          : body.lessonProgress !== undefined
+            ? body.lessonProgress
+            : undefined;
+      const mergedUserSeed = {
+        ...existingUserRow,
+        lessonProgressJson: incomingLp !== undefined
+          ? mergeWorkerLessonProgressJson(
+              getRowField(existingUserRow, 'lessonProgressJson', 'lesson_progress_json') ?? '{}',
+              incomingLp
+            )
+          : getRowField(existingUserRow, 'lessonProgressJson', 'lesson_progress_json') ?? '{}'
+      };
+      const derivedLp = deriveWorkerLessonProgressMap(mergedUserSeed, clean, lessonsMeta);
+      const nextLpJson = serializeWorkerLessonProgressMap(derivedLp);
+      const hydratedSkills = hydrateSkillProgressWithLessonProgressWorker(clean.skillProgress, derivedLp);
+      await withD1TableRepair(env.DB, async () => {
+        const uStmt = await prepareUpdateD1UserByUid(env.DB, uid, {
+          lessonProgressJson: nextLpJson,
+          updatedAt: new Date().toISOString()
+        });
+        await uStmt.run();
+        clean = await upsertD1ProgressRow(
+          env.DB,
+          { ...clean, skillProgress: hydratedSkills },
+          uid,
+          { overwriteExisting: true }
+        );
+      });
+      const latestUser = await oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid).catch(() => null);
+      if (latestUser) updatedProfile = sanitizeWorkerUserRow(latestUser);
+    }
+    await rebuildAndPersistUsersWorkbookD1(env, { backgroundGitHubCtx: ctx }).catch(() => {});
+    return json({ success: true, userProgress: clean, ...(updatedProfile ? { profile: updatedProfile } : {}) });
   }
 
   if (path === '/api/requests' && method === 'POST') {
@@ -12466,17 +12970,35 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     await ensureD1UsersSeeded(env, url.origin);
     const admin = await requireAdminWorker(request, env);
     if (admin instanceof Response) return admin;
-    const [userRows, reqRows, progRows, catRows] = await Promise.all([
+    const [userRows, reqRows, progRows, catRows, lessonsMeta] = await Promise.all([
       all<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`),
       selectAllD1Requests(env.DB),
       selectAllD1Progress(env.DB),
-      selectAllD1Catalog(env.DB)
+      selectAllD1Catalog(env.DB),
+      loadLessonTabsMetaFromD1Worker(env.DB)
     ]);
+    const progByUid = new Map<string, any>();
+    for (const p of progRows) {
+      const cleanP = sanitizeWorkerProgressRow(p, String(getRowField(p, 'uid', 'userId', 'user_id') || ''));
+      if (cleanP.uid) progByUid.set(cleanP.uid, cleanP);
+    }
+    const hydratedUsers: any[] = [];
+    const hydratedProgress: any[] = [];
+    for (const rawU of userRows) {
+      const cleanU = sanitizeWorkerUserRow(rawU);
+      if (!cleanU) continue;
+      const baseP = progByUid.get(cleanU.uid) || sanitizeWorkerProgressRow(null, cleanU.uid);
+      const derivedLp = deriveWorkerLessonProgressMap(cleanU, baseP, lessonsMeta);
+      cleanU.lessonProgressJson = serializeWorkerLessonProgressMap(derivedLp);
+      baseP.skillProgress = hydrateSkillProgressWithLessonProgressWorker(baseP.skillProgress, derivedLp);
+      hydratedUsers.push(cleanU);
+      hydratedProgress.push(baseP);
+    }
     return json({
       success: true,
-      allUsers: userRows.map(sanitizeWorkerUserRow).filter(Boolean),
+      allUsers: hydratedUsers,
       allRequests: reqRows,
-      progress: progRows.map((p) => sanitizeWorkerProgressRow(p, String(getRowField(p, 'uid', 'userId', 'user_id') || ''))),
+      progress: hydratedProgress,
       lessonCatalog: catRows
     });
   }
@@ -12588,6 +13110,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
               lastLessonVideoIndex:
                 metaSrc.lastLessonVideoIndex !== undefined ? metaSrc.lastLessonVideoIndex : exSanitized?.lastLessonVideoIndex,
               videoProgressJson: metaSrc.videoProgressJson !== undefined ? metaSrc.videoProgressJson : exSanitized?.videoProgressJson,
+              lessonProgressJson: metaSrc.lessonProgressJson !== undefined ? metaSrc.lessonProgressJson : exSanitized?.lessonProgressJson,
               lastLessonUpdatedAt:
                 metaSrc.lastLessonUpdatedAt !== undefined ? metaSrc.lastLessonUpdatedAt : exSanitized?.lastLessonUpdatedAt,
               createdAt: earliestCreatedIso,
@@ -13369,13 +13892,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           if (u) enrolledUids.add(String(u).trim());
         });
       });
+      const lessonsMeta = await loadLessonTabsMetaFromD1Worker(env.DB);
       const studentSummaries: any[] = [];
       for (const uid of enrolledUids) {
         const userRow = userByUid.get(uid);
         if (!userRow) continue;
         const progRow = progByUid.get(uid) || null;
         const studentBatches = visibleBatches.filter((b) => Array.isArray(b.studentUids) && b.studentUids.includes(uid));
-        studentSummaries.push(buildPiiFreeStudentSummaryWorker(userRow, progRow, studentBatches));
+        studentSummaries.push(buildPiiFreeStudentSummaryWorker(userRow, progRow, studentBatches, lessonsMeta));
       }
       studentSummaries.sort((a, b) => a.displayName.localeCompare(b.displayName));
       return json({

@@ -4414,10 +4414,12 @@
       if (!lessonMap || typeof lessonMap !== 'object') return;
       skills.forEach((sk) => {
         const stat = lessonMap[sk];
-        if (stat && (stat.attempts > 0 || stat.scorePct > 0)) {
-          totals[sk].sumPct += Number(stat.scorePct) || 0;
+        const attemptsVal = Number(stat?.attempted ?? stat?.attempts) || 0;
+        const scoreVal = Number(stat?.bestScore ?? stat?.scorePct) || 0;
+        if (stat && (attemptsVal > 0 || scoreVal > 0)) {
+          totals[sk].sumPct += scoreVal;
           totals[sk].count += 1;
-          totals[sk].attempts += Number(stat.attempts) || 0;
+          totals[sk].attempts += attemptsVal;
         }
       });
     });
@@ -4452,6 +4454,25 @@
     bonus: 'Bonus'
   };
 
+  function parseTeacherStudentLessonProgressMap(student) {
+    const raw = student?.lessonProgressJson;
+    if (!raw) return {};
+    if (window.LinguaAuth && typeof window.LinguaAuth.parseLessonProgressMap === 'function') {
+      try {
+        return window.LinguaAuth.parseLessonProgressMap(raw) || {};
+      } catch (_) {}
+    }
+    if (typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      } catch (_) {
+        return {};
+      }
+    }
+    return typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  }
+
   function resolveTeacherLessonTitle(lessonId) {
     const clean = String(lessonId || '').trim();
     if (!clean) return 'Lesson';
@@ -4461,15 +4482,46 @@
     return match ? String(match.title || match.id || clean).trim() : clean;
   }
 
-  function formatTeacherLessonTabEntry(lessonId, lessonMap, completedSet) {
+  function formatTeacherLessonTabEntry(lessonId, lessonMap, completedSet, userLessonEntry) {
     const cleanId = String(lessonId || '').trim();
     const normId = cleanId.toLowerCase();
     const isCompleted = completedSet.has(normId);
-    const tp = lessonMap && typeof lessonMap === 'object' && lessonMap.tabProgress && typeof lessonMap.tabProgress === 'object'
-      ? lessonMap.tabProgress
-      : null;
+    const skillTp =
+      lessonMap && typeof lessonMap === 'object' && lessonMap.tabProgress && typeof lessonMap.tabProgress === 'object'
+        ? lessonMap.tabProgress
+        : null;
+    let tp = userLessonEntry && typeof userLessonEntry === 'object' ? userLessonEntry : skillTp;
+    if (userLessonEntry && skillTp) {
+      const uMs = Date.parse(String(userLessonEntry.updatedAt || '')) || 0;
+      const sMs = Date.parse(String(skillTp.updatedAt || '')) || 0;
+      const uReset = Number(userLessonEntry.progressPct) === 0 && (!Array.isArray(userLessonEntry.completedTabs) || userLessonEntry.completedTabs.length === 0) && !userLessonEntry.isCompleted;
+      const sReset = Number(skillTp.progressPct) === 0 && (!Array.isArray(skillTp.completedTabs) || skillTp.completedTabs.length === 0) && !skillTp.isCompleted;
+      if (uReset && uMs >= sMs) tp = userLessonEntry;
+      else if (sReset && sMs > uMs) tp = skillTp;
+      else {
+        const mergedTabs = Array.from(new Set([
+          ...(Array.isArray(userLessonEntry.completedTabs) ? userLessonEntry.completedTabs : []),
+          ...(Array.isArray(skillTp.completedTabs) ? skillTp.completedTabs : [])
+        ]));
+        const totalTabs = Math.max(Number(userLessonEntry.totalTabs) || 0, Number(skillTp.totalTabs) || 0, mergedTabs.length);
+        const isDoneMerged = Boolean(userLessonEntry.isCompleted || skillTp.isCompleted || (totalTabs > 0 && mergedTabs.length >= totalTabs));
+        const pctMerged = isDoneMerged
+          ? 100
+          : totalTabs > 0 && mergedTabs.length > 0
+          ? Math.round((mergedTabs.length / totalTabs) * 100)
+          : Math.max(Number(userLessonEntry.progressPct) || 0, Number(skillTp.progressPct) || 0);
+        tp = {
+          ...(uMs >= sMs ? userLessonEntry : skillTp),
+          completedTabs: mergedTabs,
+          totalTabs: totalTabs || undefined,
+          progressPct: pctMerged,
+          isCompleted: isDoneMerged,
+          updatedAt: uMs >= sMs ? (userLessonEntry.updatedAt || skillTp.updatedAt) : (skillTp.updatedAt || userLessonEntry.updatedAt)
+        };
+      }
+    }
 
-    if (isCompleted || (tp && Number(tp.progressPct) >= 100)) {
+    if (isCompleted || (tp && (tp.isCompleted || Number(tp.progressPct) >= 100))) {
       return {
         lessonId: cleanId,
         title: resolveTeacherLessonTitle(cleanId),
@@ -4488,7 +4540,12 @@
         : [];
       const lastTab = String(tp.lastCompletedTab || '').trim().toLowerCase() || (doneTabs.length ? doneTabs[doneTabs.length - 1] : '');
       const highestTab = String(tp.highestUnlockedTab || 'video').trim().toLowerCase();
-      const pct = Math.max(0, Math.min(99, Math.round(Number(tp.progressPct) || 0)));
+      const totalTabs = Number(tp.totalTabs) || 0;
+      const computedPct =
+        totalTabs > 0 && doneTabs.length > 0
+          ? Math.round((doneTabs.length / totalTabs) * 100)
+          : Math.round(Number(tp.progressPct) || 0);
+      const pct = Math.max(0, Math.min(99, computedPct));
       if (lastTab && TEACHER_TAB_LABELS[lastTab]) {
         const nextLabel = highestTab && highestTab !== lastTab && TEACHER_TAB_LABELS[highestTab]
           ? ` → ${TEACHER_TAB_LABELS[highestTab]}`
@@ -4521,7 +4578,7 @@
     if (lessonMap && typeof lessonMap === 'object') {
       const activeSkills = ['speaking', 'writing', 'reading', 'listening'].filter((sk) => {
         const st = lessonMap[sk];
-        return st && (Number(st.attempts) > 0 || Number(st.scorePct) > 0);
+        return st && (Number(st.attempted ?? st.attempts) > 0 || Number(st.bestScore ?? st.scorePct) > 0);
       });
       if (activeSkills.length > 0) {
         const furthest = activeSkills[0];
@@ -4545,13 +4602,28 @@
 
   function computeStudentLessonTabTrace(student, lessonFilterId) {
     const skillProgress = student?.skillProgress && typeof student.skillProgress === 'object' ? student.skillProgress : {};
+    const userLpMap = parseTeacherStudentLessonProgressMap(student);
     const completedIds = Array.isArray(student?.completedLessonIds) ? student.completedLessonIds : [];
     const completedSet = new Set(completedIds.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean));
 
+    const findEntryByNorm = (obj, targetNorm) => {
+      if (!obj || typeof obj !== 'object') return null;
+      const matchedKey = Object.keys(obj).find((k) => String(k || '').trim().toLowerCase() === targetNorm);
+      return matchedKey ? obj[matchedKey] : null;
+    };
+
     if (lessonFilterId && lessonFilterId !== 'all') {
       const targetNorm = String(lessonFilterId).trim().toLowerCase();
-      const matchedKey = Object.keys(skillProgress).find((k) => String(k || '').trim().toLowerCase() === targetNorm) || lessonFilterId;
-      const entry = formatTeacherLessonTabEntry(matchedKey, skillProgress[matchedKey] || null, completedSet);
+      const matchedKey =
+        Object.keys(userLpMap).find((k) => String(k || '').trim().toLowerCase() === targetNorm) ||
+        Object.keys(skillProgress).find((k) => String(k || '').trim().toLowerCase() === targetNorm) ||
+        lessonFilterId;
+      const entry = formatTeacherLessonTabEntry(
+        matchedKey,
+        findEntryByNorm(skillProgress, targetNorm),
+        completedSet,
+        findEntryByNorm(userLpMap, targetNorm)
+      );
       if (entry) return entry;
       return {
         lessonId: lessonFilterId,
@@ -4565,10 +4637,20 @@
       };
     }
 
-    const allKeys = new Set([...Object.keys(skillProgress), ...completedIds]);
+    const allKeyMap = new Map();
+    [...Object.keys(userLpMap), ...Object.keys(skillProgress), ...completedIds].forEach((rawId) => {
+      const cleanId = String(rawId || '').trim();
+      const norm = cleanId.toLowerCase();
+      if (norm && !allKeyMap.has(norm)) allKeyMap.set(norm, cleanId);
+    });
     const tracked = [];
-    allKeys.forEach((lid) => {
-      const item = formatTeacherLessonTabEntry(lid, skillProgress[lid] || null, completedSet);
+    allKeyMap.forEach((lid, norm) => {
+      const item = formatTeacherLessonTabEntry(
+        lid,
+        findEntryByNorm(skillProgress, norm),
+        completedSet,
+        findEntryByNorm(userLpMap, norm)
+      );
       if (item) tracked.push(item);
     });
 

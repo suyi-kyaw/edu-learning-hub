@@ -3050,10 +3050,12 @@
     return tabs;
   }
 
+  const lastSyncedTabProgressSigByLesson = {};
+
   function getSavedLessonTabProgress(lessonId) {
     const cleanId = normalizeTabProgressLessonKey(lessonId);
     if (!cleanId) {
-      return { completedTabs: [], highestUnlockedTab: 'video', lastCompletedTab: '', progressPct: 0 };
+      return { completedTabs: [], totalTabs: 6, highestUnlockedTab: 'video', lastCompletedTab: '', progressPct: 0, isCompleted: false };
     }
     const localMap = readLocalTabProgressMap();
     const localTp = localMap[cleanId] || null;
@@ -3061,38 +3063,75 @@
       ? window.LinguaAuth.getUserProgress()
       : null;
     const skillEntry = authProg?.skillProgress?.[cleanId] || null;
-    const remoteTp = skillEntry?.tabProgress || null;
+    const skillTp = skillEntry?.tabProgress || null;
+    const userLpMap = window.LinguaAuth && typeof window.LinguaAuth.getLessonProgressMap === 'function'
+      ? window.LinguaAuth.getLessonProgressMap()
+      : null;
+    const userTableTp = userLpMap
+      ? (userLpMap[cleanId] || userLpMap[Object.keys(userLpMap).find((k) => normalizeTabProgressLessonKey(k) === cleanId) || ''] || null)
+      : null;
+
+    // Prefer whichever remote source (Users table lessonProgressJson vs userProgress.skillProgress.tabProgress) is newer or more complete
+    let remoteTp = userTableTp || skillTp || null;
+    if (userTableTp && skillTp) {
+      const uMs = Date.parse(String(userTableTp.updatedAt || '')) || 0;
+      const sMs = Date.parse(String(skillTp.updatedAt || '')) || 0;
+      const uReset = Number(userTableTp.progressPct) === 0 && (!Array.isArray(userTableTp.completedTabs) || userTableTp.completedTabs.length === 0) && !userTableTp.isCompleted;
+      const sReset = Number(skillTp.progressPct) === 0 && (!Array.isArray(skillTp.completedTabs) || skillTp.completedTabs.length === 0) && !skillTp.isCompleted;
+      if (uReset && uMs >= sMs) remoteTp = userTableTp;
+      else if (sReset && sMs > uMs) remoteTp = skillTp;
+      else {
+        const unionRemoteTabs = Array.from(new Set([
+          ...(Array.isArray(userTableTp.completedTabs) ? userTableTp.completedTabs : []),
+          ...(Array.isArray(skillTp.completedTabs) ? skillTp.completedTabs : [])
+        ]));
+        remoteTp = {
+          ...(uMs >= sMs ? userTableTp : skillTp),
+          completedTabs: unionRemoteTabs,
+          totalTabs: Math.max(Number(userTableTp.totalTabs) || 0, Number(skillTp.totalTabs) || 0, unionRemoteTabs.length) || undefined,
+          progressPct: Math.max(Number(userTableTp.progressPct) || 0, Number(skillTp.progressPct) || 0),
+          isCompleted: Boolean(userTableTp.isCompleted || skillTp.isCompleted),
+          updatedAt: uMs >= sMs ? (userTableTp.updatedAt || skillTp.updatedAt) : (skillTp.updatedAt || userTableTp.updatedAt)
+        };
+      }
+    }
 
     const localMs = Date.parse(String(localTp?.updatedAt || '')) || 0;
     const remoteMs = Date.parse(String(remoteTp?.updatedAt || '')) || 0;
     const localIsReset =
-      Boolean(localTp) && Number(localTp.progressPct) === 0 && (!Array.isArray(localTp.completedTabs) || localTp.completedTabs.length === 0);
+      Boolean(localTp) && Number(localTp.progressPct) === 0 && !localTp.isCompleted && (!Array.isArray(localTp.completedTabs) || localTp.completedTabs.length === 0);
     const remoteIsReset =
-      Boolean(remoteTp) && Number(remoteTp.progressPct) === 0 && (!Array.isArray(remoteTp.completedTabs) || remoteTp.completedTabs.length === 0);
+      Boolean(remoteTp) && Number(remoteTp.progressPct) === 0 && !remoteTp.isCompleted && (!Array.isArray(remoteTp.completedTabs) || remoteTp.completedTabs.length === 0);
 
     if (localIsReset && (!remoteTp || localMs >= remoteMs)) {
       return {
         completedTabs: [],
+        totalTabs: Number(localTp.totalTabs) || 6,
         highestUnlockedTab: String(localTp.highestUnlockedTab || 'video'),
         lastCompletedTab: '',
-        progressPct: 0
+        progressPct: 0,
+        isCompleted: false
       };
     }
     if (remoteIsReset && (!localTp || remoteMs >= localMs)) {
       const resetObj = {
         lessonId: cleanId,
         completedTabs: [],
+        totalTabs: Number(remoteTp.totalTabs) || 6,
         highestUnlockedTab: String(remoteTp.highestUnlockedTab || 'video'),
         lastCompletedTab: '',
         progressPct: 0,
+        isCompleted: false,
         updatedAt: String(remoteTp.updatedAt || new Date().toISOString())
       };
       writeLocalTabProgressEntry(cleanId, resetObj);
       return {
         completedTabs: [],
+        totalTabs: resetObj.totalTabs,
         highestUnlockedTab: resetObj.highestUnlockedTab,
         lastCompletedTab: '',
-        progressPct: 0
+        progressPct: 0,
+        isCompleted: false
       };
     }
 
@@ -3112,16 +3151,24 @@
     const remoteLastIdx = allOrder.indexOf(String(remoteTp?.lastCompletedTab || ''));
     const lastIdx = Math.max(localLastIdx, remoteLastIdx);
 
-    const progressPct = Math.max(
-      Number(localTp?.progressPct) || 0,
-      Number(remoteTp?.progressPct) || 0
+    const isCompleted = Boolean(localTp?.isCompleted || remoteTp?.isCompleted);
+    const totalTabs = Math.max(
+      mergedCompleted.length,
+      Number(remoteTp?.totalTabs) || Number(localTp?.totalTabs) || 0
     );
+    const computedPct = isCompleted
+      ? 100
+      : totalTabs > 0 && mergedCompleted.length > 0
+      ? Math.round((mergedCompleted.length / totalTabs) * 100)
+      : Math.max(Number(localTp?.progressPct) || 0, Number(remoteTp?.progressPct) || 0);
 
     return {
       completedTabs: mergedCompleted,
+      totalTabs: totalTabs || undefined,
       highestUnlockedTab: highestIdx >= 0 ? allOrder[highestIdx] : 'video',
       lastCompletedTab: lastIdx >= 0 ? allOrder[lastIdx] : (mergedCompleted[mergedCompleted.length - 1] || ''),
-      progressPct: Math.max(0, Math.min(100, Math.round(progressPct)))
+      progressPct: Math.max(0, Math.min(100, Math.round(computedPct))),
+      isCompleted
     };
   }
 
@@ -3237,7 +3284,9 @@
 
     // 5. Sync full 0% reset (tabProgress + completedLessonIds + video watch map) via LinguaAuth
     if (isAuthenticatedMember() && window.LinguaAuth && typeof window.LinguaAuth.resetLessonProgress === 'function') {
-      void window.LinguaAuth.resetLessonProgress(lesson.id, firstTab).catch(() => {});
+      const totalTabsCount = getOrderedWorkspaceTabsForLesson(lesson).length || 6;
+      delete lastSyncedTabProgressSigByLesson[normalizeTabProgressLessonKey(lesson.id)];
+      void window.LinguaAuth.resetLessonProgress(lesson.id, firstTab, totalTabsCount).catch(() => {});
     }
 
     if (window.LinguaAuthUI && typeof window.LinguaAuthUI.syncMemberMenuTools === 'function') {
@@ -3399,14 +3448,32 @@
 
   function persistLessonTabProgressUpdate(lesson, nextState) {
     if (!lesson || !lesson.id || !nextState) return;
+    const ordered = getOrderedWorkspaceTabsForLesson(lesson);
+    const totalTabs = Math.max(
+      1,
+      Number(nextState.totalTabs) || ordered.length || 6
+    );
+    const completedTabs = Array.isArray(nextState.completedTabs) ? nextState.completedTabs : [];
+    const isCompleted = Boolean(
+      nextState.isCompleted || (totalTabs > 0 && completedTabs.length >= totalTabs) || Number(nextState.progressPct) >= 100
+    );
+    const progressPct = isCompleted
+      ? 100
+      : totalTabs > 0
+      ? Math.max(0, Math.min(100, Math.round((completedTabs.length / totalTabs) * 100)))
+      : Math.max(0, Math.min(100, Math.round(Number(nextState.progressPct) || 0)));
     const payload = {
       lessonId: lesson.id,
-      completedTabs: nextState.completedTabs,
+      completedTabs,
+      totalTabs,
       highestUnlockedTab: nextState.highestUnlockedTab,
       lastCompletedTab: nextState.lastCompletedTab,
-      progressPct: nextState.progressPct,
+      progressPct,
+      isCompleted,
       updatedAt: new Date().toISOString()
     };
+    const sigKey = normalizeTabProgressLessonKey(lesson.id);
+    lastSyncedTabProgressSigByLesson[sigKey] = `${completedTabs.join(',')}|${totalTabs}|${payload.highestUnlockedTab}|${progressPct}|${isCompleted}`;
     writeLocalTabProgressEntry(lesson.id, payload);
     if (isAuthenticatedMember() && window.LinguaAuth && typeof window.LinguaAuth.recordLessonTabProgress === 'function') {
       window.LinguaAuth.recordLessonTabProgress(payload).catch(() => {});
@@ -3425,15 +3492,20 @@
     const nextIdx = nextUnlockedTab ? ordered.indexOf(nextUnlockedTab) : curHighIdx;
     const finalHighIdx = Math.max(curHighIdx, nextIdx);
     const completedTabs = ordered.filter((t) => completedSet.has(t));
-    const progressPct = ordered.length
+    const isCompleted = ordered.length > 0 && completedTabs.length >= ordered.length;
+    const progressPct = isCompleted
+      ? 100
+      : ordered.length
       ? Math.min(100, Math.round((completedTabs.length / ordered.length) * 100))
       : 0;
     const lastCompletedTab = completedTabs.length ? completedTabs[completedTabs.length - 1] : '';
     const nextPayload = {
       completedTabs,
+      totalTabs: ordered.length,
       highestUnlockedTab: ordered[finalHighIdx] || ordered[0],
       lastCompletedTab,
-      progressPct: Math.max(curState.progressPct || 0, progressPct)
+      progressPct: Math.max(curState.progressPct || 0, progressPct),
+      isCompleted
     };
     persistLessonTabProgressUpdate(lesson, nextPayload);
     refreshWorkspaceTabGatingUI(lesson);
@@ -3458,30 +3530,58 @@
     if (!lesson) return;
 
     const bypassed = isLessonTabLockBypassed();
+    const savedBefore = getSavedLessonTabProgress(lesson.id);
     const state = computeLessonTabProgressState(lesson);
     const ordered = state.orderedTabs;
     const highestIdx = Math.max(0, ordered.indexOf(state.highestUnlockedTab));
 
-    // If current tab just became satisfied in live state and wasn't recorded in completedTabs yet, persist it
+    // Reconcile any tab that became satisfied in live state (including active tab or watched video)
+    const updatedSet = new Set(state.completedTabs);
     if (
       ordered.includes(activeWorkspaceTab) &&
-      !state.completedTabs.includes(activeWorkspaceTab) &&
+      !updatedSet.has(activeWorkspaceTab) &&
       isWorkspaceTabSatisfied(lesson, activeWorkspaceTab) &&
       activeWorkspaceTab !== 'bonus'
     ) {
-      const updatedSet = new Set(state.completedTabs);
       updatedSet.add(activeWorkspaceTab);
-      const updatedCompleted = ordered.filter((t) => updatedSet.has(t));
-      const updatedPct = ordered.length ? Math.min(100, Math.round((updatedCompleted.length / ordered.length) * 100)) : 0;
+    }
+    const updatedCompleted = ordered.filter((t) => updatedSet.has(t));
+    const updatedIsCompleted = Boolean(state.isCompleted || (ordered.length > 0 && updatedCompleted.length >= ordered.length));
+    const updatedPct = updatedIsCompleted
+      ? 100
+      : ordered.length
+      ? Math.min(100, Math.round((updatedCompleted.length / ordered.length) * 100))
+      : 0;
+    const lastDoneIdx = updatedCompleted.length ? ordered.indexOf(updatedCompleted[updatedCompleted.length - 1]) : -1;
+    const nextUnlockedIdx = Math.min(ordered.length - 1, Math.max(highestIdx, lastDoneIdx >= 0 ? lastDoneIdx + 1 : 0));
+    const nextHighestTab = ordered[nextUnlockedIdx] || state.highestUnlockedTab;
+    const nextLastCompletedTab = updatedCompleted[updatedCompleted.length - 1] || state.lastCompletedTab;
+
+    state.completedTabs = updatedCompleted;
+    state.highestUnlockedTab = nextHighestTab;
+    state.lastCompletedTab = nextLastCompletedTab;
+    state.progressPct = updatedPct;
+    state.isCompleted = updatedIsCompleted;
+
+    // Persist to Users table whenever live computed progress exceeds or adds tabs beyond saved remote state
+    const cleanSigKey = normalizeTabProgressLessonKey(lesson.id);
+    const nextSig = `${updatedCompleted.join(',')}|${ordered.length}|${nextHighestTab}|${updatedPct}|${updatedIsCompleted}`;
+    const savedTabsSet = new Set(Array.isArray(savedBefore.completedTabs) ? savedBefore.completedTabs : []);
+    const hasNewCompletedTab = updatedCompleted.some((t) => !savedTabsSet.has(t));
+    const hasHigherPct = updatedPct > (Number(savedBefore.progressPct) || 0);
+    const needsTotalTabsSync = updatedPct > 0 && Number(savedBefore.totalTabs || 0) !== ordered.length;
+    if (
+      (hasNewCompletedTab || hasHigherPct || needsTotalTabsSync) &&
+      lastSyncedTabProgressSigByLesson[cleanSigKey] !== nextSig
+    ) {
       persistLessonTabProgressUpdate(lesson, {
         completedTabs: updatedCompleted,
-        highestUnlockedTab: state.highestUnlockedTab,
-        lastCompletedTab: updatedCompleted[updatedCompleted.length - 1] || state.lastCompletedTab,
-        progressPct: Math.max(state.progressPct, updatedPct)
+        totalTabs: ordered.length,
+        highestUnlockedTab: nextHighestTab,
+        lastCompletedTab: nextLastCompletedTab,
+        progressPct: updatedPct,
+        isCompleted: updatedIsCompleted
       });
-      state.completedTabs = updatedCompleted;
-      state.progressPct = Math.max(state.progressPct, updatedPct);
-      state.lastCompletedTab = updatedCompleted[updatedCompleted.length - 1] || state.lastCompletedTab;
     }
 
     // 1. Update Workspace Tab Bar buttons (previous/unlocked clickable, future locked for students)
