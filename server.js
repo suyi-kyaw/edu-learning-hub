@@ -4363,7 +4363,7 @@ const EXPRESS_CHUNK_BYTES = 256 * 1024;
 const EXPRESS_UPLOAD_STAGING_DIR = path.join(__dirname, 'assets', 'uploads', '.staging');
 const expressChunkSessions = new Map();
 
-app.post('/api/admin/upload-media/init', requireAdminToken, jsonParser, (req, res) => {
+app.post(['/api/admin/upload-media/init', '/api/teacher/upload-media/init'], requireTeacherOrAdminToken, jsonParser, (req, res) => {
   try {
     const filename = String(req.body?.filename || '').trim();
     const size = Number(req.body?.size) || 0;
@@ -4417,8 +4417,8 @@ app.post('/api/admin/upload-media/init', requireAdminToken, jsonParser, (req, re
 });
 
 app.put(
-  '/api/admin/upload-media/chunk',
-  requireAdminToken,
+  ['/api/admin/upload-media/chunk', '/api/teacher/upload-media/chunk'],
+  requireTeacherOrAdminToken,
   express.raw({ type: () => true, limit: '8mb' }),
   (req, res) => {
     try {
@@ -4444,7 +4444,7 @@ app.put(
   }
 );
 
-app.post('/api/admin/upload-media/complete', requireAdminToken, jsonParser, (req, res) => {
+app.post(['/api/admin/upload-media/complete', '/api/teacher/upload-media/complete'], requireTeacherOrAdminToken, jsonParser, (req, res) => {
   try {
     const mediaId = String(req.body?.mediaId || '').trim();
     const session = expressChunkSessions.get(mediaId);
@@ -4513,7 +4513,7 @@ app.post('/api/admin/upload-media/complete', requireAdminToken, jsonParser, (req
   }
 });
 
-app.all('/api/admin/upload-media/abort', requireAdminToken, jsonParser, (req, res) => {
+app.all(['/api/admin/upload-media/abort', '/api/teacher/upload-media/abort'], requireTeacherOrAdminToken, jsonParser, (req, res) => {
   const mediaId = String(req.body?.mediaId || req.query.mediaId || '').trim();
   const session = expressChunkSessions.get(mediaId);
   if (session) {
@@ -7334,7 +7334,7 @@ const TEACHER_MEDIA_EXTENSIONS = new Set([
 
 const uploadTeacherMediaMiddleware = multer({
   storage: mediaStorage,
-  limits: { fileSize: 25 * 1024 * 1024 },
+  limits: { fileSize: 60 * 1024 * 1024 },
   fileFilter(req, file, cb) {
     let ext = path.extname(file.originalname || '').toLowerCase();
     if (!ext && file.mimetype) {
@@ -8246,11 +8246,15 @@ function normalizeMockExamSectionsServer(rawSections) {
     const questions = Array.isArray(sec.questions)
       ? sec.questions.slice(0, 80).map((q, idx) => normalizeMockExamQuestionServer(q, key, idx))
       : [];
-    return {
+    const out = {
       title: String(sec.title || defaultTitle).trim().slice(0, 120) || defaultTitle,
       instructions: String(sec.instructions || '').trim().slice(0, 1200),
       questions
     };
+    if (key === 'listening') {
+      out.audioUrl = sanitizeMockExamMediaUrlServer(sec.audioUrl);
+    }
+    return out;
   };
 
   return {
@@ -8483,6 +8487,7 @@ function stripMockExamAnswerKeysServer(exam) {
       listening: {
         title: exam.sections.listening.title,
         instructions: exam.sections.listening.instructions,
+        audioUrl: exam.sections.listening.audioUrl || '',
         questions: exam.sections.listening.questions.map(cleanQuestion)
       },
       reading: {
@@ -8522,6 +8527,7 @@ function summarizeMockExamForStudentServer(exam, eligibility, studentAttempts) {
     totalPoints: exam.totalPoints,
     sectionPoints: exam.sectionPoints,
     questionCounts: exam.questionCounts,
+    hasFullListeningAudio: Boolean(exam.sections?.listening?.audioUrl),
     updatedAt: exam.updatedAt,
     eligibility,
     attemptCount: mine.length,

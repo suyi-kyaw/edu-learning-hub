@@ -145,11 +145,21 @@
     remainingSeconds: 0,
     confirmSubmitOpen: false,
     activeReport: null,
-    autoOpenedPreview: false
+    autoOpenedPreview: false,
+    masterAudio: {
+      status: 'idle', // 'idle' | 'ready' | 'playing' | 'needs_resume_tap' | 'finished'
+      startedAtMs: 0,
+      durationSec: 0,
+      currentSec: 0,
+      lockWarning: ''
+    }
   };
 
   let timerHandle = null;
   let activeAudioEl = null;
+  let masterAudioEl = null;
+  let masterAudioTickHandle = null;
+  let masterAudioStoppingIntentionally = false;
 
   function getApiBase() {
     if (window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function') {
@@ -248,7 +258,12 @@
           answers: state.answers,
           orderTileSelection: state.orderTileSelection,
           flagged: state.flagged,
-          replays: state.replays
+          replays: state.replays,
+          masterAudio: {
+            startedAtMs: Number(state.masterAudio.startedAtMs) || 0,
+            durationSec: Number(state.masterAudio.durationSec) || 0,
+            finished: state.masterAudio.status === 'finished'
+          }
         })
       );
     } catch (_) {}
@@ -268,6 +283,32 @@
     }
   }
 
+  function stopMasterAudio(resetState) {
+    if (masterAudioTickHandle) {
+      clearInterval(masterAudioTickHandle);
+      masterAudioTickHandle = null;
+    }
+    if (masterAudioEl) {
+      masterAudioStoppingIntentionally = true;
+      try {
+        masterAudioEl.pause();
+        masterAudioEl.removeAttribute('src');
+        masterAudioEl.load();
+      } catch (_) {}
+      masterAudioEl = null;
+      masterAudioStoppingIntentionally = false;
+    }
+    if (resetState) {
+      state.masterAudio = {
+        status: 'idle',
+        startedAtMs: 0,
+        durationSec: 0,
+        currentSec: 0,
+        lockWarning: ''
+      };
+    }
+  }
+
   function stopPlayback() {
     if (activeAudioEl) {
       try { activeAudioEl.pause(); } catch (_) {}
@@ -276,6 +317,18 @@
     if (typeof window.speechSynthesis !== 'undefined') {
       try { window.speechSynthesis.cancel(); } catch (_) {}
     }
+  }
+
+  function getMasterListeningAudioUrl(exam) {
+    return String(exam?.sections?.listening?.audioUrl || '').trim();
+  }
+
+  function hasMasterListeningAudio(exam) {
+    return Boolean(getMasterListeningAudioUrl(exam));
+  }
+
+  function isSectionSwitchLocked(exam) {
+    return hasMasterListeningAudio(exam) && state.masterAudio.status !== 'finished';
   }
 
   function flattenSectionItems(exam, secKey) {
@@ -485,13 +538,63 @@
         state.replays = {};
       }
 
-      const order = ['listening', 'reading', 'writing'];
-      state.activeSection = order.find((k) => flattenSectionItems(exam, k).length > 0) || 'listening';
+      stopMasterAudio(true);
+      const hasMaster = hasMasterListeningAudio(exam);
+      let shouldAutoResumeMaster = false;
+
+      if (hasMaster) {
+        const savedMaster = existingDraft?.masterAudio || null;
+        if (savedMaster && savedMaster.finished) {
+          state.masterAudio = {
+            status: 'finished',
+            startedAtMs: Number(savedMaster.startedAtMs) || 0,
+            durationSec: Number(savedMaster.durationSec) || 0,
+            currentSec: Number(savedMaster.durationSec) || 0,
+            lockWarning: ''
+          };
+        } else if (savedMaster && Number(savedMaster.startedAtMs) > 0) {
+          const startedMs = Number(savedMaster.startedAtMs);
+          const durSec = Number(savedMaster.durationSec) || 0;
+          const elapsedSec = Math.max(0, (Date.now() - startedMs) / 1000);
+          if (durSec > 0 && elapsedSec >= durSec - 0.5) {
+            state.masterAudio = {
+              status: 'finished',
+              startedAtMs: startedMs,
+              durationSec: durSec,
+              currentSec: durSec,
+              lockWarning: ''
+            };
+          } else {
+            state.masterAudio = {
+              status: 'playing',
+              startedAtMs: startedMs,
+              durationSec: durSec,
+              currentSec: elapsedSec,
+              lockWarning: ''
+            };
+            shouldAutoResumeMaster = true;
+          }
+        } else {
+          state.masterAudio = {
+            status: 'ready',
+            startedAtMs: 0,
+            durationSec: 0,
+            currentSec: 0,
+            lockWarning: ''
+          };
+        }
+      }
+
+      const order = getActiveSectionOrder(exam);
+      state.activeSection = hasMaster && state.masterAudio.status !== 'finished' ? 'listening' : order[0] || 'listening';
       state.confirmSubmitOpen = false;
       state.view = 'taking';
       saveDraft();
       render();
       startCountdownLoop();
+      if (shouldAutoResumeMaster) {
+        void startOrResumeMasterAudio(true);
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       state.error = err.message || 'Could not start mock exam.';
@@ -507,6 +610,7 @@
     if (!state.activeExam || state.submitting) return;
     stopTimer();
     stopPlayback();
+    stopMasterAudio(true);
     state.submitting = true;
     state.confirmSubmitOpen = false;
     state.error = '';
@@ -592,6 +696,264 @@
         } catch (_) {}
       }
     }
+  }
+
+  function finishMasterAudio() {
+    if (state.masterAudio.status === 'finished') return;
+    stopMasterAudio(false);
+    state.masterAudio.status = 'finished';
+    if (state.masterAudio.durationSec > 0) {
+      state.masterAudio.currentSec = state.masterAudio.durationSec;
+    }
+    state.masterAudio.lockWarning = '';
+    saveDraft();
+    if (state.view === 'taking') {
+      render();
+    }
+  }
+
+  function updateMasterAudioBarDom() {
+    const timeEl = document.getElementById('meMasterAudioTime');
+    const fillEl = document.getElementById('meMasterAudioFill');
+    const resumeBtn = document.getElementById('meMasterAudioResumeBtn');
+    const warnEl = document.getElementById('meMasterAudioWarn');
+    const dur = Number(state.masterAudio.durationSec) || 0;
+    const cur = state.masterAudio.startedAtMs > 0
+      ? Math.max(0, (Date.now() - state.masterAudio.startedAtMs) / 1000)
+      : Number(state.masterAudio.currentSec) || 0;
+    const clampedCur = dur > 0 ? Math.min(dur, cur) : cur;
+    state.masterAudio.currentSec = clampedCur;
+
+    if (timeEl) {
+      timeEl.textContent = dur > 0
+        ? `${formatClock(clampedCur)} / ${formatClock(dur)}`
+        : `${formatClock(clampedCur)}`;
+    }
+    if (fillEl) {
+      const pct = dur > 0 ? Math.max(0, Math.min(100, (clampedCur / dur) * 100)) : 0;
+      fillEl.style.width = `${pct.toFixed(2)}%`;
+    }
+    if (resumeBtn) {
+      resumeBtn.textContent = `▶ Resume Listening Audio (${formatClock(clampedCur)})`;
+    }
+    if (warnEl) {
+      warnEl.textContent = state.masterAudio.lockWarning || '';
+      warnEl.style.display = state.masterAudio.lockWarning ? '' : 'none';
+    }
+  }
+
+  function showMasterLockWarning(msg) {
+    state.masterAudio.lockWarning = msg || 'Listening audio must finish before switching to Reading or Writing.';
+    const warnEl = document.getElementById('meMasterAudioWarn');
+    if (warnEl) {
+      warnEl.textContent = state.masterAudio.lockWarning;
+      warnEl.style.display = '';
+    }
+    const bar = document.getElementById('meMasterAudioBar');
+    if (bar) {
+      bar.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }
+
+  async function startOrResumeMasterAudio(isAutoResume) {
+    const exam = state.activeExam;
+    if (!exam || state.view !== 'taking') return;
+    const rawUrl = getMasterListeningAudioUrl(exam);
+    if (!rawUrl) return;
+    if (state.masterAudio.status === 'finished') return;
+
+    stopPlayback();
+    if (!state.masterAudio.startedAtMs) {
+      state.masterAudio.startedAtMs = Date.now();
+    }
+
+    const expectedElapsed = () => Math.max(0, (Date.now() - state.masterAudio.startedAtMs) / 1000);
+    if (state.masterAudio.durationSec > 0 && expectedElapsed() >= state.masterAudio.durationSec - 0.5) {
+      finishMasterAudio();
+      return;
+    }
+
+    state.masterAudio.status = 'playing';
+    state.masterAudio.lockWarning = '';
+    saveDraft();
+
+    let audio = masterAudioEl;
+    const resolvedUrl = resolveMediaUrl(rawUrl);
+    if (!audio) {
+      audio = new Audio(resolvedUrl);
+      audio.preload = 'auto';
+      audio.controls = false;
+      audio.loop = false;
+      masterAudioEl = audio;
+
+      const syncToWallClock = () => {
+        if (!masterAudioEl || state.masterAudio.status !== 'playing') return;
+        const target = expectedElapsed();
+        const dur = Number.isFinite(masterAudioEl.duration) && masterAudioEl.duration > 0 ? masterAudioEl.duration : state.masterAudio.durationSec;
+        if (dur > 0 && target >= dur - 0.35) {
+          finishMasterAudio();
+          return;
+        }
+        try {
+          if (Math.abs(masterAudioEl.currentTime - target) > 1.5) {
+            masterAudioEl.currentTime = dur > 0 ? Math.min(dur - 0.25, target) : target;
+          }
+        } catch (_) {}
+      };
+
+      audio.addEventListener('loadedmetadata', () => {
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          state.masterAudio.durationSec = audio.duration;
+          saveDraft();
+        }
+        syncToWallClock();
+        updateMasterAudioBarDom();
+      });
+
+      audio.addEventListener('timeupdate', () => {
+        if (Number.isFinite(audio.duration) && audio.duration > 0 && !state.masterAudio.durationSec) {
+          state.masterAudio.durationSec = audio.duration;
+          saveDraft();
+        }
+        updateMasterAudioBarDom();
+      });
+
+      audio.addEventListener('ratechange', () => {
+        if (audio.playbackRate !== 1) {
+          audio.playbackRate = 1;
+        }
+      });
+
+      audio.addEventListener('seeking', () => {
+        if (state.masterAudio.status !== 'playing' || masterAudioStoppingIntentionally) return;
+        const target = expectedElapsed();
+        if (Math.abs(audio.currentTime - target) > 2.2) {
+          try {
+            audio.currentTime = target;
+          } catch (_) {}
+        }
+      });
+
+      audio.addEventListener('pause', () => {
+        if (masterAudioStoppingIntentionally || audio.ended || state.masterAudio.status !== 'playing' || state.view !== 'taking') {
+          return;
+        }
+        const target = expectedElapsed();
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : state.masterAudio.durationSec;
+        if (dur > 0 && target >= dur - 0.5) {
+          finishMasterAudio();
+          return;
+        }
+        syncToWallClock();
+        audio.play().catch(() => {
+          state.masterAudio.status = 'needs_resume_tap';
+          render();
+        });
+      });
+
+      audio.addEventListener('ended', () => {
+        finishMasterAudio();
+      });
+    }
+
+    if (masterAudioTickHandle) clearInterval(masterAudioTickHandle);
+    masterAudioTickHandle = setInterval(() => {
+      if (state.view !== 'taking' || !state.activeExam) {
+        stopMasterAudio(false);
+        return;
+      }
+      if (state.masterAudio.status === 'finished') {
+        clearInterval(masterAudioTickHandle);
+        masterAudioTickHandle = null;
+        return;
+      }
+      const elapsed = expectedElapsed();
+      const dur = Number(state.masterAudio.durationSec) || 0;
+      if (dur > 0 && elapsed >= dur + 0.5) {
+        finishMasterAudio();
+        return;
+      }
+      updateMasterAudioBarDom();
+    }, 500);
+
+    try {
+      const target = expectedElapsed();
+      if (audio.readyState >= 1 && target > 0.5) {
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+        if (dur > 0 && target >= dur - 0.35) {
+          finishMasterAudio();
+          return;
+        }
+        audio.currentTime = target;
+      }
+      await audio.play();
+      state.masterAudio.status = 'playing';
+      if (!isAutoResume) {
+        render();
+      } else {
+        updateMasterAudioBarDom();
+      }
+    } catch (_) {
+      state.masterAudio.status = 'needs_resume_tap';
+      render();
+    }
+  }
+
+  function renderMasterListeningBar(exam) {
+    if (!hasMasterListeningAudio(exam)) return '';
+    const st = state.masterAudio.status;
+    const dur = Number(state.masterAudio.durationSec) || 0;
+    const cur = state.masterAudio.startedAtMs > 0
+      ? Math.max(0, (Date.now() - state.masterAudio.startedAtMs) / 1000)
+      : Number(state.masterAudio.currentSec) || 0;
+    const clampedCur = dur > 0 ? Math.min(dur, cur) : cur;
+    const pct = dur > 0 ? Math.max(0, Math.min(100, (clampedCur / dur) * 100)) : 0;
+
+    let statusPill = '';
+    let actionBlock = '';
+    let noteText = '';
+
+    if (st === 'finished') {
+      statusPill = `<span class="me-master-pill is-done">✓ Listening Audio Completed</span>`;
+      actionBlock = `<span class="me-master-done-note">Played 1 / 1 · Reading &amp; other sections are now unlocked</span>`;
+    } else if (st === 'playing') {
+      statusPill = `<span class="me-master-pill is-live"><i class="me-live-dot"></i> Playing Continuous Exam Audio</span>`;
+      actionBlock = `<span class="me-master-locked-tag">Locked · Cannot pause, stop, or rewind</span>`;
+      noteText = 'Answer the Listening questions below while the recording plays. Next sections unlock automatically when the audio finishes.';
+    } else if (st === 'needs_resume_tap') {
+      statusPill = `<span class="me-master-pill is-warn">Resume Required After Reload</span>`;
+      actionBlock = `<button type="button" class="btn btn-primary" id="meMasterAudioResumeBtn">▶ Resume Listening Audio (${formatClock(clampedCur)})</button>`;
+      noteText = 'Your browser paused autoplay after reload. Click Resume to continue live from the current exam timestamp.';
+    } else {
+      statusPill = `<span class="me-master-pill is-ready">Full Listening Track Ready</span>`;
+      actionBlock = `<button type="button" class="btn btn-primary" id="meMasterAudioStartBtn">▶ Start Listening Audio (Plays Once)</button>`;
+      noteText = 'Click Start to play the full Listening section straight through. Once started, it cannot be paused or stopped — answer all Listening questions while it plays.';
+    }
+
+    return `
+      <div class="me-master-audio-bar is-${escapeHTML(st)}" id="meMasterAudioBar" role="region" aria-label="Full Listening Section Audio">
+        <div class="me-master-audio-top">
+          <div class="me-master-audio-status-group">
+            ${statusPill}
+            <span class="me-master-audio-clock me-tabular" id="meMasterAudioTime">
+              ${dur > 0 ? `${formatClock(clampedCur)} / ${formatClock(dur)}` : st === 'playing' || st === 'needs_resume_tap' ? formatClock(clampedCur) : 'Single continuous track'}
+            </span>
+          </div>
+          <div class="me-master-audio-action">
+            ${actionBlock}
+          </div>
+        </div>
+        ${
+          st === 'playing' || st === 'needs_resume_tap' || st === 'finished'
+            ? `<div class="me-master-progress-track" aria-hidden="true">
+                 <div class="me-master-progress-fill" id="meMasterAudioFill" style="width: ${st === 'finished' ? '100' : pct.toFixed(2)}%"></div>
+               </div>`
+            : ''
+        }
+        ${noteText ? `<div class="me-master-audio-note">${escapeHTML(noteText)}</div>` : ''}
+        <div class="me-master-audio-warn" id="meMasterAudioWarn" style="${state.masterAudio.lockWarning ? '' : 'display:none'}">${escapeHTML(state.masterAudio.lockWarning || '')}</div>
+      </div>
+    `;
   }
 
   // --- Views ---
@@ -780,6 +1142,11 @@
             <strong>Before You Begin:</strong>
             <ul>
               <li>The countdown timer starts immediately and runs continuously across all exam sections.</li>
+              ${
+                ex.hasFullListeningAudio
+                  ? '<li><strong>Listening Audio:</strong> Plays once continuously from start to finish without pause, stop, or replay. Answer Listening questions while it plays; Reading unlocks automatically once the audio finishes.</li>'
+                  : ''
+              }
               <li>Grades, correct answers, and feedback are revealed <strong>only after you submit</strong>.</li>
               <li>If the timer reaches <strong>00:00</strong>, your current answers are submitted automatically and graded immediately.</li>
             </ul>
@@ -799,6 +1166,9 @@
   }
 
   function renderAudioBox(q) {
+    if (hasMasterListeningAudio(state.activeExam)) {
+      return '';
+    }
     const hasAudio = Boolean(q.audioUrl || q.ttsText);
     if (!hasAudio) {
       return `
@@ -1082,7 +1452,10 @@
     const answeredCount = allItems.filter((x) => isItemIdAnswered(x.id)).length;
     const unansweredCount = allItems.length - answeredCount;
     const secOrder = getActiveSectionOrder(exam);
-    if (!secOrder.includes(state.activeSection)) {
+    const listeningLocked = isSectionSwitchLocked(exam);
+    if (listeningLocked && secOrder.includes('listening')) {
+      state.activeSection = 'listening';
+    } else if (!secOrder.includes(state.activeSection)) {
       state.activeSection = secOrder[0];
     }
     const activeSec = exam.sections[state.activeSection] || exam.sections[secOrder[0]] || exam.sections.listening;
@@ -1168,9 +1541,10 @@
             .map((k) => {
               const sec = exam.sections[k];
               const c = countAnsweredInSection(exam, k);
+              const isTabLocked = listeningLocked && k !== 'listening';
               return `
-                <button type="button" class="me-runner-tab ${state.activeSection === k ? 'is-active' : ''}" data-me-sec="${k}">
-                  ${escapeHTML(sec?.title || k)} <span class="me-tabular" data-me-sec-count="${k}">${c.answered}/${c.total}</span>
+                <button type="button" class="me-runner-tab ${state.activeSection === k ? 'is-active' : ''} ${isTabLocked ? 'is-locked' : ''}" data-me-sec="${k}" ${isTabLocked ? 'aria-disabled="true" title="Unlocks automatically when Listening audio finishes"' : ''}>
+                  ${isTabLocked ? '🔒 ' : ''}${escapeHTML(sec?.title || k)} <span class="me-tabular" data-me-sec-count="${k}">${c.answered}/${c.total}</span>
                 </button>
               `;
             })
@@ -1196,6 +1570,8 @@
             ${activeSec.instructions ? `<p>${escapeHTML(activeSec.instructions)}</p>` : ''}
           </div>
 
+          ${state.activeSection === 'listening' ? renderMasterListeningBar(exam) : ''}
+
           ${
             (activeSec.questions || []).length === 0
               ? `<div class="me-empty-card">No questions in this section. Continue to the next section below.</div>`
@@ -1206,7 +1582,9 @@
             ${prevSec ? `<button type="button" class="btn btn-secondary" data-me-sec="${prevSec}">← Previous: ${escapeHTML(exam.sections[prevSec].title)}</button>` : '<span></span>'}
             ${
               nextSec
-                ? `<button type="button" class="btn btn-primary" data-me-sec="${nextSec}">Next: ${escapeHTML(exam.sections[nextSec].title)} →</button>`
+                ? listeningLocked && nextSec !== 'listening'
+                  ? `<span class="me-next-locked-note">🔒 ${escapeHTML(exam.sections[nextSec].title)} unlocks automatically once the Listening audio finishes</span>`
+                  : `<button type="button" class="btn btn-primary" data-me-sec="${nextSec}">Next: ${escapeHTML(exam.sections[nextSec].title)} →</button>`
                 : `<button type="button" class="btn btn-primary" id="meBtnBottomSubmit">Finish &amp; Submit Exam →</button>`
             }
           </div>
@@ -1219,18 +1597,19 @@
               .map((secKey, sIdx) => {
                 const flat = flattenSectionItems(exam, secKey);
                 if (flat.length === 0) return '';
+                const isNavSecLocked = listeningLocked && secKey !== 'listening';
                 let baseOffset = 0;
                 if (sIdx === 1) baseOffset = lCount;
                 if (sIdx === 2) baseOffset = lCount + rCount;
                 return `
-                  <div class="me-nav-group">
-                    <div class="me-nav-group-label">${escapeHTML(exam.sections[secKey].title)}</div>
+                  <div class="me-nav-group ${isNavSecLocked ? 'is-locked' : ''}">
+                    <div class="me-nav-group-label">${isNavSecLocked ? '🔒 ' : ''}${escapeHTML(exam.sections[secKey].title)}</div>
                     <div class="me-nav-grid">
                       ${flat
                         .map((entry, i) => {
                           const num = baseOffset + i + 1;
                           return `
-                            <button type="button" class="me-nav-dot me-tabular ${isItemIdAnswered(entry.id) ? 'is-answered' : ''} ${state.flagged[entry.id] ? 'is-flagged' : ''}" data-me-nav-q="${escapeHTML(entry.id)}" data-me-nav-sec="${secKey}">
+                            <button type="button" class="me-nav-dot me-tabular ${isItemIdAnswered(entry.id) ? 'is-answered' : ''} ${state.flagged[entry.id] ? 'is-flagged' : ''} ${isNavSecLocked ? 'is-locked' : ''}" data-me-nav-q="${escapeHTML(entry.id)}" data-me-nav-sec="${secKey}" ${isNavSecLocked ? 'disabled title="Unlocks after Listening audio finishes"' : ''}>
                               ${num}
                             </button>
                           `;
@@ -1559,6 +1938,7 @@
     const backToCatalog = () => {
       stopTimer();
       stopPlayback();
+      stopMasterAudio(true);
       state.view = 'catalog';
       state.selectedExamSummary = null;
       state.activeReport = null;
@@ -1572,11 +1952,26 @@
       briefStart.onclick = () => void startExamSession(state.selectedExamSummary.id, false);
     }
 
+    // Master continuous Listening audio buttons
+    const masterStartBtn = root.querySelector('#meMasterAudioStartBtn');
+    if (masterStartBtn) {
+      masterStartBtn.onclick = () => void startOrResumeMasterAudio(false);
+    }
+    const masterResumeBtn = root.querySelector('#meMasterAudioResumeBtn');
+    if (masterResumeBtn) {
+      masterResumeBtn.onclick = () => void startOrResumeMasterAudio(false);
+    }
+
     // Taking exam events
     root.querySelectorAll('[data-me-sec]').forEach((btn) => {
       btn.onclick = () => {
+        const targetSec = btn.getAttribute('data-me-sec') || 'listening';
+        if (isSectionSwitchLocked(state.activeExam) && targetSec !== 'listening') {
+          showMasterLockWarning('Please complete Listening while the audio plays — Reading unlocks automatically once the audio finishes.');
+          return;
+        }
         stopPlayback();
-        state.activeSection = btn.getAttribute('data-me-sec') || 'listening';
+        state.activeSection = targetSec;
         render();
         window.scrollTo({ top: 0, behavior: 'smooth' });
       };
@@ -1586,6 +1981,10 @@
       btn.onclick = () => {
         const qid = btn.getAttribute('data-me-nav-q');
         const sec = btn.getAttribute('data-me-nav-sec');
+        if (isSectionSwitchLocked(state.activeExam) && sec && sec !== 'listening') {
+          showMasterLockWarning('Please complete Listening while the audio plays — Reading unlocks automatically once the audio finishes.');
+          return;
+        }
         if (sec && sec !== state.activeSection) {
           stopPlayback();
           state.activeSection = sec;

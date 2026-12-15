@@ -13893,11 +13893,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       };
       const mkSec = (k: string, dTitle: string) => {
         const sc = src[k] && typeof src[k] === 'object' ? src[k] : {};
-        return {
+        const secObj: any = {
           title: String(sc.title || dTitle).trim().slice(0, 120) || dTitle,
           instructions: String(sc.instructions || '').trim().slice(0, 1200),
           questions: Array.isArray(sc.questions) ? sc.questions.slice(0, 80).map((q: any, i: number) => mkQ(q, k, i)) : []
         };
+        if (k === 'listening') {
+          secObj.audioUrl = normMediaUrl(sc.audioUrl);
+        }
+        return secObj;
       };
       return {
         listening: mkSec('listening', 'Listening'),
@@ -14021,7 +14025,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         questionCounts: ex.questionCounts,
         updatedAt: ex.updatedAt,
         sections: {
-          listening: { title: ex.sections.listening.title, instructions: ex.sections.listening.instructions, questions: ex.sections.listening.questions.map(cleanQ) },
+          listening: { title: ex.sections.listening.title, instructions: ex.sections.listening.instructions, audioUrl: ex.sections.listening.audioUrl || '', questions: ex.sections.listening.questions.map(cleanQ) },
           reading: { title: ex.sections.reading.title, instructions: ex.sections.reading.instructions, questions: ex.sections.reading.questions.map(cleanQ) },
           writing: { title: ex.sections.writing.title, instructions: ex.sections.writing.instructions, questions: ex.sections.writing.questions.map(cleanQ) }
         }
@@ -14437,6 +14441,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           totalPoints: ex.totalPoints,
           sectionPoints: ex.sectionPoints,
           questionCounts: ex.questionCounts,
+          hasFullListeningAudio: Boolean(ex.sections?.listening?.audioUrl),
           updatedAt: ex.updatedAt,
           eligibility,
           attemptCount: mine.length,
@@ -14691,18 +14696,22 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
   // Live write and sync routes
   if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
-    if (path === '/api/admin/upload-media/chunk') {
-      const admin = await requireAdminWorker(request, env);
-      if (admin instanceof Response) return admin;
+    if (path === '/api/admin/upload-media/chunk' || path === '/api/teacher/upload-media/chunk') {
+      const staff = path.startsWith('/api/teacher/')
+        ? await requireTeacherOrAdminWorker(request, env)
+        : await requireAdminWorker(request, env);
+      if (staff instanceof Response) return staff;
       try {
         return await handleWorkerChunkUploadPart(request, env, url);
       } catch (err: any) {
         return fail(err?.message || 'Chunk upload failed.', 500);
       }
     }
-    if (path === '/api/admin/upload-media/abort') {
-      const admin = await requireAdminWorker(request, env);
-      if (admin instanceof Response) return admin;
+    if (path === '/api/admin/upload-media/abort' || path === '/api/teacher/upload-media/abort') {
+      const staff = path.startsWith('/api/teacher/')
+        ? await requireTeacherOrAdminWorker(request, env)
+        : await requireAdminWorker(request, env);
+      if (staff instanceof Response) return staff;
       try {
         return await handleWorkerChunkUploadAbort(request, env, url);
       } catch (err: any) {
@@ -14712,18 +14721,22 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     if (method === 'DELETE') {
       return fail('Method not allowed for this route', 405);
     }
-    if (path === '/api/admin/upload-media/init') {
-      const admin = await requireAdminWorker(request, env);
-      if (admin instanceof Response) return admin;
+    if (path === '/api/admin/upload-media/init' || path === '/api/teacher/upload-media/init') {
+      const staff = path.startsWith('/api/teacher/')
+        ? await requireTeacherOrAdminWorker(request, env)
+        : await requireAdminWorker(request, env);
+      if (staff instanceof Response) return staff;
       try {
         return await handleWorkerChunkUploadInit(request, env);
       } catch (err: any) {
         return fail(err?.message || 'Chunk upload initialization failed.', 500);
       }
     }
-    if (path === '/api/admin/upload-media/complete') {
-      const admin = await requireAdminWorker(request, env);
-      if (admin instanceof Response) return admin;
+    if (path === '/api/admin/upload-media/complete' || path === '/api/teacher/upload-media/complete') {
+      const staff = path.startsWith('/api/teacher/')
+        ? await requireTeacherOrAdminWorker(request, env)
+        : await requireAdminWorker(request, env);
+      if (staff instanceof Response) return staff;
       try {
         return await handleWorkerChunkUploadComplete(request, env);
       } catch (err: any) {

@@ -317,6 +317,7 @@
         listening: {
           title: 'Listening',
           instructions: 'Listen carefully to each recording and choose the best answer.',
+          audioUrl: '',
           questions: [createEmptyQuestion('listening', 'mcq')]
         },
         reading: {
@@ -342,6 +343,9 @@
     if (c && c.sections) {
       ['listening', 'reading', 'writing'].forEach((k) => {
         if (!c.sections[k]) c.sections[k] = { title: k, instructions: '', questions: [] };
+        if (k === 'listening') {
+          c.sections[k].audioUrl = String(c.sections[k].audioUrl || '');
+        }
         c.sections[k].questions = (Array.isArray(c.sections[k].questions) ? c.sections[k].questions : []).map((q) =>
           hydrateDraftQuestionForEditor(q, k)
         );
@@ -411,6 +415,7 @@
       saving: false,
       aiGrading: false,
       uploadingKey: '',
+      uploadProgressText: '',
       error: '',
       notice: '',
       search: '',
@@ -523,11 +528,91 @@
       return data;
     }
 
+    async function uploadMediaChunked(file) {
+      const hdrsJson = await getHeaders(true);
+      const hdrsRaw = await getHeaders(false);
+      let prefix = '/api/teacher/upload-media';
+      let initRes = await rawApiRequest(`${prefix}/init`, {
+        method: 'POST',
+        headers: hdrsJson,
+        body: JSON.stringify({
+          filename: file.name,
+          size: file.size,
+          mimeType: file.type || 'application/octet-stream'
+        })
+      });
+      if (initRes.resp && initRes.resp.status === 404 && isAdminRole()) {
+        prefix = '/api/admin/upload-media';
+        initRes = await rawApiRequest(`${prefix}/init`, {
+          method: 'POST',
+          headers: hdrsJson,
+          body: JSON.stringify({
+            filename: file.name,
+            size: file.size,
+            mimeType: file.type || 'application/octet-stream'
+          })
+        });
+      }
+      if (!initRes.resp || !initRes.resp.ok || !initRes.data?.success || !initRes.data?.mediaId) {
+        throw new Error(initRes.data?.error || initRes.parsedError || 'Could not start large audio upload.');
+      }
+      const { mediaId, chunkSize, chunkCount } = initRes.data;
+      const effChunkSize = Math.max(256 * 1024, Number(chunkSize) || 4 * 1024 * 1024);
+      const totalParts = Math.max(1, Number(chunkCount) || Math.ceil(file.size / effChunkSize));
+      try {
+        for (let idx = 0; idx < totalParts; idx++) {
+          const start = idx * effChunkSize;
+          const end = Math.min(file.size, start + effChunkSize);
+          const slice = file.slice(start, end);
+          const pct = Math.min(99, Math.round((idx / totalParts) * 100));
+          state.uploadProgressText = `Uploading ${pct}%...`;
+          render();
+          const partRes = await rawApiRequest(
+            `${prefix}/chunk?mediaId=${encodeURIComponent(mediaId)}&index=${idx}`,
+            {
+              method: 'PUT',
+              headers: { ...hdrsRaw, 'Content-Type': 'application/octet-stream' },
+              body: slice
+            }
+          );
+          if (!partRes.resp || !partRes.resp.ok || partRes.data?.success === false) {
+            throw new Error(partRes.data?.error || partRes.parsedError || `Chunk ${idx + 1}/${totalParts} failed.`);
+          }
+        }
+        state.uploadProgressText = 'Finalizing audio...';
+        render();
+        const doneRes = await rawApiRequest(`${prefix}/complete`, {
+          method: 'POST',
+          headers: hdrsJson,
+          body: JSON.stringify({ mediaId })
+        });
+        if (!doneRes.resp || !doneRes.resp.ok || !doneRes.data?.success || !doneRes.data?.url) {
+          throw new Error(doneRes.data?.error || doneRes.parsedError || 'Could not finalize audio upload.');
+        }
+        return doneRes.data.url;
+      } catch (chunkErr) {
+        rawApiRequest(`${prefix}/abort?mediaId=${encodeURIComponent(mediaId)}`, {
+          method: 'POST',
+          headers: hdrsJson,
+          body: JSON.stringify({ mediaId })
+        }).catch(() => {});
+        throw chunkErr;
+      }
+    }
+
     async function uploadMediaFile(file, uploadKey) {
       if (!file) return null;
       state.uploadingKey = uploadKey || 'media';
+      state.uploadProgressText = 'Uploading...';
       render();
       try {
+        if (file.size > 6 * 1024 * 1024) {
+          try {
+            return await uploadMediaChunked(file);
+          } catch (chunkErr) {
+            if (file.size > 20 * 1024 * 1024) throw chunkErr;
+          }
+        }
         const buildForm = () => {
           const fd = new FormData();
           fd.append('file', file);
@@ -552,6 +637,7 @@
         return data.url;
       } finally {
         state.uploadingKey = '';
+        state.uploadProgressText = '';
       }
     }
 
@@ -923,7 +1009,7 @@
                           <h3 class="mem-paper-title">${escapeHTML(ex.title)}</h3>
                           ${ex.description ? `<p class="mem-paper-desc">${escapeHTML(ex.description)}</p>` : ''}
                           <div class="mem-paper-meta mem-tabular">
-                            <span>Listening: ${qc.listening}</span>
+                            <span>Listening: ${qc.listening}${ex.sections?.listening?.audioUrl ? ' (Full Track)' : ''}</span>
                             <span>·</span>
                             <span>Reading: ${qc.reading}</span>
                             <span>·</span>
@@ -1631,6 +1717,48 @@
             <input type="text" id="memSecInstr" class="mem-input" value="${escapeHTML(activeSec.instructions || '')}" placeholder="Instructions displayed at the top of this section...">
           </label>
 
+          ${
+            state.editorSection === 'listening'
+              ? (() => {
+                  const fullAudioUrl = String(d.sections?.listening?.audioUrl || '').trim();
+                  const isFullUploading = state.uploadingKey === 'full_listening_audio';
+                  return `
+                    <div class="mem-master-audio-box ${fullAudioUrl ? 'is-active' : ''}">
+                      <div class="mem-master-audio-head">
+                        <div>
+                          <div class="mem-master-audio-title">Full-Section Listening Audio (Single Continuous Exam Track)</div>
+                          <p class="mem-master-audio-desc">
+                            Upload one complete audio recording at the top of Listening. Students can only click <strong>Play once</strong> — it cannot be paused, stopped, or scrubbed, stays on Listening until finished, and automatically hides per-question audio boxes.
+                          </p>
+                        </div>
+                        ${fullAudioUrl ? `<span class="mem-master-audio-status">Active · Single-Play Locked</span>` : ''}
+                      </div>
+                      <div class="mem-audio-row">
+                        <input type="text" id="memListeningFullAudioUrl" class="mem-input" placeholder="Upload full Listening MP3 / WAV / M4A (up to 50 MB) or paste audio URL..." value="${escapeHTML(fullAudioUrl)}">
+                        <label class="mem-btn mem-btn-primary mem-btn-sm mem-file-btn">
+                          ${isFullUploading ? escapeHTML(state.uploadProgressText || 'Uploading...') : fullAudioUrl ? 'Replace Audio' : 'Upload Full Audio'}
+                          <input type="file" id="memListeningFullAudioUpload" accept="audio/*" hidden ${isFullUploading ? 'disabled' : ''}>
+                        </label>
+                        ${
+                          fullAudioUrl
+                            ? `<button type="button" id="memListeningFullAudioClear" class="mem-btn mem-btn-danger-outline mem-btn-sm">Remove</button>`
+                            : ''
+                        }
+                      </div>
+                      ${
+                        fullAudioUrl
+                          ? `<div class="mem-master-audio-preview-wrap">
+                               <span class="mem-master-audio-preview-label">Teacher Preview (students will only see a locked Play-Once bar):</span>
+                               <audio controls preload="metadata" src="${escapeHTML(resolveMediaUrl(fullAudioUrl))}" class="mem-audio-preview"></audio>
+                             </div>`
+                          : ''
+                      }
+                    </div>
+                  `;
+                })()
+              : ''
+          }
+
           <div class="mem-q-list">
             ${
               activeSec.questions.length === 0
@@ -2015,6 +2143,42 @@
         const secInstr = root.querySelector('#memSecInstr');
         if (secInstr) {
           secInstr.oninput = (e) => { d.sections[state.editorSection].instructions = e.target.value; };
+        }
+
+        const fullAudioInp = root.querySelector('#memListeningFullAudioUrl');
+        if (fullAudioInp) {
+          fullAudioInp.oninput = (e) => {
+            if (!d.sections.listening) d.sections.listening = { title: 'Listening', instructions: '', audioUrl: '', questions: [] };
+            d.sections.listening.audioUrl = e.target.value;
+          };
+          fullAudioInp.onchange = () => render();
+        }
+        const fullAudioUpload = root.querySelector('#memListeningFullAudioUpload');
+        if (fullAudioUpload) {
+          fullAudioUpload.onchange = async (e) => {
+            const file = e.target.files?.[0];
+            if (!file) return;
+            try {
+              const url = await uploadMediaFile(file, 'full_listening_audio');
+              if (url && d.sections.listening) {
+                d.sections.listening.audioUrl = url;
+                notify('Full-section Listening audio uploaded. Click Save Changes to persist.', false);
+              }
+            } catch (err) {
+              notify(err.message || 'Full Listening audio upload failed.', true);
+            }
+            render();
+          };
+        }
+        const fullAudioClear = root.querySelector('#memListeningFullAudioClear');
+        if (fullAudioClear) {
+          fullAudioClear.onclick = () => {
+            if (d.sections.listening) {
+              d.sections.listening.audioUrl = '';
+              notify('Full-section Listening audio removed.', false);
+              render();
+            }
+          };
         }
 
         root.querySelectorAll('[data-editor-sec]').forEach((tab) => {

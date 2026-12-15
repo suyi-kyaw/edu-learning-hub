@@ -26847,6 +26847,285 @@ video:-moz-full-screen {
   }
 }
 
+/* --- Full-Section Continuous Listening Audio (Editor & Locked Student Runner) --- */
+.mem-master-audio-box {
+  margin-bottom: 18px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1.5px solid #cbd5e1;
+  background: #f8fafc;
+}
+.mem-master-audio-box.is-active {
+  border-color: #0d9488;
+  background: #f0fdfa;
+}
+.mem-master-audio-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.mem-master-audio-title {
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+.mem-master-audio-desc {
+  margin: 4px 0 0;
+  font-size: 0.84rem;
+  color: #475569;
+  line-height: 1.5;
+}
+.mem-master-audio-status {
+  font-size: 0.76rem;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #ccfbf1;
+  color: #0f766e;
+  white-space: nowrap;
+}
+.mem-master-audio-preview-wrap {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mem-master-audio-preview-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #0f766e;
+}
+
+.me-master-audio-bar {
+  position: sticky;
+  top: 140px;
+  z-index: 25;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1.5px solid #0d9488;
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.me-master-audio-bar.is-playing {
+  border-color: #0f766e;
+  background: #f0fdfa;
+}
+.me-master-audio-bar.is-needs_resume_tap {
+  border-color: #d97706;
+  background: #fffbeb;
+}
+.me-master-audio-bar.is-finished {
+  position: static;
+  border-color: #cbd5e1;
+  background: #f8fafc;
+  box-shadow: none;
+}
+.me-master-audio-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.me-master-audio-status-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.me-master-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8rem;
+  font-weight: 800;
+  padding: 5px 10px;
+  border-radius: 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.me-master-pill.is-ready {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+.me-master-pill.is-live {
+  background: #0f766e;
+  color: #ffffff;
+}
+.me-master-pill.is-warn {
+  background: #f59e0b;
+  color: #ffffff;
+}
+.me-master-pill.is-done {
+  background: #dcfce7;
+  color: #166534;
+}
+.me-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #fde047;
+  display: inline-block;
+  animation: meLivePulse 1.3s ease-in-out infinite;
+}
+@keyframes meLivePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+.me-master-audio-clock {
+  font-size: 1rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+.me-master-locked-tag {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #0f766e;
+  background: rgba(15, 118, 110, 0.1);
+  padding: 5px 10px;
+  border-radius: 8px;
+}
+.me-master-done-note {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #166534;
+}
+.me-master-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: #cbd5e1;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+.me-master-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #0f766e, #14b8a6);
+  transition: width 0.4s linear;
+  pointer-events: none;
+}
+.me-master-audio-note {
+  font-size: 0.84rem;
+  color: #334155;
+  line-height: 1.45;
+}
+.me-master-audio-warn {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #b45309;
+  background: #fef3c7;
+  border: 1px solid #f59e0b;
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.me-runner-tab.is-locked {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+.me-nav-group.is-locked .me-nav-group-label {
+  color: #94a3b8;
+}
+.me-nav-dot.is-locked {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.me-next-locked-note {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: #64748b;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px dashed #cbd5e1;
+  background: #f8fafc;
+}
+
+[data-theme="dark"] .mem-master-audio-box {
+  background: #0f172a;
+  border-color: #334155;
+}
+[data-theme="dark"] .mem-master-audio-box.is-active {
+  background: rgba(13, 148, 136, 0.14);
+  border-color: #14b8a6;
+}
+[data-theme="dark"] .mem-master-audio-title {
+  color: #f8fafc;
+}
+[data-theme="dark"] .mem-master-audio-desc {
+  color: #cbd5e1;
+}
+[data-theme="dark"] .mem-master-audio-status {
+  background: rgba(20, 184, 166, 0.22);
+  color: #5eead4;
+}
+[data-theme="dark"] .mem-master-audio-preview-label {
+  color: #5eead4;
+}
+[data-theme="dark"] .me-master-audio-bar {
+  background: #1e293b;
+  border-color: #14b8a6;
+}
+[data-theme="dark"] .me-master-audio-bar.is-playing {
+  background: #0f2928;
+  border-color: #14b8a6;
+}
+[data-theme="dark"] .me-master-audio-bar.is-needs_resume_tap {
+  background: #2b210d;
+  border-color: #f59e0b;
+}
+[data-theme="dark"] .me-master-audio-bar.is-finished {
+  background: #0f172a;
+  border-color: #334155;
+}
+[data-theme="dark"] .me-master-audio-clock {
+  color: #f8fafc;
+}
+[data-theme="dark"] .me-master-pill.is-ready {
+  background: #334155;
+  color: #f8fafc;
+}
+[data-theme="dark"] .me-master-pill.is-done {
+  background: rgba(34, 197, 94, 0.2);
+  color: #86efac;
+}
+[data-theme="dark"] .me-master-locked-tag {
+  background: rgba(20, 184, 166, 0.18);
+  color: #5eead4;
+}
+[data-theme="dark"] .me-master-done-note {
+  color: #86efac;
+}
+[data-theme="dark"] .me-master-progress-track {
+  background: #334155;
+}
+[data-theme="dark"] .me-master-audio-note {
+  color: #cbd5e1;
+}
+[data-theme="dark"] .me-master-audio-warn {
+  background: rgba(217, 119, 6, 0.22);
+  color: #fde68a;
+  border-color: #f59e0b;
+}
+[data-theme="dark"] .me-next-locked-note {
+  background: #0f172a;
+  border-color: #334155;
+  color: #94a3b8;
+}
+
+@media (max-width: 960px) {
+  .me-master-audio-bar {
+    position: static;
+  }
+}
+
+
 
 
 
