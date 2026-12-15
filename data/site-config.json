@@ -45,7 +45,7 @@
   "courseIntroVideos": {
     "HSK 2": "https://drive.google.com/file/d/1QdwcSfBD8gj0FWDRUt7Vr2sy7ICwjJnN/view?usp=drive_link"
   },
-  "lessonPrice": 75000,
+  "lessonPrice": 20000,
   "practicePrice": 55000,
   "contactEmail": "jiedeedu@gmail.com",
   "contactPhone": "+95 9 773 914 087",
@@ -63,7 +63,7 @@
   ],
   "inactivityTimeoutMinutes": 30,
   "workerApiBaseUrl": "",
-  "updatedAt": "2026-12-08T03:18:51.645Z",
+  "updatedAt": "2026-12-15T12:08:50.926Z",
   "adultBadge": "Adults • Comprehensive",
   "adultTitle": "Mandarin for Adults & Professionals",
   "adultSubtitle": "实用成人汉语 • Practical Proficiency",
@@ -111,5 +111,42 @@
   "footerCopyright": "© 2026 JiedeEdu. All rights reserved. Practical Chinese Learning.",
   "hiddenCourses": [
     "HSK 1 (Basic)"
+  ],
+  "learningRanks": [
+    {
+      "id": "starter",
+      "name": "Starter",
+      "chineseName": "入门者",
+      "xpRequired": 0,
+      "icon": "🌱"
+    },
+    {
+      "id": "beginner",
+      "name": "Beginner",
+      "chineseName": "初学者",
+      "xpRequired": 100,
+      "icon": "📘"
+    },
+    {
+      "id": "steady-learner",
+      "name": "Steady Learner",
+      "chineseName": "稳步学者",
+      "xpRequired": 300,
+      "icon": "🌿"
+    },
+    {
+      "id": "rising-speaker",
+      "name": "Rising Speaker",
+      "chineseName": "口语新星",
+      "xpRequired": 600,
+      "icon": "🗣️"
+    },
+    {
+      "id": "mandarin-pro",
+      "name": "Mandarin Pro",
+      "chineseName": "中文达人",
+      "xpRequired": 1000,
+      "icon": "👑"
+    }
   ]
 }
