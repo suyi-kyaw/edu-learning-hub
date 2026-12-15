@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-15T13:13:41.918Z",
+  "updatedAt": "2026-12-15T13:14:25.988Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -488,7 +488,7 @@
     },
     "hsk-4861": {
       "lessonId": "hsk-4861",
-      "title": "Let's take a taxi to Peking University instead",
+      "title": "Lesson 2 - Let's take a taxi to Peking University instead",
       "course": "HSK 2",
       "audience": "Adult",
       "accessType": "paid",
@@ -497,8 +497,8 @@
       "xp": 0,
       "hasExercises": true,
       "showInLessonPage": true,
-      "updatedBy": "syndkyaw@gmail.com",
-      "updatedAt": "2026-12-15T12:14:40.511Z"
+      "updatedBy": "usr_99505b831dfb2780349f",
+      "updatedAt": "2026-12-15T13:14:25.799Z"
     },
     "hsk-8071": {
       "lessonId": "hsk-8071",
