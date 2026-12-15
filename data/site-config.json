@@ -46,7 +46,7 @@
     "HSK 2": "https://drive.google.com/file/d/1QdwcSfBD8gj0FWDRUt7Vr2sy7ICwjJnN/view?usp=drive_link"
   },
   "lessonPrice": 20000,
-  "practicePrice": 55000,
+  "practicePrice": 14000,
   "contactEmail": "jiedeedu@gmail.com",
   "contactPhone": "+95 9 773 914 087",
   "contactTelegram": "+95 9 773 914 087 / @JieDe_Edu",
@@ -63,7 +63,7 @@
   ],
   "inactivityTimeoutMinutes": 30,
   "workerApiBaseUrl": "",
-  "updatedAt": "2026-12-15T12:08:50.926Z",
+  "updatedAt": "2026-12-15T12:14:34.243Z",
   "adultBadge": "Adults • Comprehensive",
   "adultTitle": "Mandarin for Adults & Professionals",
   "adultSubtitle": "实用成人汉语 • Practical Proficiency",
