@@ -67,8 +67,7 @@ function createFirestoreClient(): Firestore {
     return initializeFirestore(
       firebaseApp,
       {
-        experimentalForceLongPolling: true,
-        useFetchStreams: false
+        experimentalAutoDetectLongPolling: true
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -82,6 +81,9 @@ let firestoreOfflineDetected = typeof navigator !== 'undefined' && navigator.onL
 let firestoreProbePromise: Promise<boolean> | null = null;
 let firestoreProbeCheckedAt = 0;
 let firestoreLastProbeOk = false;
+let firestoreTransportReady = false;
+let firestoreConnectionTestPromise: Promise<boolean> | null = null;
+let pageUnloading = false;
 const FIRESTORE_PROBE_TTL_MS = 60000;
 
 async function markFirestoreOffline(): Promise<void> {
@@ -89,11 +91,12 @@ async function markFirestoreOffline(): Promise<void> {
   // exist; doing so in Firestore 13.x can underflow WatchChangeAggregator (ID: ca9 / b815).
   firestoreOfflineDetected = true;
   firestoreLastProbeOk = false;
+  firestoreTransportReady = false;
   firestoreProbeCheckedAt = Date.now();
 }
 
 async function probeFirestoreReachable(forceRefresh = false): Promise<boolean> {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+  if (pageUnloading || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
     await markFirestoreOffline();
     return false;
   }
@@ -113,7 +116,7 @@ async function probeFirestoreReachable(forceRefresh = false): Promise<boolean> {
     }
     const probeUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/test/connection?key=${encodeURIComponent(apiKey)}`;
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, 2500) : null;
+    const timer = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, 4000) : null;
     try {
       const res = await fetch(probeUrl, {
         method: 'GET',
@@ -144,13 +147,33 @@ async function probeFirestoreReachable(forceRefresh = false): Promise<boolean> {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
+    pageUnloading = false;
     firestoreOfflineDetected = false;
     firestoreProbeCheckedAt = 0;
-    void probeFirestoreReachable(true);
+    firestoreTransportReady = false;
+    firestoreConnectionTestPromise = null;
+    void testFirestoreConnection(true);
   });
   window.addEventListener('offline', () => {
     void markFirestoreOffline();
   });
+  const handlePageUnload = () => {
+    pageUnloading = true;
+    try {
+      if (activeSiteConfigUnsub) {
+        activeSiteConfigUnsub();
+        activeSiteConfigUnsub = null;
+      }
+      Object.keys(activeWorkbookUnsubs).forEach((k) => {
+        try {
+          activeWorkbookUnsubs[k]?.();
+        } catch {}
+        delete activeWorkbookUnsubs[k];
+      });
+    } catch {}
+  };
+  window.addEventListener('pagehide', handlePageUnload);
+  window.addEventListener('beforeunload', handlePageUnload);
 }
 
 export enum OperationType {
@@ -205,30 +228,56 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testFirestoreConnection(): Promise<void> {
-  const reachable = await probeFirestoreReachable();
-  if (!reachable) {
-    return;
+async function testFirestoreConnection(forceRefresh = false): Promise<boolean> {
+  if (pageUnloading) return false;
+  if (!forceRefresh && firestoreTransportReady && !firestoreOfflineDetected) {
+    return true;
   }
-  let timedOut = false;
-  try {
-    await Promise.race([
-      getDocFromServer(doc(firestoreDb, 'test', 'connection')),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => {
-          timedOut = true;
-          reject(new Error('client is offline'));
-        }, 5000)
-      )
-    ]);
-    firestoreOfflineDetected = false;
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error || '');
-    if (timedOut || /client is offline|unavailable|could not reach|failed to get document because the client is offline/i.test(msg)) {
-      await markFirestoreOffline();
-      console.warn('Firestore unreachable right now; continuing with Cloudflare D1 & GitHub store.');
+  if (!forceRefresh && firestoreConnectionTestPromise) {
+    return firestoreConnectionTestPromise;
+  }
+  const run = (async (): Promise<boolean> => {
+    const reachable = await probeFirestoreReachable(forceRefresh);
+    if (!reachable || pageUnloading) {
+      firestoreTransportReady = false;
+      return false;
     }
-  }
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        getDocFromServer(doc(firestoreDb, 'test', 'connection')),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            reject(new Error('client is offline'));
+          }, 8000);
+        })
+      ]);
+      if (timer) clearTimeout(timer);
+      firestoreOfflineDetected = false;
+      firestoreTransportReady = true;
+      return true;
+    } catch (error) {
+      if (timer) clearTimeout(timer);
+      const msg = error instanceof Error ? error.message : String(error || '');
+      if (timedOut || /client is offline|unavailable|could not reach|failed to get document because the client is offline/i.test(msg)) {
+        await markFirestoreOffline();
+        console.warn('Firestore unreachable right now; continuing with Cloudflare D1 & GitHub store.');
+        return false;
+      }
+      // A non-connectivity response (e.g., permission-denied) still means the Firestore backend is reachable
+      firestoreOfflineDetected = false;
+      firestoreTransportReady = true;
+      return true;
+    } finally {
+      if (firestoreConnectionTestPromise === run) {
+        firestoreConnectionTestPromise = null;
+      }
+    }
+  })();
+  firestoreConnectionTestPromise = run;
+  return run;
 }
 
 void testFirestoreConnection();
@@ -2867,12 +2916,12 @@ const workbookListenerPending: Record<string, boolean> = {};
 const latestWorkbookSnapshots: Record<string, WorkbookSnapshotPayload> = {};
 
 function attachWorkbookSnapshotListener(cleanDomain: string): void {
-  if (activeWorkbookUnsubs[cleanDomain] || workbookListenerPending[cleanDomain]) return;
+  if (pageUnloading || activeWorkbookUnsubs[cleanDomain] || workbookListenerPending[cleanDomain]) return;
   workbookListenerPending[cleanDomain] = true;
-  void probeFirestoreReachable()
+  void testFirestoreConnection()
     .then((reachable) => {
       workbookListenerPending[cleanDomain] = false;
-      if (!reachable || activeWorkbookUnsubs[cleanDomain]) return;
+      if (pageUnloading || !reachable || activeWorkbookUnsubs[cleanDomain]) return;
       const callbacks = workbookSubscriberCallbacks[cleanDomain];
       if (!callbacks || callbacks.size === 0) return;
 
@@ -2959,12 +3008,12 @@ let siteConfigListenerPending = false;
 
 function subscribeSiteConfigFromFirestore(): () => void {
   if (activeSiteConfigUnsub) return activeSiteConfigUnsub;
-  if (!siteConfigListenerPending) {
+  if (!pageUnloading && !siteConfigListenerPending) {
     siteConfigListenerPending = true;
-    void probeFirestoreReachable()
+    void testFirestoreConnection()
       .then((reachable) => {
         siteConfigListenerPending = false;
-        if (!reachable || activeSiteConfigUnsub) return;
+        if (pageUnloading || !reachable || activeSiteConfigUnsub) return;
         const docPath = 'siteConfig/homepage';
         const ref = doc(firestoreDb, 'siteConfig', 'homepage');
         activeSiteConfigUnsub = onSnapshot(
