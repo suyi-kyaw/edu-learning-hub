@@ -427,9 +427,33 @@
       summaryNoteDraft: ''
     };
 
+    function resolveApiBase() {
+      const fromOpt =
+        typeof opts.getApiBase === 'function' ? String(opts.getApiBase() || '').trim().replace(/\/+$/, '') : '';
+      if (fromOpt) return fromOpt;
+      if (window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function') {
+        return String(window.LinguaBackend.getApiBase() || '').trim().replace(/\/+$/, '');
+      }
+      return '';
+    }
+
     function getApiUrl(path) {
-      const base = typeof opts.getApiBase === 'function' ? String(opts.getApiBase() || '').replace(/\/+$/, '') : '';
-      return `${base}${path}`;
+      const raw = String(path || '').trim();
+      if (!raw) return '';
+      if (/^https?:\/\//i.test(raw)) return raw;
+      const rel = raw.charAt(0) === '/' ? raw : `/${raw}`;
+      const base = resolveApiBase();
+      return base ? `${base}${rel}` : rel;
+    }
+
+    function resolveMediaUrl(raw) {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      if (/^(https?:\/\/|data:|blob:)/i.test(s)) return s;
+      if (window.LinguaBackend && typeof window.LinguaBackend.assetUrl === 'function') {
+        return window.LinguaBackend.assetUrl(s);
+      }
+      return getApiUrl(s);
     }
 
     async function getHeaders(withJson) {
@@ -451,6 +475,35 @@
       }
     }
 
+    async function rawApiRequest(path, merged) {
+      const backend = window.LinguaBackend;
+      if (backend && typeof backend.ensureWorkerBaseResolved === 'function') {
+        await backend.ensureWorkerBaseResolved(1200).catch(() => {});
+      }
+      if (backend && typeof backend.fetchApiWithFailover === 'function') {
+        const attempt = await backend.fetchApiWithFailover(path, merged, {
+          retries: 0,
+          timeoutMs: 25000
+        });
+        let resp = attempt?.res;
+        let data = attempt?.parsed?.data && typeof attempt.parsed.data === 'object' ? attempt.parsed.data : {};
+        const isStatic =
+          typeof backend.isStaticGithubHost === 'function' && backend.isStaticGithubHost();
+        if (resp && resp.status === 404 && attempt?.base && !isStatic) {
+          const localResp = await fetch(path, merged);
+          const localData = await localResp.json().catch(() => ({}));
+          if (localResp.status !== 404) {
+            resp = localResp;
+            data = localData && typeof localData === 'object' ? localData : {};
+          }
+        }
+        return { resp, data, parsedError: attempt?.parsed?.error || '' };
+      }
+      const resp = await fetch(getApiUrl(path), merged);
+      const data = await resp.json().catch(() => ({}));
+      return { resp, data, parsedError: '' };
+    }
+
     async function apiFetch(path, fetchOpts) {
       const incoming = fetchOpts || {};
       const hasBody = incoming.body !== undefined && !(incoming.body instanceof FormData);
@@ -462,10 +515,10 @@
           ...(incoming.headers || {})
         }
       };
-      const resp = await fetch(getApiUrl(path), merged);
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || data.success === false) {
-        throw new Error(data.error || `Request failed (${resp.status})`);
+      const { resp, data, parsedError } = await rawApiRequest(path, merged);
+      if (!resp || !resp.ok || data.success === false) {
+        const statusNum = resp ? resp.status : 0;
+        throw new Error(data.error || parsedError || `Request failed (${statusNum || 'network'})`);
       }
       return data;
     }
@@ -475,17 +528,26 @@
       state.uploadingKey = uploadKey || 'media';
       render();
       try {
-        const fd = new FormData();
-        fd.append('file', file);
+        const buildForm = () => {
+          const fd = new FormData();
+          fd.append('file', file);
+          return fd;
+        };
         const hdrs = await getHeaders(false);
-        const resp = await fetch(getApiUrl('/api/teacher/upload-media'), {
+        let { resp, data, parsedError } = await rawApiRequest('/api/teacher/upload-media', {
           method: 'POST',
           headers: hdrs,
-          body: fd
+          body: buildForm()
         });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.success || !data.url) {
-          throw new Error(data.error || 'Media upload failed.');
+        if (resp && resp.status === 404 && isAdminRole()) {
+          ({ resp, data, parsedError } = await rawApiRequest('/api/admin/upload-media', {
+            method: 'POST',
+            headers: hdrs,
+            body: buildForm()
+          }));
+        }
+        if (!resp || !resp.ok || !data.success || !data.url) {
+          throw new Error(data.error || parsedError || 'Media upload failed.');
         }
         return data.url;
       } finally {
@@ -920,7 +982,7 @@
           </div>
           ${
             currentUrl
-              ? `<div class="mem-img-thumb-wrap"><img src="${escapeHTML(currentUrl)}" alt="Question visual" class="mem-img-thumb"></div>`
+              ? `<div class="mem-img-thumb-wrap"><img src="${escapeHTML(resolveMediaUrl(currentUrl))}" alt="Question visual" class="mem-img-thumb"></div>`
               : ''
           }
         </div>
@@ -962,7 +1024,7 @@
           ${
             opt.imageUrl
               ? `<div class="mem-opt-thumb-row">
-                  <img src="${escapeHTML(opt.imageUrl)}" alt="Option ${letter}" class="mem-opt-thumb">
+                  <img src="${escapeHTML(resolveMediaUrl(opt.imageUrl))}" alt="Option ${letter}" class="mem-opt-thumb">
                   <span class="mem-opt-img-note">Image attached to Option ${letter}</span>
                 </div>`
               : ''
@@ -993,7 +1055,7 @@
                 <input type="file" accept="audio/*" hidden ${audioUploadAttr} ${isBusy ? 'disabled' : ''}>
               </label>
             </div>
-            ${obj.audioUrl ? `<audio controls preload="none" src="${escapeHTML(obj.audioUrl)}" class="mem-audio-preview"></audio>` : ''}
+            ${obj.audioUrl ? `<audio controls preload="none" src="${escapeHTML(resolveMediaUrl(obj.audioUrl))}" class="mem-audio-preview"></audio>` : ''}
           </div>
           <div class="mem-field">
             <span>Or Spoken Mandarin Script (Built-in TTS)</span>
@@ -1781,7 +1843,7 @@
                     <div class="mem-tabular"><strong>${draft.score} / ${item.maxPoints} pts</strong></div>
                   </div>
                   ${item.passage ? `<div class="mem-grade-passage">${escapeHTML(item.passage)}</div>` : ''}
-                  ${item.promptImageUrl ? `<div class="mem-img-thumb-wrap"><img src="${escapeHTML(item.promptImageUrl)}" alt="Question visual" class="mem-img-thumb"></div>` : ''}
+                  ${item.promptImageUrl ? `<div class="mem-img-thumb-wrap"><img src="${escapeHTML(resolveMediaUrl(item.promptImageUrl))}" alt="Question visual" class="mem-img-thumb"></div>` : ''}
                   <div class="mem-grade-prompt">${escapeHTML(item.prompt || '(Audio / visual prompt)')}</div>
                   ${
                     Array.isArray(item.orderItems) && item.orderItems.length > 0
@@ -1792,14 +1854,14 @@
                     <div class="mem-grade-box-label">Student Answer</div>
                     <div class="mem-grade-box-val">
                       ${item.studentAnswerDisplay ? escapeHTML(item.studentAnswerDisplay).replace(/\n/g, '<br>') : '<em>No answer submitted</em>'}
-                      ${item.studentOptionImageUrl ? `<div class="mem-img-thumb-wrap"><img src="${escapeHTML(item.studentOptionImageUrl)}" alt="Student selected image" class="mem-opt-thumb"></div>` : ''}
+                      ${item.studentOptionImageUrl ? `<div class="mem-img-thumb-wrap"><img src="${escapeHTML(resolveMediaUrl(item.studentOptionImageUrl))}" alt="Student selected image" class="mem-opt-thumb"></div>` : ''}
                     </div>
                   </div>
                   ${
                     item.correctAnswerDisplay || item.correctOptionImageUrl
                       ? `<div class="mem-grade-meta-line">
                           <strong>Correct / Accepted:</strong> ${escapeHTML(item.correctAnswerDisplay || '')}
-                          ${item.correctOptionImageUrl ? `<div class="mem-img-thumb-wrap"><img src="${escapeHTML(item.correctOptionImageUrl)}" alt="Correct option image" class="mem-opt-thumb"></div>` : ''}
+                          ${item.correctOptionImageUrl ? `<div class="mem-img-thumb-wrap"><img src="${escapeHTML(resolveMediaUrl(item.correctOptionImageUrl))}" alt="Correct option image" class="mem-opt-thumb"></div>` : ''}
                         </div>`
                       : ''
                   }

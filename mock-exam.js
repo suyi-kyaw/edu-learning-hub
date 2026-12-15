@@ -152,10 +152,50 @@
   let activeAudioEl = null;
 
   function getApiBase() {
-    if (window.LinguaBackendConfig && typeof window.LinguaBackendConfig.getApiBase === 'function') {
-      return String(window.LinguaBackendConfig.getApiBase() || '').replace(/\/+$/, '');
+    if (window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function') {
+      return String(window.LinguaBackend.getApiBase() || '').replace(/\/+$/, '');
     }
     return '';
+  }
+
+  function resolveMediaUrl(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (/^(https?:\/\/|data:|blob:)/i.test(s)) return s;
+    if (window.LinguaBackend && typeof window.LinguaBackend.assetUrl === 'function') {
+      return window.LinguaBackend.assetUrl(s);
+    }
+    const base = getApiBase();
+    const rel = s.charAt(0) === '/' ? s : `/${s}`;
+    return base ? `${base}${rel}` : rel;
+  }
+
+  async function apiFetchJson(path, init) {
+    const backend = window.LinguaBackend;
+    if (backend && typeof backend.ensureWorkerBaseResolved === 'function') {
+      await backend.ensureWorkerBaseResolved(1200).catch(() => {});
+    }
+    if (backend && typeof backend.fetchApiWithFailover === 'function') {
+      const attempt = await backend.fetchApiWithFailover(path, init || {}, {
+        retries: 0,
+        timeoutMs: 25000
+      });
+      let resp = attempt?.res;
+      let data = attempt?.parsed?.data && typeof attempt.parsed.data === 'object' ? attempt.parsed.data : {};
+      const isStatic = typeof backend.isStaticGithubHost === 'function' && backend.isStaticGithubHost();
+      if (resp && resp.status === 404 && attempt?.base && !isStatic) {
+        const localResp = await fetch(path, init || {});
+        const localData = await localResp.json().catch(() => ({}));
+        if (localResp.status !== 404) {
+          resp = localResp;
+          data = localData && typeof localData === 'object' ? localData : {};
+        }
+      }
+      return { resp, data, parsedError: attempt?.parsed?.error || '' };
+    }
+    const resp = await fetch(`${getApiBase()}${path}`, init || {});
+    const data = await resp.json().catch(() => ({}));
+    return { resp, data, parsedError: '' };
   }
 
   async function getAuthHeaders(withJson) {
@@ -341,11 +381,9 @@
     render();
     try {
       const headers = await getAuthHeaders(false);
-      const base = getApiBase();
-      const resp = await fetch(`${base}/api/mock-exams`, { headers, cache: 'no-store' });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.success) {
-        throw new Error(data.error || 'Could not load mock exams.');
+      const { resp, data, parsedError } = await apiFetchJson('/api/mock-exams', { headers, cache: 'no-store' });
+      if (!resp || !resp.ok || !data.success) {
+        throw new Error(data.error || parsedError || 'Could not load mock exams.');
       }
       state.courses = Array.isArray(data.courses) ? data.courses : [];
       state.exams = Array.isArray(data.exams) ? data.exams : [];
@@ -358,9 +396,11 @@
       }
 
       if (state.auth && state.auth.user) {
-        const attResp = await fetch(`${base}/api/my-mock-exam-attempts`, { headers, cache: 'no-store' });
-        const attData = await attResp.json().catch(() => ({}));
-        if (attResp.ok && attData.success && Array.isArray(attData.attempts)) {
+        const { resp: attResp, data: attData } = await apiFetchJson('/api/my-mock-exam-attempts', {
+          headers,
+          cache: 'no-store'
+        });
+        if (attResp && attResp.ok && attData.success && Array.isArray(attData.attempts)) {
           state.myAttempts = attData.attempts;
         }
       } else {
@@ -400,13 +440,15 @@
     render();
     try {
       const headers = await getAuthHeaders(false);
-      const resp = await fetch(`${getApiBase()}/api/mock-exams/${encodeURIComponent(examId)}/take`, {
-        headers,
-        cache: 'no-store'
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.success || !data.exam) {
-        throw new Error(data.error || 'You do not have access to start this mock exam.');
+      const { resp, data, parsedError } = await apiFetchJson(
+        `/api/mock-exams/${encodeURIComponent(examId)}/take`,
+        {
+          headers,
+          cache: 'no-store'
+        }
+      );
+      if (!resp || !resp.ok || !data.success || !data.exam) {
+        throw new Error(data.error || parsedError || 'You do not have access to start this mock exam.');
       }
       const exam = data.exam;
       const existingDraft = readDraft(exam.id);
@@ -466,19 +508,21 @@
         1,
         Math.round((Date.now() - (Date.parse(state.startedAtIso) || Date.now())) / 1000)
       );
-      const resp = await fetch(`${getApiBase()}/api/mock-exams/${encodeURIComponent(state.activeExam.id)}/submit`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          answers: state.answers,
-          startedAt: state.startedAtIso,
-          elapsedSeconds,
-          autoSubmitted: Boolean(autoSubmitted)
-        })
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.success || !data.attempt) {
-        throw new Error(data.error || 'Could not submit your exam right now.');
+      const { resp, data, parsedError } = await apiFetchJson(
+        `/api/mock-exams/${encodeURIComponent(state.activeExam.id)}/submit`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            answers: state.answers,
+            startedAt: state.startedAtIso,
+            elapsedSeconds,
+            autoSubmitted: Boolean(autoSubmitted)
+          })
+        }
+      );
+      if (!resp || !resp.ok || !data.success || !data.attempt) {
+        throw new Error(data.error || parsedError || 'Could not submit your exam right now.');
       }
 
       clearDraft(state.activeExam.id);
@@ -519,7 +563,7 @@
 
     if (q.audioUrl) {
       try {
-        const audio = new Audio(q.audioUrl);
+        const audio = new Audio(resolveMediaUrl(q.audioUrl));
         activeAudioEl = audio;
         void audio.play();
       } catch (_) {}
@@ -792,7 +836,7 @@
                   </div>
                   ${
                     opt.imageUrl
-                      ? `<div class="me-opt-img-frame"><img src="${escapeHTML(opt.imageUrl)}" alt="Option ${letter}" loading="lazy"></div>`
+                      ? `<div class="me-opt-img-frame"><img src="${escapeHTML(resolveMediaUrl(opt.imageUrl))}" alt="Option ${letter}" loading="lazy"></div>`
                       : ''
                   }
                 </label>
@@ -845,7 +889,7 @@
                   </div>
                   ${
                     opt.imageUrl
-                      ? `<div class="me-bank-img-frame"><img src="${escapeHTML(opt.imageUrl)}" alt="Choice ${letter}" loading="lazy"></div>`
+                      ? `<div class="me-bank-img-frame"><img src="${escapeHTML(resolveMediaUrl(opt.imageUrl))}" alt="Choice ${letter}" loading="lazy"></div>`
                       : ''
                   }
                 </div>
@@ -872,7 +916,7 @@
                   ${sub.passage ? `<div class="me-reading-passage">${escapeHTML(sub.passage).replace(/\n/g, '<br>')}</div>` : ''}
                   ${
                     sub.promptImageUrl
-                      ? `<div class="me-prompt-img-frame"><img src="${escapeHTML(sub.promptImageUrl)}" alt="Question ${num} visual" loading="lazy"></div>`
+                      ? `<div class="me-prompt-img-frame"><img src="${escapeHTML(resolveMediaUrl(sub.promptImageUrl))}" alt="Question ${num} visual" loading="lazy"></div>`
                       : ''
                   }
                   ${sub.prompt ? `<div class="me-q-prompt">${escapeHTML(sub.prompt)}</div>` : ''}
@@ -907,7 +951,7 @@
     const strAns = String(ans || '');
     const charCount = strAns.trim().length;
     const imgBlock = q.promptImageUrl
-      ? `<div class="me-prompt-img-frame is-writing"><img src="${escapeHTML(q.promptImageUrl)}" alt="Writing prompt visual" loading="lazy"></div>`
+      ? `<div class="me-prompt-img-frame is-writing"><img src="${escapeHTML(resolveMediaUrl(q.promptImageUrl))}" alt="Writing prompt visual" loading="lazy"></div>`
       : '';
 
     if (q.type === 'pinyin_to_hanzi') {
@@ -1047,7 +1091,7 @@
             ${renderAudioBox(q)}
             ${
               q.promptImageUrl
-                ? `<div class="me-prompt-img-frame"><img src="${escapeHTML(q.promptImageUrl)}" alt="Question ${globalNum} visual" loading="lazy"></div>`
+                ? `<div class="me-prompt-img-frame"><img src="${escapeHTML(resolveMediaUrl(q.promptImageUrl))}" alt="Question ${globalNum} visual" loading="lazy"></div>`
                 : ''
             }
             ${q.prompt ? `<div class="me-q-prompt">${escapeHTML(q.prompt)}</div>` : ''}
@@ -1059,7 +1103,7 @@
             ${q.passage ? `<div class="me-reading-passage">${escapeHTML(q.passage).replace(/\n/g, '<br>')}</div>` : ''}
             ${
               q.promptImageUrl
-                ? `<div class="me-prompt-img-frame"><img src="${escapeHTML(q.promptImageUrl)}" alt="Question ${globalNum} visual" loading="lazy"></div>`
+                ? `<div class="me-prompt-img-frame"><img src="${escapeHTML(resolveMediaUrl(q.promptImageUrl))}" alt="Question ${globalNum} visual" loading="lazy"></div>`
                 : ''
             }
             ${q.prompt ? `<div class="me-q-prompt">${escapeHTML(q.prompt)}</div>` : ''}
@@ -1319,7 +1363,7 @@
                               <div class="me-review-score me-tabular">${it.score} / ${it.maxPoints} pts</div>
                             </div>
                             ${it.passage ? `<div class="me-reading-passage">${escapeHTML(it.passage).replace(/\n/g, '<br>')}</div>` : ''}
-                            ${it.promptImageUrl ? `<div class="me-review-img-wrap"><img src="${escapeHTML(it.promptImageUrl)}" alt="Question visual" class="me-review-img"></div>` : ''}
+                            ${it.promptImageUrl ? `<div class="me-review-img-wrap"><img src="${escapeHTML(resolveMediaUrl(it.promptImageUrl))}" alt="Question visual" class="me-review-img"></div>` : ''}
                             ${it.prompt ? `<div class="me-q-prompt">${escapeHTML(it.prompt)}</div>` : ''}
                             ${
                               Array.isArray(it.orderItems) && it.orderItems.length > 0
@@ -1330,14 +1374,14 @@
                               <div class="me-review-ans-block">
                                 <strong>Your Answer:</strong>
                                 <span>${it.studentAnswerDisplay ? escapeHTML(it.studentAnswerDisplay).replace(/\n/g, '<br>') : '<em>Not answered</em>'}</span>
-                                ${it.studentOptionImageUrl ? `<div class="me-review-opt-img"><img src="${escapeHTML(it.studentOptionImageUrl)}" alt="Your chosen option"></div>` : ''}
+                                ${it.studentOptionImageUrl ? `<div class="me-review-opt-img"><img src="${escapeHTML(resolveMediaUrl(it.studentOptionImageUrl))}" alt="Your chosen option"></div>` : ''}
                               </div>
                               ${
                                 it.correctAnswerDisplay || it.correctOptionImageUrl
                                   ? `<div class="me-review-ans-block">
                                       <strong>Correct / Accepted Answer:</strong>
                                       <span>${escapeHTML(it.correctAnswerDisplay || '')}</span>
-                                      ${it.correctOptionImageUrl ? `<div class="me-review-opt-img"><img src="${escapeHTML(it.correctOptionImageUrl)}" alt="Correct option"></div>` : ''}
+                                      ${it.correctOptionImageUrl ? `<div class="me-review-opt-img"><img src="${escapeHTML(resolveMediaUrl(it.correctOptionImageUrl))}" alt="Correct option"></div>` : ''}
                                     </div>`
                                   : ''
                               }

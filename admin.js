@@ -21091,10 +21091,10 @@
       adminMockExamManager = window.LinguaMockExamManager.create({
         isAdmin: () => true,
         getApiBase: () => {
-          if (typeof getBackendApiBase === 'function') return getBackendApiBase();
-          return window.LinguaBackendConfig && typeof window.LinguaBackendConfig.getApiBase === 'function'
-            ? window.LinguaBackendConfig.getApiBase()
-            : '';
+          if (window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function') {
+            return window.LinguaBackend.getApiBase();
+          }
+          return '';
         },
         getAuthHeaders: async () => {
           if (typeof buildAdminAuthHeaders === 'function') {

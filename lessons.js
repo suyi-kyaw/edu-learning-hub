@@ -11863,13 +11863,27 @@
 
   async function loadCourseMockExamCounts() {
     try {
-      const base =
-        window.LinguaBackendConfig && typeof window.LinguaBackendConfig.getApiBase === 'function'
-          ? String(window.LinguaBackendConfig.getApiBase() || '').replace(/\/+$/, '')
-          : '';
-      const resp = await fetch(`${base}/api/mock-exams`, { cache: 'no-store' });
-      if (!resp.ok) return;
-      const data = await resp.json().catch(() => null);
+      let data = null;
+      if (window.LinguaBackend && typeof window.LinguaBackend.ensureWorkerBaseResolved === 'function') {
+        await window.LinguaBackend.ensureWorkerBaseResolved(1200).catch(() => {});
+      }
+      if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+        const attempt = await window.LinguaBackend.fetchApiWithFailover(
+          '/api/mock-exams',
+          { cache: 'no-store' },
+          { retries: 0, timeoutMs: 9000 }
+        );
+        if (!attempt?.res?.ok) return;
+        data = attempt?.parsed?.data || null;
+      } else {
+        const base =
+          window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function'
+            ? String(window.LinguaBackend.getApiBase() || '').replace(/\/+$/, '')
+            : '';
+        const resp = await fetch(`${base}/api/mock-exams`, { cache: 'no-store' });
+        if (!resp.ok) return;
+        data = await resp.json().catch(() => null);
+      }
       if (!data || !data.success) return;
       const nextMap = {};
       const byCourse = data.byCourse && typeof data.byCourse === 'object' ? data.byCourse : {};

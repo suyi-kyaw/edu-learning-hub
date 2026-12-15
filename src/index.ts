@@ -14708,6 +14708,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         return fail(err?.message || 'Media upload failed.', 500);
       }
     }
+    if (path === '/api/teacher/upload-media') {
+      const teacherOrAdmin = await requireTeacherOrAdminWorker(request, env);
+      if (teacherOrAdmin instanceof Response) return teacherOrAdmin;
+      try {
+        return await handleWorkerMediaUpload(request, env);
+      } catch (err: any) {
+        return fail(err?.message || 'Media upload failed.', 500);
+      }
+    }
     if (path === '/api/admin/generate-audio') {
       const admin = await requireAdminWorker(request, env);
       if (admin instanceof Response) return admin;

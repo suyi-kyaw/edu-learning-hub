@@ -5927,8 +5927,8 @@
       teacherMockExamManager = window.LinguaMockExamManager.create({
         isAdmin: () => isPortalAdminUser(appState.auth),
         getApiBase: () =>
-          window.LinguaBackendConfig && typeof window.LinguaBackendConfig.getApiBase === 'function'
-            ? window.LinguaBackendConfig.getApiBase()
+          window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function'
+            ? window.LinguaBackend.getApiBase()
             : '',
         getAuthHeaders: async () => {
           const hdrs = {};
