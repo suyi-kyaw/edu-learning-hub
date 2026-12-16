@@ -22,7 +22,7 @@
     ranks: 'Learning Rank',
     games: 'Wordwall Games',
     users: 'Users & Memberships',
-    welcomeEmail: 'Welcome Email',
+    welcomeEmail: 'Email Templates',
     classes: 'Classes & Batches',
     mockExams: 'Mock Exams',
     reviews: 'Reviews',
@@ -42,6 +42,7 @@
     welcomeEmail: {
       config: null,
       draftConfig: null,
+      activeTemplateId: 'welcome',
       queue: [],
       pendingCount: 0,
       testEmail: '',
@@ -77,6 +78,7 @@
       userAccountStatus: 'active',
       userMembershipStatus: 'all',
       welcomeQueueStatus: 'pending',
+      welcomeQueueTemplate: 'all',
       welcomeQueueSearch: '',
       reviewSearch: '',
       reviewSource: 'all',
@@ -17316,8 +17318,8 @@
                   <code style="font-size:0.95rem; font-weight:800; padding:4px 8px; background:rgba(15,23,42,0.08); border-radius:6px; margin-top:6px; display:inline-block;">${escapeHTML(out.temporaryPassword)}</code>
                   ${
                     wantsWelcomeEmail
-                      ? `<div style="margin-top:8px; font-size:0.84rem;">Queued for welcome email. Connect <strong>jiedeedu@gmail.com</strong> in the <strong>Welcome Email</strong> tab to send it.</div>
-                         <div style="margin-top:8px;"><button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="createAccGoWelcomeBtn">Open Welcome Email Tab</button></div>`
+                      ? `<div style="margin-top:8px; font-size:0.84rem;">Queued for welcome email. Connect <strong>jiedeedu@gmail.com</strong> in the <strong>Email Templates</strong> tab to send it.</div>
+                         <div style="margin-top:8px;"><button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="createAccGoWelcomeBtn">Open Email Templates Tab</button></div>`
                       : ''
                   }
                 `;
@@ -17573,6 +17575,7 @@
         btn.disabled = true;
         try {
           const res = await window.LinguaAuth.approveSubscriptionRequest(req);
+          void loadAdminWelcomeEmailData(true, { silent: true });
           if (res?._githubSynced) {
             toast(`Approved ${req.username || req.userEmail} & synced to GitHub + Excel!`);
           } else if (res?._firestoreSynced) {
@@ -21350,8 +21353,196 @@
     });
   }
 
-  function renderWelcomePreviewFields(cfg) {
-    const c = cfg || {};
+  function getDefaultEmailTemplatesAdmin() {
+    if (window.LinguaWelcomeHelper && typeof window.LinguaWelcomeHelper.getDefaultEmailTemplates === 'function') {
+      return window.LinguaWelcomeHelper.getDefaultEmailTemplates();
+    }
+    return {
+      welcome: {
+        templateId: 'welcome',
+        name: 'Welcome Email',
+        eventKey: 'welcome',
+        isBuiltIn: true,
+        enabled: true,
+        autoSend: true,
+        emailjsTemplateIdOverride: '',
+        senderName: 'JiedeEdu',
+        subject: 'Welcome to JiedeEdu, {{name}}!',
+        bodyText: [
+          'Hello {{name}},',
+          '',
+          'Welcome to JiedeEdu! Your {{role}} account ({{email}}) is now ready.',
+          '',
+          'Sign in anytime to start your Mandarin lessons, interactive stories, short reels, and practice games.',
+          '',
+          'Warm regards,',
+          'JiedeEdu Team'
+        ].join('\n'),
+        ctaLabel: 'Open JiedeEdu',
+        ctaUrl: 'https://www.jiede-edu.com',
+        updatedAt: ''
+      },
+      email_verification: {
+        templateId: 'email_verification',
+        name: 'Email Verification',
+        eventKey: 'email_verification',
+        isBuiltIn: true,
+        enabled: true,
+        autoSend: true,
+        emailjsTemplateIdOverride: '',
+        senderName: 'JiedeEdu',
+        subject: 'Verify your JiedeEdu email address',
+        bodyText: [
+          'Hello {{name}},',
+          '',
+          'Please confirm your email address ({{email}}) for your JiedeEdu account using the verification code below:',
+          '',
+          'Verification Code: {{verificationCode}}',
+          '',
+          'This code expires in 15 minutes. If you did not request this verification, you can safely ignore this email.',
+          '',
+          'Warm regards,',
+          'JiedeEdu Team'
+        ].join('\n'),
+        ctaLabel: 'Open JiedeEdu',
+        ctaUrl: 'https://www.jiede-edu.com',
+        updatedAt: ''
+      },
+      membership_request: {
+        templateId: 'membership_request',
+        name: 'Membership Subscription Request',
+        eventKey: 'membership_request',
+        isBuiltIn: true,
+        enabled: true,
+        autoSend: true,
+        emailjsTemplateIdOverride: '',
+        senderName: 'JiedeEdu',
+        subject: 'Membership request received — {{planTitle}}',
+        bodyText: [
+          'Hello {{name}},',
+          '',
+          'Thank you for submitting your membership subscription request ({{requestId}}) on JiedeEdu.',
+          '',
+          'Plan: {{planTitle}}',
+          'Amount: {{amountLabel}}',
+          '',
+          'Our team is reviewing your payment confirmation and will activate your access shortly.',
+          '',
+          'Warm regards,',
+          'JiedeEdu Team'
+        ].join('\n'),
+        ctaLabel: 'Check Request Status',
+        ctaUrl: 'https://www.jiede-edu.com',
+        updatedAt: ''
+      },
+      membership_approved: {
+        templateId: 'membership_approved',
+        name: 'Membership Subscription Successful',
+        eventKey: 'membership_approved',
+        isBuiltIn: true,
+        enabled: true,
+        autoSend: true,
+        emailjsTemplateIdOverride: '',
+        senderName: 'JiedeEdu',
+        subject: 'Your JiedeEdu membership is now active — {{planTitle}}',
+        bodyText: [
+          'Hello {{name}},',
+          '',
+          'Great news! Your membership subscription for {{planTitle}} has been approved and is now active.',
+          '',
+          'Validity / Expiry: {{expiryDate}}',
+          '',
+          'Sign in anytime to enjoy your unlocked Mandarin lessons, audio stories, and practice exercises.',
+          '',
+          'Warm regards,',
+          'JiedeEdu Team'
+        ].join('\n'),
+        ctaLabel: 'Start Learning',
+        ctaUrl: 'https://www.jiede-edu.com',
+        updatedAt: ''
+      }
+    };
+  }
+
+  function sanitizeAdminTemplateSlug(rawName) {
+    const clean = String(rawName || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48);
+    return clean || `custom_${Date.now().toString(36)}`;
+  }
+
+  function ensureDraftTemplatesAdmin(cfg) {
+    const builtIn = getDefaultEmailTemplatesAdmin();
+    const out = {};
+    const existing = cfg && cfg.templates && typeof cfg.templates === 'object' ? cfg.templates : {};
+    Object.keys(builtIn).forEach((key) => {
+      const def = builtIn[key];
+      const cur = existing[key] && typeof existing[key] === 'object' ? existing[key] : {};
+      if (key === 'welcome') {
+        out[key] = Object.assign({}, def, cur, {
+          templateId: 'welcome',
+          name: 'Welcome Email',
+          eventKey: 'welcome',
+          isBuiltIn: true,
+          enabled: typeof cur.enabled === 'boolean' ? cur.enabled : typeof cfg.enabled === 'boolean' ? cfg.enabled : def.enabled,
+          autoSend:
+            typeof cur.autoSend === 'boolean'
+              ? cur.autoSend
+              : typeof cfg.autoSendOnRegister === 'boolean'
+              ? cfg.autoSendOnRegister
+              : def.autoSend,
+          senderName: String(cur.senderName || cfg.senderName || def.senderName),
+          subject: String(cur.subject || cfg.subject || def.subject),
+          bodyText: String(cur.bodyText !== undefined ? cur.bodyText : cfg.bodyText !== undefined ? cfg.bodyText : def.bodyText),
+          ctaLabel: String(cur.ctaLabel !== undefined ? cur.ctaLabel : cfg.ctaLabel !== undefined ? cfg.ctaLabel : def.ctaLabel),
+          ctaUrl: String(cur.ctaUrl || cfg.ctaUrl || def.ctaUrl)
+        });
+      } else {
+        out[key] = Object.assign({}, def, cur, { templateId: key, isBuiltIn: true, eventKey: key });
+      }
+    });
+    Object.keys(existing).forEach((key) => {
+      if (builtIn[key]) return;
+      const cur = existing[key];
+      if (!cur || typeof cur !== 'object') return;
+      out[key] = Object.assign(
+        {
+          templateId: key,
+          name: 'Custom Template',
+          eventKey: 'custom',
+          isBuiltIn: false,
+          enabled: true,
+          autoSend: false,
+          emailjsTemplateIdOverride: '',
+          senderName: 'JiedeEdu',
+          subject: 'Update from JiedeEdu, {{name}}',
+          bodyText: 'Hello {{name}},\n\n',
+          ctaLabel: 'Open JiedeEdu',
+          ctaUrl: 'https://www.jiede-edu.com',
+          updatedAt: ''
+        },
+        cur,
+        { templateId: key, isBuiltIn: false }
+      );
+    });
+    cfg.templates = out;
+    return out;
+  }
+
+  function getTemplateEventLabelAdmin(tpl) {
+    const id = tpl?.templateId || 'welcome';
+    if (id === 'welcome') return 'Event: New learner sign-up & admin-created accounts';
+    if (id === 'email_verification') return 'Event: Email address verification (6-digit code)';
+    if (id === 'membership_request') return 'Event: Membership subscription request submitted';
+    if (id === 'membership_approved') return 'Event: Membership subscription approved & activated';
+    return 'Custom Template: Send manually to selected learners or any email address';
+  }
+
+  function renderWelcomePreviewFields(tplObj) {
+    const c = tplObj || {};
     const sampleName = 'Lin Mei';
     const sampleEmail = 'linmei@example.com';
     const sampleRole = 'Student';
@@ -21362,11 +21553,16 @@
         .replace(/\{\{\s*username\s*\}\}/gi, sampleName)
         .replace(/\{\{\s*email\s*\}\}/gi, sampleEmail)
         .replace(/\{\{\s*role\s*\}\}/gi, sampleRole)
+        .replace(/\{\{\s*planTitle\s*\}\}/gi, 'HSK 2 Course Pass')
+        .replace(/\{\{\s*amountLabel\s*\}\}/gi, '280,000 Kyat / course')
+        .replace(/\{\{\s*expiryDate\s*\}\}/gi, '2027-06-30')
+        .replace(/\{\{\s*requestId\s*\}\}/gi, 'req_sample_01')
+        .replace(/\{\{\s*verificationCode\s*\}\}/gi, '482915')
         .replace(/\{\{\s*loginUrl\s*\}\}/gi, loginUrl)
         .replace(/\{\{\s*temporaryPassword\s*\}\}/gi, 'Jiede#8294');
     return {
       senderName: String(c.senderName || 'JiedeEdu').trim() || 'JiedeEdu',
-      subject: subTokens(c.subject || 'Welcome to JiedeEdu, {{name}}!'),
+      subject: subTokens(c.subject || 'Message from JiedeEdu'),
       bodyText: subTokens(c.bodyText || ''),
       ctaLabel: String(c.ctaLabel || '').trim(),
       ctaUrl: loginUrl
@@ -21390,7 +21586,7 @@
       `
       <div class="admin-panel-head" style="margin-bottom:10px;">
         <div>
-          <h2>${escapeHTML(title || 'Confirm Welcome Email Delivery')}</h2>
+          <h2>${escapeHTML(title || 'Confirm Email Delivery')}</h2>
           <p>${escapeHTML(message || 'Review the recipient details below before sending from jiedeedu@gmail.com.')}</p>
         </div>
       </div>
@@ -21441,7 +21637,7 @@
         welcomeHelperInjectPromise = new Promise((resolve) => {
           try {
             const s = document.createElement('script');
-            s.src = `welcome-email-client.js?v=excel106&t=${Date.now()}`;
+            s.src = `welcome-email-client.js?v=excel107&t=${Date.now()}`;
             s.onload = () => resolve(true);
             s.onerror = () => resolve(false);
             (document.head || document.body || document.documentElement).appendChild(s);
@@ -21493,10 +21689,9 @@
       .fetchWelcomeEmailState()
       .then((res) => {
         state.welcomeEmail.config = res.config || null;
-        if (!state.welcomeEmail.draftConfig && res.config) {
-          state.welcomeEmail.draftConfig = Object.assign({}, res.config);
-        } else if (force && res.config) {
-          state.welcomeEmail.draftConfig = Object.assign({}, res.config);
+        if ((!state.welcomeEmail.draftConfig || force) && res.config) {
+          state.welcomeEmail.draftConfig = JSON.parse(JSON.stringify(res.config));
+          ensureDraftTemplatesAdmin(state.welcomeEmail.draftConfig);
         }
         if (res.config && res.config._savedTo) {
           state.welcomeEmail.syncTarget = res.config._savedTo;
@@ -21516,7 +21711,7 @@
       })
       .catch((err) => {
         state.welcomeEmail.loading = false;
-        state.welcomeEmail.error = err instanceof Error ? err.message : 'Unable to load welcome email state.';
+        state.welcomeEmail.error = err instanceof Error ? err.message : 'Unable to load email template settings.';
         if (!opts.silent && state.activeTab === 'welcomeEmail') {
           const vp = document.getElementById('adminViewport');
           if (vp) renderWelcomeEmailTab(vp);
@@ -21555,6 +21750,7 @@
             connectedEmail: gmailStatus.email || ''
           };
 
+    const defaultTemplates = getDefaultEmailTemplatesAdmin();
     const fallbackConfig = {
       enabled: true,
       deliveryMode: 'apps_script',
@@ -21574,26 +21770,23 @@
       brevoConfigured: false,
       envBrevoConfigured: false,
       senderEmail: 'jiedeedu@gmail.com',
-      senderName: 'JiedeEdu',
-      subject: 'Welcome to JiedeEdu, {{name}}!',
-      bodyText: [
-        'Hello {{name}},',
-        '',
-        'Welcome to JiedeEdu! Your {{role}} account ({{email}}) is now ready.',
-        '',
-        'Sign in anytime to start your Mandarin lessons, interactive stories, short reels, and practice games.',
-        '',
-        'Warm regards,',
-        'JiedeEdu Team'
-      ].join('\n'),
-      ctaLabel: 'Open JiedeEdu',
-      ctaUrl: 'https://www.jiede-edu.com'
+      senderName: defaultTemplates.welcome.senderName,
+      subject: defaultTemplates.welcome.subject,
+      bodyText: defaultTemplates.welcome.bodyText,
+      ctaLabel: defaultTemplates.welcome.ctaLabel,
+      ctaUrl: defaultTemplates.welcome.ctaUrl,
+      templates: defaultTemplates
     };
 
     if (!state.welcomeEmail.draftConfig) {
-      state.welcomeEmail.draftConfig = Object.assign({}, state.welcomeEmail.config || fallbackConfig);
+      state.welcomeEmail.draftConfig = JSON.parse(JSON.stringify(state.welcomeEmail.config || fallbackConfig));
     }
     const cfg = state.welcomeEmail.draftConfig;
+    const templatesMap = ensureDraftTemplatesAdmin(cfg);
+    if (!templatesMap[state.welcomeEmail.activeTemplateId]) {
+      state.welcomeEmail.activeTemplateId = 'welcome';
+    }
+    const activeTpl = templatesMap[state.welcomeEmail.activeTemplateId] || templatesMap.welcome;
 
     // If nothing has been configured yet on the server, surface the zero-script EmailJS option first
     if (
@@ -21653,7 +21846,7 @@
         ? window.LinguaWelcomeHelper.buildAppsScriptSnippet(activeSecretForSnippet)
         : '';
 
-    const preview = renderWelcomePreviewFields(cfg);
+    const preview = renderWelcomePreviewFields(activeTpl);
 
     const allQueue = Array.isArray(state.welcomeEmail.queue) ? state.welcomeEmail.queue : [];
     const counts = {
@@ -21663,13 +21856,21 @@
       all: allQueue.length
     };
     const statusFilter = state.filters.welcomeQueueStatus || 'pending';
+    const tplFilter = state.filters.welcomeQueueTemplate || 'all';
     const searchQuery = String(state.filters.welcomeQueueSearch || '').trim().toLowerCase();
     const filteredQueue = allQueue.filter((item) => {
       if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+      const itemTpl = item.templateId || 'welcome';
+      if (tplFilter === 'custom') {
+        if (defaultTemplates[itemTpl]) return false;
+      } else if (tplFilter !== 'all' && itemTpl !== tplFilter) {
+        return false;
+      }
       if (!searchQuery) return true;
       return (
         String(item.recipientEmail || '').toLowerCase().includes(searchQuery) ||
-        String(item.recipientName || '').toLowerCase().includes(searchQuery)
+        String(item.recipientName || '').toLowerCase().includes(searchQuery) ||
+        String(item.templateName || '').toLowerCase().includes(searchQuery)
       );
     });
 
@@ -21711,7 +21912,7 @@
           />
         </div>
         <div class="admin-field">
-          <label for="welcomeEmailjsTemplateInput">EmailJS Template ID</label>
+          <label for="welcomeEmailjsTemplateInput">EmailJS Template ID (Default for All Templates)</label>
           <input
             type="text"
             class="admin-input"
@@ -21734,20 +21935,28 @@
         </div>
         <div class="admin-field">
           <label for="welcomeEmailjsPrivateInput">
-            Private Key (For Auto-Send on Sign-Up) ${cfg.hasEmailjsPrivateKey ? '(Saved on Server)' : ''}
+            Private Key (Server Auto-Send Only) ${cfg.hasEmailjsPrivateKey ? '· Saved on Server' : '· Optional'}
           </label>
-          <input
-            type="password"
-            class="admin-input"
-            id="welcomeEmailjsPrivateInput"
-            value="${escapeHTML(state.welcomeEmail.draftEmailjsPrivateInput || '')}"
-            placeholder="${cfg.hasEmailjsPrivateKey ? 'Saved securely on server (enter new value to update)' : 'Optional for browser test; required for server auto-send'}"
-            ${cfg.envEmailjsConfigured ? 'disabled' : ''}
-          />
+          <div class="admin-tpl-key-row">
+            <input
+              type="password"
+              class="admin-input"
+              id="welcomeEmailjsPrivateInput"
+              value="${escapeHTML(state.welcomeEmail.draftEmailjsPrivateInput || '')}"
+              placeholder="${cfg.hasEmailjsPrivateKey ? 'Saved on server (enter new value or click Remove Key)' : 'Optional — leave blank for browser-only Test & Queue sends'}"
+              ${cfg.envEmailjsConfigured ? 'disabled' : ''}
+            />
+            ${
+              cfg.hasEmailjsPrivateKey && !cfg.envEmailjsConfigured
+                ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnClearEmailjsPrivateKey">Remove Key</button>`
+                : ''
+            }
+          </div>
         </div>
       </div>
       <div class="admin-welcome-var-note">
-        <strong>EmailJS Template Fields:</strong> Inside your EmailJS template, set <strong>To Email</strong> to <code>{{to_email}}</code>, <strong>Reply To</strong> to <code>{{reply_to}}</code>, <strong>Subject</strong> to <code>{{subject}}</code>, and body to <code>{{{message_html}}}</code> (or <code>{{message}}</code>).
+        <strong>EmailJS Template Fields:</strong> Inside EmailJS, set <strong>To Email</strong> to <code>{{to_email}}</code>, <strong>Reply To</strong> to <code>{{reply_to}}</code>, <strong>Subject</strong> to <code>{{subject}}</code>, and body to <code>{{{message_html}}}</code>.<br>
+        <strong>Browser vs. Server Auto-Send:</strong> Test emails &amp; manual queue sends run directly from the browser without needing a Private Key. To enable 24/7 automatic server sends (Sign-Up, Email Verification, Membership events), save your Private Key <em>and</em> enable <strong>Allow EmailJS API for non-browser applications</strong> inside <a href="https://dashboard.emailjs.com/admin/account/security" target="_blank" rel="noopener noreferrer">EmailJS Account → Security</a> (or click <strong>Remove Key</strong> if you prefer browser-only sends).
       </div>
     `;
 
@@ -21817,9 +22026,9 @@
 
         ${emailApiProvider === 'brevo' ? brevoFieldsHtml : emailJsFieldsHtml}
 
-        <label class="admin-welcome-check-row" for="welcomeAutoSendInput" style="margin-top:10px;">
-          <input type="checkbox" id="welcomeAutoSendInput" ${cfg.autoSendOnRegister !== false ? 'checked' : ''} />
-          <span>Automatically send welcome email immediately when new learners sign up or admins create accounts</span>
+        <label class="admin-welcome-check-row" for="welcomeGlobalAutoSendInput" style="margin-top:10px;">
+          <input type="checkbox" id="welcomeGlobalAutoSendInput" ${cfg.autoSendOnRegister !== false ? 'checked' : ''} />
+          <span>Allow automatic event-triggered sending (Sign-Up Welcome, Email Verification, Membership Request &amp; Approval)</span>
         </label>
       </div>
     `;
@@ -21834,7 +22043,7 @@
             <p style="margin:4px 0 0; font-size:0.84rem; color:#475569;">
               ${
                 relayConfigured
-                  ? 'Welcome emails send automatically on student registration and admin account creation without Google verification popups.'
+                  ? 'Automated emails send immediately on learner registration, email verification, and membership events without Google verification popups.'
                   : 'Runs inside jiedeedu@gmail.com’s own Google Apps Script account—bypasses the Firebase/OAuth verification error completely and sends 24/7.'
               }
             </p>
@@ -21874,9 +22083,9 @@
           </div>
         </div>
 
-        <label class="admin-welcome-check-row" for="welcomeAutoSendInput" style="margin-top:6px;">
-          <input type="checkbox" id="welcomeAutoSendInput" ${cfg.autoSendOnRegister !== false ? 'checked' : ''} />
-          <span>Automatically send welcome email immediately when new learners sign up or admins create accounts</span>
+        <label class="admin-welcome-check-row" for="welcomeGlobalAutoSendInput" style="margin-top:6px;">
+          <input type="checkbox" id="welcomeGlobalAutoSendInput" ${cfg.autoSendOnRegister !== false ? 'checked' : ''} />
+          <span>Allow automatic event-triggered sending (Sign-Up Welcome, Email Verification, Membership Request &amp; Approval)</span>
         </label>
 
         <div class="admin-welcome-code-wrap">
@@ -21932,15 +22141,15 @@
               <li>Create a free account at <strong>app.brevo.com</strong> (300 free emails/day, no credit card needed).</li>
               <li>Open <strong>Senders, Domains &amp; Dedicated IPs → Senders → + Add a sender</strong>, enter <code>jiedeedu@gmail.com</code> (or a custom domain email like <code>hello@jiede-edu.com</code>), and click the verification link sent to that inbox.</li>
               <li>Go to <strong>SMTP &amp; API → API Keys → Generate a new API key</strong>, copy the key starting with <code>xkeysib-</code>, paste it above with your verified sender email, and click <strong>Save Email API Settings</strong>.</li>
-              <li>Click <strong>Send Test Welcome Email</strong> below to verify delivery immediately.</li>
+              <li>Click <strong>Send Test</strong> below to verify delivery immediately.</li>
             </ol>
           `
           : `
             <ol class="admin-welcome-guide-steps">
-              <li>Sign up free at <strong>emailjs.com</strong> (200 free emails/month). Under <strong>Email Services → Add New Service → Gmail</strong>, click <strong>Connect Account</strong> and sign in as <code>jiedeedu@gmail.com</code>. EmailJS is already Google-verified, so it connects without any verification block or Apps Script. Copy the <strong>Service ID</strong> (<code>service_...</code>).</li>
-              <li>Go to <strong>Email Templates → Create New Template</strong>. Set <strong>To Email</strong> to <code>{{to_email}}</code>, <strong>Reply To</strong> to <code>{{reply_to}}</code>, <strong>Subject</strong> to <code>{{subject}}</code>, and put <code>{{{message_html}}}</code> in the body (Switch to Code View <code>&lt;/&gt;</code> so HTML renders cleanly). Save and copy the <strong>Template ID</strong> (<code>template_...</code>).</li>
-              <li>Go to <strong>Account → General</strong> to copy your <strong>Public Key</strong>. For 24/7 automatic sends when students sign up, also open <strong>Account → Security</strong>, check <strong>Allow EmailJS API for non-browser applications</strong>, and copy your <strong>Private Key</strong>.</li>
-              <li>Paste those values above, click <strong>Save Email API Settings</strong>, and click <strong>Send Test Welcome Email</strong> below!</li>
+              <li>Sign up free at <strong>emailjs.com</strong> (200 free emails/month). Under <strong>Email Services → Add New Service → Gmail</strong>, click <strong>Connect Account</strong> and sign in as <code>jiedeedu@gmail.com</code>. Copy the <strong>Service ID</strong> (<code>service_...</code>).</li>
+              <li>Go to <strong>Email Templates → Create New Template</strong>. Set <strong>To Email</strong> to <code>{{to_email}}</code>, <strong>Reply To</strong> to <code>{{reply_to}}</code>, <strong>Subject</strong> to <code>{{subject}}</code>, and put <code>{{{message_html}}}</code> in the body (Switch to Code View <code>&lt;/&gt;</code>). Copy the <strong>Template ID</strong> (<code>template_...</code>) — all JiedeEdu templates reuse this single EmailJS template by default.</li>
+              <li>Go to <strong>Account → General</strong> to copy your <strong>Public Key</strong>. If you want 24/7 automatic server sends (Sign-Up, Email Verification, Membership events), open <strong>Account → Security</strong> (<code>dashboard.emailjs.com/admin/account/security</code>), check <strong>Allow EmailJS API for non-browser applications</strong>, and paste your <strong>Private Key</strong>.</li>
+              <li>If you prefer not to enable non-browser API, leave the Private Key empty (or click <strong>Remove Key</strong>): browser Test &amp; Queue sends still work directly without a Private Key.</li>
             </ol>
           `
         : guideTab === 'apps_script'
@@ -21997,7 +22206,7 @@
             <div>
               <div class="admin-welcome-sync-banner-title">Browser Fallback Active · Settings saved in this browser</div>
               <div class="admin-welcome-sync-banner-meta">
-                You can send test and queued emails right now. Private keys for auto-send on new sign-ups stay in session memory until synced with your Worker.${activeSyncWarning ? ` (${escapeHTML(activeSyncWarning)})` : ''}
+                You can send test, template, and queued emails right now. Server auto-send on sign-up uses your Worker config once synced.${activeSyncWarning ? ` (${escapeHTML(activeSyncWarning)})` : ''}
               </div>
             </div>
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRetryWelcomeWorkerSync">Retry Server Sync</button>
@@ -22005,19 +22214,52 @@
         `
         : '';
 
+    const orderedTemplateKeys = [
+      ...Object.keys(defaultTemplates),
+      ...Object.keys(templatesMap).filter((k) => !defaultTemplates[k])
+    ];
+
+    const templateTabsHtml = orderedTemplateKeys
+      .map((tid) => {
+        const t = templatesMap[tid];
+        if (!t) return '';
+        const isActive = tid === activeTpl.templateId;
+        const statusTag = !t.enabled ? 'Off' : t.isBuiltIn && t.autoSend ? 'Auto' : 'Manual';
+        return `
+          <button type="button" class="admin-tpl-tab-btn ${isActive ? 'active' : ''}" data-wtpl-select="${escapeHTML(tid)}">
+            <span>${escapeHTML(t.name)}</span>
+            <span class="admin-tpl-tab-state is-${statusTag.toLowerCase()}">${escapeHTML(statusTag)}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    const tokenList = [
+      '{{name}}',
+      '{{email}}',
+      '{{role}}',
+      '{{planTitle}}',
+      '{{amountLabel}}',
+      '{{expiryDate}}',
+      '{{verificationCode}}',
+      '{{requestId}}',
+      '{{loginUrl}}',
+      '{{temporaryPassword}}'
+    ];
+
     viewport.innerHTML = `
       <div class="admin-panel-card">
         <div class="admin-panel-head">
           <div>
-            <h2>Welcome Email Sender (jiedeedu@gmail.com)</h2>
-            <p>Send automated welcome emails from <strong>jiedeedu@gmail.com</strong> while keeping your admin database session signed in as <strong>syndkyaw@gmail.com</strong>.</p>
+            <h2>Email Sender &amp; API Settings (jiedeedu@gmail.com)</h2>
+            <p>Configure how JiedeEdu sends automated &amp; custom emails from <strong>jiedeedu@gmail.com</strong> while keeping your admin database session as <strong>syndkyaw@gmail.com</strong>.</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRefreshWelcomeEmail">Refresh Queue</button>
           </div>
         </div>
 
-        <div class="admin-welcome-mode-switch" role="tablist" aria-label="Welcome email sender method">
+        <div class="admin-welcome-mode-switch" role="tablist" aria-label="Email sender method">
           <button type="button" class="admin-welcome-mode-btn ${isEmailApiTab ? 'active' : ''}" data-wmode-btn="email_api">
             Email API (EmailJS / Brevo)
           </button>
@@ -22037,7 +22279,7 @@
           <label for="welcomeTestEmailInput" style="font-size:0.86rem; font-weight:700;">Send Test Email To:</label>
           <input type="email" class="admin-input" id="welcomeTestEmailInput" style="max-width:280px;" value="${escapeHTML(defaultTestRecipient)}" placeholder="recipient@example.com" />
           <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnSendWelcomeTest" ${canSendWelcome ? '' : 'disabled title="Configure Email API, Apps Script Relay, or connect Gmail OAuth first"'}>
-            Send Test Welcome Email
+            Send Test (${escapeHTML(activeTpl.name)})
           </button>
         </div>
 
@@ -22088,26 +22330,62 @@
       <div class="admin-panel-card">
         <div class="admin-panel-head">
           <div>
-            <h2>Welcome Email Template &amp; Live Preview</h2>
-            <p>Customize the welcome message sent to newly registered learners and admin-created accounts.</p>
+            <h2>Email Templates &amp; Live Preview</h2>
+            <p>Manage automated lifecycle emails and create custom templates for announcements or reminders. Reuses your global EmailJS Template ID unless overridden.</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnResetWelcomeTemplate">Reset Default</button>
-            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSaveWelcomeTemplate">Save Welcome Template</button>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnNewEmailTemplate">+ New Template</button>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnSendUsingTemplate" ${canSendWelcome ? '' : 'disabled title="Configure an email sender method above first"'}>Send Using Template…</button>
+            ${
+              activeTpl.isBuiltIn
+                ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnResetWelcomeTemplate">Reset Default</button>`
+                : `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnDeleteEmailTemplate">Delete Template</button>`
+            }
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSaveWelcomeTemplate">Save All Templates</button>
           </div>
+        </div>
+
+        <div class="admin-tpl-tabs" role="tablist" aria-label="Email templates">
+          ${templateTabsHtml}
+        </div>
+
+        <div class="admin-tpl-meta-bar">
+          <span class="admin-tpl-event-tag">${activeTpl.isBuiltIn ? 'Built-in Template' : 'Custom Template'}</span>
+          <span class="admin-muted" style="font-size:0.83rem;">${escapeHTML(getTemplateEventLabelAdmin(activeTpl))}</span>
         </div>
 
         <div class="admin-welcome-grid">
           <div>
-            <label class="admin-welcome-check-row" for="welcomeEnabledInput" style="margin-top:0; margin-bottom:12px;">
-              <input type="checkbox" id="welcomeEnabledInput" ${cfg.enabled !== false ? 'checked' : ''} />
-              <span>Automatically queue new registrations for a welcome email</span>
-            </label>
+            <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:12px;">
+              <label class="admin-welcome-check-row" for="welcomeEnabledInput" style="margin-top:0;">
+                <input type="checkbox" id="welcomeEnabledInput" ${activeTpl.enabled !== false ? 'checked' : ''} />
+                <span>Enable <strong>${escapeHTML(activeTpl.name)}</strong></span>
+              </label>
+              ${
+                activeTpl.isBuiltIn
+                  ? `<label class="admin-welcome-check-row" for="welcomeTplAutoSendInput" style="margin-top:0;">
+                       <input type="checkbox" id="welcomeTplAutoSendInput" ${activeTpl.autoSend !== false ? 'checked' : ''} />
+                       <span>Automatically send immediately when this event occurs</span>
+                     </label>`
+                  : ''
+              }
+            </div>
+
+            <div class="admin-grid-2">
+              <div class="admin-field">
+                <label for="welcomeTplNameInput">Template Name</label>
+                <input type="text" class="admin-input" id="welcomeTplNameInput" maxlength="80" value="${escapeHTML(activeTpl.name || '')}" ${activeTpl.isBuiltIn ? 'disabled title="Built-in template names stay fixed for reliable event tracking"' : ''} />
+              </div>
+              <div class="admin-field">
+                <label for="welcomeTplEmailjsOverrideInput">EmailJS Template ID Override (Optional)</label>
+                <input type="text" class="admin-input" id="welcomeTplEmailjsOverrideInput" maxlength="120" value="${escapeHTML(activeTpl.emailjsTemplateIdOverride || '')}" placeholder="Blank = reuse ${escapeHTML(cfg.emailjsTemplateId || 'global Template ID')}" />
+              </div>
+            </div>
 
             <div class="admin-grid-2">
               <div class="admin-field">
                 <label for="welcomeSenderNameInput">Sender Display Name</label>
-                <input type="text" class="admin-input" id="welcomeSenderNameInput" maxlength="80" value="${escapeHTML(cfg.senderName || 'JiedeEdu')}" />
+                <input type="text" class="admin-input" id="welcomeSenderNameInput" maxlength="80" value="${escapeHTML(activeTpl.senderName || 'JiedeEdu')}" />
               </div>
               <div class="admin-field">
                 <label>From Gmail Address</label>
@@ -22117,35 +22395,33 @@
 
             <div class="admin-field">
               <label for="welcomeSubjectInput">Email Subject</label>
-              <input type="text" class="admin-input" id="welcomeSubjectInput" maxlength="180" value="${escapeHTML(cfg.subject || '')}" />
+              <input type="text" class="admin-input" id="welcomeSubjectInput" maxlength="180" value="${escapeHTML(activeTpl.subject || '')}" />
             </div>
 
             <div class="admin-field">
               <label for="welcomeBodyInput">Message Body</label>
-              <textarea class="admin-textarea" id="welcomeBodyInput" rows="8" maxlength="4000">${escapeHTML(cfg.bodyText || '')}</textarea>
+              <textarea class="admin-textarea" id="welcomeBodyInput" rows="8" maxlength="4000">${escapeHTML(activeTpl.bodyText || '')}</textarea>
               <div class="admin-welcome-tokens" aria-label="Insert placeholder token">
-                <button type="button" class="admin-welcome-token-btn" data-insert-token="{{name}}">{{name}}</button>
-                <button type="button" class="admin-welcome-token-btn" data-insert-token="{{email}}">{{email}}</button>
-                <button type="button" class="admin-welcome-token-btn" data-insert-token="{{role}}">{{role}}</button>
-                <button type="button" class="admin-welcome-token-btn" data-insert-token="{{loginUrl}}">{{loginUrl}}</button>
-                <button type="button" class="admin-welcome-token-btn" data-insert-token="{{temporaryPassword}}">{{temporaryPassword}}</button>
+                ${tokenList
+                  .map((tok) => `<button type="button" class="admin-welcome-token-btn" data-insert-token="${escapeHTML(tok)}">${escapeHTML(tok)}</button>`)
+                  .join('')}
               </div>
             </div>
 
             <div class="admin-grid-2">
               <div class="admin-field">
                 <label for="welcomeCtaLabelInput">Action Button Label (Optional)</label>
-                <input type="text" class="admin-input" id="welcomeCtaLabelInput" maxlength="60" value="${escapeHTML(cfg.ctaLabel || '')}" placeholder="Open JiedeEdu" />
+                <input type="text" class="admin-input" id="welcomeCtaLabelInput" maxlength="60" value="${escapeHTML(activeTpl.ctaLabel || '')}" placeholder="Open JiedeEdu" />
               </div>
               <div class="admin-field">
                 <label for="welcomeCtaUrlInput">Action Button Link</label>
-                <input type="url" class="admin-input" id="welcomeCtaUrlInput" maxlength="300" value="${escapeHTML(cfg.ctaUrl || 'https://www.jiede-edu.com')}" />
+                <input type="url" class="admin-input" id="welcomeCtaUrlInput" maxlength="300" value="${escapeHTML(activeTpl.ctaUrl || 'https://www.jiede-edu.com')}" />
               </div>
             </div>
           </div>
 
           <div>
-            <div style="font-size:0.84rem; font-weight:700; margin-bottom:8px;">Live Preview (Sample Learner)</div>
+            <div style="font-size:0.84rem; font-weight:700; margin-bottom:8px;">Live Preview (${escapeHTML(activeTpl.name)})</div>
             <div class="admin-welcome-preview-frame" id="welcomePreviewFrame">
               <div class="admin-welcome-preview-head">
                 <div class="admin-welcome-preview-from" id="welcomePreviewFrom">From: ${escapeHTML(preview.senderName)} &lt;jiedeedu@gmail.com&gt;</div>
@@ -22165,8 +22441,8 @@
       <div class="admin-panel-card">
         <div class="admin-panel-head">
           <div>
-            <h2>Registration Welcome Queue (<span class="admin-tabular">${counts.pending}</span> Pending)</h2>
-            <p>Self-registered learners and admin-created accounts appear here ready to receive their welcome email from <strong>jiedeedu@gmail.com</strong>.</p>
+            <h2>Email Delivery Queue (<span class="admin-tabular">${counts.pending}</span> Pending)</h2>
+            <p>Track welcome emails, email verifications, membership notifications, and custom sends from <strong>jiedeedu@gmail.com</strong>.</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSendAllPendingWelcomes" ${counts.pending > 0 && canSendWelcome ? '' : 'disabled'}>
@@ -22182,23 +22458,32 @@
             <button type="button" class="admin-welcome-tab-btn ${statusFilter === 'failed' ? 'active' : ''}" data-wqueue-tab="failed">Failed (${counts.failed})</button>
             <button type="button" class="admin-welcome-tab-btn ${statusFilter === 'all' ? 'active' : ''}" data-wqueue-tab="all">All (${counts.all})</button>
           </div>
-          <input type="search" class="admin-input" id="welcomeQueueSearchInput" style="max-width:260px;" value="${escapeHTML(state.filters.welcomeQueueSearch || '')}" placeholder="Search name or email…" />
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <select class="admin-select" id="welcomeQueueTemplateFilter" aria-label="Filter queue by template" style="min-width:190px;">
+              <option value="all" ${tplFilter === 'all' ? 'selected' : ''}>All Templates</option>
+              <option value="welcome" ${tplFilter === 'welcome' ? 'selected' : ''}>Welcome Email</option>
+              <option value="email_verification" ${tplFilter === 'email_verification' ? 'selected' : ''}>Email Verification</option>
+              <option value="membership_request" ${tplFilter === 'membership_request' ? 'selected' : ''}>Membership Request</option>
+              <option value="membership_approved" ${tplFilter === 'membership_approved' ? 'selected' : ''}>Membership Successful</option>
+              <option value="custom" ${tplFilter === 'custom' ? 'selected' : ''}>Custom Templates</option>
+            </select>
+            <input type="search" class="admin-input" id="welcomeQueueSearchInput" style="max-width:240px;" value="${escapeHTML(state.filters.welcomeQueueSearch || '')}" placeholder="Search name, email, template…" />
+          </div>
         </div>
 
         ${
           state.welcomeEmail.loading && !state.welcomeEmail.loaded
-            ? `<p class="admin-muted">Loading welcome email queue…</p>`
+            ? `<p class="admin-muted">Loading email delivery queue…</p>`
             : state.welcomeEmail.error
             ? `<div class="admin-backend-status is-error">${escapeHTML(state.welcomeEmail.error)}</div>`
             : filteredQueue.length === 0
-            ? `<p class="admin-muted">No welcome email items match the selected filter.</p>`
+            ? `<p class="admin-muted">No queued or sent email items match the selected filter.</p>`
             : `<div class="admin-table-wrap">
                 <table class="admin-table">
                   <thead>
                     <tr>
                       <th>Recipient</th>
-                      <th>Role</th>
-                      <th>Source</th>
+                      <th>Template &amp; Source</th>
                       <th>Queued</th>
                       <th>Status</th>
                       <th>Actions</th>
@@ -22209,16 +22494,26 @@
                       .map((item) => {
                         const statusLabel =
                           item.status === 'sent' ? 'Sent' : item.status === 'failed' ? 'Failed' : 'Pending';
-                        const sourceLabel = item.source === 'admin_create' ? 'Admin Created' : 'Self Sign-Up';
-                        const roleLabel = item.role === 'teacher' ? 'Teacher' : item.role === 'admin' ? 'Admin' : 'Student';
+                        const sourceLabelMap = {
+                          admin_create: 'Admin Created',
+                          self_register: 'Self Sign-Up',
+                          email_verification: 'Verification',
+                          membership_request: 'Payment Submitted',
+                          membership_approved: 'Approved Plan',
+                          custom_send: 'Manual Send'
+                        };
+                        const sourceLabel = sourceLabelMap[item.source] || 'Event Trigger';
+                        const tplDisplay = item.templateName || templatesMap[item.templateId]?.name || 'Welcome Email';
                         return `
                           <tr>
                             <td>
                               <strong>${escapeHTML(item.recipientName || 'Learner')}</strong>
                               <div class="admin-muted" style="font-size:0.8rem;">${escapeHTML(item.recipientEmail)}</div>
                             </td>
-                            <td>${escapeHTML(roleLabel)}</td>
-                            <td>${escapeHTML(sourceLabel)}</td>
+                            <td>
+                              <strong>${escapeHTML(tplDisplay)}</strong>
+                              <div class="admin-muted" style="font-size:0.78rem;">${escapeHTML(sourceLabel)}</div>
+                            </td>
                             <td class="admin-tabular">${escapeHTML(formatWelcomePreviewDate(item.createdAt))}</td>
                             <td>
                               <span class="admin-welcome-status-text is-${escapeHTML(item.status)}">${escapeHTML(statusLabel)}</span>
@@ -22253,6 +22548,142 @@
 
     const resolveLiveGmailApi = async (methodName) => {
       return ensureWelcomeHelperLoadedAdmin(methodName);
+    };
+
+    const syncDraftFromInputs = () => {
+      const enabledEl = document.getElementById('welcomeEnabledInput');
+      const tplAutoEl = document.getElementById('welcomeTplAutoSendInput');
+      const tplNameEl = document.getElementById('welcomeTplNameInput');
+      const tplOverrideEl = document.getElementById('welcomeTplEmailjsOverrideInput');
+      const senderEl = document.getElementById('welcomeSenderNameInput');
+      const subjElIn = document.getElementById('welcomeSubjectInput');
+      const bodyElIn = document.getElementById('welcomeBodyInput');
+      const ctaLblEl = document.getElementById('welcomeCtaLabelInput');
+      const ctaUrlEl = document.getElementById('welcomeCtaUrlInput');
+
+      if (enabledEl) activeTpl.enabled = Boolean(enabledEl.checked);
+      if (tplAutoEl) activeTpl.autoSend = Boolean(tplAutoEl.checked);
+      if (tplNameEl && !activeTpl.isBuiltIn) {
+        activeTpl.name = String(tplNameEl.value || '').trim() || activeTpl.name || 'Custom Template';
+      }
+      if (tplOverrideEl) activeTpl.emailjsTemplateIdOverride = String(tplOverrideEl.value || '').trim();
+      if (senderEl) activeTpl.senderName = String(senderEl.value || 'JiedeEdu');
+      if (subjElIn) activeTpl.subject = String(subjElIn.value || '');
+      if (bodyElIn) activeTpl.bodyText = String(bodyElIn.value || '');
+      if (ctaLblEl) activeTpl.ctaLabel = String(ctaLblEl.value || '');
+      if (ctaUrlEl) activeTpl.ctaUrl = String(ctaUrlEl.value || '');
+
+      if (activeTpl.templateId === 'welcome') {
+        cfg.enabled = activeTpl.enabled;
+        cfg.autoSendOnRegister = activeTpl.autoSend;
+        cfg.senderName = activeTpl.senderName;
+        cfg.subject = activeTpl.subject;
+        cfg.bodyText = activeTpl.bodyText;
+        cfg.ctaLabel = activeTpl.ctaLabel;
+        cfg.ctaUrl = activeTpl.ctaUrl;
+      }
+
+      const live = renderWelcomePreviewFields(activeTpl);
+      const fromEl = document.getElementById('welcomePreviewFrom');
+      const subjEl = document.getElementById('welcomePreviewSubj');
+      const bodyEl = document.getElementById('welcomePreviewBody');
+      const ctaWrapEl = document.getElementById('welcomePreviewCtaWrap');
+      const ctaEl = document.getElementById('welcomePreviewCta');
+      if (fromEl) fromEl.textContent = `From: ${live.senderName} <jiedeedu@gmail.com>`;
+      if (subjEl) subjEl.textContent = live.subject;
+      if (bodyEl) bodyEl.textContent = live.bodyText;
+      if (ctaWrapEl) ctaWrapEl.hidden = !live.ctaLabel;
+      if (ctaEl && live.ctaLabel) ctaEl.textContent = live.ctaLabel;
+    };
+
+    const buildCleanSavePayload = (extraFlags = {}) => {
+      syncDraftFromInputs();
+      const rawUrlRaw = String(document.getElementById('welcomeAppsScriptUrlInput')?.value ?? cfg.appsScriptUrl ?? '').trim();
+      const rawUrl = /^\(configured via/i.test(rawUrlRaw) ? '' : rawUrlRaw;
+      const rawSecret = String(document.getElementById('welcomeAppsScriptSecretInput')?.value ?? state.welcomeEmail.draftSecretInput ?? '').trim();
+      const rawEjService = String(document.getElementById('welcomeEmailjsServiceInput')?.value ?? cfg.emailjsServiceId ?? '').trim();
+      const rawEjTemplate = String(document.getElementById('welcomeEmailjsTemplateInput')?.value ?? cfg.emailjsTemplateId ?? '').trim();
+      const rawEjPublic = String(document.getElementById('welcomeEmailjsPublicInput')?.value ?? cfg.emailjsPublicKey ?? '').trim();
+      const rawEjPrivate = String(document.getElementById('welcomeEmailjsPrivateInput')?.value ?? state.welcomeEmail.draftEmailjsPrivateInput ?? '').trim();
+      const rawBrSender = String(document.getElementById('welcomeBrevoSenderInput')?.value ?? cfg.brevoSenderEmail ?? 'jiedeedu@gmail.com').trim();
+      const rawBrKey = String(document.getElementById('welcomeBrevoKeyInput')?.value ?? state.welcomeEmail.draftBrevoKeyInput ?? '').trim();
+      const globalAutoEl = document.getElementById('welcomeGlobalAutoSendInput');
+      const autoSendFlag = globalAutoEl
+        ? Boolean(globalAutoEl.checked)
+        : cfg.autoSendOnRegister !== false;
+      const activeMode =
+        cfg.deliveryMode === 'gmail_oauth'
+          ? 'gmail_oauth'
+          : cfg.deliveryMode === 'emailjs'
+          ? 'emailjs'
+          : cfg.deliveryMode === 'brevo'
+          ? 'brevo'
+          : 'apps_script';
+
+      const wTpl = templatesMap.welcome || defaultTemplates.welcome;
+      const payload = {
+        enabled: wTpl.enabled !== false,
+        deliveryMode: activeMode,
+        autoSendOnRegister: autoSendFlag,
+        appsScriptUrl: rawUrl,
+        emailjsServiceId: rawEjService,
+        emailjsTemplateId: rawEjTemplate,
+        emailjsPublicKey: rawEjPublic,
+        brevoSenderEmail: rawBrSender,
+        senderName: wTpl.senderName,
+        subject: wTpl.subject,
+        bodyText: wTpl.bodyText,
+        ctaLabel: wTpl.ctaLabel,
+        ctaUrl: wTpl.ctaUrl,
+        templates: templatesMap
+      };
+      if (rawSecret) payload.appsScriptSecret = rawSecret;
+      if (extraFlags.clearEmailjsPrivateKey) {
+        payload.clearEmailjsPrivateKey = true;
+      } else if (rawEjPrivate) {
+        payload.emailjsPrivateKey = rawEjPrivate;
+      }
+      if (rawBrKey) payload.brevoApiKey = rawBrKey;
+      return payload;
+    };
+
+    const saveFullWelcomeSettings = async (btnEl, idleLabel, extraFlags = {}) => {
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = 'Saving…';
+      }
+      try {
+        const liveApi = await resolveLiveGmailApi('saveWelcomeEmailConfig');
+        if (!liveApi || typeof liveApi.saveWelcomeEmailConfig !== 'function') {
+          throw new Error('Email template client helper could not load. Please re-check diagnostics.');
+        }
+        const payload = buildCleanSavePayload(extraFlags);
+        const saved = await liveApi.saveWelcomeEmailConfig(payload);
+        state.welcomeEmail.config = saved;
+        state.welcomeEmail.draftConfig = JSON.parse(JSON.stringify(saved));
+        ensureDraftTemplatesAdmin(state.welcomeEmail.draftConfig);
+        state.welcomeEmail.syncTarget = saved._savedTo || saved.savedTo || 'server';
+        state.welcomeEmail.syncWarning = saved._syncWarning || '';
+        state.welcomeEmail.draftSecretInput = '';
+        state.welcomeEmail.draftEmailjsPrivateInput = '';
+        state.welcomeEmail.draftBrevoKeyInput = '';
+        state.welcomeEmail.userTouchedMode = true;
+        renderWelcomeEmailTab(viewport);
+        if (extraFlags.clearEmailjsPrivateKey) {
+          toast('Removed saved EmailJS Private Key. Browser Test & Queue sends continue to work.');
+        } else if (state.welcomeEmail.syncTarget === 'browser') {
+          toast('Saved settings & templates in this browser! You can test and send now.');
+        } else {
+          toast(extraFlags.successToast || 'Saved email settings & templates.');
+        }
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Failed to save email settings.', 'error');
+      } finally {
+        if (btnEl && document.body.contains(btnEl)) {
+          btnEl.disabled = false;
+          btnEl.textContent = idleLabel;
+        }
+      }
     };
 
     // Wire Gmail OAuth connect / disconnect
@@ -22317,7 +22748,6 @@
       };
     }
 
-    // Mode switcher (Email API vs Apps Script Relay vs Gmail OAuth) & Guide Tabs
     viewport.querySelectorAll('[data-wmode-btn]').forEach((btn) => {
       btn.onclick = () => {
         const picked = btn.getAttribute('data-wmode-btn');
@@ -22372,6 +22802,14 @@
       };
     }
 
+    const btnClearEjKey = document.getElementById('btnClearEmailjsPrivateKey');
+    if (btnClearEjKey) {
+      btnClearEjKey.onclick = () => {
+        state.welcomeEmail.draftEmailjsPrivateInput = '';
+        void saveFullWelcomeSettings(btnClearEjKey, 'Remove Key', { clearEmailjsPrivateKey: true });
+      };
+    }
+
     const brevoSenderInput = document.getElementById('welcomeBrevoSenderInput');
     if (brevoSenderInput) brevoSenderInput.oninput = () => { cfg.brevoSenderEmail = brevoSenderInput.value; };
 
@@ -22401,10 +22839,13 @@
       };
     }
 
-    const autoSendInput = document.getElementById('welcomeAutoSendInput');
-    if (autoSendInput) {
-      autoSendInput.onchange = () => {
-        cfg.autoSendOnRegister = Boolean(autoSendInput.checked);
+    const globalAutoInput = document.getElementById('welcomeGlobalAutoSendInput');
+    if (globalAutoInput) {
+      globalAutoInput.onchange = () => {
+        cfg.autoSendOnRegister = Boolean(globalAutoInput.checked);
+        if (templatesMap.welcome && activeTpl.templateId !== 'welcome') {
+          templatesMap.welcome.autoSend = cfg.autoSendOnRegister;
+        }
       };
     }
 
@@ -22454,97 +22895,20 @@
       };
     }
 
-    const saveFullWelcomeSettings = async (btnEl, idleLabel) => {
-      syncDraftFromInputs();
-      if (btnEl) {
-        btnEl.disabled = true;
-        btnEl.textContent = 'Saving…';
-      }
-      try {
-        const liveApi = await resolveLiveGmailApi('saveWelcomeEmailConfig');
-        if (!liveApi || typeof liveApi.saveWelcomeEmailConfig !== 'function') {
-          throw new Error('Welcome email client helper could not load. Please re-check diagnostics.');
-        }
-        const rawUrlRaw = String(document.getElementById('welcomeAppsScriptUrlInput')?.value ?? cfg.appsScriptUrl ?? '').trim();
-        const rawUrl = /^\(configured via/i.test(rawUrlRaw) ? '' : rawUrlRaw;
-        const rawSecret = String(document.getElementById('welcomeAppsScriptSecretInput')?.value ?? state.welcomeEmail.draftSecretInput ?? '').trim();
-        const rawEjService = String(document.getElementById('welcomeEmailjsServiceInput')?.value ?? cfg.emailjsServiceId ?? '').trim();
-        const rawEjTemplate = String(document.getElementById('welcomeEmailjsTemplateInput')?.value ?? cfg.emailjsTemplateId ?? '').trim();
-        const rawEjPublic = String(document.getElementById('welcomeEmailjsPublicInput')?.value ?? cfg.emailjsPublicKey ?? '').trim();
-        const rawEjPrivate = String(document.getElementById('welcomeEmailjsPrivateInput')?.value ?? state.welcomeEmail.draftEmailjsPrivateInput ?? '').trim();
-        const rawBrSender = String(document.getElementById('welcomeBrevoSenderInput')?.value ?? cfg.brevoSenderEmail ?? 'jiedeedu@gmail.com').trim();
-        const rawBrKey = String(document.getElementById('welcomeBrevoKeyInput')?.value ?? state.welcomeEmail.draftBrevoKeyInput ?? '').trim();
-        const autoSendFlag = document.getElementById('welcomeAutoSendInput')
-          ? Boolean(document.getElementById('welcomeAutoSendInput').checked)
-          : cfg.autoSendOnRegister !== false;
-        const activeMode =
-          cfg.deliveryMode === 'gmail_oauth'
-            ? 'gmail_oauth'
-            : cfg.deliveryMode === 'emailjs'
-            ? 'emailjs'
-            : cfg.deliveryMode === 'brevo'
-            ? 'brevo'
-            : 'apps_script';
-
-        const payload = {
-          enabled: cfg.enabled !== false,
-          deliveryMode: activeMode,
-          autoSendOnRegister: autoSendFlag,
-          appsScriptUrl: rawUrl,
-          emailjsServiceId: rawEjService,
-          emailjsTemplateId: rawEjTemplate,
-          emailjsPublicKey: rawEjPublic,
-          brevoSenderEmail: rawBrSender,
-          senderName: cfg.senderName,
-          subject: cfg.subject,
-          bodyText: cfg.bodyText,
-          ctaLabel: cfg.ctaLabel,
-          ctaUrl: cfg.ctaUrl
-        };
-        if (rawSecret) payload.appsScriptSecret = rawSecret;
-        if (rawEjPrivate) payload.emailjsPrivateKey = rawEjPrivate;
-        if (rawBrKey) payload.brevoApiKey = rawBrKey;
-
-        const saved = await liveApi.saveWelcomeEmailConfig(payload);
-        state.welcomeEmail.config = saved;
-        state.welcomeEmail.draftConfig = Object.assign({}, saved);
-        state.welcomeEmail.syncTarget = saved._savedTo || saved.savedTo || 'server';
-        state.welcomeEmail.syncWarning = saved._syncWarning || '';
-        state.welcomeEmail.draftSecretInput = '';
-        state.welcomeEmail.draftEmailjsPrivateInput = '';
-        state.welcomeEmail.draftBrevoKeyInput = '';
-        state.welcomeEmail.userTouchedMode = true;
-        renderWelcomeEmailTab(viewport);
-        if (state.welcomeEmail.syncTarget === 'browser') {
-          toast('Saved Email API settings in this browser! You can send a test email now.');
-        } else {
-          toast(
-            (saved.deliveryMode === 'emailjs' && saved.emailjsConfigured) ||
-            (saved.deliveryMode === 'brevo' && saved.brevoConfigured)
-              ? 'Email API settings saved! Send a test email below to confirm.'
-              : saved.relayConfigured && saved.deliveryMode === 'apps_script'
-              ? 'Apps Script relay settings saved! Send a test email below to confirm.'
-              : 'Welcome email settings saved.'
-          );
-        }
-      } catch (err) {
-        toast(err instanceof Error ? err.message : 'Failed to save welcome email settings.', 'error');
-      } finally {
-        if (btnEl && document.body.contains(btnEl)) {
-          btnEl.disabled = false;
-          btnEl.textContent = idleLabel;
-        }
-      }
-    };
-
     const btnSaveEmailApi = document.getElementById('btnSaveEmailApiSettings');
     if (btnSaveEmailApi) {
-      btnSaveEmailApi.onclick = () => void saveFullWelcomeSettings(btnSaveEmailApi, 'Save Email API Settings');
+      btnSaveEmailApi.onclick = () =>
+        void saveFullWelcomeSettings(btnSaveEmailApi, 'Save Email API Settings', {
+          successToast: 'Email API settings saved! Send a test email below to confirm.'
+        });
     }
 
     const btnSaveRelay = document.getElementById('btnSaveAppsScriptRelay');
     if (btnSaveRelay) {
-      btnSaveRelay.onclick = () => void saveFullWelcomeSettings(btnSaveRelay, 'Save Relay Settings');
+      btnSaveRelay.onclick = () =>
+        void saveFullWelcomeSettings(btnSaveRelay, 'Save Relay Settings', {
+          successToast: 'Apps Script relay settings saved! Send a test email below to confirm.'
+        });
     }
 
     const btnRetrySync = document.getElementById('btnRetryWelcomeWorkerSync');
@@ -22552,29 +22916,25 @@
       btnRetrySync.onclick = () => void saveFullWelcomeSettings(btnRetrySync, 'Retry Server Sync');
     }
 
-    // Live template state sync + preview update without losing cursor focus
-    const syncDraftFromInputs = () => {
-      cfg.enabled = Boolean(document.getElementById('welcomeEnabledInput')?.checked);
-      cfg.senderName = String(document.getElementById('welcomeSenderNameInput')?.value || 'JiedeEdu');
-      cfg.subject = String(document.getElementById('welcomeSubjectInput')?.value || '');
-      cfg.bodyText = String(document.getElementById('welcomeBodyInput')?.value || '');
-      cfg.ctaLabel = String(document.getElementById('welcomeCtaLabelInput')?.value || '');
-      cfg.ctaUrl = String(document.getElementById('welcomeCtaUrlInput')?.value || '');
+    viewport.querySelectorAll('[data-wtpl-select]').forEach((btn) => {
+      btn.onclick = () => {
+        syncDraftFromInputs();
+        state.welcomeEmail.activeTemplateId = btn.getAttribute('data-wtpl-select') || 'welcome';
+        renderWelcomeEmailTab(viewport);
+      };
+    });
 
-      const live = renderWelcomePreviewFields(cfg);
-      const fromEl = document.getElementById('welcomePreviewFrom');
-      const subjEl = document.getElementById('welcomePreviewSubj');
-      const bodyEl = document.getElementById('welcomePreviewBody');
-      const ctaWrapEl = document.getElementById('welcomePreviewCtaWrap');
-      const ctaEl = document.getElementById('welcomePreviewCta');
-      if (fromEl) fromEl.textContent = `From: ${live.senderName} <jiedeedu@gmail.com>`;
-      if (subjEl) subjEl.textContent = live.subject;
-      if (bodyEl) bodyEl.textContent = live.bodyText;
-      if (ctaWrapEl) ctaWrapEl.hidden = !live.ctaLabel;
-      if (ctaEl && live.ctaLabel) ctaEl.textContent = live.ctaLabel;
-    };
-
-    ['welcomeEnabledInput', 'welcomeSenderNameInput', 'welcomeSubjectInput', 'welcomeBodyInput', 'welcomeCtaLabelInput', 'welcomeCtaUrlInput'].forEach((id) => {
+    [
+      'welcomeEnabledInput',
+      'welcomeTplAutoSendInput',
+      'welcomeTplNameInput',
+      'welcomeTplEmailjsOverrideInput',
+      'welcomeSenderNameInput',
+      'welcomeSubjectInput',
+      'welcomeBodyInput',
+      'welcomeCtaLabelInput',
+      'welcomeCtaUrlInput'
+    ].forEach((id) => {
       const el = document.getElementById(id);
       if (el) {
         el.oninput = syncDraftFromInputs;
@@ -22598,15 +22958,375 @@
 
     const btnSaveTemplate = document.getElementById('btnSaveWelcomeTemplate');
     if (btnSaveTemplate) {
-      btnSaveTemplate.onclick = () => void saveFullWelcomeSettings(btnSaveTemplate, 'Save Welcome Template');
+      btnSaveTemplate.onclick = () =>
+        void saveFullWelcomeSettings(btnSaveTemplate, 'Save All Templates', {
+          successToast: `Saved all email templates (${activeTpl.name} updated).`
+        });
     }
 
     const btnResetTemplate = document.getElementById('btnResetWelcomeTemplate');
     if (btnResetTemplate) {
       btnResetTemplate.onclick = () => {
-        state.welcomeEmail.draftConfig = Object.assign({}, fallbackConfig);
+        const defTpl = defaultTemplates[activeTpl.templateId];
+        if (!defTpl) return;
+        templatesMap[activeTpl.templateId] = JSON.parse(JSON.stringify(defTpl));
+        if (activeTpl.templateId === 'welcome') {
+          cfg.enabled = defTpl.enabled;
+          cfg.autoSendOnRegister = defTpl.autoSend;
+          cfg.senderName = defTpl.senderName;
+          cfg.subject = defTpl.subject;
+          cfg.bodyText = defTpl.bodyText;
+          cfg.ctaLabel = defTpl.ctaLabel;
+          cfg.ctaUrl = defTpl.ctaUrl;
+        }
         renderWelcomeEmailTab(viewport);
-        toast('Reset template draft to default (click Save Welcome Template to apply).');
+        toast(`Reset "${defTpl.name}" draft to default (click Save All Templates to apply).`);
+      };
+    }
+
+    const btnDeleteTemplate = document.getElementById('btnDeleteEmailTemplate');
+    if (btnDeleteTemplate && !activeTpl.isBuiltIn) {
+      btnDeleteTemplate.onclick = () => {
+        openWelcomeSendConfirmModal({
+          title: `Delete "${activeTpl.name}"?`,
+          message: 'This custom template will be removed from your saved Email Templates.',
+          confirmLabel: 'Delete Template',
+          onConfirm: async () => {
+            delete templatesMap[activeTpl.templateId];
+            state.welcomeEmail.activeTemplateId = 'welcome';
+            const liveApi = await resolveLiveGmailApi('saveWelcomeEmailConfig');
+            if (!liveApi || typeof liveApi.saveWelcomeEmailConfig !== 'function') {
+              throw new Error('Email template client helper not ready.');
+            }
+            const payload = buildCleanSavePayload();
+            const saved = await liveApi.saveWelcomeEmailConfig(payload);
+            state.welcomeEmail.config = saved;
+            state.welcomeEmail.draftConfig = JSON.parse(JSON.stringify(saved));
+            ensureDraftTemplatesAdmin(state.welcomeEmail.draftConfig);
+            renderWelcomeEmailTab(viewport);
+            toast('Custom template deleted.');
+          }
+        });
+      };
+    }
+
+    const btnNewTemplate = document.getElementById('btnNewEmailTemplate');
+    if (btnNewTemplate) {
+      btnNewTemplate.onclick = () => {
+        syncDraftFromInputs();
+        openModal(
+          `
+          <div class="admin-panel-head" style="margin-bottom:12px;">
+            <div>
+              <h2>Create Custom Email Template</h2>
+              <p>Create a reusable template for class announcements, reminders, promotions, or learner follow-ups.</p>
+            </div>
+          </div>
+          <form id="newEmailTemplateForm" style="display:flex; flex-direction:column; gap:12px;">
+            <div class="admin-grid-2">
+              <div class="admin-field">
+                <label for="newTplNameInput">Template Name</label>
+                <input type="text" class="admin-input" id="newTplNameInput" required maxlength="80" placeholder="e.g. Live Class Reminder" />
+              </div>
+              <div class="admin-field">
+                <label for="newTplOverrideInput">EmailJS Template ID Override (Optional)</label>
+                <input type="text" class="admin-input" id="newTplOverrideInput" maxlength="120" placeholder="Blank = reuse global Template ID" />
+              </div>
+            </div>
+            <div class="admin-field">
+              <label for="newTplSubjectInput">Email Subject</label>
+              <input type="text" class="admin-input" id="newTplSubjectInput" required maxlength="180" value="Update from JiedeEdu, {{name}}" />
+            </div>
+            <div class="admin-field">
+              <label for="newTplBodyInput">Message Body</label>
+              <textarea class="admin-textarea" id="newTplBodyInput" rows="6" required maxlength="4000">Hello {{name}},
+
+We have an exciting update for your Mandarin learning journey on JiedeEdu.
+
+Warm regards,
+JiedeEdu Team</textarea>
+            </div>
+            <div class="admin-grid-2">
+              <div class="admin-field">
+                <label for="newTplCtaLabelInput">Action Button Label (Optional)</label>
+                <input type="text" class="admin-input" id="newTplCtaLabelInput" maxlength="60" value="Open JiedeEdu" />
+              </div>
+              <div class="admin-field">
+                <label for="newTplCtaUrlInput">Action Button Link</label>
+                <input type="url" class="admin-input" id="newTplCtaUrlInput" maxlength="300" value="https://www.jiede-edu.com" />
+              </div>
+            </div>
+            <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:4px;">
+              <button type="button" class="admin-btn admin-btn-secondary" id="newTplCancelBtn">Cancel</button>
+              <button type="submit" class="admin-btn admin-btn-primary" id="newTplSaveBtn">Create &amp; Save Template</button>
+            </div>
+          </form>
+        `,
+          { guardUnsaved: true }
+        );
+        const cancelBtn = document.getElementById('newTplCancelBtn');
+        if (cancelBtn) cancelBtn.onclick = requestCloseModal;
+        const form = document.getElementById('newEmailTemplateForm');
+        if (form) {
+          form.onsubmit = async (e) => {
+            e.preventDefault();
+            const rawName = String(document.getElementById('newTplNameInput')?.value || '').trim();
+            const rawSubj = String(document.getElementById('newTplSubjectInput')?.value || '').trim();
+            const rawBody = String(document.getElementById('newTplBodyInput')?.value || '').trim();
+            if (!rawName || !rawSubj || !rawBody) {
+              toast('Template name, subject, and body are required.', 'error');
+              return;
+            }
+            const saveBtn = document.getElementById('newTplSaveBtn');
+            if (saveBtn) {
+              saveBtn.disabled = true;
+              saveBtn.textContent = 'Saving…';
+            }
+            try {
+              let baseSlug = sanitizeAdminTemplateSlug(rawName);
+              if (defaultTemplates[baseSlug]) baseSlug = `tpl_${baseSlug}`;
+              let uniqueId = baseSlug;
+              let idx = 2;
+              while (templatesMap[uniqueId]) {
+                uniqueId = `${baseSlug.slice(0, 52)}_${idx}`;
+                idx += 1;
+              }
+              templatesMap[uniqueId] = {
+                templateId: uniqueId,
+                name: rawName,
+                eventKey: 'custom',
+                isBuiltIn: false,
+                enabled: true,
+                autoSend: false,
+                emailjsTemplateIdOverride: String(document.getElementById('newTplOverrideInput')?.value || '').trim(),
+                senderName: activeTpl.senderName || 'JiedeEdu',
+                subject: rawSubj,
+                bodyText: rawBody,
+                ctaLabel: String(document.getElementById('newTplCtaLabelInput')?.value || '').trim(),
+                ctaUrl: String(document.getElementById('newTplCtaUrlInput')?.value || 'https://www.jiede-edu.com').trim(),
+                updatedAt: new Date().toISOString()
+              };
+              state.welcomeEmail.activeTemplateId = uniqueId;
+              const liveApi = await resolveLiveGmailApi('saveWelcomeEmailConfig');
+              if (!liveApi || typeof liveApi.saveWelcomeEmailConfig !== 'function') {
+                throw new Error('Email template client helper not ready.');
+              }
+              const payload = buildCleanSavePayload();
+              const saved = await liveApi.saveWelcomeEmailConfig(payload);
+              state.welcomeEmail.config = saved;
+              state.welcomeEmail.draftConfig = JSON.parse(JSON.stringify(saved));
+              ensureDraftTemplatesAdmin(state.welcomeEmail.draftConfig);
+              resetModalDirtyGuard();
+              closeModal();
+              renderWelcomeEmailTab(viewport);
+              toast(`Created template "${rawName}".`);
+            } catch (err) {
+              toast(err instanceof Error ? err.message : 'Failed to create template.', 'error');
+              if (saveBtn) {
+                saveBtn.disabled = false;
+                saveBtn.textContent = 'Create & Save Template';
+              }
+            }
+          };
+        }
+      };
+    }
+
+    const btnSendUsingTemplate = document.getElementById('btnSendUsingTemplate');
+    if (btnSendUsingTemplate) {
+      btnSendUsingTemplate.onclick = () => {
+        syncDraftFromInputs();
+        const usersList = Array.isArray(state.authState?.allUsers) ? state.authState.allUsers : [];
+        const eligibleUsers = usersList
+          .filter((u) => u && u.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(u.email).trim()))
+          .slice(0, 200);
+        const bodyAndSubj = `${activeTpl.subject}\n${activeTpl.bodyText}`;
+        const usesMembershipVars = /\{\{\s*(planTitle|amountLabel|expiryDate|requestId)\s*\}\}/i.test(bodyAndSubj);
+
+        openModal(
+          `
+          <div class="admin-panel-head" style="margin-bottom:10px;">
+            <div>
+              <h2>Send "${escapeHTML(activeTpl.name)}"</h2>
+              <p>Select learner accounts and/or add extra email addresses to send from <strong>jiedeedu@gmail.com</strong>.</p>
+            </div>
+          </div>
+          <form id="sendUsingTemplateForm" style="display:flex; flex-direction:column; gap:12px;">
+            <div class="admin-field">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+                <label style="margin:0;">Select Users (${eligibleUsers.length} available)</label>
+                <div style="display:flex; gap:6px;">
+                  <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="tplPickerSelectAllBtn">Select Filtered</button>
+                  <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="tplPickerClearBtn">Clear</button>
+                </div>
+              </div>
+              <input type="search" class="admin-input" id="tplPickerUserSearch" placeholder="Search users by name or email…" style="margin-bottom:8px;" />
+              <div class="admin-tpl-recipient-list" id="tplPickerUserList">
+                ${
+                  eligibleUsers.length === 0
+                    ? `<div class="admin-muted" style="font-size:0.84rem; padding:6px;">No existing user accounts loaded. Enter recipient email addresses below.</div>`
+                    : eligibleUsers
+                        .map(
+                          (u) => `
+                            <label class="admin-tpl-recipient-row" data-picker-text="${escapeHTML(`${u.username || ''} ${u.email || ''}`.toLowerCase())}">
+                              <input type="checkbox" name="tplPickerUser" value="${escapeHTML(u.email)}" data-uid="${escapeHTML(u.uid || '')}" data-name="${escapeHTML(u.username || '')}" data-role="${escapeHTML(u.role || 'student')}" />
+                              <span><strong>${escapeHTML(u.username || 'Learner')}</strong> <span class="admin-muted">&lt;${escapeHTML(u.email)}&gt;</span></span>
+                            </label>
+                          `
+                        )
+                        .join('')
+                }
+              </div>
+            </div>
+            <div class="admin-field">
+              <label for="tplExtraEmailsInput">Extra Email Addresses (Optional, comma or newline separated)</label>
+              <textarea class="admin-textarea" id="tplExtraEmailsInput" rows="2" placeholder="student1@example.com, student2@example.com"></textarea>
+            </div>
+            ${
+              usesMembershipVars
+                ? `<div class="admin-grid-3">
+                     <div class="admin-field">
+                       <label for="tplCtxPlanInput">Plan Title (<code>{{planTitle}}</code>)</label>
+                       <input type="text" class="admin-input" id="tplCtxPlanInput" value="Membership Plan" maxlength="160" />
+                     </div>
+                     <div class="admin-field">
+                       <label for="tplCtxAmountInput">Amount (<code>{{amountLabel}}</code>)</label>
+                       <input type="text" class="admin-input" id="tplCtxAmountInput" value="See account billing" maxlength="60" />
+                     </div>
+                     <div class="admin-field">
+                       <label for="tplCtxExpiryInput">Expiry Date (<code>{{expiryDate}}</code>)</label>
+                       <input type="text" class="admin-input" id="tplCtxExpiryInput" value="2027-06-30" maxlength="60" />
+                     </div>
+                   </div>`
+                : ''
+            }
+            <div style="display:flex; justify-content:flex-end; gap:10px;">
+              <button type="button" class="admin-btn admin-btn-secondary" id="tplSendCancelBtn">Cancel</button>
+              <button type="submit" class="admin-btn admin-btn-primary" id="tplSendConfirmBtn">Send Now</button>
+            </div>
+          </form>
+        `,
+          { guardUnsaved: false }
+        );
+
+        const searchEl = document.getElementById('tplPickerUserSearch');
+        const listEl = document.getElementById('tplPickerUserList');
+        if (searchEl && listEl) {
+          searchEl.oninput = () => {
+            const q = String(searchEl.value || '').trim().toLowerCase();
+            listEl.querySelectorAll('.admin-tpl-recipient-row').forEach((row) => {
+              const hay = row.getAttribute('data-picker-text') || '';
+              row.style.display = !q || hay.includes(q) ? 'flex' : 'none';
+            });
+          };
+        }
+        const selectAllBtn = document.getElementById('tplPickerSelectAllBtn');
+        if (selectAllBtn && listEl) {
+          selectAllBtn.onclick = () => {
+            listEl.querySelectorAll('.admin-tpl-recipient-row').forEach((row) => {
+              if (row.style.display !== 'none') {
+                const cb = row.querySelector('input[type="checkbox"]');
+                if (cb) cb.checked = true;
+              }
+            });
+          };
+        }
+        const clearBtn = document.getElementById('tplPickerClearBtn');
+        if (clearBtn && listEl) {
+          clearBtn.onclick = () => {
+            listEl.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+              cb.checked = false;
+            });
+          };
+        }
+        const cancelBtn = document.getElementById('tplSendCancelBtn');
+        if (cancelBtn) cancelBtn.onclick = closeModal;
+
+        const sendForm = document.getElementById('sendUsingTemplateForm');
+        if (sendForm) {
+          sendForm.onsubmit = async (e) => {
+            e.preventDefault();
+            const pickedMap = new Map();
+            if (listEl) {
+              listEl.querySelectorAll('input[type="checkbox"]:checked').forEach((cb) => {
+                const email = String(cb.value || '').trim().toLowerCase();
+                if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return;
+                pickedMap.set(email, {
+                  uid: cb.getAttribute('data-uid') || '',
+                  recipientEmail: email,
+                  recipientName: cb.getAttribute('data-name') || email.split('@')[0] || 'Learner',
+                  role: cb.getAttribute('data-role') || 'student'
+                });
+              });
+            }
+            const extraRaw = String(document.getElementById('tplExtraEmailsInput')?.value || '');
+            extraRaw
+              .split(/[\s,;]+/)
+              .map((s) => s.trim().toLowerCase())
+              .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s))
+              .forEach((email) => {
+                if (!pickedMap.has(email)) {
+                  pickedMap.set(email, {
+                    uid: '',
+                    recipientEmail: email,
+                    recipientName: email.split('@')[0] || 'Learner',
+                    role: 'student'
+                  });
+                }
+              });
+
+            const recipients = Array.from(pickedMap.values()).slice(0, 50);
+            if (recipients.length === 0) {
+              toast('Select at least one user or enter a valid email address.', 'error');
+              return;
+            }
+            const sendBtn = document.getElementById('tplSendConfirmBtn');
+            if (sendBtn) {
+              sendBtn.disabled = true;
+              sendBtn.textContent = 'Sending…';
+            }
+            try {
+              const liveApi = await resolveLiveGmailApi('sendWelcomeEmailViaGmail');
+              if (!liveApi || typeof liveApi.sendWelcomeEmailViaGmail !== 'function') {
+                throw new Error('Email helper not ready yet. Please refresh.');
+              }
+              const contextPayload = usesMembershipVars
+                ? {
+                    planTitle: String(document.getElementById('tplCtxPlanInput')?.value || 'Membership Plan').trim(),
+                    amountLabel: String(document.getElementById('tplCtxAmountInput')?.value || '').trim(),
+                    expiryDate: String(document.getElementById('tplCtxExpiryInput')?.value || '').trim()
+                  }
+                : {};
+              const out = await liveApi.sendWelcomeEmailViaGmail({
+                mode: 'template_send',
+                templateId: activeTpl.templateId,
+                deliveryMode,
+                recipients,
+                context: contextPayload,
+                configOverride: buildCleanSavePayload()
+              });
+              state.welcomeEmail.queue = Array.isArray(out.queue) ? out.queue : state.welcomeEmail.queue;
+              state.welcomeEmail.pendingCount = Number(out.pendingCount || 0);
+              updateNavCounts();
+              closeModal();
+              renderWelcomeEmailTab(viewport);
+              const retryNote = out.retriedInBrowserKeyFree
+                ? ' (sent via browser EmailJS without Private Key — enable non-browser API in EmailJS Security for server auto-send)'
+                : '';
+              toast(
+                out.failedCount > 0
+                  ? `Sent ${out.sentCount} email(s); ${out.failedCount} failed.${retryNote}`
+                  : `Sent "${activeTpl.name}" to ${out.sentCount} recipient(s)${retryNote}.`
+              );
+            } catch (err) {
+              toast(err instanceof Error ? err.message : 'Failed to send template email.', 'error');
+              if (sendBtn) {
+                sendBtn.disabled = false;
+                sendBtn.textContent = 'Send Now';
+              }
+            }
+          };
+        }
       };
     }
 
@@ -22627,8 +23347,8 @@
           return;
         }
         openWelcomeSendConfirmModal({
-          title: 'Send Test Welcome Email',
-          message: `Send a test welcome email from jiedeedu@gmail.com to ${target}?`,
+          title: `Send Test: ${activeTpl.name}`,
+          message: `Send a test "${activeTpl.name}" email from jiedeedu@gmail.com to ${target}?`,
           recipients: [{ recipientName: 'Test Recipient', recipientEmail: target }],
           confirmLabel: 'Send Test Email',
           onConfirm: async () => {
@@ -22636,26 +23356,18 @@
             if (!liveApi || typeof liveApi.sendWelcomeEmailViaGmail !== 'function') {
               throw new Error('Gmail client helper not ready yet. Please refresh.');
             }
-            await liveApi.sendWelcomeEmailViaGmail({
+            const out = await liveApi.sendWelcomeEmailViaGmail({
               mode: 'test',
+              templateId: activeTpl.templateId,
               deliveryMode,
               testEmail: target,
-              configOverride: {
-                enabled: cfg.enabled !== false,
-                deliveryMode,
-                appsScriptUrl: cfg.appsScriptUrl,
-                emailjsServiceId: cfg.emailjsServiceId,
-                emailjsTemplateId: cfg.emailjsTemplateId,
-                emailjsPublicKey: cfg.emailjsPublicKey,
-                brevoSenderEmail: cfg.brevoSenderEmail,
-                senderName: cfg.senderName,
-                subject: cfg.subject,
-                bodyText: cfg.bodyText,
-                ctaLabel: cfg.ctaLabel,
-                ctaUrl: cfg.ctaUrl
-              }
+              configOverride: buildCleanSavePayload()
             });
-            toast(`Test welcome email sent to ${target} from jiedeedu@gmail.com.`);
+            toast(
+              out && out.retriedInBrowserKeyFree
+                ? `Test "${activeTpl.name}" sent to ${target} via browser EmailJS (enable non-browser API in EmailJS Security for server auto-send).`
+                : `Test "${activeTpl.name}" sent to ${target} from jiedeedu@gmail.com.`
+            );
           }
         });
       };
@@ -22667,8 +23379,8 @@
         const pendingList = allQueue.filter((q) => q.status === 'pending');
         if (pendingList.length === 0) return;
         openWelcomeSendConfirmModal({
-          title: `Send ${pendingList.length} Pending Welcome Email${pendingList.length === 1 ? '' : 's'}`,
-          message: `Send welcome emails from jiedeedu@gmail.com to ${pendingList.length} pending recipient${pendingList.length === 1 ? '' : 's'}?`,
+          title: `Send ${pendingList.length} Pending Email${pendingList.length === 1 ? '' : 's'}`,
+          message: `Send queued emails from jiedeedu@gmail.com to ${pendingList.length} pending recipient${pendingList.length === 1 ? '' : 's'}?`,
           recipients: pendingList,
           confirmLabel: `Send ${pendingList.length} Email${pendingList.length === 1 ? '' : 's'}`,
           onConfirm: async () => {
@@ -22679,16 +23391,18 @@
             const out = await liveApi.sendWelcomeEmailViaGmail({
               mode: 'batch',
               deliveryMode,
-              queueIds: pendingList.map((q) => q.queueId)
+              queueIds: pendingList.map((q) => q.queueId),
+              configOverride: buildCleanSavePayload()
             });
             state.welcomeEmail.queue = Array.isArray(out.queue) ? out.queue : state.welcomeEmail.queue;
             state.welcomeEmail.pendingCount = Number(out.pendingCount || 0);
             updateNavCounts();
             renderWelcomeEmailTab(viewport);
+            const retryNote = out.retriedInBrowserKeyFree ? ' (retried key-free in browser)' : '';
             toast(
               out.failedCount > 0
-                ? `Sent ${out.sentCount} welcome email(s); ${out.failedCount} failed.`
-                : `Sent ${out.sentCount} welcome email(s) from jiedeedu@gmail.com.`
+                ? `Sent ${out.sentCount} email(s); ${out.failedCount} failed${retryNote}.`
+                : `Sent ${out.sentCount} email(s) from jiedeedu@gmail.com${retryNote}.`
             );
           }
         });
@@ -22701,6 +23415,14 @@
         renderWelcomeEmailTab(viewport);
       };
     });
+
+    const queueTplFilterEl = document.getElementById('welcomeQueueTemplateFilter');
+    if (queueTplFilterEl) {
+      queueTplFilterEl.onchange = () => {
+        state.filters.welcomeQueueTemplate = queueTplFilterEl.value || 'all';
+        renderWelcomeEmailTab(viewport);
+      };
+    }
 
     const queueSearchInput = document.getElementById('welcomeQueueSearchInput');
     if (queueSearchInput) {
@@ -22721,11 +23443,12 @@
         const qid = btn.getAttribute('data-wsend-id');
         const target = allQueue.find((q) => q.queueId === qid);
         if (!target) return;
+        const tLabel = target.templateName || templatesMap[target.templateId]?.name || 'Email';
         openWelcomeSendConfirmModal({
-          title: 'Send Welcome Email',
-          message: `Send welcome email from jiedeedu@gmail.com to ${target.recipientEmail}?`,
+          title: `Send ${tLabel}`,
+          message: `Send "${tLabel}" from jiedeedu@gmail.com to ${target.recipientEmail}?`,
           recipients: [target],
-          confirmLabel: 'Send Welcome Email',
+          confirmLabel: 'Send Email',
           onConfirm: async () => {
             const liveApi = await resolveLiveGmailApi('sendWelcomeEmailViaGmail');
             if (!liveApi || typeof liveApi.sendWelcomeEmailViaGmail !== 'function') {
@@ -22734,13 +23457,19 @@
             const out = await liveApi.sendWelcomeEmailViaGmail({
               mode: 'single',
               deliveryMode,
-              queueIds: [target.queueId]
+              templateId: target.templateId || 'welcome',
+              queueIds: [target.queueId],
+              configOverride: buildCleanSavePayload()
             });
             state.welcomeEmail.queue = Array.isArray(out.queue) ? out.queue : state.welcomeEmail.queue;
             state.welcomeEmail.pendingCount = Number(out.pendingCount || 0);
             updateNavCounts();
             renderWelcomeEmailTab(viewport);
-            toast(`Welcome email sent to ${target.recipientEmail}.`);
+            toast(
+              out && out.retriedInBrowserKeyFree
+                ? `${tLabel} sent to ${target.recipientEmail} via browser EmailJS.`
+                : `${tLabel} sent to ${target.recipientEmail}.`
+            );
           }
         });
       };
@@ -22754,14 +23483,14 @@
         try {
           const liveApi = await resolveLiveGmailApi('dismissWelcomeEmailQueueItems');
           if (!liveApi || typeof liveApi.dismissWelcomeEmailQueueItems !== 'function') {
-            throw new Error('Welcome email client helper not ready yet. Please refresh.');
+            throw new Error('Email client helper not ready yet. Please refresh.');
           }
           const out = await liveApi.dismissWelcomeEmailQueueItems([qid]);
           state.welcomeEmail.queue = Array.isArray(out.queue) ? out.queue : state.welcomeEmail.queue;
           state.welcomeEmail.pendingCount = Number(out.pendingCount || 0);
           updateNavCounts();
           renderWelcomeEmailTab(viewport);
-          toast('Removed item from welcome email queue.');
+          toast('Removed item from email queue.');
         } catch (err) {
           btn.disabled = false;
           toast(err instanceof Error ? err.message : 'Failed to remove item.', 'error');
@@ -22903,6 +23632,7 @@
     state.welcomeEmail = {
       config: null,
       draftConfig: null,
+      activeTemplateId: 'welcome',
       queue: [],
       pendingCount: 0,
       testEmail: '',

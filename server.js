@@ -220,7 +220,117 @@ function writeClassesStore(store) {
   }
 }
 
+function getDefaultEmailTemplatesServer() {
+  return {
+    welcome: {
+      templateId: 'welcome',
+      name: 'Welcome Email',
+      eventKey: 'welcome',
+      isBuiltIn: true,
+      enabled: true,
+      autoSend: true,
+      emailjsTemplateIdOverride: '',
+      senderName: 'JiedeEdu',
+      subject: 'Welcome to JiedeEdu, {{name}}!',
+      bodyText: [
+        'Hello {{name}},',
+        '',
+        'Welcome to JiedeEdu! Your {{role}} account ({{email}}) is now ready.',
+        '',
+        'Sign in anytime to start your Mandarin lessons, interactive stories, short reels, and practice games.',
+        '',
+        'Warm regards,',
+        'JiedeEdu Team'
+      ].join('\n'),
+      ctaLabel: 'Open JiedeEdu',
+      ctaUrl: 'https://www.jiede-edu.com',
+      updatedAt: ''
+    },
+    email_verification: {
+      templateId: 'email_verification',
+      name: 'Email Verification',
+      eventKey: 'email_verification',
+      isBuiltIn: true,
+      enabled: true,
+      autoSend: true,
+      emailjsTemplateIdOverride: '',
+      senderName: 'JiedeEdu',
+      subject: 'Verify your JiedeEdu email address',
+      bodyText: [
+        'Hello {{name}},',
+        '',
+        'Please confirm your email address ({{email}}) for your JiedeEdu account using the verification code below:',
+        '',
+        'Verification Code: {{verificationCode}}',
+        '',
+        'This code expires in 15 minutes. If you did not request this verification, you can safely ignore this email.',
+        '',
+        'Warm regards,',
+        'JiedeEdu Team'
+      ].join('\n'),
+      ctaLabel: 'Open JiedeEdu',
+      ctaUrl: 'https://www.jiede-edu.com',
+      updatedAt: ''
+    },
+    membership_request: {
+      templateId: 'membership_request',
+      name: 'Membership Subscription Request',
+      eventKey: 'membership_request',
+      isBuiltIn: true,
+      enabled: true,
+      autoSend: true,
+      emailjsTemplateIdOverride: '',
+      senderName: 'JiedeEdu',
+      subject: 'Membership request received — {{planTitle}}',
+      bodyText: [
+        'Hello {{name}},',
+        '',
+        'Thank you for submitting your membership subscription request ({{requestId}}) on JiedeEdu.',
+        '',
+        'Plan: {{planTitle}}',
+        'Amount: {{amountLabel}}',
+        '',
+        'Our team is reviewing your payment confirmation and will activate your access shortly.',
+        '',
+        'Warm regards,',
+        'JiedeEdu Team'
+      ].join('\n'),
+      ctaLabel: 'Check Request Status',
+      ctaUrl: 'https://www.jiede-edu.com',
+      updatedAt: ''
+    },
+    membership_approved: {
+      templateId: 'membership_approved',
+      name: 'Membership Subscription Successful',
+      eventKey: 'membership_approved',
+      isBuiltIn: true,
+      enabled: true,
+      autoSend: true,
+      emailjsTemplateIdOverride: '',
+      senderName: 'JiedeEdu',
+      subject: 'Your JiedeEdu membership is now active — {{planTitle}}',
+      bodyText: [
+        'Hello {{name}},',
+        '',
+        'Great news! Your membership subscription for {{planTitle}} has been approved and is now active.',
+        '',
+        'Validity / Expiry: {{expiryDate}}',
+        '',
+        'Sign in anytime to enjoy your unlocked Mandarin lessons, audio stories, and practice exercises.',
+        '',
+        'Warm regards,',
+        'JiedeEdu Team'
+      ].join('\n'),
+      ctaLabel: 'Start Learning',
+      ctaUrl: 'https://www.jiede-edu.com',
+      updatedAt: ''
+    }
+  };
+}
+
 function getDefaultWelcomeEmailConfig() {
+  const templates = getDefaultEmailTemplatesServer();
+  const w = templates.welcome;
   return {
     enabled: true,
     deliveryMode: 'apps_script',
@@ -234,20 +344,12 @@ function getDefaultWelcomeEmailConfig() {
     brevoSenderEmail: 'jiedeedu@gmail.com',
     brevoApiKey: '',
     senderEmail: 'jiedeedu@gmail.com',
-    senderName: 'JiedeEdu',
-    subject: 'Welcome to JiedeEdu, {{name}}!',
-    bodyText: [
-      'Hello {{name}},',
-      '',
-      'Welcome to JiedeEdu! Your {{role}} account ({{email}}) is now ready.',
-      '',
-      'Sign in anytime to start your Mandarin lessons, interactive stories, short reels, and practice games.',
-      '',
-      'Warm regards,',
-      'JiedeEdu Team'
-    ].join('\n'),
-    ctaLabel: 'Open JiedeEdu',
-    ctaUrl: 'https://www.jiede-edu.com',
+    senderName: w.senderName,
+    subject: w.subject,
+    bodyText: w.bodyText,
+    ctaLabel: w.ctaLabel,
+    ctaUrl: w.ctaUrl,
+    templates,
     updatedBy: '',
     updatedAt: ''
   };
@@ -276,7 +378,8 @@ function readAuthStore() {
       lessonCatalog: parsed && parsed.lessonCatalog && typeof parsed.lessonCatalog === 'object' ? parsed.lessonCatalog : {},
       activeSessions: parsed && parsed.activeSessions && typeof parsed.activeSessions === 'object' ? parsed.activeSessions : {},
       welcomeEmailConfig: { ...getDefaultWelcomeEmailConfig(), ...rawWelcomeCfg, senderEmail: 'jiedeedu@gmail.com' },
-      welcomeEmailQueue: Array.isArray(parsed?.welcomeEmailQueue) ? parsed.welcomeEmailQueue : []
+      welcomeEmailQueue: Array.isArray(parsed?.welcomeEmailQueue) ? parsed.welcomeEmailQueue : [],
+      emailVerifications: parsed && parsed.emailVerifications && typeof parsed.emailVerifications === 'object' ? parsed.emailVerifications : {}
     };
   } catch (err) {
     console.warn('Could not read data/auth-store.json:', err.message);
@@ -2053,18 +2156,111 @@ function sanitizeOptionalEmailServer(rawEmail, fallback = WELCOME_SENDER_EMAIL) 
   return fallback;
 }
 
+function sanitizeTemplateIdServer(rawId) {
+  const clean = String(rawId || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+  return clean || '';
+}
+
+function sanitizeSingleEmailTemplateServer(rawTpl, fallbackTpl, nowIso = '') {
+  const src = rawTpl && typeof rawTpl === 'object' ? rawTpl : {};
+  const fb = fallbackTpl && typeof fallbackTpl === 'object' ? fallbackTpl : getDefaultEmailTemplatesServer().welcome;
+  const tplId = sanitizeTemplateIdServer(src.templateId || fb.templateId || '') || 'custom_template';
+  const builtInIds = new Set(['welcome', 'email_verification', 'membership_request', 'membership_approved']);
+  const isBuiltIn = builtInIds.has(tplId);
+  const defaultEventKey = isBuiltIn ? tplId : 'custom';
+  const rawEventKey = sanitizeTemplateIdServer(src.eventKey || fb.eventKey || defaultEventKey) || defaultEventKey;
+  const eventKey = isBuiltIn ? tplId : rawEventKey;
+  const name = stripHeaderControlsServer(src.name !== undefined ? src.name : fb.name || tplId, 80) || fb.name || tplId;
+  const enabled = typeof src.enabled === 'boolean' ? src.enabled : typeof fb.enabled === 'boolean' ? fb.enabled : true;
+  const autoSend = typeof src.autoSend === 'boolean' ? src.autoSend : typeof fb.autoSend === 'boolean' ? fb.autoSend : isBuiltIn;
+  const emailjsTemplateIdOverride = stripHeaderControlsServer(
+    src.emailjsTemplateIdOverride !== undefined ? src.emailjsTemplateIdOverride : fb.emailjsTemplateIdOverride || '',
+    120
+  );
+  const senderName = stripHeaderControlsServer(
+    src.senderName !== undefined ? src.senderName : fb.senderName || 'JiedeEdu',
+    80
+  ) || 'JiedeEdu';
+  const subject = stripHeaderControlsServer(
+    src.subject !== undefined ? src.subject : fb.subject || 'Message from JiedeEdu',
+    180
+  ) || fb.subject || 'Message from JiedeEdu';
+  const bodyRaw = String(src.bodyText !== undefined ? src.bodyText : fb.bodyText !== undefined ? fb.bodyText : '')
+    .trim()
+    .slice(0, 4000);
+  const bodyText = bodyRaw || fb.bodyText || 'Hello {{name}},';
+  const ctaLabel = stripHeaderControlsServer(
+    src.ctaLabel !== undefined ? src.ctaLabel : fb.ctaLabel !== undefined ? fb.ctaLabel : '',
+    60
+  );
+  const ctaUrl = sanitizeHttpUrlServer(
+    src.ctaUrl !== undefined ? src.ctaUrl : fb.ctaUrl || 'https://www.jiede-edu.com',
+    'https://www.jiede-edu.com'
+  );
+  return {
+    templateId: tplId,
+    name,
+    eventKey,
+    isBuiltIn,
+    enabled,
+    autoSend,
+    emailjsTemplateIdOverride,
+    senderName,
+    subject,
+    bodyText,
+    ctaLabel,
+    ctaUrl,
+    updatedAt: String(src.updatedAt || fb.updatedAt || nowIso || '').trim().slice(0, 40)
+  };
+}
+
+function sanitizeEmailTemplatesMapServer(incomingTemplates, prevTemplates, legacyWelcomeFallback, nowIso) {
+  const builtInDefaults = getDefaultEmailTemplatesServer();
+  const prevMap = prevTemplates && typeof prevTemplates === 'object' ? prevTemplates : {};
+  const hasIncomingMap = incomingTemplates && typeof incomingTemplates === 'object' && !Array.isArray(incomingTemplates);
+  const inMap = hasIncomingMap ? incomingTemplates : {};
+  const out = {};
+
+  for (const key of Object.keys(builtInDefaults)) {
+    const defTpl = builtInDefaults[key];
+    const prevItem = prevMap[key] || (key === 'welcome' ? legacyWelcomeFallback : null);
+    const mergedPrev = prevItem ? sanitizeSingleEmailTemplateServer(prevItem, defTpl, nowIso) : defTpl;
+    const inItem = inMap[key];
+    out[key] = inItem
+      ? sanitizeSingleEmailTemplateServer({ ...inItem, templateId: key, isBuiltIn: true, eventKey: key, updatedAt: nowIso }, mergedPrev, nowIso)
+      : mergedPrev;
+  }
+
+  const customSource = hasIncomingMap ? inMap : prevMap;
+  let customCount = 0;
+  for (const rawKey of Object.keys(customSource)) {
+    if (customCount >= 26) break;
+    const cid = sanitizeTemplateIdServer(rawKey || customSource[rawKey]?.templateId);
+    if (!cid || builtInDefaults[cid]) continue;
+    const rawCustom = customSource[rawKey];
+    if (!rawCustom || typeof rawCustom !== 'object') continue;
+    const prevCustom = prevMap[cid] || null;
+    out[cid] = sanitizeSingleEmailTemplateServer(
+      { ...rawCustom, templateId: cid, isBuiltIn: false, eventKey: rawCustom.eventKey || 'custom', updatedAt: hasIncomingMap ? nowIso : (rawCustom.updatedAt || nowIso) },
+      prevCustom || { templateId: cid, name: rawCustom.name || 'Custom Template', eventKey: 'custom', isBuiltIn: false, enabled: true, autoSend: false, senderName: 'JiedeEdu', subject: 'Update from JiedeEdu, {{name}}', bodyText: 'Hello {{name}},\n\n', ctaLabel: 'Open JiedeEdu', ctaUrl: 'https://www.jiede-edu.com' },
+      nowIso
+    );
+    customCount += 1;
+  }
+  return out;
+}
+
 function sanitizeWelcomeEmailConfigServer(raw, updatedByUid = '', existingConfig = null, opts = {}) {
   const defaults = getDefaultWelcomeEmailConfig();
   const src = raw && typeof raw === 'object' ? raw : {};
   const prev = existingConfig && typeof existingConfig === 'object' ? existingConfig : {};
-  const enabled = typeof src.enabled === 'boolean' ? src.enabled : typeof prev.enabled === 'boolean' ? prev.enabled : defaults.enabled;
+  const nowIso = new Date().toISOString();
   const deliveryMode = normalizeWelcomeDeliveryModeServer(src.deliveryMode || prev.deliveryMode || defaults.deliveryMode);
-  const autoSendOnRegister =
-    typeof src.autoSendOnRegister === 'boolean'
-      ? src.autoSendOnRegister
-      : typeof prev.autoSendOnRegister === 'boolean'
-      ? prev.autoSendOnRegister
-      : defaults.autoSendOnRegister;
 
   const isAppsPlaceholder = typeof src.appsScriptUrl === 'string' && /^\(configured via/i.test(src.appsScriptUrl.trim());
   const appsScriptUrl =
@@ -2109,17 +2305,57 @@ function sanitizeWelcomeEmailConfigServer(raw, updatedByUid = '', existingConfig
     brevoApiKey = stripHeaderControlsServer(src.brevoApiKey, 240);
   }
 
-  const senderName = stripHeaderControlsServer(src.senderName || prev.senderName || defaults.senderName, 80) || defaults.senderName;
-  const subject = stripHeaderControlsServer(src.subject || prev.subject || defaults.subject, 180) || defaults.subject;
-  const bodyRaw = String(src.bodyText !== undefined ? src.bodyText : prev.bodyText !== undefined ? prev.bodyText : defaults.bodyText)
-    .trim()
-    .slice(0, 4000);
-  const bodyText = bodyRaw || defaults.bodyText;
-  const ctaLabel = stripHeaderControlsServer(
-    src.ctaLabel !== undefined ? src.ctaLabel : prev.ctaLabel !== undefined ? prev.ctaLabel : defaults.ctaLabel,
-    60
-  );
-  const ctaUrl = sanitizeHttpUrlServer(src.ctaUrl || prev.ctaUrl || defaults.ctaUrl, defaults.ctaUrl);
+  const legacyPrevWelcome = {
+    templateId: 'welcome',
+    name: 'Welcome Email',
+    eventKey: 'welcome',
+    isBuiltIn: true,
+    enabled: typeof prev.enabled === 'boolean' ? prev.enabled : defaults.enabled,
+    autoSend: typeof prev.autoSendOnRegister === 'boolean' ? prev.autoSendOnRegister : defaults.autoSendOnRegister,
+    senderName: prev.senderName || defaults.senderName,
+    subject: prev.subject || defaults.subject,
+    bodyText: prev.bodyText || defaults.bodyText,
+    ctaLabel: prev.ctaLabel !== undefined ? prev.ctaLabel : defaults.ctaLabel,
+    ctaUrl: prev.ctaUrl || defaults.ctaUrl
+  };
+
+  const hasTemplatesPayload = src.templates && typeof src.templates === 'object' && !Array.isArray(src.templates);
+  const templates = sanitizeEmailTemplatesMapServer(src.templates, prev.templates, legacyPrevWelcome, nowIso);
+
+  // Sync top-level legacy Welcome fields <-> templates.welcome bidirectionally
+  if (!hasTemplatesPayload) {
+    const w = templates.welcome;
+    const hasTopWelcomePatch =
+      src.enabled !== undefined ||
+      src.autoSendOnRegister !== undefined ||
+      src.senderName !== undefined ||
+      src.subject !== undefined ||
+      src.bodyText !== undefined ||
+      src.ctaLabel !== undefined ||
+      src.ctaUrl !== undefined;
+    if (hasTopWelcomePatch) {
+      templates.welcome = sanitizeSingleEmailTemplateServer(
+        {
+          ...w,
+          enabled: typeof src.enabled === 'boolean' ? src.enabled : w.enabled,
+          autoSend: typeof src.autoSendOnRegister === 'boolean' ? src.autoSendOnRegister : w.autoSend,
+          senderName: src.senderName !== undefined ? src.senderName : w.senderName,
+          subject: src.subject !== undefined ? src.subject : w.subject,
+          bodyText: src.bodyText !== undefined ? src.bodyText : w.bodyText,
+          ctaLabel: src.ctaLabel !== undefined ? src.ctaLabel : w.ctaLabel,
+          ctaUrl: src.ctaUrl !== undefined ? src.ctaUrl : w.ctaUrl,
+          updatedAt: nowIso
+        },
+        w,
+        nowIso
+      );
+    }
+  }
+
+  const syncedWelcome = templates.welcome;
+  const enabled = typeof syncedWelcome.enabled === 'boolean' ? syncedWelcome.enabled : defaults.enabled;
+  const autoSendOnRegister = typeof syncedWelcome.autoSend === 'boolean' ? syncedWelcome.autoSend : defaults.autoSendOnRegister;
+
   return {
     enabled,
     deliveryMode,
@@ -2133,13 +2369,14 @@ function sanitizeWelcomeEmailConfigServer(raw, updatedByUid = '', existingConfig
     brevoSenderEmail,
     brevoApiKey,
     senderEmail: WELCOME_SENDER_EMAIL,
-    senderName,
-    subject,
-    bodyText,
-    ctaLabel,
-    ctaUrl,
+    senderName: syncedWelcome.senderName,
+    subject: syncedWelcome.subject,
+    bodyText: syncedWelcome.bodyText,
+    ctaLabel: syncedWelcome.ctaLabel,
+    ctaUrl: syncedWelcome.ctaUrl,
+    templates,
     updatedBy: stripHeaderControlsServer(updatedByUid || src.updatedBy || prev.updatedBy || '', 128),
-    updatedAt: new Date().toISOString()
+    updatedAt: nowIso
   };
 }
 
@@ -2221,8 +2458,19 @@ function toPublicWelcomeEmailConfigServer(config) {
     bodyText: clean.bodyText,
     ctaLabel: clean.ctaLabel,
     ctaUrl: clean.ctaUrl,
+    templates: clean.templates,
     updatedBy: clean.updatedBy,
     updatedAt: clean.updatedAt
+  };
+}
+
+function sanitizeQueueContextServer(rawCtx) {
+  if (!rawCtx || typeof rawCtx !== 'object') return {};
+  return {
+    planTitle: stripHeaderControlsServer(rawCtx.planTitle || '', 160),
+    amountLabel: stripHeaderControlsServer(rawCtx.amountLabel || '', 60),
+    expiryDate: stripHeaderControlsServer(rawCtx.expiryDate || '', 60),
+    requestId: stripHeaderControlsServer(rawCtx.requestId || '', 80)
   };
 }
 
@@ -2231,16 +2479,31 @@ function sanitizeWelcomeQueueItemServer(raw) {
   const statusRaw = String(src.status || 'pending').trim().toLowerCase();
   const status = statusRaw === 'sent' ? 'sent' : statusRaw === 'failed' ? 'failed' : 'pending';
   const sourceRaw = String(src.source || 'self_register').trim().toLowerCase();
-  const source = sourceRaw === 'admin_create' ? 'admin_create' : 'self_register';
+  const allowedSources = new Set([
+    'self_register',
+    'admin_create',
+    'email_verification',
+    'membership_request',
+    'membership_approved',
+    'custom_send'
+  ]);
+  const source = allowedSources.has(sourceRaw) ? sourceRaw : 'self_register';
   const roleRaw = String(src.role || 'student').trim().toLowerCase();
   const role = roleRaw === 'admin' ? 'admin' : roleRaw === 'teacher' ? 'teacher' : 'student';
+  const templateId = sanitizeTemplateIdServer(src.templateId || 'welcome') || 'welcome';
+  const builtInDefaults = getDefaultEmailTemplatesServer();
+  const fallbackName = builtInDefaults[templateId]?.name || 'Email Notice';
+  const templateName = stripHeaderControlsServer(src.templateName || fallbackName, 80) || fallbackName;
   return {
     queueId: stripHeaderControlsServer(src.queueId || '', 128),
     uid: stripHeaderControlsServer(src.uid || '', 128),
     recipientEmail: stripHeaderControlsServer(src.recipientEmail || '', 160).toLowerCase(),
     recipientName: stripHeaderControlsServer(src.recipientName || 'Learner', 80) || 'Learner',
     role,
+    templateId,
+    templateName,
     source,
+    context: sanitizeQueueContextServer(src.context),
     status,
     gmailMessageId: stripHeaderControlsServer(src.gmailMessageId || '', 160),
     errorMessage: stripHeaderControlsServer(src.errorMessage || '', 300),
@@ -2250,29 +2513,50 @@ function sanitizeWelcomeQueueItemServer(raw) {
   };
 }
 
-function enqueueWelcomeEmailServer(store, user, source = 'self_register') {
-  if (!store || !user || !user.email) return null;
-  const cfg = store.welcomeEmailConfig && typeof store.welcomeEmailConfig === 'object'
-    ? store.welcomeEmailConfig
-    : getDefaultWelcomeEmailConfig();
-  if (cfg.enabled === false) return null;
+function resolveTemplateFromConfigServer(config, templateId) {
+  const cfg = sanitizeWelcomeEmailConfigServer(config, config?.updatedBy || '', config, { strict: false });
+  const tid = sanitizeTemplateIdServer(templateId || 'welcome') || 'welcome';
+  return cfg.templates?.[tid] || cfg.templates?.welcome || getDefaultEmailTemplatesServer().welcome;
+}
+
+function enqueueEmailTemplateServer(store, { uid, recipientEmail, recipientName, role, templateId = 'welcome', source = 'self_register', context = {} }) {
+  if (!store || !recipientEmail) return null;
+  const cfg = sanitizeWelcomeEmailConfigServer(store.welcomeEmailConfig, store.welcomeEmailConfig?.updatedBy || '', store.welcomeEmailConfig);
+  const tpl = resolveTemplateFromConfigServer(cfg, templateId);
+  if (tpl.enabled === false) return null;
   if (!Array.isArray(store.welcomeEmailQueue)) store.welcomeEmailQueue = [];
-  const cleanEmail = String(user.email || '').trim().toLowerCase();
+  const cleanEmail = String(recipientEmail || '').trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return null;
 
-  const existing = store.welcomeEmailQueue.find(
-    (item) => item && item.uid === user.uid && (item.status === 'pending' || item.status === 'sent')
-  );
-  if (existing) return existing;
+  const cleanUid = String(uid || '').trim();
+  const cleanCtx = sanitizeQueueContextServer(context);
+  if (tpl.templateId === 'welcome' && cleanUid) {
+    const existing = store.welcomeEmailQueue.find(
+      (item) => item && item.uid === cleanUid && (item.templateId || 'welcome') === 'welcome' && (item.status === 'pending' || item.status === 'sent')
+    );
+    if (existing) return existing;
+  } else if ((tpl.templateId === 'membership_request' || tpl.templateId === 'membership_approved') && cleanCtx.requestId) {
+    const existingReqMail = store.welcomeEmailQueue.find(
+      (item) =>
+        item &&
+        (item.templateId || 'welcome') === tpl.templateId &&
+        item.context?.requestId === cleanCtx.requestId &&
+        (item.status === 'pending' || item.status === 'sent')
+    );
+    if (existingReqMail) return existingReqMail;
+  }
 
   const nowIso = new Date().toISOString();
   const item = sanitizeWelcomeQueueItemServer({
     queueId: `wel_${crypto.randomBytes(8).toString('hex')}`,
-    uid: user.uid,
+    uid: cleanUid,
     recipientEmail: cleanEmail,
-    recipientName: String(user.username || cleanEmail.split('@')[0] || 'Learner'),
-    role: normalizeServerRole(user.role, cleanEmail),
-    source: source === 'admin_create' ? 'admin_create' : 'self_register',
+    recipientName: String(recipientName || cleanEmail.split('@')[0] || 'Learner'),
+    role: normalizeServerRole(role, cleanEmail),
+    templateId: tpl.templateId,
+    templateName: tpl.name,
+    source,
+    context: cleanCtx,
     status: 'pending',
     gmailMessageId: '',
     errorMessage: '',
@@ -2287,13 +2571,36 @@ function enqueueWelcomeEmailServer(store, user, source = 'self_register') {
   return item;
 }
 
+function enqueueWelcomeEmailServer(store, user, source = 'self_register') {
+  if (!store || !user || !user.email) return null;
+  return enqueueEmailTemplateServer(store, {
+    uid: user.uid,
+    recipientEmail: user.email,
+    recipientName: user.username || String(user.email).split('@')[0] || 'Learner',
+    role: user.role,
+    templateId: 'welcome',
+    source: source === 'admin_create' ? 'admin_create' : 'self_register'
+  });
+}
+
 function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
   const cfg = sanitizeWelcomeEmailConfigServer(config, config?.updatedBy || '');
+  const targetTemplateId = opts.templateId || recipient?.templateId || 'welcome';
+  const tpl = resolveTemplateFromConfigServer(cfg, targetTemplateId);
   const recipientName = stripHeaderControlsServer(recipient?.recipientName || recipient?.username || 'Learner', 80) || 'Learner';
   const recipientEmail = stripHeaderControlsServer(recipient?.recipientEmail || recipient?.email || '', 160).toLowerCase();
   const roleWord = recipient?.role === 'teacher' ? 'Teacher' : recipient?.role === 'admin' ? 'Admin' : 'Student';
-  const loginUrl = sanitizeHttpUrlServer(cfg.ctaUrl, 'https://www.jiede-edu.com');
+  const loginUrl = sanitizeHttpUrlServer(tpl.ctaUrl, 'https://www.jiede-edu.com');
   const tempPassword = String(opts.temporaryPassword || '').trim().slice(0, 128);
+  const ctx = {
+    ...(recipient?.context && typeof recipient.context === 'object' ? recipient.context : {}),
+    ...(opts.context && typeof opts.context === 'object' ? opts.context : {})
+  };
+  const planTitle = stripHeaderControlsServer(ctx.planTitle || 'Membership Plan', 160);
+  const amountLabel = stripHeaderControlsServer(ctx.amountLabel || 'See account billing', 60);
+  const expiryDate = stripHeaderControlsServer(ctx.expiryDate || 'Active (No expiry set)', 60);
+  const requestId = stripHeaderControlsServer(ctx.requestId || '—', 80);
+  const verificationCode = stripHeaderControlsServer(opts.verificationCode || ctx.verificationCode || '', 24);
 
   const applyTokens = (templateStr) =>
     String(templateStr || '')
@@ -2301,18 +2608,26 @@ function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
       .replace(/\{\{\s*username\s*\}\}/gi, recipientName)
       .replace(/\{\{\s*email\s*\}\}/gi, recipientEmail)
       .replace(/\{\{\s*role\s*\}\}/gi, roleWord)
+      .replace(/\{\{\s*planTitle\s*\}\}/gi, planTitle)
+      .replace(/\{\{\s*amountLabel\s*\}\}/gi, amountLabel)
+      .replace(/\{\{\s*expiryDate\s*\}\}/gi, expiryDate)
+      .replace(/\{\{\s*requestId\s*\}\}/gi, requestId)
+      .replace(/\{\{\s*verificationCode\s*\}\}/gi, verificationCode)
       .replace(/\{\{\s*loginUrl\s*\}\}/gi, loginUrl)
       .replace(/\{\{\s*temporaryPassword\s*\}\}/gi, tempPassword);
 
-  const subject = stripHeaderControlsServer(applyTokens(cfg.subject), 180) || `Welcome to JiedeEdu, ${recipientName}!`;
-  let bodyText = applyTokens(cfg.bodyText);
-  if (tempPassword && !/\{\{\s*temporaryPassword\s*\}\}/i.test(cfg.bodyText)) {
+  const subject = stripHeaderControlsServer(applyTokens(tpl.subject), 180) || `Message from JiedeEdu`;
+  let bodyText = applyTokens(tpl.bodyText);
+  if (tempPassword && !/\{\{\s*temporaryPassword\s*\}\}/i.test(tpl.bodyText)) {
     bodyText += `\n\nTemporary Password: ${tempPassword}\nPlease sign in and update your password inside Account -> Profile & Membership.`;
+  }
+  if (verificationCode && !/\{\{\s*verificationCode\s*\}\}/i.test(tpl.bodyText)) {
+    bodyText += `\n\nVerification Code: ${verificationCode}`;
   }
 
   const textLines = [bodyText];
-  if (cfg.ctaLabel) {
-    textLines.push('', `${cfg.ctaLabel}: ${loginUrl}`);
+  if (tpl.ctaLabel) {
+    textLines.push('', `${tpl.ctaLabel}: ${loginUrl}`);
   }
   const text = textLines.join('\n');
 
@@ -2327,10 +2642,10 @@ function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
     })
     .join('');
 
-  const ctaBlockHtml = cfg.ctaLabel
+  const ctaBlockHtml = tpl.ctaLabel
     ? `<div style="margin:24px 0 8px;">
          <a href="${escapeHtmlEmailServer(loginUrl)}" style="display:inline-block; background:#b91c1c; color:#ffffff; text-decoration:none; font-weight:700; font-size:14px; padding:12px 22px; border-radius:8px;">
-           ${escapeHtmlEmailServer(cfg.ctaLabel)}
+           ${escapeHtmlEmailServer(tpl.ctaLabel)}
          </a>
        </div>`
     : '';
@@ -2341,7 +2656,7 @@ function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
 <body style="margin:0; padding:24px 12px; background:#f8fafc; font-family:'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
   <div style="max-width:560px; margin:0 auto; background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; overflow:hidden;">
     <div style="padding:20px 24px; border-bottom:1px solid #e2e8f0; background:#fff7f5;">
-      <div style="font-size:12px; font-weight:700; color:#b91c1c; letter-spacing:0.04em;">${escapeHtmlEmailServer(cfg.senderName)}</div>
+      <div style="font-size:12px; font-weight:700; color:#b91c1c; letter-spacing:0.04em;">${escapeHtmlEmailServer(tpl.senderName)}</div>
       <h1 style="margin:6px 0 0; font-size:20px; line-height:1.35; color:#0f172a;">${escapeHtmlEmailServer(subject)}</h1>
     </div>
     <div style="padding:24px;">
@@ -2349,13 +2664,24 @@ function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
       ${ctaBlockHtml}
     </div>
     <div style="padding:14px 24px; border-top:1px solid #e2e8f0; background:#f8fafc; font-size:12px; color:#64748b;">
-      Sent from ${escapeHtmlEmailServer(WELCOME_SENDER_EMAIL)} · ${escapeHtmlEmailServer(cfg.senderName)}
+      Sent from ${escapeHtmlEmailServer(WELCOME_SENDER_EMAIL)} · ${escapeHtmlEmailServer(tpl.senderName)}
     </div>
   </div>
 </body>
 </html>`;
 
-  return { subject, text, html, senderName: cfg.senderName };
+  return {
+    templateId: tpl.templateId,
+    templateName: tpl.name,
+    emailjsTemplateIdOverride: tpl.emailjsTemplateIdOverride || '',
+    ctaLabel: tpl.ctaLabel,
+    ctaUrl: loginUrl,
+    subject,
+    text,
+    html,
+    senderName: tpl.senderName,
+    context: { planTitle, amountLabel, expiryDate, requestId, verificationCode }
+  };
 }
 
 function encodeRfc2047Utf8(text) {
@@ -2429,7 +2755,7 @@ async function verifyGmailOAuthSenderToken(accessToken) {
   const connectedEmail = String(infoData?.email || '').trim().toLowerCase();
   if (connectedEmail !== WELCOME_SENDER_EMAIL) {
     const err = new Error(
-      `Connected Google account is ${connectedEmail || 'unknown'}. Please sign in with ${WELCOME_SENDER_EMAIL} to send welcome emails.`
+      `Connected Google account is ${connectedEmail || 'unknown'}. Please sign in with ${WELCOME_SENDER_EMAIL} to send emails.`
     );
     err.statusCode = 403;
     err.code = 'gmail-wrong-account';
@@ -2489,7 +2815,7 @@ async function sendViaAppsScriptRelayServer({ relayUrl, relaySecret, toEmail, fr
       secret: safeSecret,
       to: safeTo,
       senderName: stripHeaderControlsServer(fromName || 'JiedeEdu', 80),
-      subject: stripHeaderControlsServer(subject || 'Welcome to JiedeEdu', 180),
+      subject: stripHeaderControlsServer(subject || 'Message from JiedeEdu', 180),
       text: String(text || ''),
       html: String(html || ''),
       replyTo: WELCOME_SENDER_EMAIL
@@ -2515,6 +2841,7 @@ async function sendViaAppsScriptRelayServer({ relayUrl, relaySecret, toEmail, fr
 async function sendViaEmailJsServer({
   serviceId,
   templateId,
+  templateIdOverride,
   publicKey,
   privateKey,
   toEmail,
@@ -2526,10 +2853,13 @@ async function sendViaEmailJsServer({
   role,
   ctaLabel,
   ctaUrl,
-  temporaryPassword
+  temporaryPassword,
+  templateKey,
+  templateName,
+  context
 }) {
   const safeService = stripHeaderControlsServer(serviceId, 120);
-  const safeTemplate = stripHeaderControlsServer(templateId, 120);
+  const safeTemplate = stripHeaderControlsServer(templateIdOverride || templateId, 120);
   const safePublic = stripHeaderControlsServer(publicKey, 160);
   const safePrivate = stripHeaderControlsServer(privateKey, 200);
   if (!safeService || !safeTemplate || !safePublic) {
@@ -2544,7 +2874,8 @@ async function sendViaEmailJsServer({
   }
   const safeToName = stripHeaderControlsServer(toName || safeTo.split('@')[0] || 'Learner', 80) || 'Learner';
   const safeFromName = stripHeaderControlsServer(fromName || 'JiedeEdu', 80) || 'JiedeEdu';
-  const safeSubject = stripHeaderControlsServer(subject || 'Welcome to JiedeEdu', 180) || 'Welcome to JiedeEdu';
+  const safeSubject = stripHeaderControlsServer(subject || 'Message from JiedeEdu', 180) || 'Message from JiedeEdu';
+  const ctx = context && typeof context === 'object' ? context : {};
 
   const payload = {
     service_id: safeService,
@@ -2564,7 +2895,14 @@ async function sendViaEmailJsServer({
       role: String(role || 'Student'),
       cta_label: stripHeaderControlsServer(ctaLabel || '', 60),
       cta_url: sanitizeHttpUrlServer(ctaUrl || 'https://www.jiede-edu.com'),
-      temporary_password: String(temporaryPassword || '').slice(0, 128)
+      temporary_password: String(temporaryPassword || '').slice(0, 128),
+      template_key: stripHeaderControlsServer(templateKey || 'welcome', 64),
+      template_name: stripHeaderControlsServer(templateName || 'Welcome Email', 80),
+      plan_title: stripHeaderControlsServer(ctx.planTitle || '', 160),
+      amount_label: stripHeaderControlsServer(ctx.amountLabel || '', 60),
+      expiry_date: stripHeaderControlsServer(ctx.expiryDate || '', 60),
+      request_id: stripHeaderControlsServer(ctx.requestId || '', 80),
+      verification_code: stripHeaderControlsServer(ctx.verificationCode || '', 24)
     }
   };
   if (safePrivate) {
@@ -2579,11 +2917,21 @@ async function sendViaEmailJsServer({
   });
   const respText = await res.text().catch(() => '');
   if (!res.ok) {
-    let hint = '';
-    if (res.status === 403 && /non-browser|private/i.test(respText)) {
-      hint = ' Open EmailJS Dashboard -> Account -> Security, enable "Allow EmailJS API for non-browser applications", and save your EmailJS Private Key in Admin Portal.';
+    const isApiDisabled = /api access is disabled|hybrid api access|non-browser|private key/i.test(respText);
+    if (isApiDisabled) {
+      const err = new Error(
+        'EmailJS rejected the Private Key because non-browser API access is disabled on your EmailJS account. ' +
+        'To enable background auto-sending, open https://dashboard.emailjs.com/admin/account/security and enable "Allow EmailJS API for non-browser applications", ' +
+        'or click "Remove Saved Key" in Admin Portal to send from the browser without a Private Key.'
+      );
+      err.statusCode = 403;
+      err.code = 'emailjs-api-disabled';
+      throw err;
     }
-    throw new Error((respText || `EmailJS returned HTTP ${res.status}.`).slice(0, 260) + hint);
+    const err = new Error((respText || `EmailJS returned HTTP ${res.status}.`).slice(0, 260));
+    err.statusCode = res.status >= 400 ? res.status : 502;
+    err.code = 'emailjs-send-failed';
+    throw err;
   }
   return { messageId: `emailjs_${Date.now()}` };
 }
@@ -2603,7 +2951,7 @@ async function sendViaBrevoServer({ apiKey, senderEmail, toEmail, toName, fromNa
   }
   const safeToName = stripHeaderControlsServer(toName || safeTo.split('@')[0] || 'Learner', 80) || 'Learner';
   const safeFromName = stripHeaderControlsServer(fromName || 'JiedeEdu', 80) || 'JiedeEdu';
-  const safeSubject = stripHeaderControlsServer(subject || 'Welcome to JiedeEdu', 180) || 'Welcome to JiedeEdu';
+  const safeSubject = stripHeaderControlsServer(subject || 'Message from JiedeEdu', 180) || 'Message from JiedeEdu';
 
   const res = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
@@ -2632,7 +2980,8 @@ async function sendViaBrevoServer({ apiKey, senderEmail, toEmail, toName, fromNa
 async function tryAutoSendWelcomeItemServer(store, queueItem, opts = {}) {
   if (!store || !queueItem || queueItem.status === 'sent') return false;
   const cfg = sanitizeWelcomeEmailConfigServer(store.welcomeEmailConfig, store.welcomeEmailConfig?.updatedBy || '', store.welcomeEmailConfig);
-  if (cfg.enabled === false || cfg.deliveryMode === 'gmail_oauth' || cfg.autoSendOnRegister === false) {
+  const tpl = resolveTemplateFromConfigServer(cfg, opts.templateId || queueItem.templateId || 'welcome');
+  if (tpl.enabled === false || cfg.deliveryMode === 'gmail_oauth' || tpl.autoSend === false) {
     return false;
   }
 
@@ -2645,12 +2994,18 @@ async function tryAutoSendWelcomeItemServer(store, queueItem, opts = {}) {
 
   const nowIso = new Date().toISOString();
   try {
-    const rendered = renderWelcomeEmailContentServer(cfg, queueItem, { temporaryPassword: opts.temporaryPassword || '' });
+    const rendered = renderWelcomeEmailContentServer(cfg, queueItem, {
+      templateId: tpl.templateId,
+      temporaryPassword: opts.temporaryPassword || '',
+      verificationCode: opts.verificationCode || '',
+      context: opts.context || {}
+    });
     let sent;
     if (cfg.deliveryMode === 'emailjs') {
       sent = await sendViaEmailJsServer({
         serviceId: emailjs.serviceId,
         templateId: emailjs.templateId,
+        templateIdOverride: rendered.emailjsTemplateIdOverride,
         publicKey: emailjs.publicKey,
         privateKey: emailjs.privateKey,
         toEmail: queueItem.recipientEmail,
@@ -2660,9 +3015,12 @@ async function tryAutoSendWelcomeItemServer(store, queueItem, opts = {}) {
         text: rendered.text,
         html: rendered.html,
         role: queueItem.role,
-        ctaLabel: cfg.ctaLabel,
-        ctaUrl: cfg.ctaUrl,
-        temporaryPassword: opts.temporaryPassword || ''
+        ctaLabel: rendered.ctaLabel,
+        ctaUrl: rendered.ctaUrl,
+        temporaryPassword: opts.temporaryPassword || '',
+        templateKey: rendered.templateId,
+        templateName: rendered.templateName,
+        context: rendered.context
       });
     } else if (cfg.deliveryMode === 'brevo') {
       sent = await sendViaBrevoServer({
@@ -2695,7 +3053,7 @@ async function tryAutoSendWelcomeItemServer(store, queueItem, opts = {}) {
     return true;
   } catch (err) {
     queueItem.status = 'failed';
-    queueItem.errorMessage = stripHeaderControlsServer(err?.message || 'Welcome email auto-send failed.', 300);
+    queueItem.errorMessage = stripHeaderControlsServer(err?.message || 'Email auto-send failed.', 300);
     queueItem.updatedAt = nowIso;
     writeAuthStore(store, { skipAsyncGitHub: true });
     return false;
@@ -5024,6 +5382,97 @@ app.get('/api/auth/me', requireAuthToken, (req, res) => {
   res.json(buildSessionResponse(store, latestUser, null));
 });
 
+app.post('/api/auth/send-verification', requireAuthToken, jsonParser, async (req, res) => {
+  try {
+    const store = readAuthStore();
+    const body = req.body || {};
+    const targetUid = req.authUser.role === 'admin' && body.uid ? String(body.uid).trim() : req.authUser.uid;
+    const targetUser = store.users[targetUid];
+    if (!targetUser) {
+      return res.status(404).json({ success: false, error: 'Account not found.' });
+    }
+    const cleanEmail = String(targetUser.email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ success: false, error: 'Account does not have a valid email address.' });
+    }
+    const code = String(100000 + crypto.randomInt(900000));
+    const codeHash = crypto
+      .createHmac('sha256', AUTH_TOKEN_SECRET)
+      .update(`${targetUser.uid}:${cleanEmail}:${code}`)
+      .digest('hex');
+    if (!store.emailVerifications || typeof store.emailVerifications !== 'object') {
+      store.emailVerifications = {};
+    }
+    store.emailVerifications[targetUser.uid] = {
+      codeHash,
+      email: cleanEmail,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+      createdAt: new Date().toISOString()
+    };
+    const queued = enqueueEmailTemplateServer(store, {
+      uid: targetUser.uid,
+      recipientEmail: cleanEmail,
+      recipientName: targetUser.username || cleanEmail.split('@')[0],
+      role: targetUser.role,
+      templateId: 'email_verification',
+      source: 'email_verification',
+      context: {}
+    });
+    writeAuthStore(store, { skipAsyncGitHub: true });
+    let emailSent = false;
+    if (queued) {
+      emailSent = await tryAutoSendWelcomeItemServer(store, queued, {
+        templateId: 'email_verification',
+        verificationCode: code
+      }).catch(() => false);
+    }
+    res.json({
+      success: true,
+      email: cleanEmail,
+      queued: Boolean(queued),
+      emailSent,
+      queueItem: queued ? sanitizeWelcomeQueueItemServer(queued) : null
+    });
+  } catch (err) {
+    console.error('POST /api/auth/send-verification error:', err);
+    res.status(500).json({ success: false, error: 'Unable to send email verification right now.' });
+  }
+});
+
+app.post('/api/auth/verify-email', requireAuthToken, jsonParser, (req, res) => {
+  try {
+    const code = String(req.body?.code || '').trim();
+    if (!/^\d{6}$/.test(code)) {
+      return res.status(400).json({ success: false, error: 'Please enter the 6-digit verification code.' });
+    }
+    const store = readAuthStore();
+    const user = store.users[req.authUser.uid];
+    if (!user) return res.status(404).json({ success: false, error: 'Account not found.' });
+    const rec = store.emailVerifications?.[user.uid];
+    if (!rec || !rec.codeHash || Number(rec.expiresAt || 0) < Date.now()) {
+      return res.status(400).json({ success: false, error: 'Verification code expired or not requested. Please request a new code.' });
+    }
+    const candidateHash = crypto
+      .createHmac('sha256', AUTH_TOKEN_SECRET)
+      .update(`${user.uid}:${String(user.email || '').trim().toLowerCase()}:${code}`)
+      .digest('hex');
+    const a = Buffer.from(rec.codeHash, 'utf8');
+    const b = Buffer.from(candidateHash, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(400).json({ success: false, error: 'Invalid verification code.' });
+    }
+    user.emailVerified = true;
+    user.emailVerifiedAt = new Date().toISOString();
+    user.updatedAt = new Date().toISOString();
+    delete store.emailVerifications[user.uid];
+    writeAuthStore(store, { skipAsyncGitHub: true });
+    res.json({ success: true, profile: sanitizeUserPublic(user) });
+  } catch (err) {
+    console.error('POST /api/auth/verify-email error:', err);
+    res.status(500).json({ success: false, error: 'Unable to verify email code.' });
+  }
+});
+
 app.put('/api/auth/profile', requireAuthToken, jsonParser, (req, res) => {
   try {
     const body = req.body || {};
@@ -5139,7 +5588,7 @@ app.put('/api/progress', requireAuthToken, jsonParser, (req, res) => {
   }
 });
 
-app.post('/api/requests', requireAuthToken, jsonParser, (req, res) => {
+app.post('/api/requests', requireAuthToken, jsonParser, async (req, res) => {
   try {
     const body = req.body || {};
     const store = readAuthStore();
@@ -5320,10 +5769,37 @@ app.post('/api/requests', requireAuthToken, jsonParser, (req, res) => {
     };
 
     store.subscriptionRequests.unshift(requestItem);
+    const reqQueueItem = enqueueEmailTemplateServer(store, {
+      uid: user.uid,
+      recipientEmail: user.email,
+      recipientName: user.username,
+      role: user.role,
+      templateId: 'membership_request',
+      source: 'membership_request',
+      context: {
+        planTitle: lessonTitle,
+        amountLabel,
+        requestId
+      }
+    });
     writeAuthStore(store);
 
+    let membershipRequestEmailSent = false;
+    if (reqQueueItem) {
+      membershipRequestEmailSent = await tryAutoSendWelcomeItemServer(store, reqQueueItem, {
+        templateId: 'membership_request',
+        context: reqQueueItem.context
+      }).catch(() => false);
+    }
+
     const myRequests = store.subscriptionRequests.filter((r) => r.userId === user.uid);
-    res.status(201).json({ success: true, request: requestItem, myRequests });
+    res.status(201).json({
+      success: true,
+      request: requestItem,
+      myRequests,
+      membershipRequestEmailSent,
+      membershipRequestQueueItem: reqQueueItem ? sanitizeWelcomeQueueItemServer(reqQueueItem) : null
+    });
   } catch (err) {
     console.error('POST /api/requests error:', err);
     res.status(500).json({ success: false, error: 'Unable to submit subscription request.' });
@@ -6849,12 +7325,43 @@ app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser
     targetUser.practiceCourses = nextPracticeCourses;
     targetUser.updatedAt = nowIso;
 
+    const approvalQueueItem = enqueueEmailTemplateServer(store, {
+      uid: targetUser.uid,
+      recipientEmail: targetUser.email || reqDoc.userEmail,
+      recipientName: targetUser.username || reqDoc.username,
+      role: targetUser.role,
+      templateId: 'membership_approved',
+      source: 'membership_approved',
+      context: {
+        planTitle: reqDoc.lessonTitle || reqDoc.courseName || nextPlan,
+        amountLabel: reqDoc.amountLabel || '',
+        expiryDate: nextExpires ? String(nextExpires).slice(0, 10) : 'Active',
+        requestId
+      }
+    });
+
     writeAuthStore(store, { skipAsyncGitHub: true });
+    let approvalEmailSent = false;
+    if (approvalQueueItem) {
+      approvalEmailSent = await tryAutoSendWelcomeItemServer(store, approvalQueueItem, {
+        templateId: 'membership_approved',
+        context: approvalQueueItem.context
+      }).catch(() => false);
+    }
     const githubSync = await syncUsersFilesToGitHubNode(`Approve subscription request ${requestId}`);
 
     const allRequests = [...store.subscriptionRequests];
     const allUsers = Object.values(store.users).map(sanitizeUserPublic);
-    res.json({ success: true, request: reqDoc, user: sanitizeUserPublic(targetUser), allRequests, allUsers, githubSync });
+    res.json({
+      success: true,
+      request: reqDoc,
+      user: sanitizeUserPublic(targetUser),
+      allRequests,
+      allUsers,
+      approvalEmailSent,
+      approvalQueueItem: approvalQueueItem ? sanitizeWelcomeQueueItemServer(approvalQueueItem) : null,
+      githubSync
+    });
   } catch (err) {
     console.error('POST /api/admin/requests/:requestId/approve error:', err);
     res.status(500).json({ success: false, error: 'Failed to approve subscription request.' });
@@ -7639,11 +8146,27 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
       await verifyGmailOAuthSenderToken(gmailAccessToken);
     }
 
-    const sendWithSelectedDelivery = async ({ toEmail, toName, fromName, subject, text, html, role, temporaryPassword }) => {
+    const sendWithSelectedDelivery = async ({
+      toEmail,
+      toName,
+      fromName,
+      subject,
+      text,
+      html,
+      role,
+      ctaLabel,
+      ctaUrl,
+      temporaryPassword,
+      templateKey,
+      templateName,
+      emailjsTemplateIdOverride,
+      context
+    }) => {
       if (requestedDelivery === 'emailjs') {
         return sendViaEmailJsServer({
           serviceId: emailjs.serviceId,
           templateId: emailjs.templateId,
+          templateIdOverride: emailjsTemplateIdOverride,
           publicKey: emailjs.publicKey,
           privateKey: emailjs.privateKey,
           toEmail,
@@ -7653,9 +8176,12 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
           text,
           html,
           role,
-          ctaLabel: activeConfig.ctaLabel,
-          ctaUrl: activeConfig.ctaUrl,
-          temporaryPassword
+          ctaLabel: ctaLabel !== undefined ? ctaLabel : activeConfig.ctaLabel,
+          ctaUrl: ctaUrl || activeConfig.ctaUrl,
+          temporaryPassword,
+          templateKey,
+          templateName,
+          context
         });
       }
       if (requestedDelivery === 'brevo') {
@@ -7691,7 +8217,15 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
       });
     };
 
-    const mode = body.mode === 'test' ? 'test' : body.mode === 'single' ? 'single' : 'batch';
+    const mode =
+      body.mode === 'test'
+        ? 'test'
+        : body.mode === 'single'
+        ? 'single'
+        : body.mode === 'template_send'
+        ? 'template_send'
+        : 'batch';
+    const requestedTemplateId = sanitizeTemplateIdServer(body.templateId || 'welcome') || 'welcome';
 
     if (mode === 'test') {
       const testEmail = stripHeaderControlsServer(body.testEmail || req.authUser?.email || ADMIN_EMAIL, 160).toLowerCase();
@@ -7706,7 +8240,17 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
           recipientName: testName,
           role: 'student'
         },
-        { temporaryPassword: '' }
+        {
+          templateId: requestedTemplateId,
+          temporaryPassword: '',
+          verificationCode: requestedTemplateId === 'email_verification' ? '482915' : '',
+          context: body.context && typeof body.context === 'object' ? body.context : {
+            planTitle: 'HSK 2 Course Pass',
+            amountLabel: '280,000 Kyat / course',
+            expiryDate: '2027-06-30',
+            requestId: 'req_sample_01'
+          }
+        }
       );
       const sent = await sendWithSelectedDelivery({
         toEmail: testEmail,
@@ -7716,16 +8260,163 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
         text: rendered.text,
         html: rendered.html,
         role: 'Student',
-        temporaryPassword: ''
+        ctaLabel: rendered.ctaLabel,
+        ctaUrl: rendered.ctaUrl,
+        temporaryPassword: '',
+        templateKey: rendered.templateId,
+        templateName: rendered.templateName,
+        emailjsTemplateIdOverride: rendered.emailjsTemplateIdOverride,
+        context: rendered.context
       });
       return res.json({
         success: true,
         mode: 'test',
+        templateId: rendered.templateId,
         deliveryMethod: requestedDelivery,
         sentCount: 1,
         failedCount: 0,
         toEmail: testEmail,
         messageId: sent.messageId
+      });
+    }
+
+    if (mode === 'template_send') {
+      const rawRecipients = Array.isArray(body.recipients) ? body.recipients : [];
+      const cleanRecipients = rawRecipients
+        .map((r) => {
+          const email = stripHeaderControlsServer(r?.recipientEmail || r?.email || '', 160).toLowerCase();
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+          return {
+            uid: stripHeaderControlsServer(r?.uid || '', 128),
+            recipientEmail: email,
+            recipientName: stripHeaderControlsServer(r?.recipientName || r?.username || email.split('@')[0] || 'Learner', 80) || 'Learner',
+            role: normalizeServerRole(r?.role || 'student', email)
+          };
+        })
+        .filter(Boolean)
+        .slice(0, 50);
+
+      if (cleanRecipients.length === 0) {
+        return res.status(400).json({ success: false, error: 'Select or enter at least one valid recipient email.' });
+      }
+      if (!Array.isArray(store.welcomeEmailQueue)) store.welcomeEmailQueue = [];
+      const customCtx = sanitizeQueueContextServer(body.context);
+      const tpl = resolveTemplateFromConfigServer(activeConfig, requestedTemplateId);
+      const results = [];
+      let sentCount = 0;
+      let failedCount = 0;
+
+      for (const r of cleanRecipients) {
+        const nowIso = new Date().toISOString();
+        let verifCode = '';
+        if (tpl.templateId === 'email_verification' && r.uid && store.users[r.uid]) {
+          verifCode = String(100000 + crypto.randomInt(900000));
+          const codeHash = crypto
+            .createHmac('sha256', AUTH_TOKEN_SECRET)
+            .update(`${r.uid}:${r.recipientEmail}:${verifCode}`)
+            .digest('hex');
+          if (!store.emailVerifications || typeof store.emailVerifications !== 'object') store.emailVerifications = {};
+          store.emailVerifications[r.uid] = {
+            codeHash,
+            email: r.recipientEmail,
+            expiresAt: Date.now() + 15 * 60 * 1000,
+            createdAt: nowIso
+          };
+        }
+        const qItem = sanitizeWelcomeQueueItemServer({
+          queueId: `wel_${crypto.randomBytes(8).toString('hex')}`,
+          uid: r.uid,
+          recipientEmail: r.recipientEmail,
+          recipientName: r.recipientName,
+          role: r.role,
+          templateId: tpl.templateId,
+          templateName: tpl.name,
+          source: tpl.templateId === 'email_verification' ? 'email_verification' : 'custom_send',
+          context: customCtx,
+          status: 'pending',
+          createdAt: nowIso,
+          updatedAt: nowIso
+        });
+        store.welcomeEmailQueue.unshift(qItem);
+        try {
+          const rendered = renderWelcomeEmailContentServer(activeConfig, qItem, {
+            templateId: tpl.templateId,
+            verificationCode: verifCode,
+            context: customCtx
+          });
+          const sent = await sendWithSelectedDelivery({
+            toEmail: qItem.recipientEmail,
+            toName: qItem.recipientName,
+            fromName: rendered.senderName,
+            subject: rendered.subject,
+            text: rendered.text,
+            html: rendered.html,
+            role: qItem.role,
+            ctaLabel: rendered.ctaLabel,
+            ctaUrl: rendered.ctaUrl,
+            templateKey: rendered.templateId,
+            templateName: rendered.templateName,
+            emailjsTemplateIdOverride: rendered.emailjsTemplateIdOverride,
+            context: rendered.context
+          });
+          qItem.status = 'sent';
+          qItem.gmailMessageId = sent.messageId;
+          qItem.errorMessage = '';
+          qItem.sentAt = nowIso;
+          qItem.updatedAt = nowIso;
+          sentCount += 1;
+          results.push({ queueId: qItem.queueId, recipientEmail: qItem.recipientEmail, status: 'sent', messageId: sent.messageId });
+        } catch (sendErr) {
+          if (sendErr?.code === 'emailjs-api-disabled' && sentCount === 0 && cleanRecipients.length === 1) {
+            qItem.status = 'failed';
+            qItem.errorMessage = stripHeaderControlsServer(sendErr.message, 300);
+            writeAuthStore(store, { skipAsyncGitHub: true });
+            throw sendErr;
+          }
+          if (sendErr?.statusCode === 401) {
+            writeAuthStore(store, { skipAsyncGitHub: true });
+            throw sendErr;
+          }
+          qItem.status = 'failed';
+          qItem.errorMessage = stripHeaderControlsServer(sendErr?.message || 'Template send failed.', 300);
+          qItem.updatedAt = nowIso;
+          failedCount += 1;
+          results.push({
+            queueId: qItem.queueId,
+            recipientEmail: qItem.recipientEmail,
+            status: 'failed',
+            errorCode: sendErr?.code || '',
+            error: qItem.errorMessage
+          });
+        }
+      }
+
+      if (store.welcomeEmailQueue.length > 500) {
+        store.welcomeEmailQueue = store.welcomeEmailQueue.slice(0, 500);
+      }
+      writeAuthStore(store, { skipAsyncGitHub: true });
+      const queue = store.welcomeEmailQueue.map(sanitizeWelcomeQueueItemServer).filter((q) => q.queueId && q.recipientEmail);
+      const pendingCount = queue.filter((q) => q.status === 'pending').length;
+      if (sentCount === 0 && results.some((r) => r.errorCode === 'emailjs-api-disabled')) {
+        return res.status(403).json({
+          success: false,
+          code: 'emailjs-api-disabled',
+          error: results[0].error,
+          results,
+          queue,
+          pendingCount
+        });
+      }
+      return res.json({
+        success: sentCount > 0 || failedCount === 0,
+        mode,
+        templateId: tpl.templateId,
+        deliveryMethod: requestedDelivery,
+        sentCount,
+        failedCount,
+        results,
+        queue,
+        pendingCount
       });
     }
 
@@ -7740,7 +8431,7 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
     });
 
     if (targets.length === 0) {
-      return res.status(400).json({ success: false, error: 'No matching pending welcome emails found.' });
+      return res.status(400).json({ success: false, error: 'No matching pending emails found in the queue.' });
     }
 
     const tempPassword = mode === 'single' ? String(body.temporaryPassword || '').trim().slice(0, 128) : '';
@@ -7751,7 +8442,10 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
     for (const item of targets.slice(0, 50)) {
       const nowIso = new Date().toISOString();
       try {
-        const rendered = renderWelcomeEmailContentServer(activeConfig, item, { temporaryPassword: tempPassword });
+        const rendered = renderWelcomeEmailContentServer(activeConfig, item, {
+          templateId: item.templateId || 'welcome',
+          temporaryPassword: tempPassword
+        });
         const sent = await sendWithSelectedDelivery({
           toEmail: item.recipientEmail,
           toName: item.recipientName,
@@ -7760,7 +8454,13 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
           text: rendered.text,
           html: rendered.html,
           role: item.role,
-          temporaryPassword: tempPassword
+          ctaLabel: rendered.ctaLabel,
+          ctaUrl: rendered.ctaUrl,
+          temporaryPassword: tempPassword,
+          templateKey: rendered.templateId,
+          templateName: rendered.templateName,
+          emailjsTemplateIdOverride: rendered.emailjsTemplateIdOverride,
+          context: rendered.context
         });
         item.status = 'sent';
         item.gmailMessageId = sent.messageId;
@@ -7777,13 +8477,14 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
           throw sendErr;
         }
         item.status = 'failed';
-        item.errorMessage = stripHeaderControlsServer(sendErr?.message || 'Welcome email send failed.', 300);
+        item.errorMessage = stripHeaderControlsServer(sendErr?.message || 'Email send failed.', 300);
         item.updatedAt = nowIso;
         failedCount += 1;
         results.push({
           queueId: item.queueId,
           recipientEmail: item.recipientEmail,
           status: 'failed',
+          errorCode: sendErr?.code || '',
           error: item.errorMessage
         });
       }
@@ -7792,6 +8493,17 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
     writeAuthStore(store, { skipAsyncGitHub: true });
     const queue = store.welcomeEmailQueue.map(sanitizeWelcomeQueueItemServer).filter((q) => q.queueId && q.recipientEmail);
     const pendingCount = queue.filter((q) => q.status === 'pending').length;
+
+    if (sentCount === 0 && results.some((r) => r.errorCode === 'emailjs-api-disabled')) {
+      return res.status(403).json({
+        success: false,
+        code: 'emailjs-api-disabled',
+        error: results.find((r) => r.errorCode === 'emailjs-api-disabled')?.error || 'EmailJS non-browser API access is disabled.',
+        results,
+        queue,
+        pendingCount
+      });
+    }
 
     res.json({
       success: sentCount > 0 || failedCount === 0,
@@ -7809,8 +8521,44 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
     res.status(status).json({
       success: false,
       code: err?.code || 'welcome-email-send-failed',
-      error: err instanceof Error ? err.message : 'Failed to send welcome email.'
+      error: err instanceof Error ? err.message : 'Failed to send email.'
     });
+  }
+});
+
+app.post('/api/admin/welcome-email/mark-sent', requireAdminToken, jsonParser, (req, res) => {
+  try {
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    const store = readAuthStore();
+    if (!Array.isArray(store.welcomeEmailQueue)) store.welcomeEmailQueue = [];
+    const nowIso = new Date().toISOString();
+    const byId = new Map();
+    for (const entry of items) {
+      const qid = String(entry?.queueId || '').trim();
+      if (qid) byId.set(qid, stripHeaderControlsServer(entry?.messageId || `browser_${Date.now()}`, 160));
+    }
+    let updated = 0;
+    for (const q of store.welcomeEmailQueue) {
+      if (q && q.queueId && byId.has(q.queueId)) {
+        q.status = 'sent';
+        q.gmailMessageId = byId.get(q.queueId);
+        q.errorMessage = '';
+        q.sentAt = nowIso;
+        q.updatedAt = nowIso;
+        updated += 1;
+      }
+    }
+    if (updated > 0) writeAuthStore(store, { skipAsyncGitHub: true });
+    const queue = store.welcomeEmailQueue.map(sanitizeWelcomeQueueItemServer).filter((q) => q.queueId && q.recipientEmail);
+    res.json({
+      success: true,
+      updated,
+      queue,
+      pendingCount: queue.filter((q) => q.status === 'pending').length
+    });
+  } catch (err) {
+    console.error('POST /api/admin/welcome-email/mark-sent error:', err);
+    res.status(500).json({ success: false, error: 'Failed to update sent status.' });
   }
 });
 
@@ -7835,7 +8583,7 @@ app.post('/api/admin/welcome-email/dismiss', requireAdminToken, jsonParser, (req
     });
   } catch (err) {
     console.error('POST /api/admin/welcome-email/dismiss error:', err);
-    res.status(500).json({ success: false, error: 'Failed to remove welcome email queue items.' });
+    res.status(500).json({ success: false, error: 'Failed to remove email queue items.' });
   }
 });
 

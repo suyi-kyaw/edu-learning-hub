@@ -67,7 +67,117 @@
     return '/' + clean;
   }
 
+  function getDefaultEmailTemplates() {
+    return {
+      welcome: {
+        templateId: 'welcome',
+        name: 'Welcome Email',
+        eventKey: 'welcome',
+        isBuiltIn: true,
+        enabled: true,
+        autoSend: true,
+        emailjsTemplateIdOverride: '',
+        senderName: 'JiedeEdu',
+        subject: 'Welcome to JiedeEdu, {{name}}!',
+        bodyText: [
+          'Hello {{name}},',
+          '',
+          'Welcome to JiedeEdu! Your {{role}} account ({{email}}) is now ready.',
+          '',
+          'Sign in anytime to start your Mandarin lessons, interactive stories, short reels, and practice games.',
+          '',
+          'Warm regards,',
+          'JiedeEdu Team'
+        ].join('\n'),
+        ctaLabel: 'Open JiedeEdu',
+        ctaUrl: 'https://www.jiede-edu.com',
+        updatedAt: ''
+      },
+      email_verification: {
+        templateId: 'email_verification',
+        name: 'Email Verification',
+        eventKey: 'email_verification',
+        isBuiltIn: true,
+        enabled: true,
+        autoSend: true,
+        emailjsTemplateIdOverride: '',
+        senderName: 'JiedeEdu',
+        subject: 'Verify your JiedeEdu email address',
+        bodyText: [
+          'Hello {{name}},',
+          '',
+          'Please confirm your email address ({{email}}) for your JiedeEdu account using the verification code below:',
+          '',
+          'Verification Code: {{verificationCode}}',
+          '',
+          'This code expires in 15 minutes. If you did not request this verification, you can safely ignore this email.',
+          '',
+          'Warm regards,',
+          'JiedeEdu Team'
+        ].join('\n'),
+        ctaLabel: 'Open JiedeEdu',
+        ctaUrl: 'https://www.jiede-edu.com',
+        updatedAt: ''
+      },
+      membership_request: {
+        templateId: 'membership_request',
+        name: 'Membership Subscription Request',
+        eventKey: 'membership_request',
+        isBuiltIn: true,
+        enabled: true,
+        autoSend: true,
+        emailjsTemplateIdOverride: '',
+        senderName: 'JiedeEdu',
+        subject: 'Membership request received — {{planTitle}}',
+        bodyText: [
+          'Hello {{name}},',
+          '',
+          'Thank you for submitting your membership subscription request ({{requestId}}) on JiedeEdu.',
+          '',
+          'Plan: {{planTitle}}',
+          'Amount: {{amountLabel}}',
+          '',
+          'Our team is reviewing your payment confirmation and will activate your access shortly.',
+          '',
+          'Warm regards,',
+          'JiedeEdu Team'
+        ].join('\n'),
+        ctaLabel: 'Check Request Status',
+        ctaUrl: 'https://www.jiede-edu.com',
+        updatedAt: ''
+      },
+      membership_approved: {
+        templateId: 'membership_approved',
+        name: 'Membership Subscription Successful',
+        eventKey: 'membership_approved',
+        isBuiltIn: true,
+        enabled: true,
+        autoSend: true,
+        emailjsTemplateIdOverride: '',
+        senderName: 'JiedeEdu',
+        subject: 'Your JiedeEdu membership is now active — {{planTitle}}',
+        bodyText: [
+          'Hello {{name}},',
+          '',
+          'Great news! Your membership subscription for {{planTitle}} has been approved and is now active.',
+          '',
+          'Validity / Expiry: {{expiryDate}}',
+          '',
+          'Sign in anytime to enjoy your unlocked Mandarin lessons, audio stories, and practice exercises.',
+          '',
+          'Warm regards,',
+          'JiedeEdu Team'
+        ].join('\n'),
+        ctaLabel: 'Start Learning',
+        ctaUrl: 'https://www.jiede-edu.com',
+        updatedAt: ''
+      }
+    };
+  }
+
   function getDefaultConfig() {
+    var templates = getDefaultEmailTemplates();
+    var w = templates.welcome;
     return {
       enabled: true,
       deliveryMode: 'apps_script',
@@ -87,20 +197,12 @@
       brevoConfigured: false,
       envBrevoConfigured: false,
       senderEmail: GMAIL_SENDER_EMAIL,
-      senderName: 'JiedeEdu',
-      subject: 'Welcome to JiedeEdu, {{name}}!',
-      bodyText: [
-        'Hello {{name}},',
-        '',
-        'Welcome to JiedeEdu! Your {{role}} account ({{email}}) is now ready.',
-        '',
-        'Sign in anytime to start your Mandarin lessons, interactive stories, short reels, and practice games.',
-        '',
-        'Warm regards,',
-        'JiedeEdu Team'
-      ].join('\n'),
-      ctaLabel: 'Open JiedeEdu',
-      ctaUrl: 'https://www.jiede-edu.com'
+      senderName: w.senderName,
+      subject: w.subject,
+      bodyText: w.bodyText,
+      ctaLabel: w.ctaLabel,
+      ctaUrl: w.ctaUrl,
+      templates: templates
     };
   }
 
@@ -154,6 +256,105 @@
     return '';
   }
 
+  function sanitizeTemplateId(rawId) {
+    return String(rawId || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 64);
+  }
+
+  function sanitizeSingleEmailTemplate(rawTpl, fallbackTpl) {
+    var builtInDefaults = getDefaultEmailTemplates();
+    var src = rawTpl && typeof rawTpl === 'object' ? rawTpl : {};
+    var fb = fallbackTpl && typeof fallbackTpl === 'object' ? fallbackTpl : builtInDefaults.welcome;
+    var tplId = sanitizeTemplateId(src.templateId || fb.templateId || '') || 'custom_template';
+    var isBuiltIn = Boolean(builtInDefaults[tplId]);
+    var defaultEventKey = isBuiltIn ? tplId : 'custom';
+    var rawEventKey = sanitizeTemplateId(src.eventKey || fb.eventKey || defaultEventKey) || defaultEventKey;
+    var eventKey = isBuiltIn ? tplId : rawEventKey;
+    var name = stripHeaderControls(src.name !== undefined ? src.name : fb.name || tplId, 80) || fb.name || tplId;
+    var enabled = typeof src.enabled === 'boolean' ? src.enabled : typeof fb.enabled === 'boolean' ? fb.enabled : true;
+    var autoSend = typeof src.autoSend === 'boolean' ? src.autoSend : typeof fb.autoSend === 'boolean' ? fb.autoSend : isBuiltIn;
+    var emailjsTemplateIdOverride = stripHeaderControls(
+      src.emailjsTemplateIdOverride !== undefined ? src.emailjsTemplateIdOverride : fb.emailjsTemplateIdOverride || '',
+      120
+    );
+    var senderName =
+      stripHeaderControls(src.senderName !== undefined ? src.senderName : fb.senderName || 'JiedeEdu', 80) || 'JiedeEdu';
+    var subject =
+      stripHeaderControls(src.subject !== undefined ? src.subject : fb.subject || 'Message from JiedeEdu', 180) ||
+      fb.subject ||
+      'Message from JiedeEdu';
+    var bodyRaw = String(src.bodyText !== undefined ? src.bodyText : fb.bodyText !== undefined ? fb.bodyText : '')
+      .trim()
+      .slice(0, 4000);
+    var bodyText = bodyRaw || fb.bodyText || 'Hello {{name}},';
+    var ctaLabel = stripHeaderControls(src.ctaLabel !== undefined ? src.ctaLabel : fb.ctaLabel !== undefined ? fb.ctaLabel : '', 60);
+    var ctaUrl = sanitizeHttpUrl(src.ctaUrl !== undefined ? src.ctaUrl : fb.ctaUrl || 'https://www.jiede-edu.com', 'https://www.jiede-edu.com');
+    return {
+      templateId: tplId,
+      name: name,
+      eventKey: eventKey,
+      isBuiltIn: isBuiltIn,
+      enabled: enabled,
+      autoSend: autoSend,
+      emailjsTemplateIdOverride: emailjsTemplateIdOverride,
+      senderName: senderName,
+      subject: subject,
+      bodyText: bodyText,
+      ctaLabel: ctaLabel,
+      ctaUrl: ctaUrl,
+      updatedAt: String(src.updatedAt || fb.updatedAt || '').trim().slice(0, 40)
+    };
+  }
+
+  function sanitizeEmailTemplatesMap(rawTemplates, legacyWelcomeFallback) {
+    var builtInDefaults = getDefaultEmailTemplates();
+    var inMap = rawTemplates && typeof rawTemplates === 'object' && !Array.isArray(rawTemplates) ? rawTemplates : {};
+    var out = {};
+    var builtKeys = Object.keys(builtInDefaults);
+    for (var i = 0; i < builtKeys.length; i++) {
+      var key = builtKeys[i];
+      var defTpl = builtInDefaults[key];
+      var fallbackItem = key === 'welcome' && legacyWelcomeFallback ? sanitizeSingleEmailTemplate(legacyWelcomeFallback, defTpl) : defTpl;
+      out[key] = inMap[key]
+        ? sanitizeSingleEmailTemplate(Object.assign({}, inMap[key], { templateId: key, isBuiltIn: true, eventKey: key }), fallbackItem)
+        : fallbackItem;
+    }
+    var customCount = 0;
+    var allKeys = Object.keys(inMap);
+    for (var j = 0; j < allKeys.length; j++) {
+      if (customCount >= 26) break;
+      var rawKey = allKeys[j];
+      var cid = sanitizeTemplateId(rawKey || (inMap[rawKey] && inMap[rawKey].templateId));
+      if (!cid || builtInDefaults[cid]) continue;
+      var rawCustom = inMap[rawKey];
+      if (!rawCustom || typeof rawCustom !== 'object') continue;
+      out[cid] = sanitizeSingleEmailTemplate(
+        Object.assign({}, rawCustom, { templateId: cid, isBuiltIn: false, eventKey: rawCustom.eventKey || 'custom' }),
+        {
+          templateId: cid,
+          name: rawCustom.name || 'Custom Template',
+          eventKey: 'custom',
+          isBuiltIn: false,
+          enabled: true,
+          autoSend: false,
+          emailjsTemplateIdOverride: '',
+          senderName: 'JiedeEdu',
+          subject: 'Update from JiedeEdu, {{name}}',
+          bodyText: 'Hello {{name}},\n\n',
+          ctaLabel: 'Open JiedeEdu',
+          ctaUrl: 'https://www.jiede-edu.com',
+          updatedAt: ''
+        }
+      );
+      customCount += 1;
+    }
+    return out;
+  }
+
   function sanitizeConfig(raw) {
     var defaults = getDefaultConfig();
     var src = raw && typeof raw === 'object' ? raw : {};
@@ -177,11 +378,31 @@
     var hasBrKey = Boolean(src.hasBrevoApiKey || memFallbackBrevoApiKey);
     var brConfigured = Boolean(src.brevoConfigured || (hasBrKey && brSender));
 
-    return {
+    var legacyWelcome = {
+      templateId: 'welcome',
+      name: 'Welcome Email',
+      eventKey: 'welcome',
+      isBuiltIn: true,
       enabled: typeof src.enabled === 'boolean' ? src.enabled : defaults.enabled,
+      autoSend: typeof src.autoSendOnRegister === 'boolean' ? src.autoSendOnRegister : defaults.autoSendOnRegister,
+      senderName: stripHeaderControls(src.senderName || defaults.senderName, 80) || defaults.senderName,
+      subject: stripHeaderControls(src.subject || defaults.subject, 180) || defaults.subject,
+      bodyText: bodyRaw || defaults.bodyText,
+      ctaLabel: stripHeaderControls(src.ctaLabel !== undefined ? src.ctaLabel : defaults.ctaLabel, 60),
+      ctaUrl: sanitizeHttpUrl(src.ctaUrl || defaults.ctaUrl, defaults.ctaUrl)
+    };
+    var templates = sanitizeEmailTemplatesMap(src.templates, legacyWelcome);
+    // Keep templates.welcome aligned if top-level legacy fields were edited directly without templates.welcome
+    if (src.templates && src.templates.welcome) {
+      // templates.welcome takes precedence when explicitly supplied inside templates map
+      templates.welcome = sanitizeSingleEmailTemplate(src.templates.welcome, templates.welcome);
+    }
+    var welcomeTpl = templates.welcome || legacyWelcome;
+
+    return {
+      enabled: welcomeTpl.enabled,
       deliveryMode: deliveryMode,
-      autoSendOnRegister:
-        typeof src.autoSendOnRegister === 'boolean' ? src.autoSendOnRegister : defaults.autoSendOnRegister,
+      autoSendOnRegister: welcomeTpl.autoSend,
       appsScriptUrl: cleanUrl,
       hasAppsScriptSecret: hasSecret,
       relayConfigured: Boolean(src.relayConfigured || (cleanUrl && hasSecret)),
@@ -197,12 +418,19 @@
       brevoConfigured: brConfigured,
       envBrevoConfigured: Boolean(src.envBrevoConfigured),
       senderEmail: GMAIL_SENDER_EMAIL,
-      senderName: stripHeaderControls(src.senderName || defaults.senderName, 80) || defaults.senderName,
-      subject: stripHeaderControls(src.subject || defaults.subject, 180) || defaults.subject,
-      bodyText: bodyRaw || defaults.bodyText,
-      ctaLabel: stripHeaderControls(src.ctaLabel !== undefined ? src.ctaLabel : defaults.ctaLabel, 60),
-      ctaUrl: sanitizeHttpUrl(src.ctaUrl || defaults.ctaUrl, defaults.ctaUrl)
+      senderName: welcomeTpl.senderName,
+      subject: welcomeTpl.subject,
+      bodyText: welcomeTpl.bodyText,
+      ctaLabel: welcomeTpl.ctaLabel,
+      ctaUrl: welcomeTpl.ctaUrl,
+      templates: templates
     };
+  }
+
+  function resolveTemplateFromConfig(cfgInput, templateId) {
+    var cfg = sanitizeConfig(cfgInput);
+    var tid = sanitizeTemplateId(templateId || 'welcome') || 'welcome';
+    return (cfg.templates && cfg.templates[tid]) || (cfg.templates && cfg.templates.welcome) || getDefaultEmailTemplates().welcome;
   }
 
   function generateRelaySecret() {
@@ -596,6 +824,10 @@
     );
   }
 
+  function workerConfigSupportsMultiTemplates(cfg) {
+    return Boolean(cfg && cfg.templates && typeof cfg.templates === 'object' && !Array.isArray(cfg.templates));
+  }
+
   function mergeWithLocalFallbackConfig(serverCfg) {
     var cleanServer = sanitizeConfig(serverCfg);
     var localStored = readLocalJson(FALLBACK_CONFIG_STORAGE_KEY, null);
@@ -604,6 +836,7 @@
     }
     var cleanLocal = sanitizeConfig(localStored);
     var serverHasEmailApi = workerConfigSupportsEmailApi(serverCfg);
+    var serverHasMultiTemplates = workerConfigSupportsMultiTemplates(serverCfg);
     var localHasEmailApi =
       cleanLocal.deliveryMode === 'emailjs' ||
       cleanLocal.deliveryMode === 'brevo' ||
@@ -614,7 +847,15 @@
       return Object.assign({}, cleanServer, cleanLocal, {
         _savedTo: 'browser',
         _syncWarning:
-          'Cloudflare Worker returned an older template schema. Keeping your Email API settings saved locally in this browser.'
+          'Cloudflare Worker returned an older template schema. Keeping your Email API settings and custom templates saved locally in this browser.'
+      });
+    }
+    if (!serverHasMultiTemplates && localStored.templates && typeof localStored.templates === 'object') {
+      return Object.assign({}, cleanServer, {
+        templates: cleanLocal.templates,
+        _savedTo: 'browser',
+        _syncWarning:
+          'Live Worker does not support multi-templates yet. Custom and built-in templates are kept locally in this browser until Worker is updated.'
       });
     }
     return Object.assign({}, cleanServer, { _savedTo: 'server', _syncWarning: '' });
@@ -715,6 +956,16 @@
     }
   }
 
+  function sanitizeQueueContext(rawCtx) {
+    var src = rawCtx && typeof rawCtx === 'object' ? rawCtx : {};
+    var out = {};
+    if (src.planTitle) out.planTitle = stripHeaderControls(src.planTitle, 160);
+    if (src.amountLabel) out.amountLabel = stripHeaderControls(src.amountLabel, 60);
+    if (src.expiryDate) out.expiryDate = stripHeaderControls(src.expiryDate, 60);
+    if (src.requestId) out.requestId = stripHeaderControls(src.requestId, 80);
+    return out;
+  }
+
   function getFallbackQueueWithUsers() {
     var storedMap = readLocalJson(FALLBACK_QUEUE_STORAGE_KEY, {});
     var safeMap = storedMap && typeof storedMap === 'object' ? storedMap : {};
@@ -722,12 +973,14 @@
     var allUsers = st && Array.isArray(st.allUsers) ? st.allUsers : [];
 
     var queue = [];
+    var seenIds = {};
     for (var i = 0; i < allUsers.length; i++) {
       var u = allUsers[i];
       if (!u || !u.uid || !u.email) continue;
       var email = String(u.email).trim().toLowerCase();
       if (!email || email === GMAIL_SENDER_EMAIL) continue;
       var qid = 'wel_usr_' + String(u.uid);
+      seenIds[qid] = true;
       var tracked = safeMap[qid] || {};
       if (tracked.dismissed) continue;
       var status = tracked.status === 'sent' || tracked.status === 'failed' ? tracked.status : 'pending';
@@ -737,7 +990,10 @@
         recipientEmail: email,
         recipientName: String(u.username || email.split('@')[0] || 'Learner'),
         role: u.role === 'teacher' ? 'teacher' : u.role === 'admin' ? 'admin' : 'student',
-        source: u.mustChangePassword ? 'admin_create' : 'self_register',
+        templateId: sanitizeTemplateId(tracked.templateId || 'welcome') || 'welcome',
+        templateName: stripHeaderControls(tracked.templateName || 'Welcome Email', 80) || 'Welcome Email',
+        source: tracked.source || (u.mustChangePassword ? 'admin_create' : 'self_register'),
+        context: sanitizeQueueContext(tracked.context),
         status: status,
         gmailMessageId: String(tracked.gmailMessageId || ''),
         errorMessage: String(tracked.errorMessage || ''),
@@ -746,19 +1002,61 @@
         updatedAt: String(tracked.updatedAt || u.updatedAt || u.createdAt || '')
       });
     }
+    var extraKeys = Object.keys(safeMap);
+    for (var k = 0; k < extraKeys.length; k++) {
+      var extraId = extraKeys[k];
+      if (seenIds[extraId]) continue;
+      var rec = safeMap[extraId];
+      if (!rec || typeof rec !== 'object' || rec.dismissed || !rec.recipientEmail) continue;
+      var exStatus = rec.status === 'sent' || rec.status === 'failed' ? rec.status : 'pending';
+      queue.push({
+        queueId: extraId,
+        uid: String(rec.uid || ''),
+        recipientEmail: String(rec.recipientEmail || '').trim().toLowerCase(),
+        recipientName: stripHeaderControls(rec.recipientName || 'Learner', 80) || 'Learner',
+        role: rec.role === 'teacher' ? 'teacher' : rec.role === 'admin' ? 'admin' : 'student',
+        templateId: sanitizeTemplateId(rec.templateId || 'welcome') || 'welcome',
+        templateName: stripHeaderControls(rec.templateName || 'Custom Email', 80) || 'Custom Email',
+        source: String(rec.source || 'custom_send'),
+        context: sanitizeQueueContext(rec.context),
+        status: exStatus,
+        gmailMessageId: String(rec.gmailMessageId || ''),
+        errorMessage: String(rec.errorMessage || ''),
+        createdAt: String(rec.createdAt || rec.updatedAt || new Date().toISOString()),
+        sentAt: String(rec.sentAt || ''),
+        updatedAt: String(rec.updatedAt || '')
+      });
+    }
     queue.sort(function (a, b) {
       return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
     });
     return queue;
   }
 
-  function renderWelcomeContent(cfgInput, recipient, tempPassword) {
+  function renderWelcomeContent(cfgInput, recipient, optsOrTempPw) {
     var cfg = sanitizeConfig(cfgInput);
+    var opts =
+      optsOrTempPw && typeof optsOrTempPw === 'object'
+        ? optsOrTempPw
+        : { temporaryPassword: typeof optsOrTempPw === 'string' ? optsOrTempPw : '' };
+    var targetTplId = opts.templateId || (recipient && recipient.templateId) || 'welcome';
+    var tpl = resolveTemplateFromConfig(cfg, targetTplId);
+
     var rName = stripHeaderControls((recipient && (recipient.recipientName || recipient.username)) || 'Learner', 80) || 'Learner';
     var rEmail = stripHeaderControls((recipient && (recipient.recipientEmail || recipient.email)) || '', 160).toLowerCase();
     var roleWord = recipient && recipient.role === 'teacher' ? 'Teacher' : recipient && recipient.role === 'admin' ? 'Admin' : 'Student';
-    var loginUrl = sanitizeHttpUrl(cfg.ctaUrl, 'https://www.jiede-edu.com');
-    var pw = String(tempPassword || '').trim().slice(0, 128);
+    var loginUrl = sanitizeHttpUrl(tpl.ctaUrl || cfg.ctaUrl, 'https://www.jiede-edu.com');
+    var pw = String(opts.temporaryPassword || '').trim().slice(0, 128);
+    var mergedCtx = Object.assign(
+      {},
+      recipient && recipient.context && typeof recipient.context === 'object' ? recipient.context : {},
+      opts.context && typeof opts.context === 'object' ? opts.context : {}
+    );
+    var planTitle = stripHeaderControls(mergedCtx.planTitle || 'Membership Plan', 160);
+    var amountLabel = stripHeaderControls(mergedCtx.amountLabel || 'See account billing', 60);
+    var expiryDate = stripHeaderControls(mergedCtx.expiryDate || 'Active (No expiry set)', 60);
+    var requestId = stripHeaderControls(mergedCtx.requestId || '—', 80);
+    var verificationCode = stripHeaderControls(opts.verificationCode || mergedCtx.verificationCode || '', 24);
 
     var applyTokens = function (s) {
       return String(s || '')
@@ -766,19 +1064,27 @@
         .replace(/\{\{\s*username\s*\}\}/gi, rName)
         .replace(/\{\{\s*email\s*\}\}/gi, rEmail)
         .replace(/\{\{\s*role\s*\}\}/gi, roleWord)
+        .replace(/\{\{\s*planTitle\s*\}\}/gi, planTitle)
+        .replace(/\{\{\s*amountLabel\s*\}\}/gi, amountLabel)
+        .replace(/\{\{\s*expiryDate\s*\}\}/gi, expiryDate)
+        .replace(/\{\{\s*requestId\s*\}\}/gi, requestId)
+        .replace(/\{\{\s*verificationCode\s*\}\}/gi, verificationCode)
         .replace(/\{\{\s*loginUrl\s*\}\}/gi, loginUrl)
         .replace(/\{\{\s*temporaryPassword\s*\}\}/gi, pw);
     };
 
-    var subject = stripHeaderControls(applyTokens(cfg.subject), 180) || 'Welcome to JiedeEdu, ' + rName + '!';
-    var bodyText = applyTokens(cfg.bodyText);
-    if (pw && !/\{\{\s*temporaryPassword\s*\}\}/i.test(cfg.bodyText)) {
+    var subject = stripHeaderControls(applyTokens(tpl.subject), 180) || 'Message from JiedeEdu';
+    var bodyText = applyTokens(tpl.bodyText);
+    if (pw && !/\{\{\s*temporaryPassword\s*\}\}/i.test(tpl.bodyText)) {
       bodyText +=
         '\n\nTemporary Password: ' +
         pw +
         '\nPlease sign in and update your password inside Account -> Profile & Membership.';
     }
-    var text = cfg.ctaLabel ? bodyText + '\n\n' + cfg.ctaLabel + ': ' + loginUrl : bodyText;
+    if (verificationCode && !/\{\{\s*verificationCode\s*\}\}/i.test(tpl.bodyText)) {
+      bodyText += '\n\nVerification Code: ' + verificationCode;
+    }
+    var text = tpl.ctaLabel ? bodyText + '\n\n' + tpl.ctaLabel + ': ' + loginUrl : bodyText;
 
     var blocks = bodyText.split(/\n{2,}/);
     var paragraphsHtml = blocks
@@ -793,11 +1099,11 @@
       })
       .join('');
 
-    var ctaHtml = cfg.ctaLabel
+    var ctaHtml = tpl.ctaLabel
       ? '<div style="margin:24px 0 8px;"><a href="' +
         escapeHtml(loginUrl) +
         '" style="display:inline-block; background:#b91c1c; color:#ffffff; text-decoration:none; font-weight:700; font-size:14px; padding:12px 22px; border-radius:8px;">' +
-        escapeHtml(cfg.ctaLabel) +
+        escapeHtml(tpl.ctaLabel) +
         '</a></div>'
       : '';
 
@@ -806,18 +1112,29 @@
       '<body style="margin:0; padding:24px 12px; background:#f8fafc; font-family:\'Plus Jakarta Sans\',-apple-system,BlinkMacSystemFont,\'Segoe UI\',sans-serif;">',
       '<div style="max-width:560px; margin:0 auto; background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; overflow:hidden;">',
       '<div style="padding:20px 24px; border-bottom:1px solid #e2e8f0; background:#fff7f5;">',
-      '<div style="font-size:12px; font-weight:700; color:#b91c1c; letter-spacing:0.04em;">' + escapeHtml(cfg.senderName) + '</div>',
+      '<div style="font-size:12px; font-weight:700; color:#b91c1c; letter-spacing:0.04em;">' + escapeHtml(tpl.senderName) + '</div>',
       '<h1 style="margin:6px 0 0; font-size:20px; line-height:1.35; color:#0f172a;">' + escapeHtml(subject) + '</h1>',
       '</div>',
       '<div style="padding:24px;">' + paragraphsHtml + ctaHtml + '</div>',
       '<div style="padding:14px 24px; border-top:1px solid #e2e8f0; background:#f8fafc; font-size:12px; color:#64748b;">Sent from ' +
         escapeHtml(GMAIL_SENDER_EMAIL) +
         ' · ' +
-        escapeHtml(cfg.senderName) +
+        escapeHtml(tpl.senderName) +
         '</div></div></body></html>'
     ].join('');
 
-    return { subject: subject, text: text, html: html, senderName: cfg.senderName };
+    return {
+      templateId: tpl.templateId,
+      templateName: tpl.name,
+      emailjsTemplateIdOverride: tpl.emailjsTemplateIdOverride || '',
+      ctaLabel: tpl.ctaLabel,
+      ctaUrl: loginUrl,
+      subject: subject,
+      text: text,
+      html: html,
+      senderName: tpl.senderName,
+      context: sanitizeQueueContext(mergedCtx)
+    };
   }
 
   function encodeUtf8Base64(str) {
@@ -938,7 +1255,10 @@
 
   async function sendDirectViaEmailJs(cfg, mailObj) {
     var safeService = stripHeaderControls(cfg && cfg.emailjsServiceId, 120);
-    var safeTemplate = stripHeaderControls(cfg && cfg.emailjsTemplateId, 120);
+    var safeTemplate = stripHeaderControls(
+      (mailObj && mailObj.emailjsTemplateIdOverride) || (cfg && cfg.emailjsTemplateId),
+      120
+    );
     var safePublic = stripHeaderControls(cfg && cfg.emailjsPublicKey, 160);
     if (!safeService || !safeTemplate || !safePublic) {
       throw new Error('Save your EmailJS Service ID, Template ID, and Public Key first.');
@@ -947,6 +1267,9 @@
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeTo)) {
       throw new Error('Invalid recipient email address.');
     }
+    var ctx = (mailObj && mailObj.context && typeof mailObj.context === 'object') ? mailObj.context : {};
+    // Note: Do NOT send accessToken (Private Key) from browser calls.
+    // Browser EmailJS uses user_id (Public Key) only so it never fails when non-browser API is disabled.
     var payload = {
       service_id: safeService,
       template_id: safeTemplate,
@@ -959,18 +1282,22 @@
         name: stripHeaderControls((mailObj && mailObj.toName) || safeTo.split('@')[0] || 'Learner', 80),
         sender_name: stripHeaderControls((mailObj && mailObj.fromName) || 'JiedeEdu', 80),
         from_name: stripHeaderControls((mailObj && mailObj.fromName) || 'JiedeEdu', 80),
-        subject: stripHeaderControls((mailObj && mailObj.subject) || 'Welcome to JiedeEdu', 180),
+        subject: stripHeaderControls((mailObj && mailObj.subject) || 'Message from JiedeEdu', 180),
         message: String((mailObj && mailObj.text) || ''),
         message_html: String((mailObj && mailObj.html) || ''),
         role: String((mailObj && mailObj.role) || 'Student'),
-        cta_label: stripHeaderControls((cfg && cfg.ctaLabel) || '', 60),
-        cta_url: sanitizeHttpUrl((cfg && cfg.ctaUrl) || 'https://www.jiede-edu.com'),
-        temporary_password: String((mailObj && mailObj.temporaryPassword) || '').slice(0, 128)
+        cta_label: stripHeaderControls((mailObj && mailObj.ctaLabel !== undefined ? mailObj.ctaLabel : cfg && cfg.ctaLabel) || '', 60),
+        cta_url: sanitizeHttpUrl((mailObj && mailObj.ctaUrl) || (cfg && cfg.ctaUrl) || 'https://www.jiede-edu.com'),
+        temporary_password: String((mailObj && mailObj.temporaryPassword) || '').slice(0, 128),
+        template_key: stripHeaderControls((mailObj && mailObj.templateKey) || 'welcome', 64),
+        template_name: stripHeaderControls((mailObj && mailObj.templateName) || 'Welcome Email', 80),
+        plan_title: stripHeaderControls(ctx.planTitle || '', 160),
+        amount_label: stripHeaderControls(ctx.amountLabel || '', 60),
+        expiry_date: stripHeaderControls(ctx.expiryDate || '', 60),
+        request_id: stripHeaderControls(ctx.requestId || '', 80),
+        verification_code: stripHeaderControls((mailObj && mailObj.verificationCode) || '', 24)
       }
     };
-    if (memFallbackEmailjsPrivateKey) {
-      payload.accessToken = memFallbackEmailjsPrivateKey;
-    }
     var res = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1108,16 +1435,17 @@
       emailjsServiceId: payload.emailjsServiceId,
       emailjsTemplateId: payload.emailjsTemplateId,
       emailjsPublicKey: payload.emailjsPublicKey,
-      hasEmailjsPrivateKey: Boolean(memFallbackEmailjsPrivateKey),
+      hasEmailjsPrivateKey: payload.clearEmailjsPrivateKey ? false : Boolean(memFallbackEmailjsPrivateKey || input.hasEmailjsPrivateKey),
       emailjsConfigured: Boolean(payload.emailjsServiceId && payload.emailjsTemplateId && payload.emailjsPublicKey),
       brevoSenderEmail: payload.brevoSenderEmail,
-      hasBrevoApiKey: Boolean(memFallbackBrevoApiKey),
-      brevoConfigured: Boolean(memFallbackBrevoApiKey && payload.brevoSenderEmail),
+      hasBrevoApiKey: payload.clearBrevoApiKey ? false : Boolean(memFallbackBrevoApiKey || input.hasBrevoApiKey),
+      brevoConfigured: Boolean((memFallbackBrevoApiKey || input.hasBrevoApiKey) && payload.brevoSenderEmail),
       senderName: payload.senderName,
       subject: payload.subject,
       bodyText: payload.bodyText,
       ctaLabel: payload.ctaLabel,
-      ctaUrl: payload.ctaUrl
+      ctaUrl: payload.ctaUrl,
+      templates: payload.templates
     });
 
     var res = await backendFetchSafe('/api/admin/welcome-email/config', {
@@ -1130,14 +1458,22 @@
       var wantsEmailApi = payload.deliveryMode === 'emailjs' || payload.deliveryMode === 'brevo';
       var serverDroppedEmailApi =
         wantsEmailApi && (!workerConfigSupportsEmailApi(serverCfg) || normalizeDeliveryMode(serverCfg.deliveryMode) !== payload.deliveryMode);
+      var sentCustomOrExtraTpls = Boolean(
+        payload.templates &&
+          Object.keys(payload.templates).some(function (k) {
+            return k !== 'welcome';
+          })
+      );
+      var serverDroppedTemplates = sentCustomOrExtraTpls && !workerConfigSupportsMultiTemplates(serverCfg);
 
-      if (serverDroppedEmailApi) {
+      if (serverDroppedEmailApi || serverDroppedTemplates) {
         writeLocalJson(FALLBACK_CONFIG_STORAGE_KEY, publicLocal);
-        helperDiagnostics.backendMode = 'direct-gmail-fallback';
+        helperDiagnostics.backendMode = serverDroppedEmailApi ? 'direct-gmail-fallback' : 'backend-api';
         helperDiagnostics.lastSyncTarget = 'browser';
-        helperDiagnostics.lastSyncWarning =
-          'Live Worker returned an older schema without Email API fields. Auto-saved Email API settings in this browser so you can test and send now.';
-        return Object.assign({}, publicLocal, {
+        helperDiagnostics.lastSyncWarning = serverDroppedEmailApi
+          ? 'Live Worker returned an older schema without Email API fields. Auto-saved Email API settings and templates in this browser so you can test and send now.'
+          : 'Live Worker returned an older single-template schema. Additional and custom templates were saved in this browser until Worker is redeployed.';
+        return Object.assign({}, sanitizeConfig(serverCfg), publicLocal, {
           savedTo: 'browser',
           _savedTo: 'browser',
           _syncWarning: helperDiagnostics.lastSyncWarning
@@ -1150,7 +1486,7 @@
       helperDiagnostics.backendMode = 'backend-api';
       helperDiagnostics.lastSyncTarget = 'server';
       helperDiagnostics.lastSyncWarning = '';
-      return Object.assign({}, serverCfg, {
+      return Object.assign({}, cleanServerPublic, {
         savedTo: 'server',
         _savedTo: 'server',
         _syncWarning: ''
@@ -1176,12 +1512,22 @@
     });
   }
 
+  function isEmailjsApiDisabledResult(res, deliveryMode) {
+    if (deliveryMode !== 'emailjs' || !res || res.ok) return false;
+    var errText = String((res.data && res.data.error) || res.error || '');
+    return Boolean(
+      (res.data && res.data.code === 'emailjs-api-disabled') ||
+        /api access is disabled|hybrid api access|non-browser|private key was provided/i.test(errText)
+    );
+  }
+
   async function standaloneSendWelcomeEmailViaGmail(params) {
     if (!isAdminAuthorized()) throw new Error('Administrator access required.');
     var p = params || {};
     var savedCfg = sanitizeConfig(readLocalJson(FALLBACK_CONFIG_STORAGE_KEY, getDefaultConfig()));
     var overrideCfg = p.configOverride ? sanitizeConfig(p.configOverride) : savedCfg;
     var deliveryMode = normalizeDeliveryMode(p.deliveryMode || overrideCfg.deliveryMode);
+    var requestedTemplateId = sanitizeTemplateId(p.templateId || 'welcome') || 'welcome';
 
     var status = getCombinedGmailSenderStatus();
     if (deliveryMode === 'gmail_oauth' && !status.connected) {
@@ -1189,6 +1535,10 @@
       notConnErr.code = 'gmail-not-connected';
       throw notConnErr;
     }
+
+    var forceBrowserKeyFreeEmailJsRetry = false;
+    var serverQueueSnapshot = null;
+    var serverResultsSnapshot = null;
 
     // Try backend / Worker API first (supports EmailJS, Brevo, Apps Script, and Gmail OAuth)
     if (helperDiagnostics.backendMode !== 'direct-gmail-fallback') {
@@ -1206,18 +1556,26 @@
         helperDiagnostics.backendMode = 'backend-api';
         return res.data;
       }
-      var olderWorkerEmailApiMismatch =
-        (deliveryMode === 'emailjs' || deliveryMode === 'brevo') &&
-        res &&
-        res.data &&
-        res.data.code === 'apps-script-not-configured';
-      if (!isFallbackEligibleBackendResult(res) && !olderWorkerEmailApiMismatch) {
-        if (res && (res.status === 401 || (res.data && (res.data.code === 'gmail-token-expired' || res.data.code === 'gmail-token-missing')))) {
-          await standaloneDisconnectGmailSender();
+      if (isEmailjsApiDisabledResult(res, deliveryMode)) {
+        // Server attempted EmailJS with a Private Key while non-browser API is disabled in EmailJS Security.
+        // Retry automatically from the browser without any Private Key (accessToken omitted).
+        forceBrowserKeyFreeEmailJsRetry = true;
+        if (res.data && Array.isArray(res.data.queue)) serverQueueSnapshot = res.data.queue;
+        if (res.data && Array.isArray(res.data.results)) serverResultsSnapshot = res.data.results;
+      } else {
+        var olderWorkerEmailApiMismatch =
+          (deliveryMode === 'emailjs' || deliveryMode === 'brevo') &&
+          res &&
+          res.data &&
+          res.data.code === 'apps-script-not-configured';
+        if (!isFallbackEligibleBackendResult(res) && !olderWorkerEmailApiMismatch) {
+          if (res && (res.status === 401 || (res.data && (res.data.code === 'gmail-token-expired' || res.data.code === 'gmail-token-missing')))) {
+            await standaloneDisconnectGmailSender();
+          }
+          throw new Error((res && res.data && res.data.error) || (res && res.error) || 'Failed to send email.');
         }
-        throw new Error((res && res.data && res.data.error) || (res && res.error) || 'Failed to send welcome email.');
+        helperDiagnostics.backendMode = 'direct-gmail-fallback';
       }
-      helperDiagnostics.backendMode = 'direct-gmail-fallback';
     }
 
     var activeCfg = sanitizeConfig(p.configOverride || readLocalJson(FALLBACK_CONFIG_STORAGE_KEY, getDefaultConfig()));
@@ -1262,10 +1620,24 @@
     if (p.mode === 'test') {
       var toTest = String(p.testEmail || '').trim().toLowerCase();
       var testName = String(p.testName || 'Test Learner').trim();
+      var testCtx =
+        p.context && typeof p.context === 'object'
+          ? p.context
+          : {
+              planTitle: 'HSK 2 Course Pass',
+              amountLabel: '280,000 Kyat / course',
+              expiryDate: '2027-06-30',
+              requestId: 'req_sample_01'
+            };
       var renderedTest = renderWelcomeContent(
         activeCfg,
-        { recipientEmail: toTest, recipientName: testName, role: 'student' },
-        ''
+        { recipientEmail: toTest, recipientName: testName, role: 'student', templateId: requestedTemplateId },
+        {
+          templateId: requestedTemplateId,
+          temporaryPassword: '',
+          verificationCode: requestedTemplateId === 'email_verification' ? '482915' : '',
+          context: testCtx
+        }
       );
       var sentTest = await dispatchMail({
         toEmail: toTest,
@@ -1275,27 +1647,178 @@
         text: renderedTest.text,
         html: renderedTest.html,
         role: 'Student',
+        ctaLabel: renderedTest.ctaLabel,
+        ctaUrl: renderedTest.ctaUrl,
+        templateKey: renderedTest.templateId,
+        templateName: renderedTest.templateName,
+        emailjsTemplateIdOverride: renderedTest.emailjsTemplateIdOverride,
+        context: renderedTest.context,
+        verificationCode: requestedTemplateId === 'email_verification' ? '482915' : '',
         temporaryPassword: ''
       });
       return {
         success: true,
         mode: 'test',
+        templateId: renderedTest.templateId,
         deliveryMethod: deliveryMode,
         sentCount: 1,
         failedCount: 0,
         toEmail: toTest,
-        messageId: sentTest.messageId
+        messageId: sentTest.messageId,
+        retriedInBrowserKeyFree: forceBrowserKeyFreeEmailJsRetry
       };
     }
 
-    var allQueue = getFallbackQueueWithUsers();
+    var syncServerMarkSent = async function (sentResults) {
+      if (!forceBrowserKeyFreeEmailJsRetry || !sentResults || sentResults.length === 0) return null;
+      var sentItems = sentResults
+        .filter(function (r) {
+          return r && r.status === 'sent' && r.queueId;
+        })
+        .map(function (r) {
+          return { queueId: r.queueId, messageId: r.messageId };
+        });
+      if (sentItems.length === 0) return null;
+      var markRes = await backendFetchSafe('/api/admin/welcome-email/mark-sent', {
+        method: 'POST',
+        body: JSON.stringify({ items: sentItems })
+      });
+      if (markRes && markRes.ok && markRes.data && markRes.data.success) {
+        return markRes.data;
+      }
+      return null;
+    };
+
+    if (p.mode === 'template_send') {
+      var rawRecipients = Array.isArray(p.recipients) ? p.recipients : [];
+      var cleanRecipients = [];
+      for (var ri = 0; ri < rawRecipients.length && cleanRecipients.length < 50; ri++) {
+        var rr = rawRecipients[ri];
+        var rEmail = stripHeaderControls((rr && (rr.recipientEmail || rr.email)) || '', 160).toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rEmail)) continue;
+        cleanRecipients.push({
+          uid: stripHeaderControls((rr && rr.uid) || '', 128),
+          recipientEmail: rEmail,
+          recipientName: stripHeaderControls((rr && (rr.recipientName || rr.username)) || rEmail.split('@')[0] || 'Learner', 80) || 'Learner',
+          role: rr && rr.role === 'teacher' ? 'teacher' : rr && rr.role === 'admin' ? 'admin' : 'student'
+        });
+      }
+      if (cleanRecipients.length === 0) {
+        throw new Error('Select or enter at least one valid recipient email.');
+      }
+      var tpl = resolveTemplateFromConfig(activeCfg, requestedTemplateId);
+      var customCtx = sanitizeQueueContext(p.context);
+      var tplStoredMap = readLocalJson(FALLBACK_QUEUE_STORAGE_KEY, {});
+      var tplSafeMap = tplStoredMap && typeof tplStoredMap === 'object' ? tplStoredMap : {};
+      var tplSentCount = 0;
+      var tplFailedCount = 0;
+      var tplResults = [];
+
+      for (var ti = 0; ti < cleanRecipients.length; ti++) {
+        var rec = cleanRecipients[ti];
+        var matchedServerRes =
+          serverResultsSnapshot && serverResultsSnapshot[ti] && serverResultsSnapshot[ti].queueId
+            ? serverResultsSnapshot[ti]
+            : null;
+        var qid = matchedServerRes ? matchedServerRes.queueId : 'wel_loc_' + Date.now() + '_' + ti;
+        var nowTplIso = new Date().toISOString();
+        try {
+          var renderedTpl = renderWelcomeContent(activeCfg, rec, {
+            templateId: tpl.templateId,
+            context: customCtx
+          });
+          var sentTpl = await dispatchMail({
+            toEmail: rec.recipientEmail,
+            toName: rec.recipientName,
+            fromName: renderedTpl.senderName,
+            subject: renderedTpl.subject,
+            text: renderedTpl.text,
+            html: renderedTpl.html,
+            role: rec.role,
+            ctaLabel: renderedTpl.ctaLabel,
+            ctaUrl: renderedTpl.ctaUrl,
+            templateKey: renderedTpl.templateId,
+            templateName: renderedTpl.templateName,
+            emailjsTemplateIdOverride: renderedTpl.emailjsTemplateIdOverride,
+            context: renderedTpl.context,
+            temporaryPassword: ''
+          });
+          tplSafeMap[qid] = {
+            uid: rec.uid,
+            recipientEmail: rec.recipientEmail,
+            recipientName: rec.recipientName,
+            role: rec.role,
+            templateId: tpl.templateId,
+            templateName: tpl.name,
+            source: tpl.templateId === 'email_verification' ? 'email_verification' : 'custom_send',
+            context: customCtx,
+            status: 'sent',
+            gmailMessageId: sentTpl.messageId,
+            errorMessage: '',
+            createdAt: nowTplIso,
+            sentAt: nowTplIso,
+            updatedAt: nowTplIso
+          };
+          tplSentCount += 1;
+          tplResults.push({ queueId: qid, recipientEmail: rec.recipientEmail, status: 'sent', messageId: sentTpl.messageId });
+        } catch (tplErr) {
+          if (tplErr && tplErr.code === 'gmail-token-expired') {
+            writeLocalJson(FALLBACK_QUEUE_STORAGE_KEY, tplSafeMap);
+            throw tplErr;
+          }
+          var errMsg = String((tplErr && tplErr.message) || 'Email send failed.').slice(0, 300);
+          tplSafeMap[qid] = {
+            uid: rec.uid,
+            recipientEmail: rec.recipientEmail,
+            recipientName: rec.recipientName,
+            role: rec.role,
+            templateId: tpl.templateId,
+            templateName: tpl.name,
+            source: tpl.templateId === 'email_verification' ? 'email_verification' : 'custom_send',
+            context: customCtx,
+            status: 'failed',
+            errorMessage: errMsg,
+            createdAt: nowTplIso,
+            updatedAt: nowTplIso
+          };
+          tplFailedCount += 1;
+          tplResults.push({ queueId: qid, recipientEmail: rec.recipientEmail, status: 'failed', error: errMsg });
+        }
+      }
+      if (!forceBrowserKeyFreeEmailJsRetry) {
+        writeLocalJson(FALLBACK_QUEUE_STORAGE_KEY, tplSafeMap);
+      }
+      var markTplOut = await syncServerMarkSent(tplResults);
+      var outTplQueue = markTplOut && Array.isArray(markTplOut.queue)
+        ? markTplOut.queue
+        : serverQueueSnapshot || getFallbackQueueWithUsers();
+      return {
+        success: tplSentCount > 0 || tplFailedCount === 0,
+        mode: 'template_send',
+        templateId: tpl.templateId,
+        deliveryMethod: deliveryMode,
+        sentCount: tplSentCount,
+        failedCount: tplFailedCount,
+        results: tplResults,
+        queue: outTplQueue,
+        pendingCount:
+          markTplOut && typeof markTplOut.pendingCount === 'number'
+            ? markTplOut.pendingCount
+            : outTplQueue.filter(function (q) {
+                return q.status === 'pending';
+              }).length,
+        retriedInBrowserKeyFree: forceBrowserKeyFreeEmailJsRetry
+      };
+    }
+
+    var allQueue = serverQueueSnapshot || getFallbackQueueWithUsers();
     var reqIds = Array.isArray(p.queueIds) ? p.queueIds : [];
     var targets = allQueue.filter(function (item) {
       if (reqIds.length > 0) return reqIds.indexOf(item.queueId) !== -1;
       return item.status === 'pending';
     });
     if (targets.length === 0) {
-      throw new Error('No matching pending welcome emails found.');
+      throw new Error('No matching pending emails found.');
     }
 
     var storedMap = readLocalJson(FALLBACK_QUEUE_STORAGE_KEY, {});
@@ -1308,7 +1831,11 @@
       var nowIso = new Date().toISOString();
       try {
         var tempPw = p.mode === 'single' ? p.temporaryPassword : '';
-        var rendered = renderWelcomeContent(activeCfg, item, tempPw);
+        var rendered = renderWelcomeContent(activeCfg, item, {
+          templateId: item.templateId || requestedTemplateId || 'welcome',
+          temporaryPassword: tempPw,
+          context: item.context
+        });
         var sent = await dispatchMail({
           toEmail: item.recipientEmail,
           toName: item.recipientName,
@@ -1317,33 +1844,44 @@
           text: rendered.text,
           html: rendered.html,
           role: item.role,
+          ctaLabel: rendered.ctaLabel,
+          ctaUrl: rendered.ctaUrl,
+          templateKey: rendered.templateId,
+          templateName: rendered.templateName,
+          emailjsTemplateIdOverride: rendered.emailjsTemplateIdOverride,
+          context: rendered.context,
           temporaryPassword: tempPw
         });
-        safeMap[item.queueId] = {
+        safeMap[item.queueId] = Object.assign({}, safeMap[item.queueId] || {}, {
+          templateId: rendered.templateId,
+          templateName: rendered.templateName,
           status: 'sent',
           gmailMessageId: sent.messageId,
           errorMessage: '',
           sentAt: nowIso,
           updatedAt: nowIso
-        };
+        });
         sentCount += 1;
         results.push({ queueId: item.queueId, recipientEmail: item.recipientEmail, status: 'sent', messageId: sent.messageId });
       } catch (err) {
         if (err && err.code === 'gmail-token-expired') {
-          writeLocalJson(FALLBACK_QUEUE_STORAGE_KEY, safeMap);
+          if (!forceBrowserKeyFreeEmailJsRetry) writeLocalJson(FALLBACK_QUEUE_STORAGE_KEY, safeMap);
           throw err;
         }
-        safeMap[item.queueId] = {
+        safeMap[item.queueId] = Object.assign({}, safeMap[item.queueId] || {}, {
           status: 'failed',
-          errorMessage: String((err && err.message) || 'Welcome email send failed.').slice(0, 300),
+          errorMessage: String((err && err.message) || 'Email send failed.').slice(0, 300),
           updatedAt: nowIso
-        };
+        });
         failedCount += 1;
         results.push({ queueId: item.queueId, recipientEmail: item.recipientEmail, status: 'failed', error: safeMap[item.queueId].errorMessage });
       }
     }
-    writeLocalJson(FALLBACK_QUEUE_STORAGE_KEY, safeMap);
-    var nextQueue = getFallbackQueueWithUsers();
+    if (!forceBrowserKeyFreeEmailJsRetry) {
+      writeLocalJson(FALLBACK_QUEUE_STORAGE_KEY, safeMap);
+    }
+    var markOut = await syncServerMarkSent(results);
+    var nextQueue = markOut && Array.isArray(markOut.queue) ? markOut.queue : getFallbackQueueWithUsers();
     return {
       success: sentCount > 0 || failedCount === 0,
       mode: p.mode || 'batch',
@@ -1352,9 +1890,13 @@
       failedCount: failedCount,
       results: results,
       queue: nextQueue,
-      pendingCount: nextQueue.filter(function (q) {
-        return q.status === 'pending';
-      }).length
+      pendingCount:
+        markOut && typeof markOut.pendingCount === 'number'
+          ? markOut.pendingCount
+          : nextQueue.filter(function (q) {
+              return q.status === 'pending';
+            }).length,
+      retriedInBrowserKeyFree: forceBrowserKeyFreeEmailJsRetry
     };
   }
 
@@ -1455,6 +1997,11 @@
     getDiagnostics: getDiagnostics,
     generateRelaySecret: generateRelaySecret,
     buildAppsScriptSnippet: buildAppsScriptSnippet,
+    getDefaultEmailTemplates: getDefaultEmailTemplates,
+    sanitizeTemplateId: sanitizeTemplateId,
+    sanitizeConfig: sanitizeConfig,
+    resolveTemplateFromConfig: resolveTemplateFromConfig,
+    renderWelcomeContent: renderWelcomeContent,
     getGmailSenderStatus: getCombinedGmailSenderStatus,
     connectGmailSender: standaloneConnectGmailSender,
     disconnectGmailSender: standaloneDisconnectGmailSender,
