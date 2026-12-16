@@ -16298,8 +16298,11 @@
           }
         </div>
 
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px; border-top:1px solid #e2e8f0; padding-top:14px;">
-          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="udResetPwBtn">🔑 Reset Temporary Password</button>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px; border-top:1px solid #e2e8f0; padding-top:14px; flex-wrap:wrap; gap:10px;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="udResetPwBtn">🔑 Reset Temporary Password</button>
+            ${!isProtectedAdmin ? `<button type="button" class="admin-btn admin-btn-sm" id="udDeleteUserBtn" style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5;">🗑️ Delete User</button>` : ''}
+          </div>
           <div style="display:flex; gap:10px;">
             <button type="button" class="admin-btn admin-btn-secondary" id="udCancelBtn">Cancel</button>
             <button type="submit" class="admin-btn admin-btn-primary" id="udSaveBtn">Save Changes</button>
@@ -16310,6 +16313,43 @@
 
     document.getElementById('udCloseBtn').onclick = requestCloseModal;
     document.getElementById('udCancelBtn').onclick = requestCloseModal;
+
+    const deleteBtn = document.getElementById('udDeleteUserBtn');
+    if (deleteBtn) {
+      deleteBtn.onclick = async () => {
+        if (!confirm(`Are you sure you want to permanently delete user "${user.username || user.email}"? This action cannot be undone.`)) {
+          return;
+        }
+        deleteBtn.disabled = true;
+        deleteBtn.textContent = 'Deleting…';
+        try {
+          if (window.LinguaAuth && typeof window.LinguaAuth.adminDeleteUser === 'function') {
+            await window.LinguaAuth.adminDeleteUser(user.uid);
+          } else {
+            const apiBase = window.LinguaBackend && typeof window.LinguaBackend.getApiBaseUrl === 'function' ? window.LinguaBackend.getApiBaseUrl() : '';
+            const res = await fetch(`${apiBase}/api/admin/users/${encodeURIComponent(user.uid)}`, {
+              method: 'DELETE',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(window.LinguaAuth && typeof window.LinguaAuth.getIdToken === 'function' ? { Authorization: `Bearer ${await window.LinguaAuth.getIdToken().catch(() => '')}` } : {})
+              }
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || `Failed to delete user (HTTP ${res.status})`);
+          }
+          resetModalDirtyGuard();
+          closeModal();
+          if (viewportRef && state.activeTab === 'users') {
+            renderUsersTab(viewportRef);
+          }
+          toast(`Successfully deleted user "${user.username || user.email}".`);
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Failed to delete user.', 'error');
+          deleteBtn.disabled = false;
+          deleteBtn.textContent = '🗑️ Delete User';
+        }
+      };
+    }
 
     document.getElementById('udResetPwBtn').onclick = () => {
       closeModal();
