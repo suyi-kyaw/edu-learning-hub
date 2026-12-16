@@ -1070,6 +1070,154 @@
         "updatedBy",
         "updatedAt"
       ]
+    },
+    "ActiveSession": {
+      "title": "Active Sign-In Session",
+      "description": "Single-device active session record per Student or Teacher account for cross-browser/device conflict detection and automatic logout.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Authenticated user UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Unique active session identifier",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "Stable per-browser device identifier allowing multiple tabs in the same browser",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "Human-readable device label (e.g., Windows PC, Mac, iPhone, Android Phone)",
+          "maxLength": 80
+        },
+        "browserName": {
+          "type": "string",
+          "description": "Human-readable browser label (e.g., Chrome, Safari, Edge, Firefox)",
+          "maxLength": 80
+        },
+        "loggedInAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp when this session signed in",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest active session update"
+        }
+      },
+      "required": [
+        "uid",
+        "sessionId",
+        "deviceId",
+        "deviceName",
+        "browserName",
+        "loggedInAt",
+        "updatedAt"
+      ]
+    },
+    "WelcomeEmailConfig": {
+      "title": "Welcome Email Template Configuration",
+      "description": "Admin-editable template and sender display settings for registration welcome emails sent via jiedeedu@gmail.com.",
+      "type": "object",
+      "properties": {
+        "configId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "enabled": { "type": "boolean" },
+        "senderEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "bodyText": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "ctaLabel": { "type": "string", "maxLength": 60 },
+        "ctaUrl": { "type": "string", "maxLength": 300 },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "configId",
+        "enabled",
+        "senderEmail",
+        "senderName",
+        "subject",
+        "bodyText",
+        "ctaLabel",
+        "ctaUrl",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "WelcomeEmailQueueItem": {
+      "title": "Welcome Email Delivery Queue Item",
+      "description": "Pending or sent registration welcome email entry triggered by self-registration or admin user creation.",
+      "type": "object",
+      "properties": {
+        "queueId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "recipientName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["student", "teacher", "admin"] },
+        "source": { "type": "string", "enum": ["self_register", "admin_create"] },
+        "status": { "type": "string", "enum": ["pending", "sent", "failed"] },
+        "gmailMessageId": { "type": "string", "maxLength": 160 },
+        "errorMessage": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "sentAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "queueId",
+        "uid",
+        "recipientEmail",
+        "recipientName",
+        "role",
+        "source",
+        "status",
+        "gmailMessageId",
+        "errorMessage",
+        "createdAt",
+        "sentAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1128,6 +1276,18 @@
     "/studentProgressSummaries/{userId}": {
       "schema": { "$ref": "#/entities/StudentProgressSummary" },
       "description": "PII-free, batch-scoped student progress summaries for streaks, unlocked levels, 4-skill scores, and most-missed words/tones."
+    },
+    "/activeSessions/{userId}": {
+      "schema": { "$ref": "#/entities/ActiveSession" },
+      "description": "Owner-scoped active sign-in session record used to detect concurrent logins on another browser or device and trigger automatic sign-out."
+    },
+    "/welcomeEmailConfig/{configId}": {
+      "schema": { "$ref": "#/entities/WelcomeEmailConfig" },
+      "description": "Admin-managed welcome email template configuration for jiedeedu@gmail.com."
+    },
+    "/welcomeEmailQueue/{queueId}": {
+      "schema": { "$ref": "#/entities/WelcomeEmailQueueItem" },
+      "description": "Admin-managed welcome email delivery queue for self-registered and admin-created accounts."
     }
   }
 }

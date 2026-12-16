@@ -19,7 +19,7 @@
   <link rel="preload" href="data/lessons.json" as="fetch" crossorigin>
   <link rel="preload" href="data/stories.json" as="fetch" crossorigin>
   <link rel="preload" href="data/reels_stories.json" as="fetch" crossorigin>
-  <link rel="stylesheet" href="style.css?v=excel91">
+  <link rel="stylesheet" href="style.css?v=excel100">
   <!-- Early theme application to avoid flash of incorrect theme on reload -->
   <script>
     (function () {
@@ -78,7 +78,26 @@
 
   <!-- Main Admin CMS Workspace (Shown ONLY to Verified Admin) -->
   <div id="adminWorkspace" class="admin-shell" hidden>
-    <aside class="admin-sidebar" aria-label="Admin sections">
+    <div class="admin-mobile-bar" id="adminCompactNavBar">
+      <button
+        type="button"
+        class="admin-btn admin-btn-secondary admin-btn-sm admin-mobile-nav-toggle"
+        id="adminMobileNavToggle"
+        aria-expanded="false"
+        aria-controls="adminSidebar"
+      >
+        <svg class="admin-mobile-nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <span class="admin-mobile-nav-label">Menu · <span id="adminCompactNavActiveLabel">Homepage &amp; Contact</span></span>
+        <svg class="admin-mobile-nav-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <span class="admin-mobile-bar-meta">Admin CMS Portal</span>
+    </div>
+
+    <aside class="admin-sidebar" id="adminSidebar" aria-label="Admin sections">
       <div class="admin-sidebar-header">
         <span class="admin-sidebar-kicker">Content Backend</span>
         <h2 class="admin-sidebar-title">Admin CMS Portal</h2>
@@ -115,6 +134,10 @@
             <span class="admin-nav-new-badge" id="badgeNewUsers" hidden>New</span>
           </span>
           <span class="admin-nav-count" id="countUsers">0</span>
+        </button>
+        <button type="button" class="admin-nav-btn" data-admin-tab="welcomeEmail" role="tab" aria-selected="false">
+          <span>Welcome Email</span>
+          <span class="admin-nav-count" id="countWelcomePending">0</span>
         </button>
         <button type="button" class="admin-nav-btn" data-admin-tab="classes" role="tab" aria-selected="false">
           <span>Classes &amp; Batches</span>
@@ -193,17 +216,17 @@
   <script src="backend-config.js?v=excel64"></script>
 
   <!-- Excel Auth & Membership Client -->
-  <script src="vendor/firebase-app.js?v=excel94"></script>
+  <script src="vendor/firebase-app.js?v=excel100"></script>
   <script src="fast-auth.js?v=excel67"></script>
-  <script src="auth-ui.js?v=excel93"></script>
+  <script src="auth-ui.js?v=excel100"></script>
 
   <!-- Shared Header Controller -->
-  <script src="header.js?v=excel64" defer></script>
+  <script src="header.js?v=excel96" defer></script>
 
   <!-- Shared Course Mock Exam Manager -->
   <script src="mock-exam-manager.js?v=excel91" defer></script>
 
   <!-- Admin CMS Controller -->
-  <script src="admin.js?v=excel94" defer></script>
+  <script src="admin.js?v=excel100" defer></script>
 </body>
 </html>

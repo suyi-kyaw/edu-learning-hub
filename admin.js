@@ -22,6 +22,7 @@
     ranks: 'Learning Rank',
     games: 'Wordwall Games',
     users: 'Users & Memberships',
+    welcomeEmail: 'Welcome Email',
     classes: 'Classes & Batches',
     mockExams: 'Mock Exams',
     reviews: 'Reviews',
@@ -38,6 +39,16 @@
     reelsData: { Videos: [] },
     lessonsData: { Lessons: [], Vocabulary: [], Writing: [], Exercises: [], Games: [], Pronunciation: [], Bonus: [] },
     classesData: { batches: [], teachers: [], students: [], loaded: false, loading: false },
+    welcomeEmail: {
+      config: null,
+      draftConfig: null,
+      queue: [],
+      pendingCount: 0,
+      testEmail: '',
+      loaded: false,
+      loading: false,
+      error: ''
+    },
     reviewsData: {
       items: [],
       summary: { total: 0, avgRating: 0, storiesCount: 0, lessonsCount: 0, studentCount: 0, guestCount: 0 },
@@ -56,6 +67,8 @@
       userRole: 'all',
       userAccountStatus: 'active',
       userMembershipStatus: 'all',
+      welcomeQueueStatus: 'pending',
+      welcomeQueueSearch: '',
       reviewSearch: '',
       reviewSource: 'all',
       reviewTitle: 'all',
@@ -74,6 +87,7 @@
 
   let classesLoadPromise = null;
   let reviewsLoadPromise = null;
+  let welcomeEmailLoadPromise = null;
 
   // --- Utilities ---
   function cloneArray(arr) {
@@ -2886,6 +2900,7 @@
     const cRanks = document.getElementById('countRanks');
     const cGames = document.getElementById('countGames');
     const cUsers = document.getElementById('countUsers');
+    const cWelcome = document.getElementById('countWelcomePending');
     const cClasses = document.getElementById('countClasses');
     const cReviews = document.getElementById('countReviews');
     if (cStories) cStories.textContent = String(state.storiesData.Lessons.length);
@@ -2895,6 +2910,10 @@
     if (cGames) cGames.textContent = String(state.lessonsData.Games.length);
     if (cClasses) cClasses.textContent = String((state.classesData?.batches || []).length);
     if (cReviews) cReviews.textContent = String((state.reviewsData?.items || []).length);
+    if (cWelcome) {
+      const pendingW = Number(state.welcomeEmail?.pendingCount || 0);
+      cWelcome.textContent = String(pendingW);
+    }
     if (cUsers) {
       const pending = (state.authState?.allRequests || []).filter((r) => r.status === 'pending').length;
       const totalU = (state.authState?.allUsers || []).length;
@@ -17137,6 +17156,10 @@
                 <input type="date" class="admin-input" id="newAccMembershipExpiry" />
               </div>
             </div>
+            <label class="admin-welcome-check-row" for="newAccSendWelcome">
+              <input type="checkbox" id="newAccSendWelcome" checked />
+              <span>Send welcome email via <strong>jiedeedu@gmail.com</strong></span>
+            </label>
             <div id="createAccResultBox" class="admin-backend-status" hidden></div>
             <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
               <button type="button" class="admin-btn admin-btn-secondary" id="createAccCancelBtn">Cancel</button>
@@ -17168,6 +17191,7 @@
           const membershipPlan = document.getElementById('newAccPlan')?.value || 'none';
           const membershipStatus = document.getElementById('newAccMembershipStatus')?.value || (membershipPlan !== 'none' ? 'active' : 'free');
           const membershipExpiresAt = (document.getElementById('newAccMembershipExpiry')?.value || '').trim();
+          const wantsWelcomeEmail = Boolean(document.getElementById('newAccSendWelcome')?.checked);
           const submitBtn = document.getElementById('createAccSubmitBtn');
           const resBox = document.getElementById('createAccResultBox');
 
@@ -17190,22 +17214,92 @@
               accountStatus,
               membershipPlan,
               membershipStatus,
-              membershipExpiresAt
+              membershipExpiresAt,
+              queueWelcomeEmail: wantsWelcomeEmail
             });
-            if (resBox) {
-              resBox.hidden = false;
-              resBox.className = 'admin-backend-status is-success';
-              resBox.innerHTML = `
-                <div>Account created &amp; synced successfully! Temporary password:</div>
-                <code style="font-size:0.95rem; font-weight:800; padding:4px 8px; background:rgba(15,23,42,0.08); border-radius:6px; margin-top:6px; display:inline-block;">${escapeHTML(out.temporaryPassword)}</code>
-              `;
-            }
             resetModalDirtyGuard();
             toast(`Created account for ${email}.`);
-            setTimeout(() => {
-              closeModal();
-              renderUsersTab(viewport);
-            }, 1800);
+            void loadAdminWelcomeEmailData(true, { silent: true });
+
+            const gmailStatus =
+              typeof window.LinguaAuth?.getGmailSenderStatus === 'function'
+                ? window.LinguaAuth.getGmailSenderStatus()
+                : { connected: false };
+
+            if (wantsWelcomeEmail && out.welcomeQueueItem && gmailStatus.connected) {
+              if (resBox) {
+                resBox.hidden = false;
+                resBox.className = 'admin-backend-status is-success';
+                resBox.innerHTML = `
+                  <div>Account created! Temporary password:</div>
+                  <code style="font-size:0.95rem; font-weight:800; padding:4px 8px; background:rgba(15,23,42,0.08); border-radius:6px; margin-top:6px; display:inline-block;">${escapeHTML(out.temporaryPassword)}</code>
+                  <div style="margin-top:8px;">Confirm sending welcome email to <strong>${escapeHTML(email)}</strong> via <strong>jiedeedu@gmail.com</strong>?</div>
+                  <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
+                    <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="createAccSendWelcomeNowBtn">Send Welcome Email Now</button>
+                    <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="createAccDoneLaterBtn">Keep in Pending Queue</button>
+                  </div>
+                `;
+                const sendNowBtn = document.getElementById('createAccSendWelcomeNowBtn');
+                const laterBtn = document.getElementById('createAccDoneLaterBtn');
+                if (laterBtn) {
+                  laterBtn.onclick = () => {
+                    closeModal();
+                    renderUsersTab(viewport);
+                  };
+                }
+                if (sendNowBtn) {
+                  sendNowBtn.onclick = async () => {
+                    sendNowBtn.disabled = true;
+                    sendNowBtn.textContent = 'Sending…';
+                    try {
+                      await window.LinguaAuth.sendWelcomeEmailViaGmail({
+                        mode: 'single',
+                        queueIds: [out.welcomeQueueItem.queueId],
+                        temporaryPassword: out.temporaryPassword
+                      });
+                      toast(`Welcome email sent to ${email} from jiedeedu@gmail.com.`);
+                      void loadAdminWelcomeEmailData(true, { silent: true });
+                      closeModal();
+                      renderUsersTab(viewport);
+                    } catch (mailErr) {
+                      toast(mailErr instanceof Error ? mailErr.message : 'Failed to send welcome email.', 'error');
+                      sendNowBtn.disabled = false;
+                      sendNowBtn.textContent = 'Retry Send';
+                    }
+                  };
+                }
+              }
+            } else {
+              if (resBox) {
+                resBox.hidden = false;
+                resBox.className = 'admin-backend-status is-success';
+                resBox.innerHTML = `
+                  <div>Account created &amp; synced successfully! Temporary password:</div>
+                  <code style="font-size:0.95rem; font-weight:800; padding:4px 8px; background:rgba(15,23,42,0.08); border-radius:6px; margin-top:6px; display:inline-block;">${escapeHTML(out.temporaryPassword)}</code>
+                  ${
+                    wantsWelcomeEmail
+                      ? `<div style="margin-top:8px; font-size:0.84rem;">Queued for welcome email. Connect <strong>jiedeedu@gmail.com</strong> in the <strong>Welcome Email</strong> tab to send it.</div>
+                         <div style="margin-top:8px;"><button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="createAccGoWelcomeBtn">Open Welcome Email Tab</button></div>`
+                      : ''
+                  }
+                `;
+                const goBtn = document.getElementById('createAccGoWelcomeBtn');
+                if (goBtn) {
+                  goBtn.onclick = () => {
+                    closeModal();
+                    state.activeTab = 'welcomeEmail';
+                    window.history.replaceState(null, '', '#welcomeEmail');
+                    renderActiveTab();
+                  };
+                }
+              }
+              if (!wantsWelcomeEmail) {
+                setTimeout(() => {
+                  closeModal();
+                  renderUsersTab(viewport);
+                }, 1800);
+              }
+            }
           } catch (err) {
             if (resBox) {
               resBox.hidden = false;
@@ -21164,6 +21258,749 @@
     });
   }
 
+  // --- Responsive Compact Menu State (matches Teacher Portal when screen cannot fit all items) ---
+  let adminCompactNavMode = false;
+  let adminNavMenuOpen = false;
+  let cachedAdminSidebarRequiredHeight = 0;
+
+  function syncAdminCompactNavUI() {
+    const workspace = document.getElementById('adminWorkspace');
+    const toggleBtn = document.getElementById('adminMobileNavToggle');
+    const labelEl = document.getElementById('adminCompactNavActiveLabel');
+    if (labelEl) {
+      labelEl.textContent = TAB_LABELS[state.activeTab] || 'Admin Portal';
+    }
+    if (workspace) {
+      workspace.classList.toggle('is-compact-nav', adminCompactNavMode);
+      workspace.classList.toggle('is-nav-open', adminNavMenuOpen);
+    }
+    if (toggleBtn) {
+      toggleBtn.setAttribute('aria-expanded', adminNavMenuOpen ? 'true' : 'false');
+    }
+  }
+
+  function setAdminNavMenuOpen(nextOpen) {
+    adminNavMenuOpen = Boolean(nextOpen);
+    syncAdminCompactNavUI();
+  }
+
+  function evaluateAdminCompactNavFit() {
+    const workspace = document.getElementById('adminWorkspace');
+    const sidebar = document.getElementById('adminSidebar');
+    if (!workspace || workspace.hidden) return;
+
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    const headerEl = document.querySelector('#sharedHeader header, header.site-header, .site-header');
+    const headerHeight = headerEl ? Math.ceil(headerEl.getBoundingClientRect().height) : 72;
+    const availableHeight = Math.max(240, vh - headerHeight);
+
+    if (sidebar) {
+      if (!adminCompactNavMode && vw > 900) {
+        const measured = Math.max(sidebar.scrollHeight, sidebar.offsetHeight);
+        if (measured > 120) {
+          cachedAdminSidebarRequiredHeight = measured;
+        }
+      }
+      if (!cachedAdminSidebarRequiredHeight) {
+        const btnCount = sidebar.querySelectorAll('.admin-nav-btn').length || 11;
+        // Sidebar header (~64px) + vertical padding/gap (~58px) + each nav item (~43px + 4px gap)
+        cachedAdminSidebarRequiredHeight = 122 + btnCount * 47;
+      }
+    }
+
+    const shouldCollapse =
+      vw <= 900 ||
+      (cachedAdminSidebarRequiredHeight > 0 && cachedAdminSidebarRequiredHeight > availableHeight);
+
+    if (shouldCollapse !== adminCompactNavMode) {
+      adminCompactNavMode = shouldCollapse;
+      if (!adminCompactNavMode) {
+        adminNavMenuOpen = false;
+      }
+    }
+    syncAdminCompactNavUI();
+  }
+
+  function formatWelcomePreviewDate(isoStr) {
+    if (!isoStr) return '—';
+    const ts = Date.parse(isoStr);
+    if (!Number.isFinite(ts)) return String(isoStr);
+    return new Date(ts).toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  }
+
+  function renderWelcomePreviewFields(cfg) {
+    const c = cfg || {};
+    const sampleName = 'Lin Mei';
+    const sampleEmail = 'linmei@example.com';
+    const sampleRole = 'Student';
+    const loginUrl = String(c.ctaUrl || 'https://www.jiede-edu.com').trim() || 'https://www.jiede-edu.com';
+    const subTokens = (raw) =>
+      String(raw || '')
+        .replace(/\{\{\s*name\s*\}\}/gi, sampleName)
+        .replace(/\{\{\s*username\s*\}\}/gi, sampleName)
+        .replace(/\{\{\s*email\s*\}\}/gi, sampleEmail)
+        .replace(/\{\{\s*role\s*\}\}/gi, sampleRole)
+        .replace(/\{\{\s*loginUrl\s*\}\}/gi, loginUrl)
+        .replace(/\{\{\s*temporaryPassword\s*\}\}/gi, 'Jiede#8294');
+    return {
+      senderName: String(c.senderName || 'JiedeEdu').trim() || 'JiedeEdu',
+      subject: subTokens(c.subject || 'Welcome to JiedeEdu, {{name}}!'),
+      bodyText: subTokens(c.bodyText || ''),
+      ctaLabel: String(c.ctaLabel || '').trim(),
+      ctaUrl: loginUrl
+    };
+  }
+
+  function openWelcomeSendConfirmModal({ title, message, recipients = [], confirmLabel = 'Confirm & Send', onConfirm }) {
+    const cleanList = Array.isArray(recipients) ? recipients.filter(Boolean) : [];
+    const listHtml = cleanList.length > 0
+      ? `<div class="admin-welcome-confirm-list">
+           ${cleanList
+             .slice(0, 25)
+             .map(
+               (r) => `<div><strong>${escapeHTML(r.recipientName || r.username || 'Learner')}</strong> &lt;${escapeHTML(r.recipientEmail || r.email || '')}&gt;</div>`
+             )
+             .join('')}
+           ${cleanList.length > 25 ? `<div>…and ${cleanList.length - 25} more recipient(s)</div>` : ''}
+         </div>`
+      : '';
+    openModal(
+      `
+      <div class="admin-panel-head" style="margin-bottom:10px;">
+        <div>
+          <h2>${escapeHTML(title || 'Confirm Welcome Email Delivery')}</h2>
+          <p>${escapeHTML(message || 'Review the recipient details below before sending from jiedeedu@gmail.com.')}</p>
+        </div>
+      </div>
+      ${listHtml}
+      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+        <button type="button" class="admin-btn admin-btn-secondary" id="welcomeConfirmCancelBtn">Cancel</button>
+        <button type="button" class="admin-btn admin-btn-primary" id="welcomeConfirmSendBtn">${escapeHTML(confirmLabel)}</button>
+      </div>
+    `,
+      { guardUnsaved: false }
+    );
+    const cancelBtn = document.getElementById('welcomeConfirmCancelBtn');
+    const sendBtn = document.getElementById('welcomeConfirmSendBtn');
+    if (cancelBtn) cancelBtn.onclick = closeModal;
+    if (sendBtn) {
+      sendBtn.onclick = async () => {
+        sendBtn.disabled = true;
+        sendBtn.textContent = 'Sending…';
+        if (cancelBtn) cancelBtn.disabled = true;
+        try {
+          await onConfirm();
+          closeModal();
+        } catch (err) {
+          sendBtn.disabled = false;
+          sendBtn.textContent = confirmLabel;
+          if (cancelBtn) cancelBtn.disabled = false;
+          toast(err instanceof Error ? err.message : 'Failed to send email.', 'error');
+        }
+      };
+    }
+  }
+
+  async function loadAdminWelcomeEmailData(force = false, opts = {}) {
+    const api = window.LinguaAuth;
+    if (!api || typeof api.fetchWelcomeEmailState !== 'function') return state.welcomeEmail;
+    if (!force && state.welcomeEmail.loaded && !state.welcomeEmail.loading) return state.welcomeEmail;
+    if (welcomeEmailLoadPromise && !force) return welcomeEmailLoadPromise;
+
+    state.welcomeEmail.loading = true;
+    state.welcomeEmail.error = '';
+    if (!opts.silent && state.activeTab === 'welcomeEmail') {
+      const vp = document.getElementById('adminViewport');
+      if (vp) renderWelcomeEmailTab(vp);
+    }
+
+    welcomeEmailLoadPromise = api
+      .fetchWelcomeEmailState()
+      .then((res) => {
+        state.welcomeEmail.config = res.config || null;
+        if (!state.welcomeEmail.draftConfig && res.config) {
+          state.welcomeEmail.draftConfig = Object.assign({}, res.config);
+        } else if (force && res.config) {
+          state.welcomeEmail.draftConfig = Object.assign({}, res.config);
+        }
+        state.welcomeEmail.queue = Array.isArray(res.queue) ? res.queue : [];
+        state.welcomeEmail.pendingCount = Number(res.pendingCount || 0);
+        state.welcomeEmail.loaded = true;
+        state.welcomeEmail.loading = false;
+        state.welcomeEmail.error = '';
+        updateNavCounts();
+        if (!opts.silent && state.activeTab === 'welcomeEmail') {
+          const vp = document.getElementById('adminViewport');
+          if (vp) renderWelcomeEmailTab(vp);
+        }
+        return state.welcomeEmail;
+      })
+      .catch((err) => {
+        state.welcomeEmail.loading = false;
+        state.welcomeEmail.error = err instanceof Error ? err.message : 'Unable to load welcome email state.';
+        if (!opts.silent && state.activeTab === 'welcomeEmail') {
+          const vp = document.getElementById('adminViewport');
+          if (vp) renderWelcomeEmailTab(vp);
+        }
+        return state.welcomeEmail;
+      })
+      .finally(() => {
+        welcomeEmailLoadPromise = null;
+      });
+    return welcomeEmailLoadPromise;
+  }
+
+  function renderWelcomeEmailTab(viewport) {
+    const api = window.LinguaAuth;
+    if (!state.welcomeEmail.loaded && !state.welcomeEmail.loading) {
+      void loadAdminWelcomeEmailData(false);
+    }
+
+    const gmailStatus =
+      api && typeof api.getGmailSenderStatus === 'function'
+        ? api.getGmailSenderStatus()
+        : { connected: false, email: '', expectedEmail: 'jiedeedu@gmail.com' };
+
+    const fallbackConfig = {
+      enabled: true,
+      senderEmail: 'jiedeedu@gmail.com',
+      senderName: 'JiedeEdu',
+      subject: 'Welcome to JiedeEdu, {{name}}!',
+      bodyText: [
+        'Hello {{name}},',
+        '',
+        'Welcome to JiedeEdu! Your {{role}} account ({{email}}) is now ready.',
+        '',
+        'Sign in anytime to start your Mandarin lessons, interactive stories, short reels, and practice games.',
+        '',
+        'Warm regards,',
+        'JiedeEdu Team'
+      ].join('\n'),
+      ctaLabel: 'Open JiedeEdu',
+      ctaUrl: 'https://www.jiede-edu.com'
+    };
+
+    if (!state.welcomeEmail.draftConfig) {
+      state.welcomeEmail.draftConfig = Object.assign({}, state.welcomeEmail.config || fallbackConfig);
+    }
+    const cfg = state.welcomeEmail.draftConfig;
+    const preview = renderWelcomePreviewFields(cfg);
+
+    const allQueue = Array.isArray(state.welcomeEmail.queue) ? state.welcomeEmail.queue : [];
+    const counts = {
+      pending: allQueue.filter((q) => q.status === 'pending').length,
+      sent: allQueue.filter((q) => q.status === 'sent').length,
+      failed: allQueue.filter((q) => q.status === 'failed').length,
+      all: allQueue.length
+    };
+    const statusFilter = state.filters.welcomeQueueStatus || 'pending';
+    const searchQuery = String(state.filters.welcomeQueueSearch || '').trim().toLowerCase();
+    const filteredQueue = allQueue.filter((item) => {
+      if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+      if (!searchQuery) return true;
+      return (
+        String(item.recipientEmail || '').toLowerCase().includes(searchQuery) ||
+        String(item.recipientName || '').toLowerCase().includes(searchQuery)
+      );
+    });
+
+    const defaultTestRecipient =
+      state.welcomeEmail.testEmail ||
+      state.authState?.user?.email ||
+      'syndkyaw@gmail.com';
+
+    const googleButtonHtml = `
+      <button type="button" class="gsi-material-button" id="btnConnectGmailSender">
+        <div class="gsi-material-button-state"></div>
+        <div class="gsi-material-button-content-wrapper">
+          <div class="gsi-material-button-icon">
+            <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style="display:block;width:18px;height:18px;">
+              <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>
+              <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"></path>
+              <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"></path>
+              <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"></path>
+              <path fill="none" d="M0 0h48v48H0z"></path>
+            </svg>
+          </div>
+          <span class="gsi-material-button-contents">Sign in with Google</span>
+        </div>
+      </button>
+    `;
+
+    viewport.innerHTML = `
+      <div class="admin-panel-card">
+        <div class="admin-panel-head">
+          <div>
+            <h2>Gmail Sender Connection (jiedeedu@gmail.com)</h2>
+            <p>Connect <strong>jiedeedu@gmail.com</strong> for this browser session to send welcome emails directly via Gmail while keeping your admin database login active.</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRefreshWelcomeEmail">Refresh Queue</button>
+          </div>
+        </div>
+
+        <div class="admin-welcome-connect-row ${gmailStatus.connected ? 'is-connected' : ''}">
+          <div class="admin-welcome-connect-meta">
+            <div class="admin-welcome-connect-title">
+              ${
+                gmailStatus.connected
+                  ? `Connected as ${escapeHTML(gmailStatus.email)}`
+                  : 'Gmail Sender Not Connected (jiedeedu@gmail.com)'
+              }
+            </div>
+            <div class="admin-welcome-connect-sub">
+              ${
+                gmailStatus.connected
+                  ? 'Authorized in this browser session. Your permission stays in memory only and clears automatically on sign out.'
+                  : 'Sign in with jiedeedu@gmail.com to send test emails, immediate admin-created welcome emails, and queued student sign-up welcomes.'
+              }
+            </div>
+          </div>
+          <div class="admin-welcome-connect-actions">
+            ${
+              gmailStatus.connected
+                ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnSwitchGmailSender">Reconnect</button>
+                   <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnDisconnectGmailSender">Disconnect Gmail</button>`
+                : googleButtonHtml
+            }
+          </div>
+        </div>
+
+        <div class="admin-welcome-test-row">
+          <label for="welcomeTestEmailInput" style="font-size:0.86rem; font-weight:700;">Send Test Email To:</label>
+          <input type="email" class="admin-input" id="welcomeTestEmailInput" style="max-width:280px;" value="${escapeHTML(defaultTestRecipient)}" placeholder="recipient@example.com" />
+          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnSendWelcomeTest" ${gmailStatus.connected ? '' : 'disabled title="Connect jiedeedu@gmail.com first"'}>
+            Send Test Welcome Email
+          </button>
+        </div>
+      </div>
+
+      <div class="admin-panel-card">
+        <div class="admin-panel-head">
+          <div>
+            <h2>Welcome Email Template &amp; Live Preview</h2>
+            <p>Customize the welcome message sent to newly registered learners and admin-created accounts.</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnResetWelcomeTemplate">Reset Default</button>
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSaveWelcomeTemplate">Save Welcome Template</button>
+          </div>
+        </div>
+
+        <div class="admin-welcome-grid">
+          <div>
+            <label class="admin-welcome-check-row" for="welcomeEnabledInput" style="margin-top:0; margin-bottom:12px;">
+              <input type="checkbox" id="welcomeEnabledInput" ${cfg.enabled !== false ? 'checked' : ''} />
+              <span>Automatically queue new registrations for a welcome email</span>
+            </label>
+
+            <div class="admin-grid-2">
+              <div class="admin-field">
+                <label for="welcomeSenderNameInput">Sender Display Name</label>
+                <input type="text" class="admin-input" id="welcomeSenderNameInput" maxlength="80" value="${escapeHTML(cfg.senderName || 'JiedeEdu')}" />
+              </div>
+              <div class="admin-field">
+                <label>From Gmail Address</label>
+                <input type="text" class="admin-input" value="jiedeedu@gmail.com" disabled />
+              </div>
+            </div>
+
+            <div class="admin-field">
+              <label for="welcomeSubjectInput">Email Subject</label>
+              <input type="text" class="admin-input" id="welcomeSubjectInput" maxlength="180" value="${escapeHTML(cfg.subject || '')}" />
+            </div>
+
+            <div class="admin-field">
+              <label for="welcomeBodyInput">Message Body</label>
+              <textarea class="admin-textarea" id="welcomeBodyInput" rows="8" maxlength="4000">${escapeHTML(cfg.bodyText || '')}</textarea>
+              <div class="admin-welcome-tokens" aria-label="Insert placeholder token">
+                <button type="button" class="admin-welcome-token-btn" data-insert-token="{{name}}">{{name}}</button>
+                <button type="button" class="admin-welcome-token-btn" data-insert-token="{{email}}">{{email}}</button>
+                <button type="button" class="admin-welcome-token-btn" data-insert-token="{{role}}">{{role}}</button>
+                <button type="button" class="admin-welcome-token-btn" data-insert-token="{{loginUrl}}">{{loginUrl}}</button>
+                <button type="button" class="admin-welcome-token-btn" data-insert-token="{{temporaryPassword}}">{{temporaryPassword}}</button>
+              </div>
+            </div>
+
+            <div class="admin-grid-2">
+              <div class="admin-field">
+                <label for="welcomeCtaLabelInput">Action Button Label (Optional)</label>
+                <input type="text" class="admin-input" id="welcomeCtaLabelInput" maxlength="60" value="${escapeHTML(cfg.ctaLabel || '')}" placeholder="Open JiedeEdu" />
+              </div>
+              <div class="admin-field">
+                <label for="welcomeCtaUrlInput">Action Button Link</label>
+                <input type="url" class="admin-input" id="welcomeCtaUrlInput" maxlength="300" value="${escapeHTML(cfg.ctaUrl || 'https://www.jiede-edu.com')}" />
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div style="font-size:0.84rem; font-weight:700; margin-bottom:8px;">Live Preview (Sample Learner)</div>
+            <div class="admin-welcome-preview-frame" id="welcomePreviewFrame">
+              <div class="admin-welcome-preview-head">
+                <div class="admin-welcome-preview-from" id="welcomePreviewFrom">From: ${escapeHTML(preview.senderName)} &lt;jiedeedu@gmail.com&gt;</div>
+                <div class="admin-welcome-preview-subj" id="welcomePreviewSubj">${escapeHTML(preview.subject)}</div>
+              </div>
+              <div class="admin-welcome-preview-body">
+                <div id="welcomePreviewBody">${escapeHTML(preview.bodyText)}</div>
+                <div id="welcomePreviewCtaWrap" ${preview.ctaLabel ? '' : 'hidden'}>
+                  <span class="admin-welcome-preview-cta" id="welcomePreviewCta">${escapeHTML(preview.ctaLabel || 'Open JiedeEdu')}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="admin-panel-card">
+        <div class="admin-panel-head">
+          <div>
+            <h2>Registration Welcome Queue (<span class="admin-tabular">${counts.pending}</span> Pending)</h2>
+            <p>Self-registered learners and admin-created accounts appear here ready to receive their welcome email from <strong>jiedeedu@gmail.com</strong>.</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSendAllPendingWelcomes" ${counts.pending > 0 && gmailStatus.connected ? '' : 'disabled'}>
+              Send All Pending (${counts.pending})
+            </button>
+          </div>
+        </div>
+
+        <div class="admin-welcome-filter-bar">
+          <div class="admin-welcome-tabs" role="tablist">
+            <button type="button" class="admin-welcome-tab-btn ${statusFilter === 'pending' ? 'active' : ''}" data-wqueue-tab="pending">Pending (${counts.pending})</button>
+            <button type="button" class="admin-welcome-tab-btn ${statusFilter === 'sent' ? 'active' : ''}" data-wqueue-tab="sent">Sent (${counts.sent})</button>
+            <button type="button" class="admin-welcome-tab-btn ${statusFilter === 'failed' ? 'active' : ''}" data-wqueue-tab="failed">Failed (${counts.failed})</button>
+            <button type="button" class="admin-welcome-tab-btn ${statusFilter === 'all' ? 'active' : ''}" data-wqueue-tab="all">All (${counts.all})</button>
+          </div>
+          <input type="search" class="admin-input" id="welcomeQueueSearchInput" style="max-width:260px;" value="${escapeHTML(state.filters.welcomeQueueSearch || '')}" placeholder="Search name or email…" />
+        </div>
+
+        ${
+          state.welcomeEmail.loading && !state.welcomeEmail.loaded
+            ? `<p class="admin-muted">Loading welcome email queue…</p>`
+            : state.welcomeEmail.error
+            ? `<div class="admin-backend-status is-error">${escapeHTML(state.welcomeEmail.error)}</div>`
+            : filteredQueue.length === 0
+            ? `<p class="admin-muted">No welcome email items match the selected filter.</p>`
+            : `<div class="admin-table-wrap">
+                <table class="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Recipient</th>
+                      <th>Role</th>
+                      <th>Source</th>
+                      <th>Queued</th>
+                      <th>Status</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${filteredQueue
+                      .map((item) => {
+                        const statusLabel =
+                          item.status === 'sent' ? 'Sent' : item.status === 'failed' ? 'Failed' : 'Pending';
+                        const sourceLabel = item.source === 'admin_create' ? 'Admin Created' : 'Self Sign-Up';
+                        const roleLabel = item.role === 'teacher' ? 'Teacher' : item.role === 'admin' ? 'Admin' : 'Student';
+                        return `
+                          <tr>
+                            <td>
+                              <strong>${escapeHTML(item.recipientName || 'Learner')}</strong>
+                              <div class="admin-muted" style="font-size:0.8rem;">${escapeHTML(item.recipientEmail)}</div>
+                            </td>
+                            <td>${escapeHTML(roleLabel)}</td>
+                            <td>${escapeHTML(sourceLabel)}</td>
+                            <td class="admin-tabular">${escapeHTML(formatWelcomePreviewDate(item.createdAt))}</td>
+                            <td>
+                              <span class="admin-welcome-status-text is-${escapeHTML(item.status)}">${escapeHTML(statusLabel)}</span>
+                              ${
+                                item.status === 'sent' && item.sentAt
+                                  ? `<div class="admin-muted admin-tabular" style="font-size:0.76rem;">${escapeHTML(formatWelcomePreviewDate(item.sentAt))}</div>`
+                                  : item.status === 'failed' && item.errorMessage
+                                  ? `<div style="font-size:0.76rem; color:#dc2626; max-width:220px;">${escapeHTML(item.errorMessage)}</div>`
+                                  : ''
+                              }
+                            </td>
+                            <td>
+                              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                ${
+                                  item.status !== 'sent'
+                                    ? `<button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-wsend-id="${escapeHTML(item.queueId)}" ${gmailStatus.connected ? '' : 'disabled title="Connect jiedeedu@gmail.com first"'}>${item.status === 'failed' ? 'Retry' : 'Send'}</button>`
+                                    : ''
+                                }
+                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-wdismiss-id="${escapeHTML(item.queueId)}">Remove</button>
+                              </div>
+                            </td>
+                          </tr>
+                        `;
+                      })
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>`
+        }
+      </div>
+    `;
+
+    // Wire Gmail OAuth connect / disconnect
+    const handleConnectGmail = async (btn) => {
+      if (!api || typeof api.connectGmailSender !== 'function') {
+        toast('Gmail client helper not ready yet. Please refresh.', 'error');
+        return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        await api.connectGmailSender();
+        toast('Connected jiedeedu@gmail.com for this session.');
+        renderWelcomeEmailTab(viewport);
+      } catch (err) {
+        if (btn) btn.disabled = false;
+        toast(err instanceof Error ? err.message : 'Failed to connect jiedeedu@gmail.com.', 'error');
+      }
+    };
+
+    const btnConnect = document.getElementById('btnConnectGmailSender');
+    if (btnConnect) btnConnect.onclick = () => void handleConnectGmail(btnConnect);
+
+    const btnSwitch = document.getElementById('btnSwitchGmailSender');
+    if (btnSwitch) btnSwitch.onclick = () => void handleConnectGmail(btnSwitch);
+
+    const btnDisconnect = document.getElementById('btnDisconnectGmailSender');
+    if (btnDisconnect) {
+      btnDisconnect.onclick = async () => {
+        if (api && typeof api.disconnectGmailSender === 'function') {
+          await api.disconnectGmailSender();
+        }
+        toast('Disconnected jiedeedu@gmail.com from this browser session.');
+        renderWelcomeEmailTab(viewport);
+      };
+    }
+
+    const btnRefresh = document.getElementById('btnRefreshWelcomeEmail');
+    if (btnRefresh) {
+      btnRefresh.onclick = () => void loadAdminWelcomeEmailData(true);
+    }
+
+    // Live template state sync + preview update without losing cursor focus
+    const syncDraftFromInputs = () => {
+      cfg.enabled = Boolean(document.getElementById('welcomeEnabledInput')?.checked);
+      cfg.senderName = String(document.getElementById('welcomeSenderNameInput')?.value || 'JiedeEdu');
+      cfg.subject = String(document.getElementById('welcomeSubjectInput')?.value || '');
+      cfg.bodyText = String(document.getElementById('welcomeBodyInput')?.value || '');
+      cfg.ctaLabel = String(document.getElementById('welcomeCtaLabelInput')?.value || '');
+      cfg.ctaUrl = String(document.getElementById('welcomeCtaUrlInput')?.value || '');
+
+      const live = renderWelcomePreviewFields(cfg);
+      const fromEl = document.getElementById('welcomePreviewFrom');
+      const subjEl = document.getElementById('welcomePreviewSubj');
+      const bodyEl = document.getElementById('welcomePreviewBody');
+      const ctaWrapEl = document.getElementById('welcomePreviewCtaWrap');
+      const ctaEl = document.getElementById('welcomePreviewCta');
+      if (fromEl) fromEl.textContent = `From: ${live.senderName} <jiedeedu@gmail.com>`;
+      if (subjEl) subjEl.textContent = live.subject;
+      if (bodyEl) bodyEl.textContent = live.bodyText;
+      if (ctaWrapEl) ctaWrapEl.hidden = !live.ctaLabel;
+      if (ctaEl && live.ctaLabel) ctaEl.textContent = live.ctaLabel;
+    };
+
+    ['welcomeEnabledInput', 'welcomeSenderNameInput', 'welcomeSubjectInput', 'welcomeBodyInput', 'welcomeCtaLabelInput', 'welcomeCtaUrlInput'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.oninput = syncDraftFromInputs;
+        el.onchange = syncDraftFromInputs;
+      }
+    });
+
+    viewport.querySelectorAll('[data-insert-token]').forEach((btn) => {
+      btn.onclick = () => {
+        const token = btn.getAttribute('data-insert-token') || '';
+        const area = document.getElementById('welcomeBodyInput');
+        if (!area || !token) return;
+        const start = typeof area.selectionStart === 'number' ? area.selectionStart : area.value.length;
+        const end = typeof area.selectionEnd === 'number' ? area.selectionEnd : area.value.length;
+        area.value = area.value.slice(0, start) + token + area.value.slice(end);
+        area.focus();
+        area.setSelectionRange(start + token.length, start + token.length);
+        syncDraftFromInputs();
+      };
+    });
+
+    const btnSaveTemplate = document.getElementById('btnSaveWelcomeTemplate');
+    if (btnSaveTemplate) {
+      btnSaveTemplate.onclick = async () => {
+        syncDraftFromInputs();
+        btnSaveTemplate.disabled = true;
+        btnSaveTemplate.textContent = 'Saving…';
+        try {
+          const saved = await api.saveWelcomeEmailConfig({
+            enabled: cfg.enabled !== false,
+            senderName: cfg.senderName,
+            subject: cfg.subject,
+            bodyText: cfg.bodyText,
+            ctaLabel: cfg.ctaLabel,
+            ctaUrl: cfg.ctaUrl
+          });
+          state.welcomeEmail.config = saved;
+          state.welcomeEmail.draftConfig = Object.assign({}, saved);
+          toast('Welcome email template saved.');
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Failed to save template.', 'error');
+        } finally {
+          btnSaveTemplate.disabled = false;
+          btnSaveTemplate.textContent = 'Save Welcome Template';
+        }
+      };
+    }
+
+    const btnResetTemplate = document.getElementById('btnResetWelcomeTemplate');
+    if (btnResetTemplate) {
+      btnResetTemplate.onclick = () => {
+        state.welcomeEmail.draftConfig = Object.assign({}, fallbackConfig);
+        renderWelcomeEmailTab(viewport);
+        toast('Reset template draft to default (click Save Welcome Template to apply).');
+      };
+    }
+
+    const testEmailInput = document.getElementById('welcomeTestEmailInput');
+    if (testEmailInput) {
+      testEmailInput.oninput = () => {
+        state.welcomeEmail.testEmail = testEmailInput.value;
+      };
+    }
+
+    const btnSendTest = document.getElementById('btnSendWelcomeTest');
+    if (btnSendTest) {
+      btnSendTest.onclick = () => {
+        syncDraftFromInputs();
+        const target = String(document.getElementById('welcomeTestEmailInput')?.value || '').trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) {
+          toast('Please enter a valid recipient email for the test email.', 'error');
+          return;
+        }
+        openWelcomeSendConfirmModal({
+          title: 'Send Test Welcome Email',
+          message: `Send a test welcome email from jiedeedu@gmail.com to ${target}?`,
+          recipients: [{ recipientName: 'Test Recipient', recipientEmail: target }],
+          confirmLabel: 'Send Test Email',
+          onConfirm: async () => {
+            await api.sendWelcomeEmailViaGmail({
+              mode: 'test',
+              testEmail: target,
+              configOverride: {
+                enabled: cfg.enabled !== false,
+                senderName: cfg.senderName,
+                subject: cfg.subject,
+                bodyText: cfg.bodyText,
+                ctaLabel: cfg.ctaLabel,
+                ctaUrl: cfg.ctaUrl
+              }
+            });
+            toast(`Test welcome email sent to ${target} from jiedeedu@gmail.com.`);
+          }
+        });
+      };
+    }
+
+    const btnSendAllPending = document.getElementById('btnSendAllPendingWelcomes');
+    if (btnSendAllPending) {
+      btnSendAllPending.onclick = () => {
+        const pendingList = allQueue.filter((q) => q.status === 'pending');
+        if (pendingList.length === 0) return;
+        openWelcomeSendConfirmModal({
+          title: `Send ${pendingList.length} Pending Welcome Email${pendingList.length === 1 ? '' : 's'}`,
+          message: `Send welcome emails from jiedeedu@gmail.com to ${pendingList.length} pending recipient${pendingList.length === 1 ? '' : 's'}?`,
+          recipients: pendingList,
+          confirmLabel: `Send ${pendingList.length} Email${pendingList.length === 1 ? '' : 's'}`,
+          onConfirm: async () => {
+            const out = await api.sendWelcomeEmailViaGmail({
+              mode: 'batch',
+              queueIds: pendingList.map((q) => q.queueId)
+            });
+            state.welcomeEmail.queue = Array.isArray(out.queue) ? out.queue : state.welcomeEmail.queue;
+            state.welcomeEmail.pendingCount = Number(out.pendingCount || 0);
+            updateNavCounts();
+            renderWelcomeEmailTab(viewport);
+            toast(
+              out.failedCount > 0
+                ? `Sent ${out.sentCount} welcome email(s); ${out.failedCount} failed.`
+                : `Sent ${out.sentCount} welcome email(s) from jiedeedu@gmail.com.`
+            );
+          }
+        });
+      };
+    }
+
+    viewport.querySelectorAll('[data-wqueue-tab]').forEach((btn) => {
+      btn.onclick = () => {
+        state.filters.welcomeQueueStatus = btn.getAttribute('data-wqueue-tab') || 'pending';
+        renderWelcomeEmailTab(viewport);
+      };
+    });
+
+    const queueSearchInput = document.getElementById('welcomeQueueSearchInput');
+    if (queueSearchInput) {
+      queueSearchInput.oninput = () => {
+        state.filters.welcomeQueueSearch = queueSearchInput.value;
+        const pos = queueSearchInput.selectionStart;
+        renderWelcomeEmailTab(viewport);
+        const refocused = document.getElementById('welcomeQueueSearchInput');
+        if (refocused) {
+          refocused.focus();
+          if (typeof pos === 'number') refocused.setSelectionRange(pos, pos);
+        }
+      };
+    }
+
+    viewport.querySelectorAll('[data-wsend-id]').forEach((btn) => {
+      btn.onclick = () => {
+        const qid = btn.getAttribute('data-wsend-id');
+        const target = allQueue.find((q) => q.queueId === qid);
+        if (!target) return;
+        openWelcomeSendConfirmModal({
+          title: 'Send Welcome Email',
+          message: `Send welcome email from jiedeedu@gmail.com to ${target.recipientEmail}?`,
+          recipients: [target],
+          confirmLabel: 'Send Welcome Email',
+          onConfirm: async () => {
+            const out = await api.sendWelcomeEmailViaGmail({
+              mode: 'single',
+              queueIds: [target.queueId]
+            });
+            state.welcomeEmail.queue = Array.isArray(out.queue) ? out.queue : state.welcomeEmail.queue;
+            state.welcomeEmail.pendingCount = Number(out.pendingCount || 0);
+            updateNavCounts();
+            renderWelcomeEmailTab(viewport);
+            toast(`Welcome email sent to ${target.recipientEmail}.`);
+          }
+        });
+      };
+    });
+
+    viewport.querySelectorAll('[data-wdismiss-id]').forEach((btn) => {
+      btn.onclick = async () => {
+        const qid = btn.getAttribute('data-wdismiss-id');
+        if (!qid) return;
+        btn.disabled = true;
+        try {
+          const out = await api.dismissWelcomeEmailQueueItems([qid]);
+          state.welcomeEmail.queue = Array.isArray(out.queue) ? out.queue : state.welcomeEmail.queue;
+          state.welcomeEmail.pendingCount = Number(out.pendingCount || 0);
+          updateNavCounts();
+          renderWelcomeEmailTab(viewport);
+          toast('Removed item from welcome email queue.');
+        } catch (err) {
+          btn.disabled = false;
+          toast(err instanceof Error ? err.message : 'Failed to remove item.', 'error');
+        }
+      };
+    });
+  }
+
   // --- Tab Routing & Auth Gate ---
   function renderActiveTab() {
     const viewport = document.getElementById('adminViewport');
@@ -21173,6 +22010,11 @@
     if (breadcrumb) {
       breadcrumb.textContent = TAB_LABELS[state.activeTab] || 'Admin Portal';
     }
+
+    if (adminNavMenuOpen) {
+      adminNavMenuOpen = false;
+    }
+    syncAdminCompactNavUI();
 
     document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
       const active = btn.getAttribute('data-admin-tab') === state.activeTab;
@@ -21189,6 +22031,7 @@
     else if (state.activeTab === 'ranks') renderLearningRanksTab(viewport);
     else if (state.activeTab === 'games') renderGamesTab(viewport);
     else if (state.activeTab === 'users') renderUsersTab(viewport);
+    else if (state.activeTab === 'welcomeEmail') renderWelcomeEmailTab(viewport);
     else if (state.activeTab === 'classes') renderClassesTab(viewport);
     else if (state.activeTab === 'mockExams') renderMockExamsTab(viewport);
     else if (state.activeTab === 'reviews') renderReviewsTab(viewport);
@@ -21261,6 +22104,7 @@
     if (s.user && isUserAdmin) {
       gate.hidden = true;
       workspace.hidden = false;
+      requestAnimationFrame(() => evaluateAdminCompactNavFit());
       if (s.siteConfig && !state.siteConfig) {
         state.siteConfig = s.siteConfig;
       }
@@ -21274,6 +22118,9 @@
         if (!state.reviewsData.loaded && !state.reviewsData.loading) {
           void loadAdminReviewsData(false, { silent: state.activeTab !== 'reviews' });
         }
+        if (!state.welcomeEmail.loaded && !state.welcomeEmail.loading) {
+          void loadAdminWelcomeEmailData(false, { silent: state.activeTab !== 'welcomeEmail' });
+        }
         if (state.activeTab === 'users') {
           renderActiveTab();
         }
@@ -21283,6 +22130,17 @@
 
     classesLoadPromise = null;
     reviewsLoadPromise = null;
+    welcomeEmailLoadPromise = null;
+    state.welcomeEmail = {
+      config: null,
+      draftConfig: null,
+      queue: [],
+      pendingCount: 0,
+      testEmail: '',
+      loaded: false,
+      loading: false,
+      error: ''
+    };
     state.classesData = { batches: [], teachers: [], students: [], loaded: false, loading: false };
     state.reviewsData = {
       items: [],
@@ -21378,9 +22236,47 @@
       btn.onclick = () => {
         state.activeTab = btn.getAttribute('data-admin-tab');
         window.history.replaceState(null, '', `#${state.activeTab}`);
+        setAdminNavMenuOpen(false);
         renderActiveTab();
       };
     });
+
+    const compactToggleBtn = document.getElementById('adminMobileNavToggle');
+    if (compactToggleBtn) {
+      compactToggleBtn.onclick = (e) => {
+        e.stopPropagation();
+        setAdminNavMenuOpen(!adminNavMenuOpen);
+      };
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && adminNavMenuOpen) {
+        setAdminNavMenuOpen(false);
+        const btn = document.getElementById('adminMobileNavToggle');
+        if (btn && typeof btn.focus === 'function') btn.focus();
+      }
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!adminNavMenuOpen) return;
+      const bar = document.getElementById('adminCompactNavBar');
+      const sidebar = document.getElementById('adminSidebar');
+      const target = e.target;
+      if (bar && bar.contains(target)) return;
+      if (sidebar && sidebar.contains(target)) return;
+      setAdminNavMenuOpen(false);
+    });
+
+    let resizeFitRaf = 0;
+    window.addEventListener('resize', () => {
+      if (resizeFitRaf) cancelAnimationFrame(resizeFitRaf);
+      resizeFitRaf = requestAnimationFrame(() => {
+        resizeFitRaf = 0;
+        evaluateAdminCompactNavFit();
+      });
+    });
+
+    syncAdminCompactNavUI();
 
     const refreshBtn = document.getElementById('adminRefreshBtn');
     if (refreshBtn) {

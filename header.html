@@ -10,11 +10,11 @@
 
       <!-- Primary Desktop Navigation Links -->
       <nav class="desktop-nav" aria-label="Main Navigation">
-        <a href="index.html" class="nav-link">Home</a>
-        <a href="story.html" class="nav-link">Stories</a>
-        <a href="reels.html" class="nav-link">Reels</a>
-        <a href="games.html" class="nav-link">Games</a>
-        <a href="lessons.html" class="nav-link">Lessons</a>
+        <a href="index.html" class="nav-link nav-link-primary" data-nav-priority="core">Home</a>
+        <a href="story.html" class="nav-link nav-link-secondary" data-nav-priority="secondary">Stories</a>
+        <a href="reels.html" class="nav-link nav-link-secondary" data-nav-priority="secondary">Reels</a>
+        <a href="games.html" class="nav-link nav-link-secondary" data-nav-priority="secondary">Games</a>
+        <a href="lessons.html" class="nav-link nav-link-primary" data-nav-priority="core">Lessons</a>
       </nav>
 
       <!-- Action Controls -->
@@ -97,6 +97,22 @@
         </div>
         <span class="hide-menu-subtitle">Your progress & study tools</span>
       </div>
+
+      <!-- User / Account Control (Top of Menu above navigation links) -->
+      <button
+        type="button"
+        class="hide-menu-account-btn"
+        id="mobileAccountBtn"
+        aria-label="Sign in or register account"
+        title="Account, Profile &amp; Membership"
+      >
+        <span class="account-avatar-badge account-avatar-guest" id="mobileAccountAvatar" aria-hidden="true">👤</span>
+        <span class="hide-menu-account-text">
+          <strong class="hide-menu-account-name" id="mobileAccountName">Sign In</strong>
+          <span class="hide-menu-account-sub" id="mobileAccountSubtext">Sign in, register &amp; manage membership</span>
+        </span>
+        <span class="hide-menu-account-chevron" aria-hidden="true">›</span>
+      </button>
 
       <!-- Navigation Links in Hide Menu -->
       <div class="hide-menu-nav-links">

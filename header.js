@@ -241,11 +241,11 @@
       </a>
 
       <nav class="desktop-nav" aria-label="Main Navigation">
-        <a href="index.html" class="nav-link">Home</a>
-        <a href="story.html" class="nav-link">Stories</a>
-        <a href="reels.html" class="nav-link">Reels</a>
-        <a href="games.html" class="nav-link">Games</a>
-        <a href="lessons.html" class="nav-link">Lessons</a>
+        <a href="index.html" class="nav-link nav-link-primary" data-nav-priority="core">Home</a>
+        <a href="story.html" class="nav-link nav-link-secondary" data-nav-priority="secondary">Stories</a>
+        <a href="reels.html" class="nav-link nav-link-secondary" data-nav-priority="secondary">Reels</a>
+        <a href="games.html" class="nav-link nav-link-secondary" data-nav-priority="secondary">Games</a>
+        <a href="lessons.html" class="nav-link nav-link-primary" data-nav-priority="core">Lessons</a>
       </nav>
 
       <div class="nav-actions">
@@ -319,6 +319,21 @@
         <span class="hide-menu-subtitle">Your progress & study tools</span>
       </div>
 
+      <button
+        type="button"
+        class="hide-menu-account-btn"
+        id="mobileAccountBtn"
+        aria-label="Sign in or register account"
+        title="Account, Profile &amp; Membership"
+      >
+        <span class="account-avatar-badge account-avatar-guest" id="mobileAccountAvatar" aria-hidden="true">👤</span>
+        <span class="hide-menu-account-text">
+          <strong class="hide-menu-account-name" id="mobileAccountName">Sign In</strong>
+          <span class="hide-menu-account-sub" id="mobileAccountSubtext">Sign in, register &amp; manage membership</span>
+        </span>
+        <span class="hide-menu-account-chevron" aria-hidden="true">›</span>
+      </button>
+
       <div class="hide-menu-nav-links">
         <a href="index.html" class="hide-menu-link">
           <span class="menu-link-icon" aria-hidden="true">🏠</span>
@@ -387,6 +402,116 @@
   </header>
   `;
 
+  // --- Responsive Top Header Overflow Fit Detection ---
+  // Tier 1: All 5 links + Light/Dark + Teacher Portal + Admin Portal + User + Menu fit on one row.
+  // Tier 2 (.is-compact-actions): Hide Light/Dark, Teacher Portal, Admin Portal, User into Menu; keep all 5 links + Menu visible.
+  // Tier 3 (.is-compact-actions + .is-compact-links): Very narrow screens — keep Home & Lessons visible next to Logo & Menu; move Stories, Reels, Games into Menu too.
+  let responsiveHeaderRaf = 0;
+  let headerResizeObserver = null;
+
+  function measureOuterWidth(el) {
+    if (!el) return 0;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || el.hidden) return 0;
+    const rectW = el.getBoundingClientRect().width || 0;
+    const scrollW = el.scrollWidth || 0;
+    return Math.ceil(Math.max(rectW, scrollW));
+  }
+
+  function syncResponsiveHeaderLayout() {
+    const header = document.querySelector('header.site-header');
+    if (!header) return;
+    const navContainer = header.querySelector('.nav-container');
+    if (!navContainer) return;
+
+    const containerWidth = navContainer.clientWidth;
+    if (!containerWidth || containerWidth < 120) return;
+
+    const logo = navContainer.querySelector('.logo');
+    const desktopNav = navContainer.querySelector('.desktop-nav');
+    const navActions = navContainer.querySelector('.nav-actions');
+    if (!desktopNav || !navActions) return;
+
+    // 1. Test Tier 1: Full top bar (no compact flags)
+    header.classList.remove('is-compact-actions', 'is-compact-links');
+
+    const cs1 = window.getComputedStyle(navContainer);
+    const pad1 = (parseFloat(cs1.paddingLeft) || 0) + (parseFloat(cs1.paddingRight) || 0);
+    const gap1 = parseFloat(cs1.columnGap || cs1.gap) || 16;
+    const avail1 = containerWidth - pad1;
+
+    const logoW1 = measureOuterWidth(logo);
+    const navW1 = measureOuterWidth(desktopNav);
+    const actionsW1 = measureOuterWidth(navActions);
+    const needed1 = logoW1 + navW1 + actionsW1 + gap1 * 2 + 8;
+
+    if (needed1 <= avail1 && navContainer.scrollWidth <= containerWidth + 1) {
+      header.dataset.navTier = 'full';
+      return;
+    }
+
+    // 2. Test Tier 2: Hide utility buttons (Theme, Teacher, Admin, User) into Menu; keep all 5 nav links visible
+    header.classList.add('is-compact-actions');
+
+    const cs2 = window.getComputedStyle(navContainer);
+    const pad2 = (parseFloat(cs2.paddingLeft) || 0) + (parseFloat(cs2.paddingRight) || 0);
+    const gap2 = parseFloat(cs2.columnGap || cs2.gap) || 12;
+    const avail2 = containerWidth - pad2;
+
+    const logoW2 = measureOuterWidth(logo);
+    const navW2 = measureOuterWidth(desktopNav);
+    const actionsW2 = measureOuterWidth(navActions);
+    const needed2 = logoW2 + navW2 + actionsW2 + gap2 * 2 + 6;
+
+    if (needed2 <= avail2 && navContainer.scrollWidth <= containerWidth + 1) {
+      header.dataset.navTier = 'compact-actions';
+      return;
+    }
+
+    // 3. Tier 3: Very narrow screen — keep Home and Lessons visible alongside Logo & Menu; hide Stories, Reels, Games into Menu
+    header.classList.add('is-compact-links');
+    header.dataset.navTier = 'compact-links';
+  }
+
+  function scheduleResponsiveHeaderSync() {
+    if (responsiveHeaderRaf) {
+      window.cancelAnimationFrame(responsiveHeaderRaf);
+    }
+    responsiveHeaderRaf = window.requestAnimationFrame(function () {
+      responsiveHeaderRaf = 0;
+      syncResponsiveHeaderLayout();
+    });
+  }
+
+  function bindResponsiveHeaderObservers() {
+    const header = document.querySelector('header.site-header');
+    if (!header) return;
+    const navContainer = header.querySelector('.nav-container');
+    if (typeof ResizeObserver === 'function' && navContainer) {
+      if (headerResizeObserver) {
+        headerResizeObserver.disconnect();
+      }
+      headerResizeObserver = new ResizeObserver(function () {
+        scheduleResponsiveHeaderSync();
+      });
+      headerResizeObserver.observe(navContainer);
+    }
+    const logoImg = header.querySelector('.site-brand-logo-img');
+    if (logoImg && !logoImg.complete) {
+      logoImg.addEventListener('load', scheduleResponsiveHeaderSync, { once: true });
+      logoImg.addEventListener('error', scheduleResponsiveHeaderSync, { once: true });
+    }
+    syncResponsiveHeaderLayout();
+    scheduleResponsiveHeaderSync();
+  }
+
+  window.syncLinguaResponsiveHeader = scheduleResponsiveHeaderSync;
+  window.addEventListener('resize', scheduleResponsiveHeaderSync, { passive: true });
+  window.addEventListener('orientationchange', scheduleResponsiveHeaderSync, { passive: true });
+  if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function') {
+    document.fonts.ready.then(scheduleResponsiveHeaderSync).catch(function () {});
+  }
+
   async function injectHeader() {
     const container = document.getElementById('sharedHeader');
     // Render immediate fallback if container is currently empty to avoid any delay
@@ -394,6 +519,7 @@
       container.innerHTML = FALLBACK_HEADER_HTML;
       highlightActiveNavLink();
       updateThemeButtonUI(document.documentElement.getAttribute('data-theme') || getStoredTheme());
+      bindResponsiveHeaderObservers();
     }
 
     let htmlContent = FALLBACK_HEADER_HTML;
@@ -441,6 +567,9 @@
     // Hydrate custom logo lockup if configured
     resolveAndHydrateHeaderLogo();
 
+    // Bind responsive width measurement & apply initial tier
+    bindResponsiveHeaderObservers();
+
     // Update scroll elevation
     handleHeaderScroll();
   }
@@ -470,6 +599,11 @@
     if (!rawUrl) {
       logoLink.classList.remove('has-custom-logo');
       logoLink.innerHTML = DEFAULT_HEADER_LOGO_HTML;
+      const defaultImg = logoLink.querySelector('img');
+      if (defaultImg && !defaultImg.complete) {
+        defaultImg.addEventListener('load', scheduleResponsiveHeaderSync, { once: true });
+      }
+      scheduleResponsiveHeaderSync();
       return;
     }
     const version = (cfg && (cfg.updatedAt || cfg.updated_at)) || '1';
@@ -479,9 +613,11 @@
     img.className = 'site-brand-logo-img';
     img.alt = 'JiedeEdu';
     img.decoding = 'async';
+    img.addEventListener('load', scheduleResponsiveHeaderSync, { once: true });
     const onFinalError = function () {
       logoLink.classList.remove('has-custom-logo');
       logoLink.innerHTML = DEFAULT_HEADER_LOGO_HTML;
+      scheduleResponsiveHeaderSync();
     };
     if (window.LinguaBackend && typeof window.LinguaBackend.attachMediaFallback === 'function') {
       window.LinguaBackend.attachMediaFallback(img, rawUrl, { version, onFinalError });
@@ -490,6 +626,7 @@
       img.onerror = onFinalError;
     }
     logoLink.appendChild(img);
+    scheduleResponsiveHeaderSync();
   }
 
   async function resolveAndHydrateHeaderLogo() {
@@ -567,6 +704,8 @@
     if (mobileAdminLink) {
       mobileAdminLink.hidden = !isAdmin;
     }
+
+    scheduleResponsiveHeaderSync();
   }
 
   window.addEventListener('lingua-auth-change', function (e) {
@@ -590,7 +729,7 @@
     const loadAuthUi = () => {
       if (!window.LinguaAuthUI && !document.querySelector('script[src*="auth-ui.js"]')) {
         const s3 = document.createElement('script');
-        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel75');
+        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel100');
         s3.defer = true;
         document.body.appendChild(s3);
       }
@@ -609,7 +748,7 @@
     };
     if (!window.LinguaAuth && !document.querySelector('script[src*="vendor/firebase-app.js"]')) {
       const s1 = document.createElement('script');
-      s1.src = resolveHeaderAppUrl('vendor/firebase-app.js?v=excel77');
+      s1.src = resolveHeaderAppUrl('vendor/firebase-app.js?v=excel100');
       s1.defer = true;
       s1.onload = loadFastAuth;
       document.body.appendChild(s1);

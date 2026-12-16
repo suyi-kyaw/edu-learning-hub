@@ -408,16 +408,27 @@
 
     const btn = document.getElementById('headerAccountBtn');
     const mobileBtn = document.getElementById('mobileAccountBtn');
+    const mobileAvatar = document.getElementById('mobileAccountAvatar');
+    const mobileName = document.getElementById('mobileAccountName');
     const mobileSub = document.getElementById('mobileAccountSubtext');
 
     if (s.user) {
-      const displayName =
+      const rawName =
         s.profile?.username ||
         s.user.displayName ||
+        (s.isAdmin ? 'Admin' : '') ||
         (s.user.email ? s.user.email.split('@')[0] : 'Account');
+      const displayName =
+        s.isAdmin && (!rawName || rawName.trim().toLowerCase() === 'admin')
+          ? 'Admin'
+          : rawName;
       const shortName = displayName.length > 14 ? displayName.slice(0, 13) + '…' : displayName;
       const initial = (displayName.trim()[0] || 'L').toUpperCase();
       const statusText = formatMembershipBadge(s);
+      const mobileSubtitle =
+        s.isAdmin
+          ? (displayName.trim().toLowerCase() === 'admin' ? 'Admin Account · Manage profile' : 'Admin · Manage profile')
+          : `${statusText} · Manage account`;
 
       if (btn) {
         btn.classList.add('is-signed-in');
@@ -432,9 +443,17 @@
       }
       if (mobileBtn) {
         mobileBtn.classList.add('is-signed-in');
+        mobileBtn.setAttribute('aria-label', `Account: ${displayName} (${statusText})`);
+      }
+      if (mobileAvatar) {
+        mobileAvatar.classList.remove('account-avatar-guest');
+        mobileAvatar.textContent = initial;
+      }
+      if (mobileName) {
+        mobileName.textContent = displayName;
       }
       if (mobileSub) {
-        mobileSub.textContent = `${displayName} · ${statusText}`;
+        mobileSub.textContent = mobileSubtitle;
       }
     } else {
       if (btn) {
@@ -447,10 +466,22 @@
       }
       if (mobileBtn) {
         mobileBtn.classList.remove('is-signed-in');
+        mobileBtn.setAttribute('aria-label', 'Sign in or register account');
+      }
+      if (mobileAvatar) {
+        mobileAvatar.classList.add('account-avatar-guest');
+        mobileAvatar.textContent = '👤';
+      }
+      if (mobileName) {
+        mobileName.textContent = 'Sign In';
       }
       if (mobileSub) {
         mobileSub.textContent = 'Sign in, register & manage membership';
       }
+    }
+
+    if (typeof window.syncLinguaResponsiveHeader === 'function') {
+      window.syncLinguaResponsiveHeader();
     }
   }
 
@@ -492,6 +523,303 @@
       backdrop.setAttribute('aria-hidden', 'true');
     }
     document.body.classList.remove('lp-modal-open');
+  }
+
+  function openSignOutConfirmModal({ triggerEl = null, onConfirm = null } = {}) {
+    const existing = document.getElementById('lpSignOutConfirmBackdrop');
+    if (existing) {
+      existing.remove();
+    }
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'lpSignOutConfirmBackdrop';
+    backdrop.className = 'ah-confirm-backdrop';
+    backdrop.setAttribute('role', 'presentation');
+    backdrop.innerHTML = `
+      <div
+        class="ah-confirm-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="lpSignOutConfirmTitle"
+        aria-describedby="lpSignOutConfirmDesc"
+      >
+        <h2 class="ah-confirm-title" id="lpSignOutConfirmTitle">Sign out of JiedeEdu?</h2>
+        <p class="ah-confirm-desc" id="lpSignOutConfirmDesc">
+          You can sign back in anytime to access your lessons, progress, and account settings.
+        </p>
+        <div class="ah-confirm-actions">
+          <button type="button" class="ah-btn ah-btn-secondary" id="lpSignOutCancelBtn">Cancel</button>
+          <button type="button" class="ah-btn ah-btn-danger-solid" id="lpSignOutConfirmBtn">Sign Out</button>
+        </div>
+      </div>
+    `;
+
+    let signingOut = false;
+
+    const cleanup = (restoreFocus = true) => {
+      document.removeEventListener('keydown', onKeyDown);
+      if (backdrop.parentNode) {
+        backdrop.parentNode.removeChild(backdrop);
+      }
+      if (restoreFocus && triggerEl && typeof triggerEl.focus === 'function' && document.contains(triggerEl)) {
+        triggerEl.focus();
+      }
+    };
+
+    const onKeyDown = (ev) => {
+      if (ev.key === 'Escape' && !signingOut) {
+        ev.preventDefault();
+        cleanup(true);
+      }
+    };
+
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop && !signingOut) {
+        cleanup(true);
+      }
+    });
+
+    document.body.appendChild(backdrop);
+    document.addEventListener('keydown', onKeyDown);
+
+    const cancelBtn = document.getElementById('lpSignOutCancelBtn');
+    const confirmBtn = document.getElementById('lpSignOutConfirmBtn');
+
+    if (cancelBtn) {
+      cancelBtn.onclick = () => {
+        if (!signingOut) cleanup(true);
+      };
+      cancelBtn.focus();
+    }
+
+    if (confirmBtn) {
+      confirmBtn.onclick = async () => {
+        if (signingOut) return;
+        signingOut = true;
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = 'Signing out...';
+        if (cancelBtn) cancelBtn.disabled = true;
+        try {
+          if (typeof onConfirm === 'function') {
+            await onConfirm();
+          }
+          cleanup(false);
+        } catch (err) {
+          signingOut = false;
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = 'Sign Out';
+          if (cancelBtn) cancelBtn.disabled = false;
+          showToast(err?.message || 'Could not sign out. Please try again.', 'error');
+        }
+      };
+    }
+  }
+
+  function formatSessionTimestamp(isoStr) {
+    const raw = String(isoStr || '').trim();
+    if (!raw) return 'Recently';
+    const ts = Date.parse(raw);
+    if (!Number.isFinite(ts)) return raw;
+    const date = new Date(ts);
+    const formatted = date.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return `${formatted} (just now)`;
+    if (diffSec < 3600) {
+      const mins = Math.floor(diffSec / 60);
+      return `${formatted} (${mins} min${mins === 1 ? '' : 's'} ago)`;
+    }
+    if (diffSec < 86400) {
+      const hrs = Math.floor(diffSec / 3600);
+      return `${formatted} (${hrs} hr${hrs === 1 ? '' : 's'} ago)`;
+    }
+    return formatted;
+  }
+
+  function openSessionTakeoverModal({ existingSession = {}, onConfirm = null, onCancel = null } = {}) {
+    const existing = document.getElementById('lpSessionTakeoverBackdrop');
+    if (existing) existing.remove();
+
+    const deviceName = String(existingSession?.deviceName || 'Another device').trim() || 'Another device';
+    const browserName = String(existingSession?.browserName || 'Another browser').trim() || 'Another browser';
+    const loggedInText = formatSessionTimestamp(existingSession?.loggedInAt);
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'lpSessionTakeoverBackdrop';
+    backdrop.className = 'ah-confirm-backdrop ah-confirm-backdrop-top';
+    backdrop.setAttribute('role', 'presentation');
+    backdrop.innerHTML = `
+      <div
+        class="ah-confirm-dialog ah-session-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="lpTakeoverTitle"
+        aria-describedby="lpTakeoverDesc"
+      >
+        <h2 class="ah-confirm-title" id="lpTakeoverTitle">Already Signed In Elsewhere</h2>
+        <p class="ah-confirm-desc" id="lpTakeoverDesc">
+          This account is already signed in on another browser or device.
+        </p>
+        <div class="ah-session-info-box">
+          <div class="ah-session-info-row">
+            <span class="ah-session-info-label">Device</span>
+            <strong class="ah-session-info-val">${escapeHTML(deviceName)}</strong>
+          </div>
+          <div class="ah-session-info-row">
+            <span class="ah-session-info-label">Browser</span>
+            <strong class="ah-session-info-val">${escapeHTML(browserName)}</strong>
+          </div>
+          <div class="ah-session-info-row">
+            <span class="ah-session-info-label">Signed in</span>
+            <strong class="ah-session-info-val">${escapeHTML(loggedInText)}</strong>
+          </div>
+        </div>
+        <p class="ah-confirm-desc">
+          Do you want to continue signing in here? If you continue, the other browser or device will be automatically signed out.
+        </p>
+        <div class="ah-confirm-actions">
+          <button type="button" class="ah-btn ah-btn-secondary" id="lpTakeoverCancelBtn">Cancel</button>
+          <button type="button" class="ah-btn ah-btn-primary" id="lpTakeoverContinueBtn">Continue &amp; Sign In Here</button>
+        </div>
+      </div>
+    `;
+
+    let busy = false;
+    const closeDialog = (cancelled = false) => {
+      document.removeEventListener('keydown', onKeyDown);
+      if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+      if (cancelled && typeof onCancel === 'function') onCancel();
+    };
+    const onKeyDown = (ev) => {
+      if (ev.key === 'Escape' && !busy) {
+        ev.preventDefault();
+        closeDialog(true);
+      }
+    };
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop && !busy) {
+        closeDialog(true);
+      }
+    });
+
+    document.body.appendChild(backdrop);
+    document.addEventListener('keydown', onKeyDown);
+
+    const cancelBtn = document.getElementById('lpTakeoverCancelBtn');
+    const continueBtn = document.getElementById('lpTakeoverContinueBtn');
+
+    if (cancelBtn) {
+      cancelBtn.onclick = () => {
+        if (!busy) closeDialog(true);
+      };
+    }
+    if (continueBtn) {
+      continueBtn.focus();
+      continueBtn.onclick = async () => {
+        if (busy) return;
+        busy = true;
+        continueBtn.disabled = true;
+        continueBtn.textContent = 'Signing in…';
+        if (cancelBtn) cancelBtn.disabled = true;
+        try {
+          if (typeof onConfirm === 'function') {
+            await onConfirm();
+          }
+          closeDialog(false);
+        } catch (err) {
+          busy = false;
+          closeDialog(false);
+          throw err;
+        }
+      };
+    }
+  }
+
+  function openSessionSupersededNoticeModal(sessionInfo = {}) {
+    const existing = document.getElementById('lpSessionKickedBackdrop');
+    if (existing) existing.remove();
+
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem('linguapath_kicked_notice_v1');
+      }
+    } catch (_) {}
+
+    const deviceName = String(sessionInfo?.deviceName || 'Another device').trim() || 'Another device';
+    const browserName = String(sessionInfo?.browserName || 'Another browser').trim() || 'Another browser';
+    const loggedInText = formatSessionTimestamp(sessionInfo?.loggedInAt);
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'lpSessionKickedBackdrop';
+    backdrop.className = 'ah-confirm-backdrop ah-confirm-backdrop-top';
+    backdrop.setAttribute('role', 'presentation');
+    backdrop.innerHTML = `
+      <div
+        class="ah-confirm-dialog ah-session-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="lpKickedTitle"
+        aria-describedby="lpKickedDesc"
+      >
+        <h2 class="ah-confirm-title" id="lpKickedTitle">You Were Signed Out</h2>
+        <p class="ah-confirm-desc" id="lpKickedDesc">
+          Your account was signed in on another browser or device, so this session was automatically logged out.
+        </p>
+        <div class="ah-session-info-box">
+          <div class="ah-session-info-row">
+            <span class="ah-session-info-label">Device</span>
+            <strong class="ah-session-info-val">${escapeHTML(deviceName)}</strong>
+          </div>
+          <div class="ah-session-info-row">
+            <span class="ah-session-info-label">Browser</span>
+            <strong class="ah-session-info-val">${escapeHTML(browserName)}</strong>
+          </div>
+          <div class="ah-session-info-row">
+            <span class="ah-session-info-label">Signed in</span>
+            <strong class="ah-session-info-val">${escapeHTML(loggedInText)}</strong>
+          </div>
+        </div>
+        <div class="ah-confirm-actions">
+          <button type="button" class="ah-btn ah-btn-secondary" id="lpKickedOkBtn">OK</button>
+          <button type="button" class="ah-btn ah-btn-primary" id="lpKickedSignInBtn">Sign In Again</button>
+        </div>
+      </div>
+    `;
+
+    const closeDialog = () => {
+      document.removeEventListener('keydown', onKeyDown);
+      if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    };
+    const onKeyDown = (ev) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closeDialog();
+      }
+    };
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeDialog();
+    });
+
+    document.body.appendChild(backdrop);
+    document.addEventListener('keydown', onKeyDown);
+
+    const okBtn = document.getElementById('lpKickedOkBtn');
+    const signInAgainBtn = document.getElementById('lpKickedSignInBtn');
+    if (okBtn) {
+      okBtn.onclick = closeDialog;
+      okBtn.focus();
+    }
+    if (signInAgainBtn) {
+      signInAgainBtn.onclick = () => {
+        closeDialog();
+        openAuthModal('signin');
+      };
+    }
   }
 
   const ACCOUNT_HUB_VALID_TABS = ['profile', 'membership', 'progress', 'classes', 'settings'];
@@ -2362,23 +2690,11 @@
           submitBtn.disabled = true;
           submitBtn.textContent = 'Signing In…';
         }
-        try {
-          console.log('[AUTH_UI] Calling api.loginWithEmail for:', email);
-          const userSummary = await api.loginWithEmail(email, password);
-          console.log('[AUTH_UI] api.loginWithEmail returned user summary:', userSummary);
+
+        const handleLoginSuccess = () => {
           feedbackBanner = null;
           const nextState = api.getState();
-          console.log('[AUTH_UI] Current auth state after login:', {
-            ready: nextState?.ready,
-            isAdmin: nextState?.isAdmin,
-            adminClaimed: nextState?.adminClaimed,
-            user: nextState?.user,
-            profile: nextState?.profile,
-            allUsersCount: Array.isArray(nextState?.allUsers) ? nextState.allUsers.length : 0,
-            allRequestsCount: Array.isArray(nextState?.allRequests) ? nextState.allRequests.length : 0
-          });
           if (nextState?.isAdmin && !pendingPostAuthSubscribe) {
-            console.log('[AUTH_UI] User is Admin. Unlocking CMS Portal / redirecting...');
             closeModal();
             if (window.location.pathname.includes('admin.html') || window.location.pathname.includes('teacher.html')) {
               showToast('Signed in as Admin — Portal unlocked.');
@@ -2417,7 +2733,40 @@
             accountTab = 'profile';
           }
           renderModal();
+        };
+
+        try {
+          console.log('[AUTH_UI] Calling api.loginWithEmail for:', email);
+          const userSummary = await api.loginWithEmail(email, password);
+          console.log('[AUTH_UI] api.loginWithEmail returned user summary:', userSummary);
+          handleLoginSuccess();
         } catch (err) {
+          if (err && err.code === 'active-session-exists') {
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = 'Sign In';
+            }
+            openSessionTakeoverModal({
+              existingSession: err.existingSession || {},
+              onCancel: () => {
+                showToast('Sign-in cancelled. Your other session remains active.', 'info');
+              },
+              onConfirm: async () => {
+                try {
+                  await api.loginWithEmail(email, password, { forceTakeover: true });
+                  handleLoginSuccess();
+                } catch (takeoverErr) {
+                  resetPrefillEmail = email;
+                  feedbackBanner = {
+                    type: 'error',
+                    text: formatAuthError(takeoverErr, 'Unable to sign in.')
+                  };
+                  renderModal();
+                }
+              }
+            });
+            return;
+          }
           console.error('[AUTH_UI] Sign In failed with error:', err);
           console.error('[AUTH_UI] Error stack trace:', err instanceof Error ? err.stack : 'No stack');
           console.log('[AUTH_UI] Current auth state upon error:', api ? api.getState() : null);
@@ -2906,11 +3255,16 @@
 
     const logoutBtn = document.getElementById('lpLogoutBtn');
     if (logoutBtn) {
-      logoutBtn.onclick = async () => {
+      logoutBtn.onclick = () => {
         if (!api) return;
-        await api.logout();
-        showToast('Signed out.', 'info');
-        closeModal();
+        openSignOutConfirmModal({
+          triggerEl: logoutBtn,
+          onConfirm: async () => {
+            await api.logout();
+            showToast('Signed out.', 'info');
+            closeModal();
+          }
+        });
       };
     }
 
@@ -5159,6 +5513,7 @@
         <div class="ah-section-actions">
           ${state.isAdmin ? '<a href="admin.html" class="ah-btn ah-btn-secondary">Admin Portal</a>' : ''}
           ${state.isAdmin || isTeacherAccount ? '<a href="teacher.html" class="ah-btn ah-btn-secondary">Teacher Portal</a>' : ''}
+          <button type="button" class="ah-btn ah-btn-danger" id="ahProfileSignOutBtn">Sign Out</button>
         </div>
       </header>
 
@@ -6234,12 +6589,31 @@
       };
     });
 
+    const profileSignOut = document.getElementById('ahProfileSignOutBtn');
+    if (profileSignOut) {
+      profileSignOut.onclick = () => {
+        if (!api) return;
+        openSignOutConfirmModal({
+          triggerEl: profileSignOut,
+          onConfirm: async () => {
+            await api.logout();
+            showToast('Signed out.', 'info');
+          }
+        });
+      };
+    }
+
     const sidebarSignOut = document.getElementById('ahSidebarSignOutBtn');
     if (sidebarSignOut) {
-      sidebarSignOut.onclick = async () => {
+      sidebarSignOut.onclick = () => {
         if (!api) return;
-        await api.logout();
-        showToast('Signed out.', 'info');
+        openSignOutConfirmModal({
+          triggerEl: sidebarSignOut,
+          onConfirm: async () => {
+            await api.logout();
+            showToast('Signed out.', 'info');
+          }
+        });
       };
     }
 
@@ -6427,6 +6801,29 @@
     showToast(msg, 'error');
     renderModal();
   });
+
+  window.addEventListener('lingua-session-superseded', (e) => {
+    closeModal();
+    openSessionSupersededNoticeModal(e?.detail || {});
+  });
+
+  // If the user was auto-logged out right before a page navigation, surface the notice cleanly
+  try {
+    const pendingKickedRaw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('linguapath_kicked_notice_v1') : null;
+    if (pendingKickedRaw) {
+      const pendingInfo = JSON.parse(pendingKickedRaw);
+      const api = getAuthApi();
+      const curState = api ? api.getState() : null;
+      if (!curState || !curState.user) {
+        setTimeout(() => {
+          const latestApi = getAuthApi();
+          if (!latestApi || !latestApi.getState()?.user) {
+            openSessionSupersededNoticeModal(pendingInfo);
+          }
+        }, 250);
+      }
+    }
+  } catch (_) {}
 
   function refreshSubscribeModalPreservingInputs() {
     const isHubMem = isAccountPageMounted() && modalMode === 'closed' && accountHubTab === 'membership';

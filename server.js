@@ -220,16 +220,53 @@ function writeClassesStore(store) {
   }
 }
 
+function getDefaultWelcomeEmailConfig() {
+  return {
+    enabled: true,
+    senderEmail: 'jiedeedu@gmail.com',
+    senderName: 'JiedeEdu',
+    subject: 'Welcome to JiedeEdu, {{name}}!',
+    bodyText: [
+      'Hello {{name}},',
+      '',
+      'Welcome to JiedeEdu! Your {{role}} account ({{email}}) is now ready.',
+      '',
+      'Sign in anytime to start your Mandarin lessons, interactive stories, short reels, and practice games.',
+      '',
+      'Warm regards,',
+      'JiedeEdu Team'
+    ].join('\n'),
+    ctaLabel: 'Open JiedeEdu',
+    ctaUrl: 'https://www.jiede-edu.com',
+    updatedBy: '',
+    updatedAt: ''
+  };
+}
+
 function readAuthStore() {
-  const empty = { users: {}, userProgress: {}, subscriptionRequests: [], lessonCatalog: {} };
+  const empty = {
+    users: {},
+    userProgress: {},
+    subscriptionRequests: [],
+    lessonCatalog: {},
+    activeSessions: {},
+    welcomeEmailConfig: getDefaultWelcomeEmailConfig(),
+    welcomeEmailQueue: []
+  };
   try {
     if (!fs.existsSync(AUTH_STORE_PATH)) return empty;
     const parsed = JSON.parse(fs.readFileSync(AUTH_STORE_PATH, 'utf8'));
+    const rawWelcomeCfg = parsed && parsed.welcomeEmailConfig && typeof parsed.welcomeEmailConfig === 'object'
+      ? parsed.welcomeEmailConfig
+      : {};
     return {
       users: parsed && parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
       userProgress: parsed && parsed.userProgress && typeof parsed.userProgress === 'object' ? parsed.userProgress : {},
       subscriptionRequests: Array.isArray(parsed?.subscriptionRequests) ? parsed.subscriptionRequests : [],
-      lessonCatalog: parsed && parsed.lessonCatalog && typeof parsed.lessonCatalog === 'object' ? parsed.lessonCatalog : {}
+      lessonCatalog: parsed && parsed.lessonCatalog && typeof parsed.lessonCatalog === 'object' ? parsed.lessonCatalog : {},
+      activeSessions: parsed && parsed.activeSessions && typeof parsed.activeSessions === 'object' ? parsed.activeSessions : {},
+      welcomeEmailConfig: { ...getDefaultWelcomeEmailConfig(), ...rawWelcomeCfg, senderEmail: 'jiedeedu@gmail.com' },
+      welcomeEmailQueue: Array.isArray(parsed?.welcomeEmailQueue) ? parsed.welcomeEmailQueue : []
     };
   } catch (err) {
     console.warn('Could not read data/auth-store.json:', err.message);
@@ -1819,18 +1856,70 @@ function fromBase64Url(str) {
   return Buffer.from(normalized + '='.repeat(padLen), 'base64').toString('utf8');
 }
 
-function signAuthToken(user) {
+function isSingleDeviceEnforcedRoleServer(user) {
+  if (!user) return false;
+  return normalizeServerRole(user.role, user.email) !== 'admin';
+}
+
+function parseUserAgentSummaryServer(uaRaw) {
+  const ua = String(uaRaw || '');
+  let browserName = 'Web Browser';
+  if (/Edg\//i.test(ua)) browserName = 'Microsoft Edge';
+  else if (/OPR\/|Opera/i.test(ua)) browserName = 'Opera';
+  else if (/Firefox\//i.test(ua)) browserName = 'Firefox';
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browserName = 'Chrome';
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browserName = 'Safari';
+
+  let deviceName = 'Desktop';
+  if (/iPhone/i.test(ua)) deviceName = 'iPhone';
+  else if (/iPad/i.test(ua)) deviceName = 'iPad';
+  else if (/Android/i.test(ua)) deviceName = /Mobile/i.test(ua) ? 'Android Phone' : 'Android Tablet';
+  else if (/Macintosh|Mac OS X/i.test(ua)) deviceName = 'Mac';
+  else if (/Windows/i.test(ua)) deviceName = 'Windows PC';
+  else if (/CrOS/i.test(ua)) deviceName = 'Chromebook';
+  else if (/Linux/i.test(ua)) deviceName = 'Linux PC';
+
+  return { browserName, deviceName };
+}
+
+function sanitizeClientSessionMetaServer(body, req) {
+  const fallback = parseUserAgentSummaryServer(req?.headers?.['user-agent']);
+  const rawDeviceId = String(body?.deviceId || '').trim();
+  const deviceId = /^[a-zA-Z0-9_-]{8,128}$/.test(rawDeviceId)
+    ? rawDeviceId
+    : `dev_${crypto.randomBytes(10).toString('hex')}`;
+  const cleanLabel = (val, fb) => {
+    const s = String(val || '').replace(/[\r\n\t<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+    return s || fb;
+  };
+  return {
+    deviceId,
+    deviceName: cleanLabel(body?.deviceName, fallback.deviceName),
+    browserName: cleanLabel(body?.browserName, fallback.browserName)
+  };
+}
+
+function isActiveSessionRecordFresh(rec) {
+  if (!rec || typeof rec !== 'object' || !rec.sessionId) return false;
+  const ts = Date.parse(String(rec.updatedAt || rec.loggedInAt || ''));
+  if (!Number.isFinite(ts)) return true;
+  return Date.now() - ts < TOKEN_TTL_MS;
+}
+
+function signAuthToken(user, sessionId = '') {
   const header = toBase64Url(JSON.stringify({ alg: 'HS256', typ: 'LP' }));
   const now = Date.now();
-  const payload = toBase64Url(
-    JSON.stringify({
-      uid: user.uid,
-      email: user.email,
-      role: normalizeServerRole(user.role, user.email),
-      iat: now,
-      exp: now + TOKEN_TTL_MS
-    })
-  );
+  const payloadObj = {
+    uid: user.uid,
+    email: user.email,
+    role: normalizeServerRole(user.role, user.email),
+    iat: now,
+    exp: now + TOKEN_TTL_MS
+  };
+  if (sessionId) {
+    payloadObj.sid = String(sessionId);
+  }
+  const payload = toBase64Url(JSON.stringify(payloadObj));
   const sig = toBase64Url(crypto.createHmac('sha256', TOKEN_SECRET).update(`${header}.${payload}`).digest());
   return `${header}.${payload}.${sig}`;
 }
@@ -1891,6 +1980,302 @@ async function sendSmtpMail({ to, subject, text, html }) {
     text,
     html
   });
+}
+
+const WELCOME_SENDER_EMAIL = 'jiedeedu@gmail.com';
+
+function stripHeaderControlsServer(value, maxLen = 200) {
+  return String(value || '')
+    .replace(/[\r\n\0]+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function escapeHtmlEmailServer(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeHttpUrlServer(rawUrl, fallback = 'https://www.jiede-edu.com') {
+  const raw = String(rawUrl || '').trim().slice(0, 300);
+  if (!raw) return fallback;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch (_) {}
+  return fallback;
+}
+
+function sanitizeWelcomeEmailConfigServer(raw, updatedByUid = '') {
+  const defaults = getDefaultWelcomeEmailConfig();
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const enabled = typeof src.enabled === 'boolean' ? src.enabled : defaults.enabled;
+  const senderName = stripHeaderControlsServer(src.senderName || defaults.senderName, 80) || defaults.senderName;
+  const subject = stripHeaderControlsServer(src.subject || defaults.subject, 180) || defaults.subject;
+  const bodyRaw = String(src.bodyText !== undefined ? src.bodyText : defaults.bodyText).trim().slice(0, 4000);
+  const bodyText = bodyRaw || defaults.bodyText;
+  const ctaLabel = stripHeaderControlsServer(src.ctaLabel !== undefined ? src.ctaLabel : defaults.ctaLabel, 60);
+  const ctaUrl = sanitizeHttpUrlServer(src.ctaUrl || defaults.ctaUrl, defaults.ctaUrl);
+  return {
+    enabled,
+    senderEmail: WELCOME_SENDER_EMAIL,
+    senderName,
+    subject,
+    bodyText,
+    ctaLabel,
+    ctaUrl,
+    updatedBy: stripHeaderControlsServer(updatedByUid || src.updatedBy || '', 128),
+    updatedAt: new Date().toISOString()
+  };
+}
+
+function sanitizeWelcomeQueueItemServer(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const statusRaw = String(src.status || 'pending').trim().toLowerCase();
+  const status = statusRaw === 'sent' ? 'sent' : statusRaw === 'failed' ? 'failed' : 'pending';
+  const sourceRaw = String(src.source || 'self_register').trim().toLowerCase();
+  const source = sourceRaw === 'admin_create' ? 'admin_create' : 'self_register';
+  const roleRaw = String(src.role || 'student').trim().toLowerCase();
+  const role = roleRaw === 'admin' ? 'admin' : roleRaw === 'teacher' ? 'teacher' : 'student';
+  return {
+    queueId: stripHeaderControlsServer(src.queueId || '', 128),
+    uid: stripHeaderControlsServer(src.uid || '', 128),
+    recipientEmail: stripHeaderControlsServer(src.recipientEmail || '', 160).toLowerCase(),
+    recipientName: stripHeaderControlsServer(src.recipientName || 'Learner', 80) || 'Learner',
+    role,
+    source,
+    status,
+    gmailMessageId: stripHeaderControlsServer(src.gmailMessageId || '', 160),
+    errorMessage: stripHeaderControlsServer(src.errorMessage || '', 300),
+    createdAt: String(src.createdAt || '').trim().slice(0, 40),
+    sentAt: String(src.sentAt || '').trim().slice(0, 40),
+    updatedAt: String(src.updatedAt || '').trim().slice(0, 40)
+  };
+}
+
+function enqueueWelcomeEmailServer(store, user, source = 'self_register') {
+  if (!store || !user || !user.email) return null;
+  const cfg = store.welcomeEmailConfig && typeof store.welcomeEmailConfig === 'object'
+    ? store.welcomeEmailConfig
+    : getDefaultWelcomeEmailConfig();
+  if (cfg.enabled === false) return null;
+  if (!Array.isArray(store.welcomeEmailQueue)) store.welcomeEmailQueue = [];
+  const cleanEmail = String(user.email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return null;
+
+  const existing = store.welcomeEmailQueue.find(
+    (item) => item && item.uid === user.uid && (item.status === 'pending' || item.status === 'sent')
+  );
+  if (existing) return existing;
+
+  const nowIso = new Date().toISOString();
+  const item = sanitizeWelcomeQueueItemServer({
+    queueId: `wel_${crypto.randomBytes(8).toString('hex')}`,
+    uid: user.uid,
+    recipientEmail: cleanEmail,
+    recipientName: String(user.username || cleanEmail.split('@')[0] || 'Learner'),
+    role: normalizeServerRole(user.role, cleanEmail),
+    source: source === 'admin_create' ? 'admin_create' : 'self_register',
+    status: 'pending',
+    gmailMessageId: '',
+    errorMessage: '',
+    createdAt: nowIso,
+    sentAt: '',
+    updatedAt: nowIso
+  });
+  store.welcomeEmailQueue.unshift(item);
+  if (store.welcomeEmailQueue.length > 500) {
+    store.welcomeEmailQueue = store.welcomeEmailQueue.slice(0, 500);
+  }
+  return item;
+}
+
+function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
+  const cfg = sanitizeWelcomeEmailConfigServer(config, config?.updatedBy || '');
+  const recipientName = stripHeaderControlsServer(recipient?.recipientName || recipient?.username || 'Learner', 80) || 'Learner';
+  const recipientEmail = stripHeaderControlsServer(recipient?.recipientEmail || recipient?.email || '', 160).toLowerCase();
+  const roleWord = recipient?.role === 'teacher' ? 'Teacher' : recipient?.role === 'admin' ? 'Admin' : 'Student';
+  const loginUrl = sanitizeHttpUrlServer(cfg.ctaUrl, 'https://www.jiede-edu.com');
+  const tempPassword = String(opts.temporaryPassword || '').trim().slice(0, 128);
+
+  const applyTokens = (templateStr) =>
+    String(templateStr || '')
+      .replace(/\{\{\s*name\s*\}\}/gi, recipientName)
+      .replace(/\{\{\s*username\s*\}\}/gi, recipientName)
+      .replace(/\{\{\s*email\s*\}\}/gi, recipientEmail)
+      .replace(/\{\{\s*role\s*\}\}/gi, roleWord)
+      .replace(/\{\{\s*loginUrl\s*\}\}/gi, loginUrl)
+      .replace(/\{\{\s*temporaryPassword\s*\}\}/gi, tempPassword);
+
+  const subject = stripHeaderControlsServer(applyTokens(cfg.subject), 180) || `Welcome to JiedeEdu, ${recipientName}!`;
+  let bodyText = applyTokens(cfg.bodyText);
+  if (tempPassword && !/\{\{\s*temporaryPassword\s*\}\}/i.test(cfg.bodyText)) {
+    bodyText += `\n\nTemporary Password: ${tempPassword}\nPlease sign in and update your password inside Account -> Profile & Membership.`;
+  }
+
+  const textLines = [bodyText];
+  if (cfg.ctaLabel) {
+    textLines.push('', `${cfg.ctaLabel}: ${loginUrl}`);
+  }
+  const text = textLines.join('\n');
+
+  const paragraphsHtml = bodyText
+    .split(/\n{2,}/)
+    .map((block) => {
+      const lines = block
+        .split('\n')
+        .map((ln) => escapeHtmlEmailServer(ln))
+        .join('<br>');
+      return `<p style="margin:0 0 14px; color:#1e293b; font-size:15px; line-height:1.65;">${lines}</p>`;
+    })
+    .join('');
+
+  const ctaBlockHtml = cfg.ctaLabel
+    ? `<div style="margin:24px 0 8px;">
+         <a href="${escapeHtmlEmailServer(loginUrl)}" style="display:inline-block; background:#b91c1c; color:#ffffff; text-decoration:none; font-weight:700; font-size:14px; padding:12px 22px; border-radius:8px;">
+           ${escapeHtmlEmailServer(cfg.ctaLabel)}
+         </a>
+       </div>`
+    : '';
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>${escapeHtmlEmailServer(subject)}</title></head>
+<body style="margin:0; padding:24px 12px; background:#f8fafc; font-family:'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
+  <div style="max-width:560px; margin:0 auto; background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; overflow:hidden;">
+    <div style="padding:20px 24px; border-bottom:1px solid #e2e8f0; background:#fff7f5;">
+      <div style="font-size:12px; font-weight:700; color:#b91c1c; letter-spacing:0.04em;">${escapeHtmlEmailServer(cfg.senderName)}</div>
+      <h1 style="margin:6px 0 0; font-size:20px; line-height:1.35; color:#0f172a;">${escapeHtmlEmailServer(subject)}</h1>
+    </div>
+    <div style="padding:24px;">
+      ${paragraphsHtml}
+      ${ctaBlockHtml}
+    </div>
+    <div style="padding:14px 24px; border-top:1px solid #e2e8f0; background:#f8fafc; font-size:12px; color:#64748b;">
+      Sent from ${escapeHtmlEmailServer(WELCOME_SENDER_EMAIL)} · ${escapeHtmlEmailServer(cfg.senderName)}
+    </div>
+  </div>
+</body>
+</html>`;
+
+  return { subject, text, html, senderName: cfg.senderName };
+}
+
+function encodeRfc2047Utf8(text) {
+  const clean = stripHeaderControlsServer(text, 240);
+  if (!clean) return '';
+  if (/^[\x20-\x7e]*$/.test(clean)) return clean;
+  return `=?UTF-8?B?${Buffer.from(clean, 'utf8').toString('base64')}?=`;
+}
+
+function buildGmailRawMimeMessage({ fromEmail, fromName, toEmail, subject, text, html }) {
+  const safeFromEmail = stripHeaderControlsServer(fromEmail || WELCOME_SENDER_EMAIL, 160);
+  const safeToEmail = stripHeaderControlsServer(toEmail, 160);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeToEmail)) {
+    throw new Error('Invalid recipient email address.');
+  }
+  const safeFromName = encodeRfc2047Utf8(fromName || 'JiedeEdu');
+  const safeSubject = encodeRfc2047Utf8(subject || 'Welcome to JiedeEdu');
+  const boundary = `jiede_alt_${crypto.randomBytes(10).toString('hex')}`;
+  const textB64 = Buffer.from(String(text || ''), 'utf8').toString('base64').replace(/(.{76})/g, '$1\r\n');
+  const htmlB64 = Buffer.from(String(html || ''), 'utf8').toString('base64').replace(/(.{76})/g, '$1\r\n');
+
+  const mime = [
+    `From: ${safeFromName} <${safeFromEmail}>`,
+    `To: <${safeToEmail}>`,
+    `Subject: ${safeSubject}`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    textB64,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    htmlB64,
+    '',
+    `--${boundary}--`,
+    ''
+  ].join('\r\n');
+
+  return Buffer.from(mime, 'utf8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+async function verifyGmailOAuthSenderToken(accessToken) {
+  const token = String(accessToken || '').trim();
+  if (!token) {
+    const err = new Error('Missing Gmail authorization token. Please connect jiedeedu@gmail.com first.');
+    err.statusCode = 401;
+    err.code = 'gmail-token-missing';
+    throw err;
+  }
+  const infoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  const infoData = await infoRes.json().catch(() => ({}));
+  if (!infoRes.ok) {
+    const err = new Error('Your jiedeedu@gmail.com Google session expired. Please sign in with Google again.');
+    err.statusCode = 401;
+    err.code = 'gmail-token-expired';
+    throw err;
+  }
+  const connectedEmail = String(infoData?.email || '').trim().toLowerCase();
+  if (connectedEmail !== WELCOME_SENDER_EMAIL) {
+    const err = new Error(
+      `Connected Google account is ${connectedEmail || 'unknown'}. Please sign in with ${WELCOME_SENDER_EMAIL} to send welcome emails.`
+    );
+    err.statusCode = 403;
+    err.code = 'gmail-wrong-account';
+    throw err;
+  }
+  return connectedEmail;
+}
+
+async function sendViaGmailOAuthApi({ accessToken, toEmail, fromName, subject, text, html }) {
+  const raw = buildGmailRawMimeMessage({
+    fromEmail: WELCOME_SENDER_EMAIL,
+    fromName,
+    toEmail,
+    subject,
+    text,
+    html
+  });
+  const gmailRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ raw })
+  });
+  const gmailJson = await gmailRes.json().catch(() => ({}));
+  if (!gmailRes.ok) {
+    const errMsg = gmailJson?.error?.message || `Gmail send failed (HTTP ${gmailRes.status}).`;
+    const err = new Error(errMsg);
+    err.statusCode = gmailRes.status === 401 ? 401 : gmailRes.status >= 400 ? gmailRes.status : 502;
+    err.code = gmailRes.status === 401 ? 'gmail-token-expired' : 'gmail-send-failed';
+    throw err;
+  }
+  return {
+    messageId: String(gmailJson?.id || ''),
+    threadId: String(gmailJson?.threadId || '')
+  };
 }
 
 // Ensure local upload and canonical direct asset directories exist
@@ -2130,6 +2515,17 @@ function buildSessionResponse(store, user, token) {
     skillProgress: hydrateSkillProgressWithLessonProgressServer(baseProgress.skillProgress, derivedLp)
   };
 
+  const activeRec =
+    store.activeSessions && store.activeSessions[pubUser.uid] && isActiveSessionRecordFresh(store.activeSessions[pubUser.uid])
+      ? {
+          sessionId: String(store.activeSessions[pubUser.uid].sessionId || ''),
+          deviceId: String(store.activeSessions[pubUser.uid].deviceId || ''),
+          deviceName: String(store.activeSessions[pubUser.uid].deviceName || ''),
+          browserName: String(store.activeSessions[pubUser.uid].browserName || ''),
+          loggedInAt: String(store.activeSessions[pubUser.uid].loggedInAt || '')
+        }
+      : null;
+
   const payload = {
     success: true,
     user: {
@@ -2142,6 +2538,7 @@ function buildSessionResponse(store, user, token) {
     profile: pubUser,
     userProgress,
     myRequests,
+    activeSession: activeRec,
     lessonCatalog: store.lessonCatalog || {},
     adminClaimed: isAdminClaimed(store),
     smtpConfigured: isSmtpConfigured()
@@ -2194,6 +2591,21 @@ function requireAuthToken(req, res, next) {
     }
     if (normalizeAccountStatusServer(user.accountStatus, user.email) === 'inactive') {
       return res.status(403).json({ success: false, code: 'account-inactive', error: ACCOUNT_DISABLED_MSG });
+    }
+    if (isSingleDeviceEnforcedRoleServer(user)) {
+      const activeRec = store.activeSessions && store.activeSessions[user.uid];
+      if (isActiveSessionRecordFresh(activeRec) && (!decoded.sid || activeRec.sessionId !== decoded.sid)) {
+        return res.status(401).json({
+          success: false,
+          code: 'session-superseded',
+          error: 'Your account was signed in on another browser or device.',
+          activeSession: {
+            deviceName: String(activeRec.deviceName || 'Another device'),
+            browserName: String(activeRec.browserName || 'Another browser'),
+            loggedInAt: String(activeRec.loggedInAt || activeRec.updatedAt || '')
+          }
+        });
+      }
     }
     req.authDecoded = decoded;
     req.authUser = user;
@@ -3649,6 +4061,10 @@ app.post('/api/auth/register', jsonParser, (req, res) => {
     if (!store.userProgress[uid]) {
       store.userProgress[uid] = sanitizeProgressInput(null, uid);
     }
+    let welcomeQueueItem = null;
+    if (!shouldClaimAdmin) {
+      welcomeQueueItem = enqueueWelcomeEmailServer(store, newUser, 'self_register');
+    }
     writeAuthStore(store, { strict: true });
 
     const verifyStore = readAuthStore();
@@ -3662,6 +4078,7 @@ app.post('/api/auth/register', jsonParser, (req, res) => {
     const token = signAuthToken(newUser);
     res.status(201).json({
       ...buildSessionResponse(verifyStore, verifyStore.users[uid], token),
+      welcomeQueueItem,
       persistedToDatabase: true,
       persistedToExcel: true,
       storage: 'node-excel'
@@ -3747,17 +4164,126 @@ app.post('/api/auth/login', jsonParser, (req, res) => {
     }
 
     const reconciled = reconcileAuthStoreWithLessons(store);
+    let storeDirty = reconciled.changed;
     if (reconciled.changed) {
-      writeAuthStore(store);
       user = store.users[user.uid] || user;
     }
 
-    const token = signAuthToken(user);
+    let issuedSessionId = '';
+    if (isSingleDeviceEnforcedRoleServer(user)) {
+      if (!store.activeSessions || typeof store.activeSessions !== 'object') {
+        store.activeSessions = {};
+      }
+      const clientMeta = sanitizeClientSessionMetaServer(body, req);
+      const forceTakeover = Boolean(body.forceTakeover);
+      const existing = store.activeSessions[user.uid];
+      const existingActive = isActiveSessionRecordFresh(existing) ? existing : null;
+      const isOtherBrowserOrDevice = Boolean(
+        existingActive && existingActive.deviceId && existingActive.deviceId !== clientMeta.deviceId
+      );
+
+      if (isOtherBrowserOrDevice && !forceTakeover) {
+        if (storeDirty) writeAuthStore(store, { skipAsyncGitHub: true });
+        return res.status(409).json({
+          success: false,
+          code: 'active-session-exists',
+          error: 'This account is already signed in on another browser or device.',
+          existingSession: {
+            deviceName: String(existingActive.deviceName || 'Another device'),
+            browserName: String(existingActive.browserName || 'Another browser'),
+            loggedInAt: String(existingActive.loggedInAt || existingActive.updatedAt || '')
+          }
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      if (existingActive && !isOtherBrowserOrDevice) {
+        // Same browser (e.g., another tab or fresh login on same browser): preserve sessionId so sibling tabs stay signed in
+        issuedSessionId = String(existingActive.sessionId);
+        store.activeSessions[user.uid] = {
+          uid: user.uid,
+          sessionId: issuedSessionId,
+          deviceId: clientMeta.deviceId,
+          deviceName: clientMeta.deviceName,
+          browserName: clientMeta.browserName,
+          loggedInAt: String(existingActive.loggedInAt || nowIso),
+          updatedAt: nowIso
+        };
+      } else {
+        // First login or confirmed takeover from another browser/device: issue brand-new sessionId to auto-logout old device
+        issuedSessionId = `sess_${crypto.randomBytes(16).toString('hex')}`;
+        store.activeSessions[user.uid] = {
+          uid: user.uid,
+          sessionId: issuedSessionId,
+          deviceId: clientMeta.deviceId,
+          deviceName: clientMeta.deviceName,
+          browserName: clientMeta.browserName,
+          loggedInAt: nowIso,
+          updatedAt: nowIso
+        };
+      }
+      storeDirty = true;
+    }
+
+    if (storeDirty) {
+      writeAuthStore(store, { skipAsyncGitHub: true });
+      user = store.users[user.uid] || user;
+    }
+
+    const token = signAuthToken(user, issuedSessionId);
     res.json(buildSessionResponse(store, user, token));
   } catch (err) {
     console.error('POST /api/auth/login error:', err);
     res.status(500).json({ success: false, error: 'Unable to sign in.' });
   }
+});
+
+app.post('/api/auth/logout', jsonParser, (req, res) => {
+  try {
+    const authHeader = String(req.headers.authorization || '');
+    const body = req.body || {};
+    if (authHeader.startsWith('Bearer ') && authHeader.slice(7).trim()) {
+      try {
+        const decoded = verifyAuthToken(authHeader.slice(7).trim());
+        const store = readAuthStore();
+        const existing = store.activeSessions && store.activeSessions[decoded.uid];
+        const reqDeviceId = String(body.deviceId || '').trim();
+        const matchesSession =
+          existing &&
+          ((decoded.sid && existing.sessionId === decoded.sid) ||
+            (reqDeviceId && existing.deviceId === reqDeviceId));
+        if (matchesSession) {
+          delete store.activeSessions[decoded.uid];
+          writeAuthStore(store, { skipAsyncGitHub: true });
+        }
+      } catch (_) {
+        // Token already expired or superseded; never clear a newer device's session
+      }
+    }
+    res.json({ success: true });
+  } catch (err) {
+    console.error('POST /api/auth/logout error:', err);
+    res.json({ success: true });
+  }
+});
+
+app.get('/api/auth/session-status', requireAuthToken, (req, res) => {
+  const store = readAuthStore();
+  const activeRec = store.activeSessions && store.activeSessions[req.authUser.uid];
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    success: true,
+    valid: true,
+    activeSession: isActiveSessionRecordFresh(activeRec)
+      ? {
+          sessionId: String(activeRec.sessionId || ''),
+          deviceId: String(activeRec.deviceId || ''),
+          deviceName: String(activeRec.deviceName || ''),
+          browserName: String(activeRec.browserName || ''),
+          loggedInAt: String(activeRec.loggedInAt || '')
+        }
+      : null
+  });
 });
 
 // Authenticated token refresh / credential exchange endpoint
@@ -3766,10 +4292,11 @@ app.post('/api/auth/token', jsonParser, (req, res) => {
     const authHeader = String(req.headers.authorization || '');
     const store = readAuthStore();
     let user = null;
+    let decodedToken = null;
     if (authHeader.startsWith('Bearer ')) {
       try {
-        const decoded = verifyAuthToken(authHeader.slice(7).trim());
-        user = store.users[decoded.uid] || null;
+        decodedToken = verifyAuthToken(authHeader.slice(7).trim());
+        user = store.users[decodedToken.uid] || null;
       } catch (_) {}
     }
     if (!user) {
@@ -3788,7 +4315,44 @@ app.post('/api/auth/token', jsonParser, (req, res) => {
     if (normalizeAccountStatusServer(user.accountStatus, user.email) === 'inactive') {
       return res.status(403).json({ success: false, code: 'account-inactive', error: ACCOUNT_DISABLED_MSG });
     }
-    const token = signAuthToken(user);
+    let sessionIdToEmbed = '';
+    if (isSingleDeviceEnforcedRoleServer(user)) {
+      const existing = store.activeSessions && store.activeSessions[user.uid];
+      const existingActive = isActiveSessionRecordFresh(existing) ? existing : null;
+      if (existingActive) {
+        if (decodedToken) {
+          if (!decodedToken.sid || decodedToken.sid !== existingActive.sessionId) {
+            return res.status(401).json({
+              success: false,
+              code: 'session-superseded',
+              error: 'Your account was signed in on another browser or device.',
+              activeSession: {
+                deviceName: String(existingActive.deviceName || 'Another device'),
+                browserName: String(existingActive.browserName || 'Another browser'),
+                loggedInAt: String(existingActive.loggedInAt || existingActive.updatedAt || '')
+              }
+            });
+          }
+          sessionIdToEmbed = String(existingActive.sessionId);
+        } else {
+          const reqDeviceId = String(req.body?.deviceId || '').trim();
+          if (!reqDeviceId || reqDeviceId !== existingActive.deviceId) {
+            return res.status(409).json({
+              success: false,
+              code: 'active-session-exists',
+              error: 'This account is already signed in on another browser or device.',
+              existingSession: {
+                deviceName: String(existingActive.deviceName || 'Another device'),
+                browserName: String(existingActive.browserName || 'Another browser'),
+                loggedInAt: String(existingActive.loggedInAt || existingActive.updatedAt || '')
+              }
+            });
+          }
+          sessionIdToEmbed = String(existingActive.sessionId);
+        }
+      }
+    }
+    const token = signAuthToken(user, sessionIdToEmbed);
     res.json({ success: true, token, user: sanitizeUserPublic(user) });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -6301,11 +6865,22 @@ app.post('/api/admin/users', requireAdminToken, jsonParser, async (req, res) => 
     if (!store.userProgress[uid]) {
       store.userProgress[uid] = sanitizeProgressInput(null, uid);
     }
+    let welcomeQueueItem = null;
+    if (body.queueWelcomeEmail !== false && body.sendWelcomeEmail !== false) {
+      welcomeQueueItem = enqueueWelcomeEmailServer(store, newUser, 'admin_create');
+    }
     writeAuthStore(store, { skipAsyncGitHub: true });
     const githubSync = await syncUsersFilesToGitHubNode(`Create user ${email}`);
 
     const allUsers = Object.values(store.users).map(sanitizeUserPublic);
-    res.status(201).json({ success: true, user: sanitizeUserPublic(newUser), temporaryPassword: password, allUsers, githubSync });
+    res.status(201).json({
+      success: true,
+      user: sanitizeUserPublic(newUser),
+      temporaryPassword: password,
+      welcomeQueueItem,
+      allUsers,
+      githubSync
+    });
   } catch (err) {
     console.error('POST /api/admin/users error:', err);
     res.status(500).json({ success: false, error: 'Failed to create user account.' });
@@ -6529,6 +7104,196 @@ app.post('/api/admin/test-smtp', requireAdminToken, jsonParser, async (req, res)
       success: false,
       error: err instanceof Error ? err.message : 'SMTP test failed.'
     });
+  }
+});
+
+// --- Welcome Email Config, Queue & Gmail OAuth Relay ---
+app.get('/api/admin/welcome-email', requireAdminToken, (req, res) => {
+  try {
+    const store = readAuthStore();
+    const config = sanitizeWelcomeEmailConfigServer(store.welcomeEmailConfig, store.welcomeEmailConfig?.updatedBy || '');
+    const queue = Array.isArray(store.welcomeEmailQueue)
+      ? store.welcomeEmailQueue.map(sanitizeWelcomeQueueItemServer).filter((q) => q.queueId && q.recipientEmail)
+      : [];
+    const pendingCount = queue.filter((q) => q.status === 'pending').length;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      success: true,
+      config,
+      queue,
+      pendingCount
+    });
+  } catch (err) {
+    console.error('GET /api/admin/welcome-email error:', err);
+    res.status(500).json({ success: false, error: 'Failed to load welcome email settings.' });
+  }
+});
+
+app.put('/api/admin/welcome-email/config', requireAdminToken, jsonParser, (req, res) => {
+  try {
+    const store = readAuthStore();
+    const nextConfig = sanitizeWelcomeEmailConfigServer(req.body || {}, req.authUser?.uid || '');
+    store.welcomeEmailConfig = nextConfig;
+    writeAuthStore(store, { skipAsyncGitHub: true });
+    res.json({ success: true, config: nextConfig });
+  } catch (err) {
+    console.error('PUT /api/admin/welcome-email/config error:', err);
+    res.status(500).json({ success: false, error: 'Failed to save welcome email template.' });
+  }
+});
+
+app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (req, res) => {
+  try {
+    const gmailHeader = String(req.headers['x-gmail-authorization'] || '').trim();
+    const gmailAccessToken = gmailHeader.startsWith('Bearer ')
+      ? gmailHeader.slice(7).trim()
+      : String(req.headers['x-gmail-access-token'] || '').trim();
+
+    await verifyGmailOAuthSenderToken(gmailAccessToken);
+
+    const body = req.body || {};
+    const mode = body.mode === 'test' ? 'test' : body.mode === 'single' ? 'single' : 'batch';
+    const store = readAuthStore();
+    const activeConfig = body.configOverride
+      ? sanitizeWelcomeEmailConfigServer(body.configOverride, req.authUser?.uid || '')
+      : sanitizeWelcomeEmailConfigServer(store.welcomeEmailConfig, store.welcomeEmailConfig?.updatedBy || '');
+
+    if (mode === 'test') {
+      const testEmail = stripHeaderControlsServer(body.testEmail || req.authUser?.email || ADMIN_EMAIL, 160).toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(testEmail)) {
+        return res.status(400).json({ success: false, error: 'Please enter a valid recipient email for the test email.' });
+      }
+      const rendered = renderWelcomeEmailContentServer(
+        activeConfig,
+        {
+          recipientEmail: testEmail,
+          recipientName: stripHeaderControlsServer(body.testName || req.authUser?.username || 'Test Learner', 80),
+          role: 'student'
+        },
+        { temporaryPassword: '' }
+      );
+      const sent = await sendViaGmailOAuthApi({
+        accessToken: gmailAccessToken,
+        toEmail: testEmail,
+        fromName: rendered.senderName,
+        subject: `[Test] ${rendered.subject}`,
+        text: rendered.text,
+        html: rendered.html
+      });
+      return res.json({
+        success: true,
+        mode: 'test',
+        sentCount: 1,
+        failedCount: 0,
+        toEmail: testEmail,
+        messageId: sent.messageId
+      });
+    }
+
+    if (!Array.isArray(store.welcomeEmailQueue)) store.welcomeEmailQueue = [];
+    const requestedIds = Array.isArray(body.queueIds)
+      ? body.queueIds.map((id) => String(id || '').trim()).filter(Boolean)
+      : [];
+    const targets = store.welcomeEmailQueue.filter((item) => {
+      if (!item || !item.queueId) return false;
+      if (requestedIds.length > 0) return requestedIds.includes(item.queueId);
+      return item.status === 'pending';
+    });
+
+    if (targets.length === 0) {
+      return res.status(400).json({ success: false, error: 'No matching pending welcome emails found.' });
+    }
+
+    const tempPassword = mode === 'single' ? String(body.temporaryPassword || '').trim().slice(0, 128) : '';
+    const results = [];
+    let sentCount = 0;
+    let failedCount = 0;
+
+    for (const item of targets.slice(0, 50)) {
+      const nowIso = new Date().toISOString();
+      try {
+        const rendered = renderWelcomeEmailContentServer(activeConfig, item, { temporaryPassword: tempPassword });
+        const sent = await sendViaGmailOAuthApi({
+          accessToken: gmailAccessToken,
+          toEmail: item.recipientEmail,
+          fromName: rendered.senderName,
+          subject: rendered.subject,
+          text: rendered.text,
+          html: rendered.html
+        });
+        item.status = 'sent';
+        item.gmailMessageId = sent.messageId;
+        item.errorMessage = '';
+        item.sentAt = nowIso;
+        item.updatedAt = nowIso;
+        sentCount += 1;
+        results.push({ queueId: item.queueId, recipientEmail: item.recipientEmail, status: 'sent', messageId: sent.messageId });
+      } catch (sendErr) {
+        if (sendErr?.statusCode === 401) {
+          if (sentCount > 0 || failedCount > 0) {
+            writeAuthStore(store, { skipAsyncGitHub: true });
+          }
+          throw sendErr;
+        }
+        item.status = 'failed';
+        item.errorMessage = stripHeaderControlsServer(sendErr?.message || 'Gmail send failed.', 300);
+        item.updatedAt = nowIso;
+        failedCount += 1;
+        results.push({
+          queueId: item.queueId,
+          recipientEmail: item.recipientEmail,
+          status: 'failed',
+          error: item.errorMessage
+        });
+      }
+    }
+
+    writeAuthStore(store, { skipAsyncGitHub: true });
+    const queue = store.welcomeEmailQueue.map(sanitizeWelcomeQueueItemServer).filter((q) => q.queueId && q.recipientEmail);
+    const pendingCount = queue.filter((q) => q.status === 'pending').length;
+
+    res.json({
+      success: sentCount > 0 || failedCount === 0,
+      mode,
+      sentCount,
+      failedCount,
+      results,
+      queue,
+      pendingCount
+    });
+  } catch (err) {
+    const status = Number(err?.statusCode) || 500;
+    console.error('POST /api/admin/welcome-email/send error:', err);
+    res.status(status).json({
+      success: false,
+      code: err?.code || 'welcome-email-send-failed',
+      error: err instanceof Error ? err.message : 'Failed to send welcome email.'
+    });
+  }
+});
+
+app.post('/api/admin/welcome-email/dismiss', requireAdminToken, jsonParser, (req, res) => {
+  try {
+    const requestedIds = Array.isArray(req.body?.queueIds)
+      ? req.body.queueIds.map((id) => String(id || '').trim()).filter(Boolean)
+      : [];
+    if (requestedIds.length === 0) {
+      return res.status(400).json({ success: false, error: 'Specify at least one queue ID to remove.' });
+    }
+    const idSet = new Set(requestedIds);
+    const store = readAuthStore();
+    const before = Array.isArray(store.welcomeEmailQueue) ? store.welcomeEmailQueue : [];
+    store.welcomeEmailQueue = before.filter((item) => item && !idSet.has(String(item.queueId || '')));
+    writeAuthStore(store, { skipAsyncGitHub: true });
+    const queue = store.welcomeEmailQueue.map(sanitizeWelcomeQueueItemServer).filter((q) => q.queueId && q.recipientEmail);
+    res.json({
+      success: true,
+      queue,
+      pendingCount: queue.filter((q) => q.status === 'pending').length
+    });
+  } catch (err) {
+    console.error('POST /api/admin/welcome-email/dismiss error:', err);
+    res.status(500).json({ success: false, error: 'Failed to remove welcome email queue items.' });
   }
 });
 

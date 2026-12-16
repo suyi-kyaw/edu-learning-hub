@@ -20,7 +20,9 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   signInWithRedirect,
-  getRedirectResult
+  getRedirectResult,
+  setPersistence,
+  inMemoryPersistence
 } from 'firebase/auth';
 import {
   getFirestore,
@@ -39,6 +41,7 @@ import {
   deleteDoc,
   serverTimestamp,
   Timestamp,
+  setLogLevel,
   type Firestore
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -64,10 +67,20 @@ const firebaseAuth = getAuth(firebaseApp);
 
 function createFirestoreClient(): Firestore {
   try {
+    // Suppress noisy internal SDK WebChannel retry logs; app-level handleFirestoreError
+    // and testFirestoreConnection still surface real permission and config failures.
+    setLogLevel('silent');
+  } catch {
+    // ignore if unavailable
+  }
+  try {
     return initializeFirestore(
       firebaseApp,
       {
-        experimentalAutoDetectLongPolling: true
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: {
+          timeoutSeconds: 20
+        }
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -251,7 +264,7 @@ async function testFirestoreConnection(forceRefresh = false): Promise<boolean> {
           timer = setTimeout(() => {
             timedOut = true;
             reject(new Error('client is offline'));
-          }, 8000);
+          }, 10000);
         })
       ]);
       if (timer) clearTimeout(timer);
@@ -1513,6 +1526,139 @@ function setApiToken(token: string | null): void {
   }
 }
 
+const BROWSER_DEVICE_ID_KEY = 'linguapath_browser_device_id_v1';
+const ACTIVE_SESSION_ID_KEY = 'linguapath_active_session_id_v1';
+const SESSION_KICKED_NOTICE_KEY = 'linguapath_kicked_notice_v1';
+
+interface ClientDeviceMeta {
+  deviceId: string;
+  deviceName: string;
+  browserName: string;
+}
+
+interface ActiveSessionSummary {
+  sessionId?: string;
+  deviceId?: string;
+  deviceName: string;
+  browserName: string;
+  loggedInAt: string;
+}
+
+function getOrCreateBrowserDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(BROWSER_DEVICE_ID_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{8,128}$/.test(existing.trim())) {
+      return existing.trim();
+    }
+  } catch {
+    // ignore storage read error
+  }
+  let rand = '';
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(12);
+      crypto.getRandomValues(bytes);
+      rand = Array.from(bytes)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // ignore
+  }
+  if (!rand) {
+    rand = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+  }
+  const generated = `dev_${rand}`;
+  safeLocalStorageSetItem(BROWSER_DEVICE_ID_KEY, generated);
+  return generated;
+}
+
+function detectClientBrowserAndDevice(): { browserName: string; deviceName: string } {
+  if (typeof navigator === 'undefined') {
+    return { browserName: 'Web Browser', deviceName: 'Desktop' };
+  }
+  const ua = String(navigator.userAgent || '');
+  const uaData = (navigator as any).userAgentData;
+  const brands: string[] = Array.isArray(uaData?.brands)
+    ? uaData.brands.map((b: any) => String(b?.brand || ''))
+    : [];
+
+  let browserName = 'Web Browser';
+  if (/Edg\//i.test(ua) || brands.some((b) => /Edge/i.test(b))) {
+    browserName = 'Microsoft Edge';
+  } else if (/OPR\/|Opera/i.test(ua) || brands.some((b) => /Opera/i.test(b))) {
+    browserName = 'Opera';
+  } else if (/SamsungBrowser/i.test(ua)) {
+    browserName = 'Samsung Internet';
+  } else if ((navigator as any).brave || brands.some((b) => /Brave/i.test(b))) {
+    browserName = 'Brave';
+  } else if (/Firefox\/|FxiOS/i.test(ua)) {
+    browserName = 'Firefox';
+  } else if (/CriOS|Chrome\//i.test(ua) && !/Chromium/i.test(ua)) {
+    browserName = 'Chrome';
+  } else if (/Safari\//i.test(ua) && !/Chrome\/|CriOS/i.test(ua)) {
+    browserName = 'Safari';
+  }
+
+  let deviceName = 'Desktop';
+  const platform = String(uaData?.platform || navigator.platform || '');
+  if (/iPhone/i.test(ua)) {
+    deviceName = 'iPhone';
+  } else if (/iPad/i.test(ua) || (/Mac/i.test(platform) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1)) {
+    deviceName = 'iPad';
+  } else if (/Android/i.test(ua)) {
+    deviceName = /Mobile/i.test(ua) ? 'Android Phone' : 'Android Tablet';
+  } else if (/Macintosh|Mac OS X|macOS/i.test(ua) || /Mac/i.test(platform)) {
+    deviceName = 'Mac';
+  } else if (/Windows/i.test(ua) || /Win/i.test(platform)) {
+    deviceName = 'Windows PC';
+  } else if (/CrOS/i.test(ua)) {
+    deviceName = 'Chromebook';
+  } else if (/Linux/i.test(ua) || /Linux/i.test(platform)) {
+    deviceName = 'Linux PC';
+  }
+
+  return { browserName, deviceName };
+}
+
+function getClientDeviceMeta(): ClientDeviceMeta {
+  const { browserName, deviceName } = detectClientBrowserAndDevice();
+  return {
+    deviceId: getOrCreateBrowserDeviceId(),
+    deviceName,
+    browserName
+  };
+}
+
+function getActiveSessionId(): string {
+  try {
+    const val = localStorage.getItem(ACTIVE_SESSION_ID_KEY);
+    if (val && val.trim()) return val.trim();
+  } catch {
+    // ignore
+  }
+  return safeSessionStorageGet(ACTIVE_SESSION_ID_KEY).trim();
+}
+
+function setActiveSessionId(sid: string | null): void {
+  if (sid && sid.trim()) {
+    const clean = sid.trim();
+    safeLocalStorageSetItem(ACTIVE_SESSION_ID_KEY, clean);
+    safeSessionStorageSet(ACTIVE_SESSION_ID_KEY, clean);
+  } else {
+    try {
+      localStorage.removeItem(ACTIVE_SESSION_ID_KEY);
+    } catch {
+      // ignore
+    }
+    safeSessionStorageSet(ACTIVE_SESSION_ID_KEY, null);
+  }
+}
+
+function isSingleDeviceEnforcedForRole(role?: unknown, email?: unknown): boolean {
+  return normalizeUserRole(role, email) !== 'admin';
+}
+
 interface CachedSessionSnapshot {
   user: AuthUserSummary | null;
   profile: UserProfile | null;
@@ -1772,6 +1918,17 @@ async function backendApiFetch(
       }
       if (baseOrigin && lb && typeof lb.markReachableApiOrigin === 'function' && (res.ok || parsed)) {
         lb.markReachableApiOrigin(baseOrigin);
+      }
+      if (
+        res.status === 401 &&
+        parsed &&
+        parsed.code === 'session-superseded' &&
+        !relPath.startsWith('/api/auth/login') &&
+        !relPath.startsWith('/api/auth/logout') &&
+        state.user &&
+        !getComputedAdmin()
+      ) {
+        void forceSignOutSessionSuperseded(parsed.activeSession || null);
       }
       return {
         ok: res.ok && Boolean(parsed),
@@ -7435,7 +7592,9 @@ function clearAuthSession(): void {
   explicitLoggedOutFlag = true;
   authSessionEpoch += 1;
   progressMutationSeq += 1;
+  stopActiveSessionWatcher();
   setSessionUid(null);
+  setActiveSessionId(null);
   clearSessionCache();
   setTransientSessionCredentials(null, null);
   try {
@@ -7444,12 +7603,14 @@ function clearAuthSession(): void {
       localStorage.removeItem('linguapath_session_profile_cache_v1');
       localStorage.removeItem('linguapath_api_token');
       localStorage.removeItem('linguapath_session_creds_v1');
+      localStorage.removeItem(ACTIVE_SESSION_ID_KEY);
     }
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem('linguapath_local_session_uid');
       sessionStorage.removeItem('linguapath_session_profile_cache_v1');
       sessionStorage.removeItem('linguapath_api_token');
       sessionStorage.removeItem('linguapath_session_creds_v1');
+      sessionStorage.removeItem(ACTIVE_SESSION_ID_KEY);
     }
     void idbPutAuthValue('sessionUid', null);
     void idbPutAuthValue('sessionCache', null);
@@ -7466,6 +7627,191 @@ function clearAuthSession(): void {
   state.allRequests = [];
   state.allUsers = [];
   state.allProgress = {};
+}
+
+let activeSessionPollTimer: ReturnType<typeof setInterval> | null = null;
+let activeSessionFirestoreUnsub: (() => void) | null = null;
+let activeSessionWatchFbUid = '';
+let sessionSupersededInProgress = false;
+let sessionStatusCheckInFlight = false;
+
+function stopActiveSessionWatcher(): void {
+  if (activeSessionPollTimer) {
+    clearInterval(activeSessionPollTimer);
+    activeSessionPollTimer = null;
+  }
+  if (activeSessionFirestoreUnsub) {
+    try {
+      activeSessionFirestoreUnsub();
+    } catch {}
+    activeSessionFirestoreUnsub = null;
+  }
+  activeSessionWatchFbUid = '';
+}
+
+async function forceSignOutSessionSuperseded(rawSession?: Partial<ActiveSessionSummary> | null): Promise<void> {
+  if (sessionSupersededInProgress) return;
+  if (!state.user && !getApiToken() && !getSessionUid()) return;
+  if (getComputedAdmin()) return;
+
+  sessionSupersededInProgress = true;
+  try {
+    const info: ActiveSessionSummary = {
+      deviceName: String(rawSession?.deviceName || 'Another device').trim().slice(0, 80) || 'Another device',
+      browserName: String(rawSession?.browserName || 'Another browser').trim().slice(0, 80) || 'Another browser',
+      loggedInAt: String(rawSession?.loggedInAt || new Date().toISOString()).trim().slice(0, 40)
+    };
+    setApiToken(null);
+    clearAuthSession();
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(SESSION_KICKED_NOTICE_KEY, JSON.stringify(info));
+      }
+    } catch {}
+    await signOut(firebaseAuth).catch(() => {});
+    state.lastError = `Your account was signed in on ${info.browserName} (${info.deviceName}).`;
+    state.ready = true;
+    emitState();
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('lingua-session-superseded', { detail: info }));
+    }
+  } finally {
+    setTimeout(() => {
+      sessionSupersededInProgress = false;
+    }, 1500);
+  }
+}
+
+async function syncActiveSessionToFirestore(sessionRecord?: Partial<ActiveSessionSummary> | null): Promise<void> {
+  if (pageUnloading || !state.user || getComputedAdmin()) return;
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser || !fbUser.uid) return;
+  const reachable = await testFirestoreConnection().catch(() => false);
+  if (!reachable || pageUnloading) return;
+
+  const meta = getClientDeviceMeta();
+  const sid = String(sessionRecord?.sessionId || getActiveSessionId() || `sess_${meta.deviceId}`);
+  setActiveSessionId(sid);
+  const loggedInAt = String(sessionRecord?.loggedInAt || new Date().toISOString()).slice(0, 40);
+  const path = `activeSessions/${fbUser.uid}`;
+  try {
+    await setDoc(doc(firestoreDb, 'activeSessions', fbUser.uid), {
+      uid: fbUser.uid,
+      sessionId: sid,
+      deviceId: meta.deviceId,
+      deviceName: meta.deviceName.slice(0, 80),
+      browserName: meta.browserName.slice(0, 80),
+      loggedInAt,
+      updatedAt: serverTimestamp()
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (/permission|insufficient/i.test(msg)) {
+      try {
+        handleFirestoreError(err, OperationType.WRITE, path);
+      } catch {}
+    }
+  }
+}
+
+async function checkServerActiveSessionStatus(): Promise<void> {
+  if (pageUnloading || sessionStatusCheckInFlight || sessionSupersededInProgress) return;
+  if (!state.user || getComputedAdmin()) return;
+  const { hasBackend } = getBackendBridge();
+  const token = getApiToken();
+  if (!hasBackend || !token) return;
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+
+  sessionStatusCheckInFlight = true;
+  try {
+    const res = await backendApiFetch(
+      '/api/auth/session-status',
+      { method: 'GET' },
+      { retries: 0, timeoutMs: 6000 }
+    );
+    if (res.status === 401 && res.data?.code === 'session-superseded') {
+      await forceSignOutSessionSuperseded(res.data.activeSession || null);
+    } else if (res.ok && res.data?.activeSession?.sessionId) {
+      const serverSid = String(res.data.activeSession.sessionId || '').trim();
+      const serverDeviceId = String(res.data.activeSession.deviceId || '').trim();
+      const myDeviceId = getClientDeviceMeta().deviceId;
+      if (serverDeviceId && serverDeviceId !== myDeviceId) {
+        await forceSignOutSessionSuperseded(res.data.activeSession);
+      } else if (serverSid) {
+        setActiveSessionId(serverSid);
+      }
+    }
+  } catch {
+    // Ignore transient network errors during background heartbeat
+  } finally {
+    sessionStatusCheckInFlight = false;
+  }
+}
+
+function attachFirestoreActiveSessionListener(): void {
+  if (pageUnloading || !state.user || getComputedAdmin()) return;
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser || !fbUser.uid) return;
+  if (activeSessionFirestoreUnsub && activeSessionWatchFbUid === fbUser.uid) return;
+
+  if (activeSessionFirestoreUnsub) {
+    try {
+      activeSessionFirestoreUnsub();
+    } catch {}
+    activeSessionFirestoreUnsub = null;
+  }
+  const targetUid = fbUser.uid;
+  activeSessionWatchFbUid = targetUid;
+  const docPath = `activeSessions/${targetUid}`;
+
+  void testFirestoreConnection()
+    .then((reachable) => {
+      if (pageUnloading || !reachable || !state.user || getComputedAdmin()) return;
+      if (firebaseAuth.currentUser?.uid !== targetUid) return;
+      if (activeSessionFirestoreUnsub) return;
+
+      activeSessionFirestoreUnsub = onSnapshot(
+        doc(firestoreDb, 'activeSessions', targetUid),
+        (snap) => {
+          if (!snap.exists() || !state.user || getComputedAdmin() || pageUnloading) return;
+          const data = snap.data() as Record<string, unknown>;
+          const remoteDeviceId = String(data?.deviceId || '').trim();
+          const remoteSessionId = String(data?.sessionId || '').trim();
+          const myDeviceId = getClientDeviceMeta().deviceId;
+          const mySessionId = getActiveSessionId();
+          if (remoteDeviceId && remoteDeviceId !== myDeviceId && remoteSessionId && remoteSessionId !== mySessionId) {
+            void forceSignOutSessionSuperseded({
+              deviceName: String(data?.deviceName || 'Another device'),
+              browserName: String(data?.browserName || 'Another browser'),
+              loggedInAt: String(data?.loggedInAt || firestoreTimestampToIso(data?.updatedAt) || '')
+            });
+          }
+        },
+        (err) => {
+          const msg = err instanceof Error ? err.message : String(err || '');
+          if (/permission|insufficient/i.test(msg)) {
+            try {
+              handleFirestoreError(err, OperationType.GET, docPath);
+            } catch {}
+          }
+        }
+      );
+    })
+    .catch(() => {});
+}
+
+function startActiveSessionWatcher(): void {
+  if (typeof window === 'undefined' || pageUnloading) return;
+  if (!state.user || getComputedAdmin()) {
+    stopActiveSessionWatcher();
+    return;
+  }
+  if (!activeSessionPollTimer) {
+    activeSessionPollTimer = setInterval(() => {
+      void checkServerActiveSessionStatus();
+    }, 12000);
+  }
+  attachFirestoreActiveSessionListener();
 }
 
 async function forceSignOutDisabledAccount(reasonMsg = ACCOUNT_DISABLED_MESSAGE): Promise<void> {
@@ -8764,15 +9110,111 @@ async function registerWithEmail(
   return state.profile as UserProfile;
 }
 
-async function loginWithEmail(email: string, password: string): Promise<AuthUserSummary> {
+async function loginWithEmail(
+  email: string,
+  password: string,
+  options: { forceTakeover?: boolean } = {}
+): Promise<AuthUserSummary> {
   const cleanEmail = String(email || '').trim().toLowerCase();
   const rawPassword = String(password || '');
+  const forceTakeover = Boolean(options && options.forceTakeover);
   if (!cleanEmail || !rawPassword) {
     throw new Error('Please enter both your email and password.');
   }
 
-  // 1. INSTANT PRIMARY (< 1s): Load cached or lightweight data/users.json / data/users.xlsx FIRST
-  //    NEVER block sign-in on curriculum (stories/lessons) downloads!
+  const deviceMeta = getClientDeviceMeta();
+  const buildLoginPayload = () =>
+    JSON.stringify({
+      email: cleanEmail,
+      password: rawPassword,
+      deviceId: deviceMeta.deviceId,
+      deviceName: deviceMeta.deviceName,
+      browserName: deviceMeta.browserName,
+      forceTakeover
+    });
+
+  const throwConflictIfNeeded = (res: { status: number; isHtml: boolean; data: any }) => {
+    if (!res.isHtml && res.status === 409 && res.data?.code === 'active-session-exists') {
+      const conflictErr: any = new Error(
+        String(res.data?.error || 'This account is already signed in on another browser or device.')
+      );
+      conflictErr.code = 'active-session-exists';
+      conflictErr.existingSession = res.data?.existingSession || {
+        deviceName: 'Another device',
+        browserName: 'Another browser',
+        loggedInAt: ''
+      };
+      throw conflictErr;
+    }
+  };
+
+  const applyServerLoginSuccess = (resData: any, fallbackUid?: string, fallbackEntry?: { profile: UserProfile; passwordHash?: string }) => {
+    explicitLoggedOutFlag = false;
+    authSessionEpoch += 1;
+    setTransientSessionCredentials(cleanEmail, rawPassword);
+    setApiToken(String(resData.token));
+    setSessionUid(String(resData.user.uid));
+    if (resData.activeSession?.sessionId) {
+      setActiveSessionId(String(resData.activeSession.sessionId));
+    }
+    applySessionPayload(resData);
+    syncBaseWorkbookFromServerPayload(resData);
+
+    const ov = readOverlayStore();
+    const syncedUid = String(resData.user.uid);
+    if (resData.profile) {
+      const prevRec = ov.users[syncedUid] || (fallbackUid ? ov.users[fallbackUid] : undefined);
+      const serverProf = resData.profile as UserProfile;
+      const mergedServerProf = mergeProfilesEntitlementSafe(
+        serverProf,
+        prevRec?.profile || fallbackEntry?.profile,
+        Boolean(prevRec?._adminEditedLocal),
+        Boolean(prevRec?._pendingGithubSync)
+      );
+      if (fallbackUid && syncedUid !== fallbackUid && ov.users[fallbackUid] && !ov.users[fallbackUid]._pendingProfileSync) {
+        delete ov.users[fallbackUid];
+      }
+      ov.users[syncedUid] = {
+        profile: mergedServerProf,
+        passwordHash: prevRec?.passwordHash || fallbackEntry?.passwordHash || '',
+        _syncedToBackend: true,
+        _adminEditedLocal: Boolean(prevRec?._adminEditedLocal),
+        _pendingGithubSync: Boolean(prevRec?._pendingGithubSync),
+        _pendingProfileSync: Boolean(prevRec?._pendingProfileSync)
+      };
+      writeOverlayStore(ov);
+    }
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem(SESSION_KICKED_NOTICE_KEY);
+      }
+    } catch {}
+    state.ready = true;
+    emitState();
+
+    void syncPendingLocalActionsToBackend().catch(() => {});
+    if (!validLessonIdsLoaded) {
+      void resolveActiveCurriculumForHydration().catch(() => {});
+    }
+    void ensureFirebaseAuthSession(cleanEmail, rawPassword, state.profile?.username, 'login')
+      .then(async () => {
+        if (!getComputedAdmin()) {
+          await syncActiveSessionToFirestore(resData.activeSession || null);
+          startActiveSessionWatcher();
+        }
+        await refreshStudentAccessAndRequests({ force: false });
+      })
+      .catch(() => {});
+    if (!getComputedAdmin()) {
+      startActiveSessionWatcher();
+    } else {
+      stopActiveSessionWatcher();
+      void syncLocalDataToDatabase({ silent: true }).catch(() => {});
+    }
+    return state.user as AuthUserSummary;
+  };
+
+  // 1. Load cached or lightweight data/users.json / data/users.xlsx FIRST
   await loadBaseWorkbookFromExcel(false);
   const dataset = getMergedDataset();
   reconcileDatasetWithLessons(dataset);
@@ -8786,34 +9228,38 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
   if (excelEntry) {
     const validLocal = await verifyPasswordCredential(rawPassword, excelEntry.passwordHash);
     if (validLocal) {
+      const localRole = normalizeUserRole(excelEntry.profile.role, cleanEmail);
       const localAccStatus = normalizeAccountStatus(excelEntry.profile.accountStatus, cleanEmail);
-      if (localAccStatus === 'inactive') {
-        if (hasBackend) {
-          const recheck = await backendApiFetch(
-            '/api/auth/login',
-            {
-              method: 'POST',
-              body: JSON.stringify({ email: cleanEmail, password: rawPassword })
-            },
-            { retries: 0, timeoutMs: 5000 }
-          ).catch(() => null);
-          if (recheck && recheck.ok && recheck.data?.success && recheck.data?.token && recheck.data?.user?.uid) {
-            setTransientSessionCredentials(cleanEmail, rawPassword);
-            setApiToken(String(recheck.data.token));
-            setSessionUid(String(recheck.data.user.uid));
-            applySessionPayload(recheck.data);
-            syncBaseWorkbookFromServerPayload(recheck.data);
-            state.ready = true;
-            emitState();
-            return state.user as AuthUserSummary;
+
+      // For Students & Teachers (Admin exempt), check backend synchronously BEFORE signing in locally
+      // so we detect active sessions on another browser/device before modifying any state!
+      if (hasBackend && (isSingleDeviceEnforcedForRole(localRole, cleanEmail) || localAccStatus === 'inactive')) {
+        const serverCheck = await backendApiFetch(
+          '/api/auth/login',
+          {
+            method: 'POST',
+            body: buildLoginPayload()
+          },
+          { retries: 0, timeoutMs: 5500 }
+        ).catch(() => null);
+
+        if (serverCheck) {
+          throwConflictIfNeeded(serverCheck);
+          if (serverCheck.ok && serverCheck.data?.success && serverCheck.data?.token && serverCheck.data?.user?.uid) {
+            return applyServerLoginSuccess(serverCheck.data, excelEntry.profile.uid, excelEntry);
           }
-          if (recheck && !recheck.isHtml && recheck.data?.error) {
-            throw new Error(String(recheck.data.error));
+          if (!serverCheck.isHtml && (serverCheck.status === 401 || serverCheck.status === 403) && serverCheck.data?.error) {
+            throw new Error(String(serverCheck.data.error));
           }
         }
+        if (localAccStatus === 'inactive') {
+          throw new Error(ACCOUNT_DISABLED_MESSAGE);
+        }
+      } else if (localAccStatus === 'inactive') {
         throw new Error(ACCOUNT_DISABLED_MESSAGE);
       }
 
+      // Admin instant login (exempt from single-device check) OR offline fallback when backend is unreachable
       const uid = excelEntry.profile.uid;
       explicitLoggedOutFlag = false;
       const loginEpoch = ++authSessionEpoch;
@@ -8823,18 +9269,17 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
       state.ready = true;
       emitState();
 
-      // Run curriculum hydration and Cloudflare Bearer token acquisition completely non-blocking in the background
       if (!validLessonIdsLoaded) {
         void resolveActiveCurriculumForHydration().catch(() => {});
       }
-      if (hasBackend) {
+      if (hasBackend && !isSingleDeviceEnforcedForRole(localRole, cleanEmail)) {
         void (async () => {
           try {
             const res = await backendApiFetch(
               '/api/auth/login',
               {
                 method: 'POST',
-                body: JSON.stringify({ email: cleanEmail, password: rawPassword })
+                body: buildLoginPayload()
               },
               { retries: 1, timeoutMs: 5000 }
             );
@@ -8877,19 +9322,25 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
               await forceSignOutDisabledAccount(String(res.data?.error || ACCOUNT_DISABLED_MESSAGE));
             }
           } catch {
-            // Non-fatal: user is already signed in instantaneously from static JSON/Excel!
+            // Non-fatal: admin is already signed in instantaneously from static JSON/Excel
           }
         })();
       }
 
       void ensureFirebaseAuthSession(cleanEmail, rawPassword, state.profile?.username, 'login')
-        .then(() => refreshStudentAccessAndRequests({ force: false }))
+        .then(async () => {
+          if (isSingleDeviceEnforcedForRole(localRole, cleanEmail)) {
+            await syncActiveSessionToFirestore(null);
+            startActiveSessionWatcher();
+          }
+          await refreshStudentAccessAndRequests({ force: false });
+        })
         .catch(() => {});
       return state.user as AuthUserSummary;
     }
   }
 
-  // 2. FAST FALLBACK (5s): Account not yet in static JSON/Excel or password updated in Cloudflare DB
+  // 2. FAST FALLBACK (5s): Account not yet in static JSON/Excel or password updated in Backend DB
   let cloudflareTimeoutOrNetworkErr = false;
   if (hasBackend) {
     try {
@@ -8897,38 +9348,19 @@ async function loginWithEmail(email: string, password: string): Promise<AuthUser
         '/api/auth/login',
         {
           method: 'POST',
-          body: JSON.stringify({ email: cleanEmail, password: rawPassword })
+          body: buildLoginPayload()
         },
-        { retries: 1, timeoutMs: 5000 }
+        { retries: 1, timeoutMs: 5500 }
       );
 
+      throwConflictIfNeeded(res);
+
       if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
-        setTransientSessionCredentials(cleanEmail, rawPassword);
-        setApiToken(String(res.data.token));
-        setSessionUid(String(res.data.user.uid));
-        applySessionPayload(res.data);
-        syncBaseWorkbookFromServerPayload(res.data);
-
-        const overlay = readOverlayStore();
-        const syncedUid = String(res.data.user.uid);
-        if (state.profile) {
-          const fallbackHash = await createSaltedPasswordHash(rawPassword).catch(() => '');
-          overlay.users[syncedUid] = {
-            profile: state.profile,
-            passwordHash: overlay.users[syncedUid]?.passwordHash || fallbackHash,
-            _syncedToBackend: true
-          };
-          writeOverlayStore(overlay);
-        }
-
-        void syncPendingLocalActionsToBackend().catch(() => {});
-        if (!validLessonIdsLoaded) {
-          void resolveActiveCurriculumForHydration().catch(() => {});
-        }
-        void ensureFirebaseAuthSession(cleanEmail, rawPassword, state.profile?.username, 'login').catch(() => {});
-        state.ready = true;
-        emitState();
-        return state.user as AuthUserSummary;
+        const fallbackHash = await createSaltedPasswordHash(rawPassword).catch(() => '');
+        return applyServerLoginSuccess(res.data, undefined, {
+          profile: res.data.profile as UserProfile,
+          passwordHash: fallbackHash
+        });
       }
 
       // Only trust explicit JSON 401/403 credential rejection (never surface raw HTML Worker errors)
@@ -9097,6 +9529,37 @@ async function reloadAuthSession(): Promise<AuthState> {
 }
 
 async function logout(): Promise<void> {
+  const { hasBackend } = getBackendBridge();
+  const prevToken = getApiToken();
+  const deviceMeta = getClientDeviceMeta();
+  const fbUid = firebaseAuth.currentUser?.uid || '';
+  const wasNonAdmin = Boolean(state.user && !getComputedAdmin());
+
+  stopActiveSessionWatcher();
+
+  // Notify backend & Firestore to release this browser's active session slot cleanly
+  if (hasBackend && prevToken) {
+    await backendApiFetch(
+      '/api/auth/logout',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${prevToken}` },
+        body: JSON.stringify({ deviceId: deviceMeta.deviceId })
+      },
+      { retries: 0, timeoutMs: 3000 }
+    ).catch(() => {});
+  }
+  if (wasNonAdmin && fbUid) {
+    try {
+      const ref = doc(firestoreDb, 'activeSessions', fbUid);
+      const snap = await getDoc(ref).catch(() => null);
+      if (snap && snap.exists() && String(snap.data()?.deviceId || '') === deviceMeta.deviceId) {
+        await deleteDoc(ref).catch(() => {});
+      }
+    } catch {}
+  }
+
+  await disconnectGmailSender().catch(() => {});
   setApiToken(null);
   clearAuthSession();
   state.ready = true;
@@ -9132,7 +9595,8 @@ async function adminCreateUserAccount(params: {
   subscribedCourses?: string[];
   practiceLessonIds?: string[];
   practiceCourses?: string[];
-}): Promise<{ user: UserProfile; temporaryPassword: string }> {
+  queueWelcomeEmail?: boolean;
+}): Promise<{ user: UserProfile; temporaryPassword: string; welcomeQueueItem?: any }> {
   if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
   const { hasBackend } = getBackendBridge();
   if (!hasBackend || !getApiToken()) {
@@ -9147,11 +9611,281 @@ async function adminCreateUserAccount(params: {
   }
   applyAdminMutationPayload(res.data);
   syncBaseWorkbookFromServerPayload(res.data);
+  if (res.data.welcomeQueueItem) {
+    void mirrorWelcomeQueueItemsToFirestore([res.data.welcomeQueueItem]).catch(() => {});
+  }
   emitState();
   return {
     user: res.data.user as UserProfile,
-    temporaryPassword: String(res.data.temporaryPassword || '')
+    temporaryPassword: String(res.data.temporaryPassword || ''),
+    welcomeQueueItem: res.data.welcomeQueueItem || null
   };
+}
+
+// =========================================================
+// GMAIL OAUTH (jiedeedu@gmail.com) & WELCOME EMAIL WORKFLOW
+// =========================================================
+
+const GMAIL_SENDER_EMAIL = 'jiedeedu@gmail.com';
+const GMAIL_OAUTH_SCOPES = [
+  'https://www.googleapis.com/auth/gmail.send',
+  'https://www.googleapis.com/auth/userinfo.email'
+];
+
+let gmailOAuthAccessToken: string | null = null;
+let gmailOAuthConnectedEmail = '';
+let gmailOAuthConnectedAt = 0;
+
+function getIsolatedGmailAuth() {
+  const existing = getApps().find((a) => a.name === 'jiede-gmail-sender');
+  const appInstance = existing || initializeApp(firebaseConfig, 'jiede-gmail-sender');
+  return getAuth(appInstance);
+}
+
+function clearGmailOAuthMemoryState(): void {
+  gmailOAuthAccessToken = null;
+  gmailOAuthConnectedEmail = '';
+  gmailOAuthConnectedAt = 0;
+}
+
+function getGmailSenderStatus(): {
+  connected: boolean;
+  email: string;
+  expectedEmail: string;
+  connectedAt: number;
+} {
+  return {
+    connected: Boolean(gmailOAuthAccessToken && gmailOAuthConnectedEmail === GMAIL_SENDER_EMAIL),
+    email: gmailOAuthConnectedEmail || '',
+    expectedEmail: GMAIL_SENDER_EMAIL,
+    connectedAt: gmailOAuthConnectedAt || 0
+  };
+}
+
+async function disconnectGmailSender(): Promise<void> {
+  clearGmailOAuthMemoryState();
+  try {
+    const gmailAuth = getIsolatedGmailAuth();
+    await signOut(gmailAuth).catch(() => {});
+  } catch {}
+}
+
+async function connectGmailSender(): Promise<{
+  connected: boolean;
+  email: string;
+  expectedEmail: string;
+  connectedAt: number;
+}> {
+  if (!state.user || !getComputedAdmin()) {
+    throw new Error('Administrator sign-in is required to connect Gmail.');
+  }
+  const gmailAuth = getIsolatedGmailAuth();
+  await setPersistence(gmailAuth, inMemoryPersistence).catch(() => {});
+
+  const provider = new GoogleAuthProvider();
+  for (const scope of GMAIL_OAUTH_SCOPES) {
+    provider.addScope(scope);
+  }
+  provider.setCustomParameters({
+    prompt: 'select_account',
+    login_hint: GMAIL_SENDER_EMAIL
+  });
+
+  try {
+    const result = await signInWithPopup(gmailAuth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    const accessToken = String(credential?.accessToken || '').trim();
+    const signedEmail = String(result?.user?.email || '').trim().toLowerCase();
+
+    if (!accessToken) {
+      await signOut(gmailAuth).catch(() => {});
+      throw new Error('Google Sign-In did not return a Gmail permission token. Please try again.');
+    }
+
+    let verifiedEmail = signedEmail;
+    if (!verifiedEmail) {
+      const infoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      });
+      if (infoRes.ok) {
+        const info = await infoRes.json().catch(() => ({}));
+        verifiedEmail = String(info?.email || '').trim().toLowerCase();
+      }
+    }
+
+    if (verifiedEmail !== GMAIL_SENDER_EMAIL) {
+      clearGmailOAuthMemoryState();
+      await signOut(gmailAuth).catch(() => {});
+      throw new Error(
+        `Signed in as ${verifiedEmail || 'a different account'}. Please choose ${GMAIL_SENDER_EMAIL} to send welcome emails.`
+      );
+    }
+
+    // Hold token strictly in runtime JS memory (never in localStorage or sessionStorage)
+    gmailOAuthAccessToken = accessToken;
+    gmailOAuthConnectedEmail = GMAIL_SENDER_EMAIL;
+    gmailOAuthConnectedAt = Date.now();
+    return getGmailSenderStatus();
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '');
+    const host = typeof window !== 'undefined' && window.location ? window.location.hostname : 'jiede-edu.com';
+    if (code === 'auth/unauthorized-domain' || /unauthorized-domain/i.test(msg)) {
+      throw new Error(
+        `Domain "${host}" is not authorized for Google Sign-In yet. Add "${host}" in Firebase Authentication → Authorized domains.`
+      );
+    }
+    throw err;
+  }
+}
+
+async function mirrorWelcomeConfigToFirestore(cfg: any): Promise<void> {
+  if (!cfg || !isFirestoreAdminReady()) return;
+  try {
+    const uid = firebaseAuth.currentUser?.uid || state.user?.uid || '';
+    if (!uid) return;
+    await setDoc(doc(firestoreDb, 'welcomeEmailConfig', 'default'), {
+      configId: 'default',
+      enabled: cfg.enabled !== false,
+      senderEmail: GMAIL_SENDER_EMAIL,
+      senderName: String(cfg.senderName || 'JiedeEdu').slice(0, 80),
+      subject: String(cfg.subject || 'Welcome to JiedeEdu!').slice(0, 180),
+      bodyText: String(cfg.bodyText || '').slice(0, 4000),
+      ctaLabel: String(cfg.ctaLabel || '').slice(0, 60),
+      ctaUrl: String(cfg.ctaUrl || 'https://www.jiede-edu.com').slice(0, 300),
+      updatedBy: uid,
+      updatedAt: serverTimestamp()
+    });
+  } catch {}
+}
+
+async function mirrorWelcomeQueueItemsToFirestore(items: any[]): Promise<void> {
+  if (!Array.isArray(items) || items.length === 0 || !isFirestoreAdminReady()) return;
+  try {
+    for (const item of items.slice(0, 20)) {
+      const qid = String(item?.queueId || '').trim();
+      const uid = String(item?.uid || '').trim();
+      const email = String(item?.recipientEmail || '').trim().toLowerCase();
+      if (!qid || !uid || !email) continue;
+      await setDoc(doc(firestoreDb, 'welcomeEmailQueue', qid), {
+        queueId: qid,
+        uid,
+        recipientEmail: email,
+        recipientName: String(item.recipientName || 'Learner').slice(0, 80) || 'Learner',
+        role: item.role === 'teacher' ? 'teacher' : item.role === 'admin' ? 'admin' : 'student',
+        source: item.source === 'admin_create' ? 'admin_create' : 'self_register',
+        status: item.status === 'sent' ? 'sent' : item.status === 'failed' ? 'failed' : 'pending',
+        gmailMessageId: String(item.gmailMessageId || '').slice(0, 160),
+        errorMessage: String(item.errorMessage || '').slice(0, 300),
+        createdAt: String(item.createdAt || new Date().toISOString()).slice(0, 40),
+        sentAt: String(item.sentAt || '').slice(0, 40),
+        updatedAt: serverTimestamp()
+      });
+    }
+  } catch {}
+}
+
+async function fetchWelcomeEmailState(): Promise<{
+  config: any;
+  queue: any[];
+  pendingCount: number;
+  gmailStatus: ReturnType<typeof getGmailSenderStatus>;
+}> {
+  if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
+  const res = await backendApiFetch('/api/admin/welcome-email', { method: 'GET' });
+  if (!res.ok || !res.data?.success) {
+    throw new Error((res.data && res.data.error) || 'Failed to load welcome email settings.');
+  }
+  return {
+    config: res.data.config || {},
+    queue: Array.isArray(res.data.queue) ? res.data.queue : [],
+    pendingCount: Number(res.data.pendingCount || 0),
+    gmailStatus: getGmailSenderStatus()
+  };
+}
+
+async function saveWelcomeEmailConfig(config: {
+  enabled: boolean;
+  senderName: string;
+  subject: string;
+  bodyText: string;
+  ctaLabel: string;
+  ctaUrl: string;
+}): Promise<any> {
+  if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
+  const res = await backendApiFetch('/api/admin/welcome-email/config', {
+    method: 'PUT',
+    body: JSON.stringify(config)
+  });
+  if (!res.ok || !res.data?.success) {
+    throw new Error((res.data && res.data.error) || 'Failed to save welcome email template.');
+  }
+  void mirrorWelcomeConfigToFirestore(res.data.config).catch(() => {});
+  return res.data.config;
+}
+
+async function sendWelcomeEmailViaGmail(params: {
+  mode: 'test' | 'single' | 'batch';
+  queueIds?: string[];
+  testEmail?: string;
+  testName?: string;
+  temporaryPassword?: string;
+  configOverride?: any;
+}): Promise<any> {
+  if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
+  if (!gmailOAuthAccessToken || gmailOAuthConnectedEmail !== GMAIL_SENDER_EMAIL) {
+    const err: any = new Error(`Please connect ${GMAIL_SENDER_EMAIL} using Sign in with Google first.`);
+    err.code = 'gmail-not-connected';
+    throw err;
+  }
+
+  const res = await backendApiFetch(
+    '/api/admin/welcome-email/send',
+    {
+      method: 'POST',
+      headers: {
+        'X-Gmail-Authorization': `Bearer ${gmailOAuthAccessToken}`
+      },
+      body: JSON.stringify(params || {})
+    },
+    { retries: 0, timeoutMs: 30000 }
+  );
+
+  if (res.status === 401 || res.data?.code === 'gmail-token-expired' || res.data?.code === 'gmail-token-missing') {
+    await disconnectGmailSender().catch(() => {});
+  }
+
+  if (!res.ok || (!res.data?.success && Number(res.data?.sentCount || 0) === 0)) {
+    const err: any = new Error((res.data && res.data.error) || 'Failed to send welcome email via Gmail.');
+    if (res.data?.code) err.code = res.data.code;
+    throw err;
+  }
+
+  if (Array.isArray(res.data?.queue)) {
+    const sentSet = new Set(
+      (Array.isArray(res.data.results) ? res.data.results : []).map((r: any) => String(r?.queueId || ''))
+    );
+    const updatedItems = res.data.queue.filter((q: any) => sentSet.has(String(q?.queueId || '')));
+    void mirrorWelcomeQueueItemsToFirestore(updatedItems).catch(() => {});
+  }
+  return res.data;
+}
+
+async function dismissWelcomeEmailQueueItems(queueIds: string[]): Promise<any> {
+  if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
+  const res = await backendApiFetch('/api/admin/welcome-email/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ queueIds })
+  });
+  if (!res.ok || !res.data?.success) {
+    throw new Error((res.data && res.data.error) || 'Failed to remove queue items.');
+  }
+  if (isFirestoreAdminReady()) {
+    for (const qid of queueIds.slice(0, 20)) {
+      if (qid) void deleteDoc(doc(firestoreDb, 'welcomeEmailQueue', qid)).catch(() => {});
+    }
+  }
+  return res.data;
 }
 
 async function finalizeGoogleAdminUser(user: any): Promise<boolean> {
@@ -14102,7 +14836,14 @@ const LinguaAuth = {
   getLearningState,
   saveLearningState,
   getLessonProgressMap,
-  parseLessonProgressMap
+  parseLessonProgressMap,
+  getGmailSenderStatus,
+  connectGmailSender,
+  disconnectGmailSender,
+  fetchWelcomeEmailState,
+  saveWelcomeEmailConfig,
+  sendWelcomeEmailViaGmail,
+  dismissWelcomeEmailQueueItems
 };
 
 declare global {
@@ -14139,10 +14880,22 @@ if (typeof window !== 'undefined') {
         void refreshStudentAccessAndRequests({ force: false }).catch(() => {});
         if (getComputedAdmin()) {
           void pullFirestoreRequestsAndUsersForAdmin({ force: false }).catch(() => {});
+        } else {
+          startActiveSessionWatcher();
+          void checkServerActiveSessionStatus();
         }
       }
     })();
   };
+
+  // Start watcher automatically whenever an existing non-admin session hydrates on page load
+  subscribe((nextState) => {
+    if (nextState.user && !nextState.isAdmin) {
+      startActiveSessionWatcher();
+    } else if (!nextState.user || nextState.isAdmin) {
+      stopActiveSessionWatcher();
+    }
+  });
 
   window.addEventListener('pageshow', (e) => {
     if ((e as PageTransitionEvent)?.persisted || !state.user) {
