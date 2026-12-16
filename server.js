@@ -11031,6 +11031,73 @@ app.use(
   })
 );
 
+// Self-healing Firebase browser bundle builder: ensures /vendor/firebase-app.js always
+// matches src/firebase/client.ts (including Gmail OAuth helpers) even if static disk
+// snapshots revert between restarts.
+let liveFirebaseBundleCache = null;
+let liveFirebaseBundleSrcMtime = 0;
+
+function getFreshFirebaseClientBundle() {
+  const srcPath = path.join(__dirname, 'src', 'firebase', 'client.ts');
+  const outPath = path.join(__dirname, 'vendor', 'firebase-app.js');
+  try {
+    const srcMtime = fs.existsSync(srcPath) ? fs.statSync(srcPath).mtimeMs : 0;
+    if (liveFirebaseBundleCache && srcMtime <= liveFirebaseBundleSrcMtime) {
+      return liveFirebaseBundleCache;
+    }
+    const outExists = fs.existsSync(outPath);
+    const outMtime = outExists ? fs.statSync(outPath).mtimeMs : 0;
+    const diskText = outExists ? fs.readFileSync(outPath, 'utf8') : '';
+    const diskFresh =
+      diskText.length > 0 &&
+      outMtime >= srcMtime &&
+      diskText.includes('connectGmailSender') &&
+      diskText.includes('getGmailSenderStatus') &&
+      diskText.includes('sendWelcomeEmailViaGmail');
+    if (diskFresh) {
+      liveFirebaseBundleCache = Buffer.from(diskText, 'utf8');
+      liveFirebaseBundleSrcMtime = srcMtime;
+      return liveFirebaseBundleCache;
+    }
+    if (fs.existsSync(srcPath)) {
+      const esbuild = require('esbuild');
+      const result = esbuild.buildSync({
+        entryPoints: [srcPath],
+        bundle: true,
+        format: 'iife',
+        minify: true,
+        write: false
+      });
+      const compiledText = result?.outputFiles?.[0]?.text || '';
+      if (compiledText && compiledText.includes('connectGmailSender')) {
+        liveFirebaseBundleCache = Buffer.from(compiledText, 'utf8');
+        liveFirebaseBundleSrcMtime = srcMtime;
+        try {
+          fs.writeFileSync(outPath, liveFirebaseBundleCache);
+        } catch (_) {}
+        return liveFirebaseBundleCache;
+      }
+    }
+    if (diskText) {
+      liveFirebaseBundleCache = Buffer.from(diskText, 'utf8');
+      liveFirebaseBundleSrcMtime = srcMtime;
+      return liveFirebaseBundleCache;
+    }
+  } catch (err) {
+    console.warn('Could not rebuild Firebase client bundle on demand:', err?.message || err);
+  }
+  return liveFirebaseBundleCache;
+}
+
+app.get('/vendor/firebase-app.js', (req, res, next) => {
+  const buf = getFreshFirebaseClientBundle();
+  if (!buf) return next();
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.send(buf);
+});
+
 // Serve static files from root directory (no-cache on code/markup + CORP cross-origin for uploads)
 app.use(
   express.static(__dirname, {
@@ -11065,6 +11132,10 @@ app.use('/api', (req, res) => {
 app.use((req, res) => {
   res.status(404).type('text/plain').send('Not found');
 });
+
+try {
+  getFreshFirebaseClientBundle();
+} catch (_) {}
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Server running on http://0.0.0.0:${PORT}`);
