@@ -223,6 +223,16 @@ function writeClassesStore(store) {
 function getDefaultWelcomeEmailConfig() {
   return {
     enabled: true,
+    deliveryMode: 'apps_script',
+    autoSendOnRegister: true,
+    appsScriptUrl: '',
+    appsScriptSecret: '',
+    emailjsServiceId: '',
+    emailjsTemplateId: '',
+    emailjsPublicKey: '',
+    emailjsPrivateKey: '',
+    brevoSenderEmail: 'jiedeedu@gmail.com',
+    brevoApiKey: '',
     senderEmail: 'jiedeedu@gmail.com',
     senderName: 'JiedeEdu',
     subject: 'Welcome to JiedeEdu, {{name}}!',
@@ -2012,26 +2022,206 @@ function sanitizeHttpUrlServer(rawUrl, fallback = 'https://www.jiede-edu.com') {
   return fallback;
 }
 
-function sanitizeWelcomeEmailConfigServer(raw, updatedByUid = '') {
+function sanitizeAppsScriptRelayUrlServer(rawUrl, strict = false) {
+  const raw = String(rawUrl || '').trim().slice(0, 500);
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    const hostOk = parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'script.google.com';
+    const pathOk = /^\/macros\/(?:u\/\d+\/)?s\/[A-Za-z0-9_-]+\/exec$/i.test(parsed.pathname);
+    if (hostOk && pathOk) {
+      return `https://script.google.com${parsed.pathname}`;
+    }
+  } catch (_) {}
+  if (strict) {
+    throw new Error('Apps Script Web App URL must start with https://script.google.com/macros/s/... and end with /exec.');
+  }
+  return '';
+}
+
+function normalizeWelcomeDeliveryModeServer(rawMode) {
+  const m = String(rawMode || '').trim().toLowerCase();
+  if (m === 'gmail_oauth') return 'gmail_oauth';
+  if (m === 'emailjs') return 'emailjs';
+  if (m === 'brevo') return 'brevo';
+  return 'apps_script';
+}
+
+function sanitizeOptionalEmailServer(rawEmail, fallback = WELCOME_SENDER_EMAIL) {
+  const clean = stripHeaderControlsServer(rawEmail || '', 160).toLowerCase();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return clean;
+  return fallback;
+}
+
+function sanitizeWelcomeEmailConfigServer(raw, updatedByUid = '', existingConfig = null, opts = {}) {
   const defaults = getDefaultWelcomeEmailConfig();
   const src = raw && typeof raw === 'object' ? raw : {};
-  const enabled = typeof src.enabled === 'boolean' ? src.enabled : defaults.enabled;
-  const senderName = stripHeaderControlsServer(src.senderName || defaults.senderName, 80) || defaults.senderName;
-  const subject = stripHeaderControlsServer(src.subject || defaults.subject, 180) || defaults.subject;
-  const bodyRaw = String(src.bodyText !== undefined ? src.bodyText : defaults.bodyText).trim().slice(0, 4000);
+  const prev = existingConfig && typeof existingConfig === 'object' ? existingConfig : {};
+  const enabled = typeof src.enabled === 'boolean' ? src.enabled : typeof prev.enabled === 'boolean' ? prev.enabled : defaults.enabled;
+  const deliveryMode = normalizeWelcomeDeliveryModeServer(src.deliveryMode || prev.deliveryMode || defaults.deliveryMode);
+  const autoSendOnRegister =
+    typeof src.autoSendOnRegister === 'boolean'
+      ? src.autoSendOnRegister
+      : typeof prev.autoSendOnRegister === 'boolean'
+      ? prev.autoSendOnRegister
+      : defaults.autoSendOnRegister;
+
+  const appsScriptUrl =
+    src.appsScriptUrl !== undefined
+      ? sanitizeAppsScriptRelayUrlServer(src.appsScriptUrl, Boolean(opts.strict))
+      : sanitizeAppsScriptRelayUrlServer(prev.appsScriptUrl || '', false);
+
+  let appsScriptSecret = String(prev.appsScriptSecret || '').trim().slice(0, 200);
+  if (src.clearAppsScriptSecret === true) {
+    appsScriptSecret = '';
+  } else if (typeof src.appsScriptSecret === 'string' && src.appsScriptSecret.trim()) {
+    appsScriptSecret = stripHeaderControlsServer(src.appsScriptSecret, 200);
+  }
+
+  const emailjsServiceId = stripHeaderControlsServer(
+    src.emailjsServiceId !== undefined ? src.emailjsServiceId : prev.emailjsServiceId || '',
+    120
+  );
+  const emailjsTemplateId = stripHeaderControlsServer(
+    src.emailjsTemplateId !== undefined ? src.emailjsTemplateId : prev.emailjsTemplateId || '',
+    120
+  );
+  const emailjsPublicKey = stripHeaderControlsServer(
+    src.emailjsPublicKey !== undefined ? src.emailjsPublicKey : prev.emailjsPublicKey || '',
+    160
+  );
+  let emailjsPrivateKey = String(prev.emailjsPrivateKey || '').trim().slice(0, 200);
+  if (src.clearEmailjsPrivateKey === true) {
+    emailjsPrivateKey = '';
+  } else if (typeof src.emailjsPrivateKey === 'string' && src.emailjsPrivateKey.trim()) {
+    emailjsPrivateKey = stripHeaderControlsServer(src.emailjsPrivateKey, 200);
+  }
+
+  const brevoSenderEmail = sanitizeOptionalEmailServer(
+    src.brevoSenderEmail !== undefined ? src.brevoSenderEmail : prev.brevoSenderEmail || WELCOME_SENDER_EMAIL,
+    WELCOME_SENDER_EMAIL
+  );
+  let brevoApiKey = String(prev.brevoApiKey || '').trim().slice(0, 240);
+  if (src.clearBrevoApiKey === true) {
+    brevoApiKey = '';
+  } else if (typeof src.brevoApiKey === 'string' && src.brevoApiKey.trim()) {
+    brevoApiKey = stripHeaderControlsServer(src.brevoApiKey, 240);
+  }
+
+  const senderName = stripHeaderControlsServer(src.senderName || prev.senderName || defaults.senderName, 80) || defaults.senderName;
+  const subject = stripHeaderControlsServer(src.subject || prev.subject || defaults.subject, 180) || defaults.subject;
+  const bodyRaw = String(src.bodyText !== undefined ? src.bodyText : prev.bodyText !== undefined ? prev.bodyText : defaults.bodyText)
+    .trim()
+    .slice(0, 4000);
   const bodyText = bodyRaw || defaults.bodyText;
-  const ctaLabel = stripHeaderControlsServer(src.ctaLabel !== undefined ? src.ctaLabel : defaults.ctaLabel, 60);
-  const ctaUrl = sanitizeHttpUrlServer(src.ctaUrl || defaults.ctaUrl, defaults.ctaUrl);
+  const ctaLabel = stripHeaderControlsServer(
+    src.ctaLabel !== undefined ? src.ctaLabel : prev.ctaLabel !== undefined ? prev.ctaLabel : defaults.ctaLabel,
+    60
+  );
+  const ctaUrl = sanitizeHttpUrlServer(src.ctaUrl || prev.ctaUrl || defaults.ctaUrl, defaults.ctaUrl);
   return {
     enabled,
+    deliveryMode,
+    autoSendOnRegister,
+    appsScriptUrl,
+    appsScriptSecret,
+    emailjsServiceId,
+    emailjsTemplateId,
+    emailjsPublicKey,
+    emailjsPrivateKey,
+    brevoSenderEmail,
+    brevoApiKey,
     senderEmail: WELCOME_SENDER_EMAIL,
     senderName,
     subject,
     bodyText,
     ctaLabel,
     ctaUrl,
-    updatedBy: stripHeaderControlsServer(updatedByUid || src.updatedBy || '', 128),
+    updatedBy: stripHeaderControlsServer(updatedByUid || src.updatedBy || prev.updatedBy || '', 128),
     updatedAt: new Date().toISOString()
+  };
+}
+
+function getEffectiveAppsScriptRelayServer(config) {
+  const envUrl = sanitizeAppsScriptRelayUrlServer(process.env.WELCOME_APPS_SCRIPT_URL || '', false);
+  const envSecret = stripHeaderControlsServer(process.env.WELCOME_APPS_SCRIPT_SECRET || '', 200);
+  const cfgUrl = sanitizeAppsScriptRelayUrlServer(config?.appsScriptUrl || '', false);
+  const cfgSecret = stripHeaderControlsServer(config?.appsScriptSecret || '', 200);
+  const url = envUrl || cfgUrl;
+  const secret = envSecret || cfgSecret;
+  return {
+    url,
+    secret,
+    configured: Boolean(url && secret),
+    envManaged: Boolean(envUrl && envSecret)
+  };
+}
+
+function getEffectiveEmailJsServer(config) {
+  const envServiceId = stripHeaderControlsServer(process.env.WELCOME_EMAILJS_SERVICE_ID || '', 120);
+  const envTemplateId = stripHeaderControlsServer(process.env.WELCOME_EMAILJS_TEMPLATE_ID || '', 120);
+  const envPublicKey = stripHeaderControlsServer(process.env.WELCOME_EMAILJS_PUBLIC_KEY || '', 160);
+  const envPrivateKey = stripHeaderControlsServer(process.env.WELCOME_EMAILJS_PRIVATE_KEY || '', 200);
+
+  const serviceId = envServiceId || stripHeaderControlsServer(config?.emailjsServiceId || '', 120);
+  const templateId = envTemplateId || stripHeaderControlsServer(config?.emailjsTemplateId || '', 120);
+  const publicKey = envPublicKey || stripHeaderControlsServer(config?.emailjsPublicKey || '', 160);
+  const privateKey = envPrivateKey || stripHeaderControlsServer(config?.emailjsPrivateKey || '', 200);
+
+  return {
+    serviceId,
+    templateId,
+    publicKey,
+    privateKey,
+    configured: Boolean(serviceId && templateId && publicKey),
+    envManaged: Boolean(envServiceId && envTemplateId && envPublicKey)
+  };
+}
+
+function getEffectiveBrevoServer(config) {
+  const envKey = stripHeaderControlsServer(process.env.WELCOME_BREVO_API_KEY || '', 240);
+  const envSender = sanitizeOptionalEmailServer(process.env.WELCOME_BREVO_SENDER_EMAIL || '', '');
+  const apiKey = envKey || stripHeaderControlsServer(config?.brevoApiKey || '', 240);
+  const senderEmail = envSender || sanitizeOptionalEmailServer(config?.brevoSenderEmail || WELCOME_SENDER_EMAIL, WELCOME_SENDER_EMAIL);
+  return {
+    apiKey,
+    senderEmail,
+    configured: Boolean(apiKey && senderEmail),
+    envManaged: Boolean(envKey)
+  };
+}
+
+function toPublicWelcomeEmailConfigServer(config) {
+  const clean = sanitizeWelcomeEmailConfigServer(config, config?.updatedBy || '', config, { strict: false });
+  const relay = getEffectiveAppsScriptRelayServer(clean);
+  const emailjs = getEffectiveEmailJsServer(clean);
+  const brevo = getEffectiveBrevoServer(clean);
+  return {
+    enabled: clean.enabled,
+    deliveryMode: clean.deliveryMode,
+    autoSendOnRegister: clean.autoSendOnRegister,
+    appsScriptUrl: relay.envManaged && !clean.appsScriptUrl ? '(Configured via Server Secret)' : clean.appsScriptUrl,
+    hasAppsScriptSecret: Boolean(relay.secret),
+    relayConfigured: relay.configured,
+    envRelayConfigured: relay.envManaged,
+    emailjsServiceId: emailjs.envManaged && !clean.emailjsServiceId ? '(Configured via Server Secret)' : clean.emailjsServiceId,
+    emailjsTemplateId: emailjs.envManaged && !clean.emailjsTemplateId ? '(Configured via Server Secret)' : clean.emailjsTemplateId,
+    emailjsPublicKey: emailjs.envManaged && !clean.emailjsPublicKey ? '(Configured via Server Secret)' : clean.emailjsPublicKey,
+    hasEmailjsPrivateKey: Boolean(emailjs.privateKey),
+    emailjsConfigured: emailjs.configured,
+    envEmailjsConfigured: emailjs.envManaged,
+    brevoSenderEmail: brevo.senderEmail,
+    hasBrevoApiKey: Boolean(brevo.apiKey),
+    brevoConfigured: brevo.configured,
+    envBrevoConfigured: brevo.envManaged,
+    senderEmail: WELCOME_SENDER_EMAIL,
+    senderName: clean.senderName,
+    subject: clean.subject,
+    bodyText: clean.bodyText,
+    ctaLabel: clean.ctaLabel,
+    ctaUrl: clean.ctaUrl,
+    updatedBy: clean.updatedBy,
+    updatedAt: clean.updatedAt
   };
 }
 
@@ -2276,6 +2466,239 @@ async function sendViaGmailOAuthApi({ accessToken, toEmail, fromName, subject, t
     messageId: String(gmailJson?.id || ''),
     threadId: String(gmailJson?.threadId || '')
   };
+}
+
+async function sendViaAppsScriptRelayServer({ relayUrl, relaySecret, toEmail, fromName, subject, text, html }) {
+  const safeUrl = sanitizeAppsScriptRelayUrlServer(relayUrl, true);
+  const safeSecret = stripHeaderControlsServer(relaySecret, 200);
+  if (!safeUrl || !safeSecret) {
+    const err = new Error('Apps Script relay URL and shared secret must be configured first.');
+    err.statusCode = 400;
+    err.code = 'apps-script-not-configured';
+    throw err;
+  }
+  const safeTo = stripHeaderControlsServer(toEmail, 160);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeTo)) {
+    throw new Error('Invalid recipient email address.');
+  }
+  const res = await fetch(safeUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      secret: safeSecret,
+      to: safeTo,
+      senderName: stripHeaderControlsServer(fromName || 'JiedeEdu', 80),
+      subject: stripHeaderControlsServer(subject || 'Welcome to JiedeEdu', 180),
+      text: String(text || ''),
+      html: String(html || ''),
+      replyTo: WELCOME_SENDER_EMAIL
+    }),
+    signal: AbortSignal.timeout(15000)
+  });
+  const rawText = await res.text().catch(() => '');
+  let parsed = null;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (_) {}
+  if (!res.ok) {
+    throw new Error((parsed && parsed.error) || `Apps Script relay returned HTTP ${res.status}.`);
+  }
+  if (parsed && parsed.ok === false) {
+    throw new Error(parsed.error || 'Apps Script relay rejected the request.');
+  }
+  return {
+    messageId: String((parsed && parsed.id) || `gas_${Date.now()}`)
+  };
+}
+
+async function sendViaEmailJsServer({
+  serviceId,
+  templateId,
+  publicKey,
+  privateKey,
+  toEmail,
+  toName,
+  fromName,
+  subject,
+  text,
+  html,
+  role,
+  ctaLabel,
+  ctaUrl,
+  temporaryPassword
+}) {
+  const safeService = stripHeaderControlsServer(serviceId, 120);
+  const safeTemplate = stripHeaderControlsServer(templateId, 120);
+  const safePublic = stripHeaderControlsServer(publicKey, 160);
+  const safePrivate = stripHeaderControlsServer(privateKey, 200);
+  if (!safeService || !safeTemplate || !safePublic) {
+    const err = new Error('EmailJS Service ID, Template ID, and Public Key must be configured first.');
+    err.statusCode = 400;
+    err.code = 'emailjs-not-configured';
+    throw err;
+  }
+  const safeTo = stripHeaderControlsServer(toEmail, 160);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeTo)) {
+    throw new Error('Invalid recipient email address.');
+  }
+  const safeToName = stripHeaderControlsServer(toName || safeTo.split('@')[0] || 'Learner', 80) || 'Learner';
+  const safeFromName = stripHeaderControlsServer(fromName || 'JiedeEdu', 80) || 'JiedeEdu';
+  const safeSubject = stripHeaderControlsServer(subject || 'Welcome to JiedeEdu', 180) || 'Welcome to JiedeEdu';
+
+  const payload = {
+    service_id: safeService,
+    template_id: safeTemplate,
+    user_id: safePublic,
+    template_params: {
+      to_email: safeTo,
+      email: safeTo,
+      reply_to: WELCOME_SENDER_EMAIL,
+      to_name: safeToName,
+      name: safeToName,
+      sender_name: safeFromName,
+      from_name: safeFromName,
+      subject: safeSubject,
+      message: String(text || ''),
+      message_html: String(html || ''),
+      role: String(role || 'Student'),
+      cta_label: stripHeaderControlsServer(ctaLabel || '', 60),
+      cta_url: sanitizeHttpUrlServer(ctaUrl || 'https://www.jiede-edu.com'),
+      temporary_password: String(temporaryPassword || '').slice(0, 128)
+    }
+  };
+  if (safePrivate) {
+    payload.accessToken = safePrivate;
+  }
+
+  const res = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000)
+  });
+  const respText = await res.text().catch(() => '');
+  if (!res.ok) {
+    let hint = '';
+    if (res.status === 403 && /non-browser|private/i.test(respText)) {
+      hint = ' Open EmailJS Dashboard -> Account -> Security, enable "Allow EmailJS API for non-browser applications", and save your EmailJS Private Key in Admin Portal.';
+    }
+    throw new Error((respText || `EmailJS returned HTTP ${res.status}.`).slice(0, 260) + hint);
+  }
+  return { messageId: `emailjs_${Date.now()}` };
+}
+
+async function sendViaBrevoServer({ apiKey, senderEmail, toEmail, toName, fromName, subject, text, html }) {
+  const safeKey = stripHeaderControlsServer(apiKey, 240);
+  const safeSender = sanitizeOptionalEmailServer(senderEmail || WELCOME_SENDER_EMAIL, '');
+  if (!safeKey || !safeSender) {
+    const err = new Error('Brevo API Key and verified sender email must be configured first.');
+    err.statusCode = 400;
+    err.code = 'brevo-not-configured';
+    throw err;
+  }
+  const safeTo = stripHeaderControlsServer(toEmail, 160);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeTo)) {
+    throw new Error('Invalid recipient email address.');
+  }
+  const safeToName = stripHeaderControlsServer(toName || safeTo.split('@')[0] || 'Learner', 80) || 'Learner';
+  const safeFromName = stripHeaderControlsServer(fromName || 'JiedeEdu', 80) || 'JiedeEdu';
+  const safeSubject = stripHeaderControlsServer(subject || 'Welcome to JiedeEdu', 180) || 'Welcome to JiedeEdu';
+
+  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      'api-key': safeKey
+    },
+    body: JSON.stringify({
+      sender: { name: safeFromName, email: safeSender },
+      to: [{ email: safeTo, name: safeToName }],
+      replyTo: { email: WELCOME_SENDER_EMAIL, name: safeFromName },
+      subject: safeSubject,
+      textContent: String(text || ''),
+      htmlContent: String(html || '')
+    }),
+    signal: AbortSignal.timeout(15000)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.message || data?.error || `Brevo API returned HTTP ${res.status}.`);
+  }
+  return { messageId: String(data?.messageId || `brevo_${Date.now()}`) };
+}
+
+async function tryAutoSendWelcomeItemServer(store, queueItem, opts = {}) {
+  if (!store || !queueItem || queueItem.status === 'sent') return false;
+  const cfg = sanitizeWelcomeEmailConfigServer(store.welcomeEmailConfig, store.welcomeEmailConfig?.updatedBy || '', store.welcomeEmailConfig);
+  if (cfg.enabled === false || cfg.deliveryMode === 'gmail_oauth' || cfg.autoSendOnRegister === false) {
+    return false;
+  }
+
+  const relay = getEffectiveAppsScriptRelayServer(cfg);
+  const emailjs = getEffectiveEmailJsServer(cfg);
+  const brevo = getEffectiveBrevoServer(cfg);
+  if (cfg.deliveryMode === 'emailjs' && !emailjs.configured) return false;
+  if (cfg.deliveryMode === 'brevo' && !brevo.configured) return false;
+  if (cfg.deliveryMode === 'apps_script' && !relay.configured) return false;
+
+  const nowIso = new Date().toISOString();
+  try {
+    const rendered = renderWelcomeEmailContentServer(cfg, queueItem, { temporaryPassword: opts.temporaryPassword || '' });
+    let sent;
+    if (cfg.deliveryMode === 'emailjs') {
+      sent = await sendViaEmailJsServer({
+        serviceId: emailjs.serviceId,
+        templateId: emailjs.templateId,
+        publicKey: emailjs.publicKey,
+        privateKey: emailjs.privateKey,
+        toEmail: queueItem.recipientEmail,
+        toName: queueItem.recipientName,
+        fromName: rendered.senderName,
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html,
+        role: queueItem.role,
+        ctaLabel: cfg.ctaLabel,
+        ctaUrl: cfg.ctaUrl,
+        temporaryPassword: opts.temporaryPassword || ''
+      });
+    } else if (cfg.deliveryMode === 'brevo') {
+      sent = await sendViaBrevoServer({
+        apiKey: brevo.apiKey,
+        senderEmail: brevo.senderEmail,
+        toEmail: queueItem.recipientEmail,
+        toName: queueItem.recipientName,
+        fromName: rendered.senderName,
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html
+      });
+    } else {
+      sent = await sendViaAppsScriptRelayServer({
+        relayUrl: relay.url,
+        relaySecret: relay.secret,
+        toEmail: queueItem.recipientEmail,
+        fromName: rendered.senderName,
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html
+      });
+    }
+    queueItem.status = 'sent';
+    queueItem.gmailMessageId = sent.messageId;
+    queueItem.errorMessage = '';
+    queueItem.sentAt = nowIso;
+    queueItem.updatedAt = nowIso;
+    writeAuthStore(store, { skipAsyncGitHub: true });
+    return true;
+  } catch (err) {
+    queueItem.status = 'failed';
+    queueItem.errorMessage = stripHeaderControlsServer(err?.message || 'Welcome email auto-send failed.', 300);
+    queueItem.updatedAt = nowIso;
+    writeAuthStore(store, { skipAsyncGitHub: true });
+    return false;
+  }
 }
 
 // Ensure local upload and canonical direct asset directories exist
@@ -3998,7 +4421,7 @@ app.get('/api/auth/status', (req, res) => {
   });
 });
 
-app.post('/api/auth/register', jsonParser, (req, res) => {
+app.post('/api/auth/register', jsonParser, async (req, res) => {
   try {
     const body = req.body || {};
     const email = String(body.email || '').trim().toLowerCase().slice(0, 160);
@@ -4075,10 +4498,22 @@ app.post('/api/auth/register', jsonParser, (req, res) => {
       });
     }
 
+    let welcomeEmailSent = false;
+    if (welcomeQueueItem) {
+      const queuedRef = Array.isArray(verifyStore.welcomeEmailQueue)
+        ? verifyStore.welcomeEmailQueue.find((q) => q && q.queueId === welcomeQueueItem.queueId)
+        : null;
+      if (queuedRef) {
+        welcomeEmailSent = await tryAutoSendWelcomeItemServer(verifyStore, queuedRef).catch(() => false);
+        welcomeQueueItem = sanitizeWelcomeQueueItemServer(queuedRef);
+      }
+    }
+
     const token = signAuthToken(newUser);
     res.status(201).json({
       ...buildSessionResponse(verifyStore, verifyStore.users[uid], token),
       welcomeQueueItem,
+      welcomeEmailSent,
       persistedToDatabase: true,
       persistedToExcel: true,
       storage: 'node-excel'
@@ -6870,6 +7305,11 @@ app.post('/api/admin/users', requireAdminToken, jsonParser, async (req, res) => 
       welcomeQueueItem = enqueueWelcomeEmailServer(store, newUser, 'admin_create');
     }
     writeAuthStore(store, { skipAsyncGitHub: true });
+
+    let welcomeEmailAutoSent = false;
+    if (welcomeQueueItem && body.deferWelcomeSend !== true) {
+      welcomeEmailAutoSent = await tryAutoSendWelcomeItemServer(store, welcomeQueueItem, { temporaryPassword: password }).catch(() => false);
+    }
     const githubSync = await syncUsersFilesToGitHubNode(`Create user ${email}`);
 
     const allUsers = Object.values(store.users).map(sanitizeUserPublic);
@@ -6877,7 +7317,8 @@ app.post('/api/admin/users', requireAdminToken, jsonParser, async (req, res) => 
       success: true,
       user: sanitizeUserPublic(newUser),
       temporaryPassword: password,
-      welcomeQueueItem,
+      welcomeQueueItem: welcomeQueueItem ? sanitizeWelcomeQueueItemServer(welcomeQueueItem) : null,
+      welcomeEmailAutoSent,
       allUsers,
       githubSync
     });
@@ -7107,11 +7548,11 @@ app.post('/api/admin/test-smtp', requireAdminToken, jsonParser, async (req, res)
   }
 });
 
-// --- Welcome Email Config, Queue & Gmail OAuth Relay ---
+// --- Welcome Email Config, Queue & Apps Script / Gmail OAuth Relay ---
 app.get('/api/admin/welcome-email', requireAdminToken, (req, res) => {
   try {
     const store = readAuthStore();
-    const config = sanitizeWelcomeEmailConfigServer(store.welcomeEmailConfig, store.welcomeEmailConfig?.updatedBy || '');
+    const config = toPublicWelcomeEmailConfigServer(store.welcomeEmailConfig);
     const queue = Array.isArray(store.welcomeEmailQueue)
       ? store.welcomeEmailQueue.map(sanitizeWelcomeQueueItemServer).filter((q) => q.queueId && q.recipientEmail)
       : [];
@@ -7132,57 +7573,154 @@ app.get('/api/admin/welcome-email', requireAdminToken, (req, res) => {
 app.put('/api/admin/welcome-email/config', requireAdminToken, jsonParser, (req, res) => {
   try {
     const store = readAuthStore();
-    const nextConfig = sanitizeWelcomeEmailConfigServer(req.body || {}, req.authUser?.uid || '');
+    const nextConfig = sanitizeWelcomeEmailConfigServer(
+      req.body || {},
+      req.authUser?.uid || '',
+      store.welcomeEmailConfig,
+      { strict: true }
+    );
     store.welcomeEmailConfig = nextConfig;
     writeAuthStore(store, { skipAsyncGitHub: true });
-    res.json({ success: true, config: nextConfig });
+    res.json({ success: true, config: toPublicWelcomeEmailConfigServer(nextConfig) });
   } catch (err) {
     console.error('PUT /api/admin/welcome-email/config error:', err);
-    res.status(500).json({ success: false, error: 'Failed to save welcome email template.' });
+    const status = /must start with/i.test(String(err?.message || '')) ? 400 : 500;
+    res.status(status).json({ success: false, error: err?.message || 'Failed to save welcome email template.' });
   }
 });
 
 app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (req, res) => {
   try {
+    const body = req.body || {};
+    const store = readAuthStore();
+    const activeConfig = body.configOverride
+      ? sanitizeWelcomeEmailConfigServer(body.configOverride, req.authUser?.uid || '', store.welcomeEmailConfig, { strict: false })
+      : sanitizeWelcomeEmailConfigServer(store.welcomeEmailConfig, store.welcomeEmailConfig?.updatedBy || '', store.welcomeEmailConfig, { strict: false });
+
+    const requestedDelivery = body.deliveryMode
+      ? normalizeWelcomeDeliveryModeServer(body.deliveryMode)
+      : activeConfig.deliveryMode;
+
     const gmailHeader = String(req.headers['x-gmail-authorization'] || '').trim();
     const gmailAccessToken = gmailHeader.startsWith('Bearer ')
       ? gmailHeader.slice(7).trim()
       : String(req.headers['x-gmail-access-token'] || '').trim();
 
-    await verifyGmailOAuthSenderToken(gmailAccessToken);
+    const relay = getEffectiveAppsScriptRelayServer(activeConfig);
+    const emailjs = getEffectiveEmailJsServer(activeConfig);
+    const brevo = getEffectiveBrevoServer(activeConfig);
 
-    const body = req.body || {};
+    if (requestedDelivery === 'emailjs') {
+      if (!emailjs.configured) {
+        return res.status(400).json({
+          success: false,
+          code: 'emailjs-not-configured',
+          error: 'EmailJS Service ID, Template ID, and Public Key must be saved first.'
+        });
+      }
+    } else if (requestedDelivery === 'brevo') {
+      if (!brevo.configured) {
+        return res.status(400).json({
+          success: false,
+          code: 'brevo-not-configured',
+          error: 'Brevo API Key and verified sender email must be saved first.'
+        });
+      }
+    } else if (requestedDelivery === 'apps_script') {
+      if (!relay.configured) {
+        return res.status(400).json({
+          success: false,
+          code: 'apps-script-not-configured',
+          error: 'Apps Script Web App URL and shared secret must be saved first.'
+        });
+      }
+    } else {
+      await verifyGmailOAuthSenderToken(gmailAccessToken);
+    }
+
+    const sendWithSelectedDelivery = async ({ toEmail, toName, fromName, subject, text, html, role, temporaryPassword }) => {
+      if (requestedDelivery === 'emailjs') {
+        return sendViaEmailJsServer({
+          serviceId: emailjs.serviceId,
+          templateId: emailjs.templateId,
+          publicKey: emailjs.publicKey,
+          privateKey: emailjs.privateKey,
+          toEmail,
+          toName,
+          fromName,
+          subject,
+          text,
+          html,
+          role,
+          ctaLabel: activeConfig.ctaLabel,
+          ctaUrl: activeConfig.ctaUrl,
+          temporaryPassword
+        });
+      }
+      if (requestedDelivery === 'brevo') {
+        return sendViaBrevoServer({
+          apiKey: brevo.apiKey,
+          senderEmail: brevo.senderEmail,
+          toEmail,
+          toName,
+          fromName,
+          subject,
+          text,
+          html
+        });
+      }
+      if (requestedDelivery === 'apps_script') {
+        return sendViaAppsScriptRelayServer({
+          relayUrl: relay.url,
+          relaySecret: relay.secret,
+          toEmail,
+          fromName,
+          subject,
+          text,
+          html
+        });
+      }
+      return sendViaGmailOAuthApi({
+        accessToken: gmailAccessToken,
+        toEmail,
+        fromName,
+        subject,
+        text,
+        html
+      });
+    };
+
     const mode = body.mode === 'test' ? 'test' : body.mode === 'single' ? 'single' : 'batch';
-    const store = readAuthStore();
-    const activeConfig = body.configOverride
-      ? sanitizeWelcomeEmailConfigServer(body.configOverride, req.authUser?.uid || '')
-      : sanitizeWelcomeEmailConfigServer(store.welcomeEmailConfig, store.welcomeEmailConfig?.updatedBy || '');
 
     if (mode === 'test') {
       const testEmail = stripHeaderControlsServer(body.testEmail || req.authUser?.email || ADMIN_EMAIL, 160).toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(testEmail)) {
         return res.status(400).json({ success: false, error: 'Please enter a valid recipient email for the test email.' });
       }
+      const testName = stripHeaderControlsServer(body.testName || req.authUser?.username || 'Test Learner', 80);
       const rendered = renderWelcomeEmailContentServer(
         activeConfig,
         {
           recipientEmail: testEmail,
-          recipientName: stripHeaderControlsServer(body.testName || req.authUser?.username || 'Test Learner', 80),
+          recipientName: testName,
           role: 'student'
         },
         { temporaryPassword: '' }
       );
-      const sent = await sendViaGmailOAuthApi({
-        accessToken: gmailAccessToken,
+      const sent = await sendWithSelectedDelivery({
         toEmail: testEmail,
+        toName: testName,
         fromName: rendered.senderName,
         subject: `[Test] ${rendered.subject}`,
         text: rendered.text,
-        html: rendered.html
+        html: rendered.html,
+        role: 'Student',
+        temporaryPassword: ''
       });
       return res.json({
         success: true,
         mode: 'test',
+        deliveryMethod: requestedDelivery,
         sentCount: 1,
         failedCount: 0,
         toEmail: testEmail,
@@ -7213,13 +7751,15 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
       const nowIso = new Date().toISOString();
       try {
         const rendered = renderWelcomeEmailContentServer(activeConfig, item, { temporaryPassword: tempPassword });
-        const sent = await sendViaGmailOAuthApi({
-          accessToken: gmailAccessToken,
+        const sent = await sendWithSelectedDelivery({
           toEmail: item.recipientEmail,
+          toName: item.recipientName,
           fromName: rendered.senderName,
           subject: rendered.subject,
           text: rendered.text,
-          html: rendered.html
+          html: rendered.html,
+          role: item.role,
+          temporaryPassword: tempPassword
         });
         item.status = 'sent';
         item.gmailMessageId = sent.messageId;
@@ -7236,7 +7776,7 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
           throw sendErr;
         }
         item.status = 'failed';
-        item.errorMessage = stripHeaderControlsServer(sendErr?.message || 'Gmail send failed.', 300);
+        item.errorMessage = stripHeaderControlsServer(sendErr?.message || 'Welcome email send failed.', 300);
         item.updatedAt = nowIso;
         failedCount += 1;
         results.push({
@@ -7255,6 +7795,7 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
     res.json({
       success: sentCount > 0 || failedCount === 0,
       mode,
+      deliveryMethod: requestedDelivery,
       sentCount,
       failedCount,
       results,

@@ -45,6 +45,13 @@
       queue: [],
       pendingCount: 0,
       testEmail: '',
+      emailApiProvider: 'emailjs',
+      setupGuideTab: 'email_api',
+      draftSecretInput: '',
+      draftEmailjsPrivateInput: '',
+      draftBrevoKeyInput: '',
+      generatedSecret: '',
+      userTouchedMode: false,
       loaded: false,
       loading: false,
       error: ''
@@ -17225,48 +17232,77 @@
               typeof window.LinguaAuth?.getGmailSenderStatus === 'function'
                 ? window.LinguaAuth.getGmailSenderStatus()
                 : { connected: false };
+            const wCfg = state.welcomeEmail?.config || {};
+            const wMode = wCfg.deliveryMode || 'apps_script';
+            const wSenderReady =
+              Boolean(gmailStatus.connected) ||
+              (wMode === 'emailjs' && Boolean(wCfg.emailjsConfigured)) ||
+              (wMode === 'brevo' && Boolean(wCfg.brevoConfigured)) ||
+              (wMode === 'apps_script' && Boolean(wCfg.relayConfigured));
 
-            if (wantsWelcomeEmail && out.welcomeQueueItem && gmailStatus.connected) {
+            if (wantsWelcomeEmail && out.welcomeQueueItem && (out.welcomeEmailAutoSent || wSenderReady)) {
               if (resBox) {
                 resBox.hidden = false;
                 resBox.className = 'admin-backend-status is-success';
-                resBox.innerHTML = `
-                  <div>Account created! Temporary password:</div>
-                  <code style="font-size:0.95rem; font-weight:800; padding:4px 8px; background:rgba(15,23,42,0.08); border-radius:6px; margin-top:6px; display:inline-block;">${escapeHTML(out.temporaryPassword)}</code>
-                  <div style="margin-top:8px;">Confirm sending welcome email to <strong>${escapeHTML(email)}</strong> via <strong>jiedeedu@gmail.com</strong>?</div>
-                  <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
-                    <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="createAccSendWelcomeNowBtn">Send Welcome Email Now</button>
-                    <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="createAccDoneLaterBtn">Keep in Pending Queue</button>
-                  </div>
-                `;
-                const sendNowBtn = document.getElementById('createAccSendWelcomeNowBtn');
-                const laterBtn = document.getElementById('createAccDoneLaterBtn');
-                if (laterBtn) {
-                  laterBtn.onclick = () => {
-                    closeModal();
-                    renderUsersTab(viewport);
-                  };
-                }
-                if (sendNowBtn) {
-                  sendNowBtn.onclick = async () => {
-                    sendNowBtn.disabled = true;
-                    sendNowBtn.textContent = 'Sending…';
-                    try {
-                      await window.LinguaAuth.sendWelcomeEmailViaGmail({
-                        mode: 'single',
-                        queueIds: [out.welcomeQueueItem.queueId],
-                        temporaryPassword: out.temporaryPassword
-                      });
-                      toast(`Welcome email sent to ${email} from jiedeedu@gmail.com.`);
-                      void loadAdminWelcomeEmailData(true, { silent: true });
+                if (out.welcomeEmailAutoSent) {
+                  resBox.innerHTML = `
+                    <div>Account created &amp; welcome email sent automatically to <strong>${escapeHTML(email)}</strong> via <strong>jiedeedu@gmail.com</strong>! Temporary password:</div>
+                    <code style="font-size:0.95rem; font-weight:800; padding:4px 8px; background:rgba(15,23,42,0.08); border-radius:6px; margin-top:6px; display:inline-block;">${escapeHTML(out.temporaryPassword)}</code>
+                    <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
+                      <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="createAccDoneLaterBtn">Done</button>
+                    </div>
+                  `;
+                  const doneBtn = document.getElementById('createAccDoneLaterBtn');
+                  if (doneBtn) {
+                    doneBtn.onclick = () => {
                       closeModal();
                       renderUsersTab(viewport);
-                    } catch (mailErr) {
-                      toast(mailErr instanceof Error ? mailErr.message : 'Failed to send welcome email.', 'error');
-                      sendNowBtn.disabled = false;
-                      sendNowBtn.textContent = 'Retry Send';
-                    }
-                  };
+                    };
+                  }
+                } else {
+                  resBox.innerHTML = `
+                    <div>Account created! Temporary password:</div>
+                    <code style="font-size:0.95rem; font-weight:800; padding:4px 8px; background:rgba(15,23,42,0.08); border-radius:6px; margin-top:6px; display:inline-block;">${escapeHTML(out.temporaryPassword)}</code>
+                    <div style="margin-top:8px;">Confirm sending welcome email to <strong>${escapeHTML(email)}</strong> via <strong>jiedeedu@gmail.com</strong>?</div>
+                    <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
+                      <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="createAccSendWelcomeNowBtn">Send Welcome Email Now</button>
+                      <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="createAccDoneLaterBtn">Keep in Pending Queue</button>
+                    </div>
+                  `;
+                  const sendNowBtn = document.getElementById('createAccSendWelcomeNowBtn');
+                  const laterBtn = document.getElementById('createAccDoneLaterBtn');
+                  if (laterBtn) {
+                    laterBtn.onclick = () => {
+                      closeModal();
+                      renderUsersTab(viewport);
+                    };
+                  }
+                  if (sendNowBtn) {
+                    sendNowBtn.onclick = async () => {
+                      sendNowBtn.disabled = true;
+                      sendNowBtn.textContent = 'Sending…';
+                      try {
+                        const liveApi = await ensureWelcomeHelperLoadedAdmin('sendWelcomeEmailViaGmail');
+                        if (!liveApi || typeof liveApi.sendWelcomeEmailViaGmail !== 'function') {
+                          throw new Error('Welcome email helper is still loading. Please retry.');
+                        }
+                        await liveApi.sendWelcomeEmailViaGmail({
+                          mode: 'single',
+                          deliveryMode: wMode,
+                          queueIds: [out.welcomeQueueItem.queueId],
+                          temporaryPassword: out.temporaryPassword
+                        });
+                        toast(`Welcome email sent to ${email} from jiedeedu@gmail.com.`);
+                        void loadAdminWelcomeEmailData(true, { silent: true });
+                        closeModal();
+                        renderUsersTab(viewport);
+                      } catch (mailErr) {
+                        toast(mailErr instanceof Error ? mailErr.message : 'Failed to send welcome email.', 'error');
+                        sendNowBtn.disabled = false;
+                        sendNowBtn.textContent = 'Retry Send';
+                      }
+                    };
+                  }
                 }
               }
             } else {
@@ -21399,7 +21435,7 @@
         welcomeHelperInjectPromise = new Promise((resolve) => {
           try {
             const s = document.createElement('script');
-            s.src = `welcome-email-client.js?v=excel103&t=${Date.now()}`;
+            s.src = `welcome-email-client.js?v=excel105&t=${Date.now()}`;
             s.onload = () => resolve(true);
             s.onerror = () => resolve(false);
             (document.head || document.body || document.documentElement).appendChild(s);
@@ -21507,6 +21543,22 @@
 
     const fallbackConfig = {
       enabled: true,
+      deliveryMode: 'apps_script',
+      autoSendOnRegister: true,
+      appsScriptUrl: '',
+      hasAppsScriptSecret: false,
+      relayConfigured: false,
+      envRelayConfigured: false,
+      emailjsServiceId: '',
+      emailjsTemplateId: '',
+      emailjsPublicKey: '',
+      hasEmailjsPrivateKey: false,
+      emailjsConfigured: false,
+      envEmailjsConfigured: false,
+      brevoSenderEmail: 'jiedeedu@gmail.com',
+      hasBrevoApiKey: false,
+      brevoConfigured: false,
+      envBrevoConfigured: false,
       senderEmail: 'jiedeedu@gmail.com',
       senderName: 'JiedeEdu',
       subject: 'Welcome to JiedeEdu, {{name}}!',
@@ -21528,6 +21580,65 @@
       state.welcomeEmail.draftConfig = Object.assign({}, state.welcomeEmail.config || fallbackConfig);
     }
     const cfg = state.welcomeEmail.draftConfig;
+
+    // If nothing has been configured yet on the server, surface the zero-script EmailJS option first
+    if (
+      !state.welcomeEmail.userTouchedMode &&
+      cfg.deliveryMode === 'apps_script' &&
+      !cfg.relayConfigured &&
+      !cfg.appsScriptUrl &&
+      !cfg.emailjsConfigured &&
+      !cfg.brevoConfigured &&
+      !gmailStatus.connected
+    ) {
+      cfg.deliveryMode = 'emailjs';
+    }
+
+    const deliveryMode =
+      cfg.deliveryMode === 'gmail_oauth'
+        ? 'gmail_oauth'
+        : cfg.deliveryMode === 'emailjs'
+        ? 'emailjs'
+        : cfg.deliveryMode === 'brevo'
+        ? 'brevo'
+        : 'apps_script';
+
+    if (deliveryMode === 'brevo') state.welcomeEmail.emailApiProvider = 'brevo';
+    else if (deliveryMode === 'emailjs') state.welcomeEmail.emailApiProvider = 'emailjs';
+    const emailApiProvider = state.welcomeEmail.emailApiProvider === 'brevo' ? 'brevo' : 'emailjs';
+    const isEmailApiTab = deliveryMode === 'emailjs' || deliveryMode === 'brevo';
+
+    const relayConfigured = Boolean(cfg.relayConfigured);
+    const emailjsConfigured = Boolean(cfg.emailjsConfigured);
+    const brevoConfigured = Boolean(cfg.brevoConfigured);
+    const canSendWelcome =
+      deliveryMode === 'emailjs'
+        ? emailjsConfigured
+        : deliveryMode === 'brevo'
+        ? brevoConfigured
+        : deliveryMode === 'apps_script'
+        ? relayConfigured
+        : Boolean(gmailStatus.connected);
+
+    const guideTab =
+      state.welcomeEmail.setupGuideTab === 'oauth_fix'
+        ? 'oauth_fix'
+        : state.welcomeEmail.setupGuideTab === 'apps_script'
+        ? 'apps_script'
+        : 'email_api';
+
+    if (!state.welcomeEmail.generatedSecret) {
+      state.welcomeEmail.generatedSecret =
+        window.LinguaWelcomeHelper && typeof window.LinguaWelcomeHelper.generateRelaySecret === 'function'
+          ? window.LinguaWelcomeHelper.generateRelaySecret()
+          : `jd_${Math.random().toString(36).slice(2, 14)}${Math.random().toString(36).slice(2, 14)}`;
+    }
+    const activeSecretForSnippet = String(state.welcomeEmail.draftSecretInput || state.welcomeEmail.generatedSecret || '').trim();
+    const appsScriptCode =
+      window.LinguaWelcomeHelper && typeof window.LinguaWelcomeHelper.buildAppsScriptSnippet === 'function'
+        ? window.LinguaWelcomeHelper.buildAppsScriptSnippet(activeSecretForSnippet)
+        : '';
+
     const preview = renderWelcomePreviewFields(cfg);
 
     const allQueue = Array.isArray(state.welcomeEmail.queue) ? state.welcomeEmail.queue : [];
@@ -21571,49 +21682,328 @@
       </button>
     `;
 
+    const emailApiReady = emailApiProvider === 'brevo' ? brevoConfigured : emailjsConfigured;
+    const emailJsFieldsHtml = `
+      <div class="admin-grid-2">
+        <div class="admin-field">
+          <label for="welcomeEmailjsServiceInput">EmailJS Service ID</label>
+          <input
+            type="text"
+            class="admin-input"
+            id="welcomeEmailjsServiceInput"
+            value="${escapeHTML(cfg.emailjsServiceId || '')}"
+            placeholder="service_xxxxxxx"
+            ${cfg.envEmailjsConfigured ? 'disabled' : ''}
+          />
+        </div>
+        <div class="admin-field">
+          <label for="welcomeEmailjsTemplateInput">EmailJS Template ID</label>
+          <input
+            type="text"
+            class="admin-input"
+            id="welcomeEmailjsTemplateInput"
+            value="${escapeHTML(cfg.emailjsTemplateId || '')}"
+            placeholder="template_xxxxxxx"
+            ${cfg.envEmailjsConfigured ? 'disabled' : ''}
+          />
+        </div>
+        <div class="admin-field">
+          <label for="welcomeEmailjsPublicInput">EmailJS Public Key</label>
+          <input
+            type="text"
+            class="admin-input"
+            id="welcomeEmailjsPublicInput"
+            value="${escapeHTML(cfg.emailjsPublicKey || '')}"
+            placeholder="Your EmailJS Public Key"
+            ${cfg.envEmailjsConfigured ? 'disabled' : ''}
+          />
+        </div>
+        <div class="admin-field">
+          <label for="welcomeEmailjsPrivateInput">
+            Private Key (For Auto-Send on Sign-Up) ${cfg.hasEmailjsPrivateKey ? '(Saved on Server)' : ''}
+          </label>
+          <input
+            type="password"
+            class="admin-input"
+            id="welcomeEmailjsPrivateInput"
+            value="${escapeHTML(state.welcomeEmail.draftEmailjsPrivateInput || '')}"
+            placeholder="${cfg.hasEmailjsPrivateKey ? 'Saved securely on server (enter new value to update)' : 'Optional for browser test; required for server auto-send'}"
+            ${cfg.envEmailjsConfigured ? 'disabled' : ''}
+          />
+        </div>
+      </div>
+      <div class="admin-welcome-var-note">
+        <strong>EmailJS Template Fields:</strong> Inside your EmailJS template, set <strong>To Email</strong> to <code>{{to_email}}</code>, <strong>Reply To</strong> to <code>{{reply_to}}</code>, <strong>Subject</strong> to <code>{{subject}}</code>, and body to <code>{{{message_html}}}</code> (or <code>{{message}}</code>).
+      </div>
+    `;
+
+    const brevoFieldsHtml = `
+      <div class="admin-grid-2">
+        <div class="admin-field">
+          <label for="welcomeBrevoSenderInput">Verified Sender Email</label>
+          <input
+            type="email"
+            class="admin-input"
+            id="welcomeBrevoSenderInput"
+            value="${escapeHTML(cfg.brevoSenderEmail || 'jiedeedu@gmail.com')}"
+            placeholder="jiedeedu@gmail.com"
+          />
+        </div>
+        <div class="admin-field">
+          <label for="welcomeBrevoKeyInput">
+            Brevo API Key (xkeysib-…) ${cfg.hasBrevoApiKey ? '(Saved on Server)' : ''}
+          </label>
+          <input
+            type="password"
+            class="admin-input"
+            id="welcomeBrevoKeyInput"
+            value="${escapeHTML(state.welcomeEmail.draftBrevoKeyInput || '')}"
+            placeholder="${cfg.hasBrevoApiKey ? 'API key stored securely on server (enter new value to update)' : 'Paste your Brevo v3 API key (xkeysib-...)'}"
+            ${cfg.envBrevoConfigured ? 'disabled' : ''}
+          />
+        </div>
+      </div>
+      <div class="admin-welcome-var-note">
+        <strong>Sender Verification Note:</strong> In Brevo, verify <code>jiedeedu@gmail.com</code> (or a custom domain email like <code>hello@jiede-edu.com</code>) via <strong>Senders, Domains &amp; Dedicated IPs</strong>. Brevo includes 300 free emails/day.
+      </div>
+    `;
+
+    const emailApiPanelHtml = `
+      <div class="admin-welcome-relay-box ${emailApiReady ? 'is-ready' : ''}">
+        <div class="admin-panel-head" style="margin-bottom:12px;">
+          <div>
+            <h3 style="margin:0; font-size:0.98rem;">
+              ${
+                emailApiReady
+                  ? `${emailApiProvider === 'brevo' ? 'Brevo API' : 'EmailJS (jiedeedu@gmail.com)'} Ready`
+                  : 'Connect jiedeedu@gmail.com via Free Email API (No Apps Script Needed)'
+              }
+            </h3>
+            <p style="margin:4px 0 0; font-size:0.84rem; color:#475569;">
+              ${
+                emailApiProvider === 'emailjs'
+                  ? 'EmailJS connects directly to jiedeedu@gmail.com using EmailJS’s Google-verified Gmail connector—no script.google.com and no Google verification block.'
+                  : 'Brevo sends up to 300 transactional emails/day via HTTPS API once you verify your sender address.'
+              }
+            </p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSaveEmailApiSettings">Save Email API Settings</button>
+          </div>
+        </div>
+
+        <div class="admin-welcome-sub-switch" role="tablist" aria-label="Email API provider">
+          <button type="button" class="admin-welcome-sub-btn ${emailApiProvider === 'emailjs' ? 'active' : ''}" data-weapi-provider="emailjs">
+            EmailJS (Direct jiedeedu@gmail.com)
+          </button>
+          <button type="button" class="admin-welcome-sub-btn ${emailApiProvider === 'brevo' ? 'active' : ''}" data-weapi-provider="brevo">
+            Brevo (Free 300/day API)
+          </button>
+        </div>
+
+        ${emailApiProvider === 'brevo' ? brevoFieldsHtml : emailJsFieldsHtml}
+
+        <label class="admin-welcome-check-row" for="welcomeAutoSendInput" style="margin-top:10px;">
+          <input type="checkbox" id="welcomeAutoSendInput" ${cfg.autoSendOnRegister !== false ? 'checked' : ''} />
+          <span>Automatically send welcome email immediately when new learners sign up or admins create accounts</span>
+        </label>
+      </div>
+    `;
+
+    const appsScriptPanelHtml = `
+      <div class="admin-welcome-relay-box ${relayConfigured ? 'is-ready' : ''}">
+        <div class="admin-panel-head" style="margin-bottom:12px;">
+          <div>
+            <h3 style="margin:0; font-size:0.98rem;">
+              ${relayConfigured ? 'Zero-Verification Apps Script Relay Connected (jiedeedu@gmail.com)' : 'Connect jiedeedu@gmail.com via Zero-Verification Apps Script Relay'}
+            </h3>
+            <p style="margin:4px 0 0; font-size:0.84rem; color:#475569;">
+              ${
+                relayConfigured
+                  ? 'Welcome emails send automatically on student registration and admin account creation without Google verification popups.'
+                  : 'Runs inside jiedeedu@gmail.com’s own Google Apps Script account—bypasses the Firebase/OAuth verification error completely and sends 24/7.'
+              }
+            </p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSaveAppsScriptRelay">Save Relay Settings</button>
+          </div>
+        </div>
+
+        <div class="admin-grid-2">
+          <div class="admin-field">
+            <label for="welcomeAppsScriptUrlInput">Google Apps Script Web App URL (/exec)</label>
+            <input
+              type="url"
+              class="admin-input"
+              id="welcomeAppsScriptUrlInput"
+              value="${escapeHTML(cfg.appsScriptUrl || '')}"
+              placeholder="https://script.google.com/macros/s/.../exec"
+              ${cfg.envRelayConfigured ? 'disabled' : ''}
+            />
+          </div>
+          <div class="admin-field">
+            <label for="welcomeAppsScriptSecretInput">
+              Shared Relay Secret ${cfg.hasAppsScriptSecret ? '(Saved on Server — leave blank to keep existing)' : ''}
+            </label>
+            <div class="admin-welcome-secret-row">
+              <input
+                type="text"
+                class="admin-input"
+                id="welcomeAppsScriptSecretInput"
+                value="${escapeHTML(state.welcomeEmail.draftSecretInput || (!cfg.hasAppsScriptSecret ? activeSecretForSnippet : ''))}"
+                placeholder="${cfg.hasAppsScriptSecret ? 'Secret stored securely on server (enter new value to rotate)' : 'Paste or generate shared secret'}"
+                ${cfg.envRelayConfigured ? 'disabled' : ''}
+              />
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnGenerateRelaySecret" ${cfg.envRelayConfigured ? 'disabled' : ''}>New Secret</button>
+            </div>
+          </div>
+        </div>
+
+        <label class="admin-welcome-check-row" for="welcomeAutoSendInput" style="margin-top:6px;">
+          <input type="checkbox" id="welcomeAutoSendInput" ${cfg.autoSendOnRegister !== false ? 'checked' : ''} />
+          <span>Automatically send welcome email immediately when new learners sign up or admins create accounts</span>
+        </label>
+
+        <div class="admin-welcome-code-wrap">
+          <div class="admin-welcome-code-head">
+            <span>Apps Script Code for jiedeedu@gmail.com (Code.gs)</span>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnCopyAppsScriptCode">Copy Script Code</button>
+          </div>
+          <pre class="admin-welcome-code-pre" id="welcomeAppsScriptCodePre">${escapeHTML(appsScriptCode)}</pre>
+        </div>
+      </div>
+    `;
+
+    const oauthPanelHtml = `
+      <div class="admin-welcome-connect-row ${gmailStatus.connected ? 'is-connected' : ''}">
+        <div class="admin-welcome-connect-meta">
+          <div class="admin-welcome-connect-title">
+            ${
+              gmailStatus.connected
+                ? `Connected as ${escapeHTML(gmailStatus.email)}`
+                : 'Gmail OAuth Sender Not Connected (jiedeedu@gmail.com)'
+            }
+          </div>
+          <div class="admin-welcome-connect-sub">
+            ${
+              gmailStatus.connected
+                ? 'Authorized in this browser session. Your permission stays in memory only and clears automatically on sign out.'
+                : 'Requires jiedeedu@gmail.com to be added as a Test User in Google Cloud Console (Testing mode). If you see "has not completed the Google verification process", switch to Email API (EmailJS / Brevo) or follow the OAuth Fix steps below.'
+            }
+          </div>
+        </div>
+        <div class="admin-welcome-connect-actions">
+          ${
+            gmailStatus.connected
+              ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnSwitchGmailSender">Reconnect</button>
+                 <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnDisconnectGmailSender">Disconnect Gmail</button>`
+              : googleButtonHtml
+          }
+        </div>
+      </div>
+    `;
+
+    const activePanelHtml = isEmailApiTab
+      ? emailApiPanelHtml
+      : deliveryMode === 'apps_script'
+      ? appsScriptPanelHtml
+      : oauthPanelHtml;
+
+    const guideContentHtml =
+      guideTab === 'email_api'
+        ? emailApiProvider === 'brevo'
+          ? `
+            <ol class="admin-welcome-guide-steps">
+              <li>Create a free account at <strong>app.brevo.com</strong> (300 free emails/day, no credit card needed).</li>
+              <li>Open <strong>Senders, Domains &amp; Dedicated IPs → Senders → + Add a sender</strong>, enter <code>jiedeedu@gmail.com</code> (or a custom domain email like <code>hello@jiede-edu.com</code>), and click the verification link sent to that inbox.</li>
+              <li>Go to <strong>SMTP &amp; API → API Keys → Generate a new API key</strong>, copy the key starting with <code>xkeysib-</code>, paste it above with your verified sender email, and click <strong>Save Email API Settings</strong>.</li>
+              <li>Click <strong>Send Test Welcome Email</strong> below to verify delivery immediately.</li>
+            </ol>
+          `
+          : `
+            <ol class="admin-welcome-guide-steps">
+              <li>Sign up free at <strong>emailjs.com</strong> (200 free emails/month). Under <strong>Email Services → Add New Service → Gmail</strong>, click <strong>Connect Account</strong> and sign in as <code>jiedeedu@gmail.com</code>. EmailJS is already Google-verified, so it connects without any verification block or Apps Script. Copy the <strong>Service ID</strong> (<code>service_...</code>).</li>
+              <li>Go to <strong>Email Templates → Create New Template</strong>. Set <strong>To Email</strong> to <code>{{to_email}}</code>, <strong>Reply To</strong> to <code>{{reply_to}}</code>, <strong>Subject</strong> to <code>{{subject}}</code>, and put <code>{{{message_html}}}</code> in the body (Switch to Code View <code>&lt;/&gt;</code> so HTML renders cleanly). Save and copy the <strong>Template ID</strong> (<code>template_...</code>).</li>
+              <li>Go to <strong>Account → General</strong> to copy your <strong>Public Key</strong>. For 24/7 automatic sends when students sign up, also open <strong>Account → Security</strong>, check <strong>Allow EmailJS API for non-browser applications</strong>, and copy your <strong>Private Key</strong>.</li>
+              <li>Paste those values above, click <strong>Save Email API Settings</strong>, and click <strong>Send Test Welcome Email</strong> below!</li>
+            </ol>
+          `
+        : guideTab === 'apps_script'
+        ? `
+          <ol class="admin-welcome-guide-steps">
+            <li>Open <strong>script.google.com</strong> signed in as <code>jiedeedu@gmail.com</code> (or open an Incognito window and sign in with <code>jiedeedu@gmail.com</code>), then click <strong>New project</strong>.</li>
+            <li>Click <strong>Copy Script Code</strong> above, replace the default <code>Code.gs</code> contents, make sure the <code>RELAY_SECRET</code> matches the secret input above, and save.</li>
+            <li>Click <strong>Deploy → New deployment</strong> → gear icon → <strong>Web app</strong>. Set <strong>Execute as</strong> to <code>Me (jiedeedu@gmail.com)</code> and <strong>Who has access</strong> to <code>Anyone</code>, then click <strong>Deploy</strong>. When Google prompts for permission on your own script, click <strong>Review permissions → Advanced → Go to project (unsafe) → Allow</strong>.</li>
+            <li>Copy the generated <strong>Web app URL</strong> (ending in <code>/exec</code>), paste it into <strong>Google Apps Script Web App URL</strong> above, verify the matching secret is filled in, and click <strong>Save Relay Settings</strong>. Then test immediately below!</li>
+          </ol>
+        `
+        : `
+          <ol class="admin-welcome-guide-steps">
+            <li>If you see <code>Access blocked: melodic-ace-2lvvl.firebaseapp.com has not completed the Google verification process</code>, Google Cloud Console has either left your app in <strong>In production</strong> (which blocks restricted Gmail scopes without a paid audit) or does not list <code>jiedeedu@gmail.com</code> as an approved tester.</li>
+            <li>Open <strong>Google Cloud Console</strong> signed in as <code>syndkyaw@gmail.com</code> and select project <code>melodic-ace-2lvvl</code>.</li>
+            <li>Go to <strong>Google Auth Platform → Audience</strong> (or <strong>APIs &amp; Services → OAuth consent screen</strong>). If <strong>Publishing status</strong> shows <strong>In production</strong>, click <strong>Back to testing</strong>.</li>
+            <li>Under <strong>Test users</strong>, click <strong>+ Add users</strong>, enter <code>jiedeedu@gmail.com</code>, and click <strong>Save</strong>.</li>
+            <li>Confirm <code>www.jiede-edu.com</code> is in <strong>Firebase Console → Authentication → Settings → Authorized domains</strong>, then switch the sender mode above to <strong>Google OAuth Popup</strong> and click <strong>Continue</strong> on Google's tester confirmation screen.</li>
+          </ol>
+        `;
+
+    const activeMethodLabel =
+      deliveryMode === 'emailjs'
+        ? 'EmailJS (Gmail Direct)'
+        : deliveryMode === 'brevo'
+        ? 'Brevo Transactional API'
+        : deliveryMode === 'apps_script'
+        ? 'Apps Script Relay (No OAuth)'
+        : 'Google OAuth Popup';
+
+    const readinessLabel =
+      deliveryMode === 'emailjs'
+        ? emailjsConfigured
+          ? 'Ready (EmailJS → jiedeedu@gmail.com)'
+          : 'Enter Service, Template & Public Key'
+        : deliveryMode === 'brevo'
+        ? brevoConfigured
+          ? `Ready (Brevo: ${cfg.brevoSenderEmail || 'jiedeedu@gmail.com'})`
+          : 'Enter Verified Sender & API Key'
+        : deliveryMode === 'apps_script'
+        ? relayConfigured
+          ? 'Ready (jiedeedu@gmail.com)'
+          : 'Paste Web App URL & Secret'
+        : gmailStatus.connected
+        ? 'Connected (jiedeedu@gmail.com)'
+        : 'Awaiting Google Sign-In';
+
     viewport.innerHTML = `
       <div class="admin-panel-card">
         <div class="admin-panel-head">
           <div>
-            <h2>Gmail Sender Connection (jiedeedu@gmail.com)</h2>
-            <p>Connect <strong>jiedeedu@gmail.com</strong> for this browser session to send welcome emails directly via Gmail while keeping your admin database login active.</p>
+            <h2>Welcome Email Sender (jiedeedu@gmail.com)</h2>
+            <p>Send automated welcome emails from <strong>jiedeedu@gmail.com</strong> while keeping your admin database session signed in as <strong>syndkyaw@gmail.com</strong>.</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRefreshWelcomeEmail">Refresh Queue</button>
           </div>
         </div>
 
-        <div class="admin-welcome-connect-row ${gmailStatus.connected ? 'is-connected' : ''}">
-          <div class="admin-welcome-connect-meta">
-            <div class="admin-welcome-connect-title">
-              ${
-                gmailStatus.connected
-                  ? `Connected as ${escapeHTML(gmailStatus.email)}`
-                  : 'Gmail Sender Not Connected (jiedeedu@gmail.com)'
-              }
-            </div>
-            <div class="admin-welcome-connect-sub">
-              ${
-                gmailStatus.connected
-                  ? 'Authorized in this browser session. Your permission stays in memory only and clears automatically on sign out.'
-                  : 'Sign in with jiedeedu@gmail.com to send test emails, immediate admin-created welcome emails, and queued student sign-up welcomes.'
-              }
-            </div>
-          </div>
-          <div class="admin-welcome-connect-actions">
-            ${
-              gmailStatus.connected
-                ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnSwitchGmailSender">Reconnect</button>
-                   <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnDisconnectGmailSender">Disconnect Gmail</button>`
-                : googleButtonHtml
-            }
-          </div>
+        <div class="admin-welcome-mode-switch" role="tablist" aria-label="Welcome email sender method">
+          <button type="button" class="admin-welcome-mode-btn ${isEmailApiTab ? 'active' : ''}" data-wmode-btn="email_api">
+            Email API (EmailJS / Brevo)
+          </button>
+          <button type="button" class="admin-welcome-mode-btn ${deliveryMode === 'apps_script' ? 'active' : ''}" data-wmode-btn="apps_script">
+            Apps Script Relay
+          </button>
+          <button type="button" class="admin-welcome-mode-btn ${deliveryMode === 'gmail_oauth' ? 'active' : ''}" data-wmode-btn="gmail_oauth">
+            Google OAuth Popup
+          </button>
         </div>
+
+        ${activePanelHtml}
 
         <div class="admin-welcome-test-row">
           <label for="welcomeTestEmailInput" style="font-size:0.86rem; font-weight:700;">Send Test Email To:</label>
           <input type="email" class="admin-input" id="welcomeTestEmailInput" style="max-width:280px;" value="${escapeHTML(defaultTestRecipient)}" placeholder="recipient@example.com" />
-          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnSendWelcomeTest" ${gmailStatus.connected ? '' : 'disabled title="Connect jiedeedu@gmail.com first"'}>
+          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnSendWelcomeTest" ${canSendWelcome ? '' : 'disabled title="Configure Email API, Apps Script Relay, or connect Gmail OAuth first"'}>
             Send Test Welcome Email
           </button>
         </div>
@@ -21624,15 +22014,9 @@
             <span class="admin-welcome-diag-value">${escapeHTML(diag.host || window.location?.hostname || 'localhost')}</span>
           </div>
           <div class="admin-welcome-diag-cell">
-            <span class="admin-welcome-diag-label">Gmail Client Helper</span>
-            <span class="admin-welcome-diag-value ${diag.helperReady ? 'is-ok' : 'is-warn'}">
-              ${
-                diag.helperReady
-                  ? diag.helperSource === 'main-bundle'
-                    ? 'Ready (Main Bundle)'
-                    : 'Ready (Auto-Recovered)'
-                  : 'Initializing…'
-              }
+            <span class="admin-welcome-diag-label">Active Sender Method</span>
+            <span class="admin-welcome-diag-value ${canSendWelcome ? 'is-ok' : 'is-warn'}">
+              ${escapeHTML(activeMethodLabel)}
             </span>
           </div>
           <div class="admin-welcome-diag-cell">
@@ -21642,31 +22026,29 @@
                 diag.backendMode === 'backend-api'
                   ? 'Backend API + Queue'
                   : diag.backendMode === 'direct-gmail-fallback'
-                  ? 'Direct Gmail Relay'
+                  ? 'Direct Browser Relay'
                   : 'Checking…'
               }
             </span>
           </div>
           <div class="admin-welcome-diag-cell">
-            <span class="admin-welcome-diag-label">Gmail Sender Account</span>
-            <span class="admin-welcome-diag-value ${gmailStatus.connected ? 'is-ok' : 'is-warn'}">
-              ${gmailStatus.connected ? 'jiedeedu@gmail.com (Connected)' : 'Awaiting jiedeedu@gmail.com'}
+            <span class="admin-welcome-diag-label">Sender Readiness</span>
+            <span class="admin-welcome-diag-value ${canSendWelcome ? 'is-ok' : 'is-warn'}">
+              ${escapeHTML(readinessLabel)}
             </span>
           </div>
         </div>
 
         <div class="admin-welcome-guide-box">
           <div class="admin-welcome-guide-head">
-            <div class="admin-welcome-guide-title">Step-by-Step Guide to Connect jiedeedu@gmail.com (Keep Admin Login as syndkyaw@gmail.com)</div>
+            <div class="admin-welcome-guide-tabs" role="tablist" aria-label="Setup and troubleshooting steps">
+              <button type="button" class="admin-welcome-guide-tab-btn ${guideTab === 'email_api' ? 'active' : ''}" data-wguide-tab="email_api">Email API Setup (Recommended)</button>
+              <button type="button" class="admin-welcome-guide-tab-btn ${guideTab === 'apps_script' ? 'active' : ''}" data-wguide-tab="apps_script">Apps Script Setup</button>
+              <button type="button" class="admin-welcome-guide-tab-btn ${guideTab === 'oauth_fix' ? 'active' : ''}" data-wguide-tab="oauth_fix">Fix "Google Verification Process" Block</button>
+            </div>
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRecheckWelcomeDiagnostics">Re-check Status</button>
           </div>
-          <ol class="admin-welcome-guide-steps">
-            <li>Open <strong>Google Cloud Console</strong> signed in as <code>syndkyaw@gmail.com</code> and select project <code>melodic-ace-2lvvl</code>.</li>
-            <li>Open <strong>Google Auth Platform → Audience</strong> (or <strong>APIs &amp; Services → OAuth consent screen</strong>), locate <strong>Test users</strong>, click <strong>+ Add users</strong>, add <code>jiedeedu@gmail.com</code>, and save.</li>
-            <li>Open <strong>Firebase Console</strong> → project <code>melodic-ace-2lvvl</code> → <strong>Authentication → Settings → Authorized domains</strong>, and make sure <code>www.jiede-edu.com</code> and <code>jiede-edu.com</code> are listed.</li>
-            <li>Push the latest site files (including <code>admin.html</code>, <code>admin.js</code>, <code>welcome-email-client.js</code>, and <code>vendor/firebase-app.js</code>) to GitHub so <code>www.jiede-edu.com</code> serves the updated code, then hard-refresh this page.</li>
-            <li>Click <strong>Sign in with Google</strong> above and choose <code>jiedeedu@gmail.com</code> (not <code>syndkyaw@gmail.com</code>). If Google shows the Testing-mode warning screen, click <strong>Continue</strong> to grant Gmail send permission, then send a test email above.</li>
-          </ol>
+          ${guideContentHtml}
         </div>
       </div>
 
@@ -21754,7 +22136,7 @@
             <p>Self-registered learners and admin-created accounts appear here ready to receive their welcome email from <strong>jiedeedu@gmail.com</strong>.</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSendAllPendingWelcomes" ${counts.pending > 0 && gmailStatus.connected ? '' : 'disabled'}>
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSendAllPendingWelcomes" ${counts.pending > 0 && canSendWelcome ? '' : 'disabled'}>
               Send All Pending (${counts.pending})
             </button>
           </div>
@@ -21819,7 +22201,7 @@
                               <div style="display:flex; gap:6px; flex-wrap:wrap;">
                                 ${
                                   item.status !== 'sent'
-                                    ? `<button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-wsend-id="${escapeHTML(item.queueId)}" ${gmailStatus.connected ? '' : 'disabled title="Connect jiedeedu@gmail.com first"'}>${item.status === 'failed' ? 'Retry' : 'Send'}</button>`
+                                    ? `<button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-wsend-id="${escapeHTML(item.queueId)}" ${canSendWelcome ? '' : 'disabled title="Configure Email API, Apps Script Relay, or connect Gmail OAuth first"'}>${item.status === 'failed' ? 'Retry' : 'Send'}</button>`
                                     : ''
                                 }
                                 <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-wdismiss-id="${escapeHTML(item.queueId)}">Remove</button>
@@ -21902,6 +22284,229 @@
       };
     }
 
+    // Mode switcher (Email API vs Apps Script Relay vs Gmail OAuth) & Guide Tabs
+    viewport.querySelectorAll('[data-wmode-btn]').forEach((btn) => {
+      btn.onclick = () => {
+        const picked = btn.getAttribute('data-wmode-btn');
+        state.welcomeEmail.userTouchedMode = true;
+        if (picked === 'email_api') {
+          const sub = state.welcomeEmail.emailApiProvider === 'brevo' ? 'brevo' : 'emailjs';
+          cfg.deliveryMode = sub;
+          state.welcomeEmail.setupGuideTab = 'email_api';
+        } else if (picked === 'gmail_oauth') {
+          cfg.deliveryMode = 'gmail_oauth';
+          state.welcomeEmail.setupGuideTab = 'oauth_fix';
+        } else {
+          cfg.deliveryMode = 'apps_script';
+          state.welcomeEmail.setupGuideTab = 'apps_script';
+        }
+        renderWelcomeEmailTab(viewport);
+      };
+    });
+
+    viewport.querySelectorAll('[data-weapi-provider]').forEach((btn) => {
+      btn.onclick = () => {
+        const nextProvider = btn.getAttribute('data-weapi-provider') === 'brevo' ? 'brevo' : 'emailjs';
+        state.welcomeEmail.userTouchedMode = true;
+        state.welcomeEmail.emailApiProvider = nextProvider;
+        cfg.deliveryMode = nextProvider;
+        state.welcomeEmail.setupGuideTab = 'email_api';
+        renderWelcomeEmailTab(viewport);
+      };
+    });
+
+    viewport.querySelectorAll('[data-wguide-tab]').forEach((btn) => {
+      btn.onclick = () => {
+        const t = btn.getAttribute('data-wguide-tab');
+        state.welcomeEmail.setupGuideTab = t === 'oauth_fix' ? 'oauth_fix' : t === 'apps_script' ? 'apps_script' : 'email_api';
+        renderWelcomeEmailTab(viewport);
+      };
+    });
+
+    const ejServiceInput = document.getElementById('welcomeEmailjsServiceInput');
+    if (ejServiceInput) ejServiceInput.oninput = () => { cfg.emailjsServiceId = ejServiceInput.value; };
+
+    const ejTemplateInput = document.getElementById('welcomeEmailjsTemplateInput');
+    if (ejTemplateInput) ejTemplateInput.oninput = () => { cfg.emailjsTemplateId = ejTemplateInput.value; };
+
+    const ejPublicInput = document.getElementById('welcomeEmailjsPublicInput');
+    if (ejPublicInput) ejPublicInput.oninput = () => { cfg.emailjsPublicKey = ejPublicInput.value; };
+
+    const ejPrivateInput = document.getElementById('welcomeEmailjsPrivateInput');
+    if (ejPrivateInput) {
+      ejPrivateInput.oninput = () => {
+        state.welcomeEmail.draftEmailjsPrivateInput = ejPrivateInput.value;
+      };
+    }
+
+    const brevoSenderInput = document.getElementById('welcomeBrevoSenderInput');
+    if (brevoSenderInput) brevoSenderInput.oninput = () => { cfg.brevoSenderEmail = brevoSenderInput.value; };
+
+    const brevoKeyInput = document.getElementById('welcomeBrevoKeyInput');
+    if (brevoKeyInput) {
+      brevoKeyInput.oninput = () => {
+        state.welcomeEmail.draftBrevoKeyInput = brevoKeyInput.value;
+      };
+    }
+
+    const relayUrlInput = document.getElementById('welcomeAppsScriptUrlInput');
+    if (relayUrlInput) {
+      relayUrlInput.oninput = () => {
+        cfg.appsScriptUrl = relayUrlInput.value;
+      };
+    }
+
+    const relaySecretInput = document.getElementById('welcomeAppsScriptSecretInput');
+    if (relaySecretInput) {
+      relaySecretInput.oninput = () => {
+        state.welcomeEmail.draftSecretInput = relaySecretInput.value;
+        const codePre = document.getElementById('welcomeAppsScriptCodePre');
+        if (codePre && window.LinguaWelcomeHelper && typeof window.LinguaWelcomeHelper.buildAppsScriptSnippet === 'function') {
+          const nextSec = String(relaySecretInput.value || state.welcomeEmail.generatedSecret || '').trim();
+          codePre.textContent = window.LinguaWelcomeHelper.buildAppsScriptSnippet(nextSec);
+        }
+      };
+    }
+
+    const autoSendInput = document.getElementById('welcomeAutoSendInput');
+    if (autoSendInput) {
+      autoSendInput.onchange = () => {
+        cfg.autoSendOnRegister = Boolean(autoSendInput.checked);
+      };
+    }
+
+    const btnGenerateSecret = document.getElementById('btnGenerateRelaySecret');
+    if (btnGenerateSecret) {
+      btnGenerateSecret.onclick = () => {
+        const fresh =
+          window.LinguaWelcomeHelper && typeof window.LinguaWelcomeHelper.generateRelaySecret === 'function'
+            ? window.LinguaWelcomeHelper.generateRelaySecret()
+            : `jd_${Math.random().toString(36).slice(2, 14)}${Math.random().toString(36).slice(2, 14)}`;
+        state.welcomeEmail.generatedSecret = fresh;
+        state.welcomeEmail.draftSecretInput = fresh;
+        const secEl = document.getElementById('welcomeAppsScriptSecretInput');
+        const codePre = document.getElementById('welcomeAppsScriptCodePre');
+        if (secEl) secEl.value = fresh;
+        if (codePre && window.LinguaWelcomeHelper && typeof window.LinguaWelcomeHelper.buildAppsScriptSnippet === 'function') {
+          codePre.textContent = window.LinguaWelcomeHelper.buildAppsScriptSnippet(fresh);
+        }
+        toast('Generated a new shared relay secret. Update RELAY_SECRET in Apps Script and click Save Relay Settings.');
+      };
+    }
+
+    const btnCopyScript = document.getElementById('btnCopyAppsScriptCode');
+    if (btnCopyScript) {
+      btnCopyScript.onclick = async () => {
+        const codeText = document.getElementById('welcomeAppsScriptCodePre')?.textContent || appsScriptCode;
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(codeText);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = codeText;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+          }
+          btnCopyScript.textContent = 'Copied!';
+          toast('Apps Script code copied. Paste it into script.google.com signed in as jiedeedu@gmail.com.');
+          setTimeout(() => {
+            const freshBtn = document.getElementById('btnCopyAppsScriptCode');
+            if (freshBtn) freshBtn.textContent = 'Copy Script Code';
+          }, 1800);
+        } catch (_) {
+          toast('Please select and copy the Apps Script code box manually.', 'error');
+        }
+      };
+    }
+
+    const saveFullWelcomeSettings = async (btnEl, idleLabel) => {
+      syncDraftFromInputs();
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = 'Saving…';
+      }
+      try {
+        const liveApi = await resolveLiveGmailApi('saveWelcomeEmailConfig');
+        if (!liveApi || typeof liveApi.saveWelcomeEmailConfig !== 'function') {
+          throw new Error('Welcome email client helper could not load. Please re-check diagnostics.');
+        }
+        const rawUrl = String(document.getElementById('welcomeAppsScriptUrlInput')?.value ?? cfg.appsScriptUrl ?? '').trim();
+        const rawSecret = String(document.getElementById('welcomeAppsScriptSecretInput')?.value ?? state.welcomeEmail.draftSecretInput ?? '').trim();
+        const rawEjService = String(document.getElementById('welcomeEmailjsServiceInput')?.value ?? cfg.emailjsServiceId ?? '').trim();
+        const rawEjTemplate = String(document.getElementById('welcomeEmailjsTemplateInput')?.value ?? cfg.emailjsTemplateId ?? '').trim();
+        const rawEjPublic = String(document.getElementById('welcomeEmailjsPublicInput')?.value ?? cfg.emailjsPublicKey ?? '').trim();
+        const rawEjPrivate = String(document.getElementById('welcomeEmailjsPrivateInput')?.value ?? state.welcomeEmail.draftEmailjsPrivateInput ?? '').trim();
+        const rawBrSender = String(document.getElementById('welcomeBrevoSenderInput')?.value ?? cfg.brevoSenderEmail ?? 'jiedeedu@gmail.com').trim();
+        const rawBrKey = String(document.getElementById('welcomeBrevoKeyInput')?.value ?? state.welcomeEmail.draftBrevoKeyInput ?? '').trim();
+        const autoSendFlag = document.getElementById('welcomeAutoSendInput')
+          ? Boolean(document.getElementById('welcomeAutoSendInput').checked)
+          : cfg.autoSendOnRegister !== false;
+        const activeMode =
+          cfg.deliveryMode === 'gmail_oauth'
+            ? 'gmail_oauth'
+            : cfg.deliveryMode === 'emailjs'
+            ? 'emailjs'
+            : cfg.deliveryMode === 'brevo'
+            ? 'brevo'
+            : 'apps_script';
+
+        const payload = {
+          enabled: cfg.enabled !== false,
+          deliveryMode: activeMode,
+          autoSendOnRegister: autoSendFlag,
+          appsScriptUrl: rawUrl,
+          emailjsServiceId: rawEjService,
+          emailjsTemplateId: rawEjTemplate,
+          emailjsPublicKey: rawEjPublic,
+          brevoSenderEmail: rawBrSender,
+          senderName: cfg.senderName,
+          subject: cfg.subject,
+          bodyText: cfg.bodyText,
+          ctaLabel: cfg.ctaLabel,
+          ctaUrl: cfg.ctaUrl
+        };
+        if (rawSecret) payload.appsScriptSecret = rawSecret;
+        if (rawEjPrivate) payload.emailjsPrivateKey = rawEjPrivate;
+        if (rawBrKey) payload.brevoApiKey = rawBrKey;
+
+        const saved = await liveApi.saveWelcomeEmailConfig(payload);
+        state.welcomeEmail.config = saved;
+        state.welcomeEmail.draftConfig = Object.assign({}, saved);
+        state.welcomeEmail.draftSecretInput = '';
+        state.welcomeEmail.draftEmailjsPrivateInput = '';
+        state.welcomeEmail.draftBrevoKeyInput = '';
+        state.welcomeEmail.userTouchedMode = true;
+        renderWelcomeEmailTab(viewport);
+        toast(
+          (saved.deliveryMode === 'emailjs' && saved.emailjsConfigured) ||
+          (saved.deliveryMode === 'brevo' && saved.brevoConfigured)
+            ? 'Email API settings saved! Send a test email below to confirm.'
+            : saved.relayConfigured && saved.deliveryMode === 'apps_script'
+            ? 'Apps Script relay settings saved! Send a test email below to confirm.'
+            : 'Welcome email settings saved.'
+        );
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Failed to save welcome email settings.', 'error');
+      } finally {
+        if (btnEl && document.body.contains(btnEl)) {
+          btnEl.disabled = false;
+          btnEl.textContent = idleLabel;
+        }
+      }
+    };
+
+    const btnSaveEmailApi = document.getElementById('btnSaveEmailApiSettings');
+    if (btnSaveEmailApi) {
+      btnSaveEmailApi.onclick = () => void saveFullWelcomeSettings(btnSaveEmailApi, 'Save Email API Settings');
+    }
+
+    const btnSaveRelay = document.getElementById('btnSaveAppsScriptRelay');
+    if (btnSaveRelay) {
+      btnSaveRelay.onclick = () => void saveFullWelcomeSettings(btnSaveRelay, 'Save Relay Settings');
+    }
+
     // Live template state sync + preview update without losing cursor focus
     const syncDraftFromInputs = () => {
       cfg.enabled = Boolean(document.getElementById('welcomeEnabledInput')?.checked);
@@ -21948,33 +22553,7 @@
 
     const btnSaveTemplate = document.getElementById('btnSaveWelcomeTemplate');
     if (btnSaveTemplate) {
-      btnSaveTemplate.onclick = async () => {
-        syncDraftFromInputs();
-        btnSaveTemplate.disabled = true;
-        btnSaveTemplate.textContent = 'Saving…';
-        try {
-          const liveApi = await resolveLiveGmailApi('saveWelcomeEmailConfig');
-          if (!liveApi || typeof liveApi.saveWelcomeEmailConfig !== 'function') {
-            throw new Error('Welcome email client helper not ready yet. Please refresh.');
-          }
-          const saved = await liveApi.saveWelcomeEmailConfig({
-            enabled: cfg.enabled !== false,
-            senderName: cfg.senderName,
-            subject: cfg.subject,
-            bodyText: cfg.bodyText,
-            ctaLabel: cfg.ctaLabel,
-            ctaUrl: cfg.ctaUrl
-          });
-          state.welcomeEmail.config = saved;
-          state.welcomeEmail.draftConfig = Object.assign({}, saved);
-          toast('Welcome email template saved.');
-        } catch (err) {
-          toast(err instanceof Error ? err.message : 'Failed to save template.', 'error');
-        } finally {
-          btnSaveTemplate.disabled = false;
-          btnSaveTemplate.textContent = 'Save Welcome Template';
-        }
-      };
+      btnSaveTemplate.onclick = () => void saveFullWelcomeSettings(btnSaveTemplate, 'Save Welcome Template');
     }
 
     const btnResetTemplate = document.getElementById('btnResetWelcomeTemplate');
@@ -22014,9 +22593,16 @@
             }
             await liveApi.sendWelcomeEmailViaGmail({
               mode: 'test',
+              deliveryMode,
               testEmail: target,
               configOverride: {
                 enabled: cfg.enabled !== false,
+                deliveryMode,
+                appsScriptUrl: cfg.appsScriptUrl,
+                emailjsServiceId: cfg.emailjsServiceId,
+                emailjsTemplateId: cfg.emailjsTemplateId,
+                emailjsPublicKey: cfg.emailjsPublicKey,
+                brevoSenderEmail: cfg.brevoSenderEmail,
                 senderName: cfg.senderName,
                 subject: cfg.subject,
                 bodyText: cfg.bodyText,
@@ -22047,6 +22633,7 @@
             }
             const out = await liveApi.sendWelcomeEmailViaGmail({
               mode: 'batch',
+              deliveryMode,
               queueIds: pendingList.map((q) => q.queueId)
             });
             state.welcomeEmail.queue = Array.isArray(out.queue) ? out.queue : state.welcomeEmail.queue;
@@ -22101,6 +22688,7 @@
             }
             const out = await liveApi.sendWelcomeEmailViaGmail({
               mode: 'single',
+              deliveryMode,
               queueIds: [target.queueId]
             });
             state.welcomeEmail.queue = Array.isArray(out.queue) ? out.queue : state.welcomeEmail.queue;
@@ -22273,6 +22861,13 @@
       queue: [],
       pendingCount: 0,
       testEmail: '',
+      emailApiProvider: 'emailjs',
+      setupGuideTab: 'email_api',
+      draftSecretInput: '',
+      draftEmailjsPrivateInput: '',
+      draftBrevoKeyInput: '',
+      generatedSecret: '',
+      userTouchedMode: false,
       loaded: false,
       loading: false,
       error: ''

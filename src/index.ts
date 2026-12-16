@@ -54,6 +54,14 @@ export interface Env {
   GITHUB_BRANCH?: string;
   GITHUB_PUBLIC_BASE_URL?: string;
   GEMINI_API_KEY?: string;
+  WELCOME_APPS_SCRIPT_URL?: string;
+  WELCOME_APPS_SCRIPT_SECRET?: string;
+  WELCOME_EMAILJS_SERVICE_ID?: string;
+  WELCOME_EMAILJS_TEMPLATE_ID?: string;
+  WELCOME_EMAILJS_PUBLIC_KEY?: string;
+  WELCOME_EMAILJS_PRIVATE_KEY?: string;
+  WELCOME_BREVO_API_KEY?: string;
+  WELCOME_BREVO_SENDER_EMAIL?: string;
 }
 
 const ADMIN_EMAIL = 'syndkyaw@gmail.com';
@@ -12412,11 +12420,20 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
 
       const wbMeta = await rebuildAndPersistUsersWorkbookD1(env, { backgroundGitHubCtx: ctx });
-      const welcomeQueueItem = await enqueueWelcomeEmailWorker(
+      let welcomeQueueItem = await enqueueWelcomeEmailWorker(
         env.DB,
         { uid, email, username, role: shouldClaimAdmin ? 'admin' : 'student' },
         'self_register'
       ).catch(() => null);
+
+      let welcomeEmailSent = false;
+      if (welcomeQueueItem) {
+        const autoRes = await tryAutoSendWelcomeItemWorker(env, welcomeQueueItem).catch(() => null);
+        if (autoRes) {
+          welcomeEmailSent = autoRes.sent;
+          welcomeQueueItem = autoRes.item;
+        }
+      }
 
       const token = await signWorkerToken(env, { uid, email, role: shouldClaimAdmin ? 'admin' : 'student' });
       const sessionPayload = await buildWorkerSessionResponse(env, userRow, token);
@@ -12424,6 +12441,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         {
           ...sessionPayload,
           welcomeEmailQueued: Boolean(welcomeQueueItem),
+          welcomeEmailSent,
+          welcomeQueueItem,
           persistedToDatabase: true,
           persistedToExcel: true,
           excelRowCount: wbMeta.userCount,
@@ -13291,11 +13310,19 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     });
 
     const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
-    const welcomeQueueItem = await enqueueWelcomeEmailWorker(
-      env.DB,
-      { uid, email, username, role },
-      'admin_create'
-    ).catch(() => null);
+    let welcomeQueueItem =
+      body.queueWelcomeEmail !== false && body.sendWelcomeEmail !== false
+        ? await enqueueWelcomeEmailWorker(env.DB, { uid, email, username, role }, 'admin_create').catch(() => null)
+        : null;
+
+    let welcomeEmailAutoSent = false;
+    if (welcomeQueueItem && body.deferWelcomeSend !== true) {
+      const autoRes = await tryAutoSendWelcomeItemWorker(env, welcomeQueueItem, password).catch(() => null);
+      if (autoRes) {
+        welcomeEmailAutoSent = autoRes.sent;
+        welcomeQueueItem = autoRes.item;
+      }
+    }
 
     const [created, allUserRows] = await Promise.all([
       oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid),
@@ -13306,6 +13333,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       user: sanitizeWorkerUserRow(created),
       temporaryPassword: password,
       welcomeQueueItem,
+      welcomeEmailAutoSent,
       githubSync: wbMeta.githubSync,
       allUsers: allUserRows.map(sanitizeWorkerUserRow).filter(Boolean)
     }, 201);
@@ -15344,10 +15372,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const admin = await requireAdminWorker(request, env);
     if (admin instanceof Response) return admin;
     try {
-      const [config, queue] = await Promise.all([
+      const [rawConfig, queue] = await Promise.all([
         readWelcomeEmailConfigWorker(env.DB),
         readWelcomeEmailQueueWorker(env.DB)
       ]);
+      const config = toPublicWelcomeConfigWorker(rawConfig, env);
       const pendingCount = queue.filter((q) => q.status === 'pending').length;
       return json({ success: true, config, queue, pendingCount });
     } catch (err: any) {
@@ -15514,10 +15543,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       if (admin instanceof Response) return admin;
       try {
         const body = (await request.json().catch(() => ({}))) as any;
-        const saved = await writeWelcomeEmailConfigWorker(env.DB, body, String(admin.user?.uid || ''));
-        return json({ success: true, config: saved });
+        const saved = await writeWelcomeEmailConfigWorker(env.DB, body, String(admin.user?.uid || ''), true);
+        return json({ success: true, config: toPublicWelcomeConfigWorker(saved, env) });
       } catch (err: any) {
-        return fail(err?.message || 'Failed to save welcome email template.', 500);
+        const status = /must start with/i.test(String(err?.message || '')) ? 400 : 500;
+        return fail(err?.message || 'Failed to save welcome email template.', status);
       }
     }
     if (path === '/api/admin/welcome-email/send' && method === 'POST') {
@@ -15968,8 +15998,20 @@ const WELCOME_SENDER_EMAIL_WORKER = 'jiedeedu@gmail.com';
 const WELCOME_CONFIG_META_KEY = 'welcome_email_config_v1';
 const WELCOME_QUEUE_META_KEY = 'welcome_email_queue_v1';
 
+type WelcomeDeliveryModeWorker = 'emailjs' | 'brevo' | 'apps_script' | 'gmail_oauth';
+
 interface WelcomeEmailConfigWorker {
   enabled: boolean;
+  deliveryMode: WelcomeDeliveryModeWorker;
+  autoSendOnRegister: boolean;
+  appsScriptUrl: string;
+  appsScriptSecret: string;
+  emailjsServiceId: string;
+  emailjsTemplateId: string;
+  emailjsPublicKey: string;
+  emailjsPrivateKey: string;
+  brevoSenderEmail: string;
+  brevoApiKey: string;
   senderEmail: string;
   senderName: string;
   subject: string;
@@ -15998,6 +16040,16 @@ interface WelcomeQueueItemWorker {
 function getDefaultWelcomeConfigWorker(): WelcomeEmailConfigWorker {
   return {
     enabled: true,
+    deliveryMode: 'apps_script',
+    autoSendOnRegister: true,
+    appsScriptUrl: '',
+    appsScriptSecret: '',
+    emailjsServiceId: '',
+    emailjsTemplateId: '',
+    emailjsPublicKey: '',
+    emailjsPrivateKey: '',
+    brevoSenderEmail: WELCOME_SENDER_EMAIL_WORKER,
+    brevoApiKey: '',
     senderEmail: WELCOME_SENDER_EMAIL_WORKER,
     senderName: 'JiedeEdu',
     subject: 'Welcome to JiedeEdu, {{name}}!',
@@ -16041,20 +16093,206 @@ function sanitizeHttpUrlWelcomeWorker(rawUrl: unknown, fallback = 'https://www.j
   return fallback;
 }
 
-function sanitizeWelcomeConfigWorker(raw: any, updatedByUid = ''): WelcomeEmailConfigWorker {
+function sanitizeAppsScriptUrlWorker(rawUrl: unknown, strict = false): string {
+  const raw = String(rawUrl || '').trim().slice(0, 500);
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    const hostOk = parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'script.google.com';
+    const pathOk = /^\/macros\/(?:u\/\d+\/)?s\/[A-Za-z0-9_-]+\/exec$/i.test(parsed.pathname);
+    if (hostOk && pathOk) {
+      return `https://script.google.com${parsed.pathname}`;
+    }
+  } catch {}
+  if (strict) {
+    throw new Error('Apps Script Web App URL must start with https://script.google.com/macros/s/... and end with /exec.');
+  }
+  return '';
+}
+
+function normalizeWelcomeDeliveryModeWorker(rawMode: unknown): WelcomeDeliveryModeWorker {
+  const m = String(rawMode || '').trim().toLowerCase();
+  if (m === 'gmail_oauth') return 'gmail_oauth';
+  if (m === 'emailjs') return 'emailjs';
+  if (m === 'brevo') return 'brevo';
+  return 'apps_script';
+}
+
+function sanitizeOptionalEmailWorker(rawEmail: unknown, fallback = WELCOME_SENDER_EMAIL_WORKER): string {
+  const clean = stripWelcomeCtrlWorker(rawEmail || '', 160).toLowerCase();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return clean;
+  return fallback;
+}
+
+function sanitizeWelcomeConfigWorker(
+  raw: any,
+  updatedByUid = '',
+  existing?: Partial<WelcomeEmailConfigWorker> | null,
+  strict = false
+): WelcomeEmailConfigWorker {
   const d = getDefaultWelcomeConfigWorker();
   const src = raw && typeof raw === 'object' ? raw : {};
-  const bodyRaw = String(src.bodyText !== undefined ? src.bodyText : d.bodyText).trim().slice(0, 4000);
+  const prev = existing && typeof existing === 'object' ? existing : {};
+  const enabled = typeof src.enabled === 'boolean' ? src.enabled : typeof prev.enabled === 'boolean' ? prev.enabled : d.enabled;
+  const deliveryMode = normalizeWelcomeDeliveryModeWorker(src.deliveryMode || prev.deliveryMode || d.deliveryMode);
+  const autoSendOnRegister =
+    typeof src.autoSendOnRegister === 'boolean'
+      ? src.autoSendOnRegister
+      : typeof prev.autoSendOnRegister === 'boolean'
+      ? prev.autoSendOnRegister
+      : d.autoSendOnRegister;
+
+  const appsScriptUrl =
+    src.appsScriptUrl !== undefined
+      ? sanitizeAppsScriptUrlWorker(src.appsScriptUrl, strict)
+      : sanitizeAppsScriptUrlWorker(prev.appsScriptUrl || '', false);
+
+  let appsScriptSecret = String(prev.appsScriptSecret || '').trim().slice(0, 200);
+  if (src.clearAppsScriptSecret === true) {
+    appsScriptSecret = '';
+  } else if (typeof src.appsScriptSecret === 'string' && src.appsScriptSecret.trim()) {
+    appsScriptSecret = stripWelcomeCtrlWorker(src.appsScriptSecret, 200);
+  }
+
+  const emailjsServiceId = stripWelcomeCtrlWorker(
+    src.emailjsServiceId !== undefined ? src.emailjsServiceId : prev.emailjsServiceId || '',
+    120
+  );
+  const emailjsTemplateId = stripWelcomeCtrlWorker(
+    src.emailjsTemplateId !== undefined ? src.emailjsTemplateId : prev.emailjsTemplateId || '',
+    120
+  );
+  const emailjsPublicKey = stripWelcomeCtrlWorker(
+    src.emailjsPublicKey !== undefined ? src.emailjsPublicKey : prev.emailjsPublicKey || '',
+    160
+  );
+  let emailjsPrivateKey = String(prev.emailjsPrivateKey || '').trim().slice(0, 200);
+  if (src.clearEmailjsPrivateKey === true) {
+    emailjsPrivateKey = '';
+  } else if (typeof src.emailjsPrivateKey === 'string' && src.emailjsPrivateKey.trim()) {
+    emailjsPrivateKey = stripWelcomeCtrlWorker(src.emailjsPrivateKey, 200);
+  }
+
+  const brevoSenderEmail = sanitizeOptionalEmailWorker(
+    src.brevoSenderEmail !== undefined ? src.brevoSenderEmail : prev.brevoSenderEmail || WELCOME_SENDER_EMAIL_WORKER,
+    WELCOME_SENDER_EMAIL_WORKER
+  );
+  let brevoApiKey = String(prev.brevoApiKey || '').trim().slice(0, 240);
+  if (src.clearBrevoApiKey === true) {
+    brevoApiKey = '';
+  } else if (typeof src.brevoApiKey === 'string' && src.brevoApiKey.trim()) {
+    brevoApiKey = stripWelcomeCtrlWorker(src.brevoApiKey, 240);
+  }
+
+  const bodyRaw = String(src.bodyText !== undefined ? src.bodyText : prev.bodyText !== undefined ? prev.bodyText : d.bodyText)
+    .trim()
+    .slice(0, 4000);
   return {
-    enabled: typeof src.enabled === 'boolean' ? src.enabled : d.enabled,
+    enabled,
+    deliveryMode,
+    autoSendOnRegister,
+    appsScriptUrl,
+    appsScriptSecret,
+    emailjsServiceId,
+    emailjsTemplateId,
+    emailjsPublicKey,
+    emailjsPrivateKey,
+    brevoSenderEmail,
+    brevoApiKey,
     senderEmail: WELCOME_SENDER_EMAIL_WORKER,
-    senderName: stripWelcomeCtrlWorker(src.senderName || d.senderName, 80) || d.senderName,
-    subject: stripWelcomeCtrlWorker(src.subject || d.subject, 180) || d.subject,
+    senderName: stripWelcomeCtrlWorker(src.senderName || prev.senderName || d.senderName, 80) || d.senderName,
+    subject: stripWelcomeCtrlWorker(src.subject || prev.subject || d.subject, 180) || d.subject,
     bodyText: bodyRaw || d.bodyText,
-    ctaLabel: stripWelcomeCtrlWorker(src.ctaLabel !== undefined ? src.ctaLabel : d.ctaLabel, 60),
-    ctaUrl: sanitizeHttpUrlWelcomeWorker(src.ctaUrl || d.ctaUrl, d.ctaUrl),
-    updatedBy: stripWelcomeCtrlWorker(updatedByUid || src.updatedBy || '', 128),
+    ctaLabel: stripWelcomeCtrlWorker(
+      src.ctaLabel !== undefined ? src.ctaLabel : prev.ctaLabel !== undefined ? prev.ctaLabel : d.ctaLabel,
+      60
+    ),
+    ctaUrl: sanitizeHttpUrlWelcomeWorker(src.ctaUrl || prev.ctaUrl || d.ctaUrl, d.ctaUrl),
+    updatedBy: stripWelcomeCtrlWorker(updatedByUid || src.updatedBy || prev.updatedBy || '', 128),
     updatedAt: new Date().toISOString()
+  };
+}
+
+function getEffectiveAppsScriptRelayWorker(config: WelcomeEmailConfigWorker, env: Env) {
+  const envUrl = sanitizeAppsScriptUrlWorker(env.WELCOME_APPS_SCRIPT_URL || '', false);
+  const envSecret = stripWelcomeCtrlWorker(env.WELCOME_APPS_SCRIPT_SECRET || '', 200);
+  const cfgUrl = sanitizeAppsScriptUrlWorker(config.appsScriptUrl || '', false);
+  const cfgSecret = stripWelcomeCtrlWorker(config.appsScriptSecret || '', 200);
+  const url = envUrl || cfgUrl;
+  const secret = envSecret || cfgSecret;
+  return {
+    url,
+    secret,
+    configured: Boolean(url && secret),
+    envManaged: Boolean(envUrl && envSecret)
+  };
+}
+
+function getEffectiveEmailJsWorker(config: WelcomeEmailConfigWorker, env: Env) {
+  const envServiceId = stripWelcomeCtrlWorker(env.WELCOME_EMAILJS_SERVICE_ID || '', 120);
+  const envTemplateId = stripWelcomeCtrlWorker(env.WELCOME_EMAILJS_TEMPLATE_ID || '', 120);
+  const envPublicKey = stripWelcomeCtrlWorker(env.WELCOME_EMAILJS_PUBLIC_KEY || '', 160);
+  const envPrivateKey = stripWelcomeCtrlWorker(env.WELCOME_EMAILJS_PRIVATE_KEY || '', 200);
+
+  const serviceId = envServiceId || stripWelcomeCtrlWorker(config.emailjsServiceId || '', 120);
+  const templateId = envTemplateId || stripWelcomeCtrlWorker(config.emailjsTemplateId || '', 120);
+  const publicKey = envPublicKey || stripWelcomeCtrlWorker(config.emailjsPublicKey || '', 160);
+  const privateKey = envPrivateKey || stripWelcomeCtrlWorker(config.emailjsPrivateKey || '', 200);
+
+  return {
+    serviceId,
+    templateId,
+    publicKey,
+    privateKey,
+    configured: Boolean(serviceId && templateId && publicKey),
+    envManaged: Boolean(envServiceId && envTemplateId && envPublicKey)
+  };
+}
+
+function getEffectiveBrevoWorker(config: WelcomeEmailConfigWorker, env: Env) {
+  const envKey = stripWelcomeCtrlWorker(env.WELCOME_BREVO_API_KEY || '', 240);
+  const envSender = sanitizeOptionalEmailWorker(env.WELCOME_BREVO_SENDER_EMAIL || '', '');
+  const apiKey = envKey || stripWelcomeCtrlWorker(config.brevoApiKey || '', 240);
+  const senderEmail = envSender || sanitizeOptionalEmailWorker(config.brevoSenderEmail || WELCOME_SENDER_EMAIL_WORKER, WELCOME_SENDER_EMAIL_WORKER);
+  return {
+    apiKey,
+    senderEmail,
+    configured: Boolean(apiKey && senderEmail),
+    envManaged: Boolean(envKey)
+  };
+}
+
+function toPublicWelcomeConfigWorker(config: WelcomeEmailConfigWorker, env: Env) {
+  const clean = sanitizeWelcomeConfigWorker(config, config.updatedBy || '', config, false);
+  const relay = getEffectiveAppsScriptRelayWorker(clean, env);
+  const emailjs = getEffectiveEmailJsWorker(clean, env);
+  const brevo = getEffectiveBrevoWorker(clean, env);
+  return {
+    enabled: clean.enabled,
+    deliveryMode: clean.deliveryMode,
+    autoSendOnRegister: clean.autoSendOnRegister,
+    appsScriptUrl: relay.envManaged && !clean.appsScriptUrl ? '(Configured via Worker Secret)' : clean.appsScriptUrl,
+    hasAppsScriptSecret: Boolean(relay.secret),
+    relayConfigured: relay.configured,
+    envRelayConfigured: relay.envManaged,
+    emailjsServiceId: emailjs.envManaged && !clean.emailjsServiceId ? '(Configured via Worker Secret)' : clean.emailjsServiceId,
+    emailjsTemplateId: emailjs.envManaged && !clean.emailjsTemplateId ? '(Configured via Worker Secret)' : clean.emailjsTemplateId,
+    emailjsPublicKey: emailjs.envManaged && !clean.emailjsPublicKey ? '(Configured via Worker Secret)' : clean.emailjsPublicKey,
+    hasEmailjsPrivateKey: Boolean(emailjs.privateKey),
+    emailjsConfigured: emailjs.configured,
+    envEmailjsConfigured: emailjs.envManaged,
+    brevoSenderEmail: brevo.senderEmail,
+    hasBrevoApiKey: Boolean(brevo.apiKey),
+    brevoConfigured: brevo.configured,
+    envBrevoConfigured: brevo.envManaged,
+    senderEmail: WELCOME_SENDER_EMAIL_WORKER,
+    senderName: clean.senderName,
+    subject: clean.subject,
+    bodyText: clean.bodyText,
+    ctaLabel: clean.ctaLabel,
+    ctaUrl: clean.ctaUrl,
+    updatedBy: clean.updatedBy,
+    updatedAt: clean.updatedAt
   };
 }
 
@@ -16092,8 +16330,14 @@ async function readWelcomeEmailConfigWorker(db: D1Database): Promise<WelcomeEmai
   }
 }
 
-async function writeWelcomeEmailConfigWorker(db: D1Database, cfgInput: any, updatedByUid = ''): Promise<WelcomeEmailConfigWorker> {
-  const clean = sanitizeWelcomeConfigWorker(cfgInput, updatedByUid);
+async function writeWelcomeEmailConfigWorker(
+  db: D1Database,
+  cfgInput: any,
+  updatedByUid = '',
+  strict = false
+): Promise<WelcomeEmailConfigWorker> {
+  const existing = await readWelcomeEmailConfigWorker(db);
+  const clean = sanitizeWelcomeConfigWorker(cfgInput, updatedByUid, existing, strict);
   await setD1Meta(db, WELCOME_CONFIG_META_KEY, JSON.stringify(clean));
   return clean;
 }
@@ -16267,6 +16511,256 @@ async function sendViaGmailWorker(params: {
   return { messageId: String(gmailJson?.id || '') };
 }
 
+async function sendViaAppsScriptRelayWorker(params: {
+  relayUrl: string;
+  relaySecret: string;
+  toEmail: string;
+  fromName: string;
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<{ messageId: string }> {
+  const safeUrl = sanitizeAppsScriptUrlWorker(params.relayUrl, true);
+  const safeSecret = stripWelcomeCtrlWorker(params.relaySecret, 200);
+  if (!safeUrl || !safeSecret) {
+    const err: any = new Error('Apps Script Web App URL and shared secret must be configured first.');
+    err.statusCode = 400;
+    err.code = 'apps-script-not-configured';
+    throw err;
+  }
+  const safeTo = stripWelcomeCtrlWorker(params.toEmail, 160);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeTo)) {
+    throw new Error('Invalid recipient email address.');
+  }
+  const res = await fetch(safeUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      secret: safeSecret,
+      to: safeTo,
+      senderName: stripWelcomeCtrlWorker(params.fromName || 'JiedeEdu', 80),
+      subject: stripWelcomeCtrlWorker(params.subject || 'Welcome to JiedeEdu', 180),
+      text: String(params.text || ''),
+      html: String(params.html || ''),
+      replyTo: WELCOME_SENDER_EMAIL_WORKER
+    })
+  });
+  const rawText = await res.text().catch(() => '');
+  let parsed: any = null;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {}
+  if (!res.ok) {
+    throw new Error((parsed && parsed.error) || `Apps Script relay returned HTTP ${res.status}.`);
+  }
+  if (parsed && parsed.ok === false) {
+    throw new Error(parsed.error || 'Apps Script relay rejected the request.');
+  }
+  return { messageId: String((parsed && parsed.id) || `gas_${Date.now()}`) };
+}
+
+async function sendViaEmailJsWorker(params: {
+  serviceId: string;
+  templateId: string;
+  publicKey: string;
+  privateKey: string;
+  toEmail: string;
+  toName: string;
+  fromName: string;
+  subject: string;
+  text: string;
+  html: string;
+  role: string;
+  ctaLabel: string;
+  ctaUrl: string;
+  temporaryPassword?: string;
+}): Promise<{ messageId: string }> {
+  const safeService = stripWelcomeCtrlWorker(params.serviceId, 120);
+  const safeTemplate = stripWelcomeCtrlWorker(params.templateId, 120);
+  const safePublic = stripWelcomeCtrlWorker(params.publicKey, 160);
+  const safePrivate = stripWelcomeCtrlWorker(params.privateKey, 200);
+  if (!safeService || !safeTemplate || !safePublic) {
+    const err: any = new Error('EmailJS Service ID, Template ID, and Public Key must be configured first.');
+    err.statusCode = 400;
+    err.code = 'emailjs-not-configured';
+    throw err;
+  }
+  const safeTo = stripWelcomeCtrlWorker(params.toEmail, 160);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeTo)) {
+    throw new Error('Invalid recipient email address.');
+  }
+  const safeToName = stripWelcomeCtrlWorker(params.toName || safeTo.split('@')[0] || 'Learner', 80) || 'Learner';
+  const safeFromName = stripWelcomeCtrlWorker(params.fromName || 'JiedeEdu', 80) || 'JiedeEdu';
+  const safeSubject = stripWelcomeCtrlWorker(params.subject || 'Welcome to JiedeEdu', 180) || 'Welcome to JiedeEdu';
+
+  const payload: any = {
+    service_id: safeService,
+    template_id: safeTemplate,
+    user_id: safePublic,
+    template_params: {
+      to_email: safeTo,
+      email: safeTo,
+      reply_to: WELCOME_SENDER_EMAIL_WORKER,
+      to_name: safeToName,
+      name: safeToName,
+      sender_name: safeFromName,
+      from_name: safeFromName,
+      subject: safeSubject,
+      message: String(params.text || ''),
+      message_html: String(params.html || ''),
+      role: String(params.role || 'Student'),
+      cta_label: stripWelcomeCtrlWorker(params.ctaLabel || '', 60),
+      cta_url: sanitizeHttpUrlWelcomeWorker(params.ctaUrl || 'https://www.jiede-edu.com'),
+      temporary_password: String(params.temporaryPassword || '').slice(0, 128)
+    }
+  };
+  if (safePrivate) {
+    payload.accessToken = safePrivate;
+  }
+
+  const res = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const respText = await res.text().catch(() => '');
+  if (!res.ok) {
+    let hint = '';
+    if (res.status === 403 && /non-browser|private/i.test(respText)) {
+      hint = ' Open EmailJS Dashboard -> Account -> Security, enable "Allow EmailJS API for non-browser applications", and save your EmailJS Private Key in Admin Portal.';
+    }
+    throw new Error((respText || `EmailJS returned HTTP ${res.status}.`).slice(0, 260) + hint);
+  }
+  return { messageId: `emailjs_${Date.now()}` };
+}
+
+async function sendViaBrevoWorker(params: {
+  apiKey: string;
+  senderEmail: string;
+  toEmail: string;
+  toName: string;
+  fromName: string;
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<{ messageId: string }> {
+  const safeKey = stripWelcomeCtrlWorker(params.apiKey, 240);
+  const safeSender = sanitizeOptionalEmailWorker(params.senderEmail || WELCOME_SENDER_EMAIL_WORKER, '');
+  if (!safeKey || !safeSender) {
+    const err: any = new Error('Brevo API Key and verified sender email must be configured first.');
+    err.statusCode = 400;
+    err.code = 'brevo-not-configured';
+    throw err;
+  }
+  const safeTo = stripWelcomeCtrlWorker(params.toEmail, 160);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeTo)) {
+    throw new Error('Invalid recipient email address.');
+  }
+  const safeToName = stripWelcomeCtrlWorker(params.toName || safeTo.split('@')[0] || 'Learner', 80) || 'Learner';
+  const safeFromName = stripWelcomeCtrlWorker(params.fromName || 'JiedeEdu', 80) || 'JiedeEdu';
+  const safeSubject = stripWelcomeCtrlWorker(params.subject || 'Welcome to JiedeEdu', 180) || 'Welcome to JiedeEdu';
+
+  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      'api-key': safeKey
+    },
+    body: JSON.stringify({
+      sender: { name: safeFromName, email: safeSender },
+      to: [{ email: safeTo, name: safeToName }],
+      replyTo: { email: WELCOME_SENDER_EMAIL_WORKER, name: safeFromName },
+      subject: safeSubject,
+      textContent: String(params.text || ''),
+      htmlContent: String(params.html || '')
+    })
+  });
+  const data = (await res.json().catch(() => ({}))) as any;
+  if (!res.ok) {
+    throw new Error(data?.message || data?.error || `Brevo API returned HTTP ${res.status}.`);
+  }
+  return { messageId: String(data?.messageId || `brevo_${Date.now()}`) };
+}
+
+async function tryAutoSendWelcomeItemWorker(
+  env: Env,
+  queueItem: WelcomeQueueItemWorker,
+  temporaryPassword = ''
+): Promise<{ sent: boolean; item: WelcomeQueueItemWorker }> {
+  if (!queueItem || queueItem.status === 'sent') return { sent: false, item: queueItem };
+  const cfg = await readWelcomeEmailConfigWorker(env.DB);
+  if (cfg.enabled === false || cfg.deliveryMode === 'gmail_oauth' || cfg.autoSendOnRegister === false) {
+    return { sent: false, item: queueItem };
+  }
+  const relay = getEffectiveAppsScriptRelayWorker(cfg, env);
+  const emailjs = getEffectiveEmailJsWorker(cfg, env);
+  const brevo = getEffectiveBrevoWorker(cfg, env);
+  if (cfg.deliveryMode === 'emailjs' && !emailjs.configured) return { sent: false, item: queueItem };
+  if (cfg.deliveryMode === 'brevo' && !brevo.configured) return { sent: false, item: queueItem };
+  if (cfg.deliveryMode === 'apps_script' && !relay.configured) return { sent: false, item: queueItem };
+
+  const queue = await readWelcomeEmailQueueWorker(env.DB);
+  const target = queue.find((q) => q.queueId === queueItem.queueId) || queueItem;
+  const nowIso = new Date().toISOString();
+  try {
+    const rendered = renderWelcomeContentWorker(cfg, target, temporaryPassword);
+    let sent: { messageId: string };
+    if (cfg.deliveryMode === 'emailjs') {
+      sent = await sendViaEmailJsWorker({
+        serviceId: emailjs.serviceId,
+        templateId: emailjs.templateId,
+        publicKey: emailjs.publicKey,
+        privateKey: emailjs.privateKey,
+        toEmail: target.recipientEmail,
+        toName: target.recipientName,
+        fromName: rendered.senderName,
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html,
+        role: target.role,
+        ctaLabel: cfg.ctaLabel,
+        ctaUrl: cfg.ctaUrl,
+        temporaryPassword
+      });
+    } else if (cfg.deliveryMode === 'brevo') {
+      sent = await sendViaBrevoWorker({
+        apiKey: brevo.apiKey,
+        senderEmail: brevo.senderEmail,
+        toEmail: target.recipientEmail,
+        toName: target.recipientName,
+        fromName: rendered.senderName,
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html
+      });
+    } else {
+      sent = await sendViaAppsScriptRelayWorker({
+        relayUrl: relay.url,
+        relaySecret: relay.secret,
+        toEmail: target.recipientEmail,
+        fromName: rendered.senderName,
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html
+      });
+    }
+    target.status = 'sent';
+    target.gmailMessageId = sent.messageId;
+    target.errorMessage = '';
+    target.sentAt = nowIso;
+    target.updatedAt = nowIso;
+    await writeWelcomeEmailQueueWorker(env.DB, queue);
+    return { sent: true, item: target };
+  } catch (err: any) {
+    target.status = 'failed';
+    target.errorMessage = stripWelcomeCtrlWorker(err?.message || 'Welcome email auto-send failed.', 300);
+    target.updatedAt = nowIso;
+    await writeWelcomeEmailQueueWorker(env.DB, queue);
+    return { sent: false, item: target };
+  }
+}
+
 async function handleWorkerWelcomeEmailSend(
   request: Request,
   env: Env,
@@ -16274,56 +16768,152 @@ async function handleWorkerWelcomeEmailSend(
   adminEmail: string,
   adminName: string
 ): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as any;
+  const storedCfg = await readWelcomeEmailConfigWorker(env.DB);
+  const activeCfg = body.configOverride
+    ? sanitizeWelcomeConfigWorker(body.configOverride, adminUid, storedCfg, false)
+    : storedCfg;
+
+  const requestedDelivery = body.deliveryMode
+    ? normalizeWelcomeDeliveryModeWorker(body.deliveryMode)
+    : activeCfg.deliveryMode;
+
   const gmailHeader = String(request.headers.get('x-gmail-authorization') || '').trim();
   const accessToken = gmailHeader.startsWith('Bearer ')
     ? gmailHeader.slice(7).trim()
     : String(request.headers.get('x-gmail-access-token') || '').trim();
 
-  if (!accessToken) {
-    return fail('Missing Gmail authorization token. Please connect jiedeedu@gmail.com first.', 401, { code: 'gmail-token-missing' });
+  const relay = getEffectiveAppsScriptRelayWorker(activeCfg, env);
+  const emailjs = getEffectiveEmailJsWorker(activeCfg, env);
+  const brevo = getEffectiveBrevoWorker(activeCfg, env);
+
+  if (requestedDelivery === 'emailjs') {
+    if (!emailjs.configured) {
+      return fail('EmailJS Service ID, Template ID, and Public Key must be saved first.', 400, { code: 'emailjs-not-configured' });
+    }
+  } else if (requestedDelivery === 'brevo') {
+    if (!brevo.configured) {
+      return fail('Brevo API Key and verified sender email must be saved first.', 400, { code: 'brevo-not-configured' });
+    }
+  } else if (requestedDelivery === 'apps_script') {
+    if (!relay.configured) {
+      return fail('Apps Script Web App URL and shared secret must be saved first.', 400, { code: 'apps-script-not-configured' });
+    }
+  } else {
+    if (!accessToken) {
+      return fail('Missing Gmail authorization token. Please connect jiedeedu@gmail.com first.', 401, { code: 'gmail-token-missing' });
+    }
+    const infoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    const infoData = (await infoRes.json().catch(() => ({}))) as any;
+    if (!infoRes.ok) {
+      return fail('Your jiedeedu@gmail.com Google session expired. Please sign in with Google again.', 401, { code: 'gmail-token-expired' });
+    }
+    const verifiedEmail = String(infoData?.email || '').trim().toLowerCase();
+    if (verifiedEmail !== WELCOME_SENDER_EMAIL_WORKER) {
+      return fail(
+        `Connected Google account is ${verifiedEmail || 'unknown'}. Please sign in with ${WELCOME_SENDER_EMAIL_WORKER} to send welcome emails.`,
+        403,
+        { code: 'gmail-wrong-account' }
+      );
+    }
   }
 
-  const infoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${accessToken}` }
-  });
-  const infoData = (await infoRes.json().catch(() => ({}))) as any;
-  if (!infoRes.ok) {
-    return fail('Your jiedeedu@gmail.com Google session expired. Please sign in with Google again.', 401, { code: 'gmail-token-expired' });
-  }
-  const verifiedEmail = String(infoData?.email || '').trim().toLowerCase();
-  if (verifiedEmail !== WELCOME_SENDER_EMAIL_WORKER) {
-    return fail(
-      `Connected Google account is ${verifiedEmail || 'unknown'}. Please sign in with ${WELCOME_SENDER_EMAIL_WORKER} to send welcome emails.`,
-      403,
-      { code: 'gmail-wrong-account' }
-    );
-  }
+  const sendWithSelectedDelivery = async (mailParams: {
+    toEmail: string;
+    toName: string;
+    fromName: string;
+    subject: string;
+    text: string;
+    html: string;
+    role: string;
+    temporaryPassword?: string;
+  }) => {
+    if (requestedDelivery === 'emailjs') {
+      return sendViaEmailJsWorker({
+        serviceId: emailjs.serviceId,
+        templateId: emailjs.templateId,
+        publicKey: emailjs.publicKey,
+        privateKey: emailjs.privateKey,
+        toEmail: mailParams.toEmail,
+        toName: mailParams.toName,
+        fromName: mailParams.fromName,
+        subject: mailParams.subject,
+        text: mailParams.text,
+        html: mailParams.html,
+        role: mailParams.role,
+        ctaLabel: activeCfg.ctaLabel,
+        ctaUrl: activeCfg.ctaUrl,
+        temporaryPassword: mailParams.temporaryPassword || ''
+      });
+    }
+    if (requestedDelivery === 'brevo') {
+      return sendViaBrevoWorker({
+        apiKey: brevo.apiKey,
+        senderEmail: brevo.senderEmail,
+        toEmail: mailParams.toEmail,
+        toName: mailParams.toName,
+        fromName: mailParams.fromName,
+        subject: mailParams.subject,
+        text: mailParams.text,
+        html: mailParams.html
+      });
+    }
+    if (requestedDelivery === 'apps_script') {
+      return sendViaAppsScriptRelayWorker({
+        relayUrl: relay.url,
+        relaySecret: relay.secret,
+        toEmail: mailParams.toEmail,
+        fromName: mailParams.fromName,
+        subject: mailParams.subject,
+        text: mailParams.text,
+        html: mailParams.html
+      });
+    }
+    return sendViaGmailWorker({
+      accessToken,
+      toEmail: mailParams.toEmail,
+      fromName: mailParams.fromName,
+      subject: mailParams.subject,
+      text: mailParams.text,
+      html: mailParams.html
+    });
+  };
 
-  const body = (await request.json().catch(() => ({}))) as any;
   const mode = body.mode === 'test' ? 'test' : body.mode === 'single' ? 'single' : 'batch';
-  const storedCfg = await readWelcomeEmailConfigWorker(env.DB);
-  const activeCfg = body.configOverride ? sanitizeWelcomeConfigWorker(body.configOverride, adminUid) : storedCfg;
 
   if (mode === 'test') {
     const testEmail = stripWelcomeCtrlWorker(body.testEmail || adminEmail || ADMIN_EMAIL, 160).toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(testEmail)) {
       return fail('Please enter a valid recipient email for the test email.', 400);
     }
+    const testName = stripWelcomeCtrlWorker(body.testName || adminName || 'Test Learner', 80);
     const rendered = renderWelcomeContentWorker(activeCfg, {
       recipientEmail: testEmail,
-      recipientName: stripWelcomeCtrlWorker(body.testName || adminName || 'Test Learner', 80),
+      recipientName: testName,
       role: 'student'
     });
-    const sent = await sendViaGmailWorker({
-      accessToken,
+    const sent = await sendWithSelectedDelivery({
       toEmail: testEmail,
+      toName: testName,
       fromName: rendered.senderName,
       subject: `[Test] ${rendered.subject}`,
       text: rendered.text,
-      html: rendered.html
+      html: rendered.html,
+      role: 'Student',
+      temporaryPassword: ''
     });
-    return json({ success: true, mode: 'test', sentCount: 1, failedCount: 0, toEmail: testEmail, messageId: sent.messageId });
+    return json({
+      success: true,
+      mode: 'test',
+      deliveryMethod: requestedDelivery,
+      sentCount: 1,
+      failedCount: 0,
+      toEmail: testEmail,
+      messageId: sent.messageId
+    });
   }
 
   const queue = await readWelcomeEmailQueueWorker(env.DB);
@@ -16342,13 +16932,15 @@ async function handleWorkerWelcomeEmailSend(
     const nowIso = new Date().toISOString();
     try {
       const rendered = renderWelcomeContentWorker(activeCfg, item, tempPassword);
-      const sent = await sendViaGmailWorker({
-        accessToken,
+      const sent = await sendWithSelectedDelivery({
         toEmail: item.recipientEmail,
+        toName: item.recipientName,
         fromName: rendered.senderName,
         subject: rendered.subject,
         text: rendered.text,
-        html: rendered.html
+        html: rendered.html,
+        role: item.role,
+        temporaryPassword: tempPassword
       });
       item.status = 'sent';
       item.gmailMessageId = sent.messageId;
@@ -16363,7 +16955,7 @@ async function handleWorkerWelcomeEmailSend(
         return fail(sendErr?.message || 'Gmail authorization expired.', 401, { code: sendErr?.code || 'gmail-token-expired' });
       }
       item.status = 'failed';
-      item.errorMessage = stripWelcomeCtrlWorker(sendErr?.message || 'Gmail send failed.', 300);
+      item.errorMessage = stripWelcomeCtrlWorker(sendErr?.message || 'Welcome email send failed.', 300);
       item.updatedAt = nowIso;
       failedCount += 1;
       results.push({ queueId: item.queueId, recipientEmail: item.recipientEmail, status: 'failed', error: item.errorMessage });
@@ -16374,6 +16966,7 @@ async function handleWorkerWelcomeEmailSend(
   return json({
     success: sentCount > 0 || failedCount === 0,
     mode,
+    deliveryMethod: requestedDelivery,
     sentCount,
     failedCount,
     results,
