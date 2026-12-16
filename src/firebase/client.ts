@@ -1161,12 +1161,19 @@ interface CancelledRequestEntry {
   updatedAt: string;
 }
 
+interface DeletedUserEntry {
+  uid: string;
+  email: string;
+  deletedAt: string;
+}
+
 interface ExcelDataset {
   users: Record<string, ExcelUserRecord>;
   requests: Record<string, SubscriptionRequest & { _pendingServerSync?: boolean }>;
   progress: Record<string, UserProgress>;
   lessonCatalog: Record<string, LessonCatalogItem>;
   cancelledRequestIds?: Record<string, CancelledRequestEntry>;
+  deletedUsers?: Record<string, DeletedUserEntry>;
   siteConfig?: Partial<SiteConfig>;
 }
 
@@ -1186,8 +1193,26 @@ function createEmptyDataset(): ExcelDataset {
     requests: {},
     progress: {},
     lessonCatalog: {},
-    cancelledRequestIds: {}
+    cancelledRequestIds: {},
+    deletedUsers: {}
   };
+}
+
+function isDeletedUserInDataset(datasetOrOverlay?: Partial<ExcelDataset> | null, uid?: string, email?: string): boolean {
+  if (!datasetOrOverlay || !datasetOrOverlay.deletedUsers || typeof datasetOrOverlay.deletedUsers !== 'object') {
+    return false;
+  }
+  const cleanUid = String(uid || '').trim();
+  const cleanEm = String(email || '').trim().toLowerCase();
+  const dMap = datasetOrOverlay.deletedUsers;
+  if (cleanUid && dMap[cleanUid]) return true;
+  if (cleanEm && dMap[cleanEm]) return true;
+  for (const entry of Object.values(dMap)) {
+    if (entry && (entry.uid === cleanUid || (cleanEm && entry.email && entry.email.toLowerCase() === cleanEm))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const AUTH_IDB_NAME = 'linguapath_auth_idb_v1';
@@ -1387,6 +1412,10 @@ function readOverlayStore(): ExcelDataset {
         cancelledRequestIds:
           parsed?.cancelledRequestIds && typeof parsed.cancelledRequestIds === 'object'
             ? parsed.cancelledRequestIds
+            : {},
+        deletedUsers:
+          parsed?.deletedUsers && typeof parsed.deletedUsers === 'object'
+            ? parsed.deletedUsers
             : {},
         siteConfig: cfg
       };
@@ -4277,6 +4306,12 @@ async function pullFirestoreRequestsAndUsersForAdmin(
         const studentUid = String(raw.studentUid || '').trim();
         const email = String(raw.email || '').trim().toLowerCase().slice(0, 160);
         if (!email) return;
+        if (isDeletedUserInDataset(overlay, studentUid || fsUid, email)) {
+          try {
+            void deleteDoc(doc(firestoreDb, 'users', docSnap.id)).catch(() => {});
+          } catch (_) {}
+          return;
+        }
         const createdAt = pickEarliestRegistrationIso(raw.registeredAt, firestoreTimestampToIso(raw.createdAt));
         const updatedAt = firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString();
         const membershipUpdatedAt =
@@ -5742,10 +5777,16 @@ function getMergedDataset(): ExcelDataset {
 
   // Merge Users (entitlement-preserving merge so approved GitHub/Excel/Firestore unlocks are never hidden by stale free local cache)
   for (const [uid, rec] of Object.entries(baseWorkbookStore.users)) {
+    if (isDeletedUserInDataset(overlay, uid, rec.profile?.email)) {
+      continue;
+    }
     merged.users[uid] = { profile: { ...rec.profile }, passwordHash: rec.passwordHash };
   }
   for (const [uid, ovRec] of Object.entries(overlay.users)) {
     if (!ovRec?.profile?.email) continue;
+    if (isDeletedUserInDataset(overlay, uid, ovRec.profile?.email)) {
+      continue;
+    }
     const existingByUid = merged.users[uid];
     const existingByEmailKey = Object.keys(merged.users).find(
       (k) => merged.users[k].profile.email.toLowerCase() === ovRec.profile.email.toLowerCase()
@@ -5809,6 +5850,7 @@ function getMergedDataset(): ExcelDataset {
     }
   }
 
+  merged.deletedUsers = { ...(overlay.deletedUsers || {}) };
   merged.siteConfig = overlay.siteConfig;
   return merged;
 }
@@ -7923,6 +7965,13 @@ async function recoverAuthFromMirrorsIfNeeded(): Promise<boolean> {
     const recoveredUid = String(idbUid || idbSnap?.profile?.uid || '').trim();
     if (!recoveredUid && !idbSnap?.profile?.email) return false;
 
+    const ovCheck = readOverlayStore();
+    if (isDeletedUserInDataset(ovCheck, recoveredUid, idbSnap?.profile?.email)) {
+      clearAuthSession();
+      void clearAuthSessionIdb();
+      return false;
+    }
+
     if (idbToken && !getApiToken()) {
       setApiToken(String(idbToken));
     }
@@ -7931,6 +7980,7 @@ async function recoverAuthFromMirrorsIfNeeded(): Promise<boolean> {
       let ovChanged = false;
       for (const [k, rec] of Object.entries(idbUsers)) {
         if (!ov.users[k] && rec?.profile?.email) {
+          if (isDeletedUserInDataset(ov, k, rec.profile.email)) continue;
           ov.users[k] = rec;
           ovChanged = true;
         }
@@ -8514,6 +8564,7 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
     .filter(([uid, entry]) => {
       const em = String(entry?.profile?.email || '').trim().toLowerCase();
       if (!em || (entry as any)._syncedToBackend) return false;
+      if (isDeletedUserInDataset(overlay, uid, em)) return false;
       if (baseWorkbookStore.users[uid] || baseEmailSet.has(em)) return false;
       return /^sha256\$[a-f0-9]+\$[a-f0-9]{64}$/i.test(String(entry.passwordHash || ''));
     })
@@ -8544,18 +8595,21 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
   let githubSync: any = null;
   if (getApiToken() && getComputedAdmin()) {
     const freshOv = readOverlayStore();
-    const overlayUsersPayload = Object.values(freshOv.users || {}).map((rec) => {
-      const earliestReg = pickEarliestRegistrationIso(rec.profile?.registeredAt, rec.profile?.createdAt);
-      return {
-        ...rec.profile,
-        createdAt: earliestReg || rec.profile?.createdAt || '',
-        ...(earliestReg ? { registeredAt: earliestReg } : {}),
-        passwordHash: rec.passwordHash || ''
-      };
-    });
+    const overlayUsersPayload = Object.values(freshOv.users || {})
+      .filter((rec) => !isDeletedUserInDataset(freshOv, rec.profile?.uid, rec.profile?.email))
+      .map((rec) => {
+        const earliestReg = pickEarliestRegistrationIso(rec.profile?.registeredAt, rec.profile?.createdAt);
+        return {
+          ...rec.profile,
+          createdAt: earliestReg || rec.profile?.createdAt || '',
+          ...(earliestReg ? { registeredAt: earliestReg } : {}),
+          passwordHash: rec.passwordHash || ''
+        };
+      });
     const overlayRequestsPayload = Object.values(freshOv.requests || {});
     const overlayProgressPayload = Object.values(freshOv.progress || {});
     const overlayCatalogPayload = Object.values(freshOv.lessonCatalog || {});
+    const overlayDeletedUsersPayload = Object.values(freshOv.deletedUsers || {});
 
     const syncRes = await backendApiFetch('/api/admin/users/sync', {
       method: 'POST',
@@ -8563,7 +8617,8 @@ async function syncLocalDataToDatabase(options: { silent?: boolean } = {}): Prom
         users: overlayUsersPayload,
         requests: overlayRequestsPayload,
         progress: overlayProgressPayload,
-        lessonCatalog: overlayCatalogPayload
+        lessonCatalog: overlayCatalogPayload,
+        deletedUsers: overlayDeletedUsersPayload
       })
     }).catch(() => null);
     if (!syncRes || !syncRes.ok || !syncRes.data?.success) {
@@ -8999,6 +9054,15 @@ async function registerWithEmail(
   // Save immediately into the local Excel overlay store so login & Admin users.xlsx export work right away
   setTransientSessionCredentials(cleanEmail, rawPassword);
   const overlay = readOverlayStore();
+  if (overlay.deletedUsers) {
+    delete overlay.deletedUsers[cleanEmail];
+    delete overlay.deletedUsers[localUid];
+    for (const [k, d] of Object.entries(overlay.deletedUsers)) {
+      if (d?.email && d.email.toLowerCase() === cleanEmail) {
+        delete overlay.deletedUsers[k];
+      }
+    }
+  }
   overlay.users[localUid] = {
     profile: newProfile,
     passwordHash,
@@ -11336,6 +11400,82 @@ async function adminResetUserPassword(
     temporaryPassword: String(res.data.temporaryPassword || ''),
     user: res.data.user as UserProfile | undefined
   };
+}
+
+async function adminDeleteUser(userId: string): Promise<{ success: boolean; deletedUid: string }> {
+  if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
+  const cleanUid = String(userId || '').trim();
+  if (!cleanUid) throw new Error('User ID is required.');
+  if (state.user.uid === cleanUid) {
+    throw new Error('You cannot delete your own active administrator account.');
+  }
+
+  const ov = readOverlayStore();
+  const targetRec = ov.users[cleanUid] || baseWorkbookStore.users[cleanUid];
+  const targetEmail = String(targetRec?.profile?.email || '').trim().toLowerCase();
+  if (targetEmail === ADMIN_EMAIL.toLowerCase() || targetEmail === 'syndkyaw@gmail.com') {
+    throw new Error('Primary administrator account cannot be deleted.');
+  }
+
+  // 1. Record tombstone in overlay
+  ov.deletedUsers = ov.deletedUsers || {};
+  const delEntry: DeletedUserEntry = {
+    uid: cleanUid,
+    email: targetEmail,
+    deletedAt: new Date().toISOString()
+  };
+  ov.deletedUsers[cleanUid] = delEntry;
+  if (targetEmail) {
+    ov.deletedUsers[targetEmail] = delEntry;
+  }
+  if (ov.users[cleanUid]) delete ov.users[cleanUid];
+  if (ov.progress[cleanUid]) delete ov.progress[cleanUid];
+  writeOverlayStore(ov);
+
+  // 2. Remove from baseWorkbookStore & state
+  if (baseWorkbookStore.users[cleanUid]) delete baseWorkbookStore.users[cleanUid];
+  if (baseWorkbookStore.progress[cleanUid]) delete baseWorkbookStore.progress[cleanUid];
+  state.allUsers = state.allUsers.filter((u) => u.uid !== cleanUid && (targetEmail ? u.email.toLowerCase() !== targetEmail : true));
+
+  // 3. Remove from IDB overlayUsers
+  void idbGetAuthValue<Record<string, ExcelUserRecord>>('overlayUsers').then((existing) => {
+    if (existing && typeof existing === 'object' && existing[cleanUid]) {
+      delete existing[cleanUid];
+      return idbPutAuthValue('overlayUsers', existing);
+    }
+  });
+
+  // 4. Delete Firestore document if Firestore is reachable
+  const fsUid = targetRec?.profile?.firestoreUid || cleanUid;
+  if (fsUid) {
+    try {
+      void deleteDoc(doc(firestoreDb, 'users', fsUid)).catch(() => {});
+    } catch (_) {}
+  }
+
+  // 5. Call backend DELETE endpoint
+  const { hasBackend } = getBackendBridge();
+  if (hasBackend && getApiToken()) {
+    let res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(cleanUid)}`, {
+      method: 'DELETE'
+    }).catch(() => null);
+
+    if (!res || !res.ok) {
+      res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(cleanUid)}/delete`, {
+        method: 'POST',
+        body: JSON.stringify({ uid: cleanUid })
+      }).catch(() => null);
+    }
+
+    if (res?.ok && res.data) {
+      if (Array.isArray(res.data.allUsers)) {
+        state.allUsers = res.data.allUsers;
+      }
+    }
+  }
+
+  emitState();
+  return { success: true, deletedUid: cleanUid };
 }
 
 async function syncCatalogToBackend(
@@ -14776,6 +14916,7 @@ const LinguaAuth = {
   adminUpdateUserDetails,
   markUserReviewedAdmin,
   adminResetUserPassword,
+  adminDeleteUser,
   adminCreateUserAccount,
   fetchTeacherPresentations,
   saveTeacherPresentation,

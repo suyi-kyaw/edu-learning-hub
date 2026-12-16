@@ -12419,6 +12419,18 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         return fail('Account registration could not be verified in the database. Please retry.', 500);
       }
 
+      // Prune any prior deletion tombstone on re-registration
+      try {
+        const delMeta = await oneStrict<any>(env.DB, `SELECT value FROM d1_meta WHERE key = 'deleted_users'`).catch(() => null);
+        if (delMeta?.value) {
+          const list = JSON.parse(delMeta.value);
+          if (Array.isArray(list)) {
+            const nextList = list.filter((item: any) => item && item.email !== email && item.uid !== uid);
+            await env.DB.prepare(`UPDATE d1_meta SET value = ? WHERE key = 'deleted_users'`).bind(JSON.stringify(nextList)).run().catch(() => {});
+          }
+        }
+      } catch (_) {}
+
       const wbMeta = await rebuildAndPersistUsersWorkbookD1(env, { backgroundGitHubCtx: ctx });
       let welcomeQueueItem = await enqueueWelcomeEmailWorker(
         env.DB,
@@ -12489,6 +12501,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           hasSalt: Boolean(getRowField(userRow, 'passwordSalt', 'password_salt')),
           hasHash: Boolean(getRowField(userRow, 'passwordHash', 'password_hash'))
         } : 'USER_NOT_FOUND_IN_D1');
+
+        try {
+          const delMeta = await one<any>(env.DB, `SELECT value FROM d1_meta WHERE key = 'deleted_users'`).catch(() => null);
+          if (delMeta?.value) {
+            const dList = JSON.parse(delMeta.value);
+            if (Array.isArray(dList) && dList.some((d: any) => d && (d.email === email || (userRow && d.uid === userRow.uid)))) {
+              return fail('Incorrect email or password.', 401);
+            }
+          }
+        } catch (_) {}
 
         let ok = false;
         try {
@@ -13211,14 +13233,43 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       const inRequests = Array.isArray(body.requests) ? body.requests : [];
       const inProgress = Array.isArray(body.progress) ? body.progress : [];
       const inCatalog = Array.isArray(body.lessonCatalog) ? body.lessonCatalog : [];
+      const inDeletedUsers = Array.isArray(body.deletedUsers) ? body.deletedUsers : [];
       const stmts: D1PreparedStatement[] = [];
       const nowIso = new Date().toISOString();
+
+      let deletedList: any[] = [];
+      try {
+        const delMeta = await one<any>(env.DB, `SELECT value FROM d1_meta WHERE key = 'deleted_users'`).catch(() => null);
+        if (delMeta?.value) {
+          try { deletedList = JSON.parse(delMeta.value); } catch (_) {}
+        }
+      } catch (_) {}
+      if (!Array.isArray(deletedList)) deletedList = [];
+      if (inDeletedUsers.length > 0) {
+        for (const d of inDeletedUsers) {
+          if (!d) continue;
+          const dUid = String(d.uid || '').trim();
+          const dEm = String(d.email || '').trim().toLowerCase();
+          if (!deletedList.some((x: any) => x && (x.uid === dUid || (dEm && x.email === dEm)))) {
+            deletedList.push({ uid: dUid, email: dEm, deletedAt: d.deletedAt || nowIso });
+          }
+        }
+        await env.DB.prepare(`INSERT INTO d1_meta (key, value) VALUES ('deleted_users', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(JSON.stringify(deletedList)).run().catch(() => {});
+      }
+
+      const isDeletedInD1 = (uUid: string, uEmail: string) => {
+        return deletedList.some((d: any) => d && (d.uid === uUid || (uEmail && d.email === uEmail)));
+      };
 
       await withD1TableRepair(env.DB, async () => {
         for (const u of inUsers) {
           const email = String(u?.email || '').trim().toLowerCase();
           const uid = String(u?.uid || '').trim();
           if (!email || !uid) continue;
+          if (isDeletedInD1(uid, email)) {
+            await env.DB.prepare(`DELETE FROM users WHERE uid = ? OR LOWER(email) = ?`).bind(uid, email).run().catch(() => {});
+            continue;
+          }
           const existing = await oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ? OR LOWER(email) = ?`, uid, email);
           const exTs = Date.parse(String(getRowField(existing, 'updatedAt', 'updated_at') || '')) || 0;
           const inTs = Date.parse(String(u.updatedAt || '')) || 0;
@@ -13459,10 +13510,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const admin = await requireAdminWorker(request, env);
     if (admin instanceof Response) return admin;
     const uid = decodeURIComponent(adminUserDeleteMatch[1]);
-    const targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid);
-    if (!targetUser) return fail('User account not found.', 404);
-
-    const targetEmailLower = String(targetUser.email || '').trim().toLowerCase();
+    let targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid);
+    if (!targetUser && uid.includes('@')) {
+      targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE LOWER(email) = ?`, uid.toLowerCase());
+    }
+    const targetEmailLower = targetUser ? String(targetUser.email || '').trim().toLowerCase() : (uid.includes('@') ? uid.toLowerCase() : '');
     const isPrimaryAdminTarget = targetEmailLower === ADMIN_EMAIL.toLowerCase() || targetEmailLower === 'syndkyaw@gmail.com';
     const isSelfTarget = String(admin.user.uid) === String(uid);
     if (isPrimaryAdminTarget) {
@@ -13473,10 +13525,22 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }
 
     await withD1TableRepair(env.DB, async () => {
-      await env.DB.prepare(`DELETE FROM users WHERE uid = ?`).bind(uid).run();
+      await env.DB.prepare(`DELETE FROM users WHERE uid = ? OR LOWER(email) = ?`).bind(uid, targetEmailLower || uid).run();
       await env.DB.prepare(`DELETE FROM user_progress WHERE uid = ?`).bind(uid).run().catch(() => {});
       await env.DB.prepare(`DELETE FROM subscription_requests WHERE userId = ?`).bind(uid).run().catch(() => {});
     });
+
+    try {
+      const delMeta = await one<any>(env.DB, `SELECT value FROM d1_meta WHERE key = 'deleted_users'`).catch(() => null);
+      let deletedList: any[] = [];
+      if (delMeta?.value) {
+        try { deletedList = JSON.parse(delMeta.value); } catch (_) {}
+      }
+      if (!Array.isArray(deletedList)) deletedList = [];
+      deletedList = deletedList.filter((d: any) => d && d.uid !== uid && (targetEmailLower ? d.email !== targetEmailLower : true));
+      deletedList.push({ uid, email: targetEmailLower, deletedAt: new Date().toISOString() });
+      await env.DB.prepare(`INSERT INTO d1_meta (key, value) VALUES ('deleted_users', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(JSON.stringify(deletedList)).run().catch(() => {});
+    } catch (_) {}
 
     const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
     const allUserRows = await allStrict<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`);

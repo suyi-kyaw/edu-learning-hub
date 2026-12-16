@@ -1086,18 +1086,41 @@
   function readLocalOverlaySafe() {
     try {
       var raw = safeStorageGet(OVERLAY_STORAGE_KEY);
-      if (!raw) return { users: {}, requests: {}, progress: {}, lessonCatalog: {} };
+      if (!raw) return { users: {}, requests: {}, progress: {}, lessonCatalog: {}, deletedUsers: {} };
       var parsed = JSON.parse(raw);
       return {
         users: (parsed && parsed.users && typeof parsed.users === 'object') ? parsed.users : {},
         requests: (parsed && parsed.requests && typeof parsed.requests === 'object') ? parsed.requests : {},
         progress: (parsed && parsed.progress && typeof parsed.progress === 'object') ? parsed.progress : {},
         lessonCatalog: (parsed && parsed.lessonCatalog && typeof parsed.lessonCatalog === 'object') ? parsed.lessonCatalog : {},
+        deletedUsers: (parsed && parsed.deletedUsers && typeof parsed.deletedUsers === 'object') ? parsed.deletedUsers : {},
         siteConfig: parsed && parsed.siteConfig ? parsed.siteConfig : undefined
       };
     } catch (_) {
-      return { users: {}, requests: {}, progress: {}, lessonCatalog: {} };
+      return { users: {}, requests: {}, progress: {}, lessonCatalog: {}, deletedUsers: {} };
     }
+  }
+
+  function isFastUserDeleted(email, uid, optionalOverlay) {
+    try {
+      var ov = optionalOverlay || readLocalOverlaySafe();
+      if (!ov || !ov.deletedUsers || typeof ov.deletedUsers !== 'object') {
+        return false;
+      }
+      var cleanEmail = String(email || '').trim().toLowerCase();
+      var cleanUid = String(uid || '').trim();
+      var dMap = ov.deletedUsers;
+      if (cleanUid && dMap[cleanUid]) return true;
+      if (cleanEmail && dMap[cleanEmail]) return true;
+      var vals = Object.values(dMap);
+      for (var i = 0; i < vals.length; i++) {
+        var e = vals[i];
+        if (!e) continue;
+        if (cleanUid && e.uid === cleanUid) return true;
+        if (cleanEmail && e.email && String(e.email).toLowerCase() === cleanEmail) return true;
+      }
+    } catch (_) {}
+    return false;
   }
 
   function readSessionCacheSafe() {
@@ -1180,9 +1203,12 @@
             ? data.users
             : (data.users && typeof data.users === 'object' ? Object.values(data.users) : []);
           var map = {};
+          var ovFast = readLocalOverlaySafe();
           for (var j = 0; j < rawUsers.length; j++) {
             var norm = normalizeUserRecord(rawUsers[j]);
-            if (norm) map[norm.profile.email] = norm;
+            if (norm && !isFastUserDeleted(norm.profile.email, norm.profile.uid, ovFast)) {
+              map[norm.profile.email] = norm;
+            }
           }
           if (Object.keys(map).length > 0) {
             staticUsersCache = {
@@ -1216,7 +1242,9 @@
             var xMap = {};
             for (var rIdx = 0; rIdx < rows.length; rIdx++) {
               var xNorm = normalizeUserRecord(rows[rIdx]);
-              if (xNorm) xMap[xNorm.profile.email] = xNorm;
+              if (xNorm && !isFastUserDeleted(xNorm.profile.email, xNorm.profile.uid, ovFast)) {
+                xMap[xNorm.profile.email] = xNorm;
+              }
             }
             if (Object.keys(xMap).length > 0) {
               staticUsersCache = {
@@ -1331,14 +1359,22 @@
   function findCandidateRecord(email, staticStore) {
     var clean = String(email || '').trim().toLowerCase();
     var ov = readLocalOverlaySafe();
+    if (isFastUserDeleted(clean, null, ov)) {
+      return null;
+    }
     var ovMatch = null;
     Object.values(ov.users || {}).forEach(function (entry) {
       var norm = normalizeUserRecord(entry);
       if (norm && norm.profile.email === clean) {
-        ovMatch = norm;
+        if (!isFastUserDeleted(clean, norm.profile.uid, ov)) {
+          ovMatch = norm;
+        }
       }
     });
     var staticMatch = staticStore && staticStore.byEmail ? staticStore.byEmail[clean] || null : null;
+    if (staticMatch && isFastUserDeleted(clean, staticMatch.uid, ov)) {
+      staticMatch = null;
+    }
     if (ovMatch && staticMatch) {
       var mergedProf = mergeFastProfileEntitlementSafe(
         staticMatch.profile,
@@ -1737,6 +1773,12 @@
         if (!fastSessionOverride.allUsers && Array.isArray(base.allUsers) && base.allUsers.length > 0) {
           merged.allUsers = base.allUsers;
         }
+        if (Array.isArray(merged.allUsers)) {
+          var ovAllFast = readLocalOverlaySafe();
+          merged.allUsers = merged.allUsers.filter(function (u) {
+            return !isFastUserDeleted(u && u.email, u && u.uid, ovAllFast);
+          });
+        }
         if (!fastSessionOverride.allRequests && Array.isArray(base.allRequests)) {
           merged.allRequests = base.allRequests;
         }
@@ -1831,6 +1873,19 @@
         isLoggingOut = false;
         authSessionEpoch += 1;
         fastSessionOverride = null;
+        var cleanEmail = String((params && params.email) || '').trim().toLowerCase();
+        if (cleanEmail) {
+          var ovReg = readLocalOverlaySafe();
+          if (ovReg && ovReg.deletedUsers) {
+            delete ovReg.deletedUsers[cleanEmail];
+            for (var dK in ovReg.deletedUsers) {
+              if (ovReg.deletedUsers[dK] && String(ovReg.deletedUsers[dK].email || '').toLowerCase() === cleanEmail) {
+                delete ovReg.deletedUsers[dK];
+              }
+            }
+            safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovReg), false);
+          }
+        }
         var resProf = await origRegisterWithEmail(params, options);
         notifyAllListeners();
         return resProf;
@@ -2831,8 +2886,37 @@
 
       var ov = readLocalOverlaySafe();
       var targetEmail = '';
+      if (ov.users && ov.users[cleanUid] && ov.users[cleanUid].profile) {
+        targetEmail = String(ov.users[cleanUid].profile.email || '').trim().toLowerCase();
+      }
+      if (!targetEmail && snap && Array.isArray(snap.allUsers)) {
+        var foundInSnap = snap.allUsers.find(function (u) { return u && u.uid === cleanUid; });
+        if (foundInSnap && foundInSnap.email) {
+          targetEmail = String(foundInSnap.email).trim().toLowerCase();
+        }
+      }
+      if (!targetEmail && staticUsersCache && Array.isArray(staticUsersCache.allProfiles)) {
+        var foundInStatic = staticUsersCache.allProfiles.find(function (p) { return p && p.uid === cleanUid; });
+        if (foundInStatic && foundInStatic.email) {
+          targetEmail = String(foundInStatic.email).trim().toLowerCase();
+        }
+      }
+      if (targetEmail === 'syndkyaw@gmail.com') {
+        throw new Error('Primary administrator account cannot be deleted.');
+      }
+
+      // 1. Record tombstone in overlay
+      ov.deletedUsers = ov.deletedUsers || {};
+      var delTombstone = {
+        uid: cleanUid,
+        email: targetEmail,
+        deletedAt: new Date().toISOString()
+      };
+      ov.deletedUsers[cleanUid] = delTombstone;
+      if (targetEmail) {
+        ov.deletedUsers[targetEmail] = delTombstone;
+      }
       if (ov.users && ov.users[cleanUid]) {
-        targetEmail = String((ov.users[cleanUid].profile && ov.users[cleanUid].profile.email) || '').trim().toLowerCase();
         delete ov.users[cleanUid];
       }
       if (ov.progress && ov.progress[cleanUid]) {
@@ -2850,11 +2934,7 @@
       if (staticUsersCache) {
         if (Array.isArray(staticUsersCache.allProfiles)) {
           staticUsersCache.allProfiles = staticUsersCache.allProfiles.filter(function (p) {
-            if (p.uid === cleanUid) {
-              if (!targetEmail) targetEmail = String(p.email || '').trim().toLowerCase();
-              return false;
-            }
-            return true;
+            return p.uid !== cleanUid && (!targetEmail || String(p.email || '').toLowerCase() !== targetEmail);
           });
         }
         if (targetEmail && staticUsersCache.byEmail && staticUsersCache.byEmail[targetEmail]) {
@@ -2864,10 +2944,21 @@
 
       if (fastSessionOverride && Array.isArray(fastSessionOverride.allUsers)) {
         fastSessionOverride.allUsers = fastSessionOverride.allUsers.filter(function (u) {
-          return u.uid !== cleanUid;
+          return u.uid !== cleanUid && (!targetEmail || String(u.email || '').toLowerCase() !== targetEmail);
         });
       }
       notifyAllListeners();
+
+      // Delegate to underlying original client if available
+      if (origApi && typeof origApi.adminDeleteUser === 'function') {
+        try {
+          await origApi.adminDeleteUser(cleanUid);
+          notifyAllListeners();
+          return { success: true, uid: cleanUid };
+        } catch (origErr) {
+          console.warn('[FAST_AUTH] origApi.adminDeleteUser note:', origErr && origErr.message);
+        }
+      }
 
       var lb = global.LinguaBackend || null;
       var apiCandidates = [];
@@ -2917,10 +3008,7 @@
         }
       }
 
-      if (typeof api.syncLocalDataToDatabase === 'function') {
-        void api.syncLocalDataToDatabase().catch(function () {});
-      }
-
+      notifyAllListeners();
       return { success: true, uid: cleanUid };
     };
 

@@ -1713,10 +1713,13 @@ function findAndSyncExcelUser(store, email, password) {
     if (!sheetName) return null;
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: '' });
     const targetEmail = String(email || '').trim().toLowerCase();
+    if (store.deletedUsers && store.deletedUsers[targetEmail]) return null;
     const row = rows.find(
       (r) => String(r.email || r.Email || '').trim().toLowerCase() === targetEmail
     );
     if (!row) return null;
+    const uidFromRow = String(row.uid || row.UID || '').trim();
+    if (store.deletedUsers && (store.deletedUsers[uidFromRow] || store.deletedUsers[targetEmail])) return null;
 
     const storedPw = String(row.passwordHash || row.password || row.Password || '').trim();
     if (!storedPw) return null;
@@ -1816,6 +1819,7 @@ function syncAllExcelUsers(store) {
           const email = String(row.email || row.Email || '').trim().toLowerCase();
           if (!email) continue;
           const uid = String(row.uid || row.UID || '').trim() || `usr_${email.replace(/[^a-z0-9]/g, '_')}`;
+          if (store.deletedUsers && (store.deletedUsers[uid] || store.deletedUsers[email])) continue;
           if (!store.users[uid]) {
             const resolvedRowRole = normalizeServerRole(row.role, email);
             const isAdminRow = resolvedRowRole === 'admin';
@@ -4840,6 +4844,10 @@ app.post('/api/auth/register', jsonParser, async (req, res) => {
     };
 
     store.users[uid] = newUser;
+    if (store.deletedUsers) {
+      delete store.deletedUsers[email];
+      delete store.deletedUsers[uid];
+    }
     if (!store.userProgress[uid]) {
       store.userProgress[uid] = sanitizeProgressInput(null, uid);
     }
@@ -4895,7 +4903,13 @@ app.post('/api/auth/login', jsonParser, (req, res) => {
     }
 
     const store = readAuthStore();
+    if (store.deletedUsers && store.deletedUsers[email]) {
+      return res.status(401).json({ success: false, error: 'Incorrect email or password.' });
+    }
     let user = findUserByEmail(store, email);
+    if (user && store.deletedUsers && store.deletedUsers[user.uid]) {
+      return res.status(401).json({ success: false, error: 'Incorrect email or password.' });
+    }
     let verified = Boolean(user && password && verifyPassword(password, user.passwordSalt, user.passwordHash));
     if (!verified && user && passwordHash && user.passwordHash && /^sha256\$[^$]+\$[a-f0-9]{64}$/i.test(passwordHash)) {
       verified = String(user.passwordHash).toLowerCase() === passwordHash.toLowerCase();
@@ -7490,13 +7504,32 @@ app.post('/api/admin/users/sync', requireAdminToken, jsonParser, async (req, res
     const inRequests = Array.isArray(body.requests) ? body.requests : [];
     const inProgress = Array.isArray(body.progress) ? body.progress : [];
     const inCatalog = Array.isArray(body.lessonCatalog) ? body.lessonCatalog : [];
+    const inDeletedUsers = Array.isArray(body.deletedUsers) ? body.deletedUsers : [];
     const store = readAuthStore();
     const nowIso = new Date().toISOString();
+
+    if (inDeletedUsers.length > 0) {
+      store.deletedUsers = store.deletedUsers || {};
+      for (const d of inDeletedUsers) {
+        if (!d) continue;
+        const dUid = String(d.uid || '').trim();
+        const dEm = String(d.email || '').trim().toLowerCase();
+        if (dUid) store.deletedUsers[dUid] = { uid: dUid, email: dEm, deletedAt: d.deletedAt || nowIso };
+        if (dEm) store.deletedUsers[dEm] = { uid: dUid, email: dEm, deletedAt: d.deletedAt || nowIso };
+        if (dUid && store.users[dUid]) delete store.users[dUid];
+        const userByEm = dEm ? findUserByEmail(store, dEm) : null;
+        if (userByEm && userByEm.uid && store.users[userByEm.uid]) delete store.users[userByEm.uid];
+      }
+    }
 
     for (const u of inUsers) {
       const email = String(u?.email || '').trim().toLowerCase();
       const uid = String(u?.uid || '').trim();
       if (!email || !uid) continue;
+      if (store.deletedUsers && (store.deletedUsers[uid] || store.deletedUsers[email])) {
+        if (store.users[uid]) delete store.users[uid];
+        continue;
+      }
       const existingByUid = store.users[uid];
       const existingByEmail = findUserByEmail(store, email);
       const existing = existingByUid || existingByEmail;
@@ -7844,17 +7877,30 @@ const handleAdminDeleteUser = async (req, res) => {
   try {
     const uid = String(req.params.uid || '').trim();
     const store = readAuthStore();
-    const targetUser = store.users[uid];
-    if (!targetUser) {
-      return res.status(404).json({ success: false, error: 'User account not found.' });
+    let targetUser = store.users[uid] || findUserByEmail(store, uid);
+    let emailLower = targetUser ? String(targetUser.email || '').trim().toLowerCase() : '';
+    if (!emailLower && uid.includes('@')) {
+      emailLower = uid.toLowerCase();
     }
-    const emailLower = String(targetUser.email || '').trim().toLowerCase();
     const isPrimaryAdmin = emailLower === ADMIN_EMAIL.toLowerCase() || emailLower === 'syndkyaw@gmail.com';
     const isCallerSelf = Boolean(req.authUser && String(req.authUser.uid) === String(uid));
     if (isPrimaryAdmin || isCallerSelf) {
       return res.status(400).json({ success: false, error: 'Primary administrator or your own active account cannot be deleted.' });
     }
-    delete store.users[uid];
+
+    store.deletedUsers = store.deletedUsers || {};
+    const delTomb = { uid, email: emailLower, deletedAt: new Date().toISOString() };
+    store.deletedUsers[uid] = delTomb;
+    if (emailLower) {
+      store.deletedUsers[emailLower] = delTomb;
+    }
+
+    if (store.users[uid]) {
+      delete store.users[uid];
+    }
+    if (targetUser && targetUser.uid && store.users[targetUser.uid]) {
+      delete store.users[targetUser.uid];
+    }
     if (store.userProgress && store.userProgress[uid]) {
       delete store.userProgress[uid];
     }
@@ -7862,10 +7908,10 @@ const handleAdminDeleteUser = async (req, res) => {
     if (store.emailVerifications && store.emailVerifications[uid]) {
       delete store.emailVerifications[uid];
     }
-    writeAuthStore(store, { skipAsyncGitHub: true });
-    const githubSync = await syncUsersFilesToGitHubNode(`Permanently delete user ${targetUser.email || uid}`);
+    writeAuthStore(store, { skipAsyncGitHub: false });
+    const githubSync = await syncUsersFilesToGitHubNode(`Permanently delete user ${emailLower || uid}`);
     const allUsers = Object.values(store.users).map(sanitizeUserPublic);
-    res.json({ success: true, allUsers, githubSync });
+    res.json({ success: true, deletedUid: uid, allUsers, githubSync });
   } catch (err) {
     console.error('DELETE /api/admin/users/:uid error:', err);
     res.status(500).json({ success: false, error: 'Failed to delete user account.' });
