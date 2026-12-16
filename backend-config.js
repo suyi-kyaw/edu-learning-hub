@@ -119,8 +119,8 @@
   function setSiteWorkerBase(rawUrl) {
     var prev = SITE_WORKER_BASE;
     var clean = normalizeBaseUrl(rawUrl);
-    // If running on a self-hosted backend, don't set a foreign worker base unless manually overridden
-    if (isSelfHostedBackend() && !getStoredOverride()) {
+    // On self-hosted preview/localhost/Node/Worker origins, always use the current origin server
+    if (isSelfHostedBackend()) {
       SITE_WORKER_BASE = '';
       return '';
     }
@@ -211,14 +211,15 @@
   }
 
   function getApiBase() {
-    var stored = getStoredOverride();
-    if (stored) return stored;
-
-    // When running on Cloudflare Workers, Node, or localhost, NEVER redirect requests across domains.
-    // The current host serves /api directly on the same origin.
+    // When running on preview, Node, localhost, or directly on the Worker host,
+    // ALWAYS use the current origin server and ignore any stale localStorage Worker override
+    // so auth/delete/register actions never split across two different databases.
     if (isSelfHostedBackend()) {
       return '';
     }
+
+    var stored = getStoredOverride();
+    if (stored) return stored;
 
     // On GitHub Pages / www.jiede-edu.com, prefer sticky verified origin, configured Worker URL, default Worker URL, then custom API domain fallback
     return (
@@ -231,10 +232,10 @@
   }
 
   function getApiBaseCandidates() {
-    var stored = getStoredOverride();
-    if (isSelfHostedBackend() && !stored) {
+    if (isSelfHostedBackend()) {
       return [''];
     }
+    var stored = getStoredOverride();
     var list = [];
     var seen = {};
     var push = function (raw) {
@@ -337,7 +338,7 @@
     if (!raw) return '';
     if (/^https?:\/\//i.test(raw)) return raw;
     var rel = raw.charAt(0) === '/' ? raw : '/' + raw;
-    if (isSelfHostedBackend() && !getStoredOverride()) {
+    if (isSelfHostedBackend()) {
       return rel;
     }
     var base = getApiBase();

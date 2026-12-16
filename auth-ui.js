@@ -1801,8 +1801,8 @@
     const steps = [
       {
         id: 'validate',
-        label: 'Check email & phone availability',
-        desc: 'Verify that your email address and phone number are not already registered'
+        label: 'Check email availability',
+        desc: 'Verify that your email address is not already registered'
       },
       {
         id: 'saving',
@@ -1852,7 +1852,7 @@
           : 'Account Saved — Check Your Email to Confirm'
         : phase === 'error'
         ? isDuplicate
-          ? 'Duplicate Email or Phone Detected'
+          ? 'Email Already Registered'
           : 'Storage Failed — Account Locked Until Saved'
         : 'Still Registering — Please Do Not Close This Window';
 
@@ -1867,7 +1867,7 @@
             `We saved your account and sent a verification email to ${displayEmail || 'your inbox'} with both a 6-digit code and a clickable confirmation link. Please confirm your email before signing in.`
         : phase === 'error'
         ? isDuplicate
-          ? registrationState.errorMessage || 'An account with this email or phone number already exists.'
+          ? registrationState.errorMessage || 'An account with this email already exists. Please sign in instead.'
           : `${registrationState.errorMessage || 'Unable to store your account right now.'} Your account cannot sign in until it finishes saving to the Database & Excel store.`
         : registrationState.detail ||
           'Please wait while we check your details and save your registration to the Database & Excel store.';
@@ -3190,7 +3190,7 @@
       modalMode = 'registering';
       registrationState.phase = 'pending';
       registrationState.step = 'validate';
-      registrationState.detail = 'Checking email & phone availability…';
+      registrationState.detail = 'Checking email availability…';
       registrationState.errorMessage = '';
       registrationState.isDuplicateEmail = false;
       registrationState.isDuplicatePhone = false;
@@ -3242,14 +3242,26 @@
         showToast('Account registered & verified in Database & Excel!');
         renderModal();
       } catch (err) {
+        if (err && (err.code === 'email-not-verified' || err.requiresEmailVerification)) {
+          openEmailVerificationView({
+            uid: err.uid || '',
+            email: err.email || creds.email,
+            username: err.username || creds.username,
+            notice:
+              err.message ||
+              'This email is already registered but has not been verified yet. Enter your 6-digit verification code or click Resend Verification Email below.'
+          });
+          showToast('This email is awaiting verification — enter your code or resend below.', 'info');
+          return;
+        }
         const msg = formatAuthError(err, 'Unable to save registration to Database & Excel.');
         registrationState.phase = 'error';
         registrationState.errorMessage = msg;
         registrationState.isDuplicateEmail =
           err?.code === 'email-already-in-use' || /email.*already exists|already registered/i.test(msg);
-        registrationState.isDuplicatePhone =
-          err?.code === 'phone-already-in-use' || /phone number.*already/i.test(msg);
-        if (registrationState.isDuplicateEmail || registrationState.isDuplicatePhone) {
+        registrationState.isDuplicatePhone = false;
+        if (registrationState.isDuplicateEmail) {
+          registrationState.step = 'validate';
           clearTransientRegistrationCreds();
         }
         renderModal();
@@ -3393,7 +3405,7 @@
         authTab = 'signin';
         feedbackBanner = {
           type: 'info',
-          text: 'An account with this email or phone number is already registered. Sign in below.'
+          text: 'An account with this email is already registered. Sign in below.'
         };
         renderModal();
       };

@@ -12465,7 +12465,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         );
       };
 
-      const existing = await oneStrict<any>(env.DB, `SELECT uid, email FROM users WHERE LOWER(email) = ?`, email);
+      const existing = await oneStrict<any>(env.DB, `SELECT * FROM users WHERE LOWER(email) = ?`, email);
       if (existing) {
         if (isRowTombstoned(String(existing.uid || ''), email)) {
           await withD1TableRepair(env.DB, async () => {
@@ -12474,25 +12474,23 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             await env.DB.prepare(`DELETE FROM subscription_requests WHERE userId = ?`).bind(existing.uid).run().catch(() => {});
           });
         } else {
+          const cleanExisting = sanitizeWorkerUserRow(existing);
+          if (cleanExisting && cleanExisting.emailVerified === false && cleanExisting.role !== 'admin') {
+            return json(
+              {
+                success: false,
+                code: 'email-not-verified',
+                requiresEmailVerification: true,
+                uid: cleanExisting.uid,
+                email: cleanExisting.email,
+                username: cleanExisting.username || 'Learner',
+                error:
+                  'This email is already registered but has not been verified yet. Enter your 6-digit verification code or click Resend Verification Email.'
+              },
+              409
+            );
+          }
           return fail('An account with this email already exists. Please sign in instead.', 409, { code: 'email-already-in-use' });
-        }
-      }
-
-      // Check duplicate normalized phone number across active non-tombstoned users
-      const normPhoneDigits = String(phoneNumber || '').replace(/\D+/g, '');
-      if (normPhoneDigits.length >= 6) {
-        const allUserPhones = await all<any>(env.DB, `SELECT uid, email, phoneNumber FROM users`).catch(() => []);
-        const dupPhoneRow = allUserPhones.find((r: any) => {
-          if (!r || isRowTombstoned(String(r.uid || ''), String(r.email || ''))) return false;
-          const d = String(getRowField(r, 'phoneNumber', 'phone_number', 'phone') || '').replace(/\D+/g, '');
-          return d.length >= 6 && d === normPhoneDigits;
-        });
-        if (dupPhoneRow) {
-          return fail(
-            'An account with this phone number already exists. Please sign in or use a different phone number.',
-            409,
-            { code: 'phone-already-in-use' }
-          );
         }
       }
 

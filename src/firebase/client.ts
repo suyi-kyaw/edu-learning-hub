@@ -9163,7 +9163,7 @@ async function registerWithEmail(
   // 1. AUTHORITATIVE BACKEND FIRST: Ask Cloudflare/Node backend BEFORE consulting potentially stale CDN/Excel caches
   // so a recently deleted user can re-register immediately without hitting a stale local/GitHub duplicate error.
   if (hasBackend) {
-    onProgress?.('saving', 'Checking availability & saving your account to Database & Excel…');
+    onProgress?.('validate', 'Checking email availability…');
     try {
       const appOrigin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
       const res = await backendApiFetch(
@@ -9186,6 +9186,7 @@ async function registerWithEmail(
       }
 
       if (res.ok && res.data?.success && res.data?.requiresEmailVerification) {
+        onProgress?.('saving', 'Account saved to Database & Excel…');
         const syncedUid = String(res.data.uid || res.data.profile?.uid || localUid);
         purgeStaleEmailRecordsLocally(cleanEmail, syncedUid);
 
@@ -9244,6 +9245,7 @@ async function registerWithEmail(
       }
 
       if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
+        onProgress?.('saving', 'Account saved to Database & Excel…');
         const syncedUid = String(res.data.user.uid);
         setTransientSessionCredentials(cleanEmail, rawPassword);
         purgeStaleEmailRecordsLocally(cleanEmail, syncedUid);
@@ -9273,22 +9275,37 @@ async function registerWithEmail(
         syncedToCloudflare = true;
       } else if (
         !res.isHtml &&
-        (res.status === 409 ||
-          res.data?.code === 'email-already-in-use' ||
-          res.data?.code === 'phone-already-in-use')
+        (res.data?.code === 'email-not-verified' || res.data?.requiresEmailVerification)
+      ) {
+        setApiToken(null);
+        clearAuthSession();
+        const unvErr: any = new Error(
+          res.data?.error ||
+            'This email is already registered but has not been verified yet. Enter your 6-digit verification code or click Resend Verification Email.'
+        );
+        unvErr.code = 'email-not-verified';
+        unvErr.requiresEmailVerification = true;
+        unvErr.uid = String(res.data?.uid || '');
+        unvErr.email = String(res.data?.email || cleanEmail);
+        unvErr.username = String(res.data?.username || cleanUsername);
+        throw unvErr;
+      } else if (
+        !res.isHtml &&
+        (res.status === 409 || res.data?.code === 'email-already-in-use')
       ) {
         setApiToken(null);
         clearAuthSession();
         const dupErr: any = new Error(
-          res.data?.error || 'An account with this email or phone number already exists. Please sign in instead.'
+          res.data?.error || 'An account with this email already exists. Please sign in instead.'
         );
         dupErr.code = res.data?.code || 'email-already-in-use';
         throw dupErr;
       }
     } catch (syncErr: any) {
       if (
+        syncErr?.code === 'email-not-verified' ||
+        syncErr?.requiresEmailVerification ||
         syncErr?.code === 'email-already-in-use' ||
-        syncErr?.code === 'phone-already-in-use' ||
         (syncErr?.message && /already exists/i.test(String(syncErr.message)))
       ) {
         throw syncErr;
@@ -9306,23 +9323,20 @@ async function registerWithEmail(
       (u) => String(u?.profile?.email || '').trim().toLowerCase() === cleanEmail
     );
     if (duplicateEntry) {
+      if (duplicateEntry.profile?.emailVerified === false && duplicateEntry.profile?.role !== 'admin') {
+        const unvErr: any = new Error(
+          'This email is already registered but has not been verified yet. Enter your 6-digit verification code or click Resend Verification Email.'
+        );
+        unvErr.code = 'email-not-verified';
+        unvErr.requiresEmailVerification = true;
+        unvErr.uid = String(duplicateEntry.profile.uid || '');
+        unvErr.email = cleanEmail;
+        unvErr.username = String(duplicateEntry.profile.username || cleanUsername);
+        throw unvErr;
+      }
       const dupErr: any = new Error('An account with this email already exists. Please sign in instead.');
       dupErr.code = 'email-already-in-use';
       throw dupErr;
-    }
-    const cleanPhoneDigits = cleanPhone.replace(/\D+/g, '');
-    if (cleanPhoneDigits.length >= 6) {
-      const dupPhoneEntry = Object.values(currentDataset.users).find((u) => {
-        const d = String(u?.profile?.phoneNumber || '').replace(/\D+/g, '');
-        return d.length >= 6 && d === cleanPhoneDigits;
-      });
-      if (dupPhoneEntry) {
-        const dupPhoneErr: any = new Error(
-          'An account with this phone number already exists. Please sign in or use a different phone number.'
-        );
-        dupPhoneErr.code = 'phone-already-in-use';
-        throw dupPhoneErr;
-      }
     }
 
     onProgress?.('saving', 'Saving your account to Excel store…');

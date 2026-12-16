@@ -4871,28 +4871,25 @@ app.post('/api/auth/register', jsonParser, async (req, res) => {
       if (isDeletedRecord(existingRegUser)) {
         delete store.users[existingRegUser.uid];
         if (store.userProgress?.[existingRegUser.uid]) delete store.userProgress[existingRegUser.uid];
+      } else if (
+        existingRegUser.emailVerified === false &&
+        normalizeServerRole(existingRegUser.role, existingRegUser.email) !== 'admin'
+      ) {
+        return res.status(409).json({
+          success: false,
+          code: 'email-not-verified',
+          requiresEmailVerification: true,
+          uid: existingRegUser.uid,
+          email: existingRegUser.email,
+          username: existingRegUser.username || 'Learner',
+          error:
+            'This email is already registered but has not been verified yet. Enter your 6-digit verification code or click Resend Verification Email.'
+        });
       } else {
         return res.status(409).json({
           success: false,
           code: 'email-already-in-use',
           error: 'An account with this email already exists. Please sign in instead.'
-        });
-      }
-    }
-
-    // Check duplicate normalized phone number across active non-deleted users
-    const normPhoneDigits = String(phoneNumber || '').replace(/\D+/g, '');
-    if (normPhoneDigits.length >= 6) {
-      const existingPhoneUser = Object.values(store.users || {}).find((u) => {
-        if (!u || isDeletedRecord(u)) return false;
-        const uDigits = String(u.phoneNumber || '').replace(/\D+/g, '');
-        return uDigits.length >= 6 && uDigits === normPhoneDigits;
-      });
-      if (existingPhoneUser) {
-        return res.status(409).json({
-          success: false,
-          code: 'phone-already-in-use',
-          error: 'An account with this phone number already exists. Please sign in or use a different phone number.'
         });
       }
     }
@@ -12765,34 +12762,43 @@ app.use(
 );
 
 // Self-healing Firebase browser bundle builder: ensures /vendor/firebase-app.js always
-// matches src/firebase/client.ts (including Gmail OAuth helpers) even if static disk
-// snapshots revert between restarts.
+// matches the exact content of src/firebase/client.ts (by SHA-256 digest, never trusting
+// filesystem mtime alone) even if static disk snapshots revert between restarts.
 let liveFirebaseBundleCache = null;
-let liveFirebaseBundleSrcMtime = 0;
+let liveFirebaseBundleSrcHash = '';
 
 function getFreshFirebaseClientBundle() {
   const srcPath = path.join(__dirname, 'src', 'firebase', 'client.ts');
   const outPath = path.join(__dirname, 'vendor', 'firebase-app.js');
   try {
-    const srcMtime = fs.existsSync(srcPath) ? fs.statSync(srcPath).mtimeMs : 0;
-    if (liveFirebaseBundleCache && srcMtime <= liveFirebaseBundleSrcMtime) {
+    const srcText = fs.existsSync(srcPath) ? fs.readFileSync(srcPath, 'utf8') : '';
+    const srcHash = srcText
+      ? crypto.createHash('sha256').update(srcText, 'utf8').digest('hex').slice(0, 16)
+      : '';
+    const hashBanner = srcHash ? `/* LP_CLIENT_SRC_SHA256:${srcHash} */\n` : '';
+
+    if (liveFirebaseBundleCache && srcHash && liveFirebaseBundleSrcHash === srcHash) {
       return liveFirebaseBundleCache;
     }
+
     const outExists = fs.existsSync(outPath);
-    const outMtime = outExists ? fs.statSync(outPath).mtimeMs : 0;
     const diskText = outExists ? fs.readFileSync(outPath, 'utf8') : '';
     const diskFresh =
       diskText.length > 0 &&
-      outMtime >= srcMtime &&
+      (!srcHash || diskText.startsWith(hashBanner)) &&
+      diskText.includes('verifyEmailRegistration') &&
+      diskText.includes('resendVerificationEmail') &&
+      diskText.includes('requiresEmailVerification') &&
       diskText.includes('connectGmailSender') &&
       diskText.includes('getGmailSenderStatus') &&
       diskText.includes('sendWelcomeEmailViaGmail');
     if (diskFresh) {
       liveFirebaseBundleCache = Buffer.from(diskText, 'utf8');
-      liveFirebaseBundleSrcMtime = srcMtime;
+      liveFirebaseBundleSrcHash = srcHash;
       return liveFirebaseBundleCache;
     }
-    if (fs.existsSync(srcPath)) {
+
+    if (srcText) {
       const esbuild = require('esbuild');
       const result = esbuild.buildSync({
         entryPoints: [srcPath],
@@ -12802,18 +12808,21 @@ function getFreshFirebaseClientBundle() {
         write: false
       });
       const compiledText = result?.outputFiles?.[0]?.text || '';
-      if (compiledText && compiledText.includes('connectGmailSender')) {
-        liveFirebaseBundleCache = Buffer.from(compiledText, 'utf8');
-        liveFirebaseBundleSrcMtime = srcMtime;
+      if (compiledText && compiledText.includes('verifyEmailRegistration')) {
+        const stampedText = `${hashBanner}${compiledText}`;
+        liveFirebaseBundleCache = Buffer.from(stampedText, 'utf8');
+        liveFirebaseBundleSrcHash = srcHash;
         try {
-          fs.writeFileSync(outPath, liveFirebaseBundleCache);
+          const tmpOut = `${outPath}.tmp.${Date.now()}`;
+          fs.writeFileSync(tmpOut, liveFirebaseBundleCache);
+          fs.renameSync(tmpOut, outPath);
         } catch (_) {}
         return liveFirebaseBundleCache;
       }
     }
     if (diskText) {
       liveFirebaseBundleCache = Buffer.from(diskText, 'utf8');
-      liveFirebaseBundleSrcMtime = srcMtime;
+      liveFirebaseBundleSrcHash = srcHash;
       return liveFirebaseBundleCache;
     }
   } catch (err) {
@@ -12821,6 +12830,9 @@ function getFreshFirebaseClientBundle() {
   }
   return liveFirebaseBundleCache;
 }
+
+// Pre-heal vendor/firebase-app.js immediately on server boot so stale snapshots never persist on disk
+getFreshFirebaseClientBundle();
 
 app.get('/vendor/firebase-app.js', (req, res, next) => {
   const buf = getFreshFirebaseClientBundle();
