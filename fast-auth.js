@@ -1104,21 +1104,23 @@
   function isFastUserDeleted(email, uid, optionalOverlay) {
     try {
       var ov = optionalOverlay || readLocalOverlaySafe();
-      if (!ov || !ov.deletedUsers || typeof ov.deletedUsers !== 'object') {
-        return false;
-      }
       var cleanEmail = String(email || '').trim().toLowerCase();
       var cleanUid = String(uid || '').trim();
-      var dMap = ov.deletedUsers;
-      if (cleanUid && dMap[cleanUid]) return true;
-      if (cleanEmail && dMap[cleanEmail]) return true;
-      var vals = Object.values(dMap);
-      for (var i = 0; i < vals.length; i++) {
-        var e = vals[i];
-        if (!e) continue;
-        if (cleanUid && e.uid === cleanUid) return true;
-        if (cleanEmail && e.email && String(e.email).toLowerCase() === cleanEmail) return true;
-      }
+      var checkMap = function (dMap) {
+        if (!dMap || typeof dMap !== 'object') return false;
+        if (cleanUid && dMap[cleanUid]) return true;
+        if (cleanEmail && dMap[cleanEmail]) return true;
+        var vals = Object.values(dMap);
+        for (var i = 0; i < vals.length; i++) {
+          var e = vals[i];
+          if (!e) continue;
+          if (cleanUid && e.uid === cleanUid) return true;
+          if (cleanEmail && e.email && String(e.email).toLowerCase() === cleanEmail) return true;
+        }
+        return false;
+      };
+      if (ov && ov.deletedUsers && checkMap(ov.deletedUsers)) return true;
+      if (staticUsersCache && staticUsersCache.deletedUsers && checkMap(staticUsersCache.deletedUsers)) return true;
     } catch (_) {}
     return false;
   }
@@ -1199,6 +1201,7 @@
           if (ct.indexOf('text/html') !== -1) continue;
           var data = await res.json().catch(function () { return null; });
           if (!data || typeof data !== 'object') continue;
+          var deletedFromData = (data.deletedUsers && typeof data.deletedUsers === 'object') ? data.deletedUsers : {};
           var rawUsers = Array.isArray(data.users)
             ? data.users
             : (data.users && typeof data.users === 'object' ? Object.values(data.users) : []);
@@ -1206,7 +1209,7 @@
           var ovFast = readLocalOverlaySafe();
           for (var j = 0; j < rawUsers.length; j++) {
             var norm = normalizeUserRecord(rawUsers[j]);
-            if (norm && !isFastUserDeleted(norm.profile.email, norm.profile.uid, ovFast)) {
+            if (norm && !isFastUserDeleted(norm.profile.email, norm.profile.uid, ovFast) && !deletedFromData[norm.profile.uid] && !deletedFromData[norm.profile.email]) {
               map[norm.profile.email] = norm;
             }
           }
@@ -1215,7 +1218,8 @@
               byEmail: map,
               allProfiles: Object.values(map).map(function (r) { return r.profile; }),
               progress: (data.userProgress && typeof data.userProgress === 'object') ? data.userProgress : {},
-              requests: Array.isArray(data.subscriptionRequests) ? data.subscriptionRequests : []
+              requests: Array.isArray(data.subscriptionRequests) ? data.subscriptionRequests : [],
+              deletedUsers: Object.assign({}, (staticUsersCache && staticUsersCache.deletedUsers) || {}, deletedFromData)
             };
             staticUsersLoadedAt = Date.now();
             return staticUsersCache;
@@ -1885,6 +1889,14 @@
             }
             safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovReg), false);
           }
+          if (staticUsersCache && staticUsersCache.deletedUsers) {
+            delete staticUsersCache.deletedUsers[cleanEmail];
+            for (var sK in staticUsersCache.deletedUsers) {
+              if (staticUsersCache.deletedUsers[sK] && String(staticUsersCache.deletedUsers[sK].email || '').toLowerCase() === cleanEmail) {
+                delete staticUsersCache.deletedUsers[sK];
+              }
+            }
+          }
         }
         var resProf = await origRegisterWithEmail(params, options);
         notifyAllListeners();
@@ -1899,8 +1911,15 @@
         throw new Error('Please enter both your email and password.');
       }
 
+      if (isFastUserDeleted(cleanEmail, null)) {
+        throw new Error('Incorrect email or password.');
+      }
+
       // 1. INSTANT PATH (< 1s): Check pre-warmed static data/users.json + local overlay FIRST
       var staticStore = await loadFastStaticUsers(false);
+      if (isFastUserDeleted(cleanEmail, null)) {
+        throw new Error('Incorrect email or password.');
+      }
       var matchedRecord = findCandidateRecord(cleanEmail, staticStore);
 
       if (matchedRecord && matchedRecord.passwordHash) {
@@ -1977,7 +1996,29 @@
                   void origLogout();
                 }
                 notifyAllListeners();
-                return null;
+                return 'ACCOUNT_INACTIVE';
+              }
+              if (cfRes && (cfRes.status === 401 || cfRes.status === 404)) {
+                var delErr = String((cfRes.data && cfRes.data.error) || 'Incorrect email or password.');
+                fastSessionOverride = null;
+                clearAllFastAuthStores();
+                var ovDel = readLocalOverlaySafe();
+                ovDel.deletedUsers = ovDel.deletedUsers || {};
+                var delTomb = { uid: matchedRecord.profile.uid, email: cleanEmail, deletedAt: new Date().toISOString() };
+                ovDel.deletedUsers[cleanEmail] = delTomb;
+                if (matchedRecord.profile.uid) ovDel.deletedUsers[matchedRecord.profile.uid] = delTomb;
+                safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovDel), false);
+                if (staticUsersCache && staticUsersCache.deletedUsers) {
+                  staticUsersCache.deletedUsers[cleanEmail] = delTomb;
+                  if (matchedRecord.profile.uid) staticUsersCache.deletedUsers[matchedRecord.profile.uid] = delTomb;
+                }
+                if (typeof api.forceSignOutDisabledAccount === 'function') {
+                  void api.forceSignOutDisabledAccount(delErr);
+                } else if (origLogout) {
+                  void origLogout();
+                }
+                notifyAllListeners();
+                return 'ACCOUNT_DELETED_OR_INVALID';
               }
               if (cfRes && cfRes.ok && cfRes.data && cfRes.data.success && cfRes.data.token) {
                 var syncedUid = (cfRes.data.user && cfRes.data.user.uid) || matchedRecord.profile.uid;
@@ -2046,10 +2087,16 @@
               return null;
             });
 
-          await Promise.race([
+          var tokenOutcome = await Promise.race([
             tokenPromise,
             new Promise(function (resolve) { setTimeout(resolve, 1800); })
           ]);
+          if (tokenOutcome === 'ACCOUNT_DELETED_OR_INVALID') {
+            throw new Error('Incorrect email or password.');
+          }
+          if (tokenOutcome === 'ACCOUNT_INACTIVE') {
+            throw new Error(ACCOUNT_DISABLED_MSG);
+          }
 
           return summary;
         }
@@ -2936,6 +2983,11 @@
       });
 
       if (staticUsersCache) {
+        staticUsersCache.deletedUsers = staticUsersCache.deletedUsers || {};
+        staticUsersCache.deletedUsers[cleanUid] = delTombstone;
+        if (targetEmail) {
+          staticUsersCache.deletedUsers[targetEmail] = delTombstone;
+        }
         if (Array.isArray(staticUsersCache.allProfiles)) {
           staticUsersCache.allProfiles = staticUsersCache.allProfiles.filter(function (p) {
             return p.uid !== cleanUid && (!targetEmail || String(p.email || '').toLowerCase() !== targetEmail);
@@ -2978,9 +3030,24 @@
       }
       if (apiCandidates.indexOf('') === -1) apiCandidates.push('');
       var tok = await api.getIdToken().catch(function () { return ''; });
+      if (!tok && typeof api.ensureWorkerAuthToken === 'function') {
+        tok = await api.ensureWorkerAuthToken({ forceRefresh: true }).catch(function () { return ''; });
+      }
       var headers = { 'Content-Type': 'application/json' };
       if (tok) headers.Authorization = 'Bearer ' + tok;
+      try {
+        var rawSess = global.sessionStorage ? global.sessionStorage.getItem(SESSION_CREDS_KEY) : null;
+        if (rawSess) {
+          var creds = JSON.parse(rawSess);
+          if (creds && creds.passwordHash) {
+            headers['x-admin-password-hash'] = creds.passwordHash;
+            headers['x-admin-uid'] = selfUid || 'usr_admin_01';
+          }
+        }
+      } catch (_) {}
 
+      var backendSucceeded = false;
+      var backendErr = null;
       for (var i = 0; i < apiCandidates.length; i++) {
         var base = apiCandidates[i];
         var urlDelete = (base ? base : '') + '/api/admin/users/' + encodeURIComponent(cleanUid);
@@ -2990,27 +3057,33 @@
           var res = await fetchWithFastTimeout(urlDelete, {
             method: 'DELETE',
             headers: headers
-          }, 6000);
+          }, 8000);
           if (res && res.ok) {
+            backendSucceeded = true;
             break;
           }
           if (res && (res.status === 404 || res.status === 405)) {
             var resPost = await fetchWithFastTimeout(urlPostDelete, {
               method: 'POST',
               headers: headers,
-              body: JSON.stringify({ uid: cleanUid })
-            }, 6000);
+              body: JSON.stringify({ uid: cleanUid, email: targetEmail })
+            }, 8000);
             if (resPost && resPost.ok) {
+              backendSucceeded = true;
               break;
             }
           }
-          if (res && (res.status === 400 || res.status === 403)) {
+          if (res && (res.status === 400 || res.status === 401 || res.status === 403)) {
             var d = await res.json().catch(function () { return null; });
-            throw new Error((d && d.error) || 'Failed to delete user.');
+            backendErr = new Error((d && d.error) || 'Failed to delete user on server.');
+            break;
           }
         } catch (err) {
-          if (/cannot be deleted/i.test(err && err.message)) throw err;
+          backendErr = err;
         }
+      }
+      if (backendErr && !backendSucceeded) {
+        throw backendErr;
       }
 
       notifyAllListeners();

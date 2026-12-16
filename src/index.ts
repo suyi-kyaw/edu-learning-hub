@@ -8840,11 +8840,28 @@ async function ensureD1UsersSeeded(env: Env, origin: string): Promise<void> {
   const stmts: D1PreparedStatement[] = [];
   const nowIso = new Date().toISOString();
 
+  let deletedList: any[] = [];
+  try {
+    const delMeta = await one<any>(env.DB, `SELECT value FROM d1_meta WHERE key = 'deleted_users'`).catch(() => null);
+    if (delMeta?.value) {
+      try { deletedList = JSON.parse(delMeta.value); } catch (_) {}
+    }
+  } catch (_) {}
+  if (!Array.isArray(deletedList)) deletedList = [];
+  if (data.deletedUsers && typeof data.deletedUsers === 'object') {
+    Object.values(data.deletedUsers).forEach((d: any) => {
+      if (d) deletedList.push(d);
+    });
+  }
+
   if (data.users && typeof data.users === 'object') {
     for (const u of Object.values(data.users)) {
       const email = String(u?.email || '').trim().toLowerCase();
       const uid = String(u?.uid || '').trim();
       if (!email || !uid) continue;
+      if (deletedList.some((d: any) => d && (d.uid === uid || (d.email && String(d.email).toLowerCase() === email)))) {
+        continue;
+      }
       const rawRole = String(u.role || '').trim().toLowerCase();
       const isAdm = rawRole === 'admin' || email === ADMIN_EMAIL;
       try {
@@ -12594,6 +12611,9 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         const assetRes = await env.ASSETS.fetch(new Request(new URL('/data/users.json', url.origin)));
         if (assetRes.ok) {
           const uJson = (await assetRes.json()) as any;
+          if (uJson?.deletedUsers && (uJson.deletedUsers[email] || Object.values(uJson.deletedUsers).some((d: any) => d && (d.email === email || d.uid === email)))) {
+            return fail('Incorrect email or password.', 401);
+          }
           if (uJson?.users && typeof uJson.users === 'object') {
             const fallbackUser = Object.values(uJson.users).find(
               (u: any) => String(u?.email || '').trim().toLowerCase() === email

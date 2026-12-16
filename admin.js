@@ -16340,7 +16340,7 @@
               res = await fetch(`${apiBase}/api/admin/users/${encodeURIComponent(user.uid)}/delete`, {
                 method: 'POST',
                 headers,
-                body: JSON.stringify({ uid: user.uid })
+                body: JSON.stringify({ uid: user.uid, email: user.email })
               });
             }
             const data = await res.json().catch(() => ({}));

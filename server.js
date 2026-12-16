@@ -362,6 +362,7 @@ function readAuthStore() {
     subscriptionRequests: [],
     lessonCatalog: {},
     activeSessions: {},
+    deletedUsers: {},
     welcomeEmailConfig: getDefaultWelcomeEmailConfig(),
     welcomeEmailQueue: []
   };
@@ -377,6 +378,7 @@ function readAuthStore() {
       subscriptionRequests: Array.isArray(parsed?.subscriptionRequests) ? parsed.subscriptionRequests : [],
       lessonCatalog: parsed && parsed.lessonCatalog && typeof parsed.lessonCatalog === 'object' ? parsed.lessonCatalog : {},
       activeSessions: parsed && parsed.activeSessions && typeof parsed.activeSessions === 'object' ? parsed.activeSessions : {},
+      deletedUsers: parsed && parsed.deletedUsers && typeof parsed.deletedUsers === 'object' ? parsed.deletedUsers : {},
       welcomeEmailConfig: { ...getDefaultWelcomeEmailConfig(), ...rawWelcomeCfg, senderEmail: 'jiedeedu@gmail.com' },
       welcomeEmailQueue: Array.isArray(parsed?.welcomeEmailQueue) ? parsed.welcomeEmailQueue : [],
       emailVerifications: parsed && parsed.emailVerifications && typeof parsed.emailVerifications === 'object' ? parsed.emailVerifications : {}
@@ -1047,7 +1049,8 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
       users: jsonUsers,
       userProgress: store.userProgress || {},
       subscriptionRequests: store.subscriptionRequests || [],
-      lessonCatalog: store.lessonCatalog || {}
+      lessonCatalog: store.lessonCatalog || {},
+      deletedUsers: store.deletedUsers || {}
     };
     const jsonTmp = `${USERS_JSON_PATH}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
     fs.writeFileSync(jsonTmp, JSON.stringify(jsonPayload, null, 2), 'utf8');
@@ -1713,13 +1716,13 @@ function findAndSyncExcelUser(store, email, password) {
     if (!sheetName) return null;
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: '' });
     const targetEmail = String(email || '').trim().toLowerCase();
-    if (store.deletedUsers && store.deletedUsers[targetEmail]) return null;
+    if (store.deletedUsers && (store.deletedUsers[targetEmail] || Object.values(store.deletedUsers).some((d) => d && (d.email === targetEmail || d.uid === targetEmail)))) return null;
     const row = rows.find(
       (r) => String(r.email || r.Email || '').trim().toLowerCase() === targetEmail
     );
     if (!row) return null;
     const uidFromRow = String(row.uid || row.UID || '').trim();
-    if (store.deletedUsers && (store.deletedUsers[uidFromRow] || store.deletedUsers[targetEmail])) return null;
+    if (store.deletedUsers && (store.deletedUsers[uidFromRow] || store.deletedUsers[targetEmail] || Object.values(store.deletedUsers).some((d) => d && (d.uid === uidFromRow || d.email === targetEmail)))) return null;
 
     const storedPw = String(row.passwordHash || row.password || row.Password || '').trim();
     if (!storedPw) return null;
@@ -1815,11 +1818,30 @@ function syncAllExcelUsers(store) {
       if (sheetName) {
         const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: '' });
         let changed = false;
+        if (store.deletedUsers && typeof store.deletedUsers === 'object') {
+          for (const delKey of Object.keys(store.deletedUsers)) {
+            const entry = store.deletedUsers[delKey];
+            const delEmail = entry?.email ? String(entry.email).toLowerCase() : (delKey.includes('@') ? delKey.toLowerCase() : '');
+            const delUid = entry?.uid || (!delKey.includes('@') ? delKey : '');
+            if (delUid && store.users[delUid]) {
+              delete store.users[delUid];
+              changed = true;
+            }
+            if (delEmail) {
+              for (const k of Object.keys(store.users)) {
+                if (store.users[k] && String(store.users[k].email || '').toLowerCase() === delEmail) {
+                  delete store.users[k];
+                  changed = true;
+                }
+              }
+            }
+          }
+        }
         for (const row of rows) {
           const email = String(row.email || row.Email || '').trim().toLowerCase();
           if (!email) continue;
           const uid = String(row.uid || row.UID || '').trim() || `usr_${email.replace(/[^a-z0-9]/g, '_')}`;
-          if (store.deletedUsers && (store.deletedUsers[uid] || store.deletedUsers[email])) continue;
+          if (store.deletedUsers && (store.deletedUsers[uid] || store.deletedUsers[email] || Object.values(store.deletedUsers).some(d => d && (d.uid === uid || d.email === email)))) continue;
           if (!store.users[uid]) {
             const resolvedRowRole = normalizeServerRole(row.role, email);
             const isAdminRow = resolvedRowRole === 'admin';
@@ -4847,6 +4869,11 @@ app.post('/api/auth/register', jsonParser, async (req, res) => {
     if (store.deletedUsers) {
       delete store.deletedUsers[email];
       delete store.deletedUsers[uid];
+      for (const k of Object.keys(store.deletedUsers)) {
+        if (store.deletedUsers[k]?.email === email) {
+          delete store.deletedUsers[k];
+        }
+      }
     }
     if (!store.userProgress[uid]) {
       store.userProgress[uid] = sanitizeProgressInput(null, uid);
@@ -4903,11 +4930,11 @@ app.post('/api/auth/login', jsonParser, (req, res) => {
     }
 
     const store = readAuthStore();
-    if (store.deletedUsers && store.deletedUsers[email]) {
+    if (store.deletedUsers && (store.deletedUsers[email] || Object.values(store.deletedUsers).some((d) => d && (d.email === email || d.uid === email)))) {
       return res.status(401).json({ success: false, error: 'Incorrect email or password.' });
     }
     let user = findUserByEmail(store, email);
-    if (user && store.deletedUsers && store.deletedUsers[user.uid]) {
+    if (user && store.deletedUsers && (store.deletedUsers[user.uid] || store.deletedUsers[email] || Object.values(store.deletedUsers).some((d) => d && (d.uid === user.uid || d.email === email)))) {
       return res.status(401).json({ success: false, error: 'Incorrect email or password.' });
     }
     let verified = Boolean(user && password && verifyPassword(password, user.passwordSalt, user.passwordHash));
@@ -7901,14 +7928,36 @@ const handleAdminDeleteUser = async (req, res) => {
     if (targetUser && targetUser.uid && store.users[targetUser.uid]) {
       delete store.users[targetUser.uid];
     }
+    if (emailLower) {
+      for (const k of Object.keys(store.users)) {
+        if (store.users[k] && String(store.users[k].email || '').trim().toLowerCase() === emailLower) {
+          delete store.users[k];
+        }
+      }
+    }
     if (store.userProgress && store.userProgress[uid]) {
       delete store.userProgress[uid];
     }
-    store.subscriptionRequests = (store.subscriptionRequests || []).filter((r) => String(r.userId || '') !== uid);
+    if (targetUser?.uid && store.userProgress && store.userProgress[targetUser.uid]) {
+      delete store.userProgress[targetUser.uid];
+    }
+    store.subscriptionRequests = (store.subscriptionRequests || []).filter((r) => String(r.userId || '') !== uid && (targetUser ? String(r.userId || '') !== targetUser.uid : true));
     if (store.emailVerifications && store.emailVerifications[uid]) {
       delete store.emailVerifications[uid];
     }
-    writeAuthStore(store, { skipAsyncGitHub: false });
+    if (targetUser?.uid && store.emailVerifications && store.emailVerifications[targetUser.uid]) {
+      delete store.emailVerifications[targetUser.uid];
+    }
+    if (store.activeSessions) {
+      if (store.activeSessions[uid]) delete store.activeSessions[uid];
+      if (targetUser?.uid && store.activeSessions[targetUser.uid]) delete store.activeSessions[targetUser.uid];
+      for (const sId of Object.keys(store.activeSessions)) {
+        if (store.activeSessions[sId]?.email === emailLower || store.activeSessions[sId]?.userId === uid) {
+          delete store.activeSessions[sId];
+        }
+      }
+    }
+    writeAuthStore(store, { skipAsyncGitHub: false, strict: true });
     const githubSync = await syncUsersFilesToGitHubNode(`Permanently delete user ${emailLower || uid}`);
     const allUsers = Object.values(store.users).map(sanitizeUserPublic);
     res.json({ success: true, deletedUid: uid, allUsers, githubSync });

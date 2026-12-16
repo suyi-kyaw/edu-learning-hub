@@ -5656,6 +5656,9 @@ async function loadUsersJsonFallback(
   }
   if (Object.keys(usersMap).length > 0) {
     baseWorkbookStore.users = usersMap;
+    if (bestData.deletedUsers && typeof bestData.deletedUsers === 'object') {
+      baseWorkbookStore.deletedUsers = bestData.deletedUsers as Record<string, DeletedUserEntry>;
+    }
     if (Array.isArray(bestData.subscriptionRequests)) {
       const reqMap: ExcelDataset['requests'] = {};
       for (const r of bestData.subscriptionRequests) {
@@ -5777,14 +5780,14 @@ function getMergedDataset(): ExcelDataset {
 
   // Merge Users (entitlement-preserving merge so approved GitHub/Excel/Firestore unlocks are never hidden by stale free local cache)
   for (const [uid, rec] of Object.entries(baseWorkbookStore.users)) {
-    if (isDeletedUserInDataset(overlay, uid, rec.profile?.email)) {
+    if (isDeletedUserInDataset(overlay, uid, rec.profile?.email) || isDeletedUserInDataset(baseWorkbookStore, uid, rec.profile?.email)) {
       continue;
     }
     merged.users[uid] = { profile: { ...rec.profile }, passwordHash: rec.passwordHash };
   }
   for (const [uid, ovRec] of Object.entries(overlay.users)) {
     if (!ovRec?.profile?.email) continue;
-    if (isDeletedUserInDataset(overlay, uid, ovRec.profile?.email)) {
+    if (isDeletedUserInDataset(overlay, uid, ovRec.profile?.email) || isDeletedUserInDataset(baseWorkbookStore, uid, ovRec.profile?.email)) {
       continue;
     }
     const existingByUid = merged.users[uid];
@@ -9112,6 +9115,22 @@ async function registerWithEmail(
 
         // Retain signed-in user record + salted hash in overlay & IndexedDB so offline/without-VPN reloads never lose session
         const cleanOv = readOverlayStore();
+        if (cleanOv.deletedUsers) {
+          delete cleanOv.deletedUsers[cleanEmail];
+          for (const k of Object.keys(cleanOv.deletedUsers)) {
+            if (cleanOv.deletedUsers[k]?.email?.toLowerCase() === cleanEmail) {
+              delete cleanOv.deletedUsers[k];
+            }
+          }
+        }
+        if (baseWorkbookStore.deletedUsers) {
+          delete baseWorkbookStore.deletedUsers[cleanEmail];
+          for (const k of Object.keys(baseWorkbookStore.deletedUsers)) {
+            if (baseWorkbookStore.deletedUsers[k]?.email?.toLowerCase() === cleanEmail) {
+              delete baseWorkbookStore.deletedUsers[k];
+            }
+          }
+        }
         if (syncedUid !== localUid) {
           delete cleanOv.users[localUid];
           delete cleanOv.progress[localUid];
@@ -9312,8 +9331,9 @@ async function loginWithEmail(
           if (serverCheck.ok && serverCheck.data?.success && serverCheck.data?.token && serverCheck.data?.user?.uid) {
             return applyServerLoginSuccess(serverCheck.data, excelEntry.profile.uid, excelEntry);
           }
-          if (!serverCheck.isHtml && (serverCheck.status === 401 || serverCheck.status === 403) && serverCheck.data?.error) {
-            throw new Error(String(serverCheck.data.error));
+          if (!serverCheck.isHtml && (serverCheck.status === 401 || serverCheck.status === 403 || serverCheck.status === 404)) {
+            const errStr = serverCheck.data?.error || 'Incorrect email or password.';
+            throw new Error(String(errStr));
           }
         }
         if (localAccStatus === 'inactive') {
@@ -9348,6 +9368,10 @@ async function loginWithEmail(
               { retries: 1, timeoutMs: 5000 }
             );
             if (explicitLoggedOutFlag || authSessionEpoch !== loginEpoch) return;
+            if (!res.isHtml && (res.status === 401 || res.status === 404)) {
+              await logout();
+              return;
+            }
             if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
               setApiToken(String(res.data.token));
               setSessionUid(String(res.data.user.uid));
@@ -11461,16 +11485,48 @@ async function adminDeleteUser(userId: string): Promise<{ success: boolean; dele
 
   // 5. Call backend DELETE endpoint
   const { hasBackend } = getBackendBridge();
-  if (hasBackend && getApiToken()) {
+  if (hasBackend) {
+    let token = getApiToken();
+    if (!token) {
+      await ensureServerToken().catch(() => false);
+      token = getApiToken();
+    }
+    if (!token && typeof window !== 'undefined' && (window as any).LinguaAuth?.getIdToken) {
+      token = await (window as any).LinguaAuth.getIdToken().catch(() => '');
+      if (token) setApiToken(token);
+    }
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    let adminHash = '';
+    try {
+      const rawSess = safeSessionStorageGet('linguapath_session_creds_v1');
+      if (rawSess) {
+        const creds = JSON.parse(rawSess);
+        if (creds?.passwordHash) adminHash = creds.passwordHash;
+      }
+    } catch {}
+    if (adminHash) {
+      headers['x-admin-password-hash'] = adminHash;
+      headers['x-admin-uid'] = state.user?.uid || 'usr_admin_01';
+    }
+
     let res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(cleanUid)}`, {
-      method: 'DELETE'
+      method: 'DELETE',
+      headers
     }).catch(() => null);
 
     if (!res || !res.ok) {
       res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(cleanUid)}/delete`, {
         method: 'POST',
-        body: JSON.stringify({ uid: cleanUid })
+        headers,
+        body: JSON.stringify({ uid: cleanUid, email: targetEmail })
       }).catch(() => null);
+    }
+
+    if (res && !res.ok && res.status !== 404) {
+      const errData = res.data || {};
+      throw new Error(String(errData.error || `Failed to delete user on server (HTTP ${res.status})`));
     }
 
     if (res?.ok && res.data) {
