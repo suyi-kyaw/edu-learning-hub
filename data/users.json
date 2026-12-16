@@ -1,18 +1,18 @@
 {
-  "updatedAt": "2026-12-16T10:03:03.577Z",
+  "updatedAt": "2026-12-16T10:13:09.769Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
       "username": "Admin",
       "email": "syndkyaw@gmail.com",
-      "phoneNumber": "+95 9 798 123 456",
-      "dob": "",
+      "phoneNumber": "+95 9 773 914 087",
+      "dob": "1992-01-01",
       "role": "admin",
       "accountStatus": "active",
       "membershipStatus": "active",
       "membershipPlan": "course",
       "membershipExpiresAt": "",
-      "membershipUpdatedAt": "",
+      "membershipUpdatedAt": "2026-12-16T10:13:09.577Z",
       "subscribedLessonIds": [],
       "subscribedCourses": [
         "HSK 2"
@@ -23,17 +23,17 @@
         "password"
       ],
       "mustChangePassword": false,
-      "passwordSalt": "b0105f8c1c0deeea1c0b92e3f7f9fb06",
-      "passwordHash": "sha256$b0105f8c1c0deeea1c0b92e3f7f9fb06$b203c3444d568c20ebf8a0c0a5354685c8e7e9b65276f180b2a02602d621dbe9",
-      "lastLessonId": "hsk2-01",
-      "lastLessonTab": "listening",
+      "passwordSalt": "aedae6aaef1b72e07b017a1d27de767d",
+      "passwordHash": "sha256$aedae6aaef1b72e07b017a1d27de767d$e20eec1657996cc91e4144c9dda17d0483209fd49679a2026714fcd7f27ea64b",
+      "lastLessonId": "",
+      "lastLessonTab": "",
       "lastLessonVideoIndex": 0,
-      "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"complete\",\"maxPct\":100,\"updatedAt\":\"2026-12-16T02:41:57.400Z\"}}}",
+      "videoProgressJson": "{}",
       "lessonProgressJson": "{\"hsk2-01\":{\"completedTabs\":[\"video\"],\"totalTabs\":6,\"highestUnlockedTab\":\"listening\",\"lastCompletedTab\":\"video\",\"progressPct\":17,\"isCompleted\":false,\"updatedAt\":\"2026-12-16T02:41:58.717Z\"}}",
-      "lastLessonUpdatedAt": "2026-12-16T02:41:58.780Z",
+      "lastLessonUpdatedAt": "",
       "isNewUser": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-16T02:42:03.892Z"
+      "updatedAt": "2026-12-16T10:13:09.577Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -1014,5 +1014,17 @@
     }
   },
   "subscriptionRequests": [],
-  "lessonCatalog": {}
+  "lessonCatalog": {},
+  "deletedUsers": {
+    "usr_0a4b147b7aaf3d12c4b5": {
+      "uid": "usr_0a4b147b7aaf3d12c4b5",
+      "email": "test_delete_flow_user@example.com",
+      "deletedAt": "2026-12-16T10:13:09.767Z"
+    },
+    "test_delete_flow_user@example.com": {
+      "uid": "usr_0a4b147b7aaf3d12c4b5",
+      "email": "test_delete_flow_user@example.com",
+      "deletedAt": "2026-12-16T10:13:09.767Z"
+    }
+  }
 }
