@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-16T04:11:33.079Z",
+  "updatedAt": "2026-12-16T04:11:59.125Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -644,8 +644,8 @@
         "password"
       ],
       "mustChangePassword": false,
-      "passwordSalt": "b6ec0414540d00b4b7ed29a09bdbc228",
-      "passwordHash": "6d875fe9d36f77dd44bb3b4fa7c3326de1d59d22686b407469aa3575e9231433b6f6d8a6710f052a6d6633609d154e2b921ac33cca5c0d2fc29c88041502cb23",
+      "passwordSalt": "70eec2c4af567767d232404daa7f3a6b",
+      "passwordHash": "sha256$70eec2c4af567767d232404daa7f3a6b$ab28b768f29f2dfcce36ff36fa8194798a398d45cecfaadd89d599be9f0fc9b5",
       "lastLessonId": "",
       "lastLessonTab": "",
       "lastLessonVideoIndex": 0,
@@ -982,7 +982,21 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-16T04:11:32.696Z"
+      "updatedAt": "2026-12-16T04:11:59.026Z"
+    },
+    "temp_verify_admin_1797394292690": {
+      "uid": "temp_verify_admin_1797394292690",
+      "currentStreak": 0,
+      "bestStreak": 0,
+      "lastCompletedDate": "",
+      "streakDates": [],
+      "completedLessonIds": [],
+      "reminderEnabled": true,
+      "reminderTime": "18:00",
+      "lastNotifiedDate": "",
+      "skillProgress": {},
+      "missedItems": [],
+      "updatedAt": "2026-12-16T04:11:59.026Z"
     },
     "usr_62f097aebe98d2ed17af": {
       "uid": "usr_62f097aebe98d2ed17af",
@@ -996,7 +1010,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-16T04:11:33.076Z"
+      "updatedAt": "2026-12-16T04:11:59.026Z"
     }
   },
   "subscriptionRequests": [],
