@@ -3346,7 +3346,8 @@ function mergeLessonProgressEntries(aRaw: unknown, bRaw: unknown): LessonTabProg
   const bTotal = Number(b.totalTabs) || 5;
   const totalTabs = Math.max(
     completedTabs.length,
-    bMs > aMs ? bTotal : aMs > bMs ? aTotal : Math.max(aTotal, bTotal),
+    aTotal,
+    bTotal,
     1
   );
   const aHighIdx = Math.max(0, CLIENT_LESSON_TAB_ORDER.indexOf(a.highestUnlockedTab));
@@ -5065,29 +5066,48 @@ async function syncUserProgressToFirestore(progress: UserProgress): Promise<void
   }
 
   // Also mirror PII-free summary for assigned teachers (strictly preserving admin-assigned batch fields)
-  try {
-    const sumRef = doc(firestoreDb, 'studentProgressSummaries', fbUser.uid);
+  const writeSummaryDoc = async (targetUid: string) => {
+    const cleanTargetUid = sanitizeDocId(targetUid);
+    if (!cleanTargetUid) return;
+    const sumRef = doc(firestoreDb, 'studentProgressSummaries', cleanTargetUid);
     const existingSumSnap = await getDoc(sumRef);
     const existingSum = existingSumSnap.exists() ? (existingSumSnap.data() as Record<string, unknown>) : null;
-    const displayName = String(state.profile?.username || fbUser.displayName || 'Student').trim().slice(0, 80) || 'Student';
+    const displayName =
+      String(state.profile?.username || fbUser.displayName || existingSum?.displayName || 'Student').trim().slice(0, 80) ||
+      'Student';
     const lsForSummary = extractLearningStateFromSource(state.profile);
+    const mergedLpJson = serializeLessonProgressMap(
+      mergeLessonProgressMaps(existingSum?.lessonProgressJson, lsForSummary.lessonProgressJson)
+    );
     await setDoc(sumRef, {
-      uid: fbUser.uid,
+      uid: cleanTargetUid,
       displayName,
       batchIds: existingSum && Array.isArray(existingSum.batchIds) ? (existingSum.batchIds as string[]).slice(0, 30) : [],
-      assignedTeacherUids: existingSum && Array.isArray(existingSum.assignedTeacherUids) ? (existingSum.assignedTeacherUids as string[]).slice(0, 20) : [],
+      assignedTeacherUids:
+        existingSum && Array.isArray(existingSum.assignedTeacherUids)
+          ? (existingSum.assignedTeacherUids as string[]).slice(0, 20)
+          : [],
       currentStreak: curStreak,
       bestStreak,
       lastCompletedDate: lastCompleted,
       completedLessonIds: cleanCompleted,
       unlockedLevels: buildUnlockedLevelsLabelsForSummary(state.profile),
-      attendanceStatus: existingSum && typeof existingSum.attendanceStatus === 'string' ? existingSum.attendanceStatus.slice(0, 40) : '',
-      lessonProgressJson: lsForSummary.lessonProgressJson,
+      attendanceStatus:
+        existingSum && typeof existingSum.attendanceStatus === 'string' ? existingSum.attendanceStatus.slice(0, 40) : '',
+      lessonProgressJson: mergedLpJson,
       lastActiveAt: String(state.profile?.lastLessonUpdatedAt || progress.updatedAt || new Date().toISOString()).slice(0, 40),
       skillProgress: cleanSkills,
       missedItems: cleanMissed,
       updatedAt: serverTimestamp()
     });
+  };
+
+  try {
+    await writeSummaryDoc(fbUser.uid);
+    const profileUid = String(state.profile?.uid || '').trim();
+    if (profileUid && profileUid !== fbUser.uid && (await canWriteFirestoreAsAdmin())) {
+      await writeSummaryDoc(profileUid);
+    }
   } catch {
     // Non-fatal PII-free summary mirror
   }
@@ -12873,6 +12893,140 @@ async function fetchTeacherWorkspaceData(): Promise<{
   const batchMap = new Map<string, ClassBatch>();
   const summaryMap = new Map<string, StudentProgressSummary>();
 
+  const mergeSkillProgressMapsClient = (
+    aRaw: Record<string, LessonSkillMap> | undefined,
+    bRaw: Record<string, LessonSkillMap> | undefined
+  ): Record<string, LessonSkillMap> => {
+    const a = sanitizeSkillProgressMap(aRaw);
+    const b = sanitizeSkillProgressMap(bRaw);
+    const out: Record<string, LessonSkillMap> = {};
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    for (const lid of keys) {
+      const ea = a[lid] || {};
+      const eb = b[lid] || {};
+      const mergedLesson: LessonSkillMap = {};
+      for (const sk of ['listening', 'reading', 'writing', 'speaking'] as const) {
+        const sa = ea[sk];
+        const sb = eb[sk];
+        if (!sa && !sb) continue;
+        if (!sa) {
+          mergedLesson[sk] = sb;
+        } else if (!sb) {
+          mergedLesson[sk] = sa;
+        } else {
+          const saMs = parseIsoTimestamp(sa.updatedAt);
+          const sbMs = parseIsoTimestamp(sb.updatedAt);
+          mergedLesson[sk] = {
+            attempts: Math.max(Number(sa.attempts) || 0, Number(sb.attempts) || 0),
+            correct: Math.max(Number(sa.correct) || 0, Number(sb.correct) || 0),
+            total: Math.max(Number(sa.total) || 0, Number(sb.total) || 0),
+            scorePct: Math.max(Number(sa.scorePct) || 0, Number(sb.scorePct) || 0),
+            completed: Boolean(sa.completed || sb.completed),
+            updatedAt: sbMs >= saMs ? sb.updatedAt || sa.updatedAt : sa.updatedAt || sb.updatedAt
+          };
+        }
+      }
+      const mergedTp = mergeLessonProgressEntries(ea.tabProgress, eb.tabProgress);
+      if (mergedTp) {
+        mergedLesson.tabProgress = mergedTp;
+      }
+      if (Object.keys(mergedLesson).length > 0) {
+        out[lid] = mergedLesson;
+      }
+    }
+    return out;
+  };
+
+  const mergeStudentSummaryRecords = (
+    base: StudentProgressSummary | undefined,
+    incoming: StudentProgressSummary
+  ): StudentProgressSummary => {
+    if (!base) {
+      const lpMap = parseLessonProgressMap(incoming.lessonProgressJson);
+      const skills = sanitizeSkillProgressMap(incoming.skillProgress);
+      for (const [lid, entry] of Object.entries(lpMap)) {
+        const cur = skills[lid] || {};
+        const mergedTp = mergeLessonProgressEntries(cur.tabProgress, entry);
+        if (mergedTp) skills[lid] = { ...cur, tabProgress: mergedTp };
+      }
+      return {
+        ...incoming,
+        lessonProgressJson: serializeLessonProgressMap(lpMap),
+        skillProgress: skills
+      };
+    }
+    const baseMs = parseIsoTimestamp(base.updatedAt);
+    const incMs = parseIsoTimestamp(incoming.updatedAt);
+    const mergedLpMap = mergeLessonProgressMaps(base.lessonProgressJson, incoming.lessonProgressJson);
+    const mergedSkills = mergeSkillProgressMapsClient(base.skillProgress, incoming.skillProgress);
+    for (const [lid, entry] of Object.entries(mergedLpMap)) {
+      const cur = mergedSkills[lid] || {};
+      const mergedTp = mergeLessonProgressEntries(cur.tabProgress, entry);
+      if (mergedTp) mergedSkills[lid] = { ...cur, tabProgress: mergedTp };
+    }
+    for (const [lid, lessonObj] of Object.entries(mergedSkills)) {
+      if (lessonObj?.tabProgress) {
+        const synced = mergeLessonProgressEntries(mergedLpMap[lid], lessonObj.tabProgress);
+        if (synced) mergedLpMap[lid] = synced;
+      }
+    }
+    const pickNonGenericName = (aName: string, bName: string): string => {
+      const aClean = String(aName || '').trim();
+      const bClean = String(bName || '').trim();
+      if (aClean && aClean !== 'Student') return aClean;
+      if (bClean && bClean !== 'Student') return bClean;
+      return aClean || bClean || 'Student';
+    };
+    const pickAttendance = (aAtt: string, bAtt: string): string => {
+      const aClean = String(aAtt || '').trim();
+      const bClean = String(bAtt || '').trim();
+      if (incMs >= baseMs && bClean && bClean !== 'Unmarked') return bClean;
+      if (aClean && aClean !== 'Unmarked') return aClean;
+      if (bClean && bClean !== 'Unmarked') return bClean;
+      return aClean || bClean || 'Unmarked';
+    };
+    const lastActiveA = parseIsoTimestamp(base.lastActiveAt);
+    const lastActiveB = parseIsoTimestamp(incoming.lastActiveAt);
+    const completedUnion = Array.from(
+      new Set([...(base.completedLessonIds || []), ...(incoming.completedLessonIds || [])].filter(Boolean))
+    ).slice(0, 200);
+    const batchUnion = Array.from(new Set([...(base.batchIds || []), ...(incoming.batchIds || [])].filter(Boolean))).slice(
+      0,
+      30
+    );
+    const teacherUnion = Array.from(
+      new Set([...(base.assignedTeacherUids || []), ...(incoming.assignedTeacherUids || [])].filter(Boolean))
+    ).slice(0, 20);
+    const unlockedUnion = Array.from(
+      new Set([...(base.unlockedLevels || []), ...(incoming.unlockedLevels || [])].filter(Boolean))
+    );
+    const finalUnlocked =
+      unlockedUnion.length > 1 ? unlockedUnion.filter((lv) => lv !== 'Free Preview') : unlockedUnion;
+    const missedCombined = sanitizeMissedItemsList([...(base.missedItems || []), ...(incoming.missedItems || [])]);
+
+    return {
+      uid: base.uid || incoming.uid,
+      displayName: pickNonGenericName(base.displayName, incoming.displayName),
+      batchIds: batchUnion,
+      assignedTeacherUids: teacherUnion,
+      currentStreak: Math.max(Number(base.currentStreak) || 0, Number(incoming.currentStreak) || 0),
+      bestStreak: Math.max(Number(base.bestStreak) || 0, Number(incoming.bestStreak) || 0),
+      lastCompletedDate:
+        String(incoming.lastCompletedDate || '') > String(base.lastCompletedDate || '')
+          ? String(incoming.lastCompletedDate || '')
+          : String(base.lastCompletedDate || ''),
+      completedLessonIds: completedUnion,
+      unlockedLevels: finalUnlocked.length > 0 ? finalUnlocked : ['Free Preview'],
+      attendanceStatus: pickAttendance(base.attendanceStatus, incoming.attendanceStatus),
+      lessonProgressJson: serializeLessonProgressMap(mergedLpMap),
+      lastActiveAt: lastActiveB >= lastActiveA ? incoming.lastActiveAt || base.lastActiveAt : base.lastActiveAt || incoming.lastActiveAt,
+      skillProgress: mergedSkills,
+      missedItems: missedCombined,
+      updatedAt: incMs >= baseMs ? incoming.updatedAt || base.updatedAt : base.updatedAt || incoming.updatedAt
+    };
+  };
+
+  const backendFetchedUids = new Set<string>();
   const { hasBackend } = getBackendBridge();
   const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
   if (hasBackend && hasToken) {
@@ -12886,7 +13040,10 @@ async function fetchTeacherWorkspaceData(): Promise<{
         }
         if (Array.isArray(res.data.studentSummaries)) {
           res.data.studentSummaries.forEach((s: StudentProgressSummary) => {
-            if (s && s.uid) summaryMap.set(s.uid, s);
+            if (s && s.uid) {
+              backendFetchedUids.add(s.uid);
+              summaryMap.set(s.uid, mergeStudentSummaryRecords(summaryMap.get(s.uid), s));
+            }
           });
         }
       }
@@ -12948,26 +13105,25 @@ async function fetchTeacherWorkspaceData(): Promise<{
         const uid = String(d.uid || docSnap.id || '').trim();
         if (!uid) return;
         const fsUpdated = firestoreTimestampToIso(d.updatedAt);
-        const existing = summaryMap.get(uid);
-        if (!existing || parseIsoTimestamp(fsUpdated) > parseIsoTimestamp(existing.updatedAt)) {
-          summaryMap.set(uid, {
-            uid,
-            displayName: String(d.displayName || 'Student'),
-            batchIds: Array.isArray(d.batchIds) ? (d.batchIds as string[]) : [],
-            assignedTeacherUids: Array.isArray(d.assignedTeacherUids) ? (d.assignedTeacherUids as string[]) : [],
-            currentStreak: Number(d.currentStreak) || 0,
-            bestStreak: Number(d.bestStreak) || 0,
-            lastCompletedDate: String(d.lastCompletedDate || ''),
-            completedLessonIds: Array.isArray(d.completedLessonIds) ? (d.completedLessonIds as string[]) : [],
-            unlockedLevels: Array.isArray(d.unlockedLevels) ? (d.unlockedLevels as string[]) : ['Free Preview'],
-            attendanceStatus: String(d.attendanceStatus || 'Unmarked'),
-            lessonProgressJson: serializeLessonProgressMap(parseLessonProgressMap(d.lessonProgressJson)),
-            lastActiveAt: String(d.lastActiveAt || fsUpdated),
-            skillProgress: sanitizeSkillProgressMap(d.skillProgress),
-            missedItems: sanitizeMissedItemsList(d.missedItems),
-            updatedAt: fsUpdated
-          });
-        }
+        const fsSummary: StudentProgressSummary = {
+          uid,
+          displayName: String(d.displayName || 'Student'),
+          batchIds: Array.isArray(d.batchIds) ? (d.batchIds as string[]) : [],
+          assignedTeacherUids: Array.isArray(d.assignedTeacherUids) ? (d.assignedTeacherUids as string[]) : [],
+          currentStreak: Number(d.currentStreak) || 0,
+          bestStreak: Number(d.bestStreak) || 0,
+          lastCompletedDate: String(d.lastCompletedDate || ''),
+          completedLessonIds: Array.isArray(d.completedLessonIds) ? (d.completedLessonIds as string[]) : [],
+          unlockedLevels: Array.isArray(d.unlockedLevels) ? (d.unlockedLevels as string[]) : ['Free Preview'],
+          attendanceStatus: String(d.attendanceStatus || 'Unmarked'),
+          lessonProgressJson: serializeLessonProgressMap(parseLessonProgressMap(d.lessonProgressJson)),
+          lastActiveAt: String(d.lastActiveAt || fsUpdated),
+          skillProgress: sanitizeSkillProgressMap(d.skillProgress),
+          missedItems: sanitizeMissedItemsList(d.missedItems),
+          updatedAt: fsUpdated
+        };
+        // ALWAYS merge Firestore summaries instead of overwriting backend Users table progress
+        summaryMap.set(uid, mergeStudentSummaryRecords(summaryMap.get(uid), fsSummary));
       });
     } catch {
       // non-fatal
@@ -12982,8 +13138,129 @@ async function fetchTeacherWorkspaceData(): Promise<{
     writeLocalClassBatches(Array.from(batchMap.values()));
   }
 
+  // Collect all enrolled student UIDs across merged batches (including Firestore-only batches)
+  const allMergedBatches = Array.from(batchMap.values());
+  const allEnrolledUids = new Set<string>();
+  allMergedBatches.forEach((b) => {
+    (Array.isArray(b.studentUids) ? b.studentUids : []).forEach((u) => {
+      const clean = String(u || '').trim();
+      if (clean) allEnrolledUids.add(clean);
+    });
+  });
+
+  // Always hydrate live Users table progress from backend for any Firestore-enrolled UIDs not already returned
+  const missingBackendUids = Array.from(allEnrolledUids).filter((u) => !backendFetchedUids.has(u));
+  if (hasBackend && hasToken && missingBackendUids.length > 0) {
+    try {
+      const queryStr = encodeURIComponent(missingBackendUids.slice(0, 200).join(','));
+      const res = await backendApiFetch(`/api/teacher/classes?studentUids=${queryStr}`, { method: 'GET' });
+      if (res.ok && res.data?.success && Array.isArray(res.data.studentSummaries)) {
+        res.data.studentSummaries.forEach((s: StudentProgressSummary) => {
+          if (s && s.uid) {
+            summaryMap.set(s.uid, mergeStudentSummaryRecords(summaryMap.get(s.uid), s));
+          }
+        });
+      }
+    } catch {
+      // non-fatal fallback to dataset below
+    }
+  }
+
+  // Merge synced Users dataset (users.json / users.xlsx) & active session for every enrolled student
+  const dataset = getMergedDataset();
+  const activeSessionUid = String(state.profile?.uid || state.user?.uid || '').trim();
+  const activeFbUid = String(firebaseAuth.currentUser?.uid || '').trim();
+  allEnrolledUids.forEach((uid) => {
+    const stuBatches = allMergedBatches.filter((b) => Array.isArray(b.studentUids) && b.studentUids.includes(uid));
+    const batchIds = stuBatches.map((b) => b.batchId);
+    const teacherUids = Array.from(new Set(stuBatches.map((b) => String(b.teacherUid || '').trim()).filter(Boolean)));
+    let batchAtt = 'Unmarked';
+    for (const b of stuBatches) {
+      const att = b.attendanceByStudent?.[uid]?.status;
+      if (att && att !== 'Unmarked') {
+        batchAtt = String(att);
+        break;
+      }
+    }
+
+    const rawEntry = dataset.users?.[uid];
+    const dsProfile = (rawEntry as ExcelUserRecord)?.profile
+      ? (rawEntry as ExcelUserRecord).profile
+      : (rawEntry as unknown as UserProfile | undefined);
+    if (dsProfile) {
+      const dsProg = normalizeUserProgress(dataset.progress?.[uid], uid);
+      const dsSummary: StudentProgressSummary = {
+        uid,
+        displayName: String(dsProfile.username || '').trim() || String(dsProfile.email || '').split('@')[0] || 'Student',
+        batchIds,
+        assignedTeacherUids: teacherUids,
+        currentStreak: dsProg.currentStreak,
+        bestStreak: dsProg.bestStreak,
+        lastCompletedDate: dsProg.lastCompletedDate,
+        completedLessonIds: dsProg.completedLessonIds,
+        unlockedLevels: buildUnlockedLevelsLabelsForSummary(dsProfile),
+        attendanceStatus: batchAtt,
+        lessonProgressJson: serializeLessonProgressMap(parseLessonProgressMap(dsProfile.lessonProgressJson)),
+        lastActiveAt: String(dsProfile.lastLessonUpdatedAt || dsProg.updatedAt || dsProfile.updatedAt || ''),
+        skillProgress: sanitizeSkillProgressMap(dsProg.skillProgress),
+        missedItems: sanitizeMissedItemsList(dsProg.missedItems),
+        updatedAt: String(dsProfile.updatedAt || dsProg.updatedAt || '')
+      };
+      summaryMap.set(uid, mergeStudentSummaryRecords(summaryMap.get(uid), dsSummary));
+    }
+
+    // If the currently signed-in user (e.g. Admin or Teacher test student) is enrolled in this batch,
+    // also merge their live in-memory session & Firebase UID summary so progress is instantaneously consistent.
+    if (uid === activeSessionUid || (activeFbUid && uid === activeFbUid)) {
+      const liveProg = getUserProgress();
+      const liveLs = getLearningState();
+      const liveSummary: StudentProgressSummary = {
+        uid,
+        displayName: String(state.profile?.username || state.user?.displayName || 'Student').trim() || 'Student',
+        batchIds,
+        assignedTeacherUids: teacherUids,
+        currentStreak: liveProg?.currentStreak || 0,
+        bestStreak: liveProg?.bestStreak || 0,
+        lastCompletedDate: liveProg?.lastCompletedDate || '',
+        completedLessonIds: liveProg?.completedLessonIds || [],
+        unlockedLevels: buildUnlockedLevelsLabelsForSummary(state.profile),
+        attendanceStatus: batchAtt,
+        lessonProgressJson: serializeLessonProgressMap(parseLessonProgressMap(liveLs.lessonProgressJson)),
+        lastActiveAt: String(liveLs.lastLessonUpdatedAt || liveProg?.updatedAt || state.profile?.updatedAt || ''),
+        skillProgress: sanitizeSkillProgressMap(liveProg?.skillProgress),
+        missedItems: sanitizeMissedItemsList(liveProg?.missedItems),
+        updatedAt: String(liveProg?.updatedAt || liveLs.lastLessonUpdatedAt || new Date().toISOString())
+      };
+      summaryMap.set(uid, mergeStudentSummaryRecords(summaryMap.get(uid), liveSummary));
+      if (activeFbUid && activeFbUid !== uid && summaryMap.has(activeFbUid)) {
+        const fbPeer = summaryMap.get(activeFbUid)!;
+        summaryMap.set(uid, mergeStudentSummaryRecords(summaryMap.get(uid), { ...fbPeer, uid, batchIds, assignedTeacherUids: teacherUids }));
+        summaryMap.delete(activeFbUid);
+      }
+    }
+
+    // Ensure batchIds / assignedTeacherUids are attached to existing summary entry
+    const cur = summaryMap.get(uid);
+    if (cur) {
+      cur.batchIds = Array.from(new Set([...(cur.batchIds || []), ...batchIds])).slice(0, 30);
+      cur.assignedTeacherUids = Array.from(new Set([...(cur.assignedTeacherUids || []), ...teacherUids])).slice(0, 20);
+      if (batchAtt !== 'Unmarked' && (!cur.attendanceStatus || cur.attendanceStatus === 'Unmarked')) {
+        cur.attendanceStatus = batchAtt;
+      }
+    }
+  });
+
+  // Remove stray unassigned Firebase-UID duplicate docs that are not enrolled in any visible batch
+  if (allEnrolledUids.size > 0) {
+    for (const [sumUid, sumVal] of Array.from(summaryMap.entries())) {
+      if (!allEnrolledUids.has(sumUid) && (!Array.isArray(sumVal.batchIds) || sumVal.batchIds.length === 0)) {
+        summaryMap.delete(sumUid);
+      }
+    }
+  }
+
   return {
-    batches: Array.from(batchMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+    batches: allMergedBatches.sort((a, b) => a.name.localeCompare(b.name)),
     studentSummaries: Array.from(summaryMap.values()).sort((a, b) => a.displayName.localeCompare(b.displayName))
   };
 }
@@ -13480,7 +13757,7 @@ async function adminSaveClassBatch(batch: Partial<ClassBatch>): Promise<ClassBat
         updatedAt: serverTimestamp()
       });
 
-      // Refresh PII-free summaries for enrolled students so assigned teacher sees them cleanly in Firestore too
+      // Refresh PII-free summaries for enrolled students preserving existing progress & lessonProgressJson
       const allBatches = readLocalClassBatches();
       const dataset = getMergedDataset();
       for (const sUid of saved.studentUids) {
@@ -13493,20 +13770,52 @@ async function adminSaveClassBatch(batch: Partial<ClassBatch>): Promise<ClassBat
         const stuProg = normalizeUserProgress(dataset.progress?.[sUid], sUid);
         const teacherUids = Array.from(new Set(stuBatches.map((b) => b.teacherUid).filter(Boolean))).slice(0, 20);
         const att = normalizeAttendanceLabel(saved.attendanceByStudent?.[sUid]?.status || 'Unmarked');
-        await setDoc(doc(firestoreDb, 'studentProgressSummaries', sUid), {
+        const sumRef = doc(firestoreDb, 'studentProgressSummaries', sUid);
+        const existingSumSnap = await getDoc(sumRef).catch(() => null);
+        const existingSum =
+          existingSumSnap && existingSumSnap.exists() ? (existingSumSnap.data() as Record<string, unknown>) : null;
+        const mergedLpMap = mergeLessonProgressMaps(existingSum?.lessonProgressJson, stuProfile.lessonProgressJson);
+        const existingSkills = sanitizeSkillProgressMap(existingSum?.skillProgress);
+        const dsSkills = sanitizeSkillProgressMap(stuProg.skillProgress);
+        const mergedSkills: Record<string, LessonSkillMap> = { ...existingSkills, ...dsSkills };
+        for (const [lid, entry] of Object.entries(mergedLpMap)) {
+          const cur = mergedSkills[lid] || {};
+          const mergedTp = mergeLessonProgressEntries(cur.tabProgress, entry);
+          if (mergedTp) mergedSkills[lid] = { ...cur, tabProgress: mergedTp };
+        }
+        const mergedCompleted = Array.from(
+          new Set([
+            ...(Array.isArray(existingSum?.completedLessonIds) ? (existingSum.completedLessonIds as string[]) : []),
+            ...(stuProg.completedLessonIds || [])
+          ].filter(Boolean))
+        ).slice(0, 200);
+        await setDoc(sumRef, {
           uid: sUid,
           displayName: String(stuProfile.username || '').trim() || String(stuProfile.email || '').split('@')[0] || 'Student',
           batchIds: stuBatches.map((b) => b.batchId).slice(0, 30),
           assignedTeacherUids: teacherUids,
-          currentStreak: stuProg.currentStreak,
-          bestStreak: stuProg.bestStreak,
-          lastCompletedDate: stuProg.lastCompletedDate,
-          completedLessonIds: stuProg.completedLessonIds.slice(0, 200),
+          currentStreak: Math.max(Number(existingSum?.currentStreak) || 0, stuProg.currentStreak),
+          bestStreak: Math.max(Number(existingSum?.bestStreak) || 0, stuProg.bestStreak),
+          lastCompletedDate:
+            String(stuProg.lastCompletedDate || '') > String(existingSum?.lastCompletedDate || '')
+              ? stuProg.lastCompletedDate
+              : String(existingSum?.lastCompletedDate || ''),
+          completedLessonIds: mergedCompleted,
           unlockedLevels: buildUnlockedLevelsLabelsForSummary(stuProfile),
           attendanceStatus: String(att).slice(0, 40),
-          lastActiveAt: String(stuProfile.lastLessonUpdatedAt || stuProg.updatedAt || stuProfile.updatedAt || ''),
-          skillProgress: sanitizeSkillProgressMap(stuProg.skillProgress),
-          missedItems: sanitizeMissedItemsList(stuProg.missedItems),
+          lessonProgressJson: serializeLessonProgressMap(mergedLpMap),
+          lastActiveAt: String(
+            stuProfile.lastLessonUpdatedAt ||
+              stuProg.updatedAt ||
+              existingSum?.lastActiveAt ||
+              stuProfile.updatedAt ||
+              ''
+          ).slice(0, 40),
+          skillProgress: mergedSkills,
+          missedItems: sanitizeMissedItemsList([
+            ...(Array.isArray(existingSum?.missedItems) ? existingSum.missedItems : []),
+            ...(stuProg.missedItems || [])
+          ]),
           updatedAt: serverTimestamp()
         }).catch(() => {});
       }

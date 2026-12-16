@@ -1482,7 +1482,8 @@ function mergeWorkerLessonProgressEntries(
   const completedTabs = WORKER_LESSON_TAB_ORDER.filter((t) => unionSet.has(t));
   const totalTabs = Math.max(
     completedTabs.length,
-    bMs > aMs ? b.totalTabs : aMs > bMs ? a.totalTabs : Math.max(a.totalTabs, b.totalTabs),
+    a.totalTabs,
+    b.totalTabs,
     1
   );
   const aHighIdx = Math.max(0, WORKER_LESSON_TAB_ORDER.indexOf(a.highestUnlockedTab));
@@ -1704,6 +1705,39 @@ function deriveWorkerLessonProgressMap(
     );
     const merged = mergeWorkerLessonProgressEntries(map[cleanLid], cand);
     if (merged) map[cleanLid] = merged;
+  }
+
+  const userRoleNorm = String(getRowField(userRow, 'role') || '').trim().toLowerCase();
+  const isStaffUser = userRoleNorm === 'admin' || userRoleNorm === 'teacher';
+  for (const [lid, entry] of Object.entries(map)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const meta = lessonsMeta[lid] || lessonsMeta[lid.toLowerCase()] || null;
+    if (!meta) continue;
+    const completed = Array.isArray(entry.completedTabs) ? entry.completedTabs : [];
+    const hasVideoTab = completed.includes('video') || entry.highestUnlockedTab === 'video';
+    const isPracticeOnly =
+      !isStaffUser &&
+      !hasVideoTab &&
+      entry.totalTabs > 0 &&
+      entry.totalTabs <= 4 &&
+      !meta.hasBonus;
+    const authTotal = isPracticeOnly
+      ? Math.max(completed.length, 4)
+      : Math.max(completed.length, meta.totalTabsFull || 5);
+    if (authTotal > 0 && entry.totalTabs !== authTotal) {
+      const isDone = Boolean(entry.isCompleted || completed.length >= authTotal);
+      const nextPct = isDone
+        ? 100
+        : completed.length > 0
+        ? Math.max(0, Math.min(100, Math.round((completed.length / authTotal) * 100)))
+        : entry.progressPct;
+      map[lid] = {
+        ...entry,
+        totalTabs: authTotal,
+        isCompleted: isDone,
+        progressPct: nextPct
+      };
+    }
   }
 
   return map;
@@ -13892,6 +13926,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           if (u) enrolledUids.add(String(u).trim());
         });
       });
+      const reqUrl = new URL(request.url);
+      const rawRequestedUids = String(reqUrl.searchParams.get('studentUids') || '').trim();
+      if (rawRequestedUids) {
+        rawRequestedUids
+          .split(',')
+          .map((u) => String(u || '').trim().slice(0, 128))
+          .filter(Boolean)
+          .slice(0, 200)
+          .forEach((u) => enrolledUids.add(u));
+      }
       const lessonsMeta = await loadLessonTabsMetaFromD1Worker(env.DB);
       const studentSummaries: any[] = [];
       for (const uid of enrolledUids) {

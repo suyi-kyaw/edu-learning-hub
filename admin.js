@@ -16008,6 +16008,14 @@
       const lessonMeta = lessonLookup.get(normId);
       const title = lessonMeta ? String(lessonMeta.title || lessonMeta.id || cleanId).trim() : cleanId;
       const lessonXp = lessonMeta ? Math.max(0, Math.min(1000000, Math.round(Number(lessonMeta.xp ?? lessonMeta.xpPoints ?? lessonMeta.xp_points ?? 0) || 0))) : 0;
+      const lessonBonusRows = Array.isArray(state.lessonsData?.Bonus) ? state.lessonsData.Bonus : [];
+      const lessonHasBonus = lessonBonusRows.some((b) => {
+        const lid = String(b?.lessonId || b?.lesson_id || '').trim().toLowerCase();
+        if (lid !== normId) return false;
+        const cat = String(b?.category || '').trim().toLowerCase();
+        return Boolean((cat === 'video' && b?.url) || (cat === 'image' && b?.url) || (cat === 'file' && b?.url) || (cat === 'note' && (b?.content || b?.title || b?.description)) || b?.url || b?.content);
+      });
+      const expectedTotalTabs = lessonHasBonus ? 6 : (lessonBonusRows.length > 0 ? 5 : 0);
       const skillEntry = skillMap[cleanId] || skillMap[Object.keys(skillMap).find((k) => k.toLowerCase() === normId) || ''] || null;
       const userLpEntry = userLpMap[cleanId] || userLpMap[Object.keys(userLpMap).find((k) => k.toLowerCase() === normId) || ''] || null;
       const skillTp = skillEntry && skillEntry.tabProgress && typeof skillEntry.tabProgress === 'object' ? skillEntry.tabProgress : null;
@@ -16019,7 +16027,7 @@
           ...(Array.isArray(userLpEntry.completedTabs) ? userLpEntry.completedTabs : []),
           ...(Array.isArray(skillTp.completedTabs) ? skillTp.completedTabs : [])
         ]));
-        const totalTabs = Math.max(Number(userLpEntry.totalTabs) || 0, Number(skillTp.totalTabs) || 0, mergedTabs.length);
+        const totalTabs = Math.max(Number(userLpEntry.totalTabs) || 0, Number(skillTp.totalTabs) || 0, expectedTotalTabs, mergedTabs.length);
         const isDoneMerged = Boolean(userLpEntry.isCompleted || skillTp.isCompleted || (totalTabs > 0 && mergedTabs.length >= totalTabs));
         const pctMerged = isDoneMerged
           ? 100
@@ -16057,7 +16065,11 @@
           : [];
         const lastTab = String(tp.lastCompletedTab || '').trim().toLowerCase() || (doneTabs[doneTabs.length - 1] || '');
         const highestTab = String(tp.highestUnlockedTab || 'video').trim().toLowerCase();
-        const totalTabs = Number(tp.totalTabs) || 0;
+        const rawTotal = Number(tp.totalTabs) || 0;
+        const isPracticeOnly = rawTotal > 0 && rawTotal <= 4 && !doneTabs.includes('video') && highestTab !== 'video';
+        const totalTabs = isPracticeOnly
+          ? Math.max(doneTabs.length, rawTotal)
+          : Math.max(doneTabs.length, rawTotal, expectedTotalTabs);
         const computedPct =
           totalTabs > 0 && doneTabs.length > 0
             ? Math.round((doneTabs.length / totalTabs) * 100)

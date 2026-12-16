@@ -18,6 +18,7 @@
   let allVocabulary = [];
   let allPronunciation = [];
   let allBonus = [];
+  let bonusSheetHydrated = false;
   let lastAppliedLessonsUpdatedMs = 0;
 
   let activeCourseName = 'HSK 2'; // 'HSK 2' or custom courses added in Admin
@@ -1216,6 +1217,7 @@
     allVocabulary = (allVocabulary || []).map(normalizeVocabularyRow);
     allPronunciation = (allPronunciation || []).map(normalizePronunciationRow);
     allBonus = (allBonus || []).map(normalizeBonusRow);
+    bonusSheetHydrated = true;
 
     // Apply any saved local pricing overrides onto in-memory lessons
     applyLocalPricingOverrides(allLessons);
@@ -3154,7 +3156,8 @@
     const isCompleted = Boolean(localTp?.isCompleted || remoteTp?.isCompleted);
     const totalTabs = Math.max(
       mergedCompleted.length,
-      Number(remoteTp?.totalTabs) || Number(localTp?.totalTabs) || 0
+      Number(remoteTp?.totalTabs) || 0,
+      Number(localTp?.totalTabs) || 0
     );
     const computedPct = isCompleted
       ? 100
@@ -3569,17 +3572,21 @@
     const savedTabsSet = new Set(Array.isArray(savedBefore.completedTabs) ? savedBefore.completedTabs : []);
     const hasNewCompletedTab = updatedCompleted.some((t) => !savedTabsSet.has(t));
     const hasHigherPct = updatedPct > (Number(savedBefore.progressPct) || 0);
-    const needsTotalTabsSync = updatedPct > 0 && Number(savedBefore.totalTabs || 0) !== ordered.length;
+    const savedTotal = Number(savedBefore.totalTabs || 0);
+    const effectiveTotalTabs = bonusSheetHydrated ? ordered.length : Math.max(ordered.length, savedTotal || 6);
+    const needsTotalTabsSync = bonusSheetHydrated && updatedPct > 0 && savedTotal !== ordered.length;
     if (
       (hasNewCompletedTab || hasHigherPct || needsTotalTabsSync) &&
       lastSyncedTabProgressSigByLesson[cleanSigKey] !== nextSig
     ) {
       persistLessonTabProgressUpdate(lesson, {
         completedTabs: updatedCompleted,
-        totalTabs: ordered.length,
+        totalTabs: effectiveTotalTabs,
         highestUnlockedTab: nextHighestTab,
         lastCompletedTab: nextLastCompletedTab,
-        progressPct: updatedPct,
+        progressPct: effectiveTotalTabs > 0 && updatedCompleted.length > 0 && !updatedIsCompleted
+          ? Math.min(100, Math.round((updatedCompleted.length / effectiveTotalTabs) * 100))
+          : updatedPct,
         isCompleted: updatedIsCompleted
       });
     }

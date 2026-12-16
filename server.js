@@ -528,7 +528,8 @@ function mergeServerLessonProgressEntries(aRaw, bRaw) {
   const completedTabs = SERVER_LESSON_TAB_ORDER.filter((t) => unionSet.has(t));
   const totalTabs = Math.max(
     completedTabs.length,
-    bMs > aMs ? b.totalTabs : aMs > bMs ? a.totalTabs : Math.max(a.totalTabs, b.totalTabs),
+    a.totalTabs,
+    b.totalTabs,
     1
   );
   const aHighIdx = Math.max(0, SERVER_LESSON_TAB_ORDER.indexOf(a.highestUnlockedTab));
@@ -703,6 +704,39 @@ function deriveServerLessonProgressMap(user, progress, lessonsMetaOverride = nul
       totalTabs
     );
     map[cleanLid] = mergeServerLessonProgressEntries(existing, candidate);
+  }
+
+  // 4. Enforce authoritative curriculum totalTabs (including Bonus tab when present) so 1/6 stays 17%
+  const isStaffUser = user && (user.role === 'admin' || user.role === 'teacher');
+  for (const [lid, entry] of Object.entries(map)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const meta = lessonsMeta[lid] || lessonsMeta[lid.toLowerCase()] || null;
+    if (!meta) continue;
+    const completed = Array.isArray(entry.completedTabs) ? entry.completedTabs : [];
+    const hasVideoTab = completed.includes('video') || entry.highestUnlockedTab === 'video';
+    const isPracticeOnly =
+      !isStaffUser &&
+      !hasVideoTab &&
+      entry.totalTabs > 0 &&
+      entry.totalTabs <= 4 &&
+      !meta.hasBonus;
+    const authTotal = isPracticeOnly
+      ? Math.max(completed.length, 4)
+      : Math.max(completed.length, meta.totalTabsFull || 5);
+    if (authTotal > 0 && entry.totalTabs !== authTotal) {
+      const isDone = Boolean(entry.isCompleted || completed.length >= authTotal);
+      const nextPct = isDone
+        ? 100
+        : completed.length > 0
+        ? Math.max(0, Math.min(100, Math.round((completed.length / authTotal) * 100)))
+        : entry.progressPct;
+      map[lid] = {
+        ...entry,
+        totalTabs: authTotal,
+        isCompleted: isDone,
+        progressPct: nextPct
+      };
+    }
   }
 
   return map;
@@ -7353,6 +7387,17 @@ app.get('/api/teacher/classes', requireTeacherOrAdminToken, (req, res) => {
         if (u) enrolledUids.add(String(u).trim());
       });
     });
+
+    // Also include PII-free live summaries for requested Firestore-enrolled UIDs (authorized teachers & admins)
+    const rawRequestedUids = String(req.query?.studentUids || '').trim();
+    if (rawRequestedUids) {
+      rawRequestedUids
+        .split(',')
+        .map((u) => String(u || '').trim().slice(0, 128))
+        .filter(Boolean)
+        .slice(0, 200)
+        .forEach((u) => enrolledUids.add(u));
+    }
 
     const studentSummaries = [];
     for (const uid of enrolledUids) {
