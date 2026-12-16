@@ -7840,6 +7840,37 @@ app.put('/api/admin/users/:uid', requireAdminToken, jsonParser, handleAdminUpdat
 app.post('/api/admin/users/:uid', requireAdminToken, jsonParser, handleAdminUpdateUser);
 app.put('/api/admin/users/:uid/membership', requireAdminToken, jsonParser, handleAdminUpdateUser);
 app.post('/api/admin/users/:uid/membership', requireAdminToken, jsonParser, handleAdminUpdateUser);
+app.delete('/api/admin/users/:uid', requireAdminToken, async (req, res) => {
+  try {
+    const uid = String(req.params.uid || '').trim();
+    const store = readAuthStore();
+    const targetUser = store.users[uid];
+    if (!targetUser) {
+      return res.status(404).json({ success: false, error: 'User account not found.' });
+    }
+    const emailLower = String(targetUser.email || '').trim().toLowerCase();
+    const isPrimaryAdmin = emailLower === ADMIN_EMAIL.toLowerCase() || emailLower === 'syndkyaw@gmail.com';
+    const isCallerSelf = Boolean(req.authUser && String(req.authUser.uid) === String(uid));
+    if (isPrimaryAdmin || isCallerSelf) {
+      return res.status(400).json({ success: false, error: 'Primary administrator or your own active account cannot be deleted.' });
+    }
+    delete store.users[uid];
+    if (store.userProgress && store.userProgress[uid]) {
+      delete store.userProgress[uid];
+    }
+    store.subscriptionRequests = (store.subscriptionRequests || []).filter((r) => String(r.userId || '') !== uid);
+    if (store.emailVerifications && store.emailVerifications[uid]) {
+      delete store.emailVerifications[uid];
+    }
+    writeAuthStore(store, { skipAsyncGitHub: true });
+    const githubSync = await syncUsersFilesToGitHubNode(`Permanently delete user ${targetUser.email || uid}`);
+    const allUsers = Object.values(store.users).map(sanitizeUserPublic);
+    res.json({ success: true, allUsers, githubSync });
+  } catch (err) {
+    console.error('DELETE /api/admin/users/:uid error:', err);
+    res.status(500).json({ success: false, error: 'Failed to delete user account.' });
+  }
+});
 
 app.post('/api/admin/users/:uid/reset-password', requireAdminToken, jsonParser, async (req, res) => {
   try {
