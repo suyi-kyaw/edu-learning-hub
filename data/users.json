@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-16T08:00:58.093Z",
+  "updatedAt": "2026-12-16T08:01:11.740Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -114,34 +114,6 @@
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-03T11:54:04.741Z",
       "updatedAt": "2026-12-05T12:24:36.429Z"
-    },
-    "usr_0f8147e000a2abbf572a": {
-      "uid": "usr_0f8147e000a2abbf572a",
-      "username": "DOM Tester",
-      "email": "dom_sync_test_1796298886569@example.com",
-      "phoneNumber": "",
-      "dob": "",
-      "passwordHash": "sha256$3af4e2b07e7c95e8062101bd99ca2a79$4ed2ad27ffc61934b9a1e56aaa271e789895deac2d991e59b837e46d9f5570a1",
-      "role": "student",
-      "accountStatus": "inactive",
-      "membershipStatus": "free",
-      "membershipPlan": "none",
-      "membershipExpiresAt": "",
-      "membershipUpdatedAt": "",
-      "subscribedLessonIds": [],
-      "subscribedCourses": [],
-      "practiceLessonIds": [],
-      "practiceCourses": [],
-      "mustChangePassword": false,
-      "isNewUser": false,
-      "lastLessonId": "",
-      "lastLessonTab": "",
-      "lastLessonVideoIndex": 0,
-      "videoProgressJson": "{}",
-      "lessonProgressJson": "{}",
-      "lastLessonUpdatedAt": "",
-      "createdAt": "2026-12-03T11:54:46.734Z",
-      "updatedAt": "2026-12-06T02:23:56.656Z"
     },
     "usr_f38ec604adf3d09f": {
       "uid": "usr_f38ec604adf3d09f",
