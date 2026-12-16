@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-16T11:24:21.946Z",
+  "updatedAt": "2026-12-16T12:08:01.471Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -32,8 +32,10 @@
       "lessonProgressJson": "{\"hsk2-01\":{\"completedTabs\":[\"video\"],\"totalTabs\":6,\"highestUnlockedTab\":\"listening\",\"lastCompletedTab\":\"video\",\"progressPct\":17,\"isCompleted\":false,\"updatedAt\":\"2026-12-16T02:41:58.717Z\"}}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-16T10:13:09.577Z"
+      "updatedAt": "2026-12-16T11:30:19.309Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -64,6 +66,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-11-30T10:56:03.847Z",
       "updatedAt": "2026-12-05T11:34:02.772Z"
     },
@@ -96,6 +100,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-11-30T10:42:36.028Z",
       "updatedAt": "2026-12-02T13:36:53.228Z"
     },
@@ -128,6 +134,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-11-28T14:30:51.563Z",
       "updatedAt": "2026-12-04T03:43:01.635Z"
     },
@@ -162,6 +170,8 @@
       "lessonProgressJson": "{\"hsk2-01\":{\"completedTabs\":[\"video\"],\"totalTabs\":6,\"highestUnlockedTab\":\"listening\",\"lastCompletedTab\":\"video\",\"progressPct\":17,\"isCompleted\":false,\"updatedAt\":\"2026-12-08T10:38:52.954Z\"}}",
       "lastLessonUpdatedAt": "2026-12-08T10:40:02.259Z",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-11-19T12:00:32.939Z",
       "updatedAt": "2026-12-08T10:40:02.471Z"
     },
@@ -196,6 +206,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-11-19T12:10:14.709Z",
       "updatedAt": "2026-12-02T13:36:53.228Z"
     },
@@ -228,6 +240,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-11-30T11:25:57.434Z",
       "updatedAt": "2026-12-02T13:36:53.228Z"
     },
@@ -260,6 +274,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-11-27T05:14:56.092Z",
       "updatedAt": "2026-12-02T13:36:53.228Z"
     },
@@ -292,6 +308,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-12-03T11:51:10.721Z",
       "updatedAt": "2026-12-05T12:24:52.262Z"
     },
@@ -324,6 +342,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-12-03T11:53:34.287Z",
       "updatedAt": "2026-12-05T12:25:04.307Z"
     },
@@ -356,6 +376,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-12-03T11:54:04.741Z",
       "updatedAt": "2026-12-05T12:24:36.429Z"
     },
@@ -388,6 +410,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-12-03T11:54:46.734Z",
       "updatedAt": "2026-12-06T02:23:56.656Z"
     },
@@ -420,6 +444,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-12-03T11:55:25.605Z",
       "updatedAt": "2026-12-05T12:23:49.166Z"
     },
@@ -455,6 +481,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-12-04T02:17:58.003Z",
       "updatedAt": "2026-12-07T07:05:46.188Z"
     },
@@ -490,6 +518,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-12-04T17:56:56.621Z",
       "updatedAt": "2026-12-07T07:05:33.487Z"
     },
@@ -525,6 +555,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-12-07T08:58:44.117Z",
       "updatedAt": "2026-12-10T09:13:15.904Z"
     },
@@ -557,6 +589,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-12-16T03:43:41.548Z",
       "updatedAt": "2026-12-16T07:50:29.894Z"
     },
@@ -589,6 +623,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-12-16T03:45:00.242Z",
       "updatedAt": "2026-12-16T07:50:10.834Z"
     },
@@ -621,6 +657,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": true,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-12-16T04:11:32.696Z",
       "updatedAt": "2026-12-16T04:11:32.696Z"
     },
@@ -653,6 +691,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-12-16T04:11:32.802Z",
       "updatedAt": "2026-12-16T04:11:32.929Z"
     },
@@ -685,6 +725,8 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
+      "emailVerified": true,
+      "emailVerifiedAt": "",
       "createdAt": "2026-12-16T04:11:33.076Z",
       "updatedAt": "2026-12-16T04:11:33.076Z"
     }
@@ -699,7 +741,7 @@
       "completedLessonIds": [],
       "reminderEnabled": true,
       "reminderTime": "18:00",
-      "lastNotifiedDate": "2026-12-15",
+      "lastNotifiedDate": "2026-12-16",
       "skillProgress": {
         "hsk2-01": {
           "tabProgress": {
@@ -716,7 +758,7 @@
         }
       },
       "missedItems": [],
-      "updatedAt": "2026-12-16T03:17:55.892Z"
+      "updatedAt": "2026-12-16T11:44:20.939Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
