@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-16T11:32:47.741Z",
+  "updatedAt": "2026-12-16T11:34:00.831Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -58,6 +58,34 @@
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-11-30T10:56:03.847Z",
       "updatedAt": "2026-12-05T11:34:02.772Z"
+    },
+    "usr_304b019f1d926804": {
+      "uid": "usr_304b019f1d926804",
+      "username": "Kyaw",
+      "email": "jiedeedu@gmail.com",
+      "phoneNumber": "+959123456",
+      "dob": "2012-11-21",
+      "passwordHash": "sha256$3aba4c40abe4d03eb3f49aaf64655399$dbfa9f73b825aba0842fa65a5d9b9f5bc811317a892707b49bb6745cae77df04",
+      "role": "student",
+      "accountStatus": "active",
+      "membershipStatus": "free",
+      "membershipPlan": "none",
+      "membershipExpiresAt": "",
+      "membershipUpdatedAt": "2026-12-16T11:34:00.250Z",
+      "subscribedLessonIds": [],
+      "subscribedCourses": [],
+      "practiceLessonIds": [],
+      "practiceCourses": [],
+      "mustChangePassword": false,
+      "isNewUser": true,
+      "lastLessonId": "",
+      "lastLessonTab": "",
+      "lastLessonVideoIndex": 0,
+      "videoProgressJson": "{}",
+      "lessonProgressJson": "{}",
+      "lastLessonUpdatedAt": "",
+      "createdAt": "2026-12-16T11:34:00.250Z",
+      "updatedAt": "2026-12-16T11:34:00.250Z"
     },
     "user-4fd58521c657a818": {
       "uid": "user-4fd58521c657a818",
@@ -365,16 +393,6 @@
       "uid": "usr_mwyj1wbg_f04939d8",
       "email": "daydreamgirl92@gmail.com",
       "deletedAt": "2026-12-16T09:44:03.844Z"
-    },
-    "usr_47e233a9b0566985": {
-      "uid": "usr_47e233a9b0566985",
-      "email": "jiedeedu@gmail.com",
-      "deletedAt": "2026-12-16T11:32:47.659Z"
-    },
-    "jiedeedu@gmail.com": {
-      "uid": "usr_47e233a9b0566985",
-      "email": "jiedeedu@gmail.com",
-      "deletedAt": "2026-12-16T11:32:47.659Z"
     }
   }
 }
