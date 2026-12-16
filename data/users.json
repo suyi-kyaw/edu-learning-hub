@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-16T02:41:54.409Z",
+  "updatedAt": "2026-12-16T02:41:57.839Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -28,12 +28,12 @@
       "lastLessonId": "hsk2-01",
       "lastLessonTab": "video",
       "lastLessonVideoIndex": 0,
-      "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"new\",\"maxPct\":0,\"updatedAt\":\"2026-12-16T02:41:52.179Z\"}}}",
-      "lessonProgressJson": "{\"hsk2-01\":{\"completedTabs\":[],\"totalTabs\":5,\"highestUnlockedTab\":\"video\",\"lastCompletedTab\":\"\",\"progressPct\":0,\"isCompleted\":false,\"updatedAt\":\"2026-12-16T02:41:52.178Z\"}}",
-      "lastLessonUpdatedAt": "2026-12-16T02:41:52.248Z",
+      "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"complete\",\"maxPct\":100,\"updatedAt\":\"2026-12-16T02:41:57.400Z\"}}}",
+      "lessonProgressJson": "{\"hsk2-01\":{\"completedTabs\":[\"video\"],\"totalTabs\":5,\"highestUnlockedTab\":\"listening\",\"lastCompletedTab\":\"video\",\"progressPct\":20,\"isCompleted\":false,\"updatedAt\":\"2026-12-16T02:41:57.474Z\"}}",
+      "lastLessonUpdatedAt": "2026-12-16T02:41:57.400Z",
       "isNewUser": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-16T02:41:54.405Z"
+      "updatedAt": "2026-12-16T02:41:57.836Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -543,18 +543,20 @@
       "skillProgress": {
         "hsk2-01": {
           "tabProgress": {
-            "completedTabs": [],
+            "completedTabs": [
+              "video"
+            ],
             "totalTabs": 5,
-            "highestUnlockedTab": "video",
-            "lastCompletedTab": "",
-            "progressPct": 0,
+            "highestUnlockedTab": "listening",
+            "lastCompletedTab": "video",
+            "progressPct": 20,
             "isCompleted": false,
-            "updatedAt": "2026-12-16T02:41:52.178Z"
+            "updatedAt": "2026-12-16T02:41:57.474Z"
           }
         }
       },
       "missedItems": [],
-      "updatedAt": "2026-12-16T02:41:52.728Z"
+      "updatedAt": "2026-12-16T02:41:57.823Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
