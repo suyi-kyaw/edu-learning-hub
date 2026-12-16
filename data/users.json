@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-16T07:49:59.684Z",
+  "updatedAt": "2026-12-16T07:50:10.860Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -588,9 +588,9 @@
       "videoProgressJson": "{}",
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
-      "isNewUser": true,
+      "isNewUser": false,
       "createdAt": "2026-12-16T03:45:00.242Z",
-      "updatedAt": "2026-12-16T03:45:00.242Z"
+      "updatedAt": "2026-12-16T07:50:10.834Z"
     },
     "usr_2765d86ab64c093dd477": {
       "uid": "usr_2765d86ab64c093dd477",
