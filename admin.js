@@ -21689,9 +21689,10 @@
       .fetchWelcomeEmailState()
       .then((res) => {
         state.welcomeEmail.config = res.config || null;
-        if ((!state.welcomeEmail.draftConfig || force) && res.config) {
+        if (res.config && (!state.stateHasUnsavedWelcomeEdits || !state.welcomeEmail.draftConfig || force)) {
           state.welcomeEmail.draftConfig = JSON.parse(JSON.stringify(res.config));
           ensureDraftTemplatesAdmin(state.welcomeEmail.draftConfig);
+          state.stateHasUnsavedWelcomeEdits = false;
         }
         if (res.config && res.config._savedTo) {
           state.welcomeEmail.syncTarget = res.config._savedTo;

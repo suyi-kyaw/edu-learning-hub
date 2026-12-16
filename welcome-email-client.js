@@ -816,12 +816,17 @@
 
   function workerConfigSupportsEmailApi(cfg) {
     if (!cfg || typeof cfg !== 'object') return false;
-    return (
-      typeof cfg.emailjsServiceId === 'string' ||
-      typeof cfg.brevoSenderEmail === 'string' ||
-      cfg.deliveryMode === 'emailjs' ||
-      cfg.deliveryMode === 'brevo'
+    var hasEj = Boolean(
+      (typeof cfg.emailjsServiceId === 'string' && cfg.emailjsServiceId.trim()) ||
+      (typeof cfg.emailjsTemplateId === 'string' && cfg.emailjsTemplateId.trim()) ||
+      (typeof cfg.emailjsPublicKey === 'string' && cfg.emailjsPublicKey.trim())
     );
+    var hasBrevo = Boolean(
+      (typeof cfg.brevoSenderEmail === 'string' && cfg.brevoSenderEmail.trim()) ||
+      cfg.brevoConfigured === true ||
+      cfg.hasBrevoApiKey === true
+    );
+    return hasEj || hasBrevo || cfg.deliveryMode === 'emailjs' || cfg.deliveryMode === 'brevo';
   }
 
   function workerConfigSupportsMultiTemplates(cfg) {
