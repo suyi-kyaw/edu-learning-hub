@@ -259,16 +259,19 @@ function getDefaultEmailTemplatesServer() {
       bodyText: [
         'Hello {{name}},',
         '',
-        'Please confirm your email address ({{email}}) for your JiedeEdu account using the verification code below:',
+        'Please confirm your email address ({{email}}) for your JiedeEdu account using the 6-digit verification code below:',
         '',
         'Verification Code: {{verificationCode}}',
         '',
-        'This code expires in 15 minutes. If you did not request this verification, you can safely ignore this email.',
+        'Or click the confirmation button/link below to verify immediately:',
+        '{{verificationLink}}',
+        '',
+        'This code and link expire in 15 minutes. If you did not create this account, you can safely ignore this email.',
         '',
         'Warm regards,',
         'JiedeEdu Team'
       ].join('\n'),
-      ctaLabel: 'Open JiedeEdu',
+      ctaLabel: 'Confirm Email Address',
       ctaUrl: 'https://www.jiede-edu.com',
       updatedAt: ''
     },
@@ -962,6 +965,8 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         lessonProgressJson,
         lastLessonUpdatedAt,
         isNewUser: Boolean(u.isNewUser),
+        emailVerified: u.emailVerified !== false,
+        emailVerifiedAt: String(u.emailVerifiedAt || ''),
         createdAt: pickEarliestRegistrationIsoServer(u.registeredAt, u.createdAt) || '',
         updatedAt: u.updatedAt || new Date().toISOString()
       };
@@ -984,6 +989,8 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         practiceCourses: Array.isArray(u.practiceCourses) ? u.practiceCourses.join(',') : '',
         mustChangePassword: u.mustChangePassword ? 'true' : 'false',
         isNewUser: u.isNewUser ? 'true' : 'false',
+        emailVerified: u.emailVerified === false ? 'false' : 'true',
+        emailVerifiedAt: String(u.emailVerifiedAt || ''),
         lastLessonId,
         lastLessonTab,
         lastLessonVideoIndex,
@@ -1066,7 +1073,8 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
           'uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role', 'accountStatus',
           'membershipStatus', 'membershipPlan', 'membershipExpiresAt', 'membershipUpdatedAt',
           'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
-          'mustChangePassword', 'isNewUser', 'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
+          'mustChangePassword', 'isNewUser', 'emailVerified', 'emailVerifiedAt',
+          'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
           'videoProgressJson', 'lessonProgressJson', 'lastLessonUpdatedAt', 'createdAt', 'updatedAt'
         ]
       },
@@ -1624,6 +1632,8 @@ function sanitizeUserPublic(u) {
     linkedProviders: ['password'],
     mustChangePassword: Boolean(u.mustChangePassword),
     isNewUser: Boolean(u.isNewUser),
+    emailVerified: u.emailVerified !== false,
+    emailVerifiedAt: String(u.emailVerifiedAt || ''),
     lastLessonId: String(u.lastLessonId || '').trim().slice(0, 128),
     lastLessonTab: normalizeServerLessonTab(u.lastLessonTab),
     lastLessonVideoIndex: normalizeServerLessonVideoIndex(u.lastLessonVideoIndex),
@@ -1784,6 +1794,8 @@ function findAndSyncExcelUser(store, email, password) {
       linkedProviders: ['password'],
       mustChangePassword: String(row.mustChangePassword || '').toLowerCase() === 'true',
       isNewUser: String(row.isNewUser || '').toLowerCase() === 'true',
+      emailVerified: String(row.emailVerified || '').trim().toLowerCase() !== 'false',
+      emailVerifiedAt: String(row.emailVerifiedAt || '').trim().slice(0, 40),
       lastLessonId: String(row.lastLessonId || '').trim().slice(0, 128),
       lastLessonTab: normalizeServerLessonTab(row.lastLessonTab),
       lastLessonVideoIndex: normalizeServerLessonVideoIndex(row.lastLessonVideoIndex),
@@ -1881,6 +1893,8 @@ function syncAllExcelUsers(store) {
               linkedProviders: ['password'],
               mustChangePassword: String(row.mustChangePassword || '').toLowerCase() === 'true',
               isNewUser: String(row.isNewUser || '').toLowerCase() === 'true',
+              emailVerified: String(row.emailVerified || '').trim().toLowerCase() !== 'false',
+              emailVerifiedAt: String(row.emailVerifiedAt || '').trim().slice(0, 40),
               lastLessonId: String(row.lastLessonId || '').trim().slice(0, 128),
               lastLessonTab: normalizeServerLessonTab(row.lastLessonTab),
               lastLessonVideoIndex: normalizeServerLessonVideoIndex(row.lastLessonVideoIndex),
@@ -2627,6 +2641,13 @@ function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
   const expiryDate = stripHeaderControlsServer(ctx.expiryDate || 'Active (No expiry set)', 60);
   const requestId = stripHeaderControlsServer(ctx.requestId || '—', 80);
   const verificationCode = stripHeaderControlsServer(opts.verificationCode || ctx.verificationCode || '', 24);
+  const verificationLink = sanitizeHttpUrlServer(opts.verificationLink || ctx.verificationLink || '', '');
+  const effectiveCtaUrl =
+    tpl.templateId === 'email_verification' && verificationLink ? verificationLink : loginUrl;
+  const effectiveCtaLabel =
+    tpl.templateId === 'email_verification' && verificationLink && (!tpl.ctaLabel || tpl.ctaLabel === 'Open JiedeEdu')
+      ? 'Confirm Email Address'
+      : tpl.ctaLabel;
 
   const applyTokens = (templateStr) =>
     String(templateStr || '')
@@ -2639,7 +2660,8 @@ function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
       .replace(/\{\{\s*expiryDate\s*\}\}/gi, expiryDate)
       .replace(/\{\{\s*requestId\s*\}\}/gi, requestId)
       .replace(/\{\{\s*verificationCode\s*\}\}/gi, verificationCode)
-      .replace(/\{\{\s*loginUrl\s*\}\}/gi, loginUrl)
+      .replace(/\{\{\s*verificationLink\s*\}\}/gi, verificationLink || effectiveCtaUrl)
+      .replace(/\{\{\s*loginUrl\s*\}\}/gi, effectiveCtaUrl)
       .replace(/\{\{\s*temporaryPassword\s*\}\}/gi, tempPassword);
 
   const subject = stripHeaderControlsServer(applyTokens(tpl.subject), 180) || `Message from JiedeEdu`;
@@ -2650,10 +2672,13 @@ function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
   if (verificationCode && !/\{\{\s*verificationCode\s*\}\}/i.test(tpl.bodyText)) {
     bodyText += `\n\nVerification Code: ${verificationCode}`;
   }
+  if (verificationLink && !/\{\{\s*verificationLink\s*\}\}/i.test(tpl.bodyText)) {
+    bodyText += `\n\nOr confirm your email directly using this link:\n${verificationLink}`;
+  }
 
   const textLines = [bodyText];
-  if (tpl.ctaLabel) {
-    textLines.push('', `${tpl.ctaLabel}: ${loginUrl}`);
+  if (effectiveCtaLabel) {
+    textLines.push('', `${effectiveCtaLabel}: ${effectiveCtaUrl}`);
   }
   const text = textLines.join('\n');
 
@@ -2668,10 +2693,10 @@ function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
     })
     .join('');
 
-  const ctaBlockHtml = tpl.ctaLabel
+  const ctaBlockHtml = effectiveCtaLabel
     ? `<div style="margin:24px 0 8px;">
-         <a href="${escapeHtmlEmailServer(loginUrl)}" style="display:inline-block; background:#b91c1c; color:#ffffff; text-decoration:none; font-weight:700; font-size:14px; padding:12px 22px; border-radius:8px;">
-           ${escapeHtmlEmailServer(tpl.ctaLabel)}
+         <a href="${escapeHtmlEmailServer(effectiveCtaUrl)}" style="display:inline-block; background:#b91c1c; color:#ffffff; text-decoration:none; font-weight:700; font-size:14px; padding:12px 22px; border-radius:8px;">
+           ${escapeHtmlEmailServer(effectiveCtaLabel)}
          </a>
        </div>`
     : '';
@@ -2700,13 +2725,13 @@ function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
     templateId: tpl.templateId,
     templateName: tpl.name,
     emailjsTemplateIdOverride: tpl.emailjsTemplateIdOverride || '',
-    ctaLabel: tpl.ctaLabel,
-    ctaUrl: loginUrl,
+    ctaLabel: effectiveCtaLabel,
+    ctaUrl: effectiveCtaUrl,
     subject,
     text,
     html,
     senderName: tpl.senderName,
-    context: { planTitle, amountLabel, expiryDate, requestId, verificationCode }
+    context: { planTitle, amountLabel, expiryDate, requestId, verificationCode, verificationLink }
   };
 }
 
@@ -2928,7 +2953,8 @@ async function sendViaEmailJsServer({
       amount_label: stripHeaderControlsServer(ctx.amountLabel || '', 60),
       expiry_date: stripHeaderControlsServer(ctx.expiryDate || '', 60),
       request_id: stripHeaderControlsServer(ctx.requestId || '', 80),
-      verification_code: stripHeaderControlsServer(ctx.verificationCode || '', 24)
+      verification_code: stripHeaderControlsServer(ctx.verificationCode || '', 24),
+      verification_link: sanitizeHttpUrlServer(ctx.verificationLink || '', '')
     }
   };
   if (safePrivate) {
@@ -3024,6 +3050,7 @@ async function tryAutoSendWelcomeItemServer(store, queueItem, opts = {}) {
       templateId: tpl.templateId,
       temporaryPassword: opts.temporaryPassword || '',
       verificationCode: opts.verificationCode || '',
+      verificationLink: opts.verificationLink || '',
       context: opts.context || {}
     });
     let sent;
@@ -4827,17 +4854,21 @@ app.post('/api/auth/register', jsonParser, async (req, res) => {
     }
 
     const store = readAuthStore();
+    const isDeletedRecord = (uObj) => {
+      if (!uObj || !store.deletedUsers) return false;
+      const uEm = String(uObj.email || '').trim().toLowerCase();
+      return Boolean(
+        store.deletedUsers[uEm] ||
+          store.deletedUsers[uObj.uid] ||
+          Object.values(store.deletedUsers).some(
+            (d) => d && (d.uid === uObj.uid || (uEm && String(d.email || '').toLowerCase() === uEm))
+          )
+      );
+    };
+
     const existingRegUser = findUserByEmail(store, email);
     if (existingRegUser) {
-      const isTombstoned = Boolean(
-        store.deletedUsers &&
-          (store.deletedUsers[email] ||
-            store.deletedUsers[existingRegUser.uid] ||
-            Object.values(store.deletedUsers).some(
-              (d) => d && (d.uid === existingRegUser.uid || String(d.email || '').toLowerCase() === email)
-            ))
-      );
-      if (isTombstoned) {
+      if (isDeletedRecord(existingRegUser)) {
         delete store.users[existingRegUser.uid];
         if (store.userProgress?.[existingRegUser.uid]) delete store.userProgress[existingRegUser.uid];
       } else {
@@ -4845,6 +4876,23 @@ app.post('/api/auth/register', jsonParser, async (req, res) => {
           success: false,
           code: 'email-already-in-use',
           error: 'An account with this email already exists. Please sign in instead.'
+        });
+      }
+    }
+
+    // Check duplicate normalized phone number across active non-deleted users
+    const normPhoneDigits = String(phoneNumber || '').replace(/\D+/g, '');
+    if (normPhoneDigits.length >= 6) {
+      const existingPhoneUser = Object.values(store.users || {}).find((u) => {
+        if (!u || isDeletedRecord(u)) return false;
+        const uDigits = String(u.phoneNumber || '').replace(/\D+/g, '');
+        return uDigits.length >= 6 && uDigits === normPhoneDigits;
+      });
+      if (existingPhoneUser) {
+        return res.status(409).json({
+          success: false,
+          code: 'phone-already-in-use',
+          error: 'An account with this phone number already exists. Please sign in or use a different phone number.'
         });
       }
     }
@@ -4873,6 +4921,8 @@ app.post('/api/auth/register', jsonParser, async (req, res) => {
       linkedProviders: ['password'],
       mustChangePassword: false,
       isNewUser: !shouldClaimAdmin,
+      emailVerified: shouldClaimAdmin ? true : false,
+      emailVerifiedAt: shouldClaimAdmin ? nowIso : '',
       passwordSalt: salt,
       passwordHash: hash,
       createdAt: nowIso,
@@ -4892,10 +4942,8 @@ app.post('/api/auth/register', jsonParser, async (req, res) => {
     if (!store.userProgress[uid]) {
       store.userProgress[uid] = sanitizeProgressInput(null, uid);
     }
-    let welcomeQueueItem = null;
-    if (!shouldClaimAdmin) {
-      welcomeQueueItem = enqueueWelcomeEmailServer(store, newUser, 'self_register');
-    }
+
+    // Step 4: Persist account to Database & Excel BEFORE sending verification email (do NOT send Welcome Email yet)
     writeAuthStore(store, { strict: true });
 
     const verifyStore = readAuthStore();
@@ -4906,22 +4954,34 @@ app.post('/api/auth/register', jsonParser, async (req, res) => {
       });
     }
 
-    let welcomeEmailSent = false;
-    if (welcomeQueueItem) {
-      const queuedRef = Array.isArray(verifyStore.welcomeEmailQueue)
-        ? verifyStore.welcomeEmailQueue.find((q) => q && q.queueId === welcomeQueueItem.queueId)
-        : null;
-      if (queuedRef) {
-        welcomeEmailSent = await tryAutoSendWelcomeItemServer(verifyStore, queuedRef).catch(() => false);
-        welcomeQueueItem = sanitizeWelcomeQueueItemServer(queuedRef);
-      }
+    // Primary admin initial claim stays verified immediately so admin setup cannot lock itself out
+    if (shouldClaimAdmin) {
+      const token = signAuthToken(newUser);
+      return res.status(201).json({
+        ...buildSessionResponse(verifyStore, verifyStore.users[uid], token),
+        emailVerified: true,
+        requiresEmailVerification: false,
+        welcomeEmailSent: false,
+        persistedToDatabase: true,
+        persistedToExcel: true,
+        storage: 'node-excel'
+      });
     }
 
-    const token = signAuthToken(newUser);
+    // Step 5: Generate single-use 6-digit code + clickable confirmation link & send Email Verification
+    const verifResult = await issueAndSendEmailVerificationServer(verifyStore, verifyStore.users[uid], req, body.appOrigin);
+
     res.status(201).json({
-      ...buildSessionResponse(verifyStore, verifyStore.users[uid], token),
-      welcomeQueueItem,
-      welcomeEmailSent,
+      success: true,
+      requiresEmailVerification: true,
+      emailVerified: false,
+      uid,
+      email,
+      username,
+      profile: sanitizeUserPublic(verifyStore.users[uid]),
+      verificationEmailSent: verifResult.emailSent,
+      verificationQueued: verifResult.queued,
+      welcomeEmailSent: false,
       persistedToDatabase: true,
       persistedToExcel: true,
       storage: 'node-excel'
@@ -5009,6 +5069,18 @@ app.post('/api/auth/login', jsonParser, (req, res) => {
         success: false,
         code: 'account-inactive',
         error: ACCOUNT_DISABLED_MSG
+      });
+    }
+
+    if (user.emailVerified === false && normalizeServerRole(user.role, user.email) !== 'admin') {
+      return res.status(403).json({
+        success: false,
+        code: 'email-not-verified',
+        requiresEmailVerification: true,
+        uid: user.uid,
+        email: user.email,
+        username: user.username || 'Learner',
+        error: 'Please verify your email address before signing in. Enter your 6-digit code or request a new confirmation email.'
       });
     }
 
@@ -5446,12 +5518,123 @@ app.get('/api/auth/me', requireAuthToken, (req, res) => {
   res.json(buildSessionResponse(store, latestUser, null));
 });
 
-app.post('/api/auth/send-verification', requireAuthToken, jsonParser, async (req, res) => {
+function resolveVerificationAppOriginServer(req, rawOrigin) {
+  const isAllowedHost = (host) => {
+    const h = String(host || '').toLowerCase().split(':')[0];
+    if (!h) return false;
+    if (h === 'localhost' || h === '127.0.0.1' || h === 'jiede-edu.com' || h === 'www.jiede-edu.com') return true;
+    if (h.endsWith('.jiede-edu.com') || h.endsWith('.pages.dev') || h.endsWith('.workers.dev') || h.endsWith('.run.app')) return true;
+    const reqHost = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').toLowerCase().split(':')[0];
+    return Boolean(reqHost && h === reqHost);
+  };
+  const tryParse = (candidate) => {
+    const s = String(candidate || '').trim();
+    if (!s) return '';
+    try {
+      const u = new URL(s);
+      if ((u.protocol === 'http:' || u.protocol === 'https:') && isAllowedHost(u.host)) {
+        return `${u.protocol}//${u.host}`;
+      }
+    } catch (_) {}
+    return '';
+  };
+  return (
+    tryParse(rawOrigin) ||
+    tryParse(req?.headers?.origin) ||
+    tryParse(req?.headers?.referer) ||
+    (() => {
+      const xfHost = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').split(',')[0].trim();
+      if (!xfHost) return '';
+      const xfProto = String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim();
+      const proto = xfProto === 'http' || xfProto === 'https' ? xfProto : 'https';
+      return tryParse(`${proto}://${xfHost}`);
+    })() ||
+    'https://www.jiede-edu.com'
+  );
+}
+
+async function issueAndSendEmailVerificationServer(store, targetUser, req, rawOrigin) {
+  const cleanEmail = String(targetUser.email || '').trim().toLowerCase();
+  const code = String(100000 + crypto.randomInt(900000));
+  const linkToken = crypto.randomBytes(24).toString('hex');
+  const codeHash = crypto
+    .createHmac('sha256', TOKEN_SECRET)
+    .update(`${targetUser.uid}:${cleanEmail}:${code}`)
+    .digest('hex');
+  const tokenHash = crypto
+    .createHmac('sha256', TOKEN_SECRET)
+    .update(`link:${targetUser.uid}:${cleanEmail}:${linkToken}`)
+    .digest('hex');
+  const appOrigin = resolveVerificationAppOriginServer(req, rawOrigin);
+  const verificationLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(targetUser.uid)}&token=${encodeURIComponent(linkToken)}`;
+
+  if (!store.emailVerifications || typeof store.emailVerifications !== 'object') {
+    store.emailVerifications = {};
+  }
+  store.emailVerifications[targetUser.uid] = {
+    codeHash,
+    tokenHash,
+    email: cleanEmail,
+    attempts: 0,
+    lastSentAt: Date.now(),
+    expiresAt: Date.now() + 15 * 60 * 1000,
+    createdAt: new Date().toISOString()
+  };
+
+  const queued = enqueueEmailTemplateServer(store, {
+    uid: targetUser.uid,
+    recipientEmail: cleanEmail,
+    recipientName: targetUser.username || cleanEmail.split('@')[0],
+    role: targetUser.role,
+    templateId: 'email_verification',
+    source: 'email_verification',
+    context: {}
+  });
+  writeAuthStore(store, { skipAsyncGitHub: true });
+  let emailSent = false;
+  if (queued) {
+    emailSent = await tryAutoSendWelcomeItemServer(store, queued, {
+      templateId: 'email_verification',
+      verificationCode: code,
+      verificationLink
+    }).catch(() => false);
+  }
+  return {
+    email: cleanEmail,
+    queued: Boolean(queued),
+    emailSent,
+    queueItem: queued ? sanitizeWelcomeQueueItemServer(queued) : null
+  };
+}
+
+app.post('/api/auth/send-verification', jsonParser, async (req, res) => {
   try {
     const store = readAuthStore();
     const body = req.body || {};
-    const targetUid = req.authUser.role === 'admin' && body.uid ? String(body.uid).trim() : req.authUser.uid;
-    const targetUser = store.users[targetUid];
+    const authUser = resolveOptionalAuthUserServer(req);
+    let targetUser = null;
+    let isAdminCaller = false;
+
+    if (authUser) {
+      isAdminCaller = normalizeServerRole(authUser.role, authUser.email) === 'admin';
+      const targetUid = isAdminCaller && body.uid ? String(body.uid).trim() : authUser.uid;
+      targetUser = store.users[targetUid] || null;
+    } else {
+      const reqUid = String(body.uid || '').trim();
+      const reqEmail = String(body.email || '').trim().toLowerCase();
+      if (reqUid && store.users[reqUid]) {
+        targetUser = store.users[reqUid];
+      } else if (reqEmail) {
+        targetUser = findUserByEmail(store, reqEmail);
+      }
+      if (!targetUser) {
+        return res.status(404).json({ success: false, error: 'Account not found.' });
+      }
+      if (targetUser.emailVerified !== false) {
+        return res.status(400).json({ success: false, code: 'already-verified', error: 'This email address is already verified. Please sign in.' });
+      }
+    }
+
     if (!targetUser) {
       return res.status(404).json({ success: false, error: 'Account not found.' });
     }
@@ -5459,43 +5642,25 @@ app.post('/api/auth/send-verification', requireAuthToken, jsonParser, async (req
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return res.status(400).json({ success: false, error: 'Account does not have a valid email address.' });
     }
-    const code = String(100000 + crypto.randomInt(900000));
-    const codeHash = crypto
-      .createHmac('sha256', AUTH_TOKEN_SECRET)
-      .update(`${targetUser.uid}:${cleanEmail}:${code}`)
-      .digest('hex');
-    if (!store.emailVerifications || typeof store.emailVerifications !== 'object') {
-      store.emailVerifications = {};
+
+    const prevRec = store.emailVerifications?.[targetUser.uid];
+    if (!isAdminCaller && prevRec && Number(prevRec.lastSentAt || 0) > 0) {
+      const elapsedMs = Date.now() - Number(prevRec.lastSentAt);
+      if (elapsedMs < 60 * 1000) {
+        const retryAfterSec = Math.max(1, Math.ceil((60 * 1000 - elapsedMs) / 1000));
+        return res.status(429).json({
+          success: false,
+          code: 'resend-cooldown',
+          retryAfterSec,
+          error: `Please wait ${retryAfterSec} seconds before requesting another verification email.`
+        });
+      }
     }
-    store.emailVerifications[targetUser.uid] = {
-      codeHash,
-      email: cleanEmail,
-      expiresAt: Date.now() + 15 * 60 * 1000,
-      createdAt: new Date().toISOString()
-    };
-    const queued = enqueueEmailTemplateServer(store, {
-      uid: targetUser.uid,
-      recipientEmail: cleanEmail,
-      recipientName: targetUser.username || cleanEmail.split('@')[0],
-      role: targetUser.role,
-      templateId: 'email_verification',
-      source: 'email_verification',
-      context: {}
-    });
-    writeAuthStore(store, { skipAsyncGitHub: true });
-    let emailSent = false;
-    if (queued) {
-      emailSent = await tryAutoSendWelcomeItemServer(store, queued, {
-        templateId: 'email_verification',
-        verificationCode: code
-      }).catch(() => false);
-    }
+
+    const verifResult = await issueAndSendEmailVerificationServer(store, targetUser, req, body.appOrigin);
     res.json({
       success: true,
-      email: cleanEmail,
-      queued: Boolean(queued),
-      emailSent,
-      queueItem: queued ? sanitizeWelcomeQueueItemServer(queued) : null
+      ...verifResult
     });
   } catch (err) {
     console.error('POST /api/auth/send-verification error:', err);
@@ -5503,37 +5668,144 @@ app.post('/api/auth/send-verification', requireAuthToken, jsonParser, async (req
   }
 });
 
-app.post('/api/auth/verify-email', requireAuthToken, jsonParser, (req, res) => {
+app.post('/api/auth/verify-email', jsonParser, async (req, res) => {
   try {
-    const code = String(req.body?.code || '').trim();
-    if (!/^\d{6}$/.test(code)) {
-      return res.status(400).json({ success: false, error: 'Please enter the 6-digit verification code.' });
+    const body = req.body || {};
+    const code = String(body.code || '').trim();
+    const linkToken = String(body.token || '').trim();
+    if (!linkToken && !/^\d{6}$/.test(code)) {
+      return res.status(400).json({ success: false, error: 'Please enter the 6-digit verification code or use your email confirmation link.' });
     }
+
     const store = readAuthStore();
-    const user = store.users[req.authUser.uid];
+    const authUser = resolveOptionalAuthUserServer(req);
+    let user = null;
+    if (authUser) {
+      user = store.users[authUser.uid] || null;
+    } else {
+      const reqUid = String(body.uid || '').trim();
+      const reqEmail = String(body.email || '').trim().toLowerCase();
+      if (reqUid && store.users[reqUid]) {
+        user = store.users[reqUid];
+      } else if (reqEmail) {
+        user = findUserByEmail(store, reqEmail);
+      }
+    }
     if (!user) return res.status(404).json({ success: false, error: 'Account not found.' });
+
+    const cleanEmail = String(user.email || '').trim().toLowerCase();
     const rec = store.emailVerifications?.[user.uid];
-    if (!rec || !rec.codeHash || Number(rec.expiresAt || 0) < Date.now()) {
-      return res.status(400).json({ success: false, error: 'Verification code expired or not requested. Please request a new code.' });
+    if (!rec || Number(rec.expiresAt || 0) < Date.now()) {
+      return res.status(400).json({
+        success: false,
+        code: 'verification-expired',
+        error: 'Verification code or link has expired. Please request a new confirmation email.'
+      });
     }
-    const candidateHash = crypto
-      .createHmac('sha256', AUTH_TOKEN_SECRET)
-      .update(`${user.uid}:${String(user.email || '').trim().toLowerCase()}:${code}`)
-      .digest('hex');
-    const a = Buffer.from(rec.codeHash, 'utf8');
-    const b = Buffer.from(candidateHash, 'utf8');
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-      return res.status(400).json({ success: false, error: 'Invalid verification code.' });
+
+    const attempts = Number(rec.attempts || 0);
+    if (attempts >= 5) {
+      return res.status(429).json({
+        success: false,
+        code: 'too-many-attempts',
+        error: 'Too many incorrect attempts. Please request a new verification email.'
+      });
     }
+
+    let matched = false;
+    if (linkToken && rec.tokenHash) {
+      const candidateTokenHash = crypto
+        .createHmac('sha256', TOKEN_SECRET)
+        .update(`link:${user.uid}:${cleanEmail}:${linkToken}`)
+        .digest('hex');
+      const a = Buffer.from(rec.tokenHash, 'utf8');
+      const b = Buffer.from(candidateTokenHash, 'utf8');
+      matched = a.length === b.length && crypto.timingSafeEqual(a, b);
+    } else if (/^\d{6}$/.test(code) && rec.codeHash) {
+      const candidateHash = crypto
+        .createHmac('sha256', TOKEN_SECRET)
+        .update(`${user.uid}:${cleanEmail}:${code}`)
+        .digest('hex');
+      const a = Buffer.from(rec.codeHash, 'utf8');
+      const b = Buffer.from(candidateHash, 'utf8');
+      matched = a.length === b.length && crypto.timingSafeEqual(a, b);
+    }
+
+    if (!matched) {
+      rec.attempts = attempts + 1;
+      store.emailVerifications[user.uid] = rec;
+      writeAuthStore(store, { skipAsyncGitHub: true });
+      const remaining = Math.max(0, 5 - rec.attempts);
+      return res.status(400).json({
+        success: false,
+        code: 'invalid-verification',
+        attemptsRemaining: remaining,
+        error: linkToken
+          ? 'This confirmation link is invalid or has already been used. Please request a new verification email.'
+          : remaining > 0
+          ? `Invalid verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+          : 'Too many incorrect attempts. Please request a new verification email.'
+      });
+    }
+
+    const wasUnverified = user.emailVerified === false;
+    const nowIso = new Date().toISOString();
     user.emailVerified = true;
-    user.emailVerifiedAt = new Date().toISOString();
-    user.updatedAt = new Date().toISOString();
+    user.emailVerifiedAt = nowIso;
+    user.updatedAt = nowIso;
     delete store.emailVerifications[user.uid];
-    writeAuthStore(store, { skipAsyncGitHub: true });
-    res.json({ success: true, profile: sanitizeUserPublic(user) });
+
+    // Step 7: Send Welcome Email at the same time as confirmation succeeds!
+    let welcomeQueueItem = null;
+    if (wasUnverified && normalizeServerRole(user.role, user.email) !== 'admin') {
+      welcomeQueueItem = enqueueWelcomeEmailServer(store, user, 'self_register');
+    }
+
+    // Establish active session so user is signed in and redirected to their profile dashboard
+    let issuedSessionId = '';
+    if (isSingleDeviceEnforcedRoleServer(user)) {
+      if (!store.activeSessions || typeof store.activeSessions !== 'object') {
+        store.activeSessions = {};
+      }
+      const clientMeta = sanitizeClientSessionMetaServer(body, req);
+      issuedSessionId = 'sess_' + crypto.randomBytes(12).toString('hex');
+      store.activeSessions[user.uid] = {
+        sessionId: issuedSessionId,
+        deviceId: clientMeta.deviceId,
+        deviceName: clientMeta.deviceName,
+        browserName: clientMeta.browserName,
+        userAgent: clientMeta.userAgent,
+        loggedInAt: nowIso,
+        updatedAt: nowIso
+      };
+    }
+
+    writeAuthStore(store);
+
+    let welcomeEmailSent = false;
+    if (welcomeQueueItem) {
+      const freshStore = readAuthStore();
+      const queuedRef = Array.isArray(freshStore.welcomeEmailQueue)
+        ? freshStore.welcomeEmailQueue.find((q) => q && q.queueId === welcomeQueueItem.queueId)
+        : null;
+      if (queuedRef) {
+        welcomeEmailSent = await tryAutoSendWelcomeItemServer(freshStore, queuedRef).catch(() => false);
+        welcomeQueueItem = sanitizeWelcomeQueueItemServer(queuedRef);
+      }
+    }
+
+    const token = signAuthToken(user, issuedSessionId);
+    const latestStore = readAuthStore();
+    const latestUser = latestStore.users[user.uid] || user;
+    res.json({
+      ...buildSessionResponse(latestStore, latestUser, token),
+      emailVerified: true,
+      welcomeEmailSent,
+      welcomeQueueItem
+    });
   } catch (err) {
     console.error('POST /api/auth/verify-email error:', err);
-    res.status(500).json({ success: false, error: 'Unable to verify email code.' });
+    res.status(500).json({ success: false, error: 'Unable to verify email right now.' });
   }
 });
 
@@ -8483,7 +8755,7 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
         if (tpl.templateId === 'email_verification' && r.uid && store.users[r.uid]) {
           verifCode = String(100000 + crypto.randomInt(900000));
           const codeHash = crypto
-            .createHmac('sha256', AUTH_TOKEN_SECRET)
+            .createHmac('sha256', TOKEN_SECRET)
             .update(`${r.uid}:${r.recipientEmail}:${verifCode}`)
             .digest('hex');
           if (!store.emailVerifications || typeof store.emailVerifications !== 'object') store.emailVerifications = {};

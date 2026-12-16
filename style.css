@@ -17665,6 +17665,157 @@ body.admin-page {
   min-width: 170px;
 }
 
+.lp-verify-box {
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 18px;
+  margin-bottom: 18px;
+}
+
+[data-theme="dark"] .lp-verify-box {
+  border-color: #334155;
+  background: #0f172a;
+}
+
+.lp-verify-box-title {
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: #0f172a;
+  margin: 0 0 6px;
+}
+
+[data-theme="dark"] .lp-verify-box-title {
+  color: #f8fafc;
+}
+
+.lp-verify-box-desc {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: #475569;
+  margin: 0 0 14px;
+}
+
+[data-theme="dark"] .lp-verify-box-desc {
+  color: #cbd5e1;
+}
+
+.lp-verify-code-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lp-verify-code-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.lp-verify-code-input {
+  flex: 1 1 180px;
+  min-width: 160px;
+  height: 48px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1.5px solid #cbd5e1;
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 1.35rem;
+  font-weight: 800;
+  letter-spacing: 0.36em;
+  text-align: center;
+  outline: none;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.lp-verify-code-input:focus {
+  border-color: #ea580c;
+  box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.18);
+  background: #ffffff;
+}
+
+[data-theme="dark"] .lp-verify-code-input {
+  border-color: #475569;
+  background: #1e293b;
+  color: #f8fafc;
+}
+
+[data-theme="dark"] .lp-verify-code-input:focus {
+  border-color: #f97316;
+  background: #0f172a;
+}
+
+.lp-verify-code-submit {
+  flex: 0 0 auto;
+  min-width: 150px;
+  height: 48px;
+}
+
+.lp-verify-inline-alert {
+  border-radius: 9px;
+  padding: 10px 12px;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  margin-top: 10px;
+  border: 1px solid transparent;
+}
+
+.lp-verify-inline-alert-error {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #991b1b;
+}
+
+.lp-verify-inline-alert-info {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1e40af;
+}
+
+.lp-verify-inline-alert-success {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+  color: #065f46;
+}
+
+[data-theme="dark"] .lp-verify-inline-alert-error {
+  background: rgba(127, 29, 29, 0.35);
+  border-color: #dc2626;
+  color: #fecaca;
+}
+
+[data-theme="dark"] .lp-verify-inline-alert-info {
+  background: rgba(30, 64, 175, 0.28);
+  border-color: #3b82f6;
+  color: #bfdbfe;
+}
+
+[data-theme="dark"] .lp-verify-inline-alert-success {
+  background: rgba(6, 78, 59, 0.35);
+  border-color: #059669;
+  color: #a7f3d0;
+}
+
+.lp-verify-footer-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid #e2e8f0;
+}
+
+[data-theme="dark"] .lp-verify-footer-row {
+  border-top-color: #334155;
+}
+
+.lp-verify-footer-row > button {
+  flex: 1 1 170px;
+}
+
 /* =========================================================
    START LESSON PDF WORKBOOK DOWNLOAD MODAL (#lessonPdfModal)
 ========================================================= */

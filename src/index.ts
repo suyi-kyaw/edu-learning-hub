@@ -721,7 +721,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS media_chunks (media_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, data_b64 TEXT NOT NULL, PRIMARY KEY (media_id, chunk_index))`,
   `CREATE TABLE IF NOT EXISTS site_config (id TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS d1_meta (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`,
-  `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', membershipUpdatedAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lessonProgressJson TEXT DEFAULT '{}', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
+  `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', membershipUpdatedAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, emailVerified INTEGER DEFAULT 1, emailVerifiedAt TEXT DEFAULT '', passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lessonProgressJson TEXT DEFAULT '{}', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS subscription_requests (requestId TEXT PRIMARY KEY, userId TEXT NOT NULL, username TEXT, userEmail TEXT, userPhone TEXT, planType TEXT, lessonId TEXT DEFAULT '', courseName TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', amountLabel TEXT DEFAULT '', contactChannel TEXT DEFAULT 'viber', contactHandle TEXT DEFAULT '', note TEXT DEFAULT '', status TEXT DEFAULT 'pending', adminNote TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS user_progress (uid TEXT PRIMARY KEY, currentStreak INTEGER DEFAULT 0, bestStreak INTEGER DEFAULT 0, lastCompletedDate TEXT DEFAULT '', streakDates TEXT DEFAULT '[]', completedLessonIds TEXT DEFAULT '[]', reminderEnabled INTEGER DEFAULT 1, reminderTime TEXT DEFAULT '18:00', lastNotifiedDate TEXT DEFAULT '', skillProgress TEXT DEFAULT '{}', missedItems TEXT DEFAULT '[]', updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS lesson_catalog (lessonId TEXT PRIMARY KEY, title TEXT, course TEXT, audience TEXT DEFAULT 'Adult', accessType TEXT DEFAULT 'free', price REAL DEFAULT 0, practicePrice REAL DEFAULT 0, xp INTEGER DEFAULT 0, hasExercises INTEGER DEFAULT 1, showInLessonPage INTEGER DEFAULT 1, updatedBy TEXT DEFAULT '', updatedAt TEXT)`,
@@ -941,6 +941,8 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     linkedProviders: 'TEXT DEFAULT \'["password"]\'',
     mustChangePassword: 'INTEGER DEFAULT 0',
     isNewUser: 'INTEGER DEFAULT 0',
+    emailVerified: 'INTEGER DEFAULT 1',
+    emailVerifiedAt: "TEXT DEFAULT ''",
     passwordSalt: "TEXT DEFAULT ''",
     passwordHash: "TEXT DEFAULT ''",
     password_salt: "TEXT DEFAULT ''",
@@ -1890,6 +1892,12 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
     fields.mustChangePassword === true || Number(fields.mustChangePassword) === 1 || fields.mustChangePassword === 'true' ? 1 : 0;
   const isNewUser =
     fields.isNewUser === true || Number(fields.isNewUser) === 1 || fields.isNewUser === 'true' ? 1 : 0;
+  const rawEmailVer = fields.emailVerified;
+  const emailVerified =
+    rawEmailVer === false || rawEmailVer === 0 || String(rawEmailVer ?? '').trim().toLowerCase() === 'false' || String(rawEmailVer ?? '').trim() === '0'
+      ? 0
+      : 1;
+  const emailVerifiedAt = String(fields.emailVerifiedAt ?? '').trim().slice(0, 40);
   const passwordHash = String(fields.passwordHash ?? '');
   const extractedSalt =
     !fields.passwordSalt && passwordHash.startsWith('sha256$') ? passwordHash.split('$')[1] || '' : '';
@@ -1944,6 +1952,10 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
     must_change_password: mustChangePassword,
     isnewuser: isNewUser,
     is_new_user: isNewUser,
+    emailverified: emailVerified,
+    email_verified: emailVerified,
+    emailverifiedat: emailVerifiedAt,
+    email_verified_at: emailVerifiedAt,
     passwordsalt: passwordSalt,
     password_salt: passwordSalt,
     salt: passwordSalt,
@@ -2041,6 +2053,8 @@ async function prepareUpdateD1UserByUid(
     { check: () => partialFields.linkedProviders !== undefined, colKeys: ['linkedproviders', 'linked_providers'] },
     { check: () => partialFields.mustChangePassword !== undefined, colKeys: ['mustchangepassword', 'must_change_password'] },
     { check: () => partialFields.isNewUser !== undefined, colKeys: ['isnewuser', 'is_new_user'] },
+    { check: () => partialFields.emailVerified !== undefined, colKeys: ['emailverified', 'email_verified'] },
+    { check: () => partialFields.emailVerifiedAt !== undefined, colKeys: ['emailverifiedat', 'email_verified_at'] },
     { check: () => partialFields.passwordSalt !== undefined, colKeys: ['passwordsalt', 'password_salt', 'salt'] },
     { check: () => partialFields.passwordHash !== undefined, colKeys: ['passwordhash', 'password_hash', 'password', 'hash'] },
     { check: () => partialFields.lastLessonId !== undefined, colKeys: ['lastlessonid', 'last_lesson_id'] },
@@ -2132,6 +2146,8 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
       practiceCourses: rawFields.practiceCourses ?? getRowField(existing, 'practiceCourses', 'practice_courses') ?? [],
       mustChangePassword: rawFields.mustChangePassword ?? getRowField(existing, 'mustChangePassword', 'must_change_password') ?? 0,
       isNewUser: rawFields.isNewUser ?? getRowField(existing, 'isNewUser', 'is_new_user') ?? 0,
+      emailVerified: rawFields.emailVerified ?? getRowField(existing, 'emailVerified', 'email_verified') ?? 1,
+      emailVerifiedAt: rawFields.emailVerifiedAt ?? getRowField(existing, 'emailVerifiedAt', 'email_verified_at') ?? '',
       passwordSalt: effectiveSalt,
       passwordHash: effectiveHash,
       lastLessonId: rawFields.lastLessonId ?? getRowField(existing, 'lastLessonId', 'last_lesson_id') ?? '',
@@ -8652,6 +8668,15 @@ function sanitizeWorkerUserRow(row: any) {
   const rawPlan = getRowField(row, 'membershipPlan', 'membership_plan');
   const rawMustChange = getRowField(row, 'mustChangePassword', 'must_change_password');
   const rawIsNewUser = getRowField(row, 'isNewUser', 'is_new_user');
+  const rawEmailVerified = getRowField(row, 'emailVerified', 'email_verified');
+  const emailVerifiedVal =
+    isAdm ||
+    !(
+      rawEmailVerified === false ||
+      rawEmailVerified === 0 ||
+      String(rawEmailVerified ?? '').trim().toLowerCase() === 'false' ||
+      String(rawEmailVerified ?? '').trim() === '0'
+    );
   const rawRoleStr = String(getRowField(row, 'role') || '').trim().toLowerCase();
   const rawAccStr = String(getRowField(row, 'accountStatus', 'account_status') || '').trim().toLowerCase();
   return {
@@ -8677,6 +8702,8 @@ function sanitizeWorkerUserRow(row: any) {
     linkedProviders: ['password'],
     mustChangePassword: Boolean(Number(rawMustChange) || rawMustChange === true || rawMustChange === 'true'),
     isNewUser: Boolean(Number(rawIsNewUser) || rawIsNewUser === true || rawIsNewUser === 'true'),
+    emailVerified: emailVerifiedVal,
+    emailVerifiedAt: String(getRowField(row, 'emailVerifiedAt', 'email_verified_at') || '').trim().slice(0, 40),
     lastLessonId: String(getRowField(row, 'lastLessonId', 'last_lesson_id') || '').trim().slice(0, 128),
     lastLessonTab: normalizeWorkerLessonTab(getRowField(row, 'lastLessonTab', 'last_lesson_tab')),
     lastLessonVideoIndex: normalizeWorkerLessonVideoIndex(getRowField(row, 'lastLessonVideoIndex', 'last_lesson_video_index')),
@@ -9010,6 +9037,8 @@ async function buildUsersWorkbookXlsxWorker(
       practiceCourses: (clean.practiceCourses || []).join(','),
       mustChangePassword: clean.mustChangePassword ? 'true' : 'false',
       isNewUser: clean.isNewUser ? 'true' : 'false',
+      emailVerified: clean.emailVerified === false ? 'false' : 'true',
+      emailVerifiedAt: String(clean.emailVerifiedAt || ''),
       lastLessonId: clean.lastLessonId || '',
       lastLessonTab: clean.lastLessonTab || '',
       lastLessonVideoIndex: Number(clean.lastLessonVideoIndex) || 0,
@@ -9111,7 +9140,8 @@ async function buildUsersWorkbookXlsxWorker(
         'uid', 'username', 'email', 'phoneNumber', 'dob', 'passwordHash', 'role', 'accountStatus',
         'membershipStatus', 'membershipPlan', 'membershipExpiresAt', 'membershipUpdatedAt',
         'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
-        'mustChangePassword', 'isNewUser', 'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
+        'mustChangePassword', 'isNewUser', 'emailVerified', 'emailVerifiedAt',
+        'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
         'videoProgressJson', 'lessonProgressJson', 'lastLessonUpdatedAt', 'createdAt', 'updatedAt'
       ]
     },
@@ -9191,6 +9221,8 @@ async function buildUsersWorkbookXlsxWorker(
         practiceCourses: String(u.practiceCourses || '').split(',').map((s: string) => s.trim()).filter(Boolean),
         mustChangePassword: u.mustChangePassword === 'true',
         isNewUser: u.isNewUser === 'true',
+        emailVerified: u.emailVerified !== 'false',
+        emailVerifiedAt: String(u.emailVerifiedAt || ''),
         lastLessonId: String(u.lastLessonId || ''),
         lastLessonTab: normalizeWorkerLessonTab(u.lastLessonTab),
         lastLessonVideoIndex: normalizeWorkerLessonVideoIndex(u.lastLessonVideoIndex),
@@ -12417,21 +12449,25 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         return fail('Date of Birth must be in YYYY-MM-DD format.', 400);
       }
 
-      const existing = await oneStrict<any>(env.DB, `SELECT uid FROM users WHERE LOWER(email) = ?`, email);
+      // Load deletion tombstones so deleted users never block email or phone re-registration
+      let deletedList: any[] = [];
+      try {
+        const delMeta = await one<any>(env.DB, `SELECT value FROM d1_meta WHERE key = 'deleted_users'`).catch(() => null);
+        if (delMeta?.value) {
+          const parsedDel = JSON.parse(delMeta.value);
+          if (Array.isArray(parsedDel)) deletedList = parsedDel;
+        }
+      } catch (_) {}
+      const isRowTombstoned = (rUid: string, rEmail: string) => {
+        const cleanEm = String(rEmail || '').trim().toLowerCase();
+        return deletedList.some(
+          (item: any) => item && ((cleanEm && String(item.email || '').toLowerCase() === cleanEm) || (rUid && item.uid === rUid))
+        );
+      };
+
+      const existing = await oneStrict<any>(env.DB, `SELECT uid, email FROM users WHERE LOWER(email) = ?`, email);
       if (existing) {
-        let isTombstoned = false;
-        try {
-          const delMeta = await one<any>(env.DB, `SELECT value FROM d1_meta WHERE key = 'deleted_users'`).catch(() => null);
-          if (delMeta?.value) {
-            const list = JSON.parse(delMeta.value);
-            if (Array.isArray(list)) {
-              isTombstoned = list.some(
-                (item: any) => item && (String(item.email || '').toLowerCase() === email || item.uid === existing.uid)
-              );
-            }
-          }
-        } catch (_) {}
-        if (isTombstoned) {
+        if (isRowTombstoned(String(existing.uid || ''), email)) {
           await withD1TableRepair(env.DB, async () => {
             await env.DB.prepare(`DELETE FROM users WHERE uid = ? OR LOWER(email) = ?`).bind(existing.uid, email).run().catch(() => {});
             await env.DB.prepare(`DELETE FROM user_progress WHERE uid = ?`).bind(existing.uid).run().catch(() => {});
@@ -12439,6 +12475,24 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           });
         } else {
           return fail('An account with this email already exists. Please sign in instead.', 409, { code: 'email-already-in-use' });
+        }
+      }
+
+      // Check duplicate normalized phone number across active non-tombstoned users
+      const normPhoneDigits = String(phoneNumber || '').replace(/\D+/g, '');
+      if (normPhoneDigits.length >= 6) {
+        const allUserPhones = await all<any>(env.DB, `SELECT uid, email, phoneNumber FROM users`).catch(() => []);
+        const dupPhoneRow = allUserPhones.find((r: any) => {
+          if (!r || isRowTombstoned(String(r.uid || ''), String(r.email || ''))) return false;
+          const d = String(getRowField(r, 'phoneNumber', 'phone_number', 'phone') || '').replace(/\D+/g, '');
+          return d.length >= 6 && d === normPhoneDigits;
+        });
+        if (dupPhoneRow) {
+          return fail(
+            'An account with this phone number already exists. Please sign in or use a different phone number.',
+            409,
+            { code: 'phone-already-in-use' }
+          );
         }
       }
 
@@ -12466,6 +12520,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           practiceCourses: [],
           mustChangePassword: 0,
           isNewUser: shouldClaimAdmin ? 0 : 1,
+          emailVerified: shouldClaimAdmin ? 1 : 0,
+          emailVerifiedAt: shouldClaimAdmin ? nowIso : '',
           passwordSalt: salt,
           passwordHash: hash,
           createdAt: nowIso,
@@ -12474,7 +12530,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         await upsertD1ProgressRow(env.DB, { uid, updatedAt: nowIso }, uid, { overwriteExisting: true }).catch(() => {});
       });
 
-      const [userRow, progRow] = await Promise.all([
+      const [userRow] = await Promise.all([
         oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid),
         selectD1ProgressByUid(env.DB, uid)
       ]);
@@ -12484,40 +12540,49 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
       // Prune any prior deletion tombstone on re-registration
       try {
-        const delMeta = await oneStrict<any>(env.DB, `SELECT value FROM d1_meta WHERE key = 'deleted_users'`).catch(() => null);
-        if (delMeta?.value) {
-          const list = JSON.parse(delMeta.value);
-          if (Array.isArray(list)) {
-            const nextList = list.filter((item: any) => item && item.email !== email && item.uid !== uid);
-            await env.DB.prepare(`UPDATE d1_meta SET value = ? WHERE key = 'deleted_users'`).bind(JSON.stringify(nextList)).run().catch(() => {});
-          }
+        if (deletedList.length > 0) {
+          const nextList = deletedList.filter((item: any) => item && item.email !== email && item.uid !== uid);
+          await env.DB.prepare(`UPDATE d1_meta SET value = ? WHERE key = 'deleted_users'`).bind(JSON.stringify(nextList)).run().catch(() => {});
         }
       } catch (_) {}
 
+      // Step 4: Save to Database & Excel BEFORE sending email verification (do NOT send Welcome Email yet)
       const wbMeta = await rebuildAndPersistUsersWorkbookD1(env, { backgroundGitHubCtx: ctx });
-      let welcomeQueueItem = await enqueueWelcomeEmailWorker(
-        env.DB,
-        { uid, email, username, role: shouldClaimAdmin ? 'admin' : 'student' },
-        'self_register'
-      ).catch(() => null);
 
-      let welcomeEmailSent = false;
-      if (welcomeQueueItem) {
-        const autoRes = await tryAutoSendWelcomeItemWorker(env, welcomeQueueItem).catch(() => null);
-        if (autoRes) {
-          welcomeEmailSent = autoRes.sent;
-          welcomeQueueItem = autoRes.item;
-        }
+      if (shouldClaimAdmin) {
+        const token = await signWorkerToken(env, { uid, email, role: 'admin' });
+        const sessionPayload = await buildWorkerSessionResponse(env, userRow, token);
+        return json(
+          {
+            ...sessionPayload,
+            emailVerified: true,
+            requiresEmailVerification: false,
+            welcomeEmailSent: false,
+            persistedToDatabase: true,
+            persistedToExcel: true,
+            excelRowCount: wbMeta.userCount,
+            excelUpdatedAt: wbMeta.updatedAt,
+            storage: 'cloudflare-d1+excel'
+          },
+          201
+        );
       }
 
-      const token = await signWorkerToken(env, { uid, email, role: shouldClaimAdmin ? 'admin' : 'student' });
-      const sessionPayload = await buildWorkerSessionResponse(env, userRow, token);
+      // Step 5: Issue single-use 6-digit verification code + clickable link and send verification email
+      const verifRes = await issueAndSendEmailVerificationWorker(env, userRow, request, body.appOrigin);
+
       return json(
         {
-          ...sessionPayload,
-          welcomeEmailQueued: Boolean(welcomeQueueItem),
-          welcomeEmailSent,
-          welcomeQueueItem,
+          success: true,
+          requiresEmailVerification: true,
+          emailVerified: false,
+          uid,
+          email,
+          username,
+          profile: sanitizeWorkerUserRow(userRow),
+          verificationEmailSent: verifRes.emailSent,
+          verificationQueued: verifRes.queued,
+          welcomeEmailSent: false,
           persistedToDatabase: true,
           persistedToExcel: true,
           excelRowCount: wbMeta.userCount,
@@ -12639,6 +12704,25 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           return fail('Invalid email or password. Please check your credentials and try again.', 401, { code: 'invalid-credentials' });
         }
 
+        const sanitizedLoginRow = sanitizeWorkerUserRow(userRow);
+        if (sanitizedLoginRow && sanitizedLoginRow.accountStatus === 'inactive') {
+          return fail('Your account has been deactivated by an administrator.', 403, { code: 'account-inactive' });
+        }
+        if (sanitizedLoginRow && sanitizedLoginRow.emailVerified === false && sanitizedLoginRow.role !== 'admin') {
+          return json(
+            {
+              success: false,
+              code: 'email-not-verified',
+              requiresEmailVerification: true,
+              uid: sanitizedLoginRow.uid,
+              email: sanitizedLoginRow.email,
+              username: sanitizedLoginRow.username || 'Learner',
+              error: 'Please verify your email address before signing in. Enter your 6-digit code or request a new confirmation email.'
+            },
+            403
+          );
+        }
+
         const token = await signWorkerToken(env, {
           uid: String(userRow.uid),
           email: String(userRow.email),
@@ -12669,6 +12753,21 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
               const storedHash = String(fallbackUser.passwordHash || '');
               const ok = await verifyPasswordWorker(password, storedSalt, storedHash).catch(() => false);
               if (ok) {
+                const cleanFallback = sanitizeWorkerUserRow(fallbackUser);
+                if (cleanFallback && cleanFallback.emailVerified === false && cleanFallback.role !== 'admin') {
+                  return json(
+                    {
+                      success: false,
+                      code: 'email-not-verified',
+                      requiresEmailVerification: true,
+                      uid: cleanFallback.uid,
+                      email: cleanFallback.email,
+                      username: cleanFallback.username || 'Learner',
+                      error: 'Please verify your email address before signing in. Enter your 6-digit code or request a new confirmation email.'
+                    },
+                    403
+                  );
+                }
                 const token = await signWorkerToken(env, {
                   uid: String(fallbackUser.uid),
                   email: String(fallbackUser.email),
@@ -13000,78 +13099,179 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/auth/send-verification' && method === 'POST') {
-    const auth = await requireAuthWorker(request, env);
-    if (auth instanceof Response) return auth;
     const body = (await request.json().catch(() => ({}))) as any;
-    const isAdminReq = String(auth.user.role || '').toLowerCase() === 'admin';
-    const targetUid = isAdminReq && body.uid ? String(body.uid).trim() : String(auth.user.uid);
-    const targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, targetUid);
+    const maybeAuth = await requireAuthWorker(request, env).catch(() => null);
+    const authUser = maybeAuth && !(maybeAuth instanceof Response) ? maybeAuth.user : null;
+    let targetUser: any = null;
+    let isAdminReq = false;
+
+    if (authUser) {
+      isAdminReq = String(authUser.role || '').toLowerCase() === 'admin';
+      const targetUid = isAdminReq && body.uid ? String(body.uid).trim() : String(authUser.uid);
+      targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, targetUid);
+    } else {
+      const reqUid = String(body.uid || '').trim();
+      const reqEmail = String(body.email || '').trim().toLowerCase();
+      if (reqUid) {
+        targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, reqUid);
+      } else if (reqEmail) {
+        targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE LOWER(email) = ?`, reqEmail);
+      }
+      if (!targetUser) return fail('Account not found.', 404);
+      const cleanTarget = sanitizeWorkerUserRow(targetUser);
+      if (cleanTarget && cleanTarget.emailVerified !== false) {
+        return fail('This email address is already verified. Please sign in.', 400, { code: 'already-verified' });
+      }
+    }
+
     if (!targetUser) return fail('Account not found.', 404);
+    const targetUid = String(targetUser.uid);
     const cleanEmail = String(getRowField(targetUser, 'email') || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return fail('Account does not have a valid email address.', 400);
     }
-    const rndBytes = new Uint32Array(1);
-    crypto.getRandomValues(rndBytes);
-    const code = String(100000 + (rndBytes[0] % 900000));
-    const codeHash = await hmacEmailCodeWorker(env, targetUid, cleanEmail, code);
-    await writeEmailVerificationRecordWorker(env.DB, targetUid, {
-      codeHash,
-      email: cleanEmail,
-      expiresAt: Date.now() + 15 * 60 * 1000,
-      createdAt: new Date().toISOString()
-    });
-    const qItem = await enqueueEmailTemplateWorker(env.DB, {
-      uid: targetUid,
-      recipientEmail: cleanEmail,
-      recipientName: String(getRowField(targetUser, 'username', 'name', 'display_name') || cleanEmail.split('@')[0] || 'Learner'),
-      role: String(targetUser.role || 'student'),
-      templateId: 'email_verification',
-      source: 'email_verification',
-      context: {}
-    }).catch(() => null);
-    let emailSent = false;
-    let finalItem = qItem;
-    if (qItem) {
-      const sentRes = await tryAutoSendWelcomeItemWorker(env, qItem, {
-        templateId: 'email_verification',
-        verificationCode: code
-      }).catch(() => null);
-      if (sentRes) {
-        emailSent = sentRes.sent;
-        finalItem = sentRes.item;
+
+    const prevRec = await readEmailVerificationRecordWorker(env.DB, targetUid);
+    if (!isAdminReq && prevRec && Number(prevRec.lastSentAt || 0) > 0) {
+      const elapsedMs = Date.now() - Number(prevRec.lastSentAt);
+      if (elapsedMs < 60 * 1000) {
+        const retryAfterSec = Math.max(1, Math.ceil((60 * 1000 - elapsedMs) / 1000));
+        return json(
+          {
+            success: false,
+            code: 'resend-cooldown',
+            retryAfterSec,
+            error: `Please wait ${retryAfterSec} seconds before requesting another verification email.`
+          },
+          429
+        );
       }
     }
+
+    const verifRes = await issueAndSendEmailVerificationWorker(env, targetUser, request, body.appOrigin);
     return json({
       success: true,
-      email: cleanEmail,
-      queued: Boolean(finalItem),
-      emailSent,
-      queueItem: finalItem
+      ...verifRes
     });
   }
 
   if (path === '/api/auth/verify-email' && method === 'POST') {
-    const auth = await requireAuthWorker(request, env);
-    if (auth instanceof Response) return auth;
     const body = (await request.json().catch(() => ({}))) as any;
     const code = String(body.code || '').trim();
-    if (!/^\d{6}$/.test(code)) {
-      return fail('Please enter the 6-digit verification code.', 400);
+    const linkToken = String(body.token || '').trim();
+    if (!linkToken && !/^\d{6}$/.test(code)) {
+      return fail('Please enter the 6-digit verification code or use your email confirmation link.', 400);
     }
-    const uid = String(auth.user.uid);
-    const cleanEmail = String(getRowField(auth.user, 'email') || '').trim().toLowerCase();
+
+    const maybeAuth = await requireAuthWorker(request, env).catch(() => null);
+    const authUser = maybeAuth && !(maybeAuth instanceof Response) ? maybeAuth.user : null;
+    let userRow: any = null;
+    if (authUser) {
+      userRow = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, String(authUser.uid));
+    } else {
+      const reqUid = String(body.uid || '').trim();
+      const reqEmail = String(body.email || '').trim().toLowerCase();
+      if (reqUid) {
+        userRow = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, reqUid);
+      } else if (reqEmail) {
+        userRow = await one<any>(env.DB, `SELECT * FROM users WHERE LOWER(email) = ?`, reqEmail);
+      }
+    }
+    if (!userRow) return fail('Account not found.', 404);
+
+    const uid = String(userRow.uid);
+    const cleanEmail = String(getRowField(userRow, 'email') || '').trim().toLowerCase();
     const rec = await readEmailVerificationRecordWorker(env.DB, uid);
-    if (!rec || !rec.codeHash || Number(rec.expiresAt || 0) < Date.now()) {
-      return fail('Verification code expired or not requested. Please request a new code.', 400);
+    if (!rec || Number(rec.expiresAt || 0) < Date.now()) {
+      return fail('Verification code or link has expired. Please request a new confirmation email.', 400, {
+        code: 'verification-expired'
+      });
     }
-    const candidateHash = await hmacEmailCodeWorker(env, uid, cleanEmail, code);
-    if (!constantTimeEq(rec.codeHash, candidateHash)) {
-      return fail('Invalid verification code.', 400);
+
+    const attempts = Number(rec.attempts || 0);
+    if (attempts >= 5) {
+      return fail('Too many incorrect attempts. Please request a new verification email.', 429, {
+        code: 'too-many-attempts'
+      });
     }
+
+    let matched = false;
+    if (linkToken && rec.tokenHash) {
+      const candidateTokenHash = await hmacEmailCodeWorker(env, `link:${uid}`, cleanEmail, linkToken);
+      matched = constantTimeEq(String(rec.tokenHash), candidateTokenHash);
+    } else if (/^\d{6}$/.test(code) && rec.codeHash) {
+      const candidateHash = await hmacEmailCodeWorker(env, uid, cleanEmail, code);
+      matched = constantTimeEq(String(rec.codeHash), candidateHash);
+    }
+
+    if (!matched) {
+      const nextAttempts = attempts + 1;
+      await writeEmailVerificationRecordWorker(env.DB, uid, { ...rec, attempts: nextAttempts });
+      const remaining = Math.max(0, 5 - nextAttempts);
+      return json(
+        {
+          success: false,
+          code: 'invalid-verification',
+          attemptsRemaining: remaining,
+          error: linkToken
+            ? 'This confirmation link is invalid or has already been used. Please request a new verification email.'
+            : remaining > 0
+            ? `Invalid verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+            : 'Too many incorrect attempts. Please request a new verification email.'
+        },
+        400
+      );
+    }
+
+    const prevSanitized = sanitizeWorkerUserRow(userRow);
+    const wasUnverified = prevSanitized?.emailVerified === false;
+    const nowIso = new Date().toISOString();
+
+    await withD1TableRepair(env.DB, async () => {
+      const stmt = await prepareUpdateD1UserByUid(env.DB, uid, {
+        emailVerified: 1,
+        emailVerifiedAt: nowIso,
+        updatedAt: nowIso
+      });
+      await stmt.run();
+    });
     await deleteEmailVerificationRecordWorker(env.DB, uid);
+
     const updated = await oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid);
-    return json({ success: true, emailVerified: true, profile: sanitizeWorkerUserRow(updated) });
+    const cleanUpdated = sanitizeWorkerUserRow(updated);
+    runInBackground(ctx, rebuildAndPersistUsersWorkbookD1(env, { backgroundGitHubCtx: ctx }));
+
+    // Step 7: Send Welcome Email simultaneously upon confirmation!
+    let welcomeQueueItem: any = null;
+    let welcomeEmailSent = false;
+    if (wasUnverified && cleanUpdated && cleanUpdated.role !== 'admin') {
+      welcomeQueueItem = await enqueueWelcomeEmailWorker(
+        env.DB,
+        { uid, email: cleanEmail, username: cleanUpdated.username, role: cleanUpdated.role },
+        'self_register'
+      ).catch(() => null);
+      if (welcomeQueueItem) {
+        const autoRes = await tryAutoSendWelcomeItemWorker(env, welcomeQueueItem).catch(() => null);
+        if (autoRes) {
+          welcomeEmailSent = autoRes.sent;
+          welcomeQueueItem = autoRes.item;
+        }
+      }
+    }
+
+    const token = await signWorkerToken(env, {
+      uid,
+      email: cleanEmail,
+      role: String(cleanUpdated?.role || 'student')
+    });
+    const sessionPayload = await buildWorkerSessionResponse(env, updated, token);
+    return json({
+      ...sessionPayload,
+      emailVerified: true,
+      welcomeEmailQueued: Boolean(welcomeQueueItem),
+      welcomeEmailSent,
+      welcomeQueueItem
+    });
   }
 
   if (path === '/api/progress' && method === 'PUT') {
@@ -16486,16 +16686,19 @@ function getDefaultEmailTemplatesWorker(): Record<string, EmailTemplateRecordWor
       bodyText: [
         'Hello {{name}},',
         '',
-        'Please confirm your email address ({{email}}) for your JiedeEdu account using the verification code below:',
+        'Please confirm your email address ({{email}}) for your JiedeEdu account using the 6-digit verification code below:',
         '',
         'Verification Code: {{verificationCode}}',
         '',
-        'This code expires in 15 minutes. If you did not request this verification, you can safely ignore this email.',
+        'Or click the confirmation button/link below to verify immediately:',
+        '{{verificationLink}}',
+        '',
+        'This code and link expire in 15 minutes. If you did not create this account, you can safely ignore this email.',
         '',
         'Warm regards,',
         'JiedeEdu Team'
       ].join('\n'),
-      ctaLabel: 'Open JiedeEdu',
+      ctaLabel: 'Confirm Email Address',
       ctaUrl: 'https://www.jiede-edu.com',
       updatedAt: ''
     },
@@ -17054,6 +17257,98 @@ async function deleteEmailVerificationRecordWorker(db: D1Database, uid: string):
   } catch {}
 }
 
+function resolveVerificationAppOriginWorker(request: Request, rawOrigin?: unknown): string {
+  const reqHost = (() => {
+    try {
+      return new URL(request.url).hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+  })();
+  const isAllowedHost = (host: string): boolean => {
+    const h = String(host || '').toLowerCase().split(':')[0];
+    if (!h) return false;
+    if (h === 'localhost' || h === '127.0.0.1' || h === 'jiede-edu.com' || h === 'www.jiede-edu.com') return true;
+    if (h.endsWith('.jiede-edu.com') || h.endsWith('.pages.dev') || h.endsWith('.workers.dev') || h.endsWith('.run.app')) return true;
+    return Boolean(reqHost && h === reqHost);
+  };
+  const tryParse = (candidate: unknown): string => {
+    const s = String(candidate || '').trim();
+    if (!s) return '';
+    try {
+      const u = new URL(s);
+      if ((u.protocol === 'http:' || u.protocol === 'https:') && isAllowedHost(u.host)) {
+        return `${u.protocol}//${u.host}`;
+      }
+    } catch (_) {}
+    return '';
+  };
+  return (
+    tryParse(rawOrigin) ||
+    tryParse(request.headers.get('origin')) ||
+    tryParse(request.headers.get('referer')) ||
+    'https://www.jiede-edu.com'
+  );
+}
+
+async function issueAndSendEmailVerificationWorker(
+  env: Env,
+  targetUser: any,
+  request: Request,
+  rawOrigin?: unknown
+): Promise<{ email: string; queued: boolean; emailSent: boolean; queueItem: any }> {
+  const targetUid = String(targetUser.uid);
+  const cleanEmail = String(getRowField(targetUser, 'email') || '').trim().toLowerCase();
+  const rndBytes = new Uint32Array(1);
+  crypto.getRandomValues(rndBytes);
+  const code = String(100000 + (rndBytes[0] % 900000));
+  const linkToken = randomHexWorker(24);
+  const codeHash = await hmacEmailCodeWorker(env, targetUid, cleanEmail, code);
+  const tokenHash = await hmacEmailCodeWorker(env, `link:${targetUid}`, cleanEmail, linkToken);
+  const appOrigin = resolveVerificationAppOriginWorker(request, rawOrigin);
+  const verificationLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(targetUid)}&token=${encodeURIComponent(linkToken)}`;
+
+  await writeEmailVerificationRecordWorker(env.DB, targetUid, {
+    codeHash,
+    tokenHash,
+    email: cleanEmail,
+    attempts: 0,
+    lastSentAt: Date.now(),
+    expiresAt: Date.now() + 15 * 60 * 1000,
+    createdAt: new Date().toISOString()
+  });
+
+  const qItem = await enqueueEmailTemplateWorker(env.DB, {
+    uid: targetUid,
+    recipientEmail: cleanEmail,
+    recipientName: String(getRowField(targetUser, 'username', 'name', 'display_name') || cleanEmail.split('@')[0] || 'Learner'),
+    role: String(targetUser.role || 'student'),
+    templateId: 'email_verification',
+    source: 'email_verification',
+    context: {}
+  }).catch(() => null);
+
+  let emailSent = false;
+  let finalItem = qItem;
+  if (qItem) {
+    const sentRes = await tryAutoSendWelcomeItemWorker(env, qItem, {
+      templateId: 'email_verification',
+      verificationCode: code,
+      verificationLink
+    }).catch(() => null);
+    if (sentRes) {
+      emailSent = sentRes.sent;
+      finalItem = sentRes.item;
+    }
+  }
+  return {
+    email: cleanEmail,
+    queued: Boolean(finalItem),
+    emailSent,
+    queueItem: finalItem
+  };
+}
+
 async function readWelcomeEmailConfigWorker(db: D1Database): Promise<WelcomeEmailConfigWorker> {
   const raw = await getD1Meta(db, WELCOME_CONFIG_META_KEY).catch(() => null);
   if (!raw) return getDefaultWelcomeConfigWorker();
@@ -17193,7 +17488,7 @@ function encodeRfc2047Worker(text: string): string {
 function renderWelcomeContentWorker(
   config: WelcomeEmailConfigWorker,
   recipient: { recipientName?: string; recipientEmail?: string; role?: string; templateId?: string; context?: EmailQueueContextWorker },
-  opts: { templateId?: string; temporaryPassword?: string; verificationCode?: string; context?: EmailQueueContextWorker } | string = {}
+  opts: { templateId?: string; temporaryPassword?: string; verificationCode?: string; verificationLink?: string; context?: EmailQueueContextWorker } | string = {}
 ) {
   const normOpts = typeof opts === 'string' ? { temporaryPassword: opts } : opts || {};
   const cfg = sanitizeWelcomeConfigWorker(config, config.updatedBy || '');
@@ -17212,6 +17507,13 @@ function renderWelcomeContentWorker(
   const expiryDate = stripWelcomeCtrlWorker(ctx.expiryDate || 'Active (No expiry set)', 60);
   const requestId = stripWelcomeCtrlWorker(ctx.requestId || '—', 80);
   const verificationCode = stripWelcomeCtrlWorker(normOpts.verificationCode || ctx.verificationCode || '', 24);
+  const verificationLink = sanitizeHttpUrlWelcomeWorker(normOpts.verificationLink || ctx.verificationLink || '', '');
+  const effectiveCtaUrl =
+    tpl.templateId === 'email_verification' && verificationLink ? verificationLink : loginUrl;
+  const effectiveCtaLabel =
+    tpl.templateId === 'email_verification' && verificationLink && (!tpl.ctaLabel || tpl.ctaLabel === 'Open JiedeEdu')
+      ? 'Confirm Email Address'
+      : tpl.ctaLabel;
 
   const applyTokens = (str: string) =>
     String(str || '')
@@ -17224,7 +17526,8 @@ function renderWelcomeContentWorker(
       .replace(/\{\{\s*expiryDate\s*\}\}/gi, expiryDate)
       .replace(/\{\{\s*requestId\s*\}\}/gi, requestId)
       .replace(/\{\{\s*verificationCode\s*\}\}/gi, verificationCode)
-      .replace(/\{\{\s*loginUrl\s*\}\}/gi, loginUrl)
+      .replace(/\{\{\s*verificationLink\s*\}\}/gi, verificationLink || effectiveCtaUrl)
+      .replace(/\{\{\s*loginUrl\s*\}\}/gi, effectiveCtaUrl)
       .replace(/\{\{\s*temporaryPassword\s*\}\}/gi, pw);
 
   const subject = stripWelcomeCtrlWorker(applyTokens(tpl.subject), 180) || 'Message from JiedeEdu';
@@ -17235,7 +17538,10 @@ function renderWelcomeContentWorker(
   if (verificationCode && !/\{\{\s*verificationCode\s*\}\}/i.test(tpl.bodyText)) {
     bodyText += `\n\nVerification Code: ${verificationCode}`;
   }
-  const text = tpl.ctaLabel ? `${bodyText}\n\n${tpl.ctaLabel}: ${loginUrl}` : bodyText;
+  if (verificationLink && !/\{\{\s*verificationLink\s*\}\}/i.test(tpl.bodyText)) {
+    bodyText += `\n\nOr confirm your email directly using this link:\n${verificationLink}`;
+  }
+  const text = effectiveCtaLabel ? `${bodyText}\n\n${effectiveCtaLabel}: ${effectiveCtaUrl}` : bodyText;
 
   const paragraphsHtml = bodyText
     .split(/\n{2,}/)
@@ -17245,8 +17551,8 @@ function renderWelcomeContentWorker(
     })
     .join('');
 
-  const ctaHtml = tpl.ctaLabel
-    ? `<div style="margin:24px 0 8px;"><a href="${escapeHtmlWelcomeWorker(loginUrl)}" style="display:inline-block; background:#b91c1c; color:#ffffff; text-decoration:none; font-weight:700; font-size:14px; padding:12px 22px; border-radius:8px;">${escapeHtmlWelcomeWorker(tpl.ctaLabel)}</a></div>`
+  const ctaHtml = effectiveCtaLabel
+    ? `<div style="margin:24px 0 8px;"><a href="${escapeHtmlWelcomeWorker(effectiveCtaUrl)}" style="display:inline-block; background:#b91c1c; color:#ffffff; text-decoration:none; font-weight:700; font-size:14px; padding:12px 22px; border-radius:8px;">${escapeHtmlWelcomeWorker(effectiveCtaLabel)}</a></div>`
     : '';
 
   const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtmlWelcomeWorker(subject)}</title></head><body style="margin:0; padding:24px 12px; background:#f8fafc; font-family:'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;"><div style="max-width:560px; margin:0 auto; background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; overflow:hidden;"><div style="padding:20px 24px; border-bottom:1px solid #e2e8f0; background:#fff7f5;"><div style="font-size:12px; font-weight:700; color:#b91c1c; letter-spacing:0.04em;">${escapeHtmlWelcomeWorker(tpl.senderName)}</div><h1 style="margin:6px 0 0; font-size:20px; line-height:1.35; color:#0f172a;">${escapeHtmlWelcomeWorker(subject)}</h1></div><div style="padding:24px;">${paragraphsHtml}${ctaHtml}</div><div style="padding:14px 24px; border-top:1px solid #e2e8f0; background:#f8fafc; font-size:12px; color:#64748b;">Sent from ${escapeHtmlWelcomeWorker(WELCOME_SENDER_EMAIL_WORKER)} · ${escapeHtmlWelcomeWorker(tpl.senderName)}</div></div></body></html>`;
@@ -17255,13 +17561,13 @@ function renderWelcomeContentWorker(
     templateId: tpl.templateId,
     templateName: tpl.name,
     emailjsTemplateIdOverride: tpl.emailjsTemplateIdOverride || '',
-    ctaLabel: tpl.ctaLabel,
-    ctaUrl: loginUrl,
+    ctaLabel: effectiveCtaLabel,
+    ctaUrl: effectiveCtaUrl,
     subject,
     text,
     html,
     senderName: tpl.senderName,
-    context: { planTitle, amountLabel, expiryDate, requestId, verificationCode }
+    context: { planTitle, amountLabel, expiryDate, requestId, verificationCode, verificationLink }
   };
 }
 
@@ -17433,7 +17739,8 @@ async function sendViaEmailJsWorker(params: {
       amount_label: stripWelcomeCtrlWorker(ctx.amountLabel || '', 60),
       expiry_date: stripWelcomeCtrlWorker(ctx.expiryDate || '', 60),
       request_id: stripWelcomeCtrlWorker(ctx.requestId || '', 80),
-      verification_code: stripWelcomeCtrlWorker(ctx.verificationCode || '', 24)
+      verification_code: stripWelcomeCtrlWorker(ctx.verificationCode || '', 24),
+      verification_link: sanitizeHttpUrlWelcomeWorker(ctx.verificationLink || '', '')
     }
   };
   if (safePrivate) {
@@ -17518,7 +17825,7 @@ async function sendViaBrevoWorker(params: {
 async function tryAutoSendWelcomeItemWorker(
   env: Env,
   queueItem: WelcomeQueueItemWorker,
-  opts: { templateId?: string; temporaryPassword?: string; verificationCode?: string; context?: EmailQueueContextWorker } | string = {}
+  opts: { templateId?: string; temporaryPassword?: string; verificationCode?: string; verificationLink?: string; context?: EmailQueueContextWorker } | string = {}
 ): Promise<{ sent: boolean; item: WelcomeQueueItemWorker }> {
   if (!queueItem || queueItem.status === 'sent') return { sent: false, item: queueItem };
   const normOpts = typeof opts === 'string' ? { temporaryPassword: opts } : opts || {};
@@ -17542,6 +17849,7 @@ async function tryAutoSendWelcomeItemWorker(
       templateId: tpl.templateId,
       temporaryPassword: normOpts.temporaryPassword || '',
       verificationCode: normOpts.verificationCode || '',
+      verificationLink: normOpts.verificationLink || '',
       context: normOpts.context || {}
     });
     let sent: { messageId: string };

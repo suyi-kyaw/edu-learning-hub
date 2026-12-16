@@ -533,6 +533,8 @@ export interface UserProfile {
   linkedProviders: string[];
   mustChangePassword?: boolean;
   isNewUser?: boolean;
+  emailVerified?: boolean;
+  emailVerifiedAt?: string;
   lastLessonId?: string;
   lastLessonTab?: string;
   lastLessonVideoIndex?: number;
@@ -5669,6 +5671,10 @@ async function loadUsersJsonFallback(
         linkedProviders: ['password'],
         mustChangePassword: Boolean(rawU?.mustChangePassword),
         isNewUser: Boolean(rawU?.isNewUser),
+        emailVerified:
+          role === 'admin' ||
+          !(rawU?.emailVerified === false || String(rawU?.emailVerified ?? '').trim().toLowerCase() === 'false'),
+        emailVerifiedAt: String(rawU?.emailVerifiedAt || '').trim().slice(0, 40),
         lastLessonId: String(rawU?.lastLessonId || '').trim().slice(0, 128),
         lastLessonTab: normalizeLearningTab(rawU?.lastLessonTab),
         lastLessonVideoIndex: normalizeLearningVideoIndex(rawU?.lastLessonVideoIndex),
@@ -9157,8 +9163,9 @@ async function registerWithEmail(
   // 1. AUTHORITATIVE BACKEND FIRST: Ask Cloudflare/Node backend BEFORE consulting potentially stale CDN/Excel caches
   // so a recently deleted user can re-register immediately without hitting a stale local/GitHub duplicate error.
   if (hasBackend) {
-    onProgress?.('saving', 'Saving your account to Database & Excel store…');
+    onProgress?.('saving', 'Checking availability & saving your account to Database & Excel…');
     try {
+      const appOrigin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
       const res = await backendApiFetch(
         '/api/auth/register',
         {
@@ -9168,13 +9175,72 @@ async function registerWithEmail(
             email: cleanEmail,
             phoneNumber: cleanPhone,
             dob: cleanDob,
-            password: rawPassword
+            password: rawPassword,
+            appOrigin
           })
         },
         { retries: 1, timeoutMs: 18000 }
       );
       if (explicitLoggedOutFlag || authSessionEpoch !== regEpoch) {
         return newProfile;
+      }
+
+      if (res.ok && res.data?.success && res.data?.requiresEmailVerification) {
+        const syncedUid = String(res.data.uid || res.data.profile?.uid || localUid);
+        purgeStaleEmailRecordsLocally(cleanEmail, syncedUid);
+
+        // Keep user signed OUT until email confirmation completes!
+        setApiToken(null);
+        clearAuthSession();
+
+        const rawSyncedProfile = (res.data.profile as UserProfile | undefined) || {
+          ...newProfile,
+          uid: syncedUid,
+          emailVerified: false
+        };
+        const pendingProfile: UserProfile = {
+          ...rawSyncedProfile,
+          uid: syncedUid,
+          email: cleanEmail,
+          emailVerified: false,
+          createdAt: rawSyncedProfile.createdAt || nowIso,
+          registeredAt: rawSyncedProfile.registeredAt || rawSyncedProfile.createdAt || nowIso
+        };
+
+        // Record unverified account in local store & baseWorkbookStore so offline/cache checks know emailVerified === false
+        const cleanOv = readOverlayStore();
+        cleanOv.users[syncedUid] = {
+          profile: pendingProfile,
+          passwordHash,
+          _syncedToBackend: true
+        };
+        writeOverlayStore(cleanOv);
+        baseWorkbookStore.users[syncedUid] = {
+          profile: pendingProfile,
+          passwordHash
+        };
+
+        // Keep password in transient memory only to assist Firebase mirror after verification
+        setTransientSessionCredentials(cleanEmail, rawPassword);
+
+        onProgress?.(
+          'verifying',
+          res.data.verificationEmailSent
+            ? `Account saved to Database & Excel! A verification code & confirmation link have been sent to ${cleanEmail}.`
+            : `Account saved to Database & Excel! Verification email queued for ${cleanEmail}.`
+        );
+        state.ready = true;
+        emitState();
+        return {
+          ...pendingProfile,
+          requiresEmailVerification: true,
+          verificationEmailSent: Boolean(res.data.verificationEmailSent),
+          verificationQueued: Boolean(res.data.verificationQueued)
+        } as UserProfile & {
+          requiresEmailVerification: boolean;
+          verificationEmailSent: boolean;
+          verificationQueued: boolean;
+        };
       }
 
       if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
@@ -9193,6 +9259,7 @@ async function registerWithEmail(
           ...rawSyncedProfile,
           uid: syncedUid,
           email: cleanEmail,
+          emailVerified: true,
           createdAt: rawSyncedProfile.createdAt || nowIso,
           registeredAt: rawSyncedProfile.registeredAt || rawSyncedProfile.createdAt || nowIso
         };
@@ -9204,13 +9271,26 @@ async function registerWithEmail(
         cleanOv.progress[syncedUid] = (res.data.progress as UserProgress | undefined) || { ...newProgress, uid: syncedUid };
         writeOverlayStore(cleanOv);
         syncedToCloudflare = true;
-      } else if (!res.isHtml && (res.status === 409 || res.data?.code === 'email-already-in-use')) {
+      } else if (
+        !res.isHtml &&
+        (res.status === 409 ||
+          res.data?.code === 'email-already-in-use' ||
+          res.data?.code === 'phone-already-in-use')
+      ) {
         setApiToken(null);
         clearAuthSession();
-        throw new Error(res.data?.error || 'An account with this email already exists. Please sign in instead.');
+        const dupErr: any = new Error(
+          res.data?.error || 'An account with this email or phone number already exists. Please sign in instead.'
+        );
+        dupErr.code = res.data?.code || 'email-already-in-use';
+        throw dupErr;
       }
     } catch (syncErr: any) {
-      if (syncErr?.message && /already exists/i.test(String(syncErr.message))) {
+      if (
+        syncErr?.code === 'email-already-in-use' ||
+        syncErr?.code === 'phone-already-in-use' ||
+        (syncErr?.message && /already exists/i.test(String(syncErr.message)))
+      ) {
         throw syncErr;
       }
       console.warn('[CLIENT_AUTH] Backend unavailable during registration; falling back to Excel store.');
@@ -9226,7 +9306,23 @@ async function registerWithEmail(
       (u) => String(u?.profile?.email || '').trim().toLowerCase() === cleanEmail
     );
     if (duplicateEntry) {
-      throw new Error('An account with this email already exists. Please sign in instead.');
+      const dupErr: any = new Error('An account with this email already exists. Please sign in instead.');
+      dupErr.code = 'email-already-in-use';
+      throw dupErr;
+    }
+    const cleanPhoneDigits = cleanPhone.replace(/\D+/g, '');
+    if (cleanPhoneDigits.length >= 6) {
+      const dupPhoneEntry = Object.values(currentDataset.users).find((u) => {
+        const d = String(u?.profile?.phoneNumber || '').replace(/\D+/g, '');
+        return d.length >= 6 && d === cleanPhoneDigits;
+      });
+      if (dupPhoneEntry) {
+        const dupPhoneErr: any = new Error(
+          'An account with this phone number already exists. Please sign in or use a different phone number.'
+        );
+        dupPhoneErr.code = 'phone-already-in-use';
+        throw dupPhoneErr;
+      }
     }
 
     onProgress?.('saving', 'Saving your account to Excel store…');
@@ -9235,7 +9331,7 @@ async function registerWithEmail(
 
     const overlay = readOverlayStore();
     overlay.users[localUid] = {
-      profile: newProfile,
+      profile: { ...newProfile, emailVerified: true },
       passwordHash,
       ...( { _syncedToBackend: false } as Record<string, unknown> )
     } as any;
@@ -9266,6 +9362,148 @@ async function registerWithEmail(
   state.ready = true;
   emitState();
   return state.profile as UserProfile;
+}
+
+async function verifyEmailRegistration(params: {
+  uid?: string;
+  email?: string;
+  code?: string;
+  token?: string;
+}): Promise<{
+  success: boolean;
+  emailVerified: boolean;
+  welcomeEmailSent: boolean;
+  profile: UserProfile | null;
+  user: AuthUserSummary | null;
+}> {
+  const { hasBackend } = getBackendBridge();
+  if (!hasBackend) {
+    throw new Error('Server connection is required to confirm your email verification.');
+  }
+  const cleanUid = String(params?.uid || '').trim();
+  const cleanEmail = String(params?.email || '').trim().toLowerCase();
+  const cleanCode = String(params?.code || '').trim();
+  const cleanToken = String(params?.token || '').trim();
+  if (!cleanToken && !/^\d{6}$/.test(cleanCode)) {
+    throw new Error('Please enter the 6-digit verification code from your email.');
+  }
+  const deviceMeta = getClientDeviceMeta();
+  const res = await backendApiFetch(
+    '/api/auth/verify-email',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        uid: cleanUid,
+        email: cleanEmail,
+        code: cleanCode,
+        token: cleanToken,
+        deviceId: deviceMeta.deviceId,
+        deviceName: deviceMeta.deviceName,
+        browserName: deviceMeta.browserName
+      })
+    },
+    { retries: 0, timeoutMs: 18000 }
+  );
+
+  if (!res.ok || !res.data?.success) {
+    const err: any = new Error(String(res.data?.error || 'Unable to verify email right now.'));
+    err.code = res.data?.code || 'verification-failed';
+    err.attemptsRemaining = res.data?.attemptsRemaining;
+    throw err;
+  }
+
+  if (res.data.token && res.data.user?.uid) {
+    const verifiedUid = String(res.data.user.uid);
+    explicitLoggedOutFlag = false;
+    authSessionEpoch += 1;
+    setApiToken(String(res.data.token));
+    setSessionUid(verifiedUid);
+    if (res.data.activeSession?.sessionId) {
+      setActiveSessionId(String(res.data.activeSession.sessionId));
+    }
+    applySessionPayload(res.data);
+    syncBaseWorkbookFromServerPayload(res.data);
+
+    const ov = readOverlayStore();
+    const prevRec = ov.users[verifiedUid];
+    const verifiedProfile = (res.data.profile as UserProfile | undefined) || state.profile;
+    if (verifiedProfile) {
+      ov.users[verifiedUid] = {
+        profile: { ...verifiedProfile, emailVerified: true },
+        passwordHash: prevRec?.passwordHash || '',
+        _syncedToBackend: true
+      };
+      if (res.data.userProgress) {
+        ov.progress[verifiedUid] = res.data.userProgress as UserProgress;
+      }
+      writeOverlayStore(ov);
+    }
+
+    try {
+      const transient = getTransientSessionCredentials();
+      if (transient?.email && transient?.password && verifiedProfile) {
+        void ensureFirebaseAuthSession(transient.email, transient.password, verifiedProfile.username, 'register');
+      }
+      if (state.profile) void syncUserProfileToFirestore(state.profile);
+      if (state.userProgress) void syncUserProgressToFirestore(state.userProgress);
+      if (!getComputedAdmin()) {
+        void syncActiveSessionToFirestore(res.data.activeSession || null);
+        startActiveSessionWatcher();
+      }
+    } catch {}
+  }
+
+  state.ready = true;
+  emitState();
+  return {
+    success: true,
+    emailVerified: true,
+    welcomeEmailSent: Boolean(res.data.welcomeEmailSent),
+    profile: state.profile,
+    user: state.user
+  };
+}
+
+async function resendVerificationEmail(params: {
+  uid?: string;
+  email?: string;
+}): Promise<{
+  success: boolean;
+  email: string;
+  emailSent: boolean;
+  queued: boolean;
+}> {
+  const { hasBackend } = getBackendBridge();
+  if (!hasBackend) {
+    throw new Error('Server connection is required to send a verification email.');
+  }
+  const appOrigin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
+  const res = await backendApiFetch(
+    '/api/auth/send-verification',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        uid: String(params?.uid || '').trim(),
+        email: String(params?.email || '').trim().toLowerCase(),
+        appOrigin
+      })
+    },
+    { retries: 0, timeoutMs: 18000 }
+  );
+
+  if (!res.ok || !res.data?.success) {
+    const err: any = new Error(String(res.data?.error || 'Unable to send verification email right now.'));
+    err.code = res.data?.code || 'resend-failed';
+    err.retryAfterSec = Number(res.data?.retryAfterSec) || 0;
+    throw err;
+  }
+
+  return {
+    success: true,
+    email: String(res.data.email || params?.email || ''),
+    emailSent: Boolean(res.data.emailSent),
+    queued: Boolean(res.data.queued)
+  };
 }
 
 async function loginWithEmail(
@@ -9388,10 +9626,11 @@ async function loginWithEmail(
     if (validLocal) {
       const localRole = normalizeUserRole(excelEntry.profile.role, cleanEmail);
       const localAccStatus = normalizeAccountStatus(excelEntry.profile.accountStatus, cleanEmail);
+      const localUnverified = excelEntry.profile.emailVerified === false && localRole !== 'admin';
 
       // For Students & Teachers (Admin exempt), check backend synchronously BEFORE signing in locally
-      // so we detect active sessions on another browser/device before modifying any state!
-      if (hasBackend && (isSingleDeviceEnforcedForRole(localRole, cleanEmail) || localAccStatus === 'inactive')) {
+      // so we detect unverified accounts and active sessions on another browser/device before modifying any state!
+      if (hasBackend && (isSingleDeviceEnforcedForRole(localRole, cleanEmail) || localAccStatus === 'inactive' || localUnverified)) {
         const serverCheck = await backendApiFetch(
           '/api/auth/login',
           {
@@ -9407,15 +9646,44 @@ async function loginWithEmail(
             return applyServerLoginSuccess(serverCheck.data, excelEntry.profile.uid, excelEntry);
           }
           if (!serverCheck.isHtml && (serverCheck.status === 401 || serverCheck.status === 403 || serverCheck.status === 404)) {
-            const errStr = serverCheck.data?.error || 'Incorrect email or password.';
-            throw new Error(String(errStr));
+            const errObj: any = new Error(String(serverCheck.data?.error || 'Incorrect email or password.'));
+            if (serverCheck.data?.code) errObj.code = String(serverCheck.data.code);
+            if (serverCheck.data?.requiresEmailVerification || serverCheck.data?.code === 'email-not-verified') {
+              errObj.code = 'email-not-verified';
+              errObj.requiresEmailVerification = true;
+              errObj.uid = String(serverCheck.data?.uid || excelEntry.profile.uid || '');
+              errObj.email = String(serverCheck.data?.email || cleanEmail);
+              errObj.username = String(serverCheck.data?.username || excelEntry.profile.username || '');
+            }
+            throw errObj;
           }
         }
         if (localAccStatus === 'inactive') {
           throw new Error(ACCOUNT_DISABLED_MESSAGE);
         }
+        if (localUnverified) {
+          const unvErr: any = new Error(
+            'Please verify your email address before signing in. Enter your 6-digit code or request a new confirmation email.'
+          );
+          unvErr.code = 'email-not-verified';
+          unvErr.requiresEmailVerification = true;
+          unvErr.uid = excelEntry.profile.uid;
+          unvErr.email = cleanEmail;
+          unvErr.username = excelEntry.profile.username || '';
+          throw unvErr;
+        }
       } else if (localAccStatus === 'inactive') {
         throw new Error(ACCOUNT_DISABLED_MESSAGE);
+      } else if (localUnverified) {
+        const unvErr: any = new Error(
+          'Please verify your email address before signing in. Enter your 6-digit code or request a new confirmation email.'
+        );
+        unvErr.code = 'email-not-verified';
+        unvErr.requiresEmailVerification = true;
+        unvErr.uid = excelEntry.profile.uid;
+        unvErr.email = cleanEmail;
+        unvErr.username = excelEntry.profile.username || '';
+        throw unvErr;
       }
 
       // Admin instant login (exempt from single-device check) OR offline fallback when backend is unreachable
@@ -15091,6 +15359,8 @@ const LinguaAuth = {
   saveSiteConfig,
   exportSiteConfigJson,
   registerWithEmail,
+  verifyEmailRegistration,
+  resendVerificationEmail,
   loginWithEmail,
   resetPasswordWithVerification,
   sendPasswordReset,

@@ -876,6 +876,8 @@
       linkedProviders: Array.isArray(profSrc.linkedProviders) ? profSrc.linkedProviders : ['password'],
       mustChangePassword: Boolean(profSrc.mustChangePassword === true || String(profSrc.mustChangePassword).toLowerCase() === 'true'),
       isNewUser: Boolean(profSrc.isNewUser === true || String(profSrc.isNewUser).toLowerCase() === 'true'),
+      emailVerified: role === 'admin' || !(profSrc.emailVerified === false || String(profSrc.emailVerified ?? '').trim().toLowerCase() === 'false'),
+      emailVerifiedAt: String(profSrc.emailVerifiedAt || ''),
       createdAt: earliestReg || String(profSrc.createdAt || ''),
       updatedAt: String(profSrc.updatedAt || '')
     };
@@ -1965,8 +1967,44 @@
           }
           staticUsersLoadedAt = 0;
         }
+        if (resProf && resProf.requiresEmailVerification) {
+          fastSessionOverride = null;
+        }
         notifyAllListeners();
         return resProf;
+      };
+    }
+
+    var origVerifyEmailRegistration =
+      typeof api.verifyEmailRegistration === 'function' ? api.verifyEmailRegistration.bind(api) : null;
+    if (origVerifyEmailRegistration) {
+      api.verifyEmailRegistration = async function (params) {
+        explicitLoggedOut = false;
+        isLoggingOut = false;
+        authSessionEpoch += 1;
+        fastSessionOverride = null;
+        var vRes = await origVerifyEmailRegistration(params);
+        staticUsersLoadedAt = 0;
+        if (vRes && vRes.success && vRes.profile) {
+          var vProf = vRes.profile;
+          var vSummary = vRes.user || buildAuthSummary(vProf);
+          var vIsAdmin = vSummary.role === 'admin';
+          var vIsTeacher = vIsAdmin || vSummary.role === 'teacher';
+          var curBase = origGetState ? origGetState() : {};
+          fastSessionOverride = {
+            ready: true,
+            user: vSummary,
+            profile: vProf,
+            isAdmin: vIsAdmin,
+            isTeacher: vIsTeacher,
+            adminClaimed: vIsAdmin || Boolean(curBase.adminClaimed),
+            userProgress: curBase.userProgress,
+            allUsers: vIsAdmin ? (curBase.allUsers || []) : [],
+            allRequests: vIsAdmin ? (curBase.allRequests || []) : []
+          };
+        }
+        notifyAllListeners();
+        return vRes;
       };
     }
 
@@ -1991,13 +2029,29 @@
       if (matchedRecord && matchedRecord.passwordHash) {
         var validLocal = await verifyCredentialFast(rawPassword, matchedRecord.passwordHash);
         if (validLocal) {
-          if (normalizeAccountStatusFast(matchedRecord.profile.accountStatus, cleanEmail) === 'inactive') {
+          var localRoleFast = normalizeClientRole(matchedRecord.profile.role, cleanEmail);
+          var localNeedsVerify = matchedRecord.profile.emailVerified === false && localRoleFast !== 'admin';
+          if (normalizeAccountStatusFast(matchedRecord.profile.accountStatus, cleanEmail) === 'inactive' || localNeedsVerify) {
             var recheck = await fastWorkerLoginRequest(cleanEmail, rawPassword, 4500, matchedRecord.passwordHash).catch(function () { return null; });
             if (recheck && recheck.ok && recheck.data && recheck.data.success && recheck.data.token && recheck.data.user) {
               var activeProf = recheck.data.profile || matchedRecord.profile;
               var activeNorm = normalizeUserRecord({ uid: recheck.data.user.uid, profile: activeProf, passwordHash: matchedRecord.passwordHash, _syncedToBackend: true });
               matchedRecord = activeNorm || matchedRecord;
               safeStorageSet(API_TOKEN_STORAGE_KEY, String(recheck.data.token), true);
+            } else if (
+              (recheck && recheck.status === 403 && recheck.data && recheck.data.code === 'email-not-verified') ||
+              localNeedsVerify
+            ) {
+              var unvErrFast = new Error(
+                (recheck && recheck.data && recheck.data.error) ||
+                  'Please verify your email address before signing in. Enter your 6-digit code or request a new confirmation email.'
+              );
+              unvErrFast.code = 'email-not-verified';
+              unvErrFast.requiresEmailVerification = true;
+              unvErrFast.uid = (recheck && recheck.data && recheck.data.uid) || matchedRecord.profile.uid;
+              unvErrFast.email = (recheck && recheck.data && recheck.data.email) || cleanEmail;
+              unvErrFast.username = (recheck && recheck.data && recheck.data.username) || matchedRecord.profile.username || '';
+              throw unvErrFast;
             } else {
               var disabledMsg = (recheck && recheck.data && recheck.data.error) ? String(recheck.data.error) : ACCOUNT_DISABLED_MSG;
               throw new Error(disabledMsg);
@@ -2063,6 +2117,21 @@
                 }
                 notifyAllListeners();
                 return 'ACCOUNT_INACTIVE';
+              }
+              if (cfRes && cfRes.status === 403 && cfRes.data && cfRes.data.code === 'email-not-verified') {
+                fastSessionOverride = null;
+                clearAllFastAuthStores();
+                if (origLogout) {
+                  void origLogout();
+                }
+                notifyAllListeners();
+                return {
+                  kind: 'EMAIL_NOT_VERIFIED',
+                  uid: cfRes.data.uid || matchedRecord.profile.uid,
+                  email: cfRes.data.email || cleanEmail,
+                  username: cfRes.data.username || matchedRecord.profile.username || '',
+                  error: cfRes.data.error || 'Please verify your email address before signing in.'
+                };
               }
               if (cfRes && (cfRes.status === 401 || cfRes.status === 404)) {
                 var delErr = String((cfRes.data && cfRes.data.error) || 'Incorrect email or password.');
@@ -2163,6 +2232,15 @@
           if (tokenOutcome === 'ACCOUNT_INACTIVE') {
             throw new Error(ACCOUNT_DISABLED_MSG);
           }
+          if (tokenOutcome && typeof tokenOutcome === 'object' && tokenOutcome.kind === 'EMAIL_NOT_VERIFIED') {
+            var bgUnvErr = new Error(tokenOutcome.error);
+            bgUnvErr.code = 'email-not-verified';
+            bgUnvErr.requiresEmailVerification = true;
+            bgUnvErr.uid = tokenOutcome.uid;
+            bgUnvErr.email = tokenOutcome.email;
+            bgUnvErr.username = tokenOutcome.username;
+            throw bgUnvErr;
+          }
 
           return summary;
         }
@@ -2233,11 +2311,19 @@
           if (cf.status === 401 || cf.status === 403) {
             var authReject = new Error((cf.data && cf.data.error) || 'Incorrect email or password.');
             authReject.__isExplicitAuthReject = true;
+            if (cf.data && cf.data.code) authReject.code = cf.data.code;
+            if (cf.data && (cf.data.code === 'email-not-verified' || cf.data.requiresEmailVerification)) {
+              authReject.code = 'email-not-verified';
+              authReject.requiresEmailVerification = true;
+              authReject.uid = cf.data.uid || '';
+              authReject.email = cf.data.email || cleanEmail;
+              authReject.username = cf.data.username || '';
+            }
             throw authReject;
           }
           cfAttemptErr = new Error((cf.data && cf.data.error) || ('Server error (' + cf.status + ')'));
         } catch (err) {
-          if (err && (err.__isExplicitAuthReject || /incorrect email or password|invalid email or password|deactivated|disabled|contact support/i.test(String(err.message || '')))) {
+          if (err && (err.__isExplicitAuthReject || err.code === 'email-not-verified' || /incorrect email or password|invalid email or password|deactivated|disabled|contact support|verify your email/i.test(String(err.message || '')))) {
             throw err;
           }
           cfAttemptErr = err;

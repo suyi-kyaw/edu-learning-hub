@@ -59,13 +59,27 @@
   let lastAuthUserUid = null;
   let lastAutoUnlockSyncMs = 0;
   let lastKnownUnlockSig = '';
+  let verifyResendTimer = null;
+  let verifyAutoRedirectTimer = null;
   let registrationState = {
-    phase: 'idle', // 'idle' | 'pending' | 'success' | 'error'
+    phase: 'idle', // 'idle' | 'pending' | 'awaiting_verification' | 'verifying_code' | 'success' | 'error'
     step: 'validate', // 'validate' | 'saving' | 'verifying' | 'done'
     detail: '',
     errorMessage: '',
     isDuplicateEmail: false,
+    isDuplicatePhone: false,
     pendingCreds: null, // In-memory only during active registration/retry; cleared on success/cancel
+    pendingUid: '',
+    pendingEmail: '',
+    pendingUsername: '',
+    verificationEmailSent: false,
+    verificationNotice: '',
+    verificationError: '',
+    verificationCodeDraft: '',
+    resendCooldownSec: 0,
+    fromSignIn: false,
+    fromEmailLink: false,
+    welcomeEmailSent: false,
     draftMeta: { username: '', email: '', phoneNumber: '', dob: '' }
   };
 
@@ -229,16 +243,167 @@
     }
   }
 
+  function stopVerifyResendTimer() {
+    if (verifyResendTimer) {
+      clearInterval(verifyResendTimer);
+      verifyResendTimer = null;
+    }
+  }
+
+  function stopVerifyAutoRedirectTimer() {
+    if (verifyAutoRedirectTimer) {
+      clearTimeout(verifyAutoRedirectTimer);
+      verifyAutoRedirectTimer = null;
+    }
+  }
+
+  function startVerifyResendCooldown(seconds = 60) {
+    stopVerifyResendTimer();
+    const initial = Math.max(0, Math.ceil(Number(seconds) || 0));
+    registrationState.resendCooldownSec = initial;
+    if (initial <= 0) return;
+    verifyResendTimer = setInterval(() => {
+      registrationState.resendCooldownSec = Math.max(0, Number(registrationState.resendCooldownSec || 0) - 1);
+      const btn = document.getElementById('lpVerifyEmailResendBtn');
+      if (btn) {
+        if (registrationState.resendCooldownSec > 0) {
+          btn.disabled = true;
+          btn.textContent = `Resend Verification Email (${registrationState.resendCooldownSec}s)`;
+        } else {
+          btn.disabled = false;
+          btn.textContent = 'Resend Verification Email';
+        }
+      }
+      if (registrationState.resendCooldownSec <= 0) {
+        stopVerifyResendTimer();
+      }
+    }, 1000);
+  }
+
   function resetRegistrationState(clearDraft = false) {
     clearTransientRegistrationCreds();
+    stopVerifyResendTimer();
+    stopVerifyAutoRedirectTimer();
     registrationState.phase = 'idle';
     registrationState.step = 'validate';
     registrationState.detail = '';
     registrationState.errorMessage = '';
     registrationState.isDuplicateEmail = false;
+    registrationState.isDuplicatePhone = false;
+    registrationState.pendingUid = '';
+    registrationState.pendingEmail = '';
+    registrationState.pendingUsername = '';
+    registrationState.verificationEmailSent = false;
+    registrationState.verificationNotice = '';
+    registrationState.verificationError = '';
+    registrationState.verificationCodeDraft = '';
+    registrationState.resendCooldownSec = 0;
+    registrationState.fromSignIn = false;
+    registrationState.fromEmailLink = false;
+    registrationState.welcomeEmailSent = false;
     if (clearDraft) {
       registrationState.draftMeta = { username: '', email: '', phoneNumber: '', dob: '' };
     }
+  }
+
+  function openEmailVerificationView({
+    uid = '',
+    email = '',
+    username = '',
+    verificationEmailSent = false,
+    notice = '',
+    error = '',
+    fromSignIn = false,
+    fromEmailLink = false,
+    startCooldownSec = 0
+  } = {}) {
+    stopVerifyAutoRedirectTimer();
+    clearTransientRegistrationCreds();
+    modalMode = 'registering';
+    registrationState.phase = 'awaiting_verification';
+    registrationState.step = 'verifying';
+    registrationState.errorMessage = '';
+    registrationState.isDuplicateEmail = false;
+    registrationState.isDuplicatePhone = false;
+    registrationState.pendingUid = String(uid || '').trim();
+    registrationState.pendingEmail = String(email || '').trim().toLowerCase();
+    registrationState.pendingUsername = String(username || '').trim();
+    registrationState.verificationEmailSent = Boolean(verificationEmailSent);
+    registrationState.verificationNotice = String(notice || '').trim();
+    registrationState.verificationError = String(error || '').trim();
+    registrationState.verificationCodeDraft = '';
+    registrationState.fromSignIn = Boolean(fromSignIn);
+    registrationState.fromEmailLink = Boolean(fromEmailLink);
+    registrationState.welcomeEmailSent = false;
+    if (!registrationState.draftMeta?.email && registrationState.pendingEmail) {
+      registrationState.draftMeta = {
+        username: registrationState.pendingUsername || registrationState.draftMeta?.username || '',
+        email: registrationState.pendingEmail,
+        phoneNumber: registrationState.draftMeta?.phoneNumber || '',
+        dob: registrationState.draftMeta?.dob || ''
+      };
+    }
+    if (startCooldownSec > 0) {
+      startVerifyResendCooldown(startCooldownSec);
+    } else {
+      stopVerifyResendTimer();
+      registrationState.resendCooldownSec = 0;
+    }
+    renderModal();
+  }
+
+  function navigatePostVerificationDestination(stateOverride = null) {
+    const api = getAuthApi();
+    const nextState = stateOverride || (api ? api.getState() : null);
+    resetRegistrationState(true);
+    if (nextState?.isAdmin && !pendingPostAuthSubscribe) {
+      closeModal();
+      if (window.location.pathname.includes('admin.html')) {
+        showToast('Admin account verified — CMS Portal unlocked.');
+      } else {
+        window.location.href = 'admin.html';
+      }
+      return;
+    }
+    const restoredDraft =
+      pendingPostAuthSubscribe || (getKyatUnlockDraft()?.awaitingAuth ? getKyatUnlockDraft() : null);
+    if (restoredDraft) {
+      subscribeContext = { ...subscribeContext, ...restoredDraft };
+      pendingPostAuthSubscribe = null;
+      saveKyatUnlockDraft({ ...subscribeContext, awaitingAuth: false }, { silent: true });
+      modalMode = 'subscribe';
+      feedbackBanner = { type: 'success', text: 'Email verified! Welcome email sent — continue below.' };
+      renderModal();
+      return;
+    }
+    modalMode = 'account';
+    accountTab = 'profile';
+    feedbackBanner = {
+      type: 'success',
+      text: 'Email verified! Welcome to JiedeEdu — your Welcome Email has been sent.'
+    };
+    renderModal();
+  }
+
+  function completePostVerificationRedirect(verifyResult = {}) {
+    stopVerifyResendTimer();
+    stopVerifyAutoRedirectTimer();
+    clearTransientRegistrationCreds();
+    modalMode = 'registering';
+    registrationState.phase = 'success';
+    registrationState.step = 'done';
+    registrationState.verificationError = '';
+    registrationState.welcomeEmailSent = Boolean(verifyResult?.welcomeEmailSent || verifyResult?.welcomeQueueItem);
+    registrationState.detail =
+      'Your email is confirmed and your Welcome Email has been sent. Opening your profile dashboard…';
+    showToast('Email verified! Welcome email sent.');
+    renderModal();
+    verifyAutoRedirectTimer = setTimeout(() => {
+      verifyAutoRedirectTimer = null;
+      if (modalMode === 'registering' && registrationState.phase === 'success') {
+        navigatePostVerificationDestination();
+      }
+    }, 850);
   }
 
   function escapeHTML(str) {
@@ -500,7 +665,10 @@
 
       backdrop.addEventListener('click', (e) => {
         if (e.target === backdrop) {
-          if (modalMode === 'registering' && registrationState.phase === 'pending') {
+          if (
+            modalMode === 'registering' &&
+            (registrationState.phase === 'pending' || registrationState.phase === 'verifying_code')
+          ) {
             return;
           }
           closeModal();
@@ -511,7 +679,10 @@
   }
 
   function closeModal() {
-    if (modalMode === 'registering' && registrationState.phase === 'pending') {
+    if (
+      modalMode === 'registering' &&
+      (registrationState.phase === 'pending' || registrationState.phase === 'verifying_code')
+    ) {
       return;
     }
     modalMode = 'closed';
@@ -1618,21 +1789,50 @@
     const phase = registrationState.phase;
     const step = registrationState.step;
     const draft = registrationState.draftMeta || {};
-    const stepOrder = { validate: 0, saving: 1, verifying: 2, done: 3 };
-    const currentIdx = phase === 'success' ? 3 : stepOrder[step] ?? 0;
+    const displayEmail = registrationState.pendingEmail || draft.email || '';
+    const displayName = registrationState.pendingUsername || draft.username || 'Learner';
+    const isBusy = phase === 'pending' || phase === 'verifying_code';
+    const isAwaitingVerification = phase === 'awaiting_verification' || phase === 'verifying_code';
+    const isDuplicate = Boolean(registrationState.isDuplicateEmail || registrationState.isDuplicatePhone);
+
+    const stepOrder = { validate: 0, saving: 1, verifying: 2, done: 4 };
+    const currentIdx = phase === 'success' ? 4 : isAwaitingVerification ? 2 : stepOrder[step] ?? 0;
 
     const steps = [
-      { id: 'validate', label: 'Validate profile details', desc: 'Check name, email, phone number, and password rules' },
-      { id: 'saving', label: 'Save account to Database & Excel', desc: 'Write your profile & encrypted password to persistent storage' },
-      { id: 'verifying', label: 'Confirm account is ready for login', desc: 'Verify stored record so you can sign in from any browser' }
+      {
+        id: 'validate',
+        label: 'Check email & phone availability',
+        desc: 'Verify that your email address and phone number are not already registered'
+      },
+      {
+        id: 'saving',
+        label: 'Save account to Database & Excel',
+        desc: 'Store your profile and encrypted password persistently'
+      },
+      {
+        id: 'verifying',
+        label: 'Verify your email address',
+        desc: 'Confirm using the 6-digit verification code or clickable link sent to your inbox'
+      },
+      {
+        id: 'done',
+        label: 'Send Welcome Email & open profile',
+        desc: 'Activate your account, deliver your Welcome Email, and open your learning dashboard'
+      }
     ];
 
     const heading =
       phase === 'success'
-        ? 'Registration Complete'
+        ? 'Email Verified & Welcome!'
+        : isAwaitingVerification
+        ? registrationState.fromSignIn
+          ? 'Confirm Your Email to Sign In'
+          : 'Verify Your Email Address'
         : phase === 'error'
-        ? 'Account Not Saved Yet'
-        : 'Still Registering Your Account…';
+        ? isDuplicate
+          ? 'Account Already Registered'
+          : 'Account Not Saved Yet'
+        : 'Creating Your Account…';
 
     const statusBannerClass =
       phase === 'success'
@@ -1641,54 +1841,133 @@
         ? 'lp-reg-notice-error'
         : 'lp-reg-notice-pending';
 
+    const statusNoticeTitle =
+      phase === 'success'
+        ? 'Email Confirmed — Welcome Email Sent'
+        : isAwaitingVerification
+        ? phase === 'verifying_code'
+          ? 'Confirming Your Email Address…'
+          : registrationState.fromSignIn
+          ? 'Email Confirmation Required Before Sign In'
+          : 'Account Saved — Check Your Email to Confirm'
+        : phase === 'error'
+        ? isDuplicate
+          ? 'Duplicate Email or Phone Detected'
+          : 'Storage Failed — Account Locked Until Saved'
+        : 'Still Registering — Please Do Not Close This Window';
+
     const statusNotice =
       phase === 'success'
-        ? 'Your account has been stored and verified in the Database & Excel workbook. You can now sign in and access your account.'
+        ? registrationState.detail ||
+          'Your email has been verified and your Welcome Email has been sent. Opening your profile dashboard…'
+        : isAwaitingVerification
+        ? phase === 'verifying_code'
+          ? 'Verifying your confirmation code/link and sending your Welcome Email…'
+          : registrationState.verificationNotice ||
+            `We saved your account and sent a verification email to ${displayEmail || 'your inbox'} with both a 6-digit code and a clickable confirmation link. Please confirm your email before signing in.`
         : phase === 'error'
-        ? `${registrationState.errorMessage || 'Unable to store your account right now.'} Your account cannot sign in until it finishes saving to the Database & Excel store.`
+        ? isDuplicate
+          ? registrationState.errorMessage || 'An account with this email or phone number already exists.'
+          : `${registrationState.errorMessage || 'Unable to store your account right now.'} Your account cannot sign in until it finishes saving to the Database & Excel store.`
         : registrationState.detail ||
-          'Please wait while your registration saves to the Database & Excel store. Your account can only sign in after storage completes.';
+          'Please wait while we check your details and save your registration to the Database & Excel store.';
 
     const canGoAdmin = Boolean(state?.isAdmin && !pendingPostAuthSubscribe);
     const continueLabel = canGoAdmin
       ? 'Open Admin Portal →'
       : pendingPostAuthSubscribe
       ? 'Continue to Subscription →'
-      : 'Continue to My Account →';
+      : 'Open My Profile Dashboard →';
+
+    const cooldownSec = Math.max(0, Number(registrationState.resendCooldownSec || 0));
+    const resendLabel =
+      cooldownSec > 0 ? `Resend Verification Email (${cooldownSec}s)` : 'Resend Verification Email';
+
+    const verifyPanelHtml = isAwaitingVerification
+      ? `
+        <div class="lp-verify-box" aria-label="Email verification confirmation">
+          <h3 class="lp-verify-box-title">Enter 6-Digit Verification Code</h3>
+          <p class="lp-verify-box-desc">
+            Open the verification email sent to <strong>${escapeHTML(displayEmail || 'your email address')}</strong> (check your Spam/Junk folder if needed). You can either click the <strong>Confirm Email Address</strong> button in that email or enter the 6-digit code below:
+          </p>
+          <form id="lpVerifyEmailForm" class="lp-verify-code-form" novalidate>
+            <div class="lp-verify-code-row">
+              <input
+                type="text"
+                id="lpVerifyEmailCodeInput"
+                class="lp-verify-code-input"
+                inputmode="numeric"
+                pattern="[0-9]*"
+                maxlength="6"
+                autocomplete="one-time-code"
+                placeholder="000000"
+                value="${escapeHTML(registrationState.verificationCodeDraft || '')}"
+                ${phase === 'verifying_code' ? 'disabled' : ''}
+                required
+              />
+              <button
+                type="submit"
+                class="lp-btn lp-btn-primary lp-verify-code-submit"
+                id="lpVerifyEmailSubmitBtn"
+                ${phase === 'verifying_code' ? 'disabled' : ''}
+              >
+                ${phase === 'verifying_code' ? 'Confirming…' : 'Confirm Email'}
+              </button>
+            </div>
+          </form>
+          ${
+            registrationState.verificationError
+              ? `<div class="lp-verify-inline-alert lp-verify-inline-alert-error" role="alert">${escapeHTML(registrationState.verificationError)}</div>`
+              : ''
+          }
+          <div class="lp-verify-footer-row">
+            <button
+              type="button"
+              class="lp-btn lp-btn-secondary"
+              id="lpVerifyEmailResendBtn"
+              ${cooldownSec > 0 || phase === 'verifying_code' ? 'disabled' : ''}
+            >
+              ${escapeHTML(resendLabel)}
+            </button>
+            <button
+              type="button"
+              class="lp-btn lp-btn-secondary"
+              id="lpVerifyBackToSignInBtn"
+              ${phase === 'verifying_code' ? 'disabled' : ''}
+            >
+              Back to Sign In
+            </button>
+          </div>
+        </div>
+      `
+      : '';
 
     return `
       <div class="lp-reg-fullscreen-shell">
         <div class="lp-modal-header">
           <div>
-            <span class="lp-modal-eyebrow">Account Registration Progress</span>
+            <span class="lp-modal-eyebrow">${isAwaitingVerification ? 'Email Confirmation' : 'Account Registration Progress'}</span>
             <h2 id="lpAuthModalTitle">${escapeHTML(heading)}</h2>
           </div>
           ${
-            phase === 'pending'
+            isBusy
               ? ''
               : '<button type="button" class="lp-modal-close" id="lpCloseAuthModalBtn" aria-label="Close modal">✕</button>'
           }
         </div>
 
         <div class="lp-reg-identity-line">
-          <strong>${escapeHTML(draft.username || 'Learner')}</strong>
-          <span aria-hidden="true">·</span>
-          <span>${escapeHTML(draft.email || '')}</span>
+          <strong>${escapeHTML(displayName)}</strong>
+          ${displayEmail ? `<span aria-hidden="true">·</span><span>${escapeHTML(displayEmail)}</span>` : ''}
           ${draft.phoneNumber ? `<span aria-hidden="true">·</span><span>${escapeHTML(draft.phoneNumber)}</span>` : ''}
         </div>
 
         <div class="lp-reg-notice ${statusBannerClass}" role="status" aria-live="polite">
-          <div class="lp-reg-notice-title">
-            ${
-              phase === 'success'
-                ? 'Saved to Database & Excel'
-                : phase === 'error'
-                ? 'Storage Failed — Account Locked Until Saved'
-                : 'Still Registering — Please Do Not Close This Window'
-            }
-          </div>
+          <div class="lp-reg-notice-title">${escapeHTML(statusNoticeTitle)}</div>
           <p class="lp-reg-notice-text">${escapeHTML(statusNotice)}</p>
         </div>
+
+        ${verifyPanelHtml}
 
         <ol class="lp-reg-steps" aria-label="Registration steps">
           ${steps
@@ -1705,6 +1984,10 @@
                   itemState = 'error';
                   stateText = 'Failed';
                   marker = '!';
+                } else if (phase === 'awaiting_verification') {
+                  itemState = 'active';
+                  stateText = 'Action needed';
+                  marker = '✉';
                 } else {
                   itemState = 'active';
                   stateText = 'In progress';
@@ -1725,14 +2008,18 @@
             .join('')}
         </ol>
 
+        ${
+          isAwaitingVerification
+            ? ''
+            : `
         <div class="lp-reg-actions">
           ${
             phase === 'pending'
-              ? `<button type="button" class="lp-btn lp-btn-primary lp-btn-full" disabled>Still Registering &amp; Saving to Database &amp; Excel…</button>`
+              ? `<button type="button" class="lp-btn lp-btn-primary lp-btn-full" disabled>Saving Account &amp; Sending Verification Email…</button>`
               : phase === 'error'
               ? `
                 ${
-                  registrationState.isDuplicateEmail
+                  isDuplicate
                     ? `<button type="button" class="lp-btn lp-btn-primary" id="lpRegGoSignInBtn">Go to Sign In</button>`
                     : registrationState.pendingCreds
                     ? `<button type="button" class="lp-btn lp-btn-primary" id="lpRegRetryBtn">Retry Saving Account</button>`
@@ -1742,7 +2029,8 @@
               `
               : `<button type="button" class="lp-btn lp-btn-primary lp-btn-full" id="lpRegContinueBtn">${escapeHTML(continueLabel)}</button>`
           }
-        </div>
+        </div>`
+        }
       </div>
     `;
   }
@@ -2741,6 +3029,19 @@
           console.log('[AUTH_UI] api.loginWithEmail returned user summary:', userSummary);
           handleLoginSuccess();
         } catch (err) {
+          if (err && (err.code === 'email-not-verified' || err.requiresEmailVerification)) {
+            openEmailVerificationView({
+              uid: err.uid || '',
+              email: err.email || email,
+              username: err.username || '',
+              fromSignIn: true,
+              notice:
+                err.message ||
+                'Your account has not been verified yet. Enter the 6-digit code from your email or click Resend Verification Email below.'
+            });
+            showToast('Please verify your email before signing in.', 'info');
+            return;
+          }
           if (err && err.code === 'active-session-exists') {
             if (submitBtn) {
               submitBtn.disabled = false;
@@ -2756,6 +3057,18 @@
                   await api.loginWithEmail(email, password, { forceTakeover: true });
                   handleLoginSuccess();
                 } catch (takeoverErr) {
+                  if (takeoverErr && (takeoverErr.code === 'email-not-verified' || takeoverErr.requiresEmailVerification)) {
+                    openEmailVerificationView({
+                      uid: takeoverErr.uid || '',
+                      email: takeoverErr.email || email,
+                      username: takeoverErr.username || '',
+                      fromSignIn: true,
+                      notice:
+                        takeoverErr.message ||
+                        'Please verify your email address before signing in.'
+                    });
+                    return;
+                  }
                   resetPrefillEmail = email;
                   feedbackBanner = {
                     type: 'error',
@@ -2872,12 +3185,19 @@
 
     async function executeRegistrationFlow(creds) {
       if (!api || !creds) return;
+      stopVerifyResendTimer();
+      stopVerifyAutoRedirectTimer();
       modalMode = 'registering';
       registrationState.phase = 'pending';
       registrationState.step = 'validate';
-      registrationState.detail = 'Validating your profile details…';
+      registrationState.detail = 'Checking email & phone availability…';
       registrationState.errorMessage = '';
       registrationState.isDuplicateEmail = false;
+      registrationState.isDuplicatePhone = false;
+      registrationState.verificationError = '';
+      registrationState.verificationNotice = '';
+      registrationState.fromSignIn = false;
+      registrationState.fromEmailLink = false;
       registrationState.pendingCreds = creds;
       registrationState.draftMeta = {
         username: creds.username,
@@ -2888,7 +3208,7 @@
       renderModal();
 
       try {
-        await api.registerWithEmail(creds, {
+        const regResult = await api.registerWithEmail(creds, {
           onProgress: (step, detail) => {
             if (modalMode !== 'registering') return;
             registrationState.step = step;
@@ -2897,6 +3217,24 @@
           }
         });
         clearTransientRegistrationCreds();
+
+        if (regResult && regResult.requiresEmailVerification) {
+          const targetEmail = regResult.email || creds.email;
+          const sentNow = Boolean(regResult.verificationEmailSent);
+          openEmailVerificationView({
+            uid: regResult.uid || '',
+            email: targetEmail,
+            username: regResult.username || creds.username,
+            verificationEmailSent: sentNow,
+            notice: sentNow
+              ? `Account saved to Database & Excel! We sent a verification email to ${targetEmail} with a 6-digit code and a clickable confirmation link.`
+              : `Account saved to Database & Excel! A verification email for ${targetEmail} has been prepared. Check your inbox (and spam folder) or click Resend below.`,
+            startCooldownSec: 60
+          });
+          showToast('Account saved! Please confirm your email to activate login.', 'info');
+          return;
+        }
+
         registrationState.phase = 'success';
         registrationState.step = 'done';
         registrationState.detail =
@@ -2907,12 +3245,122 @@
         const msg = formatAuthError(err, 'Unable to save registration to Database & Excel.');
         registrationState.phase = 'error';
         registrationState.errorMessage = msg;
-        registrationState.isDuplicateEmail = /already exists/i.test(msg);
-        if (registrationState.isDuplicateEmail) {
+        registrationState.isDuplicateEmail =
+          err?.code === 'email-already-in-use' || /email.*already exists|already registered/i.test(msg);
+        registrationState.isDuplicatePhone =
+          err?.code === 'phone-already-in-use' || /phone number.*already/i.test(msg);
+        if (registrationState.isDuplicateEmail || registrationState.isDuplicatePhone) {
           clearTransientRegistrationCreds();
         }
         renderModal();
       }
+    }
+
+    // Verification code form controls
+    const verifyCodeInput = document.getElementById('lpVerifyEmailCodeInput');
+    if (verifyCodeInput) {
+      verifyCodeInput.oninput = () => {
+        const digitsOnly = String(verifyCodeInput.value || '').replace(/\D/g, '').slice(0, 6);
+        if (verifyCodeInput.value !== digitsOnly) {
+          verifyCodeInput.value = digitsOnly;
+        }
+        registrationState.verificationCodeDraft = digitsOnly;
+      };
+    }
+
+    const verifyEmailForm = document.getElementById('lpVerifyEmailForm');
+    if (verifyEmailForm) {
+      verifyEmailForm.onsubmit = async (e) => {
+        e.preventDefault();
+        if (!api || typeof api.verifyEmailRegistration !== 'function') return;
+        const code = String(document.getElementById('lpVerifyEmailCodeInput')?.value || '')
+          .replace(/\D/g, '')
+          .trim();
+        registrationState.verificationCodeDraft = code;
+        if (!/^\d{6}$/.test(code)) {
+          registrationState.verificationError = 'Please enter the 6-digit verification code from your email.';
+          renderModal();
+          return;
+        }
+
+        registrationState.phase = 'verifying_code';
+        registrationState.verificationError = '';
+        renderModal();
+
+        try {
+          const vRes = await api.verifyEmailRegistration({
+            uid: registrationState.pendingUid || undefined,
+            email: registrationState.pendingEmail || registrationState.draftMeta?.email || undefined,
+            code
+          });
+          completePostVerificationRedirect(vRes);
+        } catch (err) {
+          registrationState.phase = 'awaiting_verification';
+          registrationState.verificationError = formatAuthError(
+            err,
+            'Invalid or expired verification code. Please check your email or request a new code.'
+          );
+          renderModal();
+        }
+      };
+    }
+
+    const verifyResendBtn = document.getElementById('lpVerifyEmailResendBtn');
+    if (verifyResendBtn) {
+      verifyResendBtn.onclick = async () => {
+        if (!api || typeof api.resendVerificationEmail !== 'function') return;
+        const targetEmail = registrationState.pendingEmail || registrationState.draftMeta?.email || '';
+        const targetUid = registrationState.pendingUid || '';
+        if (!targetEmail && !targetUid) return;
+
+        verifyResendBtn.disabled = true;
+        verifyResendBtn.textContent = 'Sending…';
+        registrationState.verificationError = '';
+        try {
+          const rRes = await api.resendVerificationEmail({
+            uid: targetUid || undefined,
+            email: targetEmail || undefined
+          });
+          if (rRes && rRes.alreadyVerified) {
+            registrationState.verificationNotice =
+              'Your email is already verified! You can sign in right now.';
+            showToast('Email is already verified — you can sign in now.');
+            renderModal();
+            return;
+          }
+          registrationState.verificationEmailSent = Boolean(rRes?.verificationEmailSent);
+          registrationState.verificationNotice = rRes?.verificationEmailSent
+            ? `A fresh 6-digit verification code and confirmation link were sent to ${targetEmail || 'your email'}.`
+            : `A fresh verification code and link for ${targetEmail || 'your email'} have been generated. Please check your inbox and spam folder.`;
+          startVerifyResendCooldown(Number(rRes?.retryAfterSec || 60));
+          showToast('Verification email resent!');
+          renderModal();
+        } catch (err) {
+          if (err && err.code === 'resend-cooldown' && Number(err.retryAfterSec) > 0) {
+            startVerifyResendCooldown(Number(err.retryAfterSec));
+          }
+          registrationState.verificationError = formatAuthError(
+            err,
+            'Could not resend verification email right now. Please try again shortly.'
+          );
+          renderModal();
+        }
+      };
+    }
+
+    const verifyBackToSignInBtn = document.getElementById('lpVerifyBackToSignInBtn');
+    if (verifyBackToSignInBtn) {
+      verifyBackToSignInBtn.onclick = () => {
+        resetPrefillEmail = registrationState.pendingEmail || registrationState.draftMeta?.email || '';
+        resetRegistrationState(true);
+        modalMode = 'auth';
+        authTab = 'signin';
+        feedbackBanner = {
+          type: 'info',
+          text: 'Confirm your email via the code or link we sent, then sign in below.'
+        };
+        renderModal();
+      };
     }
 
     // Registration progress screen controls
@@ -2943,7 +3391,10 @@
         resetRegistrationState(true);
         modalMode = 'auth';
         authTab = 'signin';
-        feedbackBanner = { type: 'info', text: 'An account with this email is already registered. Sign in below.' };
+        feedbackBanner = {
+          type: 'info',
+          text: 'An account with this email or phone number is already registered. Sign in below.'
+        };
         renderModal();
       };
     }
@@ -2951,29 +3402,7 @@
     const continueRegBtn = document.getElementById('lpRegContinueBtn');
     if (continueRegBtn) {
       continueRegBtn.onclick = () => {
-        const nextState = api ? api.getState() : state;
-        resetRegistrationState(true);
-        if (nextState?.isAdmin && !pendingPostAuthSubscribe) {
-          closeModal();
-          if (window.location.pathname.includes('admin.html')) {
-            showToast('Admin account verified — CMS Portal unlocked.');
-          } else {
-            window.location.href = 'admin.html';
-          }
-          return;
-        }
-        const restoredDraft = pendingPostAuthSubscribe || (getKyatUnlockDraft()?.awaitingAuth ? getKyatUnlockDraft() : null);
-        if (restoredDraft) {
-          subscribeContext = { ...subscribeContext, ...restoredDraft };
-          pendingPostAuthSubscribe = null;
-          saveKyatUnlockDraft({ ...subscribeContext, awaitingAuth: false }, { silent: true });
-          modalMode = 'subscribe';
-        } else {
-          modalMode = 'account';
-          accountTab = 'profile';
-        }
-        feedbackBanner = { type: 'success', text: 'Account verified in Database & Excel and signed in!' };
-        renderModal();
+        navigatePostVerificationDestination(api ? api.getState() : state);
       };
     }
 
@@ -4954,7 +5383,10 @@
         return;
       }
       if (modalMode !== 'closed') {
-        if (modalMode === 'registering' && registrationState.phase === 'pending') {
+        if (
+          modalMode === 'registering' &&
+          (registrationState.phase === 'pending' || registrationState.phase === 'verifying_code')
+        ) {
           return;
         }
         closeModal();
@@ -6874,6 +7306,79 @@
     syncMemberMenuTools();
   });
 
+  async function handleEmailVerificationLinkFromUrl() {
+    let params;
+    try {
+      params = new URLSearchParams(window.location.search || '');
+    } catch (_) {
+      return;
+    }
+    if (params.get('verifyEmail') !== '1') return;
+    const token = String(params.get('token') || '').trim();
+    const uid = String(params.get('uid') || '').trim();
+    const email = String(params.get('email') || '').trim().toLowerCase();
+    if (!token) return;
+
+    // Immediately scrub single-use verification token from the address bar and history
+    try {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('verifyEmail');
+      cleanUrl.searchParams.delete('token');
+      cleanUrl.searchParams.delete('uid');
+      cleanUrl.searchParams.delete('email');
+      window.history.replaceState({}, document.title, cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+    } catch (_) {}
+
+    modalMode = 'registering';
+    registrationState.phase = 'verifying_code';
+    registrationState.step = 'verifying';
+    registrationState.pendingUid = uid;
+    registrationState.pendingEmail = email;
+    registrationState.fromEmailLink = true;
+    registrationState.verificationError = '';
+    registrationState.verificationNotice = 'Confirming your email address from your verification link…';
+    renderModal();
+
+    // Wait briefly for LinguaAuth module initialization if auth-ui loaded first
+    let api = getAuthApi();
+    for (let i = 0; i < 50 && (!api || typeof api.verifyEmailRegistration !== 'function'); i += 1) {
+      await new Promise((r) => setTimeout(r, 80));
+      api = getAuthApi();
+    }
+
+    if (!api || typeof api.verifyEmailRegistration !== 'function') {
+      openEmailVerificationView({
+        uid,
+        email,
+        fromEmailLink: true,
+        error: 'Authentication module is still loading. Please enter your 6-digit code or reload the page.'
+      });
+      return;
+    }
+
+    try {
+      const vRes = await api.verifyEmailRegistration({
+        uid: uid || undefined,
+        email: email || undefined,
+        token
+      });
+      completePostVerificationRedirect(vRes);
+    } catch (err) {
+      const errMsg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'This verification link is invalid or has expired. Enter your 6-digit code or click Resend below.';
+      openEmailVerificationView({
+        uid,
+        email,
+        fromEmailLink: true,
+        error: errMsg,
+        notice:
+          'We could not confirm that link (it may have expired or already been used). You can enter your 6-digit code or request a fresh verification email below.'
+      });
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     updateHeaderAccountUI();
     syncMemberMenuTools();
@@ -6891,6 +7396,7 @@
         syncPendingUnlockStatus({ minIntervalMs: 12000 }).catch(() => {});
       }
     }
+    void handleEmailVerificationLinkFromUrl();
   });
 
   window.LinguaReminder = {
