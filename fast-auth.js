@@ -2817,6 +2817,113 @@
       return mergedMap;
     };
 
+    api.adminDeleteUser = async function (targetUid) {
+      var cleanUid = String(targetUid || '').trim();
+      if (!cleanUid) throw new Error('User ID is required.');
+      var snap = computeMergedState();
+      if (!snap || !snap.isAdmin) {
+        throw new Error('Administrator privileges required.');
+      }
+      var selfUid = String((snap.user && snap.user.uid) || '');
+      if (cleanUid === selfUid) {
+        throw new Error('You cannot delete your own active administrator account.');
+      }
+
+      var ov = readLocalOverlaySafe();
+      var targetEmail = '';
+      if (ov.users && ov.users[cleanUid]) {
+        targetEmail = String((ov.users[cleanUid].profile && ov.users[cleanUid].profile.email) || '').trim().toLowerCase();
+        delete ov.users[cleanUid];
+      }
+      if (ov.progress && ov.progress[cleanUid]) {
+        delete ov.progress[cleanUid];
+      }
+      safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ov), false);
+
+      void idbGetAuthValue('overlayUsers').then(function (existing) {
+        if (existing && typeof existing === 'object' && existing[cleanUid]) {
+          delete existing[cleanUid];
+          return idbPutAuthValue('overlayUsers', existing);
+        }
+      });
+
+      if (staticUsersCache) {
+        if (Array.isArray(staticUsersCache.allProfiles)) {
+          staticUsersCache.allProfiles = staticUsersCache.allProfiles.filter(function (p) {
+            if (p.uid === cleanUid) {
+              if (!targetEmail) targetEmail = String(p.email || '').trim().toLowerCase();
+              return false;
+            }
+            return true;
+          });
+        }
+        if (targetEmail && staticUsersCache.byEmail && staticUsersCache.byEmail[targetEmail]) {
+          delete staticUsersCache.byEmail[targetEmail];
+        }
+      }
+
+      if (fastSessionOverride && Array.isArray(fastSessionOverride.allUsers)) {
+        fastSessionOverride.allUsers = fastSessionOverride.allUsers.filter(function (u) {
+          return u.uid !== cleanUid;
+        });
+      }
+      notifyAllListeners();
+
+      var lb = global.LinguaBackend || null;
+      var apiCandidates = [];
+      if (lb && typeof lb.getApiBaseCandidates === 'function') {
+        var bases = lb.getApiBaseCandidates();
+        if (Array.isArray(bases) && bases.length > 0) {
+          bases.forEach(function (b) {
+            var cb = String(b || '').replace(/\/+$/, '');
+            apiCandidates.push(cb);
+          });
+        }
+      }
+      if (apiCandidates.indexOf('') === -1) apiCandidates.push('');
+      var tok = await api.getIdToken().catch(function () { return ''; });
+      var headers = { 'Content-Type': 'application/json' };
+      if (tok) headers.Authorization = 'Bearer ' + tok;
+
+      for (var i = 0; i < apiCandidates.length; i++) {
+        var base = apiCandidates[i];
+        var urlDelete = (base ? base : '') + '/api/admin/users/' + encodeURIComponent(cleanUid);
+        var urlPostDelete = (base ? base : '') + '/api/admin/users/' + encodeURIComponent(cleanUid) + '/delete';
+
+        try {
+          var res = await fetchWithFastTimeout(urlDelete, {
+            method: 'DELETE',
+            headers: headers
+          }, 6000);
+          if (res && res.ok) {
+            break;
+          }
+          if (res && (res.status === 404 || res.status === 405)) {
+            var resPost = await fetchWithFastTimeout(urlPostDelete, {
+              method: 'POST',
+              headers: headers,
+              body: JSON.stringify({ uid: cleanUid })
+            }, 6000);
+            if (resPost && resPost.ok) {
+              break;
+            }
+          }
+          if (res && (res.status === 400 || res.status === 403)) {
+            var d = await res.json().catch(function () { return null; });
+            throw new Error((d && d.error) || 'Failed to delete user.');
+          }
+        } catch (err) {
+          if (/cannot be deleted/i.test(err && err.message)) throw err;
+        }
+      }
+
+      if (typeof api.syncLocalDataToDatabase === 'function') {
+        void api.syncLocalDataToDatabase().catch(function () {});
+      }
+
+      return { success: true, uid: cleanUid };
+    };
+
     // Expose pre-warm helper for diagnostics
     api.prewarmFastUsers = function () {
       return loadFastStaticUsers(false);

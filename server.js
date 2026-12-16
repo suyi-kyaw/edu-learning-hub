@@ -7840,7 +7840,7 @@ app.put('/api/admin/users/:uid', requireAdminToken, jsonParser, handleAdminUpdat
 app.post('/api/admin/users/:uid', requireAdminToken, jsonParser, handleAdminUpdateUser);
 app.put('/api/admin/users/:uid/membership', requireAdminToken, jsonParser, handleAdminUpdateUser);
 app.post('/api/admin/users/:uid/membership', requireAdminToken, jsonParser, handleAdminUpdateUser);
-app.delete('/api/admin/users/:uid', requireAdminToken, async (req, res) => {
+const handleAdminDeleteUser = async (req, res) => {
   try {
     const uid = String(req.params.uid || '').trim();
     const store = readAuthStore();
@@ -7870,7 +7870,10 @@ app.delete('/api/admin/users/:uid', requireAdminToken, async (req, res) => {
     console.error('DELETE /api/admin/users/:uid error:', err);
     res.status(500).json({ success: false, error: 'Failed to delete user account.' });
   }
-});
+};
+
+app.delete('/api/admin/users/:uid', requireAdminToken, handleAdminDeleteUser);
+app.post('/api/admin/users/:uid/delete', requireAdminToken, jsonParser, handleAdminDeleteUser);
 
 app.post('/api/admin/users/:uid/reset-password', requireAdminToken, jsonParser, async (req, res) => {
   try {

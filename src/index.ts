@@ -13454,6 +13454,40 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }, 201);
   }
 
+  const adminUserDeleteMatch = path.match(/^\/api\/admin\/users\/([^/]+)(?:\/delete)?$/);
+  if (adminUserDeleteMatch && (method === 'DELETE' || (method === 'POST' && path.endsWith('/delete')))) {
+    const admin = await requireAdminWorker(request, env);
+    if (admin instanceof Response) return admin;
+    const uid = decodeURIComponent(adminUserDeleteMatch[1]);
+    const targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid);
+    if (!targetUser) return fail('User account not found.', 404);
+
+    const targetEmailLower = String(targetUser.email || '').trim().toLowerCase();
+    const isPrimaryAdminTarget = targetEmailLower === ADMIN_EMAIL.toLowerCase() || targetEmailLower === 'syndkyaw@gmail.com';
+    const isSelfTarget = String(admin.user.uid) === String(uid);
+    if (isPrimaryAdminTarget) {
+      return fail('Primary administrator account cannot be deleted.', 400);
+    }
+    if (isSelfTarget) {
+      return fail('You cannot delete your own active administrator account.', 400);
+    }
+
+    await withD1TableRepair(env.DB, async () => {
+      await env.DB.prepare(`DELETE FROM users WHERE uid = ?`).bind(uid).run();
+      await env.DB.prepare(`DELETE FROM user_progress WHERE uid = ?`).bind(uid).run().catch(() => {});
+      await env.DB.prepare(`DELETE FROM subscription_requests WHERE userId = ?`).bind(uid).run().catch(() => {});
+    });
+
+    const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
+    const allUserRows = await allStrict<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`);
+    return json({
+      success: true,
+      deletedUid: uid,
+      allUsers: allUserRows.map(sanitizeWorkerUserRow).filter(Boolean),
+      githubSync: wbMeta.githubSync
+    });
+  }
+
   const adminUserUpdateMatch = path.match(/^\/api\/admin\/users\/([^/]+)(?:\/(membership|reset-password))?$/);
   if (adminUserUpdateMatch && (method === 'PUT' || method === 'POST')) {
     const admin = await requireAdminWorker(request, env);

@@ -16327,15 +16327,27 @@
             await window.LinguaAuth.adminDeleteUser(user.uid);
           } else {
             const apiBase = window.LinguaBackend && typeof window.LinguaBackend.getApiBaseUrl === 'function' ? window.LinguaBackend.getApiBaseUrl() : '';
-            const res = await fetch(`${apiBase}/api/admin/users/${encodeURIComponent(user.uid)}`, {
+            const tok = window.LinguaAuth && typeof window.LinguaAuth.getIdToken === 'function' ? await window.LinguaAuth.getIdToken().catch(() => '') : '';
+            const headers = {
+              'Content-Type': 'application/json',
+              ...(tok ? { Authorization: `Bearer ${tok}` } : {})
+            };
+            let res = await fetch(`${apiBase}/api/admin/users/${encodeURIComponent(user.uid)}`, {
               method: 'DELETE',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(window.LinguaAuth && typeof window.LinguaAuth.getIdToken === 'function' ? { Authorization: `Bearer ${await window.LinguaAuth.getIdToken().catch(() => '')}` } : {})
-              }
+              headers
             });
+            if (res.status === 405 || res.status === 404) {
+              res = await fetch(`${apiBase}/api/admin/users/${encodeURIComponent(user.uid)}/delete`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ uid: user.uid })
+              });
+            }
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.error || `Failed to delete user (HTTP ${res.status})`);
+          }
+          if (state.authState && Array.isArray(state.authState.allUsers)) {
+            state.authState.allUsers = state.authState.allUsers.filter((u) => u.uid !== user.uid);
           }
           resetModalDirtyGuard();
           closeModal();
