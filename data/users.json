@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-16T04:11:15.777Z",
+  "updatedAt": "2026-12-16T04:11:33.079Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -592,10 +592,10 @@
       "createdAt": "2026-12-16T03:45:00.242Z",
       "updatedAt": "2026-12-16T03:45:00.242Z"
     },
-    "usr_ebd147b5bdd08ddff86f": {
-      "uid": "usr_ebd147b5bdd08ddff86f",
+    "usr_2765d86ab64c093dd477": {
+      "uid": "usr_2765d86ab64c093dd477",
       "username": "Verify Student",
-      "email": "verify_stu_1797394275754@example.com",
+      "email": "verify_stu_1797394292690@example.com",
       "phoneNumber": "",
       "dob": "",
       "role": "student",
@@ -603,7 +603,7 @@
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
-      "membershipUpdatedAt": "2026-12-16T04:11:15.771Z",
+      "membershipUpdatedAt": "2026-12-16T04:11:32.696Z",
       "subscribedLessonIds": [],
       "subscribedCourses": [],
       "practiceLessonIds": [],
@@ -612,8 +612,8 @@
         "password"
       ],
       "mustChangePassword": false,
-      "passwordSalt": "d2ee84ea6f0af3669ff4e17d5b693e95",
-      "passwordHash": "sha256$d2ee84ea6f0af3669ff4e17d5b693e95$ad2388896aaa01d3e0464205695c815098986256baea151257e8dd9ed229a5d6",
+      "passwordSalt": "039df4d0de061c303d0e88ad48b4821a",
+      "passwordHash": "sha256$039df4d0de061c303d0e88ad48b4821a$a21a9d29c28f8c9c28965f6fb6242f43b9a0e301385b783971c7d09b02793c4c",
       "lastLessonId": "",
       "lastLessonTab": "",
       "lastLessonVideoIndex": 0,
@@ -621,8 +621,72 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "isNewUser": true,
-      "createdAt": "2026-12-16T04:11:15.771Z",
-      "updatedAt": "2026-12-16T04:11:15.771Z"
+      "createdAt": "2026-12-16T04:11:32.696Z",
+      "updatedAt": "2026-12-16T04:11:32.696Z"
+    },
+    "temp_verify_admin_1797394292690": {
+      "uid": "temp_verify_admin_1797394292690",
+      "username": "Verify Admin",
+      "email": "temp_verify_admin_1797394292690@example.com",
+      "phoneNumber": "",
+      "dob": "",
+      "role": "admin",
+      "accountStatus": "active",
+      "membershipStatus": "free",
+      "membershipPlan": "none",
+      "membershipExpiresAt": "",
+      "membershipUpdatedAt": "",
+      "subscribedLessonIds": [],
+      "subscribedCourses": [],
+      "practiceLessonIds": [],
+      "practiceCourses": [],
+      "linkedProviders": [
+        "password"
+      ],
+      "mustChangePassword": false,
+      "passwordSalt": "b6ec0414540d00b4b7ed29a09bdbc228",
+      "passwordHash": "6d875fe9d36f77dd44bb3b4fa7c3326de1d59d22686b407469aa3575e9231433b6f6d8a6710f052a6d6633609d154e2b921ac33cca5c0d2fc29c88041502cb23",
+      "lastLessonId": "",
+      "lastLessonTab": "",
+      "lastLessonVideoIndex": 0,
+      "videoProgressJson": "{}",
+      "lessonProgressJson": "{}",
+      "lastLessonUpdatedAt": "",
+      "isNewUser": false,
+      "createdAt": "2026-12-16T04:11:32.802Z",
+      "updatedAt": "2026-12-16T04:11:32.929Z"
+    },
+    "usr_62f097aebe98d2ed17af": {
+      "uid": "usr_62f097aebe98d2ed17af",
+      "username": "Created Learner",
+      "email": "verify_created_1797394292690@example.com",
+      "phoneNumber": "",
+      "dob": "",
+      "role": "student",
+      "accountStatus": "active",
+      "membershipStatus": "free",
+      "membershipPlan": "none",
+      "membershipExpiresAt": "",
+      "membershipUpdatedAt": "2026-12-16T04:11:33.076Z",
+      "subscribedLessonIds": [],
+      "subscribedCourses": [],
+      "practiceLessonIds": [],
+      "practiceCourses": [],
+      "linkedProviders": [
+        "password"
+      ],
+      "mustChangePassword": true,
+      "passwordSalt": "1c5926f8fc1f6291aaad446a4aadbfea",
+      "passwordHash": "sha256$1c5926f8fc1f6291aaad446a4aadbfea$cf4c65aba829a6ea649b91b2bd7851bbda0ae50abe00418889d0c3ffc93e8d2d",
+      "lastLessonId": "",
+      "lastLessonTab": "",
+      "lastLessonVideoIndex": 0,
+      "videoProgressJson": "{}",
+      "lessonProgressJson": "{}",
+      "lastLessonUpdatedAt": "",
+      "isNewUser": false,
+      "createdAt": "2026-12-16T04:11:33.076Z",
+      "updatedAt": "2026-12-16T04:11:33.076Z"
     }
   },
   "userProgress": {
@@ -906,8 +970,8 @@
       "missedItems": [],
       "updatedAt": "2026-12-16T03:45:15.297Z"
     },
-    "usr_ebd147b5bdd08ddff86f": {
-      "uid": "usr_ebd147b5bdd08ddff86f",
+    "usr_2765d86ab64c093dd477": {
+      "uid": "usr_2765d86ab64c093dd477",
       "currentStreak": 0,
       "bestStreak": 0,
       "lastCompletedDate": "",
@@ -918,7 +982,21 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-16T04:11:15.771Z"
+      "updatedAt": "2026-12-16T04:11:32.696Z"
+    },
+    "usr_62f097aebe98d2ed17af": {
+      "uid": "usr_62f097aebe98d2ed17af",
+      "currentStreak": 0,
+      "bestStreak": 0,
+      "lastCompletedDate": "",
+      "streakDates": [],
+      "completedLessonIds": [],
+      "reminderEnabled": true,
+      "reminderTime": "18:00",
+      "lastNotifiedDate": "",
+      "skillProgress": {},
+      "missedItems": [],
+      "updatedAt": "2026-12-16T04:11:33.076Z"
     }
   },
   "subscriptionRequests": [],
