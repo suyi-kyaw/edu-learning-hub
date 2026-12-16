@@ -5589,27 +5589,58 @@ async function loadUsersJsonFallback(
 
   let bestData: Record<string, any> | null = null;
   let bestUpdatedMs = -1;
+  let settled: PromiseSettledResult<{ data: Record<string, any>; updatedMs: number } | null>[] = [];
 
-  // Race same-origin and live GitHub raw in parallel so non-VPN devices always get newest users + lessonCatalog
-  const parallelUrls = preferLatestMirror
-    ? [`${ghRaw}/data/users.json?t=${ts}`, `data/users.json?t=${ts}`, `${ghPublic}/data/users.json?t=${ts}`]
-    : [`data/users.json?t=${ts}`, `${ghRaw}/data/users.json?t=${ts}`, `${ghPublic}/data/users.json?t=${ts}`];
+  const { isStaticHost } = getBackendBridge();
+  if (!isStaticHost) {
+    // On self-hosted Node/Worker backends, same-origin data/users.json is authoritative and immediately updated on writes/deletes;
+    // do not let stale external GitHub CDN mirrors override it.
+    const localCandidate = await fetchCandidateJson(`data/users.json?t=${ts}`, 3800);
+    if (localCandidate) {
+      bestData = localCandidate.data;
+      bestUpdatedMs = localCandidate.updatedMs;
+      settled = [{ status: 'fulfilled', value: localCandidate }];
+    }
+  }
 
-  const settled = await Promise.allSettled(parallelUrls.map((u) => fetchCandidateJson(u, 3800)));
-  for (const s of settled) {
-    if (s.status !== 'fulfilled' || !s.value) continue;
-    if (!bestData || s.value.updatedMs > bestUpdatedMs) {
-      bestData = s.value.data;
-      bestUpdatedMs = s.value.updatedMs;
+  if (!bestData) {
+    // Race same-origin and live GitHub raw in parallel so static/non-VPN devices always get newest users + lessonCatalog
+    const parallelUrls = preferLatestMirror
+      ? [`${ghRaw}/data/users.json?t=${ts}`, `data/users.json?t=${ts}`, `${ghPublic}/data/users.json?t=${ts}`]
+      : [`data/users.json?t=${ts}`, `${ghRaw}/data/users.json?t=${ts}`, `${ghPublic}/data/users.json?t=${ts}`];
+
+    settled = await Promise.allSettled(parallelUrls.map((u) => fetchCandidateJson(u, 3800)));
+    for (const s of settled) {
+      if (s.status !== 'fulfilled' || !s.value) continue;
+      if (!bestData || s.value.updatedMs > bestUpdatedMs) {
+        bestData = s.value.data;
+        bestUpdatedMs = s.value.updatedMs;
+      }
     }
   }
 
   if (!bestData) return false;
+  const bestDeletedMap: Record<string, DeletedUserEntry> =
+    bestData.deletedUsers && typeof bestData.deletedUsers === 'object'
+      ? { ...(bestData.deletedUsers as Record<string, DeletedUserEntry>) }
+      : {};
+  const isTombstonedInBest = (uid: string, email: string): boolean => {
+    if (uid && bestDeletedMap[uid]) return true;
+    if (email && bestDeletedMap[email]) return true;
+    for (const entry of Object.values(bestDeletedMap)) {
+      if (!entry) continue;
+      if (uid && entry.uid === uid) return true;
+      if (email && entry.email && String(entry.email).trim().toLowerCase() === email) return true;
+    }
+    return false;
+  };
+
   const usersMap: ExcelDataset['users'] = {};
   for (const [k, rawU] of Object.entries(bestData.users as Record<string, any>)) {
     const email = String(rawU?.email || '').trim().toLowerCase().slice(0, 160);
     if (!email) continue;
     const uid = String(rawU?.uid || k || '').trim() || `usr_${email.replace(/[^a-z0-9]/g, '_')}`;
+    if (isTombstonedInBest(uid, email)) continue;
     const role: UserRole = normalizeUserRole(rawU?.role, email);
     const accountStatus: AccountStatus = normalizeAccountStatus(rawU?.accountStatus, email);
     const membershipExpiresAt = normalizeExcelDob(rawU?.membershipExpiresAt);
@@ -5656,9 +5687,7 @@ async function loadUsersJsonFallback(
   }
   if (Object.keys(usersMap).length > 0) {
     baseWorkbookStore.users = usersMap;
-    if (bestData.deletedUsers && typeof bestData.deletedUsers === 'object') {
-      baseWorkbookStore.deletedUsers = bestData.deletedUsers as Record<string, DeletedUserEntry>;
-    }
+    baseWorkbookStore.deletedUsers = bestDeletedMap;
     if (Array.isArray(bestData.subscriptionRequests)) {
       const reqMap: ExcelDataset['requests'] = {};
       for (const r of bestData.subscriptionRequests) {
@@ -7280,14 +7309,31 @@ function syncBaseWorkbookFromServerPayload(data: Record<string, unknown>): void 
     }
     baseWorkbookStore.users = nextUsers;
     baseWorkbookStore.loaded = true;
+    baseWorkbookStore.lastLoadedAt = new Date().toISOString();
+    if (data.deletedUsers && typeof data.deletedUsers === 'object') {
+      baseWorkbookStore.deletedUsers = { ...(data.deletedUsers as Record<string, DeletedUserEntry>) };
+    }
   } else if (data.profile && typeof data.profile === 'object') {
     const prof = data.profile as UserProfile;
     if (prof.uid && prof.email) {
-      const existing =
-        baseWorkbookStore.users[prof.uid] ||
-        Object.values(baseWorkbookStore.users).find(
-          (b) => b?.profile?.email && b.profile.email.toLowerCase() === String(prof.email).trim().toLowerCase()
-        );
+      const profEmailLower = String(prof.email).trim().toLowerCase();
+      // Remove any stale alternate-UID entries with the same email (e.g. after delete + re-register)
+      for (const [k, rec] of Object.entries(baseWorkbookStore.users)) {
+        if (k !== prof.uid && rec?.profile?.email && rec.profile.email.trim().toLowerCase() === profEmailLower) {
+          delete baseWorkbookStore.users[k];
+          delete baseWorkbookStore.progress[k];
+        }
+      }
+      if (baseWorkbookStore.deletedUsers) {
+        delete baseWorkbookStore.deletedUsers[prof.uid];
+        delete baseWorkbookStore.deletedUsers[profEmailLower];
+        for (const [dk, dv] of Object.entries(baseWorkbookStore.deletedUsers)) {
+          if (dv?.uid === prof.uid || (dv?.email && dv.email.toLowerCase() === profEmailLower)) {
+            delete baseWorkbookStore.deletedUsers[dk];
+          }
+        }
+      }
+      const existing = baseWorkbookStore.users[prof.uid];
       const prevHash = existing?.passwordHash || '';
       const chosenProf = existing?.profile
         ? mergeProfilesEntitlementSafe(prof, existing.profile, false, false)
@@ -8384,6 +8430,7 @@ async function migrateOverlayAccountsToBackend(emailFilter?: string): Promise<bo
     if (!entry?.profile?.email) continue;
     const em = String(entry.profile.email).trim().toLowerCase();
     if (targetEmail && em !== targetEmail) continue;
+    if (isDeletedUserInDataset(overlay, uid, em) || isDeletedUserInDataset(baseWorkbookStore, uid, em)) continue;
     if ((entry as any)._syncedToBackend) continue;
     if (baseWorkbookStore.users[uid] || baseEmails.has(em)) continue;
     const pwHash = String(entry.passwordHash || '').trim();
@@ -8999,22 +9046,70 @@ async function registerWithEmail(
     throw new Error('Password must be at least 6 characters long.');
   }
 
-  // 1. EXCEL FIRST: Load repository users.xlsx + local Excel overlay and check duplicates
-  await loadBaseWorkbookFromExcel(true);
-  const currentDataset = getMergedDataset();
-  const duplicateEntry = Object.values(currentDataset.users).find(
-    (u) => String(u?.profile?.email || '').trim().toLowerCase() === cleanEmail
-  );
-  if (duplicateEntry) {
-    throw new Error('An account with this email already exists. Please sign in instead.');
-  }
-
-  onProgress?.('saving', 'Saving your account to Excel store…');
-
   const nowIso = new Date().toISOString();
   const isAdminAccount = cleanEmail === ADMIN_EMAIL;
   const localUid = isAdminAccount ? 'admin-primary' : `user-${generateRandomHex(8)}`;
   const passwordHash = await createSaltedPasswordHash(rawPassword);
+
+  const purgeStaleEmailRecordsLocally = (targetEmailLower: string, keepUid?: string): void => {
+    const ovClean = readOverlayStore();
+    let ovChanged = false;
+    for (const [k, rec] of Object.entries(ovClean.users || {})) {
+      if (keepUid && k === keepUid) continue;
+      if (rec?.profile?.email && String(rec.profile.email).trim().toLowerCase() === targetEmailLower) {
+        delete ovClean.users[k];
+        delete ovClean.progress[k];
+        ovChanged = true;
+      }
+    }
+    if (ovClean.deletedUsers) {
+      if (ovClean.deletedUsers[targetEmailLower]) {
+        delete ovClean.deletedUsers[targetEmailLower];
+        ovChanged = true;
+      }
+      if (keepUid && ovClean.deletedUsers[keepUid]) {
+        delete ovClean.deletedUsers[keepUid];
+        ovChanged = true;
+      }
+      for (const [k, d] of Object.entries(ovClean.deletedUsers)) {
+        if ((keepUid && k === keepUid) || (d?.email && String(d.email).trim().toLowerCase() === targetEmailLower)) {
+          delete ovClean.deletedUsers[k];
+          ovChanged = true;
+        }
+      }
+    }
+    if (ovChanged) writeOverlayStore(ovClean);
+
+    for (const [k, rec] of Object.entries(baseWorkbookStore.users || {})) {
+      if (keepUid && k === keepUid) continue;
+      if (rec?.profile?.email && String(rec.profile.email).trim().toLowerCase() === targetEmailLower) {
+        delete baseWorkbookStore.users[k];
+        delete baseWorkbookStore.progress[k];
+      }
+    }
+    if (baseWorkbookStore.deletedUsers) {
+      delete baseWorkbookStore.deletedUsers[targetEmailLower];
+      if (keepUid) delete baseWorkbookStore.deletedUsers[keepUid];
+      for (const [k, d] of Object.entries(baseWorkbookStore.deletedUsers)) {
+        if ((keepUid && k === keepUid) || (d?.email && String(d.email).trim().toLowerCase() === targetEmailLower)) {
+          delete baseWorkbookStore.deletedUsers[k];
+        }
+      }
+    }
+
+    void idbGetAuthValue<Record<string, ExcelUserRecord>>('overlayUsers').then((existing) => {
+      if (!existing || typeof existing !== 'object') return;
+      let idbChanged = false;
+      for (const [k, rec] of Object.entries(existing)) {
+        if (keepUid && k === keepUid) continue;
+        if (rec?.profile?.email && String(rec.profile.email).trim().toLowerCase() === targetEmailLower) {
+          delete existing[k];
+          idbChanged = true;
+        }
+      }
+      if (idbChanged) return idbPutAuthValue('overlayUsers', existing);
+    });
+  };
 
   const newProfile: UserProfile = {
     uid: localUid,
@@ -9054,39 +9149,15 @@ async function registerWithEmail(
     updatedAt: nowIso
   };
 
-  // Save immediately into the local Excel overlay store so login & Admin users.xlsx export work right away
-  setTransientSessionCredentials(cleanEmail, rawPassword);
-  const overlay = readOverlayStore();
-  if (overlay.deletedUsers) {
-    delete overlay.deletedUsers[cleanEmail];
-    delete overlay.deletedUsers[localUid];
-    for (const [k, d] of Object.entries(overlay.deletedUsers)) {
-      if (d?.email && d.email.toLowerCase() === cleanEmail) {
-        delete overlay.deletedUsers[k];
-      }
-    }
-  }
-  overlay.users[localUid] = {
-    profile: newProfile,
-    passwordHash,
-    ...( { _syncedToBackend: false } as Record<string, unknown> )
-  } as any;
-  overlay.progress[localUid] = newProgress;
-  writeOverlayStore(overlay);
-
-  // Establish session from Excel store immediately
   explicitLoggedOutFlag = false;
   const regEpoch = ++authSessionEpoch;
-  const updatedDataset = getMergedDataset();
-  reconcileDatasetWithLessons(updatedDataset);
-  setSessionUid(localUid);
-  syncMemoryFromDataset(updatedDataset, localUid);
-
-  // 2. OPPORTUNISTIC CLOUDFLARE SYNC: Only save to Cloudflare Database if Worker is reachable & returns JSON
   let syncedToCloudflare = false;
   const { hasBackend } = getBackendBridge();
+
+  // 1. AUTHORITATIVE BACKEND FIRST: Ask Cloudflare/Node backend BEFORE consulting potentially stale CDN/Excel caches
+  // so a recently deleted user can re-register immediately without hitting a stale local/GitHub duplicate error.
   if (hasBackend) {
-    onProgress?.('verifying', 'Checking Cloudflare connection to sync database & Excel…');
+    onProgress?.('saving', 'Saving your account to Database & Excel store…');
     try {
       const res = await backendApiFetch(
         '/api/auth/register',
@@ -9108,69 +9179,73 @@ async function registerWithEmail(
 
       if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
         const syncedUid = String(res.data.user.uid);
+        setTransientSessionCredentials(cleanEmail, rawPassword);
+        purgeStaleEmailRecordsLocally(cleanEmail, syncedUid);
+
         setApiToken(String(res.data.token));
         setSessionUid(syncedUid);
         applySessionPayload(res.data);
         syncBaseWorkbookFromServerPayload(res.data);
 
-        // Retain signed-in user record + salted hash in overlay & IndexedDB so offline/without-VPN reloads never lose session
         const cleanOv = readOverlayStore();
-        if (cleanOv.deletedUsers) {
-          delete cleanOv.deletedUsers[cleanEmail];
-          for (const k of Object.keys(cleanOv.deletedUsers)) {
-            if (cleanOv.deletedUsers[k]?.email?.toLowerCase() === cleanEmail) {
-              delete cleanOv.deletedUsers[k];
-            }
-          }
-        }
-        if (baseWorkbookStore.deletedUsers) {
-          delete baseWorkbookStore.deletedUsers[cleanEmail];
-          for (const k of Object.keys(baseWorkbookStore.deletedUsers)) {
-            if (baseWorkbookStore.deletedUsers[k]?.email?.toLowerCase() === cleanEmail) {
-              delete baseWorkbookStore.deletedUsers[k];
-            }
-          }
-        }
-        if (syncedUid !== localUid) {
-          delete cleanOv.users[localUid];
-          delete cleanOv.progress[localUid];
-        }
-        const rawSyncedProfile = (res.data.profile as UserProfile | undefined) || newProfile;
-        const earliestReg = pickEarliestRegistrationIso(
-          rawSyncedProfile.registeredAt,
-          rawSyncedProfile.createdAt,
-          newProfile.registeredAt,
-          newProfile.createdAt
-        );
+        const rawSyncedProfile = (res.data.profile as UserProfile | undefined) || { ...newProfile, uid: syncedUid };
         const syncedProfile: UserProfile = {
           ...rawSyncedProfile,
-          createdAt: earliestReg || rawSyncedProfile.createdAt || newProfile.createdAt || '',
-          ...(earliestReg ? { registeredAt: earliestReg } : {})
+          uid: syncedUid,
+          email: cleanEmail,
+          createdAt: rawSyncedProfile.createdAt || nowIso,
+          registeredAt: rawSyncedProfile.registeredAt || rawSyncedProfile.createdAt || nowIso
         };
         cleanOv.users[syncedUid] = {
           profile: syncedProfile,
           passwordHash,
           _syncedToBackend: true
         };
+        cleanOv.progress[syncedUid] = (res.data.progress as UserProgress | undefined) || { ...newProgress, uid: syncedUid };
         writeOverlayStore(cleanOv);
         syncedToCloudflare = true;
       } else if (!res.isHtml && (res.status === 409 || res.data?.code === 'email-already-in-use')) {
-        // Authoritative backend confirmed email already exists -> roll back local entry
-        const rollbackOv = readOverlayStore();
-        delete rollbackOv.users[localUid];
-        delete rollbackOv.progress[localUid];
-        writeOverlayStore(rollbackOv);
         setApiToken(null);
         clearAuthSession();
         throw new Error(res.data?.error || 'An account with this email already exists. Please sign in instead.');
       }
-      // For HTML / 404 / 5xx / offline responses, silently keep the Excel-saved account!
     } catch (syncErr: any) {
       if (syncErr?.message && /already exists/i.test(String(syncErr.message))) {
         throw syncErr;
       }
-      console.warn('[CLIENT_AUTH] Cloudflare unavailable during registration; kept account saved in Excel store for later sync.');
+      console.warn('[CLIENT_AUTH] Backend unavailable during registration; falling back to Excel store.');
     }
+  }
+
+  // 2. OFFLINE / STATIC FALLBACK: Only runs when backend is absent or unreachable
+  if (!syncedToCloudflare) {
+    // Bypass TTL so we read the freshest available data/users.json while deletedUsers tombstones are STILL intact!
+    await loadBaseWorkbookFromExcel(true, true);
+    const currentDataset = getMergedDataset();
+    const duplicateEntry = Object.values(currentDataset.users).find(
+      (u) => String(u?.profile?.email || '').trim().toLowerCase() === cleanEmail
+    );
+    if (duplicateEntry) {
+      throw new Error('An account with this email already exists. Please sign in instead.');
+    }
+
+    onProgress?.('saving', 'Saving your account to Excel store…');
+    setTransientSessionCredentials(cleanEmail, rawPassword);
+    purgeStaleEmailRecordsLocally(cleanEmail, localUid);
+
+    const overlay = readOverlayStore();
+    overlay.users[localUid] = {
+      profile: newProfile,
+      passwordHash,
+      ...( { _syncedToBackend: false } as Record<string, unknown> )
+    } as any;
+    overlay.progress[localUid] = newProgress;
+    writeOverlayStore(overlay);
+
+    const updatedDataset = getMergedDataset();
+    reconcileDatasetWithLessons(updatedDataset);
+    setSessionUid(localUid);
+    syncMemoryFromDataset(updatedDataset, localUid);
   }
 
   // Non-blocking Firebase mirror
@@ -11447,43 +11522,114 @@ async function adminDeleteUser(userId: string): Promise<{ success: boolean; dele
     throw new Error('Primary administrator account cannot be deleted.');
   }
 
-  // 1. Record tombstone in overlay
+  // Collect ALL UIDs matching cleanUid or targetEmail across overlay, baseWorkbookStore, and state.allUsers
+  const matchedUids = new Set<string>([cleanUid]);
+  if (targetRec?.profile?.firestoreUid) matchedUids.add(String(targetRec.profile.firestoreUid).trim());
+  for (const [k, rec] of Object.entries(ov.users || {})) {
+    if (k === cleanUid || (targetEmail && rec?.profile?.email && rec.profile.email.trim().toLowerCase() === targetEmail)) {
+      matchedUids.add(k);
+      if (rec?.profile?.firestoreUid) matchedUids.add(String(rec.profile.firestoreUid).trim());
+    }
+  }
+  for (const [k, rec] of Object.entries(baseWorkbookStore.users || {})) {
+    if (k === cleanUid || (targetEmail && rec?.profile?.email && rec.profile.email.trim().toLowerCase() === targetEmail)) {
+      matchedUids.add(k);
+      if (rec?.profile?.firestoreUid) matchedUids.add(String(rec.profile.firestoreUid).trim());
+    }
+  }
+  for (const u of state.allUsers) {
+    if (u.uid === cleanUid || (targetEmail && u.email && u.email.trim().toLowerCase() === targetEmail)) {
+      matchedUids.add(u.uid);
+      if (u.firestoreUid) matchedUids.add(String(u.firestoreUid).trim());
+    }
+  }
+
+  // 1. Record tombstones & purge all matching UIDs + email from overlay
+  const nowDelIso = new Date().toISOString();
   ov.deletedUsers = ov.deletedUsers || {};
+  baseWorkbookStore.deletedUsers = baseWorkbookStore.deletedUsers || {};
   const delEntry: DeletedUserEntry = {
     uid: cleanUid,
     email: targetEmail,
-    deletedAt: new Date().toISOString()
+    deletedAt: nowDelIso
   };
-  ov.deletedUsers[cleanUid] = delEntry;
+  for (const mUid of matchedUids) {
+    if (!mUid) continue;
+    const perUidEntry: DeletedUserEntry = { uid: mUid, email: targetEmail, deletedAt: nowDelIso };
+    ov.deletedUsers[mUid] = perUidEntry;
+    baseWorkbookStore.deletedUsers[mUid] = perUidEntry;
+    if (ov.users[mUid]) delete ov.users[mUid];
+    if (ov.progress[mUid]) delete ov.progress[mUid];
+    if (baseWorkbookStore.users[mUid]) delete baseWorkbookStore.users[mUid];
+    if (baseWorkbookStore.progress[mUid]) delete baseWorkbookStore.progress[mUid];
+  }
   if (targetEmail) {
     ov.deletedUsers[targetEmail] = delEntry;
+    baseWorkbookStore.deletedUsers[targetEmail] = delEntry;
   }
-  if (ov.users[cleanUid]) delete ov.users[cleanUid];
-  if (ov.progress[cleanUid]) delete ov.progress[cleanUid];
   writeOverlayStore(ov);
 
-  // 2. Remove from baseWorkbookStore & state
-  if (baseWorkbookStore.users[cleanUid]) delete baseWorkbookStore.users[cleanUid];
-  if (baseWorkbookStore.progress[cleanUid]) delete baseWorkbookStore.progress[cleanUid];
-  state.allUsers = state.allUsers.filter((u) => u.uid !== cleanUid && (targetEmail ? u.email.toLowerCase() !== targetEmail : true));
+  // 2. Remove from state.allUsers
+  state.allUsers = state.allUsers.filter(
+    (u) => !matchedUids.has(u.uid) && (targetEmail ? String(u.email || '').trim().toLowerCase() !== targetEmail : true)
+  );
 
-  // 3. Remove from IDB overlayUsers
+  // 3. Remove ALL matching UIDs + email from IDB overlayUsers
   void idbGetAuthValue<Record<string, ExcelUserRecord>>('overlayUsers').then((existing) => {
-    if (existing && typeof existing === 'object' && existing[cleanUid]) {
-      delete existing[cleanUid];
+    if (!existing || typeof existing !== 'object') return;
+    let changed = false;
+    for (const [k, rec] of Object.entries(existing)) {
+      if (
+        matchedUids.has(k) ||
+        (targetEmail && rec?.profile?.email && String(rec.profile.email).trim().toLowerCase() === targetEmail)
+      ) {
+        delete existing[k];
+        changed = true;
+      }
+    }
+    if (changed) {
       return idbPutAuthValue('overlayUsers', existing);
     }
   });
 
-  // 4. Delete Firestore document if Firestore is reachable
-  const fsUid = targetRec?.profile?.firestoreUid || cleanUid;
-  if (fsUid) {
-    try {
-      void deleteDoc(doc(firestoreDb, 'users', fsUid)).catch(() => {});
-    } catch (_) {}
-  }
+  // 4. Purge all matching documents in Firestore (users, userProgress, activeSessions, studentSnapshots, subscriptionRequests)
+  try {
+    const fsOps: Array<Promise<unknown>> = [];
+    for (const mUid of matchedUids) {
+      if (!mUid) continue;
+      fsOps.push(deleteDoc(doc(firestoreDb, 'users', mUid)).catch(() => {}));
+      fsOps.push(deleteDoc(doc(firestoreDb, 'userProgress', mUid)).catch(() => {}));
+      fsOps.push(deleteDoc(doc(firestoreDb, 'activeSessions', mUid)).catch(() => {}));
+      fsOps.push(deleteDoc(doc(firestoreDb, 'studentSnapshots', mUid)).catch(() => {}));
+    }
+    if (targetEmail) {
+      fsOps.push(
+        getDocs(query(collection(firestoreDb, 'users'), where('email', '==', targetEmail)))
+          .then((snap) => {
+            const subDeletes: Array<Promise<unknown>> = [];
+            snap.forEach((docSnap) => {
+              subDeletes.push(deleteDoc(docSnap.ref).catch(() => {}));
+              subDeletes.push(deleteDoc(doc(firestoreDb, 'userProgress', docSnap.id)).catch(() => {}));
+              subDeletes.push(deleteDoc(doc(firestoreDb, 'activeSessions', docSnap.id)).catch(() => {}));
+              subDeletes.push(deleteDoc(doc(firestoreDb, 'studentSnapshots', docSnap.id)).catch(() => {}));
+            });
+            return Promise.allSettled(subDeletes);
+          })
+          .catch(() => {})
+      );
+      fsOps.push(
+        getDocs(query(collection(firestoreDb, 'subscriptionRequests'), where('userEmail', '==', targetEmail)))
+          .then((snap) => Promise.allSettled(snap.docs.map((d) => deleteDoc(d.ref).catch(() => {}))))
+          .catch(() => {})
+      );
+    }
+    void Promise.race([
+      Promise.allSettled(fsOps),
+      new Promise((resolve) => setTimeout(resolve, 4000))
+    ]);
+  } catch (_) {}
 
-  // 5. Call backend DELETE endpoint
+  // 5. Call backend DELETE endpoint (passing email in both query string and POST fallback body)
   const { hasBackend } = getBackendBridge();
   if (hasBackend) {
     let token = getApiToken();
@@ -11511,7 +11657,8 @@ async function adminDeleteUser(userId: string): Promise<{ success: boolean; dele
       headers['x-admin-uid'] = state.user?.uid || 'usr_admin_01';
     }
 
-    let res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(cleanUid)}`, {
+    const emailQuery = targetEmail ? `?email=${encodeURIComponent(targetEmail)}` : '';
+    let res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(cleanUid)}${emailQuery}`, {
       method: 'DELETE',
       headers
     }).catch(() => null);
@@ -11530,6 +11677,7 @@ async function adminDeleteUser(userId: string): Promise<{ success: boolean; dele
     }
 
     if (res?.ok && res.data) {
+      syncBaseWorkbookFromServerPayload(res.data);
       if (Array.isArray(res.data.allUsers)) {
         state.allUsers = res.data.allUsers;
       }

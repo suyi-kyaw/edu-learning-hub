@@ -9221,13 +9221,39 @@ async function buildUsersWorkbookXlsxWorker(
       };
     }
   }
+  const deletedUsersJsonObj: Record<string, any> = {};
+  try {
+    const delMeta = await one<any>(env.DB, `SELECT value FROM d1_meta WHERE key = 'deleted_users'`).catch(() => null);
+    if (delMeta?.value) {
+      const parsedDel = JSON.parse(delMeta.value);
+      if (Array.isArray(parsedDel)) {
+        for (const d of parsedDel) {
+          if (!d) continue;
+          const dUid = String(d.uid || '').trim();
+          const dEm = String(d.email || '').trim().toLowerCase();
+          const entry = { uid: dUid, email: dEm, deletedAt: String(d.deletedAt || stamp) };
+          if (dUid) deletedUsersJsonObj[dUid] = entry;
+          if (dEm) deletedUsersJsonObj[dEm] = entry;
+        }
+      }
+    }
+  } catch (_) {}
+  for (const k of Object.keys(usersJsonObj)) {
+    const u = usersJsonObj[k];
+    const uEm = String(u?.email || '').trim().toLowerCase();
+    if (deletedUsersJsonObj[k] || (uEm && deletedUsersJsonObj[uEm])) {
+      delete usersJsonObj[k];
+    }
+  }
+
   const usersJsonText = JSON.stringify(
     {
       updatedAt: stamp,
       users: usersJsonObj,
       userProgress: {},
       subscriptionRequests: reqSheetRows,
-      lessonCatalog: lessonCatalogJsonObj
+      lessonCatalog: lessonCatalogJsonObj,
+      deletedUsers: deletedUsersJsonObj
     },
     null,
     2
@@ -12393,7 +12419,27 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
       const existing = await oneStrict<any>(env.DB, `SELECT uid FROM users WHERE LOWER(email) = ?`, email);
       if (existing) {
-        return fail('An account with this email already exists. Please sign in instead.', 409, { code: 'email-already-in-use' });
+        let isTombstoned = false;
+        try {
+          const delMeta = await one<any>(env.DB, `SELECT value FROM d1_meta WHERE key = 'deleted_users'`).catch(() => null);
+          if (delMeta?.value) {
+            const list = JSON.parse(delMeta.value);
+            if (Array.isArray(list)) {
+              isTombstoned = list.some(
+                (item: any) => item && (String(item.email || '').toLowerCase() === email || item.uid === existing.uid)
+              );
+            }
+          }
+        } catch (_) {}
+        if (isTombstoned) {
+          await withD1TableRepair(env.DB, async () => {
+            await env.DB.prepare(`DELETE FROM users WHERE uid = ? OR LOWER(email) = ?`).bind(existing.uid, email).run().catch(() => {});
+            await env.DB.prepare(`DELETE FROM user_progress WHERE uid = ?`).bind(existing.uid).run().catch(() => {});
+            await env.DB.prepare(`DELETE FROM subscription_requests WHERE userId = ?`).bind(existing.uid).run().catch(() => {});
+          });
+        } else {
+          return fail('An account with this email already exists. Please sign in instead.', 409, { code: 'email-already-in-use' });
+        }
       }
 
       const adminRow = await oneStrict<any>(env.DB, `SELECT uid FROM users WHERE role = 'admin' LIMIT 1`);
@@ -12738,6 +12784,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       const migrated: string[] = [];
       const nowIso = new Date().toISOString();
 
+      let deletedListMig: any[] = [];
+      try {
+        const delMetaMig = await one<any>(env.DB, `SELECT value FROM d1_meta WHERE key = 'deleted_users'`).catch(() => null);
+        if (delMetaMig?.value) {
+          const parsedMig = JSON.parse(delMetaMig.value);
+          if (Array.isArray(parsedMig)) deletedListMig = parsedMig;
+        }
+      } catch (_) {}
+
       await withD1TableRepair(env.DB, async () => {
         for (const raw of incomingUsers.slice(0, 100)) {
           const email = String(raw?.email || '').trim().toLowerCase().slice(0, 160);
@@ -12746,6 +12801,9 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           if (!/^sha256\$[a-f0-9]+\$[a-f0-9]{64}$/i.test(pwHash)) continue;
 
           const uid = String(raw?.uid || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || `usr_${randomHexWorker(8)}`;
+          if (deletedListMig.some((d: any) => d && (d.uid === uid || (d.email && String(d.email).toLowerCase() === email)))) {
+            continue;
+          }
           const existing = await oneStrict<any>(env.DB, `SELECT uid FROM users WHERE uid = ? OR LOWER(email) = ?`, uid, email);
           if (existing) {
             // Never overwrite an existing account's membership, role, profile, or credentials from browser migration
@@ -13270,9 +13328,23 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           if (!d) continue;
           const dUid = String(d.uid || '').trim();
           const dEm = String(d.email || '').trim().toLowerCase();
+          if (dEm === ADMIN_EMAIL.toLowerCase() || dEm === 'syndkyaw@gmail.com') continue;
           if (!deletedList.some((x: any) => x && (x.uid === dUid || (dEm && x.email === dEm)))) {
             deletedList.push({ uid: dUid, email: dEm, deletedAt: d.deletedAt || nowIso });
           }
+          await withD1TableRepair(env.DB, async () => {
+            if (dUid && dEm) {
+              await env.DB.prepare(`DELETE FROM users WHERE uid = ? OR LOWER(email) = ?`).bind(dUid, dEm).run().catch(() => {});
+            } else if (dUid) {
+              await env.DB.prepare(`DELETE FROM users WHERE uid = ?`).bind(dUid).run().catch(() => {});
+            } else if (dEm) {
+              await env.DB.prepare(`DELETE FROM users WHERE LOWER(email) = ?`).bind(dEm).run().catch(() => {});
+            }
+            if (dUid) {
+              await env.DB.prepare(`DELETE FROM user_progress WHERE uid = ?`).bind(dUid).run().catch(() => {});
+              await env.DB.prepare(`DELETE FROM subscription_requests WHERE userId = ?`).bind(dUid).run().catch(() => {});
+            }
+          });
         }
         await env.DB.prepare(`INSERT INTO d1_meta (key, value) VALUES ('deleted_users', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(JSON.stringify(deletedList)).run().catch(() => {});
       }
@@ -13527,16 +13599,25 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
   const adminUserDeleteMatch = path.match(/^\/api\/admin\/users\/([^/]+)(?:\/delete)?$/);
   if (adminUserDeleteMatch && (method === 'DELETE' || (method === 'POST' && path.endsWith('/delete')))) {
+    await ensureD1UsersSeeded(env, url.origin).catch(() => {});
     const admin = await requireAdminWorker(request, env);
     if (admin instanceof Response) return admin;
     const uid = decodeURIComponent(adminUserDeleteMatch[1]);
-    let targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid);
-    if (!targetUser && uid.includes('@')) {
-      targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE LOWER(email) = ?`, uid.toLowerCase());
+    let reqBody: any = {};
+    if (method === 'POST') {
+      reqBody = (await request.json().catch(() => ({}))) as any;
     }
-    const targetEmailLower = targetUser ? String(targetUser.email || '').trim().toLowerCase() : (uid.includes('@') ? uid.toLowerCase() : '');
+    const hintEmail = String(reqBody?.email || url.searchParams.get('email') || (uid.includes('@') ? uid : '')).trim().toLowerCase();
+    let targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid).catch(() => null);
+    if (!targetUser && hintEmail) {
+      targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE LOWER(email) = ?`, hintEmail).catch(() => null);
+    }
+    const targetEmailLower = String(targetUser?.email || hintEmail || '').trim().toLowerCase();
     const isPrimaryAdminTarget = targetEmailLower === ADMIN_EMAIL.toLowerCase() || targetEmailLower === 'syndkyaw@gmail.com';
-    const isSelfTarget = String(admin.user.uid) === String(uid);
+    const isSelfTarget =
+      String(admin.user.uid) === String(uid) ||
+      (targetUser && String(admin.user.uid) === String(targetUser.uid)) ||
+      (targetEmailLower && String(admin.user.email || '').trim().toLowerCase() === targetEmailLower);
     if (isPrimaryAdminTarget) {
       return fail('Primary administrator account cannot be deleted.', 400);
     }
@@ -13544,10 +13625,34 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       return fail('You cannot delete your own active administrator account.', 400);
     }
 
+    const matchedRows = await all<any>(
+      env.DB,
+      targetEmailLower
+        ? `SELECT uid, email FROM users WHERE uid = ? OR LOWER(email) = ?`
+        : `SELECT uid, email FROM users WHERE uid = ?`,
+      ...(targetEmailLower ? [uid, targetEmailLower] : [uid])
+    ).catch(() => []);
+    const uidsToPurge = Array.from(
+      new Set([uid, ...(targetUser?.uid ? [String(targetUser.uid)] : []), ...matchedRows.map((r: any) => String(r?.uid || '').trim()).filter(Boolean)])
+    );
+
     await withD1TableRepair(env.DB, async () => {
-      await env.DB.prepare(`DELETE FROM users WHERE uid = ? OR LOWER(email) = ?`).bind(uid, targetEmailLower || uid).run();
-      await env.DB.prepare(`DELETE FROM user_progress WHERE uid = ?`).bind(uid).run().catch(() => {});
-      await env.DB.prepare(`DELETE FROM subscription_requests WHERE userId = ?`).bind(uid).run().catch(() => {});
+      if (targetEmailLower) {
+        await env.DB.prepare(`DELETE FROM users WHERE uid = ? OR LOWER(email) = ?`).bind(uid, targetEmailLower).run();
+      } else {
+        await env.DB.prepare(`DELETE FROM users WHERE uid = ?`).bind(uid).run();
+      }
+      for (const delUid of uidsToPurge) {
+        await env.DB.prepare(`DELETE FROM users WHERE uid = ?`).bind(delUid).run().catch(() => {});
+        await env.DB.prepare(`DELETE FROM user_progress WHERE uid = ?`).bind(delUid).run().catch(() => {});
+        await env.DB.prepare(`DELETE FROM subscription_requests WHERE userId = ?`).bind(delUid).run().catch(() => {});
+        await env.DB.prepare(`DELETE FROM active_sessions WHERE uid = ?`).bind(delUid).run().catch(() => {});
+        await env.DB.prepare(`DELETE FROM welcome_email_queue WHERE uid = ?`).bind(delUid).run().catch(() => {});
+      }
+      if (targetEmailLower) {
+        await env.DB.prepare(`DELETE FROM subscription_requests WHERE LOWER(userEmail) = ?`).bind(targetEmailLower).run().catch(() => {});
+        await env.DB.prepare(`DELETE FROM welcome_email_queue WHERE LOWER(recipientEmail) = ?`).bind(targetEmailLower).run().catch(() => {});
+      }
     });
 
     try {
@@ -13557,8 +13662,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         try { deletedList = JSON.parse(delMeta.value); } catch (_) {}
       }
       if (!Array.isArray(deletedList)) deletedList = [];
-      deletedList = deletedList.filter((d: any) => d && d.uid !== uid && (targetEmailLower ? d.email !== targetEmailLower : true));
-      deletedList.push({ uid, email: targetEmailLower, deletedAt: new Date().toISOString() });
+      const purgeSet = new Set(uidsToPurge);
+      deletedList = deletedList.filter(
+        (d: any) => d && !purgeSet.has(String(d.uid || '')) && (targetEmailLower ? String(d.email || '').toLowerCase() !== targetEmailLower : true)
+      );
+      const delAt = new Date().toISOString();
+      for (const delUid of uidsToPurge) {
+        deletedList.push({ uid: delUid, email: targetEmailLower, deletedAt: delAt });
+      }
       await env.DB.prepare(`INSERT INTO d1_meta (key, value) VALUES ('deleted_users', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(JSON.stringify(deletedList)).run().catch(() => {});
     } catch (_) {}
 
@@ -13567,6 +13678,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     return json({
       success: true,
       deletedUid: uid,
+      deletedEmail: targetEmailLower,
       allUsers: allUserRows.map(sanitizeWorkerUserRow).filter(Boolean),
       githubSync: wbMeta.githubSync
     });

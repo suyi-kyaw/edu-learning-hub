@@ -1207,11 +1207,50 @@
             : (data.users && typeof data.users === 'object' ? Object.values(data.users) : []);
           var map = {};
           var ovFast = readLocalOverlaySafe();
+          var ovDeletedChanged = false;
           for (var j = 0; j < rawUsers.length; j++) {
             var norm = normalizeUserRecord(rawUsers[j]);
-            if (norm && !isFastUserDeleted(norm.profile.email, norm.profile.uid, ovFast) && !deletedFromData[norm.profile.uid] && !deletedFromData[norm.profile.email]) {
-              map[norm.profile.email] = norm;
+            if (!norm) continue;
+            var nEmail = norm.profile.email;
+            var nUid = norm.profile.uid;
+            var isDeletedOnServer = Boolean(deletedFromData[nUid] || deletedFromData[nEmail]);
+            if (!isDeletedOnServer) {
+              for (var dkServer in deletedFromData) {
+                var dvServer = deletedFromData[dkServer];
+                if (dvServer && (dvServer.uid === nUid || (dvServer.email && String(dvServer.email).toLowerCase() === nEmail))) {
+                  isDeletedOnServer = true;
+                  break;
+                }
+              }
             }
+            if (isDeletedOnServer) continue;
+            // If a local tombstone exists but server data has a newer re-registered account for this email, clear the stale local tombstone
+            if (ovFast && ovFast.deletedUsers) {
+              var localTomb = ovFast.deletedUsers[nEmail] || ovFast.deletedUsers[nUid];
+              if (localTomb) {
+                var tombMs = Date.parse(String(localTomb.deletedAt || '')) || 0;
+                var userMs = Math.max(
+                  Date.parse(String(norm.profile.createdAt || '')) || 0,
+                  Date.parse(String(norm.profile.updatedAt || '')) || 0
+                );
+                if (userMs > tombMs && nUid !== localTomb.uid) {
+                  delete ovFast.deletedUsers[nEmail];
+                  delete ovFast.deletedUsers[nUid];
+                  for (var lk in ovFast.deletedUsers) {
+                    if (ovFast.deletedUsers[lk] && String(ovFast.deletedUsers[lk].email || '').toLowerCase() === nEmail) {
+                      delete ovFast.deletedUsers[lk];
+                    }
+                  }
+                  ovDeletedChanged = true;
+                }
+              }
+            }
+            if (!isFastUserDeleted(nEmail, nUid, ovFast)) {
+              map[nEmail] = norm;
+            }
+          }
+          if (ovDeletedChanged) {
+            safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovFast), false);
           }
           if (Object.keys(map).length > 0) {
             staticUsersCache = {
@@ -1219,7 +1258,7 @@
               allProfiles: Object.values(map).map(function (r) { return r.profile; }),
               progress: (data.userProgress && typeof data.userProgress === 'object') ? data.userProgress : {},
               requests: Array.isArray(data.subscriptionRequests) ? data.subscriptionRequests : [],
-              deletedUsers: Object.assign({}, (staticUsersCache && staticUsersCache.deletedUsers) || {}, deletedFromData)
+              deletedUsers: Object.assign({}, deletedFromData)
             };
             staticUsersLoadedAt = Date.now();
             return staticUsersCache;
@@ -1878,27 +1917,54 @@
         authSessionEpoch += 1;
         fastSessionOverride = null;
         var cleanEmail = String((params && params.email) || '').trim().toLowerCase();
+        // Do NOT clear deletedUsers tombstones before calling origRegisterWithEmail:
+        // keeping tombstones intact ensures offline duplicate checks ignore deleted accounts,
+        // while online registration consults the authoritative backend first.
+        var resProf = await origRegisterWithEmail(params, options);
         if (cleanEmail) {
+          var newUid = String((resProf && resProf.uid) || '').trim();
           var ovReg = readLocalOverlaySafe();
-          if (ovReg && ovReg.deletedUsers) {
-            delete ovReg.deletedUsers[cleanEmail];
-            for (var dK in ovReg.deletedUsers) {
-              if (ovReg.deletedUsers[dK] && String(ovReg.deletedUsers[dK].email || '').toLowerCase() === cleanEmail) {
-                delete ovReg.deletedUsers[dK];
+          if (ovReg) {
+            if (ovReg.deletedUsers) {
+              delete ovReg.deletedUsers[cleanEmail];
+              if (newUid) delete ovReg.deletedUsers[newUid];
+              for (var dK in ovReg.deletedUsers) {
+                if (ovReg.deletedUsers[dK] && String(ovReg.deletedUsers[dK].email || '').toLowerCase() === cleanEmail) {
+                  delete ovReg.deletedUsers[dK];
+                }
+              }
+            }
+            if (ovReg.users && newUid) {
+              for (var uK in ovReg.users) {
+                if (uK !== newUid && ovReg.users[uK] && ovReg.users[uK].profile && String(ovReg.users[uK].profile.email || '').toLowerCase() === cleanEmail) {
+                  delete ovReg.users[uK];
+                  if (ovReg.progress) delete ovReg.progress[uK];
+                }
               }
             }
             safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovReg), false);
           }
-          if (staticUsersCache && staticUsersCache.deletedUsers) {
-            delete staticUsersCache.deletedUsers[cleanEmail];
-            for (var sK in staticUsersCache.deletedUsers) {
-              if (staticUsersCache.deletedUsers[sK] && String(staticUsersCache.deletedUsers[sK].email || '').toLowerCase() === cleanEmail) {
-                delete staticUsersCache.deletedUsers[sK];
+          if (staticUsersCache) {
+            if (staticUsersCache.deletedUsers) {
+              delete staticUsersCache.deletedUsers[cleanEmail];
+              if (newUid) delete staticUsersCache.deletedUsers[newUid];
+              for (var sK in staticUsersCache.deletedUsers) {
+                if (staticUsersCache.deletedUsers[sK] && String(staticUsersCache.deletedUsers[sK].email || '').toLowerCase() === cleanEmail) {
+                  delete staticUsersCache.deletedUsers[sK];
+                }
               }
             }
+            if (staticUsersCache.byEmail && staticUsersCache.byEmail[cleanEmail]) {
+              delete staticUsersCache.byEmail[cleanEmail];
+            }
+            if (Array.isArray(staticUsersCache.allProfiles)) {
+              staticUsersCache.allProfiles = staticUsersCache.allProfiles.filter(function (p) {
+                return !p || String(p.email || '').toLowerCase() !== cleanEmail;
+              });
+            }
           }
+          staticUsersLoadedAt = 0;
         }
-        var resProf = await origRegisterWithEmail(params, options);
         notifyAllListeners();
         return resProf;
       };
@@ -2956,51 +3022,74 @@
         throw new Error('Primary administrator account cannot be deleted.');
       }
 
-      // 1. Record tombstone in overlay
+      // 1. Record tombstones & purge all matching UIDs + email from overlay
       ov.deletedUsers = ov.deletedUsers || {};
+      var delNowIso = new Date().toISOString();
+      var matchedUidMap = {};
+      matchedUidMap[cleanUid] = true;
+      if (ov.users && typeof ov.users === 'object') {
+        for (var ovKey in ov.users) {
+          var ovRec = ov.users[ovKey];
+          if (ovKey === cleanUid || (targetEmail && ovRec && ovRec.profile && String(ovRec.profile.email || '').trim().toLowerCase() === targetEmail)) {
+            matchedUidMap[ovKey] = true;
+          }
+        }
+      }
       var delTombstone = {
         uid: cleanUid,
         email: targetEmail,
-        deletedAt: new Date().toISOString()
+        deletedAt: delNowIso
       };
-      ov.deletedUsers[cleanUid] = delTombstone;
+      for (var mUid in matchedUidMap) {
+        ov.deletedUsers[mUid] = { uid: mUid, email: targetEmail, deletedAt: delNowIso };
+        if (ov.users && ov.users[mUid]) delete ov.users[mUid];
+        if (ov.progress && ov.progress[mUid]) delete ov.progress[mUid];
+      }
       if (targetEmail) {
         ov.deletedUsers[targetEmail] = delTombstone;
-      }
-      if (ov.users && ov.users[cleanUid]) {
-        delete ov.users[cleanUid];
-      }
-      if (ov.progress && ov.progress[cleanUid]) {
-        delete ov.progress[cleanUid];
       }
       safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ov), false);
 
       void idbGetAuthValue('overlayUsers').then(function (existing) {
-        if (existing && typeof existing === 'object' && existing[cleanUid]) {
-          delete existing[cleanUid];
+        if (!existing || typeof existing !== 'object') return;
+        var changed = false;
+        for (var idbKey in existing) {
+          var idbRec = existing[idbKey];
+          if (
+            matchedUidMap[idbKey] ||
+            (targetEmail && idbRec && idbRec.profile && String(idbRec.profile.email || '').trim().toLowerCase() === targetEmail)
+          ) {
+            delete existing[idbKey];
+            changed = true;
+          }
+        }
+        if (changed) {
           return idbPutAuthValue('overlayUsers', existing);
         }
       });
 
       if (staticUsersCache) {
         staticUsersCache.deletedUsers = staticUsersCache.deletedUsers || {};
-        staticUsersCache.deletedUsers[cleanUid] = delTombstone;
+        for (var sUid in matchedUidMap) {
+          staticUsersCache.deletedUsers[sUid] = { uid: sUid, email: targetEmail, deletedAt: delNowIso };
+        }
         if (targetEmail) {
           staticUsersCache.deletedUsers[targetEmail] = delTombstone;
         }
         if (Array.isArray(staticUsersCache.allProfiles)) {
           staticUsersCache.allProfiles = staticUsersCache.allProfiles.filter(function (p) {
-            return p.uid !== cleanUid && (!targetEmail || String(p.email || '').toLowerCase() !== targetEmail);
+            return !matchedUidMap[p.uid] && (!targetEmail || String(p.email || '').toLowerCase() !== targetEmail);
           });
         }
         if (targetEmail && staticUsersCache.byEmail && staticUsersCache.byEmail[targetEmail]) {
           delete staticUsersCache.byEmail[targetEmail];
         }
       }
+      staticUsersLoadedAt = 0;
 
       if (fastSessionOverride && Array.isArray(fastSessionOverride.allUsers)) {
         fastSessionOverride.allUsers = fastSessionOverride.allUsers.filter(function (u) {
-          return u.uid !== cleanUid && (!targetEmail || String(u.email || '').toLowerCase() !== targetEmail);
+          return !matchedUidMap[u.uid] && (!targetEmail || String(u.email || '').toLowerCase() !== targetEmail);
         });
       }
       notifyAllListeners();
@@ -3048,9 +3137,10 @@
 
       var backendSucceeded = false;
       var backendErr = null;
+      var emailQuery = targetEmail ? '?email=' + encodeURIComponent(targetEmail) : '';
       for (var i = 0; i < apiCandidates.length; i++) {
         var base = apiCandidates[i];
-        var urlDelete = (base ? base : '') + '/api/admin/users/' + encodeURIComponent(cleanUid);
+        var urlDelete = (base ? base : '') + '/api/admin/users/' + encodeURIComponent(cleanUid) + emailQuery;
         var urlPostDelete = (base ? base : '') + '/api/admin/users/' + encodeURIComponent(cleanUid) + '/delete';
 
         try {

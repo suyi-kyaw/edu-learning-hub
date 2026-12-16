@@ -16332,7 +16332,8 @@
               'Content-Type': 'application/json',
               ...(tok ? { Authorization: `Bearer ${tok}` } : {})
             };
-            let res = await fetch(`${apiBase}/api/admin/users/${encodeURIComponent(user.uid)}`, {
+            const emailQuery = user.email ? `?email=${encodeURIComponent(String(user.email).trim().toLowerCase())}` : '';
+            let res = await fetch(`${apiBase}/api/admin/users/${encodeURIComponent(user.uid)}${emailQuery}`, {
               method: 'DELETE',
               headers
             });
