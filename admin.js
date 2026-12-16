@@ -21385,8 +21385,53 @@
     }
   }
 
+  let welcomeHelperInjectPromise = null;
+
+  async function ensureWelcomeHelperLoadedAdmin(methodName) {
+    if (window.LinguaWelcomeHelper && typeof window.LinguaWelcomeHelper.install === 'function' && window.LinguaAuth) {
+      window.LinguaWelcomeHelper.install(window.LinguaAuth);
+    }
+    if (window.LinguaAuth && (!methodName || typeof window.LinguaAuth[methodName] === 'function')) {
+      return window.LinguaAuth;
+    }
+    if (!window.LinguaWelcomeHelper) {
+      if (!welcomeHelperInjectPromise) {
+        welcomeHelperInjectPromise = new Promise((resolve) => {
+          try {
+            const s = document.createElement('script');
+            s.src = `welcome-email-client.js?v=excel103&t=${Date.now()}`;
+            s.onload = () => resolve(true);
+            s.onerror = () => resolve(false);
+            (document.head || document.body || document.documentElement).appendChild(s);
+          } catch (_) {
+            resolve(false);
+          }
+        }).finally(() => {
+          welcomeHelperInjectPromise = null;
+        });
+      }
+      await welcomeHelperInjectPromise;
+    }
+    if (window.LinguaWelcomeHelper && typeof window.LinguaWelcomeHelper.install === 'function' && window.LinguaAuth) {
+      window.LinguaWelcomeHelper.install(window.LinguaAuth);
+    }
+    if (window.LinguaAuth && (!methodName || typeof window.LinguaAuth[methodName] === 'function')) {
+      return window.LinguaAuth;
+    }
+    for (let i = 0; i < 20; i += 1) {
+      await new Promise((r) => setTimeout(r, 60));
+      if (window.LinguaWelcomeHelper && typeof window.LinguaWelcomeHelper.install === 'function' && window.LinguaAuth) {
+        window.LinguaWelcomeHelper.install(window.LinguaAuth);
+      }
+      if (window.LinguaAuth && (!methodName || typeof window.LinguaAuth[methodName] === 'function')) {
+        return window.LinguaAuth;
+      }
+    }
+    return window.LinguaAuth || window.LinguaWelcomeHelper || null;
+  }
+
   async function loadAdminWelcomeEmailData(force = false, opts = {}) {
-    const api = window.LinguaAuth;
+    const api = await ensureWelcomeHelperLoadedAdmin('fetchWelcomeEmailState');
     if (!api || typeof api.fetchWelcomeEmailState !== 'function') return state.welcomeEmail;
     if (!force && state.welcomeEmail.loaded && !state.welcomeEmail.loading) return state.welcomeEmail;
     if (welcomeEmailLoadPromise && !force) return welcomeEmailLoadPromise;
@@ -21435,6 +21480,9 @@
   }
 
   function renderWelcomeEmailTab(viewport) {
+    if (window.LinguaWelcomeHelper && typeof window.LinguaWelcomeHelper.install === 'function' && window.LinguaAuth) {
+      window.LinguaWelcomeHelper.install(window.LinguaAuth);
+    }
     const api = window.LinguaAuth;
     if (!state.welcomeEmail.loaded && !state.welcomeEmail.loading) {
       void loadAdminWelcomeEmailData(false);
@@ -21444,6 +21492,18 @@
       api && typeof api.getGmailSenderStatus === 'function'
         ? api.getGmailSenderStatus()
         : { connected: false, email: '', expectedEmail: 'jiedeedu@gmail.com' };
+
+    const diag =
+      window.LinguaWelcomeHelper && typeof window.LinguaWelcomeHelper.getDiagnostics === 'function'
+        ? window.LinguaWelcomeHelper.getDiagnostics()
+        : {
+            host: window.location?.hostname || '',
+            helperReady: Boolean(api && typeof api.connectGmailSender === 'function'),
+            helperSource: api && typeof api.connectGmailSender === 'function' ? 'main-bundle' : 'pending',
+            backendMode: 'checking',
+            connected: gmailStatus.connected,
+            connectedEmail: gmailStatus.email || ''
+          };
 
     const fallbackConfig = {
       enabled: true,
@@ -21556,6 +21616,57 @@
           <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnSendWelcomeTest" ${gmailStatus.connected ? '' : 'disabled title="Connect jiedeedu@gmail.com first"'}>
             Send Test Welcome Email
           </button>
+        </div>
+
+        <div class="admin-welcome-diag-grid" aria-label="Gmail connection diagnostics">
+          <div class="admin-welcome-diag-cell">
+            <span class="admin-welcome-diag-label">Current Site Host</span>
+            <span class="admin-welcome-diag-value">${escapeHTML(diag.host || window.location?.hostname || 'localhost')}</span>
+          </div>
+          <div class="admin-welcome-diag-cell">
+            <span class="admin-welcome-diag-label">Gmail Client Helper</span>
+            <span class="admin-welcome-diag-value ${diag.helperReady ? 'is-ok' : 'is-warn'}">
+              ${
+                diag.helperReady
+                  ? diag.helperSource === 'main-bundle'
+                    ? 'Ready (Main Bundle)'
+                    : 'Ready (Auto-Recovered)'
+                  : 'Initializing…'
+              }
+            </span>
+          </div>
+          <div class="admin-welcome-diag-cell">
+            <span class="admin-welcome-diag-label">Email Relay Mode</span>
+            <span class="admin-welcome-diag-value ${diag.backendMode === 'backend-api' || diag.backendMode === 'direct-gmail-fallback' ? 'is-ok' : 'is-warn'}">
+              ${
+                diag.backendMode === 'backend-api'
+                  ? 'Backend API + Queue'
+                  : diag.backendMode === 'direct-gmail-fallback'
+                  ? 'Direct Gmail Relay'
+                  : 'Checking…'
+              }
+            </span>
+          </div>
+          <div class="admin-welcome-diag-cell">
+            <span class="admin-welcome-diag-label">Gmail Sender Account</span>
+            <span class="admin-welcome-diag-value ${gmailStatus.connected ? 'is-ok' : 'is-warn'}">
+              ${gmailStatus.connected ? 'jiedeedu@gmail.com (Connected)' : 'Awaiting jiedeedu@gmail.com'}
+            </span>
+          </div>
+        </div>
+
+        <div class="admin-welcome-guide-box">
+          <div class="admin-welcome-guide-head">
+            <div class="admin-welcome-guide-title">Step-by-Step Guide to Connect jiedeedu@gmail.com (Keep Admin Login as syndkyaw@gmail.com)</div>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRecheckWelcomeDiagnostics">Re-check Status</button>
+          </div>
+          <ol class="admin-welcome-guide-steps">
+            <li>Open <strong>Google Cloud Console</strong> signed in as <code>syndkyaw@gmail.com</code> and select project <code>melodic-ace-2lvvl</code>.</li>
+            <li>Open <strong>Google Auth Platform → Audience</strong> (or <strong>APIs &amp; Services → OAuth consent screen</strong>), locate <strong>Test users</strong>, click <strong>+ Add users</strong>, add <code>jiedeedu@gmail.com</code>, and save.</li>
+            <li>Open <strong>Firebase Console</strong> → project <code>melodic-ace-2lvvl</code> → <strong>Authentication → Settings → Authorized domains</strong>, and make sure <code>www.jiede-edu.com</code> and <code>jiede-edu.com</code> are listed.</li>
+            <li>Push the latest site files (including <code>admin.html</code>, <code>admin.js</code>, <code>welcome-email-client.js</code>, and <code>vendor/firebase-app.js</code>) to GitHub so <code>www.jiede-edu.com</code> serves the updated code, then hard-refresh this page.</li>
+            <li>Click <strong>Sign in with Google</strong> above and choose <code>jiedeedu@gmail.com</code> (not <code>syndkyaw@gmail.com</code>). If Google shows the Testing-mode warning screen, click <strong>Continue</strong> to grant Gmail send permission, then send a test email above.</li>
+          </ol>
         </div>
       </div>
 
@@ -21726,18 +21837,7 @@
     `;
 
     const resolveLiveGmailApi = async (methodName) => {
-      let current = window.LinguaAuth;
-      if (current && (!methodName || typeof current[methodName] === 'function')) {
-        return current;
-      }
-      for (let i = 0; i < 20; i += 1) {
-        await new Promise((r) => setTimeout(r, 60));
-        current = window.LinguaAuth;
-        if (current && (!methodName || typeof current[methodName] === 'function')) {
-          return current;
-        }
-      }
-      return current || null;
+      return ensureWelcomeHelperLoadedAdmin(methodName);
     };
 
     // Wire Gmail OAuth connect / disconnect
@@ -21747,7 +21847,7 @@
         const liveApi = await resolveLiveGmailApi('connectGmailSender');
         if (!liveApi || typeof liveApi.connectGmailSender !== 'function') {
           if (btn) btn.disabled = false;
-          toast('Gmail client helper not ready yet. Please refresh.', 'error');
+          toast('Gmail client helper could not initialize. Please re-check diagnostics below.', 'error');
           return;
         }
         await liveApi.connectGmailSender();
@@ -21768,7 +21868,7 @@
     const btnDisconnect = document.getElementById('btnDisconnectGmailSender');
     if (btnDisconnect) {
       btnDisconnect.onclick = async () => {
-        const liveApi = window.LinguaAuth || api;
+        const liveApi = (await resolveLiveGmailApi('disconnectGmailSender')) || window.LinguaAuth || api;
         if (liveApi && typeof liveApi.disconnectGmailSender === 'function') {
           await liveApi.disconnectGmailSender();
         }
@@ -21780,6 +21880,26 @@
     const btnRefresh = document.getElementById('btnRefreshWelcomeEmail');
     if (btnRefresh) {
       btnRefresh.onclick = () => void loadAdminWelcomeEmailData(true);
+    }
+
+    const btnRecheckDiag = document.getElementById('btnRecheckWelcomeDiagnostics');
+    if (btnRecheckDiag) {
+      btnRecheckDiag.onclick = async () => {
+        btnRecheckDiag.disabled = true;
+        btnRecheckDiag.textContent = 'Checking…';
+        try {
+          await resolveLiveGmailApi('connectGmailSender');
+          await loadAdminWelcomeEmailData(true, { silent: true });
+          renderWelcomeEmailTab(viewport);
+          toast('Diagnostics refreshed.');
+        } finally {
+          const freshBtn = document.getElementById('btnRecheckWelcomeDiagnostics');
+          if (freshBtn) {
+            freshBtn.disabled = false;
+            freshBtn.textContent = 'Re-check Status';
+          }
+        }
+      };
     }
 
     // Live template state sync + preview update without losing cursor focus

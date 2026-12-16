@@ -27914,8 +27914,145 @@ video:-moz-full-screen {
   color: #e2e8f0;
 }
 
+.admin-welcome-diag-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.admin-welcome-diag-cell {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.admin-welcome-diag-label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.admin-welcome-diag-value {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+.admin-welcome-diag-value.is-ok {
+  color: #16a34a;
+}
+
+.admin-welcome-diag-value.is-warn {
+  color: #d97706;
+}
+
+.admin-welcome-diag-value.is-err {
+  color: #dc2626;
+}
+
+.admin-welcome-guide-box {
+  margin-top: 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+  padding: 14px 16px;
+}
+
+.admin-welcome-guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.admin-welcome-guide-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.admin-welcome-guide-steps {
+  margin: 10px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.84rem;
+  line-height: 1.55;
+  color: #334155;
+}
+
+.admin-welcome-guide-steps code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8rem;
+  background: #e2e8f0;
+  color: #0f172a;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+[data-theme="dark"] .admin-welcome-diag-cell {
+  background: #0f172a;
+  border-color: #334155;
+}
+
+[data-theme="dark"] .admin-welcome-diag-label {
+  color: #94a3b8;
+}
+
+[data-theme="dark"] .admin-welcome-diag-value {
+  color: #f8fafc;
+}
+
+[data-theme="dark"] .admin-welcome-diag-value.is-ok {
+  color: #4ade80;
+}
+
+[data-theme="dark"] .admin-welcome-diag-value.is-warn {
+  color: #fbbf24;
+}
+
+[data-theme="dark"] .admin-welcome-diag-value.is-err {
+  color: #f87171;
+}
+
+[data-theme="dark"] .admin-welcome-guide-box {
+  background: #0f172a;
+  border-color: #334155;
+}
+
+[data-theme="dark"] .admin-welcome-guide-title {
+  color: #f8fafc;
+}
+
+[data-theme="dark"] .admin-welcome-guide-steps {
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .admin-welcome-guide-steps code {
+  background: #1e293b;
+  color: #f8fafc;
+}
+
 @media (max-width: 960px) {
   .admin-welcome-grid {
+    grid-template-columns: 1fr;
+  }
+  .admin-welcome-diag-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .admin-welcome-diag-grid {
     grid-template-columns: 1fr;
   }
 }

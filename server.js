@@ -2380,7 +2380,7 @@ const DEFAULT_SITE_CONFIG = {
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, X-Admin-Uid, X-User-Uid, X-Admin-Password-Hash');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, X-Admin-Uid, X-User-Uid, X-Admin-Password-Hash, X-Gmail-Authorization, X-Gmail-Access-Token');
   res.header('Access-Control-Max-Age', '86400');
   res.header('Cross-Origin-Resource-Policy', 'cross-origin');
   if (req.method === 'OPTIONS') {
@@ -11094,7 +11094,7 @@ app.get('/vendor/firebase-app.js', (req, res, next) => {
   if (!buf) return next();
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.send(buf);
 });
 
@@ -11107,7 +11107,7 @@ app.use(
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
       }
       if (/\.(js|mjs|css|html)$/i.test(filePath)) {
-        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       }
     }
   })

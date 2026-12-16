@@ -69,7 +69,7 @@ const GITHUB_MEDIA_RELEASE_TAG = 'media-assets';
 const CORS_HEADERS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
-  'access-control-allow-headers': 'Content-Type, Authorization, Range, X-Admin-Uid, X-User-Uid, X-Admin-Password-Hash',
+  'access-control-allow-headers': 'Content-Type, Authorization, Range, X-Admin-Uid, X-User-Uid, X-Admin-Password-Hash, X-Gmail-Authorization, X-Gmail-Access-Token',
   'access-control-expose-headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, X-User-Count, X-Request-Count, X-Progress-Count, X-Catalog-Count',
   'access-control-max-age': '86400',
 };
@@ -12412,12 +12412,18 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
 
       const wbMeta = await rebuildAndPersistUsersWorkbookD1(env, { backgroundGitHubCtx: ctx });
+      const welcomeQueueItem = await enqueueWelcomeEmailWorker(
+        env.DB,
+        { uid, email, username, role: shouldClaimAdmin ? 'admin' : 'student' },
+        'self_register'
+      ).catch(() => null);
 
       const token = await signWorkerToken(env, { uid, email, role: shouldClaimAdmin ? 'admin' : 'student' });
       const sessionPayload = await buildWorkerSessionResponse(env, userRow, token);
       return json(
         {
           ...sessionPayload,
+          welcomeEmailQueued: Boolean(welcomeQueueItem),
           persistedToDatabase: true,
           persistedToExcel: true,
           excelRowCount: wbMeta.userCount,
@@ -13285,6 +13291,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     });
 
     const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
+    const welcomeQueueItem = await enqueueWelcomeEmailWorker(
+      env.DB,
+      { uid, email, username, role },
+      'admin_create'
+    ).catch(() => null);
 
     const [created, allUserRows] = await Promise.all([
       oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid),
@@ -13294,6 +13305,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       success: true,
       user: sanitizeWorkerUserRow(created),
       temporaryPassword: password,
+      welcomeQueueItem,
       githubSync: wbMeta.githubSync,
       allUsers: allUserRows.map(sanitizeWorkerUserRow).filter(Boolean)
     }, 201);
@@ -15328,6 +15340,21 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }
   }
 
+  if (path === '/api/admin/welcome-email' && method === 'GET') {
+    const admin = await requireAdminWorker(request, env);
+    if (admin instanceof Response) return admin;
+    try {
+      const [config, queue] = await Promise.all([
+        readWelcomeEmailConfigWorker(env.DB),
+        readWelcomeEmailQueueWorker(env.DB)
+      ]);
+      const pendingCount = queue.filter((q) => q.status === 'pending').length;
+      return json({ success: true, config, queue, pendingCount });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to load welcome email settings.', 500);
+    }
+  }
+
   // Live write and sync routes
   if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
     if (path === '/api/admin/upload-media/chunk' || path === '/api/teacher/upload-media/chunk') {
@@ -15481,6 +15508,27 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       const admin = await requireAdminWorker(request, env);
       if (admin instanceof Response) return admin;
       return handleWorkerSaveSiteConfig(request, env);
+    }
+    if (path === '/api/admin/welcome-email/config' && method === 'PUT') {
+      const admin = await requireAdminWorker(request, env);
+      if (admin instanceof Response) return admin;
+      try {
+        const body = (await request.json().catch(() => ({}))) as any;
+        const saved = await writeWelcomeEmailConfigWorker(env.DB, body, String(admin.user?.uid || ''));
+        return json({ success: true, config: saved });
+      } catch (err: any) {
+        return fail(err?.message || 'Failed to save welcome email template.', 500);
+      }
+    }
+    if (path === '/api/admin/welcome-email/send' && method === 'POST') {
+      const admin = await requireAdminWorker(request, env);
+      if (admin instanceof Response) return admin;
+      return handleWorkerWelcomeEmailSend(request, env, String(admin.user?.uid || ''), String(admin.user?.email || ADMIN_EMAIL), String(admin.user?.username || 'Admin'));
+    }
+    if (path === '/api/admin/welcome-email/dismiss' && method === 'POST') {
+      const admin = await requireAdminWorker(request, env);
+      if (admin instanceof Response) return admin;
+      return handleWorkerWelcomeEmailDismiss(request, env);
     }
 
     const adminWorkbookMatch = path.match(/^\/api\/admin\/workbook\/([^/]+)$/);
@@ -15915,3 +15963,437 @@ export default {
     return assetRes;
   },
 };
+
+const WELCOME_SENDER_EMAIL_WORKER = 'jiedeedu@gmail.com';
+const WELCOME_CONFIG_META_KEY = 'welcome_email_config_v1';
+const WELCOME_QUEUE_META_KEY = 'welcome_email_queue_v1';
+
+interface WelcomeEmailConfigWorker {
+  enabled: boolean;
+  senderEmail: string;
+  senderName: string;
+  subject: string;
+  bodyText: string;
+  ctaLabel: string;
+  ctaUrl: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+interface WelcomeQueueItemWorker {
+  queueId: string;
+  uid: string;
+  recipientEmail: string;
+  recipientName: string;
+  role: 'student' | 'teacher' | 'admin';
+  source: 'self_register' | 'admin_create';
+  status: 'pending' | 'sent' | 'failed';
+  gmailMessageId: string;
+  errorMessage: string;
+  createdAt: string;
+  sentAt: string;
+  updatedAt: string;
+}
+
+function getDefaultWelcomeConfigWorker(): WelcomeEmailConfigWorker {
+  return {
+    enabled: true,
+    senderEmail: WELCOME_SENDER_EMAIL_WORKER,
+    senderName: 'JiedeEdu',
+    subject: 'Welcome to JiedeEdu, {{name}}!',
+    bodyText: [
+      'Hello {{name}},',
+      '',
+      'Welcome to JiedeEdu! Your {{role}} account ({{email}}) is now ready.',
+      '',
+      'Sign in anytime to start your Mandarin lessons, interactive stories, short reels, and practice games.',
+      '',
+      'Warm regards,',
+      'JiedeEdu Team'
+    ].join('\n'),
+    ctaLabel: 'Open JiedeEdu',
+    ctaUrl: 'https://www.jiede-edu.com',
+    updatedBy: '',
+    updatedAt: ''
+  };
+}
+
+function stripWelcomeCtrlWorker(val: unknown, maxLen = 200): string {
+  return String(val || '').replace(/[\r\n\0]+/g, ' ').trim().slice(0, maxLen);
+}
+
+function escapeHtmlWelcomeWorker(str: unknown): string {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeHttpUrlWelcomeWorker(rawUrl: unknown, fallback = 'https://www.jiede-edu.com'): string {
+  const raw = String(rawUrl || '').trim().slice(0, 300);
+  if (!raw) return fallback;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
+  } catch {}
+  return fallback;
+}
+
+function sanitizeWelcomeConfigWorker(raw: any, updatedByUid = ''): WelcomeEmailConfigWorker {
+  const d = getDefaultWelcomeConfigWorker();
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const bodyRaw = String(src.bodyText !== undefined ? src.bodyText : d.bodyText).trim().slice(0, 4000);
+  return {
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : d.enabled,
+    senderEmail: WELCOME_SENDER_EMAIL_WORKER,
+    senderName: stripWelcomeCtrlWorker(src.senderName || d.senderName, 80) || d.senderName,
+    subject: stripWelcomeCtrlWorker(src.subject || d.subject, 180) || d.subject,
+    bodyText: bodyRaw || d.bodyText,
+    ctaLabel: stripWelcomeCtrlWorker(src.ctaLabel !== undefined ? src.ctaLabel : d.ctaLabel, 60),
+    ctaUrl: sanitizeHttpUrlWelcomeWorker(src.ctaUrl || d.ctaUrl, d.ctaUrl),
+    updatedBy: stripWelcomeCtrlWorker(updatedByUid || src.updatedBy || '', 128),
+    updatedAt: new Date().toISOString()
+  };
+}
+
+function sanitizeWelcomeQueueItemWorker(raw: any): WelcomeQueueItemWorker {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const statusRaw = String(src.status || 'pending').trim().toLowerCase();
+  const status: 'pending' | 'sent' | 'failed' = statusRaw === 'sent' ? 'sent' : statusRaw === 'failed' ? 'failed' : 'pending';
+  const source: 'self_register' | 'admin_create' =
+    String(src.source || '').trim().toLowerCase() === 'admin_create' ? 'admin_create' : 'self_register';
+  const roleRaw = String(src.role || 'student').trim().toLowerCase();
+  const role: 'student' | 'teacher' | 'admin' = roleRaw === 'admin' ? 'admin' : roleRaw === 'teacher' ? 'teacher' : 'student';
+  return {
+    queueId: stripWelcomeCtrlWorker(src.queueId || '', 128),
+    uid: stripWelcomeCtrlWorker(src.uid || '', 128),
+    recipientEmail: stripWelcomeCtrlWorker(src.recipientEmail || '', 160).toLowerCase(),
+    recipientName: stripWelcomeCtrlWorker(src.recipientName || 'Learner', 80) || 'Learner',
+    role,
+    source,
+    status,
+    gmailMessageId: stripWelcomeCtrlWorker(src.gmailMessageId || '', 160),
+    errorMessage: stripWelcomeCtrlWorker(src.errorMessage || '', 300),
+    createdAt: String(src.createdAt || '').trim().slice(0, 40),
+    sentAt: String(src.sentAt || '').trim().slice(0, 40),
+    updatedAt: String(src.updatedAt || '').trim().slice(0, 40)
+  };
+}
+
+async function readWelcomeEmailConfigWorker(db: D1Database): Promise<WelcomeEmailConfigWorker> {
+  const raw = await getD1Meta(db, WELCOME_CONFIG_META_KEY).catch(() => null);
+  if (!raw) return getDefaultWelcomeConfigWorker();
+  try {
+    return sanitizeWelcomeConfigWorker(JSON.parse(raw));
+  } catch {
+    return getDefaultWelcomeConfigWorker();
+  }
+}
+
+async function writeWelcomeEmailConfigWorker(db: D1Database, cfgInput: any, updatedByUid = ''): Promise<WelcomeEmailConfigWorker> {
+  const clean = sanitizeWelcomeConfigWorker(cfgInput, updatedByUid);
+  await setD1Meta(db, WELCOME_CONFIG_META_KEY, JSON.stringify(clean));
+  return clean;
+}
+
+async function readWelcomeEmailQueueWorker(db: D1Database): Promise<WelcomeQueueItemWorker[]> {
+  const raw = await getD1Meta(db, WELCOME_QUEUE_META_KEY).catch(() => null);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map(sanitizeWelcomeQueueItemWorker).filter((q) => q.queueId && q.recipientEmail);
+  } catch {
+    return [];
+  }
+}
+
+async function writeWelcomeEmailQueueWorker(db: D1Database, queue: WelcomeQueueItemWorker[]): Promise<void> {
+  await setD1Meta(db, WELCOME_QUEUE_META_KEY, JSON.stringify(queue.slice(0, 500)));
+}
+
+async function enqueueWelcomeEmailWorker(
+  db: D1Database,
+  user: { uid: string; email: string; username?: string; role?: string },
+  source: 'self_register' | 'admin_create'
+): Promise<WelcomeQueueItemWorker | null> {
+  if (!user || !user.email || !user.uid) return null;
+  const cfg = await readWelcomeEmailConfigWorker(db);
+  if (cfg.enabled === false) return null;
+  const cleanEmail = String(user.email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return null;
+
+  const queue = await readWelcomeEmailQueueWorker(db);
+  const existing = queue.find((item) => item.uid === user.uid && (item.status === 'pending' || item.status === 'sent'));
+  if (existing) return existing;
+
+  const nowIso = new Date().toISOString();
+  const item = sanitizeWelcomeQueueItemWorker({
+    queueId: `wel_${randomHexWorker(8)}`,
+    uid: user.uid,
+    recipientEmail: cleanEmail,
+    recipientName: String(user.username || cleanEmail.split('@')[0] || 'Learner'),
+    role: user.role === 'admin' ? 'admin' : user.role === 'teacher' ? 'teacher' : 'student',
+    source,
+    status: 'pending',
+    gmailMessageId: '',
+    errorMessage: '',
+    createdAt: nowIso,
+    sentAt: '',
+    updatedAt: nowIso
+  });
+  queue.unshift(item);
+  await writeWelcomeEmailQueueWorker(db, queue);
+  return item;
+}
+
+function encodeBase64Utf8Worker(str: string): string {
+  const bytes = new TextEncoder().encode(String(str || ''));
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    const chunk = bytes.subarray(i, i + 0x8000);
+    bin += String.fromCharCode(...chunk);
+  }
+  return btoa(bin);
+}
+
+function encodeRfc2047Worker(text: string): string {
+  const clean = stripWelcomeCtrlWorker(text, 240);
+  if (!clean) return '';
+  if (/^[\x20-\x7e]*$/.test(clean)) return clean;
+  return `=?UTF-8?B?${encodeBase64Utf8Worker(clean)}?=`;
+}
+
+function renderWelcomeContentWorker(
+  config: WelcomeEmailConfigWorker,
+  recipient: { recipientName?: string; recipientEmail?: string; role?: string },
+  temporaryPassword = ''
+) {
+  const cfg = sanitizeWelcomeConfigWorker(config, config.updatedBy || '');
+  const rName = stripWelcomeCtrlWorker(recipient.recipientName || 'Learner', 80) || 'Learner';
+  const rEmail = stripWelcomeCtrlWorker(recipient.recipientEmail || '', 160).toLowerCase();
+  const roleWord = recipient.role === 'teacher' ? 'Teacher' : recipient.role === 'admin' ? 'Admin' : 'Student';
+  const loginUrl = sanitizeHttpUrlWelcomeWorker(cfg.ctaUrl, 'https://www.jiede-edu.com');
+  const pw = String(temporaryPassword || '').trim().slice(0, 128);
+
+  const applyTokens = (tpl: string) =>
+    String(tpl || '')
+      .replace(/\{\{\s*name\s*\}\}/gi, rName)
+      .replace(/\{\{\s*username\s*\}\}/gi, rName)
+      .replace(/\{\{\s*email\s*\}\}/gi, rEmail)
+      .replace(/\{\{\s*role\s*\}\}/gi, roleWord)
+      .replace(/\{\{\s*loginUrl\s*\}\}/gi, loginUrl)
+      .replace(/\{\{\s*temporaryPassword\s*\}\}/gi, pw);
+
+  const subject = stripWelcomeCtrlWorker(applyTokens(cfg.subject), 180) || `Welcome to JiedeEdu, ${rName}!`;
+  let bodyText = applyTokens(cfg.bodyText);
+  if (pw && !/\{\{\s*temporaryPassword\s*\}\}/i.test(cfg.bodyText)) {
+    bodyText += `\n\nTemporary Password: ${pw}\nPlease sign in and update your password inside Account -> Profile & Membership.`;
+  }
+  const text = cfg.ctaLabel ? `${bodyText}\n\n${cfg.ctaLabel}: ${loginUrl}` : bodyText;
+
+  const paragraphsHtml = bodyText
+    .split(/\n{2,}/)
+    .map((block) => {
+      const lines = block.split('\n').map((ln) => escapeHtmlWelcomeWorker(ln)).join('<br>');
+      return `<p style="margin:0 0 14px; color:#1e293b; font-size:15px; line-height:1.65;">${lines}</p>`;
+    })
+    .join('');
+
+  const ctaHtml = cfg.ctaLabel
+    ? `<div style="margin:24px 0 8px;"><a href="${escapeHtmlWelcomeWorker(loginUrl)}" style="display:inline-block; background:#b91c1c; color:#ffffff; text-decoration:none; font-weight:700; font-size:14px; padding:12px 22px; border-radius:8px;">${escapeHtmlWelcomeWorker(cfg.ctaLabel)}</a></div>`
+    : '';
+
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtmlWelcomeWorker(subject)}</title></head><body style="margin:0; padding:24px 12px; background:#f8fafc; font-family:'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;"><div style="max-width:560px; margin:0 auto; background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; overflow:hidden;"><div style="padding:20px 24px; border-bottom:1px solid #e2e8f0; background:#fff7f5;"><div style="font-size:12px; font-weight:700; color:#b91c1c; letter-spacing:0.04em;">${escapeHtmlWelcomeWorker(cfg.senderName)}</div><h1 style="margin:6px 0 0; font-size:20px; line-height:1.35; color:#0f172a;">${escapeHtmlWelcomeWorker(subject)}</h1></div><div style="padding:24px;">${paragraphsHtml}${ctaHtml}</div><div style="padding:14px 24px; border-top:1px solid #e2e8f0; background:#f8fafc; font-size:12px; color:#64748b;">Sent from ${escapeHtmlWelcomeWorker(WELCOME_SENDER_EMAIL_WORKER)} · ${escapeHtmlWelcomeWorker(cfg.senderName)}</div></div></body></html>`;
+
+  return { subject, text, html, senderName: cfg.senderName };
+}
+
+async function sendViaGmailWorker(params: {
+  accessToken: string;
+  toEmail: string;
+  fromName: string;
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<{ messageId: string }> {
+  const safeTo = stripWelcomeCtrlWorker(params.toEmail, 160);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeTo)) {
+    throw new Error('Invalid recipient email address.');
+  }
+  const boundary = `jiede_alt_${randomHexWorker(8)}`;
+  const textB64 = encodeBase64Utf8Worker(params.text).replace(/(.{76})/g, '$1\r\n');
+  const htmlB64 = encodeBase64Utf8Worker(params.html).replace(/(.{76})/g, '$1\r\n');
+  const mime = [
+    `From: ${encodeRfc2047Worker(params.fromName || 'JiedeEdu')} <${WELCOME_SENDER_EMAIL_WORKER}>`,
+    `To: <${safeTo}>`,
+    `Subject: ${encodeRfc2047Worker(params.subject || 'Welcome to JiedeEdu')}`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    textB64,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    htmlB64,
+    '',
+    `--${boundary}--`,
+    ''
+  ].join('\r\n');
+  const raw = encodeBase64Utf8Worker(mime).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const gmailRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${params.accessToken}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ raw })
+  });
+  const gmailJson = (await gmailRes.json().catch(() => ({}))) as any;
+  if (!gmailRes.ok) {
+    const err: any = new Error(gmailJson?.error?.message || `Gmail send failed (HTTP ${gmailRes.status}).`);
+    err.statusCode = gmailRes.status === 401 ? 401 : gmailRes.status >= 400 ? gmailRes.status : 502;
+    err.code = gmailRes.status === 401 ? 'gmail-token-expired' : 'gmail-send-failed';
+    throw err;
+  }
+  return { messageId: String(gmailJson?.id || '') };
+}
+
+async function handleWorkerWelcomeEmailSend(
+  request: Request,
+  env: Env,
+  adminUid: string,
+  adminEmail: string,
+  adminName: string
+): Promise<Response> {
+  const gmailHeader = String(request.headers.get('x-gmail-authorization') || '').trim();
+  const accessToken = gmailHeader.startsWith('Bearer ')
+    ? gmailHeader.slice(7).trim()
+    : String(request.headers.get('x-gmail-access-token') || '').trim();
+
+  if (!accessToken) {
+    return fail('Missing Gmail authorization token. Please connect jiedeedu@gmail.com first.', 401, { code: 'gmail-token-missing' });
+  }
+
+  const infoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  const infoData = (await infoRes.json().catch(() => ({}))) as any;
+  if (!infoRes.ok) {
+    return fail('Your jiedeedu@gmail.com Google session expired. Please sign in with Google again.', 401, { code: 'gmail-token-expired' });
+  }
+  const verifiedEmail = String(infoData?.email || '').trim().toLowerCase();
+  if (verifiedEmail !== WELCOME_SENDER_EMAIL_WORKER) {
+    return fail(
+      `Connected Google account is ${verifiedEmail || 'unknown'}. Please sign in with ${WELCOME_SENDER_EMAIL_WORKER} to send welcome emails.`,
+      403,
+      { code: 'gmail-wrong-account' }
+    );
+  }
+
+  const body = (await request.json().catch(() => ({}))) as any;
+  const mode = body.mode === 'test' ? 'test' : body.mode === 'single' ? 'single' : 'batch';
+  const storedCfg = await readWelcomeEmailConfigWorker(env.DB);
+  const activeCfg = body.configOverride ? sanitizeWelcomeConfigWorker(body.configOverride, adminUid) : storedCfg;
+
+  if (mode === 'test') {
+    const testEmail = stripWelcomeCtrlWorker(body.testEmail || adminEmail || ADMIN_EMAIL, 160).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(testEmail)) {
+      return fail('Please enter a valid recipient email for the test email.', 400);
+    }
+    const rendered = renderWelcomeContentWorker(activeCfg, {
+      recipientEmail: testEmail,
+      recipientName: stripWelcomeCtrlWorker(body.testName || adminName || 'Test Learner', 80),
+      role: 'student'
+    });
+    const sent = await sendViaGmailWorker({
+      accessToken,
+      toEmail: testEmail,
+      fromName: rendered.senderName,
+      subject: `[Test] ${rendered.subject}`,
+      text: rendered.text,
+      html: rendered.html
+    });
+    return json({ success: true, mode: 'test', sentCount: 1, failedCount: 0, toEmail: testEmail, messageId: sent.messageId });
+  }
+
+  const queue = await readWelcomeEmailQueueWorker(env.DB);
+  const requestedIds = Array.isArray(body.queueIds) ? body.queueIds.map((id: any) => String(id || '').trim()).filter(Boolean) : [];
+  const targets = queue.filter((item) => (requestedIds.length > 0 ? requestedIds.includes(item.queueId) : item.status === 'pending'));
+  if (targets.length === 0) {
+    return fail('No matching pending welcome emails found.', 400);
+  }
+
+  const tempPassword = mode === 'single' ? String(body.temporaryPassword || '').trim().slice(0, 128) : '';
+  const results: any[] = [];
+  let sentCount = 0;
+  let failedCount = 0;
+
+  for (const item of targets.slice(0, 50)) {
+    const nowIso = new Date().toISOString();
+    try {
+      const rendered = renderWelcomeContentWorker(activeCfg, item, tempPassword);
+      const sent = await sendViaGmailWorker({
+        accessToken,
+        toEmail: item.recipientEmail,
+        fromName: rendered.senderName,
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html
+      });
+      item.status = 'sent';
+      item.gmailMessageId = sent.messageId;
+      item.errorMessage = '';
+      item.sentAt = nowIso;
+      item.updatedAt = nowIso;
+      sentCount += 1;
+      results.push({ queueId: item.queueId, recipientEmail: item.recipientEmail, status: 'sent', messageId: sent.messageId });
+    } catch (sendErr: any) {
+      if (sendErr?.statusCode === 401) {
+        if (sentCount > 0 || failedCount > 0) await writeWelcomeEmailQueueWorker(env.DB, queue);
+        return fail(sendErr?.message || 'Gmail authorization expired.', 401, { code: sendErr?.code || 'gmail-token-expired' });
+      }
+      item.status = 'failed';
+      item.errorMessage = stripWelcomeCtrlWorker(sendErr?.message || 'Gmail send failed.', 300);
+      item.updatedAt = nowIso;
+      failedCount += 1;
+      results.push({ queueId: item.queueId, recipientEmail: item.recipientEmail, status: 'failed', error: item.errorMessage });
+    }
+  }
+
+  await writeWelcomeEmailQueueWorker(env.DB, queue);
+  return json({
+    success: sentCount > 0 || failedCount === 0,
+    mode,
+    sentCount,
+    failedCount,
+    results,
+    queue,
+    pendingCount: queue.filter((q) => q.status === 'pending').length
+  });
+}
+
+async function handleWorkerWelcomeEmailDismiss(request: Request, env: Env): Promise<Response> {
+  const body = (await request.json().catch(() => ({}))) as any;
+  const requestedIds = Array.isArray(body?.queueIds) ? body.queueIds.map((id: any) => String(id || '').trim()).filter(Boolean) : [];
+  if (requestedIds.length === 0) {
+    return fail('Specify at least one queue ID to remove.', 400);
+  }
+  const idSet = new Set(requestedIds);
+  const queue = (await readWelcomeEmailQueueWorker(env.DB)).filter((item) => !idSet.has(item.queueId));
+  await writeWelcomeEmailQueueWorker(env.DB, queue);
+  return json({
+    success: true,
+    queue,
+    pendingCount: queue.filter((q) => q.status === 'pending').length
+  });
+}
