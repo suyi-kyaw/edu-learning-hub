@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-16T04:18:23.689Z",
+  "updatedAt": "2026-12-16T04:18:26.329Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -410,7 +410,7 @@
       "dob": "",
       "passwordHash": "sha256$039df4d0de061c303d0e88ad48b4821a$a21a9d29c28f8c9c28965f6fb6242f43b9a0e301385b783971c7d09b02793c4c",
       "role": "student",
-      "accountStatus": "active",
+      "accountStatus": "inactive",
       "membershipStatus": "free",
       "membershipPlan": "none",
       "membershipExpiresAt": "",
@@ -428,7 +428,7 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-16T04:11:32.696Z",
-      "updatedAt": "2026-12-16T04:18:23.562Z"
+      "updatedAt": "2026-12-16T04:18:26.204Z"
     },
     "usr_c97365f8094bd643": {
       "uid": "usr_c97365f8094bd643",
