@@ -11403,16 +11403,22 @@ async function adminResetUserPassword(
 }
 
 async function adminDeleteUser(userId: string): Promise<{ success: boolean; deletedUid: string }> {
-  if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
+  if (!getComputedAdmin()) throw new Error('Administrator access required.');
   const cleanUid = String(userId || '').trim();
   if (!cleanUid) throw new Error('User ID is required.');
-  if (state.user.uid === cleanUid) {
+  if (state.user && state.user.uid === cleanUid) {
     throw new Error('You cannot delete your own active administrator account.');
   }
 
   const ov = readOverlayStore();
   const targetRec = ov.users[cleanUid] || baseWorkbookStore.users[cleanUid];
-  const targetEmail = String(targetRec?.profile?.email || '').trim().toLowerCase();
+  let targetEmail = String(targetRec?.profile?.email || '').trim().toLowerCase();
+  if (!targetEmail) {
+    const foundInAll = state.allUsers.find((u) => u.uid === cleanUid);
+    if (foundInAll && foundInAll.email) {
+      targetEmail = String(foundInAll.email).trim().toLowerCase();
+    }
+  }
   if (targetEmail === ADMIN_EMAIL.toLowerCase() || targetEmail === 'syndkyaw@gmail.com') {
     throw new Error('Primary administrator account cannot be deleted.');
   }

@@ -2339,6 +2339,10 @@
       typeof api.recordLessonTabProgress === 'function' ? api.recordLessonTabProgress.bind(api) : null;
     var origResetLessonProgress =
       typeof api.resetLessonProgress === 'function' ? api.resetLessonProgress.bind(api) : null;
+    var origGetAdminAllUserProgress =
+      typeof api.getAdminAllUserProgress === 'function' ? api.getAdminAllUserProgress.bind(api) : null;
+    var origAdminDeleteUser =
+      typeof api.adminDeleteUser === 'function' ? api.adminDeleteUser.bind(api) : null;
 
     function getCanonicalProgressFromSnap(snap) {
       if (!snap || !snap.user || !snap.user.uid) return null;
@@ -2856,9 +2860,9 @@
       var snap = computeMergedState();
       if (!snap || !snap.isAdmin) return {};
       var baseMap = {};
-      if (origApi && typeof origApi.getAdminAllUserProgress === 'function') {
+      if (origGetAdminAllUserProgress) {
         try {
-          baseMap = origApi.getAdminAllUserProgress() || {};
+          baseMap = origGetAdminAllUserProgress() || {};
         } catch (_) {
           baseMap = {};
         }
@@ -2950,13 +2954,14 @@
       notifyAllListeners();
 
       // Delegate to underlying original client if available
-      if (origApi && typeof origApi.adminDeleteUser === 'function') {
+      if (origAdminDeleteUser) {
         try {
-          await origApi.adminDeleteUser(cleanUid);
+          await origAdminDeleteUser(cleanUid);
           notifyAllListeners();
           return { success: true, uid: cleanUid };
         } catch (origErr) {
-          console.warn('[FAST_AUTH] origApi.adminDeleteUser note:', origErr && origErr.message);
+          if (/cannot be deleted|own active administrator account/i.test(origErr && origErr.message)) throw origErr;
+          console.warn('[FAST_AUTH] origAdminDeleteUser note:', origErr && origErr.message);
         }
       }
 
