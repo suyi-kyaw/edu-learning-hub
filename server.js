@@ -2024,7 +2024,7 @@ function sanitizeHttpUrlServer(rawUrl, fallback = 'https://www.jiede-edu.com') {
 
 function sanitizeAppsScriptRelayUrlServer(rawUrl, strict = false) {
   const raw = String(rawUrl || '').trim().slice(0, 500);
-  if (!raw) return '';
+  if (!raw || /^\(configured via/i.test(raw)) return '';
   try {
     const parsed = new URL(raw);
     const hostOk = parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'script.google.com';
@@ -2066,9 +2066,10 @@ function sanitizeWelcomeEmailConfigServer(raw, updatedByUid = '', existingConfig
       ? prev.autoSendOnRegister
       : defaults.autoSendOnRegister;
 
+  const isAppsPlaceholder = typeof src.appsScriptUrl === 'string' && /^\(configured via/i.test(src.appsScriptUrl.trim());
   const appsScriptUrl =
-    src.appsScriptUrl !== undefined
-      ? sanitizeAppsScriptRelayUrlServer(src.appsScriptUrl, Boolean(opts.strict))
+    src.appsScriptUrl !== undefined && !isAppsPlaceholder
+      ? sanitizeAppsScriptRelayUrlServer(src.appsScriptUrl, Boolean(opts.strict && deliveryMode === 'apps_script'))
       : sanitizeAppsScriptRelayUrlServer(prev.appsScriptUrl || '', false);
 
   let appsScriptSecret = String(prev.appsScriptSecret || '').trim().slice(0, 200);

@@ -33,6 +33,8 @@
   var helperDiagnostics = {
     helperSource: 'initializing',
     backendMode: 'checking',
+    lastSyncTarget: '',
+    lastSyncWarning: '',
     lastError: '',
     lastCheckedAt: 0,
     firebaseConfigLoaded: false,
@@ -137,7 +139,7 @@
 
   function sanitizeAppsScriptUrl(rawUrl, strict) {
     var raw = String(rawUrl || '').trim().slice(0, 500);
-    if (!raw) return '';
+    if (!raw || /^\(configured via/i.test(raw)) return '';
     try {
       var parsed = new URL(raw);
       var hostOk = parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'script.google.com';
@@ -281,6 +283,8 @@
     memFallbackRelaySecret = '';
     memFallbackEmailjsPrivateKey = '';
     memFallbackBrevoApiKey = '';
+    helperDiagnostics.lastSyncTarget = '';
+    helperDiagnostics.lastSyncWarning = '';
   }
 
   function readLocalJson(key, fallbackVal) {
@@ -566,28 +570,149 @@
 
   function isNotFoundBackendResult(res) {
     if (!res) return true;
-    if (res.status === 404) return true;
+    if (res.isNetworkError || res.isHtml || res.status === 0 || res.status === 404 || res.status === 405) return true;
     var errText = String((res.data && res.data.error) || res.error || '').toLowerCase();
-    return !res.ok && (errText === 'not found' || errText.indexOf('http 404') !== -1);
+    return !res.ok && (errText === 'not found' || errText.indexOf('http 404') !== -1 || errText.indexOf('http 405') !== -1);
+  }
+
+  function isFallbackEligibleBackendResult(res) {
+    if (isNotFoundBackendResult(res)) return true;
+    if (!res || res.ok) return false;
+    // Preserve explicit client-side/server validation errors (HTTP 400) so typos are shown clearly
+    if (res.status === 400 && res.data && res.data.error) return false;
+    if (res.status === 401 || res.status === 403 || res.status === 408 || res.status === 429 || res.status >= 500) {
+      return true;
+    }
+    return !res.data || typeof res.data !== 'object';
+  }
+
+  function workerConfigSupportsEmailApi(cfg) {
+    if (!cfg || typeof cfg !== 'object') return false;
+    return (
+      typeof cfg.emailjsServiceId === 'string' ||
+      typeof cfg.brevoSenderEmail === 'string' ||
+      cfg.deliveryMode === 'emailjs' ||
+      cfg.deliveryMode === 'brevo'
+    );
+  }
+
+  function mergeWithLocalFallbackConfig(serverCfg) {
+    var cleanServer = sanitizeConfig(serverCfg);
+    var localStored = readLocalJson(FALLBACK_CONFIG_STORAGE_KEY, null);
+    if (!localStored || typeof localStored !== 'object') {
+      return Object.assign({}, cleanServer, { _savedTo: 'server', _syncWarning: '' });
+    }
+    var cleanLocal = sanitizeConfig(localStored);
+    var serverHasEmailApi = workerConfigSupportsEmailApi(serverCfg);
+    var localHasEmailApi =
+      cleanLocal.deliveryMode === 'emailjs' ||
+      cleanLocal.deliveryMode === 'brevo' ||
+      Boolean(cleanLocal.emailjsServiceId || cleanLocal.emailjsTemplateId || cleanLocal.emailjsPublicKey || cleanLocal.hasBrevoApiKey);
+
+    // If the Worker response doesn't include Email API fields (older deployment) but local browser saved Email API settings, keep them
+    if (!serverHasEmailApi && localHasEmailApi) {
+      return Object.assign({}, cleanServer, cleanLocal, {
+        _savedTo: 'browser',
+        _syncWarning:
+          'Cloudflare Worker returned an older template schema. Keeping your Email API settings saved locally in this browser.'
+      });
+    }
+    return Object.assign({}, cleanServer, { _savedTo: 'server', _syncWarning: '' });
+  }
+
+  async function resolveAuthTokenSafe() {
+    if (global.LinguaAuth && typeof global.LinguaAuth.getIdToken === 'function') {
+      var tok = await global.LinguaAuth.getIdToken().catch(function () {
+        return '';
+      });
+      if (tok) return String(tok).trim();
+    }
+    try {
+      if (global.localStorage) {
+        var stored = String(global.localStorage.getItem('linguapath_api_token') || '').trim();
+        if (stored) return stored;
+      }
+    } catch (_) {}
+    return '';
   }
 
   async function backendFetchSafe(path, init, opts) {
-    if (global.LinguaBackend && typeof global.LinguaBackend.apiFetch === 'function') {
-      return global.LinguaBackend.apiFetch(path, init, opts);
+    var lb = global.LinguaBackend;
+    if (lb && typeof lb.ensureWorkerBaseResolved === 'function') {
+      await lb.ensureWorkerBaseResolved(1200).catch(function () {});
     }
-    var tok =
-      global.LinguaAuth && typeof global.LinguaAuth.getIdToken === 'function'
-        ? await global.LinguaAuth.getIdToken().catch(function () {
-            return '';
-          })
-        : '';
+    if (lb && typeof lb.apiFetch === 'function') {
+      return lb.apiFetch(path, init, opts);
+    }
+    var tok = await resolveAuthTokenSafe();
     var headers = Object.assign({ 'Content-Type': 'application/json' }, (init && init.headers) || {});
     if (tok && !headers.Authorization) headers.Authorization = 'Bearer ' + tok;
-    var r = await fetch(path, Object.assign({}, init || {}, { headers: headers }));
-    var data = await r.json().catch(function () {
-      return null;
-    });
-    return { ok: r.ok, status: r.status, data: data, error: (data && data.error) || '' };
+    var reqInit = Object.assign({}, init || {}, { headers: headers, cache: 'no-store' });
+
+    if (lb && typeof lb.fetchApiWithFailover === 'function') {
+      try {
+        var attempt = await lb.fetchApiWithFailover(path, reqInit, opts || {});
+        var res = attempt && attempt.res;
+        var parsed = attempt && attempt.parsed;
+        var data = parsed ? parsed.data : null;
+        var status = res ? Number(res.status || 0) : 0;
+        return {
+          ok: Boolean(res && res.ok && parsed && !parsed.isHtml),
+          status: status,
+          isHtml: Boolean(parsed && parsed.isHtml),
+          data: data,
+          error: (data && (data.error || data.message)) || (parsed && parsed.error) || (!res || !res.ok ? 'HTTP ' + status : '')
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          status: 0,
+          isNetworkError: true,
+          isHtml: false,
+          data: null,
+          error: err && err.message ? err.message : 'Could not reach backend Worker.'
+        };
+      }
+    }
+
+    var targetUrl = lb && typeof lb.apiUrl === 'function' ? lb.apiUrl(path) : path;
+    try {
+      var r = await fetch(targetUrl, reqInit);
+      var ct = '';
+      try {
+        ct = String((r.headers && r.headers.get && r.headers.get('content-type')) || '').toLowerCase();
+      } catch (_) {}
+      var rawText = await r.text().catch(function () {
+        return '';
+      });
+      var trimmed = String(rawText || '').trim();
+      var isHtml = ct.indexOf('text/html') !== -1 || /^<(?:!doctype|html)/i.test(trimmed);
+      var jsonData = null;
+      if (!isHtml && trimmed) {
+        try {
+          jsonData = JSON.parse(trimmed);
+        } catch (_) {}
+      }
+      return {
+        ok: Boolean(r.ok && !isHtml),
+        status: Number(r.status || 0),
+        isHtml: isHtml,
+        data: jsonData,
+        error:
+          (jsonData && (jsonData.error || jsonData.message)) ||
+          (isHtml ? 'Received HTML error page instead of JSON API (HTTP ' + r.status + ').' : '') ||
+          (!r.ok ? 'HTTP ' + r.status : '')
+      };
+    } catch (netErr) {
+      return {
+        ok: false,
+        status: 0,
+        isNetworkError: true,
+        isHtml: false,
+        data: null,
+        error: netErr && netErr.message ? netErr.message : 'Network error reaching backend.'
+      };
+    }
   }
 
   function getFallbackQueueWithUsers() {
@@ -901,20 +1026,28 @@
     var res = await backendFetchSafe('/api/admin/welcome-email', { method: 'GET' });
     if (res && res.ok && res.data && res.data.success) {
       helperDiagnostics.backendMode = 'backend-api';
+      var mergedCfg = mergeWithLocalFallbackConfig(res.data.config || getDefaultConfig());
+      helperDiagnostics.lastSyncTarget = mergedCfg._savedTo || 'server';
+      helperDiagnostics.lastSyncWarning = mergedCfg._syncWarning || '';
       return {
-        config: res.data.config || getDefaultConfig(),
+        config: mergedCfg,
         queue: Array.isArray(res.data.queue) ? res.data.queue : [],
         pendingCount: Number(res.data.pendingCount || 0),
         gmailStatus: getCombinedGmailSenderStatus()
       };
     }
-    if (!isNotFoundBackendResult(res)) {
-      throw new Error((res && (res.data && res.data.error)) || (res && res.error) || 'Failed to load welcome email settings.');
+    if (!isFallbackEligibleBackendResult(res)) {
+      throw new Error((res && res.data && res.data.error) || (res && res.error) || 'Failed to load welcome email settings.');
     }
 
-    // Fallback when Worker doesn't yet expose /api/admin/welcome-email
+    // Fallback when Worker cannot be reached or rejects the cross-domain token
     helperDiagnostics.backendMode = 'direct-gmail-fallback';
-    var savedCfg = sanitizeConfig(readLocalJson(FALLBACK_CONFIG_STORAGE_KEY, getDefaultConfig()));
+    helperDiagnostics.lastSyncTarget = 'browser';
+    helperDiagnostics.lastSyncWarning = (res && res.error) || 'Using browser-local welcome email settings.';
+    var savedCfg = Object.assign({}, sanitizeConfig(readLocalJson(FALLBACK_CONFIG_STORAGE_KEY, getDefaultConfig())), {
+      _savedTo: 'browser',
+      _syncWarning: helperDiagnostics.lastSyncWarning
+    });
     var queue = getFallbackQueueWithUsers();
     return {
       config: savedCfg,
@@ -929,10 +1062,19 @@
   async function standaloneSaveWelcomeEmailConfig(config) {
     if (!isAdminAuthorized()) throw new Error('Administrator access required.');
     var input = config && typeof config === 'object' ? config : {};
-    if (input.appsScriptUrl) {
-      sanitizeAppsScriptUrl(input.appsScriptUrl, true);
+    var requestedMode = normalizeDeliveryMode(input.deliveryMode);
+    var rawAppsUrl = typeof input.appsScriptUrl === 'string' ? input.appsScriptUrl.trim() : '';
+    var isAppsPlaceholder = /^\(configured via/i.test(rawAppsUrl);
+    if (requestedMode === 'apps_script' && rawAppsUrl && !isAppsPlaceholder) {
+      sanitizeAppsScriptUrl(rawAppsUrl, true);
     }
-    var payload = Object.assign({}, sanitizeConfig(input));
+
+    var sanitizedInput = Object.assign({}, input);
+    if (isAppsPlaceholder || (requestedMode !== 'apps_script' && rawAppsUrl && !sanitizeAppsScriptUrl(rawAppsUrl, false))) {
+      sanitizedInput.appsScriptUrl = '';
+    }
+
+    var payload = Object.assign({}, sanitizeConfig(sanitizedInput));
     if (typeof input.appsScriptSecret === 'string' && input.appsScriptSecret.trim()) {
       payload.appsScriptSecret = stripHeaderControls(input.appsScriptSecret, 200);
     } else if (input.clearAppsScriptSecret === true) {
@@ -949,24 +1091,6 @@
       payload.clearBrevoApiKey = true;
     }
 
-    var res = await backendFetchSafe('/api/admin/welcome-email/config', {
-      method: 'PUT',
-      body: JSON.stringify(payload)
-    });
-    if (res && res.ok && res.data && res.data.success) {
-      helperDiagnostics.backendMode = 'backend-api';
-      if (payload.appsScriptSecret) memFallbackRelaySecret = payload.appsScriptSecret;
-      else if (payload.clearAppsScriptSecret) memFallbackRelaySecret = '';
-      if (payload.emailjsPrivateKey) memFallbackEmailjsPrivateKey = payload.emailjsPrivateKey;
-      else if (payload.clearEmailjsPrivateKey) memFallbackEmailjsPrivateKey = '';
-      if (payload.brevoApiKey) memFallbackBrevoApiKey = payload.brevoApiKey;
-      else if (payload.clearBrevoApiKey) memFallbackBrevoApiKey = '';
-      return res.data.config;
-    }
-    if (!isNotFoundBackendResult(res)) {
-      throw new Error((res && res.data && res.data.error) || (res && res.error) || 'Failed to save welcome email template.');
-    }
-    helperDiagnostics.backendMode = 'direct-gmail-fallback';
     if (payload.appsScriptSecret) memFallbackRelaySecret = payload.appsScriptSecret;
     else if (payload.clearAppsScriptSecret) memFallbackRelaySecret = '';
     if (payload.emailjsPrivateKey) memFallbackEmailjsPrivateKey = payload.emailjsPrivateKey;
@@ -995,8 +1119,61 @@
       ctaLabel: payload.ctaLabel,
       ctaUrl: payload.ctaUrl
     });
+
+    var res = await backendFetchSafe('/api/admin/welcome-email/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    });
+
+    if (res && res.ok && res.data && res.data.success && res.data.config) {
+      var serverCfg = res.data.config;
+      var wantsEmailApi = payload.deliveryMode === 'emailjs' || payload.deliveryMode === 'brevo';
+      var serverDroppedEmailApi =
+        wantsEmailApi && (!workerConfigSupportsEmailApi(serverCfg) || normalizeDeliveryMode(serverCfg.deliveryMode) !== payload.deliveryMode);
+
+      if (serverDroppedEmailApi) {
+        writeLocalJson(FALLBACK_CONFIG_STORAGE_KEY, publicLocal);
+        helperDiagnostics.backendMode = 'direct-gmail-fallback';
+        helperDiagnostics.lastSyncTarget = 'browser';
+        helperDiagnostics.lastSyncWarning =
+          'Live Worker returned an older schema without Email API fields. Auto-saved Email API settings in this browser so you can test and send now.';
+        return Object.assign({}, publicLocal, {
+          savedTo: 'browser',
+          _savedTo: 'browser',
+          _syncWarning: helperDiagnostics.lastSyncWarning
+        });
+      }
+
+      // Mirror non-secret server config locally so reload/offline fallback stays up to date
+      var cleanServerPublic = sanitizeConfig(serverCfg);
+      writeLocalJson(FALLBACK_CONFIG_STORAGE_KEY, cleanServerPublic);
+      helperDiagnostics.backendMode = 'backend-api';
+      helperDiagnostics.lastSyncTarget = 'server';
+      helperDiagnostics.lastSyncWarning = '';
+      return Object.assign({}, serverCfg, {
+        savedTo: 'server',
+        _savedTo: 'server',
+        _syncWarning: ''
+      });
+    }
+
+    if (res && res.status === 400 && res.data && res.data.error) {
+      throw new Error(res.data.error);
+    }
+
+    var warnReason =
+      (res && res.error) ||
+      (res && res.status ? 'Backend returned HTTP ' + res.status : 'Backend Worker could not be reached.');
+    helperDiagnostics.backendMode = 'direct-gmail-fallback';
+    helperDiagnostics.lastSyncTarget = 'browser';
+    helperDiagnostics.lastSyncWarning = warnReason;
+    helperDiagnostics.lastError = warnReason;
     writeLocalJson(FALLBACK_CONFIG_STORAGE_KEY, publicLocal);
-    return publicLocal;
+    return Object.assign({}, publicLocal, {
+      savedTo: 'browser',
+      _savedTo: 'browser',
+      _syncWarning: warnReason
+    });
   }
 
   async function standaloneSendWelcomeEmailViaGmail(params) {
@@ -1029,7 +1206,12 @@
         helperDiagnostics.backendMode = 'backend-api';
         return res.data;
       }
-      if (!isNotFoundBackendResult(res)) {
+      var olderWorkerEmailApiMismatch =
+        (deliveryMode === 'emailjs' || deliveryMode === 'brevo') &&
+        res &&
+        res.data &&
+        res.data.code === 'apps-script-not-configured';
+      if (!isFallbackEligibleBackendResult(res) && !olderWorkerEmailApiMismatch) {
         if (res && (res.status === 401 || (res.data && (res.data.code === 'gmail-token-expired' || res.data.code === 'gmail-token-missing')))) {
           await standaloneDisconnectGmailSender();
         }
@@ -1187,7 +1369,7 @@
       helperDiagnostics.backendMode = 'backend-api';
       return res.data;
     }
-    if (!isNotFoundBackendResult(res)) {
+    if (!isFallbackEligibleBackendResult(res)) {
       throw new Error((res && res.data && res.data.error) || (res && res.error) || 'Failed to remove welcome email queue items.');
     }
     helperDiagnostics.backendMode = 'direct-gmail-fallback';
@@ -1256,6 +1438,8 @@
       helperSource: helperDiagnostics.helperSource,
       mainBundleHasNativeGmail: Boolean(nativeRefs.connectGmailSender),
       backendMode: helperDiagnostics.backendMode,
+      lastSyncTarget: helperDiagnostics.lastSyncTarget,
+      lastSyncWarning: helperDiagnostics.lastSyncWarning,
       firebaseConfigLoaded: helperDiagnostics.firebaseConfigLoaded,
       oAuthClientIdPresent: helperDiagnostics.oAuthClientIdPresent,
       authDomain: helperDiagnostics.authDomain,

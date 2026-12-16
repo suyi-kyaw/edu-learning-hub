@@ -16095,7 +16095,7 @@ function sanitizeHttpUrlWelcomeWorker(rawUrl: unknown, fallback = 'https://www.j
 
 function sanitizeAppsScriptUrlWorker(rawUrl: unknown, strict = false): string {
   const raw = String(rawUrl || '').trim().slice(0, 500);
-  if (!raw) return '';
+  if (!raw || /^\(configured via/i.test(raw)) return '';
   try {
     const parsed = new URL(raw);
     const hostOk = parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'script.google.com';
@@ -16142,9 +16142,10 @@ function sanitizeWelcomeConfigWorker(
       ? prev.autoSendOnRegister
       : d.autoSendOnRegister;
 
+  const isAppsPlaceholder = typeof src.appsScriptUrl === 'string' && /^\(configured via/i.test(src.appsScriptUrl.trim());
   const appsScriptUrl =
-    src.appsScriptUrl !== undefined
-      ? sanitizeAppsScriptUrlWorker(src.appsScriptUrl, strict)
+    src.appsScriptUrl !== undefined && !isAppsPlaceholder
+      ? sanitizeAppsScriptUrlWorker(src.appsScriptUrl, Boolean(strict && deliveryMode === 'apps_script'))
       : sanitizeAppsScriptUrlWorker(prev.appsScriptUrl || '', false);
 
   let appsScriptSecret = String(prev.appsScriptSecret || '').trim().slice(0, 200);

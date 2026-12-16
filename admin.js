@@ -51,6 +51,8 @@
       draftEmailjsPrivateInput: '',
       draftBrevoKeyInput: '',
       generatedSecret: '',
+      syncTarget: '',
+      syncWarning: '',
       userTouchedMode: false,
       loaded: false,
       loading: false,
@@ -21427,7 +21429,11 @@
     if (window.LinguaWelcomeHelper && typeof window.LinguaWelcomeHelper.install === 'function' && window.LinguaAuth) {
       window.LinguaWelcomeHelper.install(window.LinguaAuth);
     }
-    if (window.LinguaAuth && (!methodName || typeof window.LinguaAuth[methodName] === 'function')) {
+    if (
+      window.LinguaAuth &&
+      window.LinguaAuth.__welcomeHelperInstalled &&
+      (!methodName || typeof window.LinguaAuth[methodName] === 'function')
+    ) {
       return window.LinguaAuth;
     }
     if (!window.LinguaWelcomeHelper) {
@@ -21435,7 +21441,7 @@
         welcomeHelperInjectPromise = new Promise((resolve) => {
           try {
             const s = document.createElement('script');
-            s.src = `welcome-email-client.js?v=excel105&t=${Date.now()}`;
+            s.src = `welcome-email-client.js?v=excel106&t=${Date.now()}`;
             s.onload = () => resolve(true);
             s.onerror = () => resolve(false);
             (document.head || document.body || document.documentElement).appendChild(s);
@@ -21459,7 +21465,11 @@
       if (window.LinguaWelcomeHelper && typeof window.LinguaWelcomeHelper.install === 'function' && window.LinguaAuth) {
         window.LinguaWelcomeHelper.install(window.LinguaAuth);
       }
-      if (window.LinguaAuth && (!methodName || typeof window.LinguaAuth[methodName] === 'function')) {
+      if (
+        window.LinguaAuth &&
+        window.LinguaAuth.__welcomeHelperInstalled &&
+        (!methodName || typeof window.LinguaAuth[methodName] === 'function')
+      ) {
         return window.LinguaAuth;
       }
     }
@@ -21487,6 +21497,10 @@
           state.welcomeEmail.draftConfig = Object.assign({}, res.config);
         } else if (force && res.config) {
           state.welcomeEmail.draftConfig = Object.assign({}, res.config);
+        }
+        if (res.config && res.config._savedTo) {
+          state.welcomeEmail.syncTarget = res.config._savedTo;
+          state.welcomeEmail.syncWarning = res.config._syncWarning || '';
         }
         state.welcomeEmail.queue = Array.isArray(res.queue) ? res.queue : [];
         state.welcomeEmail.pendingCount = Number(res.pendingCount || 0);
@@ -21974,6 +21988,23 @@
         ? 'Connected (jiedeedu@gmail.com)'
         : 'Awaiting Google Sign-In';
 
+    const activeSyncTarget = state.welcomeEmail.syncTarget || cfg._savedTo || diag.lastSyncTarget || '';
+    const activeSyncWarning = state.welcomeEmail.syncWarning || cfg._syncWarning || diag.lastSyncWarning || '';
+    const syncBannerHtml =
+      activeSyncTarget === 'browser'
+        ? `
+          <div class="admin-welcome-sync-banner" role="status">
+            <div>
+              <div class="admin-welcome-sync-banner-title">Browser Fallback Active · Settings saved in this browser</div>
+              <div class="admin-welcome-sync-banner-meta">
+                You can send test and queued emails right now. Private keys for auto-send on new sign-ups stay in session memory until synced with your Worker.${activeSyncWarning ? ` (${escapeHTML(activeSyncWarning)})` : ''}
+              </div>
+            </div>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRetryWelcomeWorkerSync">Retry Server Sync</button>
+          </div>
+        `
+        : '';
+
     viewport.innerHTML = `
       <div class="admin-panel-card">
         <div class="admin-panel-head">
@@ -21997,6 +22028,8 @@
             Google OAuth Popup
           </button>
         </div>
+
+        ${syncBannerHtml}
 
         ${activePanelHtml}
 
@@ -22432,7 +22465,8 @@
         if (!liveApi || typeof liveApi.saveWelcomeEmailConfig !== 'function') {
           throw new Error('Welcome email client helper could not load. Please re-check diagnostics.');
         }
-        const rawUrl = String(document.getElementById('welcomeAppsScriptUrlInput')?.value ?? cfg.appsScriptUrl ?? '').trim();
+        const rawUrlRaw = String(document.getElementById('welcomeAppsScriptUrlInput')?.value ?? cfg.appsScriptUrl ?? '').trim();
+        const rawUrl = /^\(configured via/i.test(rawUrlRaw) ? '' : rawUrlRaw;
         const rawSecret = String(document.getElementById('welcomeAppsScriptSecretInput')?.value ?? state.welcomeEmail.draftSecretInput ?? '').trim();
         const rawEjService = String(document.getElementById('welcomeEmailjsServiceInput')?.value ?? cfg.emailjsServiceId ?? '').trim();
         const rawEjTemplate = String(document.getElementById('welcomeEmailjsTemplateInput')?.value ?? cfg.emailjsTemplateId ?? '').trim();
@@ -22474,19 +22508,25 @@
         const saved = await liveApi.saveWelcomeEmailConfig(payload);
         state.welcomeEmail.config = saved;
         state.welcomeEmail.draftConfig = Object.assign({}, saved);
+        state.welcomeEmail.syncTarget = saved._savedTo || saved.savedTo || 'server';
+        state.welcomeEmail.syncWarning = saved._syncWarning || '';
         state.welcomeEmail.draftSecretInput = '';
         state.welcomeEmail.draftEmailjsPrivateInput = '';
         state.welcomeEmail.draftBrevoKeyInput = '';
         state.welcomeEmail.userTouchedMode = true;
         renderWelcomeEmailTab(viewport);
-        toast(
-          (saved.deliveryMode === 'emailjs' && saved.emailjsConfigured) ||
-          (saved.deliveryMode === 'brevo' && saved.brevoConfigured)
-            ? 'Email API settings saved! Send a test email below to confirm.'
-            : saved.relayConfigured && saved.deliveryMode === 'apps_script'
-            ? 'Apps Script relay settings saved! Send a test email below to confirm.'
-            : 'Welcome email settings saved.'
-        );
+        if (state.welcomeEmail.syncTarget === 'browser') {
+          toast('Saved Email API settings in this browser! You can send a test email now.');
+        } else {
+          toast(
+            (saved.deliveryMode === 'emailjs' && saved.emailjsConfigured) ||
+            (saved.deliveryMode === 'brevo' && saved.brevoConfigured)
+              ? 'Email API settings saved! Send a test email below to confirm.'
+              : saved.relayConfigured && saved.deliveryMode === 'apps_script'
+              ? 'Apps Script relay settings saved! Send a test email below to confirm.'
+              : 'Welcome email settings saved.'
+          );
+        }
       } catch (err) {
         toast(err instanceof Error ? err.message : 'Failed to save welcome email settings.', 'error');
       } finally {
@@ -22505,6 +22545,11 @@
     const btnSaveRelay = document.getElementById('btnSaveAppsScriptRelay');
     if (btnSaveRelay) {
       btnSaveRelay.onclick = () => void saveFullWelcomeSettings(btnSaveRelay, 'Save Relay Settings');
+    }
+
+    const btnRetrySync = document.getElementById('btnRetryWelcomeWorkerSync');
+    if (btnRetrySync) {
+      btnRetrySync.onclick = () => void saveFullWelcomeSettings(btnRetrySync, 'Retry Server Sync');
     }
 
     // Live template state sync + preview update without losing cursor focus
@@ -22867,6 +22912,8 @@
       draftEmailjsPrivateInput: '',
       draftBrevoKeyInput: '',
       generatedSecret: '',
+      syncTarget: '',
+      syncWarning: '',
       userTouchedMode: false,
       loaded: false,
       loading: false,

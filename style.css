@@ -28320,3 +28320,43 @@ video:-moz-full-screen {
   color: #f8fafc;
 }
 
+.admin-welcome-sync-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #1e293b;
+  font-size: 0.83rem;
+  line-height: 1.5;
+}
+
+.admin-welcome-sync-banner-title {
+  font-weight: 700;
+  color: #b45309;
+  margin-bottom: 2px;
+}
+
+.admin-welcome-sync-banner-meta {
+  color: #475569;
+  font-size: 0.79rem;
+}
+
+[data-theme="dark"] .admin-welcome-sync-banner {
+  background: #0f172a;
+  border-color: #334155;
+  color: #e2e8f0;
+}
+
+[data-theme="dark"] .admin-welcome-sync-banner-title {
+  color: #fbbf24;
+}
+
+[data-theme="dark"] .admin-welcome-sync-banner-meta {
+  color: #94a3b8;
+}
