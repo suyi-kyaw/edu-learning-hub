@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-16T02:41:51.159Z",
+  "updatedAt": "2026-12-16T02:41:54.409Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -25,15 +25,15 @@
       "mustChangePassword": false,
       "passwordSalt": "b0105f8c1c0deeea1c0b92e3f7f9fb06",
       "passwordHash": "sha256$b0105f8c1c0deeea1c0b92e3f7f9fb06$b203c3444d568c20ebf8a0c0a5354685c8e7e9b65276f180b2a02602d621dbe9",
-      "lastLessonId": "hsk-4861",
-      "lastLessonTab": "listening",
+      "lastLessonId": "hsk2-01",
+      "lastLessonTab": "video",
       "lastLessonVideoIndex": 0,
-      "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"complete\",\"maxPct\":100,\"updatedAt\":\"2026-12-09T05:21:58.710Z\"}}}",
-      "lessonProgressJson": "{\"hsk2-01\":{\"completedTabs\":[\"video\"],\"totalTabs\":6,\"highestUnlockedTab\":\"listening\",\"lastCompletedTab\":\"video\",\"progressPct\":17,\"isCompleted\":false,\"updatedAt\":\"2026-12-09T05:21:58.710Z\"}}",
-      "lastLessonUpdatedAt": "2026-12-12T12:02:46.647Z",
+      "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"new\",\"maxPct\":0,\"updatedAt\":\"2026-12-16T02:41:52.179Z\"}}}",
+      "lessonProgressJson": "{\"hsk2-01\":{\"completedTabs\":[],\"totalTabs\":5,\"highestUnlockedTab\":\"video\",\"lastCompletedTab\":\"\",\"progressPct\":0,\"isCompleted\":false,\"updatedAt\":\"2026-12-16T02:41:52.178Z\"}}",
+      "lastLessonUpdatedAt": "2026-12-16T02:41:52.248Z",
       "isNewUser": false,
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-15T13:54:18.915Z"
+      "updatedAt": "2026-12-16T02:41:54.405Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -543,20 +543,18 @@
       "skillProgress": {
         "hsk2-01": {
           "tabProgress": {
-            "completedTabs": [
-              "video"
-            ],
-            "totalTabs": 6,
-            "highestUnlockedTab": "listening",
-            "lastCompletedTab": "video",
-            "progressPct": 17,
+            "completedTabs": [],
+            "totalTabs": 5,
+            "highestUnlockedTab": "video",
+            "lastCompletedTab": "",
+            "progressPct": 0,
             "isCompleted": false,
-            "updatedAt": "2026-12-09T05:21:58.710Z"
+            "updatedAt": "2026-12-16T02:41:52.178Z"
           }
         }
       },
       "missedItems": [],
-      "updatedAt": "2026-12-16T02:41:51.157Z"
+      "updatedAt": "2026-12-16T02:41:52.728Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
