@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-16T03:33:43.642Z",
+  "updatedAt": "2026-12-16T03:43:41.881Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -527,6 +527,38 @@
       "isNewUser": false,
       "createdAt": "2026-12-07T08:58:44.117Z",
       "updatedAt": "2026-12-10T09:13:15.904Z"
+    },
+    "usr_7b59f59d18dbc315f276": {
+      "uid": "usr_7b59f59d18dbc315f276",
+      "username": "test_session_1797392621529",
+      "email": "test_session_1797392621529@example.com",
+      "phoneNumber": "",
+      "dob": "",
+      "role": "student",
+      "accountStatus": "active",
+      "membershipStatus": "free",
+      "membershipPlan": "none",
+      "membershipExpiresAt": "",
+      "membershipUpdatedAt": "2026-12-16T03:43:41.548Z",
+      "subscribedLessonIds": [],
+      "subscribedCourses": [],
+      "practiceLessonIds": [],
+      "practiceCourses": [],
+      "linkedProviders": [
+        "password"
+      ],
+      "mustChangePassword": false,
+      "passwordSalt": "326d2b153487b13515c9f3e2d0981f98",
+      "passwordHash": "sha256$326d2b153487b13515c9f3e2d0981f98$914dbf6bb2949ed70f226c6a854f56b9610e828d52b2db9a52f36036733b14ce",
+      "lastLessonId": "",
+      "lastLessonTab": "",
+      "lastLessonVideoIndex": 0,
+      "videoProgressJson": "{}",
+      "lessonProgressJson": "{}",
+      "lastLessonUpdatedAt": "",
+      "isNewUser": true,
+      "createdAt": "2026-12-16T03:43:41.548Z",
+      "updatedAt": "2026-12-16T03:43:41.548Z"
     }
   },
   "userProgress": {
@@ -781,6 +813,20 @@
       "skillProgress": {},
       "missedItems": [],
       "updatedAt": "2026-12-16T02:41:10.180Z"
+    },
+    "usr_7b59f59d18dbc315f276": {
+      "uid": "usr_7b59f59d18dbc315f276",
+      "currentStreak": 0,
+      "bestStreak": 0,
+      "lastCompletedDate": "",
+      "streakDates": [],
+      "completedLessonIds": [],
+      "reminderEnabled": true,
+      "reminderTime": "18:00",
+      "lastNotifiedDate": "",
+      "skillProgress": {},
+      "missedItems": [],
+      "updatedAt": "2026-12-16T03:43:41.548Z"
     }
   },
   "subscriptionRequests": [],
