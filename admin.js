@@ -21286,32 +21286,10 @@
 
   function evaluateAdminCompactNavFit() {
     const workspace = document.getElementById('adminWorkspace');
-    const sidebar = document.getElementById('adminSidebar');
     if (!workspace || workspace.hidden) return;
 
     const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
-    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
-    const headerEl = document.querySelector('#sharedHeader header, header.site-header, .site-header');
-    const headerHeight = headerEl ? Math.ceil(headerEl.getBoundingClientRect().height) : 72;
-    const availableHeight = Math.max(240, vh - headerHeight);
-
-    if (sidebar) {
-      if (!adminCompactNavMode && vw > 900) {
-        const measured = Math.max(sidebar.scrollHeight, sidebar.offsetHeight);
-        if (measured > 120) {
-          cachedAdminSidebarRequiredHeight = measured;
-        }
-      }
-      if (!cachedAdminSidebarRequiredHeight) {
-        const btnCount = sidebar.querySelectorAll('.admin-nav-btn').length || 11;
-        // Sidebar header (~64px) + vertical padding/gap (~58px) + each nav item (~43px + 4px gap)
-        cachedAdminSidebarRequiredHeight = 122 + btnCount * 47;
-      }
-    }
-
-    const shouldCollapse =
-      vw <= 900 ||
-      (cachedAdminSidebarRequiredHeight > 0 && cachedAdminSidebarRequiredHeight > availableHeight);
+    const shouldCollapse = vw <= 900;
 
     if (shouldCollapse !== adminCompactNavMode) {
       adminCompactNavMode = shouldCollapse;
@@ -21747,15 +21725,32 @@
       </div>
     `;
 
+    const resolveLiveGmailApi = async (methodName) => {
+      let current = window.LinguaAuth;
+      if (current && (!methodName || typeof current[methodName] === 'function')) {
+        return current;
+      }
+      for (let i = 0; i < 20; i += 1) {
+        await new Promise((r) => setTimeout(r, 60));
+        current = window.LinguaAuth;
+        if (current && (!methodName || typeof current[methodName] === 'function')) {
+          return current;
+        }
+      }
+      return current || null;
+    };
+
     // Wire Gmail OAuth connect / disconnect
     const handleConnectGmail = async (btn) => {
-      if (!api || typeof api.connectGmailSender !== 'function') {
-        toast('Gmail client helper not ready yet. Please refresh.', 'error');
-        return;
-      }
       if (btn) btn.disabled = true;
       try {
-        await api.connectGmailSender();
+        const liveApi = await resolveLiveGmailApi('connectGmailSender');
+        if (!liveApi || typeof liveApi.connectGmailSender !== 'function') {
+          if (btn) btn.disabled = false;
+          toast('Gmail client helper not ready yet. Please refresh.', 'error');
+          return;
+        }
+        await liveApi.connectGmailSender();
         toast('Connected jiedeedu@gmail.com for this session.');
         renderWelcomeEmailTab(viewport);
       } catch (err) {
@@ -21773,8 +21768,9 @@
     const btnDisconnect = document.getElementById('btnDisconnectGmailSender');
     if (btnDisconnect) {
       btnDisconnect.onclick = async () => {
-        if (api && typeof api.disconnectGmailSender === 'function') {
-          await api.disconnectGmailSender();
+        const liveApi = window.LinguaAuth || api;
+        if (liveApi && typeof liveApi.disconnectGmailSender === 'function') {
+          await liveApi.disconnectGmailSender();
         }
         toast('Disconnected jiedeedu@gmail.com from this browser session.');
         renderWelcomeEmailTab(viewport);
@@ -21837,7 +21833,11 @@
         btnSaveTemplate.disabled = true;
         btnSaveTemplate.textContent = 'Saving…';
         try {
-          const saved = await api.saveWelcomeEmailConfig({
+          const liveApi = await resolveLiveGmailApi('saveWelcomeEmailConfig');
+          if (!liveApi || typeof liveApi.saveWelcomeEmailConfig !== 'function') {
+            throw new Error('Welcome email client helper not ready yet. Please refresh.');
+          }
+          const saved = await liveApi.saveWelcomeEmailConfig({
             enabled: cfg.enabled !== false,
             senderName: cfg.senderName,
             subject: cfg.subject,
@@ -21888,7 +21888,11 @@
           recipients: [{ recipientName: 'Test Recipient', recipientEmail: target }],
           confirmLabel: 'Send Test Email',
           onConfirm: async () => {
-            await api.sendWelcomeEmailViaGmail({
+            const liveApi = await resolveLiveGmailApi('sendWelcomeEmailViaGmail');
+            if (!liveApi || typeof liveApi.sendWelcomeEmailViaGmail !== 'function') {
+              throw new Error('Gmail client helper not ready yet. Please refresh.');
+            }
+            await liveApi.sendWelcomeEmailViaGmail({
               mode: 'test',
               testEmail: target,
               configOverride: {
@@ -21917,7 +21921,11 @@
           recipients: pendingList,
           confirmLabel: `Send ${pendingList.length} Email${pendingList.length === 1 ? '' : 's'}`,
           onConfirm: async () => {
-            const out = await api.sendWelcomeEmailViaGmail({
+            const liveApi = await resolveLiveGmailApi('sendWelcomeEmailViaGmail');
+            if (!liveApi || typeof liveApi.sendWelcomeEmailViaGmail !== 'function') {
+              throw new Error('Gmail client helper not ready yet. Please refresh.');
+            }
+            const out = await liveApi.sendWelcomeEmailViaGmail({
               mode: 'batch',
               queueIds: pendingList.map((q) => q.queueId)
             });
@@ -21967,7 +21975,11 @@
           recipients: [target],
           confirmLabel: 'Send Welcome Email',
           onConfirm: async () => {
-            const out = await api.sendWelcomeEmailViaGmail({
+            const liveApi = await resolveLiveGmailApi('sendWelcomeEmailViaGmail');
+            if (!liveApi || typeof liveApi.sendWelcomeEmailViaGmail !== 'function') {
+              throw new Error('Gmail client helper not ready yet. Please refresh.');
+            }
+            const out = await liveApi.sendWelcomeEmailViaGmail({
               mode: 'single',
               queueIds: [target.queueId]
             });
@@ -21987,7 +21999,11 @@
         if (!qid) return;
         btn.disabled = true;
         try {
-          const out = await api.dismissWelcomeEmailQueueItems([qid]);
+          const liveApi = await resolveLiveGmailApi('dismissWelcomeEmailQueueItems');
+          if (!liveApi || typeof liveApi.dismissWelcomeEmailQueueItems !== 'function') {
+            throw new Error('Welcome email client helper not ready yet. Please refresh.');
+          }
+          const out = await liveApi.dismissWelcomeEmailQueueItems([qid]);
           state.welcomeEmail.queue = Array.isArray(out.queue) ? out.queue : state.welcomeEmail.queue;
           state.welcomeEmail.pendingCount = Number(out.pendingCount || 0);
           updateNavCounts();

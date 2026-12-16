@@ -729,7 +729,7 @@
     const loadAuthUi = () => {
       if (!window.LinguaAuthUI && !document.querySelector('script[src*="auth-ui.js"]')) {
         const s3 = document.createElement('script');
-        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel100');
+        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel101');
         s3.defer = true;
         document.body.appendChild(s3);
       }
@@ -748,7 +748,7 @@
     };
     if (!window.LinguaAuth && !document.querySelector('script[src*="vendor/firebase-app.js"]')) {
       const s1 = document.createElement('script');
-      s1.src = resolveHeaderAppUrl('vendor/firebase-app.js?v=excel100');
+      s1.src = resolveHeaderAppUrl('vendor/firebase-app.js?v=excel101');
       s1.defer = true;
       s1.onload = loadFastAuth;
       document.body.appendChild(s1);

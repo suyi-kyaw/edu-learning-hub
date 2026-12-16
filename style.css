@@ -15031,6 +15031,7 @@ body.admin-page {
   position: -webkit-sticky;
   position: sticky;
   top: 71px;
+  min-height: calc(100vh - 72px);
   max-height: calc(100vh - 71px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -16252,6 +16253,7 @@ body.admin-page {
 .admin-shell.is-compact-nav .admin-sidebar {
   position: static;
   top: auto;
+  min-height: 0;
   max-height: none;
   overflow-y: visible;
   display: none;
@@ -16301,6 +16303,7 @@ body.admin-page {
   .admin-sidebar {
     position: static;
     top: auto;
+    min-height: 0;
     max-height: none;
     overflow-y: visible;
     display: none;
