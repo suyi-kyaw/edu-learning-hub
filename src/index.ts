@@ -12582,8 +12582,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         );
       }
 
-      // Step 5: Issue single-use 6-digit verification code + clickable link and send verification email
-      const verifRes = await issueAndSendEmailVerificationWorker(env, userRow, request, body.appOrigin);
+      // Step 5: Issue single-use 6-digit verification code & send verification email (bounded wait so registration never times out)
+      const verifRes = await issueAndSendEmailVerificationWorker(env, userRow, request, body.appOrigin, ctx);
 
       return json(
         {
@@ -16840,15 +16840,15 @@ function getDefaultEmailTemplatesWorker(): Record<string, EmailTemplateRecordWor
         '',
         'Verification Code: {{verificationCode}}',
         '',
-        'Or click the confirmation button/link below to verify immediately:',
+        'Click the Confirm Email button below to open the verification page and enter this 6-digit code:',
         '{{verificationLink}}',
         '',
-        'This code and link expire in 15 minutes. If you did not create this account, you can safely ignore this email.',
+        'This verification code expires in 15 minutes. If you did not create this account, you can safely ignore this email.',
         '',
         'Warm regards,',
         'JiedeEdu Team'
       ].join('\n'),
-      ctaLabel: 'Confirm Email Address',
+      ctaLabel: 'Confirm Email',
       ctaUrl: 'https://www.jiede-edu.com',
       updatedAt: ''
     },
@@ -17476,7 +17476,8 @@ async function issueAndSendEmailVerificationWorker(
   env: Env,
   targetUser: any,
   request: Request,
-  rawOrigin?: unknown
+  rawOrigin?: unknown,
+  ctx?: ExecutionContext
 ): Promise<{ email: string; queued: boolean; emailSent: boolean; queueItem: any }> {
   const targetUid = String(targetUser.uid);
   const cleanEmail = String(getRowField(targetUser, 'email') || '').trim().toLowerCase();
@@ -17487,7 +17488,8 @@ async function issueAndSendEmailVerificationWorker(
   const codeHash = await hmacEmailCodeWorker(env, targetUid, cleanEmail, code);
   const tokenHash = await hmacEmailCodeWorker(env, `link:${targetUid}`, cleanEmail, linkToken);
   const appOrigin = resolveVerificationAppOriginWorker(request, rawOrigin);
-  const verificationLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(targetUid)}&token=${encodeURIComponent(linkToken)}`;
+  // Link opens the unified Confirm Email screen pre-bound to uid & email so the user enters their 6-digit code
+  const verificationLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(targetUid)}&email=${encodeURIComponent(cleanEmail)}`;
 
   await writeEmailVerificationRecordWorker(env.DB, targetUid, {
     codeHash,
@@ -17512,14 +17514,28 @@ async function issueAndSendEmailVerificationWorker(
   let emailSent = false;
   let finalItem = qItem;
   if (qItem) {
-    const sentRes = await tryAutoSendWelcomeItemWorker(env, qItem, {
+    const sendPromise = tryAutoSendWelcomeItemWorker(env, qItem, {
       templateId: 'email_verification',
       verificationCode: code,
       verificationLink
     }).catch(() => null);
-    if (sentRes) {
-      emailSent = sentRes.sent;
-      finalItem = sentRes.item;
+    if (ctx) {
+      // Wait up to 6.5s so normal sends finish before returning, while slow SMTP/Apps Script continues safely in background
+      runInBackground(ctx, sendPromise);
+      const sentRes = await Promise.race([
+        sendPromise,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 6500))
+      ]);
+      if (sentRes) {
+        emailSent = sentRes.sent;
+        finalItem = sentRes.item;
+      }
+    } else {
+      const sentRes = await sendPromise;
+      if (sentRes) {
+        emailSent = sentRes.sent;
+        finalItem = sentRes.item;
+      }
     }
   }
   return {
@@ -18318,14 +18334,19 @@ async function handleWorkerWelcomeEmailSend(
     for (const r of cleanRecipients) {
       const nowIso = new Date().toISOString();
       let verifCode = '';
+      let verifLink = '';
       if (tpl.templateId === 'email_verification' && r.uid) {
         const rndBytes = new Uint32Array(1);
         crypto.getRandomValues(rndBytes);
         verifCode = String(100000 + (rndBytes[0] % 900000));
         const codeHash = await hmacEmailCodeWorker(env, r.uid, r.recipientEmail, verifCode);
+        const appOrigin = resolveVerificationAppOriginWorker(request, body?.appOrigin);
+        verifLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(r.uid)}&email=${encodeURIComponent(r.recipientEmail)}`;
         await writeEmailVerificationRecordWorker(env.DB, r.uid, {
           codeHash,
           email: r.recipientEmail,
+          attempts: 0,
+          lastSentAt: Date.now(),
           expiresAt: Date.now() + 15 * 60 * 1000,
           createdAt: nowIso
         });
@@ -18349,6 +18370,7 @@ async function handleWorkerWelcomeEmailSend(
         const rendered = renderWelcomeContentWorker(activeCfg, qItem, {
           templateId: tpl.templateId,
           verificationCode: verifCode,
+          verificationLink: verifLink,
           context: customCtx
         });
         const sent = await sendWithSelectedDelivery({

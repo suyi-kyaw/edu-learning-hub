@@ -9217,7 +9217,7 @@ async function registerWithEmail(
             appOrigin
           })
         },
-        { retries: 1, timeoutMs: 18000 }
+        { retries: 0, timeoutMs: 25000 }
       );
       if (explicitLoggedOutFlag || authSessionEpoch !== regEpoch) {
         return newProfile;
@@ -9265,7 +9265,7 @@ async function registerWithEmail(
         onProgress?.(
           'verifying',
           res.data.verificationEmailSent
-            ? `Account saved to Database & Excel! A verification code & confirmation link have been sent to ${cleanEmail}.`
+            ? `Account saved to Database & Excel! A 6-digit verification code has been sent to ${cleanEmail}.`
             : `Account saved to Database & Excel! Verification email queued for ${cleanEmail}.`
         );
         state.ready = true;
@@ -9282,7 +9282,13 @@ async function registerWithEmail(
         };
       }
 
-      if (res.ok && res.data?.success && res.data?.token && res.data?.user?.uid) {
+      if (
+        res.ok &&
+        res.data?.success &&
+        res.data?.token &&
+        res.data?.user?.uid &&
+        (res.data?.emailVerified === true || res.data?.user?.role === 'admin')
+      ) {
         onProgress?.('saving', 'Account saved to Database & Excel…');
         const syncedUid = String(res.data.user.uid);
         setTransientSessionCredentials(cleanEmail, rawPassword);
@@ -9338,21 +9344,25 @@ async function registerWithEmail(
         );
         dupErr.code = res.data?.code || 'email-already-in-use';
         throw dupErr;
+      } else {
+        // CRITICAL: Never fall back to an auto-verified local session when a backend is configured!
+        setApiToken(null);
+        clearAuthSession();
+        const srvErr: any = new Error(
+          (!res.isHtml && res.data?.error) ||
+            'Could not complete registration on the server right now. Please try again.'
+        );
+        srvErr.code = (!res.isHtml && res.data?.code) || 'registration-server-error';
+        throw srvErr;
       }
     } catch (syncErr: any) {
-      if (
-        syncErr?.code === 'email-not-verified' ||
-        syncErr?.requiresEmailVerification ||
-        syncErr?.code === 'email-already-in-use' ||
-        (syncErr?.message && /already exists/i.test(String(syncErr.message)))
-      ) {
-        throw syncErr;
-      }
-      console.warn('[CLIENT_AUTH] Backend unavailable during registration; falling back to Excel store.');
+      setApiToken(null);
+      clearAuthSession();
+      throw syncErr;
     }
   }
 
-  // 2. OFFLINE / STATIC FALLBACK: Only runs when backend is absent or unreachable
+  // 2. OFFLINE / STATIC FALLBACK: Only runs when NO backend server is configured at all
   if (!syncedToCloudflare) {
     // Bypass TTL so we read the freshest available data/users.json while deletedUsers tombstones are STILL intact!
     await loadBaseWorkbookFromExcel(true, true);

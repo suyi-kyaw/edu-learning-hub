@@ -382,6 +382,11 @@
       type: 'success',
       text: 'Email verified! Welcome to JiedeEdu — your Welcome Email has been sent.'
     };
+    if (!nextState?.user) {
+      closeModal();
+      window.location.href = 'account.html#profile';
+      return;
+    }
     renderModal();
   }
 
@@ -1812,7 +1817,7 @@
       {
         id: 'verifying',
         label: 'Verify your email address',
-        desc: 'Confirm using the 6-digit verification code or clickable link sent to your inbox'
+        desc: 'Enter the 6-digit verification code sent to your email address'
       },
       {
         id: 'done',
@@ -1825,9 +1830,7 @@
       phase === 'success'
         ? 'Email Verified & Welcome!'
         : isAwaitingVerification
-        ? registrationState.fromSignIn
-          ? 'Confirm Your Email to Sign In'
-          : 'Verify Your Email Address'
+        ? 'Confirm Your Email Address'
         : phase === 'error'
         ? isDuplicate
           ? 'Account Already Registered'
@@ -1847,9 +1850,7 @@
         : isAwaitingVerification
         ? phase === 'verifying_code'
           ? 'Confirming Your Email Address…'
-          : registrationState.fromSignIn
-          ? 'Email Confirmation Required Before Sign In'
-          : 'Account Saved — Check Your Email to Confirm'
+          : 'Enter Your 6-Digit Verification Code'
         : phase === 'error'
         ? isDuplicate
           ? 'Email Already Registered'
@@ -1862,9 +1863,9 @@
           'Your email has been verified and your Welcome Email has been sent. Opening your profile dashboard…'
         : isAwaitingVerification
         ? phase === 'verifying_code'
-          ? 'Verifying your confirmation code/link and sending your Welcome Email…'
+          ? 'Verifying your 6-digit code and sending your Welcome Email…'
           : registrationState.verificationNotice ||
-            `We saved your account and sent a verification email to ${displayEmail || 'your inbox'} with both a 6-digit code and a clickable confirmation link. Please confirm your email before signing in.`
+            `We sent a 6-digit verification code to ${displayEmail || 'your email address'}. Enter the 6-digit code below to confirm your email address and activate your account.`
         : phase === 'error'
         ? isDuplicate
           ? registrationState.errorMessage || 'An account with this email already exists. Please sign in instead.'
@@ -1882,15 +1883,33 @@
     const cooldownSec = Math.max(0, Number(registrationState.resendCooldownSec || 0));
     const resendLabel =
       cooldownSec > 0 ? `Resend Verification Email (${cooldownSec}s)` : 'Resend Verification Email';
+    const needsManualEmailInput = !registrationState.pendingUid && !displayEmail;
 
     const verifyPanelHtml = isAwaitingVerification
       ? `
         <div class="lp-verify-box" aria-label="Email verification confirmation">
           <h3 class="lp-verify-box-title">Enter 6-Digit Verification Code</h3>
           <p class="lp-verify-box-desc">
-            Open the verification email sent to <strong>${escapeHTML(displayEmail || 'your email address')}</strong> (check your Spam/Junk folder if needed). You can either click the <strong>Confirm Email Address</strong> button in that email or enter the 6-digit code below:
+            Open the verification email sent to <strong>${escapeHTML(displayEmail || 'your email address')}</strong> (check your Spam/Junk folder if needed), then enter the 6-digit code below and click <strong>Confirm Email</strong>:
           </p>
           <form id="lpVerifyEmailForm" class="lp-verify-code-form" novalidate>
+            ${
+              needsManualEmailInput
+                ? `
+                  <div class="lp-field" style="margin-bottom:8px;">
+                    <label for="lpVerifyEmailAddressInput">Registered Email Address</label>
+                    <input
+                      type="email"
+                      id="lpVerifyEmailAddressInput"
+                      placeholder="you@example.com"
+                      value="${escapeHTML(registrationState.pendingEmail || '')}"
+                      ${phase === 'verifying_code' ? 'disabled' : ''}
+                      required
+                    />
+                  </div>
+                `
+                : ''
+            }
             <div class="lp-verify-code-row">
               <input
                 type="text"
@@ -3227,11 +3246,11 @@
             username: regResult.username || creds.username,
             verificationEmailSent: sentNow,
             notice: sentNow
-              ? `Account saved to Database & Excel! We sent a verification email to ${targetEmail} with a 6-digit code and a clickable confirmation link.`
-              : `Account saved to Database & Excel! A verification email for ${targetEmail} has been prepared. Check your inbox (and spam folder) or click Resend below.`,
+              ? `Account saved to Database & Excel! We sent a 6-digit verification code to ${targetEmail}. Enter the code below to confirm your email address.`
+              : `Account saved to Database & Excel! A 6-digit verification code for ${targetEmail} has been prepared. Check your inbox (and spam folder) or click Resend below.`,
             startCooldownSec: 60
           });
-          showToast('Account saved! Please confirm your email to activate login.', 'info');
+          showToast('Account saved! Enter the 6-digit code from your email to confirm.', 'info');
           return;
         }
 
@@ -3268,7 +3287,14 @@
       }
     }
 
-    // Verification code form controls
+    // Verification code form controls (unified across Registration, Sign-In, and Email Link)
+    const verifyEmailAddrInput = document.getElementById('lpVerifyEmailAddressInput');
+    if (verifyEmailAddrInput) {
+      verifyEmailAddrInput.oninput = () => {
+        registrationState.pendingEmail = String(verifyEmailAddrInput.value || '').trim().toLowerCase();
+      };
+    }
+
     const verifyCodeInput = document.getElementById('lpVerifyEmailCodeInput');
     if (verifyCodeInput) {
       verifyCodeInput.oninput = () => {
@@ -3280,59 +3306,160 @@
       };
     }
 
-    const verifyEmailForm = document.getElementById('lpVerifyEmailForm');
-    if (verifyEmailForm) {
-      verifyEmailForm.onsubmit = async (e) => {
-        e.preventDefault();
-        if (!api || typeof api.verifyEmailRegistration !== 'function') return;
-        const code = String(document.getElementById('lpVerifyEmailCodeInput')?.value || '')
-          .replace(/\D/g, '')
-          .trim();
-        registrationState.verificationCodeDraft = code;
-        if (!/^\d{6}$/.test(code)) {
-          registrationState.verificationError = 'Please enter the 6-digit verification code from your email.';
-          renderModal();
-          return;
-        }
+    async function waitForAuthMethod(methodName, maxAttempts = 50) {
+      let curApi = getAuthApi();
+      for (let i = 0; i < maxAttempts && (!curApi || typeof curApi[methodName] !== 'function'); i += 1) {
+        await new Promise((r) => setTimeout(r, 80));
+        curApi = getAuthApi();
+      }
+      return curApi && typeof curApi[methodName] === 'function' ? curApi : null;
+    }
 
-        registrationState.phase = 'verifying_code';
-        registrationState.verificationError = '';
+    function resolveDirectVerifyEndpoint(pathSuffix) {
+      const cfg = window.LINGUA_BACKEND_CONFIG || {};
+      const base =
+        typeof window.getLinguaBackendUrl === 'function'
+          ? String(window.getLinguaBackendUrl() || '').replace(/\/+$/, '')
+          : String(cfg.apiBaseUrl || '').replace(/\/+$/, '');
+      return base ? `${base}${pathSuffix}` : pathSuffix;
+    }
+
+    async function submitVerificationCode() {
+      if (registrationState.phase === 'verifying_code') return;
+      const code = String(document.getElementById('lpVerifyEmailCodeInput')?.value || registrationState.verificationCodeDraft || '')
+        .replace(/\D/g, '')
+        .trim();
+      registrationState.verificationCodeDraft = code;
+      const manualEmail = String(document.getElementById('lpVerifyEmailAddressInput')?.value || '').trim().toLowerCase();
+      if (manualEmail) {
+        registrationState.pendingEmail = manualEmail;
+      }
+      const targetUid = String(registrationState.pendingUid || '').trim();
+      const targetEmail = String(registrationState.pendingEmail || registrationState.draftMeta?.email || '').trim().toLowerCase();
+
+      if (!targetUid && !targetEmail) {
+        registrationState.verificationError = 'Please enter your registered email address and 6-digit verification code.';
         renderModal();
+        return;
+      }
+      if (!/^\d{6}$/.test(code)) {
+        registrationState.verificationError = 'Please enter the 6-digit verification code from your email.';
+        renderModal();
+        const codeField = document.getElementById('lpVerifyEmailCodeInput');
+        if (codeField) codeField.focus();
+        return;
+      }
 
-        try {
-          const vRes = await api.verifyEmailRegistration({
-            uid: registrationState.pendingUid || undefined,
-            email: registrationState.pendingEmail || registrationState.draftMeta?.email || undefined,
+      registrationState.phase = 'verifying_code';
+      registrationState.verificationError = '';
+      renderModal();
+
+      try {
+        const readyApi = await waitForAuthMethod('verifyEmailRegistration', 40);
+        let vRes;
+        if (readyApi) {
+          vRes = await readyApi.verifyEmailRegistration({
+            uid: targetUid || undefined,
+            email: targetEmail || undefined,
             code
           });
-          completePostVerificationRedirect(vRes);
-        } catch (err) {
-          registrationState.phase = 'awaiting_verification';
-          registrationState.verificationError = formatAuthError(
-            err,
-            'Invalid or expired verification code. Please check your email or request a new code.'
-          );
-          renderModal();
+        } else {
+          // Direct API fallback so clicking Confirm Email never fails silently even on slow script hydration
+          const rawRes = await fetch(resolveDirectVerifyEndpoint('/api/auth/verify-email'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ uid: targetUid || undefined, email: targetEmail || undefined, code })
+          });
+          const data = await rawRes.json().catch(() => ({}));
+          if (!rawRes.ok || !data?.success) {
+            throw new Error(data?.error || 'Invalid or expired verification code. Please check your email or request a new code.');
+          }
+          try {
+            if (data.token) localStorage.setItem('linguapath_api_token_v1', String(data.token));
+            if (data.user?.uid) localStorage.setItem('linguapath_excel_session_uid_v1', String(data.user.uid));
+          } catch (_) {}
+          vRes = {
+            success: true,
+            emailVerified: true,
+            welcomeEmailSent: Boolean(data.welcomeEmailSent),
+            welcomeQueueItem: data.welcomeQueueItem || null,
+            profile: data.profile || null,
+            user: data.user || null
+          };
         }
+        completePostVerificationRedirect(vRes);
+      } catch (err) {
+        registrationState.phase = 'awaiting_verification';
+        registrationState.verificationError = formatAuthError(
+          err,
+          'Invalid or expired verification code. Please check your email or request a new code.'
+        );
+        renderModal();
+        const codeField = document.getElementById('lpVerifyEmailCodeInput');
+        if (codeField) codeField.focus();
+      }
+    }
+
+    const verifyEmailForm = document.getElementById('lpVerifyEmailForm');
+    if (verifyEmailForm) {
+      verifyEmailForm.onsubmit = (e) => {
+        e.preventDefault();
+        void submitVerificationCode();
+      };
+    }
+
+    const verifySubmitBtn = document.getElementById('lpVerifyEmailSubmitBtn');
+    if (verifySubmitBtn) {
+      verifySubmitBtn.onclick = (e) => {
+        e.preventDefault();
+        void submitVerificationCode();
       };
     }
 
     const verifyResendBtn = document.getElementById('lpVerifyEmailResendBtn');
     if (verifyResendBtn) {
       verifyResendBtn.onclick = async () => {
-        if (!api || typeof api.resendVerificationEmail !== 'function') return;
-        const targetEmail = registrationState.pendingEmail || registrationState.draftMeta?.email || '';
-        const targetUid = registrationState.pendingUid || '';
-        if (!targetEmail && !targetUid) return;
+        const manualEmail = String(document.getElementById('lpVerifyEmailAddressInput')?.value || '').trim().toLowerCase();
+        if (manualEmail) {
+          registrationState.pendingEmail = manualEmail;
+        }
+        const targetEmail = String(registrationState.pendingEmail || registrationState.draftMeta?.email || '').trim().toLowerCase();
+        const targetUid = String(registrationState.pendingUid || '').trim();
+        if (!targetEmail && !targetUid) {
+          registrationState.verificationError = 'Please enter your registered email address first so we can resend your code.';
+          renderModal();
+          return;
+        }
 
         verifyResendBtn.disabled = true;
         verifyResendBtn.textContent = 'Sending…';
         registrationState.verificationError = '';
         try {
-          const rRes = await api.resendVerificationEmail({
-            uid: targetUid || undefined,
-            email: targetEmail || undefined
-          });
+          const readyApi = await waitForAuthMethod('resendVerificationEmail', 40);
+          let rRes;
+          if (readyApi) {
+            rRes = await readyApi.resendVerificationEmail({
+              uid: targetUid || undefined,
+              email: targetEmail || undefined
+            });
+          } else {
+            const rawRes = await fetch(resolveDirectVerifyEndpoint('/api/auth/send-verification'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                uid: targetUid || undefined,
+                email: targetEmail || undefined,
+                appOrigin: window.location.origin
+              })
+            });
+            rRes = await rawRes.json().catch(() => ({}));
+            if (!rawRes.ok || !rRes?.success) {
+              const resendErr = new Error(rRes?.error || 'Could not resend verification email right now.');
+              resendErr.code = rRes?.code || 'resend-failed';
+              resendErr.retryAfterSec = Number(rRes?.retryAfterSec) || 0;
+              throw resendErr;
+            }
+          }
           if (rRes && rRes.alreadyVerified) {
             registrationState.verificationNotice =
               'Your email is already verified! You can sign in right now.';
@@ -3340,10 +3467,10 @@
             renderModal();
             return;
           }
-          registrationState.verificationEmailSent = Boolean(rRes?.verificationEmailSent);
-          registrationState.verificationNotice = rRes?.verificationEmailSent
-            ? `A fresh 6-digit verification code and confirmation link were sent to ${targetEmail || 'your email'}.`
-            : `A fresh verification code and link for ${targetEmail || 'your email'} have been generated. Please check your inbox and spam folder.`;
+          registrationState.verificationEmailSent = Boolean(rRes?.verificationEmailSent || rRes?.emailSent);
+          registrationState.verificationNotice = registrationState.verificationEmailSent
+            ? `A fresh 6-digit verification code was sent to ${targetEmail || 'your email'}. Enter the code below to confirm.`
+            : `A fresh 6-digit verification code for ${targetEmail || 'your email'} has been generated. Please check your inbox and spam folder.`;
           startVerifyResendCooldown(Number(rRes?.retryAfterSec || 60));
           showToast('Verification email resent!');
           renderModal();
@@ -3369,7 +3496,7 @@
         authTab = 'signin';
         feedbackBanner = {
           type: 'info',
-          text: 'Confirm your email via the code or link we sent, then sign in below.'
+          text: 'Confirm your email with the 6-digit verification code we sent, then sign in below.'
         };
         renderModal();
       };
@@ -7326,12 +7453,12 @@
       return;
     }
     if (params.get('verifyEmail') !== '1') return;
-    const token = String(params.get('token') || '').trim();
     const uid = String(params.get('uid') || '').trim();
     const email = String(params.get('email') || '').trim().toLowerCase();
-    if (!token) return;
+    const legacyToken = String(params.get('token') || '').trim();
+    if (!uid && !email && !legacyToken) return;
 
-    // Immediately scrub single-use verification token from the address bar and history
+    // Immediately scrub verification query parameters from the address bar and history
     try {
       const cleanUrl = new URL(window.location.href);
       cleanUrl.searchParams.delete('verifyEmail');
@@ -7341,54 +7468,24 @@
       window.history.replaceState({}, document.title, cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
     } catch (_) {}
 
-    modalMode = 'registering';
-    registrationState.phase = 'verifying_code';
-    registrationState.step = 'verifying';
-    registrationState.pendingUid = uid;
-    registrationState.pendingEmail = email;
-    registrationState.fromEmailLink = true;
-    registrationState.verificationError = '';
-    registrationState.verificationNotice = 'Confirming your email address from your verification link…';
-    renderModal();
+    // Always open the unified Confirm Email screen ready for 6-digit code input (never lock the button in auto-verify limbo)
+    openEmailVerificationView({
+      uid,
+      email,
+      fromEmailLink: true,
+      notice: email
+        ? `Enter the 6-digit verification code sent to ${email} below and click Confirm Email to activate your account.`
+        : 'Enter the 6-digit verification code from your verification email below and click Confirm Email to activate your account.'
+    });
 
-    // Wait briefly for LinguaAuth module initialization if auth-ui loaded first
-    let api = getAuthApi();
-    for (let i = 0; i < 50 && (!api || typeof api.verifyEmailRegistration !== 'function'); i += 1) {
-      await new Promise((r) => setTimeout(r, 80));
-      api = getAuthApi();
-    }
-
-    if (!api || typeof api.verifyEmailRegistration !== 'function') {
-      openEmailVerificationView({
-        uid,
-        email,
-        fromEmailLink: true,
-        error: 'Authentication module is still loading. Please enter your 6-digit code or reload the page.'
-      });
-      return;
-    }
-
-    try {
-      const vRes = await api.verifyEmailRegistration({
-        uid: uid || undefined,
-        email: email || undefined,
-        token
-      });
-      completePostVerificationRedirect(vRes);
-    } catch (err) {
-      const errMsg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'This verification link is invalid or has expired. Enter your 6-digit code or click Resend below.';
-      openEmailVerificationView({
-        uid,
-        email,
-        fromEmailLink: true,
-        error: errMsg,
-        notice:
-          'We could not confirm that link (it may have expired or already been used). You can enter your 6-digit code or request a fresh verification email below.'
-      });
-    }
+    setTimeout(() => {
+      const codeInput = document.getElementById('lpVerifyEmailCodeInput');
+      if (codeInput && !codeInput.disabled) {
+        try {
+          codeInput.focus();
+        } catch (_) {}
+      }
+    }, 60);
   }
 
   document.addEventListener('DOMContentLoaded', () => {

@@ -1566,6 +1566,12 @@
 
     function applyHydratedSessionSnapshot(hydratedProfile, ov, cachedSnap) {
       if (!hydratedProfile || !hydratedProfile.uid || !hydratedProfile.email) return false;
+      var hydratedRole = normalizeClientRole(hydratedProfile.role, hydratedProfile.email);
+      if (hydratedProfile.emailVerified === false && hydratedRole !== 'admin') {
+        fastSessionOverride = null;
+        clearAllFastAuthStores();
+        return false;
+      }
       var accStatus = normalizeAccountStatusFast(hydratedProfile.accountStatus, hydratedProfile.email);
       if (accStatus === 'inactive') {
         fastSessionOverride = null;
@@ -1577,7 +1583,7 @@
       }
       var life = evaluateMembershipLifecycleFast(hydratedProfile.membershipStatus, hydratedProfile.membershipExpiresAt);
       var normalizedHydrated = Object.assign({}, hydratedProfile, {
-        role: normalizeClientRole(hydratedProfile.role, hydratedProfile.email),
+        role: hydratedRole,
         accountStatus: accStatus,
         membershipStatus: life.status,
         daysUntilExpiry: life.daysRemaining

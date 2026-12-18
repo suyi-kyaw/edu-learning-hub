@@ -263,15 +263,15 @@ function getDefaultEmailTemplatesServer() {
         '',
         'Verification Code: {{verificationCode}}',
         '',
-        'Or click the confirmation button/link below to verify immediately:',
+        'Click the Confirm Email button below to open the verification page and enter this 6-digit code:',
         '{{verificationLink}}',
         '',
-        'This code and link expire in 15 minutes. If you did not create this account, you can safely ignore this email.',
+        'This verification code expires in 15 minutes. If you did not create this account, you can safely ignore this email.',
         '',
         'Warm regards,',
         'JiedeEdu Team'
       ].join('\n'),
-      ctaLabel: 'Confirm Email Address',
+      ctaLabel: 'Confirm Email',
       ctaUrl: 'https://www.jiede-edu.com',
       updatedAt: ''
     },
@@ -5578,7 +5578,8 @@ async function issueAndSendEmailVerificationServer(store, targetUser, req, rawOr
     .update(`link:${targetUser.uid}:${cleanEmail}:${linkToken}`)
     .digest('hex');
   const appOrigin = resolveVerificationAppOriginServer(req, rawOrigin);
-  const verificationLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(targetUser.uid)}&token=${encodeURIComponent(linkToken)}`;
+  // Link opens the unified Confirm Email screen pre-bound to uid & email so the user enters their 6-digit code
+  const verificationLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(targetUser.uid)}&email=${encodeURIComponent(cleanEmail)}`;
 
   if (!store.emailVerifications || typeof store.emailVerifications !== 'object') {
     store.emailVerifications = {};
@@ -5605,11 +5606,17 @@ async function issueAndSendEmailVerificationServer(store, targetUser, req, rawOr
   writeAuthStore(store, { skipAsyncGitHub: true });
   let emailSent = false;
   if (queued) {
-    emailSent = await tryAutoSendWelcomeItemServer(store, queued, {
+    const sendPromise = tryAutoSendWelcomeItemServer(store, queued, {
       templateId: 'email_verification',
       verificationCode: code,
       verificationLink
     }).catch(() => false);
+    emailSent = Boolean(
+      await Promise.race([
+        sendPromise,
+        new Promise((resolve) => setTimeout(() => resolve(false), 6500))
+      ])
+    );
   }
   return {
     email: cleanEmail,
@@ -8913,16 +8920,21 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
       for (const r of cleanRecipients) {
         const nowIso = new Date().toISOString();
         let verifCode = '';
+        let verifLink = '';
         if (tpl.templateId === 'email_verification' && r.uid && store.users[r.uid]) {
           verifCode = String(100000 + crypto.randomInt(900000));
           const codeHash = crypto
             .createHmac('sha256', TOKEN_SECRET)
             .update(`${r.uid}:${r.recipientEmail}:${verifCode}`)
             .digest('hex');
+          const appOrigin = resolveVerificationAppOriginServer(req, req.body?.appOrigin);
+          verifLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(r.uid)}&email=${encodeURIComponent(r.recipientEmail)}`;
           if (!store.emailVerifications || typeof store.emailVerifications !== 'object') store.emailVerifications = {};
           store.emailVerifications[r.uid] = {
             codeHash,
             email: r.recipientEmail,
+            attempts: 0,
+            lastSentAt: Date.now(),
             expiresAt: Date.now() + 15 * 60 * 1000,
             createdAt: nowIso
           };
@@ -8946,6 +8958,7 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
           const rendered = renderWelcomeEmailContentServer(activeConfig, qItem, {
             templateId: tpl.templateId,
             verificationCode: verifCode,
+            verificationLink: verifLink,
             context: customCtx
           });
           const sent = await sendWithSelectedDelivery({
