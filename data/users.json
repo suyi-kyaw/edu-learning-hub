@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-18T10:17:18.022Z",
+  "updatedAt": "2026-12-18T10:17:47.782Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -125,36 +125,6 @@
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-04T02:17:58.003Z",
       "updatedAt": "2026-12-07T07:05:46.188Z"
-    },
-    "usr_68b24329056dc734": {
-      "uid": "usr_68b24329056dc734",
-      "username": "Suyi",
-      "email": "daydreamgirl92@gmail.com",
-      "phoneNumber": "+9591234567",
-      "dob": "2001-12-12",
-      "passwordHash": "sha256$7e2e7d3a980fea0b8ba41184f2140579$c8196583ea76af1b87e1132b5ea0f6f0c85b68a1ee969dd3fee259c7a6f27866",
-      "role": "student",
-      "accountStatus": "active",
-      "membershipStatus": "free",
-      "membershipPlan": "none",
-      "membershipExpiresAt": "",
-      "membershipUpdatedAt": "2026-12-16T11:35:50.476Z",
-      "subscribedLessonIds": [],
-      "subscribedCourses": [],
-      "practiceLessonIds": [],
-      "practiceCourses": [],
-      "mustChangePassword": false,
-      "isNewUser": true,
-      "emailVerified": true,
-      "emailVerifiedAt": "",
-      "lastLessonId": "",
-      "lastLessonTab": "",
-      "lastLessonVideoIndex": 0,
-      "videoProgressJson": "{}",
-      "lessonProgressJson": "{}",
-      "lastLessonUpdatedAt": "",
-      "createdAt": "2026-12-16T11:35:50.476Z",
-      "updatedAt": "2026-12-16T11:35:50.476Z"
     },
     "usr_mwni0pey_0c6d": {
       "uid": "usr_mwni0pey_0c6d",
