@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-18T09:07:19.158Z",
+  "updatedAt": "2026-12-18T09:07:26.078Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -741,7 +741,7 @@
       "completedLessonIds": [],
       "reminderEnabled": true,
       "reminderTime": "18:00",
-      "lastNotifiedDate": "",
+      "lastNotifiedDate": "2026-12-17",
       "skillProgress": {
         "hsk2-01": {
           "tabProgress": {
@@ -758,7 +758,7 @@
         }
       },
       "missedItems": [],
-      "updatedAt": "2026-12-18T09:07:19.066Z"
+      "updatedAt": "2026-12-18T09:07:26.075Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
