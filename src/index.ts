@@ -2763,7 +2763,7 @@ async function getD1Meta(db: D1Database, key: string): Promise<string | null> {
 
 async function setD1Meta(db: D1Database, key: string, value: string): Promise<void> {
   if (!db) return;
-  try {
+  const runUpsert = async () => {
     await db
       .prepare(
         `INSERT INTO d1_meta (key, value, updated_at) VALUES (?, ?, ?)
@@ -2771,7 +2771,17 @@ async function setD1Meta(db: D1Database, key: string, value: string): Promise<vo
       )
       .bind(key, value, new Date().toISOString())
       .run();
-  } catch (_) {}
+  };
+  try {
+    await runUpsert();
+  } catch (_) {
+    try {
+      await db
+        .prepare(`CREATE TABLE IF NOT EXISTS d1_meta (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`)
+        .run();
+      await runUpsert();
+    } catch (_) {}
+  }
 }
 
 async function getDomainUpdatedAtD1(db: D1Database, domain: 'lessons' | 'stories' | 'reels'): Promise<string> {
@@ -13128,7 +13138,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       const reqEmail = String(body.email || '').trim().toLowerCase();
       if (reqUid) {
         targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, reqUid);
-      } else if (reqEmail) {
+      }
+      if (!targetUser && reqEmail) {
         targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE LOWER(email) = ?`, reqEmail);
       }
       if (!targetUser) return fail('Account not found.', 404);
@@ -13162,7 +13173,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
 
-    const verifRes = await issueAndSendEmailVerificationWorker(env, targetUser, request, body.appOrigin);
+    const verifRes = await issueAndSendEmailVerificationWorker(env, targetUser, request, body.appOrigin, ctx);
     return json({
       success: true,
       ...verifRes
@@ -13170,12 +13181,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/auth/verify-email' && method === 'POST') {
+    await ensureD1Tables(env.DB);
     const body = (await request.json().catch(() => ({}))) as any;
-    const linkToken = String(body.token || '').trim();
+    const linkToken = String(body.token || '')
+      .trim()
+      .replace(/[\s.,;>)]+$/g, '');
     if (!linkToken) {
       return fail('Missing verification link token. Please click the verification link sent to your email.', 400);
     }
 
+    const signedCheck = await verifySignedEmailVerificationTokenWorker(env, linkToken);
     const maybeAuth = await requireAuthWorker(request, env).catch(() => null);
     const authUser = maybeAuth && !(maybeAuth instanceof Response) ? maybeAuth.user : null;
     let userRow: any = null;
@@ -13186,8 +13201,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       const reqEmail = String(body.email || '').trim().toLowerCase();
       if (reqUid) {
         userRow = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, reqUid);
-      } else if (reqEmail) {
+      }
+      if (!userRow && signedCheck.uid) {
+        userRow = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, signedCheck.uid);
+      }
+      if (!userRow && reqEmail) {
         userRow = await one<any>(env.DB, `SELECT * FROM users WHERE LOWER(email) = ?`, reqEmail);
+      }
+      if (!userRow && signedCheck.email) {
+        userRow = await one<any>(env.DB, `SELECT * FROM users WHERE LOWER(email) = ?`, signedCheck.email);
       }
     }
     if (!userRow) return fail('Account not found.', 404);
@@ -13197,8 +13219,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const prevSanitized = sanitizeWorkerUserRow(userRow);
     const rec = await readEmailVerificationRecordWorker(env.DB, uid);
 
-    // If already verified and no pending link remains, let user proceed smoothly to Sign In on homepage
-    if (prevSanitized && prevSanitized.emailVerified === true && !rec) {
+    // If already verified, clean up any stale pending record and let user proceed smoothly to Sign In on homepage
+    if (prevSanitized && prevSanitized.emailVerified === true) {
+      if (rec) {
+        await deleteEmailVerificationRecordWorker(env.DB, uid).catch(() => {});
+      }
       return json({
         success: true,
         emailVerified: true,
@@ -13212,28 +13237,68 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       });
     }
 
-    if (!rec || Number(rec.expiresAt || 0) < Date.now()) {
-      return fail('This verification link has expired. Please click Resend Verification Email for a new link.', 400, {
-        code: 'verification-expired'
-      });
-    }
-
-    const attempts = Number(rec.attempts || 0);
-    if (attempts >= 5) {
-      return fail('This verification link can no longer be used. Please click Resend Verification Email for a new link.', 429, {
-        code: 'too-many-attempts'
-      });
-    }
-
+    const nowMs = Date.now();
     let matched = false;
-    if (linkToken && rec.tokenHash) {
+    let explicitlyExpired = false;
+
+    // Path A: Self-contained HMAC-SHA256 signed 15-minute token (immune to D1 meta races or resend overwrites)
+    if (signedCheck.isSignedFormat) {
+      if (signedCheck.signatureValid && signedCheck.uid === uid && signedCheck.email === cleanEmail) {
+        if (signedCheck.expired) {
+          explicitlyExpired = true;
+        } else {
+          matched = true;
+        }
+      }
+    }
+
+    // Path B: Backward-compatible stored token history (supports legacy hex tokens and multiple recent unexpired links)
+    if (!matched && !explicitlyExpired && rec) {
+      const attempts = Number(rec.attempts || 0);
+      if (attempts >= 10) {
+        return fail('This verification link can no longer be used. Please click Resend Verification Email for a new link.', 429, {
+          code: 'too-many-attempts'
+        });
+      }
       const candidateTokenHash = await hmacEmailCodeWorker(env, `link:${uid}`, cleanEmail, linkToken);
-      matched = constantTimeEq(String(rec.tokenHash), candidateTokenHash);
+      const tokenEntries: Array<{ hash: string; expiresAt: number }> = [];
+      if (Array.isArray(rec.tokens)) {
+        for (const t of rec.tokens) {
+          if (t && typeof t.hash === 'string' && t.hash) {
+            tokenEntries.push({ hash: t.hash, expiresAt: Number(t.expiresAt || 0) });
+          }
+        }
+      }
+      if (typeof rec.tokenHash === 'string' && rec.tokenHash) {
+        tokenEntries.push({ hash: rec.tokenHash, expiresAt: Number(rec.expiresAt || 0) });
+      }
+      let anyUnexpiredStored = false;
+      for (const entry of tokenEntries) {
+        if (entry.expiresAt >= nowMs) {
+          anyUnexpiredStored = true;
+          if (constantTimeEq(entry.hash, candidateTokenHash)) {
+            matched = true;
+            break;
+          }
+        } else if (constantTimeEq(entry.hash, candidateTokenHash)) {
+          explicitlyExpired = true;
+        }
+      }
+      if (!matched && !explicitlyExpired && !anyUnexpiredStored && Number(rec.expiresAt || 0) < nowMs) {
+        explicitlyExpired = true;
+      }
     }
 
     if (!matched) {
-      const nextAttempts = attempts + 1;
-      await writeEmailVerificationRecordWorker(env.DB, uid, { ...rec, attempts: nextAttempts });
+      if (explicitlyExpired) {
+        return fail('This verification link has expired (15-minute limit). Please click Resend Verification Email for a new link.', 400, {
+          code: 'verification-expired'
+        });
+      }
+      if (rec) {
+        const nextAttempts = Number(rec.attempts || 0) + 1;
+        await writeEmailVerificationRecordWorker(env.DB, uid, { ...rec, attempts: nextAttempts });
+      }
       return json(
         {
           success: false,
@@ -16953,7 +17018,7 @@ function escapeHtmlWelcomeWorker(str: unknown): string {
 }
 
 function sanitizeHttpUrlWelcomeWorker(rawUrl: unknown, fallback = 'https://www.jiede-edu.com'): string {
-  const raw = String(rawUrl || '').trim().slice(0, 300);
+  const raw = String(rawUrl || '').trim().slice(0, 2048);
   if (!raw) return fallback;
   try {
     const parsed = new URL(raw);
@@ -17476,6 +17541,89 @@ function resolveVerificationAppOriginWorker(request: Request, rawOrigin?: unknow
   );
 }
 
+const EMAIL_VERIFICATION_TTL_MS_WORKER = 15 * 60 * 1000;
+
+async function createSignedEmailVerificationTokenWorker(
+  env: Env,
+  uid: string,
+  cleanEmail: string,
+  ttlMs = EMAIL_VERIFICATION_TTL_MS_WORKER
+): Promise<{ token: string; iat: number; exp: number }> {
+  const secret = await getWorkerTokenSecret(env);
+  const key = await importHmacKey(secret);
+  const iat = Date.now();
+  const exp = iat + ttlMs;
+  const payloadB64 = toB64UrlStr(
+    JSON.stringify({
+      v: 2,
+      uid,
+      email: cleanEmail,
+      iat,
+      exp,
+      n: randomHexWorker(6)
+    })
+  );
+  const sigBuf = await crypto.subtle.sign(
+    'HMAC',
+    key,
+    new TextEncoder().encode(`email_verify_v2:${payloadB64}`)
+  );
+  const sigB64 = toB64UrlBytes(new Uint8Array(sigBuf));
+  return { token: `v2.${payloadB64}.${sigB64}`, iat, exp };
+}
+
+async function verifySignedEmailVerificationTokenWorker(
+  env: Env,
+  rawToken: string
+): Promise<{
+  isSignedFormat: boolean;
+  signatureValid: boolean;
+  expired: boolean;
+  uid: string;
+  email: string;
+  iat: number;
+  exp: number;
+}> {
+  const clean = String(rawToken || '').trim();
+  const parts = clean.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v2' || !parts[1] || !parts[2]) {
+    return { isSignedFormat: false, signatureValid: false, expired: false, uid: '', email: '', iat: 0, exp: 0 };
+  }
+  const [, payloadB64, sigB64] = parts;
+  try {
+    const secret = await getWorkerTokenSecret(env);
+    const key = await importHmacKey(secret);
+    const expectedBuf = await crypto.subtle.sign(
+      'HMAC',
+      key,
+      new TextEncoder().encode(`email_verify_v2:${payloadB64}`)
+    );
+    const expectedSig = toB64UrlBytes(new Uint8Array(expectedBuf));
+    if (!constantTimeEq(sigB64, expectedSig)) {
+      return { isSignedFormat: true, signatureValid: false, expired: false, uid: '', email: '', iat: 0, exp: 0 };
+    }
+    const decoded = JSON.parse(fromB64UrlStr(payloadB64));
+    const uid = String(decoded?.uid || '').trim();
+    const email = String(decoded?.email || '').trim().toLowerCase();
+    const iat = Number(decoded?.iat || 0);
+    const exp = Number(decoded?.exp || 0);
+    if (!uid || !email || !exp) {
+      return { isSignedFormat: true, signatureValid: false, expired: false, uid: '', email: '', iat: 0, exp: 0 };
+    }
+    return {
+      isSignedFormat: true,
+      signatureValid: true,
+      expired: exp < Date.now(),
+      uid,
+      email,
+      iat,
+      exp
+    };
+  } catch {
+    return { isSignedFormat: true, signatureValid: false, expired: false, uid: '', email: '', iat: 0, exp: 0 };
+  }
+}
+
 async function issueAndSendEmailVerificationWorker(
   env: Env,
   targetUser: any,
@@ -17483,21 +17631,39 @@ async function issueAndSendEmailVerificationWorker(
   rawOrigin?: unknown,
   ctx?: ExecutionContext
 ): Promise<{ email: string; queued: boolean; emailSent: boolean; queueItem: any }> {
+  await ensureD1Tables(env.DB);
   const targetUid = String(targetUser.uid);
   const cleanEmail = String(getRowField(targetUser, 'email') || '').trim().toLowerCase();
-  const linkToken = randomHexWorker(24);
+  const signed = await createSignedEmailVerificationTokenWorker(env, targetUid, cleanEmail, EMAIL_VERIFICATION_TTL_MS_WORKER);
+  const linkToken = signed.token;
   const tokenHash = await hmacEmailCodeWorker(env, `link:${targetUid}`, cleanEmail, linkToken);
   const appOrigin = resolveVerificationAppOriginWorker(request, rawOrigin);
-  // Single-use clickable link that verifies email via POST and unlocks homepage Sign In
+  // Signed 15-minute clickable link that verifies email via POST and unlocks homepage Sign In
   const verificationLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(targetUid)}&email=${encodeURIComponent(cleanEmail)}&token=${encodeURIComponent(linkToken)}`;
+
+  const nowMs = Date.now();
+  const prevRec = await readEmailVerificationRecordWorker(env.DB, targetUid).catch(() => null);
+  const prevTokens: Array<{ hash: string; expiresAt: number }> = [];
+  if (prevRec && Array.isArray(prevRec.tokens)) {
+    for (const entry of prevRec.tokens) {
+      if (entry && typeof entry.hash === 'string' && Number(entry.expiresAt || 0) >= nowMs) {
+        prevTokens.push({ hash: entry.hash, expiresAt: Number(entry.expiresAt) });
+      }
+    }
+  } else if (prevRec && typeof prevRec.tokenHash === 'string' && prevRec.tokenHash && Number(prevRec.expiresAt || 0) >= nowMs) {
+    prevTokens.push({ hash: prevRec.tokenHash, expiresAt: Number(prevRec.expiresAt) });
+  }
+  prevTokens.push({ hash: tokenHash, expiresAt: signed.exp });
+  const recentTokens = prevTokens.slice(-5);
 
   await writeEmailVerificationRecordWorker(env.DB, targetUid, {
     codeHash: '',
     tokenHash,
+    tokens: recentTokens,
     email: cleanEmail,
     attempts: 0,
-    lastSentAt: Date.now(),
-    expiresAt: Date.now() + 15 * 60 * 1000,
+    lastSentAt: nowMs,
+    expiresAt: signed.exp,
     createdAt: new Date().toISOString()
   });
 

@@ -3287,15 +3287,6 @@
       return curApi && typeof curApi[methodName] === 'function' ? curApi : null;
     }
 
-    function resolveDirectVerifyEndpoint(pathSuffix) {
-      const cfg = window.LINGUA_BACKEND_CONFIG || {};
-      const base =
-        typeof window.getLinguaBackendUrl === 'function'
-          ? String(window.getLinguaBackendUrl() || '').replace(/\/+$/, '')
-          : String(cfg.apiBaseUrl || '').replace(/\/+$/, '');
-      return base ? `${base}${pathSuffix}` : pathSuffix;
-    }
-
     const verifyResendBtn = document.getElementById('lpVerifyEmailResendBtn');
     if (verifyResendBtn) {
       verifyResendBtn.onclick = async () => {
@@ -3323,22 +3314,11 @@
               email: targetEmail || undefined
             });
           } else {
-            const rawRes = await fetch(resolveDirectVerifyEndpoint('/api/auth/send-verification'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                uid: targetUid || undefined,
-                email: targetEmail || undefined,
-                appOrigin: window.location.origin
-              })
+            rRes = await postToVerificationBackend('/api/auth/send-verification', {
+              uid: targetUid || undefined,
+              email: targetEmail || undefined,
+              appOrigin: window.location.origin
             });
-            rRes = await rawRes.json().catch(() => ({}));
-            if (!rawRes.ok || !rRes?.success) {
-              const resendErr = new Error(rRes?.error || 'Could not resend verification email right now.');
-              resendErr.code = rRes?.code || 'resend-failed';
-              resendErr.retryAfterSec = Number(rRes?.retryAfterSec) || 0;
-              throw resendErr;
-            }
           }
           if (rRes && rRes.alreadyVerified) {
             openVerifiedSignInOnHomepage({ email: targetEmail, alreadyVerified: true });
@@ -3352,6 +3332,10 @@
           showToast('Verification email resent!');
           renderModal();
         } catch (err) {
+          if (err && err.code === 'already-verified') {
+            openVerifiedSignInOnHomepage({ email: targetEmail, alreadyVerified: true });
+            return;
+          }
           if (err && err.code === 'resend-cooldown' && Number(err.retryAfterSec) > 0) {
             startVerifyResendCooldown(Number(err.retryAfterSec));
           }
@@ -7309,14 +7293,130 @@
     syncMemberMenuTools();
   });
 
+  async function postToVerificationBackend(pathSuffix, payload) {
+    const lb = window.LinguaBackend || null;
+    if (lb && typeof lb.ensureWorkerBaseResolved === 'function') {
+      await lb.ensureWorkerBaseResolved(1200).catch(() => {});
+    }
+    const host = String((window.location && window.location.hostname) || '').toLowerCase();
+    const isStaticSite =
+      host === 'jiede-edu.com' || host === 'www.jiede-edu.com' || host === 'github.io' || host.endsWith('.github.io');
+    let candidates = [];
+    if (lb && typeof lb.getApiBaseCandidates === 'function') {
+      candidates = lb.getApiBaseCandidates().map((c) => String(c || '').replace(/\/+$/, ''));
+    } else if (lb && typeof lb.getApiBase === 'function') {
+      candidates = [String(lb.getApiBase() || '').replace(/\/+$/, '')];
+    }
+    if (isStaticSite) {
+      candidates = candidates.filter((c) => Boolean(c));
+      if (!candidates.includes('https://edu-learning-hub.suyi-huper.workers.dev')) {
+        candidates.push('https://edu-learning-hub.suyi-huper.workers.dev');
+      }
+    } else if (!candidates.length) {
+      candidates = [''];
+    }
+    candidates = Array.from(new Set(candidates));
+
+    let lastTransportErr = null;
+    for (let i = 0; i < candidates.length; i += 1) {
+      const base = candidates[i];
+      const url = base ? `${base}${pathSuffix}` : pathSuffix;
+      try {
+        const rawRes = await fetch(url, {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload || {})
+        });
+        const ctype = String((rawRes.headers && rawRes.headers.get('content-type')) || '').toLowerCase();
+        const rawText = await rawRes.text().catch(() => '');
+        const trimmed = rawText.trim();
+        const isHtml = ctype.includes('text/html') || /^<(?:!doctype|html)/i.test(trimmed);
+        if (isHtml || rawRes.status === 405) {
+          lastTransportErr = new Error(
+            'Unable to reach the verification server right now. Please check your connection and try again.'
+          );
+          lastTransportErr.code = 'network-error';
+          lastTransportErr.isNetworkError = true;
+          continue;
+        }
+        let parsed = {};
+        if (trimmed) {
+          try {
+            parsed = JSON.parse(trimmed);
+          } catch (_) {
+            parsed = {};
+          }
+        }
+        if (rawRes.status >= 500) {
+          lastTransportErr = new Error(
+            parsed?.error || 'The verification server is temporarily busy. Please try again in a moment.'
+          );
+          lastTransportErr.code = 'network-error';
+          lastTransportErr.isNetworkError = true;
+          continue;
+        }
+        if (!rawRes.ok || !parsed?.success) {
+          const e = new Error(
+            parsed?.error ||
+              (pathSuffix.includes('send-verification')
+                ? 'Unable to send verification email right now.'
+                : 'This verification link is invalid or has expired. Please click Resend Verification Email for a new link.')
+          );
+          e.code = parsed?.code || 'verification-failed';
+          e.retryAfterSec = Number(parsed?.retryAfterSec) || 0;
+          throw e;
+        }
+        if (base && lb && typeof lb.markReachableApiOrigin === 'function') {
+          lb.markReachableApiOrigin(base);
+        }
+        return parsed;
+      } catch (err) {
+        if (err && !err.isNetworkError && err.name !== 'TypeError' && err.name !== 'AbortError') {
+          throw err;
+        }
+        lastTransportErr = err;
+      }
+    }
+    const fallbackErr = new Error(
+      (lastTransportErr && lastTransportErr.message) ||
+        'Unable to reach the verification server right now. Please check your connection and try again.'
+    );
+    fallbackErr.code = 'network-error';
+    fallbackErr.isNetworkError = true;
+    throw fallbackErr;
+  }
+
+  function peekSignedVerificationTokenMeta(rawToken) {
+    try {
+      const parts = String(rawToken || '').trim().split('.');
+      if (parts.length !== 3 || parts[0] !== 'v2' || !parts[1]) return null;
+      let b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      const decoded = JSON.parse(atob(b64));
+      return {
+        uid: String(decoded?.uid || '').trim(),
+        email: String(decoded?.email || '').trim().toLowerCase()
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  let verificationLinkInFlight = false;
+
   async function handleEmailVerificationLinkFromUrl() {
+    if (verificationLinkInFlight) return;
     let params;
     try {
-      params = new URLSearchParams(window.location.search || '');
+      // Normalize &amp; HTML entities left intact by some email clients in plain-text links
+      const normalizedSearch = String(window.location.search || '').replace(/&amp;/gi, '&');
+      params = new URLSearchParams(normalizedSearch);
     } catch (_) {
       return;
     }
-    if (params.get('verifyEmail') !== '1') {
+    const verifyFlag = params.get('verifyEmail') || params.get('amp;verifyEmail');
+    if (verifyFlag !== '1') {
       // Check if we just redirected to homepage after verifying an email link from another page
       try {
         const rawBanner = sessionStorage.getItem(VERIFIED_REDIRECT_BANNER_KEY);
@@ -7334,21 +7434,28 @@
       return;
     }
 
-    const uid = String(params.get('uid') || '').trim();
-    const email = String(params.get('email') || '').trim().toLowerCase();
-    const token = String(params.get('token') || '').trim();
+    verificationLinkInFlight = true;
+    const rawToken = String(params.get('token') || params.get('amp;token') || '')
+      .trim()
+      .replace(/[\s.,;>)]+$/g, '');
+    const tokenMeta = peekSignedVerificationTokenMeta(rawToken);
+    const uid = String(params.get('uid') || params.get('amp;uid') || tokenMeta?.uid || '').trim();
+    const email = String(params.get('email') || params.get('amp;email') || tokenMeta?.email || '')
+      .trim()
+      .toLowerCase();
+    const token = rawToken;
 
     // Immediately scrub single-use verification token & params from browser URL and history
     try {
       const cleanUrl = new URL(window.location.href);
-      cleanUrl.searchParams.delete('verifyEmail');
-      cleanUrl.searchParams.delete('token');
-      cleanUrl.searchParams.delete('uid');
-      cleanUrl.searchParams.delete('email');
+      ['verifyEmail', 'token', 'uid', 'email', 'amp;verifyEmail', 'amp;token', 'amp;uid', 'amp;email'].forEach((k) =>
+        cleanUrl.searchParams.delete(k)
+      );
       window.history.replaceState({}, document.title, cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
     } catch (_) {}
 
     if (!token) {
+      verificationLinkInFlight = false;
       openEmailVerificationView({
         uid,
         email,
@@ -7359,7 +7466,7 @@
       return;
     }
 
-    // Show verifying state while confirming single-use link token via POST
+    // Show verifying state while confirming link token via POST
     stopVerifyResendTimer();
     stopVerifyAutoRedirectTimer();
     modalMode = 'registering';
@@ -7388,25 +7495,15 @@
           token
         });
       } else {
-        const cfg = window.LINGUA_BACKEND_CONFIG || {};
-        const base =
-          typeof window.getLinguaBackendUrl === 'function'
-            ? String(window.getLinguaBackendUrl() || '').replace(/\/+$/, '')
-            : String(cfg.apiBaseUrl || '').replace(/\/+$/, '');
-        const rawRes = await fetch(`${base}/api/auth/verify-email`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ uid: uid || undefined, email: email || undefined, token })
+        vRes = await postToVerificationBackend('/api/auth/verify-email', {
+          uid: uid || undefined,
+          email: email || undefined,
+          token
         });
-        vRes = await rawRes.json().catch(() => ({}));
-        if (!rawRes.ok || !vRes?.success) {
-          throw new Error(
-            vRes?.error || 'This verification link is invalid or has expired. Please click Resend Verification Email for a new link.'
-          );
-        }
       }
       completePostVerificationRedirect(vRes);
     } catch (err) {
+      const isNetworkErr = Boolean(err && (err.isNetworkError || err.code === 'network-error'));
       const errMsg =
         err instanceof Error && err.message
           ? err.message
@@ -7416,9 +7513,12 @@
         email,
         fromEmailLink: true,
         error: errMsg,
-        notice:
-          'We could not confirm that verification link (it may have expired or already been used). Click Resend Verification Email below to get a new link.'
+        notice: isNetworkErr
+          ? 'Could not reach the verification server just now. Please click the verification link in your email again or request a fresh link below.'
+          : 'We could not confirm that verification link (it may have expired after 15 minutes or already been used). Click Resend Verification Email below to get a new link.'
       });
+    } finally {
+      verificationLinkInFlight = false;
     }
   }
 

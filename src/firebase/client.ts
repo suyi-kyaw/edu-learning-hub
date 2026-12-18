@@ -9448,7 +9448,9 @@ async function verifyEmailRegistration(params: {
   }
   const cleanUid = String(params?.uid || '').trim();
   const cleanEmail = String(params?.email || '').trim().toLowerCase();
-  const cleanToken = String(params?.token || '').trim();
+  const cleanToken = String(params?.token || '')
+    .trim()
+    .replace(/[\s.,;>)]+$/g, '');
   if (!cleanToken) {
     throw new Error('Missing verification link token. Please click the verification link sent to your email.');
   }
@@ -9462,17 +9464,23 @@ async function verifyEmailRegistration(params: {
         token: cleanToken
       })
     },
-    { retries: 0, timeoutMs: 20000 }
+    { retries: 1, timeoutMs: 22000 }
   );
 
   if (!res.ok || !res.data?.success) {
+    const isTransportFailure =
+      Boolean(res.isHtml) || res.status === 0 || res.status === 405 || res.status >= 500;
     const err: any = new Error(
       String(
-        res.data?.error ||
-          'This verification link is invalid or has expired. Please click Resend Verification Email for a new link.'
+        isTransportFailure
+          ? res.data?.error ||
+              'Unable to reach the verification server right now. Please check your connection and try clicking your link again.'
+          : res.data?.error ||
+              'This verification link is invalid or has expired. Please click Resend Verification Email for a new link.'
       )
     );
-    err.code = res.data?.code || 'verification-failed';
+    err.code = isTransportFailure ? 'network-error' : res.data?.code || 'verification-failed';
+    err.isNetworkError = isTransportFailure;
     throw err;
   }
 
@@ -9558,12 +9566,20 @@ async function resendVerificationEmail(params: {
         appOrigin
       })
     },
-    { retries: 0, timeoutMs: 18000 }
+    { retries: 1, timeoutMs: 22000 }
   );
 
   if (!res.ok || !res.data?.success) {
-    const err: any = new Error(String(res.data?.error || 'Unable to send verification email right now.'));
-    err.code = res.data?.code || 'resend-failed';
+    const isTransportFailure =
+      Boolean(res.isHtml) || res.status === 0 || res.status === 405 || res.status >= 500;
+    const err: any = new Error(
+      String(
+        isTransportFailure
+          ? 'Unable to reach the server to resend the verification email. Please try again in a moment.'
+          : res.data?.error || 'Unable to send verification email right now.'
+      )
+    );
+    err.code = isTransportFailure ? 'network-error' : res.data?.code || 'resend-failed';
     err.retryAfterSec = Number(res.data?.retryAfterSec) || 0;
     throw err;
   }

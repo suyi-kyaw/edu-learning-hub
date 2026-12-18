@@ -2153,7 +2153,7 @@ function escapeHtmlEmailServer(str) {
 }
 
 function sanitizeHttpUrlServer(rawUrl, fallback = 'https://www.jiede-edu.com') {
-  const raw = String(rawUrl || '').trim().slice(0, 300);
+  const raw = String(rawUrl || '').trim().slice(0, 2048);
   if (!raw) return fallback;
   try {
     const parsed = new URL(raw);
@@ -5570,27 +5570,106 @@ function resolveVerificationAppOriginServer(req, rawOrigin) {
   );
 }
 
+const EMAIL_VERIFICATION_TTL_MS_SERVER = 15 * 60 * 1000;
+
+function createSignedEmailVerificationTokenServer(uid, cleanEmail, ttlMs = EMAIL_VERIFICATION_TTL_MS_SERVER) {
+  const iat = Date.now();
+  const exp = iat + ttlMs;
+  const payloadB64 = Buffer.from(
+    JSON.stringify({
+      v: 2,
+      uid,
+      email: cleanEmail,
+      iat,
+      exp,
+      n: crypto.randomBytes(6).toString('hex')
+    }),
+    'utf8'
+  ).toString('base64url');
+  const sigB64 = crypto
+    .createHmac('sha256', TOKEN_SECRET)
+    .update(`email_verify_v2:${payloadB64}`)
+    .digest('base64url');
+  return { token: `v2.${payloadB64}.${sigB64}`, iat, exp };
+}
+
+function verifySignedEmailVerificationTokenServer(rawToken) {
+  const clean = String(rawToken || '').trim();
+  const parts = clean.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v2' || !parts[1] || !parts[2]) {
+    return { isSignedFormat: false, signatureValid: false, expired: false, uid: '', email: '', iat: 0, exp: 0 };
+  }
+  const [, payloadB64, sigB64] = parts;
+  try {
+    const expectedSig = crypto
+      .createHmac('sha256', TOKEN_SECRET)
+      .update(`email_verify_v2:${payloadB64}`)
+      .digest('base64url');
+    const a = Buffer.from(sigB64, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { isSignedFormat: true, signatureValid: false, expired: false, uid: '', email: '', iat: 0, exp: 0 };
+    }
+    const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    const uid = String(decoded?.uid || '').trim();
+    const email = String(decoded?.email || '').trim().toLowerCase();
+    const iat = Number(decoded?.iat || 0);
+    const exp = Number(decoded?.exp || 0);
+    if (!uid || !email || !exp) {
+      return { isSignedFormat: true, signatureValid: false, expired: false, uid: '', email: '', iat: 0, exp: 0 };
+    }
+    return {
+      isSignedFormat: true,
+      signatureValid: true,
+      expired: exp < Date.now(),
+      uid,
+      email,
+      iat,
+      exp
+    };
+  } catch (_) {
+    return { isSignedFormat: true, signatureValid: false, expired: false, uid: '', email: '', iat: 0, exp: 0 };
+  }
+}
+
 async function issueAndSendEmailVerificationServer(store, targetUser, req, rawOrigin) {
   const cleanEmail = String(targetUser.email || '').trim().toLowerCase();
-  const linkToken = crypto.randomBytes(24).toString('hex');
+  const signed = createSignedEmailVerificationTokenServer(targetUser.uid, cleanEmail, EMAIL_VERIFICATION_TTL_MS_SERVER);
+  const linkToken = signed.token;
   const tokenHash = crypto
     .createHmac('sha256', TOKEN_SECRET)
     .update(`link:${targetUser.uid}:${cleanEmail}:${linkToken}`)
     .digest('hex');
   const appOrigin = resolveVerificationAppOriginServer(req, rawOrigin);
-  // Single-use clickable link that verifies email via POST and unlocks homepage Sign In
+  // Signed 15-minute clickable link that verifies email via POST and unlocks homepage Sign In
   const verificationLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(targetUser.uid)}&email=${encodeURIComponent(cleanEmail)}&token=${encodeURIComponent(linkToken)}`;
 
   if (!store.emailVerifications || typeof store.emailVerifications !== 'object') {
     store.emailVerifications = {};
   }
+  const nowMs = Date.now();
+  const prevRec = store.emailVerifications[targetUser.uid];
+  const prevTokens = [];
+  if (prevRec && Array.isArray(prevRec.tokens)) {
+    for (const entry of prevRec.tokens) {
+      if (entry && typeof entry.hash === 'string' && Number(entry.expiresAt || 0) >= nowMs) {
+        prevTokens.push({ hash: entry.hash, expiresAt: Number(entry.expiresAt) });
+      }
+    }
+  } else if (prevRec && typeof prevRec.tokenHash === 'string' && prevRec.tokenHash && Number(prevRec.expiresAt || 0) >= nowMs) {
+    prevTokens.push({ hash: prevRec.tokenHash, expiresAt: Number(prevRec.expiresAt) });
+  }
+  prevTokens.push({ hash: tokenHash, expiresAt: signed.exp });
+  const recentTokens = prevTokens.slice(-5);
+
   store.emailVerifications[targetUser.uid] = {
     codeHash: '',
     tokenHash,
+    tokens: recentTokens,
     email: cleanEmail,
     attempts: 0,
-    lastSentAt: Date.now(),
-    expiresAt: Date.now() + 15 * 60 * 1000,
+    lastSentAt: nowMs,
+    expiresAt: signed.exp,
     createdAt: new Date().toISOString()
   };
 
@@ -5643,7 +5722,8 @@ app.post('/api/auth/send-verification', jsonParser, async (req, res) => {
       const reqEmail = String(body.email || '').trim().toLowerCase();
       if (reqUid && store.users[reqUid]) {
         targetUser = store.users[reqUid];
-      } else if (reqEmail) {
+      }
+      if (!targetUser && reqEmail) {
         targetUser = findUserByEmail(store, reqEmail);
       }
       if (!targetUser) {
@@ -5690,11 +5770,14 @@ app.post('/api/auth/send-verification', jsonParser, async (req, res) => {
 app.post('/api/auth/verify-email', jsonParser, async (req, res) => {
   try {
     const body = req.body || {};
-    const linkToken = String(body.token || '').trim();
+    const linkToken = String(body.token || '')
+      .trim()
+      .replace(/[\s.,;>)]+$/g, '');
     if (!linkToken) {
       return res.status(400).json({ success: false, error: 'Missing verification link token. Please click the verification link sent to your email.' });
     }
 
+    const signedCheck = verifySignedEmailVerificationTokenServer(linkToken);
     const store = readAuthStore();
     const authUser = resolveOptionalAuthUserServer(req);
     let user = null;
@@ -5705,8 +5788,15 @@ app.post('/api/auth/verify-email', jsonParser, async (req, res) => {
       const reqEmail = String(body.email || '').trim().toLowerCase();
       if (reqUid && store.users[reqUid]) {
         user = store.users[reqUid];
-      } else if (reqEmail) {
+      }
+      if (!user && signedCheck.uid && store.users[signedCheck.uid]) {
+        user = store.users[signedCheck.uid];
+      }
+      if (!user && reqEmail) {
         user = findUserByEmail(store, reqEmail);
+      }
+      if (!user && signedCheck.email) {
+        user = findUserByEmail(store, signedCheck.email);
       }
     }
     if (!user) return res.status(404).json({ success: false, error: 'Account not found.' });
@@ -5714,8 +5804,12 @@ app.post('/api/auth/verify-email', jsonParser, async (req, res) => {
     const cleanEmail = String(user.email || '').trim().toLowerCase();
     const rec = store.emailVerifications?.[user.uid];
 
-    // If already verified and no pending link remains, let user proceed smoothly to Sign In on homepage
-    if (user.emailVerified === true && !rec) {
+    // If already verified, clean up any stale pending record and let user proceed smoothly to Sign In on homepage
+    if (user.emailVerified === true) {
+      if (rec) {
+        delete store.emailVerifications[user.uid];
+        writeAuthStore(store, { skipAsyncGitHub: true });
+      }
       return res.json({
         success: true,
         emailVerified: true,
@@ -5729,38 +5823,79 @@ app.post('/api/auth/verify-email', jsonParser, async (req, res) => {
       });
     }
 
-    if (!rec || Number(rec.expiresAt || 0) < Date.now()) {
-      return res.status(400).json({
-        success: false,
-        code: 'verification-expired',
-        error: 'This verification link has expired. Please click Resend Verification Email for a new link.'
-      });
-    }
-
-    const attempts = Number(rec.attempts || 0);
-    if (attempts >= 5) {
-      return res.status(429).json({
-        success: false,
-        code: 'too-many-attempts',
-        error: 'This verification link can no longer be used. Please click Resend Verification Email for a new link.'
-      });
-    }
-
+    const nowMs = Date.now();
     let matched = false;
-    if (linkToken && rec.tokenHash) {
+    let explicitlyExpired = false;
+
+    // Path A: Self-contained HMAC-SHA256 signed 15-minute token (immune to store races or resend overwrites)
+    if (signedCheck.isSignedFormat) {
+      if (signedCheck.signatureValid && signedCheck.uid === user.uid && signedCheck.email === cleanEmail) {
+        if (signedCheck.expired) {
+          explicitlyExpired = true;
+        } else {
+          matched = true;
+        }
+      }
+    }
+
+    // Path B: Backward-compatible stored token history (supports legacy hex tokens and multiple recent unexpired links)
+    if (!matched && !explicitlyExpired && rec) {
+      const attempts = Number(rec.attempts || 0);
+      if (attempts >= 10) {
+        return res.status(429).json({
+          success: false,
+          code: 'too-many-attempts',
+          error: 'This verification link can no longer be used. Please click Resend Verification Email for a new link.'
+        });
+      }
       const candidateTokenHash = crypto
         .createHmac('sha256', TOKEN_SECRET)
         .update(`link:${user.uid}:${cleanEmail}:${linkToken}`)
         .digest('hex');
-      const a = Buffer.from(rec.tokenHash, 'utf8');
-      const b = Buffer.from(candidateTokenHash, 'utf8');
-      matched = a.length === b.length && crypto.timingSafeEqual(a, b);
+      const tokenEntries = [];
+      if (Array.isArray(rec.tokens)) {
+        for (const t of rec.tokens) {
+          if (t && typeof t.hash === 'string' && t.hash) {
+            tokenEntries.push({ hash: t.hash, expiresAt: Number(t.expiresAt || 0) });
+          }
+        }
+      }
+      if (typeof rec.tokenHash === 'string' && rec.tokenHash) {
+        tokenEntries.push({ hash: rec.tokenHash, expiresAt: Number(rec.expiresAt || 0) });
+      }
+      let anyUnexpiredStored = false;
+      for (const entry of tokenEntries) {
+        const a = Buffer.from(entry.hash, 'utf8');
+        const b = Buffer.from(candidateTokenHash, 'utf8');
+        const eq = a.length === b.length && crypto.timingSafeEqual(a, b);
+        if (entry.expiresAt >= nowMs) {
+          anyUnexpiredStored = true;
+          if (eq) {
+            matched = true;
+            break;
+          }
+        } else if (eq) {
+          explicitlyExpired = true;
+        }
+      }
+      if (!matched && !explicitlyExpired && !anyUnexpiredStored && Number(rec.expiresAt || 0) < nowMs) {
+        explicitlyExpired = true;
+      }
     }
 
     if (!matched) {
-      rec.attempts = attempts + 1;
-      store.emailVerifications[user.uid] = rec;
-      writeAuthStore(store, { skipAsyncGitHub: true });
+      if (explicitlyExpired) {
+        return res.status(400).json({
+          success: false,
+          code: 'verification-expired',
+          error: 'This verification link has expired (15-minute limit). Please click Resend Verification Email for a new link.'
+        });
+      }
+      if (rec) {
+        rec.attempts = Number(rec.attempts || 0) + 1;
+        store.emailVerifications[user.uid] = rec;
+        writeAuthStore(store, { skipAsyncGitHub: true });
+      }
       return res.status(400).json({
         success: false,
         code: 'invalid-verification',
@@ -5773,7 +5908,9 @@ app.post('/api/auth/verify-email', jsonParser, async (req, res) => {
     user.emailVerified = true;
     user.emailVerifiedAt = nowIso;
     user.updatedAt = nowIso;
-    delete store.emailVerifications[user.uid];
+    if (store.emailVerifications) {
+      delete store.emailVerifications[user.uid];
+    }
 
     // Send Welcome Email simultaneously upon link verification (do NOT auto-sign-in; user logs in on Homepage)
     let welcomeQueueItem = null;
