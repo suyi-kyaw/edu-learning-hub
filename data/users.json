@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-18T12:46:42.383Z",
+  "updatedAt": "2026-12-18T12:47:05.830Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -408,6 +408,11 @@
       "uid": "usr_745e86ad94283d69a83b",
       "email": "",
       "deletedAt": "2026-12-18T12:46:42.023Z"
+    },
+    "usr_427afa7b5d631ff77cd1": {
+      "uid": "usr_427afa7b5d631ff77cd1",
+      "email": "",
+      "deletedAt": "2026-12-18T12:47:05.350Z"
     }
   }
 }
