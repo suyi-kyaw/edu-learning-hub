@@ -3452,14 +3452,19 @@ function requireAuthToken(req, res, next) {
 
 // Admin Authentication Middleware (Bearer token + verified admin role in store)
 function requireAdminToken(req, res, next) {
-  const authHeader = String(req.headers.authorization || '');
-  if (!authHeader.startsWith('Bearer ') || !authHeader.slice(7).trim()) {
+  const tryHashFallback = () => {
     const hashAdm = resolveUserFromAdminHashHeader(req);
     if (hashAdm) {
       req.authDecoded = { uid: hashAdm.uid, email: hashAdm.email, role: 'admin' };
       req.authUser = hashAdm;
-      return next();
+      req.adminUser = hashAdm;
+      return true;
     }
+    return false;
+  };
+  const authHeader = String(req.headers.authorization || '');
+  if (!authHeader.startsWith('Bearer ') || !authHeader.slice(7).trim()) {
+    if (tryHashFallback()) return next();
     return res.status(401).json({ success: false, error: 'Please sign in as an administrator first.' });
   }
   const token = authHeader.slice(7).trim();
@@ -3468,6 +3473,7 @@ function requireAdminToken(req, res, next) {
     const store = readAuthStore();
     const user = store.users[decoded.uid];
     if (!user) {
+      if (tryHashFallback()) return next();
       return res.status(401).json({ success: false, error: 'Account no longer exists. Please sign in again.' });
     }
     if (normalizeAccountStatusServer(user.accountStatus, user.email) === 'inactive') {
@@ -3482,6 +3488,7 @@ function requireAdminToken(req, res, next) {
     req.adminUser = user;
     return next();
   } catch (err) {
+    if (tryHashFallback()) return next();
     return res.status(401).json({ success: false, error: err.message || 'Invalid or expired session.' });
   }
 }
@@ -4871,6 +4878,14 @@ app.post('/api/auth/register', jsonParser, async (req, res) => {
       if (isDeletedRecord(existingRegUser)) {
         delete store.users[existingRegUser.uid];
         if (store.userProgress?.[existingRegUser.uid]) delete store.userProgress[existingRegUser.uid];
+        if (store.emailVerifications) {
+          delete store.emailVerifications[existingRegUser.uid];
+          for (const vk of Object.keys(store.emailVerifications)) {
+            if (String(store.emailVerifications[vk]?.email || '').trim().toLowerCase() === email) {
+              delete store.emailVerifications[vk];
+            }
+          }
+        }
       } else if (
         existingRegUser.emailVerified === false &&
         normalizeServerRole(existingRegUser.role, existingRegUser.email) !== 'admin'
@@ -8204,6 +8219,122 @@ app.post('/api/admin/users', requireAdminToken, jsonParser, async (req, res) => 
   }
 });
 
+// Dedicated Force Purge by Email (registered BEFORE /api/admin/users/:uid wildcard POST route!)
+app.post('/api/admin/users/purge-by-email', requireAdminToken, jsonParser, async (req, res) => {
+  try {
+    const emailLower = String(req.body?.email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLower)) {
+      return res.status(400).json({ success: false, error: 'Please enter a valid email address to purge.' });
+    }
+    const isPrimaryAdmin = emailLower === ADMIN_EMAIL.toLowerCase() || emailLower === 'syndkyaw@gmail.com';
+    const isCallerSelf = Boolean(
+      req.authUser && String(req.authUser.email || '').trim().toLowerCase() === emailLower
+    );
+    if (isPrimaryAdmin) {
+      return res.status(400).json({ success: false, error: 'Primary administrator account cannot be purged.' });
+    }
+    if (isCallerSelf) {
+      return res.status(400).json({ success: false, error: 'You cannot purge your own active administrator account.' });
+    }
+
+    const store = readAuthStore();
+    const uidsToPurge = new Set();
+    let removedUserRows = 0;
+    for (const k of Object.keys(store.users || {})) {
+      if (store.users[k] && String(store.users[k].email || '').trim().toLowerCase() === emailLower) {
+        uidsToPurge.add(k);
+        if (store.users[k].uid) uidsToPurge.add(String(store.users[k].uid));
+        delete store.users[k];
+        removedUserRows += 1;
+      }
+    }
+    for (const delUid of uidsToPurge) {
+      if (store.users?.[delUid]) delete store.users[delUid];
+      if (store.userProgress?.[delUid]) delete store.userProgress[delUid];
+      if (store.activeSessions?.[delUid]) delete store.activeSessions[delUid];
+    }
+
+    let removedVerifications = 0;
+    if (store.emailVerifications && typeof store.emailVerifications === 'object') {
+      for (const vk of Object.keys(store.emailVerifications)) {
+        const rec = store.emailVerifications[vk];
+        if (
+          uidsToPurge.has(vk) ||
+          (rec && uidsToPurge.has(String(rec.uid || ''))) ||
+          (rec && String(rec.email || '').trim().toLowerCase() === emailLower)
+        ) {
+          delete store.emailVerifications[vk];
+          removedVerifications += 1;
+        }
+      }
+    }
+
+    const prevReqsLen = (store.subscriptionRequests || []).length;
+    store.subscriptionRequests = (store.subscriptionRequests || []).filter(
+      (r) => !uidsToPurge.has(String(r.userId || '')) && String(r.userEmail || '').trim().toLowerCase() !== emailLower
+    );
+    const removedRequests = prevReqsLen - store.subscriptionRequests.length;
+
+    let removedWelcomeQueue = 0;
+    if (Array.isArray(store.welcomeEmailQueue)) {
+      const prevWLen = store.welcomeEmailQueue.length;
+      store.welcomeEmailQueue = store.welcomeEmailQueue.filter(
+        (w) => !uidsToPurge.has(String(w.uid || '')) && String(w.recipientEmail || '').trim().toLowerCase() !== emailLower
+      );
+      removedWelcomeQueue = prevWLen - store.welcomeEmailQueue.length;
+    }
+
+    if (store.activeSessions && typeof store.activeSessions === 'object') {
+      for (const sId of Object.keys(store.activeSessions)) {
+        const s = store.activeSessions[sId];
+        if (!s) continue;
+        if (uidsToPurge.has(String(s.userId || s.uid || '')) || String(s.email || '').trim().toLowerCase() === emailLower) {
+          delete store.activeSessions[sId];
+        }
+      }
+    }
+
+    // Remove ALL tombstones for this email so it is 100% clear for immediate re-registration
+    let removedTombstones = 0;
+    if (store.deletedUsers && typeof store.deletedUsers === 'object') {
+      for (const dk of Object.keys(store.deletedUsers)) {
+        const dv = store.deletedUsers[dk];
+        if (
+          dk.trim().toLowerCase() === emailLower ||
+          uidsToPurge.has(dk) ||
+          (dv && (uidsToPurge.has(String(dv.uid || '')) || String(dv.email || '').trim().toLowerCase() === emailLower))
+        ) {
+          delete store.deletedUsers[dk];
+          removedTombstones += 1;
+        }
+      }
+    }
+
+    writeAuthStore(store, { skipAsyncGitHub: true, strict: true });
+    const verifyStore = readAuthStore();
+    if (findUserByEmail(verifyStore, emailLower)) {
+      return res.status(500).json({ success: false, error: 'Database could not confirm full removal of this email. Please retry.' });
+    }
+    const githubSync = await syncUsersFilesToGitHubNode(`Force purge stuck email ${emailLower}`);
+    const allUsers = Object.values(verifyStore.users).map(sanitizeUserPublic);
+    res.json({
+      success: true,
+      purgedEmail: emailLower,
+      purgedUids: Array.from(uidsToPurge),
+      removedUserRows,
+      removedVerifications,
+      removedWelcomeQueue,
+      removedRequests,
+      removedTombstones,
+      allUsers,
+      githubSync
+    });
+  } catch (err) {
+    console.error('POST /api/admin/users/purge-by-email error:', err);
+    res.status(500).json({ success: false, error: 'Failed to purge email address.' });
+  }
+});
+
 app.put('/api/admin/users/:uid', requireAdminToken, jsonParser, handleAdminUpdateUser);
 app.post('/api/admin/users/:uid', requireAdminToken, jsonParser, handleAdminUpdateUser);
 app.put('/api/admin/users/:uid/membership', requireAdminToken, jsonParser, handleAdminUpdateUser);
@@ -8236,27 +8367,46 @@ const handleAdminDeleteUser = async (req, res) => {
       }
     }
 
+    let removedUserRows = 0;
+    let removedVerifications = 0;
     store.deletedUsers = store.deletedUsers || {};
     const deletedAt = new Date().toISOString();
     const delTomb = { uid: targetUser?.uid || uid, email: emailLower, deletedAt };
     for (const delUid of uidsToPurge) {
       store.deletedUsers[delUid] = { uid: delUid, email: emailLower, deletedAt };
-      if (store.users[delUid]) delete store.users[delUid];
+      if (store.users[delUid]) {
+        delete store.users[delUid];
+        removedUserRows += 1;
+      }
       if (store.userProgress && store.userProgress[delUid]) delete store.userProgress[delUid];
-      if (store.emailVerifications && store.emailVerifications[delUid]) delete store.emailVerifications[delUid];
+      if (store.emailVerifications && store.emailVerifications[delUid]) {
+        delete store.emailVerifications[delUid];
+        removedVerifications += 1;
+      }
       if (store.activeSessions && store.activeSessions[delUid]) delete store.activeSessions[delUid];
     }
     if (emailLower) {
       store.deletedUsers[emailLower] = delTomb;
+      if (store.emailVerifications && typeof store.emailVerifications === 'object') {
+        for (const vk of Object.keys(store.emailVerifications)) {
+          if (String(store.emailVerifications[vk]?.email || '').trim().toLowerCase() === emailLower) {
+            delete store.emailVerifications[vk];
+            removedVerifications += 1;
+          }
+        }
+      }
     }
 
     store.subscriptionRequests = (store.subscriptionRequests || []).filter(
       (r) => !uidsToPurge.has(String(r.userId || '')) && (!emailLower || String(r.userEmail || '').trim().toLowerCase() !== emailLower)
     );
+    let removedWelcomeQueue = 0;
     if (Array.isArray(store.welcomeEmailQueue)) {
+      const prevWLen = store.welcomeEmailQueue.length;
       store.welcomeEmailQueue = store.welcomeEmailQueue.filter(
         (w) => !uidsToPurge.has(String(w.uid || '')) && (!emailLower || String(w.recipientEmail || '').trim().toLowerCase() !== emailLower)
       );
+      removedWelcomeQueue = prevWLen - store.welcomeEmailQueue.length;
     }
     if (store.activeSessions) {
       for (const sId of Object.keys(store.activeSessions)) {
@@ -8269,9 +8419,23 @@ const handleAdminDeleteUser = async (req, res) => {
     }
 
     writeAuthStore(store, { skipAsyncGitHub: true, strict: true });
+    const verifyStore = readAuthStore();
+    if (verifyStore.users?.[uid] || (emailLower && findUserByEmail(verifyStore, emailLower))) {
+      return res.status(500).json({ success: false, error: 'Database could not confirm removal of this account. Please retry.' });
+    }
     const githubSync = await syncUsersFilesToGitHubNode(`Permanently delete user ${emailLower || uid}`);
-    const allUsers = Object.values(store.users).map(sanitizeUserPublic);
-    res.json({ success: true, deletedUid: uid, deletedEmail: emailLower, allUsers, githubSync });
+    const allUsers = Object.values(verifyStore.users).map(sanitizeUserPublic);
+    res.json({
+      success: true,
+      deletedUid: uid,
+      deletedEmail: emailLower,
+      purgedUids: Array.from(uidsToPurge),
+      removedUserRows,
+      removedVerifications,
+      removedWelcomeQueue,
+      allUsers,
+      githubSync
+    });
   } catch (err) {
     console.error('DELETE /api/admin/users/:uid error:', err);
     res.status(500).json({ success: false, error: 'Failed to delete user account.' });

@@ -16323,8 +16323,9 @@
         deleteBtn.disabled = true;
         deleteBtn.textContent = 'Deleting…';
         try {
+          let deleteOut = null;
           if (window.LinguaAuth && typeof window.LinguaAuth.adminDeleteUser === 'function') {
-            await window.LinguaAuth.adminDeleteUser(user.uid);
+            deleteOut = await window.LinguaAuth.adminDeleteUser(user.uid, { email: user.email });
           } else {
             const apiBase = window.LinguaBackend && typeof window.LinguaBackend.getApiBaseUrl === 'function' ? window.LinguaBackend.getApiBaseUrl() : '';
             const tok = window.LinguaAuth && typeof window.LinguaAuth.getIdToken === 'function' ? await window.LinguaAuth.getIdToken().catch(() => '') : '';
@@ -16345,19 +16346,29 @@
               });
             }
             const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error || `Failed to delete user (HTTP ${res.status})`);
+            if (!res.ok || !data?.success) {
+              throw new Error(data.error || `Server did not confirm deletion (HTTP ${res.status}). Account was NOT deleted.`);
+            }
+            deleteOut = data;
           }
-          if (state.authState && Array.isArray(state.authState.allUsers)) {
-            state.authState.allUsers = state.authState.allUsers.filter((u) => u.uid !== user.uid);
+          if (state.authState) {
+            if (Array.isArray(deleteOut?.allUsers)) {
+              state.authState.allUsers = deleteOut.allUsers;
+            } else if (Array.isArray(state.authState.allUsers)) {
+              const delEmail = String(user.email || '').trim().toLowerCase();
+              state.authState.allUsers = state.authState.allUsers.filter(
+                (u) => u.uid !== user.uid && (!delEmail || String(u.email || '').trim().toLowerCase() !== delEmail)
+              );
+            }
           }
           resetModalDirtyGuard();
           closeModal();
           if (viewportRef && state.activeTab === 'users') {
             renderUsersTab(viewportRef);
           }
-          toast(`Successfully deleted user "${user.username || user.email}".`);
+          toast(`Confirmed deletion of "${user.username || user.email}" across database & Excel.`);
         } catch (err) {
-          toast(err instanceof Error ? err.message : 'Failed to delete user.', 'error');
+          toast(err instanceof Error ? err.message : 'Server did not confirm deletion. User was kept in the list.', 'error');
           deleteBtn.disabled = false;
           deleteBtn.textContent = '🗑️ Delete User';
         }
@@ -16761,6 +16772,7 @@
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
             <button type="button" class="admin-btn admin-btn-primary btn-sm" id="btnAddStudentAccount">+ Add User / Teacher</button>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnPurgeStuckEmail" style="border-color:#fca5a5; color:#b91c1c;">Purge Stuck Email</button>
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnVerifyAdminGoogle">Verify Admin with Google</button>
             <button type="button" class="admin-btn admin-btn-primary btn-sm" id="btnSyncUsersToDb">Sync Local → DB &amp; Excel</button>
             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRefreshUsersDb">Refresh DB &amp; Queue</button>
@@ -17464,6 +17476,113 @@
         } finally {
           btnRefreshUsersDb.disabled = false;
           btnRefreshUsersDb.textContent = 'Refresh DB & Queue';
+        }
+      };
+    }
+
+    const btnPurgeStuckEmail = document.getElementById('btnPurgeStuckEmail');
+    if (btnPurgeStuckEmail) {
+      btnPurgeStuckEmail.onclick = () => {
+        openModal(`
+          <div class="admin-panel-head" style="margin-bottom:12px;">
+            <div>
+              <h2>Force Purge Stuck Email</h2>
+              <p>
+                Permanently remove all traces of an email address across Database (Cloudflare D1 / Node), Excel (<code>users.xlsx</code>),
+                GitHub (<code>data/users.json</code>), Firestore, pending verification codes, welcome email queue, and browser deletion markers so the user can re-register cleanly.
+              </p>
+            </div>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pseCloseBtn">✕</button>
+          </div>
+          <form id="purgeStuckEmailForm">
+            <div class="admin-field">
+              <label for="purgeStuckEmailInput">Email Address to Purge *</label>
+              <input
+                type="email"
+                id="purgeStuckEmailInput"
+                class="admin-input"
+                required
+                placeholder="e.g. jiedeedu@gmail.com"
+                autocomplete="off"
+              />
+            </div>
+            <div id="purgeStuckEmailStatus" style="margin:10px 0; font-size:0.86rem;"></div>
+            <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:14px;">
+              <button type="button" class="admin-btn admin-btn-secondary" id="pseCancelBtn">Cancel</button>
+              <button type="submit" class="admin-btn admin-btn-primary" id="pseSubmitBtn" style="background:#dc2626; border-color:#dc2626;">Purge Email Across All Stores</button>
+            </div>
+          </form>
+        `);
+        const closePse = () => closeModal();
+        const closeBtn = document.getElementById('pseCloseBtn');
+        const cancelBtn = document.getElementById('pseCancelBtn');
+        if (closeBtn) closeBtn.onclick = closePse;
+        if (cancelBtn) cancelBtn.onclick = closePse;
+
+        const form = document.getElementById('purgeStuckEmailForm');
+        if (form) {
+          form.onsubmit = async (e) => {
+            e.preventDefault();
+            const input = document.getElementById('purgeStuckEmailInput');
+            const submitBtn = document.getElementById('pseSubmitBtn');
+            const statusEl = document.getElementById('purgeStuckEmailStatus');
+            const cleanEmail = String(input?.value || '').trim().toLowerCase();
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+              if (statusEl) statusEl.innerHTML = `<span style="color:#b91c1c;">Please enter a valid email address.</span>`;
+              return;
+            }
+            if (!confirm(`Permanently purge ALL records for "${cleanEmail}" across Database, Excel, GitHub, Firestore, and browser caches?`)) {
+              return;
+            }
+            if (submitBtn) {
+              submitBtn.disabled = true;
+              submitBtn.textContent = 'Purging…';
+            }
+            if (statusEl) statusEl.innerHTML = `<span style="color:#475569;">Purging ${escapeHTML(cleanEmail)} across all stores…</span>`;
+            try {
+              let out = null;
+              if (window.LinguaAuth && typeof window.LinguaAuth.adminPurgeEmail === 'function') {
+                out = await window.LinguaAuth.adminPurgeEmail(cleanEmail);
+              } else {
+                const apiBase = window.LinguaBackend && typeof window.LinguaBackend.getApiBaseUrl === 'function' ? window.LinguaBackend.getApiBaseUrl() : '';
+                const tok = window.LinguaAuth && typeof window.LinguaAuth.getIdToken === 'function' ? await window.LinguaAuth.getIdToken().catch(() => '') : '';
+                const res = await fetch(`${apiBase}/api/admin/users/purge-by-email`, {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    ...(tok ? { Authorization: `Bearer ${tok}` } : {})
+                  },
+                  body: JSON.stringify({ email: cleanEmail })
+                });
+                out = await res.json().catch(() => ({}));
+                if (!res.ok || !out?.success) {
+                  throw new Error(out?.error || `Purge failed (HTTP ${res.status}).`);
+                }
+              }
+              if (state.authState && Array.isArray(out?.allUsers)) {
+                state.authState.allUsers = out.allUsers;
+              }
+              const summaryParts = [
+                `${Number(out?.removedUserRows || 0)} DB account row(s)`,
+                `${Number(out?.removedVerifications || 0)} verification code(s)`,
+                `${Number(out?.removedTombstones || 0)} deletion marker(s)`
+              ];
+              if (out?.githubSync?.ok) {
+                summaryParts.push('GitHub & Excel synced');
+              }
+              closeModal();
+              renderUsersTab(viewport);
+              toast(`Purged ${cleanEmail} (${summaryParts.join(', ')}). Ready for fresh re-registration!`);
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Could not purge email.';
+              if (statusEl) statusEl.innerHTML = `<span style="color:#b91c1c;">${escapeHTML(msg)}</span>`;
+              toast(msg, 'error');
+              if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Purge Email Across All Stores';
+              }
+            }
+          };
         }
       };
     }

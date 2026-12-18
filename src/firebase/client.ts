@@ -7319,6 +7319,44 @@ function syncBaseWorkbookFromServerPayload(data: Record<string, unknown>): void 
     if (data.deletedUsers && typeof data.deletedUsers === 'object') {
       baseWorkbookStore.deletedUsers = { ...(data.deletedUsers as Record<string, DeletedUserEntry>) };
     }
+    // Auto-heal stale local browser tombstones for accounts that STILL actively exist in the authoritative server DB
+    // so a previously failed delete can never hide a live database user from the Admin Portal.
+    try {
+      const liveUids = new Set<string>();
+      const liveEmails = new Set<string>();
+      for (const rawU of data.allUsers as UserProfile[]) {
+        if (rawU?.uid) liveUids.add(String(rawU.uid).trim());
+        if (rawU?.email) liveEmails.add(String(rawU.email).trim().toLowerCase());
+      }
+      const ovHeal = readOverlayStore();
+      let ovHealed = false;
+      if (ovHeal.deletedUsers && typeof ovHeal.deletedUsers === 'object') {
+        for (const dk of Object.keys(ovHeal.deletedUsers)) {
+          const dv = ovHeal.deletedUsers[dk];
+          const dkLower = String(dk || '').trim().toLowerCase();
+          const dvEmail = String(dv?.email || '').trim().toLowerCase();
+          const dvUid = String(dv?.uid || '').trim();
+          if (liveUids.has(dk) || liveUids.has(dvUid) || liveEmails.has(dkLower) || (dvEmail && liveEmails.has(dvEmail))) {
+            delete ovHeal.deletedUsers[dk];
+            ovHealed = true;
+          }
+        }
+      }
+      if (ovHealed) {
+        writeOverlayStore(ovHeal);
+      }
+      if (baseWorkbookStore.deletedUsers && typeof baseWorkbookStore.deletedUsers === 'object') {
+        for (const dk of Object.keys(baseWorkbookStore.deletedUsers)) {
+          const dv = baseWorkbookStore.deletedUsers[dk];
+          const dkLower = String(dk || '').trim().toLowerCase();
+          const dvEmail = String(dv?.email || '').trim().toLowerCase();
+          const dvUid = String(dv?.uid || '').trim();
+          if (liveUids.has(dk) || liveUids.has(dvUid) || liveEmails.has(dkLower) || (dvEmail && liveEmails.has(dvEmail))) {
+            delete baseWorkbookStore.deletedUsers[dk];
+          }
+        }
+      }
+    } catch {}
   } else if (data.profile && typeof data.profile === 'object') {
     const prof = data.profile as UserProfile;
     if (prof.uid && prof.email) {
@@ -11783,98 +11821,35 @@ async function adminResetUserPassword(
   };
 }
 
-async function adminDeleteUser(userId: string): Promise<{ success: boolean; deletedUid: string }> {
-  if (!getComputedAdmin()) throw new Error('Administrator access required.');
-  const cleanUid = String(userId || '').trim();
-  if (!cleanUid) throw new Error('User ID is required.');
-  if (state.user && state.user.uid === cleanUid) {
-    throw new Error('You cannot delete your own active administrator account.');
+async function buildAdminAuthHeadersForMutation(): Promise<Record<string, string>> {
+  let token = getApiToken();
+  if (!token) {
+    await ensureServerToken().catch(() => false);
+    token = getApiToken();
   }
+  if (!token && typeof window !== 'undefined' && (window as any).LinguaAuth?.getIdToken) {
+    token = await (window as any).LinguaAuth.getIdToken().catch(() => '');
+    if (token) setApiToken(token);
+  }
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
 
-  const ov = readOverlayStore();
-  const targetRec = ov.users[cleanUid] || baseWorkbookStore.users[cleanUid];
-  let targetEmail = String(targetRec?.profile?.email || '').trim().toLowerCase();
-  if (!targetEmail) {
-    const foundInAll = state.allUsers.find((u) => u.uid === cleanUid);
-    if (foundInAll && foundInAll.email) {
-      targetEmail = String(foundInAll.email).trim().toLowerCase();
+  let adminHash = '';
+  try {
+    const rawSess = safeSessionStorageGet('linguapath_session_creds_v1');
+    if (rawSess) {
+      const creds = JSON.parse(rawSess);
+      if (creds?.passwordHash) adminHash = creds.passwordHash;
     }
+  } catch {}
+  if (adminHash) {
+    headers['x-admin-password-hash'] = adminHash;
+    headers['x-admin-uid'] = state.user?.uid || 'usr_admin_01';
   }
-  if (targetEmail === ADMIN_EMAIL.toLowerCase() || targetEmail === 'syndkyaw@gmail.com') {
-    throw new Error('Primary administrator account cannot be deleted.');
-  }
+  return headers;
+}
 
-  // Collect ALL UIDs matching cleanUid or targetEmail across overlay, baseWorkbookStore, and state.allUsers
-  const matchedUids = new Set<string>([cleanUid]);
-  if (targetRec?.profile?.firestoreUid) matchedUids.add(String(targetRec.profile.firestoreUid).trim());
-  for (const [k, rec] of Object.entries(ov.users || {})) {
-    if (k === cleanUid || (targetEmail && rec?.profile?.email && rec.profile.email.trim().toLowerCase() === targetEmail)) {
-      matchedUids.add(k);
-      if (rec?.profile?.firestoreUid) matchedUids.add(String(rec.profile.firestoreUid).trim());
-    }
-  }
-  for (const [k, rec] of Object.entries(baseWorkbookStore.users || {})) {
-    if (k === cleanUid || (targetEmail && rec?.profile?.email && rec.profile.email.trim().toLowerCase() === targetEmail)) {
-      matchedUids.add(k);
-      if (rec?.profile?.firestoreUid) matchedUids.add(String(rec.profile.firestoreUid).trim());
-    }
-  }
-  for (const u of state.allUsers) {
-    if (u.uid === cleanUid || (targetEmail && u.email && u.email.trim().toLowerCase() === targetEmail)) {
-      matchedUids.add(u.uid);
-      if (u.firestoreUid) matchedUids.add(String(u.firestoreUid).trim());
-    }
-  }
-
-  // 1. Record tombstones & purge all matching UIDs + email from overlay
-  const nowDelIso = new Date().toISOString();
-  ov.deletedUsers = ov.deletedUsers || {};
-  baseWorkbookStore.deletedUsers = baseWorkbookStore.deletedUsers || {};
-  const delEntry: DeletedUserEntry = {
-    uid: cleanUid,
-    email: targetEmail,
-    deletedAt: nowDelIso
-  };
-  for (const mUid of matchedUids) {
-    if (!mUid) continue;
-    const perUidEntry: DeletedUserEntry = { uid: mUid, email: targetEmail, deletedAt: nowDelIso };
-    ov.deletedUsers[mUid] = perUidEntry;
-    baseWorkbookStore.deletedUsers[mUid] = perUidEntry;
-    if (ov.users[mUid]) delete ov.users[mUid];
-    if (ov.progress[mUid]) delete ov.progress[mUid];
-    if (baseWorkbookStore.users[mUid]) delete baseWorkbookStore.users[mUid];
-    if (baseWorkbookStore.progress[mUid]) delete baseWorkbookStore.progress[mUid];
-  }
-  if (targetEmail) {
-    ov.deletedUsers[targetEmail] = delEntry;
-    baseWorkbookStore.deletedUsers[targetEmail] = delEntry;
-  }
-  writeOverlayStore(ov);
-
-  // 2. Remove from state.allUsers
-  state.allUsers = state.allUsers.filter(
-    (u) => !matchedUids.has(u.uid) && (targetEmail ? String(u.email || '').trim().toLowerCase() !== targetEmail : true)
-  );
-
-  // 3. Remove ALL matching UIDs + email from IDB overlayUsers
-  void idbGetAuthValue<Record<string, ExcelUserRecord>>('overlayUsers').then((existing) => {
-    if (!existing || typeof existing !== 'object') return;
-    let changed = false;
-    for (const [k, rec] of Object.entries(existing)) {
-      if (
-        matchedUids.has(k) ||
-        (targetEmail && rec?.profile?.email && String(rec.profile.email).trim().toLowerCase() === targetEmail)
-      ) {
-        delete existing[k];
-        changed = true;
-      }
-    }
-    if (changed) {
-      return idbPutAuthValue('overlayUsers', existing);
-    }
-  });
-
-  // 4. Purge all matching documents in Firestore (users, userProgress, activeSessions, studentSnapshots, subscriptionRequests)
+async function purgeUserDocsFromFirestore(matchedUids: Set<string>, targetEmail: string): Promise<void> {
   try {
     const fsOps: Array<Promise<unknown>> = [];
     for (const mUid of matchedUids) {
@@ -11905,69 +11880,361 @@ async function adminDeleteUser(userId: string): Promise<{ success: boolean; dele
           .catch(() => {})
       );
     }
-    void Promise.race([
+    await Promise.race([
       Promise.allSettled(fsOps),
-      new Promise((resolve) => setTimeout(resolve, 4000))
+      new Promise((resolve) => setTimeout(resolve, 5000))
     ]);
   } catch (_) {}
+}
 
-  // 5. Call backend DELETE endpoint (passing email in both query string and POST fallback body)
+async function adminDeleteUser(
+  userId: string,
+  options: { email?: string } = {}
+): Promise<{ success: boolean; deletedUid: string; deletedEmail: string; allUsers?: UserProfile[]; serverData?: any }> {
+  if (!getComputedAdmin()) throw new Error('Administrator access required.');
+  const cleanUid = String(userId || '').trim();
+  if (!cleanUid) throw new Error('User ID is required.');
+  if (state.user && state.user.uid === cleanUid) {
+    throw new Error('You cannot delete your own active administrator account.');
+  }
+
+  const ov = readOverlayStore();
+  const targetRec = ov.users[cleanUid] || baseWorkbookStore.users[cleanUid];
+  let targetEmail = String(options?.email || targetRec?.profile?.email || '').trim().toLowerCase();
+  if (!targetEmail) {
+    const foundInAll = state.allUsers.find((u) => u.uid === cleanUid);
+    if (foundInAll && foundInAll.email) {
+      targetEmail = String(foundInAll.email).trim().toLowerCase();
+    }
+  }
+  if (!targetEmail && cleanUid.includes('@')) {
+    targetEmail = cleanUid.toLowerCase();
+  }
+  if (targetEmail === ADMIN_EMAIL.toLowerCase() || targetEmail === 'syndkyaw@gmail.com') {
+    throw new Error('Primary administrator account cannot be deleted.');
+  }
+
+  // 1. SERVER-FIRST: Confirm backend deletion BEFORE removing locally or writing any browser tombstone!
   const { hasBackend } = getBackendBridge();
+  let serverData: any = null;
   if (hasBackend) {
-    let token = getApiToken();
-    if (!token) {
-      await ensureServerToken().catch(() => false);
-      token = getApiToken();
-    }
-    if (!token && typeof window !== 'undefined' && (window as any).LinguaAuth?.getIdToken) {
-      token = await (window as any).LinguaAuth.getIdToken().catch(() => '');
-      if (token) setApiToken(token);
-    }
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const executeServerDelete = async () => {
+      const headers = await buildAdminAuthHeadersForMutation();
+      const emailQuery = targetEmail ? `?email=${encodeURIComponent(targetEmail)}` : '';
+      let res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(cleanUid)}${emailQuery}`, {
+        method: 'DELETE',
+        headers
+      });
+      if (!res.isHtml && (res.status === 404 || res.status === 405)) {
+        res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(cleanUid)}/delete`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ uid: cleanUid, email: targetEmail })
+        });
+      }
+      return res;
+    };
 
-    let adminHash = '';
+    let res: { ok: boolean; status: number; data: any; rawText: string; isHtml: boolean } | null = null;
     try {
-      const rawSess = safeSessionStorageGet('linguapath_session_creds_v1');
-      if (rawSess) {
-        const creds = JSON.parse(rawSess);
-        if (creds?.passwordHash) adminHash = creds.passwordHash;
+      res = await executeServerDelete();
+      if (res && res.status === 401) {
+        // Session token may have expired — refresh once and retry before failing
+        setApiToken(null);
+        await ensureServerToken().catch(() => false);
+        if (typeof window !== 'undefined' && typeof (window as any).LinguaAuth?.ensureWorkerAuthToken === 'function') {
+          const freshTok = await (window as any).LinguaAuth.ensureWorkerAuthToken({ forceRefresh: true }).catch(() => '');
+          if (freshTok) setApiToken(freshTok);
+        }
+        res = await executeServerDelete();
       }
-    } catch {}
-    if (adminHash) {
-      headers['x-admin-password-hash'] = adminHash;
-      headers['x-admin-uid'] = state.user?.uid || 'usr_admin_01';
+    } catch (netErr: any) {
+      throw new Error(
+        netErr instanceof Error && netErr.message
+          ? `Server could not be reached to delete this user (${netErr.message}). Account was NOT deleted.`
+          : 'Server could not be reached to delete this user. Please check your connection and retry.'
+      );
     }
 
-    const emailQuery = targetEmail ? `?email=${encodeURIComponent(targetEmail)}` : '';
-    let res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(cleanUid)}${emailQuery}`, {
-      method: 'DELETE',
-      headers
-    }).catch(() => null);
-
-    if (!res || !res.ok) {
-      res = await backendApiFetch(`/api/admin/users/${encodeURIComponent(cleanUid)}/delete`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ uid: cleanUid, email: targetEmail })
-      }).catch(() => null);
+    if (!res || res.isHtml || !res.ok || !res.data?.success) {
+      const statusHint = res?.status ? ` (HTTP ${res.status})` : '';
+      const serverMsg =
+        (res?.data && typeof res.data.error === 'string' && res.data.error) ||
+        `Server did not confirm deletion of this account${statusHint}. Please refresh or sign in again and retry.`;
+      throw new Error(serverMsg);
     }
-
-    if (res && !res.ok && res.status !== 404) {
-      const errData = res.data || {};
-      throw new Error(String(errData.error || `Failed to delete user on server (HTTP ${res.status})`));
-    }
-
-    if (res?.ok && res.data) {
-      syncBaseWorkbookFromServerPayload(res.data);
-      if (Array.isArray(res.data.allUsers)) {
-        state.allUsers = res.data.allUsers;
-      }
+    serverData = res.data;
+    if (!targetEmail && serverData.deletedEmail) {
+      targetEmail = String(serverData.deletedEmail).trim().toLowerCase();
     }
   }
 
+  // 2. Collect ALL UIDs matching cleanUid, targetEmail, and server-confirmed purgedUids
+  const matchedUids = new Set<string>([cleanUid]);
+  if (Array.isArray(serverData?.purgedUids)) {
+    for (const pUid of serverData.purgedUids) {
+      if (pUid) matchedUids.add(String(pUid).trim());
+    }
+  }
+  if (targetRec?.profile?.firestoreUid) matchedUids.add(String(targetRec.profile.firestoreUid).trim());
+  for (const [k, rec] of Object.entries(ov.users || {})) {
+    if (k === cleanUid || (targetEmail && rec?.profile?.email && rec.profile.email.trim().toLowerCase() === targetEmail)) {
+      matchedUids.add(k);
+      if (rec?.profile?.firestoreUid) matchedUids.add(String(rec.profile.firestoreUid).trim());
+    }
+  }
+  for (const [k, rec] of Object.entries(baseWorkbookStore.users || {})) {
+    if (k === cleanUid || (targetEmail && rec?.profile?.email && rec.profile.email.trim().toLowerCase() === targetEmail)) {
+      matchedUids.add(k);
+      if (rec?.profile?.firestoreUid) matchedUids.add(String(rec.profile.firestoreUid).trim());
+    }
+  }
+  for (const u of state.allUsers) {
+    if (u.uid === cleanUid || (targetEmail && u.email && u.email.trim().toLowerCase() === targetEmail)) {
+      matchedUids.add(u.uid);
+      if (u.firestoreUid) matchedUids.add(String(u.firestoreUid).trim());
+    }
+  }
+
+  // 3. ONLY AFTER SERVER CONFIRMED: purge local overlay, baseWorkbookStore, IDB, and Firestore
+  const nowDelIso = new Date().toISOString();
+  const freshOv = readOverlayStore();
+  freshOv.deletedUsers = freshOv.deletedUsers || {};
+  baseWorkbookStore.deletedUsers = baseWorkbookStore.deletedUsers || {};
+  const delEntry: DeletedUserEntry = {
+    uid: cleanUid,
+    email: targetEmail,
+    deletedAt: nowDelIso
+  };
+  for (const mUid of matchedUids) {
+    if (!mUid) continue;
+    const perUidEntry: DeletedUserEntry = { uid: mUid, email: targetEmail, deletedAt: nowDelIso };
+    freshOv.deletedUsers[mUid] = perUidEntry;
+    baseWorkbookStore.deletedUsers[mUid] = perUidEntry;
+    if (freshOv.users[mUid]) delete freshOv.users[mUid];
+    if (freshOv.progress[mUid]) delete freshOv.progress[mUid];
+    if (baseWorkbookStore.users[mUid]) delete baseWorkbookStore.users[mUid];
+    if (baseWorkbookStore.progress[mUid]) delete baseWorkbookStore.progress[mUid];
+  }
+  if (targetEmail) {
+    freshOv.deletedUsers[targetEmail] = delEntry;
+    baseWorkbookStore.deletedUsers[targetEmail] = delEntry;
+  }
+  writeOverlayStore(freshOv);
+
+  await idbGetAuthValue<Record<string, ExcelUserRecord>>('overlayUsers')
+    .then((existing) => {
+      if (!existing || typeof existing !== 'object') return;
+      let changed = false;
+      for (const [k, rec] of Object.entries(existing)) {
+        if (
+          matchedUids.has(k) ||
+          (targetEmail && rec?.profile?.email && String(rec.profile.email).trim().toLowerCase() === targetEmail)
+        ) {
+          delete existing[k];
+          changed = true;
+        }
+      }
+      if (changed) return idbPutAuthValue('overlayUsers', existing);
+    })
+    .catch(() => {});
+
+  await purgeUserDocsFromFirestore(matchedUids, targetEmail);
+
+  // 4. Sync authoritative user list from server response
+  if (serverData) {
+    syncBaseWorkbookFromServerPayload(serverData);
+    if (Array.isArray(serverData.allUsers)) {
+      state.allUsers = serverData.allUsers;
+    } else {
+      state.allUsers = state.allUsers.filter(
+        (u) => !matchedUids.has(u.uid) && (targetEmail ? String(u.email || '').trim().toLowerCase() !== targetEmail : true)
+      );
+    }
+  } else {
+    state.allUsers = state.allUsers.filter(
+      (u) => !matchedUids.has(u.uid) && (targetEmail ? String(u.email || '').trim().toLowerCase() !== targetEmail : true)
+    );
+  }
+
   emitState();
-  return { success: true, deletedUid: cleanUid };
+  return {
+    success: true,
+    deletedUid: cleanUid,
+    deletedEmail: targetEmail,
+    allUsers: [...state.allUsers],
+    serverData
+  };
+}
+
+async function adminPurgeEmail(email: string): Promise<{
+  success: boolean;
+  purgedEmail: string;
+  purgedUids: string[];
+  removedUserRows: number;
+  removedVerifications: number;
+  removedWelcomeQueue: number;
+  removedTombstones: number;
+  githubSync?: any;
+  allUsers?: UserProfile[];
+}> {
+  if (!getComputedAdmin()) throw new Error('Administrator access required.');
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid email address to purge.');
+  }
+  if (cleanEmail === ADMIN_EMAIL.toLowerCase() || cleanEmail === 'syndkyaw@gmail.com') {
+    throw new Error('Primary administrator account cannot be purged.');
+  }
+  if (state.user && String(state.user.email || '').trim().toLowerCase() === cleanEmail) {
+    throw new Error('You cannot purge your own active administrator account.');
+  }
+
+  const { hasBackend } = getBackendBridge();
+  let serverData: any = null;
+  if (hasBackend) {
+    const executeServerPurge = async () => {
+      const headers = await buildAdminAuthHeadersForMutation();
+      return backendApiFetch('/api/admin/users/purge-by-email', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ email: cleanEmail })
+      });
+    };
+
+    let res: { ok: boolean; status: number; data: any; rawText: string; isHtml: boolean } | null = null;
+    try {
+      res = await executeServerPurge();
+      if (res && res.status === 401) {
+        setApiToken(null);
+        await ensureServerToken().catch(() => false);
+        if (typeof window !== 'undefined' && typeof (window as any).LinguaAuth?.ensureWorkerAuthToken === 'function') {
+          const freshTok = await (window as any).LinguaAuth.ensureWorkerAuthToken({ forceRefresh: true }).catch(() => '');
+          if (freshTok) setApiToken(freshTok);
+        }
+        res = await executeServerPurge();
+      }
+    } catch (netErr: any) {
+      throw new Error(
+        netErr instanceof Error && netErr.message
+          ? `Server could not be reached to purge ${cleanEmail} (${netErr.message}).`
+          : `Server could not be reached to purge ${cleanEmail}. Please check your connection and retry.`
+      );
+    }
+
+    if (!res || res.isHtml || !res.ok || !res.data?.success) {
+      const statusHint = res?.status ? ` (HTTP ${res.status})` : '';
+      const serverMsg =
+        (res?.data && typeof res.data.error === 'string' && res.data.error) ||
+        `Server could not confirm purge for ${cleanEmail}${statusHint}.`;
+      throw new Error(serverMsg);
+    }
+    serverData = res.data;
+  }
+
+  // Collect all matching UIDs across server response, overlay, baseWorkbookStore, and state
+  const matchedUids = new Set<string>();
+  if (Array.isArray(serverData?.purgedUids)) {
+    for (const pUid of serverData.purgedUids) {
+      if (pUid) matchedUids.add(String(pUid).trim());
+    }
+  }
+  const freshOv = readOverlayStore();
+  for (const [k, rec] of Object.entries(freshOv.users || {})) {
+    if (rec?.profile?.email && rec.profile.email.trim().toLowerCase() === cleanEmail) {
+      matchedUids.add(k);
+      if (rec.profile.firestoreUid) matchedUids.add(String(rec.profile.firestoreUid).trim());
+    }
+  }
+  for (const [k, rec] of Object.entries(baseWorkbookStore.users || {})) {
+    if (rec?.profile?.email && rec.profile.email.trim().toLowerCase() === cleanEmail) {
+      matchedUids.add(k);
+      if (rec.profile.firestoreUid) matchedUids.add(String(rec.profile.firestoreUid).trim());
+    }
+  }
+  for (const u of state.allUsers) {
+    if (u.email && u.email.trim().toLowerCase() === cleanEmail) {
+      matchedUids.add(u.uid);
+      if (u.firestoreUid) matchedUids.add(String(u.firestoreUid).trim());
+    }
+  }
+
+  // Remove ALL traces AND stale tombstones locally so the email is completely fresh for re-registration
+  for (const mUid of matchedUids) {
+    if (freshOv.users[mUid]) delete freshOv.users[mUid];
+    if (freshOv.progress[mUid]) delete freshOv.progress[mUid];
+    if (baseWorkbookStore.users[mUid]) delete baseWorkbookStore.users[mUid];
+    if (baseWorkbookStore.progress[mUid]) delete baseWorkbookStore.progress[mUid];
+  }
+  if (freshOv.deletedUsers) {
+    for (const dk of Object.keys(freshOv.deletedUsers)) {
+      const dv = freshOv.deletedUsers[dk];
+      if (
+        dk.trim().toLowerCase() === cleanEmail ||
+        matchedUids.has(dk) ||
+        (dv && (matchedUids.has(String(dv.uid || '')) || String(dv.email || '').trim().toLowerCase() === cleanEmail))
+      ) {
+        delete freshOv.deletedUsers[dk];
+      }
+    }
+  }
+  if (baseWorkbookStore.deletedUsers) {
+    for (const dk of Object.keys(baseWorkbookStore.deletedUsers)) {
+      const dv = baseWorkbookStore.deletedUsers[dk];
+      if (
+        dk.trim().toLowerCase() === cleanEmail ||
+        matchedUids.has(dk) ||
+        (dv && (matchedUids.has(String(dv.uid || '')) || String(dv.email || '').trim().toLowerCase() === cleanEmail))
+      ) {
+        delete baseWorkbookStore.deletedUsers[dk];
+      }
+    }
+  }
+  writeOverlayStore(freshOv);
+
+  await idbGetAuthValue<Record<string, ExcelUserRecord>>('overlayUsers')
+    .then((existing) => {
+      if (!existing || typeof existing !== 'object') return;
+      let changed = false;
+      for (const [k, rec] of Object.entries(existing)) {
+        if (matchedUids.has(k) || (rec?.profile?.email && String(rec.profile.email).trim().toLowerCase() === cleanEmail)) {
+          delete existing[k];
+          changed = true;
+        }
+      }
+      if (changed) return idbPutAuthValue('overlayUsers', existing);
+    })
+    .catch(() => {});
+
+  await purgeUserDocsFromFirestore(matchedUids, cleanEmail);
+
+  if (serverData) {
+    syncBaseWorkbookFromServerPayload(serverData);
+    if (Array.isArray(serverData.allUsers)) {
+      state.allUsers = serverData.allUsers;
+    } else {
+      state.allUsers = state.allUsers.filter(
+        (u) => !matchedUids.has(u.uid) && String(u.email || '').trim().toLowerCase() !== cleanEmail
+      );
+    }
+  } else {
+    state.allUsers = state.allUsers.filter(
+      (u) => !matchedUids.has(u.uid) && String(u.email || '').trim().toLowerCase() !== cleanEmail
+    );
+  }
+
+  emitState();
+  return {
+    success: true,
+    purgedEmail: cleanEmail,
+    purgedUids: Array.from(matchedUids),
+    removedUserRows: Number(serverData?.removedUserRows || 0),
+    removedVerifications: Number(serverData?.removedVerifications || 0),
+    removedWelcomeQueue: Number(serverData?.removedWelcomeQueue || 0),
+    removedTombstones: Number(serverData?.removedTombstones || 0),
+    githubSync: serverData?.githubSync,
+    allUsers: [...state.allUsers]
+  };
 }
 
 async function syncCatalogToBackend(
@@ -15411,6 +15678,7 @@ const LinguaAuth = {
   markUserReviewedAdmin,
   adminResetUserPassword,
   adminDeleteUser,
+  adminPurgeEmail,
   adminCreateUserAccount,
   fetchTeacherPresentations,
   saveTeacherPresentation,

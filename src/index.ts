@@ -11722,29 +11722,36 @@ async function buildWorkerSessionResponse(env: Env, userRow: any, token: string 
 }
 
 async function requireAuthWorker(request: Request, env: Env): Promise<{ user: any } | Response> {
+  const tryResolveAdminFromHashHeader = async (): Promise<{ user: any } | null> => {
+    const adminHashHeader = String(request.headers.get('X-Admin-Password-Hash') || '').trim();
+    const adminUidHeader = String(request.headers.get('X-Admin-Uid') || request.headers.get('X-User-Uid') || '').trim();
+    if (!adminHashHeader || !/^sha256\$[^$]+\$[a-f0-9]{64}$/i.test(adminHashHeader) || !env.DB) {
+      return null;
+    }
+    try {
+      await ensureD1Tables(env.DB).catch(() => {});
+      const admRow = await one<any>(
+        env.DB,
+        `SELECT * FROM users WHERE LOWER(TRIM(email)) = ? OR (uid = ? AND LOWER(role) = 'admin') LIMIT 1`,
+        ADMIN_EMAIL.toLowerCase(),
+        adminUidHeader || 'usr_admin_01'
+      );
+      const storedHash = admRow ? String(getRowField(admRow, 'passwordHash', 'password_hash') || '').trim() : '';
+      if (admRow && storedHash && storedHash.toLowerCase() === adminHashHeader.toLowerCase()) {
+        const cleanSummary = sanitizeWorkerUserRow(admRow);
+        return {
+          user: cleanSummary ? { ...admRow, ...cleanSummary, role: 'admin' } : { ...admRow, role: 'admin' }
+        };
+      }
+    } catch (_) {}
+    return null;
+  };
+
   const authHeader = String(request.headers.get('Authorization') || '');
   console.log('[CF_REQUIRE_AUTH] Header received:', authHeader ? 'Bearer [PRESENT]' : 'NONE');
   if (!authHeader.startsWith('Bearer ') || !authHeader.slice(7).trim()) {
-    const adminHashHeader = String(request.headers.get('X-Admin-Password-Hash') || '').trim();
-    const adminUidHeader = String(request.headers.get('X-Admin-Uid') || request.headers.get('X-User-Uid') || '').trim();
-    if (adminHashHeader && /^sha256\$[^$]+\$[a-f0-9]{64}$/i.test(adminHashHeader) && env.DB) {
-      try {
-        await ensureD1Tables(env.DB).catch(() => {});
-        const admRow = await one<any>(
-          env.DB,
-          `SELECT * FROM users WHERE LOWER(email) = ? OR (uid = ? AND LOWER(role) = 'admin') LIMIT 1`,
-          ADMIN_EMAIL.toLowerCase(),
-          adminUidHeader || 'usr_admin_01'
-        );
-        const storedHash = admRow ? String(getRowField(admRow, 'passwordHash', 'password_hash') || '').trim() : '';
-        if (admRow && storedHash && storedHash.toLowerCase() === adminHashHeader.toLowerCase()) {
-          const cleanSummary = sanitizeWorkerUserRow(admRow);
-          return {
-            user: cleanSummary ? { ...admRow, ...cleanSummary, role: 'admin' } : { ...admRow, role: 'admin' }
-          };
-        }
-      } catch (_) {}
-    }
+    const hashAuth = await tryResolveAdminFromHashHeader();
+    if (hashAuth) return hashAuth;
     console.warn('[CF_REQUIRE_AUTH] Missing or invalid Authorization header');
     return fail('Please sign in first.', 401);
   }
@@ -11757,7 +11764,7 @@ async function requireAuthWorker(request: Request, env: Env): Promise<{ user: an
     if (env.DB) {
       try {
         await ensureD1Tables(env.DB).catch(() => {});
-        userRow = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ? OR LOWER(email) = ?`, decoded.uid, String(decoded.email || '').toLowerCase());
+        userRow = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ? OR LOWER(TRIM(email)) = ?`, decoded.uid, String(decoded.email || '').trim().toLowerCase());
         console.log('[CF_REQUIRE_AUTH] D1 user lookup result:', userRow ? { uid: userRow.uid, email: userRow.email, role: userRow.role } : 'NOT_FOUND_IN_D1');
       } catch (d1Err) {
         console.warn('[CF_REQUIRE_AUTH] D1 query error for uid ' + decoded.uid + ':', d1Err);
@@ -11795,6 +11802,8 @@ async function requireAuthWorker(request: Request, env: Env): Promise<{ user: an
     }
 
     if (!userRow) {
+      const hashAuth = await tryResolveAdminFromHashHeader();
+      if (hashAuth) return hashAuth;
       console.warn('[CF_REQUIRE_AUTH] User account not found in D1 or fallback for token:', decoded);
       return fail('Account no longer exists. Please sign in again.', 401);
     }
@@ -11813,6 +11822,11 @@ async function requireAuthWorker(request: Request, env: Env): Promise<{ user: an
     console.log('[CF_REQUIRE_AUTH] Authentication successful for:', { uid: normalizedUser.uid, email: normalizedUser.email, role: normalizedUser.role });
     return { user: normalizedUser };
   } catch (err: any) {
+    const hashAuth = await tryResolveAdminFromHashHeader();
+    if (hashAuth) {
+      console.log('[CF_REQUIRE_AUTH] Recovered admin session via X-Admin-Password-Hash after expired/invalid Bearer token.');
+      return hashAuth;
+    }
     console.error('[CF_REQUIRE_AUTH] Token verification error:', err);
     return fail(err?.message || 'Invalid or expired session.', 401);
   }
@@ -12465,14 +12479,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         );
       };
 
-      const existing = await oneStrict<any>(env.DB, `SELECT * FROM users WHERE LOWER(email) = ?`, email);
+      const existing = await oneStrict<any>(env.DB, `SELECT * FROM users WHERE LOWER(TRIM(email)) = ?`, email);
       if (existing) {
         if (isRowTombstoned(String(existing.uid || ''), email)) {
           await withD1TableRepair(env.DB, async () => {
-            await env.DB.prepare(`DELETE FROM users WHERE uid = ? OR LOWER(email) = ?`).bind(existing.uid, email).run().catch(() => {});
+            await env.DB.prepare(`DELETE FROM users WHERE uid = ? OR LOWER(TRIM(email)) = ?`).bind(existing.uid, email).run().catch(() => {});
             await env.DB.prepare(`DELETE FROM user_progress WHERE uid = ?`).bind(existing.uid).run().catch(() => {});
-            await env.DB.prepare(`DELETE FROM subscription_requests WHERE userId = ?`).bind(existing.uid).run().catch(() => {});
+            await env.DB.prepare(`DELETE FROM subscription_requests WHERE userId = ? OR LOWER(TRIM(userEmail)) = ?`).bind(existing.uid, email).run().catch(() => {});
+            await env.DB.prepare(`DELETE FROM active_sessions WHERE uid = ?`).bind(existing.uid).run().catch(() => {});
           });
+          await purgeEmailVerificationsForUserWorker(env.DB, [String(existing.uid || '')], email).catch(() => 0);
         } else {
           const cleanExisting = sanitizeWorkerUserRow(existing);
           if (cleanExisting && cleanExisting.emailVerified === false && cleanExisting.role !== 'admin') {
@@ -12613,7 +12629,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           console.warn('[CF_AUTH_LOGIN] Seed check note:', seedErr);
         });
         let userRow = await withD1TableRepair(env.DB, () =>
-          oneStrict<any>(env.DB, `SELECT * FROM users WHERE LOWER(email) = ?`, email)
+          oneStrict<any>(env.DB, `SELECT * FROM users WHERE LOWER(TRIM(email)) = ?`, email)
         ).catch((queryErr) => {
           console.error('[CF_AUTH_LOGIN] D1 user query failed:', queryErr);
           return null;
@@ -13795,6 +13811,110 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }, 201);
   }
 
+  if (path === '/api/admin/users/purge-by-email' && method === 'POST') {
+    await ensureD1UsersSeeded(env, url.origin).catch(() => {});
+    const admin = await requireAdminWorker(request, env);
+    if (admin instanceof Response) return admin;
+    const reqBody = (await request.json().catch(() => ({}))) as any;
+    const targetEmailLower = String(reqBody?.email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmailLower)) {
+      return fail('Please enter a valid email address to purge.', 400);
+    }
+    const isPrimaryAdminTarget = targetEmailLower === ADMIN_EMAIL.toLowerCase() || targetEmailLower === 'syndkyaw@gmail.com';
+    const isSelfTarget = String(admin.user.email || '').trim().toLowerCase() === targetEmailLower;
+    if (isPrimaryAdminTarget) {
+      return fail('Primary administrator account cannot be purged.', 400);
+    }
+    if (isSelfTarget) {
+      return fail('You cannot purge your own active administrator account.', 400);
+    }
+
+    const matchedRows = await all<any>(
+      env.DB,
+      `SELECT uid, email FROM users WHERE LOWER(TRIM(email)) = ?`,
+      targetEmailLower
+    ).catch(() => []);
+    const uidsToPurge = Array.from(
+      new Set(matchedRows.map((r: any) => String(r?.uid || '').trim()).filter(Boolean))
+    );
+
+    await withD1TableRepair(env.DB, async () => {
+      await env.DB.prepare(`DELETE FROM users WHERE LOWER(TRIM(email)) = ?`).bind(targetEmailLower).run();
+      for (const delUid of uidsToPurge) {
+        await env.DB.prepare(`DELETE FROM users WHERE uid = ?`).bind(delUid).run().catch(() => {});
+        await env.DB.prepare(`DELETE FROM user_progress WHERE uid = ?`).bind(delUid).run().catch(() => {});
+        await env.DB.prepare(`DELETE FROM subscription_requests WHERE userId = ?`).bind(delUid).run().catch(() => {});
+        await env.DB.prepare(`DELETE FROM active_sessions WHERE uid = ?`).bind(delUid).run().catch(() => {});
+        await env.DB.prepare(`DELETE FROM welcome_email_queue WHERE uid = ?`).bind(delUid).run().catch(() => {});
+      }
+      await env.DB.prepare(`DELETE FROM subscription_requests WHERE LOWER(TRIM(userEmail)) = ?`).bind(targetEmailLower).run().catch(() => {});
+      await env.DB.prepare(`DELETE FROM welcome_email_queue WHERE LOWER(TRIM(recipientEmail)) = ?`).bind(targetEmailLower).run().catch(() => {});
+    });
+
+    const removedVerifications = await purgeEmailVerificationsForUserWorker(env.DB, uidsToPurge, targetEmailLower).catch(() => 0);
+
+    let removedWelcomeQueue = 0;
+    try {
+      const wQueue = await readWelcomeEmailQueueWorker(env.DB);
+      const purgeSet = new Set(uidsToPurge);
+      const nextQueue = wQueue.filter(
+        (item) => !purgeSet.has(String(item.uid || '')) && String(item.recipientEmail || '').trim().toLowerCase() !== targetEmailLower
+      );
+      removedWelcomeQueue = wQueue.length - nextQueue.length;
+      if (removedWelcomeQueue > 0) {
+        await writeWelcomeEmailQueueWorker(env.DB, nextQueue);
+      }
+    } catch (_) {}
+
+    let removedTombstones = 0;
+    try {
+      const delMeta = await one<any>(env.DB, `SELECT value FROM d1_meta WHERE key = 'deleted_users'`).catch(() => null);
+      let deletedList: any[] = [];
+      if (delMeta?.value) {
+        try { deletedList = JSON.parse(delMeta.value); } catch (_) {}
+      }
+      if (Array.isArray(deletedList) && deletedList.length > 0) {
+        const purgeSet = new Set(uidsToPurge);
+        const nextDeleted = deletedList.filter(
+          (d: any) =>
+            d &&
+            !purgeSet.has(String(d.uid || '').trim()) &&
+            String(d.email || '').trim().toLowerCase() !== targetEmailLower
+        );
+        removedTombstones = deletedList.length - nextDeleted.length;
+        if (removedTombstones > 0) {
+          await env.DB.prepare(`INSERT INTO d1_meta (key, value) VALUES ('deleted_users', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+            .bind(JSON.stringify(nextDeleted))
+            .run()
+            .catch(() => {});
+        }
+      }
+    } catch (_) {}
+
+    const remainingCheck = await one<any>(
+      env.DB,
+      `SELECT COUNT(*) AS c FROM users WHERE LOWER(TRIM(email)) = ?`,
+      targetEmailLower
+    ).catch(() => ({ c: 0 }));
+    if (Number(remainingCheck?.c || 0) > 0) {
+      return fail('Database could not confirm full removal of this email. Please retry.', 500);
+    }
+
+    const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
+    const allUserRows = await allStrict<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`);
+    return json({
+      success: true,
+      purgedEmail: targetEmailLower,
+      purgedUids: uidsToPurge,
+      removedUserRows: matchedRows.length,
+      removedVerifications,
+      removedWelcomeQueue,
+      removedTombstones,
+      allUsers: allUserRows.map(sanitizeWorkerUserRow).filter(Boolean),
+      githubSync: wbMeta.githubSync
+    });
+  }
+
   const adminUserDeleteMatch = path.match(/^\/api\/admin\/users\/([^/]+)(?:\/delete)?$/);
   if (adminUserDeleteMatch && (method === 'DELETE' || (method === 'POST' && path.endsWith('/delete')))) {
     await ensureD1UsersSeeded(env, url.origin).catch(() => {});
@@ -13808,7 +13928,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const hintEmail = String(reqBody?.email || url.searchParams.get('email') || (uid.includes('@') ? uid : '')).trim().toLowerCase();
     let targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid).catch(() => null);
     if (!targetUser && hintEmail) {
-      targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE LOWER(email) = ?`, hintEmail).catch(() => null);
+      targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE LOWER(TRIM(email)) = ?`, hintEmail).catch(() => null);
     }
     const targetEmailLower = String(targetUser?.email || hintEmail || '').trim().toLowerCase();
     const isPrimaryAdminTarget = targetEmailLower === ADMIN_EMAIL.toLowerCase() || targetEmailLower === 'syndkyaw@gmail.com';
@@ -13826,7 +13946,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const matchedRows = await all<any>(
       env.DB,
       targetEmailLower
-        ? `SELECT uid, email FROM users WHERE uid = ? OR LOWER(email) = ?`
+        ? `SELECT uid, email FROM users WHERE uid = ? OR LOWER(TRIM(email)) = ?`
         : `SELECT uid, email FROM users WHERE uid = ?`,
       ...(targetEmailLower ? [uid, targetEmailLower] : [uid])
     ).catch(() => []);
@@ -13836,7 +13956,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
     await withD1TableRepair(env.DB, async () => {
       if (targetEmailLower) {
-        await env.DB.prepare(`DELETE FROM users WHERE uid = ? OR LOWER(email) = ?`).bind(uid, targetEmailLower).run();
+        await env.DB.prepare(`DELETE FROM users WHERE uid = ? OR LOWER(TRIM(email)) = ?`).bind(uid, targetEmailLower).run();
       } else {
         await env.DB.prepare(`DELETE FROM users WHERE uid = ?`).bind(uid).run();
       }
@@ -13848,10 +13968,27 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         await env.DB.prepare(`DELETE FROM welcome_email_queue WHERE uid = ?`).bind(delUid).run().catch(() => {});
       }
       if (targetEmailLower) {
-        await env.DB.prepare(`DELETE FROM subscription_requests WHERE LOWER(userEmail) = ?`).bind(targetEmailLower).run().catch(() => {});
-        await env.DB.prepare(`DELETE FROM welcome_email_queue WHERE LOWER(recipientEmail) = ?`).bind(targetEmailLower).run().catch(() => {});
+        await env.DB.prepare(`DELETE FROM subscription_requests WHERE LOWER(TRIM(userEmail)) = ?`).bind(targetEmailLower).run().catch(() => {});
+        await env.DB.prepare(`DELETE FROM welcome_email_queue WHERE LOWER(TRIM(recipientEmail)) = ?`).bind(targetEmailLower).run().catch(() => {});
       }
     });
+
+    const removedVerifications = await purgeEmailVerificationsForUserWorker(env.DB, uidsToPurge, targetEmailLower).catch(() => 0);
+
+    let removedWelcomeQueue = 0;
+    try {
+      const wQueue = await readWelcomeEmailQueueWorker(env.DB);
+      const purgeSet = new Set(uidsToPurge);
+      const nextQueue = wQueue.filter(
+        (item) =>
+          !purgeSet.has(String(item.uid || '')) &&
+          (!targetEmailLower || String(item.recipientEmail || '').trim().toLowerCase() !== targetEmailLower)
+      );
+      removedWelcomeQueue = wQueue.length - nextQueue.length;
+      if (removedWelcomeQueue > 0) {
+        await writeWelcomeEmailQueueWorker(env.DB, nextQueue);
+      }
+    } catch (_) {}
 
     try {
       const delMeta = await one<any>(env.DB, `SELECT value FROM d1_meta WHERE key = 'deleted_users'`).catch(() => null);
@@ -13862,7 +13999,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       if (!Array.isArray(deletedList)) deletedList = [];
       const purgeSet = new Set(uidsToPurge);
       deletedList = deletedList.filter(
-        (d: any) => d && !purgeSet.has(String(d.uid || '')) && (targetEmailLower ? String(d.email || '').toLowerCase() !== targetEmailLower : true)
+        (d: any) => d && !purgeSet.has(String(d.uid || '')) && (targetEmailLower ? String(d.email || '').trim().toLowerCase() !== targetEmailLower : true)
       );
       const delAt = new Date().toISOString();
       for (const delUid of uidsToPurge) {
@@ -13871,12 +14008,27 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       await env.DB.prepare(`INSERT INTO d1_meta (key, value) VALUES ('deleted_users', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(JSON.stringify(deletedList)).run().catch(() => {});
     } catch (_) {}
 
+    const remainingCheck = await one<any>(
+      env.DB,
+      targetEmailLower
+        ? `SELECT COUNT(*) AS c FROM users WHERE uid = ? OR LOWER(TRIM(email)) = ?`
+        : `SELECT COUNT(*) AS c FROM users WHERE uid = ?`,
+      ...(targetEmailLower ? [uid, targetEmailLower] : [uid])
+    ).catch(() => ({ c: 0 }));
+    if (Number(remainingCheck?.c || 0) > 0) {
+      return fail('Database could not confirm removal of this account. Please retry.', 500);
+    }
+
     const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
     const allUserRows = await allStrict<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`);
     return json({
       success: true,
       deletedUid: uid,
       deletedEmail: targetEmailLower,
+      purgedUids: uidsToPurge,
+      removedUserRows: matchedRows.length,
+      removedVerifications,
+      removedWelcomeQueue,
       allUsers: allUserRows.map(sanitizeWorkerUserRow).filter(Boolean),
       githubSync: wbMeta.githubSync
     });
@@ -17253,6 +17405,37 @@ async function deleteEmailVerificationRecordWorker(db: D1Database, uid: string):
       await setD1Meta(db, EMAIL_VERIFICATION_META_KEY, JSON.stringify(map));
     }
   } catch {}
+}
+
+async function purgeEmailVerificationsForUserWorker(
+  db: D1Database,
+  uids: string[],
+  emailLower?: string
+): Promise<number> {
+  const raw = await getD1Meta(db, EMAIL_VERIFICATION_META_KEY).catch(() => null);
+  if (!raw) return 0;
+  try {
+    const map = JSON.parse(raw);
+    if (!map || typeof map !== 'object') return 0;
+    const uidSet = new Set(uids.map((u) => String(u || '').trim()).filter(Boolean));
+    const cleanEm = String(emailLower || '').trim().toLowerCase();
+    let removed = 0;
+    for (const key of Object.keys(map)) {
+      const rec = map[key];
+      const recEm = String(rec?.email || '').trim().toLowerCase();
+      const recUid = String(rec?.uid || '').trim();
+      if (uidSet.has(key) || (recUid && uidSet.has(recUid)) || (cleanEm && recEm === cleanEm)) {
+        delete map[key];
+        removed += 1;
+      }
+    }
+    if (removed > 0) {
+      await setD1Meta(db, EMAIL_VERIFICATION_META_KEY, JSON.stringify(map));
+    }
+    return removed;
+  } catch {
+    return 0;
+  }
 }
 
 function resolveVerificationAppOriginWorker(request: Request, rawOrigin?: unknown): string {

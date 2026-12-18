@@ -1815,10 +1815,12 @@
         merged.allRequests = [];
         merged.allProgress = {};
       } else {
-        if (!fastSessionOverride.allUsers && Array.isArray(base.allUsers) && base.allUsers.length > 0) {
+        // Prefer authoritative base.allUsers from backend over stale fast-login static allUsers,
+        // and NEVER hide live authoritative database rows behind stale local browser tombstones!
+        var hasAuthoritativeBaseUsers = Array.isArray(base.allUsers) && base.allUsers.length > 0;
+        if (hasAuthoritativeBaseUsers) {
           merged.allUsers = base.allUsers;
-        }
-        if (Array.isArray(merged.allUsers)) {
+        } else if (Array.isArray(merged.allUsers)) {
           var ovAllFast = readLocalOverlaySafe();
           merged.allUsers = merged.allUsers.filter(function (u) {
             return !isFastUserDeleted(u && u.email, u && u.uid, ovAllFast);
@@ -2542,6 +2544,8 @@
       typeof api.getAdminAllUserProgress === 'function' ? api.getAdminAllUserProgress.bind(api) : null;
     var origAdminDeleteUser =
       typeof api.adminDeleteUser === 'function' ? api.adminDeleteUser.bind(api) : null;
+    var origAdminPurgeEmail =
+      typeof api.adminPurgeEmail === 'function' ? api.adminPurgeEmail.bind(api) : null;
 
     function getCanonicalProgressFromSnap(snap) {
       if (!snap || !snap.user || !snap.user.uid) return null;
@@ -3075,7 +3079,38 @@
       return mergedMap;
     };
 
-    api.adminDeleteUser = async function (targetUid) {
+    function buildFastAdminHeaders(tok, selfUid) {
+      var headers = { 'Content-Type': 'application/json' };
+      if (tok) headers.Authorization = 'Bearer ' + tok;
+      try {
+        var rawSess = global.sessionStorage ? global.sessionStorage.getItem(SESSION_CREDS_KEY) : null;
+        if (rawSess) {
+          var creds = JSON.parse(rawSess);
+          if (creds && creds.passwordHash) {
+            headers['x-admin-password-hash'] = creds.passwordHash;
+            headers['x-admin-uid'] = selfUid || 'usr_admin_01';
+          }
+        }
+      } catch (_) {}
+      return headers;
+    }
+
+    function getFastApiCandidates() {
+      var lb = global.LinguaBackend || null;
+      var apiCandidates = [];
+      if (lb && typeof lb.getApiBaseCandidates === 'function') {
+        var bases = lb.getApiBaseCandidates();
+        if (Array.isArray(bases) && bases.length > 0) {
+          bases.forEach(function (b) {
+            apiCandidates.push(String(b || '').replace(/\/+$/, ''));
+          });
+        }
+      }
+      if (apiCandidates.indexOf('') === -1) apiCandidates.push('');
+      return apiCandidates;
+    }
+
+    api.adminDeleteUser = async function (targetUid, options) {
       var cleanUid = String(targetUid || '').trim();
       if (!cleanUid) throw new Error('User ID is required.');
       var snap = computeMergedState();
@@ -3088,8 +3123,8 @@
       }
 
       var ov = readLocalOverlaySafe();
-      var targetEmail = '';
-      if (ov.users && ov.users[cleanUid] && ov.users[cleanUid].profile) {
+      var targetEmail = String((options && options.email) || '').trim().toLowerCase();
+      if (!targetEmail && ov.users && ov.users[cleanUid] && ov.users[cleanUid].profile) {
         targetEmail = String(ov.users[cleanUid].profile.email || '').trim().toLowerCase();
       }
       if (!targetEmail && snap && Array.isArray(snap.allUsers)) {
@@ -3104,55 +3139,114 @@
           targetEmail = String(foundInStatic.email).trim().toLowerCase();
         }
       }
+      if (!targetEmail && cleanUid.indexOf('@') !== -1) {
+        targetEmail = cleanUid.toLowerCase();
+      }
       if (targetEmail === 'syndkyaw@gmail.com') {
         throw new Error('Primary administrator account cannot be deleted.');
       }
 
-      // 1. Record tombstones & purge all matching UIDs + email from overlay
-      ov.deletedUsers = ov.deletedUsers || {};
+      // 1. SERVER-FIRST: Never hide locally or write tombstones until the authoritative server confirms deletion!
+      var confirmedRes = null;
+      if (origAdminDeleteUser) {
+        // Delegate to core client (which is server-first and throws on any failure — NEVER swallow its error!)
+        confirmedRes = await origAdminDeleteUser(cleanUid, { email: targetEmail });
+        if (confirmedRes && confirmedRes.deletedEmail && !targetEmail) {
+          targetEmail = String(confirmedRes.deletedEmail).trim().toLowerCase();
+        }
+      } else {
+        var apiCandidates = getFastApiCandidates();
+        var tok = await api.getIdToken().catch(function () { return ''; });
+        if (!tok && typeof api.ensureWorkerAuthToken === 'function') {
+          tok = await api.ensureWorkerAuthToken({ forceRefresh: true }).catch(function () { return ''; });
+        }
+        var headers = buildFastAdminHeaders(tok, selfUid);
+        var emailQuery = targetEmail ? '?email=' + encodeURIComponent(targetEmail) : '';
+        var backendSucceeded = false;
+        var lastErr = null;
+        for (var i = 0; i < apiCandidates.length; i++) {
+          var base = apiCandidates[i];
+          var urlDelete = (base ? base : '') + '/api/admin/users/' + encodeURIComponent(cleanUid) + emailQuery;
+          var urlPostDelete = (base ? base : '') + '/api/admin/users/' + encodeURIComponent(cleanUid) + '/delete';
+          try {
+            var res = await fetchWithFastTimeout(urlDelete, { method: 'DELETE', headers: headers }, 12000);
+            if (res && (res.status === 404 || res.status === 405)) {
+              res = await fetchWithFastTimeout(urlPostDelete, {
+                method: 'POST',
+                headers: headers,
+                body: JSON.stringify({ uid: cleanUid, email: targetEmail })
+              }, 12000);
+            }
+            var data = res ? await res.json().catch(function () { return null; }) : null;
+            if (res && res.ok && data && data.success) {
+              backendSucceeded = true;
+              confirmedRes = data;
+              if (data.deletedEmail && !targetEmail) {
+                targetEmail = String(data.deletedEmail).trim().toLowerCase();
+              }
+              break;
+            }
+            lastErr = new Error((data && data.error) || ('Failed to delete user on server (HTTP ' + (res ? res.status : 'network') + ').'));
+            if (res && (res.status === 400 || res.status === 401 || res.status === 403)) {
+              break;
+            }
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        if (!backendSucceeded) {
+          throw lastErr || new Error('Server did not confirm user deletion. Account was NOT deleted.');
+        }
+      }
+
+      // 2. ONLY AFTER SERVER CONFIRMED: update local caches, staticUsersCache, and fastSessionOverride
+      var ovAfter = readLocalOverlaySafe();
+      ovAfter.deletedUsers = ovAfter.deletedUsers || {};
       var delNowIso = new Date().toISOString();
       var matchedUidMap = {};
       matchedUidMap[cleanUid] = true;
-      if (ov.users && typeof ov.users === 'object') {
-        for (var ovKey in ov.users) {
-          var ovRec = ov.users[ovKey];
+      var serverPurgedUids = (confirmedRes && (confirmedRes.purgedUids || (confirmedRes.serverData && confirmedRes.serverData.purgedUids))) || [];
+      if (Array.isArray(serverPurgedUids)) {
+        serverPurgedUids.forEach(function (pu) {
+          if (pu) matchedUidMap[String(pu).trim()] = true;
+        });
+      }
+      if (ovAfter.users && typeof ovAfter.users === 'object') {
+        for (var ovKey in ovAfter.users) {
+          var ovRec = ovAfter.users[ovKey];
           if (ovKey === cleanUid || (targetEmail && ovRec && ovRec.profile && String(ovRec.profile.email || '').trim().toLowerCase() === targetEmail)) {
             matchedUidMap[ovKey] = true;
           }
         }
       }
-      var delTombstone = {
-        uid: cleanUid,
-        email: targetEmail,
-        deletedAt: delNowIso
-      };
+      var delTombstone = { uid: cleanUid, email: targetEmail, deletedAt: delNowIso };
       for (var mUid in matchedUidMap) {
-        ov.deletedUsers[mUid] = { uid: mUid, email: targetEmail, deletedAt: delNowIso };
-        if (ov.users && ov.users[mUid]) delete ov.users[mUid];
-        if (ov.progress && ov.progress[mUid]) delete ov.progress[mUid];
+        ovAfter.deletedUsers[mUid] = { uid: mUid, email: targetEmail, deletedAt: delNowIso };
+        if (ovAfter.users && ovAfter.users[mUid]) delete ovAfter.users[mUid];
+        if (ovAfter.progress && ovAfter.progress[mUid]) delete ovAfter.progress[mUid];
       }
       if (targetEmail) {
-        ov.deletedUsers[targetEmail] = delTombstone;
+        ovAfter.deletedUsers[targetEmail] = delTombstone;
       }
-      safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ov), false);
+      safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovAfter), false);
 
-      void idbGetAuthValue('overlayUsers').then(function (existing) {
-        if (!existing || typeof existing !== 'object') return;
-        var changed = false;
-        for (var idbKey in existing) {
-          var idbRec = existing[idbKey];
-          if (
-            matchedUidMap[idbKey] ||
-            (targetEmail && idbRec && idbRec.profile && String(idbRec.profile.email || '').trim().toLowerCase() === targetEmail)
-          ) {
-            delete existing[idbKey];
-            changed = true;
+      await idbGetAuthValue('overlayUsers')
+        .then(function (existing) {
+          if (!existing || typeof existing !== 'object') return;
+          var changed = false;
+          for (var idbKey in existing) {
+            var idbRec = existing[idbKey];
+            if (
+              matchedUidMap[idbKey] ||
+              (targetEmail && idbRec && idbRec.profile && String(idbRec.profile.email || '').trim().toLowerCase() === targetEmail)
+            ) {
+              delete existing[idbKey];
+              changed = true;
+            }
           }
-        }
-        if (changed) {
-          return idbPutAuthValue('overlayUsers', existing);
-        }
-      });
+          if (changed) return idbPutAuthValue('overlayUsers', existing);
+        })
+        .catch(function () {});
 
       if (staticUsersCache) {
         staticUsersCache.deletedUsers = staticUsersCache.deletedUsers || {};
@@ -3173,97 +3267,157 @@
       }
       staticUsersLoadedAt = 0;
 
-      if (fastSessionOverride && Array.isArray(fastSessionOverride.allUsers)) {
-        fastSessionOverride.allUsers = fastSessionOverride.allUsers.filter(function (u) {
-          return !matchedUidMap[u.uid] && (!targetEmail || String(u.email || '').toLowerCase() !== targetEmail);
-        });
-      }
-      notifyAllListeners();
-
-      // Delegate to underlying original client if available
-      if (origAdminDeleteUser) {
-        try {
-          await origAdminDeleteUser(cleanUid);
-          notifyAllListeners();
-          return { success: true, uid: cleanUid };
-        } catch (origErr) {
-          if (/cannot be deleted|own active administrator account/i.test(origErr && origErr.message)) throw origErr;
-          console.warn('[FAST_AUTH] origAdminDeleteUser note:', origErr && origErr.message);
-        }
-      }
-
-      var lb = global.LinguaBackend || null;
-      var apiCandidates = [];
-      if (lb && typeof lb.getApiBaseCandidates === 'function') {
-        var bases = lb.getApiBaseCandidates();
-        if (Array.isArray(bases) && bases.length > 0) {
-          bases.forEach(function (b) {
-            var cb = String(b || '').replace(/\/+$/, '');
-            apiCandidates.push(cb);
+      var authoritativeAllUsers =
+        (confirmedRes && Array.isArray(confirmedRes.allUsers) && confirmedRes.allUsers) ||
+        (confirmedRes && confirmedRes.serverData && Array.isArray(confirmedRes.serverData.allUsers) && confirmedRes.serverData.allUsers) ||
+        null;
+      if (fastSessionOverride) {
+        if (authoritativeAllUsers) {
+          fastSessionOverride.allUsers = authoritativeAllUsers;
+        } else if (Array.isArray(fastSessionOverride.allUsers)) {
+          fastSessionOverride.allUsers = fastSessionOverride.allUsers.filter(function (u) {
+            return !matchedUidMap[u.uid] && (!targetEmail || String(u.email || '').toLowerCase() !== targetEmail);
           });
         }
       }
-      if (apiCandidates.indexOf('') === -1) apiCandidates.push('');
-      var tok = await api.getIdToken().catch(function () { return ''; });
-      if (!tok && typeof api.ensureWorkerAuthToken === 'function') {
-        tok = await api.ensureWorkerAuthToken({ forceRefresh: true }).catch(function () { return ''; });
+      notifyAllListeners();
+      return Object.assign({ success: true, uid: cleanUid, deletedUid: cleanUid, deletedEmail: targetEmail }, confirmedRes || {});
+    };
+
+    api.adminPurgeEmail = async function (email) {
+      var cleanEmail = String(email || '').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        throw new Error('Please enter a valid email address to purge.');
       }
-      var headers = { 'Content-Type': 'application/json' };
-      if (tok) headers.Authorization = 'Bearer ' + tok;
-      try {
-        var rawSess = global.sessionStorage ? global.sessionStorage.getItem(SESSION_CREDS_KEY) : null;
-        if (rawSess) {
-          var creds = JSON.parse(rawSess);
-          if (creds && creds.passwordHash) {
-            headers['x-admin-password-hash'] = creds.passwordHash;
-            headers['x-admin-uid'] = selfUid || 'usr_admin_01';
-          }
+      var snap = computeMergedState();
+      if (!snap || !snap.isAdmin) {
+        throw new Error('Administrator privileges required.');
+      }
+      if (cleanEmail === 'syndkyaw@gmail.com') {
+        throw new Error('Primary administrator account cannot be purged.');
+      }
+      if (snap.user && String(snap.user.email || '').trim().toLowerCase() === cleanEmail) {
+        throw new Error('You cannot purge your own active administrator account.');
+      }
+
+      var result = null;
+      if (origAdminPurgeEmail) {
+        result = await origAdminPurgeEmail(cleanEmail);
+      } else {
+        var selfUid = String((snap.user && snap.user.uid) || '');
+        var apiCandidates = getFastApiCandidates();
+        var tok = await api.getIdToken().catch(function () { return ''; });
+        if (!tok && typeof api.ensureWorkerAuthToken === 'function') {
+          tok = await api.ensureWorkerAuthToken({ forceRefresh: true }).catch(function () { return ''; });
         }
-      } catch (_) {}
-
-      var backendSucceeded = false;
-      var backendErr = null;
-      var emailQuery = targetEmail ? '?email=' + encodeURIComponent(targetEmail) : '';
-      for (var i = 0; i < apiCandidates.length; i++) {
-        var base = apiCandidates[i];
-        var urlDelete = (base ? base : '') + '/api/admin/users/' + encodeURIComponent(cleanUid) + emailQuery;
-        var urlPostDelete = (base ? base : '') + '/api/admin/users/' + encodeURIComponent(cleanUid) + '/delete';
-
-        try {
-          var res = await fetchWithFastTimeout(urlDelete, {
-            method: 'DELETE',
-            headers: headers
-          }, 8000);
-          if (res && res.ok) {
-            backendSucceeded = true;
-            break;
-          }
-          if (res && (res.status === 404 || res.status === 405)) {
-            var resPost = await fetchWithFastTimeout(urlPostDelete, {
+        var headers = buildFastAdminHeaders(tok, selfUid);
+        var lastErr = null;
+        for (var i = 0; i < apiCandidates.length; i++) {
+          var base = apiCandidates[i];
+          var urlPurge = (base ? base : '') + '/api/admin/users/purge-by-email';
+          try {
+            var res = await fetchWithFastTimeout(urlPurge, {
               method: 'POST',
               headers: headers,
-              body: JSON.stringify({ uid: cleanUid, email: targetEmail })
-            }, 8000);
-            if (resPost && resPost.ok) {
-              backendSucceeded = true;
+              body: JSON.stringify({ email: cleanEmail })
+            }, 15000);
+            var data = res ? await res.json().catch(function () { return null; }) : null;
+            if (res && res.ok && data && data.success) {
+              result = data;
               break;
             }
+            lastErr = new Error((data && data.error) || ('Failed to purge email on server (HTTP ' + (res ? res.status : 'network') + ').'));
+            if (res && (res.status === 400 || res.status === 401 || res.status === 403)) {
+              break;
+            }
+          } catch (err) {
+            lastErr = err;
           }
-          if (res && (res.status === 400 || res.status === 401 || res.status === 403)) {
-            var d = await res.json().catch(function () { return null; });
-            backendErr = new Error((d && d.error) || 'Failed to delete user on server.');
-            break;
-          }
-        } catch (err) {
-          backendErr = err;
+        }
+        if (!result) {
+          throw lastErr || new Error('Server did not confirm email purge.');
         }
       }
-      if (backendErr && !backendSucceeded) {
-        throw backendErr;
-      }
 
+      // Clean local overlay (including tombstones!) & staticUsersCache so the email is completely clear for fresh re-registration
+      var purgedUidMap = {};
+      if (Array.isArray(result.purgedUids)) {
+        result.purgedUids.forEach(function (u) { if (u) purgedUidMap[String(u).trim()] = true; });
+      }
+      var ovPurge = readLocalOverlaySafe();
+      if (ovPurge.users) {
+        for (var uk in ovPurge.users) {
+          if (purgedUidMap[uk] || (ovPurge.users[uk] && ovPurge.users[uk].profile && String(ovPurge.users[uk].profile.email || '').trim().toLowerCase() === cleanEmail)) {
+            purgedUidMap[uk] = true;
+            delete ovPurge.users[uk];
+            if (ovPurge.progress) delete ovPurge.progress[uk];
+          }
+        }
+      }
+      if (ovPurge.deletedUsers) {
+        for (var dk in ovPurge.deletedUsers) {
+          var dv = ovPurge.deletedUsers[dk];
+          if (
+            String(dk).trim().toLowerCase() === cleanEmail ||
+            purgedUidMap[dk] ||
+            (dv && (purgedUidMap[String(dv.uid || '')] || String(dv.email || '').trim().toLowerCase() === cleanEmail))
+          ) {
+            delete ovPurge.deletedUsers[dk];
+          }
+        }
+      }
+      safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovPurge), false);
+
+      await idbGetAuthValue('overlayUsers')
+        .then(function (existing) {
+          if (!existing || typeof existing !== 'object') return;
+          var changed = false;
+          for (var idbKey in existing) {
+            var idbRec = existing[idbKey];
+            if (purgedUidMap[idbKey] || (idbRec && idbRec.profile && String(idbRec.profile.email || '').trim().toLowerCase() === cleanEmail)) {
+              delete existing[idbKey];
+              changed = true;
+            }
+          }
+          if (changed) return idbPutAuthValue('overlayUsers', existing);
+        })
+        .catch(function () {});
+
+      if (staticUsersCache) {
+        if (staticUsersCache.byEmail && staticUsersCache.byEmail[cleanEmail]) {
+          delete staticUsersCache.byEmail[cleanEmail];
+        }
+        if (Array.isArray(staticUsersCache.allProfiles)) {
+          staticUsersCache.allProfiles = staticUsersCache.allProfiles.filter(function (p) {
+            return !purgedUidMap[p.uid] && String(p.email || '').trim().toLowerCase() !== cleanEmail;
+          });
+        }
+        if (staticUsersCache.deletedUsers) {
+          for (var sdk in staticUsersCache.deletedUsers) {
+            var sdv = staticUsersCache.deletedUsers[sdk];
+            if (
+              String(sdk).trim().toLowerCase() === cleanEmail ||
+              purgedUidMap[sdk] ||
+              (sdv && (purgedUidMap[String(sdv.uid || '')] || String(sdv.email || '').trim().toLowerCase() === cleanEmail))
+            ) {
+              delete staticUsersCache.deletedUsers[sdk];
+            }
+          }
+        }
+      }
+      staticUsersLoadedAt = 0;
+
+      if (fastSessionOverride) {
+        if (Array.isArray(result.allUsers)) {
+          fastSessionOverride.allUsers = result.allUsers;
+        } else if (Array.isArray(fastSessionOverride.allUsers)) {
+          fastSessionOverride.allUsers = fastSessionOverride.allUsers.filter(function (u) {
+            return !purgedUidMap[u.uid] && String(u.email || '').trim().toLowerCase() !== cleanEmail;
+          });
+        }
+      }
       notifyAllListeners();
-      return { success: true, uid: cleanUid };
+      return result;
     };
 
     // Expose pre-warm helper for diagnostics
