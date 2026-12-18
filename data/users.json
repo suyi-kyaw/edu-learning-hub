@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-18T11:45:15.366Z",
+  "updatedAt": "2026-12-18T11:47:06.051Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -144,7 +144,7 @@
       "practiceLessonIds": [],
       "practiceCourses": [],
       "mustChangePassword": false,
-      "isNewUser": true,
+      "isNewUser": false,
       "emailVerified": false,
       "emailVerifiedAt": "",
       "lastLessonId": "",
@@ -154,7 +154,7 @@
       "lessonProgressJson": "{}",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-18T11:45:13.778Z",
-      "updatedAt": "2026-12-18T11:45:13.778Z"
+      "updatedAt": "2026-12-18T11:47:05.674Z"
     },
     "usr_mwni0pey_0c6d": {
       "uid": "usr_mwni0pey_0c6d",
