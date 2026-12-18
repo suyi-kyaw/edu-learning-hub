@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-18T12:53:27.328Z",
+  "updatedAt": "2026-12-18T12:53:35.198Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -125,36 +125,6 @@
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-04T02:17:58.003Z",
       "updatedAt": "2026-12-07T07:05:46.188Z"
-    },
-    "usr_cb84b34df4b0dad2": {
-      "uid": "usr_cb84b34df4b0dad2",
-      "username": "Nandar",
-      "email": "jiedeedu@gmail.com",
-      "phoneNumber": "+9595956585",
-      "dob": "2002-12-12",
-      "passwordHash": "sha256$bab2b345b83f576068a47bfc8a0b263f$15d461c6696941161574bb2daf820566e80dabf83746007b2b730e3d3292bb7e",
-      "role": "student",
-      "accountStatus": "active",
-      "membershipStatus": "free",
-      "membershipPlan": "none",
-      "membershipExpiresAt": "",
-      "membershipUpdatedAt": "2026-12-18T12:51:05.662Z",
-      "subscribedLessonIds": [],
-      "subscribedCourses": [],
-      "practiceLessonIds": [],
-      "practiceCourses": [],
-      "mustChangePassword": false,
-      "isNewUser": false,
-      "emailVerified": false,
-      "emailVerifiedAt": "",
-      "lastLessonId": "",
-      "lastLessonTab": "",
-      "lastLessonVideoIndex": 0,
-      "videoProgressJson": "{}",
-      "lessonProgressJson": "{}",
-      "lastLessonUpdatedAt": "",
-      "createdAt": "2026-12-18T12:51:05.662Z",
-      "updatedAt": "2026-12-18T12:53:26.921Z"
     },
     "usr_mwni0pey_0c6d": {
       "uid": "usr_mwni0pey_0c6d",
@@ -433,6 +403,16 @@
       "uid": "usr_mwyj1wbg_f04939d8",
       "email": "",
       "deletedAt": "2026-12-18T12:47:34.165Z"
+    },
+    "usr_cb84b34df4b0dad2": {
+      "uid": "usr_cb84b34df4b0dad2",
+      "email": "jiedeedu@gmail.com",
+      "deletedAt": "2026-12-18T12:53:34.808Z"
+    },
+    "jiedeedu@gmail.com": {
+      "uid": "usr_cb84b34df4b0dad2",
+      "email": "jiedeedu@gmail.com",
+      "deletedAt": "2026-12-18T12:53:34.808Z"
     }
   }
 }
