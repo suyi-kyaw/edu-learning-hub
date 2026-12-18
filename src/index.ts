@@ -12501,7 +12501,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
                 email: cleanExisting.email,
                 username: cleanExisting.username || 'Learner',
                 error:
-                  'This email is already registered but has not been verified yet. Enter your 6-digit verification code or click Resend Verification Email.'
+                  'This email is already registered but has not been verified yet. Please click the verification link in your email or click Resend Verification Email.'
               },
               409
             );
@@ -12731,7 +12731,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
               uid: sanitizedLoginRow.uid,
               email: sanitizedLoginRow.email,
               username: sanitizedLoginRow.username || 'Learner',
-              error: 'Please verify your email address before signing in. Enter your 6-digit code or request a new confirmation email.'
+              error: 'Please verify your email address by clicking the link we sent to your inbox before signing in.'
             },
             403
           );
@@ -12777,7 +12777,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
                       uid: cleanFallback.uid,
                       email: cleanFallback.email,
                       username: cleanFallback.username || 'Learner',
-                      error: 'Please verify your email address before signing in. Enter your 6-digit code or request a new confirmation email.'
+                      error: 'Please verify your email address by clicking the link we sent to your inbox before signing in.'
                     },
                     403
                   );
@@ -13171,10 +13171,9 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
   if (path === '/api/auth/verify-email' && method === 'POST') {
     const body = (await request.json().catch(() => ({}))) as any;
-    const code = String(body.code || '').trim();
     const linkToken = String(body.token || '').trim();
-    if (!linkToken && !/^\d{6}$/.test(code)) {
-      return fail('Please enter the 6-digit verification code or use your email confirmation link.', 400);
+    if (!linkToken) {
+      return fail('Missing verification link token. Please click the verification link sent to your email.', 400);
     }
 
     const maybeAuth = await requireAuthWorker(request, env).catch(() => null);
@@ -13195,16 +13194,33 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
     const uid = String(userRow.uid);
     const cleanEmail = String(getRowField(userRow, 'email') || '').trim().toLowerCase();
+    const prevSanitized = sanitizeWorkerUserRow(userRow);
     const rec = await readEmailVerificationRecordWorker(env.DB, uid);
+
+    // If already verified and no pending link remains, let user proceed smoothly to Sign In on homepage
+    if (prevSanitized && prevSanitized.emailVerified === true && !rec) {
+      return json({
+        success: true,
+        emailVerified: true,
+        alreadyVerified: true,
+        requiresSignIn: true,
+        uid,
+        email: cleanEmail,
+        username: prevSanitized.username || 'Learner',
+        welcomeEmailQueued: false,
+        welcomeEmailSent: false
+      });
+    }
+
     if (!rec || Number(rec.expiresAt || 0) < Date.now()) {
-      return fail('Verification code or link has expired. Please request a new confirmation email.', 400, {
+      return fail('This verification link has expired. Please click Resend Verification Email for a new link.', 400, {
         code: 'verification-expired'
       });
     }
 
     const attempts = Number(rec.attempts || 0);
     if (attempts >= 5) {
-      return fail('Too many incorrect attempts. Please request a new verification email.', 429, {
+      return fail('This verification link can no longer be used. Please click Resend Verification Email for a new link.', 429, {
         code: 'too-many-attempts'
       });
     }
@@ -13213,31 +13229,21 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     if (linkToken && rec.tokenHash) {
       const candidateTokenHash = await hmacEmailCodeWorker(env, `link:${uid}`, cleanEmail, linkToken);
       matched = constantTimeEq(String(rec.tokenHash), candidateTokenHash);
-    } else if (/^\d{6}$/.test(code) && rec.codeHash) {
-      const candidateHash = await hmacEmailCodeWorker(env, uid, cleanEmail, code);
-      matched = constantTimeEq(String(rec.codeHash), candidateHash);
     }
 
     if (!matched) {
       const nextAttempts = attempts + 1;
       await writeEmailVerificationRecordWorker(env.DB, uid, { ...rec, attempts: nextAttempts });
-      const remaining = Math.max(0, 5 - nextAttempts);
       return json(
         {
           success: false,
           code: 'invalid-verification',
-          attemptsRemaining: remaining,
-          error: linkToken
-            ? 'This confirmation link is invalid or has already been used. Please request a new verification email.'
-            : remaining > 0
-            ? `Invalid verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
-            : 'Too many incorrect attempts. Please request a new verification email.'
+          error: 'This verification link is invalid or has already been used. Please click Resend Verification Email for a new link.'
         },
         400
       );
     }
 
-    const prevSanitized = sanitizeWorkerUserRow(userRow);
     const wasUnverified = prevSanitized?.emailVerified === false;
     const nowIso = new Date().toISOString();
 
@@ -13255,7 +13261,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const cleanUpdated = sanitizeWorkerUserRow(updated);
     runInBackground(ctx, rebuildAndPersistUsersWorkbookD1(env, { backgroundGitHubCtx: ctx }));
 
-    // Step 7: Send Welcome Email simultaneously upon confirmation!
+    // Send Welcome Email simultaneously upon link verification (do NOT auto-sign-in; user logs in on Homepage)
     let welcomeQueueItem: any = null;
     let welcomeEmailSent = false;
     if (wasUnverified && cleanUpdated && cleanUpdated.role !== 'admin') {
@@ -13273,15 +13279,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
 
-    const token = await signWorkerToken(env, {
+    return json({
+      success: true,
+      emailVerified: true,
+      alreadyVerified: false,
+      requiresSignIn: true,
       uid,
       email: cleanEmail,
-      role: String(cleanUpdated?.role || 'student')
-    });
-    const sessionPayload = await buildWorkerSessionResponse(env, updated, token);
-    return json({
-      ...sessionPayload,
-      emailVerified: true,
+      username: cleanUpdated?.username || 'Learner',
       welcomeEmailQueued: Boolean(welcomeQueueItem),
       welcomeEmailSent,
       welcomeQueueItem
@@ -16836,19 +16841,18 @@ function getDefaultEmailTemplatesWorker(): Record<string, EmailTemplateRecordWor
       bodyText: [
         'Hello {{name}},',
         '',
-        'Please confirm your email address ({{email}}) for your JiedeEdu account using the 6-digit verification code below:',
+        'Please confirm your email address ({{email}}) for your JiedeEdu account by clicking the verification link below:',
         '',
-        'Verification Code: {{verificationCode}}',
-        '',
-        'Click the Confirm Email button below to open the verification page and enter this 6-digit code:',
         '{{verificationLink}}',
         '',
-        'This verification code expires in 15 minutes. If you did not create this account, you can safely ignore this email.',
+        'This verification link expires in 15 minutes. After verifying your email, you will be redirected to the homepage to sign in.',
+        '',
+        'If you did not create this account, you can safely ignore this email.',
         '',
         'Warm regards,',
         'JiedeEdu Team'
       ].join('\n'),
-      ctaLabel: 'Confirm Email',
+      ctaLabel: 'Verify Email Address',
       ctaUrl: 'https://www.jiede-edu.com',
       updatedAt: ''
     },
@@ -17481,18 +17485,14 @@ async function issueAndSendEmailVerificationWorker(
 ): Promise<{ email: string; queued: boolean; emailSent: boolean; queueItem: any }> {
   const targetUid = String(targetUser.uid);
   const cleanEmail = String(getRowField(targetUser, 'email') || '').trim().toLowerCase();
-  const rndBytes = new Uint32Array(1);
-  crypto.getRandomValues(rndBytes);
-  const code = String(100000 + (rndBytes[0] % 900000));
   const linkToken = randomHexWorker(24);
-  const codeHash = await hmacEmailCodeWorker(env, targetUid, cleanEmail, code);
   const tokenHash = await hmacEmailCodeWorker(env, `link:${targetUid}`, cleanEmail, linkToken);
   const appOrigin = resolveVerificationAppOriginWorker(request, rawOrigin);
-  // Link opens the unified Confirm Email screen pre-bound to uid & email so the user enters their 6-digit code
-  const verificationLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(targetUid)}&email=${encodeURIComponent(cleanEmail)}`;
+  // Single-use clickable link that verifies email via POST and unlocks homepage Sign In
+  const verificationLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(targetUid)}&email=${encodeURIComponent(cleanEmail)}&token=${encodeURIComponent(linkToken)}`;
 
   await writeEmailVerificationRecordWorker(env.DB, targetUid, {
-    codeHash,
+    codeHash: '',
     tokenHash,
     email: cleanEmail,
     attempts: 0,
@@ -17516,7 +17516,7 @@ async function issueAndSendEmailVerificationWorker(
   if (qItem) {
     const sendPromise = tryAutoSendWelcomeItemWorker(env, qItem, {
       templateId: 'email_verification',
-      verificationCode: code,
+      verificationCode: '',
       verificationLink
     }).catch(() => null);
     if (ctx) {
@@ -17729,6 +17729,12 @@ function renderWelcomeContentWorker(
 
   const subject = stripWelcomeCtrlWorker(applyTokens(tpl.subject), 180) || 'Message from JiedeEdu';
   let bodyText = applyTokens(tpl.bodyText);
+  if (tpl.templateId === 'email_verification' && !verificationCode) {
+    bodyText = bodyText
+      .replace(/^.*Verification Code:\s*$/gim, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
   if (pw && !/\{\{\s*temporaryPassword\s*\}\}/i.test(tpl.bodyText)) {
     bodyText += `\n\nTemporary Password: ${pw}\nPlease sign in and update your password inside Account -> Profile & Membership.`;
   }
@@ -17736,7 +17742,7 @@ function renderWelcomeContentWorker(
     bodyText += `\n\nVerification Code: ${verificationCode}`;
   }
   if (verificationLink && !/\{\{\s*verificationLink\s*\}\}/i.test(tpl.bodyText)) {
-    bodyText += `\n\nOr confirm your email directly using this link:\n${verificationLink}`;
+    bodyText += `\n\nClick the link below to verify your email address:\n${verificationLink}`;
   }
   const text = effectiveCtaLabel ? `${bodyText}\n\n${effectiveCtaLabel}: ${effectiveCtaUrl}` : bodyText;
 
@@ -18333,17 +18339,15 @@ async function handleWorkerWelcomeEmailSend(
 
     for (const r of cleanRecipients) {
       const nowIso = new Date().toISOString();
-      let verifCode = '';
       let verifLink = '';
       if (tpl.templateId === 'email_verification' && r.uid) {
-        const rndBytes = new Uint32Array(1);
-        crypto.getRandomValues(rndBytes);
-        verifCode = String(100000 + (rndBytes[0] % 900000));
-        const codeHash = await hmacEmailCodeWorker(env, r.uid, r.recipientEmail, verifCode);
+        const linkToken = randomHexWorker(24);
+        const tokenHash = await hmacEmailCodeWorker(env, `link:${r.uid}`, r.recipientEmail, linkToken);
         const appOrigin = resolveVerificationAppOriginWorker(request, body?.appOrigin);
-        verifLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(r.uid)}&email=${encodeURIComponent(r.recipientEmail)}`;
+        verifLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(r.uid)}&email=${encodeURIComponent(r.recipientEmail)}&token=${encodeURIComponent(linkToken)}`;
         await writeEmailVerificationRecordWorker(env.DB, r.uid, {
-          codeHash,
+          codeHash: '',
+          tokenHash,
           email: r.recipientEmail,
           attempts: 0,
           lastSentAt: Date.now(),
@@ -18369,7 +18373,7 @@ async function handleWorkerWelcomeEmailSend(
       try {
         const rendered = renderWelcomeContentWorker(activeCfg, qItem, {
           templateId: tpl.templateId,
-          verificationCode: verifCode,
+          verificationCode: '',
           verificationLink: verifLink,
           context: customCtx
         });

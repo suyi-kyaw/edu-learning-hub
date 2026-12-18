@@ -1987,30 +1987,40 @@
       typeof api.verifyEmailRegistration === 'function' ? api.verifyEmailRegistration.bind(api) : null;
     if (origVerifyEmailRegistration) {
       api.verifyEmailRegistration = async function (params) {
-        explicitLoggedOut = false;
-        isLoggingOut = false;
         authSessionEpoch += 1;
         fastSessionOverride = null;
+        clearAllFastAuthStores();
         var vRes = await origVerifyEmailRegistration(params);
         staticUsersLoadedAt = 0;
-        if (vRes && vRes.success && vRes.profile) {
-          var vProf = vRes.profile;
-          var vSummary = vRes.user || buildAuthSummary(vProf);
-          var vIsAdmin = vSummary.role === 'admin';
-          var vIsTeacher = vIsAdmin || vSummary.role === 'teacher';
-          var curBase = origGetState ? origGetState() : {};
-          fastSessionOverride = {
-            ready: true,
-            user: vSummary,
-            profile: vProf,
-            isAdmin: vIsAdmin,
-            isTeacher: vIsTeacher,
-            adminClaimed: vIsAdmin || Boolean(curBase.adminClaimed),
-            userProgress: curBase.userProgress,
-            allUsers: vIsAdmin ? (curBase.allUsers || []) : [],
-            allRequests: vIsAdmin ? (curBase.allRequests || []) : []
-          };
+        var verifiedUid = String((vRes && vRes.uid) || (params && params.uid) || '').trim();
+        var verifiedEmail = String((vRes && vRes.email) || (params && params.email) || '').trim().toLowerCase();
+        if (verifiedUid || verifiedEmail) {
+          var ovVer = readLocalOverlaySafe();
+          if (ovVer && ovVer.users) {
+            var ovChanged = false;
+            for (var vK in ovVer.users) {
+              var rec = ovVer.users[vK];
+              if (
+                rec &&
+                rec.profile &&
+                ((verifiedUid && (vK === verifiedUid || rec.profile.uid === verifiedUid)) ||
+                  (verifiedEmail && String(rec.profile.email || '').trim().toLowerCase() === verifiedEmail))
+              ) {
+                rec.profile.emailVerified = true;
+                ovChanged = true;
+              }
+            }
+            if (ovChanged) {
+              safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovVer), false);
+            }
+          }
+          if (staticUsersCache && staticUsersCache.byEmail && verifiedEmail && staticUsersCache.byEmail[verifiedEmail]) {
+            if (staticUsersCache.byEmail[verifiedEmail].profile) {
+              staticUsersCache.byEmail[verifiedEmail].profile.emailVerified = true;
+            }
+          }
         }
+        fastSessionOverride = null;
         notifyAllListeners();
         return vRes;
       };
@@ -2052,7 +2062,7 @@
             ) {
               var unvErrFast = new Error(
                 (recheck && recheck.data && recheck.data.error) ||
-                  'Please verify your email address before signing in. Enter your 6-digit code or request a new confirmation email.'
+                  'Please verify your email address by clicking the link we sent to your inbox before signing in.'
               );
               unvErrFast.code = 'email-not-verified';
               unvErrFast.requiresEmailVerification = true;

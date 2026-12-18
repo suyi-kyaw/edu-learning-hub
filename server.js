@@ -259,19 +259,18 @@ function getDefaultEmailTemplatesServer() {
       bodyText: [
         'Hello {{name}},',
         '',
-        'Please confirm your email address ({{email}}) for your JiedeEdu account using the 6-digit verification code below:',
+        'Please confirm your email address ({{email}}) for your JiedeEdu account by clicking the verification link below:',
         '',
-        'Verification Code: {{verificationCode}}',
-        '',
-        'Click the Confirm Email button below to open the verification page and enter this 6-digit code:',
         '{{verificationLink}}',
         '',
-        'This verification code expires in 15 minutes. If you did not create this account, you can safely ignore this email.',
+        'This verification link expires in 15 minutes. After verifying your email, you will be redirected to the homepage to sign in.',
+        '',
+        'If you did not create this account, you can safely ignore this email.',
         '',
         'Warm regards,',
         'JiedeEdu Team'
       ].join('\n'),
-      ctaLabel: 'Confirm Email',
+      ctaLabel: 'Verify Email Address',
       ctaUrl: 'https://www.jiede-edu.com',
       updatedAt: ''
     },
@@ -2666,6 +2665,12 @@ function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
 
   const subject = stripHeaderControlsServer(applyTokens(tpl.subject), 180) || `Message from JiedeEdu`;
   let bodyText = applyTokens(tpl.bodyText);
+  if (tpl.templateId === 'email_verification' && !verificationCode) {
+    bodyText = bodyText
+      .replace(/^.*Verification Code:\s*$/gim, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
   if (tempPassword && !/\{\{\s*temporaryPassword\s*\}\}/i.test(tpl.bodyText)) {
     bodyText += `\n\nTemporary Password: ${tempPassword}\nPlease sign in and update your password inside Account -> Profile & Membership.`;
   }
@@ -2673,7 +2678,7 @@ function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
     bodyText += `\n\nVerification Code: ${verificationCode}`;
   }
   if (verificationLink && !/\{\{\s*verificationLink\s*\}\}/i.test(tpl.bodyText)) {
-    bodyText += `\n\nOr confirm your email directly using this link:\n${verificationLink}`;
+    bodyText += `\n\nClick the link below to verify your email address:\n${verificationLink}`;
   }
 
   const textLines = [bodyText];
@@ -4898,7 +4903,7 @@ app.post('/api/auth/register', jsonParser, async (req, res) => {
           email: existingRegUser.email,
           username: existingRegUser.username || 'Learner',
           error:
-            'This email is already registered but has not been verified yet. Enter your 6-digit verification code or click Resend Verification Email.'
+            'This email is already registered but has not been verified yet. Please click the verification link in your email or click Resend Verification Email.'
         });
       } else {
         return res.status(409).json({
@@ -5092,7 +5097,7 @@ app.post('/api/auth/login', jsonParser, (req, res) => {
         uid: user.uid,
         email: user.email,
         username: user.username || 'Learner',
-        error: 'Please verify your email address before signing in. Enter your 6-digit code or request a new confirmation email.'
+        error: 'Please verify your email address by clicking the link we sent to your inbox before signing in.'
       });
     }
 
@@ -5567,25 +5572,20 @@ function resolveVerificationAppOriginServer(req, rawOrigin) {
 
 async function issueAndSendEmailVerificationServer(store, targetUser, req, rawOrigin) {
   const cleanEmail = String(targetUser.email || '').trim().toLowerCase();
-  const code = String(100000 + crypto.randomInt(900000));
   const linkToken = crypto.randomBytes(24).toString('hex');
-  const codeHash = crypto
-    .createHmac('sha256', TOKEN_SECRET)
-    .update(`${targetUser.uid}:${cleanEmail}:${code}`)
-    .digest('hex');
   const tokenHash = crypto
     .createHmac('sha256', TOKEN_SECRET)
     .update(`link:${targetUser.uid}:${cleanEmail}:${linkToken}`)
     .digest('hex');
   const appOrigin = resolveVerificationAppOriginServer(req, rawOrigin);
-  // Link opens the unified Confirm Email screen pre-bound to uid & email so the user enters their 6-digit code
-  const verificationLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(targetUser.uid)}&email=${encodeURIComponent(cleanEmail)}`;
+  // Single-use clickable link that verifies email via POST and unlocks homepage Sign In
+  const verificationLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(targetUser.uid)}&email=${encodeURIComponent(cleanEmail)}&token=${encodeURIComponent(linkToken)}`;
 
   if (!store.emailVerifications || typeof store.emailVerifications !== 'object') {
     store.emailVerifications = {};
   }
   store.emailVerifications[targetUser.uid] = {
-    codeHash,
+    codeHash: '',
     tokenHash,
     email: cleanEmail,
     attempts: 0,
@@ -5608,7 +5608,7 @@ async function issueAndSendEmailVerificationServer(store, targetUser, req, rawOr
   if (queued) {
     const sendPromise = tryAutoSendWelcomeItemServer(store, queued, {
       templateId: 'email_verification',
-      verificationCode: code,
+      verificationCode: '',
       verificationLink
     }).catch(() => false);
     emailSent = Boolean(
@@ -5690,10 +5690,9 @@ app.post('/api/auth/send-verification', jsonParser, async (req, res) => {
 app.post('/api/auth/verify-email', jsonParser, async (req, res) => {
   try {
     const body = req.body || {};
-    const code = String(body.code || '').trim();
     const linkToken = String(body.token || '').trim();
-    if (!linkToken && !/^\d{6}$/.test(code)) {
-      return res.status(400).json({ success: false, error: 'Please enter the 6-digit verification code or use your email confirmation link.' });
+    if (!linkToken) {
+      return res.status(400).json({ success: false, error: 'Missing verification link token. Please click the verification link sent to your email.' });
     }
 
     const store = readAuthStore();
@@ -5714,11 +5713,27 @@ app.post('/api/auth/verify-email', jsonParser, async (req, res) => {
 
     const cleanEmail = String(user.email || '').trim().toLowerCase();
     const rec = store.emailVerifications?.[user.uid];
+
+    // If already verified and no pending link remains, let user proceed smoothly to Sign In on homepage
+    if (user.emailVerified === true && !rec) {
+      return res.json({
+        success: true,
+        emailVerified: true,
+        alreadyVerified: true,
+        requiresSignIn: true,
+        uid: user.uid,
+        email: cleanEmail,
+        username: user.username || 'Learner',
+        welcomeEmailSent: false,
+        welcomeQueueItem: null
+      });
+    }
+
     if (!rec || Number(rec.expiresAt || 0) < Date.now()) {
       return res.status(400).json({
         success: false,
         code: 'verification-expired',
-        error: 'Verification code or link has expired. Please request a new confirmation email.'
+        error: 'This verification link has expired. Please click Resend Verification Email for a new link.'
       });
     }
 
@@ -5727,7 +5742,7 @@ app.post('/api/auth/verify-email', jsonParser, async (req, res) => {
       return res.status(429).json({
         success: false,
         code: 'too-many-attempts',
-        error: 'Too many incorrect attempts. Please request a new verification email.'
+        error: 'This verification link can no longer be used. Please click Resend Verification Email for a new link.'
       });
     }
 
@@ -5740,30 +5755,16 @@ app.post('/api/auth/verify-email', jsonParser, async (req, res) => {
       const a = Buffer.from(rec.tokenHash, 'utf8');
       const b = Buffer.from(candidateTokenHash, 'utf8');
       matched = a.length === b.length && crypto.timingSafeEqual(a, b);
-    } else if (/^\d{6}$/.test(code) && rec.codeHash) {
-      const candidateHash = crypto
-        .createHmac('sha256', TOKEN_SECRET)
-        .update(`${user.uid}:${cleanEmail}:${code}`)
-        .digest('hex');
-      const a = Buffer.from(rec.codeHash, 'utf8');
-      const b = Buffer.from(candidateHash, 'utf8');
-      matched = a.length === b.length && crypto.timingSafeEqual(a, b);
     }
 
     if (!matched) {
       rec.attempts = attempts + 1;
       store.emailVerifications[user.uid] = rec;
       writeAuthStore(store, { skipAsyncGitHub: true });
-      const remaining = Math.max(0, 5 - rec.attempts);
       return res.status(400).json({
         success: false,
         code: 'invalid-verification',
-        attemptsRemaining: remaining,
-        error: linkToken
-          ? 'This confirmation link is invalid or has already been used. Please request a new verification email.'
-          : remaining > 0
-          ? `Invalid verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
-          : 'Too many incorrect attempts. Please request a new verification email.'
+        error: 'This verification link is invalid or has already been used. Please click Resend Verification Email for a new link.'
       });
     }
 
@@ -5774,29 +5775,10 @@ app.post('/api/auth/verify-email', jsonParser, async (req, res) => {
     user.updatedAt = nowIso;
     delete store.emailVerifications[user.uid];
 
-    // Step 7: Send Welcome Email at the same time as confirmation succeeds!
+    // Send Welcome Email simultaneously upon link verification (do NOT auto-sign-in; user logs in on Homepage)
     let welcomeQueueItem = null;
     if (wasUnverified && normalizeServerRole(user.role, user.email) !== 'admin') {
       welcomeQueueItem = enqueueWelcomeEmailServer(store, user, 'self_register');
-    }
-
-    // Establish active session so user is signed in and redirected to their profile dashboard
-    let issuedSessionId = '';
-    if (isSingleDeviceEnforcedRoleServer(user)) {
-      if (!store.activeSessions || typeof store.activeSessions !== 'object') {
-        store.activeSessions = {};
-      }
-      const clientMeta = sanitizeClientSessionMetaServer(body, req);
-      issuedSessionId = 'sess_' + crypto.randomBytes(12).toString('hex');
-      store.activeSessions[user.uid] = {
-        sessionId: issuedSessionId,
-        deviceId: clientMeta.deviceId,
-        deviceName: clientMeta.deviceName,
-        browserName: clientMeta.browserName,
-        userAgent: clientMeta.userAgent,
-        loggedInAt: nowIso,
-        updatedAt: nowIso
-      };
     }
 
     writeAuthStore(store);
@@ -5813,12 +5795,14 @@ app.post('/api/auth/verify-email', jsonParser, async (req, res) => {
       }
     }
 
-    const token = signAuthToken(user, issuedSessionId);
-    const latestStore = readAuthStore();
-    const latestUser = latestStore.users[user.uid] || user;
     res.json({
-      ...buildSessionResponse(latestStore, latestUser, token),
+      success: true,
       emailVerified: true,
+      alreadyVerified: false,
+      requiresSignIn: true,
+      uid: user.uid,
+      email: cleanEmail,
+      username: user.username || 'Learner',
       welcomeEmailSent,
       welcomeQueueItem
     });
@@ -8919,19 +8903,19 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
 
       for (const r of cleanRecipients) {
         const nowIso = new Date().toISOString();
-        let verifCode = '';
         let verifLink = '';
         if (tpl.templateId === 'email_verification' && r.uid && store.users[r.uid]) {
-          verifCode = String(100000 + crypto.randomInt(900000));
-          const codeHash = crypto
+          const linkToken = crypto.randomBytes(24).toString('hex');
+          const tokenHash = crypto
             .createHmac('sha256', TOKEN_SECRET)
-            .update(`${r.uid}:${r.recipientEmail}:${verifCode}`)
+            .update(`link:${r.uid}:${r.recipientEmail}:${linkToken}`)
             .digest('hex');
           const appOrigin = resolveVerificationAppOriginServer(req, req.body?.appOrigin);
-          verifLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(r.uid)}&email=${encodeURIComponent(r.recipientEmail)}`;
+          verifLink = `${appOrigin}/?verifyEmail=1&uid=${encodeURIComponent(r.uid)}&email=${encodeURIComponent(r.recipientEmail)}&token=${encodeURIComponent(linkToken)}`;
           if (!store.emailVerifications || typeof store.emailVerifications !== 'object') store.emailVerifications = {};
           store.emailVerifications[r.uid] = {
-            codeHash,
+            codeHash: '',
+            tokenHash,
             email: r.recipientEmail,
             attempts: 0,
             lastSentAt: Date.now(),
@@ -8957,7 +8941,7 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
         try {
           const rendered = renderWelcomeEmailContentServer(activeConfig, qItem, {
             templateId: tpl.templateId,
-            verificationCode: verifCode,
+            verificationCode: '',
             verificationLink: verifLink,
             context: customCtx
           });

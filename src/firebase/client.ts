@@ -9265,7 +9265,7 @@ async function registerWithEmail(
         onProgress?.(
           'verifying',
           res.data.verificationEmailSent
-            ? `Account saved to Database & Excel! A 6-digit verification code has been sent to ${cleanEmail}.`
+            ? `Account saved to Database & Excel! A verification link has been sent to ${cleanEmail}.`
             : `Account saved to Database & Excel! Verification email queued for ${cleanEmail}.`
         );
         state.ready = true;
@@ -9325,7 +9325,7 @@ async function registerWithEmail(
         clearAuthSession();
         const unvErr: any = new Error(
           res.data?.error ||
-            'This email is already registered but has not been verified yet. Enter your 6-digit verification code or click Resend Verification Email.'
+            'This email is already registered but has not been verified yet. Please click the verification link in your email or click Resend Verification Email.'
         );
         unvErr.code = 'email-not-verified';
         unvErr.requiresEmailVerification = true;
@@ -9373,7 +9373,7 @@ async function registerWithEmail(
     if (duplicateEntry) {
       if (duplicateEntry.profile?.emailVerified === false && duplicateEntry.profile?.role !== 'admin') {
         const unvErr: any = new Error(
-          'This email is already registered but has not been verified yet. Enter your 6-digit verification code or click Resend Verification Email.'
+          'This email is already registered but has not been verified yet. Please click the verification link in your email or click Resend Verification Email.'
         );
         unvErr.code = 'email-not-verified';
         unvErr.requiresEmailVerification = true;
@@ -9429,27 +9429,29 @@ async function registerWithEmail(
 async function verifyEmailRegistration(params: {
   uid?: string;
   email?: string;
-  code?: string;
   token?: string;
 }): Promise<{
   success: boolean;
   emailVerified: boolean;
+  alreadyVerified: boolean;
+  requiresSignIn: boolean;
+  uid: string;
+  email: string;
+  username: string;
   welcomeEmailSent: boolean;
   profile: UserProfile | null;
   user: AuthUserSummary | null;
 }> {
   const { hasBackend } = getBackendBridge();
   if (!hasBackend) {
-    throw new Error('Server connection is required to confirm your email verification.');
+    throw new Error('Server connection is required to verify your email address.');
   }
   const cleanUid = String(params?.uid || '').trim();
   const cleanEmail = String(params?.email || '').trim().toLowerCase();
-  const cleanCode = String(params?.code || '').trim();
   const cleanToken = String(params?.token || '').trim();
-  if (!cleanToken && !/^\d{6}$/.test(cleanCode)) {
-    throw new Error('Please enter the 6-digit verification code from your email.');
+  if (!cleanToken) {
+    throw new Error('Missing verification link token. Please click the verification link sent to your email.');
   }
-  const deviceMeta = getClientDeviceMeta();
   const res = await backendApiFetch(
     '/api/auth/verify-email',
     {
@@ -9457,62 +9459,63 @@ async function verifyEmailRegistration(params: {
       body: JSON.stringify({
         uid: cleanUid,
         email: cleanEmail,
-        code: cleanCode,
-        token: cleanToken,
-        deviceId: deviceMeta.deviceId,
-        deviceName: deviceMeta.deviceName,
-        browserName: deviceMeta.browserName
+        token: cleanToken
       })
     },
-    { retries: 0, timeoutMs: 18000 }
+    { retries: 0, timeoutMs: 20000 }
   );
 
   if (!res.ok || !res.data?.success) {
-    const err: any = new Error(String(res.data?.error || 'Unable to verify email right now.'));
+    const err: any = new Error(
+      String(
+        res.data?.error ||
+          'This verification link is invalid or has expired. Please click Resend Verification Email for a new link.'
+      )
+    );
     err.code = res.data?.code || 'verification-failed';
-    err.attemptsRemaining = res.data?.attemptsRemaining;
     throw err;
   }
 
-  if (res.data.token && res.data.user?.uid) {
-    const verifiedUid = String(res.data.user.uid);
-    explicitLoggedOutFlag = false;
-    authSessionEpoch += 1;
-    setApiToken(String(res.data.token));
-    setSessionUid(verifiedUid);
-    if (res.data.activeSession?.sessionId) {
-      setActiveSessionId(String(res.data.activeSession.sessionId));
-    }
-    applySessionPayload(res.data);
-    syncBaseWorkbookFromServerPayload(res.data);
+  const verifiedUid = String(res.data.uid || cleanUid || '').trim();
+  const verifiedEmail = String(res.data.email || cleanEmail || '').trim().toLowerCase();
+  const verifiedUsername = String(res.data.username || '').trim();
 
+  // Keep user signed OUT so they explicitly sign in on the homepage after verifying their email
+  setApiToken(null);
+  clearAuthSession();
+
+  // Update cached local user status to emailVerified: true so the upcoming Sign In succeeds immediately
+  if (verifiedUid || verifiedEmail) {
     const ov = readOverlayStore();
-    const prevRec = ov.users[verifiedUid];
-    const verifiedProfile = (res.data.profile as UserProfile | undefined) || state.profile;
-    if (verifiedProfile) {
-      ov.users[verifiedUid] = {
-        profile: { ...verifiedProfile, emailVerified: true },
-        passwordHash: prevRec?.passwordHash || '',
-        _syncedToBackend: true
-      };
-      if (res.data.userProgress) {
-        ov.progress[verifiedUid] = res.data.userProgress as UserProgress;
+    let changed = false;
+    for (const [k, rec] of Object.entries(ov.users || {})) {
+      if (
+        rec?.profile &&
+        ((verifiedUid && (k === verifiedUid || rec.profile.uid === verifiedUid)) ||
+          (verifiedEmail && String(rec.profile.email || '').trim().toLowerCase() === verifiedEmail))
+      ) {
+        ov.users[k] = {
+          ...rec,
+          profile: { ...rec.profile, emailVerified: true },
+          _syncedToBackend: true
+        };
+        changed = true;
       }
-      writeOverlayStore(ov);
     }
+    if (changed) writeOverlayStore(ov);
 
-    try {
-      const transient = getTransientSessionCredentials();
-      if (transient?.email && transient?.password && verifiedProfile) {
-        void ensureFirebaseAuthSession(transient.email, transient.password, verifiedProfile.username, 'register');
+    for (const [k, rec] of Object.entries(baseWorkbookStore.users || {})) {
+      if (
+        rec?.profile &&
+        ((verifiedUid && (k === verifiedUid || rec.profile.uid === verifiedUid)) ||
+          (verifiedEmail && String(rec.profile.email || '').trim().toLowerCase() === verifiedEmail))
+      ) {
+        baseWorkbookStore.users[k] = {
+          ...rec,
+          profile: { ...rec.profile, emailVerified: true }
+        };
       }
-      if (state.profile) void syncUserProfileToFirestore(state.profile);
-      if (state.userProgress) void syncUserProgressToFirestore(state.userProgress);
-      if (!getComputedAdmin()) {
-        void syncActiveSessionToFirestore(res.data.activeSession || null);
-        startActiveSessionWatcher();
-      }
-    } catch {}
+    }
   }
 
   state.ready = true;
@@ -9520,9 +9523,14 @@ async function verifyEmailRegistration(params: {
   return {
     success: true,
     emailVerified: true,
+    alreadyVerified: Boolean(res.data.alreadyVerified),
+    requiresSignIn: true,
+    uid: verifiedUid,
+    email: verifiedEmail,
+    username: verifiedUsername,
     welcomeEmailSent: Boolean(res.data.welcomeEmailSent),
-    profile: state.profile,
-    user: state.user
+    profile: null,
+    user: null
   };
 }
 
@@ -9725,7 +9733,7 @@ async function loginWithEmail(
         }
         if (localUnverified) {
           const unvErr: any = new Error(
-            'Please verify your email address before signing in. Enter your 6-digit code or request a new confirmation email.'
+            'Please verify your email address by clicking the link we sent to your inbox before signing in.'
           );
           unvErr.code = 'email-not-verified';
           unvErr.requiresEmailVerification = true;
@@ -9738,7 +9746,7 @@ async function loginWithEmail(
         throw new Error(ACCOUNT_DISABLED_MESSAGE);
       } else if (localUnverified) {
         const unvErr: any = new Error(
-          'Please verify your email address before signing in. Enter your 6-digit code or request a new confirmation email.'
+          'Please verify your email address by clicking the link we sent to your inbox before signing in.'
         );
         unvErr.code = 'email-not-verified';
         unvErr.requiresEmailVerification = true;
