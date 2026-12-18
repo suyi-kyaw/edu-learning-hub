@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-18T10:12:08.486Z",
+  "updatedAt": "2026-12-18T10:12:12.497Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -1057,16 +1057,5 @@
   },
   "subscriptionRequests": [],
   "lessonCatalog": {},
-  "deletedUsers": {
-    "usr_15df94e6f0c720117a97": {
-      "uid": "usr_15df94e6f0c720117a97",
-      "email": "e2e_ghost_fix_test@example.com",
-      "deletedAt": "2026-12-18T10:12:08.483Z"
-    },
-    "e2e_ghost_fix_test@example.com": {
-      "uid": "usr_15df94e6f0c720117a97",
-      "email": "e2e_ghost_fix_test@example.com",
-      "deletedAt": "2026-12-18T10:12:08.483Z"
-    }
-  }
+  "deletedUsers": {}
 }
