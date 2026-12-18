@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-18T12:47:34.521Z",
+  "updatedAt": "2026-12-18T12:51:07.254Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -125,6 +125,36 @@
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-04T02:17:58.003Z",
       "updatedAt": "2026-12-07T07:05:46.188Z"
+    },
+    "usr_cb84b34df4b0dad2": {
+      "uid": "usr_cb84b34df4b0dad2",
+      "username": "Nandar",
+      "email": "jiedeedu@gmail.com",
+      "phoneNumber": "+9595956585",
+      "dob": "2002-12-12",
+      "passwordHash": "sha256$bab2b345b83f576068a47bfc8a0b263f$15d461c6696941161574bb2daf820566e80dabf83746007b2b730e3d3292bb7e",
+      "role": "student",
+      "accountStatus": "active",
+      "membershipStatus": "free",
+      "membershipPlan": "none",
+      "membershipExpiresAt": "",
+      "membershipUpdatedAt": "2026-12-18T12:51:05.662Z",
+      "subscribedLessonIds": [],
+      "subscribedCourses": [],
+      "practiceLessonIds": [],
+      "practiceCourses": [],
+      "mustChangePassword": false,
+      "isNewUser": true,
+      "emailVerified": false,
+      "emailVerifiedAt": "",
+      "lastLessonId": "",
+      "lastLessonTab": "",
+      "lastLessonVideoIndex": 0,
+      "videoProgressJson": "{}",
+      "lessonProgressJson": "{}",
+      "lastLessonUpdatedAt": "",
+      "createdAt": "2026-12-18T12:51:05.662Z",
+      "updatedAt": "2026-12-18T12:51:05.662Z"
     },
     "usr_mwni0pey_0c6d": {
       "uid": "usr_mwni0pey_0c6d",
@@ -373,16 +403,6 @@
       "uid": "usr_291bc2134e9ff105",
       "email": "test@test.com",
       "deletedAt": "2026-12-16T09:35:34.017Z"
-    },
-    "usr_8166f12742825158": {
-      "uid": "usr_8166f12742825158",
-      "email": "jiedeedu@gmail.com",
-      "deletedAt": "2026-12-18T11:47:14.058Z"
-    },
-    "jiedeedu@gmail.com": {
-      "uid": "usr_8166f12742825158",
-      "email": "jiedeedu@gmail.com",
-      "deletedAt": "2026-12-18T11:47:14.058Z"
     },
     "usr_996fbd48ae48ce330179": {
       "uid": "usr_996fbd48ae48ce330179",
