@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-18T11:43:27.868Z",
+  "updatedAt": "2026-12-18T11:43:45.698Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -378,16 +378,6 @@
       "uid": "usr_mwyj1wbg_f04939d8",
       "email": "",
       "deletedAt": "2026-12-18T11:43:06.842Z"
-    },
-    "usr_ff07a8d8eacec43e": {
-      "uid": "usr_ff07a8d8eacec43e",
-      "email": "jiedeedu@gmail.com",
-      "deletedAt": "2026-12-18T11:43:27.404Z"
-    },
-    "jiedeedu@gmail.com": {
-      "uid": "usr_ff07a8d8eacec43e",
-      "email": "jiedeedu@gmail.com",
-      "deletedAt": "2026-12-18T11:43:27.404Z"
     }
   }
 }
