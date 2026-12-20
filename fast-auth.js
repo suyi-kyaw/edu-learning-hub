@@ -1640,6 +1640,7 @@
         staticUsersCache && staticUsersCache.progress && staticUsersCache.progress[normalizedHydrated.uid]
       );
       safeStorageSet(SESSION_UID_STORAGE_KEY, normalizedHydrated.uid, true);
+      var currentTok = String(safeStorageGet(API_TOKEN_STORAGE_KEY) || '').trim();
       fastSessionOverride = {
         ready: true,
         user: savedSummary,
@@ -1651,6 +1652,9 @@
         userProgress: bestHydratedProg || undefined,
         allUsers: savedIsAdmin && ovProfiles.length > 0 ? ovProfiles : undefined
       };
+      if (currentTok) {
+        fastSessionOverride.token = currentTok;
+      }
       if (typeof api.syncSessionFromExternal === 'function') {
         api.syncSessionFromExternal(fastSessionOverride);
       }
@@ -1740,6 +1744,12 @@
       };
       global.addEventListener('pageshow', onResumeCheck);
       global.addEventListener('focus', onResumeCheck);
+      global.addEventListener('lingua-session-expired', function () {
+        authSessionEpoch += 1;
+        fastSessionOverride = null;
+        clearAllFastAuthStores();
+        notifyAllListeners();
+      });
       if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
         document.addEventListener('visibilitychange', function () {
           if (document.visibilityState === 'visible') onResumeCheck();

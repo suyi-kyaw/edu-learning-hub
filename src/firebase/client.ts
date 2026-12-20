@@ -5586,9 +5586,15 @@ async function refreshStudentAccessAndRequests(
         return { upgraded: false, profile: null, requests: [] };
       }
 
-      // 2. Opportunistically check Cloudflare Worker if reachable & token exists (or transient creds can obtain token)
+      // 2. Opportunistically check Cloudflare Worker if reachable & token exists (or IndexedDB / transient creds can obtain token)
       const { hasBackend } = getBackendBridge();
       if (hasBackend) {
+        if (!getApiToken()) {
+          const idbTok = await idbGetAuthValue('apiToken').catch(() => null);
+          if (!isStaleOrLoggedOut() && typeof idbTok === 'string' && idbTok.trim()) {
+            setApiToken(idbTok.trim());
+          }
+        }
         const hasTok = Boolean(getApiToken()) || (transientSessionCreds ? await ensureServerToken().catch(() => false) : false);
         if (isStaleOrLoggedOut()) {
           return { upgraded: false, profile: null, requests: [] };
@@ -5603,10 +5609,25 @@ async function refreshStudentAccessAndRequests(
             return { upgraded: false, profile: null, requests: [] };
           }
           if (meRes?.ok && meRes.data?.success && meRes.data?.user) {
+            if (typeof meRes.data.token === 'string' && meRes.data.token.trim()) {
+              setApiToken(meRes.data.token.trim());
+            }
             applySessionPayload(meRes.data);
             syncBaseWorkbookFromServerPayload(meRes.data);
           } else if (meRes && !meRes.isHtml && meRes.status === 403 && meRes.data?.code === 'account-inactive') {
             await forceSignOutDisabledAccount(String(meRes.data?.error || ACCOUNT_DISABLED_MESSAGE));
+            return { upgraded: false, profile: null, requests: [] };
+          } else if (
+            meRes &&
+            !meRes.isHtml &&
+            (meRes.status === 401 || meRes.status === 403) &&
+            meRes.data &&
+            (meRes.data.error || meRes.data.code) &&
+            !getComputedAdmin()
+          ) {
+            await clearExpiredStudentSession(
+              String(meRes.data?.error || 'Your sign-in session expired. Please sign in once to stay signed in for 30 days.')
+            );
             return { upgraded: false, profile: null, requests: [] };
           }
         }
@@ -8760,6 +8781,43 @@ async function forceSignOutDisabledAccount(reasonMsg = ACCOUNT_DISABLED_MESSAGE)
   }
 }
 
+async function clearExpiredStudentSession(
+  reasonMsg = 'Your sign-in session expired. Please sign in once to stay signed in for 30 days.'
+): Promise<void> {
+  if (getComputedAdmin()) {
+    setApiToken(null);
+    return;
+  }
+  const msg = String(reasonMsg || 'Your sign-in session expired. Please sign in once to stay signed in for 30 days.');
+  authSessionEpoch += 1;
+  explicitLoggedOutFlag = true;
+  clearTransientSessionCredentials();
+  stopActiveSessionWatcher();
+  setApiToken(null);
+  clearAuthSession();
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('linguapath_local_session_uid');
+      localStorage.removeItem('linguapath_session_profile_cache_v1');
+      localStorage.removeItem('linguapath_api_token');
+      localStorage.removeItem('linguapath_session_creds_v1');
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('linguapath_local_session_uid');
+      sessionStorage.removeItem('linguapath_session_profile_cache_v1');
+      sessionStorage.removeItem('linguapath_api_token');
+      sessionStorage.removeItem('linguapath_session_creds_v1');
+    }
+  } catch {}
+  void clearAuthSessionIdb();
+  await signOut(firebaseAuth).catch(() => {});
+  state.ready = true;
+  emitState();
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('lingua-session-expired', { detail: { message: msg } }));
+  }
+}
+
 function syncMemoryFromDataset(dataset: ExcelDataset, uidOverride?: string | null): void {
   state.lessonCatalog = dataset.lessonCatalog || {};
   state.adminClaimed = isAdminClaimedInDataset(dataset);
@@ -9060,15 +9118,18 @@ async function ensureServerToken(options: { forceRefresh?: boolean } = {}): Prom
   return pendingTokenRecoveryPromise;
 }
 
-async function reauthenticateWithPassword(password: string): Promise<{ ok: boolean; error?: string }> {
+async function reauthenticateWithPassword(
+  password: string,
+  emailHint?: string
+): Promise<{ ok: boolean; error?: string }> {
   const rawPassword = String(password || '');
   if (!rawPassword) {
     throw new Error('Please enter your account password to continue.');
   }
-  if (!ensureActiveSessionFromBridge() || !state.user) {
+  if (!ensureActiveSessionFromBridge() && !String(emailHint || '').trim()) {
     throw new Error('Please sign in first.');
   }
-  const activeEmail = String(state.profile?.email || state.user?.email || '').trim().toLowerCase();
+  const activeEmail = String(emailHint || state.profile?.email || state.user?.email || '').trim().toLowerCase();
   if (!activeEmail) {
     throw new Error('Could not find your account email. Please sign out and sign in again.');
   }
@@ -9076,6 +9137,7 @@ async function reauthenticateWithPassword(password: string): Promise<{ ok: boole
   if (!hasBackend) {
     throw new Error('Server connection is required to verify your session.');
   }
+  await migrateOverlayAccountsToBackend(activeEmail).catch(() => false);
   const deviceMeta = getClientDeviceMeta();
   const res = await backendApiFetch(
     '/api/auth/login',
@@ -10005,10 +10067,17 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
     window.dispatchEvent(new CustomEvent('linguapath-catalog-synced', { detail: { lessonCatalog: state.lessonCatalog } }));
   }
 
-  // 4. Opportunistic background Cloudflare sync/verification ONLY when a live token exists or pending overlay accounts exist
+  // 4. Verify & auto-renew active 30-day session token when online; never leave non-admin users in a half-signed-in tokenless state
   if (canReachBackend && !explicitLoggedOutFlag) {
+    if (!getApiToken()) {
+      const idbTok = await idbGetAuthValue('apiToken').catch(() => null);
+      if (!explicitLoggedOutFlag && authSessionEpoch === startEpoch && typeof idbTok === 'string' && idbTok.trim()) {
+        setApiToken(idbTok.trim());
+      }
+    }
     const token = getApiToken();
     const tokenEpoch = authSessionEpoch;
+    const serverConfirmedReachable = Boolean((siteApiRes && siteApiRes.ok) || (catalogApiRes && catalogApiRes.ok));
     if (token) {
       const meRes = await backendApiFetch('/api/auth/me?t=' + Date.now(), { method: 'GET' }, { retries: 1, timeoutMs: 10000 }).catch(() => null);
       if (explicitLoggedOutFlag || authSessionEpoch !== tokenEpoch) {
@@ -10017,9 +10086,13 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
         return;
       }
       if (meRes && meRes.ok && meRes.data?.success && meRes.data?.user) {
+        if (typeof meRes.data.token === 'string' && meRes.data.token.trim()) {
+          setApiToken(meRes.data.token.trim());
+        }
         setSessionUid(String(meRes.data.user.uid));
         applySessionPayload(meRes.data);
         syncBaseWorkbookFromServerPayload(meRes.data);
+        saveSessionCache();
         await syncPendingLocalActionsToBackend();
         if (explicitLoggedOutFlag || authSessionEpoch !== tokenEpoch) {
           state.ready = true;
@@ -10036,10 +10109,21 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
         await forceSignOutDisabledAccount(String(meRes.data?.error || ACCOUNT_DISABLED_MESSAGE));
         return;
       } else if (meRes && !meRes.isHtml && (meRes.status === 401 || meRes.status === 403) && meRes.data && (meRes.data.error || meRes.data.code)) {
-        // Confirmed auth rejection from Cloudflare; clear stale API token while keeping local session active
+        if (!getComputedAdmin()) {
+          // Cleanly sign out expired/invalid student sessions so they never hit a surprise password prompt later
+          await clearExpiredStudentSession(
+            String(meRes.data?.error || 'Your sign-in session expired. Please sign in once to stay signed in for 30 days.')
+          );
+          return;
+        }
+        // Admin offline resilience: clear stale token while keeping Admin cached view active
         setApiToken(null);
       }
       // If Cloudflare is unreachable / HTML / 5xx, keep the restored Excel/IndexedDB session intact!
+    } else if (state.user && !getComputedAdmin() && serverConfirmedReachable) {
+      // Legacy pre-update tokenless student session detected while online -> clear cleanly so student signs in once for a 30-day sliding token
+      await clearExpiredStudentSession('Please sign in once to refresh your session (stays signed in for 30 days on every visit).');
+      return;
     }
     // Quietly flush any offline-registered Excel overlay accounts to Cloudflare D1 if connected
     void migrateOverlayAccountsToBackend().catch(() => false);
@@ -12368,6 +12452,9 @@ async function submitSubscriptionRequest(params: {
         }
       }
       if (res.ok && res.data?.success && res.data?.request) {
+        if (typeof res.data.token === 'string' && res.data.token.trim()) {
+          setApiToken(res.data.token.trim());
+        }
         applySessionPayload(res.data);
         const enrichedReq: SubscriptionRequest & {
           _savedLocallyOnly?: boolean;

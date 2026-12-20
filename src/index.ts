@@ -65,7 +65,7 @@ export interface Env {
 }
 
 const ADMIN_EMAIL = 'syndkyaw@gmail.com';
-const TOKEN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_GITHUB_REPO = 'suyi-kyaw/edu-learning-hub';
 const DEFAULT_GITHUB_BRANCH = 'main';
 const DEFAULT_GITHUB_PUBLIC_BASE_URL = 'https://www.jiede-edu.com';
@@ -8717,7 +8717,7 @@ async function signWorkerToken(env: Env, user: { uid: string; email: string; rol
     JSON.stringify({
       uid: user.uid,
       email: user.email,
-      role: user.role === 'admin' ? 'admin' : 'student',
+      role: user.role === 'admin' ? 'admin' : user.role === 'teacher' ? 'teacher' : 'student',
       iat: now,
       exp: now + TOKEN_TTL_MS
     })
@@ -13117,9 +13117,18 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       console.warn('[CF_AUTH_ME] requireAuthWorker returned response status:', auth.status);
       return auth;
     }
+    const cleanMeUser = sanitizeWorkerUserRow(auth.user);
+    if (cleanMeUser && cleanMeUser.accountStatus === 'inactive') {
+      return fail('Your account has been deactivated by an administrator.', 403, { code: 'account-inactive' });
+    }
     console.log('[CF_AUTH_ME] Authentication verified for uid:', auth.user.uid, 'email:', auth.user.email, 'role:', auth.user.role);
-    const session = await buildWorkerSessionResponse(env, auth.user, null);
-    console.log('[CF_AUTH_ME] Session built. Admin claim:', session.adminClaimed, 'allUsers count:', Array.isArray(session.allUsers) ? (session.allUsers as any[]).length : 'none');
+    const renewedToken = await signWorkerToken(env, {
+      uid: String(auth.user.uid),
+      email: String(auth.user.email),
+      role: String(auth.user.role || 'student')
+    });
+    const session = await buildWorkerSessionResponse(env, auth.user, renewedToken);
+    console.log('[CF_AUTH_ME] Session built with 30-day sliding renewal. Admin claim:', session.adminClaimed, 'allUsers count:', Array.isArray(session.allUsers) ? (session.allUsers as any[]).length : 'none');
     return json(session);
   }
 
@@ -13622,9 +13631,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
 
+    const renewedToken = await signWorkerToken(env, {
+      uid: String(auth.user.uid),
+      email: String(auth.user.email),
+      role: String(auth.user.role || 'student')
+    }).catch(() => '');
+
     return json(
       {
         success: true,
+        ...(renewedToken ? { token: renewedToken } : {}),
         request: created,
         myRequests,
         ...(cleanProfile ? { profile: cleanProfile } : {}),

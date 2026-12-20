@@ -18,7 +18,7 @@ const {
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const ADMIN_EMAIL = 'syndkyaw@gmail.com';
-const TOKEN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 // Lightweight .env loader (only fills keys missing from process.env)
 (function loadDotEnvIfPresent() {
@@ -5837,8 +5837,9 @@ app.get('/api/auth/me', requireAuthToken, (req, res) => {
   if (!latestUser) {
     return res.status(401).json({ success: false, error: 'Account record could not be verified in database.' });
   }
+  const renewedToken = signAuthToken(latestUser, req.authSessionId || '');
   res.setHeader('Cache-Control', 'no-cache');
-  res.json(buildSessionResponse(store, latestUser, null));
+  res.json(buildSessionResponse(store, latestUser, renewedToken));
 });
 
 function resolveVerificationAppOriginServer(req, rawOrigin) {
@@ -6578,8 +6579,10 @@ app.post('/api/requests', requireAuthToken, jsonParser, async (req, res) => {
     const myRequests = store.subscriptionRequests.filter((r) => r.userId === user.uid);
     const freshProfile = store.users[user.uid] ? sanitizeUserPublic(store.users[user.uid]) : null;
     if (freshProfile) freshProfile.pendingUnlockRequestsJson = pendingJson;
+    const renewedToken = signAuthToken(user, req.authSessionId || '');
     res.status(201).json({
       success: true,
+      token: renewedToken,
       request: requestItem,
       myRequests,
       ...(freshProfile ? { profile: freshProfile } : {}),
