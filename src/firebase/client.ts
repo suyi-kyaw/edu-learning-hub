@@ -1993,17 +1993,24 @@ async function backendApiFetch(
   const rawCandidates: string[] =
     lb && typeof lb.getApiBaseCandidates === 'function'
       ? lb.getApiBaseCandidates()
-      : [lb && typeof lb.getApiBase === 'function' ? lb.getApiBase() : isStaticHost ? 'https://edu-learning-hub.suyi-huper.workers.dev' : ''];
+      : [
+          lb && typeof lb.getApiBase === 'function'
+            ? lb.getApiBase()
+            : isStaticHost
+            ? 'https://api.jiede-edu.com'
+            : '',
+          ...(isStaticHost ? ['https://edu-learning-hub.suyi-huper.workers.dev'] : [])
+        ];
   const candidates = Array.from(
     new Set(
       (options._retriedDefaultWorker
-        ? [(lb && lb.DEFAULT_WORKER_URL) || 'https://edu-learning-hub.suyi-huper.workers.dev']
+        ? ['https://api.jiede-edu.com', (lb && lb.DEFAULT_WORKER_URL) || 'https://edu-learning-hub.suyi-huper.workers.dev']
         : rawCandidates
       ).map((c) => String(c || '').replace(/\/+$/, ''))
     )
   );
   if (candidates.length === 0) {
-    candidates.push(isStaticHost ? 'https://edu-learning-hub.suyi-huper.workers.dev' : '');
+    candidates.push(isStaticHost ? 'https://api.jiede-edu.com' : '');
   }
 
   const token = getApiToken();
@@ -2023,21 +2030,22 @@ async function backendApiFetch(
     typeof options.timeoutMs === 'number'
       ? options.timeoutMs
       : isWriteMethod
-      ? 35000
+      ? 25000
       : 15000;
   let lastErr: any = null;
   let lastHtmlResult: { ok: boolean; status: number; data: any; rawText: string; isHtml: boolean } | null = null;
+  let lastGatewayResult: { ok: boolean; status: number; data: any; rawText: string; isHtml: boolean } | null = null;
 
   for (let idx = 0; idx < candidates.length; idx++) {
     const baseOrigin = candidates[idx];
     const url = baseOrigin ? `${baseOrigin}${relPath}` : relPath;
-    const perOriginTimeout =
-      isWriteMethod || timeoutMs > 15000
-        ? Math.max(timeoutMs, isWriteMethod ? 25000 : timeoutMs)
-        : candidates.length > 1
-        ? Math.min(timeoutMs, idx === 0 ? 9000 : 12000)
-        : timeoutMs;
-    const perOriginRetries = idx === candidates.length - 1 ? retries : 0;
+    const hasMoreCandidates = idx < candidates.length - 1;
+    const perOriginTimeout = hasMoreCandidates
+      ? Math.min(timeoutMs, isWriteMethod ? 10000 : 8000)
+      : isWriteMethod
+      ? Math.max(timeoutMs, 18000)
+      : timeoutMs;
+    const perOriginRetries = hasMoreCandidates ? 0 : retries;
     try {
       const res = await performFetchWithRetry(
         url,
@@ -2074,6 +2082,16 @@ async function backendApiFetch(
           parsed = null;
         }
       }
+      if (hasMoreCandidates && (res.status === 502 || res.status === 503 || res.status === 504)) {
+        lastGatewayResult = {
+          ok: false,
+          status: res.status,
+          rawText,
+          isHtml: false,
+          data: parsed || { success: false, error: `Gateway error (HTTP ${res.status})` }
+        };
+        continue;
+      }
       if (baseOrigin && lb && typeof lb.markReachableApiOrigin === 'function' && (res.ok || parsed)) {
         lb.markReachableApiOrigin(baseOrigin);
       }
@@ -2100,6 +2118,9 @@ async function backendApiFetch(
     }
   }
 
+  if (lastGatewayResult) {
+    return lastGatewayResult;
+  }
   if (lastHtmlResult) {
     return lastHtmlResult;
   }
@@ -2261,6 +2282,8 @@ async function fetchLessonCatalogFromFirestore(): Promise<Record<string, LessonC
   }
 }
 
+let firebasePasswordAuthDisabled = false;
+
 async function ensureFirebaseAuthSession(
   email: string,
   password: string,
@@ -2268,7 +2291,7 @@ async function ensureFirebaseAuthSession(
   mode: 'login' | 'register' = 'login'
 ): Promise<void> {
   try {
-    if (!email || !password) return;
+    if (!email || !password || firebasePasswordAuthDisabled) return;
     if (firebaseAuth.currentUser && String(firebaseAuth.currentUser.email || '').toLowerCase() === email.toLowerCase()) {
       return;
     }
@@ -2276,14 +2299,23 @@ async function ensureFirebaseAuthSession(
       await signInWithEmailAndPassword(firebaseAuth, email, password);
     } catch (signErr: any) {
       const code = String(signErr?.code || '');
+      const msg = String(signErr?.message || '');
+      if (code === 'auth/operation-not-allowed' || /PASSWORD_LOGIN_DISABLED|OPERATION_NOT_ALLOWED/i.test(msg)) {
+        firebasePasswordAuthDisabled = true;
+        return;
+      }
       if (mode === 'register' || code === 'auth/user-not-found' || code === 'auth/invalid-credential') {
         try {
           const cred = await createUserWithEmailAndPassword(firebaseAuth, email, password);
           if (displayName && cred.user) {
             await fbUpdateProfile(cred.user, { displayName }).catch(() => {});
           }
-        } catch {
-          // Ignore if email already exists in Firebase Auth with an older password
+        } catch (createErr: any) {
+          const cCode = String(createErr?.code || '');
+          const cMsg = String(createErr?.message || '');
+          if (cCode === 'auth/operation-not-allowed' || /PASSWORD_LOGIN_DISABLED|OPERATION_NOT_ALLOWED/i.test(cMsg)) {
+            firebasePasswordAuthDisabled = true;
+          }
         }
       }
     }
@@ -9002,6 +9034,7 @@ async function ensureServerToken(options: { forceRefresh?: boolean } = {}): Prom
       }
 
       if (activeEmail && (pw || pwHash)) {
+        const deviceMeta = getClientDeviceMeta();
         const res = await backendApiFetch(
           '/api/auth/login',
           {
@@ -9010,9 +9043,9 @@ async function ensureServerToken(options: { forceRefresh?: boolean } = {}): Prom
               email: activeEmail,
               ...(pw ? { password: pw } : {}),
               ...(pwHash ? { passwordHash: pwHash } : {}),
-              deviceId: getOrCreateDeviceId(),
-              deviceName: getClientDeviceSummary().deviceName,
-              browserName: getClientDeviceSummary().browserName
+              deviceId: deviceMeta.deviceId,
+              deviceName: deviceMeta.deviceName,
+              browserName: deviceMeta.browserName
             })
           },
           { retries: 1, timeoutMs: 12000 }
@@ -9241,6 +9274,7 @@ async function retryPendingLocalSync(): Promise<{
   cloudflareSynced: boolean;
   firestoreSynced: boolean;
   authRequired: boolean;
+  errorDetail?: string;
 }> {
   if (explicitLoggedOutFlag || !state.user || !state.profile) {
     return {
@@ -9248,7 +9282,8 @@ async function retryPendingLocalSync(): Promise<{
       remainingLocalCount: 0,
       cloudflareSynced: false,
       firestoreSynced: false,
-      authRequired: true
+      authRequired: true,
+      errorDetail: 'Please sign in first.'
     };
   }
 
@@ -9273,14 +9308,72 @@ async function retryPendingLocalSync(): Promise<{
   if (hasBackend && !hasToken) {
     hasToken = await ensureServerToken({ forceRefresh: false }).catch(() => false);
   }
+  let lastErrorDetail = '';
+  let authFailed = Boolean(hasBackend && !hasToken);
+
   if (hasBackend && hasToken) {
     await syncPendingLocalActionsToBackend().catch(() => {});
+    // Verify any remaining unsent request directly so we can report the exact failure reason if it fails
+    const stillQueued = Object.values(readOverlayStore().requests || {}).filter(isMyPendingReq);
+    for (const reqItem of stillQueued) {
+      const reqPayload = JSON.stringify({
+        requestId: reqItem.requestId,
+        planType: reqItem.planType,
+        lessonId: reqItem.lessonId || '',
+        courseName: reqItem.courseName || 'HSK 2',
+        lessonTitle: reqItem.lessonTitle || reqItem.planType,
+        amountLabel: reqItem.amountLabel || '',
+        contactChannel: reqItem.contactChannel === 'email' ? 'email' : reqItem.contactChannel === 'viber' ? 'viber' : 'telegram',
+        contactHandle: reqItem.contactHandle || '',
+        note: reqItem.note || ''
+      });
+      try {
+        let postRes = await backendApiFetch(
+          '/api/requests',
+          { method: 'POST', body: reqPayload },
+          { retries: 0, timeoutMs: 20000 }
+        );
+        if (!postRes.isHtml && postRes.status === 401 && postRes.data?.code !== 'session-superseded') {
+          const recovered = await ensureServerToken({ forceRefresh: true }).catch(() => false);
+          if (recovered) {
+            postRes = await backendApiFetch(
+              '/api/requests',
+              { method: 'POST', body: reqPayload },
+              { retries: 0, timeoutMs: 20000 }
+            );
+          } else {
+            authFailed = true;
+            lastErrorDetail = 'Your sign-in session expired (HTTP 401). Please sign out and sign in again.';
+            continue;
+          }
+        }
+        if (postRes.ok && postRes.data?.success) {
+          const freshOv = readOverlayStore();
+          delete freshOv.requests[reqItem.requestId];
+          writeOverlayStore(freshOv);
+          applySessionPayload(postRes.data);
+          saveSessionCache();
+          emitState();
+          authFailed = false;
+          lastErrorDetail = '';
+        } else if (postRes.status === 401) {
+          authFailed = true;
+          lastErrorDetail = String(postRes.data?.error || 'Your sign-in session expired (HTTP 401).');
+        } else {
+          lastErrorDetail = String(postRes.data?.error || `Server returned HTTP ${postRes.status || 'error'}.`);
+        }
+      } catch (err: any) {
+        lastErrorDetail = String(err?.message || 'Unable to connect to api.jiede-edu.com.');
+      }
+    }
+  } else if (hasBackend && !hasToken) {
+    lastErrorDetail = 'Your sign-in session has no active server token. Please sign out and sign in again.';
   }
 
-  // If any request still hasn't reached Cloudflare, try mirroring to Firebase Cloud Queue so Admin can receive it
+  // If any request still hasn't reached Cloudflare and a Firebase session exists, mirror to Firebase Cloud Queue
   let firestoreSynced = false;
   let remaining = Object.values(readOverlayStore().requests || {}).filter(isMyPendingReq);
-  if (remaining.length > 0 && state.profile) {
+  if (remaining.length > 0 && state.profile && (firebaseAuth.currentUser || !firebasePasswordAuthDisabled)) {
     const freshOv = readOverlayStore();
     let ovMutated = false;
     for (const reqItem of remaining) {
@@ -9319,7 +9412,8 @@ async function retryPendingLocalSync(): Promise<{
     remainingLocalCount: stillLocalOnly,
     cloudflareSynced: remaining.length === 0,
     firestoreSynced: firestoreSynced || remaining.every((r) => Boolean(r._firestoreSynced)),
-    authRequired: Boolean(hasBackend && !getApiToken() && stillLocalOnly > 0)
+    authRequired: Boolean((authFailed || (hasBackend && !getApiToken())) && stillLocalOnly > 0),
+    ...(stillLocalOnly > 0 && lastErrorDetail ? { errorDetail: lastErrorDetail } : {})
   };
 }
 
@@ -12196,6 +12290,9 @@ async function submitSubscriptionRequest(params: {
   const { hasBackend } = getBackendBridge();
   let hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
   let backendAuthFailed = Boolean(hasBackend && !hasToken);
+  let lastFailureDetail = backendAuthFailed
+    ? 'Your sign-in session has no active server token. Please sign out and sign in again.'
+    : '';
 
   if (hasBackend && hasToken) {
     const reqPayload = JSON.stringify({
@@ -12213,20 +12310,22 @@ async function submitSubscriptionRequest(params: {
       let res = await backendApiFetch(
         '/api/requests',
         { method: 'POST', body: reqPayload },
-        { retries: 1, timeoutMs: 30000 }
+        { retries: 1, timeoutMs: 25000 }
       );
       if (!res.isHtml && res.status === 401 && res.data?.code !== 'session-superseded') {
         const recovered = await ensureServerToken({ forceRefresh: true }).catch(() => false);
         if (recovered) {
           hasToken = true;
           backendAuthFailed = false;
+          lastFailureDetail = '';
           res = await backendApiFetch(
             '/api/requests',
             { method: 'POST', body: reqPayload },
-            { retries: 0, timeoutMs: 30000 }
+            { retries: 0, timeoutMs: 25000 }
           );
         } else {
           backendAuthFailed = true;
+          lastFailureDetail = String(res.data?.error || 'Your sign-in session expired (HTTP 401).');
         }
       }
       if (res.ok && res.data?.success && res.data?.request) {
@@ -12247,14 +12346,16 @@ async function submitSubscriptionRequest(params: {
         if (state.profile) {
           state.profile.pendingUnlockRequestsJson = buildPendingUnlockRequestsJsonForUser(state.myRequests);
         }
-        // Mirror online request + user pendingUnlockRequestsJson to Firebase Firestore so all 3 platforms stay in sync
-        const fsMirrored = state.profile
-          ? await syncSubscriptionRequestToFirestore(enrichedReq, state.profile, state.myRequests).catch(() => false)
-          : false;
-        if (fsMirrored) {
-          enrichedReq._firestoreSynced = true;
-          enrichedReq.firestoreSynced = true;
-          state.myRequests = state.myRequests.map((r) => (r.requestId === requestId ? enrichedReq : r));
+        // Mirror directly to Firebase only if an active Firebase session is available; otherwise Admin Write Ready mirrors D1 -> Firebase automatically
+        if (state.profile && (firebaseAuth.currentUser || !firebasePasswordAuthDisabled)) {
+          const fsMirrored = await syncSubscriptionRequestToFirestore(enrichedReq, state.profile, state.myRequests).catch(
+            () => false
+          );
+          if (fsMirrored) {
+            enrichedReq._firestoreSynced = true;
+            enrichedReq.firestoreSynced = true;
+            state.myRequests = state.myRequests.map((r) => (r.requestId === requestId ? enrichedReq : r));
+          }
         }
         saveSessionCache();
         emitState();
@@ -12265,21 +12366,28 @@ async function submitSubscriptionRequest(params: {
       }
       if (!res.isHtml && res.status === 401) {
         backendAuthFailed = true;
+        lastFailureDetail = String(res.data?.error || 'Your sign-in session expired (HTTP 401).');
+      } else {
+        lastFailureDetail = String(res.data?.error || `Server error (HTTP ${res.status || 'unknown'}).`);
       }
     } catch (err: any) {
       if (err?.message && !err?.isTimeout && !isAbortLikeError(err) && !/fetch|network|timeout|timed out|abort|html|unavailable/i.test(String(err.message))) {
         throw err;
       }
+      lastFailureDetail = String(err?.message || 'Unable to connect to the server.');
     }
   }
 
-  // Fallback when Cloudflare Worker is unreachable: attempt Firebase Cloud Queue first, then preserve locally for Retry
+  // Fallback when Cloudflare Worker fails: attempt Firebase Cloud Queue if supported, otherwise preserve locally for Retry with exact error detail
   const nextLocalRequests = [baseDraft, ...(state.myRequests || []).filter((r) => r.requestId !== requestId)];
   const nextPendingJson = buildPendingUnlockRequestsJsonForUser(nextLocalRequests);
   if (state.profile) {
     state.profile.pendingUnlockRequestsJson = nextPendingJson;
   }
-  const fsSynced = await syncSubscriptionRequestToFirestore(baseDraft, state.profile, nextLocalRequests).catch(() => false);
+  const fsSynced =
+    firebaseAuth.currentUser || !firebasePasswordAuthDisabled
+      ? await syncSubscriptionRequestToFirestore(baseDraft, state.profile, nextLocalRequests).catch(() => false)
+      : false;
   const deliveredVia: 'firestore' | 'local' = fsSynced ? 'firestore' : 'local';
   const localReq: SubscriptionRequest & {
     _pendingServerSync?: boolean;
@@ -12287,6 +12395,7 @@ async function submitSubscriptionRequest(params: {
     cloudflareSynced?: boolean;
     firestoreSynced?: boolean;
     authRequired?: boolean;
+    errorDetail?: string;
   } = {
     ...baseDraft,
     firestoreUid: fsSynced ? firebaseAuth.currentUser?.uid || '' : undefined,
@@ -12295,7 +12404,8 @@ async function submitSubscriptionRequest(params: {
     firestoreSynced: fsSynced,
     cloudflareSynced: false,
     _pendingServerSync: true,
-    authRequired: Boolean(backendAuthFailed && !fsSynced)
+    authRequired: Boolean(backendAuthFailed && !fsSynced),
+    ...(!fsSynced && lastFailureDetail ? { errorDetail: lastFailureDetail } : {})
   };
 
   const overlay = readOverlayStore();

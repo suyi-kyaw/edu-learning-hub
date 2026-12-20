@@ -277,18 +277,18 @@
         PRIMARY_MOBILE_API_URL ||
         SITE_WORKER_BASE ||
         readCachedSiteConfigWorkerUrl() ||
-        DEFAULT_WORKER_URL ||
-        CUSTOM_WORKER_API_URL
+        CUSTOM_WORKER_API_URL ||
+        DEFAULT_WORKER_URL
       );
     }
 
-    // On GitHub Pages / www.jiede-edu.com, prefer sticky verified origin, configured Worker URL, default Worker URL, then custom API domain fallback
+    // On GitHub Pages / www.jiede-edu.com, prefer sticky verified origin, configured Worker URL, custom API domain (api.jiede-edu.com), then workers.dev fallback
     return (
       readLastReachableOrigin() ||
       SITE_WORKER_BASE ||
       readCachedSiteConfigWorkerUrl() ||
-      DEFAULT_WORKER_URL ||
-      CUSTOM_WORKER_API_URL
+      CUSTOM_WORKER_API_URL ||
+      DEFAULT_WORKER_URL
     );
   }
 
@@ -314,8 +314,8 @@
     }
     push(SITE_WORKER_BASE);
     push(readCachedSiteConfigWorkerUrl());
-    push(DEFAULT_WORKER_URL);
     push(CUSTOM_WORKER_API_URL);
+    push(DEFAULT_WORKER_URL);
     return list;
   }
 
@@ -340,8 +340,8 @@
     push(readLastReachableOrigin());
     push(SITE_WORKER_BASE);
     push(readCachedSiteConfigWorkerUrl());
-    push(DEFAULT_WORKER_URL);
     push(CUSTOM_WORKER_API_URL);
+    push(DEFAULT_WORKER_URL);
     return list;
   }
 

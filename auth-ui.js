@@ -2387,11 +2387,12 @@
             pendingReq
               ? (() => {
                   const isUnsentLocal = Boolean(pendingReq._pendingServerSync && pendingReq.deliveredVia !== 'firestore');
+                  const pendingDetail = pendingReq.errorDetail ? ` (${escapeHTML(pendingReq.errorDetail)})` : '';
                   const deliveryNote =
                     pendingReq.deliveredVia === 'firestore'
                       ? ' Sent to Admin via Firebase Cloud. Waiting for verification.'
                       : isUnsentLocal
-                      ? ' Could not reach the server yet. Check your internet connection and click Retry.'
+                      ? ` Not synced yet${pendingDetail}. Click Retry below to send now.`
                       : ' Sent to Admin &amp; synced across cloud platforms.';
                   return `<div class="lp-pending-banner" id="lpPendingReqBanner">
                    <div>
@@ -3597,12 +3598,14 @@
           if (retryRes?.authRequired) {
             feedbackBanner = {
               type: 'error',
-              text: 'Your sign-in session needs to be refreshed. Please sign out and sign back in, then click Retry.'
+              text: retryRes.errorDetail || 'Your sign-in session expired. Please sign out and sign back in, then click Retry.'
             };
           } else if (stillUnsent) {
             feedbackBanner = {
               type: 'error',
-              text: 'Still unable to reach the server. Please check your internet connection and click Retry.'
+              text: retryRes?.errorDetail
+                ? `Could not submit request: ${retryRes.errorDetail} Click Retry to try again.`
+                : 'Still unable to reach the server. Please check your internet connection and click Retry.'
             };
           } else {
             feedbackBanner = {
@@ -3765,12 +3768,14 @@
           } else if (retryRes && retryRes.authRequired) {
             feedbackBanner = {
               type: 'error',
-              text: 'Your sign-in session needs to be refreshed. Please sign out and sign back in, then click Retry.'
+              text: retryRes.errorDetail || 'Your sign-in session expired. Please sign out and sign back in, then click Retry.'
             };
           } else {
             feedbackBanner = {
               type: 'error',
-              text: 'Still unable to reach the server. Please check your internet connection and click Retry.'
+              text: retryRes?.errorDetail
+                ? `Could not submit request: ${retryRes.errorDetail} Click Retry to try again.`
+                : 'Still unable to reach the server. Please check your internet connection and click Retry.'
             };
           }
           dispatchKyatStateChanged({ reason: 'retry_sync' });
@@ -3982,10 +3987,12 @@
             feedbackBanner = {
               type: 'error',
               text: result?.authRequired
-                ? 'Your sign-in session needs to be refreshed. Please sign out and sign in again, then click Retry.'
+                ? result.errorDetail || 'Your sign-in session expired. Please sign out and sign in again, then click Retry.'
+                : result?.errorDetail
+                ? `Could not submit request: ${result.errorDetail} Click Retry below to try again.`
                 : 'Could not reach the server. Please check your internet connection and click Retry below.'
             };
-            showToast('Could not reach server — click Retry to send.');
+            showToast(result?.authRequired ? 'Session expired — please sign in again.' : 'Submission failed — click Retry.');
           }
           dispatchKyatStateChanged({ reason: 'request_submitted', result });
           renderModal();
