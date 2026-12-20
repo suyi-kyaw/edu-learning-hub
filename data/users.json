@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-20T13:03:46.178Z",
+  "updatedAt": "2026-12-20T13:04:09.178Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -33,37 +33,6 @@
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-11-19T11:03:31.983Z",
       "updatedAt": "2026-12-16T11:30:19.309Z"
-    },
-    "usr_62f097aebe98d2ed17af": {
-      "uid": "usr_62f097aebe98d2ed17af",
-      "username": "Created Learner",
-      "email": "verify_created_1797394292690@example.com",
-      "phoneNumber": "",
-      "dob": "",
-      "passwordHash": "sha256$1c5926f8fc1f6291aaad446a4aadbfea$cf4c65aba829a6ea649b91b2bd7851bbda0ae50abe00418889d0c3ffc93e8d2d",
-      "role": "student",
-      "accountStatus": "active",
-      "membershipStatus": "free",
-      "membershipPlan": "none",
-      "membershipExpiresAt": "",
-      "membershipUpdatedAt": "2026-12-16T04:11:33.076Z",
-      "subscribedLessonIds": [],
-      "subscribedCourses": [],
-      "practiceLessonIds": [],
-      "practiceCourses": [],
-      "mustChangePassword": true,
-      "isNewUser": false,
-      "emailVerified": true,
-      "emailVerifiedAt": "",
-      "lastLessonId": "",
-      "lastLessonTab": "",
-      "lastLessonVideoIndex": 0,
-      "videoProgressJson": "{}",
-      "lessonProgressJson": "{}",
-      "pendingUnlockRequestsJson": "[]",
-      "lastLessonUpdatedAt": "",
-      "createdAt": "2026-12-16T04:11:33.076Z",
-      "updatedAt": "2026-12-16T04:11:33.076Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -558,6 +527,16 @@
       "uid": "usr_75474a9a76a1be83db61",
       "email": "test_teacher_1797392700199@example.com",
       "deletedAt": "2026-12-20T13:03:45.726Z"
+    },
+    "usr_62f097aebe98d2ed17af": {
+      "uid": "usr_62f097aebe98d2ed17af",
+      "email": "verify_created_1797394292690@example.com",
+      "deletedAt": "2026-12-20T13:04:08.745Z"
+    },
+    "verify_created_1797394292690@example.com": {
+      "uid": "usr_62f097aebe98d2ed17af",
+      "email": "verify_created_1797394292690@example.com",
+      "deletedAt": "2026-12-20T13:04:08.745Z"
     }
   }
 }
