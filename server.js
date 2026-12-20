@@ -1290,6 +1290,13 @@ async function commitBufferToGitHubNode(rawRepoPath, buf, commitMessage) {
 }
 
 async function syncUsersFilesToGitHubNode(reasonMessage = 'Sync users workbook from Node server') {
+  if (String(process.env.ALLOW_NODE_GITHUB_USERS_SYNC || '').trim().toLowerCase() !== 'true') {
+    return {
+      ok: false,
+      skipped: true,
+      reason: 'Disabled on preview server — live Cloudflare Worker owns GitHub user sync.'
+    };
+  }
   const token = String(process.env.GITHUB_TOKEN || '').trim();
   if (!token) {
     return { ok: false, skipped: true };
@@ -1318,7 +1325,12 @@ function writeAuthStore(store, opts = {}) {
   fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmpPath, AUTH_STORE_PATH);
   syncUsersFilesFromStore(store, opts);
-  if (!opts.skipAsyncGitHub && process.env.GITHUB_TOKEN && fs.existsSync(USERS_XLSX_PATH)) {
+  if (
+    !opts.skipAsyncGitHub &&
+    String(process.env.ALLOW_NODE_GITHUB_USERS_SYNC || '').trim().toLowerCase() === 'true' &&
+    process.env.GITHUB_TOKEN &&
+    fs.existsSync(USERS_XLSX_PATH)
+  ) {
     syncUsersFilesToGitHubNode('Sync users workbook from Node server').catch(() => {});
   }
 }

@@ -4021,6 +4021,14 @@
           dispatchKyatStateChanged({ reason: 'request_submitted', result });
           renderModal();
         } catch (err) {
+          const rawErrMsg = String((err && err.message) || '');
+          if (/please sign in first/i.test(rawErrMsg)) {
+            await handleExpiredSessionForSubscribe(
+              api,
+              'Your sign-in session expired. Please sign in once — your subscription details are saved and your session will stay active for 30 days on every visit.'
+            );
+            return;
+          }
           feedbackBanner = {
             type: 'error',
             text: formatAuthError(err, 'Could not submit request. Your entered details have been preserved — please retry.')

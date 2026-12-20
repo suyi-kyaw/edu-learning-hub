@@ -2207,11 +2207,13 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
   if (existing) {
     const targetUid = String(existing.uid);
     const incomingHash = String(rawFields.passwordHash || '').trim();
-    const existingHash = String(getRowField(existing, 'passwordHash', 'password_hash') || '').trim();
-    const effectiveHash = incomingHash || existingHash;
+    const existingPw = readRowPasswordFieldsWorker(existing);
+    const effectiveHash = incomingHash || existingPw.hash;
     const incomingSalt = String(rawFields.passwordSalt || '').trim();
-    const existingSalt = String(getRowField(existing, 'passwordSalt', 'password_salt') || '').trim();
-    const effectiveSalt = incomingSalt || existingSalt || (effectiveHash.startsWith('sha256$') ? effectiveHash.split('$')[1] || '' : '');
+    const effectiveSalt =
+      incomingSalt ||
+      existingPw.salt ||
+      (effectiveHash.startsWith('sha256$') ? effectiveHash.split('$')[1] || '' : '');
 
     const existingVideoProgress = getRowField(existing, 'videoProgressJson', 'video_progress_json') ?? '{}';
     const mergedVideoProgress = rawFields.videoProgressJson !== undefined
@@ -9097,15 +9099,158 @@ async function ensureD1UsersSeeded(env: Env, origin: string): Promise<void> {
   }
 }
 
-function formatPortablePasswordHashWorker(row: any): string {
-  const rawHash = String(getRowField(row, 'passwordHash', 'password_hash', 'password', 'hash') || '').trim();
-  const rawSalt = String(getRowField(row, 'passwordSalt', 'password_salt', 'salt') || '').trim();
-  if (!rawHash) return '';
-  if (rawHash.startsWith('sha256$') || rawHash.startsWith('scrypt$')) return rawHash;
-  if (rawSalt && /^[a-f0-9]{64}$/i.test(rawHash)) {
-    return `sha256$${rawSalt}$${rawHash}`;
+function getRowFieldCaseInsensitiveWorker(row: any, ...keys: string[]): { value: string; source: string } {
+  if (!row || typeof row !== 'object') return { value: '', source: '' };
+  const rowKeys = Object.keys(row);
+  for (const target of keys) {
+    const exact = row[target];
+    if (exact !== undefined && exact !== null && String(exact).trim() !== '') {
+      return { value: String(exact).trim(), source: target };
+    }
+    const targetLower = target.toLowerCase();
+    for (const rk of rowKeys) {
+      if (rk.toLowerCase() === targetLower) {
+        const val = row[rk];
+        if (val !== undefined && val !== null && String(val).trim() !== '') {
+          return { value: String(val).trim(), source: rk };
+        }
+      }
+    }
   }
-  return rawHash;
+  return { value: '', source: '' };
+}
+
+function classifyPasswordFormatWorker(hash: string): string {
+  const h = String(hash || '').trim();
+  if (!h) return 'empty';
+  if (/^sha256\$[^$]+\$[a-f0-9]{64}$/i.test(h)) return 'sha256_salted';
+  if (h.startsWith('scrypt$')) return 'scrypt';
+  if (/^[a-f0-9]{64}$/i.test(h)) return 'sha256_hex';
+  return 'legacy_other';
+}
+
+function readRowPasswordFieldsWorker(row: any): {
+  salt: string;
+  hash: string;
+  hashSource: string;
+  hashFormat: string;
+  candidates: Array<{ source: string; salt: string; hash: string }>;
+} {
+  const saltHit = getRowFieldCaseInsensitiveWorker(row, 'passwordSalt', 'password_salt', 'salt');
+  const hashAliases = ['passwordHash', 'password_hash', 'password', 'hash'];
+  const candidates: Array<{ source: string; salt: string; hash: string }> = [];
+  const seenVals = new Set<string>();
+  if (row && typeof row === 'object') {
+    const rowKeys = Object.keys(row);
+    for (const alias of hashAliases) {
+      const aliasLower = alias.toLowerCase();
+      for (const rk of rowKeys) {
+        if (rk.toLowerCase() !== aliasLower) continue;
+        const raw = row[rk];
+        const val = raw !== undefined && raw !== null ? String(raw).trim() : '';
+        if (!val || seenVals.has(val)) continue;
+        seenVals.add(val);
+        const embeddedSalt = val.startsWith('sha256$') ? val.split('$')[1] || '' : '';
+        candidates.push({
+          source: rk,
+          salt: saltHit.value || embeddedSalt,
+          hash: val
+        });
+      }
+    }
+  }
+  const primary = candidates[0] || { source: '', salt: saltHit.value, hash: '' };
+  return {
+    salt: primary.salt || saltHit.value,
+    hash: primary.hash,
+    hashSource: primary.source,
+    hashFormat: classifyPasswordFormatWorker(primary.hash),
+    candidates
+  };
+}
+
+function sortRowsNewestFirstWorker<T = any>(rows: T[]): T[] {
+  return [...rows].sort((a: any, b: any) => {
+    const ta = Date.parse(String(getRowField(a, 'updatedAt', 'updated_at', 'createdAt', 'created_at') || '')) || 0;
+    const tb = Date.parse(String(getRowField(b, 'updatedAt', 'updated_at', 'createdAt', 'created_at') || '')) || 0;
+    return tb - ta;
+  });
+}
+
+async function verifyAndPersistD1PasswordUpdate(
+  db: D1Database,
+  primaryUid: string,
+  email: string,
+  newPassword: string,
+  mustChangePassword: 0 | 1,
+  nowIso: string
+): Promise<{ updatedCount: number; uids: string[]; salt: string; hash: string }> {
+  const cleanUid = String(primaryUid || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const matched = await withD1TableRepair(db, () =>
+    cleanEmail
+      ? allStrict<any>(db, `SELECT * FROM users WHERE uid = ? OR LOWER(TRIM(email)) = ?`, cleanUid, cleanEmail)
+      : allStrict<any>(db, `SELECT * FROM users WHERE uid = ?`, cleanUid)
+  );
+  const targetUids = Array.from(
+    new Set(
+      matched
+        .map((r: any) => String(r?.uid || '').trim())
+        .filter(Boolean)
+    )
+  );
+  if (cleanUid && !targetUids.includes(cleanUid)) {
+    targetUids.unshift(cleanUid);
+  }
+  if (!targetUids.length) {
+    throw new Error('User account could not be located in the database for password update.');
+  }
+
+  const { salt, hash } = await createSaltedHashWorker(newPassword);
+  await withD1TableRepair(db, async () => {
+    for (const tUid of targetUids) {
+      const stmt = await prepareUpdateD1UserByUid(db, tUid, {
+        passwordSalt: salt,
+        passwordHash: hash,
+        mustChangePassword,
+        updatedAt: nowIso
+      });
+      await stmt.run();
+    }
+  });
+
+  // Read-back verification: guarantee every updated row authenticates with the new password
+  let verifiedCount = 0;
+  for (const tUid of targetUids) {
+    const reread = await oneStrict<any>(db, `SELECT * FROM users WHERE uid = ?`, tUid);
+    if (!reread) continue;
+    const fields = readRowPasswordFieldsWorker(reread);
+    const verified = await verifyPasswordWorker(newPassword, fields.salt, fields.hash).catch(() => false);
+    if (!verified) {
+      console.error('[CF_PASSWORD_VERIFY] Read-back verification failed', {
+        uid: tUid,
+        hashSource: fields.hashSource,
+        hashFormat: fields.hashFormat
+      });
+      throw new Error('Database password update failed verification. Please try resetting the password again.');
+    }
+    verifiedCount += 1;
+  }
+  if (verifiedCount === 0) {
+    throw new Error('Updated user record could not be read back from the database.');
+  }
+
+  return { updatedCount: verifiedCount, uids: targetUids, salt, hash };
+}
+
+function formatPortablePasswordHashWorker(row: any): string {
+  const pw = readRowPasswordFieldsWorker(row);
+  if (!pw.hash) return '';
+  if (pw.hash.startsWith('sha256$') || pw.hash.startsWith('scrypt$')) return pw.hash;
+  if (pw.salt && /^[a-f0-9]{64}$/i.test(pw.hash)) {
+    return `sha256$${pw.salt}$${pw.hash}`;
+  }
+  return pw.hash;
 }
 
 async function buildUsersWorkbookXlsxWorker(
@@ -11875,7 +12020,7 @@ async function requireAuthWorker(request: Request, env: Env): Promise<{ user: an
         ADMIN_EMAIL.toLowerCase(),
         adminUidHeader || 'usr_admin_01'
       );
-      const storedHash = admRow ? String(getRowField(admRow, 'passwordHash', 'password_hash') || '').trim() : '';
+      const storedHash = admRow ? readRowPasswordFieldsWorker(admRow).hash : '';
       if (admRow && storedHash && storedHash.toLowerCase() === adminHashHeader.toLowerCase()) {
         const cleanSummary = sanitizeWorkerUserRow(admRow);
         return {
@@ -12754,9 +12899,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const body = (await request.json().catch(() => ({}))) as any;
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
-    const passwordHash = String(body.passwordHash || '').trim();
-    console.log('[CF_AUTH_LOGIN] Incoming login attempt for:', email, 'hasPassword:', Boolean(password), 'hasHash:', Boolean(passwordHash));
-    if (!email || (!password && !passwordHash)) {
+    console.log('[CF_AUTH_LOGIN] Incoming login attempt for:', email, 'hasPassword:', Boolean(password));
+    if (!email || !password) {
       console.warn('[CF_AUTH_LOGIN] Missing email or password');
       return fail('Please enter both your email and password.', 400);
     }
@@ -12767,46 +12911,87 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         await ensureD1UsersSeeded(env, url.origin).catch((seedErr) => {
           console.warn('[CF_AUTH_LOGIN] Seed check note:', seedErr);
         });
-        let userRow = await withD1TableRepair(env.DB, () =>
-          oneStrict<any>(env.DB, `SELECT * FROM users WHERE LOWER(TRIM(email)) = ?`, email)
+        const matchedRowsRaw = await withD1TableRepair(env.DB, () =>
+          allStrict<any>(env.DB, `SELECT * FROM users WHERE LOWER(TRIM(email)) = ?`, email)
         ).catch((queryErr) => {
           console.error('[CF_AUTH_LOGIN] D1 user query failed:', queryErr);
-          return null;
+          return [] as any[];
         });
-
-        console.log('[CF_AUTH_LOGIN] Full D1 query response for user:', userRow ? {
-          uid: userRow.uid,
-          email: userRow.email,
-          username: userRow.username,
-          role: userRow.role,
-          hasSalt: Boolean(getRowField(userRow, 'passwordSalt', 'password_salt')),
-          hasHash: Boolean(getRowField(userRow, 'passwordHash', 'password_hash'))
-        } : 'USER_NOT_FOUND_IN_D1');
+        const matchedRows = sortRowsNewestFirstWorker(Array.isArray(matchedRowsRaw) ? matchedRowsRaw : []);
+        let userRow: any = matchedRows[0] || null;
 
         try {
           const delMeta = await one<any>(env.DB, `SELECT value FROM d1_meta WHERE key = 'deleted_users'`).catch(() => null);
           if (delMeta?.value) {
             const dList = JSON.parse(delMeta.value);
-            if (Array.isArray(dList) && dList.some((d: any) => d && (d.email === email || (userRow && d.uid === userRow.uid)))) {
+            if (
+              Array.isArray(dList) &&
+              dList.some(
+                (d: any) =>
+                  d &&
+                  (d.email === email ||
+                    matchedRows.some((r: any) => r && String(r.uid || '') === String(d.uid || '')))
+              )
+            ) {
               return fail('Incorrect email or password.', 401);
             }
           }
         } catch (_) {}
 
         let ok = false;
+        let matchedSource = '';
+        let matchedFormat = '';
         try {
-          const storedSalt = String(getRowField(userRow, 'passwordSalt', 'password_salt') || '');
-          const storedHash = String(getRowField(userRow, 'passwordHash', 'password_hash') || '').trim();
-          if (userRow && password) {
-            ok = await verifyPasswordWorker(password, storedSalt, storedHash).catch((vErr) => {
-              console.error('[CF_AUTH_LOGIN] Password verify error:', vErr);
-              return false;
-            });
+          for (const candidateRow of matchedRows) {
+            const pwFields = readRowPasswordFieldsWorker(candidateRow);
+            if (!pwFields.candidates.length) continue;
+            for (const cand of pwFields.candidates) {
+              const verified = await verifyPasswordWorker(password, cand.salt, cand.hash).catch((vErr) => {
+                console.error('[CF_AUTH_LOGIN] Password verify error:', vErr);
+                return false;
+              });
+              if (verified) {
+                ok = true;
+                userRow = candidateRow;
+                matchedSource = cand.source;
+                matchedFormat = classifyPasswordFormatWorker(cand.hash);
+                break;
+              }
+            }
+            if (ok) break;
           }
-          if (!ok && userRow && passwordHash && storedHash && /^sha256\$[^$]+\$[a-f0-9]{64}$/i.test(passwordHash)) {
-            ok = storedHash.toLowerCase() === passwordHash.toLowerCase();
+          const topFields = userRow ? readRowPasswordFieldsWorker(userRow) : null;
+          console.log('[CF_AUTH_LOGIN] Verification summary:', {
+            email,
+            rowCount: matchedRows.length,
+            hashSource: matchedSource || topFields?.hashSource || 'none',
+            hashFormat: matchedFormat || topFields?.hashFormat || 'empty',
+            verified: ok
+          });
+
+          // Self-heal primary passwordHash/passwordSalt column if login succeeded via a legacy alias column
+          if (
+            ok &&
+            userRow &&
+            matchedSource &&
+            matchedSource.toLowerCase() !== 'passwordhash' &&
+            matchedSource.toLowerCase() !== 'password_hash'
+          ) {
+            runInBackground(
+              ctx,
+              (async () => {
+                try {
+                  const healed = await createSaltedHashWorker(password);
+                  const stmt = await prepareUpdateD1UserByUid(env.DB, String(userRow.uid), {
+                    passwordSalt: healed.salt,
+                    passwordHash: healed.hash,
+                    updatedAt: new Date().toISOString()
+                  });
+                  await stmt.run();
+                } catch (_) {}
+              })()
+            );
           }
-          console.log('[CF_AUTH_LOGIN] Password verification result:', { email, verified: ok });
         } catch (_) {
           ok = false;
         }
@@ -12902,9 +13087,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
               (u: any) => String(u?.email || '').trim().toLowerCase() === email
             ) as any;
             if (fallbackUser) {
-              const storedSalt = String(fallbackUser.passwordSalt || '');
-              const storedHash = String(fallbackUser.passwordHash || '');
-              const ok = await verifyPasswordWorker(password, storedSalt, storedHash).catch(() => false);
+              const fbPw = readRowPasswordFieldsWorker(fallbackUser);
+              const ok = await verifyPasswordWorker(password, fbPw.salt, fbPw.hash).catch(() => false);
               if (ok) {
                 const cleanFallback = sanitizeWorkerUserRow(fallbackUser);
                 if (cleanFallback && cleanFallback.emailVerified === false && cleanFallback.role !== 'admin') {
@@ -13000,32 +13184,42 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       return fail('New password must be between 6 and 128 characters.', 400);
     }
 
-    const userRow = await oneStrict<any>(env.DB, `SELECT * FROM users WHERE LOWER(email) = ?`, email);
-    if (!userRow) {
+    const matchedRows = sortRowsNewestFirstWorker(
+      await withD1TableRepair(env.DB, () =>
+        allStrict<any>(env.DB, `SELECT * FROM users WHERE LOWER(TRIM(email)) = ?`, email)
+      )
+    );
+    if (!matchedRows.length) {
       return fail(`No account found in database for ${email}.`, 404);
     }
-    const storedDob = String(getRowField(userRow, 'dob') || '').trim().slice(0, 10);
-    const storedPhone = String(getRowField(userRow, 'phoneNumber', 'phone_number', 'phone') || '').trim();
-    if (!storedDob || !storedPhone) {
+    const rowWithDetails = matchedRows.find((r: any) => {
+      const d = String(getRowField(r, 'dob') || '').trim().slice(0, 10);
+      const p = String(getRowField(r, 'phoneNumber', 'phone_number', 'phone') || '').trim();
+      return Boolean(d && p);
+    });
+    if (!rowWithDetails) {
       return fail('This account cannot be self-reset without Date of Birth and Phone saved. Contact the site Admin.', 400);
     }
-    if (storedDob !== dob || !phonesMatchWorker(storedPhone, phoneNumber)) {
+    const verifiedRow = matchedRows.find((r: any) => {
+      const storedDob = String(getRowField(r, 'dob') || '').trim().slice(0, 10);
+      const storedPhone = String(getRowField(r, 'phoneNumber', 'phone_number', 'phone') || '').trim();
+      return Boolean(storedDob && storedPhone && storedDob === dob && phonesMatchWorker(storedPhone, phoneNumber));
+    });
+    if (!verifiedRow) {
       return fail('Verification details did not match our records.', 403);
     }
 
-    const { salt, hash } = await createSaltedHashWorker(newPassword);
-    await withD1TableRepair(env.DB, async () => {
-      const updateStmt = await prepareUpdateD1UserByUid(env.DB, String(userRow.uid), {
-        passwordSalt: salt,
-        passwordHash: hash,
-        mustChangePassword: 0,
-        updatedAt: new Date().toISOString()
-      });
-      await updateStmt.run();
-    });
-    await rebuildAndPersistUsersWorkbookD1(env, { backgroundGitHubCtx: ctx });
+    const nowIso = new Date().toISOString();
+    const saved = await verifyAndPersistD1PasswordUpdate(env.DB, String(verifiedRow.uid), email, newPassword, 0, nowIso);
+    const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
 
-    return json({ success: true, message: 'Password reset successfully! Sign in now with your new password.' });
+    return json({
+      success: true,
+      passwordVerified: true,
+      updatedRows: saved.updatedCount,
+      githubSync: wbMeta.githubSync,
+      message: 'Password reset and verified! Sign in now with your new password.'
+    });
   }
 
   if (path === '/api/auth/migrate-browser-users' && method === 'POST') {
@@ -13241,23 +13435,27 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     if (!currentPassword || newPassword.length < 6 || newPassword.length > 128) {
       return fail('Enter your current password and a new password (6–128 characters).', 400);
     }
-    const existingSalt = String(getRowField(auth.user, 'passwordSalt', 'password_salt') || '');
-    const existingHash = String(getRowField(auth.user, 'passwordHash', 'password_hash') || '');
-    const ok = await verifyPasswordWorker(currentPassword, existingSalt, existingHash);
+    const existingPw = readRowPasswordFieldsWorker(auth.user);
+    let ok = false;
+    for (const cand of existingPw.candidates) {
+      if (await verifyPasswordWorker(currentPassword, cand.salt, cand.hash).catch(() => false)) {
+        ok = true;
+        break;
+      }
+    }
     if (!ok) return fail('Current password is incorrect.', 400);
-    const { salt, hash } = await createSaltedHashWorker(newPassword);
-    await withD1TableRepair(env.DB, async () => {
-      const stmt = await prepareUpdateD1UserByUid(env.DB, String(auth.user.uid), {
-        passwordSalt: salt,
-        passwordHash: hash,
-        mustChangePassword: 0,
-        updatedAt: new Date().toISOString()
-      });
-      await stmt.run();
-    });
+    const nowIso = new Date().toISOString();
+    await verifyAndPersistD1PasswordUpdate(
+      env.DB,
+      String(auth.user.uid),
+      String(auth.user.email || '').trim().toLowerCase(),
+      newPassword,
+      0,
+      nowIso
+    );
     await rebuildAndPersistUsersWorkbookD1(env);
     const updated = await oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, String(auth.user.uid));
-    return json({ success: true, profile: sanitizeWorkerUserRow(updated) });
+    return json({ success: true, passwordVerified: true, profile: sanitizeWorkerUserRow(updated) });
   }
 
   if (path === '/api/auth/send-verification' && method === 'POST') {
@@ -13816,11 +14014,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             const exSanitized = existing ? sanitizeWorkerUserRow(existing) : null;
             const rawRole = String((adoptMeta || !exSanitized ? u.role : exSanitized.role) || '').trim().toLowerCase();
             const isAdm = rawRole === 'admin' || email === ADMIN_EMAIL;
-            const pwHash = bindStr(u.passwordHash, bindStr(getRowField(existing, 'passwordHash', 'password_hash')));
-            const pwSalt = bindStr(
-              u.passwordSalt,
-              bindStr(getRowField(existing, 'passwordSalt', 'password_salt'), pwHash.startsWith('sha256$') ? pwHash.split('$')[1] || '' : '')
-            );
+            const existingPw = readRowPasswordFieldsWorker(existing);
+            const incomingHash = bindStr(u.passwordHash);
+            const incomingSalt = bindStr(u.passwordSalt);
+            const allowIncomingHash = Boolean(incomingHash) && (!existing || (adoptMeta && inTs > exTs) || !existingPw.hash);
+            const pwHash = allowIncomingHash ? incomingHash : existingPw.hash;
+            const pwSalt = allowIncomingHash
+              ? bindStr(incomingSalt, pwHash.startsWith('sha256$') ? pwHash.split('$')[1] || '' : existingPw.salt)
+              : bindStr(existingPw.salt, pwHash.startsWith('sha256$') ? pwHash.split('$')[1] || '' : '');
             const membershipFields = adoptMembership || !exSanitized
               ? {
                   membershipStatus: bindStr(u.membershipStatus, isAdm ? 'active' : 'free'),
@@ -14277,24 +14478,19 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     if (subAction === 'reset-password') {
       const tempPw = typeof body.newPassword === 'string' && body.newPassword.trim() ? body.newPassword.trim() : randomHexWorker(6);
       if (tempPw.length < 6 || tempPw.length > 128) return fail('Password must be 6–128 characters.', 400);
-      const { salt, hash } = await createSaltedHashWorker(tempPw);
-      await withD1TableRepair(env.DB, async () => {
-        const stmt = await prepareUpdateD1UserByUid(env.DB, uid, {
-          passwordSalt: salt,
-          passwordHash: hash,
-          mustChangePassword: 1,
-          updatedAt: nowIso
-        });
-        await stmt.run();
-      });
-      await rebuildAndPersistUsersWorkbookD1(env);
+      const targetEmailLower = String(targetUser.email || '').trim().toLowerCase();
+      const saved = await verifyAndPersistD1PasswordUpdate(env.DB, uid, targetEmailLower, tempPw, 1, nowIso);
+      const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
       const [updated, allUserRows] = await Promise.all([
         oneStrict<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid),
         allStrict<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`)
       ]);
       return json({
         success: true,
+        passwordVerified: true,
+        updatedRows: saved.updatedCount,
         temporaryPassword: tempPw,
+        githubSync: wbMeta.githubSync,
         user: sanitizeWorkerUserRow(updated),
         allUsers: allUserRows.map(sanitizeWorkerUserRow).filter(Boolean)
       });

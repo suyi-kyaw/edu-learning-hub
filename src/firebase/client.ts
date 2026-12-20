@@ -8809,7 +8809,7 @@ async function clearExpiredStudentSession(
       sessionStorage.removeItem('linguapath_session_creds_v1');
     }
   } catch {}
-  void clearAuthSessionIdb();
+  await clearAuthSessionIdb().catch(() => {});
   await signOut(firebaseAuth).catch(() => {});
   state.ready = true;
   emitState();
@@ -8885,7 +8885,8 @@ async function recoverAuthFromMirrorsIfNeeded(): Promise<boolean> {
   if (explicitLoggedOutFlag) return false;
   const hasSyncUid = Boolean(getSessionUid());
   const hasSyncCache = Boolean(readSessionCache());
-  if (state.user && state.profile && hasSyncUid && hasSyncCache) {
+  const hasSyncToken = Boolean(getApiToken());
+  if (state.user && state.profile && hasSyncUid && hasSyncCache && hasSyncToken) {
     return true;
   }
   try {
@@ -9046,10 +9047,8 @@ async function ensureServerToken(options: { forceRefresh?: boolean } = {}): Prom
   const { hasBackend } = getBackendBridge();
   if (!hasBackend) return false;
   const forceRefresh = Boolean(options.forceRefresh);
-  if (!forceRefresh && getApiToken()) return true;
-  if (forceRefresh) {
-    setApiToken(null);
-  }
+  const currentTok = getApiToken();
+  if (!forceRefresh && currentTok) return true;
   if (pendingTokenRecoveryPromise) {
     return pendingTokenRecoveryPromise;
   }
@@ -9057,13 +9056,12 @@ async function ensureServerToken(options: { forceRefresh?: boolean } = {}): Prom
   const startEpoch = authSessionEpoch;
   pendingTokenRecoveryPromise = (async () => {
     try {
-      if (!forceRefresh) {
-        const idbTok = await idbGetAuthValue('apiToken').catch(() => null);
-        if (explicitLoggedOutFlag || authSessionEpoch !== startEpoch) return false;
-        if (typeof idbTok === 'string' && idbTok.trim()) {
-          setApiToken(idbTok.trim());
-          return true;
-        }
+      const idbTok = await idbGetAuthValue('apiToken').catch(() => null);
+      if (explicitLoggedOutFlag || authSessionEpoch !== startEpoch) return false;
+      const cleanIdbTok = typeof idbTok === 'string' ? idbTok.trim() : '';
+      if (cleanIdbTok && (!forceRefresh || cleanIdbTok !== currentTok)) {
+        setApiToken(cleanIdbTok);
+        return true;
       }
 
       const activeEmail = String(
@@ -9112,7 +9110,7 @@ async function ensureServerToken(options: { forceRefresh?: boolean } = {}): Prom
     } finally {
       pendingTokenRecoveryPromise = null;
     }
-    return !explicitLoggedOutFlag && Boolean(getApiToken());
+    return !explicitLoggedOutFlag && Boolean(getApiToken()) && (!forceRefresh || getApiToken() !== currentTok);
   })();
 
   return pendingTokenRecoveryPromise;
@@ -10024,8 +10022,9 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   emitSiteConfigChange(false);
 
   // 3. EXCEL-FIRST SESSION RESTORE: Restore active session from data/users.xlsx + local Excel overlay immediately,
-  //    or recover automatically from IndexedDB mirror if iPad WebKit evicted localStorage while tab was suspended
-  if (!explicitLoggedOutFlag && authSessionEpoch === startEpoch) {
+  //    or recover automatically from IndexedDB mirror if iPad WebKit evicted localStorage while tab was suspended.
+  //    Always recover missing session/token mirrors when not explicitly signed out (even if fast-auth.js hydrated state.user earlier).
+  if (!explicitLoggedOutFlag && (!state.user || !state.profile || !getApiToken())) {
     await recoverAuthFromMirrorsIfNeeded().catch(() => false);
   }
   if (!explicitLoggedOutFlag) {
@@ -10070,8 +10069,13 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
   // 4. Verify & auto-renew active 30-day session token when online; never leave non-admin users in a half-signed-in tokenless state
   if (canReachBackend && !explicitLoggedOutFlag) {
     if (!getApiToken()) {
+      const preIdbEpoch = authSessionEpoch;
+      const preIdbUid = String(state.user?.uid || '').trim();
       const idbTok = await idbGetAuthValue('apiToken').catch(() => null);
-      if (!explicitLoggedOutFlag && authSessionEpoch === startEpoch && typeof idbTok === 'string' && idbTok.trim()) {
+      const sameSessionAfterIdb =
+        !explicitLoggedOutFlag &&
+        (authSessionEpoch === preIdbEpoch || (preIdbUid && String(state.user?.uid || '').trim() === preIdbUid));
+      if (sameSessionAfterIdb && typeof idbTok === 'string' && idbTok.trim()) {
         setApiToken(idbTok.trim());
       }
     }
@@ -10110,7 +10114,7 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
         return;
       } else if (meRes && !meRes.isHtml && (meRes.status === 401 || meRes.status === 403) && meRes.data && (meRes.data.error || meRes.data.code)) {
         if (!getComputedAdmin()) {
-          // Cleanly sign out expired/invalid student sessions so they never hit a surprise password prompt later
+          // Cleanly sign out expired/invalid student sessions so they never hit a surprise error later
           await clearExpiredStudentSession(
             String(meRes.data?.error || 'Your sign-in session expired. Please sign in once to stay signed in for 30 days.')
           );
@@ -10121,9 +10125,15 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
       }
       // If Cloudflare is unreachable / HTML / 5xx, keep the restored Excel/IndexedDB session intact!
     } else if (state.user && !getComputedAdmin() && serverConfirmedReachable) {
-      // Legacy pre-update tokenless student session detected while online -> clear cleanly so student signs in once for a 30-day sliding token
-      await clearExpiredStudentSession('Please sign in once to refresh your session (stays signed in for 30 days on every visit).');
-      return;
+      // Double-check IndexedDB once more before declaring a legacy pre-update tokenless session
+      const finalIdbTok = await idbGetAuthValue('apiToken').catch(() => null);
+      if (!explicitLoggedOutFlag && typeof finalIdbTok === 'string' && finalIdbTok.trim()) {
+        setApiToken(finalIdbTok.trim());
+      } else if (!explicitLoggedOutFlag && !getApiToken() && state.user && !getComputedAdmin()) {
+        // Legacy pre-update tokenless student session detected while online -> clear cleanly so student signs in once for a 30-day sliding token
+        await clearExpiredStudentSession('Please sign in once to refresh your session (stays signed in for 30 days on every visit).');
+        return;
+      }
     }
     // Quietly flush any offline-registered Excel overlay accounts to Cloudflare D1 if connected
     void migrateOverlayAccountsToBackend().catch(() => false);
@@ -11048,8 +11058,28 @@ async function resetPasswordWithVerification(params: {
   if (!res.ok || !res.data?.success) {
     throw new Error((res.data && res.data.error) || 'Could not reset password.');
   }
+  try {
+    const ov = readOverlayStore();
+    let changed = false;
+    for (const [k, rec] of Object.entries(ov.users || {})) {
+      const em = String(rec?.profile?.email || '').trim().toLowerCase();
+      if (em === cleanEmail && rec && rec.passwordHash) {
+        ov.users[k] = { ...rec, passwordHash: '' };
+        changed = true;
+      }
+    }
+    if (changed) writeOverlayStore(ov);
+    for (const [k, rec] of Object.entries(baseWorkbookStore.users || {})) {
+      const em = String(rec?.profile?.email || '').trim().toLowerCase();
+      if (em === cleanEmail && rec && rec.passwordHash) {
+        baseWorkbookStore.users[k] = { ...rec, passwordHash: '' };
+      }
+    }
+  } catch {
+    // non-fatal local hash cleanup
+  }
   emitState();
-  return String(res.data.message || 'Password reset successfully! Sign in now with your new password.');
+  return String(res.data.message || 'Password reset and verified! Sign in now with your new password.');
 }
 
 async function sendPasswordReset(email: string): Promise<string> {
@@ -12325,6 +12355,12 @@ async function submitSubscriptionRequest(params: {
   note?: string;
 }): Promise<SubscriptionRequest & { _savedLocallyOnly?: boolean; githubSynced?: boolean }> {
   if (!ensureActiveSessionFromBridge() || !state.user || !state.profile) {
+    if (!explicitLoggedOutFlag) {
+      await recoverAuthFromMirrorsIfNeeded().catch(() => false);
+      ensureActiveSessionFromBridge();
+    }
+  }
+  if (!state.user || !state.profile) {
     throw new Error('Please sign in first.');
   }
   const rawPlan = String(params.planType || 'course').trim().toLowerCase();
@@ -12414,7 +12450,7 @@ async function submitSubscriptionRequest(params: {
   let hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
   let backendAuthFailed = Boolean(hasBackend && !hasToken);
   let lastFailureDetail = backendAuthFailed
-    ? 'Your sign-in session expired. Enter your password below to verify and submit.'
+    ? 'Your sign-in session expired. Please sign in once to stay signed in for 30 days.'
     : '';
 
   if (hasBackend && hasToken) {
@@ -12551,7 +12587,13 @@ async function submitSubscriptionRequest(params: {
 }
 
 async function cancelPendingRequest(requestId: string): Promise<{ _savedLocallyOnly?: boolean }> {
-  if (!ensureActiveSessionFromBridge() || !state.user) throw new Error('Please sign in first.');
+  if (!ensureActiveSessionFromBridge() || !state.user) {
+    if (!explicitLoggedOutFlag) {
+      await recoverAuthFromMirrorsIfNeeded().catch(() => false);
+      ensureActiveSessionFromBridge();
+    }
+  }
+  if (!state.user) throw new Error('Please sign in first.');
   const cleanId = String(requestId || '').trim();
   const overlayBefore = readOverlayStore();
   const localTarget = overlayBefore.requests[cleanId];
@@ -13044,10 +13086,16 @@ async function updateUserMembershipAdmin(
 async function adminResetUserPassword(
   userId: string,
   options: { newPassword?: string } = {}
-): Promise<{ temporaryPassword: string; user?: UserProfile }> {
+): Promise<{ temporaryPassword: string; user?: UserProfile; passwordVerified?: boolean; githubSync?: any }> {
   if (!state.user || !getComputedAdmin()) throw new Error('Administrator access required.');
   const { hasBackend } = getBackendBridge();
-  if (!hasBackend || !getApiToken()) {
+  if (!hasBackend) {
+    throw new Error('Administrator server connection required.');
+  }
+  if (!getApiToken()) {
+    await ensureServerToken().catch(() => false);
+  }
+  if (!getApiToken()) {
     throw new Error('Administrator server session required. Please sign out and sign in again.');
   }
 
@@ -13058,12 +13106,35 @@ async function adminResetUserPassword(
   if (!res.ok || !res.data?.success) {
     throw new Error((res.data && res.data.error) || 'Failed to reset user password.');
   }
+  try {
+    const targetEmail = String(res.data.user?.email || '').trim().toLowerCase();
+    const ov = readOverlayStore();
+    let changed = false;
+    for (const [k, rec] of Object.entries(ov.users || {})) {
+      const em = String(rec?.profile?.email || '').trim().toLowerCase();
+      if ((k === userId || (targetEmail && em === targetEmail)) && rec && rec.passwordHash) {
+        ov.users[k] = { ...rec, passwordHash: '' };
+        changed = true;
+      }
+    }
+    if (changed) writeOverlayStore(ov);
+    for (const [k, rec] of Object.entries(baseWorkbookStore.users || {})) {
+      const em = String(rec?.profile?.email || '').trim().toLowerCase();
+      if ((k === userId || (targetEmail && em === targetEmail)) && rec && rec.passwordHash) {
+        baseWorkbookStore.users[k] = { ...rec, passwordHash: '' };
+      }
+    }
+  } catch {
+    // non-fatal local hash cleanup
+  }
   applyAdminMutationPayload(res.data);
   syncBaseWorkbookFromServerPayload(res.data);
   emitState();
   return {
     temporaryPassword: String(res.data.temporaryPassword || ''),
-    user: res.data.user as UserProfile | undefined
+    user: res.data.user as UserProfile | undefined,
+    passwordVerified: Boolean(res.data.passwordVerified),
+    githubSync: res.data.githubSync
   };
 }
 

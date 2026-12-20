@@ -1510,7 +1510,6 @@
           forceTakeover: forceTakeover
         };
         if (password) payload.password = password;
-        if (!password && passwordHash) payload.passwordHash = passwordHash;
         var res = await fetchWithFastTimeout(
           cand.url,
           {
@@ -1702,6 +1701,12 @@
 
         if (idbToken && !safeStorageGet(API_TOKEN_STORAGE_KEY)) {
           safeStorageSet(API_TOKEN_STORAGE_KEY, idbToken, true);
+          if (fastSessionOverride && fastSessionOverride.user) {
+            fastSessionOverride = Object.assign({}, fastSessionOverride, { token: idbToken });
+            if (typeof api.syncSessionFromExternal === 'function') {
+              api.syncSessionFromExternal(fastSessionOverride);
+            }
+          }
         }
         var ov = readLocalOverlaySafe();
         if (idbUsers) {
@@ -1745,6 +1750,7 @@
       global.addEventListener('pageshow', onResumeCheck);
       global.addEventListener('focus', onResumeCheck);
       global.addEventListener('lingua-session-expired', function () {
+        explicitLoggedOut = true;
         authSessionEpoch += 1;
         fastSessionOverride = null;
         clearAllFastAuthStores();
@@ -2349,6 +2355,119 @@
       var recovered = await api.ensureWorkerAuthToken({ forceRefresh: false });
       return recovered || null;
     };
+
+    // Keep fast-auth session & token strictly synchronized with core auth client right before subscription actions
+    var origSubmitSubscriptionRequest =
+      typeof api.submitSubscriptionRequest === 'function' ? api.submitSubscriptionRequest.bind(api) : null;
+    var origCancelPendingRequest =
+      typeof api.cancelPendingRequest === 'function' ? api.cancelPendingRequest.bind(api) : null;
+
+    async function ensureCoreSessionSyncedBeforeAction() {
+      if (explicitLoggedOut || isLoggingOut) return;
+      var snap = computeMergedState();
+      if (!snap || !snap.user || !snap.profile) {
+        await recoverFastSessionFromIdb().catch(function () { return false; });
+        snap = computeMergedState();
+      }
+      if (!snap || !snap.user || !snap.profile) return;
+      var tok = String(safeStorageGet(API_TOKEN_STORAGE_KEY) || (fastSessionOverride && fastSessionOverride.token) || '').trim();
+      if (!tok) {
+        var idbTok = await idbGetAuthValue('apiToken').catch(function () { return null; });
+        if (typeof idbTok === 'string' && idbTok.trim()) {
+          tok = idbTok.trim();
+          safeStorageSet(API_TOKEN_STORAGE_KEY, tok, true);
+        }
+      }
+      var base = origGetState ? origGetState() : null;
+      var needsCoreSync =
+        !base ||
+        !base.user ||
+        !base.profile ||
+        String(base.user.uid || '') !== String(snap.user.uid || '') ||
+        Boolean(tok);
+      if (needsCoreSync && typeof api.syncSessionFromExternal === 'function') {
+        api.syncSessionFromExternal(
+          Object.assign({}, snap, tok ? { token: tok } : {})
+        );
+      }
+    }
+
+    if (origSubmitSubscriptionRequest) {
+      api.submitSubscriptionRequest = async function (params) {
+        await ensureCoreSessionSyncedBeforeAction();
+        return origSubmitSubscriptionRequest(params);
+      };
+    }
+
+    if (origCancelPendingRequest) {
+      api.cancelPendingRequest = async function (requestId) {
+        await ensureCoreSessionSyncedBeforeAction();
+        return origCancelPendingRequest(requestId);
+      };
+    }
+
+    function clearCachedPasswordForTarget(targetEmail, targetUid) {
+      var cleanEm = String(targetEmail || '').trim().toLowerCase();
+      var cleanId = String(targetUid || '').trim();
+      try {
+        if (staticUsersCache) {
+          if (cleanEm && staticUsersCache.byEmail && staticUsersCache.byEmail[cleanEm]) {
+            delete staticUsersCache.byEmail[cleanEm];
+          }
+          if (Array.isArray(staticUsersCache.allProfiles)) {
+            staticUsersCache.allProfiles.forEach(function (p) {
+              if (!p) return;
+              var pEm = String(p.email || '').trim().toLowerCase();
+              var pId = String(p.uid || '').trim();
+              if ((cleanEm && pEm === cleanEm) || (cleanId && pId === cleanId)) {
+                p.passwordHash = '';
+              }
+            });
+          }
+        }
+        staticUsersLoadedAt = 0;
+        var ovReset = readLocalOverlaySafe();
+        var ovChanged = false;
+        if (ovReset && ovReset.users) {
+          Object.keys(ovReset.users).forEach(function (k) {
+            var rec = ovReset.users[k];
+            if (!rec) return;
+            var recEm = String((rec.profile && rec.profile.email) || '').trim().toLowerCase();
+            if (((cleanId && k === cleanId) || (cleanEm && recEm === cleanEm)) && rec.passwordHash) {
+              ovReset.users[k] = Object.assign({}, rec, { passwordHash: '' });
+              ovChanged = true;
+            }
+          });
+        }
+        if (ovChanged) {
+          safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovReset), false);
+        }
+      } catch (_) {}
+    }
+
+    var origResetPasswordWithVerification =
+      typeof api.resetPasswordWithVerification === 'function'
+        ? api.resetPasswordWithVerification.bind(api)
+        : null;
+    if (origResetPasswordWithVerification) {
+      api.resetPasswordWithVerification = async function (params) {
+        var outMsg = await origResetPasswordWithVerification(params);
+        clearCachedPasswordForTarget(params && params.email, '');
+        return outMsg;
+      };
+    }
+
+    var origAdminResetUserPassword =
+      typeof api.adminResetUserPassword === 'function'
+        ? api.adminResetUserPassword.bind(api)
+        : null;
+    if (origAdminResetUserPassword) {
+      api.adminResetUserPassword = async function (userId, options) {
+        var outReset = await origAdminResetUserPassword(userId, options);
+        clearCachedPasswordForTarget(outReset && outReset.user && outReset.user.email, userId);
+        return outReset;
+      };
+    }
 
     // Ensure entitlement checks always reflect the active merged session (never stale admin state after switching to Teacher/Student)
     var origHasActiveMembership = typeof api.hasActiveMembership === 'function' ? api.hasActiveMembership.bind(api) : null;

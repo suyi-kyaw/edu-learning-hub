@@ -18697,10 +18697,20 @@
               newPassword: customPw || undefined
             });
             if (resBox) {
+              const verifiedNote = out.passwordVerified
+                ? 'Password updated and verified in the live database!'
+                : 'Password updated in the live database!';
+              const ghNote = out.githubSync && out.githubSync.ok
+                ? 'Synced to GitHub automatically.'
+                : out.githubSync && out.githubSync.skipped
+                ? 'GitHub sync skipped.'
+                : out.githubSync && out.githubSync.error
+                ? 'GitHub sync pending — live database is already updated.'
+                : 'Ready to sign in immediately.';
               resBox.hidden = false;
               resBox.className = 'admin-backend-status is-success';
               resBox.innerHTML = `
-                <div>Password updated! Share this temporary password with the learner (and click <strong>Export users.xlsx</strong> to publish to your repo):</div>
+                <div><strong>${escapeHTML(verifiedNote)}</strong> Share this password with the learner (${escapeHTML(ghNote)})</div>
                 <div style="margin-top:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                   <code style="font-size:0.95rem; font-weight:800; padding:4px 8px; background:rgba(15,23,42,0.08); border-radius:6px;">${escapeHTML(
                     out.temporaryPassword
