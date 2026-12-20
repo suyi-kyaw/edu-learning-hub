@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-19T11:46:24.340Z",
+  "updatedAt": "2026-12-20T02:02:32.427Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -35,7 +35,7 @@
       "emailVerified": true,
       "emailVerifiedAt": "",
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-19T11:46:24.338Z"
+      "updatedAt": "2026-12-16T11:30:19.309Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -741,7 +741,7 @@
       "completedLessonIds": [],
       "reminderEnabled": true,
       "reminderTime": "18:00",
-      "lastNotifiedDate": "2026-12-19",
+      "lastNotifiedDate": "",
       "skillProgress": {
         "hsk2-01": {
           "tabProgress": {
@@ -758,7 +758,7 @@
         }
       },
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:46:24.336Z"
+      "updatedAt": "2026-12-20T02:02:32.345Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -772,7 +772,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.873Z"
+      "updatedAt": "2026-12-20T02:02:32.345Z"
     },
     "user-4fd58521c657a818": {
       "uid": "user-4fd58521c657a818",
@@ -786,7 +786,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.873Z"
+      "updatedAt": "2026-12-20T02:02:32.345Z"
     },
     "usr_291bc2134e9ff105": {
       "uid": "usr_291bc2134e9ff105",
@@ -800,7 +800,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.873Z"
+      "updatedAt": "2026-12-20T02:02:32.345Z"
     },
     "usr_mwni0pey_0c6d": {
       "uid": "usr_mwni0pey_0c6d",
@@ -828,7 +828,7 @@
         }
       },
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.873Z"
+      "updatedAt": "2026-12-20T02:02:32.346Z"
     },
     "usr_mwnid6b9_2e02": {
       "uid": "usr_mwnid6b9_2e02",
@@ -842,7 +842,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.874Z"
+      "updatedAt": "2026-12-20T02:02:32.346Z"
     },
     "usr_efc1f711789e32bc": {
       "uid": "usr_efc1f711789e32bc",
@@ -856,7 +856,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.874Z"
+      "updatedAt": "2026-12-20T02:02:32.346Z"
     },
     "usr_mwyj1wbg_f04939d8": {
       "uid": "usr_mwyj1wbg_f04939d8",
@@ -870,7 +870,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.874Z"
+      "updatedAt": "2026-12-20T02:02:32.346Z"
     },
     "usr_427afa7b5d631ff77cd1": {
       "uid": "usr_427afa7b5d631ff77cd1",
@@ -884,7 +884,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.874Z"
+      "updatedAt": "2026-12-20T02:02:32.346Z"
     },
     "usr_745e86ad94283d69a83b": {
       "uid": "usr_745e86ad94283d69a83b",
@@ -898,7 +898,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.874Z"
+      "updatedAt": "2026-12-20T02:02:32.346Z"
     },
     "usr_98a0b30835cf8647e77f": {
       "uid": "usr_98a0b30835cf8647e77f",
@@ -912,7 +912,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.874Z"
+      "updatedAt": "2026-12-20T02:02:32.346Z"
     },
     "usr_0f8147e000a2abbf572a": {
       "uid": "usr_0f8147e000a2abbf572a",
@@ -926,7 +926,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.874Z"
+      "updatedAt": "2026-12-20T02:02:32.346Z"
     },
     "usr_996fbd48ae48ce330179": {
       "uid": "usr_996fbd48ae48ce330179",
@@ -940,7 +940,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.874Z"
+      "updatedAt": "2026-12-20T02:02:32.347Z"
     },
     "usr_269afd778ca23dd7": {
       "uid": "usr_269afd778ca23dd7",
@@ -954,7 +954,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.875Z"
+      "updatedAt": "2026-12-20T02:02:32.347Z"
     },
     "usr_c97365f8094bd643": {
       "uid": "usr_c97365f8094bd643",
@@ -968,7 +968,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.875Z"
+      "updatedAt": "2026-12-20T02:02:32.347Z"
     },
     "usr_17e0c5005849f3bd": {
       "uid": "usr_17e0c5005849f3bd",
@@ -982,7 +982,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.875Z"
+      "updatedAt": "2026-12-20T02:02:32.347Z"
     },
     "usr_7b59f59d18dbc315f276": {
       "uid": "usr_7b59f59d18dbc315f276",
@@ -996,7 +996,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.875Z"
+      "updatedAt": "2026-12-20T02:02:32.347Z"
     },
     "usr_75474a9a76a1be83db61": {
       "uid": "usr_75474a9a76a1be83db61",
@@ -1010,7 +1010,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.875Z"
+      "updatedAt": "2026-12-20T02:02:32.347Z"
     },
     "usr_2765d86ab64c093dd477": {
       "uid": "usr_2765d86ab64c093dd477",
@@ -1024,7 +1024,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.875Z"
+      "updatedAt": "2026-12-20T02:02:32.348Z"
     },
     "temp_verify_admin_1797394292690": {
       "uid": "temp_verify_admin_1797394292690",
@@ -1038,7 +1038,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.875Z"
+      "updatedAt": "2026-12-20T02:02:32.348Z"
     },
     "usr_62f097aebe98d2ed17af": {
       "uid": "usr_62f097aebe98d2ed17af",
@@ -1052,7 +1052,7 @@
       "lastNotifiedDate": "",
       "skillProgress": {},
       "missedItems": [],
-      "updatedAt": "2026-12-19T11:45:02.875Z"
+      "updatedAt": "2026-12-20T02:02:32.348Z"
     }
   },
   "subscriptionRequests": [],
