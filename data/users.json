@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-20T13:06:29.364Z",
+  "updatedAt": "2026-12-20T13:10:25.314Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -136,7 +136,7 @@
       "email": "jiedeedu@gmail.com",
       "phoneNumber": "+9591234566",
       "dob": "2002-12-12",
-      "passwordHash": "sha256$aef49dd08669baf3f585654665348e36$6610ee709e23a5f415ba66305f36fbfd0ebb0e1e3553af6b63e36a5d65a163bd",
+      "passwordHash": "sha256$38813bf9cfc25eb4be6384742f9e6e05$7006dccccf84d23d307f3c13babf0e45c1e2596caebc3042f8597754807c4fe4",
       "role": "student",
       "accountStatus": "active",
       "membershipStatus": "free",
@@ -147,7 +147,7 @@
       "subscribedCourses": [],
       "practiceLessonIds": [],
       "practiceCourses": [],
-      "mustChangePassword": true,
+      "mustChangePassword": false,
       "isNewUser": false,
       "emailVerified": true,
       "emailVerifiedAt": "2026-12-20T02:05:37.627Z",
@@ -159,7 +159,7 @@
       "pendingUnlockRequestsJson": "[]",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-20T02:04:32.515Z",
-      "updatedAt": "2026-12-20T13:06:28.924Z"
+      "updatedAt": "2026-12-20T13:10:24.881Z"
     },
     "usr_mwni0pey_0c6d": {
       "uid": "usr_mwni0pey_0c6d",
