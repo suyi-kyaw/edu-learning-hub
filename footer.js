@@ -44,7 +44,7 @@
         <a href="story.html">Stories</a>
         <a href="reels.html">Reels</a>
         <a href="games.html">Games</a>
-        <a href="lessons.html">Lessons</a>
+        <a href="subjects.html">Lessons</a>
       </div>
 
       <div class="footer-contact">

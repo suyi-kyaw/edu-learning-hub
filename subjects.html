@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#f97316">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="JiedeEdu">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/jpeg" href="assets/images/favicon.jpg">
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/images/apple-touch-icon.png">
+
+  <title>Subjects &amp; Languages - JiedeEdu</title>
+  <meta name="description" content="Choose a language or subject—start with Chinese (HSK) today, with English, Maths, Thai, Japanese, and more coming soon.">
+  <meta property="og:title" content="Subjects &amp; Languages - JiedeEdu">
+  <meta property="og:description" content="Choose a language or subject—start with Chinese (HSK) today, with English, Maths, Thai, Japanese, and more coming soon.">
+  <meta property="og:type" content="website">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&family=Noto+Serif+SC:wght@600;700;900&family=Ma+Shan+Zheng&display=swap" rel="stylesheet">
+  <link rel="preload" href="data/site-config.json" as="fetch" crossorigin>
+  <link rel="preload" href="data/lessons.json" as="fetch" crossorigin>
+  <link rel="stylesheet" href="style.css?v=excel112">
+
+  <script>
+    (function () {
+      try {
+        var savedTheme = localStorage.getItem("linguapath_theme") || localStorage.getItem("theme");
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var activeTheme = (savedTheme === "dark" || savedTheme === "light") ? savedTheme : (prefersDark ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", activeTheme);
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <div id="sharedHeader"></div>
+
+  <main>
+    <section class="hero subjects-hero">
+      <div class="container">
+        <span class="eyebrow">Subjects &amp; Languages</span>
+        <h1 class="subjects-hero-title">What would you like to learn?</h1>
+        <p class="subjects-hero-subtitle">
+          Pick an available subject or language below to browse its courses and lessons. Additional subjects are being prepared and will open soon.
+        </p>
+      </div>
+    </section>
+
+    <section class="section subjects-section" id="subjectsListSection">
+      <div class="container">
+        <div class="subjects-grid" id="subjectsGrid" aria-live="polite">
+          <!-- Rendered dynamically from site-config subjects -->
+        </div>
+
+        <div class="subjects-footer-actions">
+          <a href="index.html#lessons" class="btn btn-secondary btn-lg">← Back to Home</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="sharedFooter"></div>
+
+  <script src="audio-engine.js?v=static1"></script>
+  <script src="backend-config.js?v=excel112"></script>
+  <script src="vendor/firebase-app.js?v=excel109"></script>
+  <script src="fast-auth.js?v=excel70"></script>
+  <script src="auth-ui.js?v=excel110"></script>
+  <script src="header.js?v=excel111" defer></script>
+  <script src="footer.js?v=excel111" defer></script>
+
+  <script>
+    (function () {
+      'use strict';
+
+      function escapeHtml(val) {
+        return String(val == null ? '' : val)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function computeSubjectCounts(cfg, lessons) {
+        var counts = {};
+        var coursesBySubject = {};
+        var getSubjectForLesson =
+          window.LinguaBackend && typeof window.LinguaBackend.getLessonSubjectId === 'function'
+            ? function (l) { return window.LinguaBackend.getLessonSubjectId(l, cfg); }
+            : function () { return 'chinese'; };
+        var getSubjectForCourse =
+          window.LinguaBackend && typeof window.LinguaBackend.getCourseSubjectId === 'function'
+            ? function (c) { return window.LinguaBackend.getCourseSubjectId(c, cfg); }
+            : function () { return 'chinese'; };
+
+        var hiddenSet = {};
+        if (cfg && Array.isArray(cfg.hiddenCourses)) {
+          cfg.hiddenCourses.forEach(function (c) {
+            hiddenSet[String(c || '').trim().toLowerCase()] = true;
+          });
+        }
+
+        if (Array.isArray(lessons)) {
+          lessons.forEach(function (l) {
+            if (!l || typeof l !== 'object') return;
+            var status = String(l.status || l.publishStatus || 'published').trim().toLowerCase();
+            if (status === 'draft' || status === 'hidden' || status === 'inactive') return;
+            var course = String(l.course || l.courseName || 'HSK 2').trim();
+            if (hiddenSet[course.toLowerCase()]) return;
+            var sid = getSubjectForLesson(l);
+            counts[sid] = (counts[sid] || 0) + 1;
+            if (!coursesBySubject[sid]) coursesBySubject[sid] = {};
+            coursesBySubject[sid][course.toLowerCase()] = true;
+          });
+        }
+
+        if (cfg && Array.isArray(cfg.courses)) {
+          cfg.courses.forEach(function (courseName) {
+            var clean = String(courseName || '').trim();
+            if (!clean || hiddenSet[clean.toLowerCase()]) return;
+            var sid = getSubjectForCourse(clean);
+            if (!coursesBySubject[sid]) coursesBySubject[sid] = {};
+            coursesBySubject[sid][clean.toLowerCase()] = true;
+          });
+        }
+
+        var result = {};
+        Object.keys(coursesBySubject).forEach(function (sid) {
+          result[sid] = {
+            courses: Object.keys(coursesBySubject[sid]).length,
+            lessons: counts[sid] || 0
+          };
+        });
+        Object.keys(counts).forEach(function (sid) {
+          if (!result[sid]) {
+            result[sid] = { courses: 0, lessons: counts[sid] };
+          }
+        });
+        return result;
+      }
+
+      function renderSubjects(cfg, lessons) {
+        var grid = document.getElementById('subjectsGrid');
+        if (!grid) return;
+
+        var subjects =
+          window.LinguaBackend && typeof window.LinguaBackend.getVisibleSubjects === 'function'
+            ? window.LinguaBackend.getVisibleSubjects(cfg)
+            : window.LinguaBackend && typeof window.LinguaBackend.getConfiguredSubjects === 'function'
+              ? window.LinguaBackend.getConfiguredSubjects(cfg, { includeHidden: false })
+              : [{ id: 'chinese', name: 'Chinese', nativeGlyph: '汉语', subtitle: 'Mandarin · HSK Courses', description: 'Structured video lessons, listening and reading quizzes, pinyin writing, stroke order, and speaking practice.', status: 'active', hidden: false, order: 1 }];
+
+        if (!subjects.length) {
+          grid.innerHTML =
+            '<div class="subjects-empty-state">' +
+              '<h2>Subjects are being updated</h2>' +
+              '<p>No subjects are currently published on this page. Please check back shortly.</p>' +
+            '</div>';
+          return;
+        }
+
+        var statsMap = computeSubjectCounts(cfg, lessons);
+
+        grid.innerHTML = subjects
+          .map(function (subj) {
+            var isActive = subj.status === 'active';
+            var stat = statsMap[subj.id] || { courses: 0, lessons: 0 };
+            var metaParts = [];
+            if (isActive) {
+              if (stat.courses > 0) metaParts.push(stat.courses + ' ' + (stat.courses === 1 ? 'course' : 'courses'));
+              if (stat.lessons > 0) metaParts.push(stat.lessons + ' ' + (stat.lessons === 1 ? 'lesson' : 'lessons'));
+              if (!metaParts.length) metaParts.push('Courses ready');
+            } else {
+              metaParts.push('Coming Soon');
+            }
+
+            if (isActive) {
+              return (
+                '<a href="lessons.html?subject=' + encodeURIComponent(subj.id) + '" class="subject-card is-active">' +
+                  '<div class="subject-card-top">' +
+                    '<span class="subject-glyph" aria-hidden="true">' + escapeHtml(subj.nativeGlyph) + '</span>' +
+                    '<span class="subject-status is-live">Available</span>' +
+                  '</div>' +
+                  '<h2 class="subject-card-title">' + escapeHtml(subj.name) + '</h2>' +
+                  (subj.subtitle ? '<div class="subject-card-subtitle">' + escapeHtml(subj.subtitle) + '</div>' : '') +
+                  (subj.description ? '<p class="subject-card-desc">' + escapeHtml(subj.description) + '</p>' : '') +
+                  '<div class="subject-card-bottom">' +
+                    '<span class="subject-card-meta">' + escapeHtml(metaParts.join(' · ')) + '</span>' +
+                    '<span class="subject-card-cta">Explore courses →</span>' +
+                  '</div>' +
+                '</a>'
+              );
+            }
+
+            return (
+              '<div class="subject-card is-coming-soon" aria-disabled="true">' +
+                '<div class="subject-card-top">' +
+                  '<span class="subject-glyph" aria-hidden="true">' + escapeHtml(subj.nativeGlyph) + '</span>' +
+                  '<span class="subject-status is-soon">Coming Soon</span>' +
+                '</div>' +
+                '<h2 class="subject-card-title">' + escapeHtml(subj.name) + '</h2>' +
+                (subj.subtitle ? '<div class="subject-card-subtitle">' + escapeHtml(subj.subtitle) + '</div>' : '') +
+                (subj.description ? '<p class="subject-card-desc">' + escapeHtml(subj.description) + '</p>' : '') +
+                '<div class="subject-card-bottom">' +
+                  '<span class="subject-card-meta">In preparation</span>' +
+                '</div>' +
+              '</div>'
+            );
+          })
+          .join('');
+      }
+
+      var cachedCfg =
+        window.LinguaBackend && typeof window.LinguaBackend.getCachedSiteConfig === 'function'
+          ? window.LinguaBackend.getCachedSiteConfig()
+          : null;
+      var cachedLessons = Array.isArray(window.__INITIAL_LESSONS_CACHE__) ? window.__INITIAL_LESSONS_CACHE__ : [];
+
+      renderSubjects(cachedCfg, cachedLessons);
+
+      var loadCfgPromise =
+        window.LinguaBackend && typeof window.LinguaBackend.loadSiteConfigFast === 'function'
+          ? window.LinguaBackend.loadSiteConfigFast()
+          : fetch('data/site-config.json?t=' + Date.now(), { cache: 'no-store' })
+              .then(function (r) { return r && r.ok ? r.json() : null; })
+              .catch(function () { return null; });
+
+      var loadLessonsPromise = fetch('data/lessons.json?t=' + Date.now(), { cache: 'no-store' })
+        .then(function (r) { return r && r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (Array.isArray(d)) return d;
+          if (d && Array.isArray(d.lessons)) return d.lessons;
+          if (d && d.sheets && Array.isArray(d.sheets.Lessons)) return d.sheets.Lessons;
+          return [];
+        })
+        .catch(function () { return cachedLessons; });
+
+      Promise.all([loadCfgPromise, loadLessonsPromise]).then(function (res) {
+        var cfg = res[0] || cachedCfg;
+        var lessons = Array.isArray(res[1]) && res[1].length ? res[1] : cachedLessons;
+        renderSubjects(cfg, lessons);
+      });
+
+      var applyIncomingConfig = function (nextCfg) {
+        if (nextCfg && typeof nextCfg === 'object') {
+          cachedCfg = nextCfg;
+          renderSubjects(cachedCfg, cachedLessons);
+        }
+      };
+
+      window.addEventListener('lingua-site-config-updated', function (e) {
+        if (e && e.detail && e.detail.config) applyIncomingConfig(e.detail.config);
+      });
+
+      window.addEventListener('lingua-site-config-change', function (e) {
+        if (e && e.detail) applyIncomingConfig(e.detail);
+      });
+
+      try {
+        if ('BroadcastChannel' in window) {
+          var syncCh = new BroadcastChannel('lingua-sync');
+          syncCh.onmessage = function (ev) {
+            if (ev && ev.data && ev.data.type === 'site-config' && ev.data.config) {
+              applyIncomingConfig(ev.data.config);
+            }
+          };
+        }
+      } catch (_) {}
+    })();
+  </script>
+</body>
+</html>

@@ -624,6 +624,86 @@ function normalizeServerLessonProgressEntry(rawEntry, fallbackTotalTabs) {
   };
 }
 
+function normalizeServerPendingUnlockItem(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const requestId = String(raw.requestId || raw.id || '').trim().slice(0, 80);
+  if (!requestId) return null;
+  const status = String(raw.status || 'pending').trim().toLowerCase();
+  if (status !== 'pending') return null;
+  const rawPlan = String(raw.planType || 'course').trim().toLowerCase();
+  const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'monthly', 'annual'].includes(rawPlan)
+    ? rawPlan
+    : 'course';
+  return {
+    requestId,
+    planType,
+    lessonId: String(raw.lessonId || '').trim().slice(0, 128),
+    courseName: String(raw.courseName || '').trim().slice(0, 80),
+    amountLabel: String(raw.amountLabel || '').trim().slice(0, 60),
+    status: 'pending',
+    createdAt: String(raw.createdAt || raw.updatedAt || '').trim().slice(0, 40)
+  };
+}
+
+function parseServerPendingUnlocks(raw) {
+  let arr = null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      arr = JSON.parse(trimmed);
+    } catch (_) {
+      return [];
+    }
+  } else if (Array.isArray(raw)) {
+    arr = raw;
+  }
+  if (!Array.isArray(arr)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of arr) {
+    const norm = normalizeServerPendingUnlockItem(item);
+    if (!norm || seen.has(norm.requestId)) continue;
+    seen.add(norm.requestId);
+    out.push(norm);
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
+function serializeServerPendingUnlocks(items) {
+  const clean = parseServerPendingUnlocks(items);
+  let jsonStr = JSON.stringify(clean);
+  while (jsonStr.length > 7900 && clean.length > 0) {
+    clean.pop();
+    jsonStr = JSON.stringify(clean);
+  }
+  return jsonStr;
+}
+
+function buildPendingUnlocksJsonFromRequestsServer(requests, userId = '') {
+  const uid = String(userId || '').trim();
+  const filtered = (Array.isArray(requests) ? requests : [])
+    .filter((r) => {
+      if (!r || String(r.status || '').trim().toLowerCase() !== 'pending') return false;
+      if (uid && String(r.userId || '').trim() !== uid) return false;
+      return true;
+    })
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  return serializeServerPendingUnlocks(filtered.map(normalizeServerPendingUnlockItem).filter(Boolean));
+}
+
+function syncUserPendingUnlocksServer(store, userId) {
+  const uid = String(userId || '').trim();
+  if (!uid || !store || !store.users) return '[]';
+  const jsonStr = buildPendingUnlocksJsonFromRequestsServer(store.subscriptionRequests || [], uid);
+  if (store.users[uid]) {
+    store.users[uid].pendingUnlockRequestsJson = jsonStr;
+    store.users[uid].updatedAt = new Date().toISOString();
+  }
+  return jsonStr;
+}
+
 function parseServerLessonProgressMap(raw) {
   let obj = null;
   if (typeof raw === 'string') {
@@ -933,6 +1013,11 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
       const derivedLessonMap = deriveServerLessonProgressMap(u, userProg, lessonsMetaForSync);
       const lessonProgressJson = serializeServerLessonProgressMap(derivedLessonMap);
       u.lessonProgressJson = lessonProgressJson;
+      const pendingUnlockRequestsJson = buildPendingUnlocksJsonFromRequestsServer(
+        store.subscriptionRequests || [],
+        u.uid
+      );
+      u.pendingUnlockRequestsJson = pendingUnlockRequestsJson;
       if (userProg && Object.keys(derivedLessonMap).length > 0) {
         userProg.skillProgress = hydrateSkillProgressWithLessonProgressServer(userProg.skillProgress, derivedLessonMap);
       }
@@ -962,6 +1047,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         lastLessonVideoIndex,
         videoProgressJson,
         lessonProgressJson,
+        pendingUnlockRequestsJson,
         lastLessonUpdatedAt,
         isNewUser: Boolean(u.isNewUser),
         emailVerified: u.emailVerified !== false,
@@ -995,6 +1081,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
         lastLessonVideoIndex,
         videoProgressJson,
         lessonProgressJson,
+        pendingUnlockRequestsJson,
         lastLessonUpdatedAt,
         createdAt: pickEarliestRegistrationIsoServer(u.registeredAt, u.createdAt) || '',
         updatedAt: u.updatedAt || ''
@@ -1074,7 +1161,7 @@ function syncUsersFilesFromStore(store, syncOpts = {}) {
           'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
           'mustChangePassword', 'isNewUser', 'emailVerified', 'emailVerifiedAt',
           'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
-          'videoProgressJson', 'lessonProgressJson', 'lastLessonUpdatedAt', 'createdAt', 'updatedAt'
+          'videoProgressJson', 'lessonProgressJson', 'pendingUnlockRequestsJson', 'lastLessonUpdatedAt', 'createdAt', 'updatedAt'
         ]
       },
       {
@@ -1638,6 +1725,7 @@ function sanitizeUserPublic(u) {
     lastLessonVideoIndex: normalizeServerLessonVideoIndex(u.lastLessonVideoIndex),
     videoProgressJson: serializeServerVideoProgressMap(parseServerVideoProgressMap(u.videoProgressJson)),
     lessonProgressJson: serializeServerLessonProgressMap(parseServerLessonProgressMap(u.lessonProgressJson)),
+    pendingUnlockRequestsJson: serializeServerPendingUnlocks(parseServerPendingUnlocks(u.pendingUnlockRequestsJson)),
     lastLessonUpdatedAt: String(u.lastLessonUpdatedAt || '').trim().slice(0, 40),
     createdAt: pickEarliestRegistrationIsoServer(u.registeredAt, u.createdAt) || null,
     updatedAt: u.updatedAt || null
@@ -1800,6 +1888,7 @@ function findAndSyncExcelUser(store, email, password) {
       lastLessonVideoIndex: normalizeServerLessonVideoIndex(row.lastLessonVideoIndex),
       videoProgressJson: serializeServerVideoProgressMap(parseServerVideoProgressMap(row.videoProgressJson)),
       lessonProgressJson: serializeServerLessonProgressMap(parseServerLessonProgressMap(row.lessonProgressJson)),
+      pendingUnlockRequestsJson: serializeServerPendingUnlocks(parseServerPendingUnlocks(row.pendingUnlockRequestsJson)),
       lastLessonUpdatedAt: String(row.lastLessonUpdatedAt || '').trim().slice(0, 40),
       passwordSalt: salt,
       passwordHash: hash,
@@ -1899,6 +1988,7 @@ function syncAllExcelUsers(store) {
               lastLessonVideoIndex: normalizeServerLessonVideoIndex(row.lastLessonVideoIndex),
               videoProgressJson: serializeServerVideoProgressMap(parseServerVideoProgressMap(row.videoProgressJson)),
               lessonProgressJson: serializeServerLessonProgressMap(parseServerLessonProgressMap(row.lessonProgressJson)),
+              pendingUnlockRequestsJson: serializeServerPendingUnlocks(parseServerPendingUnlocks(row.pendingUnlockRequestsJson)),
               lastLessonUpdatedAt: String(row.lastLessonUpdatedAt || '').trim().slice(0, 40),
               passwordSalt: salt,
               passwordHash: hash,
@@ -1943,6 +2033,11 @@ function syncAllExcelUsers(store) {
           const nextLpJson = serializeServerLessonProgressMap(derivedMap);
           if (nextLpJson !== String(u.lessonProgressJson || '{}')) {
             u.lessonProgressJson = nextLpJson;
+            changed = true;
+          }
+          const nextPendingJson = buildPendingUnlocksJsonFromRequestsServer(store.subscriptionRequests || [], u.uid);
+          if (nextPendingJson !== String(u.pendingUnlockRequestsJson || '[]')) {
+            u.pendingUnlockRequestsJson = nextPendingJson;
             changed = true;
           }
           if (Object.keys(derivedMap).length > 0) {
@@ -3288,6 +3383,59 @@ const DEFAULT_SITE_CONFIG = {
   featuredReelIds: ['cny_01', 'daily_01', 'kids_01'],
   featuredStoryIds: ['lesson-01', 'lesson-02'],
   featuredGameIds: ['game-01'],
+  subjects: [
+    {
+      id: 'chinese',
+      name: 'Chinese',
+      nativeGlyph: '汉语',
+      subtitle: 'Mandarin · HSK Courses',
+      description: 'Structured video lessons, listening and reading quizzes, pinyin writing, stroke order, and speaking practice.',
+      status: 'active',
+      hidden: false,
+      order: 1
+    },
+    {
+      id: 'english',
+      name: 'English',
+      nativeGlyph: 'Aa',
+      subtitle: 'Grammar & Everyday Speaking',
+      description: 'Guided English foundations, real-world conversations, vocabulary, and listening practice.',
+      status: 'coming_soon',
+      hidden: false,
+      order: 2
+    },
+    {
+      id: 'maths',
+      name: 'Maths',
+      nativeGlyph: '∑',
+      subtitle: 'Core Foundations & Problem Solving',
+      description: 'Step-by-step arithmetic, algebra, geometry, and interactive problem-solving practice.',
+      status: 'coming_soon',
+      hidden: false,
+      order: 3
+    },
+    {
+      id: 'thai',
+      name: 'Thai',
+      nativeGlyph: 'ไทย',
+      subtitle: 'Thai Script & Conversation',
+      description: 'Read Thai script confidently and practice essential tones, greetings, and everyday phrases.',
+      status: 'coming_soon',
+      hidden: false,
+      order: 4
+    },
+    {
+      id: 'japanese',
+      name: 'Japanese',
+      nativeGlyph: 'あ',
+      subtitle: 'Kana, Kanji & JLPT Prep',
+      description: 'Learn Hiragana, Katakana, daily conversation patterns, and structured JLPT study paths.',
+      status: 'coming_soon',
+      hidden: false,
+      order: 5
+    }
+  ],
+  courseSubjects: {},
   inactivityTimeoutMinutes: 60,
   workerApiBaseUrl: ''
 };
@@ -3426,6 +3574,10 @@ function buildSessionResponse(store, user, token) {
       : { ...sanitizeProgressInput(null, pubUser.uid), updatedAt: '' };
   const derivedLp = deriveServerLessonProgressMap(user, baseProgress);
   pubUser.lessonProgressJson = serializeServerLessonProgressMap(derivedLp);
+  pubUser.pendingUnlockRequestsJson = buildPendingUnlocksJsonFromRequestsServer(
+    store.subscriptionRequests || [],
+    pubUser.uid
+  );
   const userProgress = {
     ...baseProgress,
     skillProgress: hydrateSkillProgressWithLessonProgressServer(baseProgress.skillProgress, derivedLp)
@@ -3467,7 +3619,14 @@ function buildSessionResponse(store, user, token) {
       (a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || '')
     );
     payload.allUsers = Object.values(store.users || {})
-      .map(sanitizeUserPublic)
+      .map((u) => {
+        const clean = sanitizeUserPublic(u);
+        clean.pendingUnlockRequestsJson = buildPendingUnlocksJsonFromRequestsServer(
+          store.subscriptionRequests || [],
+          clean.uid
+        );
+        return clean;
+      })
       .sort((a, b) => (a.username || '').localeCompare(b.username || ''));
     payload.allProgress = store.userProgress || {};
   }
@@ -4211,6 +4370,77 @@ function sanitizeSiteConfigInput(raw) {
     coursePracticePrices: normalizeCoursePracticePricesServer(input.coursePracticePrices, courses, 200000),
     courseIntroVideos: normalizeCourseIntroVideosServer(input.courseIntroVideos, courses),
     hiddenCourses: normalizeHiddenCoursesServer(input.hiddenCourses, courses),
+    subjects: (() => {
+      if (!Array.isArray(input.subjects)) {
+        return DEFAULT_SITE_CONFIG.subjects.map((s) => ({ ...s }));
+      }
+      const out = [];
+      const seen = new Set();
+      for (let i = 0; i < input.subjects.length; i++) {
+        if (out.length >= 60) break;
+        const item = input.subjects[i];
+        if (!item || typeof item !== 'object') continue;
+        const name = String(item.name || item.title || '').trim().slice(0, 80);
+        const id = String(item.id || item.slug || name)
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 60);
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const rawStatus = String(item.status || (item.enabled === false ? 'coming_soon' : 'active')).trim().toLowerCase();
+        const isActive = rawStatus === 'active' || rawStatus === 'live' || rawStatus === 'published';
+        const isHidden = Boolean(
+          item.hidden === true ||
+            item.visible === false ||
+            String(item.visibility || '').trim().toLowerCase() === 'hidden'
+        );
+        const glyph = String(item.nativeGlyph || item.glyph || item.icon || (name || id).slice(0, 2))
+          .trim()
+          .slice(0, 12);
+        const parsedOrder = Number(item.order);
+        out.push({
+          id,
+          name: name || id,
+          nativeGlyph: glyph || (name || id).slice(0, 2),
+          subtitle: String(item.subtitle || '').trim().slice(0, 120),
+          description: String(item.description || '').trim().slice(0, 320),
+          status: isActive ? 'active' : 'coming_soon',
+          hidden: isHidden,
+          order: Number.isFinite(parsedOrder) ? Math.max(1, Math.min(999, Math.round(parsedOrder))) : i + 1
+        });
+      }
+      out.sort((a, b) => a.order - b.order);
+      return out;
+    })(),
+    courseSubjects: (() => {
+      const rawMap = input.courseSubjects && typeof input.courseSubjects === 'object' && !Array.isArray(input.courseSubjects)
+        ? input.courseSubjects
+        : {};
+      const clean = {};
+      const slugToKey = {};
+      let count = 0;
+      for (const [k, v] of Object.entries(rawMap)) {
+        if (count >= 120) break;
+        const cKey = String(k || '').trim().slice(0, 80);
+        const sId = String(v || '')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 60);
+        if (!cKey || !sId) continue;
+        const cSlug = cKey.toLowerCase().replace(/[^a-z0-9]+/g, '');
+        if (cSlug && slugToKey[cSlug] && slugToKey[cSlug] !== cKey) {
+          delete clean[slugToKey[cSlug]];
+        }
+        if (cSlug) slugToKey[cSlug] = cKey;
+        clean[cKey] = sId;
+        count++;
+      }
+      return clean;
+    })(),
     lessonPrice: lessonDefault,
     practicePrice: practiceDefault,
     learningRanks: sanitizeLearningRanksServer(input.learningRanks),
@@ -6321,6 +6551,7 @@ app.post('/api/requests', requireAuthToken, jsonParser, async (req, res) => {
     };
 
     store.subscriptionRequests.unshift(requestItem);
+    const pendingJson = syncUserPendingUnlocksServer(store, user.uid);
     const reqQueueItem = enqueueEmailTemplateServer(store, {
       uid: user.uid,
       recipientEmail: user.email,
@@ -6345,10 +6576,13 @@ app.post('/api/requests', requireAuthToken, jsonParser, async (req, res) => {
     }
 
     const myRequests = store.subscriptionRequests.filter((r) => r.userId === user.uid);
+    const freshProfile = store.users[user.uid] ? sanitizeUserPublic(store.users[user.uid]) : null;
+    if (freshProfile) freshProfile.pendingUnlockRequestsJson = pendingJson;
     res.status(201).json({
       success: true,
       request: requestItem,
       myRequests,
+      ...(freshProfile ? { profile: freshProfile } : {}),
       membershipRequestEmailSent,
       membershipRequestQueueItem: reqQueueItem ? sanitizeWelcomeQueueItemServer(reqQueueItem) : null
     });
@@ -6376,9 +6610,15 @@ app.delete('/api/requests/:requestId', requireAuthToken, (req, res) => {
     }
 
     store.subscriptionRequests.splice(idx, 1);
+    const ownerUid = String(target.userId || req.authUser.uid);
+    const ownerPendingJson = syncUserPendingUnlocksServer(store, ownerUid);
     writeAuthStore(store);
     const myRequests = store.subscriptionRequests.filter((r) => r.userId === req.authUser.uid);
-    res.json({ success: true, myRequests });
+    const freshProfile = store.users[req.authUser.uid] ? sanitizeUserPublic(store.users[req.authUser.uid]) : null;
+    if (freshProfile && freshProfile.uid === ownerUid) {
+      freshProfile.pendingUnlockRequestsJson = ownerPendingJson;
+    }
+    res.json({ success: true, myRequests, ...(freshProfile ? { profile: freshProfile } : {}) });
   } catch (err) {
     console.error('DELETE /api/requests/:requestId error:', err);
     res.status(500).json({ success: false, error: 'Unable to cancel request.' });
@@ -7892,6 +8132,10 @@ app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser
       }
     });
 
+    syncUserPendingUnlocksServer(store, targetUser.uid);
+    if (reqDoc.userId && String(reqDoc.userId) !== String(targetUser.uid)) {
+      syncUserPendingUnlocksServer(store, String(reqDoc.userId));
+    }
     writeAuthStore(store, { skipAsyncGitHub: true });
     let approvalEmailSent = false;
     if (approvalQueueItem) {
@@ -7903,11 +8147,17 @@ app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser
     const githubSync = await syncUsersFilesToGitHubNode(`Approve subscription request ${requestId}`);
 
     const allRequests = [...store.subscriptionRequests];
-    const allUsers = Object.values(store.users).map(sanitizeUserPublic);
+    const allUsers = Object.values(store.users).map((u) => {
+      const cu = sanitizeUserPublic(u);
+      cu.pendingUnlockRequestsJson = buildPendingUnlocksJsonFromRequestsServer(allRequests, cu.uid);
+      return cu;
+    });
+    const cleanTarget = sanitizeUserPublic(targetUser);
+    cleanTarget.pendingUnlockRequestsJson = buildPendingUnlocksJsonFromRequestsServer(allRequests, cleanTarget.uid);
     res.json({
       success: true,
       request: reqDoc,
-      user: sanitizeUserPublic(targetUser),
+      user: cleanTarget,
       allRequests,
       allUsers,
       approvalEmailSent,
@@ -7956,10 +8206,25 @@ app.post('/api/admin/requests/:requestId/reject', requireAdminToken, jsonParser,
     reqDoc.status = 'rejected';
     reqDoc.adminNote = adminNote;
     reqDoc.updatedAt = nowIso;
+    const rejectEmail = String(reqDoc.userEmail || '').trim().toLowerCase();
+    const matchedByEmail = rejectEmail ? findUserByEmail(store, rejectEmail) : null;
+    if (reqDoc.userId) syncUserPendingUnlocksServer(store, String(reqDoc.userId));
+    if (matchedByEmail && matchedByEmail.uid !== reqDoc.userId) {
+      syncUserPendingUnlocksServer(store, String(matchedByEmail.uid));
+    }
     writeAuthStore(store, { skipAsyncGitHub: true });
     const githubSync = await syncUsersFilesToGitHubNode(`Reject subscription request ${requestId}`);
 
-    res.json({ success: true, request: reqDoc, allRequests: [...store.subscriptionRequests], githubSync });
+    const allRequests = [...store.subscriptionRequests];
+    const allUsers = Object.values(store.users || {}).map((u) => {
+      const cu = sanitizeUserPublic(u);
+      cu.pendingUnlockRequestsJson = buildPendingUnlocksJsonFromRequestsServer(allRequests, cu.uid);
+      return cu;
+    });
+    const updatedUserClean = allUsers.find(
+      (u) => u.uid === String(matchedByEmail?.uid || reqDoc.userId) || (rejectEmail && String(u.email || '').toLowerCase() === rejectEmail)
+    ) || null;
+    res.json({ success: true, request: reqDoc, user: updatedUserClean, allRequests, allUsers, githubSync });
   } catch (err) {
     console.error('POST /api/admin/requests/:requestId/reject error:', err);
     res.status(500).json({ success: false, error: 'Failed to reject subscription request.' });
@@ -7979,6 +8244,10 @@ app.get('/api/admin/users', requireAdminToken, (req, res) => {
         const prog = store.userProgress?.[u.uid] || null;
         const derivedLp = deriveServerLessonProgressMap(u, prog, lessonsMeta);
         u.lessonProgressJson = serializeServerLessonProgressMap(derivedLp);
+        u.pendingUnlockRequestsJson = buildPendingUnlocksJsonFromRequestsServer(
+          store.subscriptionRequests || [],
+          u.uid
+        );
         return sanitizeUserPublic(u);
       })
       .sort((a, b) => (a.username || '').localeCompare(b.username || ''));
@@ -13102,6 +13371,7 @@ const CLEAN_PAGE_ROUTES = {
   '/story': 'story.html',
   '/admin': 'admin.html',
   '/teacher': 'teacher.html',
+  '/subjects': 'subjects.html',
   '/lessons': 'lessons.html',
   '/reels': 'reels.html',
   '/games': 'games.html',
@@ -13173,25 +13443,32 @@ function getFreshFirebaseClientBundle() {
     }
 
     if (srcText) {
-      const esbuild = require('esbuild');
-      const result = esbuild.buildSync({
-        entryPoints: [srcPath],
-        bundle: true,
-        format: 'iife',
-        minify: true,
-        write: false
-      });
-      const compiledText = result?.outputFiles?.[0]?.text || '';
-      if (compiledText && compiledText.includes('verifyEmailRegistration')) {
-        const stampedText = `${hashBanner}${compiledText}`;
-        liveFirebaseBundleCache = Buffer.from(stampedText, 'utf8');
-        liveFirebaseBundleSrcHash = srcHash;
-        try {
-          const tmpOut = `${outPath}.tmp.${Date.now()}`;
-          fs.writeFileSync(tmpOut, liveFirebaseBundleCache);
-          fs.renameSync(tmpOut, outPath);
-        } catch (_) {}
-        return liveFirebaseBundleCache;
+      let esbuild = null;
+      try {
+        esbuild = require('esbuild');
+      } catch (_) {
+        esbuild = null;
+      }
+      if (esbuild) {
+        const result = esbuild.buildSync({
+          entryPoints: [srcPath],
+          bundle: true,
+          format: 'iife',
+          minify: true,
+          write: false
+        });
+        const compiledText = result?.outputFiles?.[0]?.text || '';
+        if (compiledText && compiledText.includes('verifyEmailRegistration')) {
+          const stampedText = `${hashBanner}${compiledText}`;
+          liveFirebaseBundleCache = Buffer.from(stampedText, 'utf8');
+          liveFirebaseBundleSrcHash = srcHash;
+          try {
+            const tmpOut = `${outPath}.tmp.${Date.now()}`;
+            fs.writeFileSync(tmpOut, liveFirebaseBundleCache);
+            fs.renameSync(tmpOut, outPath);
+          } catch (_) {}
+          return liveFirebaseBundleCache;
+        }
       }
     }
     if (diskText) {
@@ -13215,6 +13492,16 @@ app.get('/vendor/firebase-app.js', (req, res, next) => {
   res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.send(buf);
+});
+
+// Serve local assets/documents uploads if present, otherwise redirect to external static hosting
+app.get('/assets/documents/:filename', (req, res, next) => {
+  const safeName = path.basename(String(req.params.filename || ''));
+  if (!safeName || safeName !== req.params.filename) return next();
+  const localPath = path.join(__dirname, 'assets', 'documents', safeName);
+  if (fs.existsSync(localPath)) return next();
+  const base = String(NODE_GITHUB_PUBLIC_BASE_URL || 'https://www.jiede-edu.com').replace(/\/+$/, '');
+  return res.redirect(302, `${base}/assets/documents/${encodeURIComponent(safeName)}`);
 });
 
 // Serve static files from root directory (no-cache on code/markup + CORP cross-origin for uploads)

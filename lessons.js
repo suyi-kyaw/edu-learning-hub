@@ -21,6 +21,7 @@
   let bonusSheetHydrated = false;
   let lastAppliedLessonsUpdatedMs = 0;
 
+  let activeSubjectId = 'chinese'; // Selected subject/language slug from ?subject= (defaults to 'chinese')
   let activeCourseName = 'HSK 2'; // 'HSK 2' or custom courses added in Admin
   let activeLesson = null;
   let activeLessonVideoIndex = 0;
@@ -766,29 +767,108 @@
     return (allLessons || []).filter(isLessonVisibleForStudents);
   }
 
+  function normalizeSubjectSlug(raw) {
+    if (window.LinguaBackend && typeof window.LinguaBackend.normalizeSubjectId === 'function') {
+      return window.LinguaBackend.normalizeSubjectId(raw);
+    }
+    return String(raw || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  }
+
+  function getConfiguredSubjectsForLessons() {
+    const siteCfg = getSiteConfigForLessons();
+    if (window.LinguaBackend && typeof window.LinguaBackend.getConfiguredSubjects === 'function') {
+      return window.LinguaBackend.getConfiguredSubjects(siteCfg, { includeHidden: true });
+    }
+    return [
+      { id: 'chinese', name: 'Chinese', nativeGlyph: '汉语', status: 'active', hidden: false, eyebrow: 'Structured HSK Curriculum', subtitle: 'Select your course from the sidebar menu—explore HSK 2 and practice with video lessons, interactive quizzes, stroke-order writing, and pronunciation checks.' }
+    ];
+  }
+
+  function getActiveSubjectMeta() {
+    const list = getConfiguredSubjectsForLessons();
+    const target = normalizeSubjectSlug(activeSubjectId) || 'chinese';
+    const matched = list.find((s) => s.id === target);
+    if (matched) return matched;
+    return list.find((s) => s.id === 'chinese') || list[0] || { id: 'chinese', name: 'Chinese', status: 'active' };
+  }
+
+  function getCourseSubject(courseName) {
+    const siteCfg = getSiteConfigForLessons();
+    if (window.LinguaBackend && typeof window.LinguaBackend.getCourseSubjectId === 'function') {
+      return window.LinguaBackend.getCourseSubjectId(courseName, siteCfg);
+    }
+    return 'chinese';
+  }
+
+  function getLessonSubject(lesson) {
+    const siteCfg = getSiteConfigForLessons();
+    if (window.LinguaBackend && typeof window.LinguaBackend.getLessonSubjectId === 'function') {
+      return window.LinguaBackend.getLessonSubjectId(lesson, siteCfg);
+    }
+    return getCourseSubject(getLessonCourse(lesson));
+  }
+
+  function updateLessonsSubjectHero() {
+    const meta = getActiveSubjectMeta();
+    const name = String(meta?.name || 'Chinese').trim() || 'Chinese';
+    const isChinese = normalizeSubjectSlug(meta?.id || 'chinese') === 'chinese';
+
+    const eyebrowEl = document.getElementById('lessonsHeroEyebrow');
+    if (eyebrowEl) {
+      eyebrowEl.textContent = meta?.eyebrow || (isChinese ? 'Structured HSK Curriculum' : `${name} Curriculum`);
+    }
+
+    const titleEl = document.getElementById('lessonsHeroTitle');
+    if (titleEl) {
+      titleEl.textContent = `${name} Lessons & Courses`;
+    }
+
+    const subtitleEl = document.getElementById('lessonsHeroSubtitle');
+    if (subtitleEl) {
+      if (isChinese) {
+        subtitleEl.innerHTML = 'Select your course from the sidebar menu—explore <strong>HSK 2</strong> and practice with video lessons, interactive quizzes, stroke-order writing, and pronunciation checks.';
+      } else {
+        subtitleEl.textContent = meta?.description || `Select your ${name} course from the sidebar menu to browse all published lessons and practice materials.`;
+      }
+    }
+
+    try {
+      document.title = isChinese
+        ? 'Chinese Lessons & HSK Courses - JiedeEdu Mandarin'
+        : `${name} Lessons & Courses - JiedeEdu`;
+    } catch (_) {}
+  }
+
   function computeCoursesList() {
     const result = [];
     const seen = new Set();
-    const pushCourse = (name) => {
+    const targetSubject = normalizeSubjectSlug(activeSubjectId) || 'chinese';
+    const pushCourse = (name, courseSubjectOverride) => {
       const raw = String(name || '').trim();
       if (!raw) return;
       const norm = normalizeCourseName(raw);
       const slug = courseKeySlug(norm);
       if (!slug || seen.has(slug)) return;
       if (isCourseHiddenForStudents(norm)) return;
+      const resolvedSubject = courseSubjectOverride
+        ? (normalizeSubjectSlug(courseSubjectOverride) || 'chinese')
+        : getCourseSubject(norm);
+      if (resolvedSubject !== targetSubject) return;
       seen.add(slug);
       result.push(norm);
     };
     const siteCfg = getSiteConfigForLessons();
     const hasConfiguredCourses = Boolean(siteCfg && Array.isArray(siteCfg.courses) && siteCfg.courses.length);
     if (hasConfiguredCourses) {
-      siteCfg.courses.forEach(pushCourse);
-    } else if (!allLessons || !allLessons.length) {
-      BASE_COURSES.forEach(pushCourse);
+      siteCfg.courses.forEach((c) => pushCourse(c));
+    } else if (targetSubject === 'chinese' && (!allLessons || !allLessons.length)) {
+      BASE_COURSES.forEach((c) => pushCourse(c, 'chinese'));
     }
-    (allLessons || []).filter(isLessonOwnFlagVisible).forEach((l) => pushCourse(getLessonCourse(l)));
-    if (!result.length && !hasConfiguredCourses && (!allLessons || !allLessons.length)) {
-      BASE_COURSES.forEach(pushCourse);
+    (allLessons || []).filter(isLessonOwnFlagVisible).forEach((l) => {
+      pushCourse(getLessonCourse(l), getLessonSubject(l));
+    });
+    if (!result.length && targetSubject === 'chinese' && !hasConfiguredCourses && (!allLessons || !allLessons.length)) {
+      BASE_COURSES.forEach((c) => pushCourse(c, 'chinese'));
     }
     return result;
   }
@@ -2016,10 +2096,15 @@
       }
       const manageBar = document.getElementById('curriculumAccessManageBar');
       if (manageBar) manageBar.innerHTML = '';
+      const meta = getActiveSubjectMeta();
+      const subjName = String(meta?.name || 'this subject').trim() || 'this subject';
       grid.innerHTML = `
         <div class="course-empty-box">
-          <h3>No courses available right now</h3>
-          <p>Courses and lessons will appear here once published by your instructor.</p>
+          <h3>No courses available under ${escapeHTML(subjName)} yet</h3>
+          <p>Courses and lessons for ${escapeHTML(subjName)} will appear here once published by your instructor.</p>
+          <div style="margin-top: 16px;">
+            <a href="subjects.html" class="btn btn-secondary">← Choose Another Subject</a>
+          </div>
         </div>
       `;
       return;
@@ -11401,7 +11486,7 @@
 
         <p style="font-size: 0.92rem; color: var(--text-muted, #64748b); margin-bottom: 14px; line-height: 1.5;">
           Export or upload HSK Mandarin lessons (.xlsx / .csv) and choose which lessons are Free vs. Paid (Kyat).
-          <a href="admin.html#lessons" style="font-weight: 700; color: #ea580c; margin-left: 6px; text-decoration: none;">Open Full Admin CMS →</a>
+          <a href="admin.html#lessons" data-desktop-portal-only="true" style="font-weight: 700; color: #ea580c; margin-left: 6px; text-decoration: none;">Open Full Admin CMS →</a>
         </p>
 
         <div id="excelManagerStatusBanner" style="display:none; margin-bottom: 14px;"></div>
@@ -11752,11 +11837,11 @@
   // --- Deep Linking Handler ---
   function handleUrlParams() {
     const params = new URLSearchParams(window.location.search);
+    const subjectParam = params.get('subject');
     const courseParam = params.get('course') || params.get('category');
     const lessonParam = params.get('lesson');
     const managePricingParam = params.get('managePricing');
 
-    const courses = computeCoursesList();
     let targetLessonObj = null;
 
     if (lessonParam) {
@@ -11765,6 +11850,21 @@
         targetLessonObj = candidate;
       }
     }
+
+    const configuredSubjects = getConfiguredSubjectsForLessons();
+    if (targetLessonObj) {
+      activeSubjectId = getLessonSubject(targetLessonObj) || 'chinese';
+    } else if (subjectParam) {
+      const normSubject = normalizeSubjectSlug(subjectParam);
+      const matchedSubject = configuredSubjects.find((s) => s.id === normSubject);
+      activeSubjectId = matchedSubject ? matchedSubject.id : (normSubject || 'chinese');
+    } else {
+      activeSubjectId = 'chinese';
+    }
+
+    updateLessonsSubjectHero();
+
+    const courses = computeCoursesList();
 
     if (targetLessonObj) {
       activeCourseName = getLessonCourse(targetLessonObj);
@@ -11816,6 +11916,7 @@
 
       const refreshPricingViews = () => {
         applyLocalPricingOverrides(allLessons);
+        updateLessonsSubjectHero();
         renderCourseSidebar();
         renderLessonGrid();
         renderContinueLessonBanner();

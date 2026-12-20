@@ -6,3 +6,6 @@ node_modules/
 !.env.example
 data/auth-store.json
 data/auth-secret.json
+dist-student/
+dist-teacher/
+dist-admin/

@@ -540,6 +540,7 @@ export interface UserProfile {
   lastLessonVideoIndex?: number;
   videoProgressJson?: string;
   lessonProgressJson?: string;
+  pendingUnlockRequestsJson?: string;
   lastLessonUpdatedAt?: string;
   registeredAt?: string;
   createdAt?: unknown;
@@ -659,9 +660,87 @@ export interface SiteConfig {
   featuredStoryIds: string[];
   featuredGameIds: string[];
   reelCategories?: Array<{ id: string; name: string }>;
+  subjects?: Array<{
+    id: string;
+    name: string;
+    nativeGlyph: string;
+    subtitle: string;
+    description: string;
+    status: 'active' | 'coming_soon';
+    hidden: boolean;
+    order: number;
+  }>;
+  courseSubjects?: Record<string, string>;
   inactivityTimeoutMinutes?: number;
   updatedBy?: string;
   updatedAt?: unknown;
+}
+
+function normalizeSubjectIdClient(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+}
+
+function normalizeSubjectsListClient(raw: unknown): NonNullable<SiteConfig['subjects']> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: NonNullable<SiteConfig['subjects']> = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < raw.length; i++) {
+    if (out.length >= 60) break;
+    const item = raw[i] as Record<string, unknown> | null | undefined;
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || item.title || '').trim().slice(0, 80);
+    const id = normalizeSubjectIdClient(item.id || item.slug || name);
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+    const rawStatus = String(item.status || (item.enabled === false ? 'coming_soon' : 'active')).trim().toLowerCase();
+    const isActive = rawStatus === 'active' || rawStatus === 'live' || rawStatus === 'published';
+    const isHidden = Boolean(
+      item.hidden === true ||
+        item.visible === false ||
+        String(item.visibility || '').trim().toLowerCase() === 'hidden'
+    );
+    const rawGlyph = String(item.nativeGlyph || item.glyph || item.icon || '').trim();
+    const fallbackGlyph = (name || id).slice(0, 2);
+    const parsedOrder = Number(item.order);
+    out.push({
+      id,
+      name: name || id,
+      nativeGlyph: (rawGlyph || fallbackGlyph).slice(0, 12),
+      subtitle: String(item.subtitle || '').trim().slice(0, 120),
+      description: String(item.description || '').trim().slice(0, 320),
+      status: isActive ? 'active' : 'coming_soon',
+      hidden: isHidden,
+      order: Number.isFinite(parsedOrder) ? Math.max(1, Math.min(999, Math.round(parsedOrder))) : i + 1
+    });
+  }
+  out.sort((a, b) => a.order - b.order);
+  return out;
+}
+
+function normalizeCourseSubjectsMapClient(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const clean: Record<string, string> = {};
+  const slugToKey: Record<string, string> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 120) break;
+    const courseKey = String(k || '').trim().slice(0, 80);
+    const subjId = normalizeSubjectIdClient(v);
+    if (!courseKey || !subjId) continue;
+    const cSlug = courseKey.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    if (cSlug && slugToKey[cSlug] && slugToKey[cSlug] !== courseKey) {
+      delete clean[slugToKey[cSlug]];
+    }
+    if (cSlug) slugToKey[cSlug] = courseKey;
+    clean[courseKey] = subjId;
+    count++;
+  }
+  return clean;
 }
 
 function normalizeReelCategoriesList(raw: unknown): Array<{ id: string; name: string }> | undefined {
@@ -2321,6 +2400,12 @@ async function syncSiteConfigToFirestore(rawCfg: Partial<SiteConfig> | SiteConfi
       ...(Array.isArray(cfg.reelCategories)
         ? { reelCategories: normalizeReelCategoriesList(cfg.reelCategories) || [] }
         : {}),
+      ...(Array.isArray(cfg.subjects)
+        ? { subjects: normalizeSubjectsListClient(cfg.subjects) || [] }
+        : {}),
+      ...(cfg.courseSubjects && typeof cfg.courseSubjects === 'object'
+        ? { courseSubjects: normalizeCourseSubjectsMapClient(cfg.courseSubjects) || {} }
+        : {}),
       updatedBy: fbUser.uid,
       updatedAt: serverTimestamp()
     };
@@ -3748,6 +3833,7 @@ async function syncUserProfileToFirestore(
         lastLessonVideoIndex: ls.lastLessonVideoIndex,
         videoProgressJson: ls.videoProgressJson,
         lessonProgressJson: ls.lessonProgressJson,
+        pendingUnlockRequestsJson: '[]',
         lastLessonUpdatedAt: ls.lastLessonUpdatedAt,
         ...(knownRegisteredAt ? { registeredAt: knownRegisteredAt } : {}),
         createdAt: serverTimestamp(),
@@ -4081,9 +4167,131 @@ function isFirestoreAdminReady(): boolean {
   );
 }
 
+async function syncUserPendingUnlocksToFirestore(
+  profile: UserProfile | null,
+  pendingJson: string
+): Promise<boolean> {
+  if (!profile?.email) return false;
+  if (firestoreOfflineDetected || !(await probeFirestoreReachable(true))) return false;
+  await waitForFirebaseAuthReady(1200);
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser) return false;
+  const safeJson = serializePendingUnlockRequestsJson(parsePendingUnlockRequestsJson(pendingJson));
+  const docPath = `users/${fbUser.uid}`;
+  try {
+    const ref = doc(firestoreDb, 'users', fbUser.uid);
+    const snap = await getDoc(ref).catch(() => null);
+    if (!snap || !snap.exists()) return false;
+    await setDoc(
+      ref,
+      {
+        pendingUnlockRequestsJson: safeJson,
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+    return true;
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.UPDATE, docPath);
+    } catch {
+      // non-fatal mirror
+    }
+    return false;
+  }
+}
+
+interface PendingUnlockMirrorItem {
+  requestId: string;
+  planType: string;
+  lessonId: string;
+  courseName: string;
+  amountLabel: string;
+  status: 'pending';
+  createdAt: string;
+}
+
+function normalizePendingUnlockItem(raw: any): PendingUnlockMirrorItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const requestId = String(raw.requestId || raw.id || '').trim().slice(0, 80);
+  if (!requestId) return null;
+  const status = String(raw.status || 'pending').trim().toLowerCase();
+  if (status !== 'pending') return null;
+  const rawPlan = String(raw.planType || 'course').trim().toLowerCase();
+  const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'monthly', 'annual'].includes(rawPlan)
+    ? rawPlan
+    : 'course';
+  return {
+    requestId,
+    planType,
+    lessonId: String(raw.lessonId || '').trim().slice(0, 128),
+    courseName: String(raw.courseName || '').trim().slice(0, 80),
+    amountLabel: String(raw.amountLabel || '').trim().slice(0, 60),
+    status: 'pending',
+    createdAt: String(raw.createdAt || raw.updatedAt || '').trim().slice(0, 40)
+  };
+}
+
+function parsePendingUnlockRequestsJson(raw: unknown): PendingUnlockMirrorItem[] {
+  let arr: any = null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      arr = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  } else if (Array.isArray(raw)) {
+    arr = raw;
+  }
+  if (!Array.isArray(arr)) return [];
+  const seen = new Set<string>();
+  const out: PendingUnlockMirrorItem[] = [];
+  for (const item of arr) {
+    const norm = normalizePendingUnlockItem(item);
+    if (!norm || seen.has(norm.requestId)) continue;
+    seen.add(norm.requestId);
+    out.push(norm);
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
+function serializePendingUnlockRequestsJson(items: PendingUnlockMirrorItem[]): string {
+  const clean = parsePendingUnlockRequestsJson(items);
+  let jsonStr = JSON.stringify(clean);
+  while (jsonStr.length > 7900 && clean.length > 0) {
+    clean.pop();
+    jsonStr = JSON.stringify(clean);
+  }
+  return jsonStr;
+}
+
+function buildPendingUnlockRequestsJsonForUser(
+  requests: SubscriptionRequest[],
+  userId?: string,
+  excludeRequestId?: string
+): string {
+  const uid = String(userId || '').trim();
+  const excluded = String(excludeRequestId || '').trim();
+  const filtered = (Array.isArray(requests) ? requests : [])
+    .filter((r) => {
+      if (!r || String(r.status || '').trim().toLowerCase() !== 'pending') return false;
+      if (excluded && String(r.requestId || '').trim() === excluded) return false;
+      if (uid && String(r.userId || '').trim() !== uid && String(r.studentUid || '').trim() !== uid) return false;
+      return true;
+    })
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  return serializePendingUnlockRequestsJson(
+    filtered.map(normalizePendingUnlockItem).filter(Boolean) as PendingUnlockMirrorItem[]
+  );
+}
+
 async function syncSubscriptionRequestToFirestore(
   reqDoc: SubscriptionRequest,
-  profile: UserProfile
+  profile: UserProfile,
+  allMyRequests?: SubscriptionRequest[]
 ): Promise<boolean> {
   if (!reqDoc?.requestId || !profile?.email) return false;
   if (!(await probeFirestoreReachable(true))) return false;
@@ -4130,6 +4338,15 @@ async function syncSubscriptionRequestToFirestore(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
+    const combinedList = [
+      reqDoc,
+      ...(Array.isArray(allMyRequests) ? allMyRequests.filter((r) => r.requestId !== reqDoc.requestId) : [])
+    ];
+    const nextPendingJson =
+      profile.pendingUnlockRequestsJson && parsePendingUnlockRequestsJson(profile.pendingUnlockRequestsJson).some((x) => x.requestId === reqDoc.requestId)
+        ? serializePendingUnlockRequestsJson(parsePendingUnlockRequestsJson(profile.pendingUnlockRequestsJson))
+        : buildPendingUnlockRequestsJsonForUser(combinedList);
+    await syncUserPendingUnlocksToFirestore(profile, nextPendingJson).catch(() => false);
     return true;
   } catch (err) {
     try {
@@ -4704,6 +4921,17 @@ async function mirrorAdminApprovalToFirestore(
             updatedProfile.createdAt,
             exData.createdAt
           ).slice(0, 40);
+          const existingPendingItems = parsePendingUnlockRequestsJson(exData.pendingUnlockRequestsJson);
+          const resolvedPendingJson =
+            updatedProfile.pendingUnlockRequestsJson !== undefined
+              ? serializePendingUnlockRequestsJson(
+                  parsePendingUnlockRequestsJson(updatedProfile.pendingUnlockRequestsJson).filter(
+                    (it) => !reqDoc?.requestId || it.requestId !== reqDoc.requestId
+                  )
+                )
+              : serializePendingUnlockRequestsJson(
+                  existingPendingItems.filter((it) => !reqDoc?.requestId || it.requestId !== reqDoc.requestId)
+                );
           const updatePayload: Record<string, unknown> = {
             username: safeUsername,
             email: targetEmail,
@@ -4719,6 +4947,7 @@ async function mirrorAdminApprovalToFirestore(
             subscribedCourses: safeSubCourses,
             practiceLessonIds: safePracLessons,
             practiceCourses: safePracCourses,
+            pendingUnlockRequestsJson: resolvedPendingJson,
             mustChangePassword: Boolean(updatedProfile.mustChangePassword),
             isNewUser: Boolean(updatedProfile.isNewUser),
             ...(earliestReg ? { registeredAt: earliestReg } : {}),
@@ -4753,6 +4982,14 @@ async function mirrorAdminApprovalToFirestore(
             subscribedCourses: safeSubCourses,
             practiceLessonIds: safePracLessons,
             practiceCourses: safePracCourses,
+            pendingUnlockRequestsJson:
+              updatedProfile.pendingUnlockRequestsJson !== undefined
+                ? serializePendingUnlockRequestsJson(
+                    parsePendingUnlockRequestsJson(updatedProfile.pendingUnlockRequestsJson).filter(
+                      (it) => !reqDoc?.requestId || it.requestId !== reqDoc.requestId
+                    )
+                  )
+                : '[]',
             linkedProviders: safeProviders,
             mustChangePassword: Boolean(updatedProfile.mustChangePassword),
             isNewUser: Boolean(updatedProfile.isNewUser),
@@ -4996,6 +5233,10 @@ async function refreshStudentAccessAndRequests(
               lastLessonVideoIndex: normalizeLearningVideoIndex(raw.lastLessonVideoIndex),
               videoProgressJson: serializeVideoProgressMap(parseVideoProgressMap(raw.videoProgressJson)),
               lessonProgressJson: serializeLessonProgressMap(parseLessonProgressMap(raw.lessonProgressJson)),
+              pendingUnlockRequestsJson:
+                raw.pendingUnlockRequestsJson !== undefined
+                  ? serializePendingUnlockRequestsJson(parsePendingUnlockRequestsJson(raw.pendingUnlockRequestsJson))
+                  : undefined,
               lastLessonUpdatedAt: String(raw.lastLessonUpdatedAt || '').trim().slice(0, 40),
               ...(fsRegisteredAt ? { registeredAt: fsRegisteredAt, createdAt: fsRegisteredAt } : {}),
               updatedAt: firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString()
@@ -5007,6 +5248,14 @@ async function refreshStudentAccessAndRequests(
                 fsRegisteredAt &&
                   (parseRegistrationMs(state.profile.createdAt) === 0 ||
                     parseRegistrationMs(fsRegisteredAt) < parseRegistrationMs(state.profile.createdAt))
+              );
+              const fsUpdatedMs = parseIsoTimestamp(fsProfile.updatedAt);
+              const curUpdatedMs = parseIsoTimestamp(state.profile.updatedAt);
+              const fsHasPendingField = raw.pendingUnlockRequestsJson !== undefined;
+              const pendingUnlocksChanged = Boolean(
+                fsHasPendingField &&
+                  fsUpdatedMs >= curUpdatedMs &&
+                  fsProfile.pendingUnlockRequestsJson !== state.profile.pendingUnlockRequestsJson
               );
               const nextProfile = shouldMergeEntitlements
                 ? mergeProfilesEntitlementSafe(fsProfile, state.profile, false, false)
@@ -5020,6 +5269,9 @@ async function refreshStudentAccessAndRequests(
                         }
                       : {})
                   };
+              if (pendingUnlocksChanged && fsProfile.pendingUnlockRequestsJson !== undefined) {
+                nextProfile.pendingUnlockRequestsJson = fsProfile.pendingUnlockRequestsJson;
+              }
               const learningChanged =
                 nextProfile.lastLessonId !== state.profile.lastLessonId ||
                 nextProfile.lastLessonTab !== state.profile.lastLessonTab ||
@@ -5032,7 +5284,7 @@ async function refreshStudentAccessAndRequests(
                 nextProfile.membershipPlan !== state.profile.membershipPlan ||
                 nextProfile.membershipExpiresAt !== state.profile.membershipExpiresAt ||
                 Boolean(fsMemUpdatedAt && nextProfile.membershipUpdatedAt !== state.profile.membershipUpdatedAt);
-              if (membershipChanged || learningChanged || regChanged) {
+              if (membershipChanged || learningChanged || regChanged || pendingUnlocksChanged) {
                 state.profile = nextProfile;
                 writeLocalLearningStateCache(nextProfile.uid, extractLearningStateFromSource(nextProfile));
                 const ov = readOverlayStore();
@@ -5066,7 +5318,15 @@ async function refreshStudentAccessAndRequests(
               const createdAt = firestoreTimestampToIso(raw.createdAt);
               const updatedAt = firestoreTimestampToIso(raw.updatedAt) || createdAt;
               const cur = ov.requests[reqId];
-              ov.requests[reqId] = {
+              const baseR = baseWorkbookStore.requests[reqId];
+              const fsMs = parseIsoTimestamp(updatedAt);
+              const existingFinal =
+                (baseR && (baseR.status === 'approved' || baseR.status === 'rejected') ? baseR : null) ||
+                (cur && (cur.status === 'approved' || cur.status === 'rejected') ? cur : null);
+              if (fsStatus === 'pending' && existingFinal && parseIsoTimestamp(existingFinal.updatedAt) >= fsMs) {
+                return;
+              }
+              const nextReqObj: SubscriptionRequest = {
                 requestId: reqId,
                 userId: state.profile?.uid || fbUser.uid,
                 studentUid: String(raw.studentUid || state.profile?.uid || ''),
@@ -5091,9 +5351,47 @@ async function refreshStudentAccessAndRequests(
                 createdAt,
                 updatedAt
               };
+              ov.requests[reqId] = nextReqObj;
+              if ((fsStatus === 'approved' || fsStatus === 'rejected') && baseWorkbookStore.requests[reqId]) {
+                baseWorkbookStore.requests[reqId] = { ...nextReqObj };
+              }
               ovChanged = true;
             });
-            if (ovChanged) writeOverlayStore(ov);
+            if (ovChanged) {
+              writeOverlayStore(ov);
+              const myUid = String(state.profile?.uid || state.user?.uid || '');
+              const myEmail = String(state.profile?.email || state.user?.email || '').trim().toLowerCase();
+              const nextMyMap = new Map<string, SubscriptionRequest>();
+              for (const existing of state.myRequests || []) {
+                if (existing?.requestId && !cancelledMap[existing.requestId]) {
+                  nextMyMap.set(existing.requestId, existing);
+                }
+              }
+              for (const ovReq of Object.values(ov.requests || {})) {
+                if (!ovReq?.requestId || cancelledMap[ovReq.requestId]) continue;
+                const belongsToMe =
+                  ovReq.userId === myUid ||
+                  ovReq.studentUid === myUid ||
+                  (myEmail && String(ovReq.userEmail || '').toLowerCase() === myEmail);
+                if (!belongsToMe) continue;
+                const cur = nextMyMap.get(ovReq.requestId);
+                if (!cur) {
+                  nextMyMap.set(ovReq.requestId, ovReq);
+                } else {
+                  const curFinal = cur.status === 'approved' || cur.status === 'rejected';
+                  const ovFinal = ovReq.status === 'approved' || ovReq.status === 'rejected';
+                  if ((ovFinal && !curFinal) || parseIsoTimestamp(ovReq.updatedAt) >= parseIsoTimestamp(cur.updatedAt)) {
+                    nextMyMap.set(ovReq.requestId, ovReq);
+                  }
+                }
+              }
+              state.myRequests = Array.from(nextMyMap.values()).sort(
+                (a, b) => parseIsoTimestamp(b.createdAt) - parseIsoTimestamp(a.createdAt)
+              );
+              if (state.profile) {
+                state.profile.pendingUnlockRequestsJson = buildPendingUnlockRequestsJsonForUser(state.myRequests);
+              }
+            }
           }
         } catch {
           // non-fatal Firestore student check
@@ -5861,7 +6159,17 @@ function getMergedDataset(): ExcelDataset {
       continue;
     }
     const baseR = merged.requests[id];
-    if (!baseR || (r as any)._pendingServerSync || parseIsoTimestamp(r.updatedAt) >= parseIsoTimestamp(baseR.updatedAt)) {
+    const baseFinal = baseR && (baseR.status === 'approved' || baseR.status === 'rejected');
+    const ovFinal = r.status === 'approved' || r.status === 'rejected';
+    if (baseFinal && !ovFinal && parseIsoTimestamp(baseR.updatedAt) >= parseIsoTimestamp(r.updatedAt)) {
+      continue;
+    }
+    if (
+      !baseR ||
+      (ovFinal && !baseFinal) ||
+      ((r as any)._pendingServerSync && !baseFinal) ||
+      parseIsoTimestamp(r.updatedAt) >= parseIsoTimestamp(baseR.updatedAt)
+    ) {
       merged.requests[id] = { ...r };
     }
   }
@@ -6462,6 +6770,12 @@ function normalizeSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteC
       : [...DEFAULT_SITE_CONFIG.featuredGameIds],
     ...(Array.isArray(raw?.reelCategories)
       ? { reelCategories: normalizeReelCategoriesList(raw.reelCategories) || [] }
+      : {}),
+    ...(Array.isArray(raw?.subjects)
+      ? { subjects: normalizeSubjectsListClient(raw.subjects) || [] }
+      : {}),
+    ...(raw?.courseSubjects && typeof raw.courseSubjects === 'object'
+      ? { courseSubjects: normalizeCourseSubjectsMapClient(raw.courseSubjects) || {} }
       : {}),
     inactivityTimeoutMinutes: (() => {
       const rawTimeout = Number(raw?.inactivityTimeoutMinutes);
@@ -7637,22 +7951,45 @@ function applySessionPayload(
     const myUid = String(state.user?.uid || state.profile?.uid || '');
     const myEmail = String(state.user?.email || state.profile?.email || '').trim().toLowerCase();
     const mergedMap = new Map<string, SubscriptionRequest>();
+    let overlayCleaned = false;
     for (const r of data.myRequests as SubscriptionRequest[]) {
-      if (r?.requestId && !cancelledMap[r.requestId]) {
-        mergedMap.set(r.requestId, r);
+      if (!r?.requestId || cancelledMap[r.requestId]) continue;
+      mergedMap.set(r.requestId, r);
+      const ovCur = overlay.requests[r.requestId];
+      const serverFinal = r.status === 'approved' || r.status === 'rejected';
+      if (ovCur && serverFinal && ovCur.status === 'pending') {
+        delete overlay.requests[r.requestId];
+        overlayCleaned = true;
+      }
+      if (serverFinal && baseWorkbookStore.requests[r.requestId]?.status === 'pending') {
+        baseWorkbookStore.requests[r.requestId] = { ...r };
       }
     }
     for (const r of Object.values(overlay.requests || {})) {
       if (!r?.requestId || cancelledMap[r.requestId]) continue;
-      if ((r as any)._pendingServerSync && (r.userId === myUid || (myEmail && String(r.userEmail || '').toLowerCase() === myEmail))) {
-        if (!mergedMap.has(r.requestId)) {
+      const belongsToMe =
+        r.userId === myUid ||
+        r.studentUid === myUid ||
+        (myEmail && String(r.userEmail || '').toLowerCase() === myEmail);
+      if (!belongsToMe) continue;
+      const existing = mergedMap.get(r.requestId);
+      if (!existing && (r as any)._pendingServerSync) {
+        mergedMap.set(r.requestId, r);
+      } else if (existing && (r.status === 'approved' || r.status === 'rejected') && existing.status === 'pending') {
+        if (parseIsoTimestamp(r.updatedAt) >= parseIsoTimestamp(existing.updatedAt)) {
           mergedMap.set(r.requestId, r);
         }
       }
     }
+    if (overlayCleaned) {
+      writeOverlayStore(overlay);
+    }
     state.myRequests = Array.from(mergedMap.values()).sort(
       (a, b) => parseIsoTimestamp(b.createdAt) - parseIsoTimestamp(a.createdAt)
     );
+    if (state.profile) {
+      state.profile.pendingUnlockRequestsJson = buildPendingUnlockRequestsJsonForUser(state.myRequests);
+    }
   }
   if (data.lessonCatalog && typeof data.lessonCatalog === 'object') {
     const entries = Array.isArray(data.lessonCatalog)
@@ -11350,6 +11687,17 @@ async function submitSubscriptionRequest(params: {
           _savedLocallyOnly: false
         };
         state.myRequests = state.myRequests.map((r) => (r.requestId === requestId ? enrichedReq : r));
+        if (state.profile) {
+          state.profile.pendingUnlockRequestsJson = buildPendingUnlockRequestsJsonForUser(state.myRequests);
+        }
+        // Mirror online request + user pendingUnlockRequestsJson to Firebase Firestore so all devices/VPN states stay in sync
+        const fsMirrored = state.profile
+          ? await syncSubscriptionRequestToFirestore(enrichedReq, state.profile, state.myRequests).catch(() => false)
+          : false;
+        if (fsMirrored) {
+          enrichedReq._firestoreSynced = true;
+          state.myRequests = state.myRequests.map((r) => (r.requestId === requestId ? enrichedReq : r));
+        }
         saveSessionCache();
         emitState();
         return enrichedReq;
@@ -11365,7 +11713,12 @@ async function submitSubscriptionRequest(params: {
   }
 
   // Fallback without VPN / offline: save to Firestore Cloud Queue + local overlay + portable Request Code
-  const fsSynced = await syncSubscriptionRequestToFirestore(baseDraft, state.profile).catch(() => false);
+  const nextLocalRequests = [baseDraft, ...(state.myRequests || []).filter((r) => r.requestId !== requestId)];
+  const nextPendingJson = buildPendingUnlockRequestsJsonForUser(nextLocalRequests);
+  if (state.profile) {
+    state.profile.pendingUnlockRequestsJson = nextPendingJson;
+  }
+  const fsSynced = await syncSubscriptionRequestToFirestore(baseDraft, state.profile, nextLocalRequests).catch(() => false);
   const deliveredVia: 'firestore' | 'local' = fsSynced ? 'firestore' : 'local';
   const localReq: SubscriptionRequest & { _pendingServerSync?: boolean; _savedLocallyOnly?: boolean } = {
     ...baseDraft,
@@ -11381,6 +11734,9 @@ async function submitSubscriptionRequest(params: {
   writeOverlayStore(overlay);
 
   state.myRequests = [localReq, ...(state.myRequests || []).filter((r) => r.requestId !== requestId)];
+  if (state.profile) {
+    state.profile.pendingUnlockRequestsJson = buildPendingUnlockRequestsJsonForUser(state.myRequests);
+  }
   if (getComputedAdmin()) {
     state.allRequests = [localReq, ...(state.allRequests || []).filter((r) => r.requestId !== requestId)];
   }
@@ -11397,6 +11753,15 @@ async function cancelPendingRequest(requestId: string): Promise<{ _savedLocallyO
   const wasUnsyncedLocalOnly = Boolean(localTarget && localTarget._pendingServerSync);
 
   void cancelSubscriptionRequestInFirestore(cleanId).catch(() => {});
+  const nextPendingAfterCancel = buildPendingUnlockRequestsJsonForUser(
+    (state.myRequests || []).filter((r) => r.requestId !== cleanId),
+    '',
+    cleanId
+  );
+  if (state.profile) {
+    state.profile.pendingUnlockRequestsJson = nextPendingAfterCancel;
+    void syncUserPendingUnlocksToFirestore(state.profile, nextPendingAfterCancel).catch(() => {});
+  }
 
   if (wasUnsyncedLocalOnly) {
     delete overlayBefore.requests[cleanId];
@@ -11422,6 +11787,10 @@ async function cancelPendingRequest(requestId: string): Promise<{ _savedLocallyO
         if (freshOv.cancelledRequestIds) delete freshOv.cancelledRequestIds[cleanId];
         writeOverlayStore(freshOv);
         applySessionPayload(res.data);
+        if (state.profile) {
+          state.profile.pendingUnlockRequestsJson = buildPendingUnlockRequestsJsonForUser(state.myRequests);
+        }
+        saveSessionCache();
         emitState();
         return { _savedLocallyOnly: false };
       }
@@ -11615,6 +11984,12 @@ async function rejectSubscriptionRequest(
   const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
   const dataset = getMergedDataset();
   const existingReq = dataset.requests[requestId] || (state.allRequests || []).find((r) => r.requestId === requestId) || null;
+  const reqEmailLower = String(existingReq?.userEmail || '').trim().toLowerCase();
+  const matchedRejectUserEntry = existingReq
+    ? dataset.users[existingReq.userId] ||
+      (existingReq.studentUid ? dataset.users[existingReq.studentUid] : undefined) ||
+      Object.values(dataset.users).find((u) => reqEmailLower && String(u?.profile?.email || '').trim().toLowerCase() === reqEmailLower)
+    : undefined;
 
   if (hasBackend && hasToken) {
     try {
@@ -11628,8 +12003,19 @@ async function rejectSubscriptionRequest(
         writeOverlayStore(cleanOv);
         applyAdminMutationPayload(res.data);
         syncBaseWorkbookFromServerPayload(res.data);
-        const fsMirrored = existingReq
-          ? await mirrorAdminApprovalToFirestore(existingReq, null, 'rejected', adminNote).catch(() => false)
+        const rejectedProfile = (res.data.user as UserProfile | null) || matchedRejectUserEntry?.profile || null;
+        const profileForFs = rejectedProfile
+          ? {
+              ...rejectedProfile,
+              pendingUnlockRequestsJson: buildPendingUnlockRequestsJsonForUser(
+                Array.isArray(res.data.allRequests) ? (res.data.allRequests as SubscriptionRequest[]) : (state.allRequests || []),
+                rejectedProfile.uid,
+                requestId
+              )
+            }
+          : null;
+        const fsMirrored = existingReq || profileForFs
+          ? await mirrorAdminApprovalToFirestore(existingReq, profileForFs, 'rejected', adminNote).catch(() => false)
           : false;
         emitState();
         return {
@@ -11661,13 +12047,34 @@ async function rejectSubscriptionRequest(
   };
   const overlay = readOverlayStore();
   overlay.requests[requestId] = updatedReq;
+  const offlineTargetProfile = matchedRejectUserEntry?.profile
+    ? {
+        ...matchedRejectUserEntry.profile,
+        pendingUnlockRequestsJson: buildPendingUnlockRequestsJsonForUser(
+          Object.values({ ...dataset.requests, [requestId]: updatedReq }),
+          matchedRejectUserEntry.profile.uid,
+          requestId
+        ),
+        updatedAt: updatedReq.updatedAt
+      }
+    : null;
+  if (offlineTargetProfile) {
+    overlay.users[offlineTargetProfile.uid] = {
+      profile: offlineTargetProfile,
+      passwordHash: matchedRejectUserEntry?.passwordHash || overlay.users[offlineTargetProfile.uid]?.passwordHash || '',
+      _adminEditedLocal: true
+    };
+    if (baseWorkbookStore.users[offlineTargetProfile.uid]) {
+      baseWorkbookStore.users[offlineTargetProfile.uid].profile = { ...offlineTargetProfile };
+    }
+  }
   writeOverlayStore(overlay);
   if (baseWorkbookStore.requests[requestId]) {
     baseWorkbookStore.requests[requestId] = { ...updatedReq };
   }
   const fsMirrored = await mirrorAdminApprovalToFirestore(
     existingReq,
-    null,
+    offlineTargetProfile,
     'rejected',
     adminNote
   ).catch(() => false);

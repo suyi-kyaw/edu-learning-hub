@@ -11014,6 +11014,360 @@
     };
   }
 
+  // --- Admin Subjects & Languages Helpers ---
+  function normalizeAdminSubjectId(raw) {
+    if (window.LinguaBackend && typeof window.LinguaBackend.normalizeSubjectId === 'function') {
+      return window.LinguaBackend.normalizeSubjectId(raw);
+    }
+    return String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60);
+  }
+
+  function getAdminSubjectsList() {
+    if (window.LinguaBackend && typeof window.LinguaBackend.getConfiguredSubjects === 'function') {
+      return window.LinguaBackend.getConfiguredSubjects(state.siteConfig, { includeHidden: true });
+    }
+    if (Array.isArray(state.siteConfig?.subjects)) {
+      return state.siteConfig.subjects.map((s, idx) => ({
+        id: normalizeAdminSubjectId(s?.id || s?.name || `subject-${idx + 1}`),
+        name: String(s?.name || s?.id || '').trim(),
+        nativeGlyph: String(s?.nativeGlyph || s?.glyph || String(s?.name || '').slice(0, 2)).trim(),
+        subtitle: String(s?.subtitle || '').trim(),
+        description: String(s?.description || '').trim(),
+        status: String(s?.status || 'active').toLowerCase() === 'active' ? 'active' : 'coming_soon',
+        hidden: Boolean(s?.hidden === true || s?.visible === false),
+        order: Number.isFinite(Number(s?.order)) ? Number(s.order) : idx + 1
+      }));
+    }
+    return [];
+  }
+
+  function getAdminCourseSubjectId(courseName) {
+    if (window.LinguaBackend && typeof window.LinguaBackend.getCourseSubjectId === 'function') {
+      return window.LinguaBackend.getCourseSubjectId(courseName, state.siteConfig);
+    }
+    const map = state.siteConfig?.courseSubjects || {};
+    const raw = String(courseName || '').trim();
+    if (raw && map[raw]) return normalizeAdminSubjectId(map[raw]) || 'chinese';
+    const matchKey = Object.keys(map).find((k) => courseSlug(k) === courseSlug(raw));
+    if (matchKey && map[matchKey]) return normalizeAdminSubjectId(map[matchKey]) || 'chinese';
+    return 'chinese';
+  }
+
+  function getAdminSubjectNameById(subjectId) {
+    const norm = normalizeAdminSubjectId(subjectId) || 'chinese';
+    const match = getAdminSubjectsList().find((s) => s.id === norm);
+    if (match) return match.name;
+    return norm.charAt(0).toUpperCase() + norm.slice(1);
+  }
+
+  function getCoursesForSubjectAdmin(subjectId, coursesList) {
+    const target = normalizeAdminSubjectId(subjectId);
+    const list = Array.isArray(coursesList) ? coursesList : getAdminCoursesList();
+    return list.filter((cName) => getAdminCourseSubjectId(cName) === target);
+  }
+
+  async function saveAdminSubjectsPayload(nextSubjects, nextCourseSubjects, statusLabel, successMsg) {
+    if (!window.LinguaAuth || typeof window.LinguaAuth.saveSiteConfig !== 'function') {
+      throw new Error('Site configuration storage is unavailable.');
+    }
+    const orderedSubjects = (Array.isArray(nextSubjects) ? nextSubjects : []).map((s, idx) => ({
+      id: normalizeAdminSubjectId(s.id || s.name),
+      name: String(s.name || '').trim().slice(0, 80),
+      nativeGlyph: String(s.nativeGlyph || String(s.name || '').slice(0, 2)).trim().slice(0, 12),
+      subtitle: String(s.subtitle || '').trim().slice(0, 120),
+      description: String(s.description || '').trim().slice(0, 320),
+      status: s.status === 'active' ? 'active' : 'coming_soon',
+      hidden: Boolean(s.hidden),
+      order: idx + 1
+    }));
+    const cleanCourseSubjects =
+      nextCourseSubjects && typeof nextCourseSubjects === 'object'
+        ? { ...nextCourseSubjects }
+        : { ...(state.siteConfig?.courseSubjects || {}) };
+    setSyncStatus(statusLabel || 'Saving subjects…');
+    const saved = await window.LinguaAuth.saveSiteConfig({
+      subjects: orderedSubjects,
+      courseSubjects: cleanCourseSubjects
+    });
+    state.siteConfig = saved;
+    if (saved && saved._savedLocallyOnly) {
+      setSyncStatus('Saved locally (Static Host)');
+      toast(
+        `${successMsg} (Saved in browser storage — connect Worker URL or Export site-config.json to publish.)`,
+        'info'
+      );
+    } else {
+      setSyncStatus('Saved & Synced');
+      toast(successMsg);
+    }
+    renderActiveTab();
+    return saved;
+  }
+
+  function openSubjectEditorModal(existingSubject) {
+    const isEdit = Boolean(existingSubject && existingSubject.id);
+    const currentSubjects = getAdminSubjectsList();
+    const coursesList = getAdminCoursesList();
+    const lessons = state.lessonsData.Lessons || [];
+    const targetId = isEdit ? existingSubject.id : '';
+    const initialName = isEdit ? existingSubject.name : '';
+    const initialGlyph = isEdit ? existingSubject.nativeGlyph : '';
+    const initialSubtitle = isEdit ? existingSubject.subtitle : '';
+    const initialDesc = isEdit ? existingSubject.description : '';
+    const initialStatus = isEdit ? existingSubject.status : 'coming_soon';
+    const initialVisible = isEdit ? !existingSubject.hidden : true;
+
+    const coursesChecklistHtml = coursesList.length
+      ? coursesList
+          .map((cName) => {
+            const curSubjId = getAdminCourseSubjectId(cName);
+            const curSubjName = getAdminSubjectNameById(curSubjId);
+            const isAssignedHere = isEdit && curSubjId === targetId;
+            const lessonCount = lessons.filter((l) => courseSlug(getLessonCourse(l)) === courseSlug(cName)).length;
+            const otherOwnerNote =
+              !isAssignedHere && curSubjName
+                ? `<span class="admin-subj-course-owner">Currently in ${escapeHTML(curSubjName)}</span>`
+                : '';
+            return `
+              <label class="admin-subj-course-option">
+                <input type="checkbox" name="subjAssignedCourse" value="${escapeHTML(cName)}" ${isAssignedHere ? 'checked' : ''} />
+                <span class="admin-subj-course-main">
+                  <strong>${escapeHTML(cName)}</strong>
+                  <span class="admin-subj-course-meta">${lessonCount} ${lessonCount === 1 ? 'lesson' : 'lessons'}</span>
+                </span>
+                ${otherOwnerNote}
+              </label>
+            `;
+          })
+          .join('')
+      : `<div class="admin-subj-course-empty">No courses created yet. You can assign courses to this subject anytime after creating them below.</div>`;
+
+    openModal(`
+      <div class="admin-panel-head" style="margin-bottom:12px;">
+        <div>
+          <h2>${isEdit ? `Edit Subject: ${escapeHTML(existingSubject.name)}` : 'Create New Subject'}</h2>
+          <p>${
+            isEdit
+              ? 'Update subject details, student visibility, availability status, and assigned courses.'
+              : 'Add a new language or subject for the student Subjects page and Homepage preview.'
+          }</p>
+        </div>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="subjCloseBtn" aria-label="Close modal">✕</button>
+      </div>
+      <form id="subjectEditorForm">
+        ${renderShowInLessonPageBanner({
+          checkboxId: 'subjShowToStudents',
+          badgeId: 'subjShowToStudentsBadge',
+          checked: initialVisible,
+          noteHtml:
+            'When checked, this subject appears on both the student Subjects page and the Homepage preview. Uncheck to hide it from students while preparing it in Admin.'
+        })}
+        <div class="admin-grid-3">
+          <div class="admin-field">
+            <label for="subjName">Subject Name *</label>
+            <input type="text" class="admin-input" id="subjName" value="${escapeHTML(initialName)}" placeholder="e.g. Korean, Science" maxlength="80" required />
+          </div>
+          <div class="admin-field">
+            <label for="subjGlyph">Glyph / Symbol</label>
+            <input type="text" class="admin-input" id="subjGlyph" value="${escapeHTML(initialGlyph)}" placeholder="e.g. 한, Aa, ∑, 汉语" maxlength="12" />
+          </div>
+          <div class="admin-field">
+            <label for="subjStatus">Availability Status</label>
+            <select class="admin-input" id="subjStatus">
+              <option value="active" ${initialStatus === 'active' ? 'selected' : ''}>Available (opens courses)</option>
+              <option value="coming_soon" ${initialStatus !== 'active' ? 'selected' : ''}>Coming Soon (non-clickable)</option>
+            </select>
+          </div>
+        </div>
+        <div class="admin-field" style="margin-top:12px;">
+          <label for="subjSubtitle">Subtitle</label>
+          <input type="text" class="admin-input" id="subjSubtitle" value="${escapeHTML(initialSubtitle)}" placeholder="e.g. Hangul, Grammar & Everyday Conversation" maxlength="120" />
+        </div>
+        <div class="admin-field" style="margin-top:12px;">
+          <label for="subjDescription">Description</label>
+          <textarea class="admin-input" id="subjDescription" rows="2" maxlength="320" placeholder="Short summary shown on the student Subjects card.">${escapeHTML(initialDesc)}</textarea>
+        </div>
+        <div class="admin-field" style="margin-top:14px;">
+          <label>Assign Courses to This Subject</label>
+          <div class="admin-subj-courses-box" id="subjCoursesList">
+            ${coursesChecklistHtml}
+          </div>
+          <div style="font-size:0.76rem; color:#64748b; margin-top:4px;">
+            Checked courses open under this subject when students select it. Unassigned courses stay safe and default to Chinese.
+          </div>
+        </div>
+        <div id="subjErrorBox" class="admin-backend-status is-error" hidden style="margin-top:10px;"></div>
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:18px;">
+          <button type="button" class="admin-btn admin-btn-secondary" id="subjCancelBtn">Cancel</button>
+          <button type="submit" class="admin-btn admin-btn-primary" id="subjSubmitBtn">${isEdit ? 'Save Subject' : 'Create Subject'}</button>
+        </div>
+      </form>
+    `);
+
+    bindShowInLessonPageToggle('subjShowToStudents', 'subjShowToStudentsBadge');
+    document.getElementById('subjCloseBtn').onclick = requestCloseModal;
+    document.getElementById('subjCancelBtn').onclick = requestCloseModal;
+    document.getElementById('subjName').focus();
+
+    document.getElementById('subjectEditorForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const errBox = document.getElementById('subjErrorBox');
+      const submitBtn = document.getElementById('subjSubmitBtn');
+      const name = String(document.getElementById('subjName').value || '').trim();
+      const rawGlyph = String(document.getElementById('subjGlyph').value || '').trim();
+      const subtitle = String(document.getElementById('subjSubtitle').value || '').trim();
+      const description = String(document.getElementById('subjDescription').value || '').trim();
+      const status = document.getElementById('subjStatus').value === 'active' ? 'active' : 'coming_soon';
+      const hidden = !Boolean(document.getElementById('subjShowToStudents')?.checked);
+
+      if (!name) {
+        errBox.hidden = false;
+        errBox.textContent = 'Please enter a subject name.';
+        return;
+      }
+
+      let resolvedId = isEdit ? existingSubject.id : normalizeAdminSubjectId(name);
+      if (!resolvedId) {
+        resolvedId = `subject-${Date.now().toString(36)}`;
+      }
+      if (!isEdit) {
+        const existingIds = new Set(currentSubjects.map((s) => s.id));
+        if (existingIds.has(resolvedId)) {
+          let suffix = 2;
+          while (existingIds.has(`${resolvedId}-${suffix}`)) suffix++;
+          resolvedId = `${resolvedId}-${suffix}`;
+        }
+      }
+
+      const glyph = rawGlyph || name.slice(0, 2);
+      const nextSubjects = isEdit
+        ? currentSubjects.map((s) =>
+            s.id === existingSubject.id
+              ? { ...s, name, nativeGlyph: glyph, subtitle, description, status, hidden }
+              : { ...s }
+          )
+        : [
+            ...currentSubjects.map((s) => ({ ...s })),
+            {
+              id: resolvedId,
+              name,
+              nativeGlyph: glyph,
+              subtitle,
+              description,
+              status,
+              hidden,
+              order: currentSubjects.length + 1
+            }
+          ];
+
+      const checkedCourses = new Set();
+      document.querySelectorAll('input[name="subjAssignedCourse"]:checked').forEach((inp) => {
+        checkedCourses.add(String(inp.value || '').trim());
+      });
+
+      const nextCourseSubjects = { ...(state.siteConfig?.courseSubjects || {}) };
+      coursesList.forEach((cName) => {
+        const cSlugVal = courseSlug(cName);
+        Object.keys(nextCourseSubjects).forEach((k) => {
+          if (courseSlug(k) === cSlugVal && k !== cName) {
+            delete nextCourseSubjects[k];
+          }
+        });
+        if (checkedCourses.has(cName)) {
+          nextCourseSubjects[cName] = resolvedId;
+        } else if (
+          nextCourseSubjects[cName] &&
+          normalizeAdminSubjectId(nextCourseSubjects[cName]) === resolvedId
+        ) {
+          delete nextCourseSubjects[cName];
+        }
+      });
+
+      errBox.hidden = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = isEdit ? 'Saving…' : 'Creating…';
+      try {
+        await saveAdminSubjectsPayload(
+          nextSubjects,
+          nextCourseSubjects,
+          isEdit ? `Saving subject "${name}"…` : `Creating subject "${name}"…`,
+          isEdit ? `Updated subject "${name}".` : `Created subject "${name}".`
+        );
+        closeModal();
+      } catch (err) {
+        errBox.hidden = false;
+        errBox.textContent = err instanceof Error ? err.message : 'Failed to save subject.';
+        submitBtn.disabled = false;
+        submitBtn.textContent = isEdit ? 'Save Subject' : 'Create Subject';
+      }
+    };
+  }
+
+  function openDeleteSubjectConfirmModal(subject, assignedCourses) {
+    const linkedList = Array.isArray(assignedCourses) ? assignedCourses : [];
+    const warningHtml = linkedList.length
+      ? `
+        <div class="admin-subj-delete-warning">
+          <strong>${linkedList.length} ${linkedList.length === 1 ? 'course is' : 'courses are'} currently under ${escapeHTML(subject.name)}:</strong>
+          <div class="admin-subj-delete-courses">${linkedList.map((c) => escapeHTML(c)).join(' · ')}</div>
+          <p>Deleting this subject removes only the subject card and its subject links. <strong>All courses and lessons will remain safe and intact.</strong></p>
+        </div>
+      `
+      : `<p style="margin:8px 0 0; color:#475569; font-size:0.9rem;">This subject has no courses assigned and will be removed from the student Subjects page and Homepage preview.</p>`;
+
+    openModal(`
+      <div class="admin-panel-head" style="margin-bottom:10px;">
+        <div>
+          <h2>Delete Subject "${escapeHTML(subject.name)}"?</h2>
+        </div>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="delSubjCloseBtn" aria-label="Close modal">✕</button>
+      </div>
+      ${warningHtml}
+      <div id="delSubjErrorBox" class="admin-backend-status is-error" hidden style="margin-top:10px;"></div>
+      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:18px;">
+        <button type="button" class="admin-btn admin-btn-secondary" id="delSubjCancelBtn">Cancel</button>
+        <button type="button" class="admin-btn admin-btn-danger" id="delSubjConfirmBtn">Delete Subject</button>
+      </div>
+    `);
+
+    document.getElementById('delSubjCloseBtn').onclick = closeModal;
+    document.getElementById('delSubjCancelBtn').onclick = closeModal;
+    document.getElementById('delSubjConfirmBtn').onclick = async () => {
+      const btn = document.getElementById('delSubjConfirmBtn');
+      const errBox = document.getElementById('delSubjErrorBox');
+      btn.disabled = true;
+      btn.textContent = 'Deleting…';
+      errBox.hidden = true;
+      try {
+        const currentSubjects = getAdminSubjectsList();
+        const nextSubjects = currentSubjects.filter((s) => s.id !== subject.id);
+        const nextCourseSubjects = { ...(state.siteConfig?.courseSubjects || {}) };
+        Object.keys(nextCourseSubjects).forEach((k) => {
+          if (normalizeAdminSubjectId(nextCourseSubjects[k]) === subject.id) {
+            delete nextCourseSubjects[k];
+          }
+        });
+        await saveAdminSubjectsPayload(
+          nextSubjects,
+          nextCourseSubjects,
+          `Deleting subject "${subject.name}"…`,
+          `Deleted subject "${subject.name}". All courses and lessons were kept safe.`
+        );
+        closeModal();
+      } catch (err) {
+        errBox.hidden = false;
+        errBox.textContent = err instanceof Error ? err.message : 'Failed to delete subject.';
+        btn.disabled = false;
+        btn.textContent = 'Delete Subject';
+      }
+    };
+  }
+
   // --- Tab 4: Lessons & Exercises ---
   function renderLessonsTab(viewport) {
     const lessons = state.lessonsData.Lessons || [];
@@ -11021,6 +11375,7 @@
     const writings = state.lessonsData.Writing || [];
     const pronunciations = state.lessonsData.Pronunciation || [];
     const bonusItems = state.lessonsData.Bonus || [];
+    const subjectsList = getAdminSubjectsList();
     const coursesList = getAdminCoursesList();
     const courseFilter = state.filters.lessonCourse || 'all';
     const q = state.filters.lessonSearch.toLowerCase();
@@ -11038,7 +11393,100 @@
       return matchCourse && matchQ;
     });
 
+    const visibleSubjectsCount = subjectsList.filter((s) => !s.hidden).length;
+
     viewport.innerHTML = `
+      <div class="admin-panel-card">
+        <div class="admin-panel-head">
+          <div>
+            <h2>Subjects &amp; Languages (${subjectsList.length})</h2>
+            <p>Create, edit, reorder, or hide subjects shown to students on the Subjects page and Homepage preview (${visibleSubjectsCount} visible to students).</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnAddSubject">+ New Subject</button>
+          </div>
+        </div>
+
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th style="width:92px;">Order</th>
+                <th>Subject</th>
+                <th>Status</th>
+                <th>Student Visibility</th>
+                <th>Assigned Courses</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                subjectsList.length
+                  ? subjectsList
+                      .map((subj, idx) => {
+                        const assignedCourses = getCoursesForSubjectAdmin(subj.id, coursesList);
+                        const isLive = subj.status === 'active';
+                        const isHidden = Boolean(subj.hidden);
+                        return `
+                          <tr class="${isHidden ? 'admin-subj-row-hidden' : ''}">
+                            <td>
+                              <div class="admin-subj-order-cell">
+                                <span class="admin-subj-order-num">${idx + 1}</span>
+                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm admin-subj-move-btn" data-move-subject-up="${escapeHTML(subj.id)}" ${idx === 0 ? 'disabled' : ''} title="Move up" aria-label="Move ${escapeHTML(subj.name)} up">↑</button>
+                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm admin-subj-move-btn" data-move-subject-down="${escapeHTML(subj.id)}" ${idx === subjectsList.length - 1 ? 'disabled' : ''} title="Move down" aria-label="Move ${escapeHTML(subj.name)} down">↓</button>
+                              </div>
+                            </td>
+                            <td>
+                              <div class="admin-subj-identity">
+                                <span class="admin-subj-glyph" aria-hidden="true">${escapeHTML(subj.nativeGlyph || subj.name.slice(0, 2))}</span>
+                                <div>
+                                  <strong>${escapeHTML(subj.name)}</strong>
+                                  ${
+                                    subj.subtitle
+                                      ? `<div class="admin-subj-sub">${escapeHTML(subj.subtitle)}</div>`
+                                      : ''
+                                  }
+                                </div>
+                              </div>
+                            </td>
+                            <td>
+                              <span class="admin-subj-status ${isLive ? 'is-live' : 'is-soon'}">
+                                ${isLive ? 'Available' : 'Coming Soon'}
+                              </span>
+                            </td>
+                            <td>
+                              <span class="admin-subj-vis ${isHidden ? 'is-hidden' : 'is-shown'}">
+                                ${isHidden ? 'Hidden from students' : 'Shown to students'}
+                              </span>
+                            </td>
+                            <td>
+                              <span class="admin-subj-course-count">${assignedCourses.length}</span>
+                              ${
+                                assignedCourses.length
+                                  ? `<span class="admin-subj-course-names"> · ${escapeHTML(assignedCourses.join(', '))}</span>`
+                                  : `<span class="admin-subj-course-names"> · None</span>`
+                              }
+                            </td>
+                            <td>
+                              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-toggle-subject-visibility="${escapeHTML(subj.id)}">
+                                  ${isHidden ? 'Show' : 'Hide'}
+                                </button>
+                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-edit-subject="${escapeHTML(subj.id)}">Edit</button>
+                                <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-del-subject="${escapeHTML(subj.id)}">Delete</button>
+                              </div>
+                            </td>
+                          </tr>
+                        `;
+                      })
+                      .join('')
+                  : `<tr><td colspan="6" style="text-align:center; color:#64748b; padding:22px;">No subjects configured yet. Click <strong>+ New Subject</strong> above to add one.</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="admin-panel-card">
         <div class="admin-panel-head">
           <div>
@@ -11112,6 +11560,7 @@
                           <tr>
                             <td>
                               <strong>${escapeHTML(cName)}</strong>
+                              <span class="admin-course-subject-meta"> · ${escapeHTML(getAdminSubjectNameById(getAdminCourseSubjectId(cName)))}</span>
                               ${
                                 isCourseHidden
                                   ? `<span style="display:inline-block; margin-left:6px; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700; background:#fef3c7; color:#b45309; border:1px solid #fde68a;">Hidden from students</span>`
@@ -11478,6 +11927,84 @@
         }
       };
     }
+
+    const addSubjectBtn = document.getElementById('btnAddSubject');
+    if (addSubjectBtn) {
+      addSubjectBtn.onclick = () => openSubjectEditorModal(null);
+    }
+
+    viewport.querySelectorAll('[data-edit-subject]').forEach((btn) => {
+      btn.onclick = () => {
+        const sid = btn.getAttribute('data-edit-subject');
+        const target = getAdminSubjectsList().find((s) => s.id === sid);
+        if (target) openSubjectEditorModal(target);
+      };
+    });
+
+    viewport.querySelectorAll('[data-toggle-subject-visibility]').forEach((btn) => {
+      btn.onclick = async () => {
+        const sid = btn.getAttribute('data-toggle-subject-visibility');
+        const currentSubjects = getAdminSubjectsList();
+        const target = currentSubjects.find((s) => s.id === sid);
+        if (!target) return;
+        const nextHidden = !Boolean(target.hidden);
+        const nextSubjects = currentSubjects.map((s) =>
+          s.id === sid ? { ...s, hidden: nextHidden } : { ...s }
+        );
+        btn.disabled = true;
+        try {
+          await saveAdminSubjectsPayload(
+            nextSubjects,
+            state.siteConfig?.courseSubjects || {},
+            nextHidden ? `Hiding "${target.name}"…` : `Showing "${target.name}"…`,
+            nextHidden
+              ? `Hidden "${target.name}" from student Subjects page & Homepage.`
+              : `"${target.name}" is now visible to students.`
+          );
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Failed to update subject visibility.', 'error');
+          btn.disabled = false;
+        }
+      };
+    });
+
+    const handleMoveSubject = async (sid, direction) => {
+      const currentSubjects = getAdminSubjectsList().map((s) => ({ ...s }));
+      const idx = currentSubjects.findIndex((s) => s.id === sid);
+      const swapIdx = idx + direction;
+      if (idx < 0 || swapIdx < 0 || swapIdx >= currentSubjects.length) return;
+      const tmp = currentSubjects[idx];
+      currentSubjects[idx] = currentSubjects[swapIdx];
+      currentSubjects[swapIdx] = tmp;
+      try {
+        await saveAdminSubjectsPayload(
+          currentSubjects,
+          state.siteConfig?.courseSubjects || {},
+          'Reordering subjects…',
+          'Updated subject display order.'
+        );
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Failed to reorder subjects.', 'error');
+      }
+    };
+
+    viewport.querySelectorAll('[data-move-subject-up]').forEach((btn) => {
+      btn.onclick = () => handleMoveSubject(btn.getAttribute('data-move-subject-up'), -1);
+    });
+
+    viewport.querySelectorAll('[data-move-subject-down]').forEach((btn) => {
+      btn.onclick = () => handleMoveSubject(btn.getAttribute('data-move-subject-down'), 1);
+    });
+
+    viewport.querySelectorAll('[data-del-subject]').forEach((btn) => {
+      btn.onclick = () => {
+        const sid = btn.getAttribute('data-del-subject');
+        const target = getAdminSubjectsList().find((s) => s.id === sid);
+        if (!target) return;
+        const assignedCourses = getCoursesForSubjectAdmin(target.id, getAdminCoursesList());
+        openDeleteSubjectConfirmModal(target, assignedCourses);
+      };
+    });
 
     const addCourseBtn = document.getElementById('btnAddCourse');
     if (addCourseBtn) {

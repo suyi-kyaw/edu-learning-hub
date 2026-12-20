@@ -3,9 +3,15 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#f97316">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="JiedeEdu">
+  <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/jpeg" href="assets/images/favicon.jpg">
-  <link rel="apple-touch-icon" href="assets/images/favicon.jpg">
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/images/apple-touch-icon.png">
 
   <title>JiedeEdu - Learn Chinese</title>
 
@@ -26,7 +32,7 @@
   <link rel="preload" href="data/lessons.json" as="fetch" crossorigin>
   <link rel="preload" href="data/stories.json" as="fetch" crossorigin>
   <link rel="preload" href="data/reels_stories.json" as="fetch" crossorigin>
-  <link rel="stylesheet" href="style.css?v=excel102">
+  <link rel="stylesheet" href="style.css?v=excel112">
   <!-- Early theme application to avoid flash of incorrect theme on reload -->
   <script>
     (function () {
@@ -1502,7 +1508,7 @@
             <a href="story.html" class="btn btn-primary" id="homeHeroPrimaryCta">
               Explore Stories
             </a>
-            <a href="lessons.html" class="btn btn-secondary" id="homeHeroSecondaryCta">
+            <a href="subjects.html" class="btn btn-secondary" id="homeHeroSecondaryCta">
               Explore Lessons
             </a>
           </div>
@@ -1722,38 +1728,49 @@
       <div class="container">
         <div class="section-heading">
           <span class="section-label" id="homeLessonsLabel">
-            Structured Curriculum
+            Subjects &amp; Languages
           </span>
           <h2 id="homeLessonsTitle">
-            Mandarin Lessons
+            Explore Subjects &amp; Courses
           </h2>
           <p id="homeLessonsSubtitle">
-            Master Chinese step by step with HSK 2 and structured courses featuring video lessons, exercises, and character writing.
+            Choose your language or subject first—start with Chinese today, with English, Maths, Thai, Japanese, and more on the way.
           </p>
         </div>
 
         <div class="lesson-single-portal-wrap">
-          <a href="lessons.html" class="category-card category-card-unified" id="homeLessonsCard">
+          <a href="subjects.html" class="category-card category-card-unified" id="homeLessonsCard">
             <div class="category-card-unified-left">
               <div class="category-card-badge">
                 <span class="badge-icon">📚</span>
-                <span id="homeLessonsBadge">HSK 2 • Structured Course</span>
+                <span id="homeLessonsBadge">Chinese Live · More Subjects Soon</span>
               </div>
-              <h3 id="homeLessonsCardTitle">Interactive HSK 2 Mandarin Course</h3>
-              <span class="category-subtitle" id="homeLessonsCardSubtitle">HSK 标准课程 • Step-by-Step Fluency</span>
+              <h3 id="homeLessonsCardTitle">Choose a Subject or Language</h3>
+              <span class="category-subtitle" id="homeLessonsCardSubtitle">Chinese (HSK) · English · Maths · Thai · Japanese</span>
               <p id="homeLessonsCardDesc">
-                Explore guided video lessons, HSK listening and matching exercises, pinyin fill-in-the-blank writing, and stroke-order practice.
+                Select your preferred subject or language to browse structured courses, video lessons, interactive exercises, and writing practice.
               </p>
               <ul class="category-features" id="homeLessonsBullets">
-                <li><span>✓</span> HSK 2 Structured Curriculum</li>
-                <li><span>✓</span> Listening, Image Choice &amp; Pinyin Exercises</li>
-                <li><span>✓</span> Stroke-Order Writing &amp; Pronunciation Check</li>
+                <li><span>✓</span> Chinese (HSK 2) live with video, exercises &amp; stroke writing</li>
+                <li><span>✓</span> English, Maths, Thai &amp; Japanese coming soon</li>
+                <li><span>✓</span> Pick your subject anytime and jump straight into its courses</li>
               </ul>
+              <div class="home-subjects-preview" id="homeSubjectsPreview" aria-label="Available and upcoming subjects">
+                <span class="home-subject-item is-active">汉语 Chinese</span>
+                <span class="home-subject-sep" aria-hidden="true">·</span>
+                <span class="home-subject-item is-soon">English (Soon)</span>
+                <span class="home-subject-sep" aria-hidden="true">·</span>
+                <span class="home-subject-item is-soon">Maths (Soon)</span>
+                <span class="home-subject-sep" aria-hidden="true">·</span>
+                <span class="home-subject-item is-soon">Thai (Soon)</span>
+                <span class="home-subject-sep" aria-hidden="true">·</span>
+                <span class="home-subject-item is-soon">Japanese (Soon)</span>
+              </div>
             </div>
             <div class="category-card-unified-right">
               <div class="unified-portal-emblem" aria-hidden="true">
-                <span class="unified-hanzi">汉语</span>
-                <span class="unified-levels">HSK 2</span>
+                <span class="unified-hanzi">学</span>
+                <span class="unified-levels">Subjects</span>
               </div>
               <span class="btn btn-primary btn-lg category-btn" id="homeLessonsCta">
                 Go to Lessons →
@@ -2174,21 +2191,21 @@
   <script src="audio-engine.js?v=static1"></script>
 
   <!-- Runtime Backend URL & Media Asset Resolver -->
-  <script src="backend-config.js?v=excel64"></script>
+  <script src="backend-config.js?v=excel112"></script>
 
   <!-- Firebase Cloud Primary & Auth Client (loaded before page controllers) -->
-  <script src="vendor/firebase-app.js?v=excel107"></script>
+  <script src="vendor/firebase-app.js?v=excel109"></script>
   <script src="fast-auth.js?v=excel70"></script>
-  <script src="auth-ui.js?v=excel107"></script>
+  <script src="auth-ui.js?v=excel110"></script>
 
   <!-- Application JavaScript -->
-  <script src="main.js?v=excel93"></script>
+  <script src="main.js?v=excel112"></script>
 
   <!-- Shared Header Script -->
-  <script src="header.js?v=excel96" defer></script>
+  <script src="header.js?v=excel111" defer></script>
 
   <!-- Shared Footer Script -->
-  <script src="footer.js?v=excel68" defer></script>
+  <script src="footer.js?v=excel111" defer></script>
 
 </body>
 </html>

@@ -7,8 +7,14 @@
 
   <meta
     name="viewport"
-    content="width=device-width, initial-scale=1.0"
+    content="width=device-width, initial-scale=1.0, viewport-fit=cover"
   >
+  <meta name="theme-color" content="#f97316">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="JiedeEdu">
+  <link rel="manifest" href="manifest.json">
 
   <meta
     name="description"
@@ -27,7 +33,7 @@
     JiedeEdu | Chinese Story Lesson
   </title>
   <link rel="icon" type="image/jpeg" href="assets/images/favicon.jpg">
-  <link rel="apple-touch-icon" href="assets/images/favicon.jpg">
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/images/apple-touch-icon.png">
 
 
   <link rel="preload" href="data/stories.json" as="fetch" crossorigin>
@@ -40,7 +46,7 @@
     rel="stylesheet"
   >
 
-  <link rel="stylesheet" href="style.css?v=excel102">
+  <link rel="stylesheet" href="style.css?v=excel111">
   <!-- Early theme application & backward-compatible redirect for ?tab=reels/?reel= -->
   <script>
     (function () {
@@ -652,21 +658,21 @@
   <script src="story-scroll.js"></script>
 
   <!-- Runtime Backend URL & Media Asset Resolver -->
-  <script src="backend-config.js?v=excel64"></script>
+  <script src="backend-config.js?v=excel111"></script>
 
   <!-- Firebase Cloud Primary & Auth Client (loaded before story controller) -->
-  <script src="vendor/firebase-app.js?v=excel107"></script>
+  <script src="vendor/firebase-app.js?v=excel108"></script>
   <script src="fast-auth.js?v=excel70"></script>
-  <script src="auth-ui.js?v=excel107"></script>
+  <script src="auth-ui.js?v=excel110"></script>
 
   <!-- Story JavaScript -->
   <script src="story.js?v=excel75"></script>
 
   <!-- Shared Header Script -->
-  <script src="header.js?v=excel96" defer></script>
+  <script src="header.js?v=excel111" defer></script>
 
   <!-- Shared Footer Script -->
-  <script src="footer.js?v=excel68" defer></script>
+  <script src="footer.js?v=excel111" defer></script>
 
 </body>
 

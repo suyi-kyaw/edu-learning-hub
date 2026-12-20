@@ -2,9 +2,15 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#f97316">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="JiedeEdu">
+  <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/jpeg" href="assets/images/favicon.jpg">
-  <link rel="apple-touch-icon" href="assets/images/favicon.jpg">
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/images/apple-touch-icon.png">
   <title>Chinese Lessons &amp; HSK Courses - JiedeEdu Mandarin</title>
   <meta name="description" content="Explore structured Mandarin Chinese courses starting with HSK 2, featuring video lessons, exercises, stroke writing, and pronunciation practice.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -17,7 +23,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&family=Noto+Serif+SC:wght@600;700;900&family=Ma+Shan+Zheng&display=swap" rel="stylesheet">
   <link rel="preload" href="data/lessons.json" as="fetch" crossorigin>
   <link rel="preload" href="data/site-config.json" as="fetch" crossorigin>
-  <link rel="stylesheet" href="style.css?v=excel102">
+  <link rel="stylesheet" href="style.css?v=excel112">
   <!-- Early dark theme application to avoid white-flash on reload -->
   <script>
     (function () {
@@ -66,11 +72,14 @@
     <!-- Hero Header -->
     <section class="hero" style="padding: 52px 0 36px; text-align: center;">
       <div class="container">
-        <span class="eyebrow">Structured HSK Curriculum</span>
-        <h1 style="font-size: clamp(2.2rem, 5vw, 3.2rem); font-weight: 900; margin: 10px 0 12px;">
+        <div class="lessons-subject-back-wrap">
+          <a href="subjects.html" class="lessons-subject-back-link" id="lessonsBackToSubjects">← All Subjects</a>
+        </div>
+        <span class="eyebrow" id="lessonsHeroEyebrow">Structured HSK Curriculum</span>
+        <h1 id="lessonsHeroTitle" style="font-size: clamp(2.2rem, 5vw, 3.2rem); font-weight: 900; margin: 10px 0 12px;">
           Chinese Lessons &amp; Courses
         </h1>
-        <p style="max-width: 660px; margin: 0 auto; font-size: 1.05rem;">
+        <p id="lessonsHeroSubtitle" style="max-width: 660px; margin: 0 auto; font-size: 1.05rem;">
           Select your course from the sidebar menu—explore <strong>HSK 2</strong> and practice with video lessons, interactive quizzes, stroke-order writing, and pronunciation checks.
         </p>
       </div>
@@ -179,22 +188,22 @@
   <script src="audio-engine.js?v=static2"></script>
 
   <!-- Runtime Backend URL & Media Asset Resolver -->
-  <script src="backend-config.js?v=excel64"></script>
+  <script src="backend-config.js?v=excel112"></script>
 
   <!-- Excel Auth & Membership Client -->
-  <script src="vendor/firebase-app.js?v=excel107"></script>
+  <script src="vendor/firebase-app.js?v=excel109"></script>
   <script src="vendor/slide-exporter.js?v=excel75" defer></script>
   <script src="fast-auth.js?v=excel70"></script>
-  <script src="auth-ui.js?v=excel107"></script>
+  <script src="auth-ui.js?v=excel110"></script>
 
   <!-- Dynamic Curriculum Controller -->
-  <script src="lessons.js?v=excel94"></script>
+  <script src="lessons.js?v=excel112"></script>
 
   <!-- Shared Header Script -->
-  <script src="header.js?v=excel96" defer></script>
+  <script src="header.js?v=excel111" defer></script>
 
   <!-- Shared Footer Script -->
-  <script src="footer.js?v=excel68" defer></script>
+  <script src="footer.js?v=excel111" defer></script>
 
 </body>
 </html>

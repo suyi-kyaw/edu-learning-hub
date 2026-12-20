@@ -245,7 +245,7 @@
         <a href="story.html" class="nav-link nav-link-secondary" data-nav-priority="secondary">Stories</a>
         <a href="reels.html" class="nav-link nav-link-secondary" data-nav-priority="secondary">Reels</a>
         <a href="games.html" class="nav-link nav-link-secondary" data-nav-priority="secondary">Games</a>
-        <a href="lessons.html" class="nav-link nav-link-primary" data-nav-priority="core">Lessons</a>
+        <a href="subjects.html" class="nav-link nav-link-primary" data-nav-priority="core">Lessons</a>
       </nav>
 
       <div class="nav-actions">
@@ -267,6 +267,7 @@
           href="teacher.html"
           class="header-teacher-btn"
           id="headerTeacherBtn"
+          data-desktop-portal-only="true"
           hidden
           title="Open Teacher Presentation Portal"
         >
@@ -278,6 +279,7 @@
           href="admin.html"
           class="header-admin-btn"
           id="headerAdminBtn"
+          data-desktop-portal-only="true"
           hidden
           title="Open Admin CMS Portal"
         >
@@ -354,16 +356,16 @@
           <span class="hide-menu-link-text">Interactive Games</span>
           <span class="hide-menu-tag">Play</span>
         </a>
-        <a href="lessons.html" class="hide-menu-link">
+        <a href="subjects.html" class="hide-menu-link">
           <span class="menu-link-icon" aria-hidden="true">📚</span>
           <span class="hide-menu-link-text">Lessons</span>
         </a>
-        <a href="teacher.html" class="hide-menu-link hide-menu-teacher-link" id="mobileTeacherLink" hidden>
+        <a href="teacher.html" class="hide-menu-link hide-menu-teacher-link" id="mobileTeacherLink" data-desktop-portal-only="true" hidden>
           <span class="menu-link-icon" aria-hidden="true">🎓</span>
           <span class="hide-menu-link-text">Teacher Portal</span>
           <span class="hide-menu-tag">Teach</span>
         </a>
-        <a href="admin.html" class="hide-menu-link hide-menu-admin-link" id="mobileAdminLink" hidden>
+        <a href="admin.html" class="hide-menu-link hide-menu-admin-link" id="mobileAdminLink" data-desktop-portal-only="true" hidden>
           <span class="menu-link-icon" aria-hidden="true">⚙️</span>
           <span class="hide-menu-link-text">Admin Portal</span>
           <span class="hide-menu-tag">Manage</span>
@@ -685,24 +687,39 @@
       }
     }
 
+    const isNativeApp = Boolean(
+      (window.LinguaBackend && typeof window.LinguaBackend.isCapacitorNative === 'function' && window.LinguaBackend.isCapacitorNative()) ||
+      window.__JIEDE_MOBILE_APP__ === true ||
+      window.location.protocol === 'capacitor:' ||
+      window.location.protocol === 'ionic:'
+    );
+    const isPortalRestricted = isNativeApp || (typeof window.innerWidth === 'number' && window.innerWidth <= 768);
+    if (document.documentElement) {
+      document.documentElement.classList.toggle('is-capacitor-app', isNativeApp);
+      document.documentElement.classList.toggle('is-mobile-portal-restricted', isPortalRestricted);
+    }
+
+    const showTeacherPortal = isTeacher && !isPortalRestricted;
+    const showAdminPortal = isAdmin && !isPortalRestricted;
+
     const headerTeacherBtn = document.getElementById('headerTeacherBtn');
     if (headerTeacherBtn) {
-      headerTeacherBtn.hidden = !isTeacher;
+      headerTeacherBtn.hidden = !showTeacherPortal;
     }
 
     const mobileTeacherLink = document.getElementById('mobileTeacherLink');
     if (mobileTeacherLink) {
-      mobileTeacherLink.hidden = !isTeacher;
+      mobileTeacherLink.hidden = !showTeacherPortal;
     }
 
     const headerAdminBtn = document.getElementById('headerAdminBtn');
     if (headerAdminBtn) {
-      headerAdminBtn.hidden = !isAdmin;
+      headerAdminBtn.hidden = !showAdminPortal;
     }
 
     const mobileAdminLink = document.getElementById('mobileAdminLink');
     if (mobileAdminLink) {
-      mobileAdminLink.hidden = !isAdmin;
+      mobileAdminLink.hidden = !showAdminPortal;
     }
 
     scheduleResponsiveHeaderSync();
@@ -757,15 +774,59 @@
     }
   }
 
+  function rewriteStandalonePortalLinks() {
+    const target = String(window.__JIEDE_APP_TARGET__ || '').trim().toLowerCase();
+    if (target !== 'teacher' && target !== 'admin') return;
+    const isExternal = Boolean(
+      window.LinguaBackend &&
+        typeof window.LinguaBackend.isStandaloneExternalPortal === 'function' &&
+        window.LinguaBackend.isStandaloneExternalPortal()
+    );
+    if (!isExternal) return;
+
+    const base = 'https://jiede-edu.com';
+    const map = {
+      'index.html': base + '/',
+      'story.html': base + '/story',
+      'reels.html': base + '/reels',
+      'games.html': base + '/games',
+      'subjects.html': base + '/subjects',
+      'lessons.html': base + '/lessons',
+      'mock-exam.html': base + '/mock-exam',
+      'account.html': base + '/account.html',
+      'teacher.html': base + '/teacher',
+      'admin.html': base + '/admin'
+    };
+
+    document.querySelectorAll('a[href]').forEach(link => {
+      const rawHref = String(link.getAttribute('href') || '').trim();
+      const lower = rawHref.toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(map, lower)) {
+        if ((target === 'teacher' && lower === 'teacher.html') || (target === 'admin' && lower === 'admin.html')) {
+          link.setAttribute('href', 'index.html');
+        } else {
+          link.setAttribute('href', map[lower]);
+        }
+      }
+    });
+  }
+
   // Active navigation link highlighter with bold colored text & dot indicator support
   function highlightActiveNavLink() {
     try {
+      rewriteStandalonePortalLinks();
+      const appTarget = String(window.__JIEDE_APP_TARGET__ || '').trim().toLowerCase();
       const pathname = window.location.pathname || '';
       const segments = pathname.split('/').filter(Boolean);
       let currentFile = (segments.pop() || 'index.html').toLowerCase().split('?')[0].split('#')[0];
 
       if (!currentFile || currentFile === '' || currentFile === 'index') {
         currentFile = 'index.html';
+      }
+      if (appTarget === 'teacher' && currentFile === 'index.html') {
+        currentFile = 'teacher.html';
+      } else if (appTarget === 'admin' && currentFile === 'index.html') {
+        currentFile = 'admin.html';
       }
 
       const navLinks = document.querySelectorAll('.desktop-nav .nav-link, .hide-menu-nav-links .hide-menu-link');
@@ -789,8 +850,11 @@
         else if ((currentFile === 'index.html' || currentFile === '') && (linkFile === 'index.html' || linkFile === '' || href === '/')) {
           isMatch = true;
         }
-        // Lessons matching (covers lessons.html, lessons-adult.html, lessons-kids.html)
-        else if (currentFile.startsWith('lesson') && linkFile.startsWith('lesson')) {
+        // Lessons & Subjects matching (covers subjects.html, lessons.html, lessons-adult.html, lessons-kids.html)
+        else if (
+          (currentFile.startsWith('lesson') || currentFile.startsWith('subject')) &&
+          (linkFile.startsWith('lesson') || linkFile.startsWith('subject'))
+        ) {
           isMatch = true;
         }
         // Games matching (covers games.html, games-embed.html)
@@ -805,8 +869,12 @@
         else if (currentFile.startsWith('reel') && linkFile.startsWith('reel')) {
           isMatch = true;
         }
-        // Teacher Portal matching (covers teacher.html)
+        // Teacher Portal matching (covers /teacher and teacher.html)
         else if (currentFile.startsWith('teacher') && linkFile.startsWith('teacher')) {
+          isMatch = true;
+        }
+        // Admin Portal matching (covers /admin and admin.html)
+        else if (currentFile.startsWith('admin') && linkFile.startsWith('admin')) {
           isMatch = true;
         }
 
@@ -836,15 +904,90 @@
     }
   }
 
+  // Live Online / Offline Connectivity Banner & Web Service Worker Registration
+  function initMobileConnectivityAndSw() {
+    const isNativeApp = Boolean(
+      (window.LinguaBackend && typeof window.LinguaBackend.isCapacitorNative === 'function' && window.LinguaBackend.isCapacitorNative()) ||
+      window.__JIEDE_MOBILE_APP__ === true ||
+      window.location.protocol === 'capacitor:' ||
+      window.location.protocol === 'ionic:'
+    );
+
+    if (
+      !isNativeApp &&
+      typeof navigator !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+    ) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('sw.js').catch(function () {});
+      });
+    }
+
+    if (document.getElementById('lpNetworkBanner')) return;
+    const banner = document.createElement('div');
+    banner.id = 'lpNetworkBanner';
+    banner.className = 'lp-network-banner';
+    banner.setAttribute('role', 'status');
+    banner.setAttribute('aria-live', 'polite');
+
+    const textEl = document.createElement('span');
+    textEl.className = 'lp-network-banner-text';
+    banner.appendChild(textEl);
+
+    const actionEl = document.createElement('a');
+    actionEl.className = 'lp-network-banner-action';
+    actionEl.href = 'offline.html';
+    actionEl.textContent = 'Offline Help';
+    banner.appendChild(actionEl);
+
+    document.body.appendChild(banner);
+
+    let hideTimer = null;
+    function showOffline() {
+      if (hideTimer) {
+        clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+      textEl.textContent = 'No internet connection. Some content may not load.';
+      actionEl.style.display = 'inline-flex';
+      banner.classList.remove('is-online');
+      banner.classList.add('is-offline', 'is-visible');
+    }
+
+    function showBackOnline() {
+      if (hideTimer) clearTimeout(hideTimer);
+      textEl.textContent = 'Back online.';
+      actionEl.style.display = 'none';
+      banner.classList.remove('is-offline');
+      banner.classList.add('is-online', 'is-visible');
+      hideTimer = setTimeout(function () {
+        banner.classList.remove('is-visible');
+      }, 2600);
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      showOffline();
+    }
+
+    window.addEventListener('offline', showOffline);
+    window.addEventListener('online', showBackOnline);
+    window.addEventListener('resize', function () {
+      syncMemberMenuVisibility();
+    }, { passive: true });
+  }
+
   window.addEventListener('scroll', handleHeaderScroll, { passive: true });
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
       highlightActiveNavLink();
       injectHeader();
+      initMobileConnectivityAndSw();
     });
   } else {
     highlightActiveNavLink();
     injectHeader();
+    initMobileConnectivityAndSw();
   }
 })();

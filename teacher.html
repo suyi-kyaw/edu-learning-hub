@@ -24,7 +24,7 @@
     rel="stylesheet"
   >
 
-  <link rel="stylesheet" href="style.css?v=excel102">
+  <link rel="stylesheet" href="style.css?v=excel110">
   <!-- Early theme application to avoid flash of incorrect theme on reload -->
   <script>
     (function () {
@@ -33,6 +33,31 @@
         var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
         var activeTheme = (savedTheme === "dark" || savedTheme === "light") ? savedTheme : (prefersDark ? "dark" : "light");
         document.documentElement.setAttribute("data-theme", activeTheme);
+      } catch (e) {}
+    })();
+  </script>
+  <!-- Desktop Web Only Guard (Teacher Portal restricted on mobile & native app) -->
+  <script>
+    (function () {
+      try {
+        var isNative = Boolean(
+          (window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()) ||
+          window.location.protocol === 'capacitor:' ||
+          window.location.protocol === 'ionic:' ||
+          window.__JIEDE_MOBILE_APP__ === true
+        );
+        var isNarrowMobile = typeof window.innerWidth === 'number' && window.innerWidth <= 768;
+        if (!isNative && !isNarrowMobile) return;
+        document.addEventListener('DOMContentLoaded', function () {
+          document.body.innerHTML =
+            '<main style="min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:calc(24px + env(safe-area-inset-top,0px)) 20px calc(24px + env(safe-area-inset-bottom,0px));background:var(--bg-page,#fffdfa);color:var(--text-main,#0f172a);font-family:system-ui,-apple-system,sans-serif;text-align:center;">' +
+              '<div style="max-width:420px;width:100%;background:var(--bg-surface,#fff);border:1px solid rgba(15,23,42,0.1);border-radius:18px;padding:32px 24px;box-shadow:0 12px 28px rgba(15,23,42,0.06);">' +
+                '<h1 style="margin:0 0 10px;font-size:1.35rem;font-weight:800;">Desktop Web Only</h1>' +
+                '<p style="margin:0 0 22px;font-size:0.95rem;line-height:1.55;color:var(--text-muted,#64748b);">The Teacher Portal is only available on a desktop web browser. Please return to the student learning app.</p>' +
+                '<a href="index.html" style="display:inline-flex;align-items:center;justify-content:center;min-height:46px;padding:0 22px;border-radius:12px;background:#f97316;color:#fff;font-weight:700;text-decoration:none;">Return to Home</a>' +
+              '</div>' +
+            '</main>';
+        });
       } catch (e) {}
     })();
   </script>
@@ -75,15 +100,15 @@
   <div id="sharedFooter"></div>
 
   <script src="audio-engine.js?v=static1"></script>
-  <script src="backend-config.js?v=excel64"></script>
-  <script src="vendor/firebase-app.js?v=excel107"></script>
+  <script src="backend-config.js?v=excel110"></script>
+  <script src="vendor/firebase-app.js?v=excel108"></script>
   <script src="fast-auth.js?v=excel70"></script>
-  <script src="auth-ui.js?v=excel107"></script>
-  <script src="header.js?v=excel96" defer></script>
+  <script src="auth-ui.js?v=excel110"></script>
+  <script src="header.js?v=excel110" defer></script>
   <script src="footer.js?v=excel68" defer></script>
   <script src="vendor/pdf-importer.js?v=1" defer></script>
   <script src="vendor/slide-exporter.js?v=excel75" defer></script>
   <script src="mock-exam-manager.js?v=excel91" defer></script>
-  <script src="teacher.js?v=excel94" defer></script>
+  <script src="teacher.js?v=excel110" defer></script>
 </body>
 </html>

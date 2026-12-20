@@ -1,0 +1,31 @@
+{
+  "appId": "com.jiedeedu.app",
+  "appName": "JiedeEdu",
+  "webDir": "dist-student",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https",
+    "iosScheme": "capacitor",
+    "hostname": "localhost",
+    "allowNavigation": [
+      "jiede-edu.com",
+      "www.jiede-edu.com",
+      "edu-learning-hub.suyi-huper.workers.dev",
+      "*.firebaseapp.com",
+      "*.googleapis.com",
+      "*.googleusercontent.com",
+      "www.youtube-nocookie.com",
+      "drive.google.com"
+    ]
+  },
+  "ios": {
+    "contentInset": "never",
+    "backgroundColor": "#fffdfa",
+    "preferredContentMode": "mobile",
+    "allowsLinkPreview": false
+  },
+  "android": {
+    "backgroundColor": "#fffdfa",
+    "allowMixedContent": false
+  }
+}

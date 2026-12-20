@@ -120,6 +120,11 @@
           "description": "JSON-serialized canonical per-lesson progress bar map stored on the user record (completedTabs, totalTabs, highestUnlockedTab, lastCompletedTab, progressPct, isCompleted, updatedAt)",
           "maxLength": 30000
         },
+        "pendingUnlockRequestsJson": {
+          "type": "string",
+          "description": "JSON-serialized array of active pending lesson or course unlock requests mirrored onto the user record",
+          "maxLength": 8000
+        },
         "lastLessonUpdatedAt": {
           "type": "string",
           "description": "ISO timestamp of the most recent lesson or video progress update",

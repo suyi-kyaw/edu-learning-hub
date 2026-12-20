@@ -158,11 +158,54 @@
     }
   }
 
+  function parseMirroredPendingUnlocks(profile) {
+    const raw = profile && profile.pendingUnlockRequestsJson;
+    let arr = null;
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (!trimmed) return [];
+      try {
+        arr = JSON.parse(trimmed);
+      } catch (_) {
+        return [];
+      }
+    } else if (Array.isArray(raw)) {
+      arr = raw;
+    }
+    if (!Array.isArray(arr)) return [];
+    return arr.filter((r) => r && r.requestId && String(r.status || 'pending').toLowerCase() === 'pending');
+  }
+
+  function getActivePendingRequestsList(state) {
+    const list = Array.isArray(state?.myRequests) ? state.myRequests : [];
+    const finalizedIds = new Set();
+    const out = [];
+    const seen = new Set();
+    for (const r of list) {
+      if (!r?.requestId) continue;
+      const st = String(r.status || '').toLowerCase();
+      if (st === 'approved' || st === 'rejected' || st === 'cancelled') {
+        finalizedIds.add(String(r.requestId));
+        continue;
+      }
+      if (st === 'pending' && !seen.has(String(r.requestId))) {
+        seen.add(String(r.requestId));
+        out.push(r);
+      }
+    }
+    for (const m of parseMirroredPendingUnlocks(state?.profile)) {
+      const rid = String(m.requestId || '');
+      if (!rid || finalizedIds.has(rid) || seen.has(rid)) continue;
+      seen.add(rid);
+      out.push(m);
+    }
+    return out;
+  }
+
   function getPendingRequestForTarget(target = {}, stateOverride = null) {
     const api = getAuthApi();
     const state = stateOverride || (api ? api.getState() : null);
-    const list = Array.isArray(state?.myRequests) ? state.myRequests : [];
-    const pending = list.filter((r) => String(r?.status || '').toLowerCase() === 'pending');
+    const pending = getActivePendingRequestsList(state);
     if (!pending.length) return null;
 
     const targetLessonId = String(target.lessonId || '').trim().toLowerCase();
@@ -2398,8 +2441,8 @@
     const age = profile?.dob && api ? api.calculateAge(profile.dob) : null;
     const mustChangePw = Boolean(profile?.mustChangePassword || user?.mustChangePassword);
 
-    const myRequests = state.myRequests || [];
-    const pendingReq = myRequests.find((r) => r.status === 'pending');
+    const myRequests = (state.myRequests || []).filter((r) => state.isAdmin || String(r?.status || '').toLowerCase() !== 'rejected');
+    const pendingReq = getActivePendingRequestsList(state)[0] || null;
 
     const ent = getValidatedEntitlements(state, profile);
     const unlockedCourses = ent.unlockedCourses;
@@ -2509,19 +2552,36 @@
           </div>
           <div class="lp-membership-actions" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
             ${
-              state.isAdmin
-                ? `<a href="admin.html" class="lp-btn lp-btn-primary lp-btn-sm">Open Admin CMS Portal →</a><a href="teacher.html" class="lp-btn lp-btn-secondary lp-btn-sm">Teacher Portal →</a>`
-                : isTeacherAccount
-                ? `<a href="teacher.html" class="lp-btn lp-btn-primary lp-btn-sm">Open Teacher Portal →</a>${
+              (() => {
+                const portalRestricted = Boolean(
+                  (window.LinguaBackend && typeof window.LinguaBackend.isMobilePortalRestricted === 'function' && window.LinguaBackend.isMobilePortalRestricted()) ||
+                  window.__JIEDE_MOBILE_APP__ === true ||
+                  window.location.protocol === 'capacitor:' ||
+                  window.location.protocol === 'ionic:' ||
+                  (typeof window.innerWidth === 'number' && window.innerWidth <= 768)
+                );
+                if (state.isAdmin) {
+                  return portalRestricted
+                    ? `<button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" id="lpProfileRefreshAccessBtn">Check Access / Refresh</button>`
+                    : `<a href="admin.html" class="lp-btn lp-btn-primary lp-btn-sm" data-desktop-portal-only="true">Open Admin CMS Portal →</a><a href="teacher.html" class="lp-btn lp-btn-secondary lp-btn-sm" data-desktop-portal-only="true">Teacher Portal →</a>`;
+                }
+                if (isTeacherAccount) {
+                  return `${
+                    portalRestricted
+                      ? ''
+                      : `<a href="teacher.html" class="lp-btn lp-btn-primary lp-btn-sm" data-desktop-portal-only="true">Open Teacher Portal →</a>`
+                  }${
                     canUpgradeMore
                       ? `<button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" id="lpOpenPlansFromProfileBtn">${ent.isGracePeriod || ent.isMembershipExpired ? 'Renew / Subscribe' : 'Upgrade / Subscribe'}</button>`
                       : ''
-                  }`
-                : `${
-                    canUpgradeMore
-                      ? `<button type="button" class="lp-btn lp-btn-primary lp-btn-sm" id="lpOpenPlansFromProfileBtn">${ent.isGracePeriod || ent.isMembershipExpired ? 'Renew / Subscribe' : 'Upgrade / Subscribe'}</button>`
-                      : ''
-                  }<button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" id="lpProfileRefreshAccessBtn">Check Access / Refresh</button>`
+                  }`;
+                }
+                return `${
+                  canUpgradeMore
+                    ? `<button type="button" class="lp-btn lp-btn-primary lp-btn-sm" id="lpOpenPlansFromProfileBtn">${ent.isGracePeriod || ent.isMembershipExpired ? 'Renew / Subscribe' : 'Upgrade / Subscribe'}</button>`
+                    : ''
+                }<button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" id="lpProfileRefreshAccessBtn">Check Access / Refresh</button>`;
+              })()
             }
           </div>
         </div>
@@ -2984,7 +3044,14 @@
         const handleLoginSuccess = () => {
           feedbackBanner = null;
           const nextState = api.getState();
-          if (nextState?.isAdmin && !pendingPostAuthSubscribe) {
+          const isPortalRestricted = Boolean(
+            (window.LinguaBackend && typeof window.LinguaBackend.isMobilePortalRestricted === 'function' && window.LinguaBackend.isMobilePortalRestricted()) ||
+            window.__JIEDE_MOBILE_APP__ === true ||
+            window.location.protocol === 'capacitor:' ||
+            window.location.protocol === 'ionic:' ||
+            (typeof window.innerWidth === 'number' && window.innerWidth <= 768)
+          );
+          if (nextState?.isAdmin && !pendingPostAuthSubscribe && !isPortalRestricted) {
             closeModal();
             if (window.location.pathname.includes('admin.html') || window.location.pathname.includes('teacher.html')) {
               showToast('Signed in as Admin — Portal unlocked.');
@@ -2998,7 +3065,8 @@
           }
           if (
             (nextState?.isTeacher || nextState?.user?.role === 'teacher' || nextState?.profile?.role === 'teacher') &&
-            !pendingPostAuthSubscribe
+            !pendingPostAuthSubscribe &&
+            !isPortalRestricted
           ) {
             closeModal();
             if (window.location.pathname.includes('teacher.html')) {
@@ -5273,32 +5341,41 @@
             guestName: guestNameVal
           };
 
-          const primaryUrl =
-            window.LinguaBackend && typeof window.LinguaBackend.apiUrl === 'function'
-              ? window.LinguaBackend.apiUrl('/api/reviews')
+          let res = null;
+          let data = {};
+          if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+            const attempt = await window.LinguaBackend.fetchApiWithFailover('/api/reviews', {
+              method: 'POST',
+              headers,
+              credentials: 'same-origin',
+              body: JSON.stringify(payload)
+            });
+            res = attempt.res;
+            data = (attempt.parsed && attempt.parsed.data) || {};
+          } else {
+            const isNative = Boolean(
+              window.__JIEDE_MOBILE_APP__ === true ||
+              window.location.protocol === 'capacitor:' ||
+              window.location.protocol === 'ionic:'
+            );
+            const fallbackUrl = isNative
+              ? 'https://edu-learning-hub.suyi-huper.workers.dev/api/reviews'
               : '/api/reviews';
-
-          let res = await fetch(primaryUrl, {
-            method: 'POST',
-            headers,
-            credentials: 'same-origin',
-            body: JSON.stringify(payload)
-          }).catch(() => null);
-
-          if ((!res || res.status === 404) && primaryUrl !== '/api/reviews') {
-            const localRes = await fetch('/api/reviews', {
+            res = await fetch(fallbackUrl, {
               method: 'POST',
               headers,
               credentials: 'same-origin',
               body: JSON.stringify(payload)
             }).catch(() => null);
-            if (localRes) res = localRes;
+            if (!res) {
+              throw new Error('Could not reach the server. Please check your connection and try again.');
+            }
+            data = await res.json().catch(() => ({}));
           }
 
           if (!res) {
             throw new Error('Could not reach the server. Please check your connection and try again.');
           }
-          const data = await res.json().catch(() => ({}));
           if (!res.ok || !data || data.success === false) {
             throw new Error(data?.error || 'Could not save your review. Please try again.');
           }
@@ -5717,9 +5794,8 @@
     if (!state || !state.user || state.isAdmin) {
       return { synced: false, unlockedChanged: false };
     }
-    const pendingList = Array.isArray(state.myRequests)
-      ? state.myRequests.filter((r) => String(r?.status || '').toLowerCase() === 'pending')
-      : [];
+    const pendingList = getActivePendingRequestsList(state);
+    const beforePendingIds = pendingList.map((r) => String(r.requestId || '')).sort().join(',');
     const hasDraft = Boolean(getKyatUnlockDraft());
     if (!opts.force && pendingList.length === 0 && !hasDraft) {
       return { synced: false, unlockedChanged: false };
@@ -5737,6 +5813,9 @@
       const res = await api.refreshStudentAccessAndRequests({ force: true });
       const nextState = api.getState ? api.getState() : state;
       const afterSig = computeUnlockSignature(nextState);
+      const afterPendingList = getActivePendingRequestsList(nextState);
+      const afterPendingIds = afterPendingList.map((r) => String(r.requestId || '')).sort().join(',');
+      const pendingChanged = beforePendingIds !== afterPendingIds;
       const unlockedChanged = Boolean(beforeSig && afterSig && afterSig !== beforeSig);
       lastKnownUnlockSig = afterSig || lastKnownUnlockSig;
 
@@ -5753,13 +5832,16 @@
           };
           renderModal();
         }
+      } else if (pendingChanged && modalMode === 'subscribe') {
+        renderModal();
       }
       dispatchKyatStateChanged({
-        reason: unlockedChanged ? 'unlock_approved' : 'auto_synced',
+        reason: unlockedChanged ? 'unlock_approved' : pendingChanged ? 'unlock_status_changed' : 'auto_synced',
         unlockedChanged,
+        pendingChanged,
         profileUpdated: Boolean(res?.profileUpdated)
       });
-      return { synced: true, unlockedChanged, profileUpdated: Boolean(res?.profileUpdated) };
+      return { synced: true, unlockedChanged, pendingChanged, profileUpdated: Boolean(res?.profileUpdated) };
     } catch (_) {
       return { synced: false, unlockedChanged: false };
     }
@@ -5787,7 +5869,7 @@
     lastKnownUnlockSig = nextSig;
 
     if (state.ready && state.user && !state.isAdmin) {
-      const hasPending = Array.isArray(state.myRequests) && state.myRequests.some((r) => r.status === 'pending');
+      const hasPending = getActivePendingRequestsList(state).length > 0;
       if (hasPending) {
         syncPendingUnlockStatus({ minIntervalMs: 15000 }).catch(() => {});
       }
@@ -5872,22 +5954,34 @@
     try {
       const token = api && typeof api.getIdToken === 'function' ? await api.getIdToken() : '';
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const primaryUrl =
-        window.LinguaBackend && typeof window.LinguaBackend.apiUrl === 'function'
-          ? window.LinguaBackend.apiUrl('/api/my-classes')
+      let res = null;
+      let data = {};
+      if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+        const attempt = await window.LinguaBackend.fetchApiWithFailover('/api/my-classes', {
+          method: 'GET',
+          headers,
+          credentials: 'same-origin'
+        });
+        res = attempt.res;
+        data = (attempt.parsed && attempt.parsed.data) || {};
+      } else {
+        const isNative = Boolean(
+          window.__JIEDE_MOBILE_APP__ === true ||
+          window.location.protocol === 'capacitor:' ||
+          window.location.protocol === 'ionic:'
+        );
+        const fallbackUrl = isNative
+          ? 'https://edu-learning-hub.suyi-huper.workers.dev/api/my-classes'
           : '/api/my-classes';
-
-      let res = await fetch(primaryUrl, { method: 'GET', headers, credentials: 'same-origin' }).catch(() => null);
-      if ((!res || res.status === 404 || !res.ok) && primaryUrl !== '/api/my-classes') {
-        const localRes = await fetch('/api/my-classes', { method: 'GET', headers, credentials: 'same-origin' }).catch(() => null);
-        if (localRes && localRes.ok) {
-          res = localRes;
+        res = await fetch(fallbackUrl, { method: 'GET', headers, credentials: 'same-origin' }).catch(() => null);
+        if (!res) {
+          throw new Error('Could not reach the classes server. Please check your connection and try again.');
         }
+        data = await res.json().catch(() => ({}));
       }
       if (!res) {
         throw new Error('Could not reach the classes server. Please check your connection and try again.');
       }
-      const data = await res.json().catch(() => ({}));
       if (!res.ok || !data || data.success === false) {
         throw new Error((data && data.error) || `Unable to load your classes (HTTP ${res.status}).`);
       }
@@ -5930,8 +6024,8 @@
           <p class="ah-section-subtitle">Manage your personal details and sign-in password.</p>
         </div>
         <div class="ah-section-actions">
-          ${state.isAdmin ? '<a href="admin.html" class="ah-btn ah-btn-secondary">Admin Portal</a>' : ''}
-          ${state.isAdmin || isTeacherAccount ? '<a href="teacher.html" class="ah-btn ah-btn-secondary">Teacher Portal</a>' : ''}
+          ${state.isAdmin ? '<a href="admin.html" class="ah-btn ah-btn-secondary" data-desktop-portal-only="true">Admin Portal</a>' : ''}
+          ${state.isAdmin || isTeacherAccount ? '<a href="teacher.html" class="ah-btn ah-btn-secondary" data-desktop-portal-only="true">Teacher Portal</a>' : ''}
           <button type="button" class="ah-btn ah-btn-danger" id="ahProfileSignOutBtn">Sign Out</button>
         </div>
       </header>
@@ -6018,8 +6112,8 @@
   function renderHubMembershipSection(state) {
     const api = getAuthApi();
     const profile = state.profile;
-    const myRequests = state.myRequests || [];
-    const pendingReq = myRequests.find((r) => r.status === 'pending');
+    const myRequests = (state.myRequests || []).filter((r) => state.isAdmin || String(r?.status || '').toLowerCase() !== 'rejected');
+    const pendingReq = getActivePendingRequestsList(state)[0] || null;
     const pendingAdminCount = (state.allRequests || []).filter((r) => r.status === 'pending').length;
 
     const ent = getValidatedEntitlements(state, profile);
@@ -6626,7 +6720,7 @@
                   }
                   ${
                     batch.roleInClass === 'teacher'
-                      ? '<a href="teacher.html" class="ah-btn ah-btn-primary ah-btn-sm">Manage in Teacher Portal</a>'
+                      ? '<a href="teacher.html" class="ah-btn ah-btn-primary ah-btn-sm" data-desktop-portal-only="true">Manage in Teacher Portal</a>'
                       : ''
                   }
                 </div>
@@ -7204,6 +7298,10 @@
     if (document.visibilityState === 'visible') {
       syncPendingUnlockStatus({ minIntervalMs: 12000 }).catch(() => {});
     }
+  });
+
+  window.addEventListener('pageshow', () => {
+    syncPendingUnlockStatus({ minIntervalMs: 5000 }).catch(() => {});
   });
 
   window.addEventListener('lingua-auth-change', (e) => {

@@ -640,10 +640,24 @@
     { id: 'guides', label: 'Lesson Guides' }
   ];
 
+  function isTeachingSlidesHidden() {
+    if (typeof window !== 'undefined' && window.__JIEDE_HIDE_TEACHING_SLIDES__ === false) {
+      return false;
+    }
+    return true;
+  }
+
+  function getVisibleTeacherNavItems() {
+    if (isTeachingSlidesHidden()) {
+      return TEACHER_NAV_ITEMS.filter((item) => item.id !== 'slides');
+    }
+    return TEACHER_NAV_ITEMS;
+  }
+
   function resolveInitialNavFromHash() {
     try {
       const clean = String(window.location.hash || '').replace(/^#/, '').trim().toLowerCase();
-      if (TEACHER_NAV_ITEMS.some((item) => item.id === clean)) {
+      if (getVisibleTeacherNavItems().some((item) => item.id === clean)) {
         return clean;
       }
     } catch (_) {}
@@ -4893,7 +4907,11 @@
         </div>
         <div class="teacher-hero-actions">
           <button type="button" class="teacher-btn teacher-btn-secondary" data-jump-nav="online">Open Online Class</button>
-          <button type="button" class="teacher-btn teacher-btn-primary" data-jump-nav="slides">Open Teaching Slides</button>
+          ${
+            isTeachingSlidesHidden()
+              ? '<button type="button" class="teacher-btn teacher-btn-primary" data-jump-nav="guides">Open Lesson Guides</button>'
+              : '<button type="button" class="teacher-btn teacher-btn-primary" data-jump-nav="slides">Open Teaching Slides</button>'
+          }
         </div>
       </section>
 
@@ -5868,7 +5886,8 @@
   }
 
   function switchTeacherNav(navId) {
-    const clean = TEACHER_NAV_ITEMS.some((i) => i.id === navId) ? navId : 'dashboard';
+    const allowedNav = getVisibleTeacherNavItems();
+    const clean = allowedNav.some((i) => i.id === navId) ? navId : 'dashboard';
     appState.activeNav = clean;
     appState.mobileNavOpen = false;
     if (clean !== 'slides' && appState.viewMode === 'studio') {
@@ -5916,6 +5935,8 @@
               ? 'Your account has been deactivated by an administrator. Please contact support for assistance.'
               : isSignedIn
               ? `Signed in as ${escapeHTML(authState.user.email || '')} (Student). Student accounts can view Homepage, Stories, Reels, Games, and Lessons. Ask an Administrator to assign the Teacher role to open the Teacher Portal.`
+              : isTeachingSlidesHidden()
+              ? 'Sign in with a Teacher or Administrator account to view your classes, monitor student progress, manage Mock Exams, update Online Class schedules, and browse view-only Lesson Guides.'
               : 'Sign in with a Teacher or Administrator account to view your classes, monitor student progress, manage Teaching Slides, update Online Class schedules, and browse Lesson Guides.'
           }
         </p>
@@ -5953,7 +5974,11 @@
 
     const educatorName = authState.profile?.username || authState.user?.displayName || 'Educator';
     const educatorRole = authState.isAdmin ? 'Administrator' : 'Teacher';
-    const activeItem = TEACHER_NAV_ITEMS.find((i) => i.id === appState.activeNav) || TEACHER_NAV_ITEMS[0];
+    const visibleNavItems = getVisibleTeacherNavItems();
+    if (isTeachingSlidesHidden() && appState.activeNav === 'slides') {
+      appState.activeNav = 'dashboard';
+    }
+    const activeItem = visibleNavItems.find((i) => i.id === appState.activeNav) || visibleNavItems[0];
 
     root.innerHTML = `
       <div class="teacher-portal-layout ${appState.mobileNavOpen ? 'is-nav-open' : ''}">
@@ -5970,7 +5995,7 @@
             <div class="teacher-inline-meta">${escapeHTML(educatorName)} · ${escapeHTML(educatorRole)}</div>
           </div>
           <nav class="teacher-nav-list">
-            ${TEACHER_NAV_ITEMS.map(
+            ${visibleNavItems.map(
               (item) => `
               <button
                 type="button"
@@ -6003,7 +6028,7 @@
     const mainEl = document.getElementById('teacherPortalMain');
     if (!mainEl) return;
 
-    if (appState.activeNav === 'slides') {
+    if (!isTeachingSlidesHidden() && appState.activeNav === 'slides') {
       if (appState.viewMode === 'studio' && getActiveDeck()) {
         renderStudioView(mainEl);
       } else {
@@ -6105,7 +6130,7 @@
 
     // Studio keyboard shortcuts
     const modalOpen = !document.getElementById('teacherModalBackdrop')?.hidden;
-    if (appState.activeNav !== 'slides' || appState.viewMode !== 'studio' || modalOpen || isTyping) return;
+    if (isTeachingSlidesHidden() || appState.activeNav !== 'slides' || appState.viewMode !== 'studio' || modalOpen || isTyping) return;
     const deck = getActiveDeck();
     const slide = getActiveSlide();
     if (!deck || !slide) return;
@@ -6160,7 +6185,7 @@
   // Global Studio Copy/Paste Handler for Images & Copied Slide Elements
   document.addEventListener('paste', (e) => {
     const modalOpen = !document.getElementById('teacherModalBackdrop')?.hidden;
-    if (appState.activeNav !== 'slides' || appState.viewMode !== 'studio' || appState.isPresenting || modalOpen) return;
+    if (isTeachingSlidesHidden() || appState.activeNav !== 'slides' || appState.viewMode !== 'studio' || appState.isPresenting || modalOpen) return;
     const tag = (e.target && e.target.tagName ? e.target.tagName : '').toLowerCase();
     const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select';
     if (isTyping) return;
@@ -6243,7 +6268,9 @@
         appState.guideCourseFilter = 'All';
         appState.guideLessonId = '';
         if (isAuthorized) {
-          void loadDecksForUser();
+          if (!isTeachingSlidesHidden()) {
+            void loadDecksForUser();
+          }
           void loadTeacherPortalWorkspace();
           void loadCurriculumWorkbookForPortal();
         } else {

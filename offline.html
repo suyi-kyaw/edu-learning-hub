@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#f97316">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="JiedeEdu">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/jpeg" href="assets/images/favicon.jpg">
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/images/apple-touch-icon.png">
+  <title>Offline - JiedeEdu</title>
+  <script>
+    (function () {
+      try {
+        var savedTheme = localStorage.getItem("linguapath_theme") || localStorage.getItem("theme");
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var activeTheme = (savedTheme === "dark" || savedTheme === "light") ? savedTheme : (prefersDark ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", activeTheme);
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg-page: #fffdfa;
+      --bg-surface: #ffffff;
+      --border-hairline: rgba(15, 23, 42, 0.08);
+      --text-main: #0f172a;
+      --text-muted: #64748b;
+      --primary: #f97316;
+      --primary-hover: #ea580c;
+      --primary-soft: rgba(249, 115, 22, 0.1);
+      --secondary-bg: #f8fafc;
+      --secondary-border: rgba(15, 23, 42, 0.12);
+    }
+
+    [data-theme="dark"] {
+      --bg-page: #0b1120;
+      --bg-surface: #111827;
+      --border-hairline: rgba(148, 163, 184, 0.18);
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --primary: #f97316;
+      --primary-hover: #fb923c;
+      --primary-soft: rgba(249, 115, 22, 0.18);
+      --secondary-bg: #1e293b;
+      --secondary-border: rgba(148, 163, 184, 0.24);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      min-height: 100dvh;
+      background-color: var(--bg-page);
+      color: var(--text-main);
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding:
+        calc(24px + env(safe-area-inset-top, 0px))
+        calc(20px + env(safe-area-inset-right, 0px))
+        calc(24px + env(safe-area-inset-bottom, 0px))
+        calc(20px + env(safe-area-inset-left, 0px));
+    }
+
+    .offline-shell {
+      width: 100%;
+      max-width: 440px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      border-radius: 20px;
+      padding: 36px 28px;
+      text-align: center;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.06);
+    }
+
+    .offline-icon-wrap {
+      width: 68px;
+      height: 68px;
+      margin: 0 auto 20px;
+      border-radius: 18px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .offline-title {
+      margin: 0 0 10px;
+      font-size: 1.5rem;
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      line-height: 1.25;
+      color: var(--text-main);
+    }
+
+    .offline-copy {
+      margin: 0 0 24px;
+      font-size: 0.96rem;
+      line-height: 1.6;
+      color: var(--text-muted);
+    }
+
+    .offline-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .offline-btn {
+      width: 100%;
+      min-height: 48px;
+      padding: 12px 20px;
+      border-radius: 12px;
+      font-size: 0.98rem;
+      font-weight: 700;
+      font-family: inherit;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      text-decoration: none;
+      transition: background-color 0.16s ease, transform 0.12s ease, opacity 0.16s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .offline-btn:active {
+      transform: scale(0.99);
+    }
+
+    .offline-btn-primary {
+      border: none;
+      background: var(--primary);
+      color: #ffffff;
+    }
+
+    .offline-btn-primary:hover {
+      background: var(--primary-hover);
+    }
+
+    .offline-btn-primary:disabled {
+      opacity: 0.72;
+      cursor: wait;
+    }
+
+    .offline-btn-secondary {
+      border: 1px solid var(--secondary-border);
+      background: var(--secondary-bg);
+      color: var(--text-main);
+    }
+
+    .offline-feedback {
+      margin: 16px 0 0;
+      min-height: 1.25em;
+      font-size: 0.86rem;
+      line-height: 1.45;
+      color: var(--text-muted);
+    }
+
+    .offline-brand {
+      margin-top: 24px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border-hairline);
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+  <main class="offline-shell" role="main">
+    <div class="offline-icon-wrap" aria-hidden="true">
+      <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="2" y1="2" x2="22" y2="22"></line>
+        <path d="M8.5 16.5a5 5 0 0 1 7 0"></path>
+        <path d="M2 8.82a15 15 0 0 1 4.17-2.65"></path>
+        <path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76"></path>
+        <path d="M16.85 11.25a10 10 0 0 1 2.22 1.68"></path>
+        <path d="M5 13a10 10 0 0 1 5.24-2.76"></path>
+        <line x1="12" y1="20" x2="12.01" y2="20"></line>
+      </svg>
+    </div>
+
+    <h1 class="offline-title">You&apos;re offline</h1>
+    <p class="offline-copy">
+      Please check your mobile data or Wi-Fi connection. Your saved progress stays safe and will sync once you reconnect.
+    </p>
+
+    <div class="offline-actions">
+      <button type="button" class="offline-btn offline-btn-primary" id="retryBtn">Try Again</button>
+      <a href="index.html" class="offline-btn offline-btn-secondary" id="homeBtn">Return Home</a>
+    </div>
+
+    <p class="offline-feedback" id="statusMsg" role="status" aria-live="polite"></p>
+
+    <div class="offline-brand">JiedeEdu · Mandarin Chinese Learning</div>
+  </main>
+
+  <script>
+    (function () {
+      var retryBtn = document.getElementById('retryBtn');
+      var homeBtn = document.getElementById('homeBtn');
+      var statusMsg = document.getElementById('statusMsg');
+
+      function navigateBack() {
+        try {
+          if (window.history.length > 1) {
+            window.history.back();
+            return;
+          }
+        } catch (e) {}
+        window.location.href = 'index.html';
+      }
+
+      function probeAndReload() {
+        if (!retryBtn) return;
+        retryBtn.disabled = true;
+        retryBtn.textContent = 'Checking connection…';
+        if (statusMsg) statusMsg.textContent = '';
+
+        var probeUrl = window.location.protocol === 'capacitor:' || window.location.protocol === 'ionic:' || window.__JIEDE_MOBILE_APP__ === true
+          ? 'https://jiede-edu.com/favicon.ico?t=' + Date.now()
+          : 'manifest.json?t=' + Date.now();
+
+        fetch(probeUrl, { method: 'GET', cache: 'no-store', mode: probeUrl.indexOf('http') === 0 ? 'no-cors' : 'same-origin' })
+          .then(function () {
+            if (statusMsg) statusMsg.textContent = 'Connected. Reloading…';
+            navigateBack();
+          })
+          .catch(function () {
+            retryBtn.disabled = false;
+            retryBtn.textContent = 'Try Again';
+            if (statusMsg) {
+              statusMsg.textContent = 'Still offline. Please check your connection and try again.';
+            }
+          });
+      }
+
+      if (retryBtn) {
+        retryBtn.addEventListener('click', probeAndReload);
+      }
+      if (homeBtn) {
+        homeBtn.addEventListener('click', function (e) {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            e.preventDefault();
+            probeAndReload();
+          }
+        });
+      }
+      window.addEventListener('online', function () {
+        if (statusMsg) statusMsg.textContent = 'Connection restored. Returning…';
+        setTimeout(navigateBack, 400);
+      });
+    })();
+  </script>
+</body>
+</html>

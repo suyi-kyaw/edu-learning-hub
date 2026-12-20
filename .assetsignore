@@ -27,3 +27,9 @@ wrangler.toml_
 README.md
 data/auth-store.json
 data/users.json
+dist-student
+dist-teacher
+dist-admin
+ios
+android
+capacitor.config.json

@@ -51,9 +51,56 @@
   var GITHUB_BRANCH = 'main';
   var GITHUB_PUBLIC_BASE_URL = 'https://www.jiede-edu.com';
   var GITHUB_RAW_BASE_URL = 'https://raw.githubusercontent.com/' + GITHUB_REPO + '/' + GITHUB_BRANCH;
+  var PRIMARY_MOBILE_API_URL = 'https://jiede-edu.com';
   var CUSTOM_WORKER_API_URL = 'https://api.jiede-edu.com';
   var DEFAULT_WORKER_URL = 'https://edu-learning-hub.suyi-huper.workers.dev';
   var LAST_REACHABLE_ORIGIN_KEY = 'linguapath_reachable_api_origin_v1';
+
+  function isCapacitorNative() {
+    try {
+      if (global.__JIEDE_MOBILE_APP__ === true) return true;
+      if (global.Capacitor && typeof global.Capacitor.isNativePlatform === 'function' && global.Capacitor.isNativePlatform()) {
+        return true;
+      }
+      if (typeof window !== 'undefined' && window.location) {
+        var proto = String(window.location.protocol || '').toLowerCase();
+        if (proto === 'capacitor:' || proto === 'ionic:') return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function isMobilePortalRestricted() {
+    if (isCapacitorNative()) return true;
+    try {
+      if (typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth <= 768) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function isStandaloneExternalPortal() {
+    var target = String(global.__JIEDE_APP_TARGET__ || '').trim().toLowerCase();
+    if (target !== 'teacher' && target !== 'admin') return false;
+    if (typeof window === 'undefined' || !window.location) return false;
+    var host = String(window.location.hostname || '').toLowerCase();
+    if (!host || host === 'localhost' || host === '127.0.0.1') return false;
+    if (host.endsWith('.run.app') || host.endsWith('.workers.dev')) return false;
+    return true;
+  }
+
+  if (typeof document !== 'undefined' && document.documentElement) {
+    try {
+      if (isCapacitorNative()) {
+        document.documentElement.classList.add('is-capacitor-app');
+      }
+      var appTarget = String(global.__JIEDE_APP_TARGET__ || '').trim().toLowerCase();
+      if (appTarget) {
+        document.documentElement.setAttribute('data-app-target', appTarget);
+      }
+    } catch (_) {}
+  }
 
   function isStaticGithubHostname(host) {
     var h = String(host || '').trim().toLowerCase();
@@ -101,6 +148,10 @@
 
   function isSelfHostedBackend() {
     if (typeof window === 'undefined' || !window.location) return false;
+    // Inside Capacitor native WebView (capacitor://localhost, https://localhost), never use relative /api/... paths
+    if (isCapacitorNative()) return false;
+    // Standalone dist-teacher/ or dist-admin/ hosted on a separate domain must call the remote API origin
+    if (isStandaloneExternalPortal()) return false;
     // If we're not on static GitHub Pages, we are running directly on the backend (Cloudflare Worker or Node server)
     return !isStaticGithubHost();
   }
@@ -174,6 +225,10 @@
     return '';
   }
 
+  function isAllowedMobilePrimary(clean) {
+    return (isCapacitorNative() || isStandaloneExternalPortal()) && clean === PRIMARY_MOBILE_API_URL;
+  }
+
   function readLastReachableOrigin() {
     if (LAST_REACHABLE_ORIGIN && !isDeprecatedWorkerApiUrl(LAST_REACHABLE_ORIGIN)) return LAST_REACHABLE_ORIGIN;
     try {
@@ -183,7 +238,7 @@
           global.sessionStorage.removeItem(LAST_REACHABLE_ORIGIN_KEY);
           return '';
         }
-        if (s && isValidHttpUrl(s) && !isMixedContentUrl(s) && !isStaticGithubUrl(s)) {
+        if (s && isValidHttpUrl(s) && !isMixedContentUrl(s) && (!isStaticGithubUrl(s) || isAllowedMobilePrimary(s))) {
           LAST_REACHABLE_ORIGIN = s;
           return s;
         }
@@ -198,7 +253,7 @@
       LAST_REACHABLE_ORIGIN = '';
       return '';
     }
-    if (isValidHttpUrl(clean) && !isMixedContentUrl(clean) && !isStaticGithubUrl(clean) && !isDeprecatedWorkerApiUrl(clean)) {
+    if (isValidHttpUrl(clean) && !isMixedContentUrl(clean) && (!isStaticGithubUrl(clean) || isAllowedMobilePrimary(clean)) && !isDeprecatedWorkerApiUrl(clean)) {
       LAST_REACHABLE_ORIGIN = clean;
       try {
         if (global.sessionStorage) {
@@ -211,7 +266,7 @@
   }
 
   function getApiBase() {
-    // When running on preview, Node, localhost, or directly on the Worker host,
+    // When running on preview, Node, localhost, or directly on the Worker host (outside Capacitor native shell),
     // ALWAYS use the current origin server and ignore any stale localStorage Worker override
     // so auth/delete/register actions never split across two different databases.
     if (isSelfHostedBackend()) {
@@ -220,6 +275,17 @@
 
     var stored = getStoredOverride();
     if (stored) return stored;
+
+    if (isCapacitorNative() || isStandaloneExternalPortal()) {
+      return (
+        readLastReachableOrigin() ||
+        PRIMARY_MOBILE_API_URL ||
+        SITE_WORKER_BASE ||
+        readCachedSiteConfigWorkerUrl() ||
+        DEFAULT_WORKER_URL ||
+        CUSTOM_WORKER_API_URL
+      );
+    }
 
     // On GitHub Pages / www.jiede-edu.com, prefer sticky verified origin, configured Worker URL, default Worker URL, then custom API domain fallback
     return (
@@ -241,12 +307,16 @@
     var push = function (raw) {
       var clean = normalizeBaseUrl(raw);
       if (!clean || seen[clean]) return;
-      if (!isValidHttpUrl(clean) || isMixedContentUrl(clean) || isStaticGithubUrl(clean)) return;
+      if (!isValidHttpUrl(clean) || isMixedContentUrl(clean)) return;
+      if (isStaticGithubUrl(clean) && !isAllowedMobilePrimary(clean)) return;
       seen[clean] = true;
       list.push(clean);
     };
     push(stored);
     push(readLastReachableOrigin());
+    if (isCapacitorNative() || isStandaloneExternalPortal()) {
+      push(PRIMARY_MOBILE_API_URL);
+    }
     push(SITE_WORKER_BASE);
     push(readCachedSiteConfigWorkerUrl());
     push(DEFAULT_WORKER_URL);
@@ -255,7 +325,7 @@
   }
 
   function hasBackend() {
-    if (!isStaticGithubHost()) return true;
+    if (!isStaticGithubHost() && !isCapacitorNative() && !isStandaloneExternalPortal()) return true;
     return getApiBaseCandidates().length > 0;
   }
 
@@ -1766,8 +1836,12 @@
     GITHUB_BRANCH: GITHUB_BRANCH,
     GITHUB_PUBLIC_BASE_URL: GITHUB_PUBLIC_BASE_URL,
     GITHUB_RAW_BASE_URL: GITHUB_RAW_BASE_URL,
+    PRIMARY_MOBILE_API_URL: PRIMARY_MOBILE_API_URL,
     CUSTOM_WORKER_API_URL: CUSTOM_WORKER_API_URL,
     DEFAULT_WORKER_URL: DEFAULT_WORKER_URL,
+    isCapacitorNative: isCapacitorNative,
+    isStandaloneExternalPortal: isStandaloneExternalPortal,
+    isMobilePortalRestricted: isMobilePortalRestricted,
     isStaticGithubHost: isStaticGithubHost,
     isStaticGithubUrl: isStaticGithubUrl,
     isValidHttpUrl: isValidHttpUrl,
@@ -1805,8 +1879,155 @@
     getCachedSiteConfig: readCachedSiteConfig,
     saveSiteConfigCache: writeCachedSiteConfig,
     loadSiteConfigFast: loadSiteConfigFast,
-    refreshSiteConfigInBackground: refreshSiteConfigInBackground
+    refreshSiteConfigInBackground: refreshSiteConfigInBackground,
+    getConfiguredSubjects: getConfiguredSubjects,
+    getVisibleSubjects: getVisibleSubjects,
+    normalizeSubjectId: normalizeSubjectId,
+    getCourseSubjectId: getCourseSubjectId,
+    getLessonSubjectId: getLessonSubjectId
   };
+
+  var DEFAULT_SUBJECTS = [
+    {
+      id: 'chinese',
+      name: 'Chinese',
+      nativeGlyph: '汉语',
+      subtitle: 'Mandarin · HSK Courses',
+      description: 'Structured video lessons, listening and reading quizzes, pinyin writing, stroke order, and speaking practice.',
+      status: 'active',
+      hidden: false,
+      order: 1
+    },
+    {
+      id: 'english',
+      name: 'English',
+      nativeGlyph: 'Aa',
+      subtitle: 'Grammar & Everyday Speaking',
+      description: 'Guided English foundations, real-world conversations, vocabulary, and listening practice.',
+      status: 'coming_soon',
+      hidden: false,
+      order: 2
+    },
+    {
+      id: 'maths',
+      name: 'Maths',
+      nativeGlyph: '∑',
+      subtitle: 'Core Foundations & Problem Solving',
+      description: 'Step-by-step arithmetic, algebra, geometry, and interactive problem-solving practice.',
+      status: 'coming_soon',
+      hidden: false,
+      order: 3
+    },
+    {
+      id: 'thai',
+      name: 'Thai',
+      nativeGlyph: 'ไทย',
+      subtitle: 'Thai Script & Conversation',
+      description: 'Read Thai script confidently and practice essential tones, greetings, and everyday phrases.',
+      status: 'coming_soon',
+      hidden: false,
+      order: 4
+    },
+    {
+      id: 'japanese',
+      name: 'Japanese',
+      nativeGlyph: 'あ',
+      subtitle: 'Kana, Kanji & JLPT Prep',
+      description: 'Learn Hiragana, Katakana, daily conversation patterns, and structured JLPT study paths.',
+      status: 'coming_soon',
+      hidden: false,
+      order: 5
+    }
+  ];
+
+  function normalizeSubjectId(raw) {
+    return String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+  }
+
+  function getConfiguredSubjects(cfg, opts) {
+    var includeHidden = Boolean(opts && opts.includeHidden);
+    var sourceCfg = cfg && typeof cfg === 'object' ? cfg : readCachedSiteConfig();
+    var hasExplicitList = Boolean(sourceCfg && Array.isArray(sourceCfg.subjects));
+    var rawList = hasExplicitList ? sourceCfg.subjects : DEFAULT_SUBJECTS;
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < rawList.length; i++) {
+      var item = rawList[i];
+      if (!item || typeof item !== 'object') continue;
+      var id = normalizeSubjectId(item.id || item.slug || item.name);
+      if (!id || seen[id]) continue;
+      seen[id] = true;
+      var rawStatus = String(item.status || (item.enabled === false ? 'coming_soon' : 'active')).trim().toLowerCase();
+      var isActive = rawStatus === 'active' || rawStatus === 'live' || rawStatus === 'published';
+      var isHidden = Boolean(
+        item.hidden === true ||
+          item.visible === false ||
+          String(item.visibility || '').trim().toLowerCase() === 'hidden'
+      );
+      if (!includeHidden && isHidden) continue;
+      out.push({
+        id: id,
+        name: String(item.name || item.title || id).trim(),
+        nativeGlyph: String(item.nativeGlyph || item.glyph || item.icon || String(item.name || id).slice(0, 2)).trim(),
+        subtitle: String(item.subtitle || '').trim(),
+        description: String(item.description || '').trim(),
+        status: isActive ? 'active' : 'coming_soon',
+        hidden: isHidden,
+        order: Number.isFinite(Number(item.order)) ? Number(item.order) : i + 1
+      });
+    }
+    if (!out.length && !hasExplicitList) {
+      return DEFAULT_SUBJECTS.map(function (s) {
+        return Object.assign({}, s);
+      });
+    }
+    out.sort(function (a, b) {
+      return (a.order || 999) - (b.order || 999);
+    });
+    return out;
+  }
+
+  function getVisibleSubjects(cfg) {
+    return getConfiguredSubjects(cfg, { includeHidden: false });
+  }
+
+  function getCourseSubjectId(courseName, cfg) {
+    var sourceCfg = cfg && typeof cfg === 'object' ? cfg : readCachedSiteConfig();
+    var map = sourceCfg && sourceCfg.courseSubjects && typeof sourceCfg.courseSubjects === 'object' ? sourceCfg.courseSubjects : null;
+    if (map) {
+      var rawCourse = String(courseName || '').trim();
+      if (rawCourse && map[rawCourse]) {
+        return normalizeSubjectId(map[rawCourse]) || 'chinese';
+      }
+      var lowerCourse = rawCourse.toLowerCase();
+      var keys = Object.keys(map);
+      for (var i = 0; i < keys.length; i++) {
+        if (String(keys[i] || '').trim().toLowerCase() === lowerCourse) {
+          return normalizeSubjectId(map[keys[i]]) || 'chinese';
+        }
+      }
+    }
+    return 'chinese';
+  }
+
+  function getLessonSubjectId(lesson, cfg) {
+    if (lesson && typeof lesson === 'object') {
+      var explicit = lesson.subject || lesson.subjectId || lesson.language || '';
+      if (explicit) {
+        var norm = normalizeSubjectId(explicit);
+        if (norm) return norm;
+      }
+      var courseName = lesson.course || lesson.courseName || lesson.category || '';
+      if (courseName) {
+        return getCourseSubjectId(courseName, cfg);
+      }
+    }
+    return 'chinese';
+  }
 
   // =========================================================
   // STATIC EXCEL CONTENT STORE (Lessons, Stories, Reels, Games)

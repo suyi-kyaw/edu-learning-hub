@@ -3252,7 +3252,7 @@ function applyHomepageSiteConfig(cfg) {
     const text = String(label || "").trim().toLowerCase();
     if (!text) return defaultHref;
     if (text.includes("lesson") && !text.includes("stor") && !text.includes("reel")) {
-      return "lessons.html";
+      return "subjects.html";
     }
     if (text.includes("stor") || text.includes("reel")) {
       return "story.html";
@@ -3270,7 +3270,7 @@ function applyHomepageSiteConfig(cfg) {
   const secondaryCtaEl = document.getElementById("homeHeroSecondaryCta");
   if (secondaryCtaEl) {
     setText("homeHeroSecondaryCta", cfg.heroSecondaryCta);
-    secondaryCtaEl.setAttribute("href", resolveHeroCtaHref(cfg.heroSecondaryCta || secondaryCtaEl.textContent, "lessons.html"));
+    secondaryCtaEl.setAttribute("href", resolveHeroCtaHref(cfg.heroSecondaryCta || secondaryCtaEl.textContent, "subjects.html"));
   }
 
   const bannerEl = document.getElementById("homeHeroBannerImg");
@@ -3311,6 +3311,30 @@ function applyHomepageSiteConfig(cfg) {
     lessonsBulletsEl.innerHTML = cfg.lessonsBullets
       .map((item) => `<li><span>✓</span> ${escapeHTML(item)}</li>`)
       .join("");
+  }
+
+  const subjectsPreviewEl = document.getElementById("homeSubjectsPreview");
+  if (subjectsPreviewEl) {
+    const subjectsList =
+      window.LinguaBackend && typeof window.LinguaBackend.getVisibleSubjects === "function"
+        ? window.LinguaBackend.getVisibleSubjects(cfg)
+        : window.LinguaBackend && typeof window.LinguaBackend.getConfiguredSubjects === "function"
+          ? window.LinguaBackend.getConfiguredSubjects(cfg, { includeHidden: false })
+          : [];
+    if (subjectsList.length > 0) {
+      subjectsPreviewEl.hidden = false;
+      subjectsPreviewEl.innerHTML = subjectsList
+        .map((s) => {
+          const isActive = s.status === "active";
+          return isActive
+            ? `<span class="home-subject-item is-active">${escapeHTML(s.nativeGlyph ? `${s.nativeGlyph} ` : "")}${escapeHTML(s.name)}</span>`
+            : `<span class="home-subject-item is-soon">${escapeHTML(s.name)} (Soon)</span>`;
+        })
+        .join(`<span class="home-subject-sep" aria-hidden="true">·</span>`);
+    } else {
+      subjectsPreviewEl.innerHTML = "";
+      subjectsPreviewEl.hidden = true;
+    }
   }
 
   if (homeDatasetsLoaded) {

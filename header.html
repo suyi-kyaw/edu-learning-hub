@@ -14,7 +14,7 @@
         <a href="story.html" class="nav-link nav-link-secondary" data-nav-priority="secondary">Stories</a>
         <a href="reels.html" class="nav-link nav-link-secondary" data-nav-priority="secondary">Reels</a>
         <a href="games.html" class="nav-link nav-link-secondary" data-nav-priority="secondary">Games</a>
-        <a href="lessons.html" class="nav-link nav-link-primary" data-nav-priority="core">Lessons</a>
+        <a href="subjects.html" class="nav-link nav-link-primary" data-nav-priority="core">Lessons</a>
       </nav>
 
       <!-- Action Controls -->
@@ -34,11 +34,12 @@
           <span class="sr-only" id="themeToggleSrText">Switch to dark mode</span>
         </button>
 
-        <!-- Teacher Portal Button (Visible when Teacher or Admin is signed in) -->
+        <!-- Teacher Portal Button (Visible when Teacher or Admin is signed in on desktop web) -->
         <a
           href="teacher.html"
           class="header-teacher-btn"
           id="headerTeacherBtn"
+          data-desktop-portal-only="true"
           hidden
           title="Open Teacher Presentation Portal"
         >
@@ -46,11 +47,12 @@
           <span>Teacher Portal</span>
         </a>
 
-        <!-- Admin Portal Button (Visible only when Admin is signed in) -->
+        <!-- Admin Portal Button (Visible only when Admin is signed in on desktop web) -->
         <a
           href="admin.html"
           class="header-admin-btn"
           id="headerAdminBtn"
+          data-desktop-portal-only="true"
           hidden
           title="Open Admin CMS Portal"
         >
@@ -135,16 +137,16 @@
           <span class="hide-menu-link-text">Interactive Games</span>
           <span class="hide-menu-tag">Play</span>
         </a>
-        <a href="lessons.html" class="hide-menu-link">
+        <a href="subjects.html" class="hide-menu-link">
           <span class="menu-link-icon" aria-hidden="true">📚</span>
           <span class="hide-menu-link-text">Lessons</span>
         </a>
-        <a href="teacher.html" class="hide-menu-link hide-menu-teacher-link" id="mobileTeacherLink" hidden>
+        <a href="teacher.html" class="hide-menu-link hide-menu-teacher-link" id="mobileTeacherLink" data-desktop-portal-only="true" hidden>
           <span class="menu-link-icon" aria-hidden="true">🎓</span>
           <span class="hide-menu-link-text">Teacher Portal</span>
           <span class="hide-menu-tag">Teach</span>
         </a>
-        <a href="admin.html" class="hide-menu-link hide-menu-admin-link" id="mobileAdminLink" hidden>
+        <a href="admin.html" class="hide-menu-link hide-menu-admin-link" id="mobileAdminLink" data-desktop-portal-only="true" hidden>
           <span class="menu-link-icon" aria-hidden="true">⚙️</span>
           <span class="hide-menu-link-text">Admin Portal</span>
           <span class="hide-menu-tag">Manage</span>

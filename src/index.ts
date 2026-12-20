@@ -721,7 +721,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS media_chunks (media_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, data_b64 TEXT NOT NULL, PRIMARY KEY (media_id, chunk_index))`,
   `CREATE TABLE IF NOT EXISTS site_config (id TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS d1_meta (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`,
-  `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', membershipUpdatedAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, emailVerified INTEGER DEFAULT 1, emailVerifiedAt TEXT DEFAULT '', passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lessonProgressJson TEXT DEFAULT '{}', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
+  `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', membershipUpdatedAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, emailVerified INTEGER DEFAULT 1, emailVerifiedAt TEXT DEFAULT '', passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lessonProgressJson TEXT DEFAULT '{}', pendingUnlockRequestsJson TEXT DEFAULT '[]', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS subscription_requests (requestId TEXT PRIMARY KEY, userId TEXT NOT NULL, username TEXT, userEmail TEXT, userPhone TEXT, planType TEXT, lessonId TEXT DEFAULT '', courseName TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', amountLabel TEXT DEFAULT '', contactChannel TEXT DEFAULT 'viber', contactHandle TEXT DEFAULT '', note TEXT DEFAULT '', status TEXT DEFAULT 'pending', adminNote TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS user_progress (uid TEXT PRIMARY KEY, currentStreak INTEGER DEFAULT 0, bestStreak INTEGER DEFAULT 0, lastCompletedDate TEXT DEFAULT '', streakDates TEXT DEFAULT '[]', completedLessonIds TEXT DEFAULT '[]', reminderEnabled INTEGER DEFAULT 1, reminderTime TEXT DEFAULT '18:00', lastNotifiedDate TEXT DEFAULT '', skillProgress TEXT DEFAULT '{}', missedItems TEXT DEFAULT '[]', updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS lesson_catalog (lessonId TEXT PRIMARY KEY, title TEXT, course TEXT, audience TEXT DEFAULT 'Adult', accessType TEXT DEFAULT 'free', price REAL DEFAULT 0, practicePrice REAL DEFAULT 0, xp INTEGER DEFAULT 0, hasExercises INTEGER DEFAULT 1, showInLessonPage INTEGER DEFAULT 1, updatedBy TEXT DEFAULT '', updatedAt TEXT)`,
@@ -952,6 +952,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     lastLessonVideoIndex: 'INTEGER DEFAULT 0',
     videoProgressJson: "TEXT DEFAULT '{}'",
     lessonProgressJson: "TEXT DEFAULT '{}'",
+    pendingUnlockRequestsJson: "TEXT DEFAULT '[]'",
     lastLessonUpdatedAt: "TEXT DEFAULT ''",
     createdAt: "TEXT DEFAULT ''",
     updatedAt: "TEXT DEFAULT ''"
@@ -1455,6 +1456,105 @@ function parseWorkerLessonProgressMap(raw: unknown): Record<string, WorkerLesson
   return clean;
 }
 
+interface PendingUnlockMirrorItemWorker {
+  requestId: string;
+  planType: string;
+  lessonId: string;
+  courseName: string;
+  amountLabel: string;
+  status: 'pending';
+  createdAt: string;
+}
+
+function normalizeWorkerPendingUnlockItem(raw: any): PendingUnlockMirrorItemWorker | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const requestId = String(raw.requestId || raw.id || '').trim().slice(0, 80);
+  if (!requestId) return null;
+  const status = String(raw.status || 'pending').trim().toLowerCase();
+  if (status !== 'pending') return null;
+  const rawPlan = String(raw.planType || 'course').trim().toLowerCase();
+  const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'monthly', 'annual'].includes(rawPlan)
+    ? rawPlan
+    : 'course';
+  return {
+    requestId,
+    planType,
+    lessonId: String(raw.lessonId || '').trim().slice(0, 128),
+    courseName: String(raw.courseName || '').trim().slice(0, 80),
+    amountLabel: String(raw.amountLabel || '').trim().slice(0, 60),
+    status: 'pending',
+    createdAt: String(raw.createdAt || raw.updatedAt || '').trim().slice(0, 40)
+  };
+}
+
+function parseWorkerPendingUnlocks(raw: unknown): PendingUnlockMirrorItemWorker[] {
+  let arr: any = null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      arr = JSON.parse(trimmed);
+    } catch (_) {
+      return [];
+    }
+  } else if (Array.isArray(raw)) {
+    arr = raw;
+  }
+  if (!Array.isArray(arr)) return [];
+  const seen = new Set<string>();
+  const out: PendingUnlockMirrorItemWorker[] = [];
+  for (const item of arr) {
+    const norm = normalizeWorkerPendingUnlockItem(item);
+    if (!norm || seen.has(norm.requestId)) continue;
+    seen.add(norm.requestId);
+    out.push(norm);
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
+function serializeWorkerPendingUnlocks(items: PendingUnlockMirrorItemWorker[]): string {
+  const clean = parseWorkerPendingUnlocks(items);
+  let jsonStr = JSON.stringify(clean);
+  while (jsonStr.length > 7900 && clean.length > 0) {
+    clean.pop();
+    jsonStr = JSON.stringify(clean);
+  }
+  return jsonStr;
+}
+
+function buildPendingUnlocksJsonFromRequestsWorker(requests: any[], userId?: string): string {
+  const uid = String(userId || '').trim();
+  const filtered = (Array.isArray(requests) ? requests : [])
+    .filter((r: any) => {
+      if (!r || String(r.status || '').trim().toLowerCase() !== 'pending') return false;
+      if (uid && String(r.userId || '').trim() !== uid) return false;
+      return true;
+    })
+    .sort((a: any, b: any) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  return serializeWorkerPendingUnlocks(filtered.map(normalizeWorkerPendingUnlockItem).filter(Boolean) as PendingUnlockMirrorItemWorker[]);
+}
+
+async function syncUserPendingUnlocksD1(
+  db: D1Database,
+  userId: string,
+  nowIso?: string
+): Promise<string> {
+  const uid = String(userId || '').trim();
+  if (!uid) return '[]';
+  const reqs = await selectD1RequestsByUserId(db, uid).catch(() => []);
+  const jsonStr = buildPendingUnlocksJsonFromRequestsWorker(reqs, uid);
+  const stamp = nowIso || new Date().toISOString();
+  await withD1TableRepair(db, async () => {
+    const stmt = await prepareUpdateD1UserByUid(db, uid, {
+      pendingUnlockRequestsJson: jsonStr,
+      updatedAt: stamp
+    });
+    await stmt.run();
+  }).catch(() => {});
+  return jsonStr;
+}
+
 function serializeWorkerLessonProgressMap(map: unknown): string {
   const clean = parseWorkerLessonProgressMap(map);
   let jsonStr = JSON.stringify(clean);
@@ -1907,6 +2007,7 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
   const lastLessonVideoIndex = normalizeWorkerLessonVideoIndex(fields.lastLessonVideoIndex);
   const videoProgressJson = serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(fields.videoProgressJson));
   const lessonProgressJson = serializeWorkerLessonProgressMap(parseWorkerLessonProgressMap(fields.lessonProgressJson));
+  const pendingUnlockRequestsJson = serializeWorkerPendingUnlocks(parseWorkerPendingUnlocks(fields.pendingUnlockRequestsJson));
   const lastLessonUpdatedAt = String(fields.lastLessonUpdatedAt ?? '').trim().slice(0, 40);
   const nowIso = new Date().toISOString();
   const createdAt =
@@ -1973,6 +2074,8 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
     video_progress_json: videoProgressJson,
     lessonprogressjson: lessonProgressJson,
     lesson_progress_json: lessonProgressJson,
+    pendingunlockrequestsjson: pendingUnlockRequestsJson,
+    pending_unlock_requests_json: pendingUnlockRequestsJson,
     lastlessonupdatedat: lastLessonUpdatedAt,
     last_lesson_updated_at: lastLessonUpdatedAt,
     createdat: createdAt,
@@ -2062,6 +2165,7 @@ async function prepareUpdateD1UserByUid(
     { check: () => partialFields.lastLessonVideoIndex !== undefined, colKeys: ['lastlessonvideoindex', 'last_lesson_video_index'] },
     { check: () => partialFields.videoProgressJson !== undefined, colKeys: ['videoprogressjson', 'video_progress_json'] },
     { check: () => partialFields.lessonProgressJson !== undefined, colKeys: ['lessonprogressjson', 'lesson_progress_json'] },
+    { check: () => partialFields.pendingUnlockRequestsJson !== undefined, colKeys: ['pendingunlockrequestsjson', 'pending_unlock_requests_json'] },
     { check: () => partialFields.lastLessonUpdatedAt !== undefined, colKeys: ['lastlessonupdatedat', 'last_lesson_updated_at'] },
     { check: () => partialFields.createdAt !== undefined, colKeys: ['createdat', 'created_at'] },
     { check: () => partialFields.updatedAt !== undefined, colKeys: ['updatedat', 'updated_at'] }
@@ -2119,6 +2223,11 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
       ? mergeWorkerLessonProgressJson(existingLessonProgress, rawFields.lessonProgressJson)
       : serializeWorkerLessonProgressMap(parseWorkerLessonProgressMap(existingLessonProgress));
 
+    const existingPendingUnlocks = getRowField(existing, 'pendingUnlockRequestsJson', 'pending_unlock_requests_json') ?? '[]';
+    const nextPendingUnlocks = rawFields.pendingUnlockRequestsJson !== undefined
+      ? serializeWorkerPendingUnlocks(parseWorkerPendingUnlocks(rawFields.pendingUnlockRequestsJson))
+      : serializeWorkerPendingUnlocks(parseWorkerPendingUnlocks(existingPendingUnlocks));
+
     const existingCreatedRaw = getRowField(existing, 'createdAt', 'created_at');
     const existingCreatedMs = parseRegistrationMsWorker(existingCreatedRaw);
     const earliestCreatedIso = pickEarliestRegistrationIsoWorker(existingCreatedRaw, rawFields.registeredAt, rawFields.createdAt);
@@ -2155,6 +2264,7 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
       lastLessonVideoIndex: rawFields.lastLessonVideoIndex ?? getRowField(existing, 'lastLessonVideoIndex', 'last_lesson_video_index') ?? 0,
       videoProgressJson: mergedVideoProgress,
       lessonProgressJson: mergedLessonProgress,
+      pendingUnlockRequestsJson: nextPendingUnlocks,
       lastLessonUpdatedAt: rawFields.lastLessonUpdatedAt ?? getRowField(existing, 'lastLessonUpdatedAt', 'last_lesson_updated_at') ?? '',
       ...(shouldRepairCreatedAt ? { createdAt: earliestCreatedIso } : {}),
       updatedAt: rawFields.updatedAt || new Date().toISOString()
@@ -8719,6 +8829,7 @@ function sanitizeWorkerUserRow(row: any) {
     lastLessonVideoIndex: normalizeWorkerLessonVideoIndex(getRowField(row, 'lastLessonVideoIndex', 'last_lesson_video_index')),
     videoProgressJson: serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(getRowField(row, 'videoProgressJson', 'video_progress_json'))),
     lessonProgressJson: serializeWorkerLessonProgressMap(parseWorkerLessonProgressMap(getRowField(row, 'lessonProgressJson', 'lesson_progress_json'))),
+    pendingUnlockRequestsJson: serializeWorkerPendingUnlocks(parseWorkerPendingUnlocks(getRowField(row, 'pendingUnlockRequestsJson', 'pending_unlock_requests_json'))),
     lastLessonUpdatedAt: String(getRowField(row, 'lastLessonUpdatedAt', 'last_lesson_updated_at') || '').trim().slice(0, 40),
     createdAt: pickEarliestRegistrationIsoWorker(getRowField(row, 'createdAt', 'created_at')) || null,
     updatedAt: getRowField(row, 'updatedAt', 'updated_at') || null
@@ -9025,9 +9136,20 @@ async function buildUsersWorkbookXlsxWorker(
     )
   ]);
 
+  const pendingByUid = new Map<string, any[]>();
+  for (const r of reqRowsRaw) {
+    if (String(r?.status || '').trim().toLowerCase() !== 'pending') continue;
+    const rUid = String(r?.userId || '').trim();
+    if (!rUid) continue;
+    const bucket = pendingByUid.get(rUid) || [];
+    bucket.push(r);
+    pendingByUid.set(rUid, bucket);
+  }
+
   const userSheetRows = userRows.map((row) => {
     const clean = sanitizeWorkerUserRow(row);
     if (!clean) return null;
+    const livePendingJson = buildPendingUnlocksJsonFromRequestsWorker(pendingByUid.get(clean.uid) || [], clean.uid);
     return {
       uid: clean.uid,
       username: clean.username || '',
@@ -9054,6 +9176,7 @@ async function buildUsersWorkbookXlsxWorker(
       lastLessonVideoIndex: Number(clean.lastLessonVideoIndex) || 0,
       videoProgressJson: clean.videoProgressJson || '{}',
       lessonProgressJson: clean.lessonProgressJson || '{}',
+      pendingUnlockRequestsJson: livePendingJson,
       lastLessonUpdatedAt: clean.lastLessonUpdatedAt || '',
       createdAt: String(clean.createdAt || ''),
       updatedAt: String(clean.updatedAt || '')
@@ -9152,7 +9275,7 @@ async function buildUsersWorkbookXlsxWorker(
         'subscribedLessonIds', 'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
         'mustChangePassword', 'isNewUser', 'emailVerified', 'emailVerifiedAt',
         'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
-        'videoProgressJson', 'lessonProgressJson', 'lastLessonUpdatedAt', 'createdAt', 'updatedAt'
+        'videoProgressJson', 'lessonProgressJson', 'pendingUnlockRequestsJson', 'lastLessonUpdatedAt', 'createdAt', 'updatedAt'
       ]
     },
     {
@@ -9238,6 +9361,7 @@ async function buildUsersWorkbookXlsxWorker(
         lastLessonVideoIndex: normalizeWorkerLessonVideoIndex(u.lastLessonVideoIndex),
         videoProgressJson: serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(u.videoProgressJson)),
         lessonProgressJson: serializeWorkerLessonProgressMap(parseWorkerLessonProgressMap(u.lessonProgressJson)),
+        pendingUnlockRequestsJson: serializeWorkerPendingUnlocks(parseWorkerPendingUnlocks(u.pendingUnlockRequestsJson)),
         lastLessonUpdatedAt: String(u.lastLessonUpdatedAt || ''),
         createdAt: u.createdAt,
         updatedAt: u.updatedAt
@@ -11688,6 +11812,7 @@ async function buildWorkerSessionResponse(env: Env, userRow: any, token: string 
     profile: {
       ...pubUser,
       lessonProgressJson: sessionLessonProgressJson,
+      pendingUnlockRequestsJson: buildPendingUnlocksJsonFromRequestsWorker(myReqRows, pubUser.uid),
       role: isAdmin ? 'admin' : pubUser.role
     },
     userProgress: hydratedSessionProg,
@@ -11716,7 +11841,11 @@ async function buildWorkerSessionResponse(env: Env, userRow: any, token: string 
           userCount: allUserRows.length,
           requestCount: allReqRows.length
         });
-        payload.allUsers = allUserRows.map(sanitizeWorkerUserRow).filter(Boolean);
+        payload.allUsers = allUserRows.map((rawU) => {
+          const cu = sanitizeWorkerUserRow(rawU);
+          if (cu) cu.pendingUnlockRequestsJson = buildPendingUnlocksJsonFromRequestsWorker(allReqRows, cu.uid);
+          return cu;
+        }).filter(Boolean);
         payload.allRequests = allReqRows;
       }
     } catch (adminDataErr) {
@@ -13455,11 +13584,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }, { overwriteExisting: false })
     );
 
+    const pendingJson = await syncUserPendingUnlocksD1(env.DB, String(auth.user.uid), nowIso);
     const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
-    const [created, myRequests] = await Promise.all([
+    const [created, myRequests, freshUserRow] = await Promise.all([
       selectD1RequestById(env.DB, requestId),
-      selectD1RequestsByUserId(env.DB, String(auth.user.uid))
+      selectD1RequestsByUserId(env.DB, String(auth.user.uid)),
+      one<any>(env.DB, `SELECT * FROM users WHERE uid = ? LIMIT 1`, String(auth.user.uid))
     ]);
+    const cleanProfile = freshUserRow ? sanitizeWorkerUserRow(freshUserRow) : null;
+    if (cleanProfile) cleanProfile.pendingUnlockRequestsJson = pendingJson;
 
     const reqEmail = String(getRowField(auth.user, 'email') || '').trim().toLowerCase();
     let membershipRequestEmailSent = false;
@@ -13495,6 +13628,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         success: true,
         request: created,
         myRequests,
+        ...(cleanProfile ? { profile: cleanProfile } : {}),
         membershipRequestEmailSent,
         membershipRequestQueueItem,
         githubSync: wbMeta.githubSync
@@ -13518,9 +13652,18 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       return fail('Only pending requests can be cancelled.', 400);
     }
     await withD1TableRepair(env.DB, () => deleteD1RequestById(env.DB, requestId));
+    const targetOwnerUid = String(target.userId || auth.user.uid);
+    const ownerPendingJson = await syncUserPendingUnlocksD1(env.DB, targetOwnerUid);
     await rebuildAndPersistUsersWorkbookD1(env);
-    const myRequests = await selectD1RequestsByUserId(env.DB, String(auth.user.uid));
-    return json({ success: true, myRequests });
+    const [myRequests, freshUserRow] = await Promise.all([
+      selectD1RequestsByUserId(env.DB, String(auth.user.uid)),
+      one<any>(env.DB, `SELECT * FROM users WHERE uid = ? LIMIT 1`, String(auth.user.uid))
+    ]);
+    const cleanProfile = freshUserRow ? sanitizeWorkerUserRow(freshUserRow) : null;
+    if (cleanProfile && String(cleanProfile.uid) === targetOwnerUid) {
+      cleanProfile.pendingUnlockRequestsJson = ownerPendingJson;
+    }
+    return json({ success: true, myRequests, ...(cleanProfile ? { profile: cleanProfile } : {}) });
   }
 
   // --- Admin User, Membership, Request & Catalog Routes ---
@@ -13548,6 +13691,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       const baseP = progByUid.get(cleanU.uid) || sanitizeWorkerProgressRow(null, cleanU.uid);
       const derivedLp = deriveWorkerLessonProgressMap(cleanU, baseP, lessonsMeta);
       cleanU.lessonProgressJson = serializeWorkerLessonProgressMap(derivedLp);
+      cleanU.pendingUnlockRequestsJson = buildPendingUnlocksJsonFromRequestsWorker(reqRows, cleanU.uid);
       baseP.skillProgress = hydrateSkillProgressWithLessonProgressWorker(baseP.skillProgress, derivedLp);
       hydratedUsers.push(cleanU);
       hydratedProgress.push(baseP);
@@ -14312,12 +14456,42 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         const stmt = await prepareUpdateD1RequestStatusStmt(env.DB, requestId, 'rejected', adminNote, nowIso);
         await stmt.run();
       });
+      const rejectEmail = String(reqDoc.userEmail || incomingUser?.email || '').trim().toLowerCase();
+      const rejectUser = await one<any>(
+        env.DB,
+        `SELECT * FROM users WHERE uid = ? OR (LOWER(email) = ? AND ? != '') LIMIT 1`,
+        String(reqDoc.userId || ''),
+        rejectEmail,
+        rejectEmail
+      );
+      const rejectUids = new Set<string>();
+      if (reqDoc.userId) rejectUids.add(String(reqDoc.userId));
+      if (rejectUser?.uid) rejectUids.add(String(rejectUser.uid));
+      for (const rUid of rejectUids) {
+        await syncUserPendingUnlocksD1(env.DB, rUid, nowIso);
+      }
       const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
-      const [updatedReq, allRequests] = await Promise.all([
+      const [updatedReq, allRequests, allUserRows] = await Promise.all([
         selectD1RequestById(env.DB, requestId),
-        selectAllD1Requests(env.DB)
+        selectAllD1Requests(env.DB),
+        allStrict<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`)
       ]);
-      return json({ success: true, request: updatedReq, allRequests, githubSync: wbMeta.githubSync });
+      const cleanAllUsers = allUserRows.map((u) => {
+        const cu = sanitizeWorkerUserRow(u);
+        if (cu) cu.pendingUnlockRequestsJson = buildPendingUnlocksJsonFromRequestsWorker(allRequests, cu.uid);
+        return cu;
+      }).filter(Boolean) as any[];
+      const updatedUserClean = cleanAllUsers.find(
+        (u) => u.uid === String(rejectUser?.uid || reqDoc.userId) || (rejectEmail && String(u.email || '').toLowerCase() === rejectEmail)
+      ) || null;
+      return json({
+        success: true,
+        request: updatedReq,
+        user: updatedUserClean,
+        allRequests,
+        allUsers: cleanAllUsers,
+        githubSync: wbMeta.githubSync
+      });
     }
 
     const reqEmail = String(reqDoc.userEmail || incomingUser?.email || '').trim().toLowerCase();
@@ -14409,6 +14583,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       const updateReqStmt = await prepareUpdateD1RequestStatusStmt(env.DB, requestId, 'approved', adminNote, nowIso);
       await env.DB.batch([updateReqStmt, updateUserStmt]);
     });
+    await syncUserPendingUnlocksD1(env.DB, String(targetUser.uid), nowIso);
+    if (reqDoc.userId && String(reqDoc.userId) !== String(targetUser.uid)) {
+      await syncUserPendingUnlocksD1(env.DB, String(reqDoc.userId), nowIso);
+    }
     const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
     const [updatedReq, updatedUser, allRequests, allUsers] = await Promise.all([
       selectD1RequestById(env.DB, requestId),
@@ -14416,7 +14594,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       selectAllD1Requests(env.DB),
       allStrict<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`)
     ]);
+    const cleanAllUsers = allUsers.map((u) => {
+      const cu = sanitizeWorkerUserRow(u);
+      if (cu) cu.pendingUnlockRequestsJson = buildPendingUnlocksJsonFromRequestsWorker(allRequests, cu.uid);
+      return cu;
+    }).filter(Boolean) as any[];
     const cleanUpdatedUser = sanitizeWorkerUserRow(updatedUser);
+    if (cleanUpdatedUser) {
+      cleanUpdatedUser.pendingUnlockRequestsJson = buildPendingUnlocksJsonFromRequestsWorker(allRequests, cleanUpdatedUser.uid);
+    }
     const approveEmail = String(cleanUpdatedUser?.email || reqDoc.userEmail || '').trim().toLowerCase();
     let approvalEmailSent = false;
     let approvalQueueItem: WelcomeQueueItemWorker | null = null;
@@ -14451,7 +14637,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       request: updatedReq,
       user: cleanUpdatedUser,
       allRequests,
-      allUsers: allUsers.map(sanitizeWorkerUserRow).filter(Boolean),
+      allUsers: cleanAllUsers,
       approvalEmailSent,
       approvalQueueItem,
       githubSync: wbMeta.githubSync
