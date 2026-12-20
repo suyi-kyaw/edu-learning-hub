@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-20T13:03:15.574Z",
+  "updatedAt": "2026-12-20T13:03:46.178Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -494,11 +494,6 @@
     }
   },
   "deletedUsers": {
-    "usr_75474a9a76a1be83db61": {
-      "uid": "usr_75474a9a76a1be83db61",
-      "email": "",
-      "deletedAt": "2026-12-16T09:34:54.819Z"
-    },
     "usr_7b59f59d18dbc315f276": {
       "uid": "usr_7b59f59d18dbc315f276",
       "email": "",
@@ -553,6 +548,16 @@
       "uid": "usr_2765d86ab64c093dd477",
       "email": "verify_stu_1797394292690@example.com",
       "deletedAt": "2026-12-20T13:03:15.140Z"
+    },
+    "usr_75474a9a76a1be83db61": {
+      "uid": "usr_75474a9a76a1be83db61",
+      "email": "test_teacher_1797392700199@example.com",
+      "deletedAt": "2026-12-20T13:03:45.726Z"
+    },
+    "test_teacher_1797392700199@example.com": {
+      "uid": "usr_75474a9a76a1be83db61",
+      "email": "test_teacher_1797392700199@example.com",
+      "deletedAt": "2026-12-20T13:03:45.726Z"
     }
   }
 }
