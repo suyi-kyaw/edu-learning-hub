@@ -215,8 +215,9 @@
 
       <div id="adminLocalDraftBanner" role="status" hidden style="margin:12px 24px 0; padding:12px 16px; border:1px solid #d97706; background:#fef3c7; color:#78350f; border-radius:12px; display:none; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; box-shadow:0 2px 10px rgba(180,83,9,0.12);">
         <div style="font-size:0.87rem; line-height:1.45; flex:1; min-width:240px;">
-          <strong style="color:#92400e;">Unsynced Local Draft Detected in This Browser:</strong>
-          <span id="adminLocalDraftText">You have local edits saved only on this browser. Click Upload Local Draft to publish them to Cloudflare, GitHub, and Excel for all devices.</span>
+          <strong id="adminLocalDraftTitle" style="color:#92400e;">Unsynced Local Draft Detected in This Browser:</strong>
+          <span id="adminLocalDraftText">You have local edits saved only on this browser. Click Upload Local Draft to publish them to Firebase, Cloudflare, and GitHub for all devices.</span>
+          <div id="adminLocalDraftPlatformRow" class="admin-sync-platforms" hidden></div>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
           <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnAdminUploadLocalDraft">Upload Local Draft</button>
@@ -238,10 +239,10 @@
   <script src="audio-engine.js?v=static1"></script>
 
   <!-- Runtime Backend URL & Media Asset Resolver -->
-  <script src="backend-config.js?v=excel112"></script>
+  <script src="backend-config.js?v=excel113"></script>
 
   <!-- Excel Auth & Membership Client -->
-  <script src="vendor/firebase-app.js?v=excel109"></script>
+  <script src="vendor/firebase-app.js?v=excel110"></script>
   <script src="fast-auth.js?v=excel70"></script>
   <script src="auth-ui.js?v=excel110"></script>
   <script src="welcome-email-client.js?v=excel107"></script>
@@ -253,6 +254,6 @@
   <script src="mock-exam-manager.js?v=excel91" defer></script>
 
   <!-- Admin CMS Controller -->
-  <script src="admin.js?v=excel112" defer></script>
+  <script src="admin.js?v=excel113" defer></script>
 </body>
 </html>

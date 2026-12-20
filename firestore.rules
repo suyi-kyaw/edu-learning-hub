@@ -241,7 +241,7 @@ service cloud.firestore {
           'contactEmail', 'contactPhone', 'contactViber', 'contactTelegram',
           'footerDescription', 'footerCopyright',
           'featuredReelIds', 'featuredStoryIds', 'featuredGameIds',
-          'reelCategories',
+          'reelCategories', 'subjects', 'courseSubjects', 'learningRanks',
           'inactivityTimeoutMinutes',
           'updatedBy', 'updatedAt'
         ]);
@@ -294,6 +294,55 @@ service cloud.firestore {
             data.reelCategories[0].name is string &&
             data.reelCategories[0].name.size() >= 1 &&
             data.reelCategories[0].name.size() <= 80
+          ))
+        )) &&
+        (!('subjects' in data) || (
+          data.subjects is list &&
+          data.subjects.size() <= 60 &&
+          (data.subjects.size() == 0 || (
+            data.subjects[0] is map &&
+            data.subjects[0].keys().hasAll(['id', 'name', 'nativeGlyph', 'subtitle', 'description', 'status', 'hidden', 'order']) &&
+            data.subjects[0].keys().hasOnly(['id', 'name', 'nativeGlyph', 'subtitle', 'description', 'status', 'hidden', 'order']) &&
+            data.subjects[0].id is string &&
+            data.subjects[0].id.size() >= 1 &&
+            data.subjects[0].id.size() <= 60 &&
+            data.subjects[0].name is string &&
+            data.subjects[0].name.size() >= 1 &&
+            data.subjects[0].name.size() <= 80 &&
+            data.subjects[0].nativeGlyph is string &&
+            data.subjects[0].nativeGlyph.size() <= 12 &&
+            data.subjects[0].subtitle is string &&
+            data.subjects[0].subtitle.size() <= 120 &&
+            data.subjects[0].description is string &&
+            data.subjects[0].description.size() <= 320 &&
+            data.subjects[0].status in ['active', 'coming_soon'] &&
+            data.subjects[0].hidden is bool &&
+            data.subjects[0].order is int &&
+            data.subjects[0].order >= 1 &&
+            data.subjects[0].order <= 999
+          ))
+        )) &&
+        (!('courseSubjects' in data) || (data.courseSubjects is map && data.courseSubjects.size() <= 120)) &&
+        (!('learningRanks' in data) || (
+          data.learningRanks is list &&
+          data.learningRanks.size() <= 30 &&
+          (data.learningRanks.size() == 0 || (
+            data.learningRanks[0] is map &&
+            data.learningRanks[0].keys().hasAll(['id', 'name', 'chineseName', 'xpRequired', 'icon']) &&
+            data.learningRanks[0].keys().hasOnly(['id', 'name', 'chineseName', 'xpRequired', 'icon']) &&
+            data.learningRanks[0].id is string &&
+            data.learningRanks[0].id.size() >= 1 &&
+            data.learningRanks[0].id.size() <= 48 &&
+            data.learningRanks[0].name is string &&
+            data.learningRanks[0].name.size() >= 1 &&
+            data.learningRanks[0].name.size() <= 48 &&
+            data.learningRanks[0].chineseName is string &&
+            data.learningRanks[0].chineseName.size() <= 24 &&
+            data.learningRanks[0].xpRequired is int &&
+            data.learningRanks[0].xpRequired >= 0 &&
+            data.learningRanks[0].xpRequired <= 1000000 &&
+            data.learningRanks[0].icon is string &&
+            data.learningRanks[0].icon.size() <= 8
           ))
         )) &&
         (!('coursePrices' in data) || (data.coursePrices is map && data.coursePrices.size() <= 50)) &&

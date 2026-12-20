@@ -29392,6 +29392,77 @@ html.is-mobile-portal-restricted #mobileTeacherLink {
   color: #94a3b8;
 }
 
+/* =========================================================
+   ADMIN MULTI-PLATFORM SYNC STATUS READOUT
+   ========================================================= */
+.admin-sync-platforms {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(146, 64, 14, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 
+.admin-sync-platforms-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
 
+.admin-sync-platform-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 
+.admin-sync-platform-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.admin-sync-platform-item.is-ok {
+  color: #047857;
+}
+.admin-sync-platform-item.is-ok .admin-sync-platform-dot {
+  background: #10b981;
+}
+
+.admin-sync-platform-item.is-pending {
+  color: #b45309;
+}
+.admin-sync-platform-item.is-pending .admin-sync-platform-dot {
+  background: #f59e0b;
+}
+
+.admin-sync-platform-item.is-error {
+  color: #b91c1c;
+}
+.admin-sync-platform-item.is-error .admin-sync-platform-dot {
+  background: #ef4444;
+}
+
+.admin-sync-platform-notes {
+  font-size: 0.8rem;
+  color: #7c2d12;
+  line-height: 1.4;
+}
+
+#adminLocalDraftBanner.is-all-synced {
+  border-color: #10b981 !important;
+  background: #ecfdf5 !important;
+  color: #065f46 !important;
+}
+
+#adminLocalDraftBanner.is-all-synced #adminLocalDraftTitle {
+  color: #065f46 !important;
+}
+
+#adminLocalDraftBanner.is-all-synced .admin-sync-platforms {
+  border-top-color: rgba(6, 95, 70, 0.14);
+}

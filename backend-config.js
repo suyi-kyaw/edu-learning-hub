@@ -157,14 +157,9 @@
   }
 
   function isDeprecatedWorkerApiUrl(rawUrl) {
-    var clean = normalizeBaseUrl(rawUrl);
-    if (!clean) return false;
-    try {
-      var parsed = new URL(clean);
-      return String(parsed.hostname || '').trim().toLowerCase() === 'api.jiede-edu.com';
-    } catch (_) {
-      return /^https?:\/\/api\.jiede-edu\.com(\/|$)/i.test(clean);
-    }
+    // api.jiede-edu.com is now a live, healthy Cloudflare Worker custom domain alongside edu-learning-hub.suyi-huper.workers.dev
+    void rawUrl;
+    return false;
   }
 
   function setSiteWorkerBase(rawUrl) {
@@ -317,6 +312,32 @@
     if (isCapacitorNative() || isStandaloneExternalPortal()) {
       push(PRIMARY_MOBILE_API_URL);
     }
+    push(SITE_WORKER_BASE);
+    push(readCachedSiteConfigWorkerUrl());
+    push(DEFAULT_WORKER_URL);
+    push(CUSTOM_WORKER_API_URL);
+    return list;
+  }
+
+  function getRemoteWorkerBaseCandidates() {
+    var stored = getStoredOverride();
+    var list = [];
+    var seen = {};
+    var currentOrigin =
+      typeof window !== 'undefined' && window.location && window.location.origin
+        ? normalizeBaseUrl(window.location.origin)
+        : '';
+    var push = function (raw) {
+      var clean = normalizeBaseUrl(raw);
+      if (!clean || seen[clean]) return;
+      if (currentOrigin && clean === currentOrigin && isSelfHostedBackend()) return;
+      if (!isValidHttpUrl(clean) || isMixedContentUrl(clean)) return;
+      if (isStaticGithubUrl(clean)) return;
+      seen[clean] = true;
+      list.push(clean);
+    };
+    push(stored);
+    push(readLastReachableOrigin());
     push(SITE_WORKER_BASE);
     push(readCachedSiteConfigWorkerUrl());
     push(DEFAULT_WORKER_URL);
@@ -1511,6 +1532,55 @@
     throw lastError || new Error('Could not reach any Cloudflare Worker API endpoint.');
   }
 
+  async function fetchRemoteWorkerApi(path, init, options) {
+    var raw = String(path || '').trim();
+    if (!raw) throw new Error('API path is required.');
+    var opts = options || {};
+    var rel = /^https?:\/\//i.test(raw) ? raw : raw.charAt(0) === '/' ? raw : '/' + raw;
+    var candidates = opts.base ? [normalizeBaseUrl(opts.base)] : getRemoteWorkerBaseCandidates();
+    if (!candidates.length) {
+      return { ok: false, res: null, parsed: { data: null, error: 'No live Cloudflare Worker endpoint configured.' }, base: '', url: rel };
+    }
+    var timeoutMs = Number(opts.timeoutMs) > 0 ? Math.min(Number(opts.timeoutMs), 30000) : 20000;
+    var lastResult = null;
+    var lastError = null;
+    for (var i = 0; i < candidates.length; i++) {
+      var base = candidates[i];
+      var endpoint = base + rel;
+      try {
+        var res = await fetchWithRetry(endpoint, init, {
+          retries: 0,
+          baseDelayMs: opts.baseDelayMs || 350,
+          timeoutMs: timeoutMs
+        });
+        var parsed = await safeReadJsonResponse(res);
+        lastResult = { ok: Boolean(res && res.ok && !parsed.isHtml), res: res, parsed: parsed, base: base, url: endpoint };
+        if (parsed.isHtml) {
+          lastError = new Error(parsed.error || 'Received HTML page instead of JSON API.');
+          continue;
+        }
+        if (res.status >= 500 || res.status === 408 || res.status === 429) {
+          lastError = new Error(parsed.error || 'HTTP ' + res.status);
+          continue;
+        }
+        if (base && res.ok) {
+          markReachableApiOrigin(base);
+        }
+        return lastResult;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    if (lastResult) return lastResult;
+    return {
+      ok: false,
+      res: null,
+      parsed: { data: null, error: lastError && lastError.message ? lastError.message : 'Cloudflare Worker unreachable.' },
+      base: candidates[0] || '',
+      url: (candidates[0] || '') + rel
+    };
+  }
+
   async function testConnection(candidateUrl) {
     if (!candidateUrl) {
       await ensureWorkerBaseResolved(1200);
@@ -1849,6 +1919,7 @@
     setSiteWorkerBase: setSiteWorkerBase,
     getApiBase: getApiBase,
     getApiBaseCandidates: getApiBaseCandidates,
+    getRemoteWorkerBaseCandidates: getRemoteWorkerBaseCandidates,
     markReachableApiOrigin: markReachableApiOrigin,
     getStoredOverride: getStoredOverride,
     hasBackend: hasBackend,
@@ -1874,6 +1945,7 @@
     getCloudflareWorkerOrigin: getCloudflareWorkerOrigin,
     fetchWithRetry: fetchWithRetry,
     fetchApiWithFailover: fetchApiWithFailover,
+    fetchRemoteWorkerApi: fetchRemoteWorkerApi,
     safeReadJsonResponse: safeReadJsonResponse,
     testConnection: testConnection,
     getCachedSiteConfig: readCachedSiteConfig,
@@ -2880,6 +2952,28 @@
         summaryText: parts.join(', ') || 'Pending edits'
       });
     });
+    // Also detect unsynced Site Settings (Homepage, Subjects, Courses, Pricing, Ranks)
+    try {
+      if (global.LinguaAuth && typeof global.LinguaAuth.getPendingSiteConfigDraft === 'function') {
+        var scDraft = global.LinguaAuth.getPendingSiteConfigDraft();
+        if (scDraft && scDraft.pending && scDraft.config) {
+          var subjCount = Array.isArray(scDraft.config.subjects) ? scDraft.config.subjects.length : 0;
+          var courseCount = Array.isArray(scDraft.config.courses) ? scDraft.config.courses.length : 0;
+          list.push({
+            domain: 'siteConfig',
+            fileName: 'site-config.json',
+            updatedAt: scDraft.updatedAt || '',
+            sheets: null,
+            counts: { subjects: subjCount, courses: courseCount },
+            pendingSync: true,
+            syncedToServer: Boolean(scDraft.cloudflareSynced),
+            githubSynced: Boolean(scDraft.githubSynced),
+            firebaseSynced: Boolean(scDraft.firebaseSynced),
+            summaryText: 'Site Settings, Subjects & Courses'
+          });
+        }
+      }
+    } catch (_) {}
     return list;
   }
 
@@ -3236,6 +3330,14 @@
       githubSynced: Boolean(githubSynced)
     });
     bumpDomainWriteGen(domain, true);
+    try {
+      if (global.localStorage) {
+        global.localStorage.setItem(
+          'linguapath_sync_broadcast_v1',
+          JSON.stringify({ domain: domain, updatedAt: stamp, ts: Date.now() })
+        );
+      }
+    } catch (_) {}
   }
 
   function normalizeExerciseMatchKey(row, includeOrder) {
@@ -3489,13 +3591,20 @@
     domainActiveSaves[domain] = (domainActiveSaves[domain] || 0) + 1;
     bumpDomainWriteGen(domain, true);
     try {
-    // 1. PRIMARY LIVE WRITE: Write to Firebase Cloud FIRST (~300ms, works with or without VPN across all devices)
+    // 1. PRIMARY LIVE WRITE: Write to Firebase Cloud FIRST (bounded 14s safety race so it can never hang)
     var fbPrimaryOk = false;
     var fbPrimaryStamp = requestStamp;
     var fbNeedsGoogleAuth = false;
     var fbPrimaryError = '';
     if (!opts.skipFirebaseFallback && !opts.skipFirebaseMirror) {
-      var fbPrimary = await mirrorWorkbookToFirebaseCloud(domain, normalized, requestStamp);
+      var fbPrimary = await Promise.race([
+        mirrorWorkbookToFirebaseCloud(domain, normalized, requestStamp),
+        new Promise(function (resolve) {
+          setTimeout(function () {
+            resolve({ ok: false, error: 'Firebase Cloud write timed out after 14s.' });
+          }, 14000);
+        })
+      ]);
       if (fbPrimary && fbPrimary.ok) {
         fbPrimaryOk = true;
         fbPrimaryStamp = String(fbPrimary.updatedAt || requestStamp);
@@ -3525,24 +3634,161 @@
       }
     }
 
-    await ensureWorkerBaseResolved(fbPrimaryOk ? 900 : 1500);
+    await ensureWorkerBaseResolved(900);
     var token = hasBackend() ? await getAuthBearerToken() : '';
+    var adminUid = '';
+    try {
+      var authState = global.LinguaAuth && typeof global.LinguaAuth.getState === 'function' ? global.LinguaAuth.getState() : null;
+      if (authState && authState.user && authState.user.uid) {
+        adminUid = String(authState.user.uid).trim();
+      }
+    } catch (_) {}
+    var makeSyncHeaders = function () {
+      var h = { 'Content-Type': 'application/json' };
+      if (token) h['Authorization'] = 'Bearer ' + token;
+      if (adminUid) {
+        h['X-Admin-Uid'] = adminUid;
+        h['X-User-Uid'] = adminUid;
+      }
+      return h;
+    };
+
     var lastServerError = '';
     var customTimeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 0;
-    var workerTimeoutMs = customTimeoutMs > 0 ? customTimeoutMs : opts.skipFirebaseFallback ? 180000 : fbPrimaryOk ? 45000 : 60000;
-    var workerRetries = typeof opts.retries === 'number' ? Math.max(0, opts.retries) : fbPrimaryOk ? 0 : 1;
+    // Fast bounded timeouts: 22s default (capped at 35s max so UI never freezes for minutes)
+    var workerTimeoutMs = customTimeoutMs > 0 ? Math.min(customTimeoutMs, 35000) : 22000;
+    var workerRetries = typeof opts.retries === 'number' ? Math.min(1, Math.max(0, opts.retries)) : 0;
 
-    // 2. Mirror to Cloudflare D1 + GitHub Excel via Admin API when reachable
+    var buildSuccessResult = async function (rawData, usedBase) {
+      var rawServerSheets = rawData.sheets ? normalizeSheetsForDomain(domain, rawData.sheets) : normalized;
+      var reconciled = reconcileExerciseMediaFields(rawServerSheets, normalized, {
+        allowBonusBackfill: true,
+        preferAuthoritativeDonorPdfs: true
+      });
+      var serverSheets = reconciled.sheets;
+      var ghOk = Boolean(rawData.githubSync && rawData.githubSync.ok);
+      var ghErr = ghOk ? '' : String((rawData.githubSync && rawData.githubSync.error) || 'GitHub workbook commit failed or not configured.');
+      var cfOk = !isSelfHostedBackend() || Boolean(rawData.database === 'edu-hub-db');
+      var cfErr = '';
+      var cfHost = usedBase || '';
+      var stamp = String(rawData.updatedAt || fbPrimaryStamp || requestStamp);
+      var fbMirroredOk = fbPrimaryOk;
+
+      // When editing on AI Studio (.run.app / local server), also mirror to the live Cloudflare Worker so all platforms stay consistent
+      if (isSelfHostedBackend() && opts.mirrorRemoteWorker !== false) {
+        try {
+          var cfMirror = await fetchRemoteWorkerApi(
+            '/api/admin/workbook/' + encodeURIComponent(domain),
+            {
+              method: 'PUT',
+              headers: makeSyncHeaders(),
+              body: JSON.stringify({ sheets: serverSheets })
+            },
+            { timeoutMs: workerTimeoutMs }
+          );
+          var cfData = cfMirror && cfMirror.parsed ? cfMirror.parsed.data : null;
+          if (cfMirror && cfMirror.ok && cfData && cfData.success) {
+            cfOk = true;
+            cfHost = cfMirror.base || cfHost;
+            if (cfData.updatedAt) stamp = String(cfData.updatedAt);
+            if (cfData.githubSync) {
+              rawData.githubSync = cfData.githubSync;
+              ghOk = Boolean(cfData.githubSync.ok);
+              ghErr = ghOk ? '' : String(cfData.githubSync.error || 'GitHub commit failed on Cloudflare Worker.');
+            }
+          } else {
+            cfOk = false;
+            var cfStatus = cfMirror && cfMirror.res ? cfMirror.res.status : 0;
+            cfErr =
+              (cfData && (cfData.error || cfData.message)) ||
+              (cfMirror && cfMirror.parsed && cfMirror.parsed.error) ||
+              (cfStatus === 401 || cfStatus === 403
+                ? 'Cloudflare admin session expired — sign in on jiede-edu.com or refresh admin session.'
+                : 'Live Cloudflare Worker unreachable' + (cfStatus ? ' (HTTP ' + cfStatus + ')' : '') + '.');
+            if (!ghOk) ghErr = cfErr;
+          }
+        } catch (mirrorErr) {
+          cfOk = false;
+          cfErr = mirrorErr && mirrorErr.message ? mirrorErr.message : 'Live Cloudflare Worker mirror timed out.';
+          if (!ghOk) ghErr = cfErr;
+        }
+      } else if (!isSelfHostedBackend()) {
+        cfOk = true;
+      }
+
+      if (reconciled.rescuedCount > 0) {
+        if (reconciled.rescuedLessonPdfCount > 0) {
+          workerDroppedPdfsThisSession[domain] = true;
+        }
+        stamp = new Date(Math.max(Date.now() + 5000, parseTimestampMs(stamp) + 5000)).toISOString();
+        if (!opts.skipFirebaseMirror) {
+          var fbRescue = await Promise.race([
+            mirrorWorkbookToFirebaseCloud(domain, serverSheets, stamp).catch(function () { return { ok: false }; }),
+            new Promise(function (resolve) { setTimeout(function () { resolve({ ok: false }); }, 10000); })
+          ]);
+          if (fbRescue && fbRescue.ok) {
+            fbMirroredOk = true;
+            stamp = String(fbRescue.updatedAt || stamp);
+          }
+        }
+      }
+
+      persistSyncedSnapshot(domain, serverSheets, stamp, ghOk, fbMirroredOk);
+      dispatchContentChange(domain, serverSheets, stamp);
+      if (domain === 'lessons' && rawData.lessonCatalog) {
+        try {
+          if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(
+              new CustomEvent('linguapath-catalog-synced', {
+                detail: { lessonCatalog: rawData.lessonCatalog }
+              })
+            );
+          }
+        } catch (_) {}
+      }
+
+      return {
+        syncedToServer: cfOk,
+        firebaseSynced: fbMirroredOk,
+        githubSynced: ghOk,
+        sheets: serverSheets,
+        updatedAt: stamp,
+        counts: rawData.counts || {},
+        lessonCatalog: rawData.lessonCatalog || null,
+        excelSynced: Boolean(rawData.excelSynced),
+        githubSync: rawData.githubSync || { ok: ghOk, error: ghErr },
+        healedMediaCount: Number(rawData.healedMediaCount || 0),
+        unsyncedMedia: Array.isArray(rawData.unsyncedMedia) ? rawData.unsyncedMedia : [],
+        rescuedPdfCount: Number(reconciled.rescuedLessonPdfCount || 0),
+        platforms: {
+          firebase: {
+            ok: fbMirroredOk,
+            needsGoogleAuth: fbNeedsGoogleAuth,
+            error: fbMirroredOk ? '' : fbPrimaryError || 'Firebase Cloud sync failed.'
+          },
+          cloudflare: {
+            ok: cfOk,
+            host: cfHost,
+            error: cfOk ? '' : cfErr || 'Cloudflare Worker sync failed.'
+          },
+          github: {
+            ok: ghOk,
+            error: ghOk ? '' : ghErr
+          }
+        }
+      };
+    };
+
+    var authRejected401 = false;
+
+    // 2. Push to Cloudflare D1 + GitHub Excel via Admin API when reachable
     if (hasBackend() && token) {
       try {
         var adminAttempt = await fetchApiWithFailover(
           '/api/admin/workbook/' + encodeURIComponent(domain),
           {
             method: 'PUT',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: 'Bearer ' + token
-            },
+            headers: makeSyncHeaders(),
             body: JSON.stringify({ sheets: normalized })
           },
           { retries: workerRetries, timeoutMs: workerTimeoutMs }
@@ -3551,70 +3797,14 @@
         var parsedAdmin = adminAttempt.parsed;
         var data = parsedAdmin.data || {};
         if (res.ok && data && data.success) {
-          var rawServerSheets = data.sheets ? normalizeSheetsForDomain(domain, data.sheets) : normalized;
-          var reconciledAdmin = reconcileExerciseMediaFields(rawServerSheets, normalized, {
-            allowBonusBackfill: true,
-            preferAuthoritativeDonorPdfs: true
-          });
-          var serverSheets = reconciledAdmin.sheets;
-          var ghOk = Boolean(data.githubSync && data.githubSync.ok);
-          var stamp = String(data.updatedAt || fbPrimaryStamp || requestStamp);
-          var fbMirroredOk = fbPrimaryOk;
-          if (reconciledAdmin.rescuedCount > 0) {
-            if (reconciledAdmin.rescuedLessonPdfCount > 0) {
-              workerDroppedPdfsThisSession[domain] = true;
-            }
-            // Remote Worker dropped pdfsJson / imageUrl or reverted a PDF/title -> bump Firebase timestamp
-            // strictly +5s ahead of D1/GitHub and AWAIT the Firebase Cloud save so reloads & student views
-            // always receive the authoritative multi-PDF list and custom titles.
-            stamp = new Date(Math.max(Date.now() + 5000, parseTimestampMs(stamp) + 5000)).toISOString();
-            if (!opts.skipFirebaseMirror) {
-              var fbRescue = await mirrorWorkbookToFirebaseCloud(domain, serverSheets, stamp).catch(function () {
-                return { ok: false };
-              });
-              if (fbRescue && fbRescue.ok) {
-                fbMirroredOk = true;
-                stamp = String(fbRescue.updatedAt || stamp);
-              }
-            }
-          } else if (!fbPrimaryOk && !opts.skipFirebaseMirror) {
-            void mirrorWorkbookToFirebaseCloud(domain, serverSheets, stamp)
-              .then(function (fbMir) {
-                if (fbMir && fbMir.ok) {
-                  persistSyncedSnapshot(domain, serverSheets, stamp, ghOk, true);
-                }
-              })
-              .catch(function () {});
-          }
-          persistSyncedSnapshot(domain, serverSheets, stamp, ghOk, fbMirroredOk);
-          dispatchContentChange(domain, serverSheets, stamp);
-          if (domain === 'lessons' && data.lessonCatalog && global.LinguaAuth && typeof global.LinguaAuth.init === 'function') {
-            try {
-              if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
-                window.dispatchEvent(
-                  new CustomEvent('linguapath-catalog-synced', {
-                    detail: { lessonCatalog: data.lessonCatalog }
-                  })
-                );
-              }
-            } catch (_) {}
-          }
-
-          return {
-            syncedToServer: true,
-            firebaseSynced: fbMirroredOk,
-            sheets: serverSheets,
-            updatedAt: stamp,
-            counts: data.counts || {},
-            lessonCatalog: data.lessonCatalog || null,
-            excelSynced: Boolean(data.excelSynced),
-            githubSync: data.githubSync || null,
-            healedMediaCount: Number(data.healedMediaCount || 0),
-            unsyncedMedia: Array.isArray(data.unsyncedMedia) ? data.unsyncedMedia : [],
-            rescuedPdfCount: Number(reconciledAdmin.rescuedLessonPdfCount || 0)
-          };
+          return await buildSuccessResult(data, adminAttempt.base);
         }
-        if (parsedAdmin.error) {
+        if (res && (res.status === 401 || res.status === 403)) {
+          authRejected401 = true;
+          lastServerError =
+            (data && (data.error || data.message)) ||
+            'Admin session expired on Cloudflare (HTTP ' + res.status + '). Please sign out and sign in again.';
+        } else if (parsedAdmin.error) {
           lastServerError = String(parsedAdmin.error);
         }
       } catch (err) {
@@ -3622,88 +3812,33 @@
       }
     }
 
-    // 3. Direct database sync endpoint fallback (skip second blocked round-trip if Firebase already synced & network failed)
+    // 3. Direct database sync endpoint fallback (skip if 401/403 auth failure or network already timed out after Firebase succeeded)
     var isBlockedNetworkErr = /load failed|failed to fetch|networkerror|timeout|timed out|abort/i.test(
       String(lastServerError || '')
     );
-    if (hasBackend() && !(fbPrimaryOk && isBlockedNetworkErr)) {
+    if (hasBackend() && token && !authRejected401 && !(fbPrimaryOk && isBlockedNetworkErr)) {
       try {
         var syncAttempt = await fetchApiWithFailover(
           '/api/database/sync',
           {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(token ? { Authorization: 'Bearer ' + token } : {})
-            },
+            headers: makeSyncHeaders(),
             body: JSON.stringify({ domain: domain, sheets: normalized })
           },
-          { retries: workerRetries, timeoutMs: workerTimeoutMs }
+          { retries: 0, timeoutMs: Math.min(workerTimeoutMs, 20000) }
         );
         var syncRes = syncAttempt.res;
         var parsedSync = syncAttempt.parsed;
         var syncData = parsedSync.data || {};
         if (syncRes.ok && syncData && syncData.success) {
-          var rawSyncSheets = syncData.sheets ? normalizeSheetsForDomain(domain, syncData.sheets) : normalized;
-          var reconciledSync = reconcileExerciseMediaFields(rawSyncSheets, normalized, {
-            allowBonusBackfill: true,
-            preferAuthoritativeDonorPdfs: true
-          });
-          var syncSheets = reconciledSync.sheets;
-          var syncGhOk = Boolean(syncData.githubSync && syncData.githubSync.ok);
-          var syncStamp = String(syncData.updatedAt || fbPrimaryStamp || requestStamp);
-          var syncFbMirroredOk = fbPrimaryOk;
-          if (reconciledSync.rescuedCount > 0) {
-            if (reconciledSync.rescuedLessonPdfCount > 0) {
-              workerDroppedPdfsThisSession[domain] = true;
-            }
-            syncStamp = new Date(Math.max(Date.now() + 5000, parseTimestampMs(syncStamp) + 5000)).toISOString();
-            if (!opts.skipFirebaseMirror) {
-              var fbSyncRescue = await mirrorWorkbookToFirebaseCloud(domain, syncSheets, syncStamp).catch(function () {
-                return { ok: false };
-              });
-              if (fbSyncRescue && fbSyncRescue.ok) {
-                syncFbMirroredOk = true;
-                syncStamp = String(fbSyncRescue.updatedAt || syncStamp);
-              }
-            }
-          } else if (!fbPrimaryOk && !opts.skipFirebaseMirror) {
-            void mirrorWorkbookToFirebaseCloud(domain, syncSheets, syncStamp)
-              .then(function (fbMir) {
-                if (fbMir && fbMir.ok) {
-                  persistSyncedSnapshot(domain, syncSheets, syncStamp, syncGhOk, true);
-                }
-              })
-              .catch(function () {});
-          }
-          persistSyncedSnapshot(domain, syncSheets, syncStamp, syncGhOk, syncFbMirroredOk);
-          dispatchContentChange(domain, syncSheets, syncStamp);
-          if (domain === 'lessons' && syncData.lessonCatalog) {
-            try {
-              if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
-                window.dispatchEvent(
-                  new CustomEvent('linguapath-catalog-synced', {
-                    detail: { lessonCatalog: syncData.lessonCatalog }
-                  })
-                );
-              }
-            } catch (_) {}
-          }
-          return {
-            syncedToServer: true,
-            firebaseSynced: syncFbMirroredOk,
-            sheets: syncSheets,
-            updatedAt: syncStamp,
-            counts: syncData.counts || {},
-            lessonCatalog: syncData.lessonCatalog || null,
-            excelSynced: Boolean(syncData.excelSynced),
-            githubSync: syncData.githubSync || null,
-            healedMediaCount: Number(syncData.healedMediaCount || 0),
-            unsyncedMedia: Array.isArray(syncData.unsyncedMedia) ? syncData.unsyncedMedia : [],
-            rescuedPdfCount: Number(reconciledSync.rescuedLessonPdfCount || 0)
-          };
+          return await buildSuccessResult(syncData, syncAttempt.base);
         }
-        if (parsedSync.error) {
+        if (syncRes && (syncRes.status === 401 || syncRes.status === 403)) {
+          authRejected401 = true;
+          lastServerError =
+            (syncData && (syncData.error || syncData.message)) ||
+            'Admin session expired on Cloudflare (HTTP ' + syncRes.status + '). Please sign out and sign in again.';
+        } else if (parsedSync.error) {
           lastServerError = String(parsedSync.error);
         }
       } catch (err) {
@@ -3711,7 +3846,29 @@
       }
     }
 
-    // 4. Clean Non-VPN Success when Firebase Cloud Primary already published the update
+    var cfFailReason =
+      lastServerError ||
+      (!token
+        ? 'Admin sign-in token missing — sign in again to sync Cloudflare & GitHub.'
+        : 'Could not reach Cloudflare Worker.');
+
+    var failedPlatforms = {
+      firebase: {
+        ok: fbPrimaryOk,
+        needsGoogleAuth: fbNeedsGoogleAuth,
+        error: fbPrimaryOk ? '' : fbPrimaryError || 'Firebase Cloud sync failed.'
+      },
+      cloudflare: {
+        ok: false,
+        error: cfFailReason
+      },
+      github: {
+        ok: false,
+        error: cfFailReason
+      }
+    };
+
+    // 4. Partial Non-VPN Success when Firebase Cloud Primary already published the update
     if (fbPrimaryOk) {
       return {
         syncedToServer: false,
@@ -3720,8 +3877,9 @@
         source: 'firebase-cloud',
         sheets: normalized,
         updatedAt: fbPrimaryStamp,
-        syncReason: 'firebase-cloud-relay',
-        workerError: lastServerError
+        syncReason: authRejected401 ? 'auth-expired' : 'firebase-cloud-relay',
+        workerError: cfFailReason,
+        platforms: failedPlatforms
       };
     }
 
@@ -3730,12 +3888,14 @@
       return {
         syncedToServer: false,
         firebaseSynced: false,
+        githubSynced: false,
         needsGoogleAuth: true,
         syncReason: 'firebase-auth-required',
         error:
           fbPrimaryError ||
-          'Sign in with Google (syndkyaw@gmail.com) once to enable non-VPN Firebase Cloud Sync.',
-        workerError: lastServerError
+          'Sign in with Google (syndkyaw@gmail.com) once to enable Firebase Cloud Sync.',
+        workerError: cfFailReason,
+        platforms: failedPlatforms
       };
     }
 
@@ -3743,22 +3903,26 @@
       return {
         syncedToServer: false,
         firebaseSynced: false,
+        githubSynced: false,
         syncReason: 'static-host',
         error:
-          'Saved to your browser draft on GitHub Pages. Sign in with Google (syndkyaw@gmail.com) for Firebase Cloud Sync or connect a Cloudflare Worker URL.'
+          'Saved to your browser draft on GitHub Pages. Sign in with Google (syndkyaw@gmail.com) for Firebase Cloud Sync or connect a Cloudflare Worker URL.',
+        platforms: failedPlatforms
       };
     }
 
     return {
       syncedToServer: false,
       firebaseSynced: false,
-      syncReason: lastServerError ? 'server-error' : (token ? 'server-error' : 'auth-required'),
+      githubSynced: false,
+      syncReason: authRejected401 ? 'auth-expired' : lastServerError ? 'server-error' : (token ? 'server-error' : 'auth-required'),
       error:
+        cfFailReason ||
         fbPrimaryError ||
-        lastServerError ||
         (token
           ? 'Could not sync with Cloudflare Worker or Firebase Cloud.'
-          : 'Sign in as Admin to sync live edits to database & Excel.')
+          : 'Sign in as Admin to sync live edits to database & Excel.'),
+      platforms: failedPlatforms
     };
     } finally {
       domainActiveSaves[domain] = Math.max(0, (domainActiveSaves[domain] || 1) - 1);
@@ -5358,6 +5522,20 @@
         siteConfigMemory = null;
         var freshCfg = readCachedSiteConfig();
         if (freshCfg) dispatchSiteConfigUpdate(freshCfg);
+        return;
+      }
+      if (evt.key === 'linguapath_sync_broadcast_v1' && evt.newValue) {
+        try {
+          var ping = JSON.parse(evt.newValue);
+          var pingDom = ping && ping.domain ? String(ping.domain) : '';
+          if (pingDom && DRAFT_KEYS[pingDom]) {
+            delete memoryPublishedCache[pingDom];
+            var pingPub = readPublishedCache(pingDom);
+            if (pingPub && pingPub.sheets) {
+              dispatchContentChange(pingDom, pingPub.sheets, ping.updatedAt || pingPub.updatedAt);
+            }
+          }
+        } catch (_) {}
         return;
       }
       var domains = ['lessons', 'stories', 'reels'];

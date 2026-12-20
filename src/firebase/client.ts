@@ -671,9 +671,57 @@ export interface SiteConfig {
     order: number;
   }>;
   courseSubjects?: Record<string, string>;
+  learningRanks?: Array<{
+    id: string;
+    name: string;
+    chineseName: string;
+    xpRequired: number;
+    icon: string;
+  }>;
   inactivityTimeoutMinutes?: number;
   updatedBy?: string;
   updatedAt?: unknown;
+}
+
+function normalizeLearningRanksClient(raw: unknown): NonNullable<SiteConfig['learningRanks']> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: NonNullable<SiteConfig['learningRanks']> = [];
+  const seenIds = new Set<string>();
+  const seenXp = new Set<number>();
+  for (let i = 0; i < raw.length; i++) {
+    if (out.length >= 30) break;
+    const item = raw[i] as Record<string, unknown> | null | undefined;
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || item.rank || '').trim().slice(0, 48);
+    if (!name) continue;
+    const rawXp = Number(String(item.xpRequired ?? item.xp_required ?? item.minXp ?? '').replace(/,/g, '').trim());
+    if (!Number.isFinite(rawXp) || rawXp < 0) continue;
+    const xpRequired = Math.max(0, Math.min(1000000, Math.round(rawXp)));
+    if (seenXp.has(xpRequired)) continue;
+    let baseId = String(item.id || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+    if (!baseId) {
+      baseId = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 42) || `rank-${i + 1}`;
+    }
+    let cleanId = baseId;
+    let suffix = 2;
+    while (seenIds.has(cleanId)) cleanId = `${baseId.slice(0, 42)}-${suffix++}`;
+    seenIds.add(cleanId);
+    seenXp.add(xpRequired);
+    out.push({
+      id: cleanId,
+      name,
+      chineseName: String(item.chineseName || item.chineseRank || item.chinese_name || '').trim().slice(0, 24),
+      xpRequired,
+      icon: String(item.icon || '').trim().slice(0, 8)
+    });
+  }
+  out.sort((a, b) => a.xpRequired - b.xpRequired);
+  return out;
 }
 
 function normalizeSubjectIdClient(raw: unknown): string {
@@ -2244,6 +2292,26 @@ async function ensureFirebaseAuthSession(
   }
 }
 
+const FIRESTORE_ADMIN_CHECK_TIMEOUT_MS = 5000;
+const FIRESTORE_WRITE_TIMEOUT_MS = 12000;
+const FIRESTORE_WORKBOOK_MAX_BYTES = 920000;
+
+async function withFirestoreTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Firebase Cloud timed out after ${Math.round(timeoutMs / 1000)}s (${label}).`));
+        }, timeoutMs);
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function canWriteFirestoreAsAdmin(): Promise<boolean> {
   const fbUser = firebaseAuth.currentUser;
   if (!fbUser) return false;
@@ -2251,13 +2319,17 @@ async function canWriteFirestoreAsAdmin(): Promise<boolean> {
   if (fbEmail === ADMIN_EMAIL && fbUser.emailVerified) {
     try {
       const admRef = doc(firestoreDb, 'admins', fbUser.uid);
-      const admSnap = await getDoc(admRef);
+      const admSnap = await withFirestoreTimeout(getDoc(admRef), FIRESTORE_ADMIN_CHECK_TIMEOUT_MS, 'admin verify');
       if (!admSnap.exists()) {
-        await setDoc(admRef, {
-          uid: fbUser.uid,
-          email: fbEmail,
-          grantedAt: serverTimestamp()
-        });
+        await withFirestoreTimeout(
+          setDoc(admRef, {
+            uid: fbUser.uid,
+            email: fbEmail,
+            grantedAt: serverTimestamp()
+          }),
+          FIRESTORE_ADMIN_CHECK_TIMEOUT_MS,
+          'admin allowlist'
+        );
       }
       return true;
     } catch {
@@ -2265,19 +2337,40 @@ async function canWriteFirestoreAsAdmin(): Promise<boolean> {
     }
   }
   try {
-    const admSnap = await getDoc(doc(firestoreDb, 'admins', fbUser.uid));
+    const admSnap = await withFirestoreTimeout(
+      getDoc(doc(firestoreDb, 'admins', fbUser.uid)),
+      FIRESTORE_ADMIN_CHECK_TIMEOUT_MS,
+      'admin check'
+    );
     return admSnap.exists();
   } catch {
     return false;
   }
 }
 
-async function syncSiteConfigToFirestore(rawCfg: Partial<SiteConfig> | SiteConfig): Promise<boolean> {
+async function syncSiteConfigToFirestoreDetailed(
+  rawCfg: Partial<SiteConfig> | SiteConfig
+): Promise<{ ok: boolean; error?: string; needsGoogleAuth?: boolean }> {
   const fbUser = firebaseAuth.currentUser;
-  if (!fbUser) return false;
-  if (firestoreOfflineDetected || !(await probeFirestoreReachable())) return false;
+  if (!fbUser) {
+    return {
+      ok: false,
+      needsGoogleAuth: true,
+      error: 'Sign in with Google (syndkyaw@gmail.com) once to sync Site Settings to Firebase Cloud.'
+    };
+  }
+  const reachable = await probeFirestoreReachable(true);
+  if (firestoreOfflineDetected || !reachable) {
+    return { ok: false, error: 'Firebase Cloud is currently unreachable.' };
+  }
   const allowed = await canWriteFirestoreAsAdmin();
-  if (!allowed) return false;
+  if (!allowed) {
+    return {
+      ok: false,
+      needsGoogleAuth: true,
+      error: 'Google Admin account (syndkyaw@gmail.com) verification is required for Firebase Cloud.'
+    };
+  }
 
   try {
     const cfg = normalizeSiteConfig(rawCfg);
@@ -2406,20 +2499,33 @@ async function syncSiteConfigToFirestore(rawCfg: Partial<SiteConfig> | SiteConfi
       ...(cfg.courseSubjects && typeof cfg.courseSubjects === 'object'
         ? { courseSubjects: normalizeCourseSubjectsMapClient(cfg.courseSubjects) || {} }
         : {}),
+      ...(Array.isArray(cfg.learningRanks)
+        ? { learningRanks: normalizeLearningRanksClient(cfg.learningRanks) || [] }
+        : {}),
       updatedBy: fbUser.uid,
       updatedAt: serverTimestamp()
     };
 
-    await setDoc(doc(firestoreDb, 'siteConfig', 'homepage'), firestoreDoc);
-    return true;
+    await withFirestoreTimeout(
+      setDoc(doc(firestoreDb, 'siteConfig', 'homepage'), firestoreDoc),
+      FIRESTORE_WRITE_TIMEOUT_MS,
+      'siteConfig write'
+    );
+    return { ok: true };
   } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : 'Firebase Cloud siteConfig write failed.';
     try {
       handleFirestoreError(err, OperationType.WRITE, 'siteConfig/homepage');
     } catch {
-      return false;
+      // Structured error logged
     }
-    return false;
+    return { ok: false, error: rawMsg };
   }
+}
+
+async function syncSiteConfigToFirestore(rawCfg: Partial<SiteConfig> | SiteConfig): Promise<boolean> {
+  const res = await syncSiteConfigToFirestoreDetailed(rawCfg);
+  return Boolean(res && res.ok);
 }
 
 async function mirrorSiteConfigToFirestore(rawCfg: Partial<SiteConfig> | null | undefined): Promise<boolean> {
@@ -2598,15 +2704,56 @@ async function saveContentWorkbookToFirestore(
   const stamp = String(clientUpdatedAt || new Date().toISOString()).trim().slice(0, 40);
   const docPath = `contentWorkbooks/${cleanDomain}`;
 
+  // Guard against Firestore's 1 MiB document size ceiling so oversized inline strings never hang or fail silently
+  const estimateSizeBytes = (obj: unknown): number => {
+    try {
+      const text = JSON.stringify(obj);
+      return typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(text).length : text.length * 2;
+    } catch {
+      return 0;
+    }
+  };
+  let payloadSheets = sheets;
+  let approxBytes = estimateSizeBytes(payloadSheets);
+  if (approxBytes > FIRESTORE_WORKBOOK_MAX_BYTES) {
+    // Strip any remaining inline data: URIs or oversized cells (>8KB) so structured text still syncs cleanly
+    const trimmed: Record<string, Record<string, string | number | boolean | null>[]> = {};
+    for (const [sName, rows] of Object.entries(sheets)) {
+      trimmed[sName] = rows.map((row) => {
+        const nextRow: Record<string, string | number | boolean | null> = {};
+        for (const [col, val] of Object.entries(row)) {
+          if (typeof val === 'string' && (/^data:/i.test(val) || val.length > 8000)) {
+            nextRow[col] = /^data:/i.test(val) ? '' : val.slice(0, 8000);
+          } else {
+            nextRow[col] = val;
+          }
+        }
+        return nextRow;
+      });
+    }
+    payloadSheets = trimmed;
+    approxBytes = estimateSizeBytes(payloadSheets);
+    if (approxBytes > FIRESTORE_WORKBOOK_MAX_BYTES) {
+      return {
+        ok: false,
+        error: `Workbook "${cleanDomain}" (${Math.round(approxBytes / 1024)} KB) exceeds Firebase 1 MB document limit; syncing via Cloudflare & GitHub instead.`
+      };
+    }
+  }
+
   try {
-    await setDoc(doc(firestoreDb, 'contentWorkbooks', cleanDomain), {
-      domain: cleanDomain,
-      sheets,
-      clientUpdatedAt: stamp,
-      rowCount: Math.min(50000, Math.max(0, Math.floor(rowCount))),
-      updatedBy: fbUser.uid,
-      updatedAt: serverTimestamp()
-    });
+    await withFirestoreTimeout(
+      setDoc(doc(firestoreDb, 'contentWorkbooks', cleanDomain), {
+        domain: cleanDomain,
+        sheets: payloadSheets,
+        clientUpdatedAt: stamp,
+        rowCount: Math.min(50000, Math.max(0, Math.floor(rowCount))),
+        updatedBy: fbUser.uid,
+        updatedAt: serverTimestamp()
+      }),
+      FIRESTORE_WRITE_TIMEOUT_MS,
+      `contentWorkbooks/${cleanDomain}`
+    );
     return { ok: true, updatedAt: stamp, rowCount };
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : 'Firebase Cloud write failed.';
@@ -6776,6 +6923,9 @@ function normalizeSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteC
       : {}),
     ...(raw?.courseSubjects && typeof raw.courseSubjects === 'object'
       ? { courseSubjects: normalizeCourseSubjectsMapClient(raw.courseSubjects) || {} }
+      : {}),
+    ...(Array.isArray(raw?.learningRanks)
+      ? { learningRanks: normalizeLearningRanksClient(raw.learningRanks) || [] }
       : {}),
     inactivityTimeoutMinutes: (() => {
       const rawTimeout = Number(raw?.inactivityTimeoutMinutes);
@@ -12860,11 +13010,21 @@ async function saveSiteConfig(
   }
   const bearerToken = getApiToken();
 
-  // 1. FIREBASE CLOUD FIRST (works immediately with or without VPN across all devices)
-  const primaryFirestoreSynced = await syncSiteConfigToFirestore(merged).catch(() => false);
+  // 1. FIREBASE CLOUD FIRST (bounded 12s timeout; works with or without VPN)
+  const fbRes = await syncSiteConfigToFirestoreDetailed(merged).catch((err) => ({
+    ok: false,
+    error: err instanceof Error ? err.message : 'Firebase Cloud write failed.'
+  }));
+  const primaryFirestoreSynced = Boolean(fbRes && fbRes.ok);
   if (primaryFirestoreSynced) {
     const cloudOverlay = readOverlayStore();
-    cloudOverlay.siteConfig = { ...merged, _pendingServerSync: true, _firebaseSynced: true } as SiteConfig;
+    cloudOverlay.siteConfig = {
+      ...merged,
+      _pendingServerSync: true,
+      _firebaseSynced: true,
+      _cloudflareSynced: false,
+      _githubSynced: false
+    } as SiteConfig;
     writeOverlayStore(cloudOverlay);
     persistSiteConfigToCaches(state.siteConfig, false);
   }
@@ -12873,8 +13033,10 @@ async function saveSiteConfig(
   let remoteGithubSync: any = null;
   let remoteHealedMediaCount = 0;
   let remoteUnsyncedMedia: any[] = [];
+  let cloudflareOk = false;
+  let cloudflareError = '';
 
-  // 2. Mirror to Cloudflare D1 + GitHub Excel when reachable (fast timeout if Firebase already succeeded)
+  // 2. Push to primary backend (Cloudflare Worker on jiede-edu.com, or local Express server on AI Studio)
   if (hasRemoteBackend && bearerToken) {
     const apiPath = '/api/admin/site-config';
     const apiUrl = lb?.apiUrl ? lb.apiUrl(apiPath) : apiPath;
@@ -12886,21 +13048,62 @@ async function saveSiteConfig(
           method: 'PUT',
           body: JSON.stringify(merged)
         },
-        { retries: primaryFirestoreSynced ? 0 : 1, timeoutMs: primaryFirestoreSynced ? 6500 : 9000 }
+        { retries: 0, timeoutMs: 20000 }
       );
       if (apiRes.ok && apiRes.data && apiRes.data.success !== false) {
         remoteSavedConfig = normalizeSiteConfig(apiRes.data.config || merged);
         remoteGithubSync = apiRes.data.githubSync || null;
         remoteHealedMediaCount = Number(apiRes.data.healedMediaCount || 0);
         remoteUnsyncedMedia = Array.isArray(apiRes.data.unsyncedMedia) ? apiRes.data.unsyncedMedia : [];
+        if (isStaticHost || apiRes.data.storage === 'github+cloudflare' || apiRes.data.storage === 'cloudflare-d1') {
+          cloudflareOk = true;
+        }
       } else {
-        const serverErr =
+        cloudflareError =
           (apiRes.data && (apiRes.data.error || apiRes.data.message)) ||
           `Server rejected site configuration save (HTTP ${apiRes.status}).`;
-        console.warn('Remote site-config save error, cloud/local changes retained:', serverErr);
+        console.warn('Remote site-config save error, cloud/local changes retained:', cloudflareError);
       }
     } catch (err) {
+      cloudflareError = err instanceof Error ? err.message : 'Network error saving site-config.';
       console.warn('Network error saving site-config to backend, cloud/local changes retained:', err);
+    }
+
+    // 3. When editing on AI Studio (.run.app / self-hosted Node), also mirror to live Cloudflare Worker so all platforms stay consistent
+    if (!isStaticHost && lb && typeof lb.fetchRemoteWorkerApi === 'function') {
+      try {
+        const cfAttempt = await lb.fetchRemoteWorkerApi(
+          apiPath,
+          {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${bearerToken}`
+            },
+            body: JSON.stringify(remoteSavedConfig || merged)
+          },
+          { timeoutMs: 20000, retries: 0 }
+        );
+        const cfData = cfAttempt && cfAttempt.parsed ? cfAttempt.parsed.data : null;
+        if (cfAttempt && cfAttempt.ok && cfData && cfData.success !== false) {
+          cloudflareOk = true;
+          cloudflareError = '';
+          if (cfData.config) remoteSavedConfig = normalizeSiteConfig(cfData.config);
+          if (cfData.githubSync) remoteGithubSync = cfData.githubSync;
+          if (cfData.healedMediaCount) remoteHealedMediaCount = Math.max(remoteHealedMediaCount, Number(cfData.healedMediaCount || 0));
+          if (Array.isArray(cfData.unsyncedMedia) && cfData.unsyncedMedia.length) remoteUnsyncedMedia = cfData.unsyncedMedia;
+        } else {
+          const cfStatus = cfAttempt && cfAttempt.res ? cfAttempt.res.status : 0;
+          cloudflareError =
+            (cfData && (cfData.error || cfData.message)) ||
+            (cfAttempt && cfAttempt.parsed && cfAttempt.parsed.error) ||
+            (cfStatus === 401 || cfStatus === 403
+              ? 'Cloudflare admin session expired — sign in on live site or refresh session.'
+              : `Live Cloudflare Worker unreachable${cfStatus ? ` (HTTP ${cfStatus})` : ''}.`);
+        }
+      } catch (err) {
+        cloudflareError = err instanceof Error ? err.message : 'Live Cloudflare Worker mirror timed out.';
+      }
     }
 
     const storedOverride = lb?.getStoredOverride ? lb.getStoredOverride() : '';
@@ -12916,52 +13119,134 @@ async function saveSiteConfig(
             },
             body: JSON.stringify(remoteSavedConfig || merged)
           },
-          1,
-          8000
+          0,
+          10000
         );
         const localData = (await localRes.json().catch(() => null)) as any;
         if (!remoteSavedConfig && localRes.ok && localData && localData.success !== false) {
           remoteSavedConfig = normalizeSiteConfig(localData.config || merged);
           if (!remoteGithubSync && localData.githubSync) remoteGithubSync = localData.githubSync;
-          if (!remoteHealedMediaCount && localData.healedMediaCount) {
-            remoteHealedMediaCount = Number(localData.healedMediaCount || 0);
-          }
-          if (!remoteUnsyncedMedia.length && Array.isArray(localData.unsyncedMedia)) {
-            remoteUnsyncedMedia = localData.unsyncedMedia;
-          }
         }
       } catch (_) {}
     }
+  } else if (!bearerToken) {
+    cloudflareError = 'Admin sign-in token missing — sign in again to sync Cloudflare & GitHub.';
+  }
 
-    const finalFirestoreSynced = remoteSavedConfig
-      ? await syncSiteConfigToFirestore(remoteSavedConfig).catch(() => primaryFirestoreSynced)
-      : primaryFirestoreSynced;
+  const githubOk = Boolean(remoteGithubSync && remoteGithubSync.ok === true);
+  const githubError = githubOk
+    ? ''
+    : String((remoteGithubSync && remoteGithubSync.error) || cloudflareError || 'GitHub site-config.json not yet synced.');
 
-    if (remoteSavedConfig) {
-      const freshOverlay = readOverlayStore();
-      freshOverlay.siteConfig = { ...remoteSavedConfig };
-      writeOverlayStore(freshOverlay);
-      state.siteConfig = remoteSavedConfig;
-      persistSiteConfigToCaches(state.siteConfig, false);
-      emitSiteConfigChange(true);
-      emitState();
-      return Object.assign({}, state.siteConfig, {
-        _firebaseSynced: finalFirestoreSynced,
-        _githubSync: remoteGithubSync,
-        _healedMediaCount: remoteHealedMediaCount,
-        _unsyncedMedia: remoteUnsyncedMedia
-      });
+  const finalCfg = remoteSavedConfig || merged;
+  const finalFirestoreSynced = remoteSavedConfig && !primaryFirestoreSynced
+    ? await syncSiteConfigToFirestore(remoteSavedConfig).catch(() => false)
+    : primaryFirestoreSynced;
+
+  const allRemoteSynced = cloudflareOk && githubOk;
+  const freshOverlay = readOverlayStore();
+  freshOverlay.siteConfig = {
+    ...finalCfg,
+    ...(allRemoteSynced && finalFirestoreSynced
+      ? {}
+      : {
+          _pendingServerSync: !allRemoteSynced,
+          _firebaseSynced: finalFirestoreSynced,
+          _cloudflareSynced: cloudflareOk,
+          _githubSynced: githubOk
+        })
+  } as SiteConfig;
+  writeOverlayStore(freshOverlay);
+  state.siteConfig = finalCfg;
+  persistSiteConfigToCaches(state.siteConfig, false);
+  emitSiteConfigChange(true);
+  emitState();
+
+  const platforms = {
+    firebase: {
+      ok: finalFirestoreSynced,
+      needsGoogleAuth: Boolean((fbRes as any)?.needsGoogleAuth),
+      error: finalFirestoreSynced ? '' : String((fbRes as any)?.error || 'Firebase Cloud sync failed.')
+    },
+    cloudflare: {
+      ok: cloudflareOk,
+      error: cloudflareOk ? '' : cloudflareError || 'Cloudflare Worker sync failed.'
+    },
+    github: {
+      ok: githubOk,
+      error: githubOk ? '' : githubError
     }
-  }
+  };
 
-  if (primaryFirestoreSynced) {
-    return Object.assign({}, state.siteConfig, {
-      _firebaseSynced: true,
-      _savedLocallyOnly: false
-    });
-  }
+  return Object.assign({}, state.siteConfig, {
+    _firebaseSynced: finalFirestoreSynced,
+    _cloudflareSynced: cloudflareOk,
+    _githubSync: remoteGithubSync || { ok: githubOk, error: githubError },
+    _savedLocallyOnly: !finalFirestoreSynced && !cloudflareOk && !remoteSavedConfig,
+    _pendingServerSync: !allRemoteSynced,
+    _platforms: platforms,
+    _healedMediaCount: remoteHealedMediaCount,
+    _unsyncedMedia: remoteUnsyncedMedia
+  });
+}
 
-  return Object.assign({}, state.siteConfig, { _savedLocallyOnly: true, _firebaseSynced: false });
+function getPendingSiteConfigDraft(): {
+  pending: boolean;
+  updatedAt: string;
+  firebaseSynced: boolean;
+  cloudflareSynced: boolean;
+  githubSynced: boolean;
+  config: SiteConfig | null;
+} {
+  try {
+    const ov = readOverlayStore();
+    const raw = ov && ov.siteConfig ? (ov.siteConfig as any) : null;
+    if (!raw || typeof raw !== 'object') {
+      return { pending: false, updatedAt: '', firebaseSynced: true, cloudflareSynced: true, githubSynced: true, config: null };
+    }
+    const pendingServer = Boolean(raw._pendingServerSync || raw._savedLocallyOnly);
+    const fbOk = raw._firebaseSynced !== false;
+    const cfOk = raw._cloudflareSynced !== false;
+    const ghOk = raw._githubSynced !== false;
+    const isPending = pendingServer || !fbOk || !cfOk || !ghOk;
+    if (!isPending) {
+      return { pending: false, updatedAt: String(raw.updatedAt || ''), firebaseSynced: true, cloudflareSynced: true, githubSynced: true, config: null };
+    }
+    return {
+      pending: true,
+      updatedAt: String(raw.updatedAt || ''),
+      firebaseSynced: fbOk,
+      cloudflareSynced: cfOk,
+      githubSynced: ghOk,
+      config: normalizeSiteConfig(raw)
+    };
+  } catch {
+    return { pending: false, updatedAt: '', firebaseSynced: true, cloudflareSynced: true, githubSynced: true, config: null };
+  }
+}
+
+async function syncSiteConfigAllPlatforms(): Promise<{
+  ok: boolean;
+  config: SiteConfig;
+  platforms: {
+    firebase: { ok: boolean; error?: string; needsGoogleAuth?: boolean };
+    cloudflare: { ok: boolean; error?: string };
+    github: { ok: boolean; error?: string };
+  };
+}> {
+  const pending = getPendingSiteConfigDraft();
+  const baseCfg = pending.config || getSiteConfig();
+  const res = (await saveSiteConfig(baseCfg)) as any;
+  const platforms = res?._platforms || {
+    firebase: { ok: Boolean(res?._firebaseSynced), error: res?._firebaseSynced ? '' : 'Firebase sync failed.' },
+    cloudflare: { ok: Boolean(res?._cloudflareSynced), error: res?._cloudflareSynced ? '' : 'Cloudflare sync failed.' },
+    github: { ok: Boolean(res?._githubSync?.ok), error: res?._githubSync?.ok ? '' : String(res?._githubSync?.error || 'GitHub sync failed.') }
+  };
+  return {
+    ok: Boolean(platforms.firebase.ok && platforms.cloudflare.ok && platforms.github.ok),
+    config: normalizeSiteConfig(res),
+    platforms
+  };
 }
 
 function exportSiteConfigJson(): void {
@@ -16079,6 +16364,9 @@ const LinguaAuth = {
   getSiteConfig,
   reloadSiteConfig,
   saveSiteConfig,
+  getPendingSiteConfigDraft,
+  syncSiteConfigAllPlatforms,
+  syncSiteConfigToFirestoreDetailed,
   exportSiteConfigJson,
   registerWithEmail,
   verifyEmailRegistration,

@@ -1520,7 +1520,7 @@
     try {
       const workerInp = document.getElementById('cfgWorkerApiBaseUrl');
       const candidate = workerInp ? String(workerInp.value || '').trim().replace(/\/+$/, '') : '';
-      const explicitBase = candidate && !/^https?:\/\/api\.jiede-edu\.com(\/|$)/i.test(candidate) ? candidate : undefined;
+      const explicitBase = candidate || undefined;
       const authHeaders = await buildAdminAuthHeaders();
       let res = null;
       let data = null;
@@ -1532,7 +1532,7 @@
             headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders),
             body: '{}'
           },
-          Object.assign({ retries: 1, timeoutMs: 180000 }, explicitBase ? { base: explicitBase } : {})
+          Object.assign({ retries: 0, timeoutMs: 45000 }, explicitBase ? { base: explicitBase } : {})
         );
         res = attempt.res;
         data = attempt.parsed ? attempt.parsed.data : null;
@@ -1617,7 +1617,7 @@
     }
   }
 
-  async function postAdminJsonWithTimeout(path, payload, authHeaders, timeoutMs = 180000, explicitBase = undefined) {
+  async function postAdminJsonWithTimeout(path, payload, authHeaders, timeoutMs = 30000, explicitBase = undefined) {
     const runOnce = async (hdrs) => {
       const init = {
         method: 'POST',
@@ -2127,65 +2127,250 @@
     }
   }
 
+  let draftUploadInFlight = false;
+  let lastSyncedBannerHideTimer = null;
+
+  function renderPlatformStatusSummary(platformSummary) {
+    if (!platformSummary || typeof platformSummary !== 'object') return '';
+    const keys = [
+      { key: 'firebase', label: 'Firebase' },
+      { key: 'cloudflare', label: 'Cloudflare' },
+      { key: 'github', label: 'GitHub' }
+    ];
+    const itemsHtml = keys
+      .map(({ key, label }) => {
+        const entry = platformSummary[key] || { status: 'pending', text: 'Pending' };
+        const cls = entry.status === 'ok' ? 'is-ok' : entry.status === 'error' ? 'is-error' : 'is-pending';
+        const stateText = entry.text || (entry.status === 'ok' ? 'Synced' : entry.status === 'error' ? 'Failed' : 'Pending');
+        return `<span class="admin-sync-platform-item ${cls}"><span class="admin-sync-platform-dot"></span><span>${escapeHTML(label)}: ${escapeHTML(stateText)}</span></span>`;
+      })
+      .join('');
+    const errorNotes = keys
+      .map(({ key, label }) => {
+        const entry = platformSummary[key];
+        return entry && entry.status !== 'ok' && entry.error ? `${label}: ${entry.error}` : '';
+      })
+      .filter(Boolean);
+    return `
+      <div class="admin-sync-platforms-line">${itemsHtml}</div>
+      ${errorNotes.length ? `<div class="admin-sync-platform-notes">${escapeHTML(errorNotes.join(' · '))}</div>` : ''}
+    `;
+  }
+
   function refreshLocalDraftBanner() {
     const banner = document.getElementById('adminLocalDraftBanner');
+    const titleEl = document.getElementById('adminLocalDraftTitle');
     const textEl = document.getElementById('adminLocalDraftText');
+    const platformRow = document.getElementById('adminLocalDraftPlatformRow');
+    const bannerBtn = document.getElementById('btnAdminUploadLocalDraft');
     const topBtn = document.getElementById('btnAdminTopUploadDraft');
     const store = window.LinguaContentStore;
     const pending =
       store && typeof store.getPendingDraftSummary === 'function' ? store.getPendingDraftSummary() : [];
     const unsyncedEverywhere = pending.filter((item) => !item.firebaseSynced);
     const allCloudSynced = pending.length > 0 && unsyncedEverywhere.length === 0;
-    if (topBtn) {
+    if (topBtn && !draftUploadInFlight) {
       if (unsyncedEverywhere.length > 0) {
         topBtn.textContent = `Upload Local Draft (${unsyncedEverywhere.length})`;
         topBtn.classList.remove('admin-btn-secondary');
         topBtn.classList.add('admin-btn-primary');
-        topBtn.title = `Upload ${unsyncedEverywhere.length} unsynced local draft(s) from this browser to Firebase Cloud, Cloudflare, and GitHub Excel`;
+        topBtn.title = `Upload ${unsyncedEverywhere.length} unsynced local draft(s) from this browser to Firebase Cloud, Cloudflare, and GitHub`;
       } else if (allCloudSynced) {
-        topBtn.textContent = `Mirror to GitHub (${pending.length})`;
+        topBtn.textContent = `Sync to Cloudflare & GitHub (${pending.length})`;
         topBtn.classList.remove('admin-btn-primary');
         topBtn.classList.add('admin-btn-secondary');
-        topBtn.title = `Synced to Firebase Cloud across all devices (${pending.length}). Click to mirror to Cloudflare & GitHub Excel when connected.`;
+        topBtn.title = `Synced to Firebase Cloud (${pending.length}). Click to sync to Cloudflare D1 & GitHub.`;
       } else {
         topBtn.textContent = 'Upload Local Draft';
         topBtn.classList.remove('admin-btn-primary');
         topBtn.classList.add('admin-btn-secondary');
-        topBtn.title = 'Checks this browser for any unsynced local edits and uploads them to Firebase Cloud, Cloudflare, and GitHub Excel';
+        topBtn.title = 'Uploads unsynced local edits (Lessons, Stories, Reels, Site Settings, Subjects & Courses) to Firebase, Cloudflare, and GitHub';
       }
     }
     if (!banner) return;
+
+    const recentReport = state.lastPlatformSyncReport || null;
     if (!pending.length) {
+      if (recentReport && recentReport.allOk && Date.now() - recentReport.timestamp < 12000) {
+        banner.classList.add('is-all-synced');
+        if (titleEl) titleEl.textContent = 'All Platforms Synced:';
+        if (textEl) textEl.textContent = recentReport.message || 'Changes are live and consistent across Firebase, Cloudflare, and GitHub.';
+        if (platformRow) {
+          platformRow.innerHTML = renderPlatformStatusSummary(recentReport.platforms);
+          platformRow.hidden = false;
+        }
+        if (bannerBtn) bannerBtn.hidden = true;
+        banner.hidden = false;
+        banner.style.display = 'flex';
+        return;
+      }
+      banner.classList.remove('is-all-synced');
+      if (platformRow) {
+        platformRow.innerHTML = '';
+        platformRow.hidden = true;
+      }
+      if (bannerBtn) bannerBtn.hidden = false;
       banner.hidden = true;
       banner.style.display = 'none';
       return;
     }
+
+    banner.classList.remove('is-all-synced');
+    if (bannerBtn) {
+      bannerBtn.hidden = false;
+      if (!draftUploadInFlight) {
+        bannerBtn.textContent = recentReport && !recentReport.allOk ? 'Retry Sync' : 'Upload Local Draft';
+      }
+    }
+
     const labels = {
       lessons: 'Lessons, Writing & Games',
       stories: 'Stories',
-      reels: 'Short Reels'
+      reels: 'Short Reels',
+      siteConfig: 'Site Settings, Subjects & Courses'
     };
     const desc = pending
       .map((item) => `${labels[item.domain] || item.domain} (${item.summaryText})`)
       .join(' • ');
+    if (titleEl) {
+      titleEl.textContent = allCloudSynced
+        ? 'Cloudflare / GitHub Sync Pending:'
+        : 'Unsynced Local Draft Detected:';
+    }
     if (textEl) {
       if (allCloudSynced) {
-        textEl.textContent = `${desc} — synced to Firebase Cloud (live across all browsers & devices). When Cloudflare Worker is reachable, click "Mirror to GitHub" or Connection → Sync to update GitHub Excel.`;
+        textEl.textContent = `${desc} — live on Firebase Cloud, pending Cloudflare/GitHub mirror.`;
       } else {
-        textEl.textContent = `${desc} — saved only in this browser. Click "Upload Local Draft" to publish to Firebase Cloud (works without VPN), Cloudflare, and GitHub Excel so every browser and device sees these updates.`;
+        textEl.textContent = `${desc} — click Upload Local Draft to sync across Firebase, Cloudflare, and GitHub.`;
       }
+    }
+    if (platformRow) {
+      const liveSummary =
+        recentReport && !recentReport.allOk && Date.now() - recentReport.timestamp < 120000
+          ? recentReport.platforms
+          : {
+              firebase: {
+                status: pending.every((p) => p.firebaseSynced) ? 'ok' : 'pending',
+                text: pending.every((p) => p.firebaseSynced) ? 'Synced' : 'Pending'
+              },
+              cloudflare: {
+                status: pending.every((p) => p.syncedToServer) ? 'ok' : 'pending',
+                text: pending.every((p) => p.syncedToServer) ? 'Synced' : 'Pending'
+              },
+              github: {
+                status: pending.every((p) => p.githubSynced) ? 'ok' : 'pending',
+                text: pending.every((p) => p.githubSynced) ? 'Synced' : 'Pending'
+              }
+            };
+      platformRow.innerHTML = renderPlatformStatusSummary(liveSummary);
+      platformRow.hidden = false;
     }
     banner.hidden = false;
     banner.style.display = 'flex';
   }
 
   async function syncSingleDomainWithCloudFallback(domain, sheets, updatedAt) {
+    if (domain === 'siteConfig') {
+      if (!window.LinguaAuth || typeof window.LinguaAuth.syncSiteConfigAllPlatforms !== 'function') {
+        return {
+          syncedToServer: false,
+          firebaseSynced: false,
+          githubSynced: false,
+          error: 'Site settings sync helper is unavailable.',
+          platforms: {
+            firebase: { ok: false, error: 'Auth client unavailable.' },
+            cloudflare: { ok: false, error: 'Auth client unavailable.' },
+            github: { ok: false, error: 'Auth client unavailable.' }
+          }
+        };
+      }
+      const scRes = await Promise.race([
+        window.LinguaAuth.syncSiteConfigAllPlatforms(),
+        new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                ok: false,
+                platforms: {
+                  firebase: { ok: false, error: 'Site settings sync timed out after 35s.' },
+                  cloudflare: { ok: false, error: 'Site settings sync timed out after 35s.' },
+                  github: { ok: false, error: 'Site settings sync timed out after 35s.' }
+                }
+              }),
+            35000
+          )
+        )
+      ]);
+      if (scRes && scRes.config) {
+        state.siteConfig = scRes.config;
+      }
+      const p = (scRes && scRes.platforms) || {
+        firebase: { ok: false, error: 'Firebase sync failed.' },
+        cloudflare: { ok: false, error: 'Cloudflare sync failed.' },
+        github: { ok: false, error: 'GitHub sync failed.' }
+      };
+      return {
+        syncedToServer: Boolean(p.cloudflare && p.cloudflare.ok),
+        firebaseSynced: Boolean(p.firebase && p.firebase.ok),
+        githubSynced: Boolean(p.github && p.github.ok),
+        githubSync: { ok: Boolean(p.github && p.github.ok), error: (p.github && p.github.error) || '' },
+        needsGoogleAuth: Boolean(p.firebase && p.firebase.needsGoogleAuth),
+        error: (!p.cloudflare?.ok && p.cloudflare?.error) || (!p.firebase?.ok && p.firebase?.error) || (!p.github?.ok && p.github?.error) || '',
+        platforms: p
+      };
+    }
+
     const store = getContentStore();
     if (!store || typeof store.syncDomainToServer !== 'function') {
-      return { syncedToServer: false, firebaseSynced: false, error: 'Content store unavailable.' };
+      return {
+        syncedToServer: false,
+        firebaseSynced: false,
+        githubSynced: false,
+        error: 'Content store unavailable.',
+        platforms: {
+          firebase: { ok: false, error: 'Content store unavailable.' },
+          cloudflare: { ok: false, error: 'Content store unavailable.' },
+          github: { ok: false, error: 'Content store unavailable.' }
+        }
+      };
     }
-    const opts = Object.assign({ timeoutMs: 180000 }, updatedAt ? { updatedAt } : {});
-    let syncRes = await store.syncDomainToServer(domain, sheets, opts);
+
+    const opts = Object.assign({ timeoutMs: 24000, retries: 0 }, updatedAt ? { updatedAt } : {});
+    const runWithWatchdog = () =>
+      Promise.race([
+        store.syncDomainToServer(domain, sheets, opts),
+        new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                syncedToServer: false,
+                firebaseSynced: false,
+                githubSynced: false,
+                syncReason: 'timeout',
+                error: `Sync for ${domain} timed out after 38s. Please check your connection and retry.`,
+                platforms: {
+                  firebase: { ok: false, error: 'Timed out after 38s.' },
+                  cloudflare: { ok: false, error: 'Timed out after 38s.' },
+                  github: { ok: false, error: 'Timed out after 38s.' }
+                }
+              }),
+            38000
+          )
+        )
+      ]);
+
+    let syncRes = await runWithWatchdog();
+
+    // If Cloudflare returned 401/403 expired session, try a silent token refresh once before reporting auth error
+    if (syncRes && syncRes.syncReason === 'auth-expired' && typeof recoverAdminAuthHeadersOn401 === 'function') {
+      try {
+        const refreshed = await recoverAdminAuthHeadersOn401(undefined, false);
+        if (refreshed && refreshed.Authorization) {
+          syncRes = await runWithWatchdog();
+        }
+      } catch (_) {}
+    }
+
     if (
       syncRes &&
       !syncRes.syncedToServer &&
@@ -2194,7 +2379,7 @@
       window.LinguaAuth &&
       typeof window.LinguaAuth.verifyAdminWithGoogle === 'function'
     ) {
-      toast('Sign in with syndkyaw@gmail.com to enable Firebase Cloud Sync (works without VPN)…', 'info');
+      toast('Sign in with syndkyaw@gmail.com to enable Firebase Cloud Sync…', 'info');
       try {
         const verifiedNow = await window.LinguaAuth.verifyAdminWithGoogle({
           allowRedirect: true,
@@ -2204,25 +2389,33 @@
           return {
             syncedToServer: false,
             firebaseSynced: false,
+            githubSynced: false,
             redirecting: true,
             syncReason: 'redirecting',
             error: 'Redirecting to Google verification for syndkyaw@gmail.com…'
           };
         }
-        syncRes = await store.syncDomainToServer(domain, sheets, opts);
+        syncRes = await runWithWatchdog();
       } catch (authErr) {
         const isUnauthorizedDomain = Boolean(
           authErr && (authErr.code === 'auth/unauthorized-domain' || authErr.unauthorizedDomain)
         );
+        const msg =
+          (authErr && authErr.message) ||
+          'Admin Google verification was cancelled. Sign in as syndkyaw@gmail.com to sync via Firebase Cloud.';
         return {
           syncedToServer: false,
           firebaseSynced: false,
+          githubSynced: false,
           needsGoogleAuth: true,
           unauthorizedDomain: isUnauthorizedDomain ? authErr.unauthorizedDomain || window.location.hostname : '',
           syncReason: isUnauthorizedDomain ? 'unauthorized-domain' : 'auth-required',
-          error:
-            (authErr && authErr.message) ||
-            'Admin Google verification was cancelled. Sign in as syndkyaw@gmail.com to sync via Firebase Cloud.'
+          error: msg,
+          platforms: {
+            firebase: { ok: false, needsGoogleAuth: true, error: msg },
+            cloudflare: { ok: false, error: (syncRes && syncRes.workerError) || 'Cloudflare sync skipped.' },
+            github: { ok: false, error: (syncRes && syncRes.workerError) || 'GitHub sync skipped.' }
+          }
         };
       }
     }
@@ -2243,6 +2436,10 @@
   }
 
   async function uploadAllLocalDrafts(triggerBtn) {
+    if (draftUploadInFlight) {
+      toast('Sync is already running — please wait a few seconds for platforms to finish.', 'info');
+      return;
+    }
     const store = getContentStore();
     if (!store || typeof store.getPendingDraftSummary !== 'function') {
       toast('Local draft sync helper is unavailable. Please reload the page.', 'error');
@@ -2250,41 +2447,93 @@
     }
     const pending = store.getPendingDraftSummary();
     if (!pending.length) {
+      state.lastPlatformSyncReport = null;
       refreshLocalDraftBanner();
-      toast(
-        'No unsynced local draft found in this browser. Open Admin Portal on the browser where the edits were saved (signed in as syndkyaw@gmail.com) and click Upload Local Draft.',
-        'info'
-      );
+      toast('Everything is already synced across Firebase, Cloudflare, and GitHub.', 'info');
       return;
     }
-    const origText = triggerBtn ? triggerBtn.textContent : 'Upload Local Draft';
-    if (triggerBtn) {
-      triggerBtn.disabled = true;
-      triggerBtn.textContent = 'Syncing Draft…';
+
+    draftUploadInFlight = true;
+    const allSyncBtns = [
+      triggerBtn,
+      document.getElementById('btnAdminTopUploadDraft'),
+      document.getElementById('btnAdminUploadLocalDraft')
+    ].filter((el, idx, arr) => el && arr.indexOf(el) === idx);
+    const savedLabels = allSyncBtns.map((el) => ({ el, text: el.textContent }));
+    allSyncBtns.forEach((el) => {
+      el.disabled = true;
+      el.textContent = 'Syncing…';
+    });
+    setSyncStatus('Syncing to Firebase, Cloudflare & GitHub…');
+
+    const platformRow = document.getElementById('adminLocalDraftPlatformRow');
+    if (platformRow) {
+      platformRow.innerHTML = renderPlatformStatusSummary({
+        firebase: { status: 'pending', text: 'Syncing…' },
+        cloudflare: { status: 'pending', text: 'Syncing…' },
+        github: { status: 'pending', text: 'Syncing…' }
+      });
+      platformRow.hidden = false;
     }
+
+    const agg = {
+      firebase: { okCount: 0, total: 0, error: '' },
+      cloudflare: { okCount: 0, total: 0, error: '' },
+      github: { okCount: 0, total: 0, error: '' }
+    };
+
     try {
-      const fullSynced = [];
-      const cloudSynced = [];
-      const failed = [];
-      for (const item of pending) {
+      const syncedDomains = [];
+      const partialDomains = [];
+      const failedDomains = [];
+
+      for (let idx = 0; idx < pending.length; idx++) {
+        const item = pending[idx];
+        allSyncBtns.forEach((el) => {
+          el.textContent = pending.length > 1 ? `Syncing (${idx + 1}/${pending.length})…` : 'Syncing…';
+        });
         const sheets =
-          item.sheets ||
-          (item.domain === 'stories'
-            ? state.storiesData
-            : item.domain === 'reels'
-            ? state.reelsData
-            : state.lessonsData);
+          item.domain === 'siteConfig'
+            ? null
+            : item.sheets ||
+              (item.domain === 'stories'
+                ? state.storiesData
+                : item.domain === 'reels'
+                ? state.reelsData
+                : state.lessonsData);
+
         const syncRes = await syncSingleDomainWithCloudFallback(item.domain, sheets, item.updatedAt);
         if (syncRes && syncRes.redirecting) {
           toast('Continuing Google Admin verification… Your draft upload will resume automatically.', 'info');
           return;
         }
-        if (syncRes && syncRes.syncedToServer) {
-          fullSynced.push(item.domain);
-        } else if (syncRes && syncRes.firebaseSynced) {
-          cloudSynced.push(item.domain);
+
+        const p = (syncRes && syncRes.platforms) || {
+          firebase: { ok: Boolean(syncRes && syncRes.firebaseSynced), error: (syncRes && syncRes.error) || '' },
+          cloudflare: { ok: Boolean(syncRes && syncRes.syncedToServer), error: (syncRes && (syncRes.workerError || syncRes.error)) || '' },
+          github: {
+            ok: Boolean(syncRes && (syncRes.githubSynced || (syncRes.githubSync && syncRes.githubSync.ok))),
+            error: (syncRes && ((syncRes.githubSync && syncRes.githubSync.error) || syncRes.workerError || syncRes.error)) || ''
+          }
+        };
+
+        ['firebase', 'cloudflare', 'github'].forEach((k) => {
+          agg[k].total += 1;
+          if (p[k] && p[k].ok) {
+            agg[k].okCount += 1;
+          } else if (!agg[k].error && p[k] && p[k].error) {
+            agg[k].error = String(p[k].error);
+          }
+        });
+
+        const itemAllOk = Boolean(p.firebase?.ok && p.cloudflare?.ok && p.github?.ok);
+        const itemAnyOk = Boolean(p.firebase?.ok || p.cloudflare?.ok || p.github?.ok);
+        if (itemAllOk) {
+          syncedDomains.push(item.domain);
+        } else if (itemAnyOk) {
+          partialDomains.push(item.domain);
         } else {
-          failed.push({
+          failedDomains.push({
             domain: item.domain,
             reason: (syncRes && syncRes.syncReason) || 'error',
             error: (syncRes && syncRes.error) || 'Upload failed'
@@ -2292,43 +2541,98 @@
         }
       }
 
-      if (failed.length === 0 && cloudSynced.length === 0 && fullSynced.length > 0) {
+      const buildPlatEntry = (k) => {
+        const a = agg[k];
+        if (a.total > 0 && a.okCount === a.total) {
+          return { status: 'ok', text: 'Synced', error: '' };
+        }
+        if (a.okCount > 0) {
+          return { status: 'pending', text: `${a.okCount}/${a.total} Synced`, error: a.error || 'Some items need retry.' };
+        }
+        return {
+          status: 'error',
+          text: /timed out/i.test(a.error)
+            ? 'Timed out'
+            : /google|syndkyaw/i.test(a.error)
+            ? 'Google sign-in needed'
+            : /expired|401|403|token/i.test(a.error)
+            ? 'Session expired'
+            : 'Failed',
+          error: a.error || 'Sync failed.'
+        };
+      };
+
+      const platformSummary = {
+        firebase: buildPlatEntry('firebase'),
+        cloudflare: buildPlatEntry('cloudflare'),
+        github: buildPlatEntry('github')
+      };
+
+      const allOk =
+        platformSummary.firebase.status === 'ok' &&
+        platformSummary.cloudflare.status === 'ok' &&
+        platformSummary.github.status === 'ok';
+
+      state.lastPlatformSyncReport = {
+        timestamp: Date.now(),
+        allOk,
+        platforms: platformSummary,
+        message: allOk
+          ? `Synced ${syncedDomains.join(', ')} to Firebase, Cloudflare, and GitHub.`
+          : 'Some platforms still need syncing — review status below and click Retry Sync.'
+      };
+
+      if (lastSyncedBannerHideTimer) {
+        clearTimeout(lastSyncedBannerHideTimer);
+        lastSyncedBannerHideTimer = null;
+      }
+
+      if (allOk) {
         state.lastSyncNotice = null;
-        setSyncStatus('Synced to Firebase Cloud, Cloudflare & GitHub Excel');
-        toast(`Uploaded local draft (${fullSynced.join(', ')}) to Cloudflare, GitHub, and Excel!`);
-      } else if (failed.length === 0 && cloudSynced.length > 0) {
-        state.lastSyncNotice = null;
-        setSyncStatus('Synced via Firebase Cloud (All Devices · Worker Offline)');
-        const syncedAll = fullSynced.concat(cloudSynced);
-        toast(
-          `Synced ${syncedAll.join(', ')} to Firebase Cloud! All browsers and devices will now see these updates immediately. GitHub Excel will mirror automatically once Cloudflare Worker is reachable.`
-        );
+        clearAdminGithubSyncAlert();
+        setSyncStatus('Synced: Firebase · Cloudflare · GitHub');
+        toast(`Synced ${syncedDomains.join(', ')} across Firebase, Cloudflare, and GitHub!`, 'success');
+        lastSyncedBannerHideTimer = setTimeout(() => {
+          refreshLocalDraftBanner();
+        }, 12500);
+      } else if (syncedDomains.length > 0 || partialDomains.length > 0) {
+        const okList = ['firebase', 'cloudflare', 'github']
+          .filter((k) => platformSummary[k].status === 'ok')
+          .map((k) => k.charAt(0).toUpperCase() + k.slice(1));
+        const failList = ['firebase', 'cloudflare', 'github']
+          .filter((k) => platformSummary[k].status !== 'ok')
+          .map((k) => `${k.charAt(0).toUpperCase() + k.slice(1)} (${platformSummary[k].text})`);
+        state.lastSyncNotice = {
+          syncedToServer: platformSummary.cloudflare.status === 'ok',
+          reason: 'partial-sync',
+          error: failList.join(', ')
+        };
+        setSyncStatus(`Partial sync: ${okList.join(', ')} OK · ${failList.join(', ')}`);
+        toast(`Synced to ${okList.join(', ')}. Remaining: ${failList.join(', ')}.`, 'info');
       } else {
-        const firstFail = failed[0];
+        const firstFail = failedDomains[0] || { domain: 'draft', reason: 'error', error: 'Sync failed.' };
         state.lastSyncNotice = {
           syncedToServer: false,
           reason: firstFail.reason,
           error: firstFail.error
         };
-        const authHint =
-          firstFail.reason === 'unauthorized-domain'
-            ? ' Open Connection → Non-VPN Domain Checklist for the 1-step Firebase Authorized Domains fix.'
-            : /403|401|admin|auth|sign in|token/i.test(String(firstFail.error || ''))
-            ? ' Please sign in as syndkyaw@gmail.com, then click Upload Local Draft again.'
-            : '';
-        toast(`Could not upload ${firstFail.domain}: ${firstFail.error}${authHint}`, 'error');
+        setSyncStatus('Sync failed — see platform status');
+        toast(`Sync failed for ${firstFail.domain}: ${firstFail.error}`, 'error');
       }
+
       updateNavCounts();
-      refreshLocalDraftBanner();
       updateBackendBadge();
       renderActiveTab();
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed to upload local draft.', 'error');
+      const errMsg = err instanceof Error ? err.message : 'Failed to upload local draft.';
+      setSyncStatus('Sync error');
+      toast(errMsg, 'error');
     } finally {
-      if (triggerBtn) {
-        triggerBtn.disabled = false;
-        triggerBtn.textContent = origText;
-      }
+      draftUploadInFlight = false;
+      savedLabels.forEach(({ el, text }) => {
+        el.disabled = false;
+        el.textContent = text;
+      });
       refreshLocalDraftBanner();
     }
   }
@@ -2473,24 +2777,43 @@
             sheets,
             pendingItem && pendingItem.updatedAt
           );
-          if (syncRes && syncRes.syncedToServer) {
+          const p = (syncRes && syncRes.platforms) || {
+            firebase: { ok: Boolean(syncRes && syncRes.firebaseSynced), error: (syncRes && syncRes.error) || '' },
+            cloudflare: { ok: Boolean(syncRes && syncRes.syncedToServer), error: (syncRes && (syncRes.workerError || syncRes.error)) || '' },
+            github: {
+              ok: Boolean(syncRes && (syncRes.githubSynced || (syncRes.githubSync && syncRes.githubSync.ok))),
+              error: (syncRes && ((syncRes.githubSync && syncRes.githubSync.error) || syncRes.workerError || syncRes.error)) || ''
+            }
+          };
+          const allOk = Boolean(p.firebase?.ok && p.cloudflare?.ok && p.github?.ok);
+          state.lastPlatformSyncReport = {
+            timestamp: Date.now(),
+            allOk,
+            platforms: {
+              firebase: { status: p.firebase?.ok ? 'ok' : 'error', text: p.firebase?.ok ? 'Synced' : 'Failed', error: p.firebase?.error || '' },
+              cloudflare: { status: p.cloudflare?.ok ? 'ok' : 'error', text: p.cloudflare?.ok ? 'Synced' : 'Failed', error: p.cloudflare?.error || '' },
+              github: { status: p.github?.ok ? 'ok' : 'error', text: p.github?.ok ? 'Synced' : 'Failed', error: p.github?.error || '' }
+            },
+            message: allOk ? `Synced ${domain} to Firebase, Cloudflare, and GitHub.` : `Partial sync for ${domain}.`
+          };
+          if (allOk) {
             state.lastSyncNotice = null;
             updateNavCounts();
             refreshLocalDraftBanner();
             updateBackendBadge();
             renderActiveTab();
-            setSyncStatus('Synced to Firebase Cloud, Cloudflare & GitHub Excel');
-            toast(`Uploaded ${domain} draft to Cloudflare, GitHub & Excel!`);
-          } else if (syncRes && syncRes.firebaseSynced) {
-            state.lastSyncNotice = null;
+            setSyncStatus('Synced: Firebase · Cloudflare · GitHub');
+            toast(`Uploaded ${domain} across Firebase, Cloudflare & GitHub!`, 'success');
+          } else if (p.firebase?.ok || p.cloudflare?.ok || p.github?.ok) {
+            const okNames = ['firebase', 'cloudflare', 'github'].filter((k) => p[k]?.ok).map((k) => k.charAt(0).toUpperCase() + k.slice(1));
+            const failNames = ['firebase', 'cloudflare', 'github'].filter((k) => !p[k]?.ok).map((k) => k.charAt(0).toUpperCase() + k.slice(1));
+            state.lastSyncNotice = { syncedToServer: Boolean(p.cloudflare?.ok), reason: 'partial-sync', error: failNames.join(', ') };
             updateNavCounts();
             refreshLocalDraftBanner();
             updateBackendBadge();
             renderActiveTab();
-            setSyncStatus('Synced via Firebase Cloud (All Devices · Worker Offline)');
-            toast(
-              `Synced ${domain} to Firebase Cloud! All browsers and devices now see these updates immediately (GitHub Excel will mirror automatically once Cloudflare Worker is reachable).`
-            );
+            setSyncStatus(`Synced to ${okNames.join(', ')} · Pending: ${failNames.join(', ')}`);
+            toast(`Synced ${domain} to ${okNames.join(', ')}. Still pending: ${failNames.join(', ')}.`, 'info');
           } else {
             state.lastSyncNotice = {
               syncedToServer: false,
@@ -2500,16 +2823,14 @@
             refreshLocalDraftBanner();
             renderActiveTab();
             const errMsg = (syncRes && syncRes.error) || 'Could not upload local draft.';
-            const authHint = /403|401|admin|auth|sign in|token/i.test(String(errMsg))
-              ? ' Sign in as syndkyaw@gmail.com, then click Upload Local Draft again.'
-              : '';
-            toast(errMsg + authHint, 'error');
+            toast(errMsg, 'error');
           }
         } catch (err) {
           toast(err instanceof Error ? err.message : 'Sync failed.', 'error');
         } finally {
           btn.disabled = false;
           btn.textContent = origLabel;
+          refreshLocalDraftBanner();
         }
       };
     });
@@ -24579,6 +24900,7 @@ JiedeEdu Team</textarea>
         state.siteConfig = e.detail;
         refreshFeaturedCountBadges();
         hydrateUntouchedHomepageFormFields(e.detail);
+        refreshLocalDraftBanner();
       }
     });
 
