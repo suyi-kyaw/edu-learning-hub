@@ -8912,6 +8912,13 @@ function syncSessionFromExternal(externalPayload: Record<string, unknown>, creds
     authSessionEpoch += 1;
   }
   explicitLoggedOutFlag = false;
+  if (typeof externalPayload.token === 'string' && externalPayload.token.trim()) {
+    setApiToken(externalPayload.token.trim());
+  }
+  const extActiveSess = externalPayload.activeSession as { sessionId?: string } | null | undefined;
+  if (extActiveSess?.sessionId) {
+    setActiveSessionId(String(extActiveSess.sessionId));
+  }
   if (creds?.email && creds?.password) {
     setTransientSessionCredentials(creds.email, creds.password);
   }
@@ -9001,16 +9008,8 @@ async function ensureServerToken(options: { forceRefresh?: boolean } = {}): Prom
         }
       }
 
-      let sessCreds: { email?: string; password?: string; passwordHash?: string } | null = null;
-      try {
-        const raw = safeSessionStorageGet('linguapath_session_creds_v1');
-        if (raw) sessCreds = JSON.parse(raw);
-      } catch {
-        sessCreds = null;
-      }
-
       const activeEmail = String(
-        state.user?.email || state.profile?.email || transientSessionCreds?.email || sessCreds?.email || ''
+        state.user?.email || state.profile?.email || transientSessionCreds?.email || ''
       )
         .trim()
         .toLowerCase();
@@ -9020,20 +9019,9 @@ async function ensureServerToken(options: { forceRefresh?: boolean } = {}): Prom
       if (explicitLoggedOutFlag || authSessionEpoch !== startEpoch) return false;
 
       const pw =
-        (transientSessionCreds && transientSessionCreds.email === activeEmail ? transientSessionCreds.password : '') ||
-        (sessCreds && String(sessCreds.email || '').toLowerCase() === activeEmail ? String(sessCreds.password || '') : '');
+        transientSessionCreds && transientSessionCreds.email === activeEmail ? transientSessionCreds.password : '';
 
-      let pwHash =
-        sessCreds && String(sessCreds.email || '').toLowerCase() === activeEmail ? String(sessCreds.passwordHash || '') : '';
-      if (!pwHash && activeEmail) {
-        const ov = readOverlayStore();
-        const foundRec = Object.values(ov.users || {}).find(
-          (u) => String(u?.profile?.email || '').trim().toLowerCase() === activeEmail && u?.passwordHash
-        );
-        if (foundRec?.passwordHash) pwHash = String(foundRec.passwordHash);
-      }
-
-      if (activeEmail && (pw || pwHash)) {
+      if (activeEmail && pw) {
         const deviceMeta = getClientDeviceMeta();
         const res = await backendApiFetch(
           '/api/auth/login',
@@ -9041,11 +9029,11 @@ async function ensureServerToken(options: { forceRefresh?: boolean } = {}): Prom
             method: 'POST',
             body: JSON.stringify({
               email: activeEmail,
-              ...(pw ? { password: pw } : {}),
-              ...(pwHash ? { passwordHash: pwHash } : {}),
+              password: pw,
               deviceId: deviceMeta.deviceId,
               deviceName: deviceMeta.deviceName,
-              browserName: deviceMeta.browserName
+              browserName: deviceMeta.browserName,
+              forceTakeover: true
             })
           },
           { retries: 1, timeoutMs: 12000 }
@@ -9054,6 +9042,7 @@ async function ensureServerToken(options: { forceRefresh?: boolean } = {}): Prom
         if (res?.ok && res.data?.success && res.data?.token) {
           setApiToken(String(res.data.token));
           if (res.data.user?.uid) setSessionUid(String(res.data.user.uid));
+          if (res.data.activeSession?.sessionId) setActiveSessionId(String(res.data.activeSession.sessionId));
           applySessionPayload(res.data);
           syncBaseWorkbookFromServerPayload(res.data);
           emitState();
@@ -9069,6 +9058,56 @@ async function ensureServerToken(options: { forceRefresh?: boolean } = {}): Prom
   })();
 
   return pendingTokenRecoveryPromise;
+}
+
+async function reauthenticateWithPassword(password: string): Promise<{ ok: boolean; error?: string }> {
+  const rawPassword = String(password || '');
+  if (!rawPassword) {
+    throw new Error('Please enter your account password to continue.');
+  }
+  if (!ensureActiveSessionFromBridge() || !state.user) {
+    throw new Error('Please sign in first.');
+  }
+  const activeEmail = String(state.profile?.email || state.user?.email || '').trim().toLowerCase();
+  if (!activeEmail) {
+    throw new Error('Could not find your account email. Please sign out and sign in again.');
+  }
+  const { hasBackend } = getBackendBridge();
+  if (!hasBackend) {
+    throw new Error('Server connection is required to verify your session.');
+  }
+  const deviceMeta = getClientDeviceMeta();
+  const res = await backendApiFetch(
+    '/api/auth/login',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        email: activeEmail,
+        password: rawPassword,
+        deviceId: deviceMeta.deviceId,
+        deviceName: deviceMeta.deviceName,
+        browserName: deviceMeta.browserName,
+        forceTakeover: true
+      })
+    },
+    { retries: 1, timeoutMs: 15000 }
+  );
+  if (res.ok && res.data?.success && res.data?.token) {
+    explicitLoggedOutFlag = false;
+    setTransientSessionCredentials(activeEmail, rawPassword);
+    setApiToken(String(res.data.token));
+    if (res.data.user?.uid) setSessionUid(String(res.data.user.uid));
+    if (res.data.activeSession?.sessionId) setActiveSessionId(String(res.data.activeSession.sessionId));
+    applySessionPayload(res.data);
+    syncBaseWorkbookFromServerPayload(res.data);
+    saveSessionCache();
+    emitState();
+    return { ok: true };
+  }
+  if (!res.isHtml && (res.status === 401 || res.status === 403)) {
+    throw new Error(String(res.data?.error || 'Incorrect password. Please try again.'));
+  }
+  throw new Error(String(res.data?.error || 'Could not reach the sign-in server. Please check your connection and try again.'));
 }
 
 async function syncPendingLocalActionsToBackend(): Promise<void> {
@@ -9367,7 +9406,7 @@ async function retryPendingLocalSync(): Promise<{
       }
     }
   } else if (hasBackend && !hasToken) {
-    lastErrorDetail = 'Your sign-in session has no active server token. Please sign out and sign in again.';
+    lastErrorDetail = 'Your sign-in session expired. Enter your password below to verify and submit.';
   }
 
   // If any request still hasn't reached Cloudflare and a Firebase session exists, mirror to Firebase Cloud Queue
@@ -9996,8 +10035,8 @@ async function hydratePublicAndSession(forceExcelReload = false): Promise<void> 
       } else if (meRes && !meRes.isHtml && meRes.status === 403 && meRes.data?.code === 'account-inactive') {
         await forceSignOutDisabledAccount(String(meRes.data?.error || ACCOUNT_DISABLED_MESSAGE));
         return;
-      } else if (meRes && !meRes.isHtml && (meRes.status === 401 || meRes.status === 403)) {
-        // Token expired on Cloudflare; clear stale API token while keeping local session active
+      } else if (meRes && !meRes.isHtml && (meRes.status === 401 || meRes.status === 403) && meRes.data && (meRes.data.error || meRes.data.code)) {
+        // Confirmed auth rejection from Cloudflare; clear stale API token while keeping local session active
         setApiToken(null);
       }
       // If Cloudflare is unreachable / HTML / 5xx, keep the restored Excel/IndexedDB session intact!
@@ -12291,7 +12330,7 @@ async function submitSubscriptionRequest(params: {
   let hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
   let backendAuthFailed = Boolean(hasBackend && !hasToken);
   let lastFailureDetail = backendAuthFailed
-    ? 'Your sign-in session has no active server token. Please sign out and sign in again.'
+    ? 'Your sign-in session expired. Enter your password below to verify and submit.'
     : '';
 
   if (hasBackend && hasToken) {
@@ -16902,6 +16941,7 @@ const LinguaAuth = {
   verifyEmailRegistration,
   resendVerificationEmail,
   loginWithEmail,
+  reauthenticateWithPassword,
   resetPasswordWithVerification,
   sendPasswordReset,
   changePassword,

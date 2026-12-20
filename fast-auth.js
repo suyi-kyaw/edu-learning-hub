@@ -1456,7 +1456,35 @@
     return [{ base: 'https://edu-learning-hub.suyi-huper.workers.dev', url: 'https://edu-learning-hub.suyi-huper.workers.dev/api/auth/login' }];
   }
 
-  async function fastWorkerLoginRequest(email, password, timeoutMs, passwordHash, explicitBase) {
+  function getFastDeviceMeta() {
+    var devKey = 'linguapath_browser_device_id_v1';
+    var deviceId = '';
+    try {
+      var saved = global.localStorage ? String(global.localStorage.getItem(devKey) || '').trim() : '';
+      if (saved && /^[a-zA-Z0-9_-]{8,128}$/.test(saved)) deviceId = saved;
+    } catch (_) {}
+    if (!deviceId) {
+      deviceId = 'dev_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 12);
+      try { if (global.localStorage) global.localStorage.setItem(devKey, deviceId); } catch (_) {}
+    }
+    var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? String(navigator.userAgent) : '';
+    var browserName = /Edg\//i.test(ua) ? 'Microsoft Edge'
+      : /OPR\/|Opera/i.test(ua) ? 'Opera'
+      : /SamsungBrowser/i.test(ua) ? 'Samsung Internet'
+      : /Firefox\/|FxiOS/i.test(ua) ? 'Firefox'
+      : /CriOS|Chrome\//i.test(ua) ? 'Chrome'
+      : /Safari\//i.test(ua) ? 'Safari'
+      : 'Web Browser';
+    var deviceName = /iPhone/i.test(ua) ? 'iPhone'
+      : /iPad/i.test(ua) ? 'iPad'
+      : /Android/i.test(ua) ? 'Android'
+      : /Mac/i.test(ua) ? 'Mac'
+      : /Windows/i.test(ua) ? 'Windows PC'
+      : 'Desktop';
+    return { deviceId: deviceId, deviceName: deviceName, browserName: browserName };
+  }
+
+  async function fastWorkerLoginRequest(email, password, timeoutMs, passwordHash, explicitBase, opts) {
     var lb = global.LinguaBackend || null;
     var candidates = resolveWorkerLoginCandidates();
     if (explicitBase) {
@@ -1465,14 +1493,24 @@
         candidates = [{ url: cleanBase + '/api/auth/login', base: cleanBase }].concat(candidates);
       }
     }
+    var deviceMeta = getFastDeviceMeta();
+    var forceTakeover = Boolean(opts && opts.forceTakeover);
     var lastErr = null;
     for (var i = 0; i < candidates.length; i++) {
       var cand = candidates[i];
-      var perMs = candidates.length > 1 ? Math.min(timeoutMs || 5000, i === 0 ? 3500 : 4000) : (timeoutMs || 5000);
+      var perMs = candidates.length > 1
+        ? Math.max(timeoutMs || 10000, i === 0 ? 9000 : 12000)
+        : Math.max(timeoutMs || 12000, 10000);
       try {
-        var payload = { email: email };
+        var payload = {
+          email: email,
+          deviceId: deviceMeta.deviceId,
+          deviceName: deviceMeta.deviceName,
+          browserName: deviceMeta.browserName,
+          forceTakeover: forceTakeover
+        };
         if (password) payload.password = password;
-        if (passwordHash) payload.passwordHash = passwordHash;
+        if (!password && passwordHash) payload.passwordHash = passwordHash;
         var res = await fetchWithFastTimeout(
           cand.url,
           {
@@ -2026,9 +2064,10 @@
       };
     }
 
-    api.loginWithEmail = async function (email, password) {
+    api.loginWithEmail = async function (email, password, options) {
       var cleanEmail = String(email || '').trim().toLowerCase();
       var rawPassword = String(password || '');
+      var forceTakeover = Boolean(options && options.forceTakeover);
       if (!cleanEmail || !rawPassword) {
         throw new Error('Please enter both your email and password.');
       }
@@ -2037,322 +2076,188 @@
         throw new Error('Incorrect email or password.');
       }
 
-      // 1. INSTANT PATH (< 1s): Check pre-warmed static data/users.json + local overlay FIRST
-      var staticStore = await loadFastStaticUsers(false);
+      // Clear any legacy plaintext sessionStorage credentials key
+      try {
+        if (global.sessionStorage) global.sessionStorage.removeItem(SESSION_CREDS_KEY);
+      } catch (_) {}
+
+      var staticStore = await loadFastStaticUsers(false).catch(function () { return null; });
       if (isFastUserDeleted(cleanEmail, null)) {
         throw new Error('Incorrect email or password.');
       }
       var matchedRecord = findCandidateRecord(cleanEmail, staticStore);
 
+      var applyVerifiedWorkerLogin = async function (cfData) {
+        var liveProfile = cfData.profile || (matchedRecord && matchedRecord.profile) || {
+          uid: cfData.user.uid,
+          username: cfData.user.displayName || cleanEmail.split('@')[0],
+          email: cleanEmail,
+          role: cfData.user.role || 'student',
+          accountStatus: 'active',
+          membershipStatus: 'free',
+          membershipPlan: 'none',
+          membershipExpiresAt: '',
+          subscribedLessonIds: [],
+          subscribedCourses: [],
+          practiceLessonIds: [],
+          practiceCourses: [],
+          linkedProviders: ['password']
+        };
+        var syncedUid = String((cfData.user && cfData.user.uid) || liveProfile.uid || (matchedRecord && matchedRecord.profile.uid) || '').trim();
+        var ovNow = readLocalOverlaySafe();
+        var prevOvRec = (ovNow.users && (ovNow.users[syncedUid] || (matchedRecord && ovNow.users[matchedRecord.profile.uid]))) || matchedRecord || null;
+        var safeMergedProf = prevOvRec && prevOvRec.profile
+          ? mergeFastProfileEntitlementSafe(
+              liveProfile,
+              prevOvRec.profile,
+              Boolean(prevOvRec._adminEditedLocal),
+              Boolean(prevOvRec._pendingGithubSync)
+            )
+          : liveProfile;
+        var liveSummary = buildAuthSummary(safeMergedProf);
+        var liveIsAdmin = liveSummary.role === 'admin';
+        var liveIsTeacher = liveIsAdmin || liveSummary.role === 'teacher';
+        var cleanToken = String(cfData.token || '').trim();
+
+        explicitLoggedOut = false;
+        isLoggingOut = false;
+        authSessionEpoch += 1;
+        safeStorageSet(API_TOKEN_STORAGE_KEY, cleanToken, true);
+        safeStorageSet(SESSION_UID_STORAGE_KEY, syncedUid || liveSummary.uid, true);
+
+        var pwHashToKeep = (matchedRecord && matchedRecord.passwordHash) || (prevOvRec && prevOvRec.passwordHash) || '';
+        if (!pwHashToKeep) {
+          var salt = Math.random().toString(16).slice(2) + Date.now().toString(16);
+          pwHashToKeep = 'sha256$' + salt + '$' + (await computeSha256Hex(salt + ':' + rawPassword));
+        }
+        var syncedRecord = {
+          uid: syncedUid || liveSummary.uid,
+          profile: safeMergedProf,
+          passwordHash: pwHashToKeep,
+          _syncedToBackend: true,
+          _adminEditedLocal: Boolean(prevOvRec && prevOvRec._adminEditedLocal),
+          _pendingGithubSync: Boolean(prevOvRec && prevOvRec._pendingGithubSync)
+        };
+        upsertUserInOverlay(syncedRecord);
+
+        var mergedWorkerProg = pickBestUserProgressFast(
+          syncedRecord.uid,
+          cfData.userProgress,
+          ovNow.progress && ovNow.progress[syncedRecord.uid],
+          staticStore && staticStore.progress && staticStore.progress[syncedRecord.uid]
+        );
+        if (mergedWorkerProg) {
+          ovNow.progress = ovNow.progress || {};
+          ovNow.progress[syncedRecord.uid] = mergedWorkerProg;
+          safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovNow), false);
+        }
+        mirrorFastAuthToIdb(syncedRecord.uid, safeMergedProf, cfData.user || liveSummary, cleanToken, syncedRecord, mergedWorkerProg);
+
+        var staticAllUsers = staticStore && Array.isArray(staticStore.allProfiles) ? staticStore.allProfiles : [safeMergedProf];
+        fastSessionOverride = {
+          ready: true,
+          token: cleanToken,
+          activeSession: cfData.activeSession || null,
+          user: cfData.user || liveSummary,
+          profile: safeMergedProf,
+          isAdmin: liveIsAdmin,
+          isTeacher: liveIsTeacher,
+          adminClaimed: liveIsAdmin || Boolean(cfData.adminClaimed),
+          myRequests: Array.isArray(cfData.myRequests) ? cfData.myRequests : undefined,
+          allUsers: liveIsAdmin ? (Array.isArray(cfData.allUsers) && cfData.allUsers.length > 0 ? cfData.allUsers : staticAllUsers) : [],
+          allRequests: liveIsAdmin ? (Array.isArray(cfData.allRequests) ? cfData.allRequests : []) : [],
+          userProgress: mergedWorkerProg || undefined
+        };
+        if (typeof api.syncSessionFromExternal === 'function') {
+          api.syncSessionFromExternal(fastSessionOverride, { email: cleanEmail, password: rawPassword });
+        }
+        notifyAllListeners();
+        return liveSummary;
+      };
+
+      // 1. PRIMARY SERVER-VERIFIED PATH: Always wait for Cloudflare Worker to verify credentials and issue a signed Bearer token
+      var cfAttemptErr = null;
+      try {
+        var cf = await fastWorkerLoginRequest(cleanEmail, rawPassword, 10000, '', '', { forceTakeover: forceTakeover });
+        if (cf && cf.status === 409 && cf.data && cf.data.code === 'active-session-exists') {
+          var conflictErr = new Error(String(cf.data.error || 'This account is already signed in on another browser or device.'));
+          conflictErr.code = 'active-session-exists';
+          conflictErr.existingSession = cf.data.existingSession || {
+            deviceName: 'Another device',
+            browserName: 'Another browser',
+            loggedInAt: ''
+          };
+          throw conflictErr;
+        }
+        if (cf && cf.ok && cf.data && cf.data.success && cf.data.token && cf.data.user) {
+          return await applyVerifiedWorkerLogin(cf.data);
+        }
+        if (cf && (cf.status === 401 || cf.status === 403 || cf.status === 404)) {
+          var authReject = new Error((cf.data && cf.data.error) || 'Incorrect email or password.');
+          authReject.__isExplicitAuthReject = true;
+          if (cf.data && cf.data.code) authReject.code = cf.data.code;
+          if (cf.data && (cf.data.code === 'email-not-verified' || cf.data.requiresEmailVerification)) {
+            authReject.code = 'email-not-verified';
+            authReject.requiresEmailVerification = true;
+            authReject.uid = cf.data.uid || (matchedRecord && matchedRecord.profile.uid) || '';
+            authReject.email = cf.data.email || cleanEmail;
+            authReject.username = cf.data.username || (matchedRecord && matchedRecord.profile.username) || '';
+          }
+          throw authReject;
+        }
+        cfAttemptErr = new Error((cf && cf.data && cf.data.error) || ('Server error (' + (cf ? cf.status : 'offline') + ')'));
+      } catch (err) {
+        if (
+          err &&
+          (err.__isExplicitAuthReject ||
+            err.code === 'active-session-exists' ||
+            err.code === 'email-not-verified' ||
+            err.code === 'account-inactive' ||
+            /incorrect email or password|invalid email or password|deactivated|disabled|contact support|verify your email|already signed in/i.test(String(err.message || '')))
+        ) {
+          throw err;
+        }
+        cfAttemptErr = err;
+      }
+
+      // 2. OFFLINE ADMIN FALLBACK ONLY: If Cloudflare is genuinely unreachable, keep Admin local recovery working;
+      // students & teachers must have a verified server session token so lesson subscriptions always succeed.
       if (matchedRecord && matchedRecord.passwordHash) {
         var validLocal = await verifyCredentialFast(rawPassword, matchedRecord.passwordHash);
         if (validLocal) {
           var localRoleFast = normalizeClientRole(matchedRecord.profile.role, cleanEmail);
-          var localNeedsVerify = matchedRecord.profile.emailVerified === false && localRoleFast !== 'admin';
-          if (normalizeAccountStatusFast(matchedRecord.profile.accountStatus, cleanEmail) === 'inactive' || localNeedsVerify) {
-            var recheck = await fastWorkerLoginRequest(cleanEmail, rawPassword, 4500, matchedRecord.passwordHash).catch(function () { return null; });
-            if (recheck && recheck.ok && recheck.data && recheck.data.success && recheck.data.token && recheck.data.user) {
-              var activeProf = recheck.data.profile || matchedRecord.profile;
-              var activeNorm = normalizeUserRecord({ uid: recheck.data.user.uid, profile: activeProf, passwordHash: matchedRecord.passwordHash, _syncedToBackend: true });
-              matchedRecord = activeNorm || matchedRecord;
-              safeStorageSet(API_TOKEN_STORAGE_KEY, String(recheck.data.token), true);
-            } else if (
-              (recheck && recheck.status === 403 && recheck.data && recheck.data.code === 'email-not-verified') ||
-              localNeedsVerify
-            ) {
-              var unvErrFast = new Error(
-                (recheck && recheck.data && recheck.data.error) ||
-                  'Please verify your email address by clicking the link we sent to your inbox before signing in.'
-              );
-              unvErrFast.code = 'email-not-verified';
-              unvErrFast.requiresEmailVerification = true;
-              unvErrFast.uid = (recheck && recheck.data && recheck.data.uid) || matchedRecord.profile.uid;
-              unvErrFast.email = (recheck && recheck.data && recheck.data.email) || cleanEmail;
-              unvErrFast.username = (recheck && recheck.data && recheck.data.username) || matchedRecord.profile.username || '';
-              throw unvErrFast;
-            } else {
-              var disabledMsg = (recheck && recheck.data && recheck.data.error) ? String(recheck.data.error) : ACCOUNT_DISABLED_MSG;
-              throw new Error(disabledMsg);
-            }
-          }
-          explicitLoggedOut = false;
-          isLoggingOut = false;
-          var loginEpoch = ++authSessionEpoch;
-          var summary = buildAuthSummary(matchedRecord.profile);
-          var isAdmin = summary.role === 'admin';
-          var isTeacher = isAdmin || summary.role === 'teacher';
-          safeStorageSet(SESSION_UID_STORAGE_KEY, matchedRecord.profile.uid, true);
-          upsertUserInOverlay(matchedRecord);
-          mirrorFastAuthToIdb(matchedRecord.profile.uid, matchedRecord.profile, summary, null, matchedRecord);
-
-          var existingBase = origGetState ? origGetState() : {};
-          var staticAllUsers = staticStore && Array.isArray(staticStore.allProfiles) ? staticStore.allProfiles : [matchedRecord.profile];
-          var ovForFastProg = readLocalOverlaySafe();
-          var initialFastProg = pickBestUserProgressFast(
-            matchedRecord.profile.uid,
-            ovForFastProg.progress && ovForFastProg.progress[matchedRecord.profile.uid],
-            staticStore && staticStore.progress && staticStore.progress[matchedRecord.profile.uid]
-          );
-          if (initialFastProg) {
-            mirrorFastAuthToIdb(matchedRecord.profile.uid, matchedRecord.profile, summary, null, matchedRecord, initialFastProg);
-          }
-          fastSessionOverride = {
-            ready: true,
-            user: summary,
-            profile: matchedRecord.profile,
-            isAdmin: isAdmin,
-            isTeacher: isTeacher,
-            adminClaimed: isAdmin || Boolean(existingBase.adminClaimed),
-            userProgress: initialFastProg || undefined,
-            allUsers: isAdmin ? staticAllUsers : [],
-            allRequests: isAdmin ? (staticStore && Array.isArray(staticStore.requests) ? staticStore.requests : (existingBase.allRequests || [])) : []
-          };
-          try {
-            if (global.sessionStorage) {
-              global.sessionStorage.setItem(
-                SESSION_CREDS_KEY,
-                JSON.stringify({ email: cleanEmail, password: rawPassword, passwordHash: matchedRecord.passwordHash })
-              );
-            }
-          } catch (_) {}
-          if (typeof api.syncSessionFromExternal === 'function') {
-            api.syncSessionFromExternal(fastSessionOverride, { email: cleanEmail, password: rawPassword });
-          }
-          notifyAllListeners();
-
-          // Acquire Cloudflare Worker token (wait up to 1.8s so token is saved before login.html redirects!)
-          var tokenPromise = fastWorkerLoginRequest(cleanEmail, rawPassword, 4500, matchedRecord.passwordHash)
-            .then(function (cfRes) {
-              if (explicitLoggedOut || isLoggingOut || authSessionEpoch !== loginEpoch) return null;
-              if (cfRes && cfRes.status === 403 && cfRes.data && cfRes.data.code === 'account-inactive') {
-                var inactiveErr = String(cfRes.data.error || ACCOUNT_DISABLED_MSG);
-                fastSessionOverride = null;
-                clearAllFastAuthStores();
-                if (typeof api.forceSignOutDisabledAccount === 'function') {
-                  void api.forceSignOutDisabledAccount(inactiveErr);
-                } else if (origLogout) {
-                  void origLogout();
-                }
-                notifyAllListeners();
-                return 'ACCOUNT_INACTIVE';
-              }
-              if (cfRes && cfRes.status === 403 && cfRes.data && cfRes.data.code === 'email-not-verified') {
-                fastSessionOverride = null;
-                clearAllFastAuthStores();
-                if (origLogout) {
-                  void origLogout();
-                }
-                notifyAllListeners();
-                return {
-                  kind: 'EMAIL_NOT_VERIFIED',
-                  uid: cfRes.data.uid || matchedRecord.profile.uid,
-                  email: cfRes.data.email || cleanEmail,
-                  username: cfRes.data.username || matchedRecord.profile.username || '',
-                  error: cfRes.data.error || 'Please verify your email address before signing in.'
-                };
-              }
-              if (cfRes && (cfRes.status === 401 || cfRes.status === 404)) {
-                var delErr = String((cfRes.data && cfRes.data.error) || 'Incorrect email or password.');
-                fastSessionOverride = null;
-                clearAllFastAuthStores();
-                var ovDel = readLocalOverlaySafe();
-                ovDel.deletedUsers = ovDel.deletedUsers || {};
-                var delTomb = { uid: matchedRecord.profile.uid, email: cleanEmail, deletedAt: new Date().toISOString() };
-                ovDel.deletedUsers[cleanEmail] = delTomb;
-                if (matchedRecord.profile.uid) ovDel.deletedUsers[matchedRecord.profile.uid] = delTomb;
-                safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovDel), false);
-                if (staticUsersCache && staticUsersCache.deletedUsers) {
-                  staticUsersCache.deletedUsers[cleanEmail] = delTomb;
-                  if (matchedRecord.profile.uid) staticUsersCache.deletedUsers[matchedRecord.profile.uid] = delTomb;
-                }
-                if (typeof api.forceSignOutDisabledAccount === 'function') {
-                  void api.forceSignOutDisabledAccount(delErr);
-                } else if (origLogout) {
-                  void origLogout();
-                }
-                notifyAllListeners();
-                return 'ACCOUNT_DELETED_OR_INVALID';
-              }
-              if (cfRes && cfRes.ok && cfRes.data && cfRes.data.success && cfRes.data.token) {
-                var syncedUid = (cfRes.data.user && cfRes.data.user.uid) || matchedRecord.profile.uid;
-                safeStorageSet(API_TOKEN_STORAGE_KEY, String(cfRes.data.token), true);
-                if (syncedUid) {
-                  safeStorageSet(SESSION_UID_STORAGE_KEY, String(syncedUid), true);
-                }
-                if (cfRes.data.profile) {
-                  var ovNow = readLocalOverlaySafe();
-                  var prevOvRec = (ovNow.users && (ovNow.users[String(syncedUid)] || ovNow.users[matchedRecord.profile.uid])) || matchedRecord;
-                  var safeMergedWorkerProf = mergeFastProfileEntitlementSafe(
-                    cfRes.data.profile,
-                    prevOvRec.profile || matchedRecord.profile,
-                    Boolean(prevOvRec._adminEditedLocal),
-                    Boolean(prevOvRec._pendingGithubSync)
-                  );
-                  var syncedRecord = {
-                    uid: String(syncedUid),
-                    profile: safeMergedWorkerProf,
-                    passwordHash: matchedRecord.passwordHash,
-                    _syncedToBackend: true,
-                    _adminEditedLocal: Boolean(prevOvRec._adminEditedLocal),
-                    _pendingGithubSync: Boolean(prevOvRec._pendingGithubSync)
-                  };
-                  upsertUserInOverlay(syncedRecord);
-                  var mergedWorkerProg = pickBestUserProgressFast(
-                    String(syncedUid),
-                    cfRes.data.userProgress,
-                    fastSessionOverride && fastSessionOverride.userProgress,
-                    ovNow.progress && ovNow.progress[String(syncedUid)]
-                  );
-                  if (mergedWorkerProg) {
-                    ovNow.progress = ovNow.progress || {};
-                    ovNow.progress[String(syncedUid)] = mergedWorkerProg;
-                    safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovNow), false);
-                  }
-                  mirrorFastAuthToIdb(String(syncedUid), safeMergedWorkerProf, cfRes.data.user || summary, String(cfRes.data.token), syncedRecord, mergedWorkerProg);
-                  var cfRole = normalizeClientRole(
-                    (cfRes.data.user && cfRes.data.user.role) || safeMergedWorkerProf.role,
-                    (cfRes.data.user && cfRes.data.user.email) || safeMergedWorkerProf.email
-                  );
-                  var workerPayload = {
-                    user: cfRes.data.user || (fastSessionOverride && fastSessionOverride.user),
-                    profile: safeMergedWorkerProf,
-                    isAdmin: cfRole === 'admin' || isAdmin,
-                    isTeacher: cfRole === 'admin' || cfRole === 'teacher' || isTeacher,
-                    allUsers: Array.isArray(cfRes.data.allUsers) && cfRes.data.allUsers.length > 0 ? cfRes.data.allUsers : (fastSessionOverride && fastSessionOverride.allUsers),
-                    allRequests: Array.isArray(cfRes.data.allRequests) ? cfRes.data.allRequests : (fastSessionOverride && fastSessionOverride.allRequests),
-                    userProgress: mergedWorkerProg || (fastSessionOverride && fastSessionOverride.userProgress)
-                  };
-                  if (fastSessionOverride) {
-                    fastSessionOverride = Object.assign({}, fastSessionOverride, workerPayload);
-                  }
-                  if (typeof api.syncSessionFromExternal === 'function') {
-                    api.syncSessionFromExternal(workerPayload, { email: cleanEmail, password: rawPassword });
-                  }
-                  notifyAllListeners();
-                } else {
-                  mirrorFastAuthToIdb(String(syncedUid), null, null, String(cfRes.data.token), null);
-                }
-                return String(cfRes.data.token);
-              }
-              return null;
-            })
-            .catch(function () {
-              return null;
-            });
-
-          var tokenOutcome = await Promise.race([
-            tokenPromise,
-            new Promise(function (resolve) { setTimeout(resolve, 1800); })
-          ]);
-          if (tokenOutcome === 'ACCOUNT_DELETED_OR_INVALID') {
-            throw new Error('Incorrect email or password.');
-          }
-          if (tokenOutcome === 'ACCOUNT_INACTIVE') {
-            throw new Error(ACCOUNT_DISABLED_MSG);
-          }
-          if (tokenOutcome && typeof tokenOutcome === 'object' && tokenOutcome.kind === 'EMAIL_NOT_VERIFIED') {
-            var bgUnvErr = new Error(tokenOutcome.error);
-            bgUnvErr.code = 'email-not-verified';
-            bgUnvErr.requiresEmailVerification = true;
-            bgUnvErr.uid = tokenOutcome.uid;
-            bgUnvErr.email = tokenOutcome.email;
-            bgUnvErr.username = tokenOutcome.username;
-            throw bgUnvErr;
-          }
-
-          return summary;
-        }
-      }
-
-      // 2. FAST FALLBACK (5s): Account not in users.json yet or password updated in Cloudflare D1
-      var cfAttemptErr = null;
-      for (var attempt = 0; attempt < 2; attempt++) {
-        try {
-          var cf = await fastWorkerLoginRequest(cleanEmail, rawPassword, 5000);
-          if (cf.ok && cf.data && cf.data.success && cf.data.token && cf.data.user) {
-            var liveProfile = cf.data.profile || {
-              uid: cf.data.user.uid,
-              username: cf.data.user.displayName || cleanEmail.split('@')[0],
-              email: cleanEmail,
-              role: cf.data.user.role || 'student',
-              accountStatus: 'active',
-              membershipStatus: 'free',
-              membershipPlan: 'none',
-              membershipExpiresAt: '',
-              subscribedLessonIds: [],
-              subscribedCourses: [],
-              practiceLessonIds: [],
-              practiceCourses: [],
-              linkedProviders: ['password']
-            };
-            var liveSummary = buildAuthSummary(liveProfile);
-            var liveIsAdmin = liveSummary.role === 'admin';
-            var liveIsTeacher = liveIsAdmin || liveSummary.role === 'teacher';
+          if (localRoleFast === 'admin') {
             explicitLoggedOut = false;
             isLoggingOut = false;
             authSessionEpoch += 1;
-            safeStorageSet(API_TOKEN_STORAGE_KEY, String(cf.data.token), true);
-            safeStorageSet(SESSION_UID_STORAGE_KEY, String(liveSummary.uid), true);
-            var salt = Math.random().toString(16).slice(2) + Date.now().toString(16);
-            var cachedHash = 'sha256$' + salt + '$' + (await computeSha256Hex(salt + ':' + rawPassword));
-            var liveRecord = { uid: liveSummary.uid, profile: liveProfile, passwordHash: cachedHash, _syncedToBackend: true };
-            upsertUserInOverlay(liveRecord);
-            var ovLive = readLocalOverlaySafe();
-            var mergedLiveProg = pickBestUserProgressFast(
-              liveSummary.uid,
-              cf.data.userProgress,
-              ovLive.progress && ovLive.progress[liveSummary.uid]
-            );
-            if (mergedLiveProg) {
-              ovLive.progress = ovLive.progress || {};
-              ovLive.progress[liveSummary.uid] = mergedLiveProg;
-              safeStorageSet(OVERLAY_STORAGE_KEY, JSON.stringify(ovLive), false);
-            }
-            mirrorFastAuthToIdb(liveSummary.uid, liveProfile, liveSummary, String(cf.data.token), liveRecord, mergedLiveProg);
+            var summary = buildAuthSummary(matchedRecord.profile);
+            safeStorageSet(SESSION_UID_STORAGE_KEY, matchedRecord.profile.uid, true);
+            upsertUserInOverlay(matchedRecord);
+            mirrorFastAuthToIdb(matchedRecord.profile.uid, matchedRecord.profile, summary, null, matchedRecord);
+            var existingBase = origGetState ? origGetState() : {};
+            var staticAllUsersOffline = staticStore && Array.isArray(staticStore.allProfiles) ? staticStore.allProfiles : [matchedRecord.profile];
             fastSessionOverride = {
               ready: true,
-              user: liveSummary,
-              profile: liveProfile,
-              isAdmin: liveIsAdmin,
-              isTeacher: liveIsTeacher,
-              adminClaimed: liveIsAdmin,
-              allUsers: Array.isArray(cf.data.allUsers) ? cf.data.allUsers : [liveProfile],
-              allRequests: Array.isArray(cf.data.allRequests) ? cf.data.allRequests : [],
-              userProgress: mergedLiveProg || undefined
+              user: summary,
+              profile: matchedRecord.profile,
+              isAdmin: true,
+              isTeacher: true,
+              adminClaimed: true,
+              allUsers: staticAllUsersOffline,
+              allRequests: staticStore && Array.isArray(staticStore.requests) ? staticStore.requests : (existingBase.allRequests || [])
             };
             if (typeof api.syncSessionFromExternal === 'function') {
               api.syncSessionFromExternal(fastSessionOverride, { email: cleanEmail, password: rawPassword });
             }
             notifyAllListeners();
-            return liveSummary;
+            return summary;
           }
-          if (cf.status === 401 || cf.status === 403) {
-            var authReject = new Error((cf.data && cf.data.error) || 'Incorrect email or password.');
-            authReject.__isExplicitAuthReject = true;
-            if (cf.data && cf.data.code) authReject.code = cf.data.code;
-            if (cf.data && (cf.data.code === 'email-not-verified' || cf.data.requiresEmailVerification)) {
-              authReject.code = 'email-not-verified';
-              authReject.requiresEmailVerification = true;
-              authReject.uid = cf.data.uid || '';
-              authReject.email = cf.data.email || cleanEmail;
-              authReject.username = cf.data.username || '';
-            }
-            throw authReject;
-          }
-          cfAttemptErr = new Error((cf.data && cf.data.error) || ('Server error (' + cf.status + ')'));
-        } catch (err) {
-          if (err && (err.__isExplicitAuthReject || err.code === 'email-not-verified' || /incorrect email or password|invalid email or password|deactivated|disabled|contact support|verify your email/i.test(String(err.message || '')))) {
-            throw err;
-          }
-          cfAttemptErr = err;
+          throw new Error('Could not reach the sign-in server to verify your session. Please check your internet connection and try again.');
         }
       }
 
-      if (matchedRecord) {
-        throw new Error('Incorrect email or password.');
-      }
       if (cfAttemptErr) {
-        throw new Error('Could not reach the cloud backup server quickly (5s). Check your internet connection or try again.');
+        throw new Error('Could not reach the sign-in server. Please check your internet connection and try again.');
       }
       throw new Error('No account found for ' + cleanEmail + '. Please register first or check your email address.');
     };
@@ -2391,28 +2296,10 @@
           ''
       ).trim().toLowerCase();
 
-      var sessCreds = null;
-      try {
-        if (global.sessionStorage) {
-          var rawCreds = global.sessionStorage.getItem(SESSION_CREDS_KEY);
-          if (rawCreds) sessCreds = JSON.parse(rawCreds);
-        }
-      } catch (_) {}
-
-      if (!activeEmail && sessCreds && sessCreds.email) {
-        activeEmail = String(sessCreds.email).trim().toLowerCase();
-      }
-      if (!activeEmail) return '';
-
-      var pwToUse = explicitPassword || (sessCreds && sessCreds.email === activeEmail ? String(sessCreds.password || '') : '');
-      var hashToUse =
-        (sessCreds && sessCreds.email === activeEmail && sessCreds.passwordHash ? String(sessCreds.passwordHash) : '') ||
-        (await api.getActiveUserPasswordHash(activeEmail));
-
-      if (!pwToUse && !hashToUse) return '';
+      if (!activeEmail || !explicitPassword) return '';
 
       try {
-        var cfRes = await fastWorkerLoginRequest(activeEmail, pwToUse, 7000, hashToUse, explicitBase);
+        var cfRes = await fastWorkerLoginRequest(activeEmail, explicitPassword, 10000, '', explicitBase, { forceTakeover: true });
         if (cfRes && cfRes.ok && cfRes.data && cfRes.data.success && cfRes.data.token) {
           var newTok = String(cfRes.data.token).trim();
           safeStorageSet(API_TOKEN_STORAGE_KEY, newTok, true);
@@ -2421,15 +2308,17 @@
             safeStorageSet(SESSION_UID_STORAGE_KEY, String(syncedUid), true);
             void idbPutAuthValue('apiToken', newTok);
           }
-          if (explicitPassword) {
-            try {
-              if (global.sessionStorage) {
-                global.sessionStorage.setItem(
-                  SESSION_CREDS_KEY,
-                  JSON.stringify({ email: activeEmail, password: explicitPassword, passwordHash: hashToUse })
-                );
-              }
-            } catch (_) {}
+          if (typeof api.syncSessionFromExternal === 'function') {
+            api.syncSessionFromExternal(
+              {
+                token: newTok,
+                activeSession: cfRes.data.activeSession || null,
+                user: cfRes.data.user || (snap && snap.user),
+                profile: cfRes.data.profile || (snap && snap.profile),
+                myRequests: Array.isArray(cfRes.data.myRequests) ? cfRes.data.myRequests : undefined
+              },
+              { email: activeEmail, password: explicitPassword }
+            );
           }
           return newTok;
         }

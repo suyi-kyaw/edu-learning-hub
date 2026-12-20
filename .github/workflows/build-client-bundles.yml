@@ -1,0 +1,53 @@
+name: Rebuild Compiled Client Bundles
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/firebase/**"
+      - "src/pdf/**"
+      - "src/teacher/**"
+      - "package.json"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-client-bundles-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-bundles:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install build dependencies
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+
+      - name: Build client vendor bundles
+        run: npm run build
+
+      - name: Commit and push updated vendor bundles
+        run: |
+          if [ -z "$(git status --porcelain vendor/)" ]; then
+            echo "Compiled vendor bundles are already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add vendor/firebase-app.js vendor/pdf-importer.js vendor/slide-exporter.js vendor/pdf.worker.min.mjs
+          git commit -m "Rebuild compiled client bundles for live site [skip ci]"
+          git pull --rebase origin main || true
+          git push

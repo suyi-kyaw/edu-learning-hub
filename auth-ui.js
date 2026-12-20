@@ -56,6 +56,11 @@
   };
   let pendingPostAuthSubscribe = null;
   let feedbackBanner = null; // { type: 'success' | 'error' | 'info', text: string }
+  let inlineReauthState = {
+    active: false,
+    reason: '',
+    errorText: ''
+  };
   let lastAuthUserUid = null;
   let lastAutoUnlockSyncMs = 0;
   let lastKnownUnlockSig = '';
@@ -748,6 +753,7 @@
     }
     modalMode = 'closed';
     feedbackBanner = null;
+    inlineReauthState = { active: false, reason: '', errorText: '' };
     resetRegistrationState(true);
     const backdrop = document.getElementById('linguaAuthModal');
     if (backdrop) {
@@ -1118,6 +1124,7 @@
     const api = getAuthApi();
     const state = api ? api.getState() : null;
     feedbackBanner = null;
+    inlineReauthState = { active: false, reason: '', errorText: '' };
     resetRegistrationState(true);
     if (state && state.user) {
       navigateToAccountPage('profile');
@@ -1435,6 +1442,7 @@
     const api = getAuthApi();
     const state = api ? api.getState() : null;
     feedbackBanner = null;
+    inlineReauthState = { active: false, reason: '', errorText: '' };
     const existingDraft = getKyatUnlockDraft();
 
     if (lessonOrOpts && lessonOrOpts.mode === 'course') {
@@ -1691,13 +1699,52 @@
   }
 
   // --- Modal Rendering ---
-  function renderFeedbackHTML() {
-    if (!feedbackBanner || !feedbackBanner.text) return '';
+  function renderInlineReauthHTML() {
+    if (!inlineReauthState || !inlineReauthState.active) return '';
+    const api = getAuthApi();
+    const curState = api ? api.getState() : null;
+    const activeEmail = String(curState?.profile?.email || curState?.user?.email || '').trim();
+    if (!activeEmail) return '';
+    const reasonText =
+      inlineReauthState.reason ||
+      'Your sign-in session expired. Enter your password below to refresh your session and submit your subscription request right away.';
     return `
+      <div class="lp-inline-reauth-card" id="lpInlineReauthCard" role="region" aria-label="Confirm password to refresh session">
+        <div class="lp-inline-reauth-head">
+          <strong>Confirm Password to Submit Request</strong>
+          <p>${escapeHTML(reasonText)}</p>
+        </div>
+        <form id="lpInlineReauthForm" class="lp-form lp-inline-reauth-form" novalidate>
+          <div class="lp-inline-reauth-email">Account: <strong>${escapeHTML(activeEmail)}</strong></div>
+          <div class="lp-field" style="margin:0;">
+            <label for="lpInlineReauthPassword">Account Password *</label>
+            <input type="password" id="lpInlineReauthPassword" autocomplete="current-password" placeholder="Enter your password" required />
+          </div>
+          ${
+            inlineReauthState.errorText
+              ? `<div class="lp-inline-reauth-err" role="alert">${escapeHTML(inlineReauthState.errorText)}</div>`
+              : ''
+          }
+          <div class="lp-inline-reauth-actions">
+            <button type="submit" class="lp-btn lp-btn-primary lp-btn-sm" id="lpInlineReauthSubmitBtn">Verify &amp; Submit Request</button>
+            <button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" id="lpInlineReauthLogoutBtn">Sign Out Instead</button>
+          </div>
+        </form>
+      </div>
+    `;
+  }
+
+  function renderFeedbackHTML() {
+    const inlineHtml = renderInlineReauthHTML();
+    const bannerHtml =
+      feedbackBanner && feedbackBanner.text
+        ? `
       <div class="lp-feedback lp-feedback-${escapeHTML(feedbackBanner.type || 'info')}" role="alert">
         <div>${escapeHTML(feedbackBanner.text)}</div>
       </div>
-    `;
+    `
+        : '';
+    return `${bannerHtml}${inlineHtml}`;
   }
 
   function renderAuthView(state) {
@@ -3596,11 +3643,16 @@
             latestPending && latestPending._pendingServerSync && latestPending.deliveredVia !== 'firestore'
           );
           if (retryRes?.authRequired) {
-            feedbackBanner = {
-              type: 'error',
-              text: retryRes.errorDetail || 'Your sign-in session expired. Please sign out and sign back in, then click Retry.'
+            feedbackBanner = null;
+            inlineReauthState = {
+              active: true,
+              reason:
+                retryRes.errorDetail ||
+                'Your sign-in session expired. Enter your password below to refresh your session and send your request now.',
+              errorText: ''
             };
           } else if (stillUnsent) {
+            inlineReauthState = { active: false, reason: '', errorText: '' };
             feedbackBanner = {
               type: 'error',
               text: retryRes?.errorDetail
@@ -3608,6 +3660,7 @@
                 : 'Still unable to reach the server. Please check your internet connection and click Retry.'
             };
           } else {
+            inlineReauthState = { active: false, reason: '', errorText: '' };
             feedbackBanner = {
               type: 'success',
               text: 'Subscription request sent to Admin! Waiting for payment verification.'
@@ -3760,17 +3813,23 @@
             await api.refreshStudentAccessAndRequests({ force: true }).catch(() => {});
           }
           if (retryRes && retryRes.remainingLocalCount === 0) {
+            inlineReauthState = { active: false, reason: '', errorText: '' };
             feedbackBanner = {
               type: 'success',
               text: 'Subscription request sent to Admin! Waiting for payment verification.'
             };
             showToast('Subscription request sent to Admin.');
           } else if (retryRes && retryRes.authRequired) {
-            feedbackBanner = {
-              type: 'error',
-              text: retryRes.errorDetail || 'Your sign-in session expired. Please sign out and sign back in, then click Retry.'
+            feedbackBanner = null;
+            inlineReauthState = {
+              active: true,
+              reason:
+                retryRes.errorDetail ||
+                'Your sign-in session expired. Enter your password below to refresh your session and send your request now.',
+              errorText: ''
             };
           } else {
+            inlineReauthState = { active: false, reason: '', errorText: '' };
             feedbackBanner = {
               type: 'error',
               text: retryRes?.errorDetail
@@ -3972,27 +4031,38 @@
           clearKyatUnlockDraft({ silent: true });
           const via = result?.deliveredVia || (result?._savedLocallyOnly ? 'local' : 'api');
           if (via === 'api') {
+            inlineReauthState = { active: false, reason: '', errorText: '' };
             feedbackBanner = {
               type: 'success',
               text: 'Subscription request sent to Admin! Send a message via Email or Telegram above to complete payment verification.'
             };
             showToast('Subscription request sent to Admin.');
           } else if (via === 'firestore') {
+            inlineReauthState = { active: false, reason: '', errorText: '' };
             feedbackBanner = {
               type: 'success',
               text: 'Subscription request sent to Admin via Firebase Cloud! Waiting for payment verification.'
             };
             showToast('Subscription request sent to Admin.');
+          } else if (result?.authRequired) {
+            feedbackBanner = null;
+            inlineReauthState = {
+              active: true,
+              reason:
+                result.errorDetail ||
+                'Your sign-in session expired. Enter your password below to refresh your session and send your request immediately.',
+              errorText: ''
+            };
+            showToast('Confirm your password to submit request.', 'info');
           } else {
+            inlineReauthState = { active: false, reason: '', errorText: '' };
             feedbackBanner = {
               type: 'error',
-              text: result?.authRequired
-                ? result.errorDetail || 'Your sign-in session expired. Please sign out and sign in again, then click Retry.'
-                : result?.errorDetail
+              text: result?.errorDetail
                 ? `Could not submit request: ${result.errorDetail} Click Retry below to try again.`
                 : 'Could not reach the server. Please check your internet connection and click Retry below.'
             };
-            showToast(result?.authRequired ? 'Session expired — please sign in again.' : 'Submission failed — click Retry.');
+            showToast('Submission failed — click Retry.');
           }
           dispatchKyatStateChanged({ reason: 'request_submitted', result });
           renderModal();
@@ -4008,6 +4078,97 @@
             submitBtn.textContent = 'Submit Subscription Request';
           }
         }
+      };
+    }
+
+    // Inline password verification for expired student sessions -> auto-submits preserved subscription request
+    const inlineReauthForm = document.getElementById('lpInlineReauthForm');
+    if (inlineReauthForm) {
+      const inlinePwInput = document.getElementById('lpInlineReauthPassword');
+      if (inlinePwInput && typeof inlinePwInput.focus === 'function') {
+        setTimeout(() => {
+          if (document.body.contains(inlinePwInput)) inlinePwInput.focus();
+        }, 40);
+      }
+      inlineReauthForm.onsubmit = async (e) => {
+        e.preventDefault();
+        if (!api) return;
+        const pw = String(document.getElementById('lpInlineReauthPassword')?.value || '');
+        if (!pw) {
+          inlineReauthState.errorText = 'Please enter your account password.';
+          renderModal();
+          return;
+        }
+        const verifyBtn = document.getElementById('lpInlineReauthSubmitBtn');
+        if (verifyBtn) {
+          verifyBtn.disabled = true;
+          verifyBtn.textContent = 'Verifying & submitting…';
+        }
+        try {
+          const curState = api.getState();
+          const activeEmail = String(curState?.profile?.email || curState?.user?.email || '').trim().toLowerCase();
+          if (typeof api.reauthenticateWithPassword === 'function') {
+            await api.reauthenticateWithPassword(pw);
+          } else if (activeEmail && typeof api.loginWithEmail === 'function') {
+            await api.loginWithEmail(activeEmail, pw, { forceTakeover: true });
+          } else {
+            throw new Error('Could not verify your session right now. Please sign out and sign in again.');
+          }
+          // Immediately submit the preserved pending subscription request(s)
+          const retryRes =
+            typeof api.retryPendingLocalSync === 'function'
+              ? await api.retryPendingLocalSync()
+              : typeof api.syncPendingLocalActions === 'function'
+              ? (await api.syncPendingLocalActions(), { remainingLocalCount: 0, authRequired: false })
+              : null;
+          if (typeof api.refreshStudentAccessAndRequests === 'function') {
+            await api.refreshStudentAccessAndRequests({ force: true }).catch(() => {});
+          }
+          if (retryRes && retryRes.authRequired) {
+            inlineReauthState.errorText =
+              retryRes.errorDetail || 'Session verification did not complete. Please try again.';
+            renderModal();
+            return;
+          }
+          inlineReauthState = { active: false, reason: '', errorText: '' };
+          if (retryRes && retryRes.remainingLocalCount > 0) {
+            feedbackBanner = {
+              type: 'error',
+              text: retryRes.errorDetail
+                ? `Session verified, but request could not reach the server: ${retryRes.errorDetail} Click Retry below.`
+                : 'Session verified, but the server could not be reached. Please click Retry below.'
+            };
+          } else {
+            feedbackBanner = {
+              type: 'success',
+              text: 'Session verified and subscription request sent to Admin! Send a message via Email or Telegram to complete payment verification.'
+            };
+            showToast('Subscription request sent to Admin.');
+          }
+          dispatchKyatStateChanged({ reason: 'inline_reauth_submitted' });
+          renderModal();
+        } catch (err) {
+          inlineReauthState.errorText = formatAuthError(err, 'Incorrect password. Please try again.');
+          renderModal();
+        } finally {
+          if (verifyBtn && document.body.contains(verifyBtn)) {
+            verifyBtn.disabled = false;
+            verifyBtn.textContent = 'Verify & Submit Request';
+          }
+        }
+      };
+    }
+
+    const inlineReauthLogoutBtn = document.getElementById('lpInlineReauthLogoutBtn');
+    if (inlineReauthLogoutBtn) {
+      inlineReauthLogoutBtn.onclick = async () => {
+        if (!api) return;
+        inlineReauthState = { active: false, reason: '', errorText: '' };
+        await api.logout().catch(() => {});
+        modalMode = 'auth';
+        authTab = 'signin';
+        feedbackBanner = { type: 'info', text: 'Signed out. Please sign in again to submit your subscription request.' };
+        renderModal();
       };
     }
 

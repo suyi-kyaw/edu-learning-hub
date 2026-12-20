@@ -13790,6 +13790,69 @@ body.lp-modal-open {
   border-color: #d97706;
 }
 
+.lp-inline-reauth-card {
+  margin: 12px 0 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  color: #7f1d1d;
+}
+
+.lp-inline-reauth-head strong {
+  display: block;
+  font-size: 0.94rem;
+  margin-bottom: 4px;
+  color: #991b1b;
+}
+
+.lp-inline-reauth-head p {
+  margin: 0 0 10px;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: #7f1d1d;
+}
+
+.lp-inline-reauth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lp-inline-reauth-email {
+  font-size: 0.82rem;
+  color: #7f1d1d;
+}
+
+.lp-inline-reauth-err {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #b91c1c;
+}
+
+.lp-inline-reauth-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+[data-theme="dark"] .lp-inline-reauth-card {
+  background: rgba(127, 29, 29, 0.32);
+  border-color: #dc2626;
+  color: #fecaca;
+}
+
+[data-theme="dark"] .lp-inline-reauth-head strong,
+[data-theme="dark"] .lp-inline-reauth-head p,
+[data-theme="dark"] .lp-inline-reauth-email {
+  color: #fecaca;
+}
+
+[data-theme="dark"] .lp-inline-reauth-err {
+  color: #fca5a5;
+}
+
 /* Request History & Admin Lists */
 .lp-request-list,
 .lp-users-list {
