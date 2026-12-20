@@ -259,7 +259,7 @@ function getDefaultEmailTemplatesServer() {
       bodyText: [
         'Hello {{name}},',
         '',
-        'Please confirm your email address ({{email}}) for your JiedeEdu account by clicking the verification link below:',
+        'Please confirm your email address ({{email}}) for your JiedeEdu account by clicking the button below:',
         '',
         '{{verificationLink}}',
         '',
@@ -2641,12 +2641,17 @@ function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
   const requestId = stripHeaderControlsServer(ctx.requestId || '—', 80);
   const verificationCode = stripHeaderControlsServer(opts.verificationCode || ctx.verificationCode || '', 24);
   const verificationLink = sanitizeHttpUrlServer(opts.verificationLink || ctx.verificationLink || '', '');
+  const isEmailVerificationTpl = tpl.templateId === 'email_verification';
   const effectiveCtaUrl =
-    tpl.templateId === 'email_verification' && verificationLink ? verificationLink : loginUrl;
+    isEmailVerificationTpl && verificationLink ? verificationLink : loginUrl;
   const effectiveCtaLabel =
-    tpl.templateId === 'email_verification' && verificationLink && (!tpl.ctaLabel || tpl.ctaLabel === 'Open JiedeEdu')
-      ? 'Confirm Email Address'
+    isEmailVerificationTpl && verificationLink && (!tpl.ctaLabel || tpl.ctaLabel === 'Open JiedeEdu' || tpl.ctaLabel === 'Confirm Email Address')
+      ? 'Verify Email Address'
       : tpl.ctaLabel;
+
+  const VERIFY_BTN_SENTINEL = '[[__JIEDE_VERIFY_BTN__]]';
+  const buildVerifyButtonHtml = (url, label) =>
+    `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:20px 0 22px;"><tr><td align="center" bgcolor="#b91c1c" style="border-radius:8px; background:#b91c1c;"><a href="${escapeHtmlEmailServer(url)}" target="_blank" rel="noopener" style="display:inline-block; background:#b91c1c; color:#ffffff; text-decoration:none; font-weight:700; font-size:15px; line-height:1.2; padding:13px 26px; border-radius:8px; border:1px solid #b91c1c;">${escapeHtmlEmailServer(label)}</a></td></tr></table>`;
 
   const applyTokens = (templateStr) =>
     String(templateStr || '')
@@ -2665,7 +2670,7 @@ function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
 
   const subject = stripHeaderControlsServer(applyTokens(tpl.subject), 180) || `Message from JiedeEdu`;
   let bodyText = applyTokens(tpl.bodyText);
-  if (tpl.templateId === 'email_verification' && !verificationCode) {
+  if (isEmailVerificationTpl && !verificationCode) {
     bodyText = bodyText
       .replace(/^.*Verification Code:\s*$/gim, '')
       .replace(/\n{3,}/g, '\n\n')
@@ -2677,34 +2682,105 @@ function renderWelcomeEmailContentServer(config, recipient, opts = {}) {
   if (verificationCode && !/\{\{\s*verificationCode\s*\}\}/i.test(tpl.bodyText)) {
     bodyText += `\n\nVerification Code: ${verificationCode}`;
   }
-  if (verificationLink && !/\{\{\s*verificationLink\s*\}\}/i.test(tpl.bodyText)) {
+  if (verificationLink && !/\{\{\s*verificationLink\s*\}\}/i.test(tpl.bodyText) && !isEmailVerificationTpl) {
     bodyText += `\n\nClick the link below to verify your email address:\n${verificationLink}`;
   }
 
-  const textLines = [bodyText];
-  if (effectiveCtaLabel) {
-    textLines.push('', `${effectiveCtaLabel}: ${effectiveCtaUrl}`);
-  }
-  const text = textLines.join('\n');
+  // Plain-text fallback keeps the URL for non-HTML mail readers
+  const plainTextBody =
+    isEmailVerificationTpl && verificationLink && !/\{\{\s*verificationLink\s*\}\}/i.test(tpl.bodyText)
+      ? `${bodyText}\n\n${effectiveCtaLabel || 'Verify Email Address'}: ${effectiveCtaUrl}`
+      : bodyText;
+  const text =
+    effectiveCtaLabel && !plainTextBody.includes(effectiveCtaUrl)
+      ? `${plainTextBody}\n\n${effectiveCtaLabel}: ${effectiveCtaUrl}`
+      : plainTextBody;
 
-  const paragraphsHtml = bodyText
-    .split(/\n{2,}/)
-    .map((block) => {
-      const lines = block
-        .split('\n')
-        .map((ln) => escapeHtmlEmailServer(ln))
-        .join('<br>');
-      return `<p style="margin:0 0 14px; color:#1e293b; font-size:15px; line-height:1.65;">${lines}</p>`;
-    })
-    .join('');
+  let paragraphsHtml = '';
+  let ctaBlockHtml = '';
 
-  const ctaBlockHtml = effectiveCtaLabel
-    ? `<div style="margin:24px 0 8px;">
+  if (isEmailVerificationTpl && effectiveCtaUrl) {
+    const btnLabel = effectiveCtaLabel || 'Verify Email Address';
+    const buttonHtml = buildVerifyButtonHtml(effectiveCtaUrl, btnLabel);
+    let htmlBodySource = applyTokens(
+      String(tpl.bodyText || '').replace(/\{\{\s*verificationLink\s*\}\}/gi, VERIFY_BTN_SENTINEL)
+    );
+    if (!verificationCode) {
+      htmlBodySource = htmlBodySource
+        .replace(/^.*Verification Code:\s*$/gim, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+    }
+    htmlBodySource = htmlBodySource
+      .replace(/clicking the verification link below/gi, 'clicking the button below')
+      .replace(/click the link below to verify your email address:?/gi, 'click the button below to verify your email address:');
+    if (verificationLink && htmlBodySource.includes(verificationLink)) {
+      htmlBodySource = htmlBodySource.split(verificationLink).join(VERIFY_BTN_SENTINEL);
+    }
+    let insertedInlineBtn = false;
+    const rawBlocks = htmlBodySource.split(/\n{2,}/);
+    const renderedBlocks = [];
+    for (const block of rawBlocks) {
+      const trimmedBlock = block.trim();
+      if (!trimmedBlock) continue;
+      if (trimmedBlock.includes(VERIFY_BTN_SENTINEL)) {
+        const subParts = block.split(VERIFY_BTN_SENTINEL);
+        for (let i = 0; i < subParts.length; i++) {
+          const piece = subParts[i].trim();
+          if (piece) {
+            const lines = piece
+              .split('\n')
+              .map((ln) => escapeHtmlEmailServer(ln))
+              .join('<br>');
+            renderedBlocks.push(`<p style="margin:0 0 14px; color:#1e293b; font-size:15px; line-height:1.65;">${lines}</p>`);
+          }
+          if (i < subParts.length - 1) {
+            if (!insertedInlineBtn) {
+              renderedBlocks.push(buttonHtml);
+              insertedInlineBtn = true;
+            }
+          }
+        }
+      } else {
+        const lines = block
+          .split('\n')
+          .map((ln) => escapeHtmlEmailServer(ln))
+          .join('<br>');
+        renderedBlocks.push(`<p style="margin:0 0 14px; color:#1e293b; font-size:15px; line-height:1.65;">${lines}</p>`);
+      }
+    }
+    if (!insertedInlineBtn) {
+      const signOffIdx = renderedBlocks.findIndex((b) =>
+        /Warm regards,|Best regards,|Sincerely,|JiedeEdu Team/i.test(b)
+      );
+      if (signOffIdx >= 0) {
+        renderedBlocks.splice(signOffIdx, 0, buttonHtml);
+      } else {
+        renderedBlocks.push(buttonHtml);
+      }
+    }
+    paragraphsHtml = renderedBlocks.join('');
+    ctaBlockHtml = '';
+  } else {
+    paragraphsHtml = bodyText
+      .split(/\n{2,}/)
+      .map((block) => {
+        const lines = block
+          .split('\n')
+          .map((ln) => escapeHtmlEmailServer(ln))
+          .join('<br>');
+        return `<p style="margin:0 0 14px; color:#1e293b; font-size:15px; line-height:1.65;">${lines}</p>`;
+      })
+      .join('');
+
+    ctaBlockHtml = effectiveCtaLabel
+      ? `<div style="margin:24px 0 8px;">
          <a href="${escapeHtmlEmailServer(effectiveCtaUrl)}" style="display:inline-block; background:#b91c1c; color:#ffffff; text-decoration:none; font-weight:700; font-size:14px; padding:12px 22px; border-radius:8px;">
            ${escapeHtmlEmailServer(effectiveCtaLabel)}
          </a>
        </div>`
-    : '';
+      : '';
+  }
 
   const html = `<!DOCTYPE html>
 <html lang="en">

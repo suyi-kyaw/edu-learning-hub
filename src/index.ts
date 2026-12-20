@@ -16906,7 +16906,7 @@ function getDefaultEmailTemplatesWorker(): Record<string, EmailTemplateRecordWor
       bodyText: [
         'Hello {{name}},',
         '',
-        'Please confirm your email address ({{email}}) for your JiedeEdu account by clicking the verification link below:',
+        'Please confirm your email address ({{email}}) for your JiedeEdu account by clicking the button below:',
         '',
         '{{verificationLink}}',
         '',
@@ -17871,12 +17871,17 @@ function renderWelcomeContentWorker(
   const requestId = stripWelcomeCtrlWorker(ctx.requestId || '—', 80);
   const verificationCode = stripWelcomeCtrlWorker(normOpts.verificationCode || ctx.verificationCode || '', 24);
   const verificationLink = sanitizeHttpUrlWelcomeWorker(normOpts.verificationLink || ctx.verificationLink || '', '');
+  const isEmailVerificationTpl = tpl.templateId === 'email_verification';
   const effectiveCtaUrl =
-    tpl.templateId === 'email_verification' && verificationLink ? verificationLink : loginUrl;
+    isEmailVerificationTpl && verificationLink ? verificationLink : loginUrl;
   const effectiveCtaLabel =
-    tpl.templateId === 'email_verification' && verificationLink && (!tpl.ctaLabel || tpl.ctaLabel === 'Open JiedeEdu')
-      ? 'Confirm Email Address'
+    isEmailVerificationTpl && verificationLink && (!tpl.ctaLabel || tpl.ctaLabel === 'Open JiedeEdu' || tpl.ctaLabel === 'Confirm Email Address')
+      ? 'Verify Email Address'
       : tpl.ctaLabel;
+
+  const VERIFY_BTN_SENTINEL = '[[__JIEDE_VERIFY_BTN__]]';
+  const buildVerifyButtonHtml = (url: string, label: string) =>
+    `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:20px 0 22px;"><tr><td align="center" bgcolor="#b91c1c" style="border-radius:8px; background:#b91c1c;"><a href="${escapeHtmlWelcomeWorker(url)}" target="_blank" rel="noopener" style="display:inline-block; background:#b91c1c; color:#ffffff; text-decoration:none; font-weight:700; font-size:15px; line-height:1.2; padding:13px 26px; border-radius:8px; border:1px solid #b91c1c;">${escapeHtmlWelcomeWorker(label)}</a></td></tr></table>`;
 
   const applyTokens = (str: string) =>
     String(str || '')
@@ -17895,7 +17900,7 @@ function renderWelcomeContentWorker(
 
   const subject = stripWelcomeCtrlWorker(applyTokens(tpl.subject), 180) || 'Message from JiedeEdu';
   let bodyText = applyTokens(tpl.bodyText);
-  if (tpl.templateId === 'email_verification' && !verificationCode) {
+  if (isEmailVerificationTpl && !verificationCode) {
     bodyText = bodyText
       .replace(/^.*Verification Code:\s*$/gim, '')
       .replace(/\n{3,}/g, '\n\n')
@@ -17907,22 +17912,96 @@ function renderWelcomeContentWorker(
   if (verificationCode && !/\{\{\s*verificationCode\s*\}\}/i.test(tpl.bodyText)) {
     bodyText += `\n\nVerification Code: ${verificationCode}`;
   }
-  if (verificationLink && !/\{\{\s*verificationLink\s*\}\}/i.test(tpl.bodyText)) {
+  if (verificationLink && !/\{\{\s*verificationLink\s*\}\}/i.test(tpl.bodyText) && !isEmailVerificationTpl) {
     bodyText += `\n\nClick the link below to verify your email address:\n${verificationLink}`;
   }
-  const text = effectiveCtaLabel ? `${bodyText}\n\n${effectiveCtaLabel}: ${effectiveCtaUrl}` : bodyText;
 
-  const paragraphsHtml = bodyText
-    .split(/\n{2,}/)
-    .map((block) => {
-      const lines = block.split('\n').map((ln) => escapeHtmlWelcomeWorker(ln)).join('<br>');
-      return `<p style="margin:0 0 14px; color:#1e293b; font-size:15px; line-height:1.65;">${lines}</p>`;
-    })
-    .join('');
+  // Plain-text fallback keeps the URL for non-HTML mail readers
+  const plainTextBody =
+    isEmailVerificationTpl && verificationLink && !/\{\{\s*verificationLink\s*\}\}/i.test(tpl.bodyText)
+      ? `${bodyText}\n\n${effectiveCtaLabel || 'Verify Email Address'}: ${effectiveCtaUrl}`
+      : bodyText;
+  const text =
+    effectiveCtaLabel && !plainTextBody.includes(effectiveCtaUrl)
+      ? `${plainTextBody}\n\n${effectiveCtaLabel}: ${effectiveCtaUrl}`
+      : plainTextBody;
 
-  const ctaHtml = effectiveCtaLabel
-    ? `<div style="margin:24px 0 8px;"><a href="${escapeHtmlWelcomeWorker(effectiveCtaUrl)}" style="display:inline-block; background:#b91c1c; color:#ffffff; text-decoration:none; font-weight:700; font-size:14px; padding:12px 22px; border-radius:8px;">${escapeHtmlWelcomeWorker(effectiveCtaLabel)}</a></div>`
-    : '';
+  let ctaHtml = '';
+  let paragraphsHtml = '';
+
+  if (isEmailVerificationTpl && effectiveCtaUrl) {
+    const btnLabel = effectiveCtaLabel || 'Verify Email Address';
+    const buttonHtml = buildVerifyButtonHtml(effectiveCtaUrl, btnLabel);
+    let htmlBodySource = applyTokens(
+      String(tpl.bodyText || '').replace(/\{\{\s*verificationLink\s*\}\}/gi, VERIFY_BTN_SENTINEL)
+    );
+    if (!verificationCode) {
+      htmlBodySource = htmlBodySource
+        .replace(/^.*Verification Code:\s*$/gim, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+    }
+    // Update legacy wording ("clicking the verification link below") to match button-only presentation
+    htmlBodySource = htmlBodySource
+      .replace(/clicking the verification link below/gi, 'clicking the button below')
+      .replace(/click the link below to verify your email address:?/gi, 'click the button below to verify your email address:');
+    // Replace any literal verification URL left inside saved templates with the button sentinel
+    if (verificationLink && htmlBodySource.includes(verificationLink)) {
+      htmlBodySource = htmlBodySource.split(verificationLink).join(VERIFY_BTN_SENTINEL);
+    }
+    let insertedInlineBtn = false;
+    const rawBlocks = htmlBodySource.split(/\n{2,}/);
+    const renderedBlocks: string[] = [];
+    for (const block of rawBlocks) {
+      const trimmedBlock = block.trim();
+      if (!trimmedBlock) continue;
+      if (trimmedBlock.includes(VERIFY_BTN_SENTINEL)) {
+        const subParts = block.split(VERIFY_BTN_SENTINEL);
+        for (let i = 0; i < subParts.length; i++) {
+          const piece = subParts[i].trim();
+          if (piece) {
+            const lines = piece.split('\n').map((ln) => escapeHtmlWelcomeWorker(ln)).join('<br>');
+            renderedBlocks.push(`<p style="margin:0 0 14px; color:#1e293b; font-size:15px; line-height:1.65;">${lines}</p>`);
+          }
+          if (i < subParts.length - 1) {
+            if (!insertedInlineBtn) {
+              renderedBlocks.push(buttonHtml);
+              insertedInlineBtn = true;
+            }
+          }
+        }
+      } else {
+        const lines = block.split('\n').map((ln) => escapeHtmlWelcomeWorker(ln)).join('<br>');
+        renderedBlocks.push(`<p style="margin:0 0 14px; color:#1e293b; font-size:15px; line-height:1.65;">${lines}</p>`);
+      }
+    }
+    if (!insertedInlineBtn) {
+      // Saved template omitted {{verificationLink}}: insert button cleanly right before closing sign-off
+      const signOffIdx = renderedBlocks.findIndex((b) =>
+        /Warm regards,|Best regards,|Sincerely,|JiedeEdu Team/i.test(b)
+      );
+      if (signOffIdx >= 0) {
+        renderedBlocks.splice(signOffIdx, 0, buttonHtml);
+      } else {
+        renderedBlocks.push(buttonHtml);
+      }
+    }
+    paragraphsHtml = renderedBlocks.join('');
+    // Do NOT append a duplicate button below the signature
+    ctaHtml = '';
+  } else {
+    paragraphsHtml = bodyText
+      .split(/\n{2,}/)
+      .map((block) => {
+        const lines = block.split('\n').map((ln) => escapeHtmlWelcomeWorker(ln)).join('<br>');
+        return `<p style="margin:0 0 14px; color:#1e293b; font-size:15px; line-height:1.65;">${lines}</p>`;
+      })
+      .join('');
+
+    ctaHtml = effectiveCtaLabel
+      ? `<div style="margin:24px 0 8px;"><a href="${escapeHtmlWelcomeWorker(effectiveCtaUrl)}" style="display:inline-block; background:#b91c1c; color:#ffffff; text-decoration:none; font-weight:700; font-size:14px; padding:12px 22px; border-radius:8px;">${escapeHtmlWelcomeWorker(effectiveCtaLabel)}</a></div>`
+      : '';
+  }
 
   const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtmlWelcomeWorker(subject)}</title></head><body style="margin:0; padding:24px 12px; background:#f8fafc; font-family:'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;"><div style="max-width:560px; margin:0 auto; background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; overflow:hidden;"><div style="padding:20px 24px; border-bottom:1px solid #e2e8f0; background:#fff7f5;"><div style="font-size:12px; font-weight:700; color:#b91c1c; letter-spacing:0.04em;">${escapeHtmlWelcomeWorker(tpl.senderName)}</div><h1 style="margin:6px 0 0; font-size:20px; line-height:1.35; color:#0f172a;">${escapeHtmlWelcomeWorker(subject)}</h1></div><div style="padding:24px;">${paragraphsHtml}${ctaHtml}</div><div style="padding:14px 24px; border-top:1px solid #e2e8f0; background:#f8fafc; font-size:12px; color:#64748b;">Sent from ${escapeHtmlWelcomeWorker(WELCOME_SENDER_EMAIL_WORKER)} · ${escapeHtmlWelcomeWorker(tpl.senderName)}</div></div></body></html>`;
 

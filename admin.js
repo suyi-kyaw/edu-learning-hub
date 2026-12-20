@@ -21567,16 +21567,18 @@
         bodyText: [
           'Hello {{name}},',
           '',
-          'Please confirm your email address ({{email}}) for your JiedeEdu account using the verification code below:',
+          'Please confirm your email address ({{email}}) for your JiedeEdu account by clicking the button below:',
           '',
-          'Verification Code: {{verificationCode}}',
+          '{{verificationLink}}',
           '',
-          'This code expires in 15 minutes. If you did not request this verification, you can safely ignore this email.',
+          'This verification link expires in 15 minutes. After verifying your email, you will be redirected to the homepage to sign in.',
+          '',
+          'If you did not create this account, you can safely ignore this email.',
           '',
           'Warm regards,',
           'JiedeEdu Team'
         ].join('\n'),
-        ctaLabel: 'Open JiedeEdu',
+        ctaLabel: 'Verify Email Address',
         ctaUrl: 'https://www.jiede-edu.com',
         updatedAt: ''
       },
@@ -21707,7 +21709,7 @@
   function getTemplateEventLabelAdmin(tpl) {
     const id = tpl?.templateId || 'welcome';
     if (id === 'welcome') return 'Event: New learner sign-up & admin-created accounts';
-    if (id === 'email_verification') return 'Event: Email address verification (6-digit code)';
+    if (id === 'email_verification') return 'Event: Email address verification (Verify Email Address button)';
     if (id === 'membership_request') return 'Event: Membership subscription request submitted';
     if (id === 'membership_approved') return 'Event: Membership subscription approved & activated';
     return 'Custom Template: Send manually to selected learners or any email address';
