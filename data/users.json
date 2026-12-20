@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-20T13:03:10.152Z",
+  "updatedAt": "2026-12-20T13:03:15.574Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -289,37 +289,6 @@
       "createdAt": "2026-12-16T04:11:32.802Z",
       "updatedAt": "2026-12-16T04:11:32.929Z"
     },
-    "usr_2765d86ab64c093dd477": {
-      "uid": "usr_2765d86ab64c093dd477",
-      "username": "Verify Student",
-      "email": "verify_stu_1797394292690@example.com",
-      "phoneNumber": "",
-      "dob": "",
-      "passwordHash": "sha256$039df4d0de061c303d0e88ad48b4821a$a21a9d29c28f8c9c28965f6fb6242f43b9a0e301385b783971c7d09b02793c4c",
-      "role": "student",
-      "accountStatus": "active",
-      "membershipStatus": "free",
-      "membershipPlan": "none",
-      "membershipExpiresAt": "",
-      "membershipUpdatedAt": "2026-12-16T04:11:32.696Z",
-      "subscribedLessonIds": [],
-      "subscribedCourses": [],
-      "practiceLessonIds": [],
-      "practiceCourses": [],
-      "mustChangePassword": false,
-      "isNewUser": false,
-      "emailVerified": true,
-      "emailVerifiedAt": "",
-      "lastLessonId": "",
-      "lastLessonTab": "",
-      "lastLessonVideoIndex": 0,
-      "videoProgressJson": "{}",
-      "lessonProgressJson": "{}",
-      "pendingUnlockRequestsJson": "[]",
-      "lastLessonUpdatedAt": "",
-      "createdAt": "2026-12-16T04:11:32.696Z",
-      "updatedAt": "2026-12-20T13:03:09.721Z"
-    },
     "usr_c97365f8094bd643": {
       "uid": "usr_c97365f8094bd643",
       "username": "WinHtet",
@@ -574,6 +543,16 @@
       "uid": "usr_mwyj1wbg_f04939d8",
       "email": "",
       "deletedAt": "2026-12-18T12:47:34.165Z"
+    },
+    "usr_2765d86ab64c093dd477": {
+      "uid": "usr_2765d86ab64c093dd477",
+      "email": "verify_stu_1797394292690@example.com",
+      "deletedAt": "2026-12-20T13:03:15.140Z"
+    },
+    "verify_stu_1797394292690@example.com": {
+      "uid": "usr_2765d86ab64c093dd477",
+      "email": "verify_stu_1797394292690@example.com",
+      "deletedAt": "2026-12-20T13:03:15.140Z"
     }
   }
 }
