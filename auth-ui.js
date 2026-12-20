@@ -2386,40 +2386,24 @@
           ${
             pendingReq
               ? (() => {
-                  const reqCode =
-                    pendingReq.requestCode ||
-                    (api && typeof api.encodeSubscriptionRequestCode === 'function'
-                      ? api.encodeSubscriptionRequestCode(pendingReq)
-                      : '');
+                  const isUnsentLocal = Boolean(pendingReq._pendingServerSync && pendingReq.deliveredVia !== 'firestore');
                   const deliveryNote =
                     pendingReq.deliveredVia === 'firestore'
-                      ? ' Sent to Admin via Cloud Queue (works without VPN).'
-                      : pendingReq._pendingServerSync
-                      ? ' Saved locally — retry cloud sync below or send your Request Code to Admin on Telegram/Email.'
-                      : ' Synced to GitHub &amp; Excel.';
+                      ? ' Sent to Admin via Firebase Cloud. Waiting for verification.'
+                      : isUnsentLocal
+                      ? ' Could not reach the server yet. Check your internet connection and click Retry.'
+                      : ' Sent to Admin &amp; synced across cloud platforms.';
                   return `<div class="lp-pending-banner" id="lpPendingReqBanner">
                    <div>
                      <strong>Pending Request:</strong> ${escapeHTML(pendingReq.lessonTitle)} (${escapeHTML(
                     pendingReq.amountLabel
                   )}) via ${escapeHTML(String(pendingReq.contactChannel || 'telegram').toUpperCase())}. Waiting for admin QR payment verification.${deliveryNote}
                    </div>
-                   ${
-                     reqCode
-                       ? `<div style="margin-top:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                            <code style="font-size:0.74rem; padding:4px 8px; background:rgba(15,23,42,0.08); border-radius:6px; word-break:break-all; flex:1; min-width:180px;">${escapeHTML(
-                              reqCode
-                            )}</code>
-                            <button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" data-copy-text="${escapeHTML(
-                              reqCode
-                            )}">Copy Request Code</button>
-                          </div>`
-                       : ''
-                   }
                    <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
                      <button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" id="lpSubRefreshAccessBtn">Check Approval Status</button>
                      ${
-                       pendingReq._pendingServerSync
-                         ? `<button type="button" class="lp-btn lp-btn-primary lp-btn-sm" id="lpSubRetrySyncBtn">↻ Retry Cloud Sync</button>`
+                       isUnsentLocal
+                         ? `<button type="button" class="lp-btn lp-btn-primary lp-btn-sm" id="lpSubRetrySyncBtn">↻ Retry</button>`
                          : ''
                      }
                    </div>
@@ -2673,19 +2657,13 @@
           <div class="lp-request-list">
             ${myRequests
               .map((req) => {
-                const reqCode =
-                  req.status === 'pending'
-                    ? req.requestCode ||
-                      (api && typeof api.encodeSubscriptionRequestCode === 'function'
-                        ? api.encodeSubscriptionRequestCode(req)
-                        : '')
-                    : '';
+                const isUnsentLocal = Boolean(req._pendingServerSync && req.deliveredVia !== 'firestore');
                 const syncBadge =
                   req.deliveredVia === 'firestore'
-                    ? ' · Sent via Cloud Queue (No-VPN)'
-                    : req._pendingServerSync
-                    ? ' · Saved Locally (Copy Code for Telegram/Email)'
-                    : ' · Synced to GitHub & Excel';
+                    ? ' · Sent to Admin (Firebase Cloud)'
+                    : isUnsentLocal
+                    ? ' · Not sent yet (Offline)'
+                    : ' · Sent to Admin';
                 return `
               <div class="lp-request-item">
                 <div>
@@ -2700,10 +2678,10 @@
                   req.status.toUpperCase()
                 )}</span>
                   ${
-                    req.status === 'pending' && reqCode
-                      ? `<button type="button" class="lp-link-btn" data-copy-text="${escapeHTML(
-                          reqCode
-                        )}">Copy Code</button>`
+                    req.status === 'pending' && isUnsentLocal
+                      ? `<button type="button" class="lp-link-btn" data-retry-sync-req="${escapeHTML(
+                          req.requestId
+                        )}">Retry</button>`
                       : ''
                   }
                   ${
@@ -3598,36 +3576,47 @@
         if (!api) return;
         const origText = subRetrySyncBtn.textContent;
         subRetrySyncBtn.disabled = true;
-        subRetrySyncBtn.textContent = 'Syncing…';
+        subRetrySyncBtn.textContent = 'Retrying…';
         try {
-          if (typeof api.retryPendingLocalSync === 'function') {
-            await api.retryPendingLocalSync();
-          }
+          const retryRes =
+            typeof api.retryPendingLocalSync === 'function'
+              ? await api.retryPendingLocalSync()
+              : typeof api.syncPendingLocalActions === 'function'
+              ? (await api.syncPendingLocalActions(), null)
+              : null;
           if (typeof api.refreshStudentAccessAndRequests === 'function') {
-            await api.refreshStudentAccessAndRequests({ force: true });
+            await api.refreshStudentAccessAndRequests({ force: true }).catch(() => {});
           }
           const latestPending = getPendingRequestForTarget(
             { lessonId: subscribeContext.lessonId, courseName: subscribeContext.courseName },
             api.getState()
           );
-          if (latestPending && latestPending._pendingServerSync) {
+          const stillUnsent = Boolean(
+            latestPending && latestPending._pendingServerSync && latestPending.deliveredVia !== 'firestore'
+          );
+          if (retryRes?.authRequired) {
             feedbackBanner = {
-              type: 'info',
-              text: 'Cloud server is still unreachable on this network. Copy your Request Code above and share it via Telegram or Email.'
+              type: 'error',
+              text: 'Your sign-in session needs to be refreshed. Please sign out and sign back in, then click Retry.'
+            };
+          } else if (stillUnsent) {
+            feedbackBanner = {
+              type: 'error',
+              text: 'Still unable to reach the server. Please check your internet connection and click Retry.'
             };
           } else {
             feedbackBanner = {
               type: 'success',
-              text: 'Request synced to cloud! Waiting for admin verification.'
+              text: 'Subscription request sent to Admin! Waiting for payment verification.'
             };
-            showToast('Pending request synced!');
+            showToast('Subscription request sent to Admin.');
           }
           dispatchKyatStateChanged({ reason: 'retry_sync' });
           renderModal();
         } catch (err) {
           feedbackBanner = {
             type: 'error',
-            text: formatAuthError(err, 'Sync retry failed. Your request remains safely saved locally.')
+            text: formatAuthError(err, 'Retry failed. Please check your internet connection and try again.')
           };
           renderModal();
         } finally {
@@ -3749,6 +3738,54 @@
         });
       };
     }
+
+    // Retry unsent subscription request
+    document.querySelectorAll('[data-retry-sync-req]').forEach((btn) => {
+      btn.onclick = async () => {
+        if (!api) return;
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Retrying…';
+        try {
+          const retryRes =
+            typeof api.retryPendingLocalSync === 'function'
+              ? await api.retryPendingLocalSync()
+              : typeof api.syncPendingLocalActions === 'function'
+              ? (await api.syncPendingLocalActions(), null)
+              : null;
+          if (typeof api.refreshStudentAccessAndRequests === 'function') {
+            await api.refreshStudentAccessAndRequests({ force: true }).catch(() => {});
+          }
+          if (retryRes && retryRes.remainingLocalCount === 0) {
+            feedbackBanner = {
+              type: 'success',
+              text: 'Subscription request sent to Admin! Waiting for payment verification.'
+            };
+            showToast('Subscription request sent to Admin.');
+          } else if (retryRes && retryRes.authRequired) {
+            feedbackBanner = {
+              type: 'error',
+              text: 'Your sign-in session needs to be refreshed. Please sign out and sign back in, then click Retry.'
+            };
+          } else {
+            feedbackBanner = {
+              type: 'error',
+              text: 'Still unable to reach the server. Please check your internet connection and click Retry.'
+            };
+          }
+          dispatchKyatStateChanged({ reason: 'retry_sync' });
+          renderModal();
+        } catch (err) {
+          feedbackBanner = { type: 'error', text: formatAuthError(err, 'Retry failed. Please try again.') };
+          renderModal();
+        } finally {
+          if (btn && document.body.contains(btn)) {
+            btn.disabled = false;
+            btn.textContent = orig;
+          }
+        }
+      };
+    });
 
     // Cancel pending subscription request
     document.querySelectorAll('[data-cancel-req]').forEach((btn) => {
@@ -3932,21 +3969,23 @@
           if (via === 'api') {
             feedbackBanner = {
               type: 'success',
-              text: 'Subscription request submitted & synced to GitHub/Excel! Send a message via Email or Telegram above to complete payment verification.'
+              text: 'Subscription request sent to Admin! Send a message via Email or Telegram above to complete payment verification.'
             };
-            showToast('QR payment request synced to GitHub & Excel.');
+            showToast('Subscription request sent to Admin.');
           } else if (via === 'firestore') {
             feedbackBanner = {
               type: 'success',
-              text: 'Request sent to Admin via Cloud Queue (works without VPN)! You can also copy your Request Code below and message us on Telegram/Email.'
+              text: 'Subscription request sent to Admin via Firebase Cloud! Waiting for payment verification.'
             };
-            showToast('Request sent to Admin Cloud Queue.');
+            showToast('Subscription request sent to Admin.');
           } else {
             feedbackBanner = {
-              type: 'success',
-              text: 'Request saved locally (server unreachable without VPN). Click "Copy Request Code" below and send it to Admin on Telegram or Email.'
+              type: 'error',
+              text: result?.authRequired
+                ? 'Your sign-in session needs to be refreshed. Please sign out and sign in again, then click Retry.'
+                : 'Could not reach the server. Please check your internet connection and click Retry below.'
             };
-            showToast('Request saved locally — copy Request Code to send.');
+            showToast('Could not reach server — click Retry to send.');
           }
           dispatchKyatStateChanged({ reason: 'request_submitted', result });
           renderModal();
@@ -6270,24 +6309,18 @@
           ? `<section class="ah-panel">
                <div class="ah-panel-head">
                  <h2>Subscription Requests</h2>
-                 <p>Track verification status or copy your reference code for Telegram / Viber / Email.</p>
+                 <p>Track verification status for your course and lesson subscription requests.</p>
                </div>
                <div class="lp-request-list">
                  ${myRequests
                    .map((req) => {
-                     const reqCode =
-                       req.status === 'pending'
-                         ? req.requestCode ||
-                           (api && typeof api.encodeSubscriptionRequestCode === 'function'
-                             ? api.encodeSubscriptionRequestCode(req)
-                             : '')
-                         : '';
+                     const isUnsentLocal = Boolean(req._pendingServerSync && req.deliveredVia !== 'firestore');
                      const syncNote =
                        req.deliveredVia === 'firestore'
-                         ? 'Sent via Cloud Queue'
-                         : req._pendingServerSync
-                         ? 'Saved locally'
-                         : 'Synced';
+                         ? 'Sent to Admin (Firebase Cloud)'
+                         : isUnsentLocal
+                         ? 'Not sent yet'
+                         : 'Sent to Admin';
                      return `
                        <div class="lp-request-item">
                          <div>
@@ -6303,8 +6336,8 @@
                              req.status.toUpperCase()
                            )}</span>
                            ${
-                             req.status === 'pending' && reqCode
-                               ? `<button type="button" class="lp-link-btn" data-copy-text="${escapeHTML(reqCode)}">Copy Code</button>`
+                             req.status === 'pending' && isUnsentLocal
+                               ? `<button type="button" class="lp-link-btn" data-retry-sync-req="${escapeHTML(req.requestId)}">Retry</button>`
                                : ''
                            }
                            ${

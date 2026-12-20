@@ -6567,9 +6567,9 @@ app.post('/api/requests', requireAuthToken, jsonParser, async (req, res) => {
     });
     writeAuthStore(store);
 
-    let membershipRequestEmailSent = false;
+    const membershipRequestEmailSent = false;
     if (reqQueueItem) {
-      membershipRequestEmailSent = await tryAutoSendWelcomeItemServer(store, reqQueueItem, {
+      void tryAutoSendWelcomeItemServer(store, reqQueueItem, {
         templateId: 'membership_request',
         context: reqQueueItem.context
       }).catch(() => false);

@@ -3250,6 +3250,11 @@
       const pending = (state.authState?.allRequests || []).filter((r) => r.status === 'pending').length;
       const totalU = (state.authState?.allUsers || []).length;
       cUsers.textContent = pending > 0 ? `${pending} req · ${totalU}` : String(totalU);
+      cUsers.classList.toggle('is-pending-alert', pending > 0);
+      cUsers.title =
+        pending > 0
+          ? `${pending} pending subscription request${pending === 1 ? '' : 's'} · ${totalU} users`
+          : `${totalU} users`;
     }
     const badgeNewUsers = document.getElementById('badgeNewUsers');
     if (badgeNewUsers) {
@@ -17684,21 +17689,16 @@
         <div class="admin-panel-head">
           <div>
             <h2>Pending QR Payment Subscription Requests (${pendingReqs.length})</h2>
-            <p>Approve verified Telegram/Email QR payments (Kyat) to unlock single-lesson or full-course access via GitHub, Excel, and Cloud Queue.</p>
+            <p>Auto-refreshes live from Cloudflare DB, Firebase Cloud, and GitHub Excel. Approve verified payments to unlock lesson or course access.</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnPullCloudQueue">Pull Cloud Queue</button>
-            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnImportReqCode">+ Import Request Code</button>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnPullCloudQueue">Refresh Live Sync</button>
           </div>
         </div>
 
         ${
           pendingReqs.length === 0
-            ? `<p style="font-size:0.86rem; color:#64748b; margin:0;">No pending subscription requests right now.${
-                cloudQueueReady
-                  ? ''
-                  : ' Click "Verify Admin with Google" above to pull requests sent by non-VPN students, or click "+ Import Request Code".'
-              }</p>`
+            ? `<p style="font-size:0.86rem; color:#64748b; margin:0;">No pending subscription requests right now. New student requests appear here automatically.</p>`
             : `<div class="admin-table-wrap">
                 <table class="admin-table">
                   <thead>
@@ -17714,10 +17714,12 @@
                       .map((r) => {
                         const viaLabel =
                           r.deliveredVia === 'firestore'
-                            ? 'Cloud Queue (No-VPN)'
+                            ? 'Firebase Cloud'
                             : r.deliveredVia === 'local' || r._pendingServerSync
-                            ? 'Local / Imported Code'
-                            : 'GitHub & Excel';
+                            ? 'Pending Sync'
+                            : r._firestoreSynced
+                            ? 'Cloudflare · Firebase · GitHub'
+                            : 'Cloudflare DB & GitHub Excel';
                         return `
                       <tr>
                         <td>
@@ -18438,23 +18440,20 @@
     const btnPullCloudQueue = document.getElementById('btnPullCloudQueue');
     if (btnPullCloudQueue) {
       btnPullCloudQueue.onclick = async () => {
-        if (!window.LinguaAuth || typeof window.LinguaAuth.pullFirestoreRequestsAndUsersForAdmin !== 'function') return;
+        if (!window.LinguaAuth) return;
         btnPullCloudQueue.disabled = true;
-        btnPullCloudQueue.textContent = 'Pulling…';
+        btnPullCloudQueue.textContent = 'Syncing…';
         try {
-          const out = await window.LinguaAuth.pullFirestoreRequestsAndUsersForAdmin({ force: true });
-          if (out?.skipped) {
-            toast('Click "Verify Admin with Google" above once to authorize Cloud Queue.', 'info');
-          } else {
-            toast(`Pulled ${out?.pulledRequests || 0} request(s) & ${out?.pulledUsers || 0} user(s) from Cloud Queue.`);
-            renderUsersTab(viewport);
-          }
+          await pollAdminLiveRequestsOnce({ force: true });
+          const latestReqs = (state.authState?.allRequests || []).filter((r) => r.status === 'pending');
+          toast(`Live sync complete — ${latestReqs.length} pending subscription request${latestReqs.length === 1 ? '' : 's'}.`);
+          renderUsersTab(viewport);
         } catch (err) {
-          toast(err instanceof Error ? err.message : 'Could not pull Cloud Queue.', 'error');
+          toast(err instanceof Error ? err.message : 'Could not refresh live requests.', 'error');
         } finally {
           if (document.body.contains(btnPullCloudQueue)) {
             btnPullCloudQueue.disabled = false;
-            btnPullCloudQueue.textContent = 'Pull Cloud Queue';
+            btnPullCloudQueue.textContent = 'Refresh Live Sync';
           }
         }
       };
@@ -24602,6 +24601,141 @@ JiedeEdu Team</textarea>
     adminMockExamManager.mount(viewport);
   }
 
+  // --- Live Auto-Refresh for Incoming Student Subscription Requests ---
+  let adminLivePollTimer = null;
+  let adminLiveFirestoreUnsub = null;
+  let adminLivePollInFlight = false;
+  let adminLiveSyncActive = false;
+  let adminKnownPendingReqIds = new Set();
+  let adminKnownPendingPrimed = false;
+
+  function isAdminEditingSafeToRerenderUsers() {
+    const modalBackdrop = document.getElementById('adminModalBackdrop');
+    if (modalBackdrop && modalBackdrop.classList.contains('is-open')) return false;
+    const subBackdrop = document.getElementById('adminSubModalBackdrop');
+    if (subBackdrop && subBackdrop.classList.contains('is-open')) return false;
+    const activeEl = document.activeElement;
+    if (
+      activeEl &&
+      activeEl.closest &&
+      activeEl.closest('#adminViewport') &&
+      /^(INPUT|TEXTAREA|SELECT)$/i.test(String(activeEl.tagName || ''))
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  function announceNewPendingRequestsIfAny(nextRequests) {
+    const list = Array.isArray(nextRequests) ? nextRequests : [];
+    const pendingNow = list.filter((r) => r && r.status === 'pending' && r.requestId);
+    if (!adminKnownPendingPrimed) {
+      adminKnownPendingReqIds = new Set(pendingNow.map((r) => r.requestId));
+      adminKnownPendingPrimed = true;
+      return;
+    }
+    const newlyArrived = pendingNow.filter((r) => !adminKnownPendingReqIds.has(r.requestId));
+    adminKnownPendingReqIds = new Set(pendingNow.map((r) => r.requestId));
+    if (newlyArrived.length > 0) {
+      const first = newlyArrived[0];
+      const label =
+        newlyArrived.length === 1
+          ? `New subscription request from ${first.username || first.userEmail || 'a student'} (${first.lessonTitle || first.courseName || 'Lesson'})`
+          : `${newlyArrived.length} new student subscription requests received`;
+      toast(label, 'info');
+    }
+  }
+
+  async function pollAdminLiveRequestsOnce(options = {}) {
+    if (!adminLiveSyncActive || adminLivePollInFlight) return;
+    if (!options.force && typeof document !== 'undefined' && document.hidden) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (!window.LinguaAuth) return;
+    adminLivePollInFlight = true;
+    try {
+      if (typeof window.LinguaAuth.refreshUsersFromBackend === 'function') {
+        await window.LinguaAuth.refreshUsersFromBackend().catch(() => {});
+      }
+      if (
+        typeof window.LinguaAuth.isFirestoreAdminReady === 'function' &&
+        window.LinguaAuth.isFirestoreAdminReady() &&
+        typeof window.LinguaAuth.pullFirestoreRequestsAndUsersForAdmin === 'function'
+      ) {
+        await window.LinguaAuth.pullFirestoreRequestsAndUsersForAdmin({ force: Boolean(options.force) }).catch(() => {});
+      }
+      if (typeof window.LinguaAuth.getState === 'function') {
+        const latestAuth = window.LinguaAuth.getState();
+        if (latestAuth) {
+          state.authState = latestAuth;
+          announceNewPendingRequestsIfAny(latestAuth.allRequests);
+          updateNavCounts();
+        }
+      }
+    } finally {
+      adminLivePollInFlight = false;
+    }
+  }
+
+  function attachAdminFirestoreLiveListener() {
+    if (adminLiveFirestoreUnsub || !window.LinguaAuth) return;
+    if (typeof window.LinguaAuth.subscribeAdminLiveRequests !== 'function') return;
+    if (typeof window.LinguaAuth.isFirestoreAdminReady === 'function' && !window.LinguaAuth.isFirestoreAdminReady()) {
+      return;
+    }
+    adminLiveFirestoreUnsub = window.LinguaAuth.subscribeAdminLiveRequests(({ newlyAdded }) => {
+      if (typeof window.LinguaAuth.getState === 'function') {
+        state.authState = window.LinguaAuth.getState();
+      }
+      updateNavCounts();
+      if (Array.isArray(newlyAdded) && newlyAdded.length > 0) {
+        announceNewPendingRequestsIfAny(state.authState?.allRequests || newlyAdded);
+      }
+      if (state.activeTab === 'users' && isAdminEditingSafeToRerenderUsers()) {
+        renderActiveTab();
+      }
+    });
+  }
+
+  function onAdminVisibilityOrOnline() {
+    if (!adminLiveSyncActive) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    void pollAdminLiveRequestsOnce({ force: false });
+  }
+
+  function startAdminLiveRequestsSync() {
+    if (!adminLiveSyncActive) {
+      adminLiveSyncActive = true;
+      announceNewPendingRequestsIfAny(state.authState?.allRequests || []);
+      document.addEventListener('visibilitychange', onAdminVisibilityOrOnline);
+      window.addEventListener('online', onAdminVisibilityOrOnline);
+      adminLivePollTimer = setInterval(() => {
+        void pollAdminLiveRequestsOnce({ force: false });
+      }, 15000);
+      setTimeout(() => {
+        void pollAdminLiveRequestsOnce({ force: false });
+      }, 1800);
+    }
+    attachAdminFirestoreLiveListener();
+  }
+
+  function stopAdminLiveRequestsSync() {
+    adminLiveSyncActive = false;
+    adminKnownPendingPrimed = false;
+    adminKnownPendingReqIds = new Set();
+    if (adminLivePollTimer) {
+      clearInterval(adminLivePollTimer);
+      adminLivePollTimer = null;
+    }
+    if (adminLiveFirestoreUnsub) {
+      try {
+        adminLiveFirestoreUnsub();
+      } catch (_) {}
+      adminLiveFirestoreUnsub = null;
+    }
+    document.removeEventListener('visibilitychange', onAdminVisibilityOrOnline);
+    window.removeEventListener('online', onAdminVisibilityOrOnline);
+  }
+
   function updateAuthGateUI(s) {
     state.authState = s;
     const gate = document.getElementById('adminAuthGate');
@@ -24629,7 +24763,9 @@ JiedeEdu Team</textarea>
       if (s.siteConfig && !state.siteConfig) {
         state.siteConfig = s.siteConfig;
       }
+      announceNewPendingRequestsIfAny(s.allRequests || []);
       updateNavCounts();
+      startAdminLiveRequestsSync();
       if (!state.loadedOnce) {
         loadAllContentData(false);
       } else {
@@ -24642,13 +24778,14 @@ JiedeEdu Team</textarea>
         if (!state.welcomeEmail.loaded && !state.welcomeEmail.loading) {
           void loadAdminWelcomeEmailData(false, { silent: state.activeTab !== 'welcomeEmail' });
         }
-        if (state.activeTab === 'users') {
+        if (state.activeTab === 'users' && isAdminEditingSafeToRerenderUsers()) {
           renderActiveTab();
         }
       }
       return;
     }
 
+    stopAdminLiveRequestsSync();
     classesLoadPromise = null;
     reviewsLoadPromise = null;
     welcomeEmailLoadPromise = null;
@@ -24907,6 +25044,8 @@ JiedeEdu Team</textarea>
     window.addEventListener('linguapath-admin-verified', (e) => {
       const detail = (e && e.detail) || {};
       updateBackendBadge();
+      attachAdminFirestoreLiveListener();
+      void pollAdminLiveRequestsOnce({ force: true });
       if (!state.classesData.loaded && !state.classesData.loading && state.authState?.user) {
         void loadAdminClassesData(false, { silent: state.activeTab !== 'classes' });
       }

@@ -15134,6 +15134,15 @@ body.admin-page {
   color: #64748b;
 }
 
+.admin-nav-count.is-pending-alert {
+  background: #dc2626;
+  color: #ffffff;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  letter-spacing: 0.01em;
+}
+
 .admin-main {
   display: flex;
   flex-direction: column;

@@ -767,13 +767,18 @@ service cloud.firestore {
         isValidId(requestId) &&
         isValidSubscriptionRequest(incoming()) &&
         incoming().requestId == requestId &&
-        incoming().userId == request.auth.uid &&
-        incoming().status == 'pending' &&
-        incoming().adminNote == '' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        isActiveAuthAccount();
+        (
+          (
+            incoming().userId == request.auth.uid &&
+            incoming().status == 'pending' &&
+            incoming().adminNote == '' &&
+            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            isActiveAuthAccount()
+          ) ||
+          isAdmin()
+        );
 
       allow update: if isSignedIn() &&
         isValidId(requestId) &&

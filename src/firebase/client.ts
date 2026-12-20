@@ -4443,14 +4443,22 @@ async function syncSubscriptionRequestToFirestore(
   if (!reqDoc?.requestId || !profile?.email) return false;
   if (!(await probeFirestoreReachable(true))) return false;
   await waitForFirebaseAuthReady(1500);
-  if (!firebaseAuth.currentUser && transientSessionCreds?.email && transientSessionCreds?.password) {
-    if (transientSessionCreds.email.toLowerCase() === profile.email.toLowerCase()) {
-      await ensureFirebaseAuthSession(
-        transientSessionCreds.email,
-        transientSessionCreds.password,
-        profile.username,
-        'login'
-      ).catch(() => {});
+  if (!firebaseAuth.currentUser) {
+    let sessCreds: { email?: string; password?: string } | null = null;
+    try {
+      const raw = safeSessionStorageGet('linguapath_session_creds_v1');
+      if (raw) sessCreds = JSON.parse(raw);
+    } catch {
+      sessCreds = null;
+    }
+    const targetEmail = String(profile.email || '').trim().toLowerCase();
+    const credEmail = String(transientSessionCreds?.email || sessCreds?.email || '').trim().toLowerCase();
+    const credPassword = String(
+      (transientSessionCreds && transientSessionCreds.email.toLowerCase() === targetEmail ? transientSessionCreds.password : '') ||
+        (sessCreds && String(sessCreds.email || '').trim().toLowerCase() === targetEmail ? sessCreds.password || '' : '')
+    );
+    if (credEmail === targetEmail && credPassword) {
+      await ensureFirebaseAuthSession(credEmail, credPassword, profile.username, 'login').catch(() => {});
     }
   }
   const fbUser = firebaseAuth.currentUser;
@@ -4459,32 +4467,40 @@ async function syncSubscriptionRequestToFirestore(
     .trim()
     .replace(/[^a-zA-Z0-9_\-]/g, '_')
     .slice(0, 128);
-  const userSynced = await syncUserProfileToFirestore(profile, { force: true, studentUid });
+  const userSynced = await withFirestoreTimeout(
+    syncUserProfileToFirestore(profile, { force: true, studentUid }),
+    8000,
+    'student profile sync'
+  ).catch(() => false);
   if (!userSynced) return false;
 
   const cleanReqId = sanitizeDocId(reqDoc.requestId);
   const path = `subscriptionRequests/${cleanReqId}`;
   try {
-    await setDoc(doc(firestoreDb, 'subscriptionRequests', cleanReqId), {
-      requestId: cleanReqId,
-      userId: fbUser.uid,
-      ...(studentUid ? { studentUid } : {}),
-      username: String(reqDoc.username || profile.username || 'Learner').slice(0, 60),
-      userEmail: String(reqDoc.userEmail || profile.email || '').trim().toLowerCase().slice(0, 160),
-      userPhone: String(reqDoc.userPhone || profile.phoneNumber || '').slice(0, 32),
-      planType: reqDoc.planType,
-      lessonId: String(reqDoc.lessonId || '').slice(0, 128),
-      courseName: normalizeCourseName(reqDoc.courseName || 'HSK 2').slice(0, 80),
-      lessonTitle: String(reqDoc.lessonTitle || reqDoc.planType).slice(0, 160),
-      amountLabel: String(reqDoc.amountLabel || '').slice(0, 40),
-      contactChannel: reqDoc.contactChannel === 'email' ? 'email' : reqDoc.contactChannel === 'viber' ? 'viber' : 'telegram',
-      contactHandle: String(reqDoc.contactHandle || '').slice(0, 80),
-      note: String(reqDoc.note || '').slice(0, 400),
-      status: 'pending',
-      adminNote: '',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp()
-    });
+    await withFirestoreTimeout(
+      setDoc(doc(firestoreDb, 'subscriptionRequests', cleanReqId), {
+        requestId: cleanReqId,
+        userId: fbUser.uid,
+        ...(studentUid ? { studentUid } : {}),
+        username: String(reqDoc.username || profile.username || 'Learner').slice(0, 60),
+        userEmail: String(reqDoc.userEmail || profile.email || '').trim().toLowerCase().slice(0, 160),
+        userPhone: String(reqDoc.userPhone || profile.phoneNumber || '').slice(0, 32),
+        planType: reqDoc.planType,
+        lessonId: String(reqDoc.lessonId || '').slice(0, 128),
+        courseName: normalizeCourseName(reqDoc.courseName || 'HSK 2').slice(0, 80),
+        lessonTitle: String(reqDoc.lessonTitle || reqDoc.planType).slice(0, 160),
+        amountLabel: String(reqDoc.amountLabel || '').slice(0, 40),
+        contactChannel: reqDoc.contactChannel === 'email' ? 'email' : reqDoc.contactChannel === 'viber' ? 'viber' : 'telegram',
+        contactHandle: String(reqDoc.contactHandle || '').slice(0, 80),
+        note: String(reqDoc.note || '').slice(0, 400),
+        status: 'pending',
+        adminNote: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      }),
+      10000,
+      'subscription request write'
+    );
     const combinedList = [
       reqDoc,
       ...(Array.isArray(allMyRequests) ? allMyRequests.filter((r) => r.requestId !== reqDoc.requestId) : [])
@@ -4953,6 +4969,255 @@ async function pullFirestoreRequestsAndUsersForAdmin(
   } finally {
     if (pendingAdminFirestorePull === run) pendingAdminFirestorePull = null;
   }
+}
+
+const mirroredAdminRequestIds = new Set<string>();
+let activeAdminRequestsUnsub: (() => void) | null = null;
+const adminLiveRequestListeners = new Set<
+  (info: { pendingCount: number; newlyAdded: SubscriptionRequest[] }) => void
+>();
+let knownAdminPendingReqIds = new Set<string>();
+let adminLiveRequestsPrimed = false;
+
+async function mirrorAdminRequestsToFirestore(requests?: SubscriptionRequest[]): Promise<number> {
+  if (!getComputedAdmin() || !isFirestoreAdminReady()) return 0;
+  if (firestoreOfflineDetected || !(await probeFirestoreReachable())) return 0;
+  const list = Array.isArray(requests) ? requests : state.allRequests || [];
+  const candidates = list
+    .filter((r) => r && r.requestId && !r._firestoreSynced && !mirroredAdminRequestIds.has(r.requestId))
+    .slice(0, 25);
+  if (candidates.length === 0) return 0;
+
+  let mirrored = 0;
+  for (const r of candidates) {
+    const cleanReqId = sanitizeDocId(r.requestId);
+    if (!cleanReqId) continue;
+    const rawUserId = sanitizeDocId(String(r.firestoreUid || r.userId || r.studentUid || ''));
+    if (!rawUserId) continue;
+    const studentUid = sanitizeDocId(String(r.studentUid || r.userId || ''));
+    const ref = doc(firestoreDb, 'subscriptionRequests', cleanReqId);
+    try {
+      const existingSnap = await withFirestoreTimeout(getDoc(ref), 5000, 'check request mirror').catch(() => null);
+      if (existingSnap && existingSnap.exists()) {
+        mirroredAdminRequestIds.add(r.requestId);
+        r._firestoreSynced = true;
+        continue;
+      }
+      const rawStatus = String(r.status || 'pending').trim().toLowerCase();
+      const status: 'pending' | 'approved' | 'rejected' =
+        rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
+      const rawPlan = String(r.planType || 'course').trim().toLowerCase();
+      const planType: SubscriptionRequest['planType'] =
+        rawPlan === 'annual' ||
+        rawPlan === 'monthly' ||
+        rawPlan === 'per_lesson' ||
+        rawPlan === 'practice_lesson' ||
+        rawPlan === 'practice_course' ||
+        rawPlan === 'course'
+          ? rawPlan
+          : 'course';
+      await withFirestoreTimeout(
+        setDoc(ref, {
+          requestId: cleanReqId,
+          userId: rawUserId,
+          ...(studentUid ? { studentUid } : {}),
+          username: String(r.username || 'Learner').slice(0, 60),
+          userEmail: String(r.userEmail || '').trim().toLowerCase().slice(0, 160),
+          userPhone: String(r.userPhone || '').slice(0, 32),
+          planType,
+          lessonId: String(r.lessonId || '').slice(0, 128),
+          courseName: normalizeCourseName(r.courseName || 'HSK 2').slice(0, 80),
+          lessonTitle: String(r.lessonTitle || planType).slice(0, 160),
+          amountLabel: String(r.amountLabel || '').slice(0, 40),
+          contactChannel: r.contactChannel === 'email' ? 'email' : r.contactChannel === 'viber' ? 'viber' : 'telegram',
+          contactHandle: String(r.contactHandle || '').slice(0, 80),
+          note: String(r.note || '').slice(0, 400),
+          status,
+          adminNote: String(r.adminNote || '').slice(0, 300),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        }),
+        8000,
+        'admin mirror request'
+      );
+      mirroredAdminRequestIds.add(r.requestId);
+      r._firestoreSynced = true;
+      mirrored++;
+    } catch {
+      // Non-fatal: skip individual mirror failures
+    }
+  }
+  return mirrored;
+}
+
+function subscribeAdminLiveRequests(
+  onNewRequests?: (info: { pendingCount: number; newlyAdded: SubscriptionRequest[] }) => void
+): () => void {
+  if (typeof onNewRequests === 'function') {
+    adminLiveRequestListeners.add(onNewRequests);
+  }
+
+  const ensureSnapshotListener = () => {
+    if (activeAdminRequestsUnsub || !getComputedAdmin() || !isFirestoreAdminReady()) return;
+    if (firestoreOfflineDetected) return;
+    try {
+      activeAdminRequestsUnsub = onSnapshot(
+        collection(firestoreDb, 'subscriptionRequests'),
+        (reqSnap) => {
+          if (!getComputedAdmin()) return;
+          const overlay = readOverlayStore();
+          const dataset = getMergedDataset();
+          const cancelledMap = overlay.cancelledRequestIds || {};
+          let overlayChanged = false;
+          let needsBackendPush = false;
+          const newlyAdded: SubscriptionRequest[] = [];
+
+          reqSnap.forEach((docSnap) => {
+            const raw = docSnap.data() as Record<string, unknown>;
+            const requestId = String(raw.requestId || docSnap.id || '').trim();
+            if (!requestId) return;
+            mirroredAdminRequestIds.add(requestId);
+            const createdAt = firestoreTimestampToIso(raw.createdAt);
+            const updatedAt = firestoreTimestampToIso(raw.updatedAt) || createdAt || new Date().toISOString();
+            const cancelEntry = cancelledMap[requestId];
+            if (cancelEntry && parseIsoTimestamp(cancelEntry.updatedAt) >= parseIsoTimestamp(updatedAt)) {
+              return;
+            }
+            const fsUserId = String(raw.userId || '').trim();
+            const fsStudentUid = String(raw.studentUid || '').trim();
+            const fsEmail = String(raw.userEmail || '').trim().toLowerCase();
+            let resolvedUid = fsStudentUid || fsUserId;
+            for (const [k, rec] of Object.entries(dataset.users)) {
+              if (
+                (rec?.profile?.firestoreUid && rec.profile.firestoreUid === fsUserId) ||
+                (fsEmail && String(rec?.profile?.email || '').trim().toLowerCase() === fsEmail)
+              ) {
+                resolvedUid = k;
+                break;
+              }
+            }
+            const statusRaw = String(raw.status || 'pending').trim().toLowerCase();
+            const fsStatus: SubscriptionRequest['status'] =
+              statusRaw === 'approved' || statusRaw === 'rejected' ? statusRaw : 'pending';
+            const rawPlan = String(raw.planType || 'course').trim().toLowerCase();
+            const planType: SubscriptionRequest['planType'] =
+              rawPlan === 'annual' ||
+              rawPlan === 'monthly' ||
+              rawPlan === 'per_lesson' ||
+              rawPlan === 'practice_lesson' ||
+              rawPlan === 'practice_course' ||
+              rawPlan === 'course'
+                ? rawPlan
+                : 'course';
+            const existingLocal = overlay.requests[requestId] || dataset.requests[requestId];
+            const existingIsProcessed = existingLocal && existingLocal.status !== 'pending';
+            const existingLocalNewer =
+              existingLocal &&
+              (existingIsProcessed || parseIsoTimestamp(existingLocal.updatedAt) > parseIsoTimestamp(updatedAt));
+
+            const nextReq: SubscriptionRequest = {
+              requestId,
+              userId: resolvedUid,
+              studentUid: resolvedUid,
+              firestoreUid: fsUserId,
+              username: String(raw.username || ''),
+              userEmail: fsEmail,
+              userPhone: String(raw.userPhone || ''),
+              planType,
+              lessonId: String(raw.lessonId || ''),
+              courseName: raw.courseName ? normalizeCourseName(raw.courseName) : 'HSK 2',
+              lessonTitle: String(raw.lessonTitle || planType),
+              amountLabel: String(raw.amountLabel || ''),
+              contactChannel:
+                raw.contactChannel === 'email' ? 'email' : raw.contactChannel === 'viber' ? 'viber' : 'telegram',
+              contactHandle: String(raw.contactHandle || ''),
+              note: String(raw.note || ''),
+              status: fsStatus,
+              adminNote: String(raw.adminNote || ''),
+              deliveredVia: existingLocal?.deliveredVia || 'firestore',
+              _firestoreSynced: true,
+              _pendingServerSync: !baseWorkbookStore.requests[requestId],
+              createdAt,
+              updatedAt
+            };
+
+            if (!existingLocalNewer) {
+              if (
+                !existingLocal ||
+                existingLocal.status !== nextReq.status ||
+                existingLocal.updatedAt !== nextReq.updatedAt ||
+                existingLocal.note !== nextReq.note
+              ) {
+                overlay.requests[requestId] = nextReq;
+                overlayChanged = true;
+              }
+            }
+            if (fsStatus === 'pending') {
+              if (!baseWorkbookStore.requests[requestId]) {
+                needsBackendPush = true;
+              }
+              if (adminLiveRequestsPrimed && !knownAdminPendingReqIds.has(requestId)) {
+                newlyAdded.push(nextReq);
+              }
+              knownAdminPendingReqIds.add(requestId);
+            }
+          });
+
+          if (!adminLiveRequestsPrimed) {
+            for (const existingR of state.allRequests || []) {
+              if (existingR && existingR.status === 'pending' && existingR.requestId) {
+                knownAdminPendingReqIds.add(existingR.requestId);
+              }
+            }
+            adminLiveRequestsPrimed = true;
+          }
+
+          if (overlayChanged) {
+            writeOverlayStore(overlay);
+            const nextMerged = getMergedDataset();
+            reconcileDatasetWithLessons(nextMerged);
+            syncMemoryFromDataset(nextMerged);
+            emitState();
+          }
+
+          if (newlyAdded.length > 0) {
+            const pendingCount = (state.allRequests || []).filter((r) => r.status === 'pending').length;
+            adminLiveRequestListeners.forEach((cb) => {
+              try {
+                cb({ pendingCount, newlyAdded });
+              } catch {
+                // ignore listener error
+              }
+            });
+          }
+
+          if (needsBackendPush && getBackendBridge().hasBackend && getApiToken()) {
+            void syncLocalDataToDatabase({ silent: true }).catch(() => {});
+          }
+        },
+        () => {
+          // Non-fatal: background Cloudflare polling remains active
+        }
+      );
+    } catch {
+      activeAdminRequestsUnsub = null;
+    }
+  };
+
+  ensureSnapshotListener();
+  return () => {
+    if (typeof onNewRequests === 'function') {
+      adminLiveRequestListeners.delete(onNewRequests);
+    }
+    if (adminLiveRequestListeners.size === 0 && activeAdminRequestsUnsub) {
+      try {
+        activeAdminRequestsUnsub();
+      } catch {
+        // ignore
+      }
+      activeAdminRequestsUnsub = null;
+    }
+  };
 }
 
 async function findAllFirestoreUidsForUser(
@@ -8679,11 +8944,15 @@ function ensureActiveSessionFromBridge(): boolean {
   return Boolean(state.user && state.profile);
 }
 
-async function ensureServerToken(): Promise<boolean> {
+async function ensureServerToken(options: { forceRefresh?: boolean } = {}): Promise<boolean> {
   if (explicitLoggedOutFlag) return false;
   const { hasBackend } = getBackendBridge();
   if (!hasBackend) return false;
-  if (getApiToken()) return true;
+  const forceRefresh = Boolean(options.forceRefresh);
+  if (!forceRefresh && getApiToken()) return true;
+  if (forceRefresh) {
+    setApiToken(null);
+  }
   if (pendingTokenRecoveryPromise) {
     return pendingTokenRecoveryPromise;
   }
@@ -8691,11 +8960,13 @@ async function ensureServerToken(): Promise<boolean> {
   const startEpoch = authSessionEpoch;
   pendingTokenRecoveryPromise = (async () => {
     try {
-      const idbTok = await idbGetAuthValue('apiToken').catch(() => null);
-      if (explicitLoggedOutFlag || authSessionEpoch !== startEpoch) return false;
-      if (typeof idbTok === 'string' && idbTok.trim()) {
-        setApiToken(idbTok.trim());
-        return true;
+      if (!forceRefresh) {
+        const idbTok = await idbGetAuthValue('apiToken').catch(() => null);
+        if (explicitLoggedOutFlag || authSessionEpoch !== startEpoch) return false;
+        if (typeof idbTok === 'string' && idbTok.trim()) {
+          setApiToken(idbTok.trim());
+          return true;
+        }
       }
 
       let sessCreds: { email?: string; password?: string; passwordHash?: string } | null = null;
@@ -8738,10 +9009,13 @@ async function ensureServerToken(): Promise<boolean> {
             body: JSON.stringify({
               email: activeEmail,
               ...(pw ? { password: pw } : {}),
-              ...(pwHash ? { passwordHash: pwHash } : {})
+              ...(pwHash ? { passwordHash: pwHash } : {}),
+              deviceId: getOrCreateDeviceId(),
+              deviceName: getClientDeviceSummary().deviceName,
+              browserName: getClientDeviceSummary().browserName
             })
           },
-          { retries: 0, timeoutMs: 5000 }
+          { retries: 1, timeoutMs: 12000 }
         ).catch(() => null);
         if (explicitLoggedOutFlag || authSessionEpoch !== startEpoch) return false;
         if (res?.ok && res.data?.success && res.data?.token) {
@@ -8877,30 +9151,46 @@ async function syncPendingLocalActionsToBackend(): Promise<void> {
         ) {
           continue;
         }
-        const postRes = await backendApiFetch(
+        const reqPayload = JSON.stringify({
+          requestId: reqItem.requestId,
+          planType: reqItem.planType,
+          lessonId: reqItem.lessonId || '',
+          courseName: reqItem.courseName || 'HSK 2',
+          lessonTitle: reqItem.lessonTitle || reqItem.planType,
+          amountLabel: reqItem.amountLabel || '',
+          contactChannel: reqItem.contactChannel === 'email' ? 'email' : reqItem.contactChannel === 'viber' ? 'viber' : 'telegram',
+          contactHandle: reqItem.contactHandle || '',
+          note: reqItem.note || ''
+        });
+        let postRes = await backendApiFetch(
           '/api/requests',
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              requestId: reqItem.requestId,
-              planType: reqItem.planType,
-              lessonId: reqItem.lessonId || '',
-              courseName: reqItem.courseName || 'HSK 2',
-              lessonTitle: reqItem.lessonTitle || reqItem.planType,
-              amountLabel: reqItem.amountLabel || '',
-              contactChannel: reqItem.contactChannel === 'email' ? 'email' : reqItem.contactChannel === 'viber' ? 'viber' : 'telegram',
-              contactHandle: reqItem.contactHandle || '',
-              note: reqItem.note || ''
-            })
-          },
-          { retries: 0, timeoutMs: 8000 }
+          { method: 'POST', body: reqPayload },
+          { retries: 1, timeoutMs: 25000 }
         ).catch(() => null);
+
+        if (postRes && postRes.status === 401 && postRes.data?.code !== 'session-superseded') {
+          const recovered = await ensureServerToken({ forceRefresh: true }).catch(() => false);
+          if (recovered) {
+            postRes = await backendApiFetch(
+              '/api/requests',
+              { method: 'POST', body: reqPayload },
+              { retries: 0, timeoutMs: 25000 }
+            ).catch(() => null);
+          }
+        }
 
         if (postRes?.ok && postRes.data?.success) {
           const freshOv = readOverlayStore();
           delete freshOv.requests[reqId];
           writeOverlayStore(freshOv);
           applySessionPayload(postRes.data);
+          if (state.profile && postRes.data.request) {
+            void syncSubscriptionRequestToFirestore(
+              postRes.data.request as SubscriptionRequest,
+              state.profile,
+              state.myRequests
+            ).catch(() => false);
+          }
           overlayChanged = true;
         }
       }
@@ -8911,7 +9201,7 @@ async function syncPendingLocalActionsToBackend(): Promise<void> {
         const delRes = await backendApiFetch(
           `/api/requests/${encodeURIComponent(cancelId)}`,
           { method: 'DELETE' },
-          { retries: 0, timeoutMs: 8000 }
+          { retries: 0, timeoutMs: 12000 }
         ).catch(() => null);
         if (delRes && ((delRes.ok && delRes.data?.success) || delRes.status === 404)) {
           const freshOv = readOverlayStore();
@@ -8943,6 +9233,94 @@ async function syncPendingLocalActionsToBackend(): Promise<void> {
   })();
 
   return pendingSyncPromise;
+}
+
+async function retryPendingLocalSync(): Promise<{
+  syncedCount: number;
+  remainingLocalCount: number;
+  cloudflareSynced: boolean;
+  firestoreSynced: boolean;
+  authRequired: boolean;
+}> {
+  if (explicitLoggedOutFlag || !state.user || !state.profile) {
+    return {
+      syncedCount: 0,
+      remainingLocalCount: 0,
+      cloudflareSynced: false,
+      firestoreSynced: false,
+      authRequired: true
+    };
+  }
+
+  const { lb, hasBackend } = getBackendBridge();
+  if (lb && typeof lb.ensureWorkerBaseResolved === 'function') {
+    await lb.ensureWorkerBaseResolved(2500).catch(() => {});
+  }
+
+  const myUid = String(state.profile.uid || state.user.uid || '').trim();
+  const myEmail = String(state.profile.email || state.user.email || '').trim().toLowerCase();
+  const isMyPendingReq = (reqItem: SubscriptionRequest | undefined | null) =>
+    Boolean(
+      reqItem &&
+        reqItem._pendingServerSync &&
+        (reqItem.userId === myUid ||
+          reqItem.studentUid === myUid ||
+          (myEmail && String(reqItem.userEmail || '').trim().toLowerCase() === myEmail))
+    );
+
+  const initialPending = Object.values(readOverlayStore().requests || {}).filter(isMyPendingReq);
+  let hasToken = Boolean(getApiToken());
+  if (hasBackend && !hasToken) {
+    hasToken = await ensureServerToken({ forceRefresh: false }).catch(() => false);
+  }
+  if (hasBackend && hasToken) {
+    await syncPendingLocalActionsToBackend().catch(() => {});
+  }
+
+  // If any request still hasn't reached Cloudflare, try mirroring to Firebase Cloud Queue so Admin can receive it
+  let firestoreSynced = false;
+  let remaining = Object.values(readOverlayStore().requests || {}).filter(isMyPendingReq);
+  if (remaining.length > 0 && state.profile) {
+    const freshOv = readOverlayStore();
+    let ovMutated = false;
+    for (const reqItem of remaining) {
+      if (reqItem._firestoreSynced) {
+        firestoreSynced = true;
+        continue;
+      }
+      const fsOk = await syncSubscriptionRequestToFirestore(reqItem, state.profile, state.myRequests).catch(() => false);
+      if (fsOk) {
+        firestoreSynced = true;
+        if (freshOv.requests[reqItem.requestId]) {
+          freshOv.requests[reqItem.requestId] = {
+            ...freshOv.requests[reqItem.requestId],
+            deliveredVia: 'firestore',
+            _firestoreSynced: true,
+            firestoreUid: firebaseAuth.currentUser?.uid || freshOv.requests[reqItem.requestId].firestoreUid
+          };
+          ovMutated = true;
+        }
+      }
+    }
+    if (ovMutated) {
+      writeOverlayStore(freshOv);
+      const nextMerged = getMergedDataset();
+      syncMemoryFromDataset(nextMerged);
+      saveSessionCache();
+      emitState();
+    }
+    remaining = Object.values(readOverlayStore().requests || {}).filter(isMyPendingReq);
+  }
+
+  const syncedCount = Math.max(0, initialPending.length - remaining.length);
+  const stillLocalOnly = remaining.filter((r) => !r._firestoreSynced).length;
+  return {
+    syncedCount,
+    remainingLocalCount: stillLocalOnly,
+    cloudflareSynced: remaining.length === 0,
+    firestoreSynced: firestoreSynced || remaining.every((r) => Boolean(r._firestoreSynced)),
+    authRequired: Boolean(hasBackend && !getApiToken() && stillLocalOnly > 0)
+  };
 }
 
 async function migrateOverlayAccountsToBackend(emailFilter?: string): Promise<boolean> {
@@ -9087,14 +9465,27 @@ async function pushPendingLocalProgressIfNeeded(serverProgress?: UserProgress | 
 
 async function refreshUsersFromBackend(): Promise<UserProfile[]> {
   const { hasBackend } = getBackendBridge();
-  if (!hasBackend || !getApiToken() || !getComputedAdmin()) return [...state.allUsers];
-  const res = await backendApiFetch('/api/admin/users', { method: 'GET' });
+  if (!hasBackend || !getComputedAdmin()) return [...state.allUsers];
+  if (!getApiToken()) {
+    const recovered = await ensureServerToken().catch(() => false);
+    if (!recovered) return [...state.allUsers];
+  }
+  let res = await backendApiFetch('/api/admin/users', { method: 'GET' }, { retries: 0, timeoutMs: 12000 });
+  if (res.status === 401) {
+    const recovered = await ensureServerToken({ forceRefresh: true }).catch(() => false);
+    if (recovered) {
+      res = await backendApiFetch('/api/admin/users', { method: 'GET' }, { retries: 0, timeoutMs: 12000 });
+    }
+  }
   if (!res.ok || !res.data?.success) {
     throw new Error((res.data && res.data.error) || `Failed to load users from database (HTTP ${res.status}).`);
   }
   applySessionPayload(res.data);
   syncBaseWorkbookFromServerPayload(res.data);
   emitState();
+  if (isFirestoreAdminReady()) {
+    void mirrorAdminRequestsToFirestore(state.allRequests).catch(() => 0);
+  }
   return [...state.allUsers];
 }
 
@@ -10210,7 +10601,7 @@ async function loginWithEmail(
             method: 'POST',
             body: buildLoginPayload()
           },
-          { retries: 0, timeoutMs: 5500 }
+          { retries: 1, timeoutMs: 12000 }
         ).catch(() => null);
 
         if (serverCheck) {
@@ -11802,50 +12193,67 @@ async function submitSubscriptionRequest(params: {
     createdAt: nowIso,
     updatedAt: nowIso
   };
-  const requestCode = encodeSubscriptionRequestCode(baseDraft);
-
   const { hasBackend } = getBackendBridge();
-  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken() : false);
+  let hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+  let backendAuthFailed = Boolean(hasBackend && !hasToken);
 
   if (hasBackend && hasToken) {
+    const reqPayload = JSON.stringify({
+      requestId,
+      planType,
+      lessonId: cleanLessonId,
+      courseName: cleanCourse,
+      lessonTitle: cleanLessonTitle,
+      amountLabel: cleanAmountLabel,
+      contactChannel: cleanChannel,
+      contactHandle: cleanHandle,
+      note: cleanNote
+    });
     try {
-      const res = await backendApiFetch(
+      let res = await backendApiFetch(
         '/api/requests',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            requestId,
-            planType,
-            lessonId: cleanLessonId,
-            courseName: cleanCourse,
-            lessonTitle: cleanLessonTitle,
-            amountLabel: cleanAmountLabel,
-            contactChannel: cleanChannel,
-            contactHandle: cleanHandle,
-            note: cleanNote
-          })
-        },
-        { retries: 1, timeoutMs: 10000 }
+        { method: 'POST', body: reqPayload },
+        { retries: 1, timeoutMs: 30000 }
       );
+      if (!res.isHtml && res.status === 401 && res.data?.code !== 'session-superseded') {
+        const recovered = await ensureServerToken({ forceRefresh: true }).catch(() => false);
+        if (recovered) {
+          hasToken = true;
+          backendAuthFailed = false;
+          res = await backendApiFetch(
+            '/api/requests',
+            { method: 'POST', body: reqPayload },
+            { retries: 0, timeoutMs: 30000 }
+          );
+        } else {
+          backendAuthFailed = true;
+        }
+      }
       if (res.ok && res.data?.success && res.data?.request) {
         applySessionPayload(res.data);
-        const enrichedReq: SubscriptionRequest & { _savedLocallyOnly?: boolean; githubSynced?: boolean } = {
+        const enrichedReq: SubscriptionRequest & {
+          _savedLocallyOnly?: boolean;
+          cloudflareSynced?: boolean;
+          githubSynced?: boolean;
+          firestoreSynced?: boolean;
+        } = {
           ...(res.data.request as SubscriptionRequest),
           deliveredVia: 'api',
-          requestCode,
-          githubSynced: Boolean(res.data?.githubSync?.ok),
+          cloudflareSynced: true,
+          githubSynced: Boolean(res.data?.githubSync?.ok || res.data?.githubSync?.queued),
           _savedLocallyOnly: false
         };
         state.myRequests = state.myRequests.map((r) => (r.requestId === requestId ? enrichedReq : r));
         if (state.profile) {
           state.profile.pendingUnlockRequestsJson = buildPendingUnlockRequestsJsonForUser(state.myRequests);
         }
-        // Mirror online request + user pendingUnlockRequestsJson to Firebase Firestore so all devices/VPN states stay in sync
+        // Mirror online request + user pendingUnlockRequestsJson to Firebase Firestore so all 3 platforms stay in sync
         const fsMirrored = state.profile
           ? await syncSubscriptionRequestToFirestore(enrichedReq, state.profile, state.myRequests).catch(() => false)
           : false;
         if (fsMirrored) {
           enrichedReq._firestoreSynced = true;
+          enrichedReq.firestoreSynced = true;
           state.myRequests = state.myRequests.map((r) => (r.requestId === requestId ? enrichedReq : r));
         }
         saveSessionCache();
@@ -11855,6 +12263,9 @@ async function submitSubscriptionRequest(params: {
       if (!res.isHtml && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 408 && res.status !== 429) {
         throw new Error((res.data && res.data.error) || 'Could not submit subscription request.');
       }
+      if (!res.isHtml && res.status === 401) {
+        backendAuthFailed = true;
+      }
     } catch (err: any) {
       if (err?.message && !err?.isTimeout && !isAbortLikeError(err) && !/fetch|network|timeout|timed out|abort|html|unavailable/i.test(String(err.message))) {
         throw err;
@@ -11862,7 +12273,7 @@ async function submitSubscriptionRequest(params: {
     }
   }
 
-  // Fallback without VPN / offline: save to Firestore Cloud Queue + local overlay + portable Request Code
+  // Fallback when Cloudflare Worker is unreachable: attempt Firebase Cloud Queue first, then preserve locally for Retry
   const nextLocalRequests = [baseDraft, ...(state.myRequests || []).filter((r) => r.requestId !== requestId)];
   const nextPendingJson = buildPendingUnlockRequestsJsonForUser(nextLocalRequests);
   if (state.profile) {
@@ -11870,13 +12281,21 @@ async function submitSubscriptionRequest(params: {
   }
   const fsSynced = await syncSubscriptionRequestToFirestore(baseDraft, state.profile, nextLocalRequests).catch(() => false);
   const deliveredVia: 'firestore' | 'local' = fsSynced ? 'firestore' : 'local';
-  const localReq: SubscriptionRequest & { _pendingServerSync?: boolean; _savedLocallyOnly?: boolean } = {
+  const localReq: SubscriptionRequest & {
+    _pendingServerSync?: boolean;
+    _savedLocallyOnly?: boolean;
+    cloudflareSynced?: boolean;
+    firestoreSynced?: boolean;
+    authRequired?: boolean;
+  } = {
     ...baseDraft,
     firestoreUid: fsSynced ? firebaseAuth.currentUser?.uid || '' : undefined,
     deliveredVia,
-    requestCode,
     _firestoreSynced: fsSynced,
-    _pendingServerSync: true
+    firestoreSynced: fsSynced,
+    cloudflareSynced: false,
+    _pendingServerSync: true,
+    authRequired: Boolean(backendAuthFailed && !fsSynced)
   };
 
   const overlay = readOverlayStore();
@@ -16360,6 +16779,7 @@ const LinguaAuth = {
   waitUntilReady,
   syncSessionFromExternal,
   syncPendingLocalActions: syncPendingLocalActionsToBackend,
+  retryPendingLocalSync,
   getIdToken,
   getSiteConfig,
   reloadSiteConfig,
@@ -16384,6 +16804,8 @@ const LinguaAuth = {
   decodeSubscriptionRequestCode,
   importSubscriptionRequestFromCode,
   pullFirestoreRequestsAndUsersForAdmin,
+  mirrorAdminRequestsToFirestore,
+  subscribeAdminLiveRequests,
   isFirestoreAdminReady,
   checkFirestoreRelayAvailable,
   fetchContentWorkbookFromFirestore,

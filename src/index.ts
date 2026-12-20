@@ -13585,7 +13585,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     );
 
     const pendingJson = await syncUserPendingUnlocksD1(env.DB, String(auth.user.uid), nowIso);
-    const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
+    const wbMeta = await rebuildAndPersistUsersWorkbookD1(env, { backgroundGitHubCtx: ctx });
     const [created, myRequests, freshUserRow] = await Promise.all([
       selectD1RequestById(env.DB, requestId),
       selectD1RequestsByUserId(env.DB, String(auth.user.uid)),
@@ -13595,7 +13595,6 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     if (cleanProfile) cleanProfile.pendingUnlockRequestsJson = pendingJson;
 
     const reqEmail = String(getRowField(auth.user, 'email') || '').trim().toLowerCase();
-    let membershipRequestEmailSent = false;
     let membershipRequestQueueItem: WelcomeQueueItemWorker | null = null;
     if (reqEmail) {
       membershipRequestQueueItem = await enqueueEmailTemplateWorker(env.DB, {
@@ -13612,14 +13611,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         }
       }).catch(() => null);
       if (membershipRequestQueueItem) {
-        const autoReqRes = await tryAutoSendWelcomeItemWorker(env, membershipRequestQueueItem, {
-          templateId: 'membership_request',
-          context: membershipRequestQueueItem.context
-        }).catch(() => null);
-        if (autoReqRes) {
-          membershipRequestEmailSent = autoReqRes.sent;
-          membershipRequestQueueItem = autoReqRes.item;
-        }
+        const queuedEmailItem = membershipRequestQueueItem;
+        runInBackground(
+          ctx,
+          tryAutoSendWelcomeItemWorker(env, queuedEmailItem, {
+            templateId: 'membership_request',
+            context: queuedEmailItem.context
+          }).catch(() => null)
+        );
       }
     }
 
@@ -13629,7 +13628,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         request: created,
         myRequests,
         ...(cleanProfile ? { profile: cleanProfile } : {}),
-        membershipRequestEmailSent,
+        membershipRequestEmailSent: false,
         membershipRequestQueueItem,
         githubSync: wbMeta.githubSync
       },
@@ -13654,7 +13653,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     await withD1TableRepair(env.DB, () => deleteD1RequestById(env.DB, requestId));
     const targetOwnerUid = String(target.userId || auth.user.uid);
     const ownerPendingJson = await syncUserPendingUnlocksD1(env.DB, targetOwnerUid);
-    await rebuildAndPersistUsersWorkbookD1(env);
+    await rebuildAndPersistUsersWorkbookD1(env, { backgroundGitHubCtx: ctx });
     const [myRequests, freshUserRow] = await Promise.all([
       selectD1RequestsByUserId(env.DB, String(auth.user.uid)),
       one<any>(env.DB, `SELECT * FROM users WHERE uid = ? LIMIT 1`, String(auth.user.uid))
