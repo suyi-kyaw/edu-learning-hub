@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-21T03:15:18.593Z",
+  "updatedAt": "2026-12-21T03:15:54.574Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -137,7 +137,7 @@
       "phoneNumber": "+9591234566",
       "dob": "2002-12-12",
       "passwordHash": "sha256$884cc3967d7f73213fb9bdf5e27382db$6a2ce2faf065a1c1cc64a22efea7ccea4b6f064403a50be83557d6fb8f746b9c",
-      "role": "student",
+      "role": "teacher",
       "accountStatus": "active",
       "membershipStatus": "free",
       "membershipPlan": "none",
@@ -159,7 +159,7 @@
       "pendingUnlockRequestsJson": "[]",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-20T02:04:32.515Z",
-      "updatedAt": "2026-12-21T03:06:16.788Z"
+      "updatedAt": "2026-12-21T03:15:54.395Z"
     },
     "usr_mwni0pey_0c6d": {
       "uid": "usr_mwni0pey_0c6d",
