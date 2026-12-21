@@ -641,10 +641,7 @@
   ];
 
   function isTeachingSlidesHidden() {
-    if (typeof window !== 'undefined' && window.__JIEDE_HIDE_TEACHING_SLIDES__ === false) {
-      return false;
-    }
-    return true;
+    return typeof window !== 'undefined' && window.__JIEDE_HIDE_TEACHING_SLIDES__ === true;
   }
 
   function getVisibleTeacherNavItems() {
