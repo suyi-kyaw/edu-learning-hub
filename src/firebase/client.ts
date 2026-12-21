@@ -17109,6 +17109,7 @@ function hasPermission(moduleKey: string, actionKey: string): boolean {
   if (!rbac || typeof rbac !== 'object') return false;
   if (rbac.isSuperAdmin === true) return true;
   const modPerms = rbac.permissions && typeof rbac.permissions === 'object' ? rbac.permissions[moduleKey] : null;
+  if (Array.isArray(modPerms)) return modPerms.includes(actionKey);
   return Boolean(modPerms && modPerms[actionKey] === true);
 }
 
@@ -17121,7 +17122,7 @@ async function ensureAdminRbacHeaders(): Promise<Record<string, string>> {
 
 async function fetchAdminRbac(): Promise<any> {
   const headers = await ensureAdminRbacHeaders();
-  const res = await backendApiFetch('/api/admin/rbac', { method: 'GET', headers }, { retries: 1, timeoutMs: 15000 });
+  const res = await backendApiFetch('/api/admin/rbac', { method: 'GET', headers, cache: 'no-store' }, { retries: 1, timeoutMs: 15000 });
   if (!res.ok || !res.data?.success) {
     throw new Error(String(res.data?.error || 'Could not load roles and permissions.'));
   }
@@ -17177,7 +17178,7 @@ async function saveAdminRole(role: {
   name: string;
   departmentId: string;
   description?: string;
-  permissions: Record<string, Record<string, boolean>>;
+  permissions: Record<string, string[] | Record<string, boolean>>;
 }): Promise<any> {
   const headers = await ensureAdminRbacHeaders();
   const isEdit = Boolean(role?.id);

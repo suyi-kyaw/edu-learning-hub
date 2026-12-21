@@ -12234,8 +12234,16 @@ function sanitizePermissionsMapWorker(raw: unknown): Record<string, string[]> {
   const src = raw as Record<string, unknown>;
   for (const mod of RBAC_MODULE_CATALOG) {
     const allowed = new Set(mod.actions);
-    const list = Array.isArray(src[mod.key]) ? (src[mod.key] as unknown[]) : [];
-    const clean = Array.from(new Set(list.map((a) => String(a || '').trim()).filter((a) => allowed.has(a))));
+    const modVal = src[mod.key];
+    let rawActions: string[] = [];
+    if (Array.isArray(modVal)) {
+      rawActions = modVal.map((a) => String(a || '').trim());
+    } else if (modVal && typeof modVal === 'object') {
+      rawActions = Object.entries(modVal as Record<string, unknown>)
+        .filter(([, enabled]) => enabled === true || enabled === 1 || enabled === 'true')
+        .map(([actionKey]) => String(actionKey || '').trim());
+    }
+    const clean = Array.from(new Set(rawActions.filter((a) => allowed.has(a))));
     if (clean.length > 0 && !clean.includes('view') && allowed.has('view')) {
       clean.unshift('view');
     }

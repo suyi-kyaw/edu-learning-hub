@@ -3794,8 +3794,16 @@ function sanitizePermissionsMapServer(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   RBAC_MODULE_CATALOG_SERVER.forEach((mod) => {
     const allowed = new Set(mod.actions);
-    const list = Array.isArray(raw[mod.key]) ? raw[mod.key] : [];
-    const clean = Array.from(new Set(list.map((a) => String(a || '').trim()).filter((a) => allowed.has(a))));
+    const modVal = raw[mod.key];
+    let rawActions = [];
+    if (Array.isArray(modVal)) {
+      rawActions = modVal.map((a) => String(a || '').trim());
+    } else if (modVal && typeof modVal === 'object') {
+      rawActions = Object.entries(modVal)
+        .filter(([, enabled]) => enabled === true || enabled === 1 || enabled === 'true')
+        .map(([actionKey]) => String(actionKey || '').trim());
+    }
+    const clean = Array.from(new Set(rawActions.filter((a) => allowed.has(a))));
     if (clean.length > 0 && !clean.includes('view') && allowed.has('view')) clean.unshift('view');
     if (clean.length > 0) out[mod.key] = clean;
   });
@@ -8539,6 +8547,7 @@ app.get('/api/admin/rbac', requireAdminToken, (req, res) => {
         isDefaultFallback: !isOwner && !cfg.assignments[u.uid]
       };
     });
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     success: true,
     currentRbac,

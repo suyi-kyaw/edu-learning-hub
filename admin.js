@@ -24649,6 +24649,13 @@ JiedeEdu Team</textarea>
     return Boolean(rbac && rbac.isSuperAdmin === true);
   }
 
+  function hasRbacAction(permissionsMap, moduleKey, actionKey) {
+    if (!permissionsMap || typeof permissionsMap !== 'object') return false;
+    const mod = permissionsMap[moduleKey];
+    if (Array.isArray(mod)) return mod.includes(actionKey);
+    return Boolean(mod && typeof mod === 'object' && mod[actionKey] === true);
+  }
+
   function canAdmin(moduleKey, actionKey) {
     if (isOwnerAdminUser()) return true;
     const rbac = getActiveRbacObject();
@@ -24657,8 +24664,7 @@ JiedeEdu Team</textarea>
       return !state.rbac.loaded;
     }
     if (rbac.isSuperAdmin === true) return true;
-    const mod = rbac.permissions && typeof rbac.permissions === 'object' ? rbac.permissions[moduleKey] : null;
-    return Boolean(mod && mod[actionKey] === true);
+    return hasRbacAction(rbac.permissions, moduleKey, actionKey);
   }
 
   function getFirstPermittedTab() {
@@ -24941,7 +24947,7 @@ JiedeEdu Team</textarea>
     for (const mod of catalogMods) {
       initialPerms[mod.key] = {};
       for (const act of mod.actions) {
-        initialPerms[mod.key][act] = Boolean(existingRole?.permissions?.[mod.key]?.[act]);
+        initialPerms[mod.key][act] = hasRbacAction(existingRole?.permissions, mod.key, act);
       }
     }
 
@@ -25096,22 +25102,32 @@ JiedeEdu Team</textarea>
       if (!name || !departmentId) return;
       const permissions = {};
       for (const mod of catalogMods) {
-        permissions[mod.key] = {};
+        const selectedActions = [];
         for (const act of mod.actions) {
           const cb = formEl.querySelector(`input[data-perm-mod="${mod.key}"][data-perm-act="${act}"]`);
-          permissions[mod.key][act] = Boolean(cb && cb.checked);
+          if (cb && cb.checked) selectedActions.push(act);
+        }
+        if (selectedActions.length > 0) {
+          if (mod.actions.includes('view') && !selectedActions.includes('view')) {
+            selectedActions.unshift('view');
+          }
+          permissions[mod.key] = selectedActions;
         }
       }
       saveBtn.disabled = true;
       saveBtn.textContent = 'Saving…';
       try {
-        await window.LinguaAuth.saveAdminRole({
+        const savedRes = await window.LinguaAuth.saveAdminRole({
           ...(isEdit ? { id: existingRole.id } : {}),
           name,
           departmentId,
           description,
           permissions
         });
+        if (Array.isArray(savedRes?.roles)) state.rbac.roles = savedRes.roles;
+        if (Array.isArray(savedRes?.departments)) state.rbac.departments = savedRes.departments;
+        if (savedRes?.assignments && typeof savedRes.assignments === 'object') state.rbac.assignments = savedRes.assignments;
+        if (savedRes?.currentRbac && typeof savedRes.currentRbac === 'object') state.rbac.currentRbac = savedRes.currentRbac;
         resetModalDirtyGuard();
         closeModal();
         await loadAdminRbacData(true);
@@ -25234,7 +25250,7 @@ JiedeEdu Team</textarea>
                           <tbody>
                             ${deptRoles
                               .map((r) => {
-                                const allowedModCount = Object.values(r.permissions || {}).filter((m) => m && m.view === true).length;
+                                const allowedModCount = getRbacCatalogModules().filter((mod) => hasRbacAction(r.permissions, mod.key, 'view')).length;
                                 const assignedCount = Object.values(assignments).filter((rid) => rid === r.id).length;
                                 return `
                                   <tr>
@@ -25290,7 +25306,7 @@ JiedeEdu Team</textarea>
                         .map((u) => {
                           const em = String(u.email || '').trim().toLowerCase();
                           const isOwner = Boolean(u.isOwner || em === 'syndkyaw@gmail.com');
-                          const assignedId = u.roleId || assignments[u.uid] || '';
+                          const assignedId = u.assignedRoleId || u.roleId || assignments[u.uid] || '';
                           const isFallback = !isOwner && !assignments[u.uid];
                           const roleObj = assignedId ? roleById.get(assignedId) : null;
                           const deptName = roleObj ? (deptById.get(roleObj.departmentId)?.name || '—') : (isOwner ? 'All Departments' : '—');
