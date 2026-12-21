@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-21T03:14:30.598Z",
+  "updatedAt": "2026-12-21T03:14:59.406Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -613,11 +613,6 @@
       "email": "test@test.com",
       "deletedAt": "2026-12-16T09:35:34.017Z"
     },
-    "usr_mwyj1wbg_f04939d8": {
-      "uid": "usr_mwyj1wbg_f04939d8",
-      "email": "",
-      "deletedAt": "2026-12-18T12:47:34.165Z"
-    },
     "usr_2765d86ab64c093dd477": {
       "uid": "usr_2765d86ab64c093dd477",
       "email": "verify_stu_1797394292690@example.com",
@@ -717,6 +712,16 @@
       "uid": "usr_427afa7b5d631ff77cd1",
       "email": "dom_sync_test_1796298670527@example.com",
       "deletedAt": "2026-12-21T03:14:30.472Z"
+    },
+    "usr_mwyj1wbg_f04939d8": {
+      "uid": "usr_mwyj1wbg_f04939d8",
+      "email": "daydreamgirl92@gmail.com",
+      "deletedAt": "2026-12-21T03:14:59.278Z"
+    },
+    "daydreamgirl92@gmail.com": {
+      "uid": "usr_mwyj1wbg_f04939d8",
+      "email": "daydreamgirl92@gmail.com",
+      "deletedAt": "2026-12-21T03:14:59.278Z"
     }
   }
 }
