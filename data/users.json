@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-21T03:06:00.533Z",
+  "updatedAt": "2026-12-21T03:06:05.255Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -156,10 +156,10 @@
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{}",
       "lessonProgressJson": "{}",
-      "pendingUnlockRequestsJson": "[{\"requestId\":\"req_b5fa9bf34969\",\"planType\":\"per_lesson\",\"lessonId\":\"hsk2-01\",\"courseName\":\"HSK 2\",\"amountLabel\":\"20,000 Kyat\",\"status\":\"pending\",\"createdAt\":\"2026-12-21T03:04:54.808Z\"},{\"requestId\":\"req_f4cd78db550f\",\"planType\":\"practice_lesson\",\"lessonId\":\"hsk2-01\",\"courseName\":\"HSK 2\",\"amountLabel\":\"14,000 Kyat\",\"status\":\"pending\",\"createdAt\":\"2026-12-21T03:04:52.324Z\"}]",
+      "pendingUnlockRequestsJson": "[]",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-20T02:04:32.515Z",
-      "updatedAt": "2026-12-21T03:06:00.030Z"
+      "updatedAt": "2026-12-21T03:06:04.794Z"
     },
     "usr_mwni0pey_0c6d": {
       "uid": "usr_mwni0pey_0c6d",
@@ -362,10 +362,10 @@
       "contactChannel": "telegram",
       "contactHandle": "+9591234566",
       "note": "test",
-      "status": "pending",
-      "adminNote": "",
+      "status": "rejected",
+      "adminNote": "Payment could not be verified",
       "createdAt": "2026-12-21T03:04:54.808Z",
-      "updatedAt": "2026-12-21T03:05:46.715Z"
+      "updatedAt": "2026-12-21T03:06:04.794Z"
     },
     {
       "requestId": "req_f4cd78db550f",
@@ -381,10 +381,10 @@
       "contactChannel": "telegram",
       "contactHandle": "+9591234566",
       "note": "",
-      "status": "pending",
-      "adminNote": "",
+      "status": "rejected",
+      "adminNote": "Payment could not be verified",
       "createdAt": "2026-12-21T03:04:52.324Z",
-      "updatedAt": "2026-12-21T03:05:46.715Z"
+      "updatedAt": "2026-12-21T03:06:03.683Z"
     },
     {
       "requestId": "req_ce594e65afb9",
