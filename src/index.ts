@@ -1817,7 +1817,7 @@ function deriveWorkerLessonProgressMap(
     if (merged) map[cleanLid] = merged;
   }
 
-  const userRoleNorm = String(getRowField(userRow, 'role') || '').trim().toLowerCase();
+  const userRoleNorm = String(getRowField(userLike, 'role') || '').trim().toLowerCase();
   const isStaffUser = userRoleNorm === 'admin' || userRoleNorm === 'teacher';
   for (const [lid, entry] of Object.entries(map)) {
     if (!entry || typeof entry !== 'object') continue;
@@ -13061,15 +13061,20 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           );
         }
 
-        const token = await signWorkerToken(env, {
-          uid: String(userRow.uid),
-          email: String(userRow.email),
-          role: String(userRow.role || 'student')
-        });
-        console.log('[CF_AUTH_LOGIN] Login successful. Building session response for:', { uid: userRow.uid, email: userRow.email, role: userRow.role });
-        const sessionPayload = await buildWorkerSessionResponse(env, userRow, token);
-        console.log('[CF_AUTH_LOGIN] Returning session payload. Admin claim:', sessionPayload.adminClaimed, 'allUsers count:', Array.isArray(sessionPayload.allUsers) ? (sessionPayload.allUsers as any[]).length : 'none');
-        return json(sessionPayload);
+        try {
+          const token = await signWorkerToken(env, {
+            uid: String(userRow.uid),
+            email: String(userRow.email),
+            role: String(userRow.role || 'student')
+          });
+          console.log('[CF_AUTH_LOGIN] Login successful. Building session response for:', { uid: userRow.uid, email: userRow.email, role: userRow.role });
+          const sessionPayload = await buildWorkerSessionResponse(env, userRow, token);
+          console.log('[CF_AUTH_LOGIN] Returning session payload. Admin claim:', sessionPayload.adminClaimed, 'allUsers count:', Array.isArray(sessionPayload.allUsers) ? (sessionPayload.allUsers as any[]).length : 'none');
+          return json(sessionPayload);
+        } catch (sessionErr) {
+          console.error('[CF_AUTH_LOGIN] Post-verification session build failed:', sessionErr);
+          return fail('Your password matched, but we hit a temporary server error while loading your account. Please try again in a moment.', 500, { code: 'session-build-failed' });
+        }
       });
     } catch (d1Err) {
       console.warn('[CF_AUTH_LOGIN] D1 login error, falling back to static/Excel user verification:', d1Err);

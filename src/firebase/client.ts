@@ -8781,6 +8781,14 @@ async function forceSignOutDisabledAccount(reasonMsg = ACCOUNT_DISABLED_MESSAGE)
   }
 }
 
+async function clearAuthSessionIdb(): Promise<void> {
+  await Promise.allSettled([
+    idbPutAuthValue('sessionUid', null),
+    idbPutAuthValue('sessionCache', null),
+    idbPutAuthValue('apiToken', null)
+  ]);
+}
+
 async function clearExpiredStudentSession(
   reasonMsg = 'Your sign-in session expired. Please sign in once to stay signed in for 30 days.'
 ): Promise<void> {
@@ -8791,7 +8799,7 @@ async function clearExpiredStudentSession(
   const msg = String(reasonMsg || 'Your sign-in session expired. Please sign in once to stay signed in for 30 days.');
   authSessionEpoch += 1;
   explicitLoggedOutFlag = true;
-  clearTransientSessionCredentials();
+  setTransientSessionCredentials(null, null);
   stopActiveSessionWatcher();
   setApiToken(null);
   clearAuthSession();
