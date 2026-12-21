@@ -16989,6 +16989,7 @@ async function generateTeacherAiSlides(input: {
   subject: string;
   course: string;
   lessonTitle: string;
+  sources?: Array<{ url: string; title?: string; domain?: string }>;
   slides: any[];
 }> {
   if (!getComputedTeacher() || !state.user) {
@@ -17015,7 +17016,7 @@ async function generateTeacherAiSlides(input: {
       method: 'POST',
       body: JSON.stringify({ course, lessonTitle, focusNotes, accentTheme })
     },
-    { retries: 0, timeoutMs: 65000 }
+    { retries: 0, timeoutMs: 150000 }
   );
   if (!res.ok || !res.data?.success || !res.data.deck) {
     throw new Error(String(res.data?.error || 'AI slide generation failed. Please try again.'));

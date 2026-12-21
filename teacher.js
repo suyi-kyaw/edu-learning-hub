@@ -2236,9 +2236,9 @@
     dialog.innerHTML = `
       <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:16px;">
         <div>
-          <span class="teacher-eyebrow">AI Lesson Architect</span>
-          <h2 style="margin:2px 0 4px; font-size:1.3rem;">AI Generate Lesson Slides</h2>
-          <p style="margin:0; font-size:0.88rem; color:var(--text-muted, #64748b);">Enter any course and lesson title to generate an editable 8–10 slide deck with Hanzi, Pinyin, English &amp; a mini quiz.</p>
+          <span class="teacher-eyebrow">Gemini Web Search · AI Lesson Architect</span>
+          <h2 style="margin:2px 0 4px; font-size:1.3rem;">AI Generate Lesson Slides (20–40 Slides)</h2>
+          <p style="margin:0; font-size:0.88rem; color:var(--text-muted, #64748b);">Gemini searches the web for authentic usage, cultural facts, and real-world examples to generate a full 20–40 slide Mandarin lesson with drills, quizzes, speaker notes, and a final Sources slide.</p>
         </div>
         <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="aiModalCloseBtn">✕</button>
       </div>
@@ -2285,12 +2285,12 @@
         <div class="teacher-ai-error" id="aiGenErrorBox" role="alert" hidden></div>
         <div class="teacher-ai-loading" id="aiGenLoadingBox" hidden>
           <span class="teacher-ai-spinner" aria-hidden="true"></span>
-          <span>Generating 8–10 Mandarin slides (Hanzi, Pinyin, English &amp; Mini Quiz)…</span>
+          <span>Searching the web with Gemini and building 20–40 Mandarin slides (cultural facts, drills, quizzes &amp; sources)… this can take 30–90 seconds.</span>
         </div>
 
         <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:14px;">
           <button type="button" class="teacher-btn teacher-btn-secondary" id="aiModalCancelBtn">Cancel</button>
-          <button type="submit" class="teacher-btn teacher-btn-ai" id="aiGenerateSubmitBtn">✨ Generate 8–10 Slides</button>
+          <button type="submit" class="teacher-btn teacher-btn-ai" id="aiGenerateSubmitBtn">✨ Generate 20–40 Slides</button>
         </div>
       </form>
     `;
@@ -2411,7 +2411,9 @@
         renderRoot();
         await persistDeckNow(newDeck, true);
         if (window.LinguaAuthUI?.showToast) {
-          window.LinguaAuthUI.showToast(`AI generated ${slides.length} slides for "${lessonTitle}".`);
+          const srcCount = Array.isArray(generated?.sources) ? generated.sources.length : 0;
+          const srcMsg = srcCount > 0 ? ` using ${srcCount} web source${srcCount === 1 ? '' : 's'}` : '';
+          window.LinguaAuthUI.showToast(`AI generated ${slides.length} slides${srcMsg} for "${lessonTitle}".`);
         }
       } catch (err) {
         isGenerating = false;
