@@ -26,7 +26,8 @@
     classes: 'Classes & Batches',
     mockExams: 'Mock Exams',
     reviews: 'Reviews',
-    connection: 'Connection'
+    connection: 'Connection',
+    rolesPermissions: 'Roles and Permission'
   };
 
   const state = {
@@ -64,6 +65,19 @@
       summary: { total: 0, avgRating: 0, storiesCount: 0, lessonsCount: 0, studentCount: 0, guestCount: 0 },
       loaded: false,
       loading: false,
+      error: ''
+    },
+    rbac: {
+      currentRbac: null,
+      catalog: null,
+      departments: [],
+      roles: [],
+      assignments: {},
+      adminUsers: [],
+      loaded: false,
+      loading: false,
+      subTab: 'departments',
+      selectedRoleId: '',
       error: ''
     },
     filters: {
@@ -3235,6 +3249,7 @@
     const cWelcome = document.getElementById('countWelcomePending');
     const cClasses = document.getElementById('countClasses');
     const cReviews = document.getElementById('countReviews');
+    const cRoles = document.getElementById('countRoles');
     if (cStories) cStories.textContent = String(state.storiesData.Lessons.length);
     if (cReels) cReels.textContent = String(state.reelsData.Videos.length);
     if (cLessons) cLessons.textContent = String(state.lessonsData.Lessons.length);
@@ -3242,6 +3257,7 @@
     if (cGames) cGames.textContent = String(state.lessonsData.Games.length);
     if (cClasses) cClasses.textContent = String((state.classesData?.batches || []).length);
     if (cReviews) cReviews.textContent = String((state.reviewsData?.items || []).length);
+    if (cRoles) cRoles.textContent = String((state.rbac?.roles || []).length || 4);
     if (cWelcome) {
       const pendingW = Number(state.welcomeEmail?.pendingCount || 0);
       cWelcome.textContent = String(pendingW);
@@ -17074,6 +17090,17 @@
     const registeredFormatted = formatRegistrationDateTimeAdmin(pickEarliestRegistrationMsAdmin(user));
     const userProgSummary = summarizeUserLessonProgressAdmin(user, getAdminAllUserProgressMap());
 
+    const canAssignDeptRoles = canAdmin('rolesPermissions', 'assignRoles') || canAdmin('users', 'assignRoles');
+    const canResetUserPw = canAdmin('users', 'resetPassword');
+    const canDeleteUser = canAdmin('users', 'delete') && !isProtectedAdmin;
+    const canEditUser = canAdmin('users', 'edit');
+    const assignedRoleInfo = (state.rbac?.assignments && state.rbac.assignments[user.uid]) || '';
+    const availableRoles = Array.isArray(state.rbac?.roles) ? state.rbac.roles : [];
+    const availableDepts = Array.isArray(state.rbac?.departments) ? state.rbac.departments : [];
+    const deptLabelById = new Map(availableDepts.map((d) => [d.id, d.name]));
+    const isTargetOwner = userEmailLower === 'syndkyaw@gmail.com';
+    const showDeptRoleInitially = curRole === 'admin' && (canAssignDeptRoles || isTargetOwner);
+
     openModal(`
       <div class="admin-panel-head" style="margin-bottom:14px;">
         <div>
@@ -17116,6 +17143,23 @@
               <option value="inactive" ${curAccStatus === 'inactive' ? 'selected' : ''}>Inactive (Blocked)</option>
             </select>
           </div>
+          <div class="admin-field" id="udAdminDeptRoleWrap" style="grid-column:1 / -1; ${showDeptRoleInitially ? '' : 'display:none;'}">
+            <label for="udAdminDeptRole">Admin Department Role</label>
+            ${
+              isTargetOwner
+                ? `<div style="padding:10px 12px; border-radius:10px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; font-size:0.86rem; font-weight:700;">Super Admin (Primary Owner — permanent full access)</div>`
+                : `<select class="admin-select" id="udAdminDeptRole" ${canAssignDeptRoles ? '' : 'disabled'}>
+                    <option value="">-- Select a department role --</option>
+                    ${availableRoles
+                      .map((r) => {
+                        const dName = deptLabelById.get(r.departmentId) || 'Department';
+                        return `<option value="${escapeHTML(r.id)}" ${assignedRoleInfo === r.id ? 'selected' : ''}>${escapeHTML(r.name)} (${escapeHTML(dName)})</option>`;
+                      })
+                      .join('')}
+                  </select>
+                  <div style="font-size:0.78rem; color:#64748b; margin-top:4px;">Only Admin accounts can hold department roles. Manage departments and permissions in <strong>Roles and Permission</strong>.</div>`
+            }
+          </div>
           <div class="admin-field" style="grid-column:1 / -1;">
             <label for="udCreatedAt">Registered Date &amp; Time</label>
             <input type="text" class="admin-input admin-input-readonly" id="udCreatedAt" value="${escapeHTML(registeredFormatted)}" readonly />
@@ -17153,16 +17197,25 @@
 
         <div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px; border-top:1px solid #e2e8f0; padding-top:14px; flex-wrap:wrap; gap:10px;">
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="udResetPwBtn">🔑 Reset Temporary Password</button>
-            ${!isProtectedAdmin ? `<button type="button" class="admin-btn admin-btn-sm" id="udDeleteUserBtn" style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5;">🗑️ Delete User</button>` : ''}
+            ${canResetUserPw ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="udResetPwBtn">🔑 Reset Temporary Password</button>` : ''}
+            ${canDeleteUser ? `<button type="button" class="admin-btn admin-btn-sm" id="udDeleteUserBtn" style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5;">🗑️ Delete User</button>` : ''}
           </div>
           <div style="display:flex; gap:10px;">
             <button type="button" class="admin-btn admin-btn-secondary" id="udCancelBtn">Cancel</button>
-            <button type="submit" class="admin-btn admin-btn-primary" id="udSaveBtn">Save Changes</button>
+            ${canEditUser ? `<button type="submit" class="admin-btn admin-btn-primary" id="udSaveBtn">Save Changes</button>` : ''}
           </div>
         </div>
       </form>
     `);
+
+    const udRoleSel = document.getElementById('udRole');
+    const udDeptWrap = document.getElementById('udAdminDeptRoleWrap');
+    if (udRoleSel && udDeptWrap && !isTargetOwner) {
+      udRoleSel.addEventListener('change', () => {
+        const show = udRoleSel.value === 'admin' && canAssignDeptRoles;
+        udDeptWrap.style.display = show ? '' : 'none';
+      });
+    }
 
     document.getElementById('udCloseBtn').onclick = requestCloseModal;
     document.getElementById('udCancelBtn').onclick = requestCloseModal;
@@ -17228,14 +17281,21 @@
       };
     }
 
-    document.getElementById('udResetPwBtn').onclick = () => {
-      closeModal();
-      const resetBtn = document.querySelector(`[data-u-resetpw="${CSS.escape(user.uid)}"]`);
-      if (resetBtn) resetBtn.click();
-    };
+    const udResetPwBtnEl = document.getElementById('udResetPwBtn');
+    if (udResetPwBtnEl) {
+      udResetPwBtnEl.onclick = () => {
+        closeModal();
+        const resetBtn = document.querySelector(`[data-u-resetpw="${CSS.escape(user.uid)}"]`);
+        if (resetBtn) resetBtn.click();
+      };
+    }
 
     document.getElementById('userDetailForm').onsubmit = async (e) => {
       e.preventDefault();
+      if (!canEditUser) {
+        toast('You do not have permission to edit user profiles.', 'error');
+        return;
+      }
       const saveBtn = document.getElementById('udSaveBtn');
       const payload = {
         username: document.getElementById('udUsername').value.trim(),
@@ -17245,16 +17305,34 @@
         role: isProtectedAdmin ? curRole : document.getElementById('udRole').value,
         accountStatus: isProtectedAdmin ? 'active' : document.getElementById('udAccountStatus').value
       };
+      const deptRoleSel = document.getElementById('udAdminDeptRole');
+      const chosenDeptRoleId = deptRoleSel ? String(deptRoleSel.value || '').trim() : '';
       if (saveBtn) {
         saveBtn.disabled = true;
         saveBtn.textContent = 'Saving…';
       }
       try {
         const res = await window.LinguaAuth.adminUpdateUserDetails(user.uid, payload);
+        if (
+          !isTargetOwner &&
+          canAssignDeptRoles &&
+          payload.role === 'admin' &&
+          chosenDeptRoleId &&
+          window.LinguaAuth &&
+          typeof window.LinguaAuth.assignAdminRole === 'function'
+        ) {
+          try {
+            await window.LinguaAuth.assignAdminRole(user.uid, chosenDeptRoleId);
+            await loadAdminRbacData(true, { silent: true });
+          } catch (roleErr) {
+            toast(roleErr instanceof Error ? roleErr.message : 'Profile saved, but department role could not be assigned.', 'error');
+          }
+        }
         resetModalDirtyGuard();
         closeModal();
         if (viewportRef && state.activeTab === 'users') {
           renderUsersTab(viewportRef);
+          applyAdminPermissionsToUI(viewportRef);
         }
         const suffix = res?._githubSynced
           ? ' (synced to GitHub & Excel)'
@@ -24531,11 +24609,852 @@ JiedeEdu Team</textarea>
     });
   }
 
+  // --- RBAC Permissions, Helpers & Roles Management UI ---
+  const RBAC_ALL_TABS = [
+    'home',
+    'stories',
+    'reels',
+    'lessons',
+    'ranks',
+    'games',
+    'users',
+    'welcomeEmail',
+    'classes',
+    'mockExams',
+    'reviews',
+    'connection',
+    'rolesPermissions'
+  ];
+
+  let rbacLoadPromise = null;
+
+  function getActiveRbacObject() {
+    if (state.rbac?.currentRbac && typeof state.rbac.currentRbac === 'object') {
+      return state.rbac.currentRbac;
+    }
+    if (state.authState?.rbac && typeof state.authState.rbac === 'object') {
+      return state.authState.rbac;
+    }
+    if (window.LinguaAuth && typeof window.LinguaAuth.getRbac === 'function') {
+      const r = window.LinguaAuth.getRbac();
+      if (r && typeof r === 'object') return r;
+    }
+    return null;
+  }
+
+  function isOwnerAdminUser() {
+    const email = String(state.authState?.user?.email || state.authState?.profile?.email || '').trim().toLowerCase();
+    if (email === 'syndkyaw@gmail.com') return true;
+    const rbac = getActiveRbacObject();
+    return Boolean(rbac && rbac.isSuperAdmin === true);
+  }
+
+  function canAdmin(moduleKey, actionKey) {
+    if (isOwnerAdminUser()) return true;
+    const rbac = getActiveRbacObject();
+    if (!rbac) {
+      // While the initial RBAC snapshot is still loading for a signed-in admin, keep tabs non-blocking until resolved.
+      return !state.rbac.loaded;
+    }
+    if (rbac.isSuperAdmin === true) return true;
+    const mod = rbac.permissions && typeof rbac.permissions === 'object' ? rbac.permissions[moduleKey] : null;
+    return Boolean(mod && mod[actionKey] === true);
+  }
+
+  function getFirstPermittedTab() {
+    for (const key of RBAC_ALL_TABS) {
+      if (canAdmin(key, 'view')) return key;
+    }
+    return '';
+  }
+
+  function setElVisible(el, visible) {
+    if (!el) return;
+    el.hidden = !visible;
+    el.style.display = visible ? '' : 'none';
+  }
+
+  function hideSelector(root, selector, visible) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    root.querySelectorAll(selector).forEach((el) => setElVisible(el, visible));
+  }
+
+  function applyAdminPermissionsToUI(viewportRef = null) {
+    document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
+      const tabKey = btn.getAttribute('data-admin-tab');
+      const allowed = canAdmin(tabKey, 'view');
+      setElVisible(btn, allowed);
+    });
+    const draftBtn = document.getElementById('btnAdminTopUploadDraft');
+    if (draftBtn) {
+      setElVisible(draftBtn, canAdmin('connection', 'syncGithub'));
+    }
+
+    const vp = viewportRef || document.getElementById('adminViewport');
+    if (!vp || isOwnerAdminUser()) return;
+
+    const tab = state.activeTab;
+    if (tab === 'home') {
+      hideSelector(vp, '#btnSaveLogoOnly, #btnSaveFooterTextOnly, #btnSaveSiteConfig, #homeForm button[type="submit"], button[type="submit"]', canAdmin('home', 'edit'));
+    } else if (tab === 'stories') {
+      hideSelector(vp, '#btnAddStory, #btnAddStoryVocab', canAdmin('stories', 'create'));
+      hideSelector(vp, '[data-edit-story]', canAdmin('stories', 'edit'));
+      hideSelector(vp, '[data-del-story], [data-ex-del], [data-ex-group-del]', canAdmin('stories', 'delete'));
+    } else if (tab === 'reels') {
+      hideSelector(vp, '#btnAddReel, #btnAddReelCategory', canAdmin('reels', 'create'));
+      hideSelector(vp, '[data-edit-reel]', canAdmin('reels', 'edit'));
+      hideSelector(vp, '[data-del-reel], [data-del-reel-cat]', canAdmin('reels', 'delete'));
+    } else if (tab === 'lessons') {
+      hideSelector(vp, '#btnAddLesson, #btnAddLessonVideo, #btnAddLessonPdf, #btnAddLessonVocab, #btnAddLessonWriting', canAdmin('lessons', 'create'));
+      hideSelector(vp, '[data-edit-lesson], #btnSaveCoursePricesInline', canAdmin('lessons', 'edit'));
+      hideSelector(vp, '[data-del-lesson], [data-wm-del], [data-wm-pw-del], [data-wm-cm-del], [data-ex-del], [data-ex-group-del]', canAdmin('lessons', 'delete'));
+      hideSelector(vp, '[data-edit-subject], [data-del-subject], [data-edit-course], [data-del-course]', canAdmin('lessons', 'manageCourses'));
+      hideSelector(vp, '#btnGenLessonFullAudio', canAdmin('lessons', 'generateAudio'));
+      hideSelector(vp, '#btnSyncPendingCloudPdfs', canAdmin('connection', 'syncGithub') || canAdmin('lessons', 'edit'));
+    } else if (tab === 'ranks') {
+      hideSelector(vp, '#btnAddRank, [data-add-rank]', canAdmin('ranks', 'create'));
+      hideSelector(vp, '#btnSaveLearningRanks, button[type="submit"]', canAdmin('ranks', 'edit'));
+      hideSelector(vp, '[data-del-rank]', canAdmin('ranks', 'delete'));
+    } else if (tab === 'games') {
+      hideSelector(vp, '#btnAddGame', canAdmin('games', 'create'));
+      hideSelector(vp, '[data-edit-game]', canAdmin('games', 'edit'));
+      hideSelector(vp, '[data-del-game]', canAdmin('games', 'delete'));
+    } else if (tab === 'users') {
+      hideSelector(vp, '#btnAddStudentAccount', canAdmin('users', 'create'));
+      hideSelector(vp, '#btnPurgeStuckEmail', canAdmin('users', 'delete'));
+      hideSelector(vp, '#btnExportUsersXlsx', canAdmin('users', 'exportExcel'));
+      hideSelector(vp, '#btnSyncUsersToDb, #btnReloadRepoUsersXlsx, #inputImportUsersXlsx', canAdmin('users', 'edit'));
+      const importLabel = vp.querySelector('#inputImportUsersXlsx')?.closest('label');
+      if (importLabel) setElVisible(importLabel, canAdmin('users', 'edit'));
+      hideSelector(vp, '#btnSaveInactivityTimeout, [data-u-membership]', canAdmin('users', 'edit'));
+      hideSelector(vp, '[data-u-resetpw]', canAdmin('users', 'resetPassword'));
+      hideSelector(vp, '[data-adm-approve], [data-adm-reject]', canAdmin('users', 'approveRequests'));
+    } else if (tab === 'welcomeEmail') {
+      hideSelector(vp, '#btnSaveWelcomeTemplate', canAdmin('welcomeEmail', 'edit'));
+      hideSelector(vp, '#btnSendWelcomeTest', canAdmin('welcomeEmail', 'sendEmail'));
+    } else if (tab === 'classes') {
+      hideSelector(vp, '#btnCreateClassBatch', canAdmin('classes', 'create'));
+      hideSelector(vp, '[data-edit-batch]', canAdmin('classes', 'edit'));
+      hideSelector(vp, '[data-del-batch]', canAdmin('classes', 'delete'));
+    } else if (tab === 'reviews') {
+      hideSelector(vp, '[data-delete-review-id]', canAdmin('reviews', 'delete'));
+    } else if (tab === 'connection') {
+      hideSelector(vp, '#btnSyncAllToGithub, #btnSyncMediaToGithub, #btnConnReclaimStorage', canAdmin('connection', 'syncGithub'));
+    }
+  }
+
+  async function loadAdminRbacData(force = false, opts = {}) {
+    if (!window.LinguaAuth || typeof window.LinguaAuth.fetchAdminRbac !== 'function') return;
+    if (rbacLoadPromise && !force) return rbacLoadPromise;
+    state.rbac.loading = true;
+    state.rbac.error = '';
+    const run = (async () => {
+      try {
+        const data = await window.LinguaAuth.fetchAdminRbac();
+        state.rbac.currentRbac = data.currentRbac || state.rbac.currentRbac;
+        state.rbac.catalog = data.catalog || state.rbac.catalog;
+        state.rbac.departments = Array.isArray(data.departments) ? data.departments : [];
+        state.rbac.roles = Array.isArray(data.roles) ? data.roles : [];
+        state.rbac.assignments = data.assignments && typeof data.assignments === 'object' ? data.assignments : {};
+        state.rbac.adminUsers = Array.isArray(data.adminUsers) ? data.adminUsers : [];
+        state.rbac.loaded = true;
+        state.rbac.error = '';
+        updateNavCounts();
+        applyAdminPermissionsToUI();
+        if (!canAdmin(state.activeTab, 'view') || state.activeTab === 'rolesPermissions') {
+          renderActiveTab();
+        } else if (!opts.silent) {
+          applyAdminPermissionsToUI();
+        }
+      } catch (err) {
+        state.rbac.error = err instanceof Error ? err.message : 'Failed to load roles and permissions.';
+        state.rbac.loaded = true;
+        if (!opts.silent && state.activeTab === 'rolesPermissions') {
+          renderActiveTab();
+        }
+      } finally {
+        state.rbac.loading = false;
+        rbacLoadPromise = null;
+      }
+    })();
+    rbacLoadPromise = run;
+    return run;
+  }
+
+  function formatRbacActionLabel(actionKey) {
+    const labels = state.rbac?.catalog?.actionLabels || {};
+    if (labels[actionKey]) return labels[actionKey];
+    const fallback = {
+      view: 'View',
+      create: 'Create',
+      edit: 'Edit',
+      delete: 'Delete',
+      uploadMedia: 'Upload Media',
+      generateAudio: 'Generate Audio',
+      manageCourses: 'Manage Courses',
+      approveRequests: 'Approve Requests',
+      resetPassword: 'Reset Password',
+      exportExcel: 'Export Excel',
+      assignRoles: 'Assign Roles',
+      sendEmail: 'Send Email',
+      manageSmtp: 'Manage SMTP',
+      assignMembers: 'Assign Members',
+      exportData: 'Export Data',
+      syncGithub: 'Sync GitHub',
+      manageDepartments: 'Manage Departments',
+      manageRoles: 'Manage Roles'
+    };
+    return fallback[actionKey] || actionKey;
+  }
+
+  function getRbacCatalogModules() {
+    const mods = state.rbac?.catalog?.modules;
+    if (Array.isArray(mods) && mods.length) return mods;
+    return [
+      { key: 'home', label: 'Homepage & Contact', actions: ['view', 'edit', 'uploadMedia'] },
+      { key: 'stories', label: 'Stories & Exercises', actions: ['view', 'create', 'edit', 'delete', 'generateAudio'] },
+      { key: 'reels', label: 'Short Reels', actions: ['view', 'create', 'edit', 'delete', 'uploadMedia'] },
+      { key: 'lessons', label: 'Lessons & Exercises', actions: ['view', 'create', 'edit', 'delete', 'manageCourses', 'generateAudio'] },
+      { key: 'ranks', label: 'Learning Rank', actions: ['view', 'create', 'edit', 'delete'] },
+      { key: 'games', label: 'Wordwall Games', actions: ['view', 'create', 'edit', 'delete'] },
+      { key: 'users', label: 'Users & Memberships', actions: ['view', 'create', 'edit', 'delete', 'approveRequests', 'resetPassword', 'exportExcel', 'assignRoles'] },
+      { key: 'welcomeEmail', label: 'Email Templates', actions: ['view', 'edit', 'sendEmail', 'manageSmtp'] },
+      { key: 'classes', label: 'Classes & Batches', actions: ['view', 'create', 'edit', 'delete', 'assignMembers'] },
+      { key: 'mockExams', label: 'Mock Exams', actions: ['view', 'create', 'edit', 'delete', 'exportData'] },
+      { key: 'reviews', label: 'Reviews', actions: ['view', 'delete'] },
+      { key: 'connection', label: 'Connection', actions: ['view', 'syncGithub'] },
+      { key: 'rolesPermissions', label: 'Roles and Permission', actions: ['view', 'manageDepartments', 'manageRoles', 'assignRoles'] }
+    ];
+  }
+
+  function openDepartmentEditorModal(existingDept, onDone) {
+    const isEdit = Boolean(existingDept?.id);
+    openModal(`
+      <div class="admin-panel-head" style="margin-bottom:14px;">
+        <div>
+          <h2>${isEdit ? 'Edit Department' : 'Add Department'}</h2>
+          <p>Group Admin Portal roles under clear team departments.</p>
+        </div>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="deptModalCloseBtn">✕</button>
+      </div>
+      <form id="deptEditorForm">
+        <div class="admin-field">
+          <label for="deptNameInput">Department Name *</label>
+          <input type="text" class="admin-input" id="deptNameInput" value="${escapeHTML(existingDept?.name || '')}" maxlength="80" placeholder="e.g., Academic & Curriculum" required />
+        </div>
+        <div class="admin-field">
+          <label for="deptDescInput">Description</label>
+          <textarea class="admin-textarea" id="deptDescInput" rows="3" maxlength="240" placeholder="Short description of responsibilities">${escapeHTML(existingDept?.description || '')}</textarea>
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+          <button type="button" class="admin-btn admin-btn-secondary" id="deptCancelBtn">Cancel</button>
+          <button type="submit" class="admin-btn admin-btn-primary" id="deptSaveBtn">${isEdit ? 'Save Changes' : 'Create Department'}</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('deptModalCloseBtn').onclick = requestCloseModal;
+    document.getElementById('deptCancelBtn').onclick = requestCloseModal;
+    document.getElementById('deptEditorForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('deptSaveBtn');
+      const name = document.getElementById('deptNameInput').value.trim();
+      const description = document.getElementById('deptDescInput').value.trim();
+      if (!name) return;
+      btn.disabled = true;
+      btn.textContent = 'Saving…';
+      try {
+        await window.LinguaAuth.saveAdminDepartment({
+          ...(isEdit ? { id: existingDept.id } : {}),
+          name,
+          description
+        });
+        resetModalDirtyGuard();
+        closeModal();
+        await loadAdminRbacData(true);
+        toast(isEdit ? `Updated department "${name}".` : `Created department "${name}".`);
+        if (onDone) onDone();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = isEdit ? 'Save Changes' : 'Create Department';
+        toast(err instanceof Error ? err.message : 'Failed to save department.', 'error');
+      }
+    };
+  }
+
+  function openDepartmentDeleteModal(dept) {
+    const attachedRoles = (state.rbac.roles || []).filter((r) => r.departmentId === dept.id);
+    const otherDepts = (state.rbac.departments || []).filter((d) => d.id !== dept.id);
+    if (attachedRoles.length > 0 && otherDepts.length === 0) {
+      toast('Create another department first so its roles can be moved before deleting.', 'error');
+      return;
+    }
+    openModal(`
+      <div class="admin-panel-head" style="margin-bottom:14px;">
+        <div>
+          <h2>Delete Department</h2>
+          <p>Remove <strong>${escapeHTML(dept.name)}</strong> from Admin Portal departments.</p>
+        </div>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="deptDelCloseBtn">✕</button>
+      </div>
+      ${
+        attachedRoles.length > 0
+          ? `<div class="admin-field">
+              <label for="deptReassignSelect">Move ${attachedRoles.length} attached role${attachedRoles.length === 1 ? '' : 's'} to *</label>
+              <select class="admin-select" id="deptReassignSelect">
+                ${otherDepts.map((d) => `<option value="${escapeHTML(d.id)}">${escapeHTML(d.name)}</option>`).join('')}
+              </select>
+              <div style="font-size:0.78rem; color:#64748b; margin-top:4px;">Affected roles: ${attachedRoles.map((r) => escapeHTML(r.name)).join(', ')}</div>
+            </div>`
+          : `<p style="font-size:0.9rem; color:#475569; margin:0 0 12px;">No roles are attached to this department. It can be safely deleted.</p>`
+      }
+      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+        <button type="button" class="admin-btn admin-btn-secondary" id="deptDelCancelBtn">Cancel</button>
+        <button type="button" class="admin-btn admin-btn-danger" id="deptDelConfirmBtn">Delete Department</button>
+      </div>
+    `);
+    document.getElementById('deptDelCloseBtn').onclick = requestCloseModal;
+    document.getElementById('deptDelCancelBtn').onclick = requestCloseModal;
+    document.getElementById('deptDelConfirmBtn').onclick = async () => {
+      const btn = document.getElementById('deptDelConfirmBtn');
+      const reassignTo = attachedRoles.length > 0 ? document.getElementById('deptReassignSelect').value : '';
+      btn.disabled = true;
+      btn.textContent = 'Deleting…';
+      try {
+        await window.LinguaAuth.deleteAdminDepartment(dept.id, reassignTo);
+        resetModalDirtyGuard();
+        closeModal();
+        await loadAdminRbacData(true);
+        toast(`Deleted department "${dept.name}".`);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = 'Delete Department';
+        toast(err instanceof Error ? err.message : 'Failed to delete department.', 'error');
+      }
+    };
+  }
+
+  function openRoleEditorModal(existingRole, options = {}) {
+    const isEdit = Boolean(existingRole?.id && !options.duplicate);
+    const depts = Array.isArray(state.rbac.departments) ? state.rbac.departments : [];
+    const catalogMods = getRbacCatalogModules();
+    const initialPerms = {};
+    for (const mod of catalogMods) {
+      initialPerms[mod.key] = {};
+      for (const act of mod.actions) {
+        initialPerms[mod.key][act] = Boolean(existingRole?.permissions?.[mod.key]?.[act]);
+      }
+    }
+
+    const baseActions = ['view', 'create', 'edit', 'delete'];
+    const defaultDeptId = existingRole?.departmentId || (depts[0]?.id || '');
+
+    openModal(`
+      <div class="admin-panel-head" style="margin-bottom:14px;">
+        <div>
+          <h2>${isEdit ? `Edit Role · ${escapeHTML(existingRole.name)}` : options.duplicate ? `Duplicate Role · ${escapeHTML(existingRole.name)}` : 'Create New Role'}</h2>
+          <p>Set exact View, Create, Edit, Delete, and Special Action permissions for each Admin Portal module.</p>
+        </div>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="roleModalCloseBtn">✕</button>
+      </div>
+      <form id="roleEditorForm">
+        <div class="admin-grid-2" style="margin-bottom:14px;">
+          <div class="admin-field">
+            <label for="roleNameInput">Role Name *</label>
+            <input type="text" class="admin-input" id="roleNameInput" value="${escapeHTML(options.duplicate ? `${existingRole.name} (Copy)` : existingRole?.name || '')}" maxlength="80" placeholder="e.g., Content Editor" required />
+          </div>
+          <div class="admin-field">
+            <label for="roleDeptSelect">Department *</label>
+            <select class="admin-select" id="roleDeptSelect" required>
+              ${depts.map((d) => `<option value="${escapeHTML(d.id)}" ${d.id === defaultDeptId ? 'selected' : ''}>${escapeHTML(d.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="admin-field" style="grid-column:1 / -1;">
+            <label for="roleDescInput">Description</label>
+            <input type="text" class="admin-input" id="roleDescInput" value="${escapeHTML(existingRole?.description || '')}" maxlength="220" placeholder="Short summary of what this role can access" />
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+          <strong style="font-size:0.9rem; color:#0f172a;">Module Permission Matrix</strong>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="roleGrantAllBtn">Select All</button>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="roleClearAllBtn">Clear All</button>
+          </div>
+        </div>
+
+        <div class="admin-table-wrap" style="max-height:380px; overflow:auto; border:1px solid #e2e8f0; border-radius:10px;">
+          <table class="admin-table" style="font-size:0.82rem;">
+            <thead>
+              <tr>
+                <th style="min-width:170px;">Module</th>
+                <th style="text-align:center;">View</th>
+                <th style="text-align:center;">Create</th>
+                <th style="text-align:center;">Edit</th>
+                <th style="text-align:center;">Delete</th>
+                <th style="min-width:210px;">Special Actions</th>
+                <th style="text-align:right; min-width:105px;">Row</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${catalogMods
+                .map((mod) => {
+                  const specialActs = mod.actions.filter((a) => !baseActions.includes(a));
+                  return `
+                    <tr data-role-mod-row="${escapeHTML(mod.key)}">
+                      <td><strong>${escapeHTML(mod.label)}</strong></td>
+                      ${baseActions
+                        .map((act) => {
+                          if (!mod.actions.includes(act)) {
+                            return `<td style="text-align:center; color:#cbd5e1;">—</td>`;
+                          }
+                          return `<td style="text-align:center;">
+                            <input type="checkbox" data-perm-mod="${escapeHTML(mod.key)}" data-perm-act="${escapeHTML(act)}" ${initialPerms[mod.key][act] ? 'checked' : ''} style="width:16px; height:16px; cursor:pointer;" />
+                          </td>`;
+                        })
+                        .join('')}
+                      <td>
+                        ${
+                          specialActs.length
+                            ? `<div style="display:flex; gap:10px; flex-wrap:wrap;">
+                                ${specialActs
+                                  .map(
+                                    (act) => `
+                                  <label style="display:inline-flex; align-items:center; gap:4px; cursor:pointer; font-weight:500; white-space:nowrap;">
+                                    <input type="checkbox" data-perm-mod="${escapeHTML(mod.key)}" data-perm-act="${escapeHTML(act)}" ${initialPerms[mod.key][act] ? 'checked' : ''} style="width:15px; height:15px; cursor:pointer;" />
+                                    <span>${escapeHTML(formatRbacActionLabel(act))}</span>
+                                  </label>`
+                                  )
+                                  .join('')}
+                              </div>`
+                            : `<span style="color:#cbd5e1;">—</span>`
+                        }
+                      </td>
+                      <td style="text-align:right; white-space:nowrap;">
+                        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" style="padding:2px 7px; font-size:0.74rem;" data-mod-all="${escapeHTML(mod.key)}">All</button>
+                        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" style="padding:2px 7px; font-size:0.74rem;" data-mod-clear="${escapeHTML(mod.key)}">Clear</button>
+                      </td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+          <button type="button" class="admin-btn admin-btn-secondary" id="roleCancelBtn">Cancel</button>
+          <button type="submit" class="admin-btn admin-btn-primary" id="roleSaveBtn">${isEdit ? 'Save Role Permissions' : 'Create Role'}</button>
+        </div>
+      </form>
+    `);
+
+    const formEl = document.getElementById('roleEditorForm');
+    document.getElementById('roleModalCloseBtn').onclick = requestCloseModal;
+    document.getElementById('roleCancelBtn').onclick = requestCloseModal;
+
+    // Auto-enable View when any non-view action is checked; clear dependents when View is unchecked.
+    formEl.querySelectorAll('input[data-perm-mod]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const modKey = cb.getAttribute('data-perm-mod');
+        const actKey = cb.getAttribute('data-perm-act');
+        if (actKey !== 'view' && cb.checked) {
+          const viewCb = formEl.querySelector(`input[data-perm-mod="${modKey}"][data-perm-act="view"]`);
+          if (viewCb) viewCb.checked = true;
+        } else if (actKey === 'view' && !cb.checked) {
+          formEl.querySelectorAll(`input[data-perm-mod="${modKey}"]`).forEach((other) => {
+            other.checked = false;
+          });
+        }
+      });
+    });
+
+    formEl.querySelectorAll('[data-mod-all]').forEach((btn) => {
+      btn.onclick = () => {
+        const m = btn.getAttribute('data-mod-all');
+        formEl.querySelectorAll(`input[data-perm-mod="${m}"]`).forEach((cb) => { cb.checked = true; });
+      };
+    });
+    formEl.querySelectorAll('[data-mod-clear]').forEach((btn) => {
+      btn.onclick = () => {
+        const m = btn.getAttribute('data-mod-clear');
+        formEl.querySelectorAll(`input[data-perm-mod="${m}"]`).forEach((cb) => { cb.checked = false; });
+      };
+    });
+    document.getElementById('roleGrantAllBtn').onclick = () => {
+      formEl.querySelectorAll('input[data-perm-mod]').forEach((cb) => { cb.checked = true; });
+    };
+    document.getElementById('roleClearAllBtn').onclick = () => {
+      formEl.querySelectorAll('input[data-perm-mod]').forEach((cb) => { cb.checked = false; });
+    };
+
+    formEl.onsubmit = async (e) => {
+      e.preventDefault();
+      const saveBtn = document.getElementById('roleSaveBtn');
+      const name = document.getElementById('roleNameInput').value.trim();
+      const departmentId = document.getElementById('roleDeptSelect').value;
+      const description = document.getElementById('roleDescInput').value.trim();
+      if (!name || !departmentId) return;
+      const permissions = {};
+      for (const mod of catalogMods) {
+        permissions[mod.key] = {};
+        for (const act of mod.actions) {
+          const cb = formEl.querySelector(`input[data-perm-mod="${mod.key}"][data-perm-act="${act}"]`);
+          permissions[mod.key][act] = Boolean(cb && cb.checked);
+        }
+      }
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving…';
+      try {
+        await window.LinguaAuth.saveAdminRole({
+          ...(isEdit ? { id: existingRole.id } : {}),
+          name,
+          departmentId,
+          description,
+          permissions
+        });
+        resetModalDirtyGuard();
+        closeModal();
+        await loadAdminRbacData(true);
+        toast(isEdit ? `Saved permissions for "${name}".` : `Created role "${name}".`);
+      } catch (err) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = isEdit ? 'Save Role Permissions' : 'Create Role';
+        toast(err instanceof Error ? err.message : 'Failed to save role.', 'error');
+      }
+    };
+  }
+
+  function renderRolesPermissionsTab(viewport) {
+    if (!state.rbac.loaded && !state.rbac.loading) {
+      void loadAdminRbacData(true);
+    }
+    const subTab = state.rbac.subTab || 'departments';
+    const depts = Array.isArray(state.rbac.departments) ? state.rbac.departments : [];
+    const roles = Array.isArray(state.rbac.roles) ? state.rbac.roles : [];
+    const assignments = state.rbac.assignments || {};
+    const adminUsers = Array.isArray(state.rbac.adminUsers) ? state.rbac.adminUsers : [];
+    const deptById = new Map(depts.map((d) => [d.id, d]));
+    const roleById = new Map(roles.map((r) => [r.id, r]));
+
+    const canManageDepts = canAdmin('rolesPermissions', 'manageDepartments');
+    const canManageRoles = canAdmin('rolesPermissions', 'manageRoles');
+    const canAssignRoles = canAdmin('rolesPermissions', 'assignRoles') || canAdmin('users', 'assignRoles');
+
+    let bodyHtml = '';
+    if (state.rbac.loading && !state.rbac.loaded) {
+      bodyHtml = `<div class="admin-panel-card"><p style="color:#64748b; margin:0;">Loading departments, roles, and admin assignments…</p></div>`;
+    } else if (state.rbac.error && !state.rbac.loaded) {
+      bodyHtml = `<div class="admin-panel-card"><p style="color:#b91c1c; margin:0 0 12px;">${escapeHTML(state.rbac.error)}</p><button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRetryRbacLoad">Retry</button></div>`;
+    } else if (subTab === 'departments') {
+      bodyHtml = `
+        <div class="admin-panel-card">
+          <div class="admin-panel-head">
+            <div>
+              <h2>Departments (${depts.length})</h2>
+              <p>Organize Admin Portal roles into departments. Add, rename, or remove departments anytime.</p>
+            </div>
+            ${canManageDepts ? `<button type="button" class="admin-btn admin-btn-primary btn-sm" id="btnAddDepartment">+ Add Department</button>` : ''}
+          </div>
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Department</th>
+                  <th>Description</th>
+                  <th style="text-align:center;">Roles</th>
+                  <th style="text-align:right;">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${
+                  depts.length
+                    ? depts
+                        .map((d) => {
+                          const rc = roles.filter((r) => r.departmentId === d.id).length;
+                          return `
+                            <tr>
+                              <td><strong>${escapeHTML(d.name)}</strong></td>
+                              <td style="color:#475569;">${escapeHTML(d.description || '—')}</td>
+                              <td style="text-align:center; font-variant-numeric:tabular-nums;"><strong>${rc}</strong></td>
+                              <td style="text-align:right; white-space:nowrap;">
+                                ${
+                                  canManageDepts
+                                    ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-edit-dept="${escapeHTML(d.id)}">Edit</button>
+                                       <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-del-dept="${escapeHTML(d.id)}">Delete</button>`
+                                    : `<span style="color:#94a3b8; font-size:0.8rem;">View only</span>`
+                                }
+                              </td>
+                            </tr>`;
+                        })
+                        .join('')
+                    : `<tr><td colspan="4" style="text-align:center; color:#64748b; padding:20px;">No departments yet.</td></tr>`
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    } else if (subTab === 'roles') {
+      const grouped = depts.map((d) => ({
+        dept: d,
+        roles: roles.filter((r) => r.departmentId === d.id)
+      }));
+      bodyHtml = `
+        <div class="admin-panel-card">
+          <div class="admin-panel-head">
+            <div>
+              <h2>Roles &amp; Permission Matrix (${roles.length})</h2>
+              <p>Create custom roles and choose exact View, Create, Edit, Delete, and Special Action access for each module.</p>
+            </div>
+            ${canManageRoles ? `<button type="button" class="admin-btn admin-btn-primary btn-sm" id="btnAddRole">+ Add Role</button>` : ''}
+          </div>
+          ${grouped
+            .map(({ dept, roles: deptRoles }) => `
+              <div style="margin-top:16px; border:1px solid #e2e8f0; border-radius:12px; padding:14px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;">
+                  <div>
+                    <strong style="font-size:0.98rem; color:#0f172a;">${escapeHTML(dept.name)}</strong>
+                    <div style="font-size:0.8rem; color:#64748b;">${escapeHTML(dept.description || '')}</div>
+                  </div>
+                  <span style="font-size:0.78rem; color:#475569; font-weight:600;">${deptRoles.length} role${deptRoles.length === 1 ? '' : 's'}</span>
+                </div>
+                ${
+                  deptRoles.length
+                    ? `<div class="admin-table-wrap">
+                        <table class="admin-table">
+                          <thead>
+                            <tr>
+                              <th>Role Name</th>
+                              <th>Description</th>
+                              <th style="text-align:center;">Modules Allowed</th>
+                              <th style="text-align:center;">Assigned Admins</th>
+                              <th style="text-align:right;">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            ${deptRoles
+                              .map((r) => {
+                                const allowedModCount = Object.values(r.permissions || {}).filter((m) => m && m.view === true).length;
+                                const assignedCount = Object.values(assignments).filter((rid) => rid === r.id).length;
+                                return `
+                                  <tr>
+                                    <td><strong>${escapeHTML(r.name)}</strong></td>
+                                    <td style="color:#475569;">${escapeHTML(r.description || '—')}</td>
+                                    <td style="text-align:center; font-variant-numeric:tabular-nums;">${allowedModCount} / ${getRbacCatalogModules().length}</td>
+                                    <td style="text-align:center; font-variant-numeric:tabular-nums;">${assignedCount}</td>
+                                    <td style="text-align:right; white-space:nowrap;">
+                                      ${
+                                        canManageRoles
+                                          ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-edit-role="${escapeHTML(r.id)}">Permissions</button>
+                                             <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-dup-role="${escapeHTML(r.id)}">Duplicate</button>
+                                             <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-del-role="${escapeHTML(r.id)}">Delete</button>`
+                                          : `<span style="color:#94a3b8; font-size:0.8rem;">View only</span>`
+                                      }
+                                    </td>
+                                  </tr>`;
+                              })
+                              .join('')}
+                          </tbody>
+                        </table>
+                      </div>`
+                    : `<p style="font-size:0.84rem; color:#94a3b8; margin:0;">No roles assigned to this department yet.</p>`
+                }
+              </div>
+            `)
+            .join('')}
+        </div>
+      `;
+    } else {
+      bodyHtml = `
+        <div class="admin-panel-card">
+          <div class="admin-panel-head">
+            <div>
+              <h2>Admin Role Assignments (${adminUsers.length})</h2>
+              <p>Only accounts with <strong>User Type = Admin</strong> can be assigned a department role. <strong>syndkyaw@gmail.com</strong> always retains permanent Super Admin access.</p>
+            </div>
+          </div>
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Admin Account</th>
+                  <th>Department</th>
+                  <th>Assigned Role</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${
+                  adminUsers.length
+                    ? adminUsers
+                        .map((u) => {
+                          const em = String(u.email || '').trim().toLowerCase();
+                          const isOwner = Boolean(u.isOwner || em === 'syndkyaw@gmail.com');
+                          const assignedId = u.roleId || assignments[u.uid] || '';
+                          const isFallback = !isOwner && !assignments[u.uid];
+                          const roleObj = assignedId ? roleById.get(assignedId) : null;
+                          const deptName = roleObj ? (deptById.get(roleObj.departmentId)?.name || '—') : (isOwner ? 'All Departments' : '—');
+                          return `
+                            <tr>
+                              <td>
+                                <strong>${escapeHTML(u.username || u.email)}</strong>
+                                <div style="font-size:0.78rem; color:#64748b;">${escapeHTML(u.email)}</div>
+                              </td>
+                              <td>${escapeHTML(deptName)}</td>
+                              <td>
+                                ${
+                                  isOwner
+                                    ? `<span style="display:inline-block; padding:5px 10px; border-radius:8px; background:#eff6ff; color:#1d4ed8; font-weight:700; font-size:0.82rem;">Super Admin (Owner — Locked)</span>`
+                                    : canAssignRoles
+                                    ? `<select class="admin-select" style="min-width:220px;" data-assign-admin-uid="${escapeHTML(u.uid)}">
+                                        <option value="">-- Choose department role --</option>
+                                        ${roles
+                                          .map((r) => {
+                                            const dn = deptById.get(r.departmentId)?.name || 'Department';
+                                            return `<option value="${escapeHTML(r.id)}" ${assignedId === r.id ? 'selected' : ''}>${escapeHTML(r.name)} (${escapeHTML(dn)})</option>`;
+                                          })
+                                          .join('')}
+                                      </select>`
+                                    : `<strong>${escapeHTML(roleObj?.name || 'System Admin (Default)')}</strong>`
+                                }
+                              </td>
+                              <td>
+                                ${
+                                  isOwner
+                                    ? `<span style="color:#15803d; font-weight:700; font-size:0.82rem;">Permanent Full Access</span>`
+                                    : isFallback
+                                    ? `<span style="color:#b45309; font-weight:600; font-size:0.8rem;">Default Legacy Role</span>`
+                                    : `<span style="color:#0f766e; font-weight:600; font-size:0.8rem;">Assigned</span>`
+                                }
+                              </td>
+                            </tr>`;
+                        })
+                        .join('')
+                    : `<tr><td colspan="4" style="text-align:center; color:#64748b; padding:20px;">No Admin accounts found. Promote a user to Admin inside <strong>Users &amp; Memberships</strong> first.</td></tr>`
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    viewport.innerHTML = `
+      <div class="admin-panel-card" style="padding:14px 18px; margin-bottom:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap;" role="tablist" aria-label="Roles and Permission sections">
+            <button type="button" class="admin-btn admin-btn-sm ${subTab === 'departments' ? 'admin-btn-primary' : 'admin-btn-secondary'}" data-rbac-subtab="departments">Departments (${depts.length})</button>
+            <button type="button" class="admin-btn admin-btn-sm ${subTab === 'roles' ? 'admin-btn-primary' : 'admin-btn-secondary'}" data-rbac-subtab="roles">Roles &amp; Matrix (${roles.length})</button>
+            <button type="button" class="admin-btn admin-btn-sm ${subTab === 'assignments' ? 'admin-btn-primary' : 'admin-btn-secondary'}" data-rbac-subtab="assignments">Admin Assignments (${adminUsers.length})</button>
+          </div>
+          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnRefreshRbacData">Refresh</button>
+        </div>
+      </div>
+      ${bodyHtml}
+    `;
+
+    viewport.querySelectorAll('[data-rbac-subtab]').forEach((btn) => {
+      btn.onclick = () => {
+        state.rbac.subTab = btn.getAttribute('data-rbac-subtab');
+        renderRolesPermissionsTab(viewport);
+      };
+    });
+
+    const refreshBtn = document.getElementById('btnRefreshRbacData');
+    if (refreshBtn) refreshBtn.onclick = () => void loadAdminRbacData(true);
+    const retryBtn = document.getElementById('btnRetryRbacLoad');
+    if (retryBtn) retryBtn.onclick = () => void loadAdminRbacData(true);
+
+    const addDeptBtn = document.getElementById('btnAddDepartment');
+    if (addDeptBtn) addDeptBtn.onclick = () => openDepartmentEditorModal(null);
+    viewport.querySelectorAll('[data-edit-dept]').forEach((btn) => {
+      btn.onclick = () => {
+        const d = depts.find((x) => x.id === btn.getAttribute('data-edit-dept'));
+        if (d) openDepartmentEditorModal(d);
+      };
+    });
+    viewport.querySelectorAll('[data-del-dept]').forEach((btn) => {
+      btn.onclick = () => {
+        const d = depts.find((x) => x.id === btn.getAttribute('data-del-dept'));
+        if (d) openDepartmentDeleteModal(d);
+      };
+    });
+
+    const addRoleBtn = document.getElementById('btnAddRole');
+    if (addRoleBtn) addRoleBtn.onclick = () => openRoleEditorModal(null);
+    viewport.querySelectorAll('[data-edit-role]').forEach((btn) => {
+      btn.onclick = () => {
+        const r = roles.find((x) => x.id === btn.getAttribute('data-edit-role'));
+        if (r) openRoleEditorModal(r);
+      };
+    });
+    viewport.querySelectorAll('[data-dup-role]').forEach((btn) => {
+      btn.onclick = () => {
+        const r = roles.find((x) => x.id === btn.getAttribute('data-dup-role'));
+        if (r) openRoleEditorModal(r, { duplicate: true });
+      };
+    });
+    viewport.querySelectorAll('[data-del-role]').forEach((btn) => {
+      btn.onclick = async () => {
+        const r = roles.find((x) => x.id === btn.getAttribute('data-del-role'));
+        if (!r) return;
+        if (!confirm(`Delete role "${r.name}"? Admins using it will fall back to the default System Admin role until reassigned.`)) return;
+        btn.disabled = true;
+        try {
+          await window.LinguaAuth.deleteAdminRole(r.id);
+          await loadAdminRbacData(true);
+          toast(`Deleted role "${r.name}".`);
+        } catch (err) {
+          btn.disabled = false;
+          toast(err instanceof Error ? err.message : 'Failed to delete role.', 'error');
+        }
+      };
+    });
+
+    viewport.querySelectorAll('[data-assign-admin-uid]').forEach((sel) => {
+      sel.onchange = async () => {
+        const uid = sel.getAttribute('data-assign-admin-uid');
+        const roleId = sel.value;
+        if (!uid || !roleId) return;
+        sel.disabled = true;
+        try {
+          await window.LinguaAuth.assignAdminRole(uid, roleId);
+          await loadAdminRbacData(true);
+          toast('Updated Admin department role.');
+        } catch (err) {
+          sel.disabled = false;
+          toast(err instanceof Error ? err.message : 'Failed to assign role.', 'error');
+        }
+      };
+    });
+  }
+
   // --- Tab Routing & Auth Gate ---
   function renderActiveTab() {
     const viewport = document.getElementById('adminViewport');
     const breadcrumb = document.getElementById('adminBreadcrumbLabel');
     if (!viewport) return;
+
+    applyAdminPermissionsToUI();
+
+    if (!canAdmin(state.activeTab, 'view')) {
+      const nextAllowed = getFirstPermittedTab();
+      if (nextAllowed) {
+        state.activeTab = nextAllowed;
+        try {
+          window.history.replaceState(null, '', `#${state.activeTab}`);
+        } catch {}
+      } else {
+        if (breadcrumb) breadcrumb.textContent = 'Access Restricted';
+        viewport.innerHTML = `
+          <div class="admin-panel-card" style="text-align:center; padding:42px 24px;">
+            <h2>No Admin Modules Assigned</h2>
+            <p style="color:#64748b; max-width:460px; margin:8px auto 0;">Your account does not currently have access to any Admin Portal modules. Please ask the primary administrator (<strong>syndkyaw@gmail.com</strong>) to assign a department role.</p>
+          </div>
+        `;
+        return;
+      }
+    }
 
     if (breadcrumb) {
       breadcrumb.textContent = TAB_LABELS[state.activeTab] || 'Admin Portal';
@@ -24566,6 +25485,9 @@ JiedeEdu Team</textarea>
     else if (state.activeTab === 'mockExams') renderMockExamsTab(viewport);
     else if (state.activeTab === 'reviews') renderReviewsTab(viewport);
     else if (state.activeTab === 'connection') renderConnectionTab(viewport);
+    else if (state.activeTab === 'rolesPermissions') renderRolesPermissionsTab(viewport);
+
+    applyAdminPermissionsToUI(viewport);
   }
 
   let adminMockExamManager = null;
@@ -24775,7 +25697,11 @@ JiedeEdu Team</textarea>
       }
       announceNewPendingRequestsIfAny(s.allRequests || []);
       updateNavCounts();
+      applyAdminPermissionsToUI();
       startAdminLiveRequestsSync();
+      if (!state.rbac.loaded && !state.rbac.loading) {
+        void loadAdminRbacData(false, { silent: state.activeTab !== 'rolesPermissions' });
+      }
       if (!state.loadedOnce) {
         loadAllContentData(false);
       } else {
@@ -24799,6 +25725,20 @@ JiedeEdu Team</textarea>
     classesLoadPromise = null;
     reviewsLoadPromise = null;
     welcomeEmailLoadPromise = null;
+    rbacLoadPromise = null;
+    state.rbac = {
+      currentRbac: null,
+      catalog: null,
+      departments: [],
+      roles: [],
+      assignments: {},
+      adminUsers: [],
+      loaded: false,
+      loading: false,
+      subTab: 'departments',
+      selectedRoleId: '',
+      error: ''
+    };
     state.welcomeEmail = {
       config: null,
       draftConfig: null,

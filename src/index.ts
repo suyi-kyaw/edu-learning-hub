@@ -12001,6 +12001,11 @@ async function buildWorkerSessionResponse(env: Env, userRow: any, token: string 
       payload.allUsers = [payload.profile];
       payload.allRequests = payload.allRequests || [];
     }
+    try {
+      payload.rbac = await resolveUserRbacWorker(env.DB, pubUser);
+    } catch {
+      payload.rbac = buildFallbackSuperAdminRbacWorker(pubUser);
+    }
   }
   return payload;
 }
@@ -12133,6 +12138,349 @@ async function requireAdminWorker(request: Request, env: Env): Promise<{ user: a
   }
   console.log('[CF_REQUIRE_ADMIN] Admin access granted for:', email);
   return authResult;
+}
+
+// --- RBAC: Departments, Roles, Granular Permissions & Admin Assignments ---
+interface RbacModuleDef {
+  key: string;
+  label: string;
+  actions: string[];
+}
+interface RbacDepartment {
+  id: string;
+  name: string;
+  description: string;
+  isDefault?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+interface RbacRole {
+  id: string;
+  name: string;
+  departmentId: string;
+  description: string;
+  permissions: Record<string, string[]>;
+  isDefault?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+interface RbacConfig {
+  version: number;
+  departments: RbacDepartment[];
+  roles: RbacRole[];
+  assignments: Record<string, string>; // uid -> roleId (Admin accounts only)
+  updatedAt: string;
+  updatedBy: string;
+}
+interface ResolvedUserRbac {
+  isSuperAdmin: boolean;
+  isDefaultFallback: boolean;
+  roleId: string;
+  roleName: string;
+  departmentId: string;
+  departmentName: string;
+  permissions: Record<string, string[]>;
+}
+
+const RBAC_META_KEY = 'rbac_config';
+const RBAC_ACTION_LABELS: Record<string, string> = {
+  view: 'View',
+  create: 'Create',
+  edit: 'Edit',
+  delete: 'Delete',
+  uploadMedia: 'Upload Media',
+  generateAudio: 'Generate Audio / Import',
+  manageCourses: 'Courses & Pricing',
+  approveRequests: 'Approve / Reject Payments',
+  resetPassword: 'Reset Passwords',
+  exportExcel: 'Export / Sync Excel',
+  assignRoles: 'Assign Admin Roles',
+  sendEmail: 'Send Emails',
+  manageSmtp: 'Manage SMTP',
+  assignMembers: 'Assign Teachers & Students',
+  exportData: 'Export',
+  syncGithub: 'Sync to GitHub / Upload Draft',
+  manageDepartments: 'Manage Departments',
+  manageRoles: 'Manage Roles'
+};
+
+const RBAC_MODULE_CATALOG: RbacModuleDef[] = [
+  { key: 'home', label: 'Homepage & Contact', actions: ['view', 'edit', 'uploadMedia'] },
+  { key: 'stories', label: 'Stories & Exercises', actions: ['view', 'create', 'edit', 'delete', 'generateAudio'] },
+  { key: 'reels', label: 'Short Reels', actions: ['view', 'create', 'edit', 'delete', 'uploadMedia'] },
+  { key: 'lessons', label: 'Lessons & Exercises', actions: ['view', 'create', 'edit', 'delete', 'manageCourses', 'generateAudio'] },
+  { key: 'ranks', label: 'Learning Rank', actions: ['view', 'create', 'edit', 'delete'] },
+  { key: 'games', label: 'Wordwall Games', actions: ['view', 'create', 'edit', 'delete'] },
+  { key: 'users', label: 'Users & Memberships', actions: ['view', 'create', 'edit', 'delete', 'approveRequests', 'resetPassword', 'exportExcel', 'assignRoles'] },
+  { key: 'welcomeEmail', label: 'Email Templates', actions: ['view', 'edit', 'sendEmail', 'manageSmtp'] },
+  { key: 'classes', label: 'Classes & Batches', actions: ['view', 'create', 'edit', 'delete', 'assignMembers'] },
+  { key: 'mockExams', label: 'Mock Exams', actions: ['view', 'create', 'edit', 'delete', 'exportData'] },
+  { key: 'reviews', label: 'Reviews', actions: ['view', 'delete'] },
+  { key: 'connection', label: 'Connection', actions: ['view', 'syncGithub'] },
+  { key: 'rolesPermissions', label: 'Roles and Permission', actions: ['view', 'manageDepartments', 'manageRoles', 'assignRoles'] }
+];
+
+function buildFullPermissionsMapWorker(): Record<string, string[]> {
+  const perms: Record<string, string[]> = {};
+  for (const mod of RBAC_MODULE_CATALOG) {
+    perms[mod.key] = [...mod.actions];
+  }
+  return perms;
+}
+
+function sanitizePermissionsMapWorker(raw: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const src = raw as Record<string, unknown>;
+  for (const mod of RBAC_MODULE_CATALOG) {
+    const allowed = new Set(mod.actions);
+    const list = Array.isArray(src[mod.key]) ? (src[mod.key] as unknown[]) : [];
+    const clean = Array.from(new Set(list.map((a) => String(a || '').trim()).filter((a) => allowed.has(a))));
+    if (clean.length > 0 && !clean.includes('view') && allowed.has('view')) {
+      clean.unshift('view');
+    }
+    if (clean.length > 0) {
+      out[mod.key] = clean;
+    }
+  }
+  return out;
+}
+
+function buildDefaultRbacConfigWorker(): RbacConfig {
+  const now = new Date().toISOString();
+  return {
+    version: 1,
+    departments: [
+      { id: 'dept_academic', name: 'Academic & Curriculum', description: 'Stories, lessons, learning ranks, and mock exams.', isDefault: true, createdAt: now, updatedAt: now },
+      { id: 'dept_operations', name: 'Teaching & Student Operations', description: 'Users, memberships, classes, batches, and reviews.', isDefault: true, createdAt: now, updatedAt: now },
+      { id: 'dept_marketing', name: 'Marketing & Media', description: 'Homepage banners, short reels, games, and email templates.', isDefault: true, createdAt: now, updatedAt: now },
+      { id: 'dept_it', name: 'System & IT Administration', description: 'Full platform configuration, sync connections, and access control.', isDefault: true, createdAt: now, updatedAt: now }
+    ],
+    roles: [
+      {
+        id: 'role_curriculum_mgr',
+        name: 'Curriculum Manager',
+        departmentId: 'dept_academic',
+        description: 'Manages stories, lessons, courses, ranks, and mock exams.',
+        permissions: sanitizePermissionsMapWorker({
+          stories: ['view', 'create', 'edit', 'delete', 'generateAudio'],
+          lessons: ['view', 'create', 'edit', 'delete', 'manageCourses', 'generateAudio'],
+          ranks: ['view', 'create', 'edit', 'delete'],
+          mockExams: ['view', 'create', 'edit', 'delete', 'exportData']
+        }),
+        isDefault: true,
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: 'role_operations_coord',
+        name: 'Operations Coordinator',
+        departmentId: 'dept_operations',
+        description: 'Handles student support, memberships, batches, and reviews.',
+        permissions: sanitizePermissionsMapWorker({
+          users: ['view', 'edit', 'approveRequests', 'resetPassword'],
+          classes: ['view', 'create', 'edit', 'delete', 'assignMembers'],
+          mockExams: ['view'],
+          reviews: ['view', 'delete']
+        }),
+        isDefault: true,
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: 'role_marketing_editor',
+        name: 'Marketing & Media Editor',
+        departmentId: 'dept_marketing',
+        description: 'Publishes homepage updates, reels, games, and email campaigns.',
+        permissions: sanitizePermissionsMapWorker({
+          home: ['view', 'edit', 'uploadMedia'],
+          reels: ['view', 'create', 'edit', 'delete', 'uploadMedia'],
+          games: ['view', 'create', 'edit', 'delete'],
+          welcomeEmail: ['view', 'edit', 'sendEmail'],
+          reviews: ['view']
+        }),
+        isDefault: true,
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: 'role_system_admin',
+        name: 'System Administrator',
+        departmentId: 'dept_it',
+        description: 'Full access across all Admin Portal modules and security controls.',
+        permissions: buildFullPermissionsMapWorker(),
+        isDefault: true,
+        createdAt: now,
+        updatedAt: now
+      }
+    ],
+    assignments: {},
+    updatedAt: now,
+    updatedBy: 'system'
+  };
+}
+
+function normalizeRbacConfigWorker(raw: unknown): RbacConfig {
+  const def = buildDefaultRbacConfigWorker();
+  if (!raw || typeof raw !== 'object') return def;
+  const obj = raw as Record<string, any>;
+  const departments: RbacDepartment[] = Array.isArray(obj.departments) && obj.departments.length
+    ? obj.departments
+        .map((d: any) => ({
+          id: String(d?.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64),
+          name: String(d?.name || '').trim().slice(0, 80),
+          description: String(d?.description || '').trim().slice(0, 240),
+          isDefault: Boolean(d?.isDefault),
+          createdAt: String(d?.createdAt || def.updatedAt),
+          updatedAt: String(d?.updatedAt || def.updatedAt)
+        }))
+        .filter((d: RbacDepartment) => d.id && d.name)
+    : def.departments;
+  const validDeptIds = new Set(departments.map((d) => d.id));
+  const fallbackDeptId = departments[0]?.id || 'dept_it';
+  const roles: RbacRole[] = Array.isArray(obj.roles) && obj.roles.length
+    ? obj.roles
+        .map((r: any) => ({
+          id: String(r?.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64),
+          name: String(r?.name || '').trim().slice(0, 80),
+          departmentId: validDeptIds.has(String(r?.departmentId || '')) ? String(r.departmentId) : fallbackDeptId,
+          description: String(r?.description || '').trim().slice(0, 240),
+          permissions: sanitizePermissionsMapWorker(r?.permissions),
+          isDefault: Boolean(r?.isDefault),
+          createdAt: String(r?.createdAt || def.updatedAt),
+          updatedAt: String(r?.updatedAt || def.updatedAt)
+        }))
+        .filter((r: RbacRole) => r.id && r.name)
+    : def.roles;
+  const validRoleIds = new Set(roles.map((r) => r.id));
+  const assignments: Record<string, string> = {};
+  if (obj.assignments && typeof obj.assignments === 'object' && !Array.isArray(obj.assignments)) {
+    for (const [uid, rId] of Object.entries(obj.assignments)) {
+      const cleanUid = String(uid || '').trim();
+      const cleanRoleId = String(rId || '').trim();
+      if (cleanUid && validRoleIds.has(cleanRoleId)) {
+        assignments[cleanUid] = cleanRoleId;
+      }
+    }
+  }
+  return {
+    version: 1,
+    departments,
+    roles,
+    assignments,
+    updatedAt: String(obj.updatedAt || def.updatedAt),
+    updatedBy: String(obj.updatedBy || 'system')
+  };
+}
+
+async function readRbacConfigWorker(db: D1Database | undefined): Promise<RbacConfig> {
+  if (!db) return buildDefaultRbacConfigWorker();
+  try {
+    const raw = await getD1Meta(db, RBAC_META_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return normalizeRbacConfigWorker(parsed);
+    }
+  } catch {}
+  const seeded = buildDefaultRbacConfigWorker();
+  try {
+    await setD1Meta(db, RBAC_META_KEY, JSON.stringify(seeded));
+  } catch {}
+  return seeded;
+}
+
+async function writeRbacConfigWorker(db: D1Database, cfg: RbacConfig): Promise<RbacConfig> {
+  const normalized = normalizeRbacConfigWorker(cfg);
+  await setD1Meta(db, RBAC_META_KEY, JSON.stringify(normalized));
+  return normalized;
+}
+
+function buildFallbackSuperAdminRbacWorker(user: any): ResolvedUserRbac {
+  const email = String(user?.email || '').trim().toLowerCase();
+  const isOwner = email === ADMIN_EMAIL.toLowerCase() || email === 'syndkyaw@gmail.com';
+  return {
+    isSuperAdmin: isOwner,
+    isDefaultFallback: !isOwner,
+    roleId: isOwner ? 'super_admin' : 'role_system_admin',
+    roleName: isOwner ? 'Super Admin (Owner)' : 'System Administrator',
+    departmentId: 'dept_it',
+    departmentName: 'System & IT Administration',
+    permissions: buildFullPermissionsMapWorker()
+  };
+}
+
+async function resolveUserRbacWorker(db: D1Database | undefined, user: any): Promise<ResolvedUserRbac> {
+  const email = String(user?.email || '').trim().toLowerCase();
+  const uid = String(user?.uid || '').trim();
+  if (email === ADMIN_EMAIL.toLowerCase() || email === 'syndkyaw@gmail.com') {
+    return buildFallbackSuperAdminRbacWorker(user);
+  }
+  const cfg = await readRbacConfigWorker(db);
+  const assignedRoleId = uid ? cfg.assignments[uid] || '' : '';
+  let role = assignedRoleId ? cfg.roles.find((r) => r.id === assignedRoleId) : undefined;
+  let isDefaultFallback = false;
+  if (!role && !assignedRoleId) {
+    role = cfg.roles.find((r) => r.id === 'role_system_admin');
+    isDefaultFallback = Boolean(role);
+  }
+  if (!role) {
+    return {
+      isSuperAdmin: false,
+      isDefaultFallback: false,
+      roleId: '',
+      roleName: 'No Role Assigned',
+      departmentId: '',
+      departmentName: '',
+      permissions: {}
+    };
+  }
+  const dept = cfg.departments.find((d) => d.id === role!.departmentId);
+  return {
+    isSuperAdmin: false,
+    isDefaultFallback,
+    roleId: role.id,
+    roleName: role.name,
+    departmentId: role.departmentId,
+    departmentName: dept?.name || '',
+    permissions: role.permissions
+  };
+}
+
+function hasRbacPermissionWorker(rbac: ResolvedUserRbac | null | undefined, moduleKey: string, actionKey: string): boolean {
+  if (!rbac) return false;
+  if (rbac.isSuperAdmin) return true;
+  const list = rbac.permissions?.[moduleKey];
+  if (!Array.isArray(list)) return false;
+  return list.includes(actionKey);
+}
+
+async function requireAdminPermissionWorker(
+  request: Request,
+  env: Env,
+  moduleKey: string,
+  actionKey: string
+): Promise<{ user: any; rbac: ResolvedUserRbac } | Response> {
+  const admin = await requireAdminWorker(request, env);
+  if (admin instanceof Response) return admin;
+  const rbac = await resolveUserRbacWorker(env.DB, admin.user);
+  if (!hasRbacPermissionWorker(rbac, moduleKey, actionKey)) {
+    return fail(`Permission denied: missing "${moduleKey}.${actionKey}" access.`, 403, { code: 'permission-denied' });
+  }
+  return { ...admin, rbac };
+}
+
+async function requireAdminAnyPermissionWorker(
+  request: Request,
+  env: Env,
+  checks: Array<[string, string]>
+): Promise<{ user: any; rbac: ResolvedUserRbac } | Response> {
+  const admin = await requireAdminWorker(request, env);
+  if (admin instanceof Response) return admin;
+  const rbac = await resolveUserRbacWorker(env.DB, admin.user);
+  if (checks.some(([m, a]) => hasRbacPermissionWorker(rbac, m, a))) {
+    return { ...admin, rbac };
+  }
+  return fail('Permission denied for this admin action.', 403, { code: 'permission-denied' });
 }
 
 async function requireTeacherOrAdminWorker(
@@ -13884,10 +14232,272 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     return json({ success: true, myRequests, ...(cleanProfile ? { profile: cleanProfile } : {}) });
   }
 
+  // --- Admin RBAC (Departments, Roles, Permissions & Admin Role Assignments) ---
+  if (path === '/api/admin/rbac' && method === 'GET') {
+    const admin = await requireAdminWorker(request, env);
+    if (admin instanceof Response) return admin;
+    const [cfg, currentRbac, allUserRows] = await Promise.all([
+      readRbacConfigWorker(env.DB),
+      resolveUserRbacWorker(env.DB, admin.user),
+      all<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`).catch(() => [] as any[])
+    ]);
+    const canSeeFull =
+      currentRbac.isSuperAdmin ||
+      hasRbacPermissionWorker(currentRbac, 'rolesPermissions', 'view') ||
+      hasRbacPermissionWorker(currentRbac, 'users', 'assignRoles');
+    const adminUsers = allUserRows
+      .map(sanitizeWorkerUserRow)
+      .filter((u: any) => {
+        if (!u) return false;
+        const em = String(u.email || '').trim().toLowerCase();
+        return String(u.role || '').toLowerCase() === 'admin' || em === ADMIN_EMAIL.toLowerCase() || em === 'syndkyaw@gmail.com';
+      })
+      .map((u: any) => {
+        const em = String(u.email || '').trim().toLowerCase();
+        const isOwner = em === ADMIN_EMAIL.toLowerCase() || em === 'syndkyaw@gmail.com';
+        return {
+          uid: u.uid,
+          username: u.username,
+          email: u.email,
+          accountStatus: u.accountStatus,
+          isOwner,
+          assignedRoleId: isOwner ? 'super_admin' : cfg.assignments[u.uid] || '',
+          isDefaultFallback: !isOwner && !cfg.assignments[u.uid]
+        };
+      });
+    return json({
+      success: true,
+      currentRbac,
+      catalog: { modules: RBAC_MODULE_CATALOG, actionLabels: RBAC_ACTION_LABELS },
+      ...(canSeeFull
+        ? {
+            departments: cfg.departments,
+            roles: cfg.roles,
+            assignments: cfg.assignments,
+            adminUsers,
+            updatedAt: cfg.updatedAt
+          }
+        : {})
+    });
+  }
+
+  if (path === '/api/admin/rbac/departments' && method === 'POST') {
+    const admin = await requireAdminPermissionWorker(request, env, 'rolesPermissions', 'manageDepartments');
+    if (admin instanceof Response) return admin;
+    const body = (await request.json().catch(() => ({}))) as any;
+    const name = String(body?.name || '').trim().slice(0, 80);
+    const description = String(body?.description || '').trim().slice(0, 240);
+    if (!name) return fail('Department name is required.', 400);
+    const cfg = await readRbacConfigWorker(env.DB);
+    if (cfg.departments.some((d) => d.name.toLowerCase() === name.toLowerCase())) {
+      return fail('A department with this name already exists.', 409);
+    }
+    const nowIso = new Date().toISOString();
+    const dept: RbacDepartment = {
+      id: `dept_${randomHexWorker(6)}`,
+      name,
+      description,
+      isDefault: false,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    cfg.departments.push(dept);
+    cfg.updatedAt = nowIso;
+    cfg.updatedBy = String(admin.user.uid || '');
+    const saved = await writeRbacConfigWorker(env.DB, cfg);
+    return json({ success: true, department: dept, departments: saved.departments, roles: saved.roles }, 201);
+  }
+
+  const rbacDeptMatch = path.match(/^\/api\/admin\/rbac\/departments\/([^/]+)$/);
+  if (rbacDeptMatch && method === 'PUT') {
+    const admin = await requireAdminPermissionWorker(request, env, 'rolesPermissions', 'manageDepartments');
+    if (admin instanceof Response) return admin;
+    const deptId = decodeURIComponent(rbacDeptMatch[1]).trim();
+    const body = (await request.json().catch(() => ({}))) as any;
+    const name = String(body?.name || '').trim().slice(0, 80);
+    const description = String(body?.description || '').trim().slice(0, 240);
+    if (!name) return fail('Department name is required.', 400);
+    const cfg = await readRbacConfigWorker(env.DB);
+    const target = cfg.departments.find((d) => d.id === deptId);
+    if (!target) return fail('Department not found.', 404);
+    if (cfg.departments.some((d) => d.id !== deptId && d.name.toLowerCase() === name.toLowerCase())) {
+      return fail('Another department already uses this name.', 409);
+    }
+    const nowIso = new Date().toISOString();
+    target.name = name;
+    target.description = description;
+    target.updatedAt = nowIso;
+    cfg.updatedAt = nowIso;
+    cfg.updatedBy = String(admin.user.uid || '');
+    const saved = await writeRbacConfigWorker(env.DB, cfg);
+    return json({ success: true, department: target, departments: saved.departments, roles: saved.roles });
+  }
+
+  if (rbacDeptMatch && method === 'DELETE') {
+    const admin = await requireAdminPermissionWorker(request, env, 'rolesPermissions', 'manageDepartments');
+    if (admin instanceof Response) return admin;
+    const deptId = decodeURIComponent(rbacDeptMatch[1]).trim();
+    const body = (await request.json().catch(() => ({}))) as any;
+    const reassignTo = String(body?.reassignToDepartmentId || url.searchParams.get('reassignToDepartmentId') || '').trim();
+    const cfg = await readRbacConfigWorker(env.DB);
+    if (cfg.departments.length <= 1) {
+      return fail('You must keep at least one department.', 400);
+    }
+    const idx = cfg.departments.findIndex((d) => d.id === deptId);
+    if (idx === -1) return fail('Department not found.', 404);
+    const attachedRoles = cfg.roles.filter((r) => r.departmentId === deptId);
+    if (attachedRoles.length > 0) {
+      if (!reassignTo || reassignTo === deptId || !cfg.departments.some((d) => d.id === reassignTo)) {
+        return fail('Move or reassign this department’s roles before deleting it.', 400);
+      }
+      attachedRoles.forEach((r) => {
+        r.departmentId = reassignTo;
+        r.updatedAt = new Date().toISOString();
+      });
+    }
+    cfg.departments.splice(idx, 1);
+    cfg.updatedAt = new Date().toISOString();
+    cfg.updatedBy = String(admin.user.uid || '');
+    const saved = await writeRbacConfigWorker(env.DB, cfg);
+    return json({ success: true, deletedId: deptId, departments: saved.departments, roles: saved.roles });
+  }
+
+  if (path === '/api/admin/rbac/roles' && method === 'POST') {
+    const admin = await requireAdminPermissionWorker(request, env, 'rolesPermissions', 'manageRoles');
+    if (admin instanceof Response) return admin;
+    const body = (await request.json().catch(() => ({}))) as any;
+    const name = String(body?.name || '').trim().slice(0, 80);
+    const description = String(body?.description || '').trim().slice(0, 240);
+    const departmentId = String(body?.departmentId || '').trim();
+    if (!name) return fail('Role name is required.', 400);
+    const cfg = await readRbacConfigWorker(env.DB);
+    if (!cfg.departments.some((d) => d.id === departmentId)) {
+      return fail('Please choose a valid department.', 400);
+    }
+    if (cfg.roles.some((r) => r.name.toLowerCase() === name.toLowerCase() && r.departmentId === departmentId)) {
+      return fail('A role with this name already exists in that department.', 409);
+    }
+    const nowIso = new Date().toISOString();
+    const role: RbacRole = {
+      id: `role_${randomHexWorker(6)}`,
+      name,
+      departmentId,
+      description,
+      permissions: sanitizePermissionsMapWorker(body?.permissions),
+      isDefault: false,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    cfg.roles.push(role);
+    cfg.updatedAt = nowIso;
+    cfg.updatedBy = String(admin.user.uid || '');
+    const saved = await writeRbacConfigWorker(env.DB, cfg);
+    return json({ success: true, role, roles: saved.roles, departments: saved.departments, assignments: saved.assignments }, 201);
+  }
+
+  const rbacRoleMatch = path.match(/^\/api\/admin\/rbac\/roles\/([^/]+)$/);
+  if (rbacRoleMatch && method === 'PUT') {
+    const admin = await requireAdminPermissionWorker(request, env, 'rolesPermissions', 'manageRoles');
+    if (admin instanceof Response) return admin;
+    const roleId = decodeURIComponent(rbacRoleMatch[1]).trim();
+    const body = (await request.json().catch(() => ({}))) as any;
+    const name = String(body?.name || '').trim().slice(0, 80);
+    const description = String(body?.description || '').trim().slice(0, 240);
+    const departmentId = String(body?.departmentId || '').trim();
+    if (!name) return fail('Role name is required.', 400);
+    const cfg = await readRbacConfigWorker(env.DB);
+    const target = cfg.roles.find((r) => r.id === roleId);
+    if (!target) return fail('Role not found.', 404);
+    if (!cfg.departments.some((d) => d.id === departmentId)) {
+      return fail('Please choose a valid department.', 400);
+    }
+    if (cfg.roles.some((r) => r.id !== roleId && r.name.toLowerCase() === name.toLowerCase() && r.departmentId === departmentId)) {
+      return fail('Another role already uses this name in that department.', 409);
+    }
+    const nowIso = new Date().toISOString();
+    target.name = name;
+    target.departmentId = departmentId;
+    target.description = description;
+    target.permissions = sanitizePermissionsMapWorker(body?.permissions);
+    target.updatedAt = nowIso;
+    cfg.updatedAt = nowIso;
+    cfg.updatedBy = String(admin.user.uid || '');
+    const saved = await writeRbacConfigWorker(env.DB, cfg);
+    const currentRbac = await resolveUserRbacWorker(env.DB, admin.user);
+    return json({ success: true, role: target, roles: saved.roles, departments: saved.departments, assignments: saved.assignments, currentRbac });
+  }
+
+  if (rbacRoleMatch && method === 'DELETE') {
+    const admin = await requireAdminPermissionWorker(request, env, 'rolesPermissions', 'manageRoles');
+    if (admin instanceof Response) return admin;
+    const roleId = decodeURIComponent(rbacRoleMatch[1]).trim();
+    const cfg = await readRbacConfigWorker(env.DB);
+    if (cfg.roles.length <= 1) {
+      return fail('You must keep at least one role.', 400);
+    }
+    const idx = cfg.roles.findIndex((r) => r.id === roleId);
+    if (idx === -1) return fail('Role not found.', 404);
+    if (!admin.rbac.isSuperAdmin && cfg.assignments[String(admin.user.uid || '')] === roleId) {
+      return fail('You cannot delete the role currently assigned to your own account.', 400);
+    }
+    cfg.roles.splice(idx, 1);
+    for (const [uId, assignedId] of Object.entries(cfg.assignments)) {
+      if (assignedId === roleId) delete cfg.assignments[uId];
+    }
+    cfg.updatedAt = new Date().toISOString();
+    cfg.updatedBy = String(admin.user.uid || '');
+    const saved = await writeRbacConfigWorker(env.DB, cfg);
+    return json({ success: true, deletedId: roleId, roles: saved.roles, assignments: saved.assignments });
+  }
+
+  if (path === '/api/admin/rbac/assignments' && (method === 'PUT' || method === 'POST')) {
+    const admin = await requireAdminAnyPermissionWorker(request, env, [
+      ['rolesPermissions', 'assignRoles'],
+      ['users', 'assignRoles']
+    ]);
+    if (admin instanceof Response) return admin;
+    const body = (await request.json().catch(() => ({}))) as any;
+    const targetUid = String(body?.uid || '').trim();
+    const roleId = String(body?.roleId || '').trim();
+    if (!targetUid) return fail('Target admin user ID is required.', 400);
+    const targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, targetUid);
+    if (!targetUser) return fail('User account not found.', 404);
+    const targetEmailLower = String(targetUser.email || '').trim().toLowerCase();
+    if (targetEmailLower === ADMIN_EMAIL.toLowerCase() || targetEmailLower === 'syndkyaw@gmail.com') {
+      return fail('The primary owner always keeps permanent Super Admin access.', 400);
+    }
+    if (String(targetUser.role || '').trim().toLowerCase() !== 'admin') {
+      return fail('Department roles can only be assigned to Admin accounts.', 400);
+    }
+    const cfg = await readRbacConfigWorker(env.DB);
+    if (roleId) {
+      if (!cfg.roles.some((r) => r.id === roleId)) {
+        return fail('Selected role does not exist.', 404);
+      }
+      cfg.assignments[targetUid] = roleId;
+    } else {
+      delete cfg.assignments[targetUid];
+    }
+    cfg.updatedAt = new Date().toISOString();
+    cfg.updatedBy = String(admin.user.uid || '');
+    const saved = await writeRbacConfigWorker(env.DB, cfg);
+    return json({
+      success: true,
+      uid: targetUid,
+      roleId: saved.assignments[targetUid] || '',
+      assignments: saved.assignments
+    });
+  }
+
   // --- Admin User, Membership, Request & Catalog Routes ---
   if (path === '/api/admin/users' && method === 'GET') {
     await ensureD1UsersSeeded(env, url.origin);
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminAnyPermissionWorker(request, env, [
+      ['users', 'view'],
+      ['classes', 'view'],
+      ['rolesPermissions', 'view'],
+      ['rolesPermissions', 'assignRoles']
+    ]);
     if (admin instanceof Response) return admin;
     const [userRows, reqRows, progRows, catRows, lessonsMeta] = await Promise.all([
       all<any>(env.DB, `SELECT * FROM users ORDER BY username ASC`),
@@ -13925,7 +14535,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
   if (path === '/api/admin/users/export.xlsx' && method === 'GET') {
     await ensureD1UsersSeeded(env, url.origin);
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'users', 'exportExcel');
     if (admin instanceof Response) return admin;
     try {
       const wbMeta = await rebuildAndPersistUsersWorkbookD1(env);
@@ -13950,7 +14560,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   if (path === '/api/admin/users/sync' && method === 'POST') {
     try {
       await ensureD1UsersSeeded(env, url.origin);
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminPermissionWorker(request, env, 'users', 'exportExcel');
       if (admin instanceof Response) return admin;
       const body = (await request.json().catch(() => ({}))) as any;
       const inUsers = Array.isArray(body.users) ? body.users : [];
@@ -14161,7 +14771,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
   if (path === '/api/admin/users' && method === 'POST') {
     await ensureD1UsersSeeded(env, url.origin);
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'users', 'create');
     if (admin instanceof Response) return admin;
     const body = (await request.json().catch(() => ({}))) as any;
     const email = String(body.email || '').trim().toLowerCase().slice(0, 160);
@@ -14248,7 +14858,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
   if (path === '/api/admin/users/purge-by-email' && method === 'POST') {
     await ensureD1UsersSeeded(env, url.origin).catch(() => {});
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'users', 'delete');
     if (admin instanceof Response) return admin;
     const reqBody = (await request.json().catch(() => ({}))) as any;
     const targetEmailLower = String(reqBody?.email || '').trim().toLowerCase();
@@ -14353,7 +14963,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   const adminUserDeleteMatch = path.match(/^\/api\/admin\/users\/([^/]+)(?:\/delete)?$/);
   if (adminUserDeleteMatch && (method === 'DELETE' || (method === 'POST' && path.endsWith('/delete')))) {
     await ensureD1UsersSeeded(env, url.origin).catch(() => {});
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'users', 'delete');
     if (admin instanceof Response) return admin;
     const uid = decodeURIComponent(adminUserDeleteMatch[1]);
     let reqBody: any = {};
@@ -14471,10 +15081,13 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
   const adminUserUpdateMatch = path.match(/^\/api\/admin\/users\/([^/]+)(?:\/(membership|reset-password))?$/);
   if (adminUserUpdateMatch && (method === 'PUT' || method === 'POST')) {
-    const admin = await requireAdminWorker(request, env);
-    if (admin instanceof Response) return admin;
     const uid = decodeURIComponent(adminUserUpdateMatch[1]);
     const subAction = adminUserUpdateMatch[2] || '';
+    const admin =
+      subAction === 'reset-password'
+        ? await requireAdminPermissionWorker(request, env, 'users', 'resetPassword')
+        : await requireAdminPermissionWorker(request, env, 'users', 'edit');
+    if (admin instanceof Response) return admin;
     const targetUser = await one<any>(env.DB, `SELECT * FROM users WHERE uid = ?`, uid);
     if (!targetUser) return fail('User account not found.', 404);
     const body = (await request.json().catch(() => ({}))) as any;
@@ -14621,7 +15234,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   const adminReqMatch = path.match(/^\/api\/admin\/requests\/([^/]+)\/(approve|reject)$/);
   if (adminReqMatch && method === 'POST') {
     await ensureD1UsersSeeded(env, url.origin);
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'users', 'approveRequests');
     if (admin instanceof Response) return admin;
     const requestId = decodeURIComponent(adminReqMatch[1]);
     const action = adminReqMatch[2];
@@ -15282,7 +15895,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/admin/classes' && method === 'GET') {
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'classes', 'view');
     if (admin instanceof Response) return admin;
     try {
       await ensureD1UsersSeeded(env, url.origin);
@@ -15322,7 +15935,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/admin/classes' && method === 'POST') {
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'classes', 'create');
     if (admin instanceof Response) return admin;
     try {
       const body = (await request.json().catch(() => ({}))) as any;
@@ -15354,7 +15967,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
   const adminClassBatchMatch = path.match(/^\/api\/admin\/classes\/([^/]+)$/);
   if (adminClassBatchMatch && method === 'PUT') {
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'classes', 'edit');
     if (admin instanceof Response) return admin;
     try {
       const batchId = decodeURIComponent(adminClassBatchMatch[1]).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -15388,7 +16001,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (adminClassBatchMatch && method === 'DELETE') {
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'classes', 'delete');
     if (admin instanceof Response) return admin;
     try {
       const batchId = decodeURIComponent(adminClassBatchMatch[1]).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -15466,7 +16079,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/admin/reviews' && method === 'GET') {
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'reviews', 'view');
     if (admin instanceof Response) return admin;
     try {
       const reviews = await selectAllD1Reviews(env.DB);
@@ -15482,7 +16095,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
   const adminReviewDeleteMatch = path.match(/^\/api\/admin\/reviews\/([^/]+)$/);
   if (adminReviewDeleteMatch && method === 'DELETE') {
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'reviews', 'delete');
     if (admin instanceof Response) return admin;
     try {
       const reviewId = decodeURIComponent(adminReviewDeleteMatch[1]).trim();
@@ -16528,7 +17141,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/admin/sync-status' && method === 'GET') {
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'connection', 'view');
     if (admin instanceof Response) return admin;
     try {
       return await handleAdminSyncStatus(env);
@@ -16538,7 +17151,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/admin/connection-status' && method === 'GET') {
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'connection', 'view');
     if (admin instanceof Response) return admin;
     try {
       return await handleAdminConnectionStatus(env);
@@ -16548,7 +17161,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/admin/export-all' && method === 'GET') {
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
     if (admin instanceof Response) return admin;
     try {
       return await handleAdminExportAll(env);
@@ -16558,7 +17171,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/admin/media-cleanup-preview' && method === 'GET') {
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
     if (admin instanceof Response) return admin;
     try {
       return await handleAdminMediaCleanupPreview(request, env);
@@ -16568,7 +17181,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/admin/welcome-email' && method === 'GET') {
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminPermissionWorker(request, env, 'welcomeEmail', 'view');
     if (admin instanceof Response) return admin;
     try {
       const [rawConfig, queue] = await Promise.all([
@@ -16661,7 +17274,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/admin/generate-audio') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminAnyPermissionWorker(request, env, [
+        ['stories', 'generateAudio'],
+        ['lessons', 'generateAudio']
+      ]);
       if (admin instanceof Response) return admin;
       try {
         return await handleWorkerGenerateAudio(request, env, url);
@@ -16670,7 +17286,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/admin/github-test') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminPermissionWorker(request, env, 'connection', 'view');
       if (admin instanceof Response) return admin;
       try {
         return await handleAdminGitHubTest(request, env);
@@ -16679,7 +17295,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/admin/sync-all-to-github') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
       if (admin instanceof Response) return admin;
       try {
         return await handleAdminSyncAllToGitHub(env);
@@ -16688,7 +17304,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/admin/reclaim-storage') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
       if (admin instanceof Response) return admin;
       try {
         return await handleAdminReclaimStorage(request, env);
@@ -16697,7 +17313,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/admin/media-cleanup-preview') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
       if (admin instanceof Response) return admin;
       try {
         return await handleAdminMediaCleanupPreview(request, env);
@@ -16706,7 +17322,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/admin/media-cleanup-execute') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
       if (admin instanceof Response) return admin;
       try {
         return await handleAdminMediaCleanupExecute(request, env);
@@ -16715,7 +17331,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/admin/sync-media-to-github') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
       if (admin instanceof Response) return admin;
       try {
         return await handleAdminSyncMediaToGitHub(request, env);
@@ -16724,7 +17340,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/admin/connection-sync') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
       if (admin instanceof Response) return admin;
       try {
         return await handleAdminConnectionSync(request, env);
@@ -16733,12 +17349,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/admin/site-config' || path === '/api/site-config') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminAnyPermissionWorker(request, env, [
+        ['home', 'edit'],
+        ['ranks', 'edit'],
+        ['lessons', 'manageCourses']
+      ]);
       if (admin instanceof Response) return admin;
       return handleWorkerSaveSiteConfig(request, env);
     }
     if (path === '/api/admin/welcome-email/config' && method === 'PUT') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminPermissionWorker(request, env, 'welcomeEmail', 'edit');
       if (admin instanceof Response) return admin;
       try {
         const body = (await request.json().catch(() => ({}))) as any;
@@ -16750,17 +17370,17 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/admin/welcome-email/send' && method === 'POST') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminPermissionWorker(request, env, 'welcomeEmail', 'sendEmail');
       if (admin instanceof Response) return admin;
       return handleWorkerWelcomeEmailSend(request, env, String(admin.user?.uid || ''), String(admin.user?.email || ADMIN_EMAIL), String(admin.user?.username || 'Admin'));
     }
     if (path === '/api/admin/welcome-email/mark-sent' && method === 'POST') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminPermissionWorker(request, env, 'welcomeEmail', 'sendEmail');
       if (admin instanceof Response) return admin;
       return handleWorkerWelcomeEmailMarkSent(request, env);
     }
     if (path === '/api/admin/welcome-email/dismiss' && method === 'POST') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminPermissionWorker(request, env, 'welcomeEmail', 'sendEmail');
       if (admin instanceof Response) return admin;
       return handleWorkerWelcomeEmailDismiss(request, env);
     }
@@ -16770,10 +17390,19 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       if (!env.DB) {
         return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
       }
-      const admin = await requireAdminWorker(request, env);
+      const domain = decodeURIComponent(adminWorkbookMatch[1]).toLowerCase();
+      const wbPermMod =
+        domain === 'lessons' ? 'lessons'
+        : domain === 'stories' ? 'stories'
+        : domain === 'reels' ? 'reels'
+        : domain === 'games' ? 'games'
+        : domain === 'ranks' ? 'ranks'
+        : domain === 'mockexams' || domain === 'mock-exams' ? 'mockExams'
+        : 'connection';
+      const wbPermAct = wbPermMod === 'connection' ? 'syncGithub' : 'edit';
+      const admin = await requireAdminPermissionWorker(request, env, wbPermMod, wbPermAct);
       if (admin instanceof Response) return admin;
       try {
-        const domain = decodeURIComponent(adminWorkbookMatch[1]).toLowerCase();
         const body = (await request.json()) as any;
         const rawSheets = body?.sheets;
         if (!rawSheets || typeof rawSheets !== 'object') {

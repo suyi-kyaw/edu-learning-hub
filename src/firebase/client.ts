@@ -217,6 +217,16 @@ export interface FirestoreErrorInfo {
   };
 }
 
+function isFirestoreOfflineError(error: unknown): boolean {
+  const code = String((error as any)?.code || '').toLowerCase();
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return (
+    code === 'unavailable' ||
+    code === 'failed-precondition' ||
+    /client is offline|failed to get document because the client is offline|unavailable|could not reach|network/i.test(msg)
+  );
+}
+
 function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
@@ -1822,6 +1832,7 @@ interface CachedSessionSnapshot {
   profile: UserProfile | null;
   myRequests: SubscriptionRequest[];
   userProgress: UserProgress | null;
+  rbac?: any;
   updatedAt: string;
 }
 
@@ -1850,6 +1861,7 @@ function readSessionCache(): CachedSessionSnapshot | null {
       profile: parsed.profile,
       myRequests: Array.isArray(parsed.myRequests) ? parsed.myRequests : [],
       userProgress: parsed.userProgress || null,
+      rbac: parsed.rbac && typeof parsed.rbac === 'object' ? parsed.rbac : null,
       updatedAt: String(parsed.updatedAt || '')
     };
   } catch {
@@ -1865,6 +1877,7 @@ function saveSessionCache(): void {
       profile: state.profile,
       myRequests: Array.isArray(state.myRequests) ? state.myRequests : [],
       userProgress: state.userProgress,
+      rbac: state.rbac || null,
       updatedAt: new Date().toISOString()
     };
     const serialized = JSON.stringify(snap);
@@ -5905,10 +5918,14 @@ async function refreshStudentAccessAndRequests(
             }
           }
         } catch (err) {
-          try {
-            handleFirestoreError(err, OperationType.GET, progPath);
-          } catch {
-            // Non-fatal mirror read
+          if (isFirestoreOfflineError(err)) {
+            void markFirestoreOffline();
+          } else {
+            try {
+              handleFirestoreError(err, OperationType.GET, progPath);
+            } catch {
+              // Non-fatal mirror read
+            }
           }
         }
       }
@@ -6015,10 +6032,14 @@ async function syncUserProgressToFirestore(progress: UserProgress): Promise<void
       updatedAt: serverTimestamp()
     });
   } catch (err) {
-    try {
-      handleFirestoreError(err, OperationType.WRITE, docPath);
-    } catch {
-      // Non-fatal mirror
+    if (isFirestoreOfflineError(err)) {
+      void markFirestoreOffline();
+    } else {
+      try {
+        handleFirestoreError(err, OperationType.WRITE, docPath);
+      } catch {
+        // Non-fatal mirror
+      }
     }
   }
 
@@ -6835,6 +6856,7 @@ export interface AuthState {
   allProgress: Record<string, UserProgress>;
   lessonCatalog: Record<string, LessonCatalogItem>;
   siteConfig: SiteConfig;
+  rbac?: any;
   lastError: string | null;
 }
 
@@ -6956,6 +6978,7 @@ const state: AuthState = {
   allProgress: {},
   lessonCatalog: {},
   siteConfig: initialBootCfg ? { ...DEFAULT_SITE_CONFIG, ...initialBootCfg } : { ...DEFAULT_SITE_CONFIG },
+  rbac: null,
   lastError: null
 };
 
@@ -8520,6 +8543,9 @@ function applySessionPayload(
     state.allUsers = [];
     state.allProgress = {};
   }
+  if (data.rbac && typeof data.rbac === 'object') {
+    state.rbac = data.rbac;
+  }
   state.isAdmin = getComputedAdmin();
   state.isTeacher = getComputedTeacher();
   state.lastError = null;
@@ -8567,6 +8593,7 @@ function clearAuthSession(): void {
   state.allRequests = [];
   state.allUsers = [];
   state.allProgress = {};
+  state.rbac = null;
 }
 
 let activeSessionPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -8872,6 +8899,7 @@ function syncMemoryFromDataset(dataset: ExcelDataset, uidOverride?: string | nul
       profile: cached.profile,
       myRequests: cached.myRequests,
       userProgress: cached.userProgress,
+      rbac: cached.rbac || null,
       lessonCatalog: dataset.lessonCatalog || {}
     });
     return;
@@ -8950,6 +8978,7 @@ async function recoverAuthFromMirrorsIfNeeded(): Promise<boolean> {
         profile: idbSnap.profile,
         myRequests: idbSnap.myRequests,
         userProgress: idbSnap.userProgress,
+        rbac: idbSnap.rbac || null,
         lessonCatalog: dataset.lessonCatalog || {}
       });
     }
@@ -9043,7 +9072,8 @@ function ensureActiveSessionFromBridge(): boolean {
       user: cached.user,
       profile: cached.profile,
       myRequests: cached.myRequests,
-      userProgress: cached.userProgress
+      userProgress: cached.userProgress,
+      rbac: cached.rbac || null
     });
     return Boolean(state.user && state.profile);
   }
@@ -17067,12 +17097,147 @@ async function importTeacherPptx(file: File): Promise<{
   return res.data.deck;
 }
 
+function getRbac(): any {
+  return state.rbac || null;
+}
+
+function hasPermission(moduleKey: string, actionKey: string): boolean {
+  const email = String(state.user?.email || state.profile?.email || '').trim().toLowerCase();
+  if (email === ADMIN_EMAIL || email === 'syndkyaw@gmail.com') return true;
+  if (!getComputedAdmin()) return false;
+  const rbac = state.rbac;
+  if (!rbac || typeof rbac !== 'object') return false;
+  if (rbac.isSuperAdmin === true) return true;
+  const modPerms = rbac.permissions && typeof rbac.permissions === 'object' ? rbac.permissions[moduleKey] : null;
+  return Boolean(modPerms && modPerms[actionKey] === true);
+}
+
+async function ensureAdminRbacHeaders(): Promise<Record<string, string>> {
+  if (!getApiToken()) {
+    await ensureServerToken().catch(() => false);
+  }
+  return buildAdminAuthHeadersForMutation();
+}
+
+async function fetchAdminRbac(): Promise<any> {
+  const headers = await ensureAdminRbacHeaders();
+  const res = await backendApiFetch('/api/admin/rbac', { method: 'GET', headers }, { retries: 1, timeoutMs: 15000 });
+  if (!res.ok || !res.data?.success) {
+    throw new Error(String(res.data?.error || 'Could not load roles and permissions.'));
+  }
+  if (res.data.currentRbac && typeof res.data.currentRbac === 'object') {
+    state.rbac = res.data.currentRbac;
+    saveSessionCache();
+    emitState();
+  }
+  return res.data;
+}
+
+async function saveAdminDepartment(dept: { id?: string; name: string; description?: string }): Promise<any> {
+  const headers = await ensureAdminRbacHeaders();
+  const isEdit = Boolean(dept?.id);
+  const path = isEdit
+    ? `/api/admin/rbac/departments/${encodeURIComponent(String(dept.id))}`
+    : '/api/admin/rbac/departments';
+  const res = await backendApiFetch(
+    path,
+    { method: isEdit ? 'PUT' : 'POST', headers, body: JSON.stringify(dept) },
+    { retries: 0, timeoutMs: 15000 }
+  );
+  if (!res.ok || !res.data?.success) {
+    throw new Error(String(res.data?.error || 'Could not save department.'));
+  }
+  if (res.data.currentRbac && typeof res.data.currentRbac === 'object') {
+    state.rbac = res.data.currentRbac;
+    saveSessionCache();
+    emitState();
+  }
+  return res.data;
+}
+
+async function deleteAdminDepartment(id: string, reassignToDepartmentId?: string): Promise<any> {
+  const headers = await ensureAdminRbacHeaders();
+  const res = await backendApiFetch(
+    `/api/admin/rbac/departments/${encodeURIComponent(String(id))}`,
+    {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({ reassignToDepartmentId: reassignToDepartmentId || '' })
+    },
+    { retries: 0, timeoutMs: 15000 }
+  );
+  if (!res.ok || !res.data?.success) {
+    throw new Error(String(res.data?.error || 'Could not delete department.'));
+  }
+  return res.data;
+}
+
+async function saveAdminRole(role: {
+  id?: string;
+  name: string;
+  departmentId: string;
+  description?: string;
+  permissions: Record<string, Record<string, boolean>>;
+}): Promise<any> {
+  const headers = await ensureAdminRbacHeaders();
+  const isEdit = Boolean(role?.id);
+  const path = isEdit
+    ? `/api/admin/rbac/roles/${encodeURIComponent(String(role.id))}`
+    : '/api/admin/rbac/roles';
+  const res = await backendApiFetch(
+    path,
+    { method: isEdit ? 'PUT' : 'POST', headers, body: JSON.stringify(role) },
+    { retries: 0, timeoutMs: 15000 }
+  );
+  if (!res.ok || !res.data?.success) {
+    throw new Error(String(res.data?.error || 'Could not save role.'));
+  }
+  if (res.data.currentRbac && typeof res.data.currentRbac === 'object') {
+    state.rbac = res.data.currentRbac;
+    saveSessionCache();
+    emitState();
+  }
+  return res.data;
+}
+
+async function deleteAdminRole(id: string): Promise<any> {
+  const headers = await ensureAdminRbacHeaders();
+  const res = await backendApiFetch(
+    `/api/admin/rbac/roles/${encodeURIComponent(String(id))}`,
+    { method: 'DELETE', headers },
+    { retries: 0, timeoutMs: 15000 }
+  );
+  if (!res.ok || !res.data?.success) {
+    throw new Error(String(res.data?.error || 'Could not delete role.'));
+  }
+  return res.data;
+}
+
+async function assignAdminRole(uid: string, roleId: string): Promise<any> {
+  const headers = await ensureAdminRbacHeaders();
+  const res = await backendApiFetch(
+    '/api/admin/rbac/assignments',
+    { method: 'PUT', headers, body: JSON.stringify({ uid, roleId }) },
+    { retries: 0, timeoutMs: 15000 }
+  );
+  if (!res.ok || !res.data?.success) {
+    throw new Error(String(res.data?.error || 'Could not assign role.'));
+  }
+  if (res.data.currentRbac && typeof res.data.currentRbac === 'object') {
+    state.rbac = res.data.currentRbac;
+    saveSessionCache();
+    emitState();
+  }
+  return res.data;
+}
+
 function getState(): AuthState {
   return {
     ...state,
     excelSummary: getExcelSyncSummary(),
     isAdmin: getComputedAdmin(),
-    isTeacher: getComputedTeacher()
+    isTeacher: getComputedTeacher(),
+    rbac: state.rbac || null
   };
 }
 
@@ -17161,6 +17326,14 @@ const LinguaAuth = {
   uploadTeacherMedia,
   importTeacherPptx,
   verifyAdminWithGoogle,
+  getRbac,
+  hasPermission,
+  fetchAdminRbac,
+  saveAdminDepartment,
+  deleteAdminDepartment,
+  saveAdminRole,
+  deleteAdminRole,
+  assignAdminRole,
   saveLessonCatalogItems,
   removeLessonCatalogItems,
   syncValidLessonIds: updateActiveLessonsRegistry,

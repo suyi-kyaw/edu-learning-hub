@@ -19,7 +19,7 @@
   <link rel="preload" href="data/lessons.json" as="fetch" crossorigin>
   <link rel="preload" href="data/stories.json" as="fetch" crossorigin>
   <link rel="preload" href="data/reels_stories.json" as="fetch" crossorigin>
-  <link rel="stylesheet" href="style.css?v=excel120">
+  <link rel="stylesheet" href="style.css?v=excel122">
   <!-- Early theme application to avoid flash of incorrect theme on reload -->
   <script>
     (function () {
@@ -180,6 +180,10 @@
           <span>Connection</span>
           <span class="admin-nav-count" id="countConnection">Sync</span>
         </button>
+        <button type="button" class="admin-nav-btn" data-admin-tab="rolesPermissions" role="tab" aria-selected="false">
+          <span>Roles and Permission</span>
+          <span class="admin-nav-count" id="countRoles">4</span>
+        </button>
       </nav>
     </aside>
 
@@ -242,9 +246,9 @@
   <script src="backend-config.js?v=excel115"></script>
 
   <!-- Excel Auth & Membership Client -->
-  <script src="vendor/firebase-app.js?v=excel120"></script>
-  <script src="fast-auth.js?v=excel120"></script>
-  <script src="auth-ui.js?v=excel120"></script>
+  <script src="vendor/firebase-app.js?v=excel122"></script>
+  <script src="fast-auth.js?v=excel122"></script>
+  <script src="auth-ui.js?v=excel122"></script>
   <script src="welcome-email-client.js?v=excel107"></script>
 
   <!-- Shared Header Controller -->

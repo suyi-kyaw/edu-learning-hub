@@ -3641,6 +3641,7 @@ function buildSessionResponse(store, user, token) {
       })
       .sort((a, b) => (a.username || '').localeCompare(b.username || ''));
     payload.allProgress = store.userProgress || {};
+    payload.rbac = resolveUserRbacServer(user);
   }
   return payload;
 }
@@ -3744,6 +3745,260 @@ function requireAdminToken(req, res, next) {
     return res.status(401).json({ success: false, error: err.message || 'Invalid or expired session.' });
   }
 }
+
+// --- RBAC Store & Middleware (Preview Server Mirror) ---
+const RBAC_CONFIG_PATH = path.join(__dirname, 'data', 'rbac-config.json');
+const RBAC_ACTION_LABELS_SERVER = {
+  view: 'View',
+  create: 'Create',
+  edit: 'Edit',
+  delete: 'Delete',
+  uploadMedia: 'Upload Media',
+  generateAudio: 'Generate Audio / Import',
+  manageCourses: 'Courses & Pricing',
+  approveRequests: 'Approve / Reject Payments',
+  resetPassword: 'Reset Passwords',
+  exportExcel: 'Export / Sync Excel',
+  assignRoles: 'Assign Admin Roles',
+  sendEmail: 'Send Emails',
+  manageSmtp: 'Manage SMTP',
+  assignMembers: 'Assign Teachers & Students',
+  exportData: 'Export',
+  syncGithub: 'Sync to GitHub / Upload Draft',
+  manageDepartments: 'Manage Departments',
+  manageRoles: 'Manage Roles'
+};
+const RBAC_MODULE_CATALOG_SERVER = [
+  { key: 'home', label: 'Homepage & Contact', actions: ['view', 'edit', 'uploadMedia'] },
+  { key: 'stories', label: 'Stories & Exercises', actions: ['view', 'create', 'edit', 'delete', 'generateAudio'] },
+  { key: 'reels', label: 'Short Reels', actions: ['view', 'create', 'edit', 'delete', 'uploadMedia'] },
+  { key: 'lessons', label: 'Lessons & Exercises', actions: ['view', 'create', 'edit', 'delete', 'manageCourses', 'generateAudio'] },
+  { key: 'ranks', label: 'Learning Rank', actions: ['view', 'create', 'edit', 'delete'] },
+  { key: 'games', label: 'Wordwall Games', actions: ['view', 'create', 'edit', 'delete'] },
+  { key: 'users', label: 'Users & Memberships', actions: ['view', 'create', 'edit', 'delete', 'approveRequests', 'resetPassword', 'exportExcel', 'assignRoles'] },
+  { key: 'welcomeEmail', label: 'Email Templates', actions: ['view', 'edit', 'sendEmail', 'manageSmtp'] },
+  { key: 'classes', label: 'Classes & Batches', actions: ['view', 'create', 'edit', 'delete', 'assignMembers'] },
+  { key: 'mockExams', label: 'Mock Exams', actions: ['view', 'create', 'edit', 'delete', 'exportData'] },
+  { key: 'reviews', label: 'Reviews', actions: ['view', 'delete'] },
+  { key: 'connection', label: 'Connection', actions: ['view', 'syncGithub'] },
+  { key: 'rolesPermissions', label: 'Roles and Permission', actions: ['view', 'manageDepartments', 'manageRoles', 'assignRoles'] }
+];
+
+function buildFullPermissionsMapServer() {
+  const perms = {};
+  RBAC_MODULE_CATALOG_SERVER.forEach((mod) => { perms[mod.key] = mod.actions.slice(); });
+  return perms;
+}
+function sanitizePermissionsMapServer(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  RBAC_MODULE_CATALOG_SERVER.forEach((mod) => {
+    const allowed = new Set(mod.actions);
+    const list = Array.isArray(raw[mod.key]) ? raw[mod.key] : [];
+    const clean = Array.from(new Set(list.map((a) => String(a || '').trim()).filter((a) => allowed.has(a))));
+    if (clean.length > 0 && !clean.includes('view') && allowed.has('view')) clean.unshift('view');
+    if (clean.length > 0) out[mod.key] = clean;
+  });
+  return out;
+}
+function buildDefaultRbacConfigServer() {
+  const now = new Date().toISOString();
+  return {
+    version: 1,
+    departments: [
+      { id: 'dept_academic', name: 'Academic & Curriculum', description: 'Stories, lessons, learning ranks, and mock exams.', isDefault: true, createdAt: now, updatedAt: now },
+      { id: 'dept_operations', name: 'Teaching & Student Operations', description: 'Users, memberships, classes, batches, and reviews.', isDefault: true, createdAt: now, updatedAt: now },
+      { id: 'dept_marketing', name: 'Marketing & Media', description: 'Homepage banners, short reels, games, and email templates.', isDefault: true, createdAt: now, updatedAt: now },
+      { id: 'dept_it', name: 'System & IT Administration', description: 'Full platform configuration, sync connections, and access control.', isDefault: true, createdAt: now, updatedAt: now }
+    ],
+    roles: [
+      {
+        id: 'role_curriculum_mgr',
+        name: 'Curriculum Manager',
+        departmentId: 'dept_academic',
+        description: 'Manages stories, lessons, courses, ranks, and mock exams.',
+        permissions: sanitizePermissionsMapServer({
+          stories: ['view', 'create', 'edit', 'delete', 'generateAudio'],
+          lessons: ['view', 'create', 'edit', 'delete', 'manageCourses', 'generateAudio'],
+          ranks: ['view', 'create', 'edit', 'delete'],
+          mockExams: ['view', 'create', 'edit', 'delete', 'exportData']
+        }),
+        isDefault: true,
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: 'role_operations_coord',
+        name: 'Operations Coordinator',
+        departmentId: 'dept_operations',
+        description: 'Handles student support, memberships, batches, and reviews.',
+        permissions: sanitizePermissionsMapServer({
+          users: ['view', 'edit', 'approveRequests', 'resetPassword'],
+          classes: ['view', 'create', 'edit', 'delete', 'assignMembers'],
+          mockExams: ['view'],
+          reviews: ['view', 'delete']
+        }),
+        isDefault: true,
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: 'role_marketing_editor',
+        name: 'Marketing & Media Editor',
+        departmentId: 'dept_marketing',
+        description: 'Publishes homepage updates, reels, games, and email campaigns.',
+        permissions: sanitizePermissionsMapServer({
+          home: ['view', 'edit', 'uploadMedia'],
+          reels: ['view', 'create', 'edit', 'delete', 'uploadMedia'],
+          games: ['view', 'create', 'edit', 'delete'],
+          welcomeEmail: ['view', 'edit', 'sendEmail'],
+          reviews: ['view']
+        }),
+        isDefault: true,
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: 'role_system_admin',
+        name: 'System Administrator',
+        departmentId: 'dept_it',
+        description: 'Full access across all Admin Portal modules and security controls.',
+        permissions: buildFullPermissionsMapServer(),
+        isDefault: true,
+        createdAt: now,
+        updatedAt: now
+      }
+    ],
+    assignments: {},
+    updatedAt: now,
+    updatedBy: 'system'
+  };
+}
+function normalizeRbacConfigServer(raw) {
+  const def = buildDefaultRbacConfigServer();
+  if (!raw || typeof raw !== 'object') return def;
+  const departments = Array.isArray(raw.departments) && raw.departments.length
+    ? raw.departments.map((d) => ({
+        id: String(d?.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64),
+        name: String(d?.name || '').trim().slice(0, 80),
+        description: String(d?.description || '').trim().slice(0, 240),
+        isDefault: Boolean(d?.isDefault),
+        createdAt: String(d?.createdAt || def.updatedAt),
+        updatedAt: String(d?.updatedAt || def.updatedAt)
+      })).filter((d) => d.id && d.name)
+    : def.departments;
+  const validDeptIds = new Set(departments.map((d) => d.id));
+  const fallbackDeptId = departments[0]?.id || 'dept_it';
+  const roles = Array.isArray(raw.roles) && raw.roles.length
+    ? raw.roles.map((r) => ({
+        id: String(r?.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64),
+        name: String(r?.name || '').trim().slice(0, 80),
+        departmentId: validDeptIds.has(String(r?.departmentId || '')) ? String(r.departmentId) : fallbackDeptId,
+        description: String(r?.description || '').trim().slice(0, 240),
+        permissions: sanitizePermissionsMapServer(r?.permissions),
+        isDefault: Boolean(r?.isDefault),
+        createdAt: String(r?.createdAt || def.updatedAt),
+        updatedAt: String(r?.updatedAt || def.updatedAt)
+      })).filter((r) => r.id && r.name)
+    : def.roles;
+  const validRoleIds = new Set(roles.map((r) => r.id));
+  const assignments = {};
+  if (raw.assignments && typeof raw.assignments === 'object' && !Array.isArray(raw.assignments)) {
+    Object.entries(raw.assignments).forEach(([uid, rId]) => {
+      const cleanUid = String(uid || '').trim();
+      const cleanRoleId = String(rId || '').trim();
+      if (cleanUid && validRoleIds.has(cleanRoleId)) assignments[cleanUid] = cleanRoleId;
+    });
+  }
+  return { version: 1, departments, roles, assignments, updatedAt: String(raw.updatedAt || def.updatedAt), updatedBy: String(raw.updatedBy || 'system') };
+}
+function readRbacConfigServer() {
+  try {
+    if (fs.existsSync(RBAC_CONFIG_PATH)) {
+      return normalizeRbacConfigServer(JSON.parse(fs.readFileSync(RBAC_CONFIG_PATH, 'utf8')));
+    }
+  } catch {}
+  const seeded = buildDefaultRbacConfigServer();
+  try {
+    fs.mkdirSync(path.dirname(RBAC_CONFIG_PATH), { recursive: true });
+    fs.writeFileSync(RBAC_CONFIG_PATH, JSON.stringify(seeded, null, 2), 'utf8');
+  } catch {}
+  return seeded;
+}
+function writeRbacConfigServer(cfg) {
+  const normalized = normalizeRbacConfigServer(cfg);
+  fs.mkdirSync(path.dirname(RBAC_CONFIG_PATH), { recursive: true });
+  const tmpPath = `${RBAC_CONFIG_PATH}.tmp.${Date.now()}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(normalized, null, 2), 'utf8');
+  fs.renameSync(tmpPath, RBAC_CONFIG_PATH);
+  return normalized;
+}
+function resolveUserRbacServer(user) {
+  const email = String(user?.email || '').trim().toLowerCase();
+  const uid = String(user?.uid || '').trim();
+  if (email === ADMIN_EMAIL.toLowerCase() || email === 'syndkyaw@gmail.com') {
+    return {
+      isSuperAdmin: true,
+      isDefaultFallback: false,
+      roleId: 'super_admin',
+      roleName: 'Super Admin (Owner)',
+      departmentId: 'dept_it',
+      departmentName: 'System & IT Administration',
+      permissions: buildFullPermissionsMapServer()
+    };
+  }
+  const cfg = readRbacConfigServer();
+  const assignedRoleId = uid ? cfg.assignments[uid] || '' : '';
+  let role = assignedRoleId ? cfg.roles.find((r) => r.id === assignedRoleId) : null;
+  let isDefaultFallback = false;
+  if (!role && !assignedRoleId) {
+    role = cfg.roles.find((r) => r.id === 'role_system_admin') || null;
+    isDefaultFallback = Boolean(role);
+  }
+  if (!role) {
+    return { isSuperAdmin: false, isDefaultFallback: false, roleId: '', roleName: 'No Role Assigned', departmentId: '', departmentName: '', permissions: {} };
+  }
+  const dept = cfg.departments.find((d) => d.id === role.departmentId);
+  return {
+    isSuperAdmin: false,
+    isDefaultFallback,
+    roleId: role.id,
+    roleName: role.name,
+    departmentId: role.departmentId,
+    departmentName: dept ? dept.name : '',
+    permissions: role.permissions
+  };
+}
+function hasRbacPermissionServer(rbac, modKey, actionKey) {
+  if (!rbac) return false;
+  if (rbac.isSuperAdmin) return true;
+  return Array.isArray(rbac.permissions?.[modKey]) && rbac.permissions[modKey].includes(actionKey);
+}
+function requireAdminPermission(modKey, actionKey) {
+  return (req, res, next) => {
+    requireAdminToken(req, res, () => {
+      const rbac = resolveUserRbacServer(req.adminUser);
+      req.adminRbac = rbac;
+      if (!hasRbacPermissionServer(rbac, modKey, actionKey)) {
+        return res.status(403).json({ success: false, code: 'permission-denied', error: `Permission denied: missing "${modKey}.${actionKey}" access.` });
+      }
+      return next();
+    });
+  };
+}
+function requireAdminAnyPermission(checks) {
+  return (req, res, next) => {
+    requireAdminToken(req, res, () => {
+      const rbac = resolveUserRbacServer(req.adminUser);
+      req.adminRbac = rbac;
+      if (!checks.some(([m, a]) => hasRbacPermissionServer(rbac, m, a))) {
+        return res.status(403).json({ success: false, code: 'permission-denied', error: 'Permission denied for this admin action.' });
+      }
+      return next();
+    });
+  };
+}
+
 
 // Teacher or Admin Authentication Middleware
 function requireTeacherOrAdminToken(req, res, next) {
@@ -5111,7 +5366,7 @@ app.post('/api/reviews', jsonParser, async (req, res) => {
   }
 });
 
-app.get('/api/admin/reviews', requireAdminToken, (req, res) => {
+app.get('/api/admin/reviews', requireAdminPermission('reviews', 'view'), (req, res) => {
   try {
     const reviews = readReviewsFile();
     res.setHeader('Cache-Control', 'no-store');
@@ -5126,7 +5381,7 @@ app.get('/api/admin/reviews', requireAdminToken, (req, res) => {
   }
 });
 
-app.delete('/api/admin/reviews/:reviewId', requireAdminToken, async (req, res) => {
+app.delete('/api/admin/reviews/:reviewId', requireAdminPermission('reviews', 'delete'), async (req, res) => {
   try {
     const reviewId = String(req.params.reviewId || '').trim();
     if (!reviewId) {
@@ -6693,13 +6948,13 @@ const handleAdminSiteConfigSave = async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 };
-app.put('/api/admin/site-config', requireAdminToken, jsonParser, handleAdminSiteConfigSave);
-app.post('/api/admin/site-config', requireAdminToken, jsonParser, handleAdminSiteConfigSave);
-app.put('/api/site-config', requireAdminToken, jsonParser, handleAdminSiteConfigSave);
-app.post('/api/site-config', requireAdminToken, jsonParser, handleAdminSiteConfigSave);
+app.put('/api/admin/site-config', requireAdminAnyPermission([['home', 'edit'], ['ranks', 'edit'], ['lessons', 'manageCourses']]), jsonParser, handleAdminSiteConfigSave);
+app.post('/api/admin/site-config', requireAdminAnyPermission([['home', 'edit'], ['ranks', 'edit'], ['lessons', 'manageCourses']]), jsonParser, handleAdminSiteConfigSave);
+app.put('/api/site-config', requireAdminAnyPermission([['home', 'edit'], ['ranks', 'edit'], ['lessons', 'manageCourses']]), jsonParser, handleAdminSiteConfigSave);
+app.post('/api/site-config', requireAdminAnyPermission([['home', 'edit'], ['ranks', 'edit'], ['lessons', 'manageCourses']]), jsonParser, handleAdminSiteConfigSave);
 
 // Create a new course in site-config
-app.post('/api/admin/courses', requireAdminToken, jsonParser, (req, res) => {
+app.post('/api/admin/courses', requireAdminPermission('lessons', 'manageCourses'), jsonParser, (req, res) => {
   try {
     const rawName = String(req.body?.name || '').trim();
     if (!rawName) {
@@ -6770,7 +7025,7 @@ app.post('/api/admin/courses', requireAdminToken, jsonParser, (req, res) => {
 });
 
 // Edit / Rename a course with automatic cascade across lessons, catalog & user subscriptions
-app.put('/api/admin/courses/:courseName', requireAdminToken, jsonParser, (req, res) => {
+app.put('/api/admin/courses/:courseName', requireAdminPermission('lessons', 'manageCourses'), jsonParser, (req, res) => {
   try {
     const oldRaw = decodeURIComponent(String(req.params.courseName || '').trim());
     if (!oldRaw) {
@@ -6998,7 +7253,7 @@ app.put('/api/admin/courses/:courseName', requireAdminToken, jsonParser, (req, r
 });
 
 // Delete a course (strictly blocked if any lessons belong to the course)
-app.delete('/api/admin/courses/:courseName', requireAdminToken, (req, res) => {
+app.delete('/api/admin/courses/:courseName', requireAdminPermission('lessons', 'manageCourses'), (req, res) => {
   try {
     const rawName = decodeURIComponent(String(req.params.courseName || '').trim());
     if (!rawName) {
@@ -7423,7 +7678,7 @@ async function generateSingleAdminAudioNode(rawItem) {
   };
 }
 
-app.post('/api/admin/generate-audio', requireAdminToken, jsonParser, async (req, res) => {
+app.post('/api/admin/generate-audio', requireAdminAnyPermission([['stories', 'generateAudio'], ['lessons', 'generateAudio']]), jsonParser, async (req, res) => {
   try {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const isBatch = Array.isArray(body.items);
@@ -7679,12 +7934,23 @@ function syncCatalogFromLessonsRows(lessonRows, adminUid, exercisesRows) {
 }
 
 // Atomic Full-Workbook Sync Endpoint (used by Admin auto-sync for lessons, stories, and reels)
-app.put('/api/admin/workbook/:domain', requireAdminToken, jsonParser, (req, res) => {
+app.put('/api/admin/workbook/:domain', requireAdminAnyPermission([['lessons', 'edit'], ['lessons', 'create'], ['lessons', 'delete'], ['stories', 'edit'], ['stories', 'create'], ['stories', 'delete'], ['reels', 'edit'], ['reels', 'create'], ['reels', 'delete'], ['games', 'edit'], ['games', 'create'], ['games', 'delete']]), jsonParser, (req, res) => {
   try {
     const domain = String(req.params.domain || '').trim().toLowerCase();
     const rawSheets = req.body && req.body.sheets && typeof req.body.sheets === 'object' ? req.body.sheets : null;
     if (!rawSheets) {
       return res.status(400).json({ success: false, error: 'Invalid workbook sheets payload.' });
+    }
+    const rbacCheck = resolveUserRbacServer(req.adminUser || req.authUser);
+    const domainPermMap = {
+      lessons: [['lessons', 'edit'], ['lessons', 'create'], ['lessons', 'delete'], ['games', 'edit'], ['games', 'create'], ['games', 'delete']],
+      stories: [['stories', 'edit'], ['stories', 'create'], ['stories', 'delete']],
+      reels: [['reels', 'edit'], ['reels', 'create'], ['reels', 'delete']],
+      games: [['games', 'edit'], ['games', 'create'], ['games', 'delete']]
+    };
+    const requiredPairs = domainPermMap[domain];
+    if (requiredPairs && !rbacCheck.isSuperAdmin && !requiredPairs.some(([m, a]) => hasRbacPermissionServer(rbacCheck, m, a))) {
+      return res.status(403).json({ success: false, error: `Permission denied for workbook domain: ${domain}.` });
     }
 
     if (domain === 'lessons') {
@@ -7748,7 +8014,7 @@ app.put('/api/admin/workbook/:domain', requireAdminToken, jsonParser, (req, res)
 });
 
 // Save Lessons + Vocabulary + Writing + Exercises + Pronunciation + Bonus (preserving Games)
-app.put('/api/admin/content/lessons', requireAdminToken, jsonParser, (req, res) => {
+app.put('/api/admin/content/lessons', requireAdminAnyPermission([['lessons', 'edit'], ['lessons', 'create'], ['lessons', 'delete']]), jsonParser, (req, res) => {
   try {
     const { lessons, vocabulary, writing, exercises, pronunciation, bonus } = req.body || {};
     if (!Array.isArray(lessons)) {
@@ -7782,7 +8048,7 @@ app.put('/api/admin/content/lessons', requireAdminToken, jsonParser, (req, res) 
 });
 
 // Save Stories + Story scenes + Vocabulary (preserving Exercises)
-app.put('/api/admin/content/stories', requireAdminToken, jsonParser, (req, res) => {
+app.put('/api/admin/content/stories', requireAdminAnyPermission([['stories', 'edit'], ['stories', 'create'], ['stories', 'delete']]), jsonParser, (req, res) => {
   try {
     const { lessons, story, vocabulary } = req.body || {};
     if (!Array.isArray(lessons)) {
@@ -7804,7 +8070,7 @@ app.put('/api/admin/content/stories', requireAdminToken, jsonParser, (req, res) 
 });
 
 // Save Reels (Videos sheet in reels_stories.xlsx)
-app.put('/api/admin/content/reels', requireAdminToken, jsonParser, (req, res) => {
+app.put('/api/admin/content/reels', requireAdminAnyPermission([['reels', 'edit'], ['reels', 'create'], ['reels', 'delete']]), jsonParser, (req, res) => {
   try {
     const { videos } = req.body || {};
     if (!Array.isArray(videos)) {
@@ -7821,7 +8087,7 @@ app.put('/api/admin/content/reels', requireAdminToken, jsonParser, (req, res) =>
 });
 
 // Save Wordwall Games (Games sheet in data/lessons.xlsx)
-app.put('/api/admin/content/games', requireAdminToken, jsonParser, (req, res) => {
+app.put('/api/admin/content/games', requireAdminAnyPermission([['games', 'edit'], ['games', 'create'], ['games', 'delete']]), jsonParser, (req, res) => {
   try {
     const { games } = req.body || {};
     if (!Array.isArray(games)) {
@@ -7864,7 +8130,7 @@ const memoryUpload = multer({ storage: multer.memoryStorage(), limits: { fileSiz
 
 app.post(
   '/api/admin/upload-exercises',
-  requireAdminToken,
+  requireAdminAnyPermission([['lessons', 'create'], ['lessons', 'edit'], ['stories', 'create'], ['stories', 'edit']]),
   (req, res, next) => {
     const ct = String(req.headers['content-type'] || '');
     if (ct.includes('multipart/form-data')) {
@@ -8010,7 +8276,7 @@ app.post(
 
 // --- Admin Membership, Catalog, Password Reset & SMTP Management Endpoints ---
 
-app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser, async (req, res) => {
+app.post('/api/admin/requests/:requestId/approve', requireAdminPermission('users', 'approveRequests'), jsonParser, async (req, res) => {
   try {
     const requestId = String(req.params.requestId || '').trim();
     const adminNote = String(req.body?.adminNote || 'Verified via QR payment').trim().slice(0, 300);
@@ -8185,7 +8451,7 @@ app.post('/api/admin/requests/:requestId/approve', requireAdminToken, jsonParser
   }
 });
 
-app.post('/api/admin/requests/:requestId/reject', requireAdminToken, jsonParser, async (req, res) => {
+app.post('/api/admin/requests/:requestId/reject', requireAdminPermission('users', 'approveRequests'), jsonParser, async (req, res) => {
   try {
     const requestId = String(req.params.requestId || '').trim();
     const adminNote = String(req.body?.adminNote || 'Payment could not be verified').trim().slice(0, 300);
@@ -8246,7 +8512,189 @@ app.post('/api/admin/requests/:requestId/reject', requireAdminToken, jsonParser,
   }
 });
 
-app.get('/api/admin/users', requireAdminToken, (req, res) => {
+app.get('/api/admin/rbac', requireAdminToken, (req, res) => {
+  const cfg = readRbacConfigServer();
+  const currentRbac = resolveUserRbacServer(req.adminUser);
+  const canSeeFull =
+    currentRbac.isSuperAdmin ||
+    hasRbacPermissionServer(currentRbac, 'rolesPermissions', 'view') ||
+    hasRbacPermissionServer(currentRbac, 'users', 'assignRoles');
+  const store = readAuthStore();
+  const adminUsers = Object.values(store.users || {})
+    .filter((u) => {
+      if (!u) return false;
+      const em = String(u.email || '').trim().toLowerCase();
+      return String(u.role || '').toLowerCase() === 'admin' || em === ADMIN_EMAIL.toLowerCase() || em === 'syndkyaw@gmail.com';
+    })
+    .map((u) => {
+      const em = String(u.email || '').trim().toLowerCase();
+      const isOwner = em === ADMIN_EMAIL.toLowerCase() || em === 'syndkyaw@gmail.com';
+      return {
+        uid: u.uid,
+        username: u.username,
+        email: u.email,
+        accountStatus: u.accountStatus || 'active',
+        isOwner,
+        assignedRoleId: isOwner ? 'super_admin' : cfg.assignments[u.uid] || '',
+        isDefaultFallback: !isOwner && !cfg.assignments[u.uid]
+      };
+    });
+  res.json({
+    success: true,
+    currentRbac,
+    catalog: { modules: RBAC_MODULE_CATALOG_SERVER, actionLabels: RBAC_ACTION_LABELS_SERVER },
+    ...(canSeeFull ? { departments: cfg.departments, roles: cfg.roles, assignments: cfg.assignments, adminUsers, updatedAt: cfg.updatedAt } : {})
+  });
+});
+
+app.post('/api/admin/rbac/departments', requireAdminPermission('rolesPermissions', 'manageDepartments'), jsonParser, (req, res) => {
+  const name = String(req.body?.name || '').trim().slice(0, 80);
+  const description = String(req.body?.description || '').trim().slice(0, 240);
+  if (!name) return res.status(400).json({ success: false, error: 'Department name is required.' });
+  const cfg = readRbacConfigServer();
+  if (cfg.departments.some((d) => d.name.toLowerCase() === name.toLowerCase())) {
+    return res.status(409).json({ success: false, error: 'A department with this name already exists.' });
+  }
+  const nowIso = new Date().toISOString();
+  const department = { id: `dept_${crypto.randomBytes(6).toString('hex')}`, name, description, isDefault: false, createdAt: nowIso, updatedAt: nowIso };
+  cfg.departments.push(department);
+  cfg.updatedAt = nowIso;
+  cfg.updatedBy = String(req.adminUser.uid || '');
+  const saved = writeRbacConfigServer(cfg);
+  res.status(201).json({ success: true, department, departments: saved.departments, roles: saved.roles });
+});
+
+app.put('/api/admin/rbac/departments/:id', requireAdminPermission('rolesPermissions', 'manageDepartments'), jsonParser, (req, res) => {
+  const deptId = String(req.params.id || '').trim();
+  const name = String(req.body?.name || '').trim().slice(0, 80);
+  const description = String(req.body?.description || '').trim().slice(0, 240);
+  if (!name) return res.status(400).json({ success: false, error: 'Department name is required.' });
+  const cfg = readRbacConfigServer();
+  const target = cfg.departments.find((d) => d.id === deptId);
+  if (!target) return res.status(404).json({ success: false, error: 'Department not found.' });
+  if (cfg.departments.some((d) => d.id !== deptId && d.name.toLowerCase() === name.toLowerCase())) {
+    return res.status(409).json({ success: false, error: 'Another department already uses this name.' });
+  }
+  const nowIso = new Date().toISOString();
+  target.name = name;
+  target.description = description;
+  target.updatedAt = nowIso;
+  cfg.updatedAt = nowIso;
+  cfg.updatedBy = String(req.adminUser.uid || '');
+  const saved = writeRbacConfigServer(cfg);
+  res.json({ success: true, department: target, departments: saved.departments, roles: saved.roles });
+});
+
+app.delete('/api/admin/rbac/departments/:id', requireAdminPermission('rolesPermissions', 'manageDepartments'), jsonParser, (req, res) => {
+  const deptId = String(req.params.id || '').trim();
+  const reassignTo = String(req.body?.reassignToDepartmentId || req.query?.reassignToDepartmentId || '').trim();
+  const cfg = readRbacConfigServer();
+  if (cfg.departments.length <= 1) return res.status(400).json({ success: false, error: 'You must keep at least one department.' });
+  const idx = cfg.departments.findIndex((d) => d.id === deptId);
+  if (idx === -1) return res.status(404).json({ success: false, error: 'Department not found.' });
+  const attachedRoles = cfg.roles.filter((r) => r.departmentId === deptId);
+  if (attachedRoles.length > 0) {
+    if (!reassignTo || reassignTo === deptId || !cfg.departments.some((d) => d.id === reassignTo)) {
+      return res.status(400).json({ success: false, error: 'Move or reassign this department’s roles before deleting it.' });
+    }
+    attachedRoles.forEach((r) => { r.departmentId = reassignTo; r.updatedAt = new Date().toISOString(); });
+  }
+  cfg.departments.splice(idx, 1);
+  cfg.updatedAt = new Date().toISOString();
+  cfg.updatedBy = String(req.adminUser.uid || '');
+  const saved = writeRbacConfigServer(cfg);
+  res.json({ success: true, deletedId: deptId, departments: saved.departments, roles: saved.roles });
+});
+
+app.post('/api/admin/rbac/roles', requireAdminPermission('rolesPermissions', 'manageRoles'), jsonParser, (req, res) => {
+  const name = String(req.body?.name || '').trim().slice(0, 80);
+  const description = String(req.body?.description || '').trim().slice(0, 240);
+  const departmentId = String(req.body?.departmentId || '').trim();
+  if (!name) return res.status(400).json({ success: false, error: 'Role name is required.' });
+  const cfg = readRbacConfigServer();
+  if (!cfg.departments.some((d) => d.id === departmentId)) return res.status(400).json({ success: false, error: 'Please choose a valid department.' });
+  if (cfg.roles.some((r) => r.name.toLowerCase() === name.toLowerCase() && r.departmentId === departmentId)) {
+    return res.status(409).json({ success: false, error: 'A role with this name already exists in that department.' });
+  }
+  const nowIso = new Date().toISOString();
+  const role = { id: `role_${crypto.randomBytes(6).toString('hex')}`, name, departmentId, description, permissions: sanitizePermissionsMapServer(req.body?.permissions), isDefault: false, createdAt: nowIso, updatedAt: nowIso };
+  cfg.roles.push(role);
+  cfg.updatedAt = nowIso;
+  cfg.updatedBy = String(req.adminUser.uid || '');
+  const saved = writeRbacConfigServer(cfg);
+  res.status(201).json({ success: true, role, roles: saved.roles, departments: saved.departments, assignments: saved.assignments });
+});
+
+app.put('/api/admin/rbac/roles/:id', requireAdminPermission('rolesPermissions', 'manageRoles'), jsonParser, (req, res) => {
+  const roleId = String(req.params.id || '').trim();
+  const name = String(req.body?.name || '').trim().slice(0, 80);
+  const description = String(req.body?.description || '').trim().slice(0, 240);
+  const departmentId = String(req.body?.departmentId || '').trim();
+  if (!name) return res.status(400).json({ success: false, error: 'Role name is required.' });
+  const cfg = readRbacConfigServer();
+  const target = cfg.roles.find((r) => r.id === roleId);
+  if (!target) return res.status(404).json({ success: false, error: 'Role not found.' });
+  if (!cfg.departments.some((d) => d.id === departmentId)) return res.status(400).json({ success: false, error: 'Please choose a valid department.' });
+  if (cfg.roles.some((r) => r.id !== roleId && r.name.toLowerCase() === name.toLowerCase() && r.departmentId === departmentId)) {
+    return res.status(409).json({ success: false, error: 'Another role already uses this name in that department.' });
+  }
+  const nowIso = new Date().toISOString();
+  target.name = name;
+  target.departmentId = departmentId;
+  target.description = description;
+  target.permissions = sanitizePermissionsMapServer(req.body?.permissions);
+  target.updatedAt = nowIso;
+  cfg.updatedAt = nowIso;
+  cfg.updatedBy = String(req.adminUser.uid || '');
+  const saved = writeRbacConfigServer(cfg);
+  res.json({ success: true, role: target, roles: saved.roles, departments: saved.departments, assignments: saved.assignments, currentRbac: resolveUserRbacServer(req.adminUser) });
+});
+
+app.delete('/api/admin/rbac/roles/:id', requireAdminPermission('rolesPermissions', 'manageRoles'), (req, res) => {
+  const roleId = String(req.params.id || '').trim();
+  const cfg = readRbacConfigServer();
+  if (cfg.roles.length <= 1) return res.status(400).json({ success: false, error: 'You must keep at least one role.' });
+  const idx = cfg.roles.findIndex((r) => r.id === roleId);
+  if (idx === -1) return res.status(404).json({ success: false, error: 'Role not found.' });
+  if (!req.adminRbac.isSuperAdmin && cfg.assignments[String(req.adminUser.uid || '')] === roleId) {
+    return res.status(400).json({ success: false, error: 'You cannot delete the role currently assigned to your own account.' });
+  }
+  cfg.roles.splice(idx, 1);
+  Object.keys(cfg.assignments).forEach((uId) => { if (cfg.assignments[uId] === roleId) delete cfg.assignments[uId]; });
+  cfg.updatedAt = new Date().toISOString();
+  cfg.updatedBy = String(req.adminUser.uid || '');
+  const saved = writeRbacConfigServer(cfg);
+  res.json({ success: true, deletedId: roleId, roles: saved.roles, assignments: saved.assignments });
+});
+
+app.put('/api/admin/rbac/assignments', requireAdminAnyPermission([['rolesPermissions', 'assignRoles'], ['users', 'assignRoles']]), jsonParser, (req, res) => {
+  const targetUid = String(req.body?.uid || '').trim();
+  const roleId = String(req.body?.roleId || '').trim();
+  if (!targetUid) return res.status(400).json({ success: false, error: 'Target admin user ID is required.' });
+  const store = readAuthStore();
+  const targetUser = store.users?.[targetUid];
+  if (!targetUser) return res.status(404).json({ success: false, error: 'User account not found.' });
+  const targetEmail = String(targetUser.email || '').trim().toLowerCase();
+  if (targetEmail === ADMIN_EMAIL.toLowerCase() || targetEmail === 'syndkyaw@gmail.com') {
+    return res.status(400).json({ success: false, error: 'The primary owner always keeps permanent Super Admin access.' });
+  }
+  if (String(targetUser.role || '').trim().toLowerCase() !== 'admin') {
+    return res.status(400).json({ success: false, error: 'Department roles can only be assigned to Admin accounts.' });
+  }
+  const cfg = readRbacConfigServer();
+  if (roleId) {
+    if (!cfg.roles.some((r) => r.id === roleId)) return res.status(404).json({ success: false, error: 'Selected role does not exist.' });
+    cfg.assignments[targetUid] = roleId;
+  } else {
+    delete cfg.assignments[targetUid];
+  }
+  cfg.updatedAt = new Date().toISOString();
+  cfg.updatedBy = String(req.adminUser.uid || '');
+  const saved = writeRbacConfigServer(cfg);
+  res.json({ success: true, uid: targetUid, roleId: saved.assignments[targetUid] || '', assignments: saved.assignments });
+});
+
+app.get('/api/admin/users', requireAdminAnyPermission([['users', 'view'], ['classes', 'view'], ['rolesPermissions', 'view'], ['rolesPermissions', 'assignRoles']]), (req, res) => {
   try {
     const store = readAuthStore();
     const reconciled = reconcileAuthStoreWithLessons(store);
@@ -8290,7 +8738,7 @@ app.get('/api/admin/users', requireAdminToken, (req, res) => {
   }
 });
 
-app.get('/api/admin/users/export.xlsx', requireAdminToken, (req, res) => {
+app.get('/api/admin/users/export.xlsx', requireAdminPermission('users', 'exportExcel'), (req, res) => {
   try {
     const store = readAuthStore();
     reconcileAuthStoreWithLessons(store);
@@ -8319,7 +8767,7 @@ app.get('/api/admin/users/export.xlsx', requireAdminToken, (req, res) => {
   }
 });
 
-app.post('/api/admin/users/sync', requireAdminToken, jsonParser, async (req, res) => {
+app.post('/api/admin/users/sync', requireAdminPermission('users', 'exportExcel'), jsonParser, async (req, res) => {
   try {
     const body = req.body || {};
     const inUsers = Array.isArray(body.users) ? body.users : [];
@@ -8627,7 +9075,7 @@ const handleAdminUpdateUser = async (req, res) => {
   }
 };
 
-app.post('/api/admin/users', requireAdminToken, jsonParser, async (req, res) => {
+app.post('/api/admin/users', requireAdminPermission('users', 'create'), jsonParser, async (req, res) => {
   try {
     const body = req.body || {};
     const email = String(body.email || '').trim().toLowerCase().slice(0, 160);
@@ -8708,7 +9156,7 @@ app.post('/api/admin/users', requireAdminToken, jsonParser, async (req, res) => 
 });
 
 // Dedicated Force Purge by Email (registered BEFORE /api/admin/users/:uid wildcard POST route!)
-app.post('/api/admin/users/purge-by-email', requireAdminToken, jsonParser, async (req, res) => {
+app.post('/api/admin/users/purge-by-email', requireAdminPermission('users', 'delete'), jsonParser, async (req, res) => {
   try {
     const emailLower = String(req.body?.email || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLower)) {
@@ -8823,10 +9271,10 @@ app.post('/api/admin/users/purge-by-email', requireAdminToken, jsonParser, async
   }
 });
 
-app.put('/api/admin/users/:uid', requireAdminToken, jsonParser, handleAdminUpdateUser);
-app.post('/api/admin/users/:uid', requireAdminToken, jsonParser, handleAdminUpdateUser);
-app.put('/api/admin/users/:uid/membership', requireAdminToken, jsonParser, handleAdminUpdateUser);
-app.post('/api/admin/users/:uid/membership', requireAdminToken, jsonParser, handleAdminUpdateUser);
+app.put('/api/admin/users/:uid', requireAdminPermission('users', 'edit'), jsonParser, handleAdminUpdateUser);
+app.post('/api/admin/users/:uid', requireAdminPermission('users', 'edit'), jsonParser, handleAdminUpdateUser);
+app.put('/api/admin/users/:uid/membership', requireAdminPermission('users', 'edit'), jsonParser, handleAdminUpdateUser);
+app.post('/api/admin/users/:uid/membership', requireAdminPermission('users', 'edit'), jsonParser, handleAdminUpdateUser);
 const handleAdminDeleteUser = async (req, res) => {
   try {
     const uid = String(req.params.uid || '').trim();
@@ -8930,10 +9378,10 @@ const handleAdminDeleteUser = async (req, res) => {
   }
 };
 
-app.delete('/api/admin/users/:uid', requireAdminToken, jsonParser, handleAdminDeleteUser);
-app.post('/api/admin/users/:uid/delete', requireAdminToken, jsonParser, handleAdminDeleteUser);
+app.delete('/api/admin/users/:uid', requireAdminPermission('users', 'delete'), jsonParser, handleAdminDeleteUser);
+app.post('/api/admin/users/:uid/delete', requireAdminPermission('users', 'delete'), jsonParser, handleAdminDeleteUser);
 
-app.post('/api/admin/users/:uid/reset-password', requireAdminToken, jsonParser, async (req, res) => {
+app.post('/api/admin/users/:uid/reset-password', requireAdminPermission('users', 'resetPassword'), jsonParser, async (req, res) => {
   try {
     const uid = String(req.params.uid || '').trim();
     const body = req.body || {};
@@ -9108,7 +9556,7 @@ app.put('/api/admin/catalog', requireAdminToken, jsonParser, (req, res) => {
   }
 });
 
-app.get('/api/admin/smtp-status', requireAdminToken, (req, res) => {
+app.get('/api/admin/smtp-status', requireAdminAnyPermission([['welcomeEmail', 'view'], ['welcomeEmail', 'manageSmtp']]), (req, res) => {
   const cfg = getSmtpConfig();
   const maskedUser = cfg.user
     ? cfg.user.replace(/^([^@]{1,2})[^@]*(@.*)$/, '$1***$2')
@@ -9124,7 +9572,7 @@ app.get('/api/admin/smtp-status', requireAdminToken, (req, res) => {
   });
 });
 
-app.post('/api/admin/test-smtp', requireAdminToken, jsonParser, async (req, res) => {
+app.post('/api/admin/test-smtp', requireAdminPermission('welcomeEmail', 'manageSmtp'), jsonParser, async (req, res) => {
   const to = String(req.body?.to || req.authUser.email || ADMIN_EMAIL).trim();
   if (!isSmtpConfigured()) {
     return res.status(503).json({
@@ -9149,7 +9597,7 @@ app.post('/api/admin/test-smtp', requireAdminToken, jsonParser, async (req, res)
 });
 
 // --- Welcome Email Config, Queue & Apps Script / Gmail OAuth Relay ---
-app.get('/api/admin/welcome-email', requireAdminToken, (req, res) => {
+app.get('/api/admin/welcome-email', requireAdminPermission('welcomeEmail', 'view'), (req, res) => {
   try {
     const store = readAuthStore();
     const config = toPublicWelcomeEmailConfigServer(store.welcomeEmailConfig);
@@ -9170,7 +9618,7 @@ app.get('/api/admin/welcome-email', requireAdminToken, (req, res) => {
   }
 });
 
-app.put('/api/admin/welcome-email/config', requireAdminToken, jsonParser, (req, res) => {
+app.put('/api/admin/welcome-email/config', requireAdminPermission('welcomeEmail', 'edit'), jsonParser, (req, res) => {
   try {
     const store = readAuthStore();
     const nextConfig = sanitizeWelcomeEmailConfigServer(
@@ -9189,7 +9637,7 @@ app.put('/api/admin/welcome-email/config', requireAdminToken, jsonParser, (req, 
   }
 });
 
-app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (req, res) => {
+app.post('/api/admin/welcome-email/send', requireAdminPermission('welcomeEmail', 'sendEmail'), jsonParser, async (req, res) => {
   try {
     const body = req.body || {};
     const store = readAuthStore();
@@ -9624,7 +10072,7 @@ app.post('/api/admin/welcome-email/send', requireAdminToken, jsonParser, async (
   }
 });
 
-app.post('/api/admin/welcome-email/mark-sent', requireAdminToken, jsonParser, (req, res) => {
+app.post('/api/admin/welcome-email/mark-sent', requireAdminPermission('welcomeEmail', 'sendEmail'), jsonParser, (req, res) => {
   try {
     const items = Array.isArray(req.body?.items) ? req.body.items : [];
     const store = readAuthStore();
@@ -9660,7 +10108,7 @@ app.post('/api/admin/welcome-email/mark-sent', requireAdminToken, jsonParser, (r
   }
 });
 
-app.post('/api/admin/welcome-email/dismiss', requireAdminToken, jsonParser, (req, res) => {
+app.post('/api/admin/welcome-email/dismiss', requireAdminPermission('welcomeEmail', 'sendEmail'), jsonParser, (req, res) => {
   try {
     const requestedIds = Array.isArray(req.body?.queueIds)
       ? req.body.queueIds.map((id) => String(id || '').trim()).filter(Boolean)
@@ -9685,7 +10133,7 @@ app.post('/api/admin/welcome-email/dismiss', requireAdminToken, jsonParser, (req
   }
 });
 
-app.post('/api/admin/github-test', requireAdminToken, jsonParser, async (_req, res) => {
+app.post('/api/admin/github-test', requireAdminPermission('connection', 'view'), jsonParser, async (_req, res) => {
   const token = String(process.env.GITHUB_TOKEN || '').trim();
   const [owner = 'suyi-kyaw', repo = 'edu-learning-hub'] = NODE_GITHUB_REPO.split('/').filter(Boolean);
   const fullRepo = `${owner}/${repo}`;
@@ -10018,7 +10466,7 @@ function scanLocalMediaCleanupAudit(opts = {}) {
   };
 }
 
-app.all('/api/admin/media-cleanup-preview', requireAdminToken, jsonParser, (req, res) => {
+app.all('/api/admin/media-cleanup-preview', requireAdminPermission('connection', 'view'), jsonParser, (req, res) => {
   const audit = scanLocalMediaCleanupAudit(req.body || {});
   return res.json({
     success: true,
@@ -10031,7 +10479,7 @@ app.all('/api/admin/media-cleanup-preview', requireAdminToken, jsonParser, (req,
   });
 });
 
-app.post('/api/admin/media-cleanup-execute', requireAdminToken, jsonParser, (req, res) => {
+app.post('/api/admin/media-cleanup-execute', requireAdminPermission('connection', 'syncGithub'), jsonParser, (req, res) => {
   const body = req.body || {};
   const audit = scanLocalMediaCleanupAudit(body);
 
@@ -10657,7 +11105,7 @@ app.put('/api/teacher/classes/:batchId/attendance', requireTeacherOrAdminToken, 
   }
 });
 
-app.get('/api/admin/classes', requireAdminToken, (_req, res) => {
+app.get('/api/admin/classes', requireAdminPermission('classes', 'view'), (_req, res) => {
   try {
     const classesStore = readClassesStore();
     const authStore = readAuthStore();
@@ -10700,7 +11148,7 @@ app.get('/api/admin/classes', requireAdminToken, (_req, res) => {
   }
 });
 
-app.post('/api/admin/classes', requireAdminToken, jsonParser, (req, res) => {
+app.post('/api/admin/classes', requireAdminPermission('classes', 'create'), jsonParser, (req, res) => {
   try {
     const classesStore = readClassesStore();
     const authStore = readAuthStore();
@@ -10728,7 +11176,7 @@ app.post('/api/admin/classes', requireAdminToken, jsonParser, (req, res) => {
   }
 });
 
-app.put('/api/admin/classes/:batchId', requireAdminToken, jsonParser, (req, res) => {
+app.put('/api/admin/classes/:batchId', requireAdminPermission('classes', 'edit'), jsonParser, (req, res) => {
   try {
     const batchId = String(req.params.batchId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
     const classesStore = readClassesStore();
@@ -10758,7 +11206,7 @@ app.put('/api/admin/classes/:batchId', requireAdminToken, jsonParser, (req, res)
   }
 });
 
-app.delete('/api/admin/classes/:batchId', requireAdminToken, (req, res) => {
+app.delete('/api/admin/classes/:batchId', requireAdminPermission('classes', 'delete'), (req, res) => {
   try {
     const batchId = String(req.params.batchId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
     const classesStore = readClassesStore();
