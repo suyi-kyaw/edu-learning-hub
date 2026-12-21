@@ -23,6 +23,9 @@
       "bucket_name": "edu-hub-media"
     }
   ],
+  "ai": {
+    "binding": "AI"
+  },
   "vars": {
     "GITHUB_REPO": "suyi-kyaw/edu-learning-hub",
     "GITHUB_BRANCH": "main",

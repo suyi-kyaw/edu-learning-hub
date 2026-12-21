@@ -11436,6 +11436,9 @@ app.post('/api/teacher/ai-generate-slides', requireTeacherOrAdminToken, jsonPars
     const rawTheme = String(req.body?.accentTheme || 'jade-studio').trim();
     const allowedThemes = new Set(['jade-studio', 'classic-crimson', 'cobalt-ink', 'warm-paper']);
     const accentTheme = allowedThemes.has(rawTheme) ? rawTheme : 'jade-studio';
+    const rawProvider = String(req.body?.provider || 'cloudflare').trim().toLowerCase();
+    const requestedProvider = rawProvider === 'gemini' ? 'gemini' : 'cloudflare';
+    const allowFallback = req.body?.allowFallback !== false;
 
     if (!course || !lessonTitle) {
       return res.status(400).json({
@@ -11444,11 +11447,80 @@ app.post('/api/teacher/ai-generate-slides', requireTeacherOrAdminToken, jsonPars
       });
     }
 
+    const templateLevel = normalizeTeacherCourseToTemplateLevel(course);
+    let fallbackUsed = false;
+    let fallbackReason = '';
+
+    // When Cloudflare Workers AI is selected on the local preview server, try the live Worker first.
+    if (requestedProvider === 'cloudflare') {
+      const workerCandidates = [
+        String(process.env.CLOUDFLARE_WORKER_URL || '').trim().replace(/\/+$/, ''),
+        'https://api.jiede-edu.com',
+        'https://edu-learning-hub.suyi-huper.workers.dev'
+      ].filter((u, idx, arr) => u && /^https:\/\//i.test(u) && arr.indexOf(u) === idx);
+      const authHeader = String(req.headers.authorization || '').trim();
+      let lastCfErr = 'Could not connect to Cloudflare Workers AI.';
+
+      for (const baseUrl of workerCandidates) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 75000);
+        try {
+          const cfResp = await fetch(`${baseUrl}/api/teacher/ai-generate-slides`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(authHeader ? { Authorization: authHeader } : {})
+            },
+            body: JSON.stringify({
+              course,
+              lessonTitle,
+              focusNotes,
+              accentTheme,
+              provider: 'cloudflare',
+              allowFallback: false
+            }),
+            signal: controller.signal
+          });
+          clearTimeout(timer);
+          const cfData = await cfResp.json().catch(() => null);
+          if (cfResp.ok && cfData?.success && cfData?.deck && Array.isArray(cfData.deck.slides) && cfData.deck.slides.length >= 3) {
+            return res.json({
+              success: true,
+              providerUsed: 'cloudflare',
+              fallbackUsed: false,
+              fallbackReason: '',
+              deck: {
+                ...cfData.deck,
+                providerUsed: 'cloudflare',
+                fallbackUsed: false,
+                fallbackReason: ''
+              },
+              sources: Array.isArray(cfData.sources) ? cfData.sources : []
+            });
+          }
+          lastCfErr = String(cfData?.error || `Worker responded HTTP ${cfResp.status}`).trim().slice(0, 220);
+        } catch (cfErr) {
+          clearTimeout(timer);
+          lastCfErr = cfErr?.name === 'AbortError'
+            ? 'Cloudflare Workers AI request timed out.'
+            : String(cfErr?.message || 'Unable to reach Cloudflare Worker.').trim().slice(0, 220);
+        }
+      }
+
+      if (!allowFallback) {
+        return res.status(502).json({ success: false, error: lastCfErr });
+      }
+      fallbackUsed = true;
+      fallbackReason = lastCfErr;
+      console.warn('Cloudflare AI slide generation failed, falling back to Gemini:', lastCfErr);
+    }
+
     const ai = getTeacherGeminiClient();
     if (!ai) {
+      const missingKeyMsg = 'Server Gemini API key (GEMINI_API_KEY) is not configured. Add it in Settings > Secrets and restart.';
       return res.status(503).json({
         success: false,
-        error: 'Server Gemini API key (GEMINI_API_KEY) is not configured. Add it in Settings > Secrets and restart.'
+        error: fallbackUsed ? `Cloudflare AI failed (${fallbackReason}). Gemini fallback unavailable: ${missingKeyMsg}` : missingKeyMsg
       });
     }
 
@@ -11575,36 +11647,53 @@ app.post('/api/teacher/ai-generate-slides', requireTeacherOrAdminToken, jsonPars
       .filter(Boolean)
       .join('\n');
 
-    const interaction = await runFreeGeminiInteraction(primaryPrompt);
+    let interaction;
+    try {
+      interaction = await runFreeGeminiInteraction(primaryPrompt);
+    } catch (gemErr) {
+      const mapped = mapGeminiErrorResponse(gemErr);
+      return res.status(mapped.httpStatus).json({
+        success: false,
+        error: fallbackUsed ? `Cloudflare AI failed (${fallbackReason}). Gemini fallback also failed: ${mapped.error}` : mapped.error
+      });
+    }
+
     const parsed = parseAiJsonSafely(extractOutputText(interaction));
     if (!parsed || !Array.isArray(parsed.slides)) {
+      const msg = 'Gemini returned an unreadable slide response. Please try generating again.';
       return res.status(502).json({
         success: false,
-        error: 'Gemini returned an unreadable slide response. Please try generating again.'
+        error: fallbackUsed ? `Cloudflare AI failed (${fallbackReason}). ${msg}` : msg
       });
     }
 
     const combinedRawSlides = parsed.slides.filter((s) => s && typeof s === 'object');
     const finalSlides = sanitizeAiGeneratedSlides(combinedRawSlides, accentTheme, course);
     if (finalSlides.length < 3) {
+      const msg = 'Generated slide output was incomplete. Please try generating again.';
       return res.status(502).json({
         success: false,
-        error: 'Generated slide output was incomplete. Please try generating again.'
+        error: fallbackUsed ? `Cloudflare AI failed (${fallbackReason}). ${msg}` : msg
       });
     }
 
-    const templateLevel = normalizeTeacherCourseToTemplateLevel(course);
     const deckTitle = String(parsed?.deckTitle || `${course} · ${lessonTitle}`).trim().slice(0, 160);
     const subject = String(parsed?.subject || `${course} AI Lesson Deck`).trim().slice(0, 160);
 
     res.json({
       success: true,
+      providerUsed: 'gemini',
+      fallbackUsed,
+      fallbackReason: fallbackUsed ? fallbackReason : '',
       deck: {
         title: deckTitle,
         templateLevel,
         subject,
         course,
         lessonTitle,
+        providerUsed: 'gemini',
+        fallbackUsed,
+        fallbackReason: fallbackUsed ? fallbackReason : '',
         sources: [],
         slides: finalSlides
       },

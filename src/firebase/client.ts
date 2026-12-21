@@ -16983,12 +16983,16 @@ async function generateTeacherAiSlides(input: {
   lessonTitle: string;
   focusNotes?: string;
   accentTheme?: string;
+  provider?: 'cloudflare' | 'gemini';
 }): Promise<{
   title: string;
   templateLevel: string;
   subject: string;
   course: string;
   lessonTitle: string;
+  providerUsed?: 'cloudflare' | 'gemini';
+  fallbackUsed?: boolean;
+  fallbackReason?: string;
   sources?: Array<{ url: string; title?: string; domain?: string }>;
   slides: any[];
 }> {
@@ -16999,6 +17003,7 @@ async function generateTeacherAiSlides(input: {
   const lessonTitle = String(input?.lessonTitle || '').trim();
   const focusNotes = String(input?.focusNotes || '').trim();
   const accentTheme = String(input?.accentTheme || 'jade-studio').trim();
+  const provider: 'cloudflare' | 'gemini' = input?.provider === 'gemini' ? 'gemini' : 'cloudflare';
   if (!course || !lessonTitle) {
     throw new Error('Please enter both Course and Lesson Title.');
   }
@@ -17014,14 +17019,20 @@ async function generateTeacherAiSlides(input: {
     '/api/teacher/ai-generate-slides',
     {
       method: 'POST',
-      body: JSON.stringify({ course, lessonTitle, focusNotes, accentTheme })
+      body: JSON.stringify({ course, lessonTitle, focusNotes, accentTheme, provider })
     },
     { retries: 0, timeoutMs: 150000 }
   );
   if (!res.ok || !res.data?.success || !res.data.deck) {
     throw new Error(String(res.data?.error || 'AI slide generation failed. Please try again.'));
   }
-  return res.data.deck;
+  const deck = res.data.deck;
+  return {
+    ...deck,
+    providerUsed: deck.providerUsed || res.data.providerUsed || provider,
+    fallbackUsed: Boolean(deck.fallbackUsed ?? res.data.fallbackUsed),
+    fallbackReason: String(deck.fallbackReason ?? res.data.fallbackReason ?? '')
+  };
 }
 
 async function uploadTeacherMedia(

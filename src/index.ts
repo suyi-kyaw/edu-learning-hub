@@ -48,6 +48,7 @@ export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
   MEDIA_BUCKET?: R2BucketLike;
+  AI?: { run: (model: string, input: Record<string, any>) => Promise<any> };
   AUTH_TOKEN_SECRET?: string;
   GITHUB_TOKEN?: string;
   GITHUB_REPO?: string;
@@ -15723,14 +15724,21 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       const rawTheme = String(body?.accentTheme || 'jade-studio').trim();
       const allowedThemes = new Set(['jade-studio', 'classic-crimson', 'cobalt-ink', 'warm-paper']);
       const accentTheme = allowedThemes.has(rawTheme) ? rawTheme : 'jade-studio';
+      const rawProvider = String(body?.provider || 'cloudflare').trim().toLowerCase();
+      const requestedProvider: 'cloudflare' | 'gemini' = rawProvider === 'gemini' ? 'gemini' : 'cloudflare';
+      const allowFallback = body?.allowFallback !== false;
 
       if (!course || !lessonTitle) {
         return fail('Please enter both Course (e.g. HSK2) and Lesson Title (e.g. 还是打车去北大吧).', 400);
       }
 
       const apiKey = String(env.GEMINI_API_KEY || '').trim();
-      if (!apiKey) {
+      const hasCfAi = Boolean(env.AI && typeof env.AI.run === 'function');
+      if (requestedProvider === 'gemini' && !apiKey) {
         return fail('Server Gemini API key (GEMINI_API_KEY) is not configured. Add it in your Cloudflare Worker secrets.', 503);
+      }
+      if (requestedProvider === 'cloudflare' && !hasCfAi && (!allowFallback || !apiKey)) {
+        return fail('Cloudflare Workers AI binding (AI) is not configured on this Worker. Redeploy with the AI binding enabled.', 503);
       }
 
       const slideSchema = {
@@ -15913,15 +15921,107 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         'Generate AT LEAST 20 and up to 30 slides in this single response. Include Hanzi, tone-marked Pinyin, English explanations, cultural notes, extra speaking drills, and multiple quizzes with answer keys in speakerNotes.'
       ].filter(Boolean).join('\n');
 
-      const interaction = await runWorkerInteraction(primaryPrompt);
-      const parsed = parseAiJsonWorker(extractOutputTextWorker(interaction));
-      if (!parsed || !Array.isArray(parsed.slides)) {
-        return fail('Gemini returned an unreadable slide response. Please try generating again.', 502);
-      }
+      const cfJsonShapeNote = [
+        'Respond with ONLY a single valid JSON object (no markdown fences, no commentary) matching this exact shape:',
+        '{"deckTitle":"...","subject":"...","slides":[{"layout":"cover|vocabulary|dialogue|grammar|quiz|blank","kicker":"...","heading":"...","hanzi":"...","pinyin":"...","meaning":"...","items":[{"speaker":"","cn":"...","py":"...","en":"..."}],"speakerNotes":"..."}]}'
+      ].join('\n');
 
-      const finalSlides = sanitizeSlidesWorker(parsed.slides.filter((s: any) => s && typeof s === 'object'));
-      if (finalSlides.length < 3) {
-        return fail('Generated slide output was incomplete. Please try generating again.', 502);
+      const runCloudflareAiWorker = async () => {
+        if (!hasCfAi || !env.AI) {
+          throw Object.assign(new Error('Cloudflare Workers AI binding (AI) is not configured on this Worker.'), { httpStatus: 503 });
+        }
+        const cfCall = env.AI.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
+          messages: [
+            { role: 'system', content: `${systemInstruction}\n\n${cfJsonShapeNote}` },
+            { role: 'user', content: primaryPrompt }
+          ],
+          max_tokens: 8192,
+          temperature: 0.4,
+          response_format: { type: 'json_object' }
+        });
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(Object.assign(new Error('Cloudflare Workers AI request timed out.'), { httpStatus: 504 })), 75000)
+        );
+        const cfResp = (await Promise.race([cfCall, timeoutPromise])) as any;
+        let parsed: any = null;
+        if (cfResp && typeof cfResp === 'object' && Array.isArray(cfResp.slides)) {
+          parsed = cfResp;
+        } else if (cfResp?.response && typeof cfResp.response === 'object' && Array.isArray(cfResp.response.slides)) {
+          parsed = cfResp.response;
+        } else {
+          const rawOut =
+            typeof cfResp === 'string'
+              ? cfResp
+              : typeof cfResp?.response === 'string'
+                ? cfResp.response
+                : typeof cfResp?.result?.response === 'string'
+                  ? cfResp.result.response
+                  : '';
+          parsed = parseAiJsonWorker(rawOut);
+        }
+        if (!parsed || !Array.isArray(parsed.slides)) {
+          throw Object.assign(new Error('Cloudflare Workers AI returned an unreadable slide response.'), { httpStatus: 502 });
+        }
+        const slides = sanitizeSlidesWorker(parsed.slides.filter((s: any) => s && typeof s === 'object'));
+        if (slides.length < 3) {
+          throw Object.assign(new Error('Cloudflare Workers AI returned incomplete slide output.'), { httpStatus: 502 });
+        }
+        return { parsed, slides };
+      };
+
+      const runGeminiWorker = async () => {
+        if (!apiKey) {
+          throw Object.assign(
+            new Error('Server Gemini API key (GEMINI_API_KEY) is not configured. Add it in your Cloudflare Worker secrets.'),
+            { httpStatus: 503 }
+          );
+        }
+        const interaction = await runWorkerInteraction(primaryPrompt);
+        const parsed = parseAiJsonWorker(extractOutputTextWorker(interaction));
+        if (!parsed || !Array.isArray(parsed.slides)) {
+          throw Object.assign(new Error('Gemini returned an unreadable slide response. Please try generating again.'), { httpStatus: 502 });
+        }
+        const slides = sanitizeSlidesWorker(parsed.slides.filter((s: any) => s && typeof s === 'object'));
+        if (slides.length < 3) {
+          throw Object.assign(new Error('Generated slide output was incomplete. Please try generating again.'), { httpStatus: 502 });
+        }
+        return { parsed, slides };
+      };
+
+      let providerUsed: 'cloudflare' | 'gemini' = requestedProvider;
+      let fallbackUsed = false;
+      let fallbackReason = '';
+      let parsed: any = null;
+      let finalSlides: any[] = [];
+
+      if (requestedProvider === 'cloudflare') {
+        try {
+          const cfResult = await runCloudflareAiWorker();
+          parsed = cfResult.parsed;
+          finalSlides = cfResult.slides;
+          providerUsed = 'cloudflare';
+        } catch (cfErr: any) {
+          const cfMsg = String(cfErr?.message || 'Cloudflare Workers AI failed.').trim().slice(0, 220);
+          if (!allowFallback) {
+            return fail(cfMsg, Number(cfErr?.httpStatus || 502));
+          }
+          fallbackUsed = true;
+          fallbackReason = cfMsg;
+          try {
+            const gemResult = await runGeminiWorker();
+            parsed = gemResult.parsed;
+            finalSlides = gemResult.slides;
+            providerUsed = 'gemini';
+          } catch (gemErr: any) {
+            const gemMsg = String(gemErr?.message || 'Gemini fallback failed.').trim();
+            return fail(`Cloudflare AI failed (${cfMsg}). Gemini fallback also failed: ${gemMsg}`, Number(gemErr?.httpStatus || 502));
+          }
+        }
+      } else {
+        const gemResult = await runGeminiWorker();
+        parsed = gemResult.parsed;
+        finalSlides = gemResult.slides;
+        providerUsed = 'gemini';
       }
 
       const hskMatch = course.match(/\b(?:hsk|hks)[\s_-]*0*([1-6])\b/i);
@@ -15929,12 +16029,18 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
       return json({
         success: true,
+        providerUsed,
+        fallbackUsed,
+        fallbackReason: fallbackUsed ? fallbackReason : '',
         deck: {
           title: String(parsed?.deckTitle || `${course} · ${lessonTitle}`).trim().slice(0, 160),
           templateLevel,
           subject: String(parsed?.subject || `${course} AI Lesson Deck`).trim().slice(0, 160),
           course,
           lessonTitle,
+          providerUsed,
+          fallbackUsed,
+          fallbackReason: fallbackUsed ? fallbackReason : '',
           sources: [],
           slides: finalSlides
         },

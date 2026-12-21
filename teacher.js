@@ -2236,14 +2236,23 @@
     dialog.innerHTML = `
       <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:16px;">
         <div>
-          <span class="teacher-eyebrow">Gemini AI · Lesson Architect</span>
+          <span class="teacher-eyebrow">Dual AI · Lesson Architect</span>
           <h2 style="margin:2px 0 4px; font-size:1.3rem;">AI Generate Lesson Slides (20–30 Slides)</h2>
-          <p style="margin:0; font-size:0.88rem; color:var(--text-muted, #64748b);">Uses free-tier Gemini to generate a full 20–30 slide Mandarin lesson with vocabulary, cultural notes, dialogues, grammar, drills, quizzes, and speaker notes.</p>
+          <p style="margin:0; font-size:0.88rem; color:var(--text-muted, #64748b);">Choose Cloudflare Workers AI (automatically falls back to Gemini if unreachable) or generate directly with free-tier Gemini.</p>
         </div>
         <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="aiModalCloseBtn">✕</button>
       </div>
 
       <form id="teacherAiGenForm">
+        <div style="margin-bottom:12px;">
+          <div style="font-size:0.78rem; font-weight:700; color:var(--text-muted, #475569); margin-bottom:6px;">AI Provider</div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;" id="aiProviderSelector" role="radiogroup" aria-label="AI Provider">
+            <button type="button" class="teacher-ai-chip is-active" data-ai-provider="cloudflare" aria-pressed="true" style="text-align:center; padding:8px 10px;">Cloudflare AI · Auto-Fallback</button>
+            <button type="button" class="teacher-ai-chip" data-ai-provider="gemini" aria-pressed="false" style="text-align:center; padding:8px 10px;">Gemini AI (Direct)</button>
+          </div>
+          <div id="aiProviderHint" style="font-size:0.75rem; color:var(--text-muted, #64748b); margin-top:5px;">Uses Llama 3.3 70B on Cloudflare Workers AI first; automatically switches to Gemini if Cloudflare is unavailable.</div>
+        </div>
+
         <div style="margin-bottom:12px;">
           <div style="font-size:0.78rem; font-weight:700; color:var(--text-muted, #475569); margin-bottom:6px;">Quick Course Select</div>
           <div class="teacher-ai-chip-row" id="aiCourseChips">
@@ -2285,7 +2294,7 @@
         <div class="teacher-ai-error" id="aiGenErrorBox" role="alert" hidden></div>
         <div class="teacher-ai-loading" id="aiGenLoadingBox" hidden>
           <span class="teacher-ai-spinner" aria-hidden="true"></span>
-          <span>Generating 20–30 Mandarin slides with Gemini (vocabulary, cultural notes, drills &amp; quizzes)… this usually takes 20–60 seconds.</span>
+          <span id="aiGenLoadingText">Generating 20–30 Mandarin slides with Cloudflare Workers AI (Gemini backup ready)… this usually takes 20–60 seconds.</span>
         </div>
 
         <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:14px;">
@@ -2315,9 +2324,40 @@
     const themeSelect = document.getElementById('aiThemeSelect');
     const errBox = document.getElementById('aiGenErrorBox');
     const loadBox = document.getElementById('aiGenLoadingBox');
+    const loadText = document.getElementById('aiGenLoadingText');
+    const providerHint = document.getElementById('aiProviderHint');
     const submitBtn = document.getElementById('aiGenerateSubmitBtn');
     const cancelBtn = document.getElementById('aiModalCancelBtn');
     const closeBtn = document.getElementById('aiModalCloseBtn');
+    const providerBtns = dialog.querySelectorAll('[data-ai-provider]');
+
+    let selectedProvider = 'cloudflare';
+    const syncProviderUi = () => {
+      providerBtns.forEach((btn) => {
+        const val = String(btn.getAttribute('data-ai-provider') || 'cloudflare');
+        const active = val === selectedProvider;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      if (providerHint) {
+        providerHint.textContent = selectedProvider === 'cloudflare'
+          ? 'Uses Llama 3.3 70B on Cloudflare Workers AI first; automatically switches to Gemini if Cloudflare is unavailable.'
+          : 'Calls free-tier Gemini directly without trying Cloudflare Workers AI first.';
+      }
+      if (loadText) {
+        loadText.textContent = selectedProvider === 'cloudflare'
+          ? 'Generating 20–30 Mandarin slides with Cloudflare Workers AI (Gemini backup ready)… this usually takes 20–60 seconds.'
+          : 'Generating 20–30 Mandarin slides directly with Gemini… this usually takes 20–60 seconds.';
+      }
+    };
+    providerBtns.forEach((btn) => {
+      btn.onclick = () => {
+        if (isGenerating) return;
+        selectedProvider = btn.getAttribute('data-ai-provider') === 'gemini' ? 'gemini' : 'cloudflare';
+        syncProviderUi();
+      };
+    });
+    syncProviderUi();
 
     function syncChips() {
       const cur = String(courseInput?.value || '').trim().toLowerCase();
@@ -2373,13 +2413,15 @@
       titleInput.disabled = true;
       focusInput.disabled = true;
       themeSelect.disabled = true;
+      providerBtns.forEach((b) => { b.disabled = true; });
 
       try {
         const generated = await api.generateTeacherAiSlides({
           course,
           lessonTitle,
           focusNotes,
-          accentTheme
+          accentTheme,
+          provider: selectedProvider
         });
         const slides = Array.isArray(generated?.slides) ? generated.slides.map((s) => makeSlide(s)) : [];
         if (slides.length === 0) {
@@ -2411,9 +2453,11 @@
         renderRoot();
         await persistDeckNow(newDeck, true);
         if (window.LinguaAuthUI?.showToast) {
-          const srcCount = Array.isArray(generated?.sources) ? generated.sources.length : 0;
-          const srcMsg = srcCount > 0 ? ` using ${srcCount} web source${srcCount === 1 ? '' : 's'}` : '';
-          window.LinguaAuthUI.showToast(`AI generated ${slides.length} slides${srcMsg} for "${lessonTitle}".`);
+          const used = generated?.providerUsed === 'cloudflare' ? 'Cloudflare Workers AI' : 'Gemini AI';
+          const toastMsg = generated?.fallbackUsed
+            ? `Cloudflare AI unavailable — generated ${slides.length} slides using ${used}.`
+            : `Generated ${slides.length} slides using ${used} for "${lessonTitle}".`;
+          window.LinguaAuthUI.showToast(toastMsg);
         }
       } catch (err) {
         isGenerating = false;
@@ -2428,6 +2472,7 @@
         titleInput.disabled = false;
         focusInput.disabled = false;
         themeSelect.disabled = false;
+        providerBtns.forEach((b) => { b.disabled = false; });
       }
     };
   }
