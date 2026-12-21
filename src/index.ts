@@ -15740,7 +15740,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           subject: { type: 'string', description: 'Brief English subtitle summarizing the lesson focus.' },
           slides: {
             type: 'array',
-            description: 'Ordered array of 20 to 38 comprehensive classroom slides based on search depth.',
+            description: 'Ordered array of 20 to 30 comprehensive classroom slides.',
             items: {
               type: 'object',
               properties: {
@@ -15773,12 +15773,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       };
 
       const systemInstruction = [
-        'You are a senior Mandarin Chinese curriculum designer creating rich, web-researched classroom presentation decks for live teachers.',
-        'Use Google Search to verify authentic Chinese usage, cultural context, real-world facts, idioms, etiquette, and modern examples relevant to the Course and Lesson Title.',
+        'You are a senior Mandarin Chinese curriculum designer creating comprehensive, classroom-ready presentation decks for live teachers.',
         'Use English explanations paired with natural Simplified Chinese (Hanzi) and accurate tone-marked Pinyin throughout.',
-        'Produce AT LEAST 20 and up to 36 well-paced classroom slides (scale the count naturally higher when search results reveal rich cultural facts, usage nuances, or extra practice points). NEVER return fewer than 20 slides.',
+        'Produce AT LEAST 20 and up to 30 well-paced classroom slides in a single complete deck. NEVER return fewer than 20 slides.',
         'Keep each slide projector-friendly with crisp, concise cards (2 to 5 items per slide, no huge paragraphs).',
-        'Recommended full-lesson arc: 1) cover, 2) warm-up & goals, 3-6) core vocabulary & collocations, 7) pronunciation & tone tips, 8-10) cultural facts & real-world context from search results, 11-12) situational dialogues with speakers, 13-15) grammar patterns & common mistakes, 16-17) guided speaking & role-play drills, 18-20) comprehension & sentence-building quizzes (answer keys in speakerNotes), 21+) summary & homework.',
+        'Recommended full-lesson arc: 1) cover, 2) warm-up & goals, 3-6) core vocabulary & collocations, 7) pronunciation & tone tips, 8-10) cultural context, etiquette & real-world usage notes, 11-12) situational dialogues with speakers, 13-15) grammar patterns & common mistakes, 16-17) guided speaking & role-play drills, 18-20) comprehension & sentence-building quizzes (answer keys in speakerNotes), 21-24+) extra drills, review checklist & homework.',
         'Valid slide layout values are strictly: cover, vocabulary, dialogue, grammar, quiz, blank.',
         'Provide practical presenter teaching tips in speakerNotes on every slide.'
       ].join('\n');
@@ -15815,36 +15814,12 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         return chunks.join('');
       };
 
-      const extractSourcesWorker = (interaction: any): Array<{ url: string; title: string; domain: string }> => {
-        const byUrl = new Map<string, { url: string; title: string; domain: string }>();
-        const steps = Array.isArray(interaction?.steps) ? interaction.steps : [];
-        for (const step of steps) {
-          if (step?.type !== 'model_output' || !Array.isArray(step.content)) continue;
-          for (const block of step.content) {
-            if (block?.type !== 'text' || !Array.isArray(block.annotations)) continue;
-            for (const ann of block.annotations) {
-              if (ann?.type !== 'url_citation' || !ann.url) continue;
-              const cleanUrl = String(ann.url || '').trim();
-              if (!/^https?:\/\//i.test(cleanUrl) || byUrl.has(cleanUrl)) continue;
-              let domain = 'web';
-              try { domain = new URL(cleanUrl).hostname.replace(/^www\./i, ''); } catch (_) {}
-              byUrl.set(cleanUrl, {
-                url: cleanUrl,
-                title: String(ann.title || domain || 'Web Source').trim().slice(0, 140),
-                domain
-              });
-            }
-          }
-        }
-        return Array.from(byUrl.values()).slice(0, 16);
-      };
-
       const runWorkerInteraction = async (promptText: string) => {
         const payload = JSON.stringify({
           model: 'gemini-helium',
           input: promptText,
           system_instruction: systemInstruction,
-          tools: [{ type: 'google_search' }],
+          generation_config: { thinking_level: 'low' },
           store: false,
           response_format: {
             type: 'text',
@@ -15875,11 +15850,17 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           lastErrText = await resp.text().catch(() => `HTTP ${resp.status}`);
           if (resp.status !== 404) break;
         }
+        if (lastStatus === 402 || /prepayment credits are depleted|prepaid|billing account|credits are depleted/i.test(lastErrText)) {
+          throw Object.assign(
+            new Error('Your Gemini API key is linked to an AI Studio project with depleted prepayment credits ($0 balance). To use the free tier, unlink billing from that project or create a fresh Free Tier API key in Google AI Studio (without billing attached) and update GEMINI_API_KEY in your Cloudflare Worker secrets.'),
+            { httpStatus: 402 }
+          );
+        }
         if (lastStatus === 400 || lastStatus === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(lastErrText)) {
           throw Object.assign(new Error('Gemini API key was rejected or is invalid. Please verify GEMINI_API_KEY in Worker secrets.'), { httpStatus: 400 });
         }
         if (lastStatus === 429 || /RESOURCE_EXHAUSTED|quota/i.test(lastErrText)) {
-          throw Object.assign(new Error('Gemini AI rate or quota limit reached. Please wait a moment or check your billing quota.'), { httpStatus: 429 });
+          throw Object.assign(new Error('Gemini free-tier rate or quota limit reached. Please wait a minute and try again.'), { httpStatus: 429 });
         }
         throw Object.assign(new Error(lastErrText.slice(0, 260) || 'AI slide generation failed.'), { httpStatus: 502 });
       };
@@ -15928,85 +15909,19 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         `Course: ${course}`,
         `Lesson Title: ${lessonTitle}`,
         focusNotes ? `Teacher Focus Instructions: ${focusNotes}` : '',
-        'Search the web for authentic Mandarin examples, cultural context, modern usage notes, and common learner pitfalls related to this lesson.',
-        'Generate a comprehensive, classroom-ready Mandarin deck with AT LEAST 22 slides (up to 36 slides based on how rich the search results are). Include Hanzi, tone-marked Pinyin, English explanations, cultural facts, extra drills, and multiple quizzes with answer keys.'
+        'Create a comprehensive, classroom-ready Mandarin lesson deck using authentic Chinese usage, cultural context, etiquette, idioms, and common learner pitfalls related to this lesson.',
+        'Generate AT LEAST 20 and up to 30 slides in this single response. Include Hanzi, tone-marked Pinyin, English explanations, cultural notes, extra speaking drills, and multiple quizzes with answer keys in speakerNotes.'
       ].filter(Boolean).join('\n');
 
-      const firstInteraction = await runWorkerInteraction(primaryPrompt);
-      const allSourcesMap = new Map<string, { url: string; title: string; domain: string }>();
-      for (const s of extractSourcesWorker(firstInteraction)) allSourcesMap.set(s.url, s);
-
-      const firstParsed = parseAiJsonWorker(extractOutputTextWorker(firstInteraction));
-      if (!firstParsed || !Array.isArray(firstParsed.slides)) {
+      const interaction = await runWorkerInteraction(primaryPrompt);
+      const parsed = parseAiJsonWorker(extractOutputTextWorker(interaction));
+      if (!parsed || !Array.isArray(parsed.slides)) {
         return fail('Gemini returned an unreadable slide response. Please try generating again.', 502);
       }
 
-      const combinedRawSlides = firstParsed.slides.filter((s: any) => s && typeof s === 'object');
-      const minContentTarget = allSourcesMap.size > 0 ? 19 : 20;
-
-      if (combinedRawSlides.length < minContentTarget) {
-        const needed = Math.max(4, minContentTarget - combinedRawSlides.length + 2);
-        const existingHeadings = combinedRawSlides.map((s: any, i: number) => `${i + 1}. ${String(s?.heading || '').trim()}`).join('\n');
-        const expandPrompt = [
-          `Course: ${course}`,
-          `Lesson Title: ${lessonTitle}`,
-          focusNotes ? `Teacher Focus Instructions: ${focusNotes}` : '',
-          `We already have these ${combinedRawSlides.length} slides:\n${existingHeadings}`,
-          `Search the web for additional cultural facts, practical collocations, real-life dialogue variations, common mistakes, speaking drills, and quiz questions related to "${lessonTitle}".`,
-          `Generate ${needed} BRAND-NEW non-duplicate slides (do NOT repeat the cover or existing headings) to bring this full Mandarin lesson past 20 slides.`
-        ].filter(Boolean).join('\n');
-        try {
-          const expandInteraction = await runWorkerInteraction(expandPrompt);
-          for (const s of extractSourcesWorker(expandInteraction)) {
-            if (!allSourcesMap.has(s.url)) allSourcesMap.set(s.url, s);
-          }
-          const expandParsed = parseAiJsonWorker(extractOutputTextWorker(expandInteraction));
-          if (expandParsed && Array.isArray(expandParsed.slides)) {
-            const seenHeadings = new Set(combinedRawSlides.map((s: any) => String(s?.heading || '').trim().toLowerCase()));
-            for (const extra of expandParsed.slides) {
-              if (!extra || typeof extra !== 'object') continue;
-              const hk = String(extra.heading || '').trim().toLowerCase();
-              if (extra.layout === 'cover' || (hk && seenHeadings.has(hk))) continue;
-              if (hk) seenHeadings.add(hk);
-              combinedRawSlides.push(extra);
-              if (combinedRawSlides.length >= 39) break;
-            }
-          }
-        } catch (_) {}
-      }
-
-      const contentSlides = sanitizeSlidesWorker(combinedRawSlides);
-      if (contentSlides.length < 3) {
+      const finalSlides = sanitizeSlidesWorker(parsed.slides.filter((s: any) => s && typeof s === 'object'));
+      if (finalSlides.length < 3) {
         return fail('Generated slide output was incomplete. Please try generating again.', 502);
-      }
-
-      const groundedSources = Array.from(allSourcesMap.values()).slice(0, 16);
-      let finalSlides = contentSlides.slice(0, 40);
-      if (groundedSources.length > 0) {
-        const compactRef = groundedSources.slice(0, 4).map((s) => `• ${s.title}: ${s.url}`).join('\n');
-        const trimmed = contentSlides.slice(0, 39);
-        trimmed.forEach((sl, idx) => {
-          const existingNotes = String(sl.speakerNotes || '').trim();
-          const shouldAttach = idx === 0 || idx === trimmed.length - 1 || /cultur|fact|history|background|context|etiquette|custom|real-world/i.test(`${sl.kicker} ${sl.heading}`);
-          if (shouldAttach && !existingNotes.includes('Sources:')) {
-            sl.speakerNotes = `${existingNotes}${existingNotes ? '\n\n' : ''}Sources:\n${compactRef}`.slice(0, 1800);
-          }
-        });
-        trimmed.push({
-          id: `sl_ai_src_${Date.now().toString(36)}_${randomHexWorker(2)}`,
-          layout: 'blank',
-          accentTheme,
-          kicker: `${course} · References`,
-          heading: 'Search Sources & References · 参考来源',
-          hanzi: '参考资料',
-          pinyin: 'Cānkǎo zīliào',
-          meaning: `Grounded web references used to verify vocabulary, cultural context, and real-world examples (${groundedSources.length} source${groundedSources.length === 1 ? '' : 's'}).`,
-          items: groundedSources.slice(0, 6).map((s) => ({ cn: s.title, py: s.domain || 'Web Reference', en: s.url })),
-          speakerNotes: `All Web Sources (${groundedSources.length}):\n${groundedSources.map((s, i) => `${i + 1}. ${s.title} — ${s.url}`).join('\n')}`.slice(0, 1800),
-          inkStrokes: [],
-          typedNotes: []
-        });
-        finalSlides = trimmed.slice(0, 40);
       }
 
       const hskMatch = course.match(/\b(?:hsk|hks)[\s_-]*0*([1-6])\b/i);
@@ -16015,15 +15930,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       return json({
         success: true,
         deck: {
-          title: String(firstParsed?.deckTitle || `${course} · ${lessonTitle}`).trim().slice(0, 160),
+          title: String(parsed?.deckTitle || `${course} · ${lessonTitle}`).trim().slice(0, 160),
           templateLevel,
-          subject: String(firstParsed?.subject || `${course} Search-Grounded AI Lesson Deck`).trim().slice(0, 160),
+          subject: String(parsed?.subject || `${course} AI Lesson Deck`).trim().slice(0, 160),
           course,
           lessonTitle,
-          sources: groundedSources,
+          sources: [],
           slides: finalSlides
         },
-        sources: groundedSources
+        sources: []
       });
     } catch (err: any) {
       return fail(err?.message || 'AI slide generation failed.', Number(err?.httpStatus || 502));

@@ -11398,6 +11398,12 @@ function attachSourcesToSlides(slides, sources, accentTheme, courseLabel) {
 function mapGeminiErrorResponse(err) {
   const status = Number(err?.status || err?.code || 0);
   const rawMsg = String(err?.message || 'Gemini AI request failed.').trim();
+  if (status === 402 || /prepayment credits are depleted|prepaid|billing account|credits are depleted/i.test(rawMsg)) {
+    return {
+      httpStatus: 402,
+      error: 'Your Gemini API key is linked to an AI Studio project with depleted prepayment credits ($0 balance). To use the free tier, unlink billing from that project or create a fresh Free Tier API key in Google AI Studio (without billing attached) and update GEMINI_API_KEY in Settings > Secrets (and your Cloudflare Worker secrets for the live site).'
+    };
+  }
   if (status === 403 || status === 400 || /PERMISSION_DENIED|API_KEY_INVALID|API key not valid/i.test(rawMsg)) {
     return {
       httpStatus: 400,
@@ -11407,7 +11413,7 @@ function mapGeminiErrorResponse(err) {
   if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(rawMsg)) {
     return {
       httpStatus: 429,
-      error: 'Gemini AI rate or quota limit reached. Please wait a moment or check your billing quota in Settings > Secrets.'
+      error: 'Gemini free-tier rate or quota limit reached. Please wait a minute and try again.'
     };
   }
   if (status === 404 || /NOT_FOUND|not found/i.test(rawMsg)) {
@@ -11453,7 +11459,7 @@ app.post('/api/teacher/ai-generate-slides', requireTeacherOrAdminToken, jsonPars
         subject: { type: 'string', description: 'Brief English subtitle summarizing the lesson focus.' },
         slides: {
           type: 'array',
-          description: 'Ordered array of 20 to 38 comprehensive classroom slides based on search depth.',
+          description: 'Ordered array of 20 to 30 comprehensive classroom slides.',
           items: {
             type: 'object',
             properties: {
@@ -11479,7 +11485,7 @@ app.post('/api/teacher/ai-generate-slides', requireTeacherOrAdminToken, jsonPars
               },
               speakerNotes: {
                 type: 'string',
-                description: 'Teacher speaking cues, answer keys for quiz slides, and brief reference notes.'
+                description: 'Teacher speaking cues, classroom pacing tips, and answer keys for quiz slides.'
               }
             },
             required: ['layout', 'kicker', 'heading', 'hanzi', 'pinyin', 'meaning', 'items', 'speakerNotes']
@@ -11490,27 +11496,44 @@ app.post('/api/teacher/ai-generate-slides', requireTeacherOrAdminToken, jsonPars
     };
 
     const systemInstruction = [
-      'You are a senior Mandarin Chinese curriculum designer creating rich, web-researched classroom presentation decks for live teachers.',
-      'Use Google Search to verify authentic Chinese usage, cultural context, real-world facts, idioms, etiquette, and modern examples relevant to the Course and Lesson Title.',
+      'You are a senior Mandarin Chinese curriculum designer creating comprehensive, classroom-ready presentation decks for live teachers.',
       'Use English explanations paired with natural Simplified Chinese (Hanzi) and accurate tone-marked Pinyin throughout.',
-      'Produce AT LEAST 20 and up to 36 well-paced classroom slides (scale the count naturally higher when search results reveal rich cultural facts, usage nuances, or extra practice points). NEVER return fewer than 20 slides.',
+      'Produce AT LEAST 20 and up to 30 well-paced classroom slides in a single complete deck. NEVER return fewer than 20 slides.',
       'Keep each slide projector-friendly with crisp, concise cards (2 to 5 items per slide, no huge paragraphs).',
-      'Recommended full-lesson arc (expand freely with extra cultural & drill slides):',
+      'Recommended full-lesson arc:',
       '1) cover: Lesson Cover (title, pinyin, English theme)',
       '2) blank: Warm-Up Discussion & Learning Goals',
       '3-6) vocabulary: Core Vocabulary, Key Phrases, Collocations & Useful Extensions (3-4 words per slide)',
       '7) blank: Pronunciation, Tone & Listening Tips',
-      '8-10) blank: Cultural Facts, Etiquette & Real-World Context grounded in search results',
+      '8-10) blank: Cultural Context, Etiquette & Real-World Usage Notes',
       '11-12) dialogue: Situational Dialogue Part 1 & Part 2 (realistic natural conversations with speaker labels)',
       '13-15) grammar: Grammar Focus Patterns, Usage Contrasts & Common Learner Mistakes',
       '16-17) blank: Guided Pair Practice, Substitution Drills & Role-Play Scenarios',
       '18-20) quiz: Multiple Comprehension, Fill-in-the-Blank & Sentence-Building Mini-Quizzes (with 4 options A/B/C/D and full answer key + explanation in speakerNotes)',
-      '21+) blank: Review Checklist, Key Takeaways & Take-Home Practice Assignment (plus extra slides if search found more valuable facts).',
+      '21-24+) blank: Extra Drills, Review Checklist, Key Takeaways & Take-Home Practice Assignment.',
       'Valid slide layout values are strictly: cover, vocabulary, dialogue, grammar, quiz, blank.',
       'Provide practical presenter teaching tips in speakerNotes on every slide.'
     ].join('\n');
 
-    const runGroundedInteraction = async (promptText) => {
+    const extractOutputText = (interaction) => {
+      if (typeof interaction?.output_text === 'string' && interaction.output_text.trim()) {
+        return interaction.output_text;
+      }
+      const steps = Array.isArray(interaction?.steps) ? interaction.steps : [];
+      const chunks = [];
+      for (const step of steps) {
+        if (step?.type === 'model_output' && Array.isArray(step.content)) {
+          for (const block of step.content) {
+            if (block?.type === 'text' && typeof block.text === 'string') {
+              chunks.push(block.text);
+            }
+          }
+        }
+      }
+      return chunks.join('');
+    };
+
+    const runFreeGeminiInteraction = async (promptText) => {
       let lastErr = null;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
@@ -11518,7 +11541,7 @@ app.post('/api/teacher/ai-generate-slides', requireTeacherOrAdminToken, jsonPars
             model: 'gemini-helium',
             input: promptText,
             system_instruction: systemInstruction,
-            tools: [{ type: 'google_search' }],
+            generation_config: { thinking_level: 'low' },
             store: false,
             response_format: {
               type: 'text',
@@ -11529,7 +11552,9 @@ app.post('/api/teacher/ai-generate-slides', requireTeacherOrAdminToken, jsonPars
         } catch (err) {
           lastErr = err;
           const status = Number(err?.status || err?.code || 0);
-          if (status >= 400 && status < 500 && status !== 429) {
+          const msg = String(err?.message || '');
+          // Never retry billing/auth/client errors.
+          if (status === 402 || /prepayment credits|billing account/i.test(msg) || (status >= 400 && status < 500 && status !== 429)) {
             throw err;
           }
           if (attempt === 0) {
@@ -11544,79 +11569,33 @@ app.post('/api/teacher/ai-generate-slides', requireTeacherOrAdminToken, jsonPars
       `Course: ${course}`,
       `Lesson Title: ${lessonTitle}`,
       focusNotes ? `Teacher Focus Instructions: ${focusNotes}` : '',
-      'Search the web for authentic Mandarin examples, cultural context, modern usage notes, and common learner pitfalls related to this lesson.',
-      'Generate a comprehensive, classroom-ready Mandarin deck with AT LEAST 22 slides (up to 36 slides based on how rich the search results are). Include Hanzi, tone-marked Pinyin, English explanations, cultural facts, extra drills, and multiple quizzes with answer keys.'
+      'Create a comprehensive, classroom-ready Mandarin lesson deck using authentic Chinese usage, cultural context, etiquette, idioms, and common learner pitfalls related to this lesson.',
+      'Generate AT LEAST 20 and up to 30 slides in this single response. Include Hanzi, tone-marked Pinyin, English explanations, cultural notes, extra speaking drills, and multiple quizzes with answer keys in speakerNotes.'
     ]
       .filter(Boolean)
       .join('\n');
 
-    const firstInteraction = await runGroundedInteraction(primaryPrompt);
-    const allSourcesMap = new Map();
-    for (const s of extractGroundedSourcesFromInteraction(firstInteraction)) {
-      allSourcesMap.set(s.url, s);
-    }
-
-    const firstParsed = parseAiJsonSafely(firstInteraction?.output_text);
-    if (!firstParsed || !Array.isArray(firstParsed.slides)) {
+    const interaction = await runFreeGeminiInteraction(primaryPrompt);
+    const parsed = parseAiJsonSafely(extractOutputText(interaction));
+    if (!parsed || !Array.isArray(parsed.slides)) {
       return res.status(502).json({
         success: false,
         error: 'Gemini returned an unreadable slide response. Please try generating again.'
       });
     }
 
-    let combinedRawSlides = firstParsed.slides.filter((s) => s && typeof s === 'object');
-    const minContentTarget = allSourcesMap.size > 0 ? 19 : 20;
-
-    // Auto-expand once if the first search pass returned fewer than the strict 20-slide minimum.
-    if (combinedRawSlides.length < minContentTarget) {
-      const needed = Math.max(4, minContentTarget - combinedRawSlides.length + 2);
-      const existingHeadings = combinedRawSlides.map((s, i) => `${i + 1}. ${String(s?.heading || '').trim()}`).join('\n');
-      const expandPrompt = [
-        `Course: ${course}`,
-        `Lesson Title: ${lessonTitle}`,
-        focusNotes ? `Teacher Focus Instructions: ${focusNotes}` : '',
-        `We already have these ${combinedRawSlides.length} slides:\n${existingHeadings}`,
-        `Search the web for additional cultural facts, practical collocations, real-life dialogue variations, common mistakes, speaking drills, and quiz questions related to "${lessonTitle}".`,
-        `Generate ${needed} BRAND-NEW non-duplicate slides (do NOT repeat the cover or existing headings) to bring this full Mandarin lesson past 20 slides.`
-      ]
-        .filter(Boolean)
-        .join('\n');
-      try {
-        const expandInteraction = await runGroundedInteraction(expandPrompt);
-        for (const s of extractGroundedSourcesFromInteraction(expandInteraction)) {
-          if (!allSourcesMap.has(s.url)) allSourcesMap.set(s.url, s);
-        }
-        const expandParsed = parseAiJsonSafely(expandInteraction?.output_text);
-        if (expandParsed && Array.isArray(expandParsed.slides)) {
-          const seenHeadings = new Set(combinedRawSlides.map((s) => String(s?.heading || '').trim().toLowerCase()));
-          for (const extra of expandParsed.slides) {
-            if (!extra || typeof extra !== 'object') continue;
-            const hk = String(extra.heading || '').trim().toLowerCase();
-            if (extra.layout === 'cover' || (hk && seenHeadings.has(hk))) continue;
-            if (hk) seenHeadings.add(hk);
-            combinedRawSlides.push(extra);
-            if (combinedRawSlides.length >= 39) break;
-          }
-        }
-      } catch (expandErr) {
-        console.warn('AI slides expansion pass warning:', expandErr?.message || expandErr);
-      }
-    }
-
-    const sanitizedContent = sanitizeAiGeneratedSlides(combinedRawSlides, accentTheme, course);
-    if (sanitizedContent.length < 3) {
+    const combinedRawSlides = parsed.slides.filter((s) => s && typeof s === 'object');
+    const finalSlides = sanitizeAiGeneratedSlides(combinedRawSlides, accentTheme, course);
+    if (finalSlides.length < 3) {
       return res.status(502).json({
         success: false,
         error: 'Generated slide output was incomplete. Please try generating again.'
       });
     }
 
-    const groundedSources = Array.from(allSourcesMap.values()).slice(0, 16);
-    const finalSlides = attachSourcesToSlides(sanitizedContent, groundedSources, accentTheme, course);
-
     const templateLevel = normalizeTeacherCourseToTemplateLevel(course);
-    const deckTitle = String(firstParsed?.deckTitle || `${course} · ${lessonTitle}`).trim().slice(0, 160);
-    const subject = String(firstParsed?.subject || `${course} Search-Grounded AI Lesson Deck`).trim().slice(0, 160);
+    const deckTitle = String(parsed?.deckTitle || `${course} · ${lessonTitle}`).trim().slice(0, 160);
+    const subject = String(parsed?.subject || `${course} AI Lesson Deck`).trim().slice(0, 160);
 
     res.json({
       success: true,
@@ -11626,10 +11605,10 @@ app.post('/api/teacher/ai-generate-slides', requireTeacherOrAdminToken, jsonPars
         subject,
         course,
         lessonTitle,
-        sources: groundedSources,
+        sources: [],
         slides: finalSlides
       },
-      sources: groundedSources
+      sources: []
     });
   } catch (err) {
     console.error('POST /api/teacher/ai-generate-slides error:', err);
