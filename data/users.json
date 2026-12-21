@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-21T03:06:14.108Z",
+  "updatedAt": "2026-12-21T03:13:16.728Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -159,7 +159,7 @@
       "pendingUnlockRequestsJson": "[]",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-20T02:04:32.515Z",
-      "updatedAt": "2026-12-21T03:06:13.622Z"
+      "updatedAt": "2026-12-21T03:06:16.788Z"
     },
     "usr_mwni0pey_0c6d": {
       "uid": "usr_mwni0pey_0c6d",
@@ -384,7 +384,7 @@
       "status": "rejected",
       "adminNote": "Payment could not be verified",
       "createdAt": "2026-12-21T03:04:52.324Z",
-      "updatedAt": "2026-12-21T03:06:13.622Z"
+      "updatedAt": "2026-12-21T03:06:16.788Z"
     },
     {
       "requestId": "req_ce594e65afb9",
@@ -613,11 +613,6 @@
       "email": "test@test.com",
       "deletedAt": "2026-12-16T09:35:34.017Z"
     },
-    "usr_996fbd48ae48ce330179": {
-      "uid": "usr_996fbd48ae48ce330179",
-      "email": "",
-      "deletedAt": "2026-12-18T12:45:15.306Z"
-    },
     "usr_0f8147e000a2abbf572a": {
       "uid": "usr_0f8147e000a2abbf572a",
       "email": "",
@@ -692,6 +687,16 @@
       "uid": "usr_7b59f59d18dbc315f276",
       "email": "test_session_1797392621529@example.com",
       "deletedAt": "2026-12-20T13:05:24.360Z"
+    },
+    "usr_996fbd48ae48ce330179": {
+      "uid": "usr_996fbd48ae48ce330179",
+      "email": "dom_sync_test_1796298925507@example.com",
+      "deletedAt": "2026-12-21T03:13:16.584Z"
+    },
+    "dom_sync_test_1796298925507@example.com": {
+      "uid": "usr_996fbd48ae48ce330179",
+      "email": "dom_sync_test_1796298925507@example.com",
+      "deletedAt": "2026-12-21T03:13:16.584Z"
     }
   }
 }
