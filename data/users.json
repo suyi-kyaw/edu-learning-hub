@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-21T02:34:02.870Z",
+  "updatedAt": "2026-12-21T03:03:32.478Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -136,7 +136,7 @@
       "email": "jiedeedu@gmail.com",
       "phoneNumber": "+9591234566",
       "dob": "2002-12-12",
-      "passwordHash": "sha256$056bec132d1d5bcb15dc3719b49544d9$8c04a6b32c2d0fe63a9e31a292a5b25134e5f802fcb429525bb3fa3d6056c9f7",
+      "passwordHash": "sha256$884cc3967d7f73213fb9bdf5e27382db$6a2ce2faf065a1c1cc64a22efea7ccea4b6f064403a50be83557d6fb8f746b9c",
       "role": "student",
       "accountStatus": "active",
       "membershipStatus": "free",
@@ -159,7 +159,7 @@
       "pendingUnlockRequestsJson": "[]",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-20T02:04:32.515Z",
-      "updatedAt": "2026-12-21T02:34:02.658Z"
+      "updatedAt": "2026-12-21T03:03:32.252Z"
     },
     "usr_mwni0pey_0c6d": {
       "uid": "usr_mwni0pey_0c6d",
@@ -399,8 +399,8 @@
       "xp": 0,
       "hasExercises": true,
       "showInLessonPage": true,
-      "updatedBy": "syndkyaw@gmail.com",
-      "updatedAt": "2026-12-15T13:13:40.447Z"
+      "updatedBy": "",
+      "updatedAt": "2026-12-21T02:46:38.036Z"
     },
     "hsk-4861": {
       "lessonId": "hsk-4861",
@@ -413,8 +413,8 @@
       "xp": 0,
       "hasExercises": true,
       "showInLessonPage": true,
-      "updatedBy": "syndkyaw@gmail.com",
-      "updatedAt": "2026-12-15T13:14:24.264Z"
+      "updatedBy": "",
+      "updatedAt": "2026-12-21T02:46:38.036Z"
     },
     "hsk-8071": {
       "lessonId": "hsk-8071",
@@ -427,8 +427,8 @@
       "xp": 0,
       "hasExercises": true,
       "showInLessonPage": false,
-      "updatedBy": "syndkyaw@gmail.com",
-      "updatedAt": "2026-12-15T13:15:14.083Z"
+      "updatedBy": "",
+      "updatedAt": "2026-12-21T02:46:38.036Z"
     }
   },
   "deletedUsers": {
