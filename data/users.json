@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-21T11:30:43.078Z",
+  "updatedAt": "2026-12-21T11:30:45.828Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -28,11 +28,11 @@
       "lastLessonTab": "",
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"complete\",\"maxPct\":100,\"updatedAt\":\"2026-12-16T02:41:57.400Z\"}}}",
-      "lessonProgressJson": "{\"hsk2-01\":{\"completedTabs\":[\"video\"],\"totalTabs\":6,\"highestUnlockedTab\":\"listening\",\"lastCompletedTab\":\"video\",\"progressPct\":17,\"isCompleted\":false,\"updatedAt\":\"2026-12-16T02:41:58.717Z\"}}",
+      "lessonProgressJson": "{\"hsk2-01\":{\"completedTabs\":[\"video\"],\"totalTabs\":5,\"highestUnlockedTab\":\"listening\",\"lastCompletedTab\":\"video\",\"progressPct\":20,\"isCompleted\":false,\"updatedAt\":\"2026-12-16T02:41:58.717Z\"}}",
       "pendingUnlockRequestsJson": "[]",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-16T11:30:19.309Z"
+      "updatedAt": "2026-12-21T11:30:45.506Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
