@@ -390,9 +390,12 @@ export interface TeacherPresentationRecord {
 
 export interface ClassScheduleSlot {
   id: string;
+  slotId?: string;
   dayOfWeek: string;
   startTime: string;
   endTime: string;
+  timeRange?: string;
+  startDate?: string;
   platform: string;
   meetingUrl: string;
   topic: string;
@@ -16648,8 +16651,13 @@ function sanitizeClassBatchLocal(
 
 async function saveTeacherOnlineClass(
   batchId: string,
-  payload: { scheduleSlots: ClassScheduleSlot[]; sessionNotes: string }
-): Promise<ClassBatch> {
+  payload: {
+    scheduleSlots: ClassScheduleSlot[];
+    sessionNotes: string;
+    notifyStudents?: boolean;
+    notifySlots?: ClassScheduleSlot[];
+  }
+): Promise<ClassBatch & { notificationResult?: Record<string, unknown> }> {
   if (!getComputedTeacher() || !state.user) {
     throw new Error('Teacher or Administrator access required.');
   }
@@ -16657,6 +16665,7 @@ async function saveTeacherOnlineClass(
   if (!cleanId) throw new Error('Invalid class batch ID.');
 
   let updatedBatch: ClassBatch | null = null;
+  let notificationResult: Record<string, unknown> | undefined = undefined;
   const { hasBackend } = getBackendBridge();
   const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
   if (hasBackend && hasToken) {
@@ -16671,6 +16680,9 @@ async function saveTeacherOnlineClass(
     }
     if (res && res.ok && res.data?.success && res.data.batch) {
       updatedBatch = res.data.batch as ClassBatch;
+      if (res.data.notificationResult && typeof res.data.notificationResult === 'object') {
+        notificationResult = res.data.notificationResult as Record<string, unknown>;
+      }
     } else if (res && !isBackendRouteMissing(res)) {
       throw new Error(String(res.data?.error || 'Could not save online class settings.'));
     }
@@ -16747,7 +16759,7 @@ async function saveTeacherOnlineClass(
     localList.push(updatedBatch);
     writeLocalClassBatches(localList);
   }
-  return updatedBatch;
+  return notificationResult ? { ...updatedBatch, notificationResult } : updatedBatch;
 }
 
 async function saveTeacherBatchAttendance(

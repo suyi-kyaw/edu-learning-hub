@@ -697,6 +697,9 @@
       if (mobileSignOut) {
         mobileSignOut.hidden = false;
       }
+      if (typeof syncNotifMenuVisibility === 'function') {
+        syncNotifMenuVisibility(s);
+      }
     } else {
       if (btn) {
         btn.classList.remove('is-signed-in');
@@ -710,6 +713,12 @@
       }
       if (typeof window.closeLinguaAccountMenu === 'function') {
         window.closeLinguaAccountMenu();
+      }
+      if (typeof window.closeLinguaNotifMenu === 'function') {
+        window.closeLinguaNotifMenu();
+      }
+      if (typeof syncNotifMenuVisibility === 'function') {
+        syncNotifMenuVisibility(s);
       }
       if (mobileBtn) {
         mobileBtn.classList.remove('is-signed-in');
@@ -1091,6 +1100,12 @@
     loadedUid: '',
     error: '',
     batches: []
+  };
+  let accountHubNotifState = {
+    loading: false,
+    loadedUid: '',
+    notifications: [],
+    unreadCount: 0
   };
 
   function normalizeAccountHubTab(rawTab) {
@@ -5799,6 +5814,7 @@
 
     if (authUserChanged) {
       accountHubClassesState = { loading: false, loadedUid: '', error: '', batches: [] };
+      accountHubNotifState = { loading: false, loadedUid: '', notifications: [], unreadCount: 0 };
     }
 
     if (modalMode !== 'closed') {
@@ -5921,6 +5937,231 @@
 
     if (isAccountPageMounted() && accountHubTab === 'classes') {
       renderAccountPage();
+    }
+  }
+
+  function parseSlotTimeRangeSafe(raw) {
+    const m = String(raw || '').match(/(\d{1,2}):(\d{2})\s*[-–—to]+\s*(\d{1,2}):(\d{2})/i);
+    if (!m) return { startTime: '', endTime: '' };
+    const padH = (n) => String(Math.min(23, Math.max(0, Number(n) || 0))).padStart(2, '0');
+    const padM = (n) => String(Math.min(59, Math.max(0, Number(n) || 0))).padStart(2, '0');
+    return {
+      startTime: `${padH(m[1])}:${padM(m[2])}`,
+      endTime: `${padH(m[3])}:${padM(m[4])}`
+    };
+  }
+
+  function formatNotifDateShort(dateStr) {
+    const clean = String(dateStr || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return '';
+    const d = new Date(`${clean}T00:00:00`);
+    if (Number.isNaN(d.getTime())) return clean;
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  async function apiFetchNotificationsEndpoint(path, method = 'GET', bodyObj = null) {
+    const api = getAuthApi();
+    const token = api && typeof api.getIdToken === 'function' ? await api.getIdToken() : '';
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    if (bodyObj !== null) headers['Content-Type'] = 'application/json';
+    const reqInit = {
+      method,
+      headers,
+      credentials: 'same-origin'
+    };
+    if (bodyObj !== null) reqInit.body = JSON.stringify(bodyObj);
+
+    if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+      const attempt = await window.LinguaBackend.fetchApiWithFailover(path, reqInit);
+      return { res: attempt.res, data: (attempt.parsed && attempt.parsed.data) || {} };
+    }
+    const isNative = Boolean(
+      window.__JIEDE_MOBILE_APP__ === true ||
+      window.location.protocol === 'capacitor:' ||
+      window.location.protocol === 'ionic:'
+    );
+    const url = isNative ? `https://edu-learning-hub.suyi-huper.workers.dev${path}` : path;
+    const res = await fetch(url, reqInit).catch(() => null);
+    if (!res) return { res: null, data: {} };
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  }
+
+  async function fetchStudentNotifications(force = false) {
+    const api = getAuthApi();
+    const state = api ? api.getState() : null;
+    const uid = String(state?.user?.uid || '').trim();
+    if (!uid) return;
+    if (accountHubNotifState.loading) return;
+    if (!force && accountHubNotifState.loadedUid === uid) return;
+
+    accountHubNotifState = { ...accountHubNotifState, loading: true };
+    try {
+      const { res, data } = await apiFetchNotificationsEndpoint('/api/notifications', 'GET');
+      if (res && res.ok && data && data.success !== false) {
+        const list = Array.isArray(data.notifications) ? data.notifications : [];
+        const unread = Number.isFinite(Number(data.unreadCount))
+          ? Number(data.unreadCount)
+          : list.filter((n) => !n.readAt).length;
+        accountHubNotifState = {
+          loading: false,
+          loadedUid: uid,
+          notifications: list,
+          unreadCount: Math.max(0, unread)
+        };
+      } else {
+        accountHubNotifState = {
+          ...accountHubNotifState,
+          loading: false,
+          loadedUid: uid
+        };
+      }
+    } catch (_) {
+      accountHubNotifState = {
+        ...accountHubNotifState,
+        loading: false,
+        loadedUid: uid
+      };
+    }
+
+    renderHeaderNotificationsUI();
+    if (isAccountPageMounted() && accountHubTab === 'classes') {
+      renderAccountPage();
+    }
+  }
+
+  async function markStudentNotificationsRead(opts = {}) {
+    const api = getAuthApi();
+    const state = api ? api.getState() : null;
+    const uid = String(state?.user?.uid || '').trim();
+    if (!uid) return;
+
+    const payload = {};
+    if (opts.markAll) payload.markAll = true;
+    else if (opts.batchId) payload.batchId = String(opts.batchId).trim();
+    else if (Array.isArray(opts.ids) && opts.ids.length > 0) payload.ids = opts.ids;
+    else return;
+
+    try {
+      const { res } = await apiFetchNotificationsEndpoint('/api/notifications/read', 'POST', payload);
+      if (res && res.ok) {
+        const nowIso = new Date().toISOString();
+        const nextList = (accountHubNotifState.notifications || []).map((n) => {
+          if (opts.markAll) return n.readAt ? n : { ...n, readAt: nowIso };
+          if (opts.batchId && n.batchId === opts.batchId) return n.readAt ? n : { ...n, readAt: nowIso };
+          if (Array.isArray(opts.ids) && opts.ids.includes(n.id)) return n.readAt ? n : { ...n, readAt: nowIso };
+          return n;
+        });
+        accountHubNotifState = {
+          ...accountHubNotifState,
+          notifications: nextList,
+          unreadCount: nextList.filter((n) => !n.readAt).length
+        };
+        renderHeaderNotificationsUI();
+        if (isAccountPageMounted() && accountHubTab === 'classes') {
+          renderAccountPage();
+        }
+      }
+    } catch (_) {}
+  }
+
+  function renderHeaderNotificationsUI() {
+    const wrap = document.getElementById('notifMenuWrap');
+    const badge = document.getElementById('headerNotifBadge');
+    const listEl = document.getElementById('notifDropdownList');
+    const markAllBtn = document.getElementById('notifMarkAllReadBtn');
+    const api = getAuthApi();
+    const state = api ? api.getState() : null;
+    const uid = String(state?.user?.uid || '').trim();
+
+    if (!wrap) return;
+    if (!uid) {
+      wrap.hidden = true;
+      if (badge) {
+        badge.hidden = true;
+        badge.textContent = '0';
+      }
+      return;
+    }
+
+    wrap.hidden = false;
+    const notifications = Array.isArray(accountHubNotifState.notifications)
+      ? accountHubNotifState.notifications
+      : [];
+    const unreadCount = Math.max(0, Number(accountHubNotifState.unreadCount || 0));
+
+    if (badge) {
+      if (unreadCount > 0) {
+        badge.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
+        badge.hidden = false;
+      } else {
+        badge.textContent = '0';
+        badge.hidden = true;
+      }
+    }
+    if (markAllBtn) {
+      markAllBtn.hidden = unreadCount === 0;
+      markAllBtn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void markStudentNotificationsRead({ markAll: true });
+      };
+    }
+    if (listEl) {
+      if (notifications.length === 0) {
+        listEl.innerHTML = '<p class="notif-drop-empty">No class notifications yet.</p>';
+      } else {
+        listEl.innerHTML = notifications
+          .slice(0, 12)
+          .map((n) => {
+            const isUnread = !n.readAt;
+            const safeUrl = /^https?:\/\//i.test(String(n.meetingUrl || '').trim())
+              ? String(n.meetingUrl).trim()
+              : '';
+            const startLabel = formatNotifDateShort(n.startDate);
+            return `
+              <div class="notif-drop-item${isUnread ? ' is-unread' : ''}" data-notif-item-id="${escapeHTML(n.id || '')}" role="menuitem">
+                <div class="notif-drop-item-head">
+                  <span class="notif-drop-dot" ${isUnread ? '' : 'hidden'} aria-hidden="true"></span>
+                  <strong class="notif-drop-item-title">${escapeHTML(n.title || 'Live Class Update')}</strong>
+                </div>
+                <p class="notif-drop-item-body">${escapeHTML(n.body || '')}</p>
+                ${startLabel ? `<div class="notif-drop-item-meta">Starts ${escapeHTML(startLabel)}</div>` : ''}
+                <div class="notif-drop-item-actions">
+                  ${
+                    safeUrl
+                      ? `<a href="${escapeHTML(safeUrl)}" target="_blank" rel="noopener noreferrer" class="notif-join-link">Join Class</a>`
+                      : ''
+                  }
+                  <a href="account.html?section=classes" class="notif-view-link">My Classes</a>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+        listEl.querySelectorAll('[data-notif-item-id]').forEach((row) => {
+          row.onclick = (e) => {
+            if (e.target.closest('a')) return;
+            const id = row.getAttribute('data-notif-item-id');
+            if (id && row.classList.contains('is-unread')) {
+              void markStudentNotificationsRead({ ids: [id] });
+            }
+          };
+        });
+      }
+    }
+  }
+
+  function syncNotifMenuVisibility(state) {
+    const uid = String(state?.user?.uid || '').trim();
+    if (!uid) {
+      accountHubNotifState = { loading: false, loadedUid: '', notifications: [], unreadCount: 0 };
+      renderHeaderNotificationsUI();
+      return;
+    }
+    renderHeaderNotificationsUI();
+    if (!accountHubNotifState.loading && accountHubNotifState.loadedUid !== uid) {
+      void fetchStudentNotifications(false);
     }
   }
 
@@ -6607,8 +6848,25 @@
           const sessionRatio =
             att.totalCount > 0 ? `${att.attendedCount} / ${att.totalCount} sessions attended` : 'Attendance counter starts when sessions are logged';
 
+          const unreadClassNotifs = (accountHubNotifState.notifications || []).filter(
+            (n) => !n.readAt && n.batchId === batch.batchId
+          );
+          const latestNotif = unreadClassNotifs[0] || null;
+          const bannerDateLabel = latestNotif ? formatNotifDateShort(latestNotif.startDate) : '';
+
           return `
             <section class="ah-panel ah-class-card">
+              ${
+                latestNotif
+                  ? `<div class="ah-class-update-banner" role="status">
+                       <div class="ah-class-update-copy">
+                         <strong>Schedule Updated</strong>
+                         <span>${escapeHTML(latestNotif.body || latestNotif.title || 'New live class schedule posted.')}${bannerDateLabel ? ` · Starts ${escapeHTML(bannerDateLabel)}` : ''}</span>
+                       </div>
+                       <button type="button" class="ah-btn ah-btn-secondary ah-btn-sm" data-dismiss-class-notif="${escapeHTML(batch.batchId)}">Dismiss</button>
+                     </div>`
+                  : ''
+              }
               <div class="ah-class-head">
                 <div>
                   <h2 class="ah-class-title">${escapeHTML(batch.name)}</h2>
@@ -6669,14 +6927,19 @@
                          ${slots
                            .map((slot) => {
                              const hasLink = /^https?:\/\//i.test(String(slot.meetingUrl || '').trim());
+                             const parsedRange = parseSlotTimeRangeSafe(slot.timeRange || '');
+                             const startStr = slot.startTime || parsedRange.startTime || '--:--';
+                             const endStr = slot.endTime || parsedRange.endTime || '--:--';
+                             const startDateLabel = formatNotifDateShort(slot.startDate);
                              return `
                                <div class="ah-list-row">
                                  <div class="ah-list-main">
                                    <div>
                                      <div class="ah-list-title">
                                        ${escapeHTML(slot.dayOfWeek || 'Schedule')} · <span class="ah-tabular">${escapeHTML(
-                                         slot.startTime || '--:--'
-                                       )} – ${escapeHTML(slot.endTime || '--:--')}</span>
+                                         startStr
+                                       )} – ${escapeHTML(endStr)}</span>
+                                       ${startDateLabel ? `<span class="ah-slot-date-chip">Starts ${escapeHTML(startDateLabel)}</span>` : ''}
                                      </div>
                                      <div class="ah-list-sub">
                                        ${escapeHTML(slot.platform || 'Online Class')}${
@@ -6687,7 +6950,10 @@
                                  </div>
                                  ${
                                    hasLink
-                                     ? `<a href="${escapeHTML(slot.meetingUrl)}" target="_blank" rel="noopener noreferrer" class="ah-btn ah-btn-primary ah-btn-sm">Join Live Class</a>`
+                                     ? `<div class="ah-slot-actions">
+                                          <a href="${escapeHTML(slot.meetingUrl)}" target="_blank" rel="noopener noreferrer" class="ah-btn ah-btn-primary ah-btn-sm">Join Live Class</a>
+                                          <button type="button" class="ah-btn ah-btn-secondary ah-btn-sm" data-copy-class-url="${escapeHTML(slot.meetingUrl)}">Copy Link</button>
+                                        </div>`
                                      : '<span class="ah-meta-note">Link posted before class</span>'
                                  }
                                </div>
@@ -7044,12 +7310,34 @@
 
     const refreshClassesBtn = document.getElementById('ahRefreshClassesBtn');
     if (refreshClassesBtn) {
-      refreshClassesBtn.onclick = () => fetchMyClassesData(true);
+      refreshClassesBtn.onclick = () => {
+        void fetchMyClassesData(true);
+        void fetchStudentNotifications(true);
+      };
     }
     const retryClassesBtn = document.getElementById('ahRetryClassesBtn');
     if (retryClassesBtn) {
-      retryClassesBtn.onclick = () => fetchMyClassesData(true);
+      retryClassesBtn.onclick = () => {
+        void fetchMyClassesData(true);
+        void fetchStudentNotifications(true);
+      };
     }
+    document.querySelectorAll('[data-dismiss-class-notif]').forEach((btn) => {
+      btn.onclick = () => {
+        const batchId = btn.getAttribute('data-dismiss-class-notif');
+        if (batchId) void markStudentNotificationsRead({ batchId });
+      };
+    });
+    document.querySelectorAll('[data-copy-class-url]').forEach((btn) => {
+      btn.onclick = async () => {
+        const url = btn.getAttribute('data-copy-class-url') || '';
+        if (!url) return;
+        try {
+          await navigator.clipboard.writeText(url);
+          showToast('Class link copied to clipboard.');
+        } catch (_) {}
+      };
+    });
 
     // Settings: Daily Practice Reminder controls
     const remToggle = document.getElementById('ahReminderToggle');

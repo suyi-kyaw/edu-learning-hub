@@ -111,6 +111,42 @@
   // Apply initial theme immediately to prevent white flashes
   applyTheme(getStoredTheme(), false);
 
+  // --- Class Notification Dropdown Menu ---
+  function isNotifMenuOpen() {
+    const drop = document.getElementById('notifDropdownMenu');
+    return Boolean(drop && !drop.hidden);
+  }
+
+  function openNotifMenu() {
+    const drop = document.getElementById('notifDropdownMenu');
+    const btn = document.getElementById('headerNotifBtn');
+    if (!drop) return;
+    closeMobileMenu();
+    closeAccountMenu();
+    drop.hidden = false;
+    if (btn) btn.setAttribute('aria-expanded', 'true');
+  }
+
+  function closeNotifMenu() {
+    const drop = document.getElementById('notifDropdownMenu');
+    const btn = document.getElementById('headerNotifBtn');
+    if (drop) drop.hidden = true;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
+  function toggleNotifMenu() {
+    if (isNotifMenuOpen()) {
+      closeNotifMenu();
+    } else {
+      openNotifMenu();
+    }
+  }
+
+  window.openLinguaNotifMenu = openNotifMenu;
+  window.closeLinguaNotifMenu = closeNotifMenu;
+  window.toggleLinguaNotifMenu = toggleNotifMenu;
+  window.isLinguaNotifMenuOpen = isNotifMenuOpen;
+
   // --- Account Dropdown Menu ---
   function isAccountMenuOpen() {
     const drop = document.getElementById('accountDropdownMenu');
@@ -122,6 +158,7 @@
     const btn = document.getElementById('headerAccountBtn');
     if (!drop) return;
     closeMobileMenu();
+    closeNotifMenu();
     drop.hidden = false;
     if (btn) btn.setAttribute('aria-expanded', 'true');
   }
@@ -158,6 +195,7 @@
     const menuBtn = document.getElementById('menuToggle') || document.querySelector('.menu-toggle');
     if (!mainNav) return;
     closeAccountMenu();
+    closeNotifMenu();
     mainNav.classList.add('active', 'is-open', 'open');
     mainNav.setAttribute('aria-hidden', 'false');
     if (menuBtn) {
@@ -240,6 +278,22 @@
       return;
     }
 
+    // Toggle notification bell dropdown
+    const notifBtn = e.target.closest('#headerNotifBtn');
+    if (notifBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleNotifMenu();
+      return;
+    }
+
+    // Close notification dropdown when clicking a navigation link inside it
+    const notifLink = e.target.closest('#notifDropdownMenu a');
+    if (notifLink) {
+      closeNotifMenu();
+      return;
+    }
+
     // Close account dropdown when clicking navigation link inside it
     const dropLink = e.target.closest('#accountDropdownMenu a');
     if (dropLink) {
@@ -263,6 +317,14 @@
       }
     }
 
+    // Close notification dropdown when clicking outside
+    if (isNotifMenuOpen()) {
+      const wrap = document.getElementById('notifMenuWrap');
+      if (wrap && !wrap.contains(e.target)) {
+        closeNotifMenu();
+      }
+    }
+
     // Close account dropdown when clicking outside
     if (isAccountMenuOpen()) {
       const wrap = document.getElementById('accountMenuWrap');
@@ -275,7 +337,11 @@
   // Close menus on Escape key
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') {
-      if (isAccountMenuOpen()) {
+      if (isNotifMenuOpen()) {
+        closeNotifMenu();
+        const notifBtn = document.getElementById('headerNotifBtn');
+        if (notifBtn) notifBtn.focus();
+      } else if (isAccountMenuOpen()) {
         closeAccountMenu();
         const accBtn = document.getElementById('headerAccountBtn');
         if (accBtn) accBtn.focus();
@@ -316,6 +382,44 @@
       </nav>
 
       <div class="nav-actions">
+        <div class="notif-menu-wrap" id="notifMenuWrap" hidden>
+          <button
+            type="button"
+            class="notif-header-btn"
+            id="headerNotifBtn"
+            aria-label="Class notifications"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="notifDropdownMenu"
+            title="Class notifications"
+          >
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+            </svg>
+            <span class="notif-unread-badge" id="headerNotifBadge" hidden>0</span>
+          </button>
+
+          <div
+            class="notif-dropdown-menu"
+            id="notifDropdownMenu"
+            role="menu"
+            aria-label="Class notifications"
+            hidden
+          >
+            <div class="notif-drop-header">
+              <strong>Class Notifications</strong>
+              <button type="button" class="notif-mark-all-btn" id="notifMarkAllReadBtn" hidden>Mark all read</button>
+            </div>
+            <div class="notif-drop-list" id="notifDropdownList">
+              <p class="notif-drop-empty">No class notifications yet.</p>
+            </div>
+            <div class="notif-drop-footer">
+              <a href="account.html?section=classes" class="notif-drop-footer-link">View My Classes →</a>
+            </div>
+          </div>
+        </div>
+
         <div class="account-menu-wrap" id="accountMenuWrap">
           <button
             type="button"
@@ -516,14 +620,16 @@
     const actionsW1 = measureOuterWidth(navActions);
     const needed1 = logoW1 + navW1 + actionsW1 + gap1 * 2 + 8;
 
-    const accountOpen = isAccountMenuOpen();
-    if (needed1 <= avail1 && (accountOpen || navContainer.scrollWidth <= containerWidth + 1)) {
+    const dropdownOpen = isAccountMenuOpen() || isNotifMenuOpen();
+    if (needed1 <= avail1 && (dropdownOpen || navContainer.scrollWidth <= containerWidth + 1)) {
       closeMobileMenu();
       return;
     }
 
     // 2. Test Tier 2: Move Account button into Menu; keep all 5 student links + Menu visible
-    closeAccountMenu();
+    if (!isNotifMenuOpen()) {
+      closeAccountMenu();
+    }
     header.classList.add('is-compact-actions');
     header.dataset.navTier = 'compact-actions';
 
@@ -836,7 +942,7 @@
     const loadAuthUi = () => {
       if (!window.LinguaAuthUI && !document.querySelector('script[src*="auth-ui.js"]')) {
         const s3 = document.createElement('script');
-        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel131');
+        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel134');
         s3.defer = true;
         document.body.appendChild(s3);
       }
@@ -855,7 +961,7 @@
     };
     if (!window.LinguaAuth && !document.querySelector('script[src*="vendor/firebase-app.js"]')) {
       const s1 = document.createElement('script');
-      s1.src = resolveHeaderAppUrl('vendor/firebase-app.js?v=excel102');
+      s1.src = resolveHeaderAppUrl('vendor/firebase-app.js?v=excel134');
       s1.defer = true;
       s1.onload = loadFastAuth;
       document.body.appendChild(s1);

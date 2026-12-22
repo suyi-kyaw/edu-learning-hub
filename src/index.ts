@@ -731,7 +731,8 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS teacher_presentations (id TEXT PRIMARY KEY, title TEXT NOT NULL, templateLevel TEXT DEFAULT 'Raw', subject TEXT DEFAULT '', lessonId TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', linkToLessonDownload INTEGER DEFAULT 0, ownerUid TEXT DEFAULT '', ownerName TEXT DEFAULT 'Teacher', slideCount INTEGER DEFAULT 0, slidesJson TEXT DEFAULT '[]', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS reviews (id TEXT PRIMARY KEY, source TEXT NOT NULL DEFAULT 'lessons', itemId TEXT DEFAULT '', itemTitle TEXT DEFAULT '', reviewerType TEXT NOT NULL DEFAULT 'guest', userId TEXT DEFAULT '', username TEXT NOT NULL DEFAULT 'Guest', rating INTEGER NOT NULL DEFAULT 5, reviewText TEXT NOT NULL DEFAULT '', createdAt TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS mock_exams (id TEXT PRIMARY KEY, title TEXT NOT NULL, course TEXT NOT NULL DEFAULT 'HSK 2', description TEXT DEFAULT '', instructions TEXT DEFAULT '', durationMinutes INTEGER NOT NULL DEFAULT 45, passScorePercent INTEGER NOT NULL DEFAULT 60, showInLessonPage INTEGER NOT NULL DEFAULT 0, accessPolicy TEXT NOT NULL DEFAULT 'any_signed_in', writingGradingMode TEXT NOT NULL DEFAULT 'ai_and_teacher', sectionsJson TEXT NOT NULL DEFAULT '{}', totalPoints REAL NOT NULL DEFAULT 0, createdByUid TEXT DEFAULT '', createdByName TEXT DEFAULT 'Teacher', createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS mock_exam_attempts (id TEXT PRIMARY KEY, examId TEXT NOT NULL, examTitle TEXT NOT NULL DEFAULT '', course TEXT NOT NULL DEFAULT 'HSK 2', studentUid TEXT NOT NULL, studentName TEXT NOT NULL DEFAULT 'Student', studentEmail TEXT DEFAULT '', startedAt TEXT NOT NULL, submittedAt TEXT NOT NULL, elapsedSeconds INTEGER NOT NULL DEFAULT 0, durationMinutes INTEGER NOT NULL DEFAULT 45, autoSubmitted INTEGER NOT NULL DEFAULT 0, passScorePercent INTEGER NOT NULL DEFAULT 60, answersJson TEXT NOT NULL DEFAULT '{}', gradingJson TEXT NOT NULL DEFAULT '{}', listeningScore REAL NOT NULL DEFAULT 0, listeningMax REAL NOT NULL DEFAULT 0, readingScore REAL NOT NULL DEFAULT 0, readingMax REAL NOT NULL DEFAULT 0, writingScore REAL NOT NULL DEFAULT 0, writingMax REAL NOT NULL DEFAULT 0, totalScore REAL NOT NULL DEFAULT 0, maxScore REAL NOT NULL DEFAULT 0, percentage REAL NOT NULL DEFAULT 0, passed INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'graded', gradedByUid TEXT DEFAULT '', gradedByName TEXT DEFAULT '', gradedAt TEXT DEFAULT '')`
+  `CREATE TABLE IF NOT EXISTS mock_exam_attempts (id TEXT PRIMARY KEY, examId TEXT NOT NULL, examTitle TEXT NOT NULL DEFAULT '', course TEXT NOT NULL DEFAULT 'HSK 2', studentUid TEXT NOT NULL, studentName TEXT NOT NULL DEFAULT 'Student', studentEmail TEXT DEFAULT '', startedAt TEXT NOT NULL, submittedAt TEXT NOT NULL, elapsedSeconds INTEGER NOT NULL DEFAULT 0, durationMinutes INTEGER NOT NULL DEFAULT 45, autoSubmitted INTEGER NOT NULL DEFAULT 0, passScorePercent INTEGER NOT NULL DEFAULT 60, answersJson TEXT NOT NULL DEFAULT '{}', gradingJson TEXT NOT NULL DEFAULT '{}', listeningScore REAL NOT NULL DEFAULT 0, listeningMax REAL NOT NULL DEFAULT 0, readingScore REAL NOT NULL DEFAULT 0, readingMax REAL NOT NULL DEFAULT 0, writingScore REAL NOT NULL DEFAULT 0, writingMax REAL NOT NULL DEFAULT 0, totalScore REAL NOT NULL DEFAULT 0, maxScore REAL NOT NULL DEFAULT 0, percentage REAL NOT NULL DEFAULT 0, passed INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'graded', gradedByUid TEXT DEFAULT '', gradedByName TEXT DEFAULT '', gradedAt TEXT DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS student_notifications (id TEXT PRIMARY KEY, userId TEXT NOT NULL, batchId TEXT DEFAULT '', type TEXT DEFAULT 'live_class', title TEXT NOT NULL, message TEXT DEFAULT '', scheduleSummary TEXT DEFAULT '', meetingUrl TEXT DEFAULT '', startDate TEXT DEFAULT '', createdAt TEXT NOT NULL, readAt TEXT DEFAULT '')`
 ];
 
 const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
@@ -1030,6 +1031,19 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     createdAt: "TEXT DEFAULT ''",
     updatedAt: "TEXT DEFAULT ''"
   },
+  student_notifications: {
+    id: 'TEXT',
+    userId: "TEXT DEFAULT ''",
+    batchId: "TEXT DEFAULT ''",
+    type: "TEXT DEFAULT 'live_class'",
+    title: "TEXT DEFAULT ''",
+    message: "TEXT DEFAULT ''",
+    scheduleSummary: "TEXT DEFAULT ''",
+    meetingUrl: "TEXT DEFAULT ''",
+    startDate: "TEXT DEFAULT ''",
+    createdAt: "TEXT DEFAULT ''",
+    readAt: "TEXT DEFAULT ''"
+  },
   teacher_presentations: {
     id: 'TEXT',
     title: "TEXT DEFAULT ''",
@@ -1199,6 +1213,7 @@ const ALLOWED_D1_TABLES = new Set([
   'lesson_catalog',
   'd1_workbooks',
   'class_batches',
+  'student_notifications',
   'teacher_presentations'
 ]);
 
@@ -12652,33 +12667,64 @@ function sanitizeScheduleSlotsWorker(rawSlots: unknown) {
   }
   const out: Array<{
     id: string;
+    slotId: string;
     dayOfWeek: string;
     startTime: string;
     endTime: string;
+    timeRange: string;
+    startDate: string;
     platform: string;
     meetingUrl: string;
     topic: string;
     roomLabel: string;
   }> = [];
   const allowedDays = new Set(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday', 'Daily']);
+  const shortDayMap: Record<string, string> = {
+    mon: 'Monday',
+    tue: 'Tuesday',
+    wed: 'Wednesday',
+    thu: 'Thursday',
+    fri: 'Friday',
+    sat: 'Saturday',
+    sun: 'Sunday',
+    daily: 'Daily'
+  };
   for (let i = 0; i < arr.length && out.length < 20; i++) {
     const slot = arr[i];
     if (!slot || typeof slot !== 'object') continue;
     const rawUrl = String(slot.meetingUrl || '').trim().slice(0, 400);
     const safeUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
     const dayRaw = String(slot.dayOfWeek || 'Monday').trim();
-    const dayOfWeek = allowedDays.has(dayRaw) ? dayRaw : 'Monday';
-    const startTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(slot.startTime || '').trim())
-      ? String(slot.startTime).trim()
-      : '19:00';
-    const endTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(slot.endTime || '').trim())
-      ? String(slot.endTime).trim()
-      : '20:00';
+    const dayLower = dayRaw.toLowerCase();
+    const dayOfWeek = allowedDays.has(dayRaw)
+      ? dayRaw
+      : shortDayMap[dayLower.slice(0, 3)] || shortDayMap[dayLower] || 'Monday';
+    let rawStart = String(slot.startTime || '').trim();
+    let rawEnd = String(slot.endTime || '').trim();
+    const rawRange = String(slot.timeRange || '').trim();
+    if ((!rawStart || !rawEnd) && rawRange) {
+      const m = rawRange.match(/([01]?\d|2[0-3]):([0-5]\d)\s*[-–—to]+\s*([01]?\d|2[0-3]):([0-5]\d)/i);
+      if (m) {
+        if (!rawStart) rawStart = `${m[1].padStart(2, '0')}:${m[2]}`;
+        if (!rawEnd) rawEnd = `${m[3].padStart(2, '0')}:${m[4]}`;
+      }
+    }
+    const startTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawStart) ? rawStart : '19:00';
+    const endTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawEnd) ? rawEnd : '20:00';
+    const rawStartDate = String(slot.startDate || '').trim();
+    const startDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStartDate) ? rawStartDate : '';
+    const cleanId = String(slot.id || slot.slotId || `slot_${i + 1}`)
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 64);
     out.push({
-      id: String(slot.id || `slot_${i + 1}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64),
+      id: cleanId || `slot_${i + 1}`,
+      slotId: cleanId || `slot_${i + 1}`,
       dayOfWeek,
       startTime,
       endTime,
+      timeRange: `${startTime} - ${endTime}`,
+      startDate,
       platform: String(slot.platform || 'Zoom').trim().slice(0, 40) || 'Zoom',
       meetingUrl: safeUrl,
       topic: String(slot.topic || '').trim().slice(0, 140),
@@ -12858,6 +12904,274 @@ async function deleteD1ClassBatchById(db: D1Database, batchId: string): Promise<
     await db.prepare(`DELETE FROM "class_batches" WHERE batchId = ?`).bind(batchId).run();
   });
   return true;
+}
+
+interface StudentNotificationRecord {
+  id: string;
+  userId: string;
+  batchId: string;
+  type: string;
+  title: string;
+  message: string;
+  scheduleSummary: string;
+  meetingUrl: string;
+  startDate: string;
+  createdAt: string;
+  readAt: string;
+}
+
+function rowToStudentNotificationWorker(row: any): StudentNotificationRecord | null {
+  if (!row || typeof row !== 'object') return null;
+  const id = String(getRowField(row, 'id') || '').trim();
+  const userId = String(getRowField(row, 'userId', 'user_id') || '').trim();
+  if (!id || !userId) return null;
+  const rawUrl = String(getRowField(row, 'meetingUrl', 'meeting_url') || '').trim();
+  return {
+    id,
+    userId,
+    batchId: String(getRowField(row, 'batchId', 'batch_id') || '').trim(),
+    type: String(getRowField(row, 'type') || 'live_class').trim(),
+    title: String(getRowField(row, 'title') || 'Class Schedule Update').trim(),
+    message: String(getRowField(row, 'message') || '').trim(),
+    scheduleSummary: String(getRowField(row, 'scheduleSummary', 'schedule_summary') || '').trim(),
+    meetingUrl: /^https?:\/\//i.test(rawUrl) ? rawUrl : '',
+    startDate: String(getRowField(row, 'startDate', 'start_date') || '').trim(),
+    createdAt: String(getRowField(row, 'createdAt', 'created_at') || '').trim(),
+    readAt: String(getRowField(row, 'readAt', 'read_at') || '').trim()
+  };
+}
+
+async function insertD1StudentNotifications(db: D1Database, items: StudentNotificationRecord[]): Promise<number> {
+  if (!items.length) return 0;
+  let inserted = 0;
+  await withD1TableRepair(db, async () => {
+    for (const item of items) {
+      await db
+        .prepare(
+          `INSERT INTO "student_notifications" (id, userId, batchId, type, title, message, scheduleSummary, meetingUrl, startDate, createdAt, readAt)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          item.id,
+          item.userId,
+          item.batchId || '',
+          item.type || 'live_class',
+          item.title.slice(0, 160),
+          item.message.slice(0, 800),
+          item.scheduleSummary.slice(0, 600),
+          /^https?:\/\//i.test(item.meetingUrl) ? item.meetingUrl.slice(0, 400) : '',
+          /^\d{4}-\d{2}-\d{2}$/.test(item.startDate) ? item.startDate : '',
+          item.createdAt,
+          item.readAt || ''
+        )
+        .run();
+      inserted++;
+    }
+  });
+  return inserted;
+}
+
+async function selectD1NotificationsForUser(db: D1Database, userId: string, limit = 30): Promise<StudentNotificationRecord[]> {
+  const safeLimit = Math.max(1, Math.min(100, Math.round(limit)));
+  const rows = await withD1TableRepair(db, () =>
+    allStrict<any>(
+      db,
+      `SELECT * FROM "student_notifications" WHERE userId = ? ORDER BY createdAt DESC LIMIT ?`,
+      userId,
+      safeLimit
+    )
+  );
+  return rows.map(rowToStudentNotificationWorker).filter((n): n is StudentNotificationRecord => Boolean(n));
+}
+
+async function markD1NotificationsRead(
+  db: D1Database,
+  userId: string,
+  opts: { markAll?: boolean; batchId?: string; ids?: string[] }
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await withD1TableRepair(db, async () => {
+    if (opts.markAll) {
+      await db
+        .prepare(`UPDATE "student_notifications" SET readAt = ? WHERE userId = ? AND (readAt = '' OR readAt IS NULL)`)
+        .bind(nowIso, userId)
+        .run();
+      return;
+    }
+    if (opts.batchId) {
+      await db
+        .prepare(`UPDATE "student_notifications" SET readAt = ? WHERE userId = ? AND batchId = ? AND (readAt = '' OR readAt IS NULL)`)
+        .bind(nowIso, userId, opts.batchId)
+        .run();
+      return;
+    }
+    const cleanIds = Array.isArray(opts.ids)
+      ? opts.ids.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 50)
+      : [];
+    for (const id of cleanIds) {
+      await db
+        .prepare(`UPDATE "student_notifications" SET readAt = ? WHERE userId = ? AND id = ? AND (readAt = '' OR readAt IS NULL)`)
+        .bind(nowIso, userId, id)
+        .run();
+    }
+  });
+}
+
+function escapeEmailHtmlWorker(str: unknown): string {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatScheduleSummaryTextWorker(slots: Array<{ dayOfWeek: string; startTime: string; endTime: string; startDate?: string }>): string {
+  return (slots || [])
+    .map((s) => `${s.dayOfWeek} ${s.startTime}–${s.endTime}${s.startDate ? ` (starts ${s.startDate})` : ''}`)
+    .join(', ');
+}
+
+async function dispatchLiveClassEmailsWorker(
+  env: Env,
+  params: {
+    batchName: string;
+    courseLevel: string;
+    teacherName: string;
+    slots: Array<{ dayOfWeek: string; startTime: string; endTime: string; startDate?: string; platform?: string; meetingUrl?: string; topic?: string }>;
+    recipients: Array<{ uid: string; email: string; name: string }>;
+  }
+): Promise<{
+  emailConfigured: boolean;
+  deliveryMode: string;
+  emailsSent: number;
+  emailsFailed: number;
+  skippedNoEmail: number;
+}> {
+  const cfg = await readWelcomeEmailConfigWorker(env.DB);
+  const mode = cfg.deliveryMode;
+  const relay = getEffectiveAppsScriptRelayWorker(cfg, env);
+  const emailjs = getEffectiveEmailJsWorker(cfg, env);
+  const brevo = getEffectiveBrevoWorker(cfg, env);
+  const configured =
+    (mode === 'brevo' && brevo.configured) ||
+    (mode === 'emailjs' && emailjs.configured) ||
+    (mode === 'apps_script' && relay.configured);
+
+  let skippedNoEmail = 0;
+  const validRecipients = params.recipients.filter((r) => {
+    const ok = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(r.email || '').trim());
+    if (!ok) skippedNoEmail++;
+    return ok;
+  });
+
+  if (!configured || !validRecipients.length) {
+    return {
+      emailConfigured: configured,
+      deliveryMode: mode,
+      emailsSent: 0,
+      emailsFailed: 0,
+      skippedNoEmail
+    };
+  }
+
+  const subject = `Live Class Schedule Updated: ${stripWelcomeCtrlWorker(params.batchName, 120)}`;
+  const primaryLinkSlot = params.slots.find((s) => /^https?:\/\//i.test(String(s.meetingUrl || '')));
+  const primaryLink = primaryLinkSlot ? String(primaryLinkSlot.meetingUrl).trim() : '';
+  const myClassesUrl = 'https://www.jiede-edu.com/account.html?section=classes';
+
+  const slotLinesText = params.slots
+    .map((s) => {
+      const datePart = s.startDate ? ` (Starts ${s.startDate})` : '';
+      const topicPart = s.topic ? ` — ${s.topic}` : '';
+      const linkPart = /^https?:\/\//i.test(String(s.meetingUrl || '')) ? `\n  Join (${s.platform || 'Zoom'}): ${s.meetingUrl}` : '';
+      return `• ${s.dayOfWeek}: ${s.startTime} – ${s.endTime}${datePart}${topicPart}${linkPart}`;
+    })
+    .join('\n');
+
+  const slotRowsHtml = params.slots
+    .map((s) => {
+      const datePart = s.startDate ? ` <span style="color:#64748b;">(Starts ${escapeEmailHtmlWorker(s.startDate)})</span>` : '';
+      const topicPart = s.topic ? `<div style="font-size:13px;color:#475569;margin-top:2px;">Topic: ${escapeEmailHtmlWorker(s.topic)}</div>` : '';
+      const linkHtml = /^https?:\/\//i.test(String(s.meetingUrl || ''))
+        ? `<div style="margin-top:6px;"><a href="${escapeEmailHtmlWorker(s.meetingUrl)}" style="color:#0f766e;font-weight:600;text-decoration:underline;">Join via ${escapeEmailHtmlWorker(s.platform || 'Zoom')}</a></div>`
+        : '';
+      return `<li style="padding:10px 12px;margin:0 0 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;list-style:none;">
+        <div style="font-size:15px;font-weight:700;color:#0f172a;">${escapeEmailHtmlWorker(s.dayOfWeek)} · ${escapeEmailHtmlWorker(s.startTime)} – ${escapeEmailHtmlWorker(s.endTime)}${datePart}</div>
+        ${topicPart}${linkHtml}
+      </li>`;
+    })
+    .join('');
+
+  let emailsSent = 0;
+  let emailsFailed = 0;
+  for (const r of validRecipients) {
+    const safeName = stripWelcomeCtrlWorker(r.name || 'Learner', 80) || 'Learner';
+    const text = `Hi ${safeName},\n\nYour live class schedule for "${params.batchName}" (${params.courseLevel || 'Mandarin'}) with ${params.teacherName || 'your teacher'} has been updated:\n\n${slotLinesText}\n\n${primaryLink ? `Join Link: ${primaryLink}\n\n` : ''}View full details anytime in My Classes: ${myClassesUrl}\n\nSee you in class!\nJiedeEdu`;
+    const html = `<div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0f172a;">
+      <p style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#0f766e;margin:0 0 6px;">JiedeEdu Live Class</p>
+      <h2 style="margin:0 0 12px;font-size:20px;">${escapeEmailHtmlWorker(params.batchName)}</h2>
+      <p style="margin:0 0 16px;font-size:14px;color:#334155;">Hi ${escapeEmailHtmlWorker(safeName)}, your teacher <strong>${escapeEmailHtmlWorker(params.teacherName || 'JiedeEdu Instructor')}</strong> posted an updated live class schedule for <strong>${escapeEmailHtmlWorker(params.courseLevel || 'Mandarin Class')}</strong>:</p>
+      <ul style="padding:0;margin:0 0 20px;">${slotRowsHtml}</ul>
+      <div style="margin:0 0 20px;">
+        ${primaryLink ? `<a href="${escapeEmailHtmlWorker(primaryLink)}" style="display:inline-block;background:#0f766e;color:#ffffff;text-decoration:none;font-weight:700;padding:10px 18px;border-radius:10px;margin-right:10px;">Join Live Class</a>` : ''}
+        <a href="${myClassesUrl}" style="display:inline-block;background:#f1f5f9;color:#0f172a;text-decoration:none;font-weight:700;padding:10px 18px;border-radius:10px;border:1px solid #cbd5e1;">Open My Classes</a>
+      </div>
+      <p style="font-size:12px;color:#64748b;margin:0;">You also have this update in your notifications on jiede-edu.com.</p>
+    </div>`;
+
+    try {
+      if (mode === 'brevo') {
+        await sendViaBrevoWorker({
+          apiKey: brevo.apiKey,
+          senderEmail: brevo.senderEmail,
+          toEmail: r.email,
+          toName: safeName,
+          fromName: cfg.senderName || 'JiedeEdu',
+          subject,
+          text,
+          html
+        });
+      } else if (mode === 'emailjs') {
+        await sendViaEmailJsWorker({
+          serviceId: emailjs.serviceId,
+          templateId: emailjs.templateId,
+          publicKey: emailjs.publicKey,
+          privateKey: emailjs.privateKey,
+          toEmail: r.email,
+          toName: safeName,
+          fromName: cfg.senderName || 'JiedeEdu',
+          subject,
+          text,
+          html,
+          role: 'student',
+          ctaLabel: 'Open My Classes',
+          ctaUrl: myClassesUrl
+        });
+      } else {
+        await sendViaAppsScriptRelayWorker({
+          relayUrl: relay.url,
+          relaySecret: relay.secret,
+          toEmail: r.email,
+          fromName: cfg.senderName || 'JiedeEdu',
+          subject,
+          text,
+          html
+        });
+      }
+      emailsSent++;
+    } catch {
+      emailsFailed++;
+    }
+  }
+
+  return {
+    emailConfigured: configured,
+    deliveryMode: mode,
+    emailsSent,
+    emailsFailed,
+    skippedNoEmail
+  };
 }
 
 function normalizeReviewSourceWorker(rawSource: unknown, rawAudience?: unknown): 'stories' | 'lessons' {
@@ -16226,6 +16540,38 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }
   }
 
+  if (path === '/api/notifications' && method === 'GET') {
+    const auth = await requireAuthWorker(request, env);
+    if (auth instanceof Response) return auth;
+    try {
+      const callerUid = String(auth.user.uid || '').trim();
+      const notifications = await selectD1NotificationsForUser(env.DB, callerUid, 30);
+      const unreadCount = notifications.reduce((acc, n) => acc + (n.readAt ? 0 : 1), 0);
+      return json({ success: true, notifications, unreadCount });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to load notifications.', 500);
+    }
+  }
+
+  if (path === '/api/notifications/read' && method === 'POST') {
+    const auth = await requireAuthWorker(request, env);
+    if (auth instanceof Response) return auth;
+    try {
+      const callerUid = String(auth.user.uid || '').trim();
+      const body = (await request.json().catch(() => ({}))) as any;
+      await markD1NotificationsRead(env.DB, callerUid, {
+        markAll: Boolean(body?.markAll),
+        batchId: body?.batchId ? String(body.batchId).trim().slice(0, 128) : '',
+        ids: Array.isArray(body?.ids) ? body.ids : []
+      });
+      const notifications = await selectD1NotificationsForUser(env.DB, callerUid, 30);
+      const unreadCount = notifications.reduce((acc, n) => acc + (n.readAt ? 0 : 1), 0);
+      return json({ success: true, unreadCount, notifications });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to mark notifications read.', 500);
+    }
+  }
+
   if (path === '/api/teacher/classes' && method === 'GET') {
     const auth = await requireTeacherOrAdminWorker(request, env);
     if (auth instanceof Response) return auth;
@@ -16312,7 +16658,81 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       );
       if (!nextBatch) return fail('Invalid online class payload.', 400);
       await upsertD1ClassBatchRow(env.DB, nextBatch);
-      return json({ success: true, batch: nextBatch });
+
+      let notificationResult: {
+        requested: boolean;
+        notificationsCreated: number;
+        emailsSent: number;
+        emailsFailed: number;
+        skippedNoEmail: number;
+        emailConfigured: boolean;
+        deliveryMode: string;
+      } = {
+        requested: Boolean(body?.notifyStudents),
+        notificationsCreated: 0,
+        emailsSent: 0,
+        emailsFailed: 0,
+        skippedNoEmail: 0,
+        emailConfigured: false,
+        deliveryMode: ''
+      };
+
+      if (body?.notifyStudents === true && Array.isArray(nextBatch.studentUids) && nextBatch.studentUids.length > 0) {
+        const nowIso = new Date().toISOString();
+        const notifySlots = Array.isArray(body?.notifySlots) && body.notifySlots.length > 0
+          ? sanitizeScheduleSlotsWorker(body.notifySlots)
+          : nextBatch.scheduleSlots;
+        const scheduleSummary = formatScheduleSummaryTextWorker(notifySlots) || 'Check My Classes for details';
+        const firstLinkSlot = notifySlots.find((s) => /^https?:\/\//i.test(String(s.meetingUrl || '')));
+        const firstStartDate = notifySlots.find((s) => s.startDate)?.startDate || '';
+
+        const notifRows: StudentNotificationRecord[] = nextBatch.studentUids.map((sUid, idx) => ({
+          id: `notif_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 8)}`,
+          userId: sUid,
+          batchId: nextBatch.batchId,
+          type: 'live_class',
+          title: `Live Class Update: ${nextBatch.name}`.slice(0, 160),
+          message: `Teacher ${nextBatch.teacherName || 'JiedeEdu'} updated the live schedule: ${scheduleSummary}.`.slice(0, 800),
+          scheduleSummary: scheduleSummary.slice(0, 600),
+          meetingUrl: firstLinkSlot?.meetingUrl || '',
+          startDate: firstStartDate,
+          createdAt: nowIso,
+          readAt: ''
+        }));
+        notificationResult.notificationsCreated = await insertD1StudentNotifications(env.DB, notifRows).catch(() => 0);
+
+        const userRows = await allStrict<any>(env.DB, `SELECT uid, username, email FROM users`).catch(() => [] as any[]);
+        const enrolledSet = new Set(nextBatch.studentUids);
+        const recipients: Array<{ uid: string; email: string; name: string }> = [];
+        for (const u of userRows) {
+          const uId = String(getRowField(u, 'uid') || '').trim();
+          if (!enrolledSet.has(uId)) continue;
+          recipients.push({
+            uid: uId,
+            email: String(getRowField(u, 'email') || '').trim(),
+            name: String(getRowField(u, 'username', 'name') || 'Learner').trim()
+          });
+        }
+        const emailStats = await dispatchLiveClassEmailsWorker(env, {
+          batchName: nextBatch.name,
+          courseLevel: nextBatch.courseLevel,
+          teacherName: nextBatch.teacherName,
+          slots: notifySlots,
+          recipients
+        }).catch(() => ({
+          emailConfigured: false,
+          deliveryMode: '',
+          emailsSent: 0,
+          emailsFailed: recipients.length,
+          skippedNoEmail: 0
+        }));
+        notificationResult = {
+          ...notificationResult,
+          ...emailStats
+        };
+      }
+
+      return json({ success: true, batch: nextBatch, notificationResult });
     } catch (err: any) {
       return fail(err?.message || 'Failed to update online class settings.', 500);
     }

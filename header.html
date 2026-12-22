@@ -19,6 +19,45 @@
 
       <!-- Action Controls -->
       <div class="nav-actions">
+        <!-- Live Class Notification Bell (Visible when signed in) -->
+        <div class="notif-menu-wrap" id="notifMenuWrap" hidden>
+          <button
+            type="button"
+            class="notif-header-btn"
+            id="headerNotifBtn"
+            aria-label="Class notifications"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="notifDropdownMenu"
+            title="Class notifications"
+          >
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+            </svg>
+            <span class="notif-unread-badge" id="headerNotifBadge" hidden>0</span>
+          </button>
+
+          <div
+            class="notif-dropdown-menu"
+            id="notifDropdownMenu"
+            role="menu"
+            aria-label="Class notifications"
+            hidden
+          >
+            <div class="notif-drop-header">
+              <strong>Class Notifications</strong>
+              <button type="button" class="notif-mark-all-btn" id="notifMarkAllReadBtn" hidden>Mark all read</button>
+            </div>
+            <div class="notif-drop-list" id="notifDropdownList">
+              <p class="notif-drop-empty">No class notifications yet.</p>
+            </div>
+            <div class="notif-drop-footer">
+              <a href="account.html?section=classes" class="notif-drop-footer-link">View My Classes →</a>
+            </div>
+          </div>
+        </div>
+
         <!-- Account / Sign In Button & Signed-In Dropdown Menu -->
         <div class="account-menu-wrap" id="accountMenuWrap">
           <button

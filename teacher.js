@@ -5001,11 +5001,17 @@
                     .slice(0, 6)
                     .map(({ batch, slot }) => {
                       const safeUrl = sanitizeExternalMeetingUrl(slot.meetingUrl);
+                      const slotTimeText = slot.startTime && slot.endTime
+                        ? `${slot.startTime} – ${slot.endTime}`
+                        : (slot.timeRange || 'Time TBD');
+                      const slotStartText = /^\d{4}-\d{2}-\d{2}$/.test(String(slot.startDate || '').trim())
+                        ? ` · Starts ${slot.startDate}`
+                        : '';
                       return `
                       <div class="teacher-panel-row">
                         <div style="min-width:0; flex:1;">
                           <div class="teacher-row-title">${escapeHTML(batch.name)} · ${escapeHTML(slot.topic || batch.lessonTitle || batch.courseLevel)}</div>
-                          <div class="teacher-inline-meta">${escapeHTML(slot.dayOfWeek || 'Weekly')} · ${escapeHTML(slot.timeRange || 'Time TBD')} · ${escapeHTML(slot.platform || 'Online Room')}</div>
+                          <div class="teacher-inline-meta">${escapeHTML(slot.dayOfWeek || 'Weekly')} · ${escapeHTML(slotTimeText)}${escapeHTML(slotStartText)} · ${escapeHTML(slot.platform || 'Online Room')}</div>
                         </div>
                         ${
                           safeUrl
@@ -5438,10 +5444,22 @@
                            : slots
                                .map((sl) => {
                                  const safeUrl = sanitizeExternalMeetingUrl(sl.meetingUrl);
+                                 const slotKey = String(sl.id || sl.slotId || '');
+                                 const slotTimeText = (sl.startTime && sl.endTime)
+                                   ? `${sl.startTime} – ${sl.endTime}`
+                                   : (sl.timeRange || 'Time TBD');
+                                 const rawStartDate = String(sl.startDate || '').trim();
+                                 let slotDateText = '';
+                                 if (/^\d{4}-\d{2}-\d{2}$/.test(rawStartDate)) {
+                                   const d = new Date(`${rawStartDate}T00:00:00`);
+                                   slotDateText = Number.isNaN(d.getTime())
+                                     ? rawStartDate
+                                     : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+                                 }
                                  return `
                                  <div class="teacher-slot-row">
                                    <div style="min-width:0; flex:1;">
-                                     <div class="teacher-row-title">${escapeHTML(sl.dayOfWeek)} · ${escapeHTML(sl.timeRange)}</div>
+                                     <div class="teacher-row-title">${escapeHTML(sl.dayOfWeek || 'Schedule')} · ${escapeHTML(slotTimeText)}${slotDateText ? ` <span class="teacher-slot-date-chip">Starts ${escapeHTML(slotDateText)}</span>` : ''}</div>
                                      <div class="teacher-inline-meta">${escapeHTML(sl.platform || 'Zoom')}${sl.topic ? ` · ${escapeHTML(sl.topic)}` : ''}${safeUrl ? ` · ${escapeHTML(safeUrl)}` : ''}</div>
                                    </div>
                                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
@@ -5451,8 +5469,8 @@
                                             <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-copy-slot-url="${escapeHTML(safeUrl)}">Copy Link</button>`
                                          : ''
                                      }
-                                     <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-edit-slot="${escapeHTML(b.batchId)}::${escapeHTML(sl.slotId)}">Edit</button>
-                                     <button type="button" class="teacher-btn teacher-btn-danger teacher-btn-sm" data-del-slot="${escapeHTML(b.batchId)}::${escapeHTML(sl.slotId)}">Remove</button>
+                                     <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-edit-slot="${escapeHTML(b.batchId)}::${escapeHTML(slotKey)}">Edit</button>
+                                     <button type="button" class="teacher-btn teacher-btn-danger teacher-btn-sm" data-del-slot="${escapeHTML(b.batchId)}::${escapeHTML(slotKey)}">Remove</button>
                                    </div>
                                  </div>
                                `;
@@ -5512,7 +5530,74 @@
 
     wireAttendanceSelects(mainEl);
 
-    const persistBatchOnline = async (batch) => {
+    const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+    const normalizeWeekdayClient = (raw) => {
+      const s = String(raw || '').trim().toLowerCase();
+      if (!s) return '';
+      const map = {
+        mon: 'Monday', monday: 'Monday',
+        tue: 'Tuesday', tues: 'Tuesday', tuesday: 'Tuesday',
+        wed: 'Wednesday', wednesday: 'Wednesday',
+        thu: 'Thursday', thur: 'Thursday', thurs: 'Thursday', thursday: 'Thursday',
+        fri: 'Friday', friday: 'Friday',
+        sat: 'Saturday', saturday: 'Saturday',
+        sun: 'Sunday', sunday: 'Sunday'
+      };
+      return map[s] || '';
+    };
+
+    const parseTimeRangeClient = (raw) => {
+      const m = String(raw || '').match(/(\d{1,2}):(\d{2})\s*[-–—to]+\s*(\d{1,2}):(\d{2})/i);
+      if (!m) return { startTime: '', endTime: '' };
+      const pad = (n) => String(Math.min(23, Math.max(0, Number(n) || 0))).padStart(2, '0');
+      const padM = (n) => String(Math.min(59, Math.max(0, Number(n) || 0))).padStart(2, '0');
+      return {
+        startTime: `${pad(m[1])}:${padM(m[2])}`,
+        endTime: `${pad(m[3])}:${padM(m[4])}`
+      };
+    };
+
+    const parseLegacyDaysClient = (raw) => {
+      const text = String(raw || '').trim();
+      if (!text) return [];
+      const found = [];
+      const parts = text.split(/[\/,&|+]+|\band\b/i).map((p) => p.trim()).filter(Boolean);
+      parts.forEach((p) => {
+        const d = normalizeWeekdayClient(p);
+        if (d && !found.includes(d)) found.push(d);
+      });
+      if (found.length === 0) {
+        WEEKDAYS.forEach((w) => {
+          const short = w.slice(0, 3).toLowerCase();
+          if (new RegExp(`\\b(${w.toLowerCase()}|${short})\\b`, 'i').test(text) && !found.includes(w)) {
+            found.push(w);
+          }
+        });
+      }
+      return found;
+    };
+
+    const formatSlotDisplayTime = (sl) => {
+      if (sl && /^\d{2}:\d{2}$/.test(String(sl.startTime || '')) && /^\d{2}:\d{2}$/.test(String(sl.endTime || ''))) {
+        return `${sl.startTime} – ${sl.endTime}`;
+      }
+      const parsed = parseTimeRangeClient(sl?.timeRange || '');
+      if (parsed.startTime && parsed.endTime) {
+        return `${parsed.startTime} – ${parsed.endTime}`;
+      }
+      return String(sl?.timeRange || 'Time TBD');
+    };
+
+    const formatSlotStartDateShort = (dateStr) => {
+      const clean = String(dateStr || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return '';
+      const d = new Date(`${clean}T00:00:00`);
+      if (Number.isNaN(d.getTime())) return clean;
+      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    };
+
+    const persistBatchOnline = async (batch, opts = {}) => {
       const api = getAuthApi();
       if (!api || typeof api.saveTeacherOnlineClass !== 'function') return;
       appState.onlineSavingBatchId = batch.batchId;
@@ -5520,11 +5605,39 @@
       try {
         const updated = await api.saveTeacherOnlineClass(batch.batchId, {
           scheduleSlots: batch.scheduleSlots || [],
-          sessionNotes: batch.sessionNotes || ''
+          sessionNotes: batch.sessionNotes || '',
+          notifyStudents: Boolean(opts.notifyStudents),
+          notifySlots: Array.isArray(opts.notifySlots) ? opts.notifySlots : []
         });
         const idx = appState.batches.findIndex((x) => x.batchId === batch.batchId);
         if (idx >= 0 && updated) appState.batches[idx] = updated;
-        window.LinguaAuthUI?.showToast?.(`Saved Online Class details for "${batch.name}".`);
+        const nr = updated && updated.notificationResult ? updated.notificationResult : null;
+        if (opts.notifyStudents && nr && nr.requested) {
+          const parts = [];
+          const countSaved = Array.isArray(opts.notifySlots) && opts.notifySlots.length > 0 ? opts.notifySlots.length : 0;
+          parts.push(countSaved > 0 ? `Saved ${countSaved} slot${countSaved === 1 ? '' : 's'}` : `Saved "${batch.name}"`);
+          const inAppCount = Number(nr.notificationsCreated || 0);
+          const sentCount = Number(nr.emailsSent || 0);
+          const failedCount = Number(nr.emailsFailed || 0);
+          const skippedCount = Number(nr.skippedNoEmail || 0);
+          if (inAppCount > 0) {
+            parts.push(`Notified ${inAppCount} student${inAppCount === 1 ? '' : 's'} on jiede-edu.com`);
+          }
+          if (sentCount > 0) {
+            parts.push(`${sentCount} email${sentCount === 1 ? '' : 's'} sent`);
+          } else if (nr.emailConfigured === false) {
+            parts.push('email relay not configured');
+          } else if (failedCount > 0) {
+            parts.push(`${failedCount} email${failedCount === 1 ? '' : 's'} failed`);
+          }
+          if (skippedCount > 0) {
+            parts.push(`${skippedCount} skipped (no email)`);
+          }
+          const toastType = failedCount > 0 ? 'info' : 'success';
+          window.LinguaAuthUI?.showToast?.(parts.join(' · '), toastType);
+        } else {
+          window.LinguaAuthUI?.showToast?.(`Saved Online Class details for "${batch.name}".`);
+        }
       } catch (err) {
         window.LinguaAuthUI?.showToast?.(err instanceof Error ? err.message : 'Failed to save Online Class.', 'error');
       } finally {
@@ -5563,7 +5676,7 @@
         const [bId, sId] = String(btn.getAttribute('data-del-slot') || '').split('::');
         const batch = (appState.batches || []).find((b) => b.batchId === bId);
         if (!batch) return;
-        batch.scheduleSlots = (batch.scheduleSlots || []).filter((x) => x.slotId !== sId);
+        batch.scheduleSlots = (batch.scheduleSlots || []).filter((x) => (x.id || x.slotId) !== sId && x.slotId !== sId && x.id !== sId);
         void persistBatchOnline(batch);
       };
     });
@@ -5573,34 +5686,72 @@
       const dialog = document.getElementById('teacherModalDialog');
       if (!backdrop || !dialog) return;
       const isEdit = Boolean(existingSlot);
+      const enrolledCount = Array.isArray(batch.studentUids) ? batch.studentUids.length : 0;
+      const parsedExistingTime = existingSlot
+        ? (existingSlot.startTime && existingSlot.endTime
+            ? { startTime: existingSlot.startTime, endTime: existingSlot.endTime }
+            : parseTimeRangeClient(existingSlot.timeRange || ''))
+        : { startTime: '19:00', endTime: '20:00' };
+      const initialStart = parsedExistingTime.startTime || '19:00';
+      const initialEnd = parsedExistingTime.endTime || '20:00';
+      const initialDays = existingSlot ? parseLegacyDaysClient(existingSlot.dayOfWeek) : [];
+      const dayTimeState = {};
+      WEEKDAYS.forEach((d) => {
+        dayTimeState[d] = {
+          checked: initialDays.includes(d),
+          startTime: initialStart,
+          endTime: initialEnd
+        };
+      });
       const sl = existingSlot || {
+        id: uidShort('slot'),
         slotId: uidShort('slot'),
-        dayOfWeek: 'Mon / Wed',
-        timeRange: '19:00 - 20:00',
         platform: 'Zoom',
         meetingUrl: '',
-        topic: ''
+        topic: '',
+        startDate: ''
       };
+      const existingKey = String(existingSlot?.id || existingSlot?.slotId || '');
+
       dialog.innerHTML = `
         <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:16px;">
           <div>
             <span class="teacher-eyebrow">${escapeHTML(batch.name)}</span>
             <h2 style="margin:2px 0 4px; font-size:1.25rem;">${isEdit ? 'Edit Schedule Slot' : 'Add Live Class Slot'}</h2>
           </div>
-          <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="slotModalCloseBtn">✕</button>
+          <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="slotModalCloseBtn" aria-label="Close modal">✕</button>
         </div>
-        <form id="teacherSlotForm">
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
-            <div class="teacher-inspector-field">
-              <label for="slotDayInput">Day(s) *</label>
-              <input type="text" class="teacher-inspector-input" id="slotDayInput" required value="${escapeHTML(sl.dayOfWeek)}" placeholder="e.g. Tuesday / Thursday" />
-            </div>
-            <div class="teacher-inspector-field">
-              <label for="slotTimeInput">Time Range *</label>
-              <input type="text" class="teacher-inspector-input" id="slotTimeInput" required value="${escapeHTML(sl.timeRange)}" placeholder="e.g. 19:00 - 20:00" />
+        <form id="teacherSlotForm" novalidate>
+          <div class="teacher-inspector-field" style="margin-bottom:14px;">
+            <label>Select Class Days *</label>
+            <div class="teacher-day-grid" id="slotDayGrid" role="group" aria-label="Select class days">
+              ${WEEKDAYS.map((day) => {
+                const short = day.slice(0, 3);
+                const checked = dayTimeState[day].checked;
+                return `
+                  <label class="teacher-day-chip${checked ? ' is-checked' : ''}">
+                    <input type="checkbox" name="slotDays" value="${day}" ${checked ? 'checked' : ''} />
+                    <span>${short}</span>
+                  </label>
+                `;
+              }).join('')}
             </div>
           </div>
-          <div style="display:grid; grid-template-columns:1fr 2fr; gap:12px; margin-bottom:12px;">
+
+          <div class="teacher-inspector-field" style="margin-bottom:14px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+              <label style="margin:0;">Time Slot for Each Selected Day *</label>
+              <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="slotCopyFirstTimeBtn" hidden>Copy first day's time to all</button>
+            </div>
+            <div class="teacher-perday-list" id="slotPerDayTimes"></div>
+          </div>
+
+          <div class="teacher-inspector-field" style="margin-bottom:14px;">
+            <label for="slotStartDateInput">Start Date <span class="teacher-inline-meta">(Optional — repeats weekly from this date)</span></label>
+            <input type="date" class="teacher-inspector-input" id="slotStartDateInput" value="${escapeHTML(/^\d{4}-\d{2}-\d{2}$/.test(String(sl.startDate || '')) ? sl.startDate : '')}" />
+          </div>
+
+          <div class="teacher-slot-two-col" style="margin-bottom:12px;">
             <div class="teacher-inspector-field">
               <label for="slotPlatformSelect">Platform</label>
               <select class="teacher-inspector-select" id="slotPlatformSelect">
@@ -5614,16 +5765,110 @@
               <input type="url" class="teacher-inspector-input" id="slotUrlInput" value="${escapeHTML(sl.meetingUrl || '')}" placeholder="https://zoom.us/j/..." />
             </div>
           </div>
-          <div class="teacher-inspector-field" style="margin-bottom:16px;">
+
+          <div class="teacher-inspector-field" style="margin-bottom:14px;">
             <label for="slotTopicInput">Session Topic / Lesson Focus</label>
             <input type="text" class="teacher-inspector-input" id="slotTopicInput" value="${escapeHTML(sl.topic || '')}" placeholder="e.g. HSK 2 Lesson 1 Dialogue & Practice" />
           </div>
-          <div style="display:flex; justify-content:flex-end; gap:10px;">
+
+          <label class="teacher-notify-row" for="slotNotifyCheckbox">
+            <input type="checkbox" id="slotNotifyCheckbox" checked />
+            <span>
+              <strong>Notify enrolled students (email &amp; jiede-edu.com notification)</strong>
+              <small>${enrolledCount} student${enrolledCount === 1 ? '' : 's'} in this batch will receive the schedule, start date, and Zoom link.</small>
+            </span>
+          </label>
+
+          <p class="teacher-slot-error" id="slotFormError" role="alert" hidden></p>
+
+          <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:14px;">
             <button type="button" class="teacher-btn teacher-btn-secondary" id="slotModalCancelBtn">Cancel</button>
             <button type="submit" class="teacher-btn teacher-btn-primary">Save Slot</button>
           </div>
         </form>
       `;
+
+      const perDayEl = document.getElementById('slotPerDayTimes');
+      const copyFirstBtn = document.getElementById('slotCopyFirstTimeBtn');
+      const errEl = document.getElementById('slotFormError');
+
+      const showErr = (msg) => {
+        if (!errEl) return;
+        errEl.textContent = msg;
+        errEl.hidden = !msg;
+      };
+
+      const renderPerDayRows = () => {
+        if (!perDayEl) return;
+        const selectedDays = WEEKDAYS.filter((d) => dayTimeState[d].checked);
+        if (copyFirstBtn) copyFirstBtn.hidden = selectedDays.length < 2;
+        if (selectedDays.length === 0) {
+          perDayEl.innerHTML = `<p class="teacher-empty-note" style="margin:0;">Check one or more days above to set each day's start and end time.</p>`;
+          return;
+        }
+        perDayEl.innerHTML = selectedDays
+          .map(
+            (day) => `
+              <div class="teacher-perday-row" data-perday-row="${day}">
+                <span class="teacher-perday-name">${day}</span>
+                <div class="teacher-perday-inputs">
+                  <label class="teacher-perday-field">
+                    <span>Start</span>
+                    <input type="time" class="teacher-inspector-input" data-day-start="${day}" value="${escapeHTML(dayTimeState[day].startTime)}" required />
+                  </label>
+                  <span class="teacher-perday-sep" aria-hidden="true">–</span>
+                  <label class="teacher-perday-field">
+                    <span>End</span>
+                    <input type="time" class="teacher-inspector-input" data-day-end="${day}" value="${escapeHTML(dayTimeState[day].endTime)}" required />
+                  </label>
+                </div>
+              </div>
+            `
+          )
+          .join('');
+        perDayEl.querySelectorAll('[data-day-start]').forEach((inp) => {
+          inp.oninput = () => {
+            const d = inp.getAttribute('data-day-start');
+            if (d && dayTimeState[d]) dayTimeState[d].startTime = inp.value;
+            showErr('');
+          };
+        });
+        perDayEl.querySelectorAll('[data-day-end]').forEach((inp) => {
+          inp.oninput = () => {
+            const d = inp.getAttribute('data-day-end');
+            if (d && dayTimeState[d]) dayTimeState[d].endTime = inp.value;
+            showErr('');
+          };
+        });
+      };
+
+      dialog.querySelectorAll('input[name="slotDays"]').forEach((cb) => {
+        cb.onchange = () => {
+          const d = cb.value;
+          if (dayTimeState[d]) {
+            dayTimeState[d].checked = cb.checked;
+          }
+          cb.closest('.teacher-day-chip')?.classList.toggle('is-checked', cb.checked);
+          showErr('');
+          renderPerDayRows();
+        };
+      });
+
+      if (copyFirstBtn) {
+        copyFirstBtn.onclick = () => {
+          const selectedDays = WEEKDAYS.filter((d) => dayTimeState[d].checked);
+          if (selectedDays.length < 2) return;
+          const first = dayTimeState[selectedDays[0]];
+          selectedDays.slice(1).forEach((d) => {
+            dayTimeState[d].startTime = first.startTime;
+            dayTimeState[d].endTime = first.endTime;
+          });
+          renderPerDayRows();
+        };
+      }
+
+      renderPerDayRows();
+
       backdrop.hidden = false;
       backdrop.setAttribute('aria-hidden', 'false');
       const closeM = () => {
@@ -5637,21 +5882,63 @@
       };
       document.getElementById('teacherSlotForm').onsubmit = (e) => {
         e.preventDefault();
-        const nextSlot = {
-          slotId: sl.slotId,
-          dayOfWeek: String(document.getElementById('slotDayInput')?.value || '').trim().slice(0, 40),
-          timeRange: String(document.getElementById('slotTimeInput')?.value || '').trim().slice(0, 40),
-          platform: String(document.getElementById('slotPlatformSelect')?.value || 'Zoom').trim().slice(0, 40),
-          meetingUrl: sanitizeExternalMeetingUrl(document.getElementById('slotUrlInput')?.value || ''),
-          topic: String(document.getElementById('slotTopicInput')?.value || '').trim().slice(0, 120)
-        };
+        const selectedDays = WEEKDAYS.filter((d) => dayTimeState[d].checked);
+        if (selectedDays.length === 0) {
+          showErr('Please select at least one class day.');
+          return;
+        }
+        const startDateRaw = String(document.getElementById('slotStartDateInput')?.value || '').trim();
+        const startDate = /^\d{4}-\d{2}-\d{2}$/.test(startDateRaw) ? startDateRaw : '';
+        const platform = String(document.getElementById('slotPlatformSelect')?.value || 'Zoom').trim().slice(0, 40);
+        const meetingUrl = sanitizeExternalMeetingUrl(document.getElementById('slotUrlInput')?.value || '');
+        const topic = String(document.getElementById('slotTopicInput')?.value || '').trim().slice(0, 120);
+        const notifyStudents = Boolean(document.getElementById('slotNotifyCheckbox')?.checked);
+
+        const newSlotsForDays = [];
+        for (let i = 0; i < selectedDays.length; i++) {
+          const day = selectedDays[i];
+          const st = String(dayTimeState[day].startTime || '').trim();
+          const et = String(dayTimeState[day].endTime || '').trim();
+          if (!/^\d{2}:\d{2}$/.test(st) || !/^\d{2}:\d{2}$/.test(et)) {
+            showErr(`Please set both start and end times for ${day}.`);
+            return;
+          }
+          if (et <= st) {
+            showErr(`End time must be after start time for ${day}.`);
+            return;
+          }
+          const reuseId = isEdit && i === 0 && existingKey ? existingKey : uidShort('slot');
+          newSlotsForDays.push({
+            id: reuseId,
+            slotId: reuseId,
+            dayOfWeek: day,
+            startTime: st,
+            endTime: et,
+            timeRange: `${st} - ${et}`,
+            startDate,
+            platform,
+            meetingUrl,
+            topic,
+            roomLabel: ''
+          });
+        }
+
         const currentSlots = Array.isArray(batch.scheduleSlots) ? [...batch.scheduleSlots] : [];
-        const existingIdx = currentSlots.findIndex((x) => x.slotId === nextSlot.slotId);
-        if (existingIdx >= 0) currentSlots[existingIdx] = nextSlot;
-        else currentSlots.push(nextSlot);
-        batch.scheduleSlots = currentSlots;
+        let nextSlots;
+        if (isEdit && existingKey) {
+          const existingIdx = currentSlots.findIndex((x) => (x.id || x.slotId) === existingKey || x.slotId === existingKey || x.id === existingKey);
+          if (existingIdx >= 0) {
+            currentSlots.splice(existingIdx, 1, ...newSlotsForDays);
+            nextSlots = currentSlots;
+          } else {
+            nextSlots = currentSlots.concat(newSlotsForDays);
+          }
+        } else {
+          nextSlots = currentSlots.concat(newSlotsForDays);
+        }
+        batch.scheduleSlots = nextSlots;
         closeM();
-        void persistBatchOnline(batch);
+        void persistBatchOnline(batch, { notifyStudents, notifySlots: newSlotsForDays });
       };
     };
 
@@ -5665,7 +5952,7 @@
       btn.onclick = () => {
         const [bId, sId] = String(btn.getAttribute('data-edit-slot') || '').split('::');
         const batch = (appState.batches || []).find((b) => b.batchId === bId);
-        const slot = (batch?.scheduleSlots || []).find((x) => x.slotId === sId);
+        const slot = (batch?.scheduleSlots || []).find((x) => (x.id || x.slotId) === sId || x.slotId === sId || x.id === sId);
         if (batch && slot) openSlotEditorModal(batch, slot);
       };
     });
