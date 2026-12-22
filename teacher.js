@@ -5620,15 +5620,21 @@
           const sentCount = Number(nr.emailsSent || 0);
           const failedCount = Number(nr.emailsFailed || 0);
           const skippedCount = Number(nr.skippedNoEmail || 0);
+          const bellOnlyCount = Number(nr.skippedBellOnly || 0);
           if (inAppCount > 0) {
             parts.push(`Notified ${inAppCount} student${inAppCount === 1 ? '' : 's'} on jiede-edu.com`);
           }
           if (sentCount > 0) {
             parts.push(`${sentCount} email${sentCount === 1 ? '' : 's'} sent`);
+          } else if (bellOnlyCount > 0 && failedCount === 0) {
+            parts.push(`${bellOnlyCount} bell-only`);
           } else if (nr.emailConfigured === false) {
             parts.push('email relay not configured');
           } else if (failedCount > 0) {
             parts.push(`${failedCount} email${failedCount === 1 ? '' : 's'} failed`);
+          }
+          if (bellOnlyCount > 0 && sentCount > 0) {
+            parts.push(`${bellOnlyCount} bell-only`);
           }
           if (skippedCount > 0) {
             parts.push(`${skippedCount} skipped (no email)`);
@@ -5774,8 +5780,8 @@
           <label class="teacher-notify-row" for="slotNotifyCheckbox">
             <input type="checkbox" id="slotNotifyCheckbox" checked />
             <span>
-              <strong>Notify enrolled students (email &amp; jiede-edu.com notification)</strong>
-              <small>${enrolledCount} student${enrolledCount === 1 ? '' : 's'} in this batch will receive the schedule, start date, and Zoom link.</small>
+              <strong>Notify enrolled students (jiede-edu.com bell &amp; opted-in email)</strong>
+              <small>${enrolledCount} student${enrolledCount === 1 ? '' : 's'} will get an in-site notification; emails go to students who turned email alerts on.</small>
             </span>
           </label>
 

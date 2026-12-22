@@ -408,14 +408,16 @@
             hidden
           >
             <div class="notif-drop-header">
-              <strong>Class Notifications</strong>
+              <strong>Notifications</strong>
               <button type="button" class="notif-mark-all-btn" id="notifMarkAllReadBtn" hidden>Mark all read</button>
             </div>
             <div class="notif-drop-list" id="notifDropdownList">
-              <p class="notif-drop-empty">No class notifications yet.</p>
+              <p class="notif-drop-empty">You are all caught up — no notifications yet.</p>
             </div>
             <div class="notif-drop-footer">
-              <a href="account.html?section=classes" class="notif-drop-footer-link">View My Classes →</a>
+              <a href="account.html?section=classes" class="notif-drop-footer-link">My Classes</a>
+              <span class="notif-drop-footer-sep" aria-hidden="true">·</span>
+              <a href="account.html?section=settings" class="notif-drop-footer-link">Email Settings</a>
             </div>
           </div>
         </div>
@@ -942,7 +944,7 @@
     const loadAuthUi = () => {
       if (!window.LinguaAuthUI && !document.querySelector('script[src*="auth-ui.js"]')) {
         const s3 = document.createElement('script');
-        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel134');
+        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel135');
         s3.defer = true;
         document.body.appendChild(s3);
       }
@@ -961,7 +963,7 @@
     };
     if (!window.LinguaAuth && !document.querySelector('script[src*="vendor/firebase-app.js"]')) {
       const s1 = document.createElement('script');
-      s1.src = resolveHeaderAppUrl('vendor/firebase-app.js?v=excel134');
+      s1.src = resolveHeaderAppUrl('vendor/firebase-app.js?v=excel135');
       s1.defer = true;
       s1.onload = loadFastAuth;
       document.body.appendChild(s1);

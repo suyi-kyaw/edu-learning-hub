@@ -724,7 +724,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS d1_meta (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', membershipUpdatedAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, emailVerified INTEGER DEFAULT 1, emailVerifiedAt TEXT DEFAULT '', passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lessonProgressJson TEXT DEFAULT '{}', srsJson TEXT DEFAULT '{}', pendingUnlockRequestsJson TEXT DEFAULT '[]', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS subscription_requests (requestId TEXT PRIMARY KEY, userId TEXT NOT NULL, username TEXT, userEmail TEXT, userPhone TEXT, planType TEXT, lessonId TEXT DEFAULT '', courseName TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', amountLabel TEXT DEFAULT '', contactChannel TEXT DEFAULT 'viber', contactHandle TEXT DEFAULT '', note TEXT DEFAULT '', status TEXT DEFAULT 'pending', adminNote TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
-  `CREATE TABLE IF NOT EXISTS user_progress (uid TEXT PRIMARY KEY, currentStreak INTEGER DEFAULT 0, bestStreak INTEGER DEFAULT 0, lastCompletedDate TEXT DEFAULT '', streakDates TEXT DEFAULT '[]', completedLessonIds TEXT DEFAULT '[]', reminderEnabled INTEGER DEFAULT 1, reminderTime TEXT DEFAULT '18:00', lastNotifiedDate TEXT DEFAULT '', skillProgress TEXT DEFAULT '{}', missedItems TEXT DEFAULT '[]', updatedAt TEXT)`,
+  `CREATE TABLE IF NOT EXISTS user_progress (uid TEXT PRIMARY KEY, currentStreak INTEGER DEFAULT 0, bestStreak INTEGER DEFAULT 0, lastCompletedDate TEXT DEFAULT '', streakDates TEXT DEFAULT '[]', completedLessonIds TEXT DEFAULT '[]', reminderEnabled INTEGER DEFAULT 1, reminderTime TEXT DEFAULT '18:00', lastNotifiedDate TEXT DEFAULT '', emailNotificationsEnabled INTEGER DEFAULT 0, skillProgress TEXT DEFAULT '{}', missedItems TEXT DEFAULT '[]', updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS lesson_catalog (lessonId TEXT PRIMARY KEY, title TEXT, course TEXT, audience TEXT DEFAULT 'Adult', accessType TEXT DEFAULT 'free', price REAL DEFAULT 0, practicePrice REAL DEFAULT 0, xp INTEGER DEFAULT 0, hasExercises INTEGER DEFAULT 1, showInLessonPage INTEGER DEFAULT 1, updatedBy TEXT DEFAULT '', updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS d1_workbooks (name TEXT PRIMARY KEY, xlsx_b64 TEXT NOT NULL, row_count INTEGER DEFAULT 0, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS class_batches (batchId TEXT PRIMARY KEY, name TEXT NOT NULL, courseLevel TEXT DEFAULT 'HSK 2', lessonId TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', teacherUid TEXT DEFAULT '', teacherName TEXT DEFAULT '', studentUids TEXT DEFAULT '[]', attendanceByStudent TEXT DEFAULT '{}', scheduleSlots TEXT DEFAULT '[]', sessionNotes TEXT DEFAULT '', updatedBy TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
@@ -732,7 +732,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS reviews (id TEXT PRIMARY KEY, source TEXT NOT NULL DEFAULT 'lessons', itemId TEXT DEFAULT '', itemTitle TEXT DEFAULT '', reviewerType TEXT NOT NULL DEFAULT 'guest', userId TEXT DEFAULT '', username TEXT NOT NULL DEFAULT 'Guest', rating INTEGER NOT NULL DEFAULT 5, reviewText TEXT NOT NULL DEFAULT '', createdAt TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS mock_exams (id TEXT PRIMARY KEY, title TEXT NOT NULL, course TEXT NOT NULL DEFAULT 'HSK 2', description TEXT DEFAULT '', instructions TEXT DEFAULT '', durationMinutes INTEGER NOT NULL DEFAULT 45, passScorePercent INTEGER NOT NULL DEFAULT 60, showInLessonPage INTEGER NOT NULL DEFAULT 0, accessPolicy TEXT NOT NULL DEFAULT 'any_signed_in', writingGradingMode TEXT NOT NULL DEFAULT 'ai_and_teacher', sectionsJson TEXT NOT NULL DEFAULT '{}', totalPoints REAL NOT NULL DEFAULT 0, createdByUid TEXT DEFAULT '', createdByName TEXT DEFAULT 'Teacher', createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS mock_exam_attempts (id TEXT PRIMARY KEY, examId TEXT NOT NULL, examTitle TEXT NOT NULL DEFAULT '', course TEXT NOT NULL DEFAULT 'HSK 2', studentUid TEXT NOT NULL, studentName TEXT NOT NULL DEFAULT 'Student', studentEmail TEXT DEFAULT '', startedAt TEXT NOT NULL, submittedAt TEXT NOT NULL, elapsedSeconds INTEGER NOT NULL DEFAULT 0, durationMinutes INTEGER NOT NULL DEFAULT 45, autoSubmitted INTEGER NOT NULL DEFAULT 0, passScorePercent INTEGER NOT NULL DEFAULT 60, answersJson TEXT NOT NULL DEFAULT '{}', gradingJson TEXT NOT NULL DEFAULT '{}', listeningScore REAL NOT NULL DEFAULT 0, listeningMax REAL NOT NULL DEFAULT 0, readingScore REAL NOT NULL DEFAULT 0, readingMax REAL NOT NULL DEFAULT 0, writingScore REAL NOT NULL DEFAULT 0, writingMax REAL NOT NULL DEFAULT 0, totalScore REAL NOT NULL DEFAULT 0, maxScore REAL NOT NULL DEFAULT 0, percentage REAL NOT NULL DEFAULT 0, passed INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'graded', gradedByUid TEXT DEFAULT '', gradedByName TEXT DEFAULT '', gradedAt TEXT DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS student_notifications (id TEXT PRIMARY KEY, userId TEXT NOT NULL, batchId TEXT DEFAULT '', type TEXT DEFAULT 'live_class', title TEXT NOT NULL, message TEXT DEFAULT '', scheduleSummary TEXT DEFAULT '', meetingUrl TEXT DEFAULT '', startDate TEXT DEFAULT '', createdAt TEXT NOT NULL, readAt TEXT DEFAULT '')`
+  `CREATE TABLE IF NOT EXISTS student_notifications (id TEXT PRIMARY KEY, userId TEXT NOT NULL, batchId TEXT DEFAULT '', type TEXT DEFAULT 'live_class', title TEXT NOT NULL, message TEXT DEFAULT '', scheduleSummary TEXT DEFAULT '', meetingUrl TEXT DEFAULT '', actionUrl TEXT DEFAULT '', dedupeKey TEXT DEFAULT '', startDate TEXT DEFAULT '', createdAt TEXT NOT NULL, readAt TEXT DEFAULT '')`
 ];
 
 const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
@@ -989,6 +989,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     reminderEnabled: 'INTEGER DEFAULT 1',
     reminderTime: "TEXT DEFAULT '18:00'",
     lastNotifiedDate: "TEXT DEFAULT ''",
+    emailNotificationsEnabled: 'INTEGER DEFAULT 0',
     skillProgress: "TEXT DEFAULT '{}'",
     missedItems: "TEXT DEFAULT '[]'",
     updatedAt: "TEXT DEFAULT ''"
@@ -1040,6 +1041,8 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     message: "TEXT DEFAULT ''",
     scheduleSummary: "TEXT DEFAULT ''",
     meetingUrl: "TEXT DEFAULT ''",
+    actionUrl: "TEXT DEFAULT ''",
+    dedupeKey: "TEXT DEFAULT ''",
     startDate: "TEXT DEFAULT ''",
     createdAt: "TEXT DEFAULT ''",
     readAt: "TEXT DEFAULT ''"
@@ -12915,9 +12918,21 @@ interface StudentNotificationRecord {
   message: string;
   scheduleSummary: string;
   meetingUrl: string;
+  actionUrl: string;
+  dedupeKey: string;
   startDate: string;
   createdAt: string;
   readAt: string;
+}
+
+function sanitizeNotificationActionUrlWorker(raw: unknown): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s.slice(0, 400);
+  if (/^[a-z0-9._-]+\.html(\?[a-zA-Z0-9=&_%-]+)?(#[a-zA-Z0-9_-]+)?$/i.test(s)) {
+    return s.slice(0, 200);
+  }
+  return '';
 }
 
 function rowToStudentNotificationWorker(row: any): StudentNotificationRecord | null {
@@ -12926,6 +12941,7 @@ function rowToStudentNotificationWorker(row: any): StudentNotificationRecord | n
   const userId = String(getRowField(row, 'userId', 'user_id') || '').trim();
   if (!id || !userId) return null;
   const rawUrl = String(getRowField(row, 'meetingUrl', 'meeting_url') || '').trim();
+  const actionUrl = sanitizeNotificationActionUrlWorker(getRowField(row, 'actionUrl', 'action_url'));
   return {
     id,
     userId,
@@ -12935,10 +12951,81 @@ function rowToStudentNotificationWorker(row: any): StudentNotificationRecord | n
     message: String(getRowField(row, 'message') || '').trim(),
     scheduleSummary: String(getRowField(row, 'scheduleSummary', 'schedule_summary') || '').trim(),
     meetingUrl: /^https?:\/\//i.test(rawUrl) ? rawUrl : '',
+    actionUrl,
+    dedupeKey: String(getRowField(row, 'dedupeKey', 'dedupe_key') || '').trim(),
     startDate: String(getRowField(row, 'startDate', 'start_date') || '').trim(),
     createdAt: String(getRowField(row, 'createdAt', 'created_at') || '').trim(),
     readAt: String(getRowField(row, 'readAt', 'read_at') || '').trim()
   };
+}
+
+function parseEmailOptInFlagWorker(raw: unknown): boolean {
+  if (raw === undefined || raw === null || raw === '') return false;
+  if (typeof raw === 'boolean') return raw;
+  const str = String(raw).trim().toLowerCase();
+  return str === '1' || str === 'true' || str === 'yes';
+}
+
+async function getUserEmailOptInWorker(db: D1Database, uid: string): Promise<boolean> {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return false;
+  try {
+    const row = await withD1TableRepair(db, () =>
+      one<any>(db, `SELECT emailNotificationsEnabled FROM "user_progress" WHERE uid = ? LIMIT 1`, cleanUid)
+    );
+    return parseEmailOptInFlagWorker(getRowField(row, 'emailNotificationsEnabled', 'email_notifications_enabled'));
+  } catch {
+    return false;
+  }
+}
+
+async function setUserEmailOptInWorker(db: D1Database, uid: string, enabled: boolean): Promise<boolean> {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return false;
+  const val = enabled ? 1 : 0;
+  const nowIso = new Date().toISOString();
+  await withD1TableRepair(db, async () => {
+    await db
+      .prepare(
+        `INSERT INTO "user_progress" (uid, emailNotificationsEnabled, updatedAt)
+         VALUES (?, ?, ?)
+         ON CONFLICT(uid) DO UPDATE SET emailNotificationsEnabled = excluded.emailNotificationsEnabled, updatedAt = excluded.updatedAt`
+      )
+      .bind(cleanUid, val, nowIso)
+      .run();
+  });
+  return Boolean(enabled);
+}
+
+async function getEmailOptInMapWorker(db: D1Database, uids: string[]): Promise<Map<string, boolean>> {
+  const out = new Map<string, boolean>();
+  const cleanSet = new Set(uids.map((u) => String(u || '').trim()).filter(Boolean));
+  if (cleanSet.size === 0) return out;
+  try {
+    const rows = await withD1TableRepair(db, () =>
+      allStrict<any>(db, `SELECT uid, emailNotificationsEnabled FROM "user_progress"`)
+    );
+    for (const row of rows) {
+      const u = String(getRowField(row, 'uid') || '').trim();
+      if (!cleanSet.has(u)) continue;
+      out.set(u, parseEmailOptInFlagWorker(getRowField(row, 'emailNotificationsEnabled', 'email_notifications_enabled')));
+    }
+  } catch {}
+  return out;
+}
+
+async function hasD1NotificationByDedupeKey(db: D1Database, userId: string, dedupeKey: string): Promise<boolean> {
+  const cleanKey = String(dedupeKey || '').trim();
+  if (!userId || !cleanKey) return false;
+  const row = await withD1TableRepair(db, () =>
+    one<any>(
+      db,
+      `SELECT id FROM "student_notifications" WHERE userId = ? AND dedupeKey = ? LIMIT 1`,
+      userId,
+      cleanKey
+    )
+  ).catch(() => null);
+  return Boolean(row && getRowField(row, 'id'));
 }
 
 async function insertD1StudentNotifications(db: D1Database, items: StudentNotificationRecord[]): Promise<number> {
@@ -12946,10 +13033,19 @@ async function insertD1StudentNotifications(db: D1Database, items: StudentNotifi
   let inserted = 0;
   await withD1TableRepair(db, async () => {
     for (const item of items) {
+      if (item.dedupeKey) {
+        const dup = await one<any>(
+          db,
+          `SELECT id FROM "student_notifications" WHERE userId = ? AND dedupeKey = ? LIMIT 1`,
+          item.userId,
+          item.dedupeKey
+        ).catch(() => null);
+        if (dup && getRowField(dup, 'id')) continue;
+      }
       await db
         .prepare(
-          `INSERT INTO "student_notifications" (id, userId, batchId, type, title, message, scheduleSummary, meetingUrl, startDate, createdAt, readAt)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO "student_notifications" (id, userId, batchId, type, title, message, scheduleSummary, meetingUrl, actionUrl, dedupeKey, startDate, createdAt, readAt)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
           item.id,
@@ -12960,6 +13056,8 @@ async function insertD1StudentNotifications(db: D1Database, items: StudentNotifi
           item.message.slice(0, 800),
           item.scheduleSummary.slice(0, 600),
           /^https?:\/\//i.test(item.meetingUrl) ? item.meetingUrl.slice(0, 400) : '',
+          sanitizeNotificationActionUrlWorker(item.actionUrl),
+          String(item.dedupeKey || '').trim().slice(0, 160),
           /^\d{4}-\d{2}-\d{2}$/.test(item.startDate) ? item.startDate : '',
           item.createdAt,
           item.readAt || ''
@@ -13172,6 +13270,94 @@ async function dispatchLiveClassEmailsWorker(
     emailsFailed,
     skippedNoEmail
   };
+}
+
+async function dispatchStudentNotificationEmailWorker(
+  env: Env,
+  params: {
+    toEmail: string;
+    toName: string;
+    subject: string;
+    heading: string;
+    bodyText: string;
+    ctaLabel?: string;
+    ctaUrl?: string;
+  }
+): Promise<boolean> {
+  const cleanTo = String(params.toEmail || '').trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTo)) return false;
+  const cfg = await readWelcomeEmailConfigWorker(env.DB);
+  const mode = cfg.deliveryMode;
+  const relay = getEffectiveAppsScriptRelayWorker(cfg, env);
+  const emailjs = getEffectiveEmailJsWorker(cfg, env);
+  const brevo = getEffectiveBrevoWorker(cfg, env);
+  const configured =
+    (mode === 'brevo' && brevo.configured) ||
+    (mode === 'emailjs' && emailjs.configured) ||
+    (mode === 'apps_script' && relay.configured);
+  if (!configured) return false;
+
+  const safeName = stripWelcomeCtrlWorker(params.toName || 'Learner', 80) || 'Learner';
+  const subject = stripWelcomeCtrlWorker(params.subject, 140);
+  const rawCtaUrl = String(params.ctaUrl || '').trim();
+  const fullCtaUrl = /^https?:\/\//i.test(rawCtaUrl)
+    ? rawCtaUrl
+    : rawCtaUrl
+    ? `https://www.jiede-edu.com/${rawCtaUrl.replace(/^\/+/, '')}`
+    : 'https://www.jiede-edu.com/account.html';
+  const ctaLabel = stripWelcomeCtrlWorker(params.ctaLabel || 'Open JiedeEdu', 40);
+  const text = `Hi ${safeName},\n\n${params.bodyText}\n\n${ctaLabel}: ${fullCtaUrl}\n\nManage email preferences anytime in Account > Settings.\nJiedeEdu`;
+  const html = `<div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0f172a;">
+    <p style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#ea580c;margin:0 0 6px;">JiedeEdu Notification</p>
+    <h2 style="margin:0 0 12px;font-size:20px;">${escapeEmailHtmlWorker(params.heading)}</h2>
+    <p style="margin:0 0 20px;font-size:14px;line-height:1.55;color:#334155;">Hi ${escapeEmailHtmlWorker(safeName)}, ${escapeEmailHtmlWorker(params.bodyText)}</p>
+    <a href="${escapeEmailHtmlWorker(fullCtaUrl)}" style="display:inline-block;background:#ea580c;color:#ffffff;text-decoration:none;font-weight:700;padding:10px 18px;border-radius:10px;">${escapeEmailHtmlWorker(ctaLabel)}</a>
+    <p style="font-size:12px;color:#64748b;margin:20px 0 0;">Manage email notification preferences anytime in Account &gt; Settings on jiede-edu.com.</p>
+  </div>`;
+
+  try {
+    if (mode === 'brevo') {
+      await sendViaBrevoWorker({
+        apiKey: brevo.apiKey,
+        senderEmail: brevo.senderEmail,
+        toEmail: cleanTo,
+        toName: safeName,
+        fromName: cfg.senderName || 'JiedeEdu',
+        subject,
+        text,
+        html
+      });
+    } else if (mode === 'emailjs') {
+      await sendViaEmailJsWorker({
+        serviceId: emailjs.serviceId,
+        templateId: emailjs.templateId,
+        publicKey: emailjs.publicKey,
+        privateKey: emailjs.privateKey,
+        toEmail: cleanTo,
+        toName: safeName,
+        fromName: cfg.senderName || 'JiedeEdu',
+        subject,
+        text,
+        html,
+        role: 'student',
+        ctaLabel,
+        ctaUrl: fullCtaUrl
+      });
+    } else {
+      await sendViaAppsScriptRelayWorker({
+        relayUrl: relay.url,
+        relaySecret: relay.secret,
+        toEmail: cleanTo,
+        fromName: cfg.senderName || 'JiedeEdu',
+        subject,
+        text,
+        html
+      });
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function normalizeReviewSourceWorker(rawSource: unknown, rawAudience?: unknown): 'stories' | 'lessons' {
@@ -14608,19 +14794,43 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const cleanProfile = freshUserRow ? sanitizeWorkerUserRow(freshUserRow) : null;
     if (cleanProfile) cleanProfile.pendingUnlockRequestsJson = pendingJson;
 
+    const reqUid = String(auth.user.uid);
+    const reqPlanTitle = String(body.lessonTitle || planType).trim().slice(0, 160);
+    const reqAmountLabel = String(body.amountLabel || '').trim().slice(0, 60);
+    const reqName = String(getRowField(auth.user, 'username', 'name', 'display_name') || 'Learner');
     const reqEmail = String(getRowField(auth.user, 'email') || '').trim().toLowerCase();
+
+    await insertD1StudentNotifications(env.DB, [
+      {
+        id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        userId: reqUid,
+        batchId: '',
+        type: 'subscription',
+        title: `Subscription Request Received: ${reqPlanTitle}`.slice(0, 160),
+        message: `We received your request for ${reqPlanTitle}${reqAmountLabel ? ` (${reqAmountLabel})` : ''}. Our team will review and confirm shortly.`.slice(0, 800),
+        scheduleSummary: '',
+        meetingUrl: '',
+        actionUrl: 'account.html?section=membership',
+        dedupeKey: `sub_req_${requestId}`,
+        startDate: '',
+        createdAt: nowIso,
+        readAt: ''
+      }
+    ]).catch(() => 0);
+
+    const wantsEmailOnReq = await getUserEmailOptInWorker(env.DB, reqUid);
     let membershipRequestQueueItem: WelcomeQueueItemWorker | null = null;
-    if (reqEmail) {
+    if (reqEmail && wantsEmailOnReq) {
       membershipRequestQueueItem = await enqueueEmailTemplateWorker(env.DB, {
-        uid: String(auth.user.uid),
+        uid: reqUid,
         recipientEmail: reqEmail,
-        recipientName: String(getRowField(auth.user, 'username', 'name', 'display_name') || 'Learner'),
+        recipientName: reqName,
         role: String(auth.user.role || 'student'),
         templateId: 'membership_request',
         source: 'membership_request',
         context: {
-          planTitle: String(body.lessonTitle || planType).trim().slice(0, 160),
-          amountLabel: String(body.amountLabel || '').trim().slice(0, 60),
+          planTitle: reqPlanTitle,
+          amountLabel: reqAmountLabel,
           requestId
         }
       }).catch(() => null);
@@ -15767,6 +15977,42 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       const updatedUserClean = cleanAllUsers.find(
         (u) => u.uid === String(rejectUser?.uid || reqDoc.userId) || (rejectEmail && String(u.email || '').toLowerCase() === rejectEmail)
       ) || null;
+      const rejectTargetUid = String(rejectUser?.uid || reqDoc.userId || '').trim();
+      const rejectPlanTitle = String(reqDoc.lessonTitle || reqDoc.courseName || reqDoc.planType || 'Lesson Subscription').trim().slice(0, 160);
+      if (rejectTargetUid) {
+        await insertD1StudentNotifications(env.DB, [
+          {
+            id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            userId: rejectTargetUid,
+            batchId: '',
+            type: 'subscription',
+            title: `Subscription Request Update: ${rejectPlanTitle}`.slice(0, 160),
+            message: `Your request for ${rejectPlanTitle} was not approved. Note: ${adminNote}`.slice(0, 800),
+            scheduleSummary: '',
+            meetingUrl: '',
+            actionUrl: 'account.html?section=membership',
+            dedupeKey: `sub_rej_${requestId}`,
+            startDate: '',
+            createdAt: nowIso,
+            readAt: ''
+          }
+        ]).catch(() => 0);
+        const wantsEmailOnReject = await getUserEmailOptInWorker(env.DB, rejectTargetUid);
+        if (wantsEmailOnReject && rejectEmail) {
+          runInBackground(
+            ctx,
+            dispatchStudentNotificationEmailWorker(env, {
+              toEmail: rejectEmail,
+              toName: String(updatedUserClean?.username || reqDoc.username || 'Learner'),
+              subject: `Update on your ${rejectPlanTitle} request`,
+              heading: 'Subscription Request Not Approved',
+              bodyText: `your subscription request for ${rejectPlanTitle} was not approved. Note from our team: ${adminNote}`,
+              ctaLabel: 'View Membership',
+              ctaUrl: 'account.html?section=membership'
+            }).catch(() => false)
+          );
+        }
+      }
       return json({
         success: true,
         request: updatedReq,
@@ -15886,10 +16132,29 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     if (cleanUpdatedUser) {
       cleanUpdatedUser.pendingUnlockRequestsJson = buildPendingUnlocksJsonFromRequestsWorker(allRequests, cleanUpdatedUser.uid);
     }
+    const approvePlanTitle = String(reqDoc.lessonTitle || reqDoc.courseName || nextPlan).trim().slice(0, 160);
+    await insertD1StudentNotifications(env.DB, [
+      {
+        id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        userId: String(targetUser.uid),
+        batchId: '',
+        type: 'subscription',
+        title: `Subscription Approved: ${approvePlanTitle}`.slice(0, 160),
+        message: `Great news! Your access to ${approvePlanTitle} is now active. Start learning right away.`.slice(0, 800),
+        scheduleSummary: '',
+        meetingUrl: '',
+        actionUrl: 'lessons.html',
+        dedupeKey: `sub_app_${requestId}`,
+        startDate: '',
+        createdAt: nowIso,
+        readAt: ''
+      }
+    ]).catch(() => 0);
     const approveEmail = String(cleanUpdatedUser?.email || reqDoc.userEmail || '').trim().toLowerCase();
+    const wantsEmailOnApprove = await getUserEmailOptInWorker(env.DB, String(targetUser.uid));
     let approvalEmailSent = false;
     let approvalQueueItem: WelcomeQueueItemWorker | null = null;
-    if (approveEmail) {
+    if (approveEmail && wantsEmailOnApprove) {
       approvalQueueItem = await enqueueEmailTemplateWorker(env.DB, {
         uid: String(targetUser.uid),
         recipientEmail: approveEmail,
@@ -15898,7 +16163,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         templateId: 'membership_approved',
         source: 'membership_approved',
         context: {
-          planTitle: String(reqDoc.lessonTitle || reqDoc.courseName || nextPlan),
+          planTitle: approvePlanTitle,
           amountLabel: String(reqDoc.amountLabel || ''),
           expiryDate: cleanUpdatedUser?.membershipExpiresAt ? String(cleanUpdatedUser.membershipExpiresAt).slice(0, 10) : 'Active',
           requestId
@@ -16545,11 +16810,115 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     if (auth instanceof Response) return auth;
     try {
       const callerUid = String(auth.user.uid || '').trim();
-      const notifications = await selectD1NotificationsForUser(env.DB, callerUid, 30);
+      const [notifications, emailNotificationsEnabled] = await Promise.all([
+        selectD1NotificationsForUser(env.DB, callerUid, 40),
+        getUserEmailOptInWorker(env.DB, callerUid)
+      ]);
       const unreadCount = notifications.reduce((acc, n) => acc + (n.readAt ? 0 : 1), 0);
-      return json({ success: true, notifications, unreadCount });
+      return json({ success: true, notifications, unreadCount, emailNotificationsEnabled });
     } catch (err: any) {
       return fail(err?.message || 'Failed to load notifications.', 500);
+    }
+  }
+
+  if (path === '/api/notifications/preferences' && method === 'GET') {
+    const auth = await requireAuthWorker(request, env);
+    if (auth instanceof Response) return auth;
+    try {
+      const callerUid = String(auth.user.uid || '').trim();
+      const emailNotificationsEnabled = await getUserEmailOptInWorker(env.DB, callerUid);
+      return json({ success: true, emailNotificationsEnabled });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to load notification preferences.', 500);
+    }
+  }
+
+  if (path === '/api/notifications/preferences' && method === 'PUT') {
+    const auth = await requireAuthWorker(request, env);
+    if (auth instanceof Response) return auth;
+    try {
+      const callerUid = String(auth.user.uid || '').trim();
+      const body = (await request.json().catch(() => ({}))) as any;
+      const enabled = Boolean(body?.emailNotificationsEnabled);
+      const saved = await setUserEmailOptInWorker(env.DB, callerUid, enabled);
+      return json({ success: true, emailNotificationsEnabled: saved });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to save notification preferences.', 500);
+    }
+  }
+
+  if (path === '/api/notifications/trigger' && method === 'POST') {
+    const auth = await requireAuthWorker(request, env);
+    if (auth instanceof Response) return auth;
+    try {
+      const callerUid = String(auth.user.uid || '').trim();
+      const body = (await request.json().catch(() => ({}))) as any;
+      const rawType = String(body?.type || '').trim();
+      if (rawType !== 'daily_reminder' && rawType !== 'class_starting') {
+        return fail('Unsupported notification type.', 400);
+      }
+      const dedupeKey = String(body?.dedupeKey || '').trim().slice(0, 160);
+      if (!dedupeKey) return fail('Notification dedupeKey is required.', 400);
+
+      const exists = await hasD1NotificationByDedupeKey(env.DB, callerUid, dedupeKey);
+      if (!exists) {
+        const nowIso = new Date().toISOString();
+        const title = String(body?.title || (rawType === 'daily_reminder' ? 'Daily Practice Reminder' : 'Live Class Starting Soon')).trim().slice(0, 160);
+        const message = String(body?.message || '').trim().slice(0, 800);
+        const batchId = String(body?.batchId || '').trim().slice(0, 128);
+        const scheduleSummary = String(body?.scheduleSummary || '').trim().slice(0, 600);
+        const rawMeetingUrl = String(body?.meetingUrl || '').trim();
+        const meetingUrl = /^https?:\/\//i.test(rawMeetingUrl) ? rawMeetingUrl.slice(0, 400) : '';
+        const actionUrl = sanitizeNotificationActionUrlWorker(
+          body?.actionUrl || (rawType === 'daily_reminder' ? 'lessons.html' : 'account.html?section=classes')
+        );
+        const startDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body?.startDate || '').trim())
+          ? String(body.startDate).trim()
+          : '';
+
+        const inserted = await insertD1StudentNotifications(env.DB, [
+          {
+            id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            userId: callerUid,
+            batchId,
+            type: rawType,
+            title,
+            message,
+            scheduleSummary,
+            meetingUrl,
+            actionUrl,
+            dedupeKey,
+            startDate,
+            createdAt: nowIso,
+            readAt: ''
+          }
+        ]);
+
+        if (inserted > 0) {
+          const wantsEmail = await getUserEmailOptInWorker(env.DB, callerUid);
+          const userEmail = String(getRowField(auth.user, 'email') || '').trim().toLowerCase();
+          if (wantsEmail && userEmail) {
+            runInBackground(
+              ctx,
+              dispatchStudentNotificationEmailWorker(env, {
+                toEmail: userEmail,
+                toName: String(getRowField(auth.user, 'username', 'name', 'display_name') || 'Learner'),
+                subject: title,
+                heading: title,
+                bodyText: message || title,
+                ctaLabel: rawType === 'class_starting' && meetingUrl ? 'Join Live Class' : rawType === 'daily_reminder' ? 'Start Practicing' : 'Open My Classes',
+                ctaUrl: rawType === 'class_starting' && meetingUrl ? meetingUrl : actionUrl
+              }).catch(() => false)
+            );
+          }
+        }
+      }
+
+      const notifications = await selectD1NotificationsForUser(env.DB, callerUid, 40);
+      const unreadCount = notifications.reduce((acc, n) => acc + (n.readAt ? 0 : 1), 0);
+      return json({ success: true, notifications, unreadCount, created: !exists });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to record notification.', 500);
     }
   }
 
@@ -16564,7 +16933,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         batchId: body?.batchId ? String(body.batchId).trim().slice(0, 128) : '',
         ids: Array.isArray(body?.ids) ? body.ids : []
       });
-      const notifications = await selectD1NotificationsForUser(env.DB, callerUid, 30);
+      const notifications = await selectD1NotificationsForUser(env.DB, callerUid, 40);
       const unreadCount = notifications.reduce((acc, n) => acc + (n.readAt ? 0 : 1), 0);
       return json({ success: true, unreadCount, notifications });
     } catch (err: any) {
@@ -16665,6 +17034,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         emailsSent: number;
         emailsFailed: number;
         skippedNoEmail: number;
+        skippedBellOnly: number;
         emailConfigured: boolean;
         deliveryMode: string;
       } = {
@@ -16673,6 +17043,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         emailsSent: 0,
         emailsFailed: 0,
         skippedNoEmail: 0,
+        skippedBellOnly: 0,
         emailConfigured: false,
         deliveryMode: ''
       };
@@ -16695,18 +17066,28 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           message: `Teacher ${nextBatch.teacherName || 'JiedeEdu'} updated the live schedule: ${scheduleSummary}.`.slice(0, 800),
           scheduleSummary: scheduleSummary.slice(0, 600),
           meetingUrl: firstLinkSlot?.meetingUrl || '',
+          actionUrl: 'account.html?section=classes',
+          dedupeKey: '',
           startDate: firstStartDate,
           createdAt: nowIso,
           readAt: ''
         }));
         notificationResult.notificationsCreated = await insertD1StudentNotifications(env.DB, notifRows).catch(() => 0);
 
-        const userRows = await allStrict<any>(env.DB, `SELECT uid, username, email FROM users`).catch(() => [] as any[]);
+        const [userRows, emailOptInMap] = await Promise.all([
+          allStrict<any>(env.DB, `SELECT uid, username, email FROM users`).catch(() => [] as any[]),
+          getEmailOptInMapWorker(env.DB, nextBatch.studentUids)
+        ]);
         const enrolledSet = new Set(nextBatch.studentUids);
         const recipients: Array<{ uid: string; email: string; name: string }> = [];
+        let skippedBellOnly = 0;
         for (const u of userRows) {
           const uId = String(getRowField(u, 'uid') || '').trim();
           if (!enrolledSet.has(uId)) continue;
+          if (!emailOptInMap.get(uId)) {
+            skippedBellOnly++;
+            continue;
+          }
           recipients.push({
             uid: uId,
             email: String(getRowField(u, 'email') || '').trim(),
@@ -16728,7 +17109,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         }));
         notificationResult = {
           ...notificationResult,
-          ...emailStats
+          ...emailStats,
+          skippedBellOnly
         };
       }
 

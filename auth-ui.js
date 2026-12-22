@@ -1105,8 +1105,12 @@
     loading: false,
     loadedUid: '',
     notifications: [],
-    unreadCount: 0
+    unreadCount: 0,
+    emailNotificationsEnabled: false,
+    savingEmailPref: false
   };
+  let preClassCheckTimerId = null;
+  const triggeredNotifKeysSession = new Set();
 
   function normalizeAccountHubTab(rawTab) {
     const clean = String(rawTab || '').replace(/^#/, '').trim().toLowerCase();
@@ -4899,10 +4903,17 @@
     const targetMinutes = hours * 60 + minutes;
 
     if (currentMinutes >= targetMinutes) {
-      sendReminderNotification('JiedeEdu Daily Lesson Reminder 🎯', {
-        body: "You haven't completed a lesson yet today! Practice now to keep your streak burning 🔥",
+      sendReminderNotification('JiedeEdu Daily Lesson Reminder', {
+        body: "You haven't completed a lesson yet today. Practice now to keep your streak going.",
         tag: `daily-study-reminder-${today}`,
         url: 'lessons.html'
+      });
+      void triggerDeduplicatedStudentNotification({
+        type: 'daily_reminder',
+        dedupeKey: `daily_${today}`,
+        title: 'Daily Practice Reminder',
+        message: "You haven't completed a lesson yet today. Complete a quick lesson or flashcard session to keep your streak going.",
+        actionUrl: 'lessons.html'
       });
       if (typeof api.saveReminderPreferences === 'function') {
         api.saveReminderPreferences({
@@ -4915,6 +4926,109 @@
       return true;
     }
     return false;
+  }
+
+  function matchSlotWeekdayToday(dayRaw, todayIndex) {
+    const names = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+    const full = names[todayIndex] || '';
+    const short = full.slice(0, 3);
+    const s = String(dayRaw || '').toLowerCase();
+    if (!s) return false;
+    if (s.includes('daily') || s.includes('every day')) return true;
+    return s.includes(full) || new RegExp(`\\b${short}\\b`, 'i').test(s);
+  }
+
+  function parseStartMinutesFromSlot(slot) {
+    const rawStart = String(slot?.startTime || '').trim();
+    const m = rawStart.match(/^(\d{1,2}):(\d{2})$/);
+    if (m) return Number(m[1]) * 60 + Number(m[2]);
+    const parsed = parseSlotTimeRangeSafe(slot?.timeRange || '');
+    if (parsed.startTime) {
+      const p = parsed.startTime.match(/^(\d{1,2}):(\d{2})$/);
+      if (p) return Number(p[1]) * 60 + Number(p[2]);
+    }
+    return null;
+  }
+
+  async function checkUpcomingLiveClassReminders() {
+    const api = getAuthApi();
+    const st = api && typeof api.getState === 'function' ? api.getState() : null;
+    const uid = String(st?.user?.uid || '').trim();
+    if (!uid) return false;
+
+    if (!accountHubClassesState.loading && accountHubClassesState.loadedUid !== uid) {
+      await fetchMyClassesData(false);
+    }
+    const batches = Array.isArray(accountHubClassesState.batches) ? accountHubClassesState.batches : [];
+    if (!batches.length) return false;
+
+    const now = new Date();
+    const todayIso = localDateStr();
+    const todayWeekday = now.getDay();
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
+    let triggeredAny = false;
+    for (const batch of batches) {
+      const slots = Array.isArray(batch.scheduleSlots) ? batch.scheduleSlots : [];
+      for (const slot of slots) {
+        if (!matchSlotWeekdayToday(slot.dayOfWeek, todayWeekday)) continue;
+        const startDate = String(slot.startDate || '').trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(startDate) && startDate > todayIso) continue;
+        const startMins = parseStartMinutesFromSlot(slot);
+        if (startMins === null) continue;
+        const minutesUntil = startMins - nowMinutes;
+        if (minutesUntil < 0 || minutesUntil > 30) continue;
+
+        const slotId = String(slot.id || slot.slotId || `${slot.dayOfWeek}_${slot.startTime || startMins}`).replace(/\s+/g, '_');
+        const dedupeKey = `class_soon_${batch.batchId}_${slotId}_${todayIso}`;
+        if (triggeredNotifKeysSession.has(dedupeKey)) continue;
+        const alreadyInFeed = (accountHubNotifState.notifications || []).some((n) => n.dedupeKey === dedupeKey);
+        if (alreadyInFeed) {
+          triggeredNotifKeysSession.add(dedupeKey);
+          continue;
+        }
+        triggeredNotifKeysSession.add(dedupeKey);
+
+        const timeLabel = slot.startTime && slot.endTime
+          ? `${slot.startTime} – ${slot.endTime}`
+          : (slot.startTime || slot.timeRange || 'Now');
+        const whenText = minutesUntil === 0 ? 'starting now' : `starting in ${minutesUntil} min`;
+        const meetingUrl = /^https?:\/\//i.test(String(slot.meetingUrl || '').trim())
+          ? String(slot.meetingUrl).trim()
+          : '';
+        await triggerDeduplicatedStudentNotification({
+          type: 'class_starting',
+          dedupeKey,
+          batchId: batch.batchId || '',
+          title: `Class Starting Soon: ${batch.name || 'Live Class'}`,
+          message: `Your ${slot.platform || 'online'} class (${timeLabel}) is ${whenText}.${slot.topic ? ` Topic: ${slot.topic}.` : ''}`,
+          scheduleSummary: `${slot.dayOfWeek || ''} ${timeLabel}`.trim(),
+          meetingUrl,
+          actionUrl: 'account.html?section=classes',
+          startDate
+        });
+        triggeredAny = true;
+      }
+    }
+    return triggeredAny;
+  }
+
+  function startPreClassReminderScheduler() {
+    const api = getAuthApi();
+    const st = api && typeof api.getState === 'function' ? api.getState() : null;
+    if (!st || !st.user) {
+      if (preClassCheckTimerId !== null) {
+        clearInterval(preClassCheckTimerId);
+        preClassCheckTimerId = null;
+      }
+      return;
+    }
+    void checkUpcomingLiveClassReminders();
+    if (preClassCheckTimerId === null) {
+      preClassCheckTimerId = setInterval(() => {
+        void checkUpcomingLiveClassReminders();
+      }, 60000);
+    }
   }
 
   function stopUnifiedDailyReminderScheduler() {
@@ -5814,7 +5928,15 @@
 
     if (authUserChanged) {
       accountHubClassesState = { loading: false, loadedUid: '', error: '', batches: [] };
-      accountHubNotifState = { loading: false, loadedUid: '', notifications: [], unreadCount: 0 };
+      accountHubNotifState = {
+        loading: false,
+        loadedUid: '',
+        notifications: [],
+        unreadCount: 0,
+        emailNotificationsEnabled: false,
+        savingEmailPref: false
+      };
+      triggeredNotifKeysSession.clear();
     }
 
     if (modalMode !== 'closed') {
@@ -6007,7 +6129,12 @@
           loading: false,
           loadedUid: uid,
           notifications: list,
-          unreadCount: Math.max(0, unread)
+          unreadCount: Math.max(0, unread),
+          emailNotificationsEnabled:
+            typeof data.emailNotificationsEnabled === 'boolean'
+              ? data.emailNotificationsEnabled
+              : Boolean(accountHubNotifState.emailNotificationsEnabled),
+          savingEmailPref: false
         };
       } else {
         accountHubNotifState = {
@@ -6025,9 +6152,74 @@
     }
 
     renderHeaderNotificationsUI();
-    if (isAccountPageMounted() && accountHubTab === 'classes') {
+    if (isAccountPageMounted() && (accountHubTab === 'classes' || accountHubTab === 'settings')) {
       renderAccountPage();
     }
+  }
+
+  async function saveEmailNotificationPreference(enabled) {
+    const api = getAuthApi();
+    const state = api ? api.getState() : null;
+    const uid = String(state?.user?.uid || '').trim();
+    if (!uid) return false;
+
+    accountHubNotifState = { ...accountHubNotifState, savingEmailPref: true };
+    try {
+      const { res, data } = await apiFetchNotificationsEndpoint('/api/notifications/preferences', 'PUT', {
+        emailNotificationsEnabled: Boolean(enabled)
+      });
+      if (!res || !res.ok || data.success === false) {
+        throw new Error((data && data.error) || 'Could not save email notification preference.');
+      }
+      accountHubNotifState = {
+        ...accountHubNotifState,
+        emailNotificationsEnabled: Boolean(data.emailNotificationsEnabled),
+        savingEmailPref: false
+      };
+      showToast(
+        accountHubNotifState.emailNotificationsEnabled
+          ? 'Email notifications turned ON (bell + email).'
+          : 'Email notifications turned OFF (in-site bell only).',
+        'success'
+      );
+      return true;
+    } catch (err) {
+      accountHubNotifState = { ...accountHubNotifState, savingEmailPref: false };
+      showToast(err instanceof Error ? err.message : 'Could not update email preference.', 'error');
+      return false;
+    } finally {
+      if (isAccountPageMounted() && accountHubTab === 'settings') {
+        renderAccountPage();
+      }
+    }
+  }
+
+  async function triggerDeduplicatedStudentNotification(payload) {
+    const api = getAuthApi();
+    const state = api ? api.getState() : null;
+    const uid = String(state?.user?.uid || '').trim();
+    if (!uid || !payload || !payload.type || !payload.dedupeKey) return false;
+    try {
+      const { res, data } = await apiFetchNotificationsEndpoint('/api/notifications/trigger', 'POST', payload);
+      if (res && res.ok && data && data.success !== false) {
+        const list = Array.isArray(data.notifications) ? data.notifications : accountHubNotifState.notifications;
+        const unread = Number.isFinite(Number(data.unreadCount))
+          ? Number(data.unreadCount)
+          : list.filter((n) => !n.readAt).length;
+        accountHubNotifState = {
+          ...accountHubNotifState,
+          loadedUid: uid,
+          notifications: list,
+          unreadCount: Math.max(0, unread)
+        };
+        renderHeaderNotificationsUI();
+        if (isAccountPageMounted() && accountHubTab === 'classes') {
+          renderAccountPage();
+        }
+        return Boolean(data.created);
+      }
+    } catch (_) {}
+    return false;
   }
 
   async function markStudentNotificationsRead(opts = {}) {
@@ -6107,33 +6299,98 @@
         void markStudentNotificationsRead({ markAll: true });
       };
     }
+    const getNotifCategoryMeta = (type) => {
+      switch (String(type || '').toLowerCase()) {
+        case 'daily_reminder':
+          return {
+            label: 'Daily Reminder',
+            cls: 'is-reminder',
+            actionLabel: 'Practice Now',
+            defaultUrl: 'lessons.html',
+            icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>'
+          };
+        case 'subscription':
+          return {
+            label: 'Subscription',
+            cls: 'is-subscription',
+            actionLabel: 'View Details',
+            defaultUrl: 'account.html?section=membership',
+            icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>'
+          };
+        case 'class_starting':
+          return {
+            label: 'Starting Soon',
+            cls: 'is-starting',
+            actionLabel: 'Open My Classes',
+            defaultUrl: 'account.html?section=classes',
+            icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>'
+          };
+        default:
+          return {
+            label: 'Class Schedule',
+            cls: 'is-schedule',
+            actionLabel: 'My Classes',
+            defaultUrl: 'account.html?section=classes',
+            icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>'
+          };
+      }
+    };
+
+    const formatNotifRelativeTime = (isoStr) => {
+      const ms = isoStr ? Date.parse(isoStr) : NaN;
+      if (Number.isNaN(ms)) return '';
+      const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+      if (diffSec < 60) return 'Just now';
+      const diffMin = Math.floor(diffSec / 60);
+      if (diffMin < 60) return `${diffMin}m ago`;
+      const diffHr = Math.floor(diffMin / 60);
+      if (diffHr < 24) return `${diffHr}h ago`;
+      const diffDay = Math.floor(diffHr / 24);
+      if (diffDay < 7) return `${diffDay}d ago`;
+      return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    };
+
     if (listEl) {
       if (notifications.length === 0) {
-        listEl.innerHTML = '<p class="notif-drop-empty">No class notifications yet.</p>';
+        listEl.innerHTML = '<p class="notif-drop-empty">You are all caught up — no notifications yet.</p>';
       } else {
         listEl.innerHTML = notifications
-          .slice(0, 12)
+          .slice(0, 16)
           .map((n) => {
             const isUnread = !n.readAt;
-            const safeUrl = /^https?:\/\//i.test(String(n.meetingUrl || '').trim())
+            const meta = getNotifCategoryMeta(n.type);
+            const messageText = String(n.message || n.body || n.scheduleSummary || '').trim();
+            const safeMeetingUrl = /^https?:\/\//i.test(String(n.meetingUrl || '').trim())
               ? String(n.meetingUrl).trim()
               : '';
+            const safeActionUrl = String(n.actionUrl || '').trim() || meta.defaultUrl;
+            const actionLabel = safeActionUrl === 'lessons.html' && n.type === 'subscription'
+              ? 'Open Lessons'
+              : meta.actionLabel;
+            const timeAgo = formatNotifRelativeTime(n.createdAt);
             const startLabel = formatNotifDateShort(n.startDate);
             return `
               <div class="notif-drop-item${isUnread ? ' is-unread' : ''}" data-notif-item-id="${escapeHTML(n.id || '')}" role="menuitem">
-                <div class="notif-drop-item-head">
-                  <span class="notif-drop-dot" ${isUnread ? '' : 'hidden'} aria-hidden="true"></span>
-                  <strong class="notif-drop-item-title">${escapeHTML(n.title || 'Live Class Update')}</strong>
-                </div>
-                <p class="notif-drop-item-body">${escapeHTML(n.body || '')}</p>
-                ${startLabel ? `<div class="notif-drop-item-meta">Starts ${escapeHTML(startLabel)}</div>` : ''}
-                <div class="notif-drop-item-actions">
-                  ${
-                    safeUrl
-                      ? `<a href="${escapeHTML(safeUrl)}" target="_blank" rel="noopener noreferrer" class="notif-join-link">Join Class</a>`
-                      : ''
-                  }
-                  <a href="account.html?section=classes" class="notif-view-link">My Classes</a>
+                <div class="notif-drop-row">
+                  <span class="notif-cat-icon ${meta.cls}" aria-hidden="true">${meta.icon}</span>
+                  <div class="notif-drop-content">
+                    <div class="notif-drop-item-head">
+                      <strong class="notif-drop-item-title">${escapeHTML(n.title || meta.label)}</strong>
+                      ${isUnread ? '<span class="notif-drop-dot" aria-label="Unread"></span>' : ''}
+                    </div>
+                    <div class="notif-drop-item-meta-line">
+                      <span>${escapeHTML(meta.label)}</span>${timeAgo ? ` <span aria-hidden="true">·</span> <span class="ah-tabular">${escapeHTML(timeAgo)}</span>` : ''}${startLabel ? ` <span aria-hidden="true">·</span> <span>Starts ${escapeHTML(startLabel)}</span>` : ''}
+                    </div>
+                    ${messageText ? `<p class="notif-drop-item-body">${escapeHTML(messageText)}</p>` : ''}
+                    <div class="notif-drop-item-actions">
+                      ${
+                        safeMeetingUrl
+                          ? `<a href="${escapeHTML(safeMeetingUrl)}" target="_blank" rel="noopener noreferrer" class="notif-join-link">Join Class</a>`
+                          : ''
+                      }
+                      <a href="${escapeHTML(safeActionUrl)}" class="notif-view-link">${escapeHTML(actionLabel)}</a>
+                    </div>
+                  </div>
                 </div>
               </div>
             `;
@@ -6155,7 +6412,19 @@
   function syncNotifMenuVisibility(state) {
     const uid = String(state?.user?.uid || '').trim();
     if (!uid) {
-      accountHubNotifState = { loading: false, loadedUid: '', notifications: [], unreadCount: 0 };
+      accountHubNotifState = {
+        loading: false,
+        loadedUid: '',
+        notifications: [],
+        unreadCount: 0,
+        emailNotificationsEnabled: false,
+        savingEmailPref: false
+      };
+      triggeredNotifKeysSession.clear();
+      if (preClassCheckTimerId !== null) {
+        clearInterval(preClassCheckTimerId);
+        preClassCheckTimerId = null;
+      }
       renderHeaderNotificationsUI();
       return;
     }
@@ -6163,6 +6432,7 @@
     if (!accountHubNotifState.loading && accountHubNotifState.loadedUid !== uid) {
       void fetchStudentNotifications(false);
     }
+    startPreClassReminderScheduler();
   }
 
   function renderHubProfileSection(state) {
@@ -6860,8 +7130,8 @@
                 latestNotif
                   ? `<div class="ah-class-update-banner" role="status">
                        <div class="ah-class-update-copy">
-                         <strong>Schedule Updated</strong>
-                         <span>${escapeHTML(latestNotif.body || latestNotif.title || 'New live class schedule posted.')}${bannerDateLabel ? ` · Starts ${escapeHTML(bannerDateLabel)}` : ''}</span>
+                         <strong>${latestNotif.type === 'class_starting' ? 'Class Starting Soon' : 'Schedule Updated'}</strong>
+                         <span>${escapeHTML(latestNotif.message || latestNotif.body || latestNotif.scheduleSummary || latestNotif.title || 'New live class schedule posted.')}${bannerDateLabel ? ` · Starts ${escapeHTML(bannerDateLabel)}` : ''}</span>
                        </div>
                        <button type="button" class="ah-btn ah-btn-secondary ah-btn-sm" data-dismiss-class-notif="${escapeHTML(batch.batchId)}">Dismiss</button>
                      </div>`
@@ -7097,6 +7367,28 @@
               ? '<button type="button" class="ah-btn ah-btn-secondary ah-btn-sm" id="ahEnableNotifBtn">Allow Notifications</button>'
               : ''
           }
+        </div>
+      </section>
+
+      <section class="ah-panel">
+        <div class="ah-panel-head">
+          <h2>Notification Delivery</h2>
+          <p>In-site notifications always appear in the top bell for daily reminders, subscription updates, class reminders, and schedule changes.</p>
+        </div>
+
+        <div class="ah-setting-row">
+          <div>
+            <label for="ahEmailNotifToggle" class="ah-setting-label">Email Notifications</label>
+            <p class="ah-setting-desc">${
+              accountHubNotifState.emailNotificationsEnabled
+                ? 'Active — you receive alerts in both the site bell and your email inbox.'
+                : 'Off by default — alerts stay in your site bell only.'
+            }</p>
+          </div>
+          <label class="ah-switch">
+            <input type="checkbox" id="ahEmailNotifToggle" ${accountHubNotifState.emailNotificationsEnabled ? 'checked' : ''} ${accountHubNotifState.savingEmailPref ? 'disabled' : ''} />
+            <span class="ah-switch-track" aria-hidden="true"></span>
+          </label>
         </div>
       </section>
 
@@ -7349,6 +7641,13 @@
     const testRemBtn = document.getElementById('ahTestReminderBtn');
     const icsRemBtn = document.getElementById('ahDownloadIcsBtn');
     const enableNotifBtn = document.getElementById('ahEnableNotifBtn');
+
+    const emailNotifToggle = document.getElementById('ahEmailNotifToggle');
+    if (emailNotifToggle) {
+      emailNotifToggle.onchange = () => {
+        void saveEmailNotificationPreference(emailNotifToggle.checked);
+      };
+    }
 
     const syncSettingsCalLink = (timeVal) => {
       if (remGoogleLink) {
