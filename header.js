@@ -24,11 +24,9 @@
     return '/' + clean;
   }
 
-  // --- Theme Management ---
-  function getStoredTheme() {
+  // --- Theme Management (System / Light / Dark) ---
+  function getBrowserPreferredTheme() {
     try {
-      const saved = localStorage.getItem('linguapath_theme') || localStorage.getItem('theme');
-      if (saved === 'dark' || saved === 'light') return saved;
       const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
       return prefersDark ? 'dark' : 'light';
     } catch (e) {
@@ -36,14 +34,37 @@
     }
   }
 
-  function setStoredTheme(theme) {
+  function getThemePreference() {
     try {
-      localStorage.setItem('linguapath_theme', theme);
-      localStorage.setItem('theme', theme);
+      const saved = String(localStorage.getItem('linguapath_theme') || localStorage.getItem('theme') || '').trim().toLowerCase();
+      if (saved === 'dark' || saved === 'light' || saved === 'system') return saved;
+      return 'system';
+    } catch (e) {
+      return 'system';
+    }
+  }
+
+  function resolveEffectiveTheme(pref) {
+    const mode = pref || getThemePreference();
+    if (mode === 'dark' || mode === 'light') return mode;
+    return getBrowserPreferredTheme();
+  }
+
+  function getStoredTheme() {
+    return resolveEffectiveTheme(getThemePreference());
+  }
+
+  function setStoredTheme(pref) {
+    const validPref = (pref === 'dark' || pref === 'light' || pref === 'system') ? pref : 'system';
+    try {
+      localStorage.setItem('linguapath_theme', validPref);
+      localStorage.setItem('theme', validPref);
     } catch (e) {}
   }
 
-  function updateThemeButtonUI(theme) {
+  function updateThemeButtonUI(theme, prefOverride) {
+    const pref = prefOverride || getThemePreference();
+    const isSystem = pref === 'system';
     const isDark = theme === 'dark';
     const buttons = document.querySelectorAll('#themeToggleBtn, #mobileThemeToggleBtn, .theme-toggle-btn');
     buttons.forEach(btn => {
@@ -59,46 +80,63 @@
 
     const mobileStatus = document.getElementById('mobileThemeStatusText');
     if (mobileStatus) {
-      mobileStatus.textContent = isDark ? 'Dark Mode (Active)' : 'Light Mode (Active)';
+      mobileStatus.textContent = isSystem
+        ? (isDark ? 'System · Dark Mode' : 'System · Light Mode')
+        : (isDark ? 'Dark Mode (Active)' : 'Light Mode (Active)');
     }
 
     const dropStatus = document.getElementById('accountDropThemeStatus');
     if (dropStatus) {
-      dropStatus.textContent = isDark ? 'Dark Mode' : 'Light Mode';
+      dropStatus.textContent = isSystem
+        ? (isDark ? 'System (Dark)' : 'System (Light)')
+        : (isDark ? 'Dark Mode' : 'Light Mode');
     }
 
     const authThemeStatus = document.getElementById('authModalThemeStatus');
     if (authThemeStatus) {
-      authThemeStatus.textContent = isDark ? 'Dark Mode' : 'Light Mode';
+      authThemeStatus.textContent = isSystem
+        ? (isDark ? 'System (Dark)' : 'System (Light)')
+        : (isDark ? 'Dark Mode' : 'Light Mode');
     }
 
     const liveRegion = document.getElementById('themeLiveRegion');
     if (liveRegion) {
-      liveRegion.textContent = isDark ? 'Dark mode enabled' : 'Light mode enabled';
+      liveRegion.textContent = isSystem
+        ? `Following browser theme (${isDark ? 'dark' : 'light'} mode)`
+        : (isDark ? 'Dark mode enabled' : 'Light mode enabled');
     }
   }
 
-  function applyTheme(theme, save = true) {
+  function applyTheme(theme, save = true, prefOverride = null) {
     const validTheme = (theme === 'dark') ? 'dark' : 'light';
+    const prefToSave = prefOverride || (save ? validTheme : getThemePreference());
     document.documentElement.setAttribute('data-theme', validTheme);
     if (save) {
-      setStoredTheme(validTheme);
+      setStoredTheme(prefToSave);
     }
-    updateThemeButtonUI(validTheme);
-    window.dispatchEvent(new CustomEvent('themechange', { detail: { theme: validTheme } }));
+    updateThemeButtonUI(validTheme, prefToSave);
+    window.dispatchEvent(new CustomEvent('themechange', { detail: { theme: validTheme, preference: prefToSave } }));
+  }
+
+  function setThemePreference(pref) {
+    const validPref = (pref === 'dark' || pref === 'light' || pref === 'system') ? pref : 'system';
+    const effective = resolveEffectiveTheme(validPref);
+    applyTheme(effective, true, validPref);
   }
 
   function toggleTheme() {
     const current = document.documentElement.getAttribute('data-theme') || getStoredTheme();
     const next = current === 'dark' ? 'light' : 'dark';
-    applyTheme(next, true);
+    setThemePreference(next);
   }
 
   // Cross-tab theme synchronization
   window.addEventListener('storage', function (e) {
     if (e.key === 'linguapath_theme' || e.key === 'theme') {
       if (e.newValue === 'dark' || e.newValue === 'light') {
-        applyTheme(e.newValue, false);
+        applyTheme(e.newValue, false, e.newValue);
+      } else if (e.newValue === 'system' || e.newValue === null || e.newValue === '') {
+        applyTheme(getBrowserPreferredTheme(), false, 'system');
       }
     }
   });
@@ -107,9 +145,11 @@
   window.toggleLinguaTheme = toggleTheme;
   window.setLinguaTheme = applyTheme;
   window.getLinguaTheme = getStoredTheme;
+  window.getLinguaThemePreference = getThemePreference;
+  window.setLinguaThemeMode = setThemePreference;
 
   // Apply initial theme immediately to prevent white flashes
-  applyTheme(getStoredTheme(), false);
+  applyTheme(getStoredTheme(), false, getThemePreference());
 
   // --- Class Notification Dropdown Menu ---
   function isNotifMenuOpen() {
@@ -353,13 +393,12 @@
     }
   });
 
-  // Listen to OS system color scheme changes if user hasn't explicitly set one
+  // Listen to OS system color scheme changes when Theme Mode is set to System
   try {
     if (window.matchMedia) {
       window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => {
-        const hasManualSetting = localStorage.getItem('linguapath_theme') || localStorage.getItem('theme');
-        if (!hasManualSetting) {
-          applyTheme(e.matches ? 'dark' : 'light', false);
+        if (getThemePreference() === 'system') {
+          applyTheme(e.matches ? 'dark' : 'light', false, 'system');
         }
       });
     }
@@ -944,7 +983,7 @@
     const loadAuthUi = () => {
       if (!window.LinguaAuthUI && !document.querySelector('script[src*="auth-ui.js"]')) {
         const s3 = document.createElement('script');
-        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel135');
+        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel136');
         s3.defer = true;
         document.body.appendChild(s3);
       }
@@ -963,7 +1002,7 @@
     };
     if (!window.LinguaAuth && !document.querySelector('script[src*="vendor/firebase-app.js"]')) {
       const s1 = document.createElement('script');
-      s1.src = resolveHeaderAppUrl('vendor/firebase-app.js?v=excel135');
+      s1.src = resolveHeaderAppUrl('vendor/firebase-app.js?v=excel136');
       s1.defer = true;
       s1.onload = loadFastAuth;
       document.body.appendChild(s1);

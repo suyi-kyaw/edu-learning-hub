@@ -7965,7 +7965,7 @@ async function rebuildAndPersistDomainWorkbookD1(
   return { fileName: spec.fileName, rowCount: built.rowCount, updatedAt: nowIso, githubSync };
 }
 
-async function handleDatabaseSync(request: Request, env: Env): Promise<Response> {
+async function handleDatabaseSync(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   if (!env.DB) {
     return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
   }
@@ -7985,9 +7985,11 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
     const sheets = healed.payload;
 
     if (domain === 'lessons') {
+      const prevVisibleLessons = await snapshotVisibleLessonIdsWorker(env.DB);
       await syncLessonsSheetsToD1(env.DB, sheets);
       await setD1Meta(env.DB, 'migration_lessons_initialized_v1', 'applied');
       const nowIsoSync = new Date().toISOString();
+      const newlyVisibleLessons: Array<{ lessonId: string; title: string; course: string }> = [];
       if (Array.isArray(sheets.Lessons) && sheets.Lessons.length > 0) {
         const exList = Array.isArray(sheets.Exercises) ? sheets.Exercises : [];
         for (const l of sheets.Lessons) {
@@ -7999,24 +8001,34 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
           const pNum = Number(String(l.price ?? '').replace(/,/g, '').trim());
           const pracNum = Number(String(l.practicePrice ?? l.practice_price ?? '').replace(/,/g, '').trim());
           const xpNum = Number(String(l.xp ?? l.xpPoints ?? l.xp_points ?? 0).replace(/,/g, '').trim());
+          const showInLessonPageBool = parseWorkerShowInLessonPageBool(l.showInLessonPage ?? l.show_in_lesson_page, true);
+          const cleanTitle = String(l.title || lid).trim();
+          const cleanCourse = String(l.course || l.category || 'HSK 2').trim();
+          const wasVisible = prevVisibleLessons.get(lid.toLowerCase()) === true;
+          if (showInLessonPageBool && !wasVisible) {
+            newlyVisibleLessons.push({ lessonId: lid, title: cleanTitle, course: cleanCourse });
+          }
           await upsertD1CatalogRow(
             env.DB,
             {
               lessonId: lid,
-              title: String(l.title || lid).trim(),
-              course: String(l.course || l.category || 'HSK 2').trim(),
+              title: cleanTitle,
+              course: cleanCourse,
               audience: String(l.audience || '').trim().toLowerCase() === 'kids' ? 'Kids' : 'Adult',
               accessType: rawAccess,
               price: rawAccess === 'free' ? 0 : Number.isFinite(pNum) && pNum >= 0 ? Math.round(pNum) : 75000,
               practicePrice: rawAccess === 'free' ? 0 : Number.isFinite(pracNum) && pracNum >= 0 ? Math.round(pracNum) : 0,
               xp: Number.isFinite(xpNum) && xpNum >= 0 ? Math.min(1000000, Math.round(xpNum)) : 0,
               hasExercises: hasEx,
-              showInLessonPage: parseWorkerShowInLessonPageBool(l.showInLessonPage ?? l.show_in_lesson_page, true),
+              showInLessonPage: showInLessonPageBool,
               updatedAt: nowIsoSync
             },
             { overwriteExisting: true }
           ).catch(() => {});
         }
+      }
+      if (newlyVisibleLessons.length > 0) {
+        runInBackground(ctx, notifySubscribedStudentsOfNewLessonsWorker(env, ctx, newlyVisibleLessons));
       }
       const [wbSync] = await Promise.all([
         rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch((e: any) => ({
@@ -8120,7 +8132,7 @@ async function handleDatabaseSync(request: Request, env: Env): Promise<Response>
   }
 }
 
-async function handleForceDatabaseSync(request: Request, env: Env, url: URL): Promise<Response> {
+async function handleForceDatabaseSync(request: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
   if (!env.DB) {
     return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
   }
@@ -8223,9 +8235,29 @@ async function handleForceDatabaseSync(request: Request, env: Env, url: URL): Pr
       });
     }
 
+    const prevVisibleLessonsForce = await snapshotVisibleLessonIdsWorker(env.DB);
     await syncLessonsSheetsToD1(env.DB, sheets);
     await setD1Meta(env.DB, 'migration_lessons_initialized_v1', 'applied');
     await setDomainUpdatedAtD1(env.DB, 'lessons', effectiveStamp);
+    const newlyVisibleForce: Array<{ lessonId: string; title: string; course: string }> = [];
+    if (Array.isArray(sheets.Lessons)) {
+      for (const l of sheets.Lessons) {
+        if (!l || typeof l !== 'object') continue;
+        const lid = String(l.id || l.lessonId || '').trim();
+        if (!lid) continue;
+        const isVisible = parseWorkerShowInLessonPageBool(l.showInLessonPage ?? l.show_in_lesson_page, true);
+        if (isVisible && prevVisibleLessonsForce.get(lid.toLowerCase()) !== true) {
+          newlyVisibleForce.push({
+            lessonId: lid,
+            title: String(l.title || lid).trim(),
+            course: String(l.course || l.category || '').trim()
+          });
+        }
+      }
+    }
+    if (newlyVisibleForce.length > 0) {
+      runInBackground(ctx, notifySubscribedStudentsOfNewLessonsWorker(env, ctx, newlyVisibleForce));
+    }
     const built = await buildDomainWorkbookXlsxWorker(env, 'lessons', effectiveStamp);
     await env.DB.prepare(
       `INSERT INTO d1_workbooks (name, xlsx_b64, row_count, updated_at) VALUES (?, ?, ?, ?)
@@ -13360,6 +13392,151 @@ async function dispatchStudentNotificationEmailWorker(
   }
 }
 
+async function snapshotVisibleLessonIdsWorker(db: D1Database): Promise<Map<string, boolean>> {
+  const visMap = new Map<string, boolean>();
+  try {
+    const lessonRows = await withD1TableRepair(db, () => allStrict<any>(db, `SELECT * FROM "lessons"`));
+    for (const row of lessonRows) {
+      const id = String(getRowField(row, 'id', 'lessonId', 'lesson_id') || '').trim().toLowerCase();
+      if (!id) continue;
+      const visible = parseWorkerShowInLessonPageBool(
+        getRowField(row, 'showInLessonPage', 'show_in_lesson_page'),
+        true
+      );
+      visMap.set(id, visible);
+    }
+  } catch {}
+  try {
+    const catRows = await selectAllD1Catalog(db);
+    for (const c of catRows) {
+      const id = String(c?.lessonId || '').trim().toLowerCase();
+      if (!id) continue;
+      const visible = parseWorkerShowInLessonPageBool(c?.showInLessonPage, true);
+      visMap.set(id, visible);
+    }
+  } catch {}
+  return visMap;
+}
+
+async function notifySubscribedStudentsOfNewLessonsWorker(
+  env: Env,
+  _ctx: ExecutionContext | undefined,
+  lessonsList: Array<{ lessonId: string; title: string; course: string }>
+): Promise<number> {
+  if (!env.DB || !Array.isArray(lessonsList) || lessonsList.length === 0) return 0;
+
+  const seenLessonIds = new Set<string>();
+  const cleanLessons: Array<{ lessonId: string; title: string; course: string; courseSlug: string }> = [];
+  for (const item of lessonsList) {
+    const lid = String(item?.lessonId || '').trim();
+    const lidKey = lid.toLowerCase();
+    const course = normalizeWorkerCourseName(item?.course || '');
+    const courseSlug = workerCourseSlug(course);
+    if (!lid || !courseSlug || seenLessonIds.has(lidKey)) continue;
+    seenLessonIds.add(lidKey);
+    cleanLessons.push({
+      lessonId: lid,
+      title: String(item?.title || lid).trim().slice(0, 140),
+      course,
+      courseSlug
+    });
+  }
+  if (cleanLessons.length === 0) return 0;
+
+  let userRows: any[] = [];
+  try {
+    userRows = await withD1TableRepair(env.DB, () =>
+      allStrict<any>(env.DB, `SELECT uid, email, username, role, accountStatus, subscribedCourses, practiceCourses FROM "users"`)
+    );
+  } catch {
+    return 0;
+  }
+
+  const existingDedupeSet = new Set<string>();
+  try {
+    const existingRows = await withD1TableRepair(env.DB, () =>
+      allStrict<any>(env.DB, `SELECT userId, dedupeKey FROM "student_notifications" WHERE type = 'new_lesson'`)
+    );
+    for (const r of existingRows) {
+      const eu = String(getRowField(r, 'userId', 'user_id') || '').trim();
+      const ek = String(getRowField(r, 'dedupeKey', 'dedupe_key') || '').trim().toLowerCase();
+      if (eu && ek) existingDedupeSet.add(`${eu}::${ek}`);
+    }
+  } catch {}
+
+  const nowIso = new Date().toISOString();
+  const notifRows: StudentNotificationRecord[] = [];
+  const recipientByUid = new Map<string, { email: string; name: string }>();
+
+  for (const row of userRows) {
+    const uid = String(getRowField(row, 'uid') || '').trim();
+    if (!uid) continue;
+    const status = String(getRowField(row, 'accountStatus', 'account_status') || 'active').trim().toLowerCase();
+    if (status === 'disabled' || status === 'suspended' || status === 'deleted') continue;
+
+    const subSlugs = new Set<string>();
+    const rawSubs = parseJsonStrArray(getRowField(row, 'subscribedCourses', 'subscribed_courses'));
+    const rawPrac = parseJsonStrArray(getRowField(row, 'practiceCourses', 'practice_courses'));
+    for (const c of [...rawSubs, ...rawPrac]) {
+      const s = workerCourseSlug(c);
+      if (s) subSlugs.add(s);
+    }
+    if (subSlugs.size === 0) continue;
+
+    const email = String(getRowField(row, 'email') || '').trim();
+    const name = String(getRowField(row, 'username') || 'Learner').trim();
+
+    for (const lesson of cleanLessons) {
+      if (!subSlugs.has(lesson.courseSlug)) continue;
+      const dedupeKey = `new_lesson_${lesson.lessonId.toLowerCase()}`;
+      if (existingDedupeSet.has(`${uid}::${dedupeKey}`)) continue;
+      existingDedupeSet.add(`${uid}::${dedupeKey}`);
+      notifRows.push({
+        id: `notif_lesson_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`,
+        userId: uid,
+        batchId: '',
+        type: 'new_lesson',
+        title: `New Lesson Available: ${lesson.title}`,
+        message: `A new lesson in ${lesson.course} has been added to your subscription.`,
+        scheduleSummary: '',
+        meetingUrl: '',
+        actionUrl: `lessons.html?lesson=${encodeURIComponent(lesson.lessonId)}`,
+        dedupeKey,
+        startDate: '',
+        createdAt: nowIso,
+        readAt: ''
+      });
+      if (!recipientByUid.has(uid) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        recipientByUid.set(uid, { email, name });
+      }
+    }
+  }
+
+  if (notifRows.length === 0) return 0;
+
+  const inserted = await insertD1StudentNotifications(env.DB, notifRows).catch(() => 0);
+
+  if (inserted > 0 && recipientByUid.size > 0) {
+    const emailOptInMap = await getEmailOptInMapWorker(env.DB, Array.from(recipientByUid.keys()));
+    for (const notif of notifRows) {
+      if (!emailOptInMap.get(notif.userId)) continue;
+      const recipient = recipientByUid.get(notif.userId);
+      if (!recipient) continue;
+      await dispatchStudentNotificationEmailWorker(env, {
+        toEmail: recipient.email,
+        toName: recipient.name,
+        subject: notif.title,
+        heading: notif.title,
+        bodyText: notif.message,
+        ctaLabel: 'Open Lesson',
+        ctaUrl: notif.actionUrl || 'lessons.html'
+      }).catch(() => false);
+    }
+  }
+
+  return inserted;
+}
+
 function normalizeReviewSourceWorker(rawSource: unknown, rawAudience?: unknown): 'stories' | 'lessons' {
   const s = String(rawSource || '').trim().toLowerCase();
   if (s === 'stories' || s === 'story' || s === 'story-lesson' || s === 'story lesson') return 'stories';
@@ -16223,6 +16400,9 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const nowIso = new Date().toISOString();
     let lessonsUpdated = false;
 
+    const prevVisibleLessonsCat = await snapshotVisibleLessonIdsWorker(env.DB);
+    const newlyVisibleCat: Array<{ lessonId: string; title: string; course: string }> = [];
+
     await withD1TableRepair(env.DB, async () => {
       if (body.replaceAll) {
         await env.DB.prepare(`DELETE FROM lesson_catalog`).run();
@@ -16247,6 +16427,13 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           true
         );
         const showInLessonPageStr = showInLessonPageBool ? 'true' : 'false';
+        if (showInLessonPageBool && prevVisibleLessonsCat.get(lessonId.toLowerCase()) !== true) {
+          newlyVisibleCat.push({
+            lessonId,
+            title: String(it?.title || lessonId).trim(),
+            course: String(it?.course || it?.category || '').trim()
+          });
+        }
         await upsertD1CatalogRow(
           env.DB,
           {
@@ -16314,7 +16501,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       ctx,
       Promise.all([
         rebuildAndPersistUsersWorkbookD1(env).catch(() => null),
-        lessonsUpdated ? rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch(() => null) : Promise.resolve(null)
+        lessonsUpdated ? rebuildAndPersistDomainWorkbookD1(env, 'lessons').catch(() => null) : Promise.resolve(null),
+        newlyVisibleCat.length > 0
+          ? notifySubscribedStudentsOfNewLessonsWorker(env, ctx, newlyVisibleCat).catch(() => 0)
+          : Promise.resolve(0)
       ])
     );
     const catRows = await selectAllD1Catalog(env.DB);
@@ -18528,12 +18718,12 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     if (path === '/api/database/force-sync') {
       const admin = await requireAdminWorker(request, env);
       if (admin instanceof Response) return admin;
-      return handleForceDatabaseSync(request, env, url);
+      return handleForceDatabaseSync(request, env, url, ctx);
     }
     if (path === '/api/database/sync') {
       const admin = await requireAdminWorker(request, env);
       if (admin instanceof Response) return admin;
-      return handleDatabaseSync(request, env);
+      return handleDatabaseSync(request, env, ctx);
     }
     if (path === '/api/admin/upload-media') {
       const admin = await requireAdminWorker(request, env);

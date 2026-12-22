@@ -30415,6 +30415,11 @@ html.is-mobile-portal-restricted #mobileTeacherLink {
   color: #334155;
 }
 
+.notif-cat-icon.is-new-lesson {
+  background: #eef2ff;
+  color: #3730a3;
+}
+
 .notif-drop-item-head {
   display: flex;
   align-items: center;
@@ -30717,6 +30722,11 @@ html.is-mobile-portal-restricted #mobileTeacherLink {
 [data-theme="dark"] .notif-cat-icon.is-schedule {
   background: #1e293b;
   color: #cbd5e1;
+}
+
+[data-theme="dark"] .notif-cat-icon.is-new-lesson {
+  background: rgba(99, 102, 241, 0.22);
+  color: #c7d2fe;
 }
 
 [data-theme="dark"] .ah-class-update-banner {

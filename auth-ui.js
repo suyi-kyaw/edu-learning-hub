@@ -6325,6 +6325,14 @@
             defaultUrl: 'account.html?section=classes',
             icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>'
           };
+        case 'new_lesson':
+          return {
+            label: 'New Lesson',
+            cls: 'is-new-lesson',
+            actionLabel: 'Open Lesson',
+            defaultUrl: 'lessons.html',
+            icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>'
+          };
         default:
           return {
             label: 'Class Schedule',
@@ -7400,13 +7408,43 @@
         <div class="ah-setting-row">
           <div>
             <span class="ah-setting-label">Theme Mode</span>
-            <p class="ah-setting-desc" id="ahThemeDesc">${
-              currentTheme === 'dark' ? 'Dark Mode is currently active.' : 'Light Mode is currently active.'
-            }</p>
+            <p class="ah-setting-desc" id="ahThemeDesc">${(() => {
+              const pref =
+                typeof window.getLinguaThemePreference === 'function'
+                  ? window.getLinguaThemePreference()
+                  : (() => {
+                      try {
+                        const s = String(localStorage.getItem('linguapath_theme') || localStorage.getItem('theme') || '').toLowerCase();
+                        return s === 'dark' || s === 'light' || s === 'system' ? s : 'system';
+                      } catch (_) {
+                        return 'system';
+                      }
+                    })();
+              const activeLabel = currentTheme === 'dark' ? 'Dark' : 'Light';
+              return pref === 'system'
+                ? `Following your browser theme (currently ${activeLabel}).`
+                : `${activeLabel} Mode is currently active.`;
+            })()}</p>
           </div>
           <div class="ah-segmented" role="group" aria-label="Theme Mode">
-            <button type="button" class="ah-seg-btn ${currentTheme === 'light' ? 'is-active' : ''}" data-ah-theme="light">Light</button>
-            <button type="button" class="ah-seg-btn ${currentTheme === 'dark' ? 'is-active' : ''}" data-ah-theme="dark">Dark</button>
+            ${(() => {
+              const pref =
+                typeof window.getLinguaThemePreference === 'function'
+                  ? window.getLinguaThemePreference()
+                  : (() => {
+                      try {
+                        const s = String(localStorage.getItem('linguapath_theme') || localStorage.getItem('theme') || '').toLowerCase();
+                        return s === 'dark' || s === 'light' || s === 'system' ? s : 'system';
+                      } catch (_) {
+                        return 'system';
+                      }
+                    })();
+              return `
+                <button type="button" class="ah-seg-btn ${pref === 'system' ? 'is-active' : ''}" data-ah-theme="system">System</button>
+                <button type="button" class="ah-seg-btn ${pref === 'light' ? 'is-active' : ''}" data-ah-theme="light">Light</button>
+                <button type="button" class="ah-seg-btn ${pref === 'dark' ? 'is-active' : ''}" data-ah-theme="dark">Dark</button>
+              `;
+            })()}
           </div>
         </div>
       </section>
@@ -7746,27 +7784,21 @@
       };
     }
 
-    // Settings: Theme Mode switch
+    // Settings: Theme Mode switch (System / Light / Dark)
     document.querySelectorAll('[data-ah-theme]').forEach((btn) => {
       btn.onclick = () => {
-        const nextTheme = btn.getAttribute('data-ah-theme') === 'dark' ? 'dark' : 'light';
-        document.documentElement.setAttribute('data-theme', nextTheme);
-        try {
-          localStorage.setItem('linguapath_theme', nextTheme);
-          localStorage.setItem('theme', nextTheme);
-        } catch (_) {}
-        const headerThemeBtn = document.getElementById('themeToggleBtn');
-        const mobileThemeBtn = document.getElementById('mobileThemeToggleBtn');
-        const mobileThemeText = document.getElementById('mobileThemeStatusText');
-        const isDark = nextTheme === 'dark';
-        [headerThemeBtn, mobileThemeBtn].forEach((b) => {
-          if (b) {
-            b.setAttribute('aria-checked', isDark ? 'true' : 'false');
-            b.setAttribute('aria-label', isDark ? 'Switch to light mode' : 'Switch to dark mode');
-          }
-        });
-        if (mobileThemeText) {
-          mobileThemeText.textContent = isDark ? 'Dark Mode (Active)' : 'Light Mode (Active)';
+        const rawPref = String(btn.getAttribute('data-ah-theme') || 'system').toLowerCase();
+        const nextPref = rawPref === 'dark' || rawPref === 'light' ? rawPref : 'system';
+        if (typeof window.setLinguaThemeMode === 'function') {
+          window.setLinguaThemeMode(nextPref);
+        } else {
+          const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          const nextTheme = nextPref === 'system' ? (prefersDark ? 'dark' : 'light') : nextPref;
+          document.documentElement.setAttribute('data-theme', nextTheme);
+          try {
+            localStorage.setItem('linguapath_theme', nextPref);
+            localStorage.setItem('theme', nextPref);
+          } catch (_) {}
         }
         renderAccountPage();
       };
