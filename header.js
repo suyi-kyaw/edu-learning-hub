@@ -62,6 +62,16 @@
       mobileStatus.textContent = isDark ? 'Dark Mode (Active)' : 'Light Mode (Active)';
     }
 
+    const dropStatus = document.getElementById('accountDropThemeStatus');
+    if (dropStatus) {
+      dropStatus.textContent = isDark ? 'Dark Mode' : 'Light Mode';
+    }
+
+    const authThemeStatus = document.getElementById('authModalThemeStatus');
+    if (authThemeStatus) {
+      authThemeStatus.textContent = isDark ? 'Dark Mode' : 'Light Mode';
+    }
+
     const liveRegion = document.getElementById('themeLiveRegion');
     if (liveRegion) {
       liveRegion.textContent = isDark ? 'Dark mode enabled' : 'Light mode enabled';
@@ -101,6 +111,41 @@
   // Apply initial theme immediately to prevent white flashes
   applyTheme(getStoredTheme(), false);
 
+  // --- Account Dropdown Menu ---
+  function isAccountMenuOpen() {
+    const drop = document.getElementById('accountDropdownMenu');
+    return Boolean(drop && !drop.hidden);
+  }
+
+  function openAccountMenu() {
+    const drop = document.getElementById('accountDropdownMenu');
+    const btn = document.getElementById('headerAccountBtn');
+    if (!drop) return;
+    closeMobileMenu();
+    drop.hidden = false;
+    if (btn) btn.setAttribute('aria-expanded', 'true');
+  }
+
+  function closeAccountMenu() {
+    const drop = document.getElementById('accountDropdownMenu');
+    const btn = document.getElementById('headerAccountBtn');
+    if (drop) drop.hidden = true;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
+  function toggleAccountMenu() {
+    if (isAccountMenuOpen()) {
+      closeAccountMenu();
+    } else {
+      openAccountMenu();
+    }
+  }
+
+  window.openLinguaAccountMenu = openAccountMenu;
+  window.closeLinguaAccountMenu = closeAccountMenu;
+  window.toggleLinguaAccountMenu = toggleAccountMenu;
+  window.isLinguaAccountMenuOpen = isAccountMenuOpen;
+
   // --- Mobile Menu Drawer ---
   function isMenuOpen() {
     const mainNav = document.getElementById('mainNav') || document.querySelector('.main-nav');
@@ -112,6 +157,7 @@
     const mainNav = document.getElementById('mainNav') || document.querySelector('.main-nav');
     const menuBtn = document.getElementById('menuToggle') || document.querySelector('.menu-toggle');
     if (!mainNav) return;
+    closeAccountMenu();
     mainNav.classList.add('active', 'is-open', 'open');
     mainNav.setAttribute('aria-hidden', 'false');
     if (menuBtn) {
@@ -151,7 +197,7 @@
 
   // --- Global Event Delegation (Works reliably across all pages and dynamic injections) ---
   document.addEventListener('click', function (e) {
-    const themeBtn = e.target.closest('#themeToggleBtn, .theme-toggle-btn');
+    const themeBtn = e.target.closest('#themeToggleBtn, #mobileThemeToggleBtn, #accountDropThemeBtn, #authModalThemeBtn, .theme-toggle-btn');
     if (themeBtn) {
       e.preventDefault();
       e.stopPropagation();
@@ -194,6 +240,13 @@
       return;
     }
 
+    // Close account dropdown when clicking navigation link inside it
+    const dropLink = e.target.closest('#accountDropdownMenu a');
+    if (dropLink) {
+      closeAccountMenu();
+      return;
+    }
+
     // Close tooltips when clicking elsewhere
     if (!e.target.closest('#dailyStreakBadge, .streak-badge')) {
       document.querySelectorAll('#dailyStreakBadge, .streak-badge').forEach(b => b.classList.remove('show-tooltip'));
@@ -209,14 +262,28 @@
         closeMobileMenu();
       }
     }
+
+    // Close account dropdown when clicking outside
+    if (isAccountMenuOpen()) {
+      const wrap = document.getElementById('accountMenuWrap');
+      if (wrap && !wrap.contains(e.target)) {
+        closeAccountMenu();
+      }
+    }
   });
 
-  // Close menu on Escape key
+  // Close menus on Escape key
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && isMenuOpen()) {
-      closeMobileMenu();
-      const menuBtn = document.getElementById('menuToggle') || document.querySelector('.menu-toggle');
-      if (menuBtn) menuBtn.focus();
+    if (e.key === 'Escape') {
+      if (isAccountMenuOpen()) {
+        closeAccountMenu();
+        const accBtn = document.getElementById('headerAccountBtn');
+        if (accBtn) accBtn.focus();
+      } else if (isMenuOpen()) {
+        closeMobileMenu();
+        const menuBtn = document.getElementById('menuToggle') || document.querySelector('.menu-toggle');
+        if (menuBtn) menuBtn.focus();
+      }
     }
   });
 
@@ -232,9 +299,9 @@
     }
   } catch (err) {}
 
-  // Fallback Header Template
+  // Fallback Header Template (Synced with header.html)
   const FALLBACK_HEADER_HTML = `
-  <header class="site-header">
+  <header class="site-header" data-nav-tier="full">
     <div class="container nav-container">
       <a href="index.html" class="logo has-custom-logo">
         <img src="assets/images/logo.jpeg" alt="JiedeEdu" class="site-brand-logo-img" />
@@ -249,85 +316,90 @@
       </nav>
 
       <div class="nav-actions">
-        <button
-          type="button"
-          class="theme-toggle-btn"
-          id="themeToggleBtn"
-          role="switch"
-          aria-checked="false"
-          aria-label="Switch to dark mode"
-          title="Switch to dark mode (Press to toggle)"
-        >
-          <span class="theme-icon theme-icon-moon" aria-hidden="true">🌙</span>
-          <span class="theme-icon theme-icon-sun" aria-hidden="true">☀️</span>
-          <span class="sr-only" id="themeToggleSrText">Switch to dark mode</span>
-        </button>
+        <div class="account-menu-wrap" id="accountMenuWrap">
+          <button
+            type="button"
+            class="account-header-btn"
+            id="headerAccountBtn"
+            aria-label="Sign in or register account"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="accountDropdownMenu"
+            title="Account, Profile &amp; Membership"
+          >
+            <span class="account-avatar-badge account-avatar-guest" aria-hidden="true">👤</span>
+            <span class="account-btn-label">Sign In</span>
+          </button>
 
-        <a
-          href="teacher.html"
-          class="header-teacher-btn"
-          id="headerTeacherBtn"
-          data-desktop-portal-only="true"
-          hidden
-          title="Open Teacher Presentation Portal"
-        >
-          <span aria-hidden="true">🎓</span>
-          <span>Teacher Portal</span>
-        </a>
+          <div
+            class="account-dropdown-menu"
+            id="accountDropdownMenu"
+            role="menu"
+            aria-label="Account menu"
+            hidden
+          >
+            <div class="account-drop-header">
+              <span class="account-avatar-badge account-drop-avatar" id="accountDropAvatar" aria-hidden="true">👤</span>
+              <div class="account-drop-identity">
+                <strong class="account-drop-name" id="accountDropName">Account</strong>
+                <span class="account-drop-meta" id="accountDropMeta">Member</span>
+              </div>
+            </div>
+            <div class="account-drop-divider" aria-hidden="true"></div>
+            <div class="account-drop-items">
+              <button type="button" class="account-drop-item" id="accountDropProfileBtn" role="menuitem" data-account-section="profile">
+                <span class="account-drop-icon" aria-hidden="true">👤</span>
+                <span class="account-drop-label">My Account</span>
+              </button>
+              <a href="teacher.html" class="account-drop-item" id="accountDropTeacherLink" role="menuitem" data-desktop-portal-only="true" hidden>
+                <span class="account-drop-icon" aria-hidden="true">🎓</span>
+                <span class="account-drop-label">Teacher Portal</span>
+              </a>
+              <a href="admin.html" class="account-drop-item" id="accountDropAdminLink" role="menuitem" data-desktop-portal-only="true" hidden>
+                <span class="account-drop-icon" aria-hidden="true">⚙️</span>
+                <span class="account-drop-label">Admin Portal</span>
+              </a>
+            </div>
+            <div class="account-drop-divider" aria-hidden="true"></div>
+            <div class="account-drop-theme-row">
+              <div class="account-drop-theme-info">
+                <span class="account-drop-icon" aria-hidden="true">🎨</span>
+                <div class="account-drop-theme-copy">
+                  <span class="account-drop-theme-title">Theme Mode</span>
+                  <span class="account-drop-theme-status" id="accountDropThemeStatus">Light Mode</span>
+                </div>
+              </div>
+              <button type="button" class="theme-toggle-btn account-drop-theme-btn" id="accountDropThemeBtn" role="switch" aria-checked="false" aria-label="Switch to dark mode" title="Switch to dark mode">
+                <span class="theme-icon theme-icon-moon" aria-hidden="true">🌙</span>
+                <span class="theme-icon theme-icon-sun" aria-hidden="true">☀️</span>
+                <span class="sr-only">Switch to dark mode</span>
+              </button>
+            </div>
+            <div class="account-drop-divider" aria-hidden="true"></div>
+            <button type="button" class="account-drop-item account-drop-signout" id="accountDropSignOutBtn" role="menuitem">
+              <span class="account-drop-icon" aria-hidden="true">↩</span>
+              <span class="account-drop-label">Sign Out</span>
+            </button>
+          </div>
+        </div>
 
-        <a
-          href="admin.html"
-          class="header-admin-btn"
-          id="headerAdminBtn"
-          data-desktop-portal-only="true"
-          hidden
-          title="Open Admin CMS Portal"
-        >
-          <span aria-hidden="true">⚙️</span>
-          <span>Admin Portal</span>
-        </a>
-
-        <button
-          type="button"
-          class="account-header-btn"
-          id="headerAccountBtn"
-          aria-label="Sign in or register account"
-          title="Account, Profile &amp; Membership"
-        >
-          <span class="account-avatar-badge account-avatar-guest" aria-hidden="true">👤</span>
-          <span class="account-btn-label">Sign In</span>
-        </button>
-
-        <button
-          class="menu-toggle"
-          id="menuToggle"
-          type="button"
-          aria-label="Toggle menu and learning tools"
-          aria-expanded="false"
-          title="Menu & Learning Tools"
-        >
+        <button class="menu-toggle" id="menuToggle" type="button" aria-label="Toggle menu and settings" aria-expanded="false" title="Menu">
           <span class="menu-toggle-icon" aria-hidden="true">☰</span>
           <span class="menu-toggle-label">Menu</span>
         </button>
       </div>
     </div>
 
-    <nav class="main-nav" id="mainNav" aria-label="Menu and learning tools">
+    <nav class="main-nav" id="mainNav" aria-label="Overflow menu and settings" aria-hidden="true">
       <div class="hide-menu-header">
         <div class="hide-menu-header-top">
-          <span class="hide-menu-title">Menu & Learning Hub</span>
+          <span class="hide-menu-title">Menu</span>
           <button type="button" class="hide-menu-close-btn" id="hideMenuCloseBtn" aria-label="Close menu" title="Close menu">✕</button>
         </div>
-        <span class="hide-menu-subtitle">Your progress & study tools</span>
+        <span class="hide-menu-subtitle">Account, more pages &amp; display settings</span>
       </div>
 
-      <button
-        type="button"
-        class="hide-menu-account-btn"
-        id="mobileAccountBtn"
-        aria-label="Sign in or register account"
-        title="Account, Profile &amp; Membership"
-      >
+      <button type="button" class="hide-menu-account-btn" id="mobileAccountBtn" aria-label="Sign in or register account" title="Account, Profile &amp; Membership">
         <span class="account-avatar-badge account-avatar-guest" id="mobileAccountAvatar" aria-hidden="true">👤</span>
         <span class="hide-menu-account-text">
           <strong class="hide-menu-account-name" id="mobileAccountName">Sign In</strong>
@@ -336,43 +408,38 @@
         <span class="hide-menu-account-chevron" aria-hidden="true">›</span>
       </button>
 
-      <div class="hide-menu-nav-links">
-        <a href="index.html" class="hide-menu-link">
+      <div class="hide-menu-nav-links" id="hideMenuNavLinks">
+        <a href="index.html" class="hide-menu-link" data-nav-key="home" data-nav-priority="core">
           <span class="menu-link-icon" aria-hidden="true">🏠</span>
           <span class="hide-menu-link-text">Home</span>
         </a>
-        <a href="story.html" class="hide-menu-link">
+        <a href="story.html" class="hide-menu-link" data-nav-key="stories" data-nav-priority="secondary">
           <span class="menu-link-icon" aria-hidden="true">📖</span>
           <span class="hide-menu-link-text">Stories</span>
-          <span class="hide-menu-tag">Read</span>
         </a>
-        <a href="reels.html" class="hide-menu-link">
+        <a href="reels.html" class="hide-menu-link" data-nav-key="reels" data-nav-priority="secondary">
           <span class="menu-link-icon" aria-hidden="true">🎬</span>
           <span class="hide-menu-link-text">Reels</span>
-          <span class="hide-menu-tag">Watch</span>
         </a>
-        <a href="games.html" class="hide-menu-link">
+        <a href="games.html" class="hide-menu-link" data-nav-key="games" data-nav-priority="secondary">
           <span class="menu-link-icon" aria-hidden="true">🎮</span>
-          <span class="hide-menu-link-text">Interactive Games</span>
-          <span class="hide-menu-tag">Play</span>
+          <span class="hide-menu-link-text">Games</span>
         </a>
-        <a href="subjects.html" class="hide-menu-link">
+        <a href="subjects.html" class="hide-menu-link" data-nav-key="lessons" data-nav-priority="core">
           <span class="menu-link-icon" aria-hidden="true">📚</span>
           <span class="hide-menu-link-text">Lessons</span>
         </a>
         <a href="teacher.html" class="hide-menu-link hide-menu-teacher-link" id="mobileTeacherLink" data-desktop-portal-only="true" hidden>
           <span class="menu-link-icon" aria-hidden="true">🎓</span>
           <span class="hide-menu-link-text">Teacher Portal</span>
-          <span class="hide-menu-tag">Teach</span>
         </a>
         <a href="admin.html" class="hide-menu-link hide-menu-admin-link" id="mobileAdminLink" data-desktop-portal-only="true" hidden>
           <span class="menu-link-icon" aria-hidden="true">⚙️</span>
           <span class="hide-menu-link-text">Admin Portal</span>
-          <span class="hide-menu-tag">Manage</span>
         </a>
       </div>
 
-      <div class="hide-menu-divider" aria-hidden="true"></div>
+      <div class="hide-menu-divider" id="hideMenuNavDivider" aria-hidden="true"></div>
 
       <div class="hide-menu-tools">
         <div class="hide-menu-section-label">Appearance</div>
@@ -384,30 +451,27 @@
               <span class="hide-menu-theme-status" id="mobileThemeStatusText">Light Mode (Active)</span>
             </div>
           </div>
-          <button
-            type="button"
-            class="theme-toggle-btn mobile-theme-toggle-btn"
-            id="mobileThemeToggleBtn"
-            role="switch"
-            aria-checked="false"
-            aria-label="Switch to dark mode"
-            title="Switch to dark mode (Press to toggle)"
-          >
+          <button type="button" class="theme-toggle-btn mobile-theme-toggle-btn" id="mobileThemeToggleBtn" role="switch" aria-checked="false" aria-label="Switch to dark mode" title="Switch to dark mode (Press to toggle)">
             <span class="theme-icon theme-icon-moon" aria-hidden="true">🌙</span>
             <span class="theme-icon theme-icon-sun" aria-hidden="true">☀️</span>
             <span class="sr-only">Switch to dark mode</span>
           </button>
         </div>
       </div>
+
+      <button type="button" class="hide-menu-signout-btn" id="mobileSignOutBtn" hidden>
+        <span aria-hidden="true">↩</span>
+        <span>Sign Out</span>
+      </button>
     </nav>
     <div id="themeLiveRegion" class="sr-only" aria-live="polite"></div>
   </header>
   `;
 
   // --- Responsive Top Header Overflow Fit Detection ---
-  // Tier 1: All 5 links + Light/Dark + Teacher Portal + Admin Portal + User + Menu fit on one row.
-  // Tier 2 (.is-compact-actions): Hide Light/Dark, Teacher Portal, Admin Portal, User into Menu; keep all 5 links + Menu visible.
-  // Tier 3 (.is-compact-actions + .is-compact-links): Very narrow screens — keep Home & Lessons visible next to Logo & Menu; move Stories, Reels, Games into Menu too.
+  // Tier 1 (data-nav-tier="full"): All 5 student links + Account fit cleanly -> hide Menu button completely.
+  // Tier 2 (.is-compact-actions): Account moves into Menu; keep all 5 student links + Menu visible (drawer hides duplicate links).
+  // Tier 3 (.is-compact-actions + .is-compact-links): Very narrow screens -> keep Home & Lessons + Menu; drawer shows Stories, Reels, Games.
   let responsiveHeaderRaf = 0;
   let headerResizeObserver = null;
 
@@ -416,6 +480,10 @@
     const style = window.getComputedStyle(el);
     if (style.display === 'none' || el.hidden) return 0;
     const rectW = el.getBoundingClientRect().width || 0;
+    // Ignore absolutely-positioned dropdown children when measuring action buttons
+    if (el.classList && el.classList.contains('nav-actions')) {
+      return Math.ceil(rectW);
+    }
     const scrollW = el.scrollWidth || 0;
     return Math.ceil(Math.max(rectW, scrollW));
   }
@@ -434,8 +502,9 @@
     const navActions = navContainer.querySelector('.nav-actions');
     if (!desktopNav || !navActions) return;
 
-    // 1. Test Tier 1: Full top bar (no compact flags)
+    // 1. Test Tier 1: All 5 student links + Account button fit with Menu button hidden
     header.classList.remove('is-compact-actions', 'is-compact-links');
+    header.dataset.navTier = 'full';
 
     const cs1 = window.getComputedStyle(navContainer);
     const pad1 = (parseFloat(cs1.paddingLeft) || 0) + (parseFloat(cs1.paddingRight) || 0);
@@ -447,13 +516,16 @@
     const actionsW1 = measureOuterWidth(navActions);
     const needed1 = logoW1 + navW1 + actionsW1 + gap1 * 2 + 8;
 
-    if (needed1 <= avail1 && navContainer.scrollWidth <= containerWidth + 1) {
-      header.dataset.navTier = 'full';
+    const accountOpen = isAccountMenuOpen();
+    if (needed1 <= avail1 && (accountOpen || navContainer.scrollWidth <= containerWidth + 1)) {
+      closeMobileMenu();
       return;
     }
 
-    // 2. Test Tier 2: Hide utility buttons (Theme, Teacher, Admin, User) into Menu; keep all 5 nav links visible
+    // 2. Test Tier 2: Move Account button into Menu; keep all 5 student links + Menu visible
+    closeAccountMenu();
     header.classList.add('is-compact-actions');
+    header.dataset.navTier = 'compact-actions';
 
     const cs2 = window.getComputedStyle(navContainer);
     const pad2 = (parseFloat(cs2.paddingLeft) || 0) + (parseFloat(cs2.paddingRight) || 0);
@@ -466,11 +538,10 @@
     const needed2 = logoW2 + navW2 + actionsW2 + gap2 * 2 + 6;
 
     if (needed2 <= avail2 && navContainer.scrollWidth <= containerWidth + 1) {
-      header.dataset.navTier = 'compact-actions';
       return;
     }
 
-    // 3. Tier 3: Very narrow screen — keep Home and Lessons visible alongside Logo & Menu; hide Stories, Reels, Games into Menu
+    // 3. Tier 3: Very narrow screen -> keep Home & Lessons + Menu; move Stories, Reels, Games into Menu drawer
     header.classList.add('is-compact-links');
     header.dataset.navTier = 'compact-links';
   }
@@ -702,9 +773,9 @@
     const showTeacherPortal = isTeacher && !isPortalRestricted;
     const showAdminPortal = isAdmin && !isPortalRestricted;
 
-    const headerTeacherBtn = document.getElementById('headerTeacherBtn');
-    if (headerTeacherBtn) {
-      headerTeacherBtn.hidden = !showTeacherPortal;
+    const accountDropTeacherLink = document.getElementById('accountDropTeacherLink');
+    if (accountDropTeacherLink) {
+      accountDropTeacherLink.hidden = !showTeacherPortal;
     }
 
     const mobileTeacherLink = document.getElementById('mobileTeacherLink');
@@ -712,14 +783,33 @@
       mobileTeacherLink.hidden = !showTeacherPortal;
     }
 
-    const headerAdminBtn = document.getElementById('headerAdminBtn');
-    if (headerAdminBtn) {
-      headerAdminBtn.hidden = !showAdminPortal;
+    const accountDropAdminLink = document.getElementById('accountDropAdminLink');
+    if (accountDropAdminLink) {
+      accountDropAdminLink.hidden = !showAdminPortal;
     }
 
     const mobileAdminLink = document.getElementById('mobileAdminLink');
     if (mobileAdminLink) {
       mobileAdminLink.hidden = !showAdminPortal;
+    }
+
+    const mobileSignOutBtn = document.getElementById('mobileSignOutBtn');
+    if (mobileSignOutBtn) {
+      mobileSignOutBtn.hidden = !isSignedIn;
+    }
+
+    const navDivider = document.getElementById('hideMenuNavDivider');
+    if (navDivider) {
+      const headerEl = document.querySelector('header.site-header');
+      const isCompactActionsOnly = Boolean(
+        headerEl && headerEl.classList.contains('is-compact-actions') && !headerEl.classList.contains('is-compact-links')
+      );
+      const hasPortalInDrawer = showTeacherPortal || showAdminPortal;
+      navDivider.hidden = isCompactActionsOnly && !hasPortalInDrawer;
+    }
+
+    if (!isSignedIn) {
+      closeAccountMenu();
     }
 
     scheduleResponsiveHeaderSync();
@@ -746,7 +836,7 @@
     const loadAuthUi = () => {
       if (!window.LinguaAuthUI && !document.querySelector('script[src*="auth-ui.js"]')) {
         const s3 = document.createElement('script');
-        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel102');
+        s3.src = resolveHeaderAppUrl('auth-ui.js?v=excel129');
         s3.defer = true;
         document.body.appendChild(s3);
       }

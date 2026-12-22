@@ -628,10 +628,14 @@
     const s = state || (api ? api.getState() : { ready: false, user: null, profile: null, myRequests: [] });
 
     const btn = document.getElementById('headerAccountBtn');
+    const dropAvatar = document.getElementById('accountDropAvatar');
+    const dropName = document.getElementById('accountDropName');
+    const dropMeta = document.getElementById('accountDropMeta');
     const mobileBtn = document.getElementById('mobileAccountBtn');
     const mobileAvatar = document.getElementById('mobileAccountAvatar');
     const mobileName = document.getElementById('mobileAccountName');
     const mobileSub = document.getElementById('mobileAccountSubtext');
+    const mobileSignOut = document.getElementById('mobileSignOutBtn');
 
     if (s.user) {
       const rawName =
@@ -646,6 +650,8 @@
       const shortName = displayName.length > 14 ? displayName.slice(0, 13) + '…' : displayName;
       const initial = (displayName.trim()[0] || 'L').toUpperCase();
       const statusText = formatMembershipBadge(s);
+      const roleSummary = s.isAdmin ? 'Administrator' : (s.isTeacher || s.profile?.role === 'teacher' || s.user?.role === 'teacher') ? 'Teacher' : statusText;
+      const metaLine = s.user.email ? `${roleSummary} · ${s.user.email}` : roleSummary;
       const mobileSubtitle =
         s.isAdmin
           ? (displayName.trim().toLowerCase() === 'admin' ? 'Admin Account · Manage profile' : 'Admin · Manage profile')
@@ -653,14 +659,26 @@
 
       if (btn) {
         btn.classList.add('is-signed-in');
-        btn.setAttribute('aria-label', `Account: ${displayName} (${statusText})`);
+        btn.setAttribute('aria-haspopup', 'menu');
+        btn.setAttribute('aria-label', `Account menu: ${displayName} (${roleSummary})`);
         btn.innerHTML = `
           <span class="account-avatar-badge" aria-hidden="true">${escapeHTML(initial)}</span>
           <span class="account-btn-text-wrap">
             <span class="account-btn-name">${escapeHTML(shortName)}</span>
-            <span class="account-btn-status">${escapeHTML(statusText)}</span>
+            <span class="account-btn-status">${escapeHTML(roleSummary)}</span>
           </span>
+          <span class="account-btn-caret" aria-hidden="true">▾</span>
         `;
+      }
+      if (dropAvatar) {
+        dropAvatar.classList.remove('account-avatar-guest');
+        dropAvatar.textContent = initial;
+      }
+      if (dropName) {
+        dropName.textContent = displayName;
+      }
+      if (dropMeta) {
+        dropMeta.textContent = metaLine;
       }
       if (mobileBtn) {
         mobileBtn.classList.add('is-signed-in');
@@ -676,14 +694,22 @@
       if (mobileSub) {
         mobileSub.textContent = mobileSubtitle;
       }
+      if (mobileSignOut) {
+        mobileSignOut.hidden = false;
+      }
     } else {
       if (btn) {
         btn.classList.remove('is-signed-in');
+        btn.setAttribute('aria-haspopup', 'dialog');
+        btn.setAttribute('aria-expanded', 'false');
         btn.setAttribute('aria-label', 'Sign in or register account');
         btn.innerHTML = `
           <span class="account-avatar-badge account-avatar-guest" aria-hidden="true">👤</span>
           <span class="account-btn-label">Sign In</span>
         `;
+      }
+      if (typeof window.closeLinguaAccountMenu === 'function') {
+        window.closeLinguaAccountMenu();
       }
       if (mobileBtn) {
         mobileBtn.classList.remove('is-signed-in');
@@ -698,6 +724,9 @@
       }
       if (mobileSub) {
         mobileSub.textContent = 'Sign in, register & manage membership';
+      }
+      if (mobileSignOut) {
+        mobileSignOut.hidden = true;
       }
     }
 
@@ -1818,6 +1847,25 @@
           </div>
           <button type="submit" class="lp-btn lp-btn-primary lp-btn-full" id="lpSignInSubmitBtn">Sign In</button>
         </form>
+        <div class="lp-auth-theme-row">
+          <div class="lp-auth-theme-copy">
+            <span>Display Theme</span>
+            <strong id="authModalThemeStatus">${document.documentElement.getAttribute('data-theme') === 'dark' ? 'Dark Mode' : 'Light Mode'}</strong>
+          </div>
+          <button
+            type="button"
+            class="theme-toggle-btn lp-auth-theme-btn"
+            id="authModalThemeBtn"
+            role="switch"
+            aria-checked="${document.documentElement.getAttribute('data-theme') === 'dark' ? 'true' : 'false'}"
+            aria-label="${document.documentElement.getAttribute('data-theme') === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}"
+            title="Switch Light / Dark mode"
+          >
+            <span class="theme-icon theme-icon-moon" aria-hidden="true">🌙</span>
+            <span class="theme-icon theme-icon-sun" aria-hidden="true">☀️</span>
+            <span class="sr-only">${document.documentElement.getAttribute('data-theme') === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}</span>
+          </button>
+        </div>
       `
           : `
         <form id="lpRegisterForm" class="lp-form" novalidate>
@@ -5475,10 +5523,56 @@
 
   // Global button delegation for Account & Member Reminder triggers
   document.addEventListener('click', (e) => {
-    const trigger = e.target.closest('#headerAccountBtn, #mobileAccountBtn, [data-open-account]');
+    const headerAccBtn = e.target.closest('#headerAccountBtn');
+    if (headerAccBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const api = getAuthApi();
+      const state = api ? api.getState() : null;
+      if (state && state.user) {
+        if (typeof window.toggleLinguaAccountMenu === 'function') {
+          window.toggleLinguaAccountMenu();
+        } else {
+          navigateToAccountPage('profile');
+        }
+      } else {
+        if (typeof window.closeLinguaAccountMenu === 'function') {
+          window.closeLinguaAccountMenu();
+        }
+        openAuthModal('signin');
+      }
+      return;
+    }
+
+    const signOutTrigger = e.target.closest('#accountDropSignOutBtn, #mobileSignOutBtn');
+    if (signOutTrigger) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof window.closeLinguaAccountMenu === 'function') {
+        window.closeLinguaAccountMenu();
+      }
+      if (typeof window.closeLinguaMenu === 'function') {
+        window.closeLinguaMenu();
+      }
+      const api = getAuthApi();
+      if (!api || typeof api.logout !== 'function') return;
+      openSignOutConfirmModal({
+        triggerEl: signOutTrigger,
+        onConfirm: async () => {
+          await api.logout();
+          showToast('Signed out.', 'info');
+        }
+      });
+      return;
+    }
+
+    const trigger = e.target.closest('#accountDropProfileBtn, #mobileAccountBtn, [data-open-account]');
     if (trigger) {
       e.preventDefault();
       e.stopPropagation();
+      if (typeof window.closeLinguaAccountMenu === 'function') {
+        window.closeLinguaAccountMenu();
+      }
       if (typeof window.closeLinguaMenu === 'function') {
         window.closeLinguaMenu();
       }

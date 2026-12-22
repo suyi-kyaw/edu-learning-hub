@@ -1,14 +1,14 @@
   <!-- =========================
        HEADER / NAVIGATION
   ========================== -->
-  <header class="site-header">
+  <header class="site-header" data-nav-tier="full">
     <div class="container nav-container">
 
       <a href="index.html" class="logo has-custom-logo">
         <img src="assets/images/logo.jpeg" alt="JiedeEdu" class="site-brand-logo-img" />
       </a>
 
-      <!-- Primary Desktop Navigation Links -->
+      <!-- Primary Desktop Navigation Links (Student Destinations) -->
       <nav class="desktop-nav" aria-label="Main Navigation">
         <a href="index.html" class="nav-link nav-link-primary" data-nav-priority="core">Home</a>
         <a href="story.html" class="nav-link nav-link-secondary" data-nav-priority="secondary">Stories</a>
@@ -19,67 +19,123 @@
 
       <!-- Action Controls -->
       <div class="nav-actions">
-        <!-- Dark / Light Mode Theme Toggle Button -->
-        <button
-          type="button"
-          class="theme-toggle-btn"
-          id="themeToggleBtn"
-          role="switch"
-          aria-checked="false"
-          aria-label="Switch to dark mode"
-          title="Switch to dark mode (Press to toggle)"
-        >
-          <span class="theme-icon theme-icon-moon" aria-hidden="true">🌙</span>
-          <span class="theme-icon theme-icon-sun" aria-hidden="true">☀️</span>
-          <span class="sr-only" id="themeToggleSrText">Switch to dark mode</span>
-        </button>
+        <!-- Account / Sign In Button & Signed-In Dropdown Menu -->
+        <div class="account-menu-wrap" id="accountMenuWrap">
+          <button
+            type="button"
+            class="account-header-btn"
+            id="headerAccountBtn"
+            aria-label="Sign in or register account"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="accountDropdownMenu"
+            title="Account, Profile &amp; Membership"
+          >
+            <span class="account-avatar-badge account-avatar-guest" aria-hidden="true">👤</span>
+            <span class="account-btn-label">Sign In</span>
+          </button>
 
-        <!-- Teacher Portal Button (Visible when Teacher or Admin is signed in on desktop web) -->
-        <a
-          href="teacher.html"
-          class="header-teacher-btn"
-          id="headerTeacherBtn"
-          data-desktop-portal-only="true"
-          hidden
-          title="Open Teacher Presentation Portal"
-        >
-          <span aria-hidden="true">🎓</span>
-          <span>Teacher Portal</span>
-        </a>
+          <div
+            class="account-dropdown-menu"
+            id="accountDropdownMenu"
+            role="menu"
+            aria-label="Account menu"
+            hidden
+          >
+            <div class="account-drop-header">
+              <span class="account-avatar-badge account-drop-avatar" id="accountDropAvatar" aria-hidden="true">👤</span>
+              <div class="account-drop-identity">
+                <strong class="account-drop-name" id="accountDropName">Account</strong>
+                <span class="account-drop-meta" id="accountDropMeta">Member</span>
+              </div>
+            </div>
 
-        <!-- Admin Portal Button (Visible only when Admin is signed in on desktop web) -->
-        <a
-          href="admin.html"
-          class="header-admin-btn"
-          id="headerAdminBtn"
-          data-desktop-portal-only="true"
-          hidden
-          title="Open Admin CMS Portal"
-        >
-          <span aria-hidden="true">⚙️</span>
-          <span>Admin Portal</span>
-        </a>
+            <div class="account-drop-divider" aria-hidden="true"></div>
 
-        <!-- Account / Sign In Button -->
-        <button
-          type="button"
-          class="account-header-btn"
-          id="headerAccountBtn"
-          aria-label="Sign in or register account"
-          title="Account, Profile &amp; Membership"
-        >
-          <span class="account-avatar-badge account-avatar-guest" aria-hidden="true">👤</span>
-          <span class="account-btn-label">Sign In</span>
-        </button>
+            <div class="account-drop-items">
+              <button
+                type="button"
+                class="account-drop-item"
+                id="accountDropProfileBtn"
+                role="menuitem"
+                data-account-section="profile"
+              >
+                <span class="account-drop-icon" aria-hidden="true">👤</span>
+                <span class="account-drop-label">My Account</span>
+              </button>
 
-        <!-- Menu / Tools Toggle Button -->
+              <a
+                href="teacher.html"
+                class="account-drop-item"
+                id="accountDropTeacherLink"
+                role="menuitem"
+                data-desktop-portal-only="true"
+                hidden
+              >
+                <span class="account-drop-icon" aria-hidden="true">🎓</span>
+                <span class="account-drop-label">Teacher Portal</span>
+              </a>
+
+              <a
+                href="admin.html"
+                class="account-drop-item"
+                id="accountDropAdminLink"
+                role="menuitem"
+                data-desktop-portal-only="true"
+                hidden
+              >
+                <span class="account-drop-icon" aria-hidden="true">⚙️</span>
+                <span class="account-drop-label">Admin Portal</span>
+              </a>
+            </div>
+
+            <div class="account-drop-divider" aria-hidden="true"></div>
+
+            <div class="account-drop-theme-row">
+              <div class="account-drop-theme-info">
+                <span class="account-drop-icon" aria-hidden="true">🎨</span>
+                <div class="account-drop-theme-copy">
+                  <span class="account-drop-theme-title">Theme Mode</span>
+                  <span class="account-drop-theme-status" id="accountDropThemeStatus">Light Mode</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                class="theme-toggle-btn account-drop-theme-btn"
+                id="accountDropThemeBtn"
+                role="switch"
+                aria-checked="false"
+                aria-label="Switch to dark mode"
+                title="Switch to dark mode"
+              >
+                <span class="theme-icon theme-icon-moon" aria-hidden="true">🌙</span>
+                <span class="theme-icon theme-icon-sun" aria-hidden="true">☀️</span>
+                <span class="sr-only">Switch to dark mode</span>
+              </button>
+            </div>
+
+            <div class="account-drop-divider" aria-hidden="true"></div>
+
+            <button
+              type="button"
+              class="account-drop-item account-drop-signout"
+              id="accountDropSignOutBtn"
+              role="menuitem"
+            >
+              <span class="account-drop-icon" aria-hidden="true">↩</span>
+              <span class="account-drop-label">Sign Out</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Menu / Overflow Toggle Button (Auto-hidden when all 5 links + account fit on top bar) -->
         <button
           class="menu-toggle"
           id="menuToggle"
           type="button"
-          aria-label="Toggle menu and learning tools"
+          aria-label="Toggle menu and settings"
           aria-expanded="false"
-          title="Menu & Learning Tools"
+          title="Menu"
         >
           <span class="menu-toggle-icon" aria-hidden="true">☰</span>
           <span class="menu-toggle-label">Menu</span>
@@ -89,18 +145,18 @@
     </div>
 
     <!-- =========================
-         HIDE MENU (Drawer / Flyout Panel)
+         OVERFLOW / MOBILE MENU (Drawer Panel)
     ========================== -->
-    <nav class="main-nav" id="mainNav" aria-label="Menu and learning tools">
+    <nav class="main-nav" id="mainNav" aria-label="Overflow menu and settings" aria-hidden="true">
       <div class="hide-menu-header">
         <div class="hide-menu-header-top">
-          <span class="hide-menu-title">Menu & Learning Hub</span>
+          <span class="hide-menu-title">Menu</span>
           <button type="button" class="hide-menu-close-btn" id="hideMenuCloseBtn" aria-label="Close menu" title="Close menu">✕</button>
         </div>
-        <span class="hide-menu-subtitle">Your progress & study tools</span>
+        <span class="hide-menu-subtitle">Account, more pages &amp; display settings</span>
       </div>
 
-      <!-- User / Account Control (Top of Menu above navigation links) -->
+      <!-- User / Account Control -->
       <button
         type="button"
         class="hide-menu-account-btn"
@@ -116,46 +172,41 @@
         <span class="hide-menu-account-chevron" aria-hidden="true">›</span>
       </button>
 
-      <!-- Navigation Links in Hide Menu -->
-      <div class="hide-menu-nav-links">
-        <a href="index.html" class="hide-menu-link">
+      <!-- Overflow Navigation Links (CSS hides links already shown on the top bar) -->
+      <div class="hide-menu-nav-links" id="hideMenuNavLinks">
+        <a href="index.html" class="hide-menu-link" data-nav-key="home" data-nav-priority="core">
           <span class="menu-link-icon" aria-hidden="true">🏠</span>
           <span class="hide-menu-link-text">Home</span>
         </a>
-        <a href="story.html" class="hide-menu-link">
+        <a href="story.html" class="hide-menu-link" data-nav-key="stories" data-nav-priority="secondary">
           <span class="menu-link-icon" aria-hidden="true">📖</span>
           <span class="hide-menu-link-text">Stories</span>
-          <span class="hide-menu-tag">Read</span>
         </a>
-        <a href="reels.html" class="hide-menu-link">
+        <a href="reels.html" class="hide-menu-link" data-nav-key="reels" data-nav-priority="secondary">
           <span class="menu-link-icon" aria-hidden="true">🎬</span>
           <span class="hide-menu-link-text">Reels</span>
-          <span class="hide-menu-tag">Watch</span>
         </a>
-        <a href="games.html" class="hide-menu-link">
+        <a href="games.html" class="hide-menu-link" data-nav-key="games" data-nav-priority="secondary">
           <span class="menu-link-icon" aria-hidden="true">🎮</span>
-          <span class="hide-menu-link-text">Interactive Games</span>
-          <span class="hide-menu-tag">Play</span>
+          <span class="hide-menu-link-text">Games</span>
         </a>
-        <a href="subjects.html" class="hide-menu-link">
+        <a href="subjects.html" class="hide-menu-link" data-nav-key="lessons" data-nav-priority="core">
           <span class="menu-link-icon" aria-hidden="true">📚</span>
           <span class="hide-menu-link-text">Lessons</span>
         </a>
         <a href="teacher.html" class="hide-menu-link hide-menu-teacher-link" id="mobileTeacherLink" data-desktop-portal-only="true" hidden>
           <span class="menu-link-icon" aria-hidden="true">🎓</span>
           <span class="hide-menu-link-text">Teacher Portal</span>
-          <span class="hide-menu-tag">Teach</span>
         </a>
         <a href="admin.html" class="hide-menu-link hide-menu-admin-link" id="mobileAdminLink" data-desktop-portal-only="true" hidden>
           <span class="menu-link-icon" aria-hidden="true">⚙️</span>
           <span class="hide-menu-link-text">Admin Portal</span>
-          <span class="hide-menu-tag">Manage</span>
         </a>
       </div>
 
-      <div class="hide-menu-divider" aria-hidden="true"></div>
+      <div class="hide-menu-divider" id="hideMenuNavDivider" aria-hidden="true"></div>
 
-      <!-- Appearance Controls in Hide Menu -->
+      <!-- Appearance Controls in Menu -->
       <div class="hide-menu-tools">
         <div class="hide-menu-section-label">Appearance</div>
         <div class="hide-menu-theme-row">
@@ -181,6 +232,11 @@
           </button>
         </div>
       </div>
+
+      <button type="button" class="hide-menu-signout-btn" id="mobileSignOutBtn" hidden>
+        <span aria-hidden="true">↩</span>
+        <span>Sign Out</span>
+      </button>
     </nav>
     <div id="themeLiveRegion" class="sr-only" aria-live="polite"></div>
   </header>
