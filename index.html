@@ -32,7 +32,7 @@
   <link rel="preload" href="data/lessons.json" as="fetch" crossorigin>
   <link rel="preload" href="data/stories.json" as="fetch" crossorigin>
   <link rel="preload" href="data/reels_stories.json" as="fetch" crossorigin>
-  <link rel="stylesheet" href="style.css?v=excel129">
+  <link rel="stylesheet" href="style.css?v=excel132">
   <!-- Early theme application to avoid flash of incorrect theme on reload -->
   <script>
     (function () {
@@ -1868,93 +1868,7 @@
   </div>
 
 
-  <!-- =========================
-       DAILY REMINDER MODAL
-  ========================== -->
-  <div id="reminderModal" class="reminder-modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="reminderModalTitle">
-    <div class="reminder-modal-card">
-      <button type="button" class="reminder-modal-close" id="closeReminderModalBtn" aria-label="Close reminder settings">✕</button>
-
-      <div class="reminder-modal-header">
-        <div class="reminder-bell-avatar" aria-hidden="true">🔔</div>
-        <h2 id="reminderModalTitle">Daily Lesson Reminder</h2>
-        <p class="reminder-modal-subtitle">Stay consistent with open-tab alerts and a daily Calendar reminder that fires even when your browser is closed.</p>
-      </div>
-
-      <div class="reminder-section">
-        <div class="reminder-toggle-row">
-          <div class="reminder-toggle-text">
-            <strong>Daily Goal Reminder</strong>
-            <span>Prompt me while JiedeEdu is open if I haven't finished a lesson today</span>
-          </div>
-          <label class="switch-toggle" for="reminderToggle">
-            <input type="checkbox" id="reminderToggle" checked>
-            <span class="switch-slider"></span>
-          </label>
-        </div>
-      </div>
-
-      <div class="reminder-section" id="reminderTimeSection">
-        <label class="reminder-section-label" for="reminderCustomTime">Reminder Time</label>
-        <p class="reminder-section-desc">While this tab is open, you'll receive an alert at this time if today's lesson isn't completed.</p>
-        
-        <div class="reminder-preset-chips" id="reminderTimePresets">
-          <button type="button" class="time-chip" data-time="09:00">09:00 AM 🌅</button>
-          <button type="button" class="time-chip" data-time="12:30">12:30 PM ☀️</button>
-          <button type="button" class="time-chip active" data-time="18:00">06:00 PM 🌇</button>
-          <button type="button" class="time-chip" data-time="20:30">08:30 PM 🌙</button>
-        </div>
-
-        <div class="reminder-custom-time-row">
-          <label for="reminderCustomTime">Custom time:</label>
-          <input type="time" id="reminderCustomTime" value="18:00" class="reminder-time-input">
-        </div>
-      </div>
-
-      <!-- Permission status box -->
-      <div class="reminder-permission-card" id="reminderPermissionCard">
-        <div class="permission-icon" id="permissionIcon">🔔</div>
-        <div class="permission-content">
-          <strong id="permissionTitle">Open-Tab Browser Alerts</strong>
-          <span id="permissionStatusText">Allow browser alerts while JiedeEdu is open. Use the daily Calendar option below to get reminded even when this tab is closed.</span>
-        </div>
-        <button type="button" class="btn btn-secondary btn-sm" id="requestPermissionBtn">Allow Alerts</button>
-      </div>
-
-      <!-- Closed-tab & Mobile Calendar fallback -->
-      <div class="reminder-calendar-card" id="reminderCalendarCard">
-        <div class="reminder-calendar-head">
-          <span class="calendar-fallback-icon" aria-hidden="true">📅</span>
-          <div class="calendar-fallback-text">
-            <strong>Works Even When Closed (Phone &amp; Desktop)</strong>
-            <span>Add a repeating daily <strong id="calendarFallbackTimeLabel">06:00 PM</strong> calendar alarm for iOS, Android, macOS, or Windows.</span>
-          </div>
-        </div>
-        <div class="reminder-calendar-actions">
-          <button type="button" class="btn btn-secondary btn-sm reminder-cal-btn" id="downloadIcsReminderBtn">📥 Download .ics Alarm</button>
-          <a href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm reminder-cal-btn" id="reminderGoogleCalLink">📆 Add to Google Calendar</a>
-        </div>
-      </div>
-
-      <!-- Today's goal status preview -->
-      <div class="reminder-goal-status" id="reminderGoalStatus">
-        <span class="goal-status-icon" id="goalStatusIcon">🎯</span>
-        <div class="goal-status-text">
-          <strong id="goalStatusTitle">Today's Lesson Status</strong>
-          <p id="goalStatusDesc">Pending — complete 1 lesson today to keep your streak burning!</p>
-        </div>
-      </div>
-
-      <div class="reminder-modal-actions">
-        <button type="button" class="btn btn-secondary" id="testNotificationBtn">🔔 Test Reminder</button>
-        <button type="button" class="btn btn-primary" id="saveReminderBtn">Save & Close</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- In-app Toast Banner for reminders and test notifications -->
-  <div id="reminderToastContainer" class="reminder-toast-container" aria-live="polite"></div>
-
+  <!-- Review Mode Flashcards Modal -->
   <!-- =========================
        REVIEW MODE FLASHCARDS MODAL
   ========================== -->
@@ -1994,40 +1908,78 @@
         </div>
       </div>
 
-      <!-- Queue Progress & Filter bar -->
+      <!-- Queue Progress & SRS Mode bar -->
       <div class="review-progress-bar-wrap">
+        <div class="review-srs-toolbar">
+          <div class="review-mode-toggle" role="tablist" aria-label="Flashcard review queue">
+            <button
+              type="button"
+              class="review-mode-btn is-active"
+              id="reviewModeDueBtn"
+              role="tab"
+              aria-selected="true"
+              data-review-mode="due"
+            >
+              Due Today <span class="review-mode-count" id="reviewModeDueCount">0</span>
+            </button>
+            <button
+              type="button"
+              class="review-mode-btn"
+              id="reviewModeAllBtn"
+              role="tab"
+              aria-selected="false"
+              data-review-mode="all"
+            >
+              All Cards <span class="review-mode-count" id="reviewModeAllCount">0</span>
+            </button>
+          </div>
+          <div class="review-stat-pills">
+            <span class="review-stat-pill pill-due">Due <span id="reviewDueCount">0</span></span>
+            <span class="review-stat-pill pill-new">New <span id="reviewNewLeftCount">0/20</span></span>
+            <span class="review-stat-pill pill-mastered">Learned <span id="reviewMasteredCount">0</span></span>
+          </div>
+        </div>
         <div class="review-progress-track">
           <div class="review-progress-fill" id="reviewProgressFill" style="width: 0%;"></div>
         </div>
         <div class="review-progress-meta">
           <span id="reviewCardCounter">Card 1 of 10</span>
-          <div class="review-stat-pills">
-            <span class="review-stat-pill pill-mastered">✅ <span id="reviewMasteredCount">0</span> Mastered</span>
-            <span class="review-stat-pill pill-practice">🔄 <span id="reviewPracticeCount">0</span> To Review</span>
-          </div>
+          <span id="reviewPracticeCountWrap" class="review-remaining-meta"><span id="reviewPracticeCount">0</span> remaining</span>
         </div>
       </div>
 
-      <!-- Empty Favorites Prompt State (if no favorites are saved) -->
-      <div class="review-empty-state" id="reviewEmptyState" style="display: none;">
-        <div class="review-empty-icon">❤️</div>
-        <h3>No Favorite Lessons Saved Yet</h3>
-        <p>Review Mode gathers all lessons marked as favorites and presents them in a shuffled flashcard-style queue for practice. Click the ❤️ icon on any lesson card below to add it to your favorites!</p>
+      <!-- Empty Catalog State (shown only when zero lessons/cards exist) -->
+      <div class="review-empty-state" id="reviewEmptyState" hidden style="display: none;">
+        <div class="review-empty-icon">🎴</div>
+        <h3>No Lessons Available Yet</h3>
+        <p>Flashcard decks are generated from your available lessons. Browse the learning hub and check back once lessons are loaded.</p>
         <div class="review-empty-actions">
-          <button type="button" class="btn btn-primary" id="reviewAllLessonsFallbackBtn">
-            🌟 Review All Lessons (Shuffled)
-          </button>
-          <button type="button" class="btn btn-secondary" id="closeReviewEmptyBtn">
+          <button type="button" class="btn btn-primary" id="closeReviewEmptyBtn">
             Browse Lessons
           </button>
         </div>
       </div>
 
+      <!-- Caught-Up State (shown when Due Today has 0 due and 0 new cards left) -->
+      <div class="review-caughtup-state" id="reviewCaughtUpState" hidden style="display: none;">
+        <div class="review-empty-icon">✨</div>
+        <h3>All Caught Up for Today!</h3>
+        <p id="reviewCaughtUpSubtitle">You have finished every due flashcard and reached today's 20-card new vocabulary limit. Come back when your next reviews are scheduled, or practice all cards anytime.</p>
+        <div class="review-empty-actions">
+          <button type="button" class="btn btn-primary" id="reviewPracticeAllBtn">
+            Practice All Cards
+          </button>
+          <button type="button" class="btn btn-secondary" id="closeReviewCaughtUpBtn">
+            Back to Learning Hub
+          </button>
+        </div>
+      </div>
+
       <!-- Flashcard Interactive Area -->
-      <div class="review-card-area" id="reviewCardArea">
-        <div class="flashcard-container" id="flashcardContainer" tabindex="0" role="button" aria-label="Flashcard. Tap or press Space to flip. Swipe left for Need Practice or right for Got It.">
-          <span class="flashcard-swipe-badge swipe-left" aria-hidden="true">↺ Need Practice</span>
-          <span class="flashcard-swipe-badge swipe-right" aria-hidden="true">✓ Got It!</span>
+      <div class="review-card-area" id="reviewCardArea" hidden style="display: none;">
+        <div class="flashcard-container" id="flashcardContainer" tabindex="0" role="button" aria-label="Flashcard. Tap or press Space to flip. Swipe left for Again or right for Good.">
+          <span class="flashcard-swipe-badge swipe-left" aria-hidden="true">↺ Again</span>
+          <span class="flashcard-swipe-badge swipe-right" aria-hidden="true">✓ Good</span>
           <div class="flashcard-inner" id="flashcardInner">
             
             <!-- Front of Card -->
@@ -2082,21 +2034,8 @@
           </div>
         </div>
 
-        <!-- Flashcard Touch & Keyboard Controls -->
-        <div class="review-controls review-controls-4col">
-          <button
-            type="button"
-            class="review-action-btn btn-need-practice"
-            id="reviewNeedPracticeBtn"
-            title="Press Left Arrow, swipe left, or tap if you need more practice"
-          >
-            <span class="btn-action-icon">↺</span>
-            <div class="btn-action-label">
-              <strong>Need Practice</strong>
-              <small class="review-key-caption">← Key [1]</small>
-            </div>
-          </button>
-
+        <!-- Flashcard Utility Row -->
+        <div class="review-utility-row">
           <button
             type="button"
             class="review-action-btn btn-flip-card"
@@ -2122,33 +2061,71 @@
               <small class="review-key-caption">Key [A]</small>
             </div>
           </button>
+        </div>
+
+        <!-- SM-2 Spaced Repetition Rating Bar -->
+        <div class="review-srs-controls" role="group" aria-label="Rate how well you remembered this flashcard">
+          <button
+            type="button"
+            class="review-action-btn srs-rate-btn is-again"
+            id="reviewRateAgainBtn"
+            data-srs-rating="1"
+            title="Again — review soon (Key [1] or Left Arrow)"
+          >
+            <span class="srs-rate-title">Again</span>
+            <span class="srs-interval-preview" id="srsPreviewAgain">&lt;10m</span>
+            <small class="review-key-caption">Key [1]</small>
+          </button>
 
           <button
             type="button"
-            class="review-action-btn btn-got-it"
-            id="reviewGotItBtn"
-            title="Press Right Arrow, swipe right, or tap if you mastered this card"
+            class="review-action-btn srs-rate-btn is-hard"
+            id="reviewRateHardBtn"
+            data-srs-rating="2"
+            title="Hard — shorter interval (Key [2])"
           >
-            <span class="btn-action-icon">✓</span>
-            <div class="btn-action-label">
-              <strong>Got It!</strong>
-              <small class="review-key-caption">→ Key [2]</small>
-            </div>
+            <span class="srs-rate-title">Hard</span>
+            <span class="srs-interval-preview" id="srsPreviewHard">1d</span>
+            <small class="review-key-caption">Key [2]</small>
+          </button>
+
+          <button
+            type="button"
+            class="review-action-btn srs-rate-btn is-good"
+            id="reviewRateGoodBtn"
+            data-srs-rating="3"
+            title="Good — normal interval (Key [3] or Right Arrow)"
+          >
+            <span class="srs-rate-title">Good</span>
+            <span class="srs-interval-preview" id="srsPreviewGood">1d</span>
+            <small class="review-key-caption">Key [3]</small>
+          </button>
+
+          <button
+            type="button"
+            class="review-action-btn srs-rate-btn is-easy"
+            id="reviewRateEasyBtn"
+            data-srs-rating="4"
+            title="Easy — longer interval (Key [4])"
+          >
+            <span class="srs-rate-title">Easy</span>
+            <span class="srs-interval-preview" id="srsPreviewEasy">4d</span>
+            <small class="review-key-caption">Key [4]</small>
           </button>
         </div>
 
         <!-- Adaptive Keyboard / Touch hints bar -->
         <div class="review-keyboard-hints">
-          <span class="review-hints-desktop">⌨️ Shortcuts: <strong>Space</strong> Flip • <strong>←</strong> Need Practice • <strong>→</strong> Got It • <strong>A</strong> Pronounce • <strong>Esc</strong> Exit</span>
-          <span class="review-hints-touch">👆 Tap card to flip • Swipe <strong>←</strong> Need Practice / <strong>→</strong> Got It • Or tap buttons above</span>
+          <span class="review-hints-desktop">⌨️ Shortcuts: <strong>Space</strong> Flip • <strong>1–4</strong> Again / Hard / Good / Easy • <strong>A</strong> Pronounce • <strong>Esc</strong> Exit</span>
+          <span class="review-hints-touch">👆 Tap card to flip • Swipe <strong>←</strong> Again / <strong>→</strong> Good • Or tap a rating above</span>
         </div>
       </div>
 
       <!-- Completion Screen (Shown when all cards in queue are finished) -->
-      <div class="review-summary-screen" id="reviewSummaryScreen" style="display: none;">
+      <div class="review-summary-screen" id="reviewSummaryScreen" hidden style="display: none;">
         <div class="summary-trophy">🎉</div>
         <h3>Review Session Complete!</h3>
-        <p class="summary-subtitle">You practiced all flashcards from your favorite lessons.</p>
+        <p class="summary-subtitle" id="reviewSummarySubtitle">Your next review dates have been scheduled automatically.</p>
 
         <div class="summary-stats-grid">
           <div class="summary-stat-box">
@@ -2157,17 +2134,20 @@
           </div>
           <div class="summary-stat-box">
             <span class="stat-number" id="summaryMasteredCards">0</span>
-            <span class="stat-label">Mastered</span>
+            <span class="stat-label">Good / Easy</span>
           </div>
           <div class="summary-stat-box">
-            <span class="stat-number" id="summaryAccuracy">0%</span>
-            <span class="stat-label">First-Try Accuracy</span>
+            <span class="stat-number" id="summaryAccuracy">0</span>
+            <span class="stat-label">Again</span>
           </div>
         </div>
 
         <div class="summary-actions">
           <button type="button" class="btn btn-primary" id="summaryRestartShuffledBtn">
-            🔀 Practice Again (Shuffled)
+            🔀 Practice Again
+          </button>
+          <button type="button" class="btn btn-secondary" id="summaryPracticeAllBtn">
+            Practice All Cards
           </button>
           <button type="button" class="btn btn-secondary" id="summaryCloseBtn">
             Back to Learning Hub
@@ -2194,15 +2174,15 @@
   <script src="backend-config.js?v=excel115"></script>
 
   <!-- Firebase Cloud Primary & Auth Client (loaded before page controllers) -->
-  <script src="vendor/firebase-app.js?v=excel127"></script>
+  <script src="vendor/firebase-app.js?v=excel132"></script>
   <script src="fast-auth.js?v=excel123"></script>
-  <script src="auth-ui.js?v=excel128"></script>
+  <script src="auth-ui.js?v=excel131"></script>
 
   <!-- Application JavaScript -->
-  <script src="main.js?v=excel112"></script>
+  <script src="main.js?v=excel132"></script>
 
   <!-- Shared Header Script -->
-  <script src="header.js?v=excel129" defer></script>
+  <script src="header.js?v=excel131" defer></script>
 
   <!-- Shared Footer Script -->
   <script src="footer.js?v=excel111" defer></script>

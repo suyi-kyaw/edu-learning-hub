@@ -722,7 +722,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS media_chunks (media_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, data_b64 TEXT NOT NULL, PRIMARY KEY (media_id, chunk_index))`,
   `CREATE TABLE IF NOT EXISTS site_config (id TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS d1_meta (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`,
-  `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', membershipUpdatedAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, emailVerified INTEGER DEFAULT 1, emailVerifiedAt TEXT DEFAULT '', passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lessonProgressJson TEXT DEFAULT '{}', pendingUnlockRequestsJson TEXT DEFAULT '[]', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
+  `CREATE TABLE IF NOT EXISTS users (uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT NOT NULL, phoneNumber TEXT DEFAULT '', dob TEXT DEFAULT '', role TEXT DEFAULT 'student', accountStatus TEXT DEFAULT 'active', membershipStatus TEXT DEFAULT 'free', membershipPlan TEXT DEFAULT 'none', membershipExpiresAt TEXT DEFAULT '', membershipUpdatedAt TEXT DEFAULT '', subscribedLessonIds TEXT DEFAULT '[]', subscribedCourses TEXT DEFAULT '[]', practiceLessonIds TEXT DEFAULT '[]', practiceCourses TEXT DEFAULT '[]', linkedProviders TEXT DEFAULT '["password"]', mustChangePassword INTEGER DEFAULT 0, isNewUser INTEGER DEFAULT 0, emailVerified INTEGER DEFAULT 1, emailVerifiedAt TEXT DEFAULT '', passwordSalt TEXT DEFAULT '', passwordHash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_hash TEXT DEFAULT '', lastLessonId TEXT DEFAULT '', lastLessonTab TEXT DEFAULT '', lastLessonVideoIndex INTEGER DEFAULT 0, videoProgressJson TEXT DEFAULT '{}', lessonProgressJson TEXT DEFAULT '{}', srsJson TEXT DEFAULT '{}', pendingUnlockRequestsJson TEXT DEFAULT '[]', lastLessonUpdatedAt TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS subscription_requests (requestId TEXT PRIMARY KEY, userId TEXT NOT NULL, username TEXT, userEmail TEXT, userPhone TEXT, planType TEXT, lessonId TEXT DEFAULT '', courseName TEXT DEFAULT '', lessonTitle TEXT DEFAULT '', amountLabel TEXT DEFAULT '', contactChannel TEXT DEFAULT 'viber', contactHandle TEXT DEFAULT '', note TEXT DEFAULT '', status TEXT DEFAULT 'pending', adminNote TEXT DEFAULT '', createdAt TEXT, updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS user_progress (uid TEXT PRIMARY KEY, currentStreak INTEGER DEFAULT 0, bestStreak INTEGER DEFAULT 0, lastCompletedDate TEXT DEFAULT '', streakDates TEXT DEFAULT '[]', completedLessonIds TEXT DEFAULT '[]', reminderEnabled INTEGER DEFAULT 1, reminderTime TEXT DEFAULT '18:00', lastNotifiedDate TEXT DEFAULT '', skillProgress TEXT DEFAULT '{}', missedItems TEXT DEFAULT '[]', updatedAt TEXT)`,
   `CREATE TABLE IF NOT EXISTS lesson_catalog (lessonId TEXT PRIMARY KEY, title TEXT, course TEXT, audience TEXT DEFAULT 'Adult', accessType TEXT DEFAULT 'free', price REAL DEFAULT 0, practicePrice REAL DEFAULT 0, xp INTEGER DEFAULT 0, hasExercises INTEGER DEFAULT 1, showInLessonPage INTEGER DEFAULT 1, updatedBy TEXT DEFAULT '', updatedAt TEXT)`,
@@ -953,6 +953,7 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     lastLessonVideoIndex: 'INTEGER DEFAULT 0',
     videoProgressJson: "TEXT DEFAULT '{}'",
     lessonProgressJson: "TEXT DEFAULT '{}'",
+    srsJson: "TEXT DEFAULT '{}'",
     pendingUnlockRequestsJson: "TEXT DEFAULT '[]'",
     lastLessonUpdatedAt: "TEXT DEFAULT ''",
     createdAt: "TEXT DEFAULT ''",
@@ -1642,6 +1643,118 @@ function mergeWorkerLessonProgressJson(existingRaw: unknown, incomingRaw: unknow
   return serializeWorkerLessonProgressMap(merged);
 }
 
+interface WorkerSrsCardState {
+  reps: number;
+  intervalDays: number;
+  ease: number;
+  lapses: number;
+  dueAt: number;
+  updatedAt: number;
+  lastRating?: number;
+}
+
+interface WorkerSrsStorePayload {
+  version: 1;
+  updatedAt: number;
+  dailyNewDate: string;
+  dailyNewCount: number;
+  cards: Record<string, WorkerSrsCardState>;
+}
+
+const WORKER_SRS_MAX_JSON_LEN = 115000;
+
+function parseWorkerSrsJson(raw: unknown): WorkerSrsStorePayload {
+  const empty: WorkerSrsStorePayload = { version: 1, updatedAt: 0, dailyNewDate: '', dailyNewCount: 0, cards: {} };
+  let obj: any = null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return empty;
+    try { obj = JSON.parse(trimmed); } catch { return empty; }
+  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    obj = raw;
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return empty;
+  const dateRaw = String(obj.dailyNewDate || '').trim();
+  const dailyNewDate = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : '';
+  const dailyNewCount = Math.max(0, Math.min(500, Math.round(Number(obj.dailyNewCount) || 0)));
+  const updatedAt = Math.max(0, Math.round(Number(obj.updatedAt) || 0));
+  const cards: Record<string, WorkerSrsCardState> = {};
+  if (obj.cards && typeof obj.cards === 'object' && !Array.isArray(obj.cards)) {
+    for (const [k, v] of Object.entries(obj.cards)) {
+      const cleanId = String(k || '').trim().slice(0, 128);
+      if (!cleanId || !v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const r = v as any;
+      const rawEase = Number(r.ease);
+      const ease = Number.isFinite(rawEase)
+        ? Math.max(1.3, Math.min(3.0, Math.round(rawEase * 100) / 100))
+        : 2.5;
+      const entry: WorkerSrsCardState = {
+        reps: Math.max(0, Math.min(10000, Math.round(Number(r.reps) || 0))),
+        intervalDays: Math.max(0, Math.min(3650, Math.round(Number(r.intervalDays) || 0))),
+        ease,
+        lapses: Math.max(0, Math.min(10000, Math.round(Number(r.lapses) || 0))),
+        dueAt: Math.max(0, Math.round(Number(r.dueAt) || 0)),
+        updatedAt: Math.max(0, Math.round(Number(r.updatedAt) || 0))
+      };
+      const lr = Number(r.lastRating);
+      if (lr >= 1 && lr <= 4) entry.lastRating = Math.round(lr);
+      cards[cleanId] = entry;
+    }
+  }
+  return { version: 1, updatedAt, dailyNewDate, dailyNewCount, cards };
+}
+
+function mergeWorkerSrsJson(existingRaw: unknown, incomingRaw: unknown): string {
+  const a = parseWorkerSrsJson(existingRaw);
+  const b = parseWorkerSrsJson(incomingRaw);
+  const cards: Record<string, WorkerSrsCardState> = {};
+  const allIds = new Set([...Object.keys(a.cards), ...Object.keys(b.cards)]);
+  for (const id of allIds) {
+    const ca = a.cards[id];
+    const cb = b.cards[id];
+    if (ca && !cb) cards[id] = ca;
+    else if (!ca && cb) cards[id] = cb;
+    else if (ca && cb) cards[id] = (cb.updatedAt || 0) >= (ca.updatedAt || 0) ? cb : ca;
+  }
+  let dailyNewDate = '';
+  let dailyNewCount = 0;
+  if (a.dailyNewDate > b.dailyNewDate) {
+    dailyNewDate = a.dailyNewDate;
+    dailyNewCount = a.dailyNewCount;
+  } else if (b.dailyNewDate > a.dailyNewDate) {
+    dailyNewDate = b.dailyNewDate;
+    dailyNewCount = b.dailyNewCount;
+  } else {
+    dailyNewDate = a.dailyNewDate || b.dailyNewDate;
+    dailyNewCount = Math.max(a.dailyNewCount, b.dailyNewCount);
+  }
+  const entries = Object.entries(cards);
+  if (entries.length === 0 && !dailyNewDate && !dailyNewCount) return '{}';
+  let json = JSON.stringify({
+    version: 1,
+    updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0),
+    dailyNewDate,
+    dailyNewCount,
+    cards
+  });
+  if (json.length > WORKER_SRS_MAX_JSON_LEN) {
+    const sorted = entries.sort((x, y) => (y[1].updatedAt || 0) - (x[1].updatedAt || 0));
+    const trimmed: Record<string, WorkerSrsCardState> = {};
+    for (const [k, v] of sorted) {
+      trimmed[k] = v;
+      if (Object.keys(trimmed).length >= 600) break;
+    }
+    json = JSON.stringify({
+      version: 1,
+      updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0),
+      dailyNewDate,
+      dailyNewCount,
+      cards: trimmed
+    });
+  }
+  return json;
+}
+
 async function loadLessonTabsMetaFromD1Worker(
   db: D1Database | undefined
 ): Promise<Record<string, { videoCount: number; hasBonus: boolean; totalTabsFull: number }>> {
@@ -2008,6 +2121,7 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
   const lastLessonVideoIndex = normalizeWorkerLessonVideoIndex(fields.lastLessonVideoIndex);
   const videoProgressJson = serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(fields.videoProgressJson));
   const lessonProgressJson = serializeWorkerLessonProgressMap(parseWorkerLessonProgressMap(fields.lessonProgressJson));
+  const srsJson = mergeWorkerSrsJson('{}', fields.srsJson);
   const pendingUnlockRequestsJson = serializeWorkerPendingUnlocks(parseWorkerPendingUnlocks(fields.pendingUnlockRequestsJson));
   const lastLessonUpdatedAt = String(fields.lastLessonUpdatedAt ?? '').trim().slice(0, 40);
   const nowIso = new Date().toISOString();
@@ -2075,6 +2189,8 @@ function buildD1UserColumnMap(fields: Record<string, unknown>): Record<string, s
     video_progress_json: videoProgressJson,
     lessonprogressjson: lessonProgressJson,
     lesson_progress_json: lessonProgressJson,
+    srsjson: srsJson,
+    srs_json: srsJson,
     pendingunlockrequestsjson: pendingUnlockRequestsJson,
     pending_unlock_requests_json: pendingUnlockRequestsJson,
     lastlessonupdatedat: lastLessonUpdatedAt,
@@ -2166,6 +2282,7 @@ async function prepareUpdateD1UserByUid(
     { check: () => partialFields.lastLessonVideoIndex !== undefined, colKeys: ['lastlessonvideoindex', 'last_lesson_video_index'] },
     { check: () => partialFields.videoProgressJson !== undefined, colKeys: ['videoprogressjson', 'video_progress_json'] },
     { check: () => partialFields.lessonProgressJson !== undefined, colKeys: ['lessonprogressjson', 'lesson_progress_json'] },
+    { check: () => partialFields.srsJson !== undefined, colKeys: ['srsjson', 'srs_json'] },
     { check: () => partialFields.pendingUnlockRequestsJson !== undefined, colKeys: ['pendingunlockrequestsjson', 'pending_unlock_requests_json'] },
     { check: () => partialFields.lastLessonUpdatedAt !== undefined, colKeys: ['lastlessonupdatedat', 'last_lesson_updated_at'] },
     { check: () => partialFields.createdAt !== undefined, colKeys: ['createdat', 'created_at'] },
@@ -2226,6 +2343,11 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
       ? mergeWorkerLessonProgressJson(existingLessonProgress, rawFields.lessonProgressJson)
       : serializeWorkerLessonProgressMap(parseWorkerLessonProgressMap(existingLessonProgress));
 
+    const existingSrsJson = getRowField(existing, 'srsJson', 'srs_json') ?? '{}';
+    const mergedSrsJson = rawFields.srsJson !== undefined
+      ? mergeWorkerSrsJson(existingSrsJson, rawFields.srsJson)
+      : mergeWorkerSrsJson('{}', existingSrsJson);
+
     const existingPendingUnlocks = getRowField(existing, 'pendingUnlockRequestsJson', 'pending_unlock_requests_json') ?? '[]';
     const nextPendingUnlocks = rawFields.pendingUnlockRequestsJson !== undefined
       ? serializeWorkerPendingUnlocks(parseWorkerPendingUnlocks(rawFields.pendingUnlockRequestsJson))
@@ -2267,6 +2389,7 @@ async function upsertD1UserRow(db: D1Database, rawFields: Record<string, unknown
       lastLessonVideoIndex: rawFields.lastLessonVideoIndex ?? getRowField(existing, 'lastLessonVideoIndex', 'last_lesson_video_index') ?? 0,
       videoProgressJson: mergedVideoProgress,
       lessonProgressJson: mergedLessonProgress,
+      srsJson: mergedSrsJson,
       pendingUnlockRequestsJson: nextPendingUnlocks,
       lastLessonUpdatedAt: rawFields.lastLessonUpdatedAt ?? getRowField(existing, 'lastLessonUpdatedAt', 'last_lesson_updated_at') ?? '',
       ...(shouldRepairCreatedAt ? { createdAt: earliestCreatedIso } : {}),
@@ -8832,6 +8955,7 @@ function sanitizeWorkerUserRow(row: any) {
     lastLessonVideoIndex: normalizeWorkerLessonVideoIndex(getRowField(row, 'lastLessonVideoIndex', 'last_lesson_video_index')),
     videoProgressJson: serializeWorkerVideoProgressMap(parseWorkerVideoProgressMap(getRowField(row, 'videoProgressJson', 'video_progress_json'))),
     lessonProgressJson: serializeWorkerLessonProgressMap(parseWorkerLessonProgressMap(getRowField(row, 'lessonProgressJson', 'lesson_progress_json'))),
+    srsJson: mergeWorkerSrsJson('{}', getRowField(row, 'srsJson', 'srs_json')),
     pendingUnlockRequestsJson: serializeWorkerPendingUnlocks(parseWorkerPendingUnlocks(getRowField(row, 'pendingUnlockRequestsJson', 'pending_unlock_requests_json'))),
     lastLessonUpdatedAt: String(getRowField(row, 'lastLessonUpdatedAt', 'last_lesson_updated_at') || '').trim().slice(0, 40),
     createdAt: pickEarliestRegistrationIsoWorker(getRowField(row, 'createdAt', 'created_at')) || null,
@@ -13754,9 +13878,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const derivedLp = deriveWorkerLessonProgressMap(candidateUser, cleanProg, lessonsMeta);
     const nextLessonProgress = serializeWorkerLessonProgressMap(derivedLp);
 
+    const existingSrsJson = getRowField(existingRow, 'srsJson', 'srs_json') ?? '{}';
+    const nextSrsJson =
+      body.srsJson !== undefined
+        ? mergeWorkerSrsJson(existingSrsJson, body.srsJson)
+        : mergeWorkerSrsJson('{}', existingSrsJson);
+
     const updatePayload: Record<string, unknown> = {
       videoProgressJson: nextVideoProgress,
       lessonProgressJson: nextLessonProgress,
+      srsJson: nextSrsJson,
       lastLessonUpdatedAt: String(body.lastLessonUpdatedAt || nowIso).trim().slice(0, 40) || nowIso,
       updatedAt: nowIso
     };

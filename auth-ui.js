@@ -4422,7 +4422,7 @@
   // UNIFIED DAILY LESSON REMINDER & NOTIFICATION REALITY ENGINE
   // =========================================================
   let runtimeNotificationFailed = false;
-  let reminderSchedulerStarted = false;
+  let reminderSchedulerTimerId = null;
 
   function pad2(n) {
     return String(Math.max(0, Number(n) || 0)).padStart(2, '0');
@@ -4847,245 +4847,12 @@
     };
   }
 
-  function buildCalendarFallbackCardHtml() {
-    return `
-      <div class="reminder-calendar-card" id="reminderCalendarCard">
-        <div class="reminder-calendar-head">
-          <span class="calendar-fallback-icon" aria-hidden="true">📅</span>
-          <div class="calendar-fallback-text">
-            <strong>Remind Me Even When Closed (Phone &amp; Desktop)</strong>
-            <span>Add a repeating daily alarm at <strong id="calendarFallbackTimeLabel">06:00 PM</strong> to your device calendar so reminders work even when the browser is closed.</span>
-          </div>
-        </div>
-        <div class="reminder-calendar-actions">
-          <button type="button" class="btn btn-secondary btn-sm reminder-cal-btn" id="downloadIcsReminderBtn">📥 Add to Calendar (.ics)</button>
-          <a href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm reminder-cal-btn" id="reminderGoogleCalLink">📆 Google Calendar</a>
-        </div>
-      </div>
-    `;
-  }
-
-  function buildPermissionCardHtml() {
-    return `
-      <div class="reminder-permission-card" id="reminderPermissionCard">
-        <div class="permission-icon" id="permissionIcon">🔔</div>
-        <div class="permission-content">
-          <strong id="permissionTitle">Open-Tab Browser Alerts</strong>
-          <span id="permissionStatusText">Allow browser alerts to get notified while JiedeEdu is open in any tab. For reminders when your browser is closed, add the daily Calendar alarm below.</span>
-        </div>
-        <button type="button" class="btn btn-secondary btn-sm" id="requestPermissionBtn">Allow Alerts</button>
-      </div>
-    `;
-  }
-
   function closeUnifiedReminderModal() {
     const modal = document.getElementById('reminderModal');
     if (!modal) return;
     modal.classList.remove('active');
     modal.setAttribute('aria-hidden', 'true');
     document.body.style.overflow = '';
-  }
-
-  function ensureUnifiedReminderModal() {
-    let modal = document.getElementById('reminderModal');
-    if (!modal) {
-      modal = document.createElement('div');
-      modal.id = 'reminderModal';
-      modal.className = 'reminder-modal-backdrop';
-      modal.setAttribute('aria-hidden', 'true');
-      modal.setAttribute('role', 'dialog');
-      modal.setAttribute('aria-modal', 'true');
-      modal.setAttribute('aria-labelledby', 'reminderModalTitle');
-      modal.innerHTML = `
-        <div class="reminder-modal-card">
-          <button type="button" class="reminder-modal-close" id="closeReminderModalBtn" aria-label="Close reminder settings">✕</button>
-          <div class="reminder-modal-header">
-            <div class="reminder-bell-avatar" aria-hidden="true">🔔</div>
-            <h2 id="reminderModalTitle">Daily Lesson Reminder</h2>
-            <p class="reminder-modal-subtitle">Stay consistent on your Chinese learning journey with open-tab alerts or a daily calendar alarm.</p>
-          </div>
-          <div class="reminder-section">
-            <div class="reminder-toggle-row">
-              <div class="reminder-toggle-text">
-                <strong>Daily Goal Reminder</strong>
-                <span>Prompt me while JiedeEdu is open if I haven't reached today's goal</span>
-              </div>
-              <label class="switch-toggle" for="reminderToggle">
-                <input type="checkbox" id="reminderToggle" checked>
-                <span class="switch-slider"></span>
-              </label>
-            </div>
-          </div>
-          <div class="reminder-section" id="reminderTimeSection">
-            <label class="reminder-section-label" for="reminderCustomTime">Reminder Time</label>
-            <p class="reminder-section-desc">Choose your daily study time for open-tab reminders and calendar alarms.</p>
-            <div class="reminder-preset-chips" id="reminderTimePresets">
-              <button type="button" class="time-chip" data-time="09:00">09:00 AM 🌅</button>
-              <button type="button" class="time-chip" data-time="12:30">12:30 PM ☀️</button>
-              <button type="button" class="time-chip active" data-time="18:00">06:00 PM 🌇</button>
-              <button type="button" class="time-chip" data-time="20:30">08:30 PM 🌙</button>
-            </div>
-            <div class="reminder-custom-time-row">
-              <label for="reminderCustomTime">Custom time:</label>
-              <input type="time" id="reminderCustomTime" value="18:00" class="reminder-time-input">
-            </div>
-          </div>
-          ${buildPermissionCardHtml()}
-          ${buildCalendarFallbackCardHtml()}
-          <div class="reminder-goal-status" id="reminderGoalStatus">
-            <span class="goal-status-icon" id="goalStatusIcon">🎯</span>
-            <div class="goal-status-text">
-              <strong id="goalStatusTitle">Today's Lesson Status</strong>
-              <p id="goalStatusDesc">Pending — complete 1 lesson today to keep your streak burning!</p>
-            </div>
-          </div>
-          <div class="reminder-modal-actions">
-            <button type="button" class="btn btn-secondary" id="testNotificationBtn">🔔 Test Reminder</button>
-            <button type="button" class="btn btn-primary" id="saveReminderBtn">Save &amp; Close</button>
-          </div>
-        </div>
-      `;
-      document.body.appendChild(modal);
-    } else {
-      // Upgrade statically rendered modals if any section is missing
-      const card = modal.querySelector('.reminder-modal-card');
-      const goalCard = modal.querySelector('#reminderGoalStatus');
-      if (card && !modal.querySelector('#reminderPermissionCard')) {
-        const temp = document.createElement('div');
-        temp.innerHTML = buildPermissionCardHtml();
-        const permNode = temp.firstElementChild;
-        if (goalCard && goalCard.parentNode === card) {
-          card.insertBefore(permNode, goalCard);
-        } else {
-          card.appendChild(permNode);
-        }
-      }
-      if (card && !modal.querySelector('#reminderCalendarCard')) {
-        const temp = document.createElement('div');
-        temp.innerHTML = buildCalendarFallbackCardHtml();
-        const calNode = temp.firstElementChild;
-        if (goalCard && goalCard.parentNode === card) {
-          card.insertBefore(calNode, goalCard);
-        } else {
-          card.appendChild(calNode);
-        }
-      }
-      const actions = modal.querySelector('.reminder-modal-actions');
-      if (actions && !modal.querySelector('#testNotificationBtn')) {
-        const testBtn = document.createElement('button');
-        testBtn.type = 'button';
-        testBtn.className = 'btn btn-secondary';
-        testBtn.id = 'testNotificationBtn';
-        testBtn.textContent = '🔔 Test Reminder';
-        actions.prepend(testBtn);
-      }
-    }
-
-    if (!modal.dataset.unifiedReminderBound) {
-      modal.dataset.unifiedReminderBound = 'true';
-
-      modal.addEventListener('click', (ev) => {
-        if (ev.target === modal) closeUnifiedReminderModal();
-      });
-
-      const closeBtn = modal.querySelector('#closeReminderModalBtn');
-      if (closeBtn) closeBtn.onclick = closeUnifiedReminderModal;
-
-      const toggleEl = modal.querySelector('#reminderToggle');
-      const customEl = modal.querySelector('#reminderCustomTime');
-      const timeSecEl = modal.querySelector('#reminderTimeSection');
-      const chips = modal.querySelectorAll('#reminderTimePresets .time-chip');
-      const permBtn = modal.querySelector('#requestPermissionBtn');
-      const icsBtn = modal.querySelector('#downloadIcsReminderBtn');
-      const testBtn = modal.querySelector('#testNotificationBtn');
-      const saveBtn = modal.querySelector('#saveReminderBtn');
-
-      if (toggleEl) {
-        toggleEl.onchange = () => {
-          if (timeSecEl) {
-            timeSecEl.style.opacity = toggleEl.checked ? '1' : '0.5';
-            timeSecEl.style.pointerEvents = toggleEl.checked ? 'auto' : 'none';
-          }
-          const cap = detectNotificationCapability();
-          if (toggleEl.checked && cap.canRequestPermission) {
-            requestUnifiedNotificationPermission();
-          }
-        };
-      }
-
-      chips.forEach((chip) => {
-        chip.onclick = () => {
-          chips.forEach((c) => c.classList.remove('active'));
-          chip.classList.add('active');
-          if (customEl) customEl.value = chip.dataset.time;
-          syncCalendarFallbackUI(modal, chip.dataset.time);
-        };
-      });
-
-      if (customEl) {
-        customEl.oninput = () => {
-          chips.forEach((c) => c.classList.toggle('active', c.dataset.time === customEl.value));
-          syncCalendarFallbackUI(modal, customEl.value);
-        };
-      }
-
-      if (permBtn) {
-        permBtn.onclick = () => {
-          requestUnifiedNotificationPermission();
-        };
-      }
-
-      if (icsBtn) {
-        icsBtn.onclick = () => {
-          const timeVal = (customEl && customEl.value) || icsBtn.dataset.reminderTime || '18:00';
-          const ok = downloadDailyReminderIcs(timeVal);
-          if (ok) {
-            showInAppReminderToast(
-              'Calendar Reminder Downloaded',
-              `Open jiedeedu-daily-reminder.ics to add your repeating ${formatTime12h(timeVal)} daily study alarm.`
-            );
-          } else {
-            showToast('Could not generate the calendar file on this device.', 'error');
-          }
-        };
-      }
-
-      if (testBtn) {
-        testBtn.onclick = async () => {
-          const cap = detectNotificationCapability();
-          if (cap.canRequestPermission) {
-            await requestUnifiedNotificationPermission();
-          }
-          const timeVal = (customEl && customEl.value) || '18:00';
-          sendReminderNotification('JiedeEdu Daily Reminder 🔔', {
-            isTest: true,
-            formattedTime: formatTime12h(timeVal),
-            url: 'lessons.html'
-          });
-        };
-      }
-
-      if (saveBtn) {
-        saveBtn.onclick = async () => {
-          const api = getAuthApi();
-          const enabled = toggleEl ? toggleEl.checked : true;
-          const time = (customEl && customEl.value) || '18:00';
-          if (api && typeof api.saveReminderPreferences === 'function') {
-            await api.saveReminderPreferences({ enabled, time }).catch(() => {});
-          }
-          syncMemberMenuTools();
-          closeUnifiedReminderModal();
-          showInAppReminderToast(
-            'Reminder Saved',
-            enabled
-              ? `Open-tab reminder set for ${formatTime12h(time)}. For alerts when closed, add it to your Calendar.`
-              : 'Daily open-tab reminder is paused.'
-          );
-        };
-      }
-    }
-
-    return modal;
   }
 
   function openUniversalReminderModal() {
@@ -5095,46 +4862,7 @@
       openAuthModal('signin');
       return;
     }
-
-    const modal = ensureUnifiedReminderModal();
-    const summary = getUnifiedProgressSummary(api);
-    const enabled = summary.reminderEnabled;
-    const time = summary.reminderTime || '18:00';
-    const doneToday = summary.completedToday;
-
-    const toggleEl = modal.querySelector('#reminderToggle');
-    const customEl = modal.querySelector('#reminderCustomTime');
-    const timeSecEl = modal.querySelector('#reminderTimeSection');
-    const iconEl = modal.querySelector('#goalStatusIcon');
-    const titleEl = modal.querySelector('#goalStatusTitle');
-    const descEl = modal.querySelector('#goalStatusDesc');
-
-    if (toggleEl) toggleEl.checked = enabled;
-    if (customEl) customEl.value = time;
-    modal.querySelectorAll('#reminderTimePresets .time-chip').forEach((c) => {
-      c.classList.toggle('active', c.dataset.time === time);
-    });
-    if (timeSecEl) {
-      timeSecEl.style.opacity = enabled ? '1' : '0.5';
-      timeSecEl.style.pointerEvents = enabled ? 'auto' : 'none';
-    }
-
-    updateUnifiedPermissionCardUI(modal);
-    syncCalendarFallbackUI(modal, time);
-
-    if (iconEl) iconEl.textContent = doneToday ? '🎉' : '⏳';
-    if (titleEl) titleEl.textContent = doneToday ? 'Daily Goal Completed!' : 'Daily Goal Pending';
-    if (descEl) {
-      descEl.textContent = doneToday
-        ? "Great job! You've already completed a lesson today. Your daily streak is safe!"
-        : enabled
-          ? `While JiedeEdu is open, you'll be prompted at ${formatTime12h(time)} if you haven't finished a lesson today.`
-          : 'Enable the reminder above or add a Calendar alarm to get your daily study prompt.';
-    }
-
-    modal.classList.add('active');
-    modal.setAttribute('aria-hidden', 'false');
-    document.body.style.overflow = 'hidden';
+    navigateToAccountPage('settings');
   }
 
   function checkAndTriggerUnifiedDailyReminder() {
@@ -5174,11 +4902,29 @@
     return false;
   }
 
+  function stopUnifiedDailyReminderScheduler() {
+    if (reminderSchedulerTimerId !== null) {
+      clearInterval(reminderSchedulerTimerId);
+      reminderSchedulerTimerId = null;
+    }
+  }
+
   function startUnifiedDailyReminderScheduler() {
-    if (reminderSchedulerStarted) return;
-    reminderSchedulerStarted = true;
+    const api = getAuthApi();
+    const st = api && typeof api.getState === 'function' ? api.getState() : null;
+    if (!st || !st.user) {
+      stopUnifiedDailyReminderScheduler();
+      return;
+    }
+    const summary = getUnifiedProgressSummary(api);
+    if (!summary.reminderEnabled) {
+      stopUnifiedDailyReminderScheduler();
+      return;
+    }
     checkAndTriggerUnifiedDailyReminder();
-    setInterval(checkAndTriggerUnifiedDailyReminder, 60000);
+    if (reminderSchedulerTimerId === null) {
+      reminderSchedulerTimerId = setInterval(checkAndTriggerUnifiedDailyReminder, 60000);
+    }
   }
 
   // --- Post-Lesson Review Popup Modal (Open to all visitors who finish a lesson) ---
@@ -7364,6 +7110,7 @@
             await api.saveReminderPreferences({ enabled, time });
           }
           syncMemberMenuTools();
+          startUnifiedDailyReminderScheduler();
           showToast(
             enabled
               ? `Daily reminder saved for ${formatTime12h(time)}.`
@@ -7472,6 +7219,7 @@
 
   window.addEventListener('lingua-auth-change', (e) => {
     onAuthChange(e.detail);
+    startUnifiedDailyReminderScheduler();
   });
 
   window.addEventListener('lingua-account-disabled', (e) => {
@@ -7806,7 +7554,8 @@
     syncMemberMenuTools();
     startUnifiedDailyReminderScheduler();
     if (isAccountPageMounted()) {
-      accountHubTab = normalizeAccountHubTab(window.location.hash || 'profile');
+      const qsSection = new URLSearchParams(window.location.search).get('section') || new URLSearchParams(window.location.search).get('tab') || '';
+      accountHubTab = normalizeAccountHubTab(window.location.hash || qsSection || 'profile');
       renderAccountPage();
     }
     const api = getAuthApi();
@@ -7834,7 +7583,8 @@
     openModal: openUniversalReminderModal,
     closeModal: closeUnifiedReminderModal,
     checkAndTrigger: checkAndTriggerUnifiedDailyReminder,
-    startScheduler: startUnifiedDailyReminderScheduler
+    startScheduler: startUnifiedDailyReminderScheduler,
+    stopScheduler: stopUnifiedDailyReminderScheduler
   };
 
   window.LinguaReview = {

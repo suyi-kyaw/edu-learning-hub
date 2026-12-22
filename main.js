@@ -94,7 +94,15 @@ function getScopedProgressKey() {
   return uid ? `linguapath_lesson_progress_${uid}` : "linguapath_lesson_progress";
 }
 
+function clearLegacyFavoritesStorage() {
+  try {
+    localStorage.removeItem("linguapath_favorites");
+    localStorage.removeItem("linguapath_favorite_reels");
+  } catch (e) {}
+}
+
 document.addEventListener("DOMContentLoaded", () => {
+  clearLegacyFavoritesStorage();
   setupThemeToggle();
   setupMobileMenu();
   setupSearchAndFilter();
@@ -118,6 +126,9 @@ document.addEventListener("DOMContentLoaded", () => {
     checkAndTriggerDailyReminder();
     if (typeof renderLearningHub === "function") {
       renderLearningHub();
+    }
+    if (typeof syncSrsOnAuthChange === "function") {
+      syncSrsOnAuthChange();
     }
     if (typeof refreshOpenCompletionModal === "function") {
       refreshOpenCompletionModal();
@@ -1460,70 +1471,14 @@ function closeReminderModal() {
 }
 
 function setupReminderUI() {
-  // Unified modal wiring, bell click handler, calendar fallback, and scheduler
-  // are managed centrally by window.LinguaReminder in auth-ui.js.
+  // Reminder setup & .ics controls live exclusively in Account Settings;
+  // quiet background scheduling is managed centrally by window.LinguaReminder.
   updateReminderBellUI();
-  updatePermissionCardUI();
-  updateReminderGoalStatusUI();
   window.addEventListener("storage", (e) => {
     if (e.key === DAILY_REMINDER_STORAGE_KEY) {
       updateReminderBellUI();
     }
   });
-}
-
-
-/* =========================================================
-   FAVORITES MANAGEMENT (LOCALSTORAGE PERSISTENCE)
-========================================================= */
-
-function getFavorites() {
-  try {
-    const raw = localStorage.getItem("linguapath_favorites");
-    return raw ? JSON.parse(raw) : [];
-  } catch (e) {
-    return [];
-  }
-}
-
-function isLessonFavorited(lessonId) {
-  const favs = getFavorites();
-  const norm = String(lessonId || "").trim().toLowerCase();
-  return favs.some((id) => String(id).trim().toLowerCase() === norm);
-}
-
-function toggleFavorite(lessonId) {
-  const cleanId = String(lessonId || "").trim();
-  let favs = getFavorites();
-  const norm = cleanId.toLowerCase();
-  const existingIndex = favs.findIndex((id) => String(id).trim().toLowerCase() === norm);
-
-  if (existingIndex > -1) {
-    favs.splice(existingIndex, 1);
-  } else {
-    favs.push(cleanId);
-  }
-
-  try {
-    localStorage.setItem("linguapath_favorites", JSON.stringify(favs));
-  } catch (e) {
-    console.warn("Could not save to localStorage:", e);
-  }
-
-  updateFavoriteCountBadge();
-  renderLearningHub();
-}
-
-function updateFavoriteCountBadge() {
-  const count = getFavorites().length;
-  const favCountEl = document.getElementById("favoriteCount");
-  if (favCountEl) {
-    favCountEl.textContent = count;
-  }
-  const reviewBadge = document.getElementById("reviewFavoritesBadge");
-  if (reviewBadge) {
-    reviewBadge.textContent = `${count} saved`;
-  }
 }
 
 
@@ -1536,8 +1491,6 @@ let activeTopicFilter = "all";
 let searchFilterInitialized = false;
 
 function setupSearchAndFilter() {
-  updateFavoriteCountBadge();
-
   if (searchFilterInitialized) {
     return;
   }
@@ -1577,11 +1530,11 @@ function setupSearchAndFilter() {
     });
   }
 
-  // Quick topic filter chips (including Favorites)
+  // Quick topic filter chips
   keywordChips.forEach((chip) => {
     chip.addEventListener("click", () => {
       const topic = chip.getAttribute("data-filter") || "all";
-      activeTopicFilter = topic;
+      activeTopicFilter = topic === "favorites" ? "all" : topic;
 
       keywordChips.forEach((c) => c.classList.remove("active"));
       chip.classList.add("active");
@@ -1654,7 +1607,7 @@ function applySearchSuggestion(term) {
 
 
 /* =========================================================
-   LEARNING HUB (WITH INSTANT SEARCH & FAVORITES FILTERING)
+   LEARNING HUB (WITH INSTANT SEARCH & TOPIC FILTERING)
 ========================================================= */
 
 function parseHomeLessonShowInLessonPage(row) {
@@ -1735,7 +1688,7 @@ function renderLearningHub() {
     return;
   }
 
-  // Ensure search listeners & favorite badge are ready
+  // Ensure search listeners are ready
   setupSearchAndFilter();
 
   container.innerHTML = "";
@@ -1778,13 +1731,14 @@ function renderLearningHub() {
     const keywords = String(row.keywords || "");
     const inferred = defaultKeywordsMap[lessonId] || "";
 
-    // 1. Check Topic / Favorites Filter
+    // 1. Check Topic Filter
+    if (activeTopicFilter === "favorites") {
+      activeTopicFilter = "all";
+    }
     if (activeTopicFilter !== "all") {
       let topicMatches = false;
 
-      if (activeTopicFilter === "favorites") {
-        topicMatches = isLessonFavorited(rawId);
-      } else if (activeTopicFilter === "morning") {
+      if (activeTopicFilter === "morning") {
         topicMatches = /morning|routine|breakfast|起床|早上|早饭|school/.test([title, description, keywords, inferred].join(" ").toLowerCase());
       } else if (activeTopicFilter === "fruit") {
         topicMatches = /fruit|market|apple|shopping|sweet|delicious|水果|苹果|买/.test([title, description, keywords, inferred].join(" ").toLowerCase());
@@ -1825,9 +1779,7 @@ function renderLearningHub() {
 
   // Update Result Status Indicator
   if (countIndicator) {
-    if (activeTopicFilter === "favorites") {
-      countIndicator.textContent = `Showing ${filteredLessons.length} saved ${filteredLessons.length === 1 ? "lesson" : "lessons"}`;
-    } else if (activeSearchQuery && activeTopicFilter !== "all") {
+    if (activeSearchQuery && activeTopicFilter !== "all") {
       countIndicator.textContent = `Found ${filteredLessons.length} ${filteredLessons.length === 1 ? "lesson" : "lessons"} matching "${activeSearchQuery}" in topic`;
     } else if (activeSearchQuery) {
       countIndicator.textContent = `Found ${filteredLessons.length} ${filteredLessons.length === 1 ? "lesson" : "lessons"} matching "${activeSearchQuery}"`;
@@ -1843,23 +1795,7 @@ function renderLearningHub() {
     const emptyState = document.createElement("div");
     emptyState.className = "search-empty-state";
 
-    if (activeTopicFilter === "favorites") {
-      emptyState.innerHTML = `
-        <div class="empty-icon">❤️</div>
-        <h3>No Saved Lessons Yet</h3>
-        <p>You haven't added any lessons to your favorites yet. Click the 🤍 heart icon on any lesson card to save it here for quick practice!</p>
-        <button type="button" class="btn btn-primary" id="viewAllLessonsBtn">
-          Browse All Lessons
-        </button>
-      `;
-
-      const viewAllBtn = emptyState.querySelector("#viewAllLessonsBtn");
-      if (viewAllBtn) {
-        viewAllBtn.addEventListener("click", () => {
-          resetAllFilters();
-        });
-      }
-    } else {
+    {
       emptyState.innerHTML = `
         <div class="empty-icon">🔍</div>
         <h3>No lessons found</h3>
@@ -1908,7 +1844,6 @@ function renderLearningHub() {
     const description = row.description || row.english || "";
     const level = row.level || row.category || row.section || "Beginner";
     const poster = row.poster || row.image || "assets/images/story-poster.jpg";
-    const isFav = isLessonFavorited(lessonId);
     const progress = getLessonProgress(lessonId);
     const isCompleted = progress.completed || (progress.percent >= 100);
     const progressPercent = isCompleted ? 100 : (progress.percent || 0);
@@ -1956,15 +1891,6 @@ function renderLearningHub() {
             ? `<img src="${escapeHTML(poster)}" alt="${escapeHTML(title)}" data-fallback-title="${escapeHTML(title || "Chinese Lesson")}" loading="lazy" onerror="window.__lpHandleLessonCardImgError && window.__lpHandleLessonCardImgError(this)">`
             : `<div class="lesson-card-placeholder">文</div>`
         }
-        <button
-          type="button"
-          class="lesson-favorite-btn ${isFav ? 'active' : ''}"
-          data-lesson-id="${escapeHTML(lessonId)}"
-          title="${isFav ? 'Remove from saved favorites' : 'Save to favorites'}"
-          aria-label="${isFav ? 'Remove from saved favorites' : 'Save to favorites'}"
-        >
-          <span class="heart-icon">${isFav ? '❤️' : '🤍'}</span>
-        </button>
       </div>
 
       <div class="lesson-card-content">
@@ -2014,16 +1940,6 @@ function renderLearningHub() {
         </div>
       </div>
     `;
-
-    // Heart favorite toggle button listener
-    const favBtn = card.querySelector(".lesson-favorite-btn");
-    if (favBtn) {
-      favBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        toggleFavorite(lessonId);
-      });
-    }
 
     // Progress toggle button listener
     const progressToggle = card.querySelector(".progress-toggle-btn");
@@ -2130,14 +2046,332 @@ function hasAudio(value) {
 
 
 /* =========================================================
-   REVIEW MODE FLASHCARDS QUEUE (FAVORITE LESSONS PRACTICE)
+   REVIEW MODE FLASHCARDS QUEUE (SM-2 SPACED REPETITION)
 ========================================================= */
+
+const SRS_STORAGE_PREFIX = "linguapath_srs_v1_";
+const SRS_DAILY_NEW_LIMIT = 20;
+const SRS_DEFAULT_EASE = 2.5;
+const SRS_MIN_EASE = 1.3;
+const SRS_MAX_EASE = 3.0;
+const SRS_DAY_MS = 24 * 60 * 60 * 1000;
+const SRS_AGAIN_REQUEUE_OFFSET = 3;
 
 let reviewQueue = [];
 let currentReviewIndex = 0;
 let reviewSessionState = createEmptyReviewSessionState([]);
 let isReviewFlipped = false;
 let reviewModeInitialized = false;
+let reviewQueueMode = "due"; // "due" | "all"
+let reviewAllDeckCards = [];
+let srsCloudSyncTimer = null;
+let lastSyncedSrsUid = "";
+
+function getLocalDateKey(nowMs = Date.now()) {
+  const d = new Date(nowMs);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function createEmptySrsStore() {
+  return {
+    version: 1,
+    updatedAt: 0,
+    dailyNewDate: "",
+    dailyNewCount: 0,
+    cards: {}
+  };
+}
+
+function sanitizeSrsCardState(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const reps = Math.max(0, Math.min(10000, Math.round(Number(raw.reps) || 0)));
+  const intervalDays = Math.max(0, Math.min(3650, Math.round(Number(raw.intervalDays) || 0)));
+  const rawEase = Number(raw.ease);
+  const ease = Number.isFinite(rawEase)
+    ? Math.max(SRS_MIN_EASE, Math.min(SRS_MAX_EASE, Math.round(rawEase * 100) / 100))
+    : SRS_DEFAULT_EASE;
+  const lapses = Math.max(0, Math.min(10000, Math.round(Number(raw.lapses) || 0)));
+  const dueAt = Math.max(0, Math.round(Number(raw.dueAt) || 0));
+  const updatedAt = Math.max(0, Math.round(Number(raw.updatedAt) || 0));
+  const out = { reps, intervalDays, ease, lapses, dueAt, updatedAt };
+  const lr = Number(raw.lastRating);
+  if (lr >= 1 && lr <= 4) out.lastRating = Math.round(lr);
+  return out;
+}
+
+function parseSrsStore(raw) {
+  let obj = null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return createEmptySrsStore();
+    try { obj = JSON.parse(trimmed); } catch { return createEmptySrsStore(); }
+  } else if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    obj = raw;
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return createEmptySrsStore();
+  const dateRaw = String(obj.dailyNewDate || "").trim();
+  const dailyNewDate = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : "";
+  const dailyNewCount = Math.max(0, Math.min(500, Math.round(Number(obj.dailyNewCount) || 0)));
+  const updatedAt = Math.max(0, Math.round(Number(obj.updatedAt) || 0));
+  const cards = {};
+  if (obj.cards && typeof obj.cards === "object" && !Array.isArray(obj.cards)) {
+    Object.entries(obj.cards).forEach(([id, entry]) => {
+      const cleanId = String(id || "").trim().slice(0, 128);
+      if (!cleanId) return;
+      const clean = sanitizeSrsCardState(entry);
+      if (clean) cards[cleanId] = clean;
+    });
+  }
+  return { version: 1, updatedAt, dailyNewDate, dailyNewCount, cards };
+}
+
+function mergeSrsStores(aRaw, bRaw) {
+  const a = parseSrsStore(aRaw);
+  const b = parseSrsStore(bRaw);
+  const cards = {};
+  const allIds = new Set([...Object.keys(a.cards), ...Object.keys(b.cards)]);
+  allIds.forEach((id) => {
+    const ca = a.cards[id];
+    const cb = b.cards[id];
+    if (ca && !cb) cards[id] = ca;
+    else if (!ca && cb) cards[id] = cb;
+    else if (ca && cb) cards[id] = (cb.updatedAt || 0) >= (ca.updatedAt || 0) ? cb : ca;
+  });
+  let dailyNewDate = "";
+  let dailyNewCount = 0;
+  if (a.dailyNewDate > b.dailyNewDate) {
+    dailyNewDate = a.dailyNewDate;
+    dailyNewCount = a.dailyNewCount;
+  } else if (b.dailyNewDate > a.dailyNewDate) {
+    dailyNewDate = b.dailyNewDate;
+    dailyNewCount = b.dailyNewCount;
+  } else {
+    dailyNewDate = a.dailyNewDate || b.dailyNewDate;
+    dailyNewCount = Math.max(a.dailyNewCount, b.dailyNewCount);
+  }
+  return {
+    version: 1,
+    updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0),
+    dailyNewDate,
+    dailyNewCount,
+    cards
+  };
+}
+
+function getActiveSrsUid() {
+  try {
+    const st = window.LinguaAuth && typeof window.LinguaAuth.getState === "function"
+      ? window.LinguaAuth.getState()
+      : null;
+    const uid = String(st?.profile?.uid || st?.user?.uid || "").trim();
+    return uid || "guest";
+  } catch {
+    return "guest";
+  }
+}
+
+function loadLocalSrsStore(uid = getActiveSrsUid()) {
+  try {
+    const raw = localStorage.getItem(`${SRS_STORAGE_PREFIX}${uid || "guest"}`);
+    return parseSrsStore(raw);
+  } catch {
+    return createEmptySrsStore();
+  }
+}
+
+function saveLocalSrsStore(store, uid = getActiveSrsUid()) {
+  try {
+    localStorage.setItem(`${SRS_STORAGE_PREFIX}${uid || "guest"}`, JSON.stringify(parseSrsStore(store)));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function getActiveSrsStore() {
+  const uid = getActiveSrsUid();
+  let merged = loadLocalSrsStore(uid);
+  if (uid !== "guest" && window.LinguaAuth && typeof window.LinguaAuth.getLearningState === "function") {
+    try {
+      const ls = window.LinguaAuth.getLearningState();
+      if (ls && ls.srsJson && ls.srsJson !== "{}") {
+        merged = mergeSrsStores(merged, ls.srsJson);
+      }
+    } catch {
+      // ignore read errors
+    }
+  }
+  return merged;
+}
+
+function scheduleSrsCloudSync(store) {
+  const uid = getActiveSrsUid();
+  if (uid === "guest") return;
+  if (!window.LinguaAuth || typeof window.LinguaAuth.saveLearningState !== "function") return;
+  const serialized = JSON.stringify(parseSrsStore(store));
+  if (srsCloudSyncTimer) clearTimeout(srsCloudSyncTimer);
+  srsCloudSyncTimer = setTimeout(() => {
+    srsCloudSyncTimer = null;
+    try {
+      window.LinguaAuth.saveLearningState({ srsJson: serialized }, { silent: true });
+    } catch {
+      // ignore background sync errors
+    }
+  }, 700);
+}
+
+function syncSrsOnAuthChange() {
+  const uid = getActiveSrsUid();
+  if (uid === "guest") {
+    lastSyncedSrsUid = "";
+    return;
+  }
+  const guestStore = loadLocalSrsStore("guest");
+  const guestHasData = Object.keys(guestStore.cards).length > 0 || guestStore.dailyNewCount > 0;
+  const activeStore = getActiveSrsStore();
+  if (guestHasData) {
+    const merged = mergeSrsStores(activeStore, guestStore);
+    merged.updatedAt = Math.max(merged.updatedAt || 0, Date.now());
+    saveLocalSrsStore(merged, uid);
+    try {
+      localStorage.removeItem(`${SRS_STORAGE_PREFIX}guest`);
+    } catch {
+      // ignore
+    }
+    scheduleSrsCloudSync(merged);
+  } else if (uid !== lastSyncedSrsUid) {
+    saveLocalSrsStore(activeStore, uid);
+  }
+  lastSyncedSrsUid = uid;
+
+  const modal = document.getElementById("reviewModal");
+  if (modal && modal.classList.contains("active")) {
+    refreshReviewHeaderCounters();
+    renderSrsIntervalPreviews(reviewQueue[currentReviewIndex]);
+  }
+}
+
+function clampSrsEase(val) {
+  return Math.max(SRS_MIN_EASE, Math.min(SRS_MAX_EASE, Math.round(val * 100) / 100));
+}
+
+function computeNextSrsState(prevRaw, rating, nowMs = Date.now()) {
+  const prev = sanitizeSrsCardState(prevRaw) || {
+    reps: 0,
+    intervalDays: 0,
+    ease: SRS_DEFAULT_EASE,
+    lapses: 0,
+    dueAt: 0,
+    updatedAt: 0
+  };
+  const r = Math.max(1, Math.min(4, Math.round(Number(rating) || 3)));
+  let reps = prev.reps;
+  let intervalDays = prev.intervalDays;
+  let ease = prev.ease || SRS_DEFAULT_EASE;
+  let lapses = prev.lapses;
+  let dueAt = nowMs;
+
+  if (r === 1) {
+    // Again: reset streak, record lapse, show again within ~10 minutes.
+    reps = 0;
+    intervalDays = 0;
+    lapses += 1;
+    ease = clampSrsEase(ease - 0.2);
+    dueAt = nowMs + 10 * 60 * 1000;
+  } else if (r === 2) {
+    // Hard: advance conservatively and nudge ease down slightly.
+    intervalDays = prev.reps === 0
+      ? 1
+      : Math.max(prev.intervalDays + 1, Math.round(prev.intervalDays * 1.2));
+    reps = Math.max(1, prev.reps + 1);
+    ease = clampSrsEase(ease - 0.15);
+    dueAt = nowMs + intervalDays * SRS_DAY_MS;
+  } else if (r === 3) {
+    // Good: classic SM-2 graduating progression (1d -> 6d -> interval * ease).
+    if (prev.reps === 0) intervalDays = 1;
+    else if (prev.reps === 1) intervalDays = 6;
+    else intervalDays = Math.max(prev.intervalDays + 1, Math.round(prev.intervalDays * ease));
+    reps = prev.reps + 1;
+    ease = clampSrsEase(ease);
+    dueAt = nowMs + intervalDays * SRS_DAY_MS;
+  } else {
+    // Easy: longer jump and gentle ease boost.
+    if (prev.reps === 0) intervalDays = 4;
+    else if (prev.reps === 1) intervalDays = Math.max(7, Math.round(6 * 1.3));
+    else intervalDays = Math.max(prev.intervalDays + 2, Math.round(prev.intervalDays * ease * 1.3));
+    reps = prev.reps + 1;
+    ease = clampSrsEase(ease + 0.15);
+    dueAt = nowMs + intervalDays * SRS_DAY_MS;
+  }
+
+  return {
+    reps,
+    intervalDays,
+    ease,
+    lapses,
+    dueAt,
+    updatedAt: nowMs,
+    lastRating: r
+  };
+}
+
+function formatSrsIntervalLabel(state) {
+  const days = Number(state && state.intervalDays) || 0;
+  if (days <= 0) return "<10m";
+  if (days < 30) return `${days}d`;
+  if (days < 365) {
+    const months = Math.round((days / 30) * 10) / 10;
+    return `${Number.isInteger(months) ? months : months.toFixed(1)}mo`;
+  }
+  const years = Math.round((days / 365) * 10) / 10;
+  return `${Number.isInteger(years) ? years : years.toFixed(1)}y`;
+}
+
+function buildSrsReviewQueue(allCards, store, mode = "due", nowMs = Date.now()) {
+  const safeCards = Array.isArray(allCards) ? allCards : [];
+  const safeStore = parseSrsStore(store);
+  const todayKey = getLocalDateKey(nowMs);
+  const dailyNewUsed = safeStore.dailyNewDate === todayKey ? safeStore.dailyNewCount : 0;
+  const dailyNewRemaining = Math.max(0, SRS_DAILY_NEW_LIMIT - dailyNewUsed);
+
+  const dueCards = [];
+  const newCards = [];
+  let learnedCount = 0;
+
+  safeCards.forEach((card) => {
+    const cid = String(card && card.id || "");
+    const rec = cid ? safeStore.cards[cid] : null;
+    if (!rec) {
+      newCards.push(card);
+      return;
+    }
+    if (rec.reps >= 1 && rec.intervalDays >= 1) {
+      learnedCount++;
+    }
+    if ((rec.dueAt || 0) <= nowMs) {
+      dueCards.push({ card, dueAt: rec.dueAt || 0 });
+    }
+  });
+
+  dueCards.sort((a, b) => a.dueAt - b.dueAt);
+  const orderedDue = dueCards.map((d) => d.card);
+  const cappedNew = newCards.slice(0, dailyNewRemaining);
+
+  const queue = mode === "all"
+    ? shuffleCardsArray(safeCards)
+    : [...orderedDue, ...cappedNew];
+
+  return {
+    queue,
+    dueCount: orderedDue.length,
+    newAvailableCount: newCards.length,
+    dailyNewUsed,
+    dailyNewRemaining,
+    learnedCount
+  };
+}
 
 function createEmptyReviewSessionState(cards = []) {
   const deckUniqueCardIds = new Set();
@@ -2149,6 +2383,7 @@ function createEmptyReviewSessionState(cards = []) {
     practicedCardIds: new Set(),
     masteredCardIds: new Set(),
     firstTryMasteredIds: new Set(),
+    againCount: 0,
     attemptsByCardId: {}
   };
 }
@@ -2159,28 +2394,100 @@ function computeReviewSummaryStats(sessionState = reviewSessionState) {
   const practicedCount = st.practicedCardIds ? st.practicedCardIds.size : 0;
   const masteredCount = st.masteredCardIds ? st.masteredCardIds.size : 0;
   const firstTryCount = st.firstTryMasteredIds ? st.firstTryMasteredIds.size : 0;
+  const againCount = Math.max(0, Number(st.againCount) || 0);
   const accuracy = practicedCount > 0 ? Math.round((firstTryCount / practicedCount) * 100) : 0;
-  return { deckCount, practicedCount, masteredCount, firstTryCount, accuracy };
+  return { deckCount, practicedCount, masteredCount, firstTryCount, againCount, accuracy };
+}
+
+function setReviewModalView(view) {
+  const emptyState = document.getElementById("reviewEmptyState");
+  const caughtUpState = document.getElementById("reviewCaughtUpState");
+  const cardArea = document.getElementById("reviewCardArea");
+  const summaryScreen = document.getElementById("reviewSummaryScreen");
+
+  const panels = {
+    empty: emptyState,
+    caughtUp: caughtUpState,
+    cards: cardArea,
+    summary: summaryScreen
+  };
+
+  Object.entries(panels).forEach(([key, el]) => {
+    if (!el) return;
+    const isActive = key === view;
+    el.hidden = !isActive;
+    el.style.display = isActive ? "block" : "none";
+  });
+}
+
+function refreshReviewHeaderCounters(nowMs = Date.now()) {
+  const store = getActiveSrsStore();
+  const srsMeta = buildSrsReviewQueue(reviewAllDeckCards, store, reviewQueueMode, nowMs);
+  const dueQueueSize = srsMeta.dueCount + Math.min(srsMeta.newAvailableCount, srsMeta.dailyNewRemaining);
+
+  const dueBtn = document.getElementById("reviewModeDueBtn");
+  const allBtn = document.getElementById("reviewModeAllBtn");
+  if (dueBtn) {
+    const isDue = reviewQueueMode === "due";
+    dueBtn.classList.toggle("is-active", isDue);
+    dueBtn.setAttribute("aria-selected", isDue ? "true" : "false");
+  }
+  if (allBtn) {
+    const isAll = reviewQueueMode === "all";
+    allBtn.classList.toggle("is-active", isAll);
+    allBtn.setAttribute("aria-selected", isAll ? "true" : "false");
+  }
+
+  const dueModeCountEl = document.getElementById("reviewModeDueCount");
+  const allModeCountEl = document.getElementById("reviewModeAllCount");
+  const dueCountEl = document.getElementById("reviewDueCount");
+  const newLeftEl = document.getElementById("reviewNewLeftCount");
+  const masteredEl = document.getElementById("reviewMasteredCount");
+  const practiceEl = document.getElementById("reviewPracticeCount");
+
+  if (dueModeCountEl) dueModeCountEl.textContent = String(dueQueueSize);
+  if (allModeCountEl) allModeCountEl.textContent = String(reviewAllDeckCards.length);
+  if (dueCountEl) dueCountEl.textContent = String(srsMeta.dueCount);
+  if (newLeftEl) {
+    const newLeftNow = Math.min(srsMeta.newAvailableCount, srsMeta.dailyNewRemaining);
+    newLeftEl.textContent = `${newLeftNow}/${SRS_DAILY_NEW_LIMIT}`;
+  }
+  if (masteredEl) masteredEl.textContent = String(srsMeta.learnedCount);
+  if (practiceEl) practiceEl.textContent = String(Math.max(0, reviewQueue.length - currentReviewIndex));
+  return srsMeta;
+}
+
+function renderSrsIntervalPreviews(card, nowMs = Date.now()) {
+  const store = getActiveSrsStore();
+  const prev = card && card.id ? store.cards[String(card.id)] : null;
+  const targets = [
+    { id: "srsPreviewAgain", rating: 1 },
+    { id: "srsPreviewHard", rating: 2 },
+    { id: "srsPreviewGood", rating: 3 },
+    { id: "srsPreviewEasy", rating: 4 }
+  ];
+  targets.forEach(({ id, rating }) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const nextState = computeNextSrsState(prev, rating, nowMs);
+    el.textContent = formatSrsIntervalLabel(nextState);
+  });
 }
 
 function setupReviewMode() {
-  updateFavoriteCountBadge();
-
   if (reviewModeInitialized) {
     return;
   }
   reviewModeInitialized = true;
 
-  // Trigger button (filter bar if present; navigation Review Mode link removed)
   const startBtn = document.getElementById("startReviewModeBtn");
   if (startBtn) {
     startBtn.addEventListener("click", (e) => {
       e.preventDefault();
-      startReviewMode(false);
+      startReviewMode();
     });
   }
 
-  // Close buttons
   const closeBtn = document.getElementById("closeReviewModalBtn");
   if (closeBtn) {
     closeBtn.addEventListener("click", closeReviewModal);
@@ -2197,30 +2504,58 @@ function setupReviewMode() {
     });
   }
 
+  const caughtUpCloseBtn = document.getElementById("closeReviewCaughtUpBtn");
+  if (caughtUpCloseBtn) {
+    caughtUpCloseBtn.addEventListener("click", closeReviewModal);
+  }
+
+  const caughtUpAllBtn = document.getElementById("reviewPracticeAllBtn");
+  if (caughtUpAllBtn) {
+    caughtUpAllBtn.addEventListener("click", () => {
+      startReviewMode("all");
+    });
+  }
+
   const summaryCloseBtn = document.getElementById("summaryCloseBtn");
   if (summaryCloseBtn) {
     summaryCloseBtn.addEventListener("click", closeReviewModal);
   }
 
-  // Fallback to all lessons when favorites empty
-  const fallbackBtn = document.getElementById("reviewAllLessonsFallbackBtn");
-  if (fallbackBtn) {
-    fallbackBtn.addEventListener("click", () => {
-      startReviewMode(true);
+  const summaryAllBtn = document.getElementById("summaryPracticeAllBtn");
+  if (summaryAllBtn) {
+    summaryAllBtn.addEventListener("click", () => {
+      startReviewMode("all");
     });
   }
 
-  // Reshuffle queue button
   const reshuffleBtn = document.getElementById("reshuffleQueueBtn");
   if (reshuffleBtn) {
     reshuffleBtn.addEventListener("click", handleReshuffleReviewQueue);
   }
 
-  // Restart practice from summary
   const restartBtn = document.getElementById("summaryRestartShuffledBtn");
   if (restartBtn) {
     restartBtn.addEventListener("click", () => {
-      startReviewMode(false);
+      startReviewMode(reviewQueueMode);
+    });
+  }
+
+  // Due Today | All Cards mode toggle
+  const dueModeBtn = document.getElementById("reviewModeDueBtn");
+  if (dueModeBtn) {
+    dueModeBtn.addEventListener("click", () => {
+      if (reviewQueueMode !== "due") {
+        startReviewMode("due");
+      }
+    });
+  }
+
+  const allModeBtn = document.getElementById("reviewModeAllBtn");
+  if (allModeBtn) {
+    allModeBtn.addEventListener("click", () => {
+      if (reviewQueueMode !== "all") {
+        startReviewMode("all");
+      }
     });
   }
 
@@ -2247,7 +2582,7 @@ function setupReviewMode() {
       toggleFlashcardFlip();
     });
 
-    // Mobile & touch swipe-to-rate gestures (Swipe Left = Need Practice, Swipe Right = Got It)
+    // Mobile & touch swipe-to-rate gestures (Swipe Left = Again, Swipe Right = Good)
     let touchStartX = 0;
     let touchStartY = 0;
     let touchDeltaX = 0;
@@ -2304,9 +2639,9 @@ function setupReviewMode() {
       }
 
       if (wasHorizontal && finalDx >= 72) {
-        handleReviewGotIt();
+        handleReviewRate(3);
       } else if (wasHorizontal && finalDx <= -72) {
-        handleReviewNeedPractice();
+        handleReviewRate(1);
       }
     };
 
@@ -2319,24 +2654,23 @@ function setupReviewMode() {
     }, { passive: true });
   }
 
-  // Got it & Need Practice action buttons
-  const gotItBtn = document.getElementById("reviewGotItBtn");
-  if (gotItBtn) {
-    gotItBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      handleReviewGotIt();
-    });
-  }
+  // SM-2 rating buttons
+  [
+    { id: "reviewRateAgainBtn", rating: 1 },
+    { id: "reviewRateHardBtn", rating: 2 },
+    { id: "reviewRateGoodBtn", rating: 3 },
+    { id: "reviewRateEasyBtn", rating: 4 }
+  ].forEach(({ id, rating }) => {
+    const btn = document.getElementById(id);
+    if (btn) {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        handleReviewRate(rating);
+      });
+    }
+  });
 
-  const needPracticeBtn = document.getElementById("reviewNeedPracticeBtn");
-  if (needPracticeBtn) {
-    needPracticeBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      handleReviewNeedPractice();
-    });
-  }
-
-  // Dedicated mobile & desktop Pronounce action button in touch deck
+  // Pronounce action button in utility row
   const deckPronounceBtn = document.getElementById("reviewPronounceBtn");
   if (deckPronounceBtn) {
     deckPronounceBtn.addEventListener("click", (e) => {
@@ -2345,7 +2679,6 @@ function setupReviewMode() {
     });
   }
 
-  // Audio Pronunciation buttons on card faces
   const frontAudioBtn = document.getElementById("cardFrontAudioBtn");
   if (frontAudioBtn) {
     frontAudioBtn.addEventListener("click", (e) => {
@@ -2370,7 +2703,6 @@ function setupReviewMode() {
     });
   }
 
-  // Close when clicking modal backdrop
   const modal = document.getElementById("reviewModal");
   if (modal) {
     modal.addEventListener("click", (e) => {
@@ -2380,83 +2712,62 @@ function setupReviewMode() {
     });
   }
 
-  // Global Keyboard Shortcuts for Review Mode
   document.addEventListener("keydown", handleReviewKeyboardShortcuts);
 }
 
-function startReviewMode(forceAll = false) {
+function startReviewMode(requestedMode) {
   const modal = document.getElementById("reviewModal");
   if (!modal) return;
-
-  updateFavoriteCountBadge();
-
-  const favs = getFavorites();
-  const targetIds = forceAll || favs.length === 0
-    ? (forceAll ? (lessonData || []).map((l, i) => l.id || l.lessonId || `lesson-0${i + 1}`) : [])
-    : favs;
 
   modal.classList.add("active");
   modal.setAttribute("aria-hidden", "false");
   document.body.style.overflow = "hidden";
 
-  const emptyState = document.getElementById("reviewEmptyState");
-  const cardArea = document.getElementById("reviewCardArea");
-  const summaryScreen = document.getElementById("reviewSummaryScreen");
-
-  if (!forceAll && favs.length === 0) {
-    reviewQueue = [];
-    currentReviewIndex = 0;
-    reviewSessionState = createEmptyReviewSessionState([]);
-    if (emptyState) emptyState.style.display = "block";
-    if (cardArea) cardArea.style.display = "none";
-    if (summaryScreen) summaryScreen.style.display = "none";
-
-    const fill = document.getElementById("reviewProgressFill");
-    if (fill) fill.style.width = "0%";
-    const counter = document.getElementById("reviewCardCounter");
-    if (counter) counter.textContent = "0 cards available";
-    const mastered = document.getElementById("reviewMasteredCount");
-    if (mastered) mastered.textContent = "0";
-    const practice = document.getElementById("reviewPracticeCount");
-    if (practice) practice.textContent = "0";
-    return;
-  }
-
-  // Gather cards
-  const cards = getReviewCardsForFavorites(targetIds);
-  if (cards.length === 0) {
-    // If favorites returned no cards, fallback to all lessons
-    const allLessonCards = getReviewCardsForFavorites(
-      (lessonData || []).map((l, i) => l.id || l.lessonId || `lesson-0${i + 1}`)
-    );
-    reviewQueue = shuffleCardsArray(allLessonCards);
+  if (requestedMode === "due" || requestedMode === "all") {
+    reviewQueueMode = requestedMode;
   } else {
-    reviewQueue = shuffleCardsArray(cards);
+    reviewQueueMode = "due";
   }
 
+  const visiblePool = (lessonData || []).filter(isHomeLessonVisibleToStudents);
+  const allLessonIds = visiblePool.map((l, i) => l.id || l.lessonId || `lesson-0${i + 1}`);
+  reviewAllDeckCards = getReviewCardsForLessons(allLessonIds);
+
+  const store = getActiveSrsStore();
+  const srsResult = buildSrsReviewQueue(reviewAllDeckCards, store, reviewQueueMode, Date.now());
+  reviewQueue = srsResult.queue;
   reviewSessionState = createEmptyReviewSessionState(reviewQueue);
   currentReviewIndex = 0;
 
-  if (reviewQueue.length === 0) {
-    if (emptyState) emptyState.style.display = "block";
-    if (cardArea) cardArea.style.display = "none";
-    if (summaryScreen) summaryScreen.style.display = "none";
+  refreshReviewHeaderCounters();
 
+  if (reviewAllDeckCards.length === 0) {
+    setReviewModalView("empty");
     const fill = document.getElementById("reviewProgressFill");
     if (fill) fill.style.width = "0%";
     const counter = document.getElementById("reviewCardCounter");
     if (counter) counter.textContent = "0 cards available";
-    const mastered = document.getElementById("reviewMasteredCount");
-    if (mastered) mastered.textContent = "0";
-    const practice = document.getElementById("reviewPracticeCount");
-    if (practice) practice.textContent = "0";
     return;
   }
 
-  if (emptyState) emptyState.style.display = "none";
-  if (summaryScreen) summaryScreen.style.display = "none";
-  if (cardArea) cardArea.style.display = "block";
+  if (reviewQueue.length === 0 && reviewQueueMode === "due") {
+    setReviewModalView("caughtUp");
+    const fill = document.getElementById("reviewProgressFill");
+    if (fill) fill.style.width = "100%";
+    const counter = document.getElementById("reviewCardCounter");
+    if (counter) counter.textContent = "0 due right now";
+    const sub = document.getElementById("reviewCaughtUpSubtitle");
+    if (sub) {
+      if (srsResult.dailyNewRemaining === 0 && srsResult.newAvailableCount > 0) {
+        sub.textContent = `You completed all due reviews and reached today's ${SRS_DAILY_NEW_LIMIT}-card new vocabulary limit. Switch to All Cards to keep practicing anytime.`;
+      } else {
+        sub.textContent = "Every card is scheduled for a future review date. Great retention work — or practice all cards anytime.";
+      }
+    }
+    return;
+  }
 
+  setReviewModalView("cards");
   renderCurrentReviewCard();
 }
 
@@ -2478,9 +2789,9 @@ function closeReviewModal() {
   }
 }
 
-function getReviewCardsForFavorites(favoriteIds) {
+function getReviewCardsForLessons(lessonIds) {
   const norm = (s) => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
-  const targetNorms = (favoriteIds || []).map(norm);
+  const targetNorms = (lessonIds || []).map(norm);
   const cards = [];
 
   // Match lessons
@@ -2624,11 +2935,9 @@ function renderCurrentReviewCard() {
     if (lbl) lbl.textContent = "Pronounce";
   }
 
-  // Progress Bar & Meta
+  // Progress Bar, SRS Counters & Live Interval Previews
   const fill = document.getElementById("reviewProgressFill");
   const counter = document.getElementById("reviewCardCounter");
-  const mastered = document.getElementById("reviewMasteredCount");
-  const practice = document.getElementById("reviewPracticeCount");
 
   const stats = computeReviewSummaryStats();
   const progressPercent = stats.deckCount > 0
@@ -2637,8 +2946,9 @@ function renderCurrentReviewCard() {
 
   if (fill) fill.style.width = `${progressPercent}%`;
   if (counter) counter.textContent = `Card ${currentReviewIndex + 1} of ${reviewQueue.length}`;
-  if (mastered) mastered.textContent = String(stats.masteredCount);
-  if (practice) practice.textContent = String(Math.max(0, reviewQueue.length - currentReviewIndex));
+
+  refreshReviewHeaderCounters();
+  renderSrsIntervalPreviews(card);
 
   const container = document.getElementById("flashcardContainer");
   if (container) {
@@ -2653,41 +2963,60 @@ function toggleFlashcardFlip() {
   inner.classList.toggle("is-flipped", isReviewFlipped);
 }
 
-function handleReviewGotIt() {
+function handleReviewRate(rating) {
   const card = reviewQueue[currentReviewIndex];
   if (!card) return;
 
+  const r = Math.max(1, Math.min(4, Math.round(Number(rating) || 3)));
   const cid = String(card.id || "");
+  const nowMs = Date.now();
+  const todayKey = getLocalDateKey(nowMs);
+
+  // Persist SM-2 progress locally first, then schedule debounced cloud sync.
   if (cid) {
+    const store = getActiveSrsStore();
+    const prevRecord = store.cards[cid] || null;
+    const wasNewCard = !prevRecord;
+    const nextRecord = computeNextSrsState(prevRecord, r, nowMs);
+    store.cards[cid] = nextRecord;
+    store.updatedAt = nowMs;
+    if (store.dailyNewDate !== todayKey) {
+      store.dailyNewDate = todayKey;
+      store.dailyNewCount = 0;
+    }
+    if (wasNewCard) {
+      store.dailyNewCount += 1;
+    }
+    saveLocalSrsStore(store);
+    scheduleSrsCloudSync(store);
+
     const priorAttempts = reviewSessionState.attemptsByCardId[cid] || 0;
     reviewSessionState.practicedCardIds.add(cid);
-    reviewSessionState.masteredCardIds.add(cid);
-    if (priorAttempts === 0) {
-      reviewSessionState.firstTryMasteredIds.add(cid);
+    if (r === 1) {
+      reviewSessionState.againCount = (reviewSessionState.againCount || 0) + 1;
+      reviewSessionState.attemptsByCardId[cid] = priorAttempts + 1;
+      // Re-queue missed card a few slots ahead for active recall within the same session.
+      const insertAt = Math.min(reviewQueue.length, currentReviewIndex + 1 + SRS_AGAIN_REQUEUE_OFFSET);
+      reviewQueue.splice(insertAt, 0, card);
+    } else {
+      reviewSessionState.masteredCardIds.add(cid);
+      if (r >= 3 && priorAttempts === 0) {
+        reviewSessionState.firstTryMasteredIds.add(cid);
+      }
     }
   }
-  playFeedbackSound(true);
 
+  playFeedbackSound(r !== 1);
   currentReviewIndex++;
   renderCurrentReviewCard();
 }
 
+function handleReviewGotIt() {
+  handleReviewRate(3);
+}
+
 function handleReviewNeedPractice() {
-  const card = reviewQueue[currentReviewIndex];
-  if (!card) return;
-
-  const cid = String(card.id || "");
-  if (cid) {
-    reviewSessionState.practicedCardIds.add(cid);
-    reviewSessionState.attemptsByCardId[cid] = (reviewSessionState.attemptsByCardId[cid] || 0) + 1;
-  }
-  playFeedbackSound(false);
-
-  // Re-queue card to end of queue for repeated practice
-  reviewQueue.push(card);
-
-  currentReviewIndex++;
-  renderCurrentReviewCard();
+  handleReviewRate(1);
 }
 
 function handleReshuffleReviewQueue() {
@@ -2747,34 +3076,35 @@ function playCurrentReviewAudio(button) {
 }
 
 function showReviewSummary() {
-  const cardArea = document.getElementById("reviewCardArea");
-  const summaryScreen = document.getElementById("reviewSummaryScreen");
+  const stats = computeReviewSummaryStats();
+  const fill = document.getElementById("reviewProgressFill");
+  const counter = document.getElementById("reviewCardCounter");
 
-  if (cardArea) cardArea.style.display = "none";
-  if (summaryScreen) summaryScreen.style.display = "block";
+  if (reviewQueue.length === 0 || stats.practicedCount === 0) {
+    setReviewModalView("empty");
+    if (fill) fill.style.width = "0%";
+    if (counter) counter.textContent = "0 cards available";
+    return;
+  }
+
+  setReviewModalView("summary");
 
   const totalEl = document.getElementById("summaryTotalCards");
   const masteredEl = document.getElementById("summaryMasteredCards");
   const accuracyEl = document.getElementById("summaryAccuracy");
-  const fill = document.getElementById("reviewProgressFill");
-  const counter = document.getElementById("reviewCardCounter");
 
-  const stats = computeReviewSummaryStats();
-  if (fill) fill.style.width = stats.practicedCount > 0 ? "100%" : "0%";
+  if (fill) fill.style.width = "100%";
   if (counter) {
-    counter.textContent = stats.practicedCount > 0
-      ? `Completed ${stats.masteredCount} of ${stats.deckCount || stats.practicedCount}`
-      : "0 cards practiced";
+    counter.textContent = `Completed ${stats.masteredCount} of ${stats.deckCount || stats.practicedCount}`;
   }
 
   if (totalEl) totalEl.textContent = String(stats.practicedCount);
   if (masteredEl) masteredEl.textContent = String(stats.masteredCount);
-  if (accuracyEl) accuracyEl.textContent = `${stats.accuracy}%`;
+  if (accuracyEl) accuracyEl.textContent = String(stats.againCount);
+  refreshReviewHeaderCounters();
 
   // Celebratory sound
-  if (stats.practicedCount > 0) {
-    playFeedbackSound(true);
-  }
+  playFeedbackSound(true);
 }
 
 function isEditableShortcutTarget(target) {
@@ -2824,7 +3154,7 @@ function handleReviewKeyboardShortcuts(e) {
   }
 
   const cardArea = document.getElementById("reviewCardArea");
-  const isCardAreaVisible = cardArea && cardArea.style.display !== "none";
+  const isCardAreaVisible = cardArea && !cardArea.hidden && cardArea.style.display !== "none";
 
   if (e.key === "Escape") {
     e.preventDefault();
@@ -2847,12 +3177,18 @@ function handleReviewKeyboardShortcuts(e) {
     if (focusedInteractiveControl) return;
     e.preventDefault();
     toggleFlashcardFlip();
-  } else if (e.key === "ArrowRight" || e.key === "2") {
+  } else if (e.key === "1" || e.key === "ArrowLeft") {
     e.preventDefault();
-    handleReviewGotIt();
-  } else if (e.key === "ArrowLeft" || e.key === "1") {
+    handleReviewRate(1);
+  } else if (e.key === "2") {
     e.preventDefault();
-    handleReviewNeedPractice();
+    handleReviewRate(2);
+  } else if (e.key === "3" || e.key === "ArrowRight") {
+    e.preventDefault();
+    handleReviewRate(3);
+  } else if (e.key === "4") {
+    e.preventDefault();
+    handleReviewRate(4);
   } else if (e.key === "a" || e.key === "A") {
     e.preventDefault();
     const frontAudioBtn = document.getElementById("cardFrontAudioBtn");
@@ -2868,9 +3204,15 @@ window.LinguaFlashcards = {
   hasBlockingModalOverReview,
   handleReviewKeyboardShortcuts,
   toggleFlashcardFlip,
+  handleReviewRate,
   handleReviewGotIt,
   handleReviewNeedPractice,
-  playCurrentReviewAudio
+  playCurrentReviewAudio,
+  computeNextSrsState,
+  formatSrsIntervalLabel,
+  buildSrsReviewQueue,
+  mergeSrsStores,
+  getActiveSrsStore
 };
 
 
@@ -3871,7 +4213,7 @@ window.linguaPath = {
 
   getWritingData: () => writingData,
 
-  startReviewMode: (forceAll = false) => startReviewMode(forceAll),
+  startReviewMode: () => startReviewMode(),
 
   closeReviewModal: () => closeReviewModal(),
 

@@ -99,7 +99,7 @@ service cloud.firestore {
           'subscribedCourses', 'practiceLessonIds', 'practiceCourses',
           'linkedProviders', 'mustChangePassword',
           'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex',
-          'videoProgressJson', 'lessonProgressJson', 'pendingUnlockRequestsJson', 'lastLessonUpdatedAt', 'isNewUser', 'registeredAt',
+          'videoProgressJson', 'lessonProgressJson', 'srsJson', 'pendingUnlockRequestsJson', 'lastLessonUpdatedAt', 'isNewUser', 'registeredAt',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
@@ -121,6 +121,7 @@ service cloud.firestore {
         (!('lastLessonVideoIndex' in data) || (data.lastLessonVideoIndex is int && data.lastLessonVideoIndex >= 0 && data.lastLessonVideoIndex <= 50)) &&
         (!('videoProgressJson' in data) || (data.videoProgressJson is string && data.videoProgressJson.size() <= 20000)) &&
         (!('lessonProgressJson' in data) || (data.lessonProgressJson is string && data.lessonProgressJson.size() <= 30000)) &&
+        (!('srsJson' in data) || (data.srsJson is string && data.srsJson.size() <= 120000)) &&
         (!('pendingUnlockRequestsJson' in data) || (data.pendingUnlockRequestsJson is string && data.pendingUnlockRequestsJson.size() <= 8000)) &&
         (!('lastLessonUpdatedAt' in data) || (data.lastLessonUpdatedAt is string && data.lastLessonUpdatedAt.size() <= 40)) &&
         (!('isNewUser' in data) || data.isNewUser is bool) &&
@@ -711,7 +712,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'studentUid', 'username', 'email', 'phoneNumber', 'dob', 'linkedProviders', 'mustChangePassword',
               'registeredAt',
-              'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex', 'videoProgressJson', 'lessonProgressJson', 'pendingUnlockRequestsJson', 'lastLessonUpdatedAt',
+              'lastLessonId', 'lastLessonTab', 'lastLessonVideoIndex', 'videoProgressJson', 'lessonProgressJson', 'srsJson', 'pendingUnlockRequestsJson', 'lastLessonUpdatedAt',
               'updatedAt'
             ]) &&
             (!('registeredAt' in existing()) || existing().registeredAt == '' || ('registeredAt' in incoming() && incoming().registeredAt == existing().registeredAt)) &&

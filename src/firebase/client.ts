@@ -510,6 +510,7 @@ export interface LearningStateSnapshot {
   videoProgressJson: string;
   lessonProgress: LessonProgressMap;
   lessonProgressJson: string;
+  srsJson: string;
   lastLessonUpdatedAt: string;
 }
 
@@ -550,6 +551,7 @@ export interface UserProfile {
   lastLessonVideoIndex?: number;
   videoProgressJson?: string;
   lessonProgressJson?: string;
+  srsJson?: string;
   pendingUnlockRequestsJson?: string;
   lastLessonUpdatedAt?: string;
   registeredAt?: string;
@@ -3861,9 +3863,166 @@ function mergeLessonProgressMaps(existingRaw: unknown, incomingRaw: unknown): Le
   return merged;
 }
 
+interface SrsCardState {
+  reps: number;
+  intervalDays: number;
+  ease: number;
+  lapses: number;
+  dueAt: number;
+  updatedAt: number;
+  lastRating?: number;
+}
+
+interface SrsStorePayload {
+  version: 1;
+  updatedAt: number;
+  dailyNewDate: string;
+  dailyNewCount: number;
+  cards: Record<string, SrsCardState>;
+}
+
+const SRS_DEFAULT_EASE = 2.5;
+const SRS_MIN_EASE = 1.3;
+const SRS_MAX_EASE = 3.0;
+const SRS_MAX_JSON_LEN = 115000;
+
+function createEmptySrsStorePayload(): SrsStorePayload {
+  return {
+    version: 1,
+    updatedAt: 0,
+    dailyNewDate: '',
+    dailyNewCount: 0,
+    cards: {}
+  };
+}
+
+function sanitizeSrsCardState(raw: unknown): SrsCardState | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const reps = Math.max(0, Math.min(10000, Math.round(Number(r.reps) || 0)));
+  const intervalDays = Math.max(0, Math.min(3650, Math.round(Number(r.intervalDays) || 0)));
+  const rawEase = Number(r.ease);
+  const ease = Number.isFinite(rawEase)
+    ? Math.max(SRS_MIN_EASE, Math.min(SRS_MAX_EASE, Math.round(rawEase * 100) / 100))
+    : SRS_DEFAULT_EASE;
+  const lapses = Math.max(0, Math.min(10000, Math.round(Number(r.lapses) || 0)));
+  const dueAt = Math.max(0, Math.round(Number(r.dueAt) || 0));
+  const updatedAt = Math.max(0, Math.round(Number(r.updatedAt) || 0));
+  const lastRatingRaw = Number(r.lastRating);
+  const out: SrsCardState = { reps, intervalDays, ease, lapses, dueAt, updatedAt };
+  if (lastRatingRaw >= 1 && lastRatingRaw <= 4) {
+    out.lastRating = Math.round(lastRatingRaw);
+  }
+  return out;
+}
+
+function parseSrsStateJson(raw: unknown): SrsStorePayload {
+  let obj: Record<string, unknown> | null = null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return createEmptySrsStorePayload();
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      return createEmptySrsStorePayload();
+    }
+  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    obj = raw as Record<string, unknown>;
+  }
+  if (!obj) return createEmptySrsStorePayload();
+  const dailyNewDateRaw = String(obj.dailyNewDate || '').trim();
+  const dailyNewDate = /^\d{4}-\d{2}-\d{2}$/.test(dailyNewDateRaw) ? dailyNewDateRaw : '';
+  const dailyNewCount = Math.max(0, Math.min(500, Math.round(Number(obj.dailyNewCount) || 0)));
+  const updatedAt = Math.max(0, Math.round(Number(obj.updatedAt) || 0));
+  const cards: Record<string, SrsCardState> = {};
+  const rawCards = obj.cards;
+  if (rawCards && typeof rawCards === 'object' && !Array.isArray(rawCards)) {
+    for (const [cardId, cardRaw] of Object.entries(rawCards as Record<string, unknown>)) {
+      const cleanId = String(cardId || '').trim().slice(0, 128);
+      if (!cleanId) continue;
+      const cleanCard = sanitizeSrsCardState(cardRaw);
+      if (cleanCard) cards[cleanId] = cleanCard;
+    }
+  }
+  return {
+    version: 1,
+    updatedAt,
+    dailyNewDate,
+    dailyNewCount,
+    cards
+  };
+}
+
+function serializeSrsStateJson(raw: unknown): string {
+  const store = parseSrsStateJson(raw);
+  const cardEntries = Object.entries(store.cards);
+  if (cardEntries.length === 0 && !store.dailyNewDate && !store.dailyNewCount) {
+    return '{}';
+  }
+  let json = JSON.stringify(store);
+  if (json.length > SRS_MAX_JSON_LEN) {
+    // Keep the most recently updated cards so cloud writes always stay within size limits.
+    const sorted = cardEntries.sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0));
+    const trimmedCards: Record<string, SrsCardState> = {};
+    for (const [k, v] of sorted) {
+      trimmedCards[k] = v;
+      if (Object.keys(trimmedCards).length >= 600) break;
+    }
+    json = JSON.stringify({ ...store, cards: trimmedCards });
+    while (json.length > SRS_MAX_JSON_LEN && Object.keys(trimmedCards).length > 0) {
+      const keys = Object.keys(trimmedCards);
+      delete trimmedCards[keys[keys.length - 1]];
+      json = JSON.stringify({ ...store, cards: trimmedCards });
+    }
+  }
+  return json;
+}
+
+function mergeSrsStateJson(existingRaw: unknown, incomingRaw: unknown): string {
+  const a = parseSrsStateJson(existingRaw);
+  const b = parseSrsStateJson(incomingRaw);
+  const cards: Record<string, SrsCardState> = {};
+  const allIds = new Set([...Object.keys(a.cards), ...Object.keys(b.cards)]);
+  for (const id of allIds) {
+    const ca = a.cards[id];
+    const cb = b.cards[id];
+    if (ca && !cb) {
+      cards[id] = ca;
+    } else if (!ca && cb) {
+      cards[id] = cb;
+    } else if (ca && cb) {
+      cards[id] = (cb.updatedAt || 0) >= (ca.updatedAt || 0) ? cb : ca;
+    }
+  }
+  let dailyNewDate = '';
+  let dailyNewCount = 0;
+  if (a.dailyNewDate > b.dailyNewDate) {
+    dailyNewDate = a.dailyNewDate;
+    dailyNewCount = a.dailyNewCount;
+  } else if (b.dailyNewDate > a.dailyNewDate) {
+    dailyNewDate = b.dailyNewDate;
+    dailyNewCount = b.dailyNewCount;
+  } else {
+    dailyNewDate = a.dailyNewDate || b.dailyNewDate;
+    dailyNewCount = Math.max(a.dailyNewCount, b.dailyNewCount);
+  }
+  const merged: SrsStorePayload = {
+    version: 1,
+    updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0),
+    dailyNewDate,
+    dailyNewCount,
+    cards
+  };
+  return serializeSrsStateJson(merged);
+}
+
 function extractLearningStateFromSource(src?: Partial<UserProfile> | null): LearningStateSnapshot {
   const videoProgress = parseVideoProgressMap(src?.videoProgressJson);
   const lessonProgress = parseLessonProgressMap(src?.lessonProgressJson);
+  const srsJson = serializeSrsStateJson(src?.srsJson);
   return {
     lastLessonId: String(src?.lastLessonId || '').trim().slice(0, 128),
     lastLessonTab: normalizeLearningTab(src?.lastLessonTab),
@@ -3872,6 +4031,7 @@ function extractLearningStateFromSource(src?: Partial<UserProfile> | null): Lear
     videoProgressJson: serializeVideoProgressMap(videoProgress),
     lessonProgress,
     lessonProgressJson: serializeLessonProgressMap(lessonProgress),
+    srsJson,
     lastLessonUpdatedAt: String(src?.lastLessonUpdatedAt || '').trim().slice(0, 40)
   };
 }
@@ -3885,6 +4045,7 @@ function mergeLearningStateFields(
   lastLessonVideoIndex: number;
   videoProgressJson: string;
   lessonProgressJson: string;
+  srsJson: string;
   lastLessonUpdatedAt: string;
 } {
   const sa = extractLearningStateFromSource(a);
@@ -3901,12 +4062,14 @@ function mergeLearningStateFields(
   const mergedJson = serializeVideoProgressMap(mergedProgress);
   const mergedLessonProgress = mergeLessonProgressMaps(sa.lessonProgress, sb.lessonProgress);
   const mergedLessonJson = serializeLessonProgressMap(mergedLessonProgress);
+  const mergedSrsJson = mergeSrsStateJson(sa.srsJson, sb.srsJson);
   return {
     lastLessonId: pick.lastLessonId,
     lastLessonTab: pick.lastLessonTab,
     lastLessonVideoIndex: pick.lastLessonVideoIndex,
     videoProgressJson: mergedJson,
     lessonProgressJson: mergedLessonJson,
+    srsJson: mergedSrsJson,
     lastLessonUpdatedAt: pick.lastLessonUpdatedAt || (aMs >= bMs ? sa.lastLessonUpdatedAt : sb.lastLessonUpdatedAt)
   };
 }
@@ -3935,6 +4098,7 @@ function writeLocalLearningStateCache(uid: string, snap: LearningStateSnapshot):
         lastLessonVideoIndex: snap.lastLessonVideoIndex,
         videoProgressJson: snap.videoProgressJson,
         lessonProgressJson: snap.lessonProgressJson,
+        srsJson: snap.srsJson,
         lastLessonUpdatedAt: snap.lastLessonUpdatedAt
       })
     );
@@ -3966,6 +4130,7 @@ async function syncLearningStateToFirestore(profile: UserProfile): Promise<boole
         lastLessonVideoIndex: merged.lastLessonVideoIndex,
         videoProgressJson: merged.videoProgressJson,
         lessonProgressJson: merged.lessonProgressJson,
+        srsJson: merged.srsJson,
         lastLessonUpdatedAt: merged.lastLessonUpdatedAt || new Date().toISOString(),
         updatedAt: serverTimestamp()
       },
@@ -4025,6 +4190,7 @@ async function syncUserProfileToFirestore(
         lastLessonVideoIndex: ls.lastLessonVideoIndex,
         videoProgressJson: ls.videoProgressJson,
         lessonProgressJson: ls.lessonProgressJson,
+        srsJson: ls.srsJson,
         pendingUnlockRequestsJson: '[]',
         lastLessonUpdatedAt: ls.lastLessonUpdatedAt,
         ...(knownRegisteredAt ? { registeredAt: knownRegisteredAt } : {}),
@@ -4053,6 +4219,7 @@ async function syncUserProfileToFirestore(
           lastLessonVideoIndex: mergedLs.lastLessonVideoIndex,
           videoProgressJson: mergedLs.videoProgressJson,
           lessonProgressJson: mergedLs.lessonProgressJson,
+          srsJson: mergedLs.srsJson,
           lastLessonUpdatedAt: mergedLs.lastLessonUpdatedAt,
           ...(resolvedRegisteredAt ? { registeredAt: resolvedRegisteredAt } : {}),
           updatedAt: serverTimestamp()
@@ -5711,6 +5878,7 @@ async function refreshStudentAccessAndRequests(
               lastLessonVideoIndex: normalizeLearningVideoIndex(raw.lastLessonVideoIndex),
               videoProgressJson: serializeVideoProgressMap(parseVideoProgressMap(raw.videoProgressJson)),
               lessonProgressJson: serializeLessonProgressMap(parseLessonProgressMap(raw.lessonProgressJson)),
+              srsJson: serializeSrsStateJson(raw.srsJson),
               pendingUnlockRequestsJson:
                 raw.pendingUnlockRequestsJson !== undefined
                   ? serializePendingUnlockRequestsJson(parsePendingUnlockRequestsJson(raw.pendingUnlockRequestsJson))
@@ -5756,6 +5924,7 @@ async function refreshStudentAccessAndRequests(
                 nextProfile.lastLessonVideoIndex !== state.profile.lastLessonVideoIndex ||
                 nextProfile.videoProgressJson !== state.profile.videoProgressJson ||
                 nextProfile.lessonProgressJson !== state.profile.lessonProgressJson ||
+                nextProfile.srsJson !== state.profile.srsJson ||
                 nextProfile.lastLessonUpdatedAt !== state.profile.lastLessonUpdatedAt;
               const membershipChanged =
                 nextProfile.membershipStatus !== state.profile.membershipStatus ||
@@ -12068,6 +12237,7 @@ function getLearningState(): LearningStateSnapshot {
       videoProgressJson: merged.videoProgressJson,
       lessonProgress,
       lessonProgressJson: merged.lessonProgressJson,
+      srsJson: merged.srsJson,
       lastLessonUpdatedAt: merged.lastLessonUpdatedAt
     };
   }
@@ -12081,6 +12251,7 @@ function getLearningState(): LearningStateSnapshot {
     videoProgressJson: '{}',
     lessonProgress: {},
     lessonProgressJson: '{}',
+    srsJson: '{}',
     lastLessonUpdatedAt: ''
   };
 }
@@ -12138,6 +12309,7 @@ async function flushLearningStateToCloud(): Promise<void> {
       lastLessonVideoIndex: snap.lastLessonVideoIndex,
       videoProgressJson: snap.videoProgressJson,
       lessonProgressJson: snap.lessonProgressJson,
+      srsJson: snap.srsJson,
       lastLessonUpdatedAt: snap.lastLessonUpdatedAt || new Date().toISOString()
     };
 
@@ -12158,6 +12330,7 @@ async function flushLearningStateToCloud(): Promise<void> {
             lastLessonVideoIndex: snap.lastLessonVideoIndex,
             videoProgressJson: snap.videoProgressJson,
             lessonProgressJson: snap.lessonProgressJson,
+            srsJson: snap.srsJson,
             lastLessonUpdatedAt: snap.lastLessonUpdatedAt || new Date().toISOString()
           })
         },
@@ -12211,6 +12384,7 @@ async function saveLearningState(
     };
     lessonProgress?: LessonProgressMap;
     lessonProgressJson?: string;
+    srsJson?: string;
     lessonProgressPatch?: {
       lessonId: string;
       entry: LessonTabProgress;
@@ -12224,6 +12398,7 @@ async function saveLearningState(
   const current = getLearningState();
   let nextProgress = { ...current.videoProgress };
   let nextLessonProgress = { ...current.lessonProgress };
+  let nextSrsJson = current.srsJson || '{}';
 
   if (patch.videoProgress || patch.videoProgressJson) {
     nextProgress = mergeVideoProgressMaps(
@@ -12236,6 +12411,9 @@ async function saveLearningState(
       nextLessonProgress,
       patch.lessonProgress !== undefined ? patch.lessonProgress : patch.lessonProgressJson
     );
+  }
+  if (patch.srsJson !== undefined) {
+    nextSrsJson = mergeSrsStateJson(nextSrsJson, patch.srsJson);
   }
   if (patch.lessonProgressPatch) {
     const cleanLid = String(patch.lessonProgressPatch.lessonId || '')
@@ -12330,6 +12508,7 @@ async function saveLearningState(
     videoProgressJson: nextVideoProgressJson,
     lessonProgress: nextLessonProgress,
     lessonProgressJson: nextLessonProgressJson,
+    srsJson: nextSrsJson,
     lastLessonUpdatedAt: nowIso
   };
 
@@ -12344,6 +12523,7 @@ async function saveLearningState(
       lastLessonVideoIndex: nextSnap.lastLessonVideoIndex,
       videoProgressJson: nextSnap.videoProgressJson,
       lessonProgressJson: nextSnap.lessonProgressJson,
+      srsJson: nextSnap.srsJson,
       lastLessonUpdatedAt: nextSnap.lastLessonUpdatedAt,
       updatedAt: nowIso
     };

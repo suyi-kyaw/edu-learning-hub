@@ -3773,11 +3773,9 @@ function closeReminderModal() {
 }
 
 function setupReminderUI() {
-  // Unified modal wiring, bell click handler, calendar fallback, and scheduler
-  // are managed centrally by window.LinguaReminder in auth-ui.js.
+  // Reminder setup & .ics controls live exclusively in Account Settings;
+  // quiet background scheduling is managed centrally by window.LinguaReminder.
   updateReminderBellUI();
-  updatePermissionCardUI();
-  updateReminderGoalStatusUI();
   window.addEventListener("storage", (e) => {
     if (e.key === DAILY_REMINDER_STORAGE_KEY) {
       updateReminderBellUI();
@@ -3803,7 +3801,6 @@ function setupThemeToggle() {
 ========================================================= */
 
 const REELS_EXCEL_FILE = "data/reels_stories.xlsx";
-const REELS_STORAGE_FAVORITES_KEY = "linguapath_favorite_reels";
 
 const FALLBACK_REELS_DATA = [
   {
@@ -4010,36 +4007,6 @@ function getHolidayCategoryInfo(holidayId) {
     return { label: formatted, badgeText: formatted, filterGroup: norm, bgClass: "badge-default" };
   }
   return { label: "Short Reel", badgeText: "Short Reel", filterGroup: "all", bgClass: "badge-default" };
-}
-
-// Favorite persistence helpers
-function getFavoriteReelIds() {
-  try {
-    const raw = localStorage.getItem(REELS_STORAGE_FAVORITES_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch (e) {
-    return [];
-  }
-}
-
-function isReelFavorited(id) {
-  const favs = getFavoriteReelIds();
-  return favs.includes(String(id));
-}
-
-function toggleReelFavorite(id) {
-  let favs = getFavoriteReelIds();
-  const idStr = String(id);
-  const isFav = favs.includes(idStr);
-  if (isFav) {
-    favs = favs.filter(x => x !== idStr);
-  } else {
-    favs.push(idStr);
-  }
-  try {
-    localStorage.setItem(REELS_STORAGE_FAVORITES_KEY, JSON.stringify(favs));
-  } catch (e) {}
-  return !isFav;
 }
 
 // Share helper with Clipboard & Toast
@@ -4293,7 +4260,6 @@ function createReelCardElement(item) {
 
   const catInfo = getHolidayCategoryInfo(item.holiday_id);
   const durationText = item.duration_sec ? `${item.duration_sec}s` : "15s";
-  const isFav = isReelFavorited(item.id);
 
   const rawVideoStr = String(item.video_path || "").trim();
   const parsedReelVid =
@@ -4332,16 +4298,6 @@ function createReelCardElement(item) {
       <div class="reel-card-quick-actions">
         <button
           type="button"
-          class="btn-reel-mini-action btn-reel-like ${isFav ? "active" : ""}"
-          data-reel-id="${escapeHTML(item.id)}"
-          aria-label="${isFav ? "Remove from Favorites" : "Add to Favorites"}"
-          title="Favorite"
-        >
-          <span class="like-heart">${isFav ? "❤️" : "🤍"}</span>
-        </button>
-
-        <button
-          type="button"
           class="btn-reel-mini-action btn-reel-share"
           data-reel-id="${escapeHTML(item.id)}"
           aria-label="Share this reel"
@@ -4374,22 +4330,6 @@ function createReelCardElement(item) {
     }
   });
 
-  // Like button
-  const likeBtn = card.querySelector(".btn-reel-like");
-  if (likeBtn) {
-    likeBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const newStatus = toggleReelFavorite(item.id);
-      likeBtn.classList.toggle("active", newStatus);
-      const heart = likeBtn.querySelector(".like-heart");
-      if (heart) heart.textContent = newStatus ? "❤️" : "🤍";
-      showInAppReminderToast(
-        newStatus ? "Added to Favorites ❤️" : "Removed from Favorites",
-        `"${item.title}" saved to your personal study list.`
-      );
-    });
-  }
-
   // Share button
   const shareBtn = card.querySelector(".btn-reel-share");
   if (shareBtn) {
@@ -4416,9 +4356,6 @@ function openReelModalPlayer(item) {
   const subPinyin = document.getElementById("reelSubPinyin");
   const subEn = document.getElementById("reelSubEn");
   const subMy = document.getElementById("reelSubMy");
-  const likeBtn = document.getElementById("reelModalLikeBtn");
-  const likeIcon = document.getElementById("reelModalLikeIcon");
-  const likeLabel = document.getElementById("reelModalLikeLabel");
 
   if (!modal || !video) return;
 
@@ -4444,14 +4381,6 @@ function openReelModalPlayer(item) {
   if (subMy) subMy.textContent = item.text_my || "";
 
   applySubtitleToggles();
-
-  // Favorite button state
-  const isFav = isReelFavorited(item.id);
-  if (likeBtn) {
-    likeBtn.classList.toggle("active", isFav);
-    if (likeIcon) likeIcon.textContent = isFav ? "❤️" : "🤍";
-    if (likeLabel) likeLabel.textContent = isFav ? "Favorited" : "Favorite";
-  }
 
   // Set video source and play (Embed iframe for YouTube/Drive; HTML5 <video> with GitHub/Cloudflare fallback for uploads/GCS/MP4)
   const rawVideoPath = String(item.video_path || "assets/video/reel-01-mx1bhpp5-qhvj.mp4");
@@ -4749,7 +4678,6 @@ function initStoriesAndReelsSystem() {
   // Modal player event handlers
   const closeReelModalBtn = document.getElementById("closeReelModalBtn");
   const reelPlayerModal = document.getElementById("reelPlayerModal");
-  const reelLikeBtn = document.getElementById("reelModalLikeBtn");
   const reelShareBtn = document.getElementById("reelModalShareBtn");
   const reelReplayBtn = document.getElementById("reelModalReplayBtn");
   const reelVideo = document.getElementById("reelModalVideo");
@@ -4771,31 +4699,6 @@ function initStoriesAndReelsSystem() {
       closeReelModalPlayer();
     }
   });
-
-  if (reelLikeBtn) {
-    reelLikeBtn.addEventListener("click", () => {
-      if (!currentActiveReelItem) return;
-      const isFav = toggleReelFavorite(currentActiveReelItem.id);
-      reelLikeBtn.classList.toggle("active", isFav);
-      const icon = document.getElementById("reelModalLikeIcon");
-      const label = document.getElementById("reelModalLikeLabel");
-      if (icon) icon.textContent = isFav ? "❤️" : "🤍";
-      if (label) label.textContent = isFav ? "Favorited" : "Favorite";
-
-      // Also update any card in background
-      const cardLike = document.querySelector(`#reel-card-${currentActiveReelItem.id} .btn-reel-like`);
-      if (cardLike) {
-        cardLike.classList.toggle("active", isFav);
-        const heart = cardLike.querySelector(".like-heart");
-        if (heart) heart.textContent = isFav ? "❤️" : "🤍";
-      }
-
-      showInAppReminderToast(
-        isFav ? "Saved to Favorites ❤️" : "Removed from Favorites",
-        `"${currentActiveReelItem.title}" updated in your collection.`
-      );
-    });
-  }
 
   if (reelShareBtn) {
     reelShareBtn.addEventListener("click", () => {
@@ -4854,6 +4757,10 @@ function initStoriesAndReelsSystem() {
 document.addEventListener(
   "DOMContentLoaded",
   () => {
+    try {
+      localStorage.removeItem("linguapath_favorites");
+      localStorage.removeItem("linguapath_favorite_reels");
+    } catch (e) {}
     setupThemeToggle();
     initializeMobileMenu();
     setupStoryCompletionModalListeners();
