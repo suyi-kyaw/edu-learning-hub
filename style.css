@@ -19226,15 +19226,7 @@ video:-moz-full-screen {
 }
 
 .course-intro-video-provider {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 10px;
-  border-radius: 8px;
-  background: #fff7ed;
-  border: 1px solid #fed7aa;
-  color: #c2410c;
-  font-size: 0.76rem;
-  font-weight: 700;
+  display: none !important;
 }
 
 .course-intro-video-stage {

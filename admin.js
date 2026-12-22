@@ -3490,12 +3490,12 @@
       const parsed = parseAdminVideoSource(clean);
       if (parsed.isEmbed && parsed.embedUrl) {
         return `
-          <iframe src="${escapeHTML(parsed.embedUrl)}" title="${escapeHTML(parsed.label)} Preview" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen loading="lazy"></iframe>
+          <iframe src="${escapeHTML(parsed.embedUrl)}" title="Video Preview" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen loading="lazy"></iframe>
           <div style="display:flex; flex-direction:column; gap:2px; min-width:0; flex:1;">
             <span class="admin-media-provider-badge is-${escapeHTML(parsed.provider)}">${escapeHTML(parsed.label)}</span>
             <span class="admin-media-preview-label" title="${escapeHTML(titleText)}">${escapeHTML(labelText)}</span>
           </div>
-          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-lp-video-fs data-lp-video-title="${escapeHTML(parsed.label + ' Preview')}" style="margin-left:auto; flex-shrink:0;">⛶ Fullscreen</button>
+          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-lp-video-fs data-lp-video-title="Video Preview" style="margin-left:auto; flex-shrink:0;">⛶ Fullscreen</button>
         `;
       }
       const streamSrc = parsed.isExternal && parsed.streamUrl ? parsed.streamUrl : resolved;
@@ -7551,7 +7551,7 @@
         if (parsed.isEmbed && parsed.embedUrl) {
           return `
             <div class="lp-video-fs-host" style="margin-top:4px; border-radius:8px; overflow:hidden; background:#0f172a; border:1px solid #cbd5e1;">
-              <iframe src="${escapeHTML(parsed.embedUrl)}" title="${escapeHTML(parsed.label)} Preview" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen loading="lazy" style="width:100%; aspect-ratio:16/9; max-height:170px; display:block; border:0; background:#000000;"></iframe>
+              <iframe src="${escapeHTML(parsed.embedUrl)}" title="Video Preview" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen loading="lazy" style="width:100%; aspect-ratio:16/9; max-height:170px; display:block; border:0; background:#000000;"></iframe>
               <div class="lp-video-fs-inline-bar" style="padding:4px 8px; display:flex; align-items:center; justify-content:space-between; gap:8px;">
                 <span class="admin-media-provider-badge is-${escapeHTML(parsed.provider)}">${escapeHTML(parsed.label)}</span>
                 <button type="button" class="lp-video-fs-inline-btn" data-lp-video-fs data-lp-video-title="Exercise Video Preview" style="min-height:28px; padding:3px 10px; font-size:0.74rem;">⛶ Fullscreen</button>

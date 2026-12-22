@@ -166,7 +166,7 @@
       raw: clean,
       mode: 'video',
       provider: /^https?:\/\//i.test(clean) ? 'direct' : 'uploaded',
-      label: /^https?:\/\//i.test(clean) ? 'External Video URL' : 'Uploaded Video',
+      label: '',
       streamUrl: backendAssetUrl(clean),
       embedUrl: '',
       autoplayEmbedUrl: '',
@@ -1682,10 +1682,6 @@
       : backendAssetUrl(rawUrl);
     const fallbackRaw = !isEmbed && parsed.isExternal && parsed.streamUrl ? parsed.streamUrl : rawUrl;
     const videoTitle = `${courseLabel} — Course Intro Video`;
-    const providerBadgeHtml =
-      parsed.isExternal && parsed.label
-        ? `<span class="course-intro-video-provider">${escapeHTML(parsed.label)}</span>`
-        : '';
 
     const mediaStageHtml = isEmbed
       ? `<iframe
@@ -1723,7 +1719,6 @@
           <h3 class="course-intro-video-title">${escapeHTML(courseLabel)} Intro Video</h3>
         </div>
         <div class="course-intro-video-actions">
-          ${providerBadgeHtml}
           <button
             type="button"
             class="btn-video-control"
