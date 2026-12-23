@@ -19,7 +19,7 @@
   <link rel="preload" href="data/lessons.json" as="fetch" crossorigin>
   <link rel="preload" href="data/stories.json" as="fetch" crossorigin>
   <link rel="preload" href="data/reels_stories.json" as="fetch" crossorigin>
-  <link rel="stylesheet" href="style.css?v=excel136">
+  <link rel="stylesheet" href="style.css?v=excel143">
   <!-- Early theme application to avoid flash of incorrect theme on reload -->
   <script>
     (function () {
@@ -145,6 +145,10 @@
           <span>Lessons &amp; Exercises</span>
           <span class="admin-nav-count" id="countLessons">0</span>
         </button>
+        <button type="button" class="admin-nav-btn" data-admin-tab="pricing" role="tab" aria-selected="false">
+          <span>Pricing &amp; Margins</span>
+          <span class="admin-nav-count" id="countPricing">Kyat</span>
+        </button>
         <button type="button" class="admin-nav-btn" data-admin-tab="ranks" role="tab" aria-selected="false">
           <span>Learning Rank</span>
           <span class="admin-nav-count" id="countRanks">5</span>
@@ -246,9 +250,9 @@
   <script src="backend-config.js?v=excel138"></script>
 
   <!-- Excel Auth & Membership Client -->
-  <script src="vendor/firebase-app.js?v=excel138"></script>
+  <script src="vendor/firebase-app.js?v=excel141"></script>
   <script src="fast-auth.js?v=excel137"></script>
-  <script src="auth-ui.js?v=excel136"></script>
+  <script src="auth-ui.js?v=excel141"></script>
   <script src="welcome-email-client.js?v=excel107"></script>
 
   <!-- Shared Header Controller -->
@@ -257,7 +261,11 @@
   <!-- Shared Course Mock Exam Manager -->
   <script src="mock-exam-manager.js?v=excel91" defer></script>
 
+  <!-- Shared Pricing Engine & Admin Pricing/Margins/Vouchers Module -->
+  <script src="pricing-engine.js?v=excel143" defer></script>
+  <script src="admin-pricing.js?v=excel143" defer></script>
+
   <!-- Admin CMS Controller -->
-  <script src="admin.js?v=excel133" defer></script>
+  <script src="admin.js?v=excel143" defer></script>
 </body>
 </html>

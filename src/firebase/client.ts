@@ -384,6 +384,7 @@ export interface TeacherPresentationRecord {
   ownerName?: string;
   slideCount: number;
   slidesJson: string;
+  summaryOnly?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -570,7 +571,7 @@ export interface SubscriptionRequest {
   username: string;
   userEmail: string;
   userPhone: string;
-  planType: 'monthly' | 'annual' | 'per_lesson' | 'course' | 'practice_lesson' | 'practice_course';
+  planType: 'monthly' | 'annual' | 'per_lesson' | 'course' | 'practice_lesson' | 'practice_course' | 'live_class';
   lessonId: string;
   courseName?: string;
   lessonTitle: string;
@@ -578,6 +579,17 @@ export interface SubscriptionRequest {
   contactChannel: 'email' | 'viber' | 'telegram';
   contactHandle: string;
   note: string;
+  voucherCode?: string;
+  discountType?: 'normal' | 'friend' | 'family';
+  discountPct?: number;
+  originalAmount?: number;
+  discountSavings?: number;
+  includeLiveClass?: boolean;
+  liveGroupTier?: string;
+  liveMonthlyFee?: number;
+  liveMonths?: number;
+  liveTotalFee?: number;
+  totalAmount?: number;
   status: 'pending' | 'approved' | 'rejected';
   adminNote: string;
   deliveredVia?: 'api' | 'firestore' | 'local';
@@ -2135,6 +2147,9 @@ async function backendApiFetch(
         data: parsed || (!res.ok && trimmed ? { success: false, error: trimmed.slice(0, 300) } : null)
       };
     } catch (err) {
+      if (init.signal?.aborted) {
+        throw err;
+      }
       lastErr = err;
     }
   }
@@ -12569,7 +12584,7 @@ async function saveLearningState(
 }
 
 async function submitSubscriptionRequest(params: {
-  planType: 'monthly' | 'annual' | 'per_lesson' | 'course' | 'practice_lesson' | 'practice_course';
+  planType: 'monthly' | 'annual' | 'per_lesson' | 'course' | 'practice_lesson' | 'practice_course' | 'live_class';
   lessonId?: string;
   courseName?: string;
   lessonTitle?: string;
@@ -12577,6 +12592,9 @@ async function submitSubscriptionRequest(params: {
   contactChannel: 'email' | 'viber' | 'telegram';
   contactHandle: string;
   note?: string;
+  voucherCode?: string;
+  includeLiveClass?: boolean;
+  liveGroupTier?: 'A' | 'B' | 'C' | '';
 }): Promise<SubscriptionRequest & { _savedLocallyOnly?: boolean; githubSynced?: boolean }> {
   if (!ensureActiveSessionFromBridge() || !state.user || !state.profile) {
     if (!explicitLoggedOutFlag) {
@@ -12594,6 +12612,7 @@ async function submitSubscriptionRequest(params: {
     rawPlan === 'per_lesson' ||
     rawPlan === 'practice_lesson' ||
     rawPlan === 'practice_course' ||
+    rawPlan === 'live_class' ||
     rawPlan === 'course'
       ? rawPlan
       : 'course';
@@ -12677,6 +12696,11 @@ async function submitSubscriptionRequest(params: {
     ? 'Your sign-in session expired. Please sign in once to stay signed in for 30 days.'
     : '';
 
+  const cleanVoucherCode = String(params.voucherCode || '').trim().toUpperCase().slice(0, 40);
+  const cleanIncludeLive = Boolean(planType === 'live_class' || params.includeLiveClass);
+  const cleanLiveTier = ['A', 'B', 'C'].includes(String(params.liveGroupTier || '').toUpperCase())
+    ? String(params.liveGroupTier || '').toUpperCase()
+    : '';
   if (hasBackend && hasToken) {
     const reqPayload = JSON.stringify({
       requestId,
@@ -12687,7 +12711,9 @@ async function submitSubscriptionRequest(params: {
       amountLabel: cleanAmountLabel,
       contactChannel: cleanChannel,
       contactHandle: cleanHandle,
-      note: cleanNote
+      note: cleanNote,
+      ...(cleanVoucherCode ? { voucherCode: cleanVoucherCode } : {}),
+      ...(cleanIncludeLive ? { includeLiveClass: true, liveGroupTier: cleanLiveTier || 'A' } : {})
     });
     try {
       let res = await backendApiFetch(
@@ -14330,7 +14356,7 @@ function getPracticePrice(lessonOrCourse?: string | { id?: string; lessonId?: st
 
 async function createCourseAdmin(
   courseName: string,
-  price: number,
+  price?: number,
   _lessons?: any[],
   practicePrice?: number,
   introVideoUrl?: string,
@@ -14345,23 +14371,33 @@ async function createCourseAdmin(
   const exists = currentCourses.some((c) => c.toLowerCase().replace(/[^a-z0-9]+/g, '') === newSlug);
   const nextCourses = exists ? currentCourses : [...currentCourses, trimmed];
   const nextPrices: Record<string, number> = {};
+  let existingPrice: number | undefined;
   Object.entries(cfg.coursePrices || {}).forEach(([k, v]) => {
     if (k.toLowerCase().replace(/[^a-z0-9]+/g, '') !== newSlug) {
       nextPrices[k] = Number(v) || 0;
+    } else if (existingPrice === undefined && Number.isFinite(Number(v))) {
+      existingPrice = Math.max(0, Number(v) || 0);
     }
   });
-  nextPrices[trimmed] = Math.max(0, Number(price) || 0);
+  if (typeof price === 'number' && Number.isFinite(price)) {
+    nextPrices[trimmed] = Math.max(0, price);
+  } else if (existingPrice !== undefined) {
+    nextPrices[trimmed] = existingPrice;
+  }
 
   const nextPracticePrices: Record<string, number> = {};
+  let existingPracPrice: number | undefined;
   Object.entries(cfg.coursePracticePrices || {}).forEach(([k, v]) => {
     if (k.toLowerCase().replace(/[^a-z0-9]+/g, '') !== newSlug) {
       nextPracticePrices[k] = Number(v) || 0;
+    } else if (existingPracPrice === undefined && Number.isFinite(Number(v))) {
+      existingPracPrice = Math.max(0, Number(v) || 0);
     }
   });
   if (typeof practicePrice === 'number' && Number.isFinite(practicePrice) && practicePrice > 0) {
     nextPracticePrices[trimmed] = Math.round(practicePrice);
-  } else {
-    nextPracticePrices[trimmed] = getDefaultPracticePrice();
+  } else if (existingPracPrice !== undefined) {
+    nextPracticePrices[trimmed] = existingPracPrice;
   }
 
   const nextIntroVideos: Record<string, string> = {};
@@ -14395,7 +14431,7 @@ async function createCourseAdmin(
 async function renameCourseAdmin(
   oldCourseName: string,
   newCourseName: string,
-  price: number,
+  price?: number,
   lessons?: any[],
   practicePrice?: number,
   introVideoUrl?: string,
@@ -14416,13 +14452,21 @@ async function renameCourseAdmin(
     nextCourses.push(newTrimmed);
   }
   const nextPrices: Record<string, number> = { ...(cfg.coursePrices || {}) };
+  let existingCoursePrice: number | undefined;
   Object.keys(nextPrices).forEach((k) => {
     const kSlug = k.toLowerCase().replace(/[^a-z0-9]+/g, '');
     if (kSlug === oldSlug || kSlug === newSlug) {
+      if (existingCoursePrice === undefined && Number.isFinite(Number(nextPrices[k]))) {
+        existingCoursePrice = Math.max(0, Number(nextPrices[k]) || 0);
+      }
       delete nextPrices[k];
     }
   });
-  nextPrices[newTrimmed] = Math.max(0, Number(price) || 0);
+  if (typeof price === 'number' && Number.isFinite(price)) {
+    nextPrices[newTrimmed] = Math.max(0, price);
+  } else if (existingCoursePrice !== undefined) {
+    nextPrices[newTrimmed] = existingCoursePrice;
+  }
 
   const existingCoursePrac = getCoursePracticePrice(oldTrimmed);
   const nextPracticePrices: Record<string, number> = { ...(cfg.coursePracticePrices || {}) };
@@ -15832,6 +15876,17 @@ function writeLocalTeacherPresentations(list: TeacherPresentationRecord[]): void
   }
 }
 
+function isHydratedPresentation(item: Partial<TeacherPresentationRecord> | null | undefined): boolean {
+  if (!item || item.summaryOnly) return false;
+  return typeof item.slidesJson === 'string' && item.slidesJson.trim().length > 2;
+}
+
+function readCachedTeacherPresentations(): TeacherPresentationRecord[] {
+  return readLocalTeacherPresentations().sort(
+    (a, b) => parseIsoTimestamp(b.updatedAt) - parseIsoTimestamp(a.updatedAt)
+  );
+}
+
 function mergeTeacherPresentationLists(
   lists: TeacherPresentationRecord[][]
 ): TeacherPresentationRecord[] {
@@ -15843,8 +15898,21 @@ function mergeTeacherPresentationLists(
       const existing = map.get(item.id);
       const exTs = parseIsoTimestamp(existing?.updatedAt);
       const inTs = parseIsoTimestamp(item.updatedAt);
-      if (!existing || inTs >= exTs) {
+      if (!existing) {
         map.set(item.id, { ...item });
+      } else if (inTs > exTs) {
+        // Newer summary replaces metadata; preserve cached slides ONLY if timestamps match
+        map.set(item.id, { ...item });
+      } else if (inTs === exTs) {
+        // Same timestamp: prefer the hydrated record so slidesJson is never clobbered by a summary
+        if (isHydratedPresentation(existing) && !isHydratedPresentation(item)) {
+          map.set(item.id, { ...item, slidesJson: existing.slidesJson, summaryOnly: false });
+        } else {
+          map.set(item.id, { ...item });
+        }
+      } else if (item.summaryOnly && isHydratedPresentation(existing)) {
+        // Older summary never overwrites newer hydrated deck
+        continue;
       }
     }
   }
@@ -15853,39 +15921,75 @@ function mergeTeacherPresentationLists(
   );
 }
 
-async function fetchTeacherPresentations(): Promise<TeacherPresentationRecord[]> {
+function normalizeServerPresentationRecord(p: any, summaryMode: boolean): TeacherPresentationRecord {
+  const isSummary = summaryMode || Boolean(p.summaryOnly);
+  return {
+    ...p,
+    id: String(p.id || p.presentationId),
+    title: String(p.title || 'Untitled Presentation'),
+    templateLevel: String(p.templateLevel || p.level || 'Raw'),
+    subject: String(p.subject || ''),
+    slideCount: Number(p.slideCount ?? p.slidesCount) || 0,
+    slidesJson: isSummary ? '[]' : String(p.slidesJson || '[]'),
+    summaryOnly: isSummary,
+    lessonId: String(p.lessonId || ''),
+    lessonTitle: String(p.lessonTitle || ''),
+    linkToLessonDownload: Boolean(p.linkToLessonDownload && p.lessonId),
+    ownerUid: String(p.ownerUid || ''),
+    ownerName: String(p.ownerName || 'Teacher'),
+    createdAt: String(p.createdAt || ''),
+    updatedAt: String(p.updatedAt || '')
+  } as TeacherPresentationRecord;
+}
+
+async function fetchTeacherPresentations(opts?: { summary?: boolean }): Promise<TeacherPresentationRecord[]> {
   if (!getComputedTeacher()) {
     throw new Error('Teacher or Administrator access required.');
   }
+  const summaryMode = Boolean(opts && opts.summary);
   const localList = readLocalTeacherPresentations();
-  const serverList: TeacherPresentationRecord[] = [];
-  const firestoreList: TeacherPresentationRecord[] = [];
+  const localById = new Map<string, TeacherPresentationRecord>();
+  localList.forEach((item) => {
+    if (item && item.id) localById.set(item.id, item);
+  });
 
+  let apiSucceeded = false;
+  const serverList: TeacherPresentationRecord[] = [];
   const { hasBackend } = getBackendBridge();
   const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
   if (hasBackend && hasToken) {
     try {
-      const res = await backendApiFetch('/api/teacher/presentations', { method: 'GET' });
+      const qs = summaryMode ? '?summary=1' : '';
+      const res = await backendApiFetch(`/api/teacher/presentations${qs}`, { method: 'GET' });
       if (res.ok && res.data?.success && Array.isArray(res.data.presentations)) {
+        apiSucceeded = true;
         for (const p of res.data.presentations) {
           if (p && (p.id || p.presentationId)) {
-            serverList.push({
-              ...p,
-              id: String(p.id || p.presentationId),
-              templateLevel: String(p.templateLevel || p.level || 'Raw'),
-              slideCount: Number(p.slideCount ?? p.slidesCount) || 0,
-              lessonId: String(p.lessonId || ''),
-              lessonTitle: String(p.lessonTitle || ''),
-              linkToLessonDownload: Boolean(p.linkToLessonDownload && p.lessonId)
-            } as TeacherPresentationRecord);
+            const norm = normalizeServerPresentationRecord(p, summaryMode && Boolean(p.summaryOnly));
+            if (norm.summaryOnly) {
+              const cached = localById.get(norm.id);
+              if (cached && isHydratedPresentation(cached) && parseIsoTimestamp(cached.updatedAt) === parseIsoTimestamp(norm.updatedAt)) {
+                norm.slidesJson = cached.slidesJson;
+                norm.summaryOnly = false;
+              }
+            }
+            serverList.push(norm);
           }
         }
       }
     } catch {
-      // ignore offline backend
+      // fallback to Firestore below
     }
   }
 
+  // API-first: skip slow Firestore auth wait, probe & full collection scan when primary API succeeds
+  if (apiSucceeded) {
+    const merged = mergeTeacherPresentationLists([serverList]);
+    writeLocalTeacherPresentations(merged);
+    return merged;
+  }
+
+  const firestoreList: TeacherPresentationRecord[] = [];
   await waitForFirebaseAuthReady(1000);
   if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await probeFirestoreReachable().catch(() => false))) {
     try {
@@ -15907,6 +16011,7 @@ async function fetchTeacherPresentations(): Promise<TeacherPresentationRecord[]>
           ownerName: String(raw.ownerName || ''),
           slideCount: Number(raw.slidesCount ?? raw.slideCount) || 0,
           slidesJson: String(raw.slidesJson || '[]'),
+          summaryOnly: false,
           createdAt: firestoreTimestampToIso(raw.createdAt),
           updatedAt: firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString()
         });
@@ -15920,9 +16025,77 @@ async function fetchTeacherPresentations(): Promise<TeacherPresentationRecord[]>
     }
   }
 
-  const merged = mergeTeacherPresentationLists([localList, serverList, firestoreList]);
+  const merged = mergeTeacherPresentationLists([localList, firestoreList]);
   writeLocalTeacherPresentations(merged);
   return merged;
+}
+
+async function fetchTeacherPresentationById(presentationId: string): Promise<TeacherPresentationRecord | null> {
+  if (!getComputedTeacher()) {
+    throw new Error('Teacher or Administrator access required.');
+  }
+  const cleanId = sanitizeDocId(presentationId);
+  if (!cleanId) return null;
+
+  const { hasBackend } = getBackendBridge();
+  const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
+  let found: TeacherPresentationRecord | null = null;
+  if (hasBackend && hasToken) {
+    try {
+      const res = await backendApiFetch(`/api/teacher/presentations/${encodeURIComponent(cleanId)}`, { method: 'GET' });
+      if (res.ok && res.data?.success && res.data?.presentation) {
+        found = normalizeServerPresentationRecord(res.data.presentation, false);
+        found.summaryOnly = false;
+      } else if (res.status === 404 && !res.isHtml) {
+        // Check legacy backend list fallback only if single-deck route returned 404? Keep Firestore fallback below
+      }
+    } catch {
+      // fall back to Firestore or local cache below
+    }
+  }
+
+  if (!found) {
+    await waitForFirebaseAuthReady(900);
+    if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await probeFirestoreReachable().catch(() => false))) {
+      try {
+        const snap = await getDoc(doc(firestoreDb, 'teacherPresentations', cleanId));
+        if (snap.exists()) {
+          const raw = snap.data() as Record<string, unknown>;
+          const lessonId = String(raw.lessonId || '').trim();
+          found = {
+            id: cleanId,
+            title: String(raw.title || 'Untitled Presentation'),
+            templateLevel: String(raw.level || raw.templateLevel || 'Raw'),
+            subject: String(raw.subject || ''),
+            lessonId,
+            lessonTitle: String(raw.lessonTitle || ''),
+            linkToLessonDownload: Boolean(raw.linkToLessonDownload && lessonId),
+            ownerUid: String(raw.ownerUid || ''),
+            ownerName: String(raw.ownerName || ''),
+            slideCount: Number(raw.slidesCount ?? raw.slideCount) || 0,
+            slidesJson: String(raw.slidesJson || '[]'),
+            summaryOnly: false,
+            createdAt: firestoreTimestampToIso(raw.createdAt),
+            updatedAt: firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString()
+          };
+        }
+      } catch {
+        // fall through to local cache
+      }
+    }
+  }
+
+  if (!found) {
+    const localHit = readLocalTeacherPresentations().find((p) => p.id === cleanId);
+    if (localHit && isHydratedPresentation(localHit)) {
+      return { ...localHit, summaryOnly: false };
+    }
+    return null;
+  }
+
+  const mergedLocal = mergeTeacherPresentationLists([readLocalTeacherPresentations(), [found]]);
+  writeLocalTeacherPresentations(mergedLocal);
+  return found;
 }
 
 async function saveTeacherPresentation(
@@ -15930,6 +16103,9 @@ async function saveTeacherPresentation(
 ): Promise<{ presentation: TeacherPresentationRecord; syncedToServer: boolean; syncedToFirestore: boolean }> {
   if (!getComputedTeacher() || !state.user) {
     throw new Error('Teacher or Administrator access required.');
+  }
+  if (deck.summaryOnly) {
+    throw new Error('Cannot save a presentation before its slides are loaded.');
   }
   const cleanId = sanitizeDocId(deck.id);
   if (!cleanId) throw new Error('Invalid presentation ID.');
@@ -16168,6 +16344,7 @@ async function fetchStudentLessonSlideDecks(lessonId?: string): Promise<TeacherP
 }
 
 const TEACHER_CLASSES_STORAGE_KEY = 'linguapath_teacher_classes_cache_v1';
+const TEACHER_SUMMARIES_STORAGE_KEY = 'linguapath_teacher_summaries_cache_v1';
 
 function readLocalClassBatches(): ClassBatch[] {
   try {
@@ -16188,6 +16365,44 @@ function writeLocalClassBatches(list: ClassBatch[]): void {
   } catch {
     // ignore storage quota errors
   }
+}
+
+function readLocalStudentSummaries(): StudentProgressSummary[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(TEACHER_SUMMARIES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => x && x.uid) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalStudentSummaries(list: StudentProgressSummary[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    safeLocalStorageSetItem(TEACHER_SUMMARIES_STORAGE_KEY, JSON.stringify(list.slice(0, 400)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readCachedTeacherWorkspace(): {
+  batches: ClassBatch[];
+  studentSummaries: StudentProgressSummary[];
+} {
+  const callerUid = String(state.profile?.uid || state.user?.uid || '').trim();
+  const isAdm = getComputedAdmin();
+  const fbUid = firebaseAuth.currentUser?.uid || '';
+  const batches = readLocalClassBatches().filter(
+    (b) => isAdm || !callerUid || b.teacherUid === callerUid || (fbUid && b.teacherUid === fbUid)
+  );
+  const allowedBatchIds = new Set(batches.map((b) => b.batchId));
+  const studentSummaries = readLocalStudentSummaries().filter(
+    (s) => isAdm || (Array.isArray(s.batchIds) && s.batchIds.some((bid) => allowedBatchIds.has(bid)))
+  );
+  return { batches, studentSummaries };
 }
 
 async function fetchTeacherWorkspaceData(): Promise<{
@@ -16335,6 +16550,7 @@ async function fetchTeacherWorkspaceData(): Promise<{
     };
   };
 
+  let backendSucceeded = false;
   const backendFetchedUids = new Set<string>();
   const { hasBackend } = getBackendBridge();
   const hasToken = Boolean(getApiToken()) || (hasBackend ? await ensureServerToken().catch(() => false) : false);
@@ -16342,6 +16558,7 @@ async function fetchTeacherWorkspaceData(): Promise<{
     try {
       const res = await backendApiFetch('/api/teacher/classes', { method: 'GET' });
       if (res.ok && res.data?.success) {
+        backendSucceeded = true;
         if (Array.isArray(res.data.batches)) {
           res.data.batches.forEach((b: ClassBatch) => {
             if (b && b.batchId) batchMap.set(b.batchId, b);
@@ -16361,13 +16578,15 @@ async function fetchTeacherWorkspaceData(): Promise<{
     }
   }
 
-  await waitForFirebaseAuthReady(900);
-  if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await probeFirestoreReachable().catch(() => false))) {
-    const fbUid = firebaseAuth.currentUser.uid;
-    try {
-      const q = isAdm
-        ? collection(firestoreDb, 'classBatches')
-        : query(collection(firestoreDb, 'classBatches'), where('teacherUid', '==', fbUid));
+  // API-first: skip Firestore auth wait, reachability probe, and duplicate collection scans when primary API succeeds
+  if (!backendSucceeded) {
+    await waitForFirebaseAuthReady(900);
+    if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await probeFirestoreReachable().catch(() => false))) {
+      const fbUid = firebaseAuth.currentUser.uid;
+      try {
+        const q = isAdm
+          ? collection(firestoreDb, 'classBatches')
+          : query(collection(firestoreDb, 'classBatches'), where('teacherUid', '==', fbUid));
       const snap = await getDocs(q);
       snap.forEach((docSnap) => {
         const d = docSnap.data() as Record<string, unknown>;
@@ -16436,6 +16655,7 @@ async function fetchTeacherWorkspaceData(): Promise<{
       });
     } catch {
       // non-fatal
+    }
     }
   }
 
@@ -16568,9 +16788,12 @@ async function fetchTeacherWorkspaceData(): Promise<{
     }
   }
 
+  const sortedBatches = allMergedBatches.sort((a, b) => a.name.localeCompare(b.name));
+  const sortedSummaries = Array.from(summaryMap.values()).sort((a, b) => a.displayName.localeCompare(b.displayName));
+  writeLocalStudentSummaries(sortedSummaries);
   return {
-    batches: allMergedBatches.sort((a, b) => a.name.localeCompare(b.name)),
-    studentSummaries: Array.from(summaryMap.values()).sort((a, b) => a.displayName.localeCompare(b.displayName))
+    batches: sortedBatches,
+    studentSummaries: sortedSummaries
   };
 }
 
@@ -17234,8 +17457,10 @@ const TEACHER_SINGLE_SHOT_UPLOAD_LIMIT = Math.floor(3.5 * 1024 * 1024);
 
 async function uploadTeacherMediaChunked(
   fileOrBlob: File | Blob,
-  fname: string
+  fname: string,
+  opts?: { signal?: AbortSignal }
 ): Promise<{ url: string; mediaType: 'images' | 'audio'; filename: string; size: number }> {
+  const signal = opts?.signal;
   const mimeType =
     String(fileOrBlob.type || '').trim() ||
     (/\.mp3$/i.test(fname)
@@ -17258,6 +17483,7 @@ async function uploadTeacherMediaChunked(
     '/api/teacher/upload-media/init',
     {
       method: 'POST',
+      signal,
       body: JSON.stringify({
         filename: fname,
         size: fileOrBlob.size,
@@ -17276,6 +17502,11 @@ async function uploadTeacherMediaChunked(
 
   try {
     for (let idx = 0; idx < chunkCount; idx++) {
+      if (signal?.aborted) {
+        const abortErr = new Error('Upload cancelled.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
       const start = idx * chunkSize;
       const end = Math.min(fileOrBlob.size, start + chunkSize);
       const chunkSlice = fileOrBlob.slice(start, end);
@@ -17284,6 +17515,7 @@ async function uploadTeacherMediaChunked(
         `/api/teacher/upload-media/chunk?mediaId=${encodeURIComponent(mediaId)}&index=${idx}`,
         {
           method: 'POST',
+          signal,
           headers: { 'Content-Type': 'application/octet-stream' },
           body: chunkBuf
         },
@@ -17298,6 +17530,7 @@ async function uploadTeacherMediaChunked(
       '/api/teacher/upload-media/complete',
       {
         method: 'POST',
+        signal,
         body: JSON.stringify({ mediaId })
       },
       { retries: 0, timeoutMs: 60000 }
@@ -17333,8 +17566,10 @@ async function uploadTeacherMediaChunked(
 
 async function uploadTeacherMedia(
   fileOrBlob: File | Blob,
-  filenameHint?: string
+  filenameHint?: string,
+  opts?: { signal?: AbortSignal }
 ): Promise<{ url: string; mediaType: 'images' | 'audio'; filename: string; size: number }> {
+  const signal = opts?.signal;
   if (!getComputedTeacher() || !state.user) {
     throw new Error('Teacher or Administrator access required.');
   }
@@ -17346,13 +17581,18 @@ async function uploadTeacherMedia(
   if (!hasToken) {
     throw new Error('Please sign in again with your Teacher or Administrator account to verify your session.');
   }
+  if (signal?.aborted) {
+    const abortErr = new Error('Upload cancelled.');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
   const fname =
     filenameHint ||
     (fileOrBlob && 'name' in fileOrBlob && (fileOrBlob as File).name) ||
     (fileOrBlob.type && fileOrBlob.type.startsWith('audio/') ? 'audio-clip.mp3' : 'pasted-image.png');
 
   if (fileOrBlob.size > TEACHER_SINGLE_SHOT_UPLOAD_LIMIT) {
-    return uploadTeacherMediaChunked(fileOrBlob, fname);
+    return uploadTeacherMediaChunked(fileOrBlob, fname, { signal });
   }
 
   const form = new FormData();
@@ -17364,11 +17604,17 @@ async function uploadTeacherMedia(
       '/api/teacher/upload-media',
       {
         method: 'POST',
+        signal,
         body: form
       },
       { retries: 0, timeoutMs: 60000 }
     );
   } catch (err: any) {
+    if (signal?.aborted || err?.name === 'AbortError') {
+      const abortErr = new Error('Upload cancelled.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     const rawMsg = String(err?.message || '').toLowerCase();
     if (rawMsg.includes('failed to fetch') || rawMsg.includes('networkerror')) {
       throw new Error('Network error while uploading slide media. Please check your connection and try again.');
@@ -17376,10 +17622,12 @@ async function uploadTeacherMedia(
     throw err;
   }
   if (res.status === 413) {
-    return uploadTeacherMediaChunked(fileOrBlob, fname);
+    return uploadTeacherMediaChunked(fileOrBlob, fname, { signal });
   }
   if (!res.ok || !res.data?.success || !res.data.url) {
-    throw new Error(String(res.data?.error || 'Media upload failed. Please try again.'));
+    const uploadErr: any = new Error(String(res.data?.error || 'Media upload failed. Please try again.'));
+    uploadErr.status = res.status;
+    throw uploadErr;
   }
   if (res.data.githubPath && res.data.cloudflareUrl) {
     try {
@@ -17399,12 +17647,28 @@ async function uploadTeacherMedia(
 
 async function importTeacherPptx(
   file: File,
-  onProgress?: (progress: { stage: string; current: number; total: number; detail?: string }) => void
+  onProgress?: (progress: {
+    stage: string;
+    current: number;
+    total: number;
+    percent?: number;
+    bytesOriginal?: number;
+    bytesOptimized?: number;
+    dedupedCount?: number;
+    retrying?: number;
+    detail?: string;
+  }) => void,
+  importOpts?: { quality?: 'fast' | 'balanced' | 'high'; signal?: AbortSignal; concurrency?: number }
 ): Promise<{
   title: string;
   templateLevel: string;
   subject: string;
   slides: any[];
+  mediaUploaded?: number;
+  mediaSkipped?: number;
+  bytesOriginal?: number;
+  bytesOptimized?: number;
+  dedupedCount?: number;
 }> {
   if (!getComputedTeacher() || !state.user) {
     throw new Error('Teacher or Administrator access required.');
@@ -17418,13 +17682,17 @@ async function importTeacherPptx(
     throw new Error('Please sign in again with your Teacher or Administrator account to verify your session.');
   }
 
-  // Primary path: parse .pptx directly in the browser and upload only extracted media assets.
-  // Works reliably on Cloudflare Workers / jiede-edu.com without request size or timeout errors.
+  // Primary path: parse .pptx directly in the browser, compress & deduplicate media, and upload concurrently.
+  // Works reliably on Cloudflare Workers / jiede-edu.com and slower connections without request size or timeout errors.
   const browserImporter = (window as any).LinguaPptxImporter;
   if (browserImporter && typeof browserImporter.importPptxInBrowser === 'function') {
     return browserImporter.importPptxInBrowser(file, {
-      uploadMedia: (blob: Blob, filenameHint?: string) => uploadTeacherMedia(blob, filenameHint),
-      onProgress
+      uploadMedia: (blob: Blob, filenameHint?: string, uploadOpts?: { signal?: AbortSignal }) =>
+        uploadTeacherMedia(blob, filenameHint, uploadOpts),
+      onProgress,
+      quality: importOpts?.quality,
+      signal: importOpts?.signal,
+      concurrency: importOpts?.concurrency || 3
     });
   }
 
@@ -17674,10 +17942,13 @@ const LinguaAuth = {
   adminPurgeEmail,
   adminCreateUserAccount,
   fetchTeacherPresentations,
+  fetchTeacherPresentationById,
+  readCachedTeacherPresentations,
   saveTeacherPresentation,
   deleteTeacherPresentation,
   fetchStudentLessonSlideDecks,
   fetchTeacherWorkspaceData,
+  readCachedTeacherWorkspace,
   saveTeacherOnlineClass,
   saveTeacherBatchAttendance,
   adminFetchClassBatches,

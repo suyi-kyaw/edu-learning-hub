@@ -769,12 +769,18 @@
     mobileNavOpen: false,
     decks: [],
     loadingDecks: false,
+    refreshingDecks: false,
+    openingDeckId: '',
+    decksFetchedAt: 0,
     batches: [],
     studentSummaries: [],
     loadingWorkspace: false,
+    refreshingWorkspace: false,
+    workspaceFetchedAt: 0,
     workbook: null,
     workbookLessons: [],
     loadingWorkbook: false,
+    workbookFetchedAt: 0,
     classBatchFilter: 'all',
     classSearch: '',
     progressBatchFilter: 'all',
@@ -825,6 +831,9 @@
   }
 
   function hydrateDeckRecord(raw) {
+    const hasSlidesArray = Array.isArray(raw.slides) && raw.slides.length > 0;
+    const hasSlidesJson = typeof raw.slidesJson === 'string' && raw.slidesJson.trim().length > 2;
+    const isSummary = Boolean(raw.summaryOnly) && !hasSlidesArray && !hasSlidesJson;
     const deck = {
       id: String(raw.id || raw.presentationId || uidShort('deck')),
       title: String(raw.title || 'Untitled Presentation'),
@@ -836,13 +845,16 @@
       ownerUid: String(raw.ownerUid || ''),
       ownerName: String(raw.ownerName || 'Teacher'),
       slideCount: Number(raw.slideCount ?? raw.slidesCount) || 0,
-      slidesJson: String(raw.slidesJson || '[]'),
+      slidesJson: isSummary ? '[]' : String(raw.slidesJson || '[]'),
+      summaryOnly: isSummary,
       createdAt: String(raw.createdAt || new Date().toISOString()),
       updatedAt: String(raw.updatedAt || new Date().toISOString()),
-      slides: Array.isArray(raw.slides) ? raw.slides.map((s) => makeSlide(s)) : null
+      slides: hasSlidesArray ? raw.slides.map((s) => makeSlide(s)) : null
     };
-    parseDeckSlides(deck);
-    deck.slideCount = deck.slides.length;
+    if (!isSummary) {
+      parseDeckSlides(deck);
+      deck.slideCount = deck.slides.length;
+    }
     return deck;
   }
 
@@ -869,8 +881,13 @@
 
   async function persistDeckNow(deck, silent) {
     if (!deck) return;
+    if (deck.summaryOnly) {
+      // Safety guardrail: never overwrite a server deck from an unhydrated summary stub
+      return;
+    }
     const api = getAuthApi();
     if (!api || typeof api.saveTeacherPresentation !== 'function') return;
+    parseDeckSlides(deck);
     deck.slideCount = deck.slides.length;
     deck.slidesJson = JSON.stringify(deck.slides);
     deck.updatedAt = new Date().toISOString();
@@ -912,13 +929,129 @@
     }, 650);
   }
 
-  async function loadDecksForUser() {
+  const TEACHER_CACHE_TTL_MS = 60000;
+  const LESSON_CACHE_STORAGE_KEY = 'linguapath_cms_lessons_v3';
+
+  function isActiveNavUsingDecks() {
+    return appState.activeNav === 'slides' || appState.activeNav === 'dashboard';
+  }
+
+  function isActiveNavUsingWorkspace() {
+    return ['dashboard', 'classes', 'progress', 'online', 'guides'].includes(appState.activeNav);
+  }
+
+  function hydrateCachedPortalData() {
     const api = getAuthApi();
-    if (!api || typeof api.fetchTeacherPresentations !== 'function') return;
-    appState.loadingDecks = true;
+    let changed = false;
+    if (api && typeof api.readCachedTeacherPresentations === 'function' && appState.decks.length === 0) {
+      const cachedDecks = api.readCachedTeacherPresentations();
+      if (Array.isArray(cachedDecks) && cachedDecks.length > 0) {
+        appState.decks = cachedDecks.map(hydrateDeckRecord);
+        changed = true;
+      }
+    }
+    if (api && typeof api.readCachedTeacherWorkspace === 'function' && appState.batches.length === 0) {
+      const cachedWs = api.readCachedTeacherWorkspace();
+      if (cachedWs && (cachedWs.batches.length > 0 || cachedWs.studentSummaries.length > 0)) {
+        appState.batches = cachedWs.batches;
+        appState.studentSummaries = cachedWs.studentSummaries;
+        changed = true;
+      }
+    }
+    if (!appState.workbook) {
+      try {
+        const raw = localStorage.getItem(LESSON_CACHE_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.sheets && Array.isArray(parsed.sheets.Lessons)) {
+            appState.workbook = parsed;
+            appState.workbookLessons = parsed.sheets.Lessons;
+            if (!appState.guideLessonId && appState.workbookLessons.length > 0) {
+              const hsk2First = appState.workbookLessons.find((r) => /hsk\s*0*2/i.test(`${r.course || ''} ${r.level || ''} ${r.id || ''}`));
+              appState.guideLessonId = String((hsk2First || appState.workbookLessons[0]).id || '');
+            }
+            changed = true;
+          }
+        }
+      } catch (_) {}
+    }
+    return changed;
+  }
+
+  function renderRefreshStatusBadge(isRefreshing, forceAction) {
+    if (isRefreshing) {
+      return `<span class="teacher-inline-meta teacher-refresh-badge" role="status" aria-live="polite">Refreshing…</span>`;
+    }
+    if (forceAction) {
+      return `<button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-teacher-force-refresh="${escapeHTML(forceAction)}">Refresh</button>`;
+    }
+    return '';
+  }
+
+  function bindForceRefreshButtons(root) {
+    root.querySelectorAll('[data-teacher-force-refresh]').forEach((btn) => {
+      btn.onclick = () => {
+        const scope = btn.getAttribute('data-teacher-force-refresh');
+        if (scope === 'decks') void loadDecksForUser({ force: true });
+        else if (scope === 'workspace') void loadTeacherPortalWorkspace({ force: true });
+        else if (scope === 'all') {
+          void loadTeacherPortalWorkspace({ force: true });
+          if (!isTeachingSlidesHidden()) void loadDecksForUser({ force: true });
+          void loadCurriculumWorkbookForPortal({ force: true });
+        }
+      };
+    });
+  }
+
+  async function ensureDeckHydrated(deck) {
+    if (!deck) return null;
+    if (!deck.summaryOnly && Array.isArray(deck.slides) && deck.slides.length > 0) {
+      return deck;
+    }
+    if (!deck.summaryOnly && typeof deck.slidesJson === 'string' && deck.slidesJson.trim().length > 2) {
+      parseDeckSlides(deck);
+      deck.slideCount = deck.slides.length;
+      return deck;
+    }
+    const api = getAuthApi();
+    if (!api || typeof api.fetchTeacherPresentationById !== 'function') {
+      return deck;
+    }
+    appState.openingDeckId = deck.id;
     renderRoot();
     try {
-      const rows = await api.fetchTeacherPresentations();
+      const fullRaw = await api.fetchTeacherPresentationById(deck.id);
+      if (!fullRaw) {
+        throw new Error('Could not load this presentation. Please check your connection and try again.');
+      }
+      const hydrated = hydrateDeckRecord({ ...fullRaw, summaryOnly: false });
+      const idx = appState.decks.findIndex((d) => d.id === deck.id);
+      if (idx >= 0) appState.decks[idx] = hydrated;
+      else appState.decks.unshift(hydrated);
+      return hydrated;
+    } finally {
+      appState.openingDeckId = '';
+      if (isActiveNavUsingDecks()) renderRoot();
+    }
+  }
+
+  async function loadDecksForUser(opts) {
+    const force = Boolean(opts && opts.force);
+    const api = getAuthApi();
+    if (!api || typeof api.fetchTeacherPresentations !== 'function') return;
+    if (!force && appState.decksFetchedAt > 0 && Date.now() - appState.decksFetchedAt < TEACHER_CACHE_TTL_MS) {
+      return;
+    }
+    const hasExisting = appState.decks.length > 0;
+    if (hasExisting) {
+      appState.refreshingDecks = true;
+    } else {
+      appState.loadingDecks = true;
+    }
+    if (isActiveNavUsingDecks()) renderRoot();
+    try {
+      // Load lightweight summary metadata first; full slides fetch on open/edit/duplicate/export
+      const rows = await api.fetchTeacherPresentations({ summary: true });
       let hydrated = (rows || []).map(hydrateDeckRecord);
       if (hydrated.length === 0 && !appState.initialSeeded) {
         appState.initialSeeded = true;
@@ -929,35 +1062,72 @@
           await api.saveTeacherPresentation(d).catch(() => {});
         }
       }
-      appState.decks = hydrated;
+      // Preserve in-memory hydrated slides if timestamps match
+      const memById = new Map();
+      appState.decks.forEach((d) => {
+        if (d && !d.summaryOnly && Array.isArray(d.slides) && d.slides.length > 0) {
+          memById.set(d.id, d);
+        }
+      });
+      appState.decks = hydrated.map((d) => {
+        if (d.summaryOnly) {
+          const prev = memById.get(d.id);
+          if (prev && prev.updatedAt === d.updatedAt) {
+            return prev;
+          }
+        }
+        return d;
+      });
+      appState.decksFetchedAt = Date.now();
     } catch (_) {
-      appState.decks = [];
+      // Keep cached decks on screen if a background refresh fails
+      if (!hasExisting) appState.decks = [];
     } finally {
       appState.loadingDecks = false;
-      renderRoot();
+      appState.refreshingDecks = false;
+      if (isActiveNavUsingDecks()) renderRoot();
     }
   }
 
-  async function loadTeacherPortalWorkspace() {
+  async function loadTeacherPortalWorkspace(opts) {
+    const force = Boolean(opts && opts.force);
     const api = getAuthApi();
     if (!api || typeof api.fetchTeacherWorkspaceData !== 'function') return;
-    appState.loadingWorkspace = true;
-    renderRoot();
+    if (!force && appState.workspaceFetchedAt > 0 && Date.now() - appState.workspaceFetchedAt < TEACHER_CACHE_TTL_MS) {
+      return;
+    }
+    const hasExisting = appState.batches.length > 0 || appState.studentSummaries.length > 0;
+    if (hasExisting) {
+      appState.refreshingWorkspace = true;
+    } else {
+      appState.loadingWorkspace = true;
+    }
+    if (isActiveNavUsingWorkspace()) renderRoot();
     try {
       const data = await api.fetchTeacherWorkspaceData();
       appState.batches = Array.isArray(data?.batches) ? data.batches : [];
       appState.studentSummaries = Array.isArray(data?.studentSummaries) ? data.studentSummaries : [];
+      appState.workspaceFetchedAt = Date.now();
     } catch (_) {
-      appState.batches = [];
-      appState.studentSummaries = [];
+      // Preserve cached data on temporary network failure
+      if (!hasExisting) {
+        appState.batches = [];
+        appState.studentSummaries = [];
+      }
     } finally {
       appState.loadingWorkspace = false;
-      renderRoot();
+      appState.refreshingWorkspace = false;
+      if (isActiveNavUsingWorkspace()) renderRoot();
     }
   }
 
-  async function loadCurriculumWorkbookForPortal() {
-    appState.loadingWorkbook = true;
+  async function loadCurriculumWorkbookForPortal(opts) {
+    const force = Boolean(opts && opts.force);
+    if (!force && appState.workbookFetchedAt > 0 && Date.now() - appState.workbookFetchedAt < TEACHER_CACHE_TTL_MS * 5) {
+      return;
+    }
+    const hadCached = Boolean(appState.workbook && appState.workbookLessons.length > 0);
+    appState.loadingWorkbook = !hadCached;
     try {
       let wb = null;
       const api = getAuthApi();
@@ -979,7 +1149,7 @@
       }
       if (!wb || !wb.sheets) {
         try {
-          const res = await fetch(`data/lessons.json?t=${Date.now()}`, { cache: 'no-store' });
+          const res = await fetch('data/lessons.json');
           const ct = res && res.headers ? String(res.headers.get('content-type') || '') : '';
           if (res.ok && !/text\/html/i.test(ct)) wb = await res.json();
         } catch (_) {}
@@ -988,6 +1158,10 @@
         appState.workbook = wb;
         const rows = Array.isArray(wb.sheets.Lessons) ? wb.sheets.Lessons : [];
         appState.workbookLessons = rows;
+        appState.workbookFetchedAt = Date.now();
+        try {
+          localStorage.setItem(LESSON_CACHE_STORAGE_KEY, JSON.stringify(wb));
+        } catch (_) {}
         if (!appState.guideLessonId && rows.length > 0) {
           const hsk2First = rows.find((r) => /hsk\s*0*2/i.test(`${r.course || ''} ${r.level || ''} ${r.id || ''}`));
           appState.guideLessonId = String((hsk2First || rows[0]).id || '');
@@ -995,7 +1169,9 @@
       }
     } finally {
       appState.loadingWorkbook = false;
-      renderRoot();
+      if (appState.activeNav === 'guides' || appState.activeNav === 'slides') {
+        renderRoot();
+      }
     }
   }
 
@@ -1007,8 +1183,10 @@
       return;
     }
     try {
-      window.LinguaAuthUI?.showToast?.(`Preparing PDF export for "${deck.title}"…`);
-      await exporter.downloadDeckAsPdf(deck, `${deck.title || 'teaching-slides'}.pdf`);
+      const fullDeck = await ensureDeckHydrated(deck);
+      if (!fullDeck) return;
+      window.LinguaAuthUI?.showToast?.(`Preparing PDF export for "${fullDeck.title}"…`);
+      await exporter.downloadDeckAsPdf(fullDeck, `${fullDeck.title || 'teaching-slides'}.pdf`);
       window.LinguaAuthUI?.showToast?.('Teaching Slides exported as PDF.');
     } catch (err) {
       window.LinguaAuthUI?.showToast?.(err instanceof Error ? err.message : 'PDF export failed.', 'error');
@@ -1023,8 +1201,10 @@
       return;
     }
     try {
-      window.LinguaAuthUI?.showToast?.(`Preparing PPTX export for "${deck.title}"…`);
-      await exporter.downloadDeckAsPptx(deck, `${deck.title || 'teaching-slides'}.pptx`);
+      const fullDeck = await ensureDeckHydrated(deck);
+      if (!fullDeck) return;
+      window.LinguaAuthUI?.showToast?.(`Preparing PPTX export for "${fullDeck.title}"…`);
+      await exporter.downloadDeckAsPptx(fullDeck, `${fullDeck.title || 'teaching-slides'}.pptx`);
       window.LinguaAuthUI?.showToast?.('Teaching Slides exported as PPTX.');
     } catch (err) {
       window.LinguaAuthUI?.showToast?.(err instanceof Error ? err.message : 'PPTX export failed.', 'error');
@@ -1041,17 +1221,23 @@
       renderRoot();
       return;
     }
-    deck.lessonId = cleanId;
-    deck.lessonTitle = matched ? String(matched.title || matched.chineseTitle || cleanId) : '';
-    deck.linkToLessonDownload = Boolean(linkFlag && cleanId);
-    renderRoot();
-    await persistDeckNow(deck, true);
-    if (window.LinguaAuthUI?.showToast) {
-      window.LinguaAuthUI.showToast(
-        deck.linkToLessonDownload
-          ? `Linked "${deck.title}" to ${deck.lessonTitle || deck.lessonId} for student PDF download.`
-          : 'Unlinked from student Lesson Page PDF downloads.'
-      );
+    try {
+      const targetDeck = deck.summaryOnly ? await ensureDeckHydrated(deck) : deck;
+      if (!targetDeck) return;
+      targetDeck.lessonId = cleanId;
+      targetDeck.lessonTitle = matched ? String(matched.title || matched.chineseTitle || cleanId) : '';
+      targetDeck.linkToLessonDownload = Boolean(linkFlag && cleanId);
+      renderRoot();
+      await persistDeckNow(targetDeck, true);
+      if (window.LinguaAuthUI?.showToast) {
+        window.LinguaAuthUI.showToast(
+          targetDeck.linkToLessonDownload
+            ? `Linked "${targetDeck.title}" to ${targetDeck.lessonTitle || targetDeck.lessonId} for student PDF download.`
+            : 'Unlinked from student Lesson Page PDF downloads.'
+        );
+      }
+    } catch (err) {
+      window.LinguaAuthUI?.showToast?.(err instanceof Error ? err.message : 'Could not update lesson tag.', 'error');
     }
   }
 
@@ -2492,6 +2678,54 @@
     };
   }
 
+  const UPLOAD_QUALITY_STORAGE_KEY = 'jiede_upload_quality_preset';
+  const UPLOAD_QUALITY_OPTIONS = [
+    { id: 'fast', label: 'Fast', hint: 'Smallest files · best for slow 3G/4G (max 960px WebP)' },
+    { id: 'balanced', label: 'Balanced', hint: 'Sharp Chinese text · compact size (max 1280px WebP)' },
+    { id: 'high', label: 'High', hint: 'Sharpest detail · larger upload (max 1600px WebP)' }
+  ];
+
+  function readSavedUploadQuality() {
+    try {
+      const saved = String(localStorage.getItem(UPLOAD_QUALITY_STORAGE_KEY) || '').toLowerCase();
+      if (saved === 'fast' || saved === 'balanced' || saved === 'high') return saved;
+    } catch {}
+    return 'balanced';
+  }
+
+  function formatBytesLocal(bytes) {
+    const n = Math.max(0, Number(bytes) || 0);
+    if (n < 1024) return `${Math.round(n)} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function isUploadAbortError(err) {
+    if (!err) return false;
+    if (err.name === 'AbortError') return true;
+    const msg = String(err.message || err).toLowerCase();
+    return msg.includes('upload cancelled') || msg.includes('aborted');
+  }
+
+  async function runFallbackPool(items, concurrency, worker, signal) {
+    const out = new Array(items.length);
+    let idx = 0;
+    const limit = Math.max(1, Math.min(items.length, concurrency || 3));
+    const runners = Array.from({ length: limit }, async () => {
+      while (idx < items.length) {
+        if (signal && signal.aborted) {
+          const e = new Error('Upload cancelled.');
+          e.name = 'AbortError';
+          throw e;
+        }
+        const i = idx++;
+        out[i] = await worker(items[i], i);
+      }
+    });
+    await Promise.all(runners);
+    return out;
+  }
+
   // --- Upload PowerPoint (.pptx) or PDF Modal ---
   function openUploadDeckModal() {
     const backdrop = document.getElementById('teacherModalBackdrop');
@@ -2500,13 +2734,18 @@
 
     let selectedFile = null;
     let isUploading = false;
+    let activeAbortCtrl = null;
+    let selectedQuality = readSavedUploadQuality();
+
+    const activeQualityMeta =
+      UPLOAD_QUALITY_OPTIONS.find((q) => q.id === selectedQuality) || UPLOAD_QUALITY_OPTIONS[1];
 
     dialog.innerHTML = `
       <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:16px;">
         <div>
           <span class="teacher-eyebrow">Slide Deck Importer</span>
           <h2 style="margin:2px 0 4px; font-size:1.3rem;">Upload Slides from Device</h2>
-          <p style="margin:0; font-size:0.88rem; color:var(--text-muted, #64748b);">Import an editable <strong>.pptx</strong> slide deck or a <strong>.pdf</strong> file directly into the studio.</p>
+          <p style="margin:0; font-size:0.88rem; color:var(--text-muted, #64748b);">Import an editable <strong>.pptx</strong> slide deck or a <strong>.pdf</strong> file with automatic image compression for faster uploads.</p>
         </div>
         <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="uploadDeckCloseBtn">✕</button>
       </div>
@@ -2523,10 +2762,33 @@
         <input type="text" class="teacher-inspector-input" id="uploadDeckTitleInput" placeholder="Auto-filled from uploaded filename" />
       </div>
 
+      <div class="teacher-inspector-field" style="margin-top:12px;">
+        <label>Upload Quality</label>
+        <div class="teacher-quality-selector" role="group" aria-label="Upload compression quality">
+          ${UPLOAD_QUALITY_OPTIONS.map(
+            (opt) => `
+            <button
+              type="button"
+              class="teacher-quality-btn ${opt.id === selectedQuality ? 'is-active' : ''}"
+              data-upload-quality="${opt.id}"
+              aria-pressed="${opt.id === selectedQuality ? 'true' : 'false'}"
+            >${escapeHTML(opt.label)}</button>
+          `
+          ).join('')}
+        </div>
+        <div class="teacher-quality-hint" id="uploadDeckQualityHint">${escapeHTML(activeQualityMeta.hint)}</div>
+      </div>
+
       <div class="teacher-ai-error" id="uploadDeckErr" role="alert" style="margin-top:12px;" hidden></div>
-      <div class="teacher-ai-loading" id="uploadDeckProgress" style="margin-top:12px;" hidden>
-        <span class="teacher-ai-spinner" aria-hidden="true"></span>
-        <span id="uploadDeckProgressText">Processing presentation…</span>
+      <div class="teacher-upload-progress" id="uploadDeckProgress" style="margin-top:12px;" hidden>
+        <div class="teacher-upload-progress-top">
+          <span id="uploadDeckProgressText">Processing presentation…</span>
+          <span class="teacher-upload-progress-pct" id="uploadDeckProgressPct">0%</span>
+        </div>
+        <div class="teacher-upload-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="uploadDeckProgressTrack">
+          <div class="teacher-upload-progress-fill" id="uploadDeckProgressFill" style="width:0%;"></div>
+        </div>
+        <div class="teacher-upload-progress-meta" id="uploadDeckProgressMeta">Compressing &amp; uploading up to 3 items at once with auto-retry</div>
       </div>
 
       <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
@@ -2538,25 +2800,78 @@
     backdrop.hidden = false;
     backdrop.setAttribute('aria-hidden', 'false');
 
-    const closeModal = () => {
-      if (isUploading) return;
-      backdrop.hidden = true;
-      backdrop.setAttribute('aria-hidden', 'true');
-    };
-    document.getElementById('uploadDeckCloseBtn').onclick = closeModal;
-    document.getElementById('uploadDeckCancelBtn').onclick = closeModal;
-    backdrop.onclick = (e) => {
-      if (e.target === backdrop) closeModal();
-    };
-
     const dropzone = document.getElementById('uploadDeckDropzone');
     const fileInput = document.getElementById('uploadDeckFileInput');
     const fileLabel = document.getElementById('uploadDeckFileLabel');
     const titleInput = document.getElementById('uploadDeckTitleInput');
+    const qualityHint = document.getElementById('uploadDeckQualityHint');
     const errBox = document.getElementById('uploadDeckErr');
     const progBox = document.getElementById('uploadDeckProgress');
     const progText = document.getElementById('uploadDeckProgressText');
+    const progPct = document.getElementById('uploadDeckProgressPct');
+    const progFill = document.getElementById('uploadDeckProgressFill');
+    const progTrack = document.getElementById('uploadDeckProgressTrack');
+    const progMeta = document.getElementById('uploadDeckProgressMeta');
+    const cancelBtn = document.getElementById('uploadDeckCancelBtn');
+    const closeBtn = document.getElementById('uploadDeckCloseBtn');
     const submitBtn = document.getElementById('uploadDeckSubmitBtn');
+
+    function setProgressUI(percent, text, meta) {
+      const p = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+      if (progPct) progPct.textContent = `${p}%`;
+      if (progFill) progFill.style.width = `${p}%`;
+      if (progTrack) progTrack.setAttribute('aria-valuenow', String(p));
+      if (text && progText) progText.textContent = text;
+      if (meta && progMeta) progMeta.textContent = meta;
+    }
+
+    function setQualityButtonsEnabled(enabled) {
+      dialog.querySelectorAll('[data-upload-quality]').forEach((btn) => {
+        btn.disabled = !enabled;
+      });
+    }
+
+    const cancelActiveUpload = () => {
+      if (!isUploading || !activeAbortCtrl) return;
+      cancelBtn.disabled = true;
+      cancelBtn.textContent = 'Cancelling…';
+      progText.textContent = 'Cancelling upload…';
+      try {
+        activeAbortCtrl.abort();
+      } catch {}
+    };
+
+    const closeModal = () => {
+      if (isUploading) {
+        cancelActiveUpload();
+        return;
+      }
+      backdrop.hidden = true;
+      backdrop.setAttribute('aria-hidden', 'true');
+    };
+    closeBtn.onclick = closeModal;
+    cancelBtn.onclick = closeModal;
+    backdrop.onclick = (e) => {
+      if (e.target === backdrop && !isUploading) closeModal();
+    };
+
+    dialog.querySelectorAll('[data-upload-quality]').forEach((btn) => {
+      btn.onclick = () => {
+        if (isUploading) return;
+        const chosen = btn.getAttribute('data-upload-quality') || 'balanced';
+        selectedQuality = chosen;
+        try {
+          localStorage.setItem(UPLOAD_QUALITY_STORAGE_KEY, chosen);
+        } catch {}
+        dialog.querySelectorAll('[data-upload-quality]').forEach((b) => {
+          const isAct = b.getAttribute('data-upload-quality') === chosen;
+          b.classList.toggle('is-active', isAct);
+          b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+        });
+        const meta = UPLOAD_QUALITY_OPTIONS.find((q) => q.id === chosen);
+        if (qualityHint && meta) qualityHint.textContent = meta.hint;
+      };
+    });
 
     function handlePickedFile(file) {
       if (!file) return;
@@ -2578,7 +2893,7 @@
         return;
       }
       selectedFile = file;
-      fileLabel.textContent = `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+      fileLabel.textContent = `${file.name} (${formatBytesLocal(file.size)})`;
       if (titleInput && !titleInput.value.trim()) {
         titleInput.value = file.name.replace(/\.(pptx|pdf)$/i, '').trim();
       }
@@ -2594,7 +2909,7 @@
     };
     dropzone.ondragover = (e) => {
       e.preventDefault();
-      dropzone.classList.add('is-dragover');
+      if (!isUploading) dropzone.classList.add('is-dragover');
     };
     dropzone.ondragleave = () => dropzone.classList.remove('is-dragover');
     dropzone.ondrop = (e) => {
@@ -2612,11 +2927,18 @@
       if (!api) return;
 
       isUploading = true;
+      activeAbortCtrl = new AbortController();
+      const signal = activeAbortCtrl.signal;
+
       errBox.hidden = true;
       progBox.hidden = false;
       submitBtn.disabled = true;
-      document.getElementById('uploadDeckCancelBtn').disabled = true;
-      document.getElementById('uploadDeckCloseBtn').disabled = true;
+      setQualityButtonsEnabled(false);
+      titleInput.disabled = true;
+      closeBtn.disabled = true;
+      cancelBtn.disabled = false;
+      cancelBtn.textContent = 'Cancel Upload';
+      setProgressUI(3, 'Preparing upload…', 'Uploading up to 3 items at once with auto-retry');
 
       try {
         const lower = String(selectedFile.name || '').toLowerCase();
@@ -2624,15 +2946,25 @@
         let importedDeckData = null;
 
         if (lower.endsWith('.pptx')) {
-          progText.textContent = 'Parsing slide deck (.pptx) & extracting media…';
+          setProgressUI(4, 'Parsing slide deck (.pptx) & extracting media…');
           if (typeof api.importTeacherPptx !== 'function') {
             throw new Error('Slide importer is still loading. Please refresh and try again.');
           }
-          importedDeckData = await api.importTeacherPptx(selectedFile, (prog) => {
-            if (prog && prog.detail) {
-              progText.textContent = prog.detail;
-            }
-          });
+          importedDeckData = await api.importTeacherPptx(
+            selectedFile,
+            (prog) => {
+              if (!prog) return;
+              const pct = typeof prog.percent === 'number' ? prog.percent : prog.total ? (prog.current / prog.total) * 95 : 10;
+              const saved = Math.max(0, (Number(prog.bytesOriginal) || 0) - (Number(prog.bytesOptimized) || 0));
+              const metaParts = [];
+              if (saved > 16 * 1024) metaParts.push(`Saved ${formatBytesLocal(saved)}`);
+              if (Number(prog.dedupedCount) > 0) metaParts.push(`${prog.dedupedCount} duplicate${prog.dedupedCount === 1 ? '' : 's'} reused`);
+              if (Number(prog.retrying) > 0) metaParts.push(`${prog.retrying} retry attempt${prog.retrying === 1 ? '' : 's'}`);
+              if (!metaParts.length) metaParts.push('3 parallel uploads · auto-retry enabled');
+              setProgressUI(pct, prog.detail || 'Processing slide deck…', metaParts.join(' · '));
+            },
+            { quality: selectedQuality, signal, concurrency: 3 }
+          );
         } else {
           if (!window.LinguaPdfImporter || typeof window.LinguaPdfImporter.renderPdfToSlideImages !== 'function') {
             throw new Error('PDF importer module is still loading. Please refresh and try again.');
@@ -2640,14 +2972,93 @@
           if (typeof api.uploadTeacherMedia !== 'function') {
             throw new Error('Media upload service unavailable.');
           }
-          progText.textContent = 'Rendering PDF pages…';
-          const pages = await window.LinguaPdfImporter.renderPdfToSlideImages(selectedFile, (done, total) => {
-            progText.textContent = `Rendering PDF page ${done} of ${total}…`;
+          setProgressUI(5, 'Rendering PDF pages…', `Compressing pages in ${selectedQuality} mode`);
+          const pdfResult = await window.LinguaPdfImporter.renderPdfToSlideImages(selectedFile, {
+            quality: selectedQuality,
+            signal,
+            onProgress: (done, total) => {
+              const pct = 5 + Math.round((done / Math.max(1, total)) * 35);
+              setProgressUI(pct, `Rendering & compressing PDF page ${done} of ${total}…`, `${selectedQuality.charAt(0).toUpperCase() + selectedQuality.slice(1)} mode`);
+            }
           });
+          // Handle both { title, pages } object and legacy array return shape cleanly
+          const pages = Array.isArray(pdfResult)
+            ? pdfResult
+            : Array.isArray(pdfResult?.pages)
+            ? pdfResult.pages
+            : [];
+          if (pages.length === 0) {
+            throw new Error('No readable pages were found in this PDF file.');
+          }
+
+          const pdfTotalBytes = pages.reduce((acc, p) => acc + (p?.blob?.size || 0), 0);
+          const pptxHelpers = window.LinguaPptxImporter || {};
+          const runPool =
+            typeof pptxHelpers.runWithConcurrencyPool === 'function'
+              ? pptxHelpers.runWithConcurrencyPool
+              : runFallbackPool;
+          const runRetry =
+            typeof pptxHelpers.runUploadWithRetry === 'function'
+              ? pptxHelpers.runUploadWithRetry
+              : async (fn) => fn();
+
+          let uploadedCount = 0;
+          let retryCount = 0;
+          const uploadedUrls = new Array(pages.length).fill('');
+          let skippedPages = 0;
+
+          await runPool(
+            pages,
+            3,
+            async (pageItem, i) => {
+              if (signal.aborted) {
+                const abortErr = new Error('Upload cancelled.');
+                abortErr.name = 'AbortError';
+                throw abortErr;
+              }
+              try {
+                const fname = pageItem.filename || `pdf-slide-${i + 1}.webp`;
+                const uploaded = await runRetry(
+                  () => api.uploadTeacherMedia(pageItem.blob, fname, { signal }),
+                  {
+                    maxRetries: 2,
+                    baseDelayMs: 850,
+                    signal,
+                    onRetry: (attempt, maxRetries) => {
+                      retryCount++;
+                      const pct = 40 + Math.round((uploadedCount / pages.length) * 56);
+                      setProgressUI(
+                        pct,
+                        `Retrying page ${i + 1} (${attempt}/${maxRetries})…`,
+                        `Total PDF upload size: ${formatBytesLocal(pdfTotalBytes)} · ${retryCount} retry attempt${retryCount === 1 ? '' : 's'}`
+                      );
+                    }
+                  }
+                );
+                if (uploaded?.url) {
+                  uploadedUrls[i] = uploaded.url;
+                } else {
+                  skippedPages++;
+                }
+              } catch (err) {
+                if (isUploadAbortError(err) || signal.aborted) throw err;
+                skippedPages++;
+              } finally {
+                uploadedCount++;
+                const pct = 40 + Math.round((uploadedCount / pages.length) * 56);
+                setProgressUI(
+                  pct,
+                  `Uploading slide ${uploadedCount} of ${pages.length}…`,
+                  `Total compressed size: ${formatBytesLocal(pdfTotalBytes)}${retryCount ? ` · ${retryCount} retr${retryCount === 1 ? 'y' : 'ies'}` : ''}`
+                );
+              }
+            },
+            signal
+          );
+
           const pdfSlides = [];
           for (let i = 0; i < pages.length; i++) {
-            progText.textContent = `Uploading slide image ${i + 1} of ${pages.length}…`;
-            const uploaded = await api.uploadTeacherMedia(pages[i].blob, `pdf-slide-${i + 1}.webp`);
+            if (!uploadedUrls[i]) continue;
             pdfSlides.push(
               makeSlide({
                 layout: 'blank',
@@ -2664,7 +3075,7 @@
                     wPct: 100,
                     hPct: 100,
                     zIndex: 1,
-                    src: uploaded.url,
+                    src: uploadedUrls[i],
                     alt: `${selectedFile.name} Page ${i + 1}`,
                     objectFit: 'contain',
                     borderRadius: 0,
@@ -2674,14 +3085,27 @@
               })
             );
           }
+          if (pdfSlides.length === 0) {
+            throw new Error('Could not upload any PDF slide images. Please check your internet connection and try Fast quality.');
+          }
           importedDeckData = {
-            title: selectedFile.name.replace(/\.pdf$/i, '').trim() || 'Imported PDF Deck',
+            title: (pdfResult && pdfResult.title) || selectedFile.name.replace(/\.pdf$/i, '').trim() || 'Imported PDF Deck',
             templateLevel: 'Raw',
             subject: `Imported from ${selectedFile.name}`,
-            slides: pdfSlides
+            slides: pdfSlides,
+            mediaSkipped: skippedPages,
+            bytesOriginal: selectedFile.size,
+            bytesOptimized: pdfTotalBytes
           };
         }
 
+        if (signal.aborted) {
+          const abortErr = new Error('Upload cancelled.');
+          abortErr.name = 'AbortError';
+          throw abortErr;
+        }
+
+        setProgressUI(99, 'Opening imported deck in Studio…');
         const slides = Array.isArray(importedDeckData?.slides) ? importedDeckData.slides.map((s) => makeSlide(s)) : [];
         if (slides.length === 0) throw new Error('No slides could be imported from this file.');
 
@@ -2708,30 +3132,43 @@
         appState.editingElementId = null;
         appState.viewMode = 'studio';
         isUploading = false;
+        activeAbortCtrl = null;
         closeModal();
         renderRoot();
         await persistDeckNow(newDeck, true);
         if (window.LinguaAuthUI?.showToast) {
           const skippedCount = Number(importedDeckData?.mediaSkipped || 0);
-          const msg =
-            skippedCount > 0
-              ? `Imported ${slides.length} slide${slides.length === 1 ? '' : 's'} into Studio (${skippedCount} media item${skippedCount === 1 ? '' : 's'} skipped or unsupported).`
-              : `Imported ${slides.length} slide${slides.length === 1 ? '' : 's'} into Studio.`;
-          window.LinguaAuthUI.showToast(msg);
+          const savedBytes = Math.max(
+            0,
+            (Number(importedDeckData?.bytesOriginal) || 0) - (Number(importedDeckData?.bytesOptimized) || 0)
+          );
+          const parts = [`Imported ${slides.length} slide${slides.length === 1 ? '' : 's'} into Studio`];
+          if (savedBytes > 24 * 1024) parts.push(`saved ${formatBytesLocal(savedBytes)}`);
+          if (skippedCount > 0) parts.push(`${skippedCount} media item${skippedCount === 1 ? '' : 's'} skipped`);
+          window.LinguaAuthUI.showToast(parts.join(' · ') + '.');
         }
       } catch (err) {
+        const wasCancelled = isUploadAbortError(err) || signal.aborted;
         isUploading = false;
+        activeAbortCtrl = null;
         progBox.hidden = true;
-        const rawErrMsg = err instanceof Error ? err.message : 'Slide import failed.';
-        const lowerErr = String(rawErrMsg || '').toLowerCase();
-        errBox.textContent =
-          lowerErr.includes('failed to fetch') || lowerErr.includes('networkerror')
-            ? 'Could not upload slide media because the connection was interrupted. Please check your internet and try again.'
-            : rawErrMsg;
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = 'Cancel';
+        closeBtn.disabled = false;
+        titleInput.disabled = false;
+        setQualityButtonsEnabled(true);
+        submitBtn.disabled = !selectedFile;
+        if (wasCancelled) {
+          errBox.textContent = 'Upload cancelled. You can choose Fast quality for smaller files and try again anytime.';
+        } else {
+          const rawErrMsg = err instanceof Error ? err.message : 'Slide import failed.';
+          const lowerErr = String(rawErrMsg || '').toLowerCase();
+          errBox.textContent =
+            lowerErr.includes('failed to fetch') || lowerErr.includes('networkerror')
+              ? 'Upload interrupted by a weak connection. Try switching Upload Quality to Fast and retry.'
+              : rawErrMsg;
+        }
         errBox.hidden = false;
-        submitBtn.disabled = false;
-        document.getElementById('uploadDeckCancelBtn').disabled = false;
-        document.getElementById('uploadDeckCloseBtn').disabled = false;
       }
     };
   }
@@ -3545,7 +3982,7 @@
 
       <div class="teacher-studio-grid">
         <!-- Left Slide Rail -->
-        <aside class="teacher-rail" aria-label="Slides List">
+        <aside class="teacher-rail" id="studioSlideRail" aria-label="Slides List">
           <div class="teacher-rail-head">
             <span>SLIDES (${slides.length})</span>
             <button type="button" class="teacher-thumb-mini-btn" id="railAddSlideBtn">+ New</button>
@@ -3571,9 +4008,26 @@
             .join('')}
         </aside>
 
-        <!-- Center Stage Slide Ribbon, Canvas Preview & Draw Toolbar -->
+        <!-- Center Stage Slide Ribbon, Prev/Next Bar, Canvas Preview & Draw Toolbar -->
         <section class="teacher-stage-col" aria-label="Slide Canvas">
           ${renderRibbonHTML(deck, slide)}
+          <div class="teacher-slide-nav-bar" role="navigation" aria-label="Slide Navigation">
+            <button
+              type="button"
+              class="teacher-slide-nav-btn"
+              id="studioPrevSlideBtn"
+              ${appState.activeSlideIndex <= 0 ? 'disabled' : ''}
+              title="Previous Slide"
+            >‹ Prev</button>
+            <span class="teacher-slide-nav-counter">Slide ${appState.activeSlideIndex + 1} / ${slides.length}</span>
+            <button
+              type="button"
+              class="teacher-slide-nav-btn"
+              id="studioNextSlideBtn"
+              ${appState.activeSlideIndex >= slides.length - 1 ? 'disabled' : ''}
+              title="Next Slide"
+            >Next ›</button>
+          </div>
           <div class="teacher-slide-frame" id="studioSlideFrame">
             ${renderSlideContentHTML(deck, slide, appState.activeSlideIndex, slides.length, true)}
             <canvas class="teacher-ink-canvas"></canvas>
@@ -3590,6 +4044,70 @@
         </aside>
       </div>
     `;
+
+    // Restore left slide rail scroll position & keep active slide comfortably visible with neighbors (e.g. 9, 10, 11)
+    const railEl = document.getElementById('studioSlideRail');
+    if (railEl) {
+      if (studioRailScrollState.deckId === deck.id) {
+        railEl.scrollTop = studioRailScrollState.scrollTop;
+        railEl.scrollLeft = studioRailScrollState.scrollLeft;
+      } else {
+        studioRailScrollState.deckId = deck.id;
+        studioRailScrollState.scrollTop = 0;
+        studioRailScrollState.scrollLeft = 0;
+      }
+      const activeThumb = railEl.querySelector(`.teacher-thumb-item[data-select-slide="${appState.activeSlideIndex}"]`);
+      if (activeThumb) {
+        const railRect = railEl.getBoundingClientRect();
+        const thumbRect = activeThumb.getBoundingClientRect();
+        const isHorizontal = railEl.scrollWidth > railEl.clientWidth + 4 && railEl.scrollHeight <= railEl.clientHeight + 4;
+        if (isHorizontal) {
+          const padX = Math.max(thumbRect.width + 10, Math.round(railEl.clientWidth * 0.22));
+          const leftEdge = thumbRect.left - railRect.left + railEl.scrollLeft;
+          const rightEdge = leftEdge + thumbRect.width;
+          if (leftEdge < railEl.scrollLeft + padX) {
+            railEl.scrollLeft = Math.max(0, leftEdge - padX);
+          } else if (rightEdge > railEl.scrollLeft + railEl.clientWidth - padX) {
+            railEl.scrollLeft = Math.max(0, rightEdge + padX - railEl.clientWidth);
+          }
+        } else {
+          // Leave room for at least one neighbor above and below so slide 9, 10, and 11 stay visible together
+          const padY = Math.max(thumbRect.height + 12, Math.round(railEl.clientHeight * 0.2));
+          const topEdge = thumbRect.top - railRect.top + railEl.scrollTop;
+          const bottomEdge = topEdge + thumbRect.height;
+          if (topEdge < railEl.scrollTop + padY) {
+            railEl.scrollTop = Math.max(0, topEdge - padY);
+          } else if (bottomEdge > railEl.scrollTop + railEl.clientHeight - padY) {
+            railEl.scrollTop = Math.max(0, bottomEdge + padY - railEl.clientHeight);
+          }
+        }
+        studioRailScrollState.scrollTop = railEl.scrollTop;
+        studioRailScrollState.scrollLeft = railEl.scrollLeft;
+      }
+      railEl.addEventListener(
+        'scroll',
+        () => {
+          studioRailScrollState.deckId = deck.id;
+          studioRailScrollState.scrollTop = railEl.scrollTop;
+          studioRailScrollState.scrollLeft = railEl.scrollLeft;
+        },
+        { passive: true }
+      );
+    }
+
+    const goToSlideIndex = (nextIdx) => {
+      const clamped = Math.max(0, Math.min(slides.length - 1, Number(nextIdx) || 0));
+      if (clamped === appState.activeSlideIndex) return;
+      appState.activeSlideIndex = clamped;
+      appState.selectedElementId = null;
+      appState.editingElementId = null;
+      appState.shapePickerOpen = false;
+      renderRoot();
+    };
+    const prevSlideBtn = document.getElementById('studioPrevSlideBtn');
+    const nextSlideBtn = document.getElementById('studioNextSlideBtn');
+    if (prevSlideBtn) prevSlideBtn.onclick = () => goToSlideIndex(appState.activeSlideIndex - 1);
+    if (nextSlideBtn) nextSlideBtn.onclick = () => goToSlideIndex(appState.activeSlideIndex + 1);
 
     // Wire Topbar & Slide Rail
     document.getElementById('studioBackLibraryBtn').onclick = () => {
@@ -4245,6 +4763,7 @@
       <section>
         <div class="teacher-section-head">
           <h2>Saved Slide Decks (${filteredDecks.length})</h2>
+          ${renderRefreshStatusBadge(appState.refreshingDecks, 'decks')}
         </div>
 
         <div class="teacher-filter-row">
@@ -4288,9 +4807,10 @@
             : `<div class="teacher-decks-grid">
                 ${filteredDecks
                   .map((d) => {
-                    const count = parseDeckSlides(d).length;
+                    const count = d.summaryOnly ? (Number(d.slideCount) || 0) : parseDeckSlides(d).length;
                     const updatedStr = d.updatedAt ? String(d.updatedAt).slice(0, 10) : '';
                     const isLinkedDownload = Boolean(d.linkToLessonDownload && d.lessonId);
+                    const isOpening = appState.openingDeckId === d.id;
                     return `
                     <article class="teacher-deck-card">
                       <div>
@@ -4320,12 +4840,12 @@
                       </div>
 
                       <div class="teacher-deck-actions">
-                        <button type="button" class="teacher-btn teacher-btn-accent teacher-btn-sm" data-deck-present="${escapeHTML(d.id)}">▶ Present</button>
-                        <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-deck-edit="${escapeHTML(d.id)}">Edit Slides</button>
-                        <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-deck-export-pdf="${escapeHTML(d.id)}">Export PDF</button>
-                        <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-deck-export-pptx="${escapeHTML(d.id)}">Export PPTX</button>
-                        <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-deck-dup="${escapeHTML(d.id)}">Duplicate</button>
-                        <button type="button" class="teacher-btn teacher-btn-danger teacher-btn-sm" data-deck-del="${escapeHTML(d.id)}">Delete</button>
+                        <button type="button" class="teacher-btn teacher-btn-accent teacher-btn-sm" data-deck-present="${escapeHTML(d.id)}" ${isOpening ? 'disabled' : ''}>${isOpening ? 'Opening…' : '▶ Present'}</button>
+                        <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-deck-edit="${escapeHTML(d.id)}" ${isOpening ? 'disabled' : ''}>${isOpening ? 'Opening…' : 'Edit Slides'}</button>
+                        <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-deck-export-pdf="${escapeHTML(d.id)}" ${isOpening ? 'disabled' : ''}>Export PDF</button>
+                        <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-deck-export-pptx="${escapeHTML(d.id)}" ${isOpening ? 'disabled' : ''}>Export PPTX</button>
+                        <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" data-deck-dup="${escapeHTML(d.id)}" ${isOpening ? 'disabled' : ''}>Duplicate</button>
+                        <button type="button" class="teacher-btn teacher-btn-danger teacher-btn-sm" data-deck-del="${escapeHTML(d.id)}" ${isOpening ? 'disabled' : ''}>Delete</button>
                       </div>
                     </article>
                   `;
@@ -4418,43 +4938,66 @@
     });
 
     root.querySelectorAll('[data-deck-present]').forEach((btn) => {
-      btn.onclick = () => {
-        appState.activeDeckId = btn.getAttribute('data-deck-present');
-        appState.activeSlideIndex = 0;
-        appState.viewMode = 'studio';
-        openPresentOverlay();
+      btn.onclick = async () => {
+        const target = appState.decks.find((x) => x.id === btn.getAttribute('data-deck-present'));
+        if (!target) return;
+        try {
+          const full = await ensureDeckHydrated(target);
+          if (!full) return;
+          appState.activeDeckId = full.id;
+          appState.activeSlideIndex = 0;
+          appState.viewMode = 'studio';
+          openPresentOverlay();
+        } catch (err) {
+          window.LinguaAuthUI?.showToast?.(err instanceof Error ? err.message : 'Could not open presentation.', 'error');
+        }
       };
     });
 
     root.querySelectorAll('[data-deck-edit]').forEach((btn) => {
-      btn.onclick = () => {
-        appState.activeDeckId = btn.getAttribute('data-deck-edit');
-        appState.activeSlideIndex = 0;
-        appState.selectedElementId = null;
-        appState.editingElementId = null;
-        appState.viewMode = 'studio';
-        renderRoot();
+      btn.onclick = async () => {
+        const target = appState.decks.find((x) => x.id === btn.getAttribute('data-deck-edit'));
+        if (!target) return;
+        try {
+          const full = await ensureDeckHydrated(target);
+          if (!full) return;
+          appState.activeDeckId = full.id;
+          appState.activeSlideIndex = 0;
+          appState.selectedElementId = null;
+          appState.editingElementId = null;
+          appState.viewMode = 'studio';
+          renderRoot();
+        } catch (err) {
+          window.LinguaAuthUI?.showToast?.(err instanceof Error ? err.message : 'Could not open presentation.', 'error');
+        }
       };
     });
 
     root.querySelectorAll('[data-deck-dup]').forEach((btn) => {
       btn.onclick = async () => {
-        const source = appState.decks.find((x) => x.id === btn.getAttribute('data-deck-dup'));
-        if (!source) return;
-        const copySlides = JSON.parse(JSON.stringify(parseDeckSlides(source)));
-        const copy = hydrateDeckRecord({
-          ...source,
-          id: uidShort('pres'),
-          title: `${source.title} (Copy)`,
-          linkToLessonDownload: false,
-          slides: copySlides,
-          slidesJson: JSON.stringify(copySlides),
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
-        });
-        appState.decks.unshift(copy);
-        renderRoot();
-        await persistDeckNow(copy, true);
+        const rawSource = appState.decks.find((x) => x.id === btn.getAttribute('data-deck-dup'));
+        if (!rawSource) return;
+        try {
+          const source = await ensureDeckHydrated(rawSource);
+          if (!source) return;
+          const copySlides = JSON.parse(JSON.stringify(parseDeckSlides(source)));
+          const copy = hydrateDeckRecord({
+            ...source,
+            id: uidShort('pres'),
+            title: `${source.title} (Copy)`,
+            linkToLessonDownload: false,
+            summaryOnly: false,
+            slides: copySlides,
+            slidesJson: JSON.stringify(copySlides),
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          });
+          appState.decks.unshift(copy);
+          renderRoot();
+          await persistDeckNow(copy, true);
+        } catch (err) {
+          window.LinguaAuthUI?.showToast?.(err instanceof Error ? err.message : 'Could not duplicate presentation.', 'error');
+        }
       };
     });
 
@@ -4979,6 +5522,7 @@
           <p class="teacher-hero-sub">Quick overview of your assigned batches, active learners, today's live sessions, and follow-up reminders.</p>
         </div>
         <div class="teacher-hero-actions">
+          ${renderRefreshStatusBadge(appState.refreshingWorkspace, 'all')}
           <button type="button" class="teacher-btn teacher-btn-secondary" data-jump-nav="online">Open Online Class</button>
           ${
             isTeachingSlidesHidden()
@@ -5142,6 +5686,9 @@
           <h1>My Classes</h1>
           <p class="teacher-hero-sub">Assigned batches, live attendance marking (Present, Late, Absent, Excused), daily streaks, and unlocked HSK 2 levels. Enrollments are managed by an Administrator.</p>
         </div>
+        <div class="teacher-hero-actions">
+          ${renderRefreshStatusBadge(appState.refreshingWorkspace || appState.loadingWorkspace, 'workspace')}
+        </div>
       </section>
 
       <div class="teacher-filter-row">
@@ -5158,7 +5705,9 @@
       </div>
 
       ${
-        batches.length === 0
+        appState.loadingWorkspace && batches.length === 0
+          ? `<div class="teacher-gate-card" style="margin:24px auto;"><p>Loading assigned classes…</p></div>`
+          : batches.length === 0
           ? `<div class="teacher-gate-card" style="margin:24px auto;">
                <h2>No assigned batches yet</h2>
                <p>Ask an Administrator to assign class batches to your educator account in Admin Console → Classes &amp; Batches.</p>
@@ -5282,6 +5831,9 @@
           <span class="teacher-eyebrow">Read-Only Analytics</span>
           <h1>Student Progress</h1>
           <p class="teacher-hero-sub">Track completion and accuracy across Listening, Reading, Writing, Speaking, and most-missed words or tones.</p>
+        </div>
+        <div class="teacher-hero-actions">
+          ${renderRefreshStatusBadge(appState.refreshingWorkspace || appState.loadingWorkspace, 'workspace')}
         </div>
       </section>
 
@@ -5442,10 +5994,15 @@
           <h1>Online Class</h1>
           <p class="teacher-hero-sub">Manage your class timetable, Zoom / Google Meet / classroom links, and quick lesson notes for live sessions.</p>
         </div>
+        <div class="teacher-hero-actions">
+          ${renderRefreshStatusBadge(appState.refreshingWorkspace || appState.loadingWorkspace, 'workspace')}
+        </div>
       </section>
 
       ${
-        batches.length === 0
+        appState.loadingWorkspace && batches.length === 0
+          ? `<div class="teacher-gate-card" style="margin:24px auto;"><p>Loading online class schedules…</p></div>`
+          : batches.length === 0
           ? `<div class="teacher-gate-card" style="margin:24px auto;">
                <h2>No assigned class batches</h2>
                <p>Once an Administrator assigns a batch to you, you can schedule live times, update meeting links, and save session notes here.</p>
@@ -6267,6 +6824,11 @@
       }
     } catch (_) {}
     renderRoot();
+    // Stale-while-revalidate quietly when switching tabs
+    if (isTeacherPortalAuthorized(appState.auth)) {
+      if (clean === 'slides' && !isTeachingSlidesHidden()) void loadDecksForUser({ force: false });
+      else if (['classes', 'progress', 'online', 'dashboard'].includes(clean)) void loadTeacherPortalWorkspace({ force: false });
+    }
   }
 
   function isTeacherPortalAuthorized(authState) {
@@ -6324,9 +6886,19 @@
     }
   }
 
+  const studioRailScrollState = { deckId: '', scrollTop: 0, scrollLeft: 0 };
+
   function renderRoot() {
     const root = document.getElementById('teacherRoot');
     if (!root) return;
+    // Capture slide rail scroll position BEFORE replacing root.innerHTML so switching/editing slides never snaps back to Slide 1
+    const existingRail = document.getElementById('studioSlideRail');
+    const existingDeck = getActiveDeck();
+    if (existingRail && existingDeck) {
+      studioRailScrollState.deckId = existingDeck.id;
+      studioRailScrollState.scrollTop = existingRail.scrollTop;
+      studioRailScrollState.scrollLeft = existingRail.scrollLeft;
+    }
     const authState = appState.auth;
     if (!authState || (!authState.ready && !authState.user)) {
       return;
@@ -6413,6 +6985,7 @@
     } else {
       renderDashboardSection(mainEl);
     }
+    bindForceRefreshButtons(mainEl);
   }
 
   let teacherMockExamManager = null;
@@ -6634,11 +7207,15 @@
         appState.guideCourseFilter = 'All';
         appState.guideLessonId = '';
         if (isAuthorized) {
+          // 1. Hydrate local caches immediately for instant 0ms first paint
+          hydrateCachedPortalData();
+          renderRoot();
+          // 2. Refresh in the background (API-first, parallel, skipping slow Firestore wait on success)
           if (!isTeachingSlidesHidden()) {
-            void loadDecksForUser();
+            void loadDecksForUser({ force: false });
           }
-          void loadTeacherPortalWorkspace();
-          void loadCurriculumWorkbookForPortal();
+          void loadTeacherPortalWorkspace({ force: false });
+          void loadCurriculumWorkbookForPortal({ force: false });
         } else {
           renderRoot();
         }

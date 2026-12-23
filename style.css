@@ -19767,6 +19767,38 @@ video:-moz-full-screen {
   flex-wrap: wrap;
 }
 
+.teacher-refresh-badge,
+.mem-refresh-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted, #64748b);
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
+.teacher-refresh-badge::before,
+.mem-refresh-badge::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f97316;
+  animation: teacherRefreshPulse 1.1s ease-in-out infinite;
+}
+
+@keyframes teacherRefreshPulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+
+[data-theme="dark"] .teacher-refresh-badge,
+[data-theme="dark"] .mem-refresh-badge {
+  color: #cbd5e1;
+}
+
 .teacher-btn {
   display: inline-flex;
   align-items: center;
@@ -21250,6 +21282,182 @@ video:-moz-full-screen {
 }
 
 [data-theme="dark"] .teacher-inspector-tip {
+  color: #cbd5e1;
+}
+
+/* Upload Quality Selector & Determinate Progress Bar */
+.teacher-quality-selector {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--bg-soft, #f1f5f9);
+  border: 1px solid var(--border-color, #e2e8f0);
+  width: 100%;
+}
+
+.teacher-quality-btn {
+  flex: 1;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted, #475569);
+  font-size: 0.85rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.teacher-quality-btn:hover:not(:disabled) {
+  color: var(--text-main, #0f172a);
+}
+
+.teacher-quality-btn.is-active {
+  background: #0d9488;
+  color: #ffffff;
+  border-color: #0f766e;
+}
+
+.teacher-quality-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.teacher-quality-hint {
+  margin-top: 6px;
+  font-size: 0.78rem;
+  color: var(--text-muted, #64748b);
+}
+
+.teacher-upload-progress {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color, #cbd5e1);
+  background: var(--bg-soft, #f8fafc);
+}
+
+.teacher-upload-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-main, #0f172a);
+  margin-bottom: 8px;
+}
+
+.teacher-upload-progress-pct {
+  font-variant-numeric: tabular-nums;
+  color: #0d9488;
+  white-space: nowrap;
+}
+
+.teacher-upload-progress-track {
+  height: 8px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+}
+
+.teacher-upload-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #0d9488;
+  transition: width 0.18s ease;
+}
+
+.teacher-upload-progress-meta {
+  margin-top: 7px;
+  font-size: 0.76rem;
+  color: var(--text-muted, #64748b);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Studio Prev / Next Slide Navigation Bar */
+.teacher-slide-nav-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color, #e2e8f0);
+  background: var(--bg-card, #ffffff);
+}
+
+.teacher-slide-nav-btn {
+  min-height: 34px;
+  padding: 5px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color, #cbd5e1);
+  background: var(--bg-soft, #f8fafc);
+  color: var(--text-main, #0f172a);
+  font-size: 0.82rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.teacher-slide-nav-btn:hover:not(:disabled) {
+  border-color: #0d9488;
+  background: rgba(13, 148, 136, 0.08);
+}
+
+.teacher-slide-nav-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.teacher-slide-nav-counter {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-muted, #475569);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+[data-theme="dark"] .teacher-quality-selector,
+[data-theme="dark"] .teacher-upload-progress,
+[data-theme="dark"] .teacher-slide-nav-bar {
+  background: #1e293b;
+  border-color: #334155;
+}
+
+[data-theme="dark"] .teacher-upload-progress-track {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+[data-theme="dark"] .teacher-quality-btn {
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .teacher-quality-btn.is-active {
+  background: #0d9488;
+  color: #ffffff;
+  border-color: #14b8a6;
+}
+
+[data-theme="dark"] .teacher-slide-nav-btn {
+  background: #0f172a;
+  color: #f1f5f9;
+  border-color: #475569;
+}
+
+[data-theme="dark"] .teacher-slide-nav-btn:hover:not(:disabled) {
+  border-color: #2dd4bf;
+  background: rgba(45, 212, 191, 0.14);
+}
+
+[data-theme="dark"] .teacher-slide-nav-counter,
+[data-theme="dark"] .teacher-quality-hint,
+[data-theme="dark"] .teacher-upload-progress-meta {
   color: #cbd5e1;
 }
 
@@ -30743,3 +30951,746 @@ html.is-mobile-portal-restricted #mobileTeacherLink {
 }
 
 
+
+/* ==========================================================================
+   PRICING CHART, LIVE CLASS GROUP MATRIX, VOUCHERS & CHECKOUT CALCULATOR
+   ========================================================================== */
+.pc-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.pc-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pc-dirty-bar {
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+  color: #78350f;
+  border-radius: 10px;
+  font-size: 0.85rem;
+}
+
+.pc-error-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border: 1px solid #ef4444;
+  background: #fef2f2;
+  color: #991b1b;
+  border-radius: 10px;
+  font-size: 0.85rem;
+}
+
+.pc-subject-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: var(--surface-muted, #f1f5f9);
+  border: 1px solid var(--border-subtle, #e2e8f0);
+  scrollbar-width: thin;
+}
+
+.pc-subject-tab {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted, #475569);
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.pc-subject-tab:hover {
+  color: var(--text-primary, #0f172a);
+  background: rgba(255, 255, 255, 0.65);
+}
+
+.pc-subject-tab.is-active {
+  background: #0f766e;
+  color: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 118, 110, 0.28);
+}
+
+[data-theme="dark"] .pc-subject-tabs {
+  background: rgba(15, 23, 42, 0.65);
+  border-color: rgba(148, 163, 184, 0.22);
+}
+
+[data-theme="dark"] .pc-subject-tab {
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .pc-subject-tab:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .pc-subject-tab.is-active {
+  background: #14b8a6;
+  color: #042f2e;
+  box-shadow: 0 1px 3px rgba(20, 184, 166, 0.35);
+}
+
+.pc-defaults-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border: 1px solid var(--border-subtle, #e2e8f0);
+  border-radius: 10px;
+  background: var(--surface-muted, #f8fafc);
+}
+
+.pc-inline-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-primary, #0f172a);
+  white-space: nowrap;
+}
+
+.pc-sm-num {
+  width: 72px;
+  padding: 6px 8px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-sm-sel {
+  width: auto;
+  padding: 6px 10px;
+}
+
+.pc-defaults-note {
+  margin-left: auto;
+  font-size: 0.78rem;
+  color: var(--text-muted, #64748b);
+}
+
+.pc-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle, #cbd5e1);
+  border-radius: 10px;
+  background: var(--surface-card, #ffffff);
+}
+
+.pc-sheet-table,
+.pc-voucher-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-sheet-table th,
+.pc-sheet-table td,
+.pc-voucher-table th,
+.pc-voucher-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border-subtle, #e2e8f0);
+  border-right: 1px solid var(--border-subtle, #e2e8f0);
+  vertical-align: middle;
+  color: var(--text-primary, #0f172a);
+}
+
+.pc-sheet-table th {
+  font-weight: 700;
+  text-align: center;
+  white-space: nowrap;
+  background: var(--surface-muted, #f8fafc);
+}
+
+.pc-sheet-table th.pc-band-est {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+.pc-sheet-table th.pc-band-live {
+  background: #ffedd5;
+  color: #9a3412;
+}
+
+.pc-sheet-table th.pc-band-monthly {
+  background: #e0f2fe;
+  color: #075985;
+}
+
+.pc-sheet-table th.pc-band-student {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.pc-sheet-table th.pc-band-teacher {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.pc-sheet-table th.pc-band-jiede {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.pc-section-divider {
+  border-right: 2px solid #94a3b8 !important;
+}
+
+.pc-group-sep-right {
+  border-right: 1.5px solid #cbd5e1 !important;
+}
+
+.pc-sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--surface-card, #ffffff);
+  min-width: 120px;
+  text-align: left !important;
+}
+
+.pc-sheet-table thead .pc-sticky-col {
+  z-index: 3;
+  background: var(--surface-muted, #f8fafc);
+}
+
+.pc-course-name-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pc-row-del-btn {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.pc-row-del-btn:hover {
+  color: #dc2626;
+  background: rgba(220, 38, 38, 0.08);
+}
+
+.pc-num-cell {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.pc-calc-cell {
+  background: rgba(248, 250, 252, 0.7);
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-cell-input {
+  width: 82px;
+  padding: 5px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-cell-input:hover {
+  border-color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.pc-cell-input:focus {
+  outline: none;
+  border-color: #f97316;
+  background: var(--surface-card, #ffffff);
+  box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.2);
+}
+
+.pc-sm-input {
+  width: 56px;
+}
+
+.pc-pct-input {
+  width: 54px;
+  padding: 3px 4px;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  text-align: right;
+  font: inherit;
+  font-size: 0.78rem;
+  background: var(--surface-card, #ffffff);
+  color: var(--text-primary, #0f172a);
+}
+
+.pc-override-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pc-live-cell.is-override .pc-cell-input {
+  border-bottom: 2px solid #d97706;
+  background: rgba(245, 158, 11, 0.08);
+  font-weight: 700;
+}
+
+.pc-reset-btn {
+  border: none;
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+  border-radius: 4px;
+  font-size: 0.74rem;
+  padding: 2px 5px;
+  cursor: pointer;
+}
+
+.pc-reset-btn:hover {
+  background: rgba(245, 158, 11, 0.28);
+}
+
+.pc-profit-pos {
+  color: #15803d;
+  font-weight: 700;
+}
+
+.pc-profit-neg {
+  color: #dc2626;
+  font-weight: 700;
+}
+
+.pc-profit-zero {
+  color: #64748b;
+  font-weight: 600;
+}
+
+.pc-empty-cell {
+  text-align: center;
+  padding: 20px;
+  color: var(--text-muted, #64748b);
+}
+
+/* Voucher Manager */
+.pc-voucher-form {
+  padding: 14px;
+  margin-bottom: 14px;
+  border: 1px solid var(--border-subtle, #e2e8f0);
+  border-radius: 10px;
+  background: var(--surface-muted, #f8fafc);
+}
+
+.pc-voucher-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 900px) {
+  .pc-voucher-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .pc-voucher-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pc-voucher-submit-row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.pc-mono-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  text-transform: uppercase;
+  font-weight: 700;
+}
+
+.pc-voucher-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.pc-filter-group {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--surface-muted, #f1f5f9);
+}
+
+.pc-filter-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted, #475569);
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 5px 11px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pc-filter-btn.is-active {
+  background: var(--surface-card, #ffffff);
+  color: var(--text-primary, #0f172a);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.pc-vch-search {
+  max-width: 240px;
+}
+
+.pc-voucher-table th {
+  text-align: left;
+  background: var(--surface-muted, #f8fafc);
+  white-space: nowrap;
+}
+
+.pc-voucher-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 700;
+  font-size: 0.84rem;
+}
+
+.pc-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-vstat-ok {
+  color: #15803d;
+  font-weight: 700;
+}
+
+.pc-vstat-muted {
+  color: #64748b;
+  font-weight: 600;
+}
+
+.pc-vch-actions {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.pc-empty-vouchers,
+.pc-muted-line {
+  padding: 18px;
+  text-align: center;
+  color: var(--text-muted, #64748b);
+  font-size: 0.85rem;
+}
+
+/* Student Purchase Request Auto-Calculator */
+.lp-calc-panel {
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid var(--border-subtle, #e2e8f0);
+  border-radius: 12px;
+  background: var(--surface-muted, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lp-calc-row-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lp-calc-heading {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-primary, #0f172a);
+}
+
+.lp-voucher-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.lp-voucher-input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--border-subtle, #cbd5e1);
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  text-transform: uppercase;
+  font-weight: 700;
+  font-size: 0.86rem;
+  background: var(--surface-card, #ffffff);
+  color: var(--text-primary, #0f172a);
+}
+
+.lp-voucher-msg {
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.lp-voucher-msg.is-ok {
+  color: #15803d;
+}
+
+.lp-voucher-msg.is-err {
+  color: #dc2626;
+}
+
+.lp-voucher-hint {
+  font-size: 0.77rem;
+  color: var(--text-muted, #64748b);
+}
+
+.lp-live-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text-primary, #0f172a);
+  cursor: pointer;
+}
+
+.lp-tier-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .lp-tier-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.lp-tier-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 11px;
+  border: 1px solid var(--border-subtle, #cbd5e1);
+  border-radius: 9px;
+  background: var(--surface-card, #ffffff);
+  color: var(--text-primary, #0f172a);
+  cursor: pointer;
+  text-align: left;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.lp-tier-btn.is-selected {
+  border-color: #f97316;
+  background: rgba(249, 115, 22, 0.08);
+}
+
+.lp-tier-btn span {
+  font-size: 0.78rem;
+  color: var(--text-muted, #475569);
+}
+
+.lp-calc-summary {
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle, #cbd5e1);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lp-calc-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 0.83rem;
+  color: var(--text-primary, #0f172a);
+}
+
+.lp-calc-line.is-savings {
+  color: #15803d;
+  font-weight: 600;
+}
+
+.lp-calc-line.is-total {
+  padding-top: 6px;
+  margin-top: 2px;
+  border-top: 1px dashed var(--border-subtle, #cbd5e1);
+  font-size: 0.96rem;
+}
+
+.lp-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dark Mode Pairing */
+[data-theme="dark"] .pc-defaults-strip,
+[data-theme="dark"] .pc-voucher-form,
+[data-theme="dark"] .lp-calc-panel {
+  background: #1e293b;
+  border-color: #334155;
+}
+
+[data-theme="dark"] .pc-table-scroll {
+  background: #0f172a;
+  border-color: #334155;
+}
+
+[data-theme="dark"] .pc-sheet-table th,
+[data-theme="dark"] .pc-sheet-table td,
+[data-theme="dark"] .pc-voucher-table th,
+[data-theme="dark"] .pc-voucher-table td {
+  border-color: #334155;
+  color: #f1f5f9;
+}
+
+[data-theme="dark"] .pc-sheet-table th,
+[data-theme="dark"] .pc-voucher-table th,
+[data-theme="dark"] .pc-sheet-table thead .pc-sticky-col {
+  background: #1e293b;
+  color: #e2e8f0;
+}
+
+[data-theme="dark"] .pc-sticky-col {
+  background: #0f172a;
+}
+
+[data-theme="dark"] .pc-calc-cell {
+  background: rgba(30, 41, 59, 0.55);
+}
+
+[data-theme="dark"] .pc-sheet-table th.pc-band-est {
+  background: #334155;
+  color: #f8fafc;
+}
+
+[data-theme="dark"] .pc-sheet-table th.pc-band-live {
+  background: #431407;
+  color: #fed7aa;
+}
+
+[data-theme="dark"] .pc-sheet-table th.pc-band-monthly {
+  background: #0c4a6e;
+  color: #bae6fd;
+}
+
+[data-theme="dark"] .pc-sheet-table th.pc-band-student {
+  background: #451a03;
+  color: #fde68a;
+}
+
+[data-theme="dark"] .pc-sheet-table th.pc-band-teacher {
+  background: #172554;
+  color: #bfdbfe;
+}
+
+[data-theme="dark"] .pc-sheet-table th.pc-band-jiede {
+  background: #052e16;
+  color: #bbf7d0;
+}
+
+[data-theme="dark"] .pc-pct-input,
+[data-theme="dark"] .pc-cell-input:focus,
+[data-theme="dark"] .lp-voucher-input,
+[data-theme="dark"] .lp-tier-btn {
+  background: #0f172a;
+  color: #f8fafc;
+  border-color: #475569;
+}
+
+[data-theme="dark"] .lp-tier-btn.is-selected {
+  border-color: #fb923c;
+  background: rgba(249, 115, 22, 0.16);
+}
+
+[data-theme="dark"] .pc-filter-group {
+  background: #0f172a;
+}
+
+[data-theme="dark"] .pc-filter-btn {
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .pc-filter-btn.is-active {
+  background: #334155;
+  color: #f8fafc;
+}
+
+[data-theme="dark"] .pc-dirty-bar {
+  background: #451a03;
+  border-color: #b45309;
+  color: #fef3c7;
+}
+
+[data-theme="dark"] .pc-error-bar {
+  background: #450a0a;
+  border-color: #b91c1c;
+  color: #fecaca;
+}
+
+[data-theme="dark"] .pc-profit-pos,
+[data-theme="dark"] .pc-vstat-ok,
+[data-theme="dark"] .lp-voucher-msg.is-ok,
+[data-theme="dark"] .lp-calc-line.is-savings {
+  color: #4ade80;
+}
+
+[data-theme="dark"] .pc-profit-neg,
+[data-theme="dark"] .lp-voucher-msg.is-err {
+  color: #f87171;
+}
+
+[data-theme="dark"] .pc-calc-heading,
+[data-theme="dark"] .lp-live-toggle-label,
+[data-theme="dark"] .lp-calc-line,
+[data-theme="dark"] .pc-inline-ctrl {
+  color: #f1f5f9;
+}
+
+[data-theme="dark"] .pc-defaults-note,
+[data-theme="dark"] .lp-voucher-hint,
+[data-theme="dark"] .lp-tier-btn span {
+  color: #94a3b8;
+}
+
+[data-theme="dark"] .pc-calc-line.is-total,
+[data-theme="dark"] .lp-calc-summary {
+  border-color: #475569;
+}

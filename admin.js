@@ -27,6 +27,7 @@
     mockExams: 'Mock Exams',
     reviews: 'Reviews',
     connection: 'Connection',
+    pricing: 'Pricing & Margins',
     rolesPermissions: 'Roles and Permission'
   };
 
@@ -1313,10 +1314,13 @@
       ? currentCourses
       : [...currentCourses, trimmed];
     const nextPrices = Object.assign({}, cfg.coursePrices || {});
-    nextPrices[trimmed] = Math.max(0, Number(price) || 0);
+    if (typeof price === 'number' && Number.isFinite(price)) {
+      nextPrices[trimmed] = Math.max(0, price);
+    }
     const nextPracticePrices = Object.assign({}, cfg.coursePracticePrices || {});
-    nextPracticePrices[trimmed] =
-      Number(practicePrice) > 0 ? Math.round(Number(practicePrice)) : getDefaultPracticePriceAdmin();
+    if (typeof practicePrice === 'number' && Number.isFinite(practicePrice) && practicePrice > 0) {
+      nextPracticePrices[trimmed] = Math.round(practicePrice);
+    }
     const nextIntroVideos = Object.assign({}, cfg.courseIntroVideos || {});
     const cleanIntro = typeof introVideoUrl === 'string' ? introVideoUrl.trim().slice(0, 1000) : '';
     if (cleanIntro) {
@@ -1362,18 +1366,32 @@
       nextCourses.push(newTrimmed);
     }
     const nextPrices = Object.assign({}, cfg.coursePrices || {});
-    if (oldSlug !== newSlug && nextPrices[oldTrimmed] !== undefined) {
-      delete nextPrices[oldTrimmed];
+    let existingPrice;
+    Object.keys(nextPrices).forEach((k) => {
+      const kSlug = courseSlug(k);
+      if (kSlug === oldSlug || kSlug === newSlug) {
+        if (existingPrice === undefined && Number.isFinite(Number(nextPrices[k]))) {
+          existingPrice = Math.max(0, Number(nextPrices[k]) || 0);
+        }
+        delete nextPrices[k];
+      }
+    });
+    if (typeof price === 'number' && Number.isFinite(price)) {
+      nextPrices[newTrimmed] = Math.max(0, price);
+    } else if (existingPrice !== undefined) {
+      nextPrices[newTrimmed] = existingPrice;
     }
-    nextPrices[newTrimmed] = Math.max(0, Number(price) || 0);
 
     const prevPrac = getCoursePracticePriceAdmin(oldTrimmed);
     const nextPracticePrices = Object.assign({}, cfg.coursePracticePrices || {});
     if (oldSlug !== newSlug && nextPracticePrices[oldTrimmed] !== undefined) {
       delete nextPracticePrices[oldTrimmed];
     }
-    nextPracticePrices[newTrimmed] =
-      Number(practicePrice) > 0 ? Math.round(Number(practicePrice)) : prevPrac;
+    if (typeof practicePrice === 'number' && Number.isFinite(practicePrice) && practicePrice > 0) {
+      nextPracticePrices[newTrimmed] = Math.round(practicePrice);
+    } else if (prevPrac > 0) {
+      nextPracticePrices[newTrimmed] = prevPrac;
+    }
 
     const prevIntro = getCourseIntroVideoAdmin(oldTrimmed);
     const nextIntroVideos = {};
@@ -5931,77 +5949,6 @@
                 )}</textarea>
               </div>
             </div>
-
-            <div class="admin-subrow">
-              <strong>Single Lesson &amp; Course Pricing (Kyat)</strong>
-              <p style="font-size:0.82rem; color:#64748b; margin:4px 0 12px;">
-                Configure global Single Lesson Full Access &amp; Practice Only prices, plus per-course Full Course &amp; Course Practice Only prices in Kyat.
-              </p>
-              <div class="admin-grid-2" style="margin-bottom:12px; padding-bottom:12px; border-bottom:1px dashed #e2e8f0;">
-                <div class="admin-field" style="margin:0;">
-                  <label for="cfgDefaultLessonPrice">Single Lesson · Full Access (Kyat)</label>
-                  <div style="display:flex; align-items:center; gap:6px;">
-                    <input type="text" inputmode="numeric" class="admin-input" id="cfgDefaultLessonPrice" style="text-align:right;" value="${escapeHTML(
-                      Number(getDefaultLessonPriceAdmin()).toLocaleString()
-                    )}" placeholder="75,000" />
-                    <span style="font-size:0.78rem; color:#64748b;">Kyat</span>
-                  </div>
-                </div>
-                <div class="admin-field" style="margin:0;">
-                  <label for="cfgDefaultPracticePrice">Single Lesson · Practice Only (Kyat)</label>
-                  <div style="display:flex; align-items:center; gap:6px;">
-                    <input type="text" inputmode="numeric" class="admin-input" id="cfgDefaultPracticePrice" style="text-align:right;" value="${escapeHTML(
-                      Number(getDefaultPracticePriceAdmin()).toLocaleString()
-                    )}" placeholder="55,000" />
-                    <span style="font-size:0.78rem; color:#64748b;">Kyat</span>
-                  </div>
-                </div>
-              </div>
-              <div style="display:flex; flex-direction:column; gap:10px;">
-                ${
-                  coursesList.length
-                    ? coursesList
-                        .map((cName) => {
-                          const fallbackVal = courseSlug(cName) === 'hsk2' ? 280000 : 100;
-                          const fallbackPracVal = courseSlug(cName) === 'hsk2' ? 200000 : getDefaultPracticePriceAdmin();
-                          const curPrice = getCoursePriceFromMap(coursePricesMap, cName, fallbackVal);
-                          const curPracticePrice = getCoursePriceFromMap(
-                            coursePracticePricesMap,
-                            cName,
-                            fallbackPracVal
-                          );
-                          const courseExCount = getCourseExerciseCountAdmin(cName);
-                          return `
-                      <div class="admin-field" style="display:grid; grid-template-columns: 1fr auto auto; gap:10px; align-items:center;">
-                        <label style="margin:0; font-weight:700;">${escapeHTML(cName)}</label>
-                        <div style="display:flex; align-items:center; gap:6px;">
-                          <span style="font-size:0.75rem; color:#64748b; font-weight:600;">Course Full</span>
-                          <input type="text" inputmode="numeric" class="admin-input" style="width:110px; text-align:right;" data-cfg-course-price="${escapeHTML(
-                            cName
-                          )}" value="${escapeHTML(Number(curPrice).toLocaleString())}" placeholder="0" />
-                          <span style="font-size:0.78rem; color:#64748b;">Kyat</span>
-                        </div>
-                        <div style="display:flex; align-items:center; gap:6px;">
-                          <span style="font-size:0.75rem; color:#64748b; font-weight:600;">Course Practice</span>
-                          ${
-                            courseExCount > 0
-                              ? `<input type="text" inputmode="numeric" class="admin-input" style="width:110px; text-align:right;" data-cfg-course-practice-price="${escapeHTML(
-                                  cName
-                                )}" value="${escapeHTML(Number(curPracticePrice).toLocaleString())}" placeholder="${escapeHTML(
-                                  fallbackPracVal.toLocaleString()
-                                )}" />
-                                <span style="font-size:0.78rem; color:#64748b;">Kyat</span>`
-                              : `<span style="font-size:0.78rem; color:#94a3b8; white-space:nowrap;">No exercises yet</span>`
-                          }
-                        </div>
-                      </div>
-                    `;
-                        })
-                        .join('')
-                    : `<span style="font-size:0.84rem; color:#64748b;">No courses defined yet. Add a course in the Lessons tab.</span>`
-                }
-              </div>
-            </div>
           </div>
         </div>
 
@@ -6174,9 +6121,7 @@
       'cfgHeroTitleHi',
       'cfgHeroSubtitle',
       'cfgHeroCta1',
-      'cfgHeroCta2',
-      'cfgDefaultLessonPrice',
-      'cfgDefaultPracticePrice'
+      'cfgHeroCta2'
     ];
     watchedHomeFields.forEach((fieldId) => {
       const el = document.getElementById(fieldId);
@@ -6187,12 +6132,6 @@
       };
       el.addEventListener('input', markDirty);
       el.addEventListener('change', markDirty);
-    });
-
-    viewport.querySelectorAll('[data-cfg-course-price]').forEach((inp) => {
-      inp.addEventListener('blur', () => {
-        inp.value = formatPriceInput(inp.value);
-      });
     });
 
     const logoInput = document.getElementById('cfgSiteLogoUrl');
@@ -6862,37 +6801,11 @@
           .map((s) => s.trim())
           .filter(Boolean);
 
-      const coursePrices = {};
-      Object.entries(coursePricesMap).forEach(([k, v]) => {
-        const kSlug = courseSlug(k);
-        if (!coursesList.some((c) => courseSlug(c) === kSlug)) {
-          coursePrices[k] = parsePriceInput(v);
-        }
-      });
-      form.querySelectorAll('[data-cfg-course-price]').forEach((inp) => {
-        const cname = inp.getAttribute('data-cfg-course-price');
-        if (cname) {
-          coursePrices[cname] = parsePriceInput(inp.value);
-        }
-      });
-
-      const prevLessonPrice = getDefaultLessonPriceAdmin();
-      const prevPracticePrice = getDefaultPracticePriceAdmin();
-      const lessonPrice = parsePriceInput(val('cfgDefaultLessonPrice'), prevLessonPrice);
-      const practicePrice = parsePriceInput(val('cfgDefaultPracticePrice'), prevPracticePrice);
-
-      const coursePracticePrices = {};
-      Object.entries(coursePracticePricesMap).forEach(([k, v]) => {
-        coursePracticePrices[k] = parsePriceInput(v);
-      });
-      form.querySelectorAll('[data-cfg-course-practice-price]').forEach((inp) => {
-        const cname = inp.getAttribute('data-cfg-course-practice-price');
-        if (cname) {
-          const fallbackCoursePrac = courseSlug(cname) === 'hsk2' ? 200000 : practicePrice;
-          const parsedVal = parsePriceInput(inp.value, fallbackCoursePrac);
-          coursePracticePrices[cname] = parsedVal >= 0 ? parsedVal : fallbackCoursePrac;
-        }
-      });
+      // Preserve existing pricing maps untouched (managed in Pricing & Margins tab).
+      const coursePrices = { ...coursePricesMap };
+      const lessonPrice = getDefaultLessonPriceAdmin();
+      const practicePrice = getDefaultPracticePriceAdmin();
+      const coursePracticePrices = { ...coursePracticePricesMap };
 
       const featuredStoryIds = Array.from(form.querySelectorAll('input[name="featStory"]:checked')).map((c) => c.value);
       const featuredReelIds = Array.from(form.querySelectorAll('input[name="featReel"]:checked')).map((c) => c.value);
@@ -7082,12 +6995,6 @@
     if (typeof cfg.heroSubtitle === 'string') setIfUntouched('cfgHeroSubtitle', cfg.heroSubtitle);
     if (typeof cfg.heroPrimaryCta === 'string') setIfUntouched('cfgHeroCta1', cfg.heroPrimaryCta);
     if (typeof cfg.heroSecondaryCta === 'string') setIfUntouched('cfgHeroCta2', cfg.heroSecondaryCta);
-    if (typeof cfg.lessonPrice === 'number' && Number.isFinite(cfg.lessonPrice)) {
-      setIfUntouched('cfgDefaultLessonPrice', Number(cfg.lessonPrice).toLocaleString());
-    }
-    if (typeof cfg.practicePrice === 'number' && Number.isFinite(cfg.practicePrice)) {
-      setIfUntouched('cfgDefaultPracticePrice', Number(cfg.practicePrice).toLocaleString());
-    }
   }
 
   function refreshFeaturedCountBadges() {
@@ -11832,37 +11739,11 @@
       <div class="admin-panel-card">
         <div class="admin-panel-head">
           <div>
-            <h2>Courses &amp; 4-Tier Pass Pricing (${coursesList.length})</h2>
-            <p>Configure Single Lesson Full Access, Single Lesson Practice Only, Course Full Access, and Course Practice Only pricing in Kyat. Saving auto-syncs to Cloudflare D1, GitHub JSON &amp; Excel, and Firestore.</p>
+            <h2>Courses (${coursesList.length})</h2>
+            <p>Manage course names, visibility, and optional Course Intro Videos. Configure all lesson, course, practice, discount, and live-class prices in <strong>Pricing &amp; Margins</strong>.</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnSaveCoursePricesInline">Save All Prices</button>
             <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnAddCourse">+ New Course</button>
-          </div>
-        </div>
-
-        <div class="admin-subrow" style="margin-bottom:14px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 14px;">
-          <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
-            <div>
-              <strong style="font-size:0.9rem; color:#0f172a;">Single-Lesson Default Pricing (Kyat)</strong>
-              <div style="font-size:0.78rem; color:#64748b; margin-top:2px;">Applies as the global default for Single Lesson Full Access &amp; Single Lesson Practice Only (and can be overridden per lesson in the Lesson Editor).</div>
-            </div>
-            <div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap;">
-              <div style="display:flex; align-items:center; gap:6px;">
-                <label for="lsDefaultLessonPrice" style="margin:0; font-size:0.8rem; font-weight:600; color:#334155;">Single Lesson · Full Access</label>
-                <input type="text" inputmode="numeric" class="admin-input" id="lsDefaultLessonPrice" style="width:115px; text-align:right; padding:4px 8px;" value="${escapeHTML(
-                  Number(getDefaultLessonPriceAdmin()).toLocaleString()
-                )}" placeholder="75,000" />
-                <span style="color:#64748b; font-size:0.8rem;">Kyat</span>
-              </div>
-              <div style="display:flex; align-items:center; gap:6px;">
-                <label for="lsDefaultPracticePrice" style="margin:0; font-size:0.8rem; font-weight:600; color:#334155;">Single Lesson · Practice Only</label>
-                <input type="text" inputmode="numeric" class="admin-input" id="lsDefaultPracticePrice" style="width:115px; text-align:right; padding:4px 8px;" value="${escapeHTML(
-                  Number(getDefaultPracticePriceAdmin()).toLocaleString()
-                )}" placeholder="55,000" />
-                <span style="color:#64748b; font-size:0.8rem;">Kyat</span>
-              </div>
-            </div>
           </div>
         </div>
 
@@ -11872,8 +11753,6 @@
               <tr>
                 <th>Course Name</th>
                 <th class="num">Lessons</th>
-                <th class="num">Course · Full Access (Kyat)</th>
-                <th class="num">Course · Practice Only (Kyat)</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -11883,15 +11762,6 @@
                   ? coursesList
                       .map((cName) => {
                         const countInCourse = lessons.filter((l) => courseSlug(getLessonCourse(l)) === courseSlug(cName)).length;
-                        const courseExCount = getCourseExerciseCountAdmin(cName);
-                        const fallbackPrice = courseSlug(cName) === 'hsk2' ? 280000 : 100;
-                        const fallbackPracPrice = courseSlug(cName) === 'hsk2' ? 200000 : getDefaultPracticePriceAdmin();
-                        const priceVal = getCoursePriceFromMap(cfgCoursePrices, cName, fallbackPrice);
-                        const pracPriceVal = getCoursePriceFromMap(
-                          cfgCoursePracticePrices,
-                          cName,
-                          fallbackPracPrice
-                        );
                         const introVidUrl = getCourseIntroVideoAdmin(cName);
                         const isCourseHidden = isCourseHiddenAdmin(cName);
                         const delDisabledAttr =
@@ -11915,28 +11785,6 @@
                               }
                             </td>
                             <td class="num">${countInCourse}</td>
-                            <td class="num">
-                              <div style="display:inline-flex; align-items:center; justify-content:flex-end; gap:6px;">
-                                <input type="text" inputmode="numeric" class="admin-input" style="width:110px; text-align:right; padding:4px 8px;" data-ls-course-price="${escapeHTML(
-                                  cName
-                                )}" value="${escapeHTML(Number(priceVal).toLocaleString())}" placeholder="0" />
-                                <span style="color:#64748b; font-size:0.8rem;">Kyat</span>
-                              </div>
-                            </td>
-                            <td class="num">
-                              ${
-                                courseExCount > 0
-                                  ? `<div style="display:inline-flex; align-items:center; justify-content:flex-end; gap:6px;">
-                                      <input type="text" inputmode="numeric" class="admin-input" style="width:110px; text-align:right; padding:4px 8px;" data-ls-course-practice-price="${escapeHTML(
-                                        cName
-                                      )}" value="${escapeHTML(Number(pracPriceVal).toLocaleString())}" placeholder="${escapeHTML(
-                                      fallbackPracPrice.toLocaleString()
-                                    )}" />
-                                      <span style="color:#64748b; font-size:0.8rem;">Kyat</span>
-                                    </div>`
-                                  : `<span style="color:#94a3b8; font-size:0.8rem;" title="Add exercises to at least one lesson in this course to enable Practice Pass pricing">No exercises</span>`
-                              }
-                            </td>
                             <td>
                               <div style="display:flex; gap:6px; flex-wrap:wrap;">
                                 <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-edit-course="${escapeHTML(
@@ -11951,7 +11799,7 @@
                         `;
                       })
                       .join('')
-                  : `<tr><td colspan="5" style="text-align:center; color:#64748b; padding:20px;">No courses configured yet. Click <strong>+ New Course</strong> above to add one.</td></tr>`
+                  : `<tr><td colspan="3" style="text-align:center; color:#64748b; padding:20px;">No courses configured yet. Click <strong>+ New Course</strong> above to add one.</td></tr>`
               }
             </tbody>
           </table>
@@ -12009,7 +11857,6 @@
                 <th>ID</th>
                 <th>Course</th>
                 <th>Lesson Title</th>
-                <th>Access / Price</th>
                 <th class="num">XP</th>
                 <th class="num">Listening</th>
                 <th class="num">Reading</th>
@@ -12075,12 +11922,6 @@
                           l.level || cName
                         )}${lessonVideos.length > 1 ? ` · ${lessonVideos.length} videos` : ''}${lessonPdfs.length > 0 ? ` · 📄 ${lessonPdfs.length} PDF${lessonPdfs.length === 1 ? '' : 's'}` : ''}</div>
                           </td>
-                          <td>
-                            <span class="${pricing.accessType === 'paid' ? 'admin-status-pending' : 'admin-status-active'}">
-                              ${pricing.accessType === 'paid' ? `Paid (${Number(pricing.price || 0).toLocaleString()} Kyat)` : 'Free'}
-                            </span>
-                            ${pracLine}
-                          </td>
                           <td class="num" style="font-variant-numeric:tabular-nums; font-weight:${Math.max(0, Math.round(Number(l.xp) || 0)) > 0 ? '700' : '500'}; color:${Math.max(0, Math.round(Number(l.xp) || 0)) > 0 ? '#0f172a' : '#94a3b8'};">${Math.max(0, Math.round(Number(l.xp) || 0)).toLocaleString()} XP</td>
                           <td class="num">${listeningCount}</td>
                           <td class="num">${readingCount}</td>
@@ -12119,7 +11960,7 @@
                       `;
                       })
                       .join('')
-                  : `<tr><td colspan="11" style="text-align:center; color:#64748b; padding:24px;">No matching lessons found.</td></tr>`
+                  : `<tr><td colspan="10" style="text-align:center; color:#64748b; padding:24px;">No matching lessons found.</td></tr>`
               }
             </tbody>
           </table>
@@ -12184,90 +12025,6 @@
           } catch (_) {}
         })();
       }
-    }
-
-    viewport.querySelectorAll('[data-ls-course-price], [data-ls-course-practice-price], #lsDefaultLessonPrice, #lsDefaultPracticePrice').forEach((inp) => {
-      inp.addEventListener('blur', () => {
-        inp.value = formatPriceInput(inp.value);
-      });
-    });
-
-    const saveCoursePricesBtn = document.getElementById('btnSaveCoursePricesInline');
-    if (saveCoursePricesBtn) {
-      saveCoursePricesBtn.onclick = async () => {
-        const prevLessonPrice = getDefaultLessonPriceAdmin();
-        const prevPracticePrice = getDefaultPracticePriceAdmin();
-        const nextLessonPrice = parsePriceInput(
-          document.getElementById('lsDefaultLessonPrice')?.value,
-          prevLessonPrice
-        );
-        const nextPracticePrice = parsePriceInput(
-          document.getElementById('lsDefaultPracticePrice')?.value,
-          prevPracticePrice
-        );
-
-        const nextPrices = {};
-        Object.entries(cfgCoursePrices).forEach(([k, v]) => {
-          const kSlug = courseSlug(k);
-          if (!coursesList.some((c) => courseSlug(c) === kSlug)) {
-            nextPrices[k] = parsePriceInput(v);
-          }
-        });
-        viewport.querySelectorAll('[data-ls-course-price]').forEach((inp) => {
-          const cname = inp.getAttribute('data-ls-course-price');
-          if (cname) nextPrices[cname] = parsePriceInput(inp.value);
-        });
-
-        const nextPracticePrices = {};
-        Object.entries(cfgCoursePracticePrices).forEach(([k, v]) => {
-          nextPracticePrices[k] = parsePriceInput(v);
-        });
-        viewport.querySelectorAll('[data-ls-course-practice-price]').forEach((inp) => {
-          const cname = inp.getAttribute('data-ls-course-practice-price');
-          if (cname) {
-            const fallbackCoursePrac = courseSlug(cname) === 'hsk2' ? 200000 : nextPracticePrice;
-            const pVal = parsePriceInput(inp.value, fallbackCoursePrac);
-            nextPracticePrices[cname] = pVal >= 0 ? pVal : fallbackCoursePrac;
-          }
-        });
-
-        saveCoursePricesBtn.disabled = true;
-        saveCoursePricesBtn.textContent = 'Saving…';
-        try {
-          setSyncStatus('Saving all pricing tiers…');
-          const saved = await window.LinguaAuth.saveSiteConfig({
-            courses: coursesList,
-            lessonPrice: nextLessonPrice,
-            practicePrice: nextPracticePrice,
-            coursePrices: nextPrices,
-            coursePracticePrices: nextPracticePrices,
-            courseIntroVideos: state.siteConfig?.courseIntroVideos || {},
-            hiddenCourses: Array.isArray(state.siteConfig?.hiddenCourses) ? state.siteConfig.hiddenCourses : []
-          });
-          state.siteConfig = saved;
-          await syncPaidLessonsWithDefaultPrices(
-            prevLessonPrice,
-            prevPracticePrice,
-            nextLessonPrice,
-            nextPracticePrice,
-            prevLessonPrice !== nextLessonPrice || prevPracticePrice !== nextPracticePrice
-          );
-          if (saved && saved._savedLocallyOnly) {
-            setSyncStatus('Saved locally (Static Host)');
-            toast('Saved in browser storage only — connect Worker URL or Export site-config.json to update visitors.', 'info');
-          } else {
-            setSyncStatus('Saved & Synced');
-            toast('Saved Single Lesson & Course pricing across Cloudflare D1, GitHub & Firestore.');
-          }
-          renderActiveTab();
-        } catch (err) {
-          setSyncStatus('Save failed');
-          toast(err instanceof Error ? err.message : 'Failed to save course prices.', 'error');
-        } finally {
-          saveCoursePricesBtn.disabled = false;
-          saveCoursePricesBtn.textContent = 'Save All Prices';
-        }
-      };
     }
 
     const addSubjectBtn = document.getElementById('btnAddSubject');
@@ -12580,7 +12337,7 @@
       <div class="admin-panel-head" style="margin-bottom:12px;">
         <div>
           <h2>Create New Course</h2>
-          <p>Add a new course name, set its full Course Pass price in Kyat, and optionally attach a Course Intro Video shown on the Lessons page.</p>
+          <p>Add a new course name and optionally attach a Course Intro Video shown on the Lessons page. Set prices in <strong>Pricing &amp; Margins</strong>.</p>
         </div>
         <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="ccCloseBtn">✕</button>
       </div>
@@ -12591,15 +12348,9 @@
           checked: false,
           noteHtml: 'Unchecked by default for new courses. When unchecked, this course and all of its lessons remain hidden from students until you check this box.'
         })}
-        <div class="admin-grid-2">
-          <div class="admin-field">
-            <label for="ccName">Course Name *</label>
-            <input type="text" class="admin-input" id="ccName" placeholder="e.g. HSK 3 or Business Mandarin" required />
-          </div>
-          <div class="admin-field">
-            <label for="ccPrice">Course Pass Price (Kyat) *</label>
-            <input type="text" inputmode="numeric" class="admin-input" id="ccPrice" value="120,000" placeholder="e.g. 120,000" required />
-          </div>
+        <div class="admin-field">
+          <label for="ccName">Course Name *</label>
+          <input type="text" class="admin-input" id="ccName" placeholder="e.g. HSK 3 or Business Mandarin" required />
         </div>
         <div style="margin-top:12px;">
           ${renderMediaPickerField({
@@ -12611,9 +12362,6 @@
             videoModeToggle: true
           })}
         </div>
-        <div class="admin-backend-status is-info" style="margin-top:10px;">
-          Practice Pass pricing is hidden until at least one lesson under this course has exercises (defaults to ${getDefaultPracticePriceAdmin().toLocaleString()} Kyat once enabled).
-        </div>
         <div id="ccErrorBox" class="admin-backend-status is-error" hidden style="margin-top:10px;"></div>
         <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:18px;">
           <button type="button" class="admin-btn admin-btn-secondary" id="ccCancelBtn">Cancel</button>
@@ -12624,26 +12372,22 @@
     bindShowInLessonPageToggle('ccShowInLessonPage', 'ccShowInLessonPageBadge');
     document.getElementById('ccCloseBtn').onclick = requestCloseModal;
     document.getElementById('ccCancelBtn').onclick = requestCloseModal;
-    document.getElementById('ccPrice').addEventListener('blur', (e) => {
-      e.target.value = formatPriceInput(e.target.value);
-    });
     document.getElementById('ccName').focus();
     document.getElementById('createCourseForm').onsubmit = async (e) => {
       e.preventDefault();
       const errBox = document.getElementById('ccErrorBox');
       const submitBtn = document.getElementById('ccSubmitBtn');
       const name = (document.getElementById('ccName').value || '').trim();
-      const price = parsePriceInput(document.getElementById('ccPrice').value);
       const introVideoUrl = getMediaInputValue(document.getElementById('ccIntroVideo'));
       const showInLessonPage = Boolean(document.getElementById('ccShowInLessonPage')?.checked);
       submitBtn.disabled = true;
       submitBtn.textContent = 'Creating…';
       errBox.hidden = true;
       try {
-        const out = await doCreateCourse(name, price, state.lessonsData.Lessons || [], undefined, introVideoUrl, showInLessonPage);
+        const out = await doCreateCourse(name, undefined, state.lessonsData.Lessons || [], undefined, introVideoUrl, showInLessonPage);
         state.siteConfig = out.config;
         closeModal();
-        toast(`Created course "${normalizeCourseName(name)}" (${price.toLocaleString()} Kyat)${showInLessonPage ? '' : ' as Hidden Draft'}.`);
+        toast(`Created course "${normalizeCourseName(name)}"${showInLessonPage ? '' : ' as Hidden Draft'}.`);
         renderActiveTab();
       } catch (err) {
         errBox.hidden = false;
@@ -12655,8 +12399,6 @@
   }
 
   function openEditCourseModal(courseName, curPrice, lessonCount, curPracticePrice, courseExCount, curIntroVideo = '', curShowInLessonPage) {
-    const hasEx = Number(courseExCount) > 0;
-    const pracVal = Number(curPracticePrice) > 0 ? Number(curPracticePrice) : getDefaultPracticePriceAdmin();
     const introVal = String(curIntroVideo || getCourseIntroVideoAdmin(courseName) || '').trim();
     const initialShown = curShowInLessonPage === undefined ? !isCourseHiddenAdmin(courseName) : Boolean(curShowInLessonPage);
     openModal(`
@@ -12665,8 +12407,8 @@
           <h2>Edit Course: ${escapeHTML(courseName)}</h2>
           <p>${
             lessonCount > 0
-              ? `Update pricing, Course Intro Video, or rename this course (automatically updates ${lessonCount} linked lesson(s), catalog items, and active learner course passes).`
-              : 'Update the course name, pricing in Kyat, and optional Course Intro Video shown on the Lessons page.'
+              ? `Update visibility, Course Intro Video, or rename this course (automatically updates ${lessonCount} linked lesson(s), catalog items, and active learner course passes). Manage prices in <strong>Pricing &amp; Margins</strong>.`
+              : 'Update the course name, visibility, and optional Course Intro Video shown on the Lessons page. Manage prices in <strong>Pricing &amp; Margins</strong>.'
           }</p>
         </div>
         <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="ecCloseBtn">✕</button>
@@ -12678,29 +12420,10 @@
           checked: initialShown,
           noteHtml: 'When checked, this course and its visible lessons appear on the student Lesson page and Homepage. When unchecked, this course is hidden from students everywhere while remaining editable in Admin.'
         })}
-        <div class="admin-grid-3">
-          <div class="admin-field">
-            <label for="ecName">Course Name *</label>
-            <input type="text" class="admin-input" id="ecName" value="${escapeHTML(courseName)}" required />
-          </div>
-          <div class="admin-field">
-            <label for="ecPrice">Course Pass Price (Kyat) *</label>
-            <input type="text" inputmode="numeric" class="admin-input" id="ecPrice" value="${escapeHTML(Number(curPrice).toLocaleString())}" placeholder="e.g. 120,000" required />
-          </div>
-          <div class="admin-field">
-            <label for="ecPracticePrice">Practice Pass Price (Kyat)</label>
-            ${
-              hasEx
-                ? `<input type="text" inputmode="numeric" class="admin-input" id="ecPracticePrice" value="${escapeHTML(Number(pracVal).toLocaleString())}" placeholder="${escapeHTML(getDefaultPracticePriceAdmin().toLocaleString())}" />`
-                : `<input type="text" class="admin-input" id="ecPracticePrice" value="No exercises yet" disabled />`
-            }
-          </div>
+        <div class="admin-field">
+          <label for="ecName">Course Name *</label>
+          <input type="text" class="admin-input" id="ecName" value="${escapeHTML(courseName)}" required />
         </div>
-        ${
-          !hasEx
-            ? `<div style="font-size:0.8rem; color:#64748b; margin-top:6px;">Practice Pass price is only editable when at least one lesson in this course has exercises.</div>`
-            : ''
-        }
         <div style="margin-top:14px;">
           ${renderMediaPickerField({
             id: 'ecIntroVideo',
@@ -12721,29 +12444,12 @@
     bindShowInLessonPageToggle('ecShowInLessonPage', 'ecShowInLessonPageBadge');
     document.getElementById('ecCloseBtn').onclick = requestCloseModal;
     document.getElementById('ecCancelBtn').onclick = requestCloseModal;
-    document.getElementById('ecPrice').addEventListener('blur', (e) => {
-      e.target.value = formatPriceInput(e.target.value);
-    });
-    const ecPracInput = document.getElementById('ecPracticePrice');
-    if (hasEx && ecPracInput) {
-      ecPracInput.addEventListener('blur', (e) => {
-        if (String(e.target.value || '').trim()) {
-          e.target.value = formatPriceInput(e.target.value);
-        }
-      });
-    }
     document.getElementById('editCourseForm').onsubmit = async (e) => {
       e.preventDefault();
       const errBox = document.getElementById('ecErrorBox');
       const submitBtn = document.getElementById('ecSubmitBtn');
       const rawNewName = (document.getElementById('ecName').value || '').trim();
       const newName = normalizeCourseName(rawNewName);
-      const price = parsePriceInput(document.getElementById('ecPrice').value);
-      const pracPriceInputEl = document.getElementById('ecPracticePrice');
-      const practicePrice =
-        hasEx && pracPriceInputEl
-          ? parsePriceInput(pracPriceInputEl.value, 0) || getDefaultPracticePriceAdmin()
-          : undefined;
       const introVideoUrl = getMediaInputValue(document.getElementById('ecIntroVideo'));
       const showInLessonPage = Boolean(document.getElementById('ecShowInLessonPage')?.checked);
       submitBtn.disabled = true;
@@ -12755,9 +12461,9 @@
         const out = await doRenameCourse(
           courseName,
           newName,
-          price,
+          undefined,
           state.lessonsData.Lessons || [],
-          practicePrice,
+          undefined,
           introVideoUrl,
           showInLessonPage
         );
@@ -13660,40 +13366,14 @@
           </div>
         </div>
 
-        <div class="admin-grid-3" style="margin-top:10px;">
-          <div class="admin-field">
-            <label for="lsAccess">Access Tier *</label>
-            <select class="admin-select" id="lsAccess">
-              <option value="free" ${pricing.accessType === 'free' ? 'selected' : ''}>Free Lesson</option>
-              <option value="paid" ${pricing.accessType === 'paid' ? 'selected' : ''}>Paid Subscription</option>
-            </select>
-          </div>
-          <div class="admin-field">
-            <label for="lsPrice">Single Lesson · Full Access (Kyat)</label>
-            <input type="text" inputmode="numeric" class="admin-input" id="lsPrice" value="${escapeHTML(
-              Number(pricing.accessType === 'free' ? 0 : (pricing.price ?? defLessonFull)).toLocaleString()
-            )}" placeholder="0" />
-          </div>
-          <div class="admin-field">
-            <label for="lsPracticePrice">Single Lesson · Practice Only (Kyat)</label>
-            <input type="text" inputmode="numeric" class="admin-input" id="lsPracticePrice" value="${
-              lessonExCount > 0 && pricing.accessType === 'paid' && explicitPracticeVal > 0
-                ? escapeHTML(explicitPracticeVal.toLocaleString())
-                : ''
-            }" placeholder="${
-              lessonExCount > 0
-                ? '0 (Blank or 0 = 0 Kyat)'
-                : 'No exercises yet (Hidden)'
-            }" ${lessonExCount === 0 || pricing.accessType === 'free' ? 'disabled' : ''} />
-            <div id="lsPracticePriceHint" style="font-size:0.74rem; color:#64748b; margin-top:3px;">
-              ${
-                lessonExCount === 0
-                  ? 'Add at least 1 exercise to set a Practice Only price (hidden on lesson page when 0 exercises).'
-                  : pricing.accessType === 'free'
-                  ? 'Free lesson includes all sections.'
-                  : `Leave blank or 0 for 0 Kyat (Global single-lesson default: ${escapeHTML(defLessonPrac.toLocaleString())} Kyat).`
-              }
-            </div>
+        <div class="admin-field" style="margin-top:10px;">
+          <label for="lsAccess">Access Tier *</label>
+          <select class="admin-select" id="lsAccess">
+            <option value="free" ${pricing.accessType === 'free' ? 'selected' : ''}>Free Lesson</option>
+            <option value="paid" ${pricing.accessType === 'paid' ? 'selected' : ''}>Paid Subscription</option>
+          </select>
+          <div style="font-size:0.74rem; color:#64748b; margin-top:3px;">
+            Lesson and course prices are calculated automatically from <strong>Pricing &amp; Margins</strong>.
           </div>
         </div>
 
@@ -14030,28 +13710,6 @@
       renderSubLists();
     };
 
-    const lsAccessEl = document.getElementById('lsAccess');
-    const lsPriceEl = document.getElementById('lsPrice');
-    const lsPracticePriceEl = document.getElementById('lsPracticePrice');
-    const lsPracticeHintEl = document.getElementById('lsPracticePriceHint');
-    const refreshPracticeInputState = () => {
-      if (!lsAccessEl || !lsPracticePriceEl) return;
-      const isFree = lsAccessEl.value === 'free';
-      const canSetPractice = !isFree && lessonExCount > 0;
-      lsPracticePriceEl.disabled = !canSetPractice;
-      if (isFree) {
-        lsPracticePriceEl.value = '';
-        lsPracticePriceEl.placeholder = 'Free lesson';
-      } else if (lessonExCount === 0) {
-        lsPracticePriceEl.placeholder = 'No exercises yet (Hidden)';
-      } else {
-        const defPrac = getDefaultPracticePriceAdmin();
-        lsPracticePriceEl.placeholder = '0 (Blank or 0 = 0 Kyat)';
-        if (lsPracticeHintEl) {
-          lsPracticeHintEl.textContent = `Leave blank or 0 for 0 Kyat (Global single-lesson default: ${defPrac.toLocaleString()} Kyat).`;
-        }
-      }
-    };
     const lsCourseSelectEl = document.getElementById('lsCourse');
     const lsLevelEl = document.getElementById('lsLevel');
     let lastSyncedCourseForLevel = selectedCourseValue || baseCourse || '';
@@ -14098,26 +13756,8 @@
           }
         }
         lastSyncedCourseForLevel = nextCourseNorm;
-        refreshPracticeInputState();
         syncLessonCourseHiddenWarning();
       });
-    }
-    if (lsAccessEl && lsPriceEl) {
-      lsAccessEl.onchange = () => {
-        if (lsAccessEl.value === 'free') {
-          lsPriceEl.value = '0';
-        } else if (parsePriceInput(lsPriceEl.value) === 0) {
-          lsPriceEl.value = getDefaultLessonPriceAdmin().toLocaleString();
-        }
-        refreshPracticeInputState();
-      };
-      lsPriceEl.oninput = () => {
-        const val = parsePriceInput(lsPriceEl.value);
-        if (val > 0 && lsAccessEl.value === 'free') {
-          lsAccessEl.value = 'paid';
-          refreshPracticeInputState();
-        }
-      };
     }
 
     document.getElementById('lessonEditForm').onsubmit = async (e) => {
@@ -14144,12 +13784,9 @@
         }
         const courseName = normalizeCourseName(validCourse);
         const accessType = document.getElementById('lsAccess').value === 'paid' ? 'paid' : 'free';
-        const price = accessType === 'free' ? 0 : parsePriceInput(document.getElementById('lsPrice').value, getDefaultLessonPriceAdmin());
-        const rawPracStr = String(document.getElementById('lsPracticePrice')?.value || '').trim();
-        const practicePrice =
-          accessType === 'free' || lessonExCount === 0 || !rawPracStr
-            ? 0
-            : Math.max(0, parsePriceInput(rawPracStr, 0));
+        // Preserve existing stored per-lesson prices when marked Paid (pricing is managed centrally).
+        const price = accessType === 'free' ? 0 : (Number(base.price) > 0 ? Math.round(Number(base.price)) : 0);
+        const practicePrice = accessType === 'free' ? 0 : (Number(base.practicePrice) > 0 ? Math.round(Number(base.practicePrice)) : 0);
         const nowIso = new Date().toISOString();
 
         syncVideosFromDom();
@@ -17808,7 +17445,17 @@
                         </td>
                         <td>
                           <strong>${escapeHTML(r.lessonTitle || r.planType)}</strong>
-                          <div style="font-size:0.78rem; color:#64748b;">${escapeHTML(r.amountLabel || '')}</div>
+                          <div style="font-size:0.78rem; color:#64748b; font-variant-numeric:tabular-nums;">${escapeHTML(r.amountLabel || '')}</div>
+                          ${
+                            r.voucherCode
+                              ? `<div style="font-size:0.75rem; color:#15803d; margin-top:2px; font-variant-numeric:tabular-nums;">Voucher <strong>${escapeHTML(r.voucherCode)}</strong> · ${escapeHTML(r.discountType === 'family' ? 'Family' : 'Friend')} (${Number(r.discountPct || 0)}% off Original${r.originalAmount > 0 ? ` ${Number(r.originalAmount).toLocaleString('en-US')} Kyat` : ''})</div>`
+                              : ''
+                          }
+                          ${
+                            r.includeLiveClass || r.planType === 'live_class'
+                              ? `<div style="font-size:0.75rem; color:#1d4ed8; margin-top:2px; font-variant-numeric:tabular-nums;">Live Class · Group ${escapeHTML(r.liveGroupTier || 'A')}${r.liveTotalFee > 0 ? ` (${Number(r.liveTotalFee).toLocaleString('en-US')} Kyat)` : ''}</div>`
+                              : ''
+                          }
                         </td>
                         <td>
                           ${escapeHTML((r.contactChannel || 'viber').toUpperCase())}: ${escapeHTML(r.contactHandle || '')}
@@ -24664,6 +24311,12 @@ JiedeEdu Team</textarea>
       return !state.rbac.loaded;
     }
     if (rbac.isSuperAdmin === true) return true;
+    if (moduleKey === 'pricing') {
+      return (
+        hasRbacAction(rbac.permissions, 'home', actionKey) ||
+        hasRbacAction(rbac.permissions, 'lessons', actionKey === 'edit' ? 'manageCourses' : 'view')
+      );
+    }
     return hasRbacAction(rbac.permissions, moduleKey, actionKey);
   }
 
@@ -24712,7 +24365,7 @@ JiedeEdu Team</textarea>
       hideSelector(vp, '[data-del-reel], [data-del-reel-cat]', canAdmin('reels', 'delete'));
     } else if (tab === 'lessons') {
       hideSelector(vp, '#btnAddLesson, #btnAddLessonVideo, #btnAddLessonPdf, #btnAddLessonVocab, #btnAddLessonWriting', canAdmin('lessons', 'create'));
-      hideSelector(vp, '[data-edit-lesson], #btnSaveCoursePricesInline', canAdmin('lessons', 'edit'));
+      hideSelector(vp, '[data-edit-lesson]', canAdmin('lessons', 'edit'));
       hideSelector(vp, '[data-del-lesson], [data-wm-del], [data-wm-pw-del], [data-wm-cm-del], [data-ex-del], [data-ex-group-del]', canAdmin('lessons', 'delete'));
       hideSelector(vp, '[data-edit-subject], [data-del-subject], [data-edit-course], [data-del-course]', canAdmin('lessons', 'manageCourses'));
       hideSelector(vp, '#btnGenLessonFullAudio', canAdmin('lessons', 'generateAudio'));
@@ -25501,6 +25154,29 @@ JiedeEdu Team</textarea>
     else if (state.activeTab === 'mockExams') renderMockExamsTab(viewport);
     else if (state.activeTab === 'reviews') renderReviewsTab(viewport);
     else if (state.activeTab === 'connection') renderConnectionTab(viewport);
+    else if (state.activeTab === 'pricing') {
+      if (window.JiedeAdminPricing && typeof window.JiedeAdminPricing.render === 'function') {
+        window.JiedeAdminPricing.render(viewport, {
+          getSiteConfig: () => state.siteConfig || {},
+          getSubjects: () => getAdminSubjectsList(),
+          getCourseSubjects: () => (state.siteConfig && state.siteConfig.courseSubjects) || {},
+          getAuthHeaders: (opts) => buildAdminAuthHeaders(opts),
+          refreshAuthHeaders: (explicitBase, allowPrompt) => recoverAdminAuthHeadersOn401(explicitBase, allowPrompt),
+          saveSiteConfig: async (nextCfg) => {
+            if (window.LinguaAuth && typeof window.LinguaAuth.saveSiteConfig === 'function') {
+              const saved = await window.LinguaAuth.saveSiteConfig(nextCfg);
+              state.siteConfig = saved || nextCfg;
+              return saved;
+            }
+            state.siteConfig = nextCfg;
+            return nextCfg;
+          },
+          toast
+        });
+      } else {
+        viewport.innerHTML = `<div class="admin-panel-card"><p>Pricing &amp; Margins module did not load. Please refresh.</p></div>`;
+      }
+    }
     else if (state.activeTab === 'rolesPermissions') renderRolesPermissionsTab(viewport);
 
     applyAdminPermissionsToUI(viewport);

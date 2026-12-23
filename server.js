@@ -14,6 +14,7 @@ const {
   normalizeVoiceKey,
   DEFAULT_RATE
 } = require('./lib/edge-tts.js');
+const pricingEngine = require('./pricing-engine.js');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -4718,6 +4719,13 @@ function sanitizeSiteConfigInput(raw) {
     })(),
     lessonPrice: lessonDefault,
     practicePrice: practiceDefault,
+    pricingChart: input.pricingChart && typeof input.pricingChart === 'object'
+      ? pricingEngine.normalizePricingChart(
+          input.pricingChart,
+          courses,
+          input.courseSubjects && typeof input.courseSubjects === 'object' ? input.courseSubjects : undefined
+        )
+      : undefined,
     learningRanks: sanitizeLearningRanksServer(input.learningRanks),
     contactEmail: str('contactEmail', 160),
     contactPhone: str('contactPhone', 40),
@@ -6656,12 +6664,13 @@ app.post('/api/requests', requireAuthToken, jsonParser, async (req, res) => {
     }
 
     const rawPlanType = String(body.planType || 'course').trim().toLowerCase();
-    const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course'].includes(rawPlanType)
+    const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'live_class'].includes(rawPlanType)
       ? rawPlanType
       : 'course';
     const isLessonPlan = planType === 'per_lesson' || planType === 'practice_lesson';
     const isCoursePlan = planType === 'course' || planType === 'practice_course';
     const isPracticePlan = planType === 'practice_lesson' || planType === 'practice_course';
+    const isLiveClassOnly = planType === 'live_class';
     const siteCfg = readSiteConfigFile();
     const defaultPracticePrice = Number(siteCfg.practicePrice) > 0 ? Math.round(Number(siteCfg.practicePrice)) : 55000;
     const lessonId = isLessonPlan
@@ -6761,6 +6770,44 @@ app.post('/api/requests', requireAuthToken, jsonParser, async (req, res) => {
         ? Math.round(Number(matchedLessonRow.price))
         : 75000;
 
+    const liveGroupTierRaw = String(body.liveGroupTier || '').trim().toUpperCase();
+    const includeLiveClass = Boolean(isLiveClassOnly || body.includeLiveClass === true || body.includeLiveClass === 'true');
+    const liveGroupTier = ['A', 'B', 'C'].includes(liveGroupTierRaw) ? liveGroupTierRaw : 'A';
+    const rawVoucherCode = pricingEngine.normalizeVoucherCode(body.voucherCode || '');
+    const normalizedChart = pricingEngine.normalizePricingChart(siteCfg.pricingChart, [courseName || 'HSK 2'], siteCfg.courseSubjects);
+    let appliedVoucher = null;
+    if (rawVoucherCode) {
+      const priv = readPrivatePricingStore();
+      const matchedVoucher = priv.vouchers.find((v) => pricingEngine.normalizeVoucherCode(v.code) === rawVoucherCode);
+      const check = pricingEngine.validateVoucherRecord(matchedVoucher, {
+        code: rawVoucherCode,
+        courseName: courseName || 'HSK 2',
+        courseSubjects: siteCfg.courseSubjects,
+        planType,
+        chart: normalizedChart
+      });
+      if (!check.valid) {
+        return res.status(400).json({ success: false, error: check.message });
+      }
+      appliedVoucher = { code: check.code, discountType: check.discountType, discountPct: check.discountPct };
+    }
+
+    const calc = pricingEngine.calculateCheckoutPrice({
+      chart: normalizedChart,
+      courseName: courseName || 'HSK 2',
+      courseSubjects: siteCfg.courseSubjects,
+      planType,
+      appliedVoucher,
+      includeLiveClass,
+      liveGroupTier,
+      lessonPriceOverride: isLessonPlan && !isPracticePlan && Number(matchedCatalog?.price || matchedLessonRow?.price) > 0
+        ? Number(matchedCatalog?.price || matchedLessonRow?.price)
+        : 0,
+      lessonPracticePriceOverride: isLessonPlan && isPracticePlan && Number(matchedCatalog?.practicePrice || matchedLessonRow?.practicePrice) > 0
+        ? Number(matchedCatalog?.practicePrice || matchedLessonRow?.practicePrice)
+        : 0
+    });
+
     const planMeta = {
       per_lesson: { name: 'Lesson Pass', amountLabel: `${resolvedPerLessonPrice.toLocaleString('en-US')} Kyat / lesson` },
       practice_lesson: {
@@ -6771,6 +6818,10 @@ app.post('/api/requests', requireAuthToken, jsonParser, async (req, res) => {
       practice_course: {
         name: `${courseName || 'HSK 2'} Course (Practice Only)`,
         amountLabel: `${resolvedCoursePracticePrice.toLocaleString('en-US')} Kyat / course`
+      },
+      live_class: {
+        name: `${courseName || 'HSK 1'} Live Class (${calc.liveGroupLabel || 'Group A'})`,
+        amountLabel: calc.totalAmount > 0 ? calc.totalAmountLabel : `${resolvedPerLessonPrice.toLocaleString('en-US')} Kyat`
       }
     }[planType];
 
@@ -6782,7 +6833,9 @@ app.post('/api/requests', requireAuthToken, jsonParser, async (req, res) => {
           .trim()
           .slice(0, 160)
       : String(body.lessonTitle || planMeta.name).trim().slice(0, 160);
-    const amountLabel = String(body.amountLabel || planMeta.amountLabel).trim().slice(0, 40);
+    const amountLabel = calc.totalAmount > 0
+      ? String(calc.totalAmountLabel).slice(0, 60)
+      : String(body.amountLabel || planMeta.amountLabel).trim().slice(0, 60);
     const contactChannel = body.contactChannel === 'email' ? 'email' : body.contactChannel === 'viber' ? 'viber' : 'telegram';
     const contactHandle = String(body.contactHandle || user.phoneNumber || user.email || '').trim().slice(0, 80);
     const note = String(body.note || '').trim().slice(0, 400);
@@ -6814,12 +6867,24 @@ app.post('/api/requests', requireAuthToken, jsonParser, async (req, res) => {
       userPhone: user.phoneNumber || '',
       planType,
       lessonId,
-      courseName,
+      courseName: courseName || calc.courseName || 'HSK 2',
       lessonTitle,
       amountLabel,
       contactChannel,
       contactHandle,
       note,
+      voucherCode: calc.voucherCode || '',
+      discountType: calc.discountType || 'normal',
+      discountPct: calc.discountPct || 0,
+      originalAmount: calc.tuitionOriginal || 0,
+      discountSavings: calc.tuitionSavings || 0,
+      includeLiveClass: calc.liveIncluded ? 1 : 0,
+      liveGroupTier: calc.liveGroupTier || '',
+      liveMonthlyFee: calc.liveMonthlyFee || 0,
+      liveMonths: calc.liveMonths || 0,
+      liveTotalFee: calc.liveTotalFee || 0,
+      totalAmount: calc.totalAmount || 0,
+      priceBreakdownJson: JSON.stringify(calc),
       status: 'pending',
       adminNote: '',
       createdAt: nowIso,
@@ -6960,6 +7025,194 @@ app.put('/api/admin/site-config', requireAdminAnyPermission([['home', 'edit'], [
 app.post('/api/admin/site-config', requireAdminAnyPermission([['home', 'edit'], ['ranks', 'edit'], ['lessons', 'manageCourses']]), jsonParser, handleAdminSiteConfigSave);
 app.put('/api/site-config', requireAdminAnyPermission([['home', 'edit'], ['ranks', 'edit'], ['lessons', 'manageCourses']]), jsonParser, handleAdminSiteConfigSave);
 app.post('/api/site-config', requireAdminAnyPermission([['home', 'edit'], ['ranks', 'edit'], ['lessons', 'manageCourses']]), jsonParser, handleAdminSiteConfigSave);
+
+// =============================================================================
+// Private Pricing Margins (Teacher Salary / Jiede Profit) & Voucher Registry
+// Admin-only storage — NEVER returned in /api/site-config or static assets.
+// =============================================================================
+const PRIVATE_MARGINS_PATH = path.join(DATA_DIR, 'private-pricing-margins.json');
+
+function sanitizeTeacherMarginEntry(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const nn = (v) => {
+    const n = Number(String(v ?? '').replace(/,/g, '').trim());
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+  };
+  return {
+    teacherGroupA: nn(src.teacherGroupA),
+    teacherGroupB: nn(src.teacherGroupB),
+    teacherGroupC: nn(src.teacherGroupC),
+    note: String(src.note || '').trim().slice(0, 200)
+  };
+}
+
+function sanitizeVoucherEntry(raw, fallbackId) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const code = pricingEngine.normalizeVoucherCode(src.code || '');
+  if (!code) return null;
+  const nowIso = new Date().toISOString();
+  const maxUsesNum = Number(src.maxUses);
+  const usedCountNum = Number(src.usedCount);
+  return {
+    id: String(src.id || fallbackId || `vch_${crypto.randomBytes(4).toString('hex')}`).trim().slice(0, 64),
+    code,
+    discountType: String(src.discountType || '').toLowerCase() === 'family' ? 'family' : 'friend',
+    courseScope: String(src.courseScope || '').trim().slice(0, 80),
+    active: src.active !== false,
+    maxUses: Number.isFinite(maxUsesNum) && maxUsesNum > 0 ? Math.round(maxUsesNum) : 0,
+    usedCount: Number.isFinite(usedCountNum) && usedCountNum > 0 ? Math.round(usedCountNum) : 0,
+    expiresAt: String(src.expiresAt || '').trim().slice(0, 20),
+    note: String(src.note || '').trim().slice(0, 200),
+    createdAt: String(src.createdAt || nowIso),
+    updatedAt: nowIso
+  };
+}
+
+function readPrivatePricingStore() {
+  try {
+    if (fs.existsSync(PRIVATE_MARGINS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(PRIVATE_MARGINS_PATH, 'utf8'));
+      const rawMargins = parsed && typeof parsed.teacherMargins === 'object' && parsed.teacherMargins ? parsed.teacherMargins : {};
+      const teacherMargins = {};
+      for (const [k, v] of Object.entries(rawMargins)) {
+        const key = String(k || '').trim();
+        if (key) teacherMargins[key] = sanitizeTeacherMarginEntry(v);
+      }
+      const rawVouchers = Array.isArray(parsed?.vouchers) ? parsed.vouchers : [];
+      const vouchers = rawVouchers.map((v) => sanitizeVoucherEntry(v)).filter(Boolean);
+      return {
+        teacherMargins,
+        vouchers,
+        updatedAt: String(parsed?.updatedAt || '')
+      };
+    }
+  } catch (err) {
+    console.warn('Could not read private-pricing-margins.json:', err.message);
+  }
+  const defaults = {};
+  for (const [k, v] of Object.entries(pricingEngine.DEFAULT_STARTER_TEACHER_MARGINS)) {
+    defaults[k] = sanitizeTeacherMarginEntry(v);
+  }
+  return { teacherMargins: defaults, vouchers: [], updatedAt: '' };
+}
+
+function writePrivatePricingStore(nextStore) {
+  const clean = {
+    teacherMargins: nextStore.teacherMargins || {},
+    vouchers: Array.isArray(nextStore.vouchers) ? nextStore.vouchers : [],
+    updatedAt: new Date().toISOString()
+  };
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(PRIVATE_MARGINS_PATH, JSON.stringify(clean, null, 2), 'utf8');
+  return clean;
+}
+
+function incrementVoucherUsageServer(code) {
+  const norm = pricingEngine.normalizeVoucherCode(code);
+  if (!norm) return;
+  const store = readPrivatePricingStore();
+  const v = store.vouchers.find((item) => pricingEngine.normalizeVoucherCode(item.code) === norm);
+  if (v) {
+    v.usedCount = (Number(v.usedCount) || 0) + 1;
+    v.updatedAt = new Date().toISOString();
+    writePrivatePricingStore(store);
+  }
+}
+
+app.get('/api/admin/pricing-margins', requireAdminAnyPermission([['home', 'edit'], ['users', 'view'], ['lessons', 'manageCourses']]), (req, res) => {
+  try {
+    const priv = readPrivatePricingStore();
+    res.json({ success: true, teacherMargins: priv.teacherMargins, vouchers: priv.vouchers, updatedAt: priv.updatedAt });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message || 'Failed to load pricing margins.' });
+  }
+});
+
+app.put('/api/admin/pricing-margins', requireAdminAnyPermission([['home', 'edit'], ['lessons', 'manageCourses']]), jsonParser, (req, res) => {
+  try {
+    const priv = readPrivatePricingStore();
+    const rawMargins = req.body && typeof req.body.teacherMargins === 'object' && req.body.teacherMargins ? req.body.teacherMargins : {};
+    const nextMargins = {};
+    for (const [k, v] of Object.entries(rawMargins)) {
+      const cleanKey = String(k || '').trim().slice(0, 80);
+      if (!cleanKey) continue;
+      nextMargins[cleanKey] = sanitizeTeacherMarginEntry(v);
+    }
+    const saved = writePrivatePricingStore({ ...priv, teacherMargins: nextMargins });
+    res.json({ success: true, teacherMargins: saved.teacherMargins, vouchers: saved.vouchers, updatedAt: saved.updatedAt });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message || 'Failed to save pricing margins.' });
+  }
+});
+
+app.post('/api/admin/vouchers', requireAdminAnyPermission([['home', 'edit'], ['lessons', 'manageCourses']]), jsonParser, (req, res) => {
+  try {
+    const priv = readPrivatePricingStore();
+    const entry = sanitizeVoucherEntry(req.body || {});
+    if (!entry) {
+      return res.status(400).json({ success: false, error: 'Please enter a valid voucher code (letters, numbers, dash, underscore).' });
+    }
+    if (priv.vouchers.some((v) => pricingEngine.normalizeVoucherCode(v.code) === entry.code)) {
+      return res.status(409).json({ success: false, error: `Voucher code ${entry.code} already exists.` });
+    }
+    priv.vouchers.unshift(entry);
+    const saved = writePrivatePricingStore(priv);
+    res.status(201).json({ success: true, voucher: entry, vouchers: saved.vouchers });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message || 'Failed to create voucher.' });
+  }
+});
+
+app.put('/api/admin/vouchers/:id', requireAdminAnyPermission([['home', 'edit'], ['lessons', 'manageCourses']]), jsonParser, (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const priv = readPrivatePricingStore();
+    const idx = priv.vouchers.findIndex((v) => v.id === id);
+    if (idx < 0) return res.status(404).json({ success: false, error: 'Voucher not found.' });
+    const merged = sanitizeVoucherEntry({ ...priv.vouchers[idx], ...(req.body || {}), id }, id);
+    if (!merged) return res.status(400).json({ success: false, error: 'Invalid voucher code.' });
+    if (priv.vouchers.some((v, i) => i !== idx && pricingEngine.normalizeVoucherCode(v.code) === merged.code)) {
+      return res.status(409).json({ success: false, error: `Voucher code ${merged.code} already exists.` });
+    }
+    merged.createdAt = priv.vouchers[idx].createdAt;
+    priv.vouchers[idx] = merged;
+    const saved = writePrivatePricingStore(priv);
+    res.json({ success: true, voucher: merged, vouchers: saved.vouchers });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message || 'Failed to update voucher.' });
+  }
+});
+
+app.delete('/api/admin/vouchers/:id', requireAdminAnyPermission([['home', 'edit'], ['lessons', 'manageCourses']]), (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const priv = readPrivatePricingStore();
+    const next = priv.vouchers.filter((v) => v.id !== id);
+    if (next.length === priv.vouchers.length) {
+      return res.status(404).json({ success: false, error: 'Voucher not found.' });
+    }
+    const saved = writePrivatePricingStore({ ...priv, vouchers: next });
+    res.json({ success: true, vouchers: saved.vouchers });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message || 'Failed to delete voucher.' });
+  }
+});
+
+app.post('/api/pricing/validate-voucher', jsonParser, (req, res) => {
+  try {
+    const code = pricingEngine.normalizeVoucherCode(req.body?.code || '');
+    const courseName = String(req.body?.courseName || '').trim();
+    const planType = String(req.body?.planType || 'course').trim().toLowerCase();
+    const siteCfg = readSiteConfigFile();
+    const chart = pricingEngine.normalizePricingChart(siteCfg.pricingChart, courseName ? [courseName] : [], siteCfg.courseSubjects);
+    const priv = readPrivatePricingStore();
+    const matched = priv.vouchers.find((v) => pricingEngine.normalizeVoucherCode(v.code) === code);
+    const result = pricingEngine.validateVoucherRecord(matched, { code, courseName, courseSubjects: siteCfg.courseSubjects, planType, chart });
+    return res.status(result.valid ? 200 : 400).json(result);
+  } catch (err) {
+    return res.status(500).json({ valid: false, message: 'Could not validate voucher code right now.' });
+  }
+});
 
 // Create a new course in site-config
 app.post('/api/admin/courses', requireAdminPermission('lessons', 'manageCourses'), jsonParser, (req, res) => {
@@ -8384,12 +8637,18 @@ app.post('/api/admin/requests/:requestId/approve', requireAdminPermission('users
       if (nextPlan !== 'course') {
         nextPlan = 'practice_course';
       }
+    } else if (reqDoc.planType === 'live_class') {
+      // Live class group placement is verified by admin separately without overwriting self-paced course passes
     } else {
       const targetCourse = normalizeCourseNameServer(reqDoc.courseName || reqDoc.lessonTitle || 'HSK 2');
       if (targetCourse && !nextCourses.includes(targetCourse) && nextCourses.length < 50) {
         nextCourses.push(targetCourse);
       }
       nextPlan = 'course';
+    }
+
+    if (reqDoc.voucherCode) {
+      incrementVoucherUsageServer(reqDoc.voucherCode);
     }
 
     reqDoc.status = 'approved';
@@ -10652,14 +10911,45 @@ function sanitizeTeacherPresentation(raw, fallbackOwnerUid = '', fallbackOwnerNa
 
 app.get('/api/teacher/presentations', requireTeacherOrAdminToken, (req, res) => {
   try {
+    const summaryMode = String(req.query.summary || '').trim() === '1' || String(req.query.summary || '').trim().toLowerCase() === 'true';
     const store = readPresentationsStore();
     const list = Object.values(store.presentations || {})
       .filter(Boolean)
-      .sort((a, b) => (Date.parse(String(b.updatedAt || '')) || 0) - (Date.parse(String(a.updatedAt || '')) || 0));
-    res.json({ success: true, presentations: list });
+      .sort((a, b) => (Date.parse(String(b.updatedAt || '')) || 0) - (Date.parse(String(a.updatedAt || '')) || 0))
+      .map((p) => {
+        if (!summaryMode) return p;
+        const { slidesJson, slides, ...meta } = p;
+        let count = Number(meta.slideCount ?? meta.slidesCount) || 0;
+        if (!count && typeof slidesJson === 'string' && slidesJson.length > 2) {
+          try {
+            const parsed = JSON.parse(slidesJson);
+            if (Array.isArray(parsed)) count = parsed.length;
+          } catch (_) {}
+        }
+        return { ...meta, slideCount: count, summaryOnly: true };
+      });
+    res.json({ success: true, summary: summaryMode, presentations: list });
   } catch (err) {
     console.error('GET /api/teacher/presentations error:', err);
     res.status(500).json({ success: false, error: 'Failed to load presentations.' });
+  }
+});
+
+app.get('/api/teacher/presentations/:id', requireTeacherOrAdminToken, (req, res) => {
+  try {
+    const rawId = String(req.params.id || '').trim();
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawId)) {
+      return res.status(400).json({ success: false, error: 'Invalid presentation ID.' });
+    }
+    const store = readPresentationsStore();
+    const existing = store.presentations[rawId];
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Presentation not found.' });
+    }
+    res.json({ success: true, presentation: existing });
+  } catch (err) {
+    console.error('GET /api/teacher/presentations/:id error:', err);
+    res.status(500).json({ success: false, error: 'Failed to load presentation.' });
   }
 });
 
@@ -12304,6 +12594,7 @@ app.use((req, res, next) => {
     norm === '/security_spec.md' ||
     norm === '/eslint.config.mjs' ||
     norm === '/data/presentations.json' ||
+    norm === '/data/private-pricing-margins.json' ||
     norm.startsWith('/.env') ||
     norm.startsWith('/.git') ||
     norm.startsWith('/.aistudio') ||

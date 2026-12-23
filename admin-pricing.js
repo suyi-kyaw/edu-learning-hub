@@ -1,0 +1,1395 @@
+/**
+ * JiedeEdu Admin CMS — Pricing Chart, Live Class Group Margins & Voucher Manager
+ * Renders inside the "Pricing & Margins" tab of admin.html.
+ *
+ * Security boundary:
+ * - Public student-facing pricingChart saves to siteConfig (/api/admin/site-config).
+ * - Teacher salaries, Jiede profit matrix, and voucher directory save strictly to
+ *   Admin-only /api/admin/pricing-margins and /api/admin/vouchers.
+ */
+(function () {
+  'use strict';
+
+  const PE = window.JiedePricingEngine;
+
+  let ctx = null;
+  let localChart = null;
+  let teacherMargins = {};
+  let vouchers = [];
+  let dirty = false;
+  let loadingPrivate = false;
+  let privateLoadError = '';
+  let saving = false;
+  let voucherFilter = 'all'; // 'all' | 'friend' | 'family' | 'active' | 'paused'
+  let voucherSearch = '';
+  let editingVoucherId = '';
+  // Independent subject sub-menu selections for each panel
+  let activePriceChartSubject = '';
+  let activeLiveMatrixSubject = '';
+  let activeVoucherSubject = 'all';
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function fmtNum(n) {
+    const val = Math.round(Number(n) || 0);
+    return val.toLocaleString('en-US');
+  }
+
+  function parseNumInput(val, fallback) {
+    const cleaned = String(val ?? '').replace(/,/g, '').trim();
+    if (!cleaned) return fallback;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function getApiBase() {
+    if (window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function') {
+      return window.LinguaBackend.getApiBase();
+    }
+    return '';
+  }
+
+  async function resolveAuthHeaders(opts) {
+    const options = opts || {};
+    if (ctx && typeof ctx.getAuthHeaders === 'function' && !options.forceRefresh) {
+      try {
+        const fromCtx = await ctx.getAuthHeaders(options);
+        if (fromCtx && typeof fromCtx === 'object' && fromCtx.Authorization) {
+          return Object.assign({}, fromCtx);
+        }
+      } catch (_) {}
+    }
+    if (options.forceRefresh && ctx && typeof ctx.refreshAuthHeaders === 'function') {
+      try {
+        const refreshed = await ctx.refreshAuthHeaders(undefined, false);
+        if (refreshed && typeof refreshed === 'object' && refreshed.Authorization) {
+          return Object.assign({}, refreshed);
+        }
+      } catch (_) {}
+    }
+    let token = '';
+    if (!options.forceRefresh) {
+      if (window.LinguaAuth && typeof window.LinguaAuth.getIdToken === 'function') {
+        try {
+          token = (await window.LinguaAuth.getIdToken()) || '';
+        } catch (_) {}
+      }
+      if (!token && window.LinguaContentStore && typeof window.LinguaContentStore.getAuthBearerToken === 'function') {
+        try {
+          token = (await window.LinguaContentStore.getAuthBearerToken()) || '';
+        } catch (_) {}
+      }
+      if (!token) {
+        try {
+          token =
+            localStorage.getItem('linguapath_api_token') ||
+            sessionStorage.getItem('linguapath_api_token') ||
+            '';
+        } catch (_) {}
+      }
+    }
+    if (!token && window.LinguaAuth && typeof window.LinguaAuth.ensureWorkerAuthToken === 'function') {
+      try {
+        token = (await window.LinguaAuth.ensureWorkerAuthToken({ forceRefresh: Boolean(options.forceRefresh) })) || '';
+      } catch (_) {}
+    }
+    const headers = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    try {
+      const currentUser =
+        window.LinguaAuth && typeof window.LinguaAuth.getState === 'function' ? window.LinguaAuth.getState().user : null;
+      if (currentUser && currentUser.uid) {
+        headers['X-Admin-Uid'] = currentUser.uid;
+        headers['X-User-Uid'] = currentUser.uid;
+      }
+    } catch (_) {}
+    return headers;
+  }
+
+  async function executeApiFetch(path, fetchOpts) {
+    if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+      const attempt = await window.LinguaBackend.fetchApiWithFailover(path, fetchOpts, { retries: 0, timeoutMs: 12000 });
+      if (attempt && attempt.res) return attempt.res;
+    }
+    return fetch(`${getApiBase()}${path}`, fetchOpts);
+  }
+
+  async function apiRequest(path, options) {
+    const opts = options || {};
+    const authHeaders = await resolveAuthHeaders({ forceRefresh: Boolean(opts.forceRefresh) });
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, authHeaders, opts.headers || {});
+    const fetchOpts = {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      credentials: 'include',
+      cache: 'no-store'
+    };
+    let res = await executeApiFetch(path, fetchOpts);
+    if (res.status === 401 && !opts._retried) {
+      const refreshedHeaders = await resolveAuthHeaders({ forceRefresh: true });
+      if (refreshedHeaders.Authorization) {
+        const retryHeaders = Object.assign({ 'Content-Type': 'application/json' }, refreshedHeaders, opts.headers || {});
+        res = await executeApiFetch(path, {
+          method: opts.method || 'GET',
+          headers: retryHeaders,
+          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+          credentials: 'include',
+          cache: 'no-store'
+        });
+      }
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || data.message || `Request failed (${res.status})`);
+    }
+    return data;
+  }
+
+  function notify(msg, tone) {
+    if (ctx && typeof ctx.toast === 'function') {
+      ctx.toast(msg, tone || 'info');
+    }
+  }
+
+  function ensureTeacherMargin(courseName) {
+    if (!teacherMargins[courseName]) {
+      const matchStarter = PE.findCourseRowKey(PE.DEFAULT_STARTER_TEACHER_MARGINS, courseName);
+      if (matchStarter) {
+        teacherMargins[courseName] = Object.assign({}, PE.DEFAULT_STARTER_TEACHER_MARGINS[matchStarter]);
+      } else {
+        teacherMargins[courseName] = { teacherGroupA: 0, teacherGroupB: 0, teacherGroupC: 0, note: '' };
+      }
+    }
+    return teacherMargins[courseName];
+  }
+
+  function getCourseSubjectsMap() {
+    if (ctx && typeof ctx.getCourseSubjects === 'function') {
+      const m = ctx.getCourseSubjects();
+      if (m && typeof m === 'object') return m;
+    }
+    const siteCfg = (ctx && typeof ctx.getSiteConfig === 'function' ? ctx.getSiteConfig() : null) || {};
+    return siteCfg.courseSubjects && typeof siteCfg.courseSubjects === 'object' ? siteCfg.courseSubjects : {};
+  }
+
+  function getCourseSubjectId(courseName) {
+    const csMap = getCourseSubjectsMap();
+    const rowObj = localChart && localChart.rows ? localChart.rows[courseName] : null;
+    const fallback = rowObj && rowObj.subjectId ? rowObj.subjectId : '';
+    return PE.resolveCourseSubjectId(courseName, csMap, fallback);
+  }
+
+  function getSubjectsList() {
+    const map = new Map();
+    const addSubj = (id, name) => {
+      const sid = PE.normalizeSubjectId(id);
+      if (!sid) return;
+      if (!map.has(sid)) {
+        map.set(sid, { id: sid, name: String(name || sid.charAt(0).toUpperCase() + sid.slice(1)).trim() });
+      }
+    };
+    const configured = ctx && typeof ctx.getSubjects === 'function' ? ctx.getSubjects() : [];
+    if (Array.isArray(configured)) {
+      configured.forEach((s) => {
+        if (s && s.id) addSubj(s.id, s.name || s.label || s.id);
+      });
+    }
+    if (map.size === 0) {
+      addSubj('chinese', 'Chinese');
+    }
+    if (localChart && localChart.rows) {
+      Object.keys(localChart.rows).forEach((name) => {
+        const sid = getCourseSubjectId(name);
+        if (sid && !map.has(sid)) addSubj(sid, sid.charAt(0).toUpperCase() + sid.slice(1));
+      });
+    }
+    return Array.from(map.values());
+  }
+
+  function ensureActiveSubjects() {
+    const list = getSubjectsList();
+    const ids = list.map((s) => s.id);
+    const first = ids[0] || 'chinese';
+    if (!activePriceChartSubject || !ids.includes(activePriceChartSubject)) {
+      activePriceChartSubject = first;
+    }
+    if (!activeLiveMatrixSubject || !ids.includes(activeLiveMatrixSubject)) {
+      activeLiveMatrixSubject = first;
+    }
+    if (activeVoucherSubject !== 'all' && !ids.includes(activeVoucherSubject)) {
+      activeVoucherSubject = 'all';
+    }
+    return list;
+  }
+
+  function getSubjectSettings(sid) {
+    return PE.getEffectiveSettingsForSubject(localChart, sid);
+  }
+
+  function ensureWritableSubjectSettings(sid) {
+    const cleanId = PE.normalizeSubjectId(sid) || 'chinese';
+    if (!localChart.subjectSettings || typeof localChart.subjectSettings !== 'object') {
+      localChart.subjectSettings = {};
+    }
+    if (!localChart.subjectSettings[cleanId]) {
+      const eff = PE.getEffectiveSettingsForSubject(localChart, cleanId);
+      localChart.subjectSettings[cleanId] = {
+        defaultLessons: eff.defaultLessons,
+        defaultBillingMonths: eff.defaultBillingMonths,
+        lessonsPerMonth: eff.lessonsPerMonth || 4,
+        roundingStep: eff.roundingStep,
+        estimatePct: Object.assign({}, eff.estimatePct),
+        livePct: Object.assign({}, eff.livePct)
+      };
+    }
+    return localChart.subjectSettings[cleanId];
+  }
+
+  function getSubjectNameById(sid) {
+    const list = getSubjectsList();
+    const found = list.find((s) => s.id === sid);
+    return found ? found.name : sid;
+  }
+
+  function buildSubjectSubmenuHtml(targetPanel, activeId, includeAll) {
+    const subjects = getSubjectsList();
+    const tabs = [];
+    if (includeAll) {
+      tabs.push(`<button type="button" role="tab" aria-selected="${activeId === 'all'}" class="pc-subject-tab ${activeId === 'all' ? 'is-active' : ''}" data-pc-subj-panel="${targetPanel}" data-pc-subj-id="all">All Subjects</button>`);
+    }
+    subjects.forEach((s) => {
+      const isAct = activeId === s.id;
+      tabs.push(`<button type="button" role="tab" aria-selected="${isAct}" class="pc-subject-tab ${isAct ? 'is-active' : ''}" data-pc-subj-panel="${targetPanel}" data-pc-subj-id="${esc(s.id)}">${esc(s.name)}</button>`);
+    });
+    return `<div class="pc-subject-tabs" role="tablist" aria-label="Select subject">${tabs.join('')}</div>`;
+  }
+
+  function getCourseNamesForSubject(sid) {
+    if (!localChart || !localChart.rows) return [];
+    const all = Object.keys(localChart.rows);
+    if (!sid || sid === 'all') return all;
+    return all.filter((name) => getCourseSubjectId(name) === sid);
+  }
+
+  function initStateFromSiteConfig() {
+    const siteCfg = (ctx && typeof ctx.getSiteConfig === 'function' ? ctx.getSiteConfig() : null) || {};
+    const knownCourses = Array.isArray(siteCfg.courses) ? siteCfg.courses : [];
+    const csMap = getCourseSubjectsMap();
+    if (!localChart) {
+      localChart = PE.normalizePricingChart(siteCfg.pricingChart, knownCourses, csMap);
+    } else if (!localChart.subjectSettings || typeof localChart.subjectSettings !== 'object') {
+      localChart.subjectSettings = {};
+    }
+    Object.keys(localChart.rows).forEach((name) => ensureTeacherMargin(name));
+    ensureActiveSubjects();
+  }
+
+  async function loadPrivateMarginsAndVouchers(viewport, opts) {
+    if (loadingPrivate) return;
+    loadingPrivate = true;
+    privateLoadError = '';
+    try {
+      const data = await apiRequest('/api/admin/pricing-margins', {
+        method: 'GET',
+        forceRefresh: Boolean(opts && opts.forceRefresh)
+      });
+      const serverMargins = data && data.teacherMargins && typeof data.teacherMargins === 'object' ? data.teacherMargins : {};
+      Object.keys(serverMargins).forEach((k) => {
+        teacherMargins[k] = Object.assign({ teacherGroupA: 0, teacherGroupB: 0, teacherGroupC: 0, note: '' }, serverMargins[k]);
+      });
+      vouchers = Array.isArray(data && data.vouchers) ? data.vouchers : [];
+      if (localChart) {
+        Object.keys(localChart.rows).forEach((name) => ensureTeacherMargin(name));
+      }
+    } catch (err) {
+      privateLoadError = String(err && err.message ? err.message : 'Unable to load teacher salary & voucher records.');
+    } finally {
+      loadingPrivate = false;
+      if (viewport && viewport.isConnected) renderMarkup(viewport);
+    }
+  }
+
+  function buildPriceChartTableHtml(subjectId) {
+    const eff = getSubjectSettings(subjectId);
+    const est = eff.estimatePct;
+    const live = eff.livePct;
+    const courseNames = getCourseNamesForSubject(subjectId);
+    const subjLabel = getSubjectNameById(subjectId);
+
+    const rowsHtml = courseNames.length
+      ? courseNames
+          .map((name) => {
+            const rawRow = localChart.rows[name];
+            const c = PE.computeCourseRow(localChart, rawRow, subjectId);
+            const ov = rawRow.overrides || {};
+            const liveCell = (fieldKey, autoVal, activeVal) => {
+              const isOv = ov[fieldKey] !== null && ov[fieldKey] !== undefined;
+              return `
+                <td class="pc-num-cell pc-live-cell ${isOv ? 'is-override' : ''}">
+                  <div class="pc-override-wrap">
+                    <input
+                      type="text"
+                      inputmode="numeric"
+                      class="pc-cell-input pc-num-input"
+                      data-pc-override="${esc(name)}"
+                      data-pc-field="${fieldKey}"
+                      value="${esc(fmtNum(activeVal))}"
+                      title="${isOv ? `Manual Live override (Formula: ${fmtNum(autoVal)} Kyat)` : `Auto-calculated (${fmtNum(autoVal)} Kyat). Edit to override.`}"
+                      aria-label="${esc(name)} ${fieldKey}"
+                    />
+                    ${
+                      isOv
+                        ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="${fieldKey}" title="Reset to auto formula (${fmtNum(autoVal)})">↺</button>`
+                        : ''
+                    }
+                  </div>
+                </td>
+              `;
+            };
+
+            const monthlyCell = (fieldKey, baseVal, autoVal, activeVal, isLast) => {
+              const isOv = ov[fieldKey] !== null && ov[fieldKey] !== undefined;
+              const sepCls = isLast ? '' : '';
+              return `
+                <td class="pc-num-cell pc-live-cell pc-monthly-cell ${isOv ? 'is-override' : ''} ${sepCls}">
+                  <div class="pc-override-wrap">
+                    <input
+                      type="text"
+                      inputmode="numeric"
+                      class="pc-cell-input pc-num-input"
+                      data-pc-override="${esc(name)}"
+                      data-pc-field="${fieldKey}"
+                      value="${esc(fmtNum(activeVal))}"
+                      title="${isOv ? `Manual Monthly override (Formula: ${fmtNum(baseVal)} × ${c.lessonsPerMonth} = ${fmtNum(autoVal)} Kyat)` : `Auto-calculated (${fmtNum(baseVal)} × ${c.lessonsPerMonth} = ${fmtNum(autoVal)} Kyat). Edit to override.`}"
+                      aria-label="${esc(name)} ${fieldKey}"
+                    />
+                    ${
+                      isOv
+                        ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="${fieldKey}" title="Reset to formula (${fmtNum(baseVal)} × ${c.lessonsPerMonth} = ${fmtNum(autoVal)})">↺</button>`
+                        : ''
+                    }
+                  </div>
+                </td>
+              `;
+            };
+
+            return `
+              <tr data-pc-row="${esc(name)}">
+                <td class="pc-sticky-col pc-course-cell">
+                  <div class="pc-course-name-wrap">
+                    <strong>${esc(name)}</strong>
+                    <button type="button" class="pc-row-del-btn" data-pc-del-row="${esc(name)}" title="Remove row from pricing chart">×</button>
+                  </div>
+                </td>
+                <td class="pc-num-cell">
+                  <input type="number" min="1" max="200" step="1" class="pc-cell-input pc-num-input pc-sm-input" data-pc-row-field="lessons" data-pc-course="${esc(name)}" value="${c.lessons}" aria-label="${esc(name)} lessons count" />
+                </td>
+                <!-- Estimate Price -->
+                <td class="pc-num-cell">
+                  <input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-pc-row-field="originalLessonWhole" data-pc-course="${esc(name)}" value="${esc(fmtNum(c.originalLessonWhole))}" aria-label="${esc(name)} original whole price" />
+                </td>
+                <td class="pc-num-cell pc-group-sep-right">
+                  <input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-pc-row-field="originalLessonPractice" data-pc-course="${esc(name)}" value="${esc(fmtNum(c.originalLessonPractice))}" aria-label="${esc(name)} original practice price" />
+                </td>
+                <td class="pc-num-cell pc-calc-cell" data-pc-out="${esc(name)}:estCourseW">${fmtNum(c.estimate.courseNormalWhole)}</td>
+                <td class="pc-num-cell pc-calc-cell pc-group-sep-right" data-pc-out="${esc(name)}:estCourseP">${fmtNum(c.estimate.courseNormalPractice)}</td>
+                <td class="pc-num-cell pc-calc-cell" data-pc-out="${esc(name)}:estFriendW">${fmtNum(c.estimate.courseFriendWhole)}</td>
+                <td class="pc-num-cell pc-calc-cell pc-group-sep-right" data-pc-out="${esc(name)}:estFriendP">${fmtNum(c.estimate.courseFriendPractice)}</td>
+                <td class="pc-num-cell pc-calc-cell" data-pc-out="${esc(name)}:estFamilyW">${fmtNum(c.estimate.courseFamilyWhole)}</td>
+                <td class="pc-num-cell pc-calc-cell pc-section-divider" data-pc-out="${esc(name)}:estFamilyP">${fmtNum(c.estimate.courseFamilyPractice)}</td>
+                <!-- Live Price -->
+                ${liveCell('liveLessonWhole', c.autoLive.liveLessonWhole, c.live.lessonWhole)}
+                ${liveCell('liveLessonPractice', c.autoLive.liveLessonPractice, c.live.lessonPractice)}
+                ${liveCell('liveCourseWhole', c.autoLive.liveCourseWhole, c.live.courseWhole)}
+                ${liveCell('liveCoursePractice', c.autoLive.liveCoursePractice, c.live.coursePractice)}
+                ${liveCell('liveFriendLessonWhole', c.autoLive.liveFriendLessonWhole, c.live.friendLessonWhole)}
+                ${liveCell('liveFriendLessonPractice', c.autoLive.liveFriendLessonPractice, c.live.friendLessonPractice)}
+                ${liveCell('liveFamilyLessonWhole', c.autoLive.liveFamilyLessonWhole, c.live.familyLessonWhole)}
+                <td class="pc-num-cell pc-live-cell pc-section-divider ${ov.liveFamilyLessonPractice !== null && ov.liveFamilyLessonPractice !== undefined ? 'is-override' : ''}">
+                  <div class="pc-override-wrap">
+                    <input
+                      type="text"
+                      inputmode="numeric"
+                      class="pc-cell-input pc-num-input"
+                      data-pc-override="${esc(name)}"
+                      data-pc-field="liveFamilyLessonPractice"
+                      value="${esc(fmtNum(c.live.familyLessonPractice))}"
+                      title="${ov.liveFamilyLessonPractice !== null && ov.liveFamilyLessonPractice !== undefined ? `Manual Live override (Formula: ${fmtNum(c.autoLive.liveFamilyLessonPractice)} Kyat)` : `Auto-calculated (${fmtNum(c.autoLive.liveFamilyLessonPractice)} Kyat). Edit to override.`}"
+                      aria-label="${esc(name)} liveFamilyLessonPractice"
+                    />
+                    ${
+                      ov.liveFamilyLessonPractice !== null && ov.liveFamilyLessonPractice !== undefined
+                        ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="liveFamilyLessonPractice" title="Reset to auto formula (${fmtNum(c.autoLive.liveFamilyLessonPractice)})">↺</button>`
+                        : ''
+                    }
+                  </div>
+                </td>
+                <!-- Monthly (By Lesson × lessonsPerMonth) -->
+                ${monthlyCell('monthlyOriginalWhole', c.live.lessonWhole, c.autoMonthly.monthlyOriginalWhole, c.monthly.originalWhole, false)}
+                <td class="pc-num-cell pc-live-cell pc-monthly-cell pc-group-sep-right ${ov.monthlyOriginalPractice !== null && ov.monthlyOriginalPractice !== undefined ? 'is-override' : ''}">
+                  <div class="pc-override-wrap">
+                    <input
+                      type="text"
+                      inputmode="numeric"
+                      class="pc-cell-input pc-num-input"
+                      data-pc-override="${esc(name)}"
+                      data-pc-field="monthlyOriginalPractice"
+                      value="${esc(fmtNum(c.monthly.originalPractice))}"
+                      title="${ov.monthlyOriginalPractice !== null && ov.monthlyOriginalPractice !== undefined ? `Manual Monthly override (Formula: ${fmtNum(c.live.lessonPractice)} × ${c.lessonsPerMonth} = ${fmtNum(c.autoMonthly.monthlyOriginalPractice)} Kyat)` : `Auto-calculated (${fmtNum(c.live.lessonPractice)} × ${c.lessonsPerMonth} = ${fmtNum(c.autoMonthly.monthlyOriginalPractice)} Kyat). Edit to override.`}"
+                      aria-label="${esc(name)} monthlyOriginalPractice"
+                    />
+                    ${
+                      ov.monthlyOriginalPractice !== null && ov.monthlyOriginalPractice !== undefined
+                        ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="monthlyOriginalPractice" title="Reset to formula (${fmtNum(c.live.lessonPractice)} × ${c.lessonsPerMonth} = ${fmtNum(c.autoMonthly.monthlyOriginalPractice)})">↺</button>`
+                        : ''
+                    }
+                  </div>
+                </td>
+                ${monthlyCell('monthlyFriendWhole', c.live.friendLessonWhole, c.autoMonthly.monthlyFriendWhole, c.monthly.friendWhole, false)}
+                <td class="pc-num-cell pc-live-cell pc-monthly-cell pc-group-sep-right ${ov.monthlyFriendPractice !== null && ov.monthlyFriendPractice !== undefined ? 'is-override' : ''}">
+                  <div class="pc-override-wrap">
+                    <input
+                      type="text"
+                      inputmode="numeric"
+                      class="pc-cell-input pc-num-input"
+                      data-pc-override="${esc(name)}"
+                      data-pc-field="monthlyFriendPractice"
+                      value="${esc(fmtNum(c.monthly.friendPractice))}"
+                      title="${ov.monthlyFriendPractice !== null && ov.monthlyFriendPractice !== undefined ? `Manual Monthly override (Formula: ${fmtNum(c.live.friendLessonPractice)} × ${c.lessonsPerMonth} = ${fmtNum(c.autoMonthly.monthlyFriendPractice)} Kyat)` : `Auto-calculated (${fmtNum(c.live.friendLessonPractice)} × ${c.lessonsPerMonth} = ${fmtNum(c.autoMonthly.monthlyFriendPractice)} Kyat). Edit to override.`}"
+                      aria-label="${esc(name)} monthlyFriendPractice"
+                    />
+                    ${
+                      ov.monthlyFriendPractice !== null && ov.monthlyFriendPractice !== undefined
+                        ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="monthlyFriendPractice" title="Reset to formula (${fmtNum(c.live.friendLessonPractice)} × ${c.lessonsPerMonth} = ${fmtNum(c.autoMonthly.monthlyFriendPractice)})">↺</button>`
+                        : ''
+                    }
+                  </div>
+                </td>
+                ${monthlyCell('monthlyFamilyWhole', c.live.familyLessonWhole, c.autoMonthly.monthlyFamilyWhole, c.monthly.familyWhole, false)}
+                ${monthlyCell('monthlyFamilyPractice', c.live.familyLessonPractice, c.autoMonthly.monthlyFamilyPractice, c.monthly.familyPractice, true)}
+              </tr>
+            `;
+          })
+          .join('')
+      : `<tr><td colspan="24" class="pc-empty-cell">No ${esc(subjLabel)} course rows yet. Click <strong>Add Course Row</strong> to add one under ${esc(subjLabel)}.</td></tr>`;
+
+    const lpmVal = eff.lessonsPerMonth || 4;
+
+    return `
+      <div class="pc-table-scroll">
+        <table class="pc-sheet-table">
+          <thead>
+            <tr>
+              <th rowspan="3" class="pc-sticky-col pc-th-class">Class</th>
+              <th rowspan="3" class="pc-th-lessons">Lessons</th>
+              <th colspan="8" class="pc-band-est pc-section-divider">Estimate Price (Formula)</th>
+              <th colspan="8" class="pc-band-live pc-section-divider">Live Price (Auto-Rounded + Manual Override)</th>
+              <th colspan="6" class="pc-band-monthly" data-pc-monthly-band-label>Monthly (By Lesson · ×${lpmVal})</th>
+            </tr>
+            <tr>
+              <th colspan="2" class="pc-subhead pc-group-sep-right">Original (By Lesson)</th>
+              <th colspan="2" class="pc-subhead pc-group-sep-right">Normal % (Course)</th>
+              <th colspan="2" class="pc-subhead pc-group-sep-right">Friend % (Course)</th>
+              <th colspan="2" class="pc-subhead pc-section-divider">Family % (Course)</th>
+              <th colspan="2" class="pc-subhead pc-group-sep-right">Original (By Lesson)</th>
+              <th colspan="2" class="pc-subhead pc-group-sep-right">Normal % (Course)</th>
+              <th colspan="2" class="pc-subhead pc-group-sep-right">Friend % (By Lesson)</th>
+              <th colspan="2" class="pc-subhead pc-section-divider">Family % (By Lesson)</th>
+              <th colspan="2" class="pc-subhead pc-group-sep-right">Original (Monthly)</th>
+              <th colspan="2" class="pc-subhead pc-group-sep-right">Friend % (Monthly)</th>
+              <th colspan="2" class="pc-subhead">Family % (Monthly)</th>
+            </tr>
+            <tr class="pc-pct-row">
+              <th colspan="2" class="pc-pct-cell pc-group-sep-right">0%</th>
+              <th colspan="2" class="pc-pct-cell pc-group-sep-right">
+                <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.normalCourse" value="${est.normalCourse}" />%
+              </th>
+              <th colspan="2" class="pc-pct-cell pc-group-sep-right">
+                <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.friend" value="${est.friend}" />%
+              </th>
+              <th colspan="2" class="pc-pct-cell pc-section-divider">
+                <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.family" value="${est.family}" />%
+              </th>
+              <th colspan="2" class="pc-pct-cell pc-group-sep-right">0%</th>
+              <th colspan="2" class="pc-pct-cell pc-group-sep-right">
+                <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.normalCourse" value="${live.normalCourse}" />%
+              </th>
+              <th colspan="2" class="pc-pct-cell pc-group-sep-right">
+                <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.friend" value="${live.friend}" />%
+              </th>
+              <th colspan="2" class="pc-pct-cell pc-section-divider">
+                <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.family" value="${live.family}" />%
+              </th>
+              <th colspan="2" class="pc-pct-cell pc-group-sep-right" data-pc-monthly-mult>×${lpmVal}</th>
+              <th colspan="2" class="pc-pct-cell pc-group-sep-right" data-pc-monthly-mult>×${lpmVal}</th>
+              <th colspan="2" class="pc-pct-cell" data-pc-monthly-mult>×${lpmVal}</th>
+            </tr>
+            <tr class="pc-wp-row">
+              <th class="pc-sticky-col"></th>
+              <th></th>
+              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+              <th>Whole</th><th class="pc-section-divider">Practice</th>
+              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+              <th>Whole</th><th class="pc-section-divider">Practice</th>
+              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+              <th>Whole</th><th>Practice</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function formatProfitHtml(amount) {
+    const n = Math.round(Number(amount) || 0);
+    if (n > 0) return `<span class="pc-profit-pos">+${fmtNum(n)}</span>`;
+    if (n < 0) return `<span class="pc-profit-neg">−${fmtNum(Math.abs(n))} ⚠</span>`;
+    return `<span class="pc-profit-zero">0</span>`;
+  }
+
+  function buildLiveClassMatrixHtml(subjectId) {
+    const courseNames = getCourseNamesForSubject(subjectId);
+    const subjLabel = getSubjectNameById(subjectId);
+    const rowsHtml = courseNames.length
+      ? courseNames
+          .map((name) => {
+            const rawRow = localChart.rows[name];
+            const tm = ensureTeacherMargin(name);
+            const m = PE.computeLiveClassMatrix(rawRow, tm);
+            const profitCells = [4, 5, 6, 7, 8, 9, 10]
+              .map((n) => {
+                const cell = m.byHeadcount[n];
+                return `<td class="pc-num-cell pc-calc-cell" data-lc-profit="${esc(name)}:${n}" title="${n} × ${fmtNum(cell.studentMonthlyFee)} × ${m.billingMonths}mo − ${fmtNum(cell.teacherSalary)} teacher pay = ${fmtNum(cell.jiedeEarnings)} Kyat">${formatProfitHtml(cell.jiedeEarnings)}</td>`;
+              })
+              .join('');
+
+            return `
+              <tr data-lc-row="${esc(name)}">
+                <td class="pc-sticky-col pc-course-cell"><strong>${esc(name)}</strong></td>
+                <td class="pc-num-cell">
+                  <input type="number" min="1" max="36" step="1" class="pc-cell-input pc-num-input pc-sm-input" data-lc-months="${esc(name)}" value="${m.billingMonths}" aria-label="${esc(name)} billing months" />
+                </td>
+                <!-- Student monthly fee -->
+                <td class="pc-num-cell"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-student="${esc(name)}" data-tier="groupA" value="${fmtNum(m.studentRates.A)}" aria-label="${esc(name)} student group A" /></td>
+                <td class="pc-num-cell"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-student="${esc(name)}" data-tier="groupB" value="${fmtNum(m.studentRates.B)}" aria-label="${esc(name)} student group B" /></td>
+                <td class="pc-num-cell pc-section-divider"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-student="${esc(name)}" data-tier="groupC" value="${fmtNum(m.studentRates.C)}" aria-label="${esc(name)} student group C" /></td>
+                <!-- Teacher total salary (Admin only) -->
+                <td class="pc-num-cell"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-teacher="${esc(name)}" data-tier="teacherGroupA" value="${fmtNum(m.teacherSalaries.A)}" aria-label="${esc(name)} teacher group A" /></td>
+                <td class="pc-num-cell"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-teacher="${esc(name)}" data-tier="teacherGroupB" value="${fmtNum(m.teacherSalaries.B)}" aria-label="${esc(name)} teacher group B" /></td>
+                <td class="pc-num-cell pc-section-divider"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-teacher="${esc(name)}" data-tier="teacherGroupC" value="${fmtNum(m.teacherSalaries.C)}" aria-label="${esc(name)} teacher group C" /></td>
+                <!-- Jiede profit (auto) -->
+                ${profitCells}
+              </tr>
+            `;
+          })
+          .join('')
+      : `<tr><td colspan="15" class="pc-empty-cell">No ${esc(subjLabel)} courses configured for live classes yet.</td></tr>`;
+
+    return `
+      <div class="pc-table-scroll">
+        <table class="pc-sheet-table">
+          <thead>
+            <tr>
+              <th rowspan="2" class="pc-sticky-col pc-th-class">Class</th>
+              <th rowspan="2" class="pc-th-lessons">Months</th>
+              <th colspan="3" class="pc-band-student pc-section-divider">For Students (Monthly / Person)</th>
+              <th colspan="3" class="pc-band-teacher pc-section-divider">For Teacher (Admin Only)</th>
+              <th colspan="7" class="pc-band-jiede">For Jiede (Auto Profit · Admin Only)</th>
+            </tr>
+            <tr class="pc-subhead-row">
+              <th>Group A<br><small>(4, 5, 6)</small></th>
+              <th>Group B<br><small>(7, 8)</small></th>
+              <th class="pc-section-divider">Group C<br><small>(9, 10)</small></th>
+              <th>Group A<br><small>(4, 5)</small></th>
+              <th>Group B<br><small>(6, 7, 8)</small></th>
+              <th class="pc-section-divider">Group C<br><small>(9, 10)</small></th>
+              <th>4<br><small>people</small></th>
+              <th>5<br><small>people</small></th>
+              <th>6<br><small>people</small></th>
+              <th>7<br><small>people</small></th>
+              <th>8<br><small>people</small></th>
+              <th>9<br><small>people</small></th>
+              <th>10<br><small>people</small></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function buildVouchersSectionHtml(subjectId) {
+    const scopeCourses = getCourseNamesForSubject(subjectId);
+    const activeEff = subjectId === 'all' ? getSubjectSettings(activePriceChartSubject) : getSubjectSettings(subjectId);
+    const friendPct = activeEff.livePct.friend;
+    const familyPct = activeEff.livePct.family;
+    const editObj = editingVoucherId ? vouchers.find((v) => v.id === editingVoucherId) : null;
+
+    const filtered = vouchers.filter((v) => {
+      if (subjectId && subjectId !== 'all') {
+        const vCourse = String(v.courseScope || '').trim();
+        if (vCourse && getCourseSubjectId(vCourse) !== subjectId) return false;
+      }
+      if (voucherFilter === 'friend' && v.discountType !== 'friend') return false;
+      if (voucherFilter === 'family' && v.discountType !== 'family') return false;
+      if (voucherFilter === 'active' && v.active === false) return false;
+      if (voucherFilter === 'paused' && v.active !== false) return false;
+      if (voucherSearch) {
+        const hay = `${v.code} ${v.note || ''} ${v.courseScope || ''}`.toLowerCase();
+        if (!hay.includes(voucherSearch.toLowerCase())) return false;
+      }
+      return true;
+    });
+
+    const listHtml = loadingPrivate
+      ? `<p class="pc-muted-line">Loading voucher registry…</p>`
+      : filtered.length === 0
+      ? `<div class="pc-empty-vouchers">No voucher codes match this view. Create a Friend or Family voucher above to share privately with eligible students.</div>`
+      : `
+        <div class="pc-table-scroll">
+          <table class="pc-voucher-table">
+            <thead>
+              <tr>
+                <th>Code</th>
+                <th>Linked Discount</th>
+                <th>Course Scope</th>
+                <th>Usage</th>
+                <th>Expires</th>
+                <th>Note</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filtered
+                .map((v) => {
+                  const vCourse = String(v.courseScope || '').trim();
+                  const rowEff = vCourse
+                    ? getSubjectSettings(getCourseSubjectId(vCourse))
+                    : activeEff;
+                  const pct = v.discountType === 'family' ? rowEff.livePct.family : rowEff.livePct.friend;
+                  const scopeLabel = vCourse
+                    ? `${vCourse} (${getSubjectNameById(getCourseSubjectId(vCourse))})`
+                    : 'All courses';
+                  const expText = v.expiresAt || 'No expiry';
+                  const isExpired = v.expiresAt && Date.now() > Date.parse(v.expiresAt + 'T23:59:59.999Z');
+                  const maxed = v.maxUses > 0 && v.usedCount >= v.maxUses;
+                  const statusText = v.active === false ? 'Paused' : isExpired ? 'Expired' : maxed ? 'Limit reached' : 'Active';
+                  const statusCls = v.active === false || isExpired || maxed ? 'pc-vstat-muted' : 'pc-vstat-ok';
+                  return `
+                    <tr>
+                      <td><code class="pc-voucher-code">${esc(v.code)}</code></td>
+                      <td>${v.discountType === 'family' ? 'Family' : 'Friend'} · <span class="pc-tabular">${pct}% off Original</span></td>
+                      <td>${esc(scopeLabel)}</td>
+                      <td class="pc-tabular">${v.usedCount || 0} / ${v.maxUses > 0 ? v.maxUses : '∞'}</td>
+                      <td class="pc-tabular">${esc(expText)}</td>
+                      <td>${esc(v.note || '—')}</td>
+                      <td><span class="${statusCls}">${statusText}</span></td>
+                      <td>
+                        <div class="pc-vch-actions">
+                          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-vch-copy="${esc(v.code)}">Copy</button>
+                          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-vch-toggle="${esc(v.id)}">${v.active === false ? 'Enable' : 'Pause'}</button>
+                          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-vch-edit="${esc(v.id)}">Edit</button>
+                          <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-vch-del="${esc(v.id)}">Delete</button>
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+
+    return `
+      <form id="pcVoucherForm" class="pc-voucher-form">
+        <div class="pc-voucher-grid">
+          <div class="admin-field" style="margin:0;">
+            <label for="pcVchCode">Voucher Code *</label>
+            <input type="text" id="pcVchCode" class="admin-input pc-mono-input" maxlength="40" placeholder="e.g. FRIEND10" value="${esc(editObj ? editObj.code : '')}" required />
+          </div>
+          <div class="admin-field" style="margin:0;">
+            <label for="pcVchType">Attached Discount *</label>
+            <select id="pcVchType" class="admin-select">
+              <option value="friend" ${!editObj || editObj.discountType === 'friend' ? 'selected' : ''}>Friend (${friendPct}% off Original${subjectId !== 'all' ? ` · ${esc(getSubjectNameById(subjectId))}` : ''})</option>
+              <option value="family" ${editObj && editObj.discountType === 'family' ? 'selected' : ''}>Family (${familyPct}% off Original${subjectId !== 'all' ? ` · ${esc(getSubjectNameById(subjectId))}` : ''})</option>
+            </select>
+          </div>
+          <div class="admin-field" style="margin:0;">
+            <label for="pcVchScope">Course Scope</label>
+            <select id="pcVchScope" class="admin-select">
+              <option value="">All Courses</option>
+              ${scopeCourses.map((n) => `<option value="${esc(n)}" ${editObj && editObj.courseScope === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="admin-field" style="margin:0;">
+            <label for="pcVchMaxUses">Max Uses (0 = Unlimited)</label>
+            <input type="number" id="pcVchMaxUses" min="0" max="10000" class="admin-input" value="${editObj ? Number(editObj.maxUses || 0) : 0}" />
+          </div>
+          <div class="admin-field" style="margin:0;">
+            <label for="pcVchExpires">Expiry Date (Optional)</label>
+            <input type="date" id="pcVchExpires" class="admin-input" value="${esc(editObj ? editObj.expiresAt || '' : '')}" />
+          </div>
+          <div class="admin-field" style="margin:0;">
+            <label for="pcVchNote">Label / Note (Optional)</label>
+            <input type="text" id="pcVchNote" class="admin-input" maxlength="200" placeholder="e.g. For referrer group" value="${esc(editObj ? editObj.note || '' : '')}" />
+          </div>
+        </div>
+        <div class="pc-voucher-submit-row">
+          ${editObj ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pcVchCancelEdit">Cancel Edit</button>` : '<span></span>'}
+          <button type="submit" class="admin-btn admin-btn-primary admin-btn-sm">${editObj ? 'Update Voucher' : 'Add Voucher Code'}</button>
+        </div>
+      </form>
+
+      <div class="pc-voucher-toolbar">
+        <div class="pc-filter-group" role="tablist" aria-label="Filter vouchers">
+          ${[
+            ['all', 'All'],
+            ['friend', 'Friend'],
+            ['family', 'Family'],
+            ['active', 'Active'],
+            ['paused', 'Paused']
+          ]
+            .map(([k, lbl]) => `<button type="button" class="pc-filter-btn ${voucherFilter === k ? 'is-active' : ''}" data-vch-filter="${k}">${lbl}</button>`)
+            .join('')}
+        </div>
+        <input type="search" id="pcVchSearch" class="admin-input pc-vch-search" placeholder="Search code or note…" value="${esc(voucherSearch)}" />
+      </div>
+
+      ${listHtml}
+    `;
+  }
+
+  function renderMarkup(viewport) {
+    ensureActiveSubjects();
+    const chartEff = getSubjectSettings(activePriceChartSubject);
+    const liveEff = getSubjectSettings(activeLiveMatrixSubject);
+    const chartSubjName = getSubjectNameById(activePriceChartSubject);
+    const liveSubjName = getSubjectNameById(activeLiveMatrixSubject);
+
+    viewport.innerHTML = `
+      <div class="pc-workspace">
+        <div class="admin-panel-card">
+          <div class="admin-panel-head">
+            <div>
+              <h2>Pricing Chart &amp; Discounts</h2>
+              <p>Side-by-side Estimate formula vs. Live Price (auto-rounded with manual override). Each subject/language keeps its own discount % rates, lesson defaults, and rounding.</p>
+            </div>
+            <div class="pc-head-actions">
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pcAddCourseRowBtn">Add ${esc(chartSubjName)} Row</button>
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pcSyncCoursesBtn">Sync Course List</button>
+              <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="pcSaveAllBtn" ${saving ? 'disabled' : ''}>${saving ? 'Saving…' : 'Save Pricing Chart'}</button>
+            </div>
+          </div>
+
+          ${buildSubjectSubmenuHtml('priceChart', activePriceChartSubject, false)}
+
+          ${
+            dirty
+              ? `<div class="pc-dirty-bar" role="status">Unsaved changes — click <strong>Save Pricing Chart</strong> to publish student prices and store private margins.</div>`
+              : ''
+          }
+          ${
+            privateLoadError
+              ? `<div class="pc-error-bar" role="alert"><span>Private margin load warning: ${esc(privateLoadError)}</span><button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pcRetryPrivateBtn" ${loadingPrivate ? 'disabled' : ''}>${loadingPrivate ? 'Retrying…' : 'Retry'}</button></div>`
+              : ''
+          }
+
+          <div class="pc-defaults-strip">
+            <label class="pc-inline-ctrl">
+              <span>${esc(chartSubjName)} Lessons / Course</span>
+              <input type="number" min="1" max="200" step="1" class="admin-input pc-sm-num" id="pcDefaultLessons" value="${chartEff.defaultLessons}" />
+            </label>
+            <label class="pc-inline-ctrl">
+              <span>Lessons / Month (Monthly Calc)</span>
+              <input type="number" min="1" max="31" step="1" class="admin-input pc-sm-num" id="pcLessonsPerMonth" value="${chartEff.lessonsPerMonth || 4}" />
+            </label>
+            <label class="pc-inline-ctrl">
+              <span>Live Rounding Step</span>
+              <select class="admin-select pc-sm-sel" id="pcRoundingStep">
+                ${[1, 10, 50, 100, 500, 1000]
+                  .map((s) => `<option value="${s}" ${chartEff.roundingStep === s ? 'selected' : ''}>${s === 1 ? 'Exact (1 Kyat)' : `Nearest ${fmtNum(s)} Kyat`}</option>`)
+                  .join('')}
+              </select>
+            </label>
+            <span class="pc-defaults-note">Amber underline marks manual override · click ↺ to reset to formula</span>
+          </div>
+
+          ${buildPriceChartTableHtml(activePriceChartSubject)}
+        </div>
+
+        <div class="admin-panel-card">
+          <div class="admin-panel-head">
+            <div>
+              <h2>Live Class Group Matrix (Students · Teacher · Jiede)</h2>
+              <p>Teacher salaries and Jiede earnings are strictly Admin-only and never exposed to students. Student brackets: A (4–6), B (7–8), C (9–10). Teacher brackets: A (4–5), B (6–8), C (9–10).</p>
+            </div>
+          </div>
+
+          ${buildSubjectSubmenuHtml('liveMatrix', activeLiveMatrixSubject, false)}
+
+          <div class="pc-defaults-strip">
+            <label class="pc-inline-ctrl">
+              <span>Default ${esc(liveSubjName)} Live Months</span>
+              <input type="number" min="1" max="36" step="1" class="admin-input pc-sm-num" id="pcDefaultMonths" value="${liveEff.defaultBillingMonths}" />
+            </label>
+            <span class="pc-defaults-note">Applies to new ${esc(liveSubjName)} classes; each class row can still override months individually</span>
+          </div>
+
+          ${buildLiveClassMatrixHtml(activeLiveMatrixSubject)}
+        </div>
+
+        <div class="admin-panel-card">
+          <div class="admin-panel-head">
+            <div>
+              <h2>Friend &amp; Family Voucher Codes</h2>
+              <p>Share codes privately with eligible students. Valid voucher discounts apply each subject's Friend/Family % directly to the <strong>Original (0%) base amount</strong>.</p>
+            </div>
+          </div>
+
+          ${buildSubjectSubmenuHtml('vouchers', activeVoucherSubject, true)}
+
+          ${buildVouchersSectionHtml(activeVoucherSubject)}
+        </div>
+      </div>
+    `;
+
+    bindEvents(viewport);
+  }
+
+  function refreshCalculatedCells(viewport) {
+    Object.keys(localChart.rows).forEach((name) => {
+      const rawRow = localChart.rows[name];
+      const c = PE.computeCourseRow(localChart, rawRow, getCourseSubjectId(name));
+      const setTxt = (key, val) => {
+        const el = viewport.querySelector(`[data-pc-out="${CSS.escape(name)}:${key}"]`);
+        if (el) el.textContent = fmtNum(val);
+      };
+      setTxt('estCourseW', c.estimate.courseNormalWhole);
+      setTxt('estCourseP', c.estimate.courseNormalPractice);
+      setTxt('estFriendW', c.estimate.courseFriendWhole);
+      setTxt('estFriendP', c.estimate.courseFriendPractice);
+      setTxt('estFamilyW', c.estimate.courseFamilyWhole);
+      setTxt('estFamilyP', c.estimate.courseFamilyPractice);
+
+      // Update non-overridden live & monthly inputs in place
+      const map = {
+        liveLessonWhole: [c.autoLive.liveLessonWhole, c.live.lessonWhole, ''],
+        liveLessonPractice: [c.autoLive.liveLessonPractice, c.live.lessonPractice, ''],
+        liveCourseWhole: [c.autoLive.liveCourseWhole, c.live.courseWhole, ''],
+        liveCoursePractice: [c.autoLive.liveCoursePractice, c.live.coursePractice, ''],
+        liveFriendLessonWhole: [c.autoLive.liveFriendLessonWhole, c.live.friendLessonWhole, ''],
+        liveFriendLessonPractice: [c.autoLive.liveFriendLessonPractice, c.live.friendLessonPractice, ''],
+        liveFamilyLessonWhole: [c.autoLive.liveFamilyLessonWhole, c.live.familyLessonWhole, ''],
+        liveFamilyLessonPractice: [c.autoLive.liveFamilyLessonPractice, c.live.familyLessonPractice, ''],
+        monthlyOriginalWhole: [c.autoMonthly.monthlyOriginalWhole, c.monthly.originalWhole, `${fmtNum(c.live.lessonWhole)} × ${c.lessonsPerMonth} = `],
+        monthlyOriginalPractice: [c.autoMonthly.monthlyOriginalPractice, c.monthly.originalPractice, `${fmtNum(c.live.lessonPractice)} × ${c.lessonsPerMonth} = `],
+        monthlyFriendWhole: [c.autoMonthly.monthlyFriendWhole, c.monthly.friendWhole, `${fmtNum(c.live.friendLessonWhole)} × ${c.lessonsPerMonth} = `],
+        monthlyFriendPractice: [c.autoMonthly.monthlyFriendPractice, c.monthly.friendPractice, `${fmtNum(c.live.friendLessonPractice)} × ${c.lessonsPerMonth} = `],
+        monthlyFamilyWhole: [c.autoMonthly.monthlyFamilyWhole, c.monthly.familyWhole, `${fmtNum(c.live.familyLessonWhole)} × ${c.lessonsPerMonth} = `],
+        monthlyFamilyPractice: [c.autoMonthly.monthlyFamilyPractice, c.monthly.familyPractice, `${fmtNum(c.live.familyLessonPractice)} × ${c.lessonsPerMonth} = `]
+      };
+      Object.keys(map).forEach((field) => {
+        const [autoVal, activeVal, formulaPrefix] = map[field];
+        const isOv = rawRow.overrides && rawRow.overrides[field] !== null && rawRow.overrides[field] !== undefined;
+        const inp = viewport.querySelector(`input[data-pc-override="${CSS.escape(name)}"][data-pc-field="${field}"]`);
+        if (inp && document.activeElement !== inp && !isOv) {
+          inp.value = fmtNum(activeVal);
+          inp.title = `Auto-calculated (${formulaPrefix}${fmtNum(autoVal)} Kyat). Edit to override.`;
+        }
+      });
+
+      const activeEff = getSubjectSettings(activePriceChartSubject);
+      const lpmNow = activeEff.lessonsPerMonth || 4;
+      const bandLbl = viewport.querySelector('[data-pc-monthly-band-label]');
+      if (bandLbl) bandLbl.textContent = `Monthly (By Lesson · ×${lpmNow})`;
+      viewport.querySelectorAll('[data-pc-monthly-mult]').forEach((th) => {
+        th.textContent = `×${lpmNow}`;
+      });
+
+      const m = PE.computeLiveClassMatrix(rawRow, ensureTeacherMargin(name));
+      [4, 5, 6, 7, 8, 9, 10].forEach((n) => {
+        const cell = m.byHeadcount[n];
+        const td = viewport.querySelector(`[data-lc-profit="${CSS.escape(name)}:${n}"]`);
+        if (td) {
+          td.innerHTML = formatProfitHtml(cell.jiedeEarnings);
+          td.title = `${n} × ${fmtNum(cell.studentMonthlyFee)} × ${m.billingMonths}mo − ${fmtNum(cell.teacherSalary)} teacher pay = ${fmtNum(cell.jiedeEarnings)} Kyat`;
+        }
+      });
+    });
+
+    // Show dirty banner without losing input focus
+    if (dirty && !viewport.querySelector('.pc-dirty-bar')) {
+      const head = viewport.querySelector('.admin-panel-head');
+      if (head) {
+        const bar = document.createElement('div');
+        bar.className = 'pc-dirty-bar';
+        bar.setAttribute('role', 'status');
+        bar.innerHTML = 'Unsaved changes — click <strong>Save Pricing Chart</strong> to publish student prices and store private margins.';
+        head.insertAdjacentElement('afterend', bar);
+      }
+    }
+  }
+
+  function bindEvents(viewport) {
+    viewport.querySelectorAll('[data-pc-subj-panel]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const panel = btn.getAttribute('data-pc-subj-panel');
+        const sid = btn.getAttribute('data-pc-subj-id') || 'chinese';
+        if (panel === 'priceChart') activePriceChartSubject = sid;
+        else if (panel === 'liveMatrix') activeLiveMatrixSubject = sid;
+        else if (panel === 'vouchers') activeVoucherSubject = sid;
+        renderMarkup(viewport);
+      });
+    });
+
+    const retryPrivBtn = viewport.querySelector('#pcRetryPrivateBtn');
+    if (retryPrivBtn) {
+      retryPrivBtn.addEventListener('click', () => {
+        void loadPrivateMarginsAndVouchers(viewport, { forceRefresh: true });
+      });
+    }
+    const defLessons = viewport.querySelector('#pcDefaultLessons');
+    if (defLessons) {
+      defLessons.addEventListener('change', () => {
+        const ss = ensureWritableSubjectSettings(activePriceChartSubject);
+        ss.defaultLessons = Math.max(1, Math.min(200, Math.round(parseNumInput(defLessons.value, 15))));
+        dirty = true;
+        refreshCalculatedCells(viewport);
+      });
+    }
+    const lpmInp = viewport.querySelector('#pcLessonsPerMonth');
+    if (lpmInp) {
+      const applyLpm = () => {
+        const ss = ensureWritableSubjectSettings(activePriceChartSubject);
+        ss.lessonsPerMonth = Math.max(1, Math.min(31, Math.round(parseNumInput(lpmInp.value, 4))));
+        dirty = true;
+        refreshCalculatedCells(viewport);
+      };
+      lpmInp.addEventListener('input', applyLpm);
+      lpmInp.addEventListener('change', () => {
+        applyLpm();
+        lpmInp.value = String(ensureWritableSubjectSettings(activePriceChartSubject).lessonsPerMonth);
+      });
+    }
+    const roundSel = viewport.querySelector('#pcRoundingStep');
+    if (roundSel) {
+      roundSel.addEventListener('change', () => {
+        const ss = ensureWritableSubjectSettings(activePriceChartSubject);
+        ss.roundingStep = PE.normalizeRoundingStep(roundSel.value);
+        dirty = true;
+        refreshCalculatedCells(viewport);
+      });
+    }
+    const defMonths = viewport.querySelector('#pcDefaultMonths');
+    if (defMonths) {
+      defMonths.addEventListener('change', () => {
+        const ss = ensureWritableSubjectSettings(activeLiveMatrixSubject);
+        ss.defaultBillingMonths = Math.max(1, Math.min(36, Math.round(parseNumInput(defMonths.value, 4))));
+        dirty = true;
+        refreshCalculatedCells(viewport);
+      });
+    }
+
+    viewport.querySelectorAll('[data-pc-pct]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const [group, key] = inp.getAttribute('data-pc-pct').split('.');
+        const val = Math.max(0, Math.min(100, parseNumInput(inp.value, 0)));
+        const ss = ensureWritableSubjectSettings(activePriceChartSubject);
+        if (ss[group]) ss[group][key] = val;
+        dirty = true;
+        refreshCalculatedCells(viewport);
+      });
+    });
+
+    viewport.querySelectorAll('[data-pc-row-field]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const course = inp.getAttribute('data-pc-course');
+        const field = inp.getAttribute('data-pc-row-field');
+        if (!localChart.rows[course]) return;
+        const val = Math.max(0, Math.round(parseNumInput(inp.value, field === 'lessons' ? 15 : 0)));
+        localChart.rows[course][field] = field === 'lessons' ? Math.max(1, Math.min(200, val)) : val;
+        dirty = true;
+        refreshCalculatedCells(viewport);
+      });
+      if (inp.getAttribute('data-pc-row-field') !== 'lessons') {
+        inp.addEventListener('blur', () => {
+          const course = inp.getAttribute('data-pc-course');
+          const field = inp.getAttribute('data-pc-row-field');
+          if (localChart.rows[course]) inp.value = fmtNum(localChart.rows[course][field]);
+        });
+      }
+    });
+
+    viewport.querySelectorAll('[data-pc-override]').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const course = inp.getAttribute('data-pc-override');
+        const field = inp.getAttribute('data-pc-field');
+        if (!localChart.rows[course]) return;
+        const raw = String(inp.value || '').trim();
+        if (!raw) {
+          localChart.rows[course].overrides[field] = null;
+        } else {
+          localChart.rows[course].overrides[field] = Math.max(0, Math.round(parseNumInput(raw, 0)));
+        }
+        dirty = true;
+        renderMarkup(viewport);
+      });
+    });
+
+    viewport.querySelectorAll('[data-pc-reset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const course = btn.getAttribute('data-pc-reset');
+        const field = btn.getAttribute('data-pc-field');
+        if (!localChart.rows[course]) return;
+        localChart.rows[course].overrides[field] = null;
+        dirty = true;
+        renderMarkup(viewport);
+      });
+    });
+
+    viewport.querySelectorAll('[data-pc-del-row]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const course = btn.getAttribute('data-pc-del-row');
+        if (!course || !localChart.rows[course]) return;
+        delete localChart.rows[course];
+        delete teacherMargins[course];
+        dirty = true;
+        renderMarkup(viewport);
+      });
+    });
+
+    viewport.querySelectorAll('[data-lc-months]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const course = inp.getAttribute('data-lc-months');
+        if (!localChart.rows[course]) return;
+        localChart.rows[course].billingMonths = Math.max(1, Math.min(36, Math.round(parseNumInput(inp.value, 4))));
+        dirty = true;
+        refreshCalculatedCells(viewport);
+      });
+    });
+
+    viewport.querySelectorAll('[data-lc-student]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const course = inp.getAttribute('data-lc-student');
+        const tier = inp.getAttribute('data-tier');
+        if (!localChart.rows[course]) return;
+        localChart.rows[course].liveStudent[tier] = Math.max(0, Math.round(parseNumInput(inp.value, 0)));
+        dirty = true;
+        refreshCalculatedCells(viewport);
+      });
+      inp.addEventListener('blur', () => {
+        const course = inp.getAttribute('data-lc-student');
+        const tier = inp.getAttribute('data-tier');
+        if (localChart.rows[course]) inp.value = fmtNum(localChart.rows[course].liveStudent[tier]);
+      });
+    });
+
+    viewport.querySelectorAll('[data-lc-teacher]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const course = inp.getAttribute('data-lc-teacher');
+        const tier = inp.getAttribute('data-tier');
+        const tm = ensureTeacherMargin(course);
+        tm[tier] = Math.max(0, Math.round(parseNumInput(inp.value, 0)));
+        dirty = true;
+        refreshCalculatedCells(viewport);
+      });
+      inp.addEventListener('blur', () => {
+        const course = inp.getAttribute('data-lc-teacher');
+        const tier = inp.getAttribute('data-tier');
+        inp.value = fmtNum(ensureTeacherMargin(course)[tier]);
+      });
+    });
+
+    const addBtn = viewport.querySelector('#pcAddCourseRowBtn');
+    if (addBtn) {
+      addBtn.addEventListener('click', () => {
+        const subjName = getSubjectNameById(activePriceChartSubject);
+        const name = window.prompt(`Enter ${subjName} class/course name for the pricing row (e.g., HSK 3 or JLPT N5):`);
+        const clean = String(name || '').trim().slice(0, 60);
+        if (!clean) return;
+        if (localChart.rows[clean]) {
+          notify(`"${clean}" already has a row.`, 'info');
+          return;
+        }
+        const eff = getSubjectSettings(activePriceChartSubject);
+        localChart.rows[clean] = {
+          subjectId: activePriceChartSubject,
+          lessons: eff.defaultLessons,
+          billingMonths: eff.defaultBillingMonths,
+          originalLessonWhole: 0,
+          originalLessonPractice: 0,
+          overrides: {
+            liveLessonWhole: null,
+            liveLessonPractice: null,
+            liveCourseWhole: null,
+            liveCoursePractice: null,
+            liveFriendLessonWhole: null,
+            liveFriendLessonPractice: null,
+            liveFamilyLessonWhole: null,
+            liveFamilyLessonPractice: null,
+            monthlyOriginalWhole: null,
+            monthlyOriginalPractice: null,
+            monthlyFriendWhole: null,
+            monthlyFriendPractice: null,
+            monthlyFamilyWhole: null,
+            monthlyFamilyPractice: null
+          },
+          liveStudent: { groupA: 0, groupB: 0, groupC: 0 }
+        };
+        ensureTeacherMargin(clean);
+        dirty = true;
+        renderMarkup(viewport);
+      });
+    }
+
+    const syncBtn = viewport.querySelector('#pcSyncCoursesBtn');
+    if (syncBtn) {
+      syncBtn.addEventListener('click', () => {
+        const siteCfg = (ctx && typeof ctx.getSiteConfig === 'function' ? ctx.getSiteConfig() : null) || {};
+        const courses = Array.isArray(siteCfg.courses) ? siteCfg.courses : [];
+        const csMap = getCourseSubjectsMap();
+        let added = 0;
+        courses.forEach((cName) => {
+          const clean = String(cName || '').trim();
+          if (clean && !PE.findCourseRowKey(localChart.rows, clean)) {
+            const sid = PE.resolveCourseSubjectId(clean, csMap, '');
+            const eff = getSubjectSettings(sid);
+            localChart.rows[clean] = {
+              subjectId: sid,
+              lessons: eff.defaultLessons,
+              billingMonths: eff.defaultBillingMonths,
+              originalLessonWhole: 0,
+              originalLessonPractice: 0,
+              overrides: {
+                liveLessonWhole: null,
+                liveLessonPractice: null,
+                liveCourseWhole: null,
+                liveCoursePractice: null,
+                liveFriendLessonWhole: null,
+                liveFriendLessonPractice: null,
+                liveFamilyLessonWhole: null,
+                liveFamilyLessonPractice: null,
+                monthlyOriginalWhole: null,
+                monthlyOriginalPractice: null,
+                monthlyFriendWhole: null,
+                monthlyFriendPractice: null,
+                monthlyFamilyWhole: null,
+                monthlyFamilyPractice: null
+              },
+              liveStudent: { groupA: 0, groupB: 0, groupC: 0 }
+            };
+            ensureTeacherMargin(clean);
+            added++;
+          }
+        });
+        if (added > 0) {
+          dirty = true;
+          renderMarkup(viewport);
+          notify(`Added ${added} missing course row${added === 1 ? '' : 's'}.`, 'success');
+        } else {
+          notify('All courses are already listed in the pricing chart.', 'info');
+        }
+      });
+    }
+
+    const saveBtn = viewport.querySelector('#pcSaveAllBtn');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', async () => {
+        if (saving) return;
+        saving = true;
+        renderMarkup(viewport);
+        try {
+          const existingCfg = (ctx && typeof ctx.getSiteConfig === 'function' ? ctx.getSiteConfig() : null) || {};
+          const legacyMaps = PE.syncLegacyPriceMaps(localChart, existingCfg);
+          const nextSiteCfg = Object.assign({}, existingCfg, {
+            pricingChart: localChart,
+            coursePrices: legacyMaps.coursePrices,
+            coursePracticePrices: legacyMaps.coursePracticePrices,
+            lessonPrice: legacyMaps.lessonPrice,
+            practicePrice: legacyMaps.practicePrice
+          });
+          if (ctx && typeof ctx.saveSiteConfig === 'function') {
+            await ctx.saveSiteConfig(nextSiteCfg);
+          } else {
+            await apiRequest('/api/admin/site-config', { method: 'PUT', body: nextSiteCfg });
+          }
+          await apiRequest('/api/admin/pricing-margins', { method: 'PUT', body: { teacherMargins } });
+          dirty = false;
+          notify('Pricing chart and private teacher margins saved.', 'success');
+        } catch (err) {
+          notify(`Save failed: ${err && err.message ? err.message : 'Unknown error'}`, 'error');
+        } finally {
+          saving = false;
+          renderMarkup(viewport);
+        }
+      });
+    }
+
+    // Voucher CRUD events
+    const vForm = viewport.querySelector('#pcVoucherForm');
+    if (vForm) {
+      vForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const code = PE.normalizeVoucherCode(viewport.querySelector('#pcVchCode')?.value || '');
+        const discountType = viewport.querySelector('#pcVchType')?.value === 'family' ? 'family' : 'friend';
+        const courseScope = String(viewport.querySelector('#pcVchScope')?.value || '').trim();
+        const maxUses = Math.max(0, Math.round(parseNumInput(viewport.querySelector('#pcVchMaxUses')?.value, 0)));
+        const expiresAt = String(viewport.querySelector('#pcVchExpires')?.value || '').trim();
+        const note = String(viewport.querySelector('#pcVchNote')?.value || '').trim();
+        if (!code) {
+          notify('Enter a valid voucher code (letters, numbers, dash, underscore).', 'error');
+          return;
+        }
+        try {
+          if (editingVoucherId) {
+            const res = await apiRequest(`/api/admin/vouchers/${encodeURIComponent(editingVoucherId)}`, {
+              method: 'PUT',
+              body: { code, discountType, courseScope, maxUses, expiresAt, note }
+            });
+            vouchers = Array.isArray(res.vouchers) ? res.vouchers : vouchers;
+            editingVoucherId = '';
+            notify(`Updated voucher ${code}.`, 'success');
+          } else {
+            const res = await apiRequest('/api/admin/vouchers', {
+              method: 'POST',
+              body: { code, discountType, courseScope, maxUses, expiresAt, note, active: true }
+            });
+            vouchers = Array.isArray(res.vouchers) ? res.vouchers : vouchers;
+            notify(`Created voucher ${code}.`, 'success');
+          }
+          renderMarkup(viewport);
+        } catch (err) {
+          notify(err && err.message ? err.message : 'Could not save voucher.', 'error');
+        }
+      });
+    }
+
+    const cancelEditBtn = viewport.querySelector('#pcVchCancelEdit');
+    if (cancelEditBtn) {
+      cancelEditBtn.addEventListener('click', () => {
+        editingVoucherId = '';
+        renderMarkup(viewport);
+      });
+    }
+
+    viewport.querySelectorAll('[data-vch-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        voucherFilter = btn.getAttribute('data-vch-filter') || 'all';
+        renderMarkup(viewport);
+      });
+    });
+
+    const searchInp = viewport.querySelector('#pcVchSearch');
+    if (searchInp) {
+      searchInp.addEventListener('input', () => {
+        voucherSearch = searchInp.value || '';
+        const listWrap = viewport.querySelector('.pc-voucher-table')?.closest('.pc-table-scroll') || viewport.querySelector('.pc-empty-vouchers');
+        if (listWrap) {
+          // Re-render and restore focus cleanly
+          const pos = searchInp.selectionStart || 0;
+          renderMarkup(viewport);
+          const nextSearch = viewport.querySelector('#pcVchSearch');
+          if (nextSearch) {
+            nextSearch.focus();
+            nextSearch.setSelectionRange(pos, pos);
+          }
+        }
+      });
+    }
+
+    viewport.querySelectorAll('[data-vch-copy]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const code = btn.getAttribute('data-vch-copy') || '';
+        try {
+          await navigator.clipboard.writeText(code);
+          notify(`Copied ${code} to clipboard.`, 'success');
+        } catch (_) {
+          notify(`Voucher code: ${code}`, 'info');
+        }
+      });
+    });
+
+    viewport.querySelectorAll('[data-vch-toggle]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-vch-toggle') || '';
+        const target = vouchers.find((v) => v.id === id);
+        if (!target) return;
+        try {
+          const res = await apiRequest(`/api/admin/vouchers/${encodeURIComponent(id)}`, {
+            method: 'PUT',
+            body: { active: target.active === false }
+          });
+          vouchers = Array.isArray(res.vouchers) ? res.vouchers : vouchers;
+          renderMarkup(viewport);
+          notify(`${target.code} ${target.active === false ? 'enabled' : 'paused'}.`, 'success');
+        } catch (err) {
+          notify(err && err.message ? err.message : 'Failed to update voucher.', 'error');
+        }
+      });
+    });
+
+    viewport.querySelectorAll('[data-vch-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        editingVoucherId = btn.getAttribute('data-vch-edit') || '';
+        renderMarkup(viewport);
+      });
+    });
+
+    viewport.querySelectorAll('[data-vch-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-vch-del') || '';
+        const target = vouchers.find((v) => v.id === id);
+        if (!target) return;
+        if (!window.confirm(`Delete voucher code ${target.code}?`)) return;
+        try {
+          const res = await apiRequest(`/api/admin/vouchers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          vouchers = Array.isArray(res.vouchers) ? res.vouchers : vouchers;
+          if (editingVoucherId === id) editingVoucherId = '';
+          renderMarkup(viewport);
+          notify(`Deleted voucher ${target.code}.`, 'success');
+        } catch (err) {
+          notify(err && err.message ? err.message : 'Failed to delete voucher.', 'error');
+        }
+      });
+    });
+  }
+
+  function render(viewport, context) {
+    if (!PE) {
+      viewport.innerHTML = `<div class="admin-panel-card"><p>Pricing engine script failed to load. Please refresh the page.</p></div>`;
+      return;
+    }
+    ctx = context || ctx;
+    initStateFromSiteConfig();
+    renderMarkup(viewport);
+    loadPrivateMarginsAndVouchers(viewport);
+  }
+
+  window.JiedeAdminPricing = {
+    render,
+    resetCache() {
+      localChart = null;
+      dirty = false;
+    }
+  };
+})();

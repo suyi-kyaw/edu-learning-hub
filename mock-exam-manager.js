@@ -402,15 +402,49 @@
     }
   }
 
+  const MOCK_EXAMS_CACHE_KEY = 'linguapath_teacher_mock_exams_cache_v1';
+  const MOCK_EXAMS_CACHE_TTL_MS = 60000;
+
+  function readMockExamsCache() {
+    try {
+      const raw = localStorage.getItem(MOCK_EXAMS_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.exams)) return null;
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeMockExamsCache(payload) {
+    try {
+      localStorage.setItem(
+        MOCK_EXAMS_CACHE_KEY,
+        JSON.stringify({
+          exams: Array.isArray(payload.exams) ? payload.exams : [],
+          availableCourses: Array.isArray(payload.availableCourses) ? payload.availableCourses : ['HSK 2'],
+          pendingGradingTotal: Number(payload.pendingGradingTotal) || 0,
+          fetchedAt: Number(payload.fetchedAt) || Date.now()
+        })
+      );
+    } catch (_) {}
+  }
+
   function createManager(options) {
     const opts = options || {};
+    const initialCache = readMockExamsCache();
     const state = {
       container: null,
       view: 'papers', // 'papers' | 'editor' | 'submissions' | 'grade_attempt'
-      exams: [],
+      exams: initialCache ? initialCache.exams : [],
       attempts: [],
-      availableCourses: ['HSK 2'],
+      availableCourses: initialCache && Array.isArray(initialCache.availableCourses) && initialCache.availableCourses.length > 0
+        ? initialCache.availableCourses
+        : ['HSK 2'],
       loading: false,
+      refreshing: false,
+      fetchedAt: initialCache ? Number(initialCache.fetchedAt) || 0 : 0,
       loadingAttempts: false,
       saving: false,
       aiGrading: false,
@@ -431,6 +465,16 @@
       gradeDrafts: {},
       summaryNoteDraft: ''
     };
+
+    function persistCurrentExamsCache() {
+      const pendingTotal = state.exams.reduce((a, ex) => a + (Number(ex.pendingGradingCount) || 0), 0);
+      writeMockExamsCache({
+        exams: state.exams,
+        availableCourses: state.availableCourses,
+        pendingGradingTotal: pendingTotal,
+        fetchedAt: state.fetchedAt || Date.now()
+      });
+    }
 
     function resolveApiBase() {
       const fromOpt =
@@ -659,23 +703,53 @@
       state.availableCourses = list;
     }
 
-    async function loadExams(silent) {
+    async function loadExams(silent, force) {
+      const isForced = Boolean(force);
+      const hasExisting = state.exams.length > 0;
+      if (!isForced && hasExisting && state.fetchedAt > 0 && Date.now() - state.fetchedAt < MOCK_EXAMS_CACHE_TTL_MS) {
+        if (typeof opts.onCountChange === 'function') {
+          const pendingTotal = state.exams.reduce((a, ex) => a + (Number(ex.pendingGradingCount) || 0), 0);
+          opts.onCountChange(state.exams.length, pendingTotal);
+        }
+        return;
+      }
       if (!silent) {
-        state.loading = true;
-        state.error = '';
+        if (hasExisting) {
+          state.refreshing = true;
+          state.error = '';
+        } else {
+          state.loading = true;
+          state.error = '';
+        }
         render();
+      } else if (hasExisting) {
+        state.refreshing = true;
       }
       try {
         const data = await apiFetch('/api/teacher/mock-exams', { method: 'GET' });
         state.exams = Array.isArray(data.exams) ? data.exams : [];
         mergeCourses(data.availableCourses);
+        state.fetchedAt = Date.now();
+        const pendingTotal =
+          data.pendingGradingTotal !== undefined
+            ? Number(data.pendingGradingTotal) || 0
+            : state.exams.reduce((a, ex) => a + (Number(ex.pendingGradingCount) || 0), 0);
+        writeMockExamsCache({
+          exams: state.exams,
+          availableCourses: state.availableCourses,
+          pendingGradingTotal: pendingTotal,
+          fetchedAt: state.fetchedAt
+        });
         if (typeof opts.onCountChange === 'function') {
-          opts.onCountChange(state.exams.length, Number(data.pendingGradingTotal) || 0);
+          opts.onCountChange(state.exams.length, pendingTotal);
         }
       } catch (err) {
-        state.error = err.message || 'Could not load mock exams.';
+        state.error = hasExisting
+          ? `${err.message || 'Could not refresh mock exams.'} Showing last saved data.`
+          : err.message || 'Could not load mock exams.';
       } finally {
         state.loading = false;
+        state.refreshing = false;
         render();
       }
     }
@@ -710,6 +784,8 @@
         if (idx >= 0 && data.exam) {
           state.exams[idx] = { ...state.exams[idx], ...data.exam };
         }
+        state.fetchedAt = Date.now();
+        persistCurrentExamsCache();
         notify(
           nextVal
             ? `"${exam.title}" is now visible on the Lessons page.`
@@ -731,6 +807,8 @@
         await apiFetch(`/api/teacher/mock-exams/${encodeURIComponent(examId)}`, { method: 'DELETE' });
         state.exams = state.exams.filter((e) => e.id !== examId);
         state.confirmDeleteId = '';
+        state.fetchedAt = Date.now();
+        persistCurrentExamsCache();
         if (typeof opts.onCountChange === 'function') {
           opts.onCountChange(state.exams.length);
         }
@@ -810,6 +888,8 @@
           }
           mergeCourses([data.exam.course]);
         }
+        state.fetchedAt = Date.now();
+        persistCurrentExamsCache();
         if (typeof opts.onCountChange === 'function') {
           opts.onCountChange(state.exams.length);
         }
@@ -863,7 +943,7 @@
           openAttemptGrader(data.attempt);
         }
         notify('Student grades & feedback saved.', false);
-        void loadExams(true);
+        void loadExams(true, true);
       } catch (err) {
         notify(err.message || 'Failed to save grades.', true);
       } finally {
@@ -888,7 +968,7 @@
           openAttemptGrader(data.attempt);
         }
         notify('AI grading completed for open writing answers. Review or adjust any score below.', false);
-        void loadExams(true);
+        void loadExams(true, true);
       } catch (err) {
         notify(err.message || 'AI grading could not run.', true);
       } finally {
@@ -914,7 +994,11 @@
                 Submissions ${pendingTotal > 0 ? `<span class="mem-pending-dot mem-tabular">${pendingTotal} pending</span>` : ''}
               </button>
             </div>
-            <button type="button" class="mem-btn mem-btn-secondary" id="memBtnRefresh">Refresh</button>
+            ${
+              state.refreshing
+                ? `<span class="mem-refresh-badge" role="status" aria-live="polite">Refreshing…</span>`
+                : `<button type="button" class="mem-btn mem-btn-secondary" id="memBtnRefresh">Refresh</button>`
+            }
             <button type="button" class="mem-btn mem-btn-primary" id="memBtnCreate">+ Create Mock Exam</button>
           </div>
         </div>
@@ -2044,7 +2128,7 @@
       if (refreshBtn) {
         refreshBtn.onclick = () => {
           if (state.view === 'submissions') void loadAttempts(state.subExamFilter);
-          else void loadExams(false);
+          else void loadExams(false, true);
         };
       }
 
@@ -2673,13 +2757,29 @@
     return {
       mount(container) {
         state.container = container;
+        if (state.exams.length === 0) {
+          const cached = readMockExamsCache();
+          if (cached && cached.exams.length > 0) {
+            state.exams = cached.exams;
+            if (Array.isArray(cached.availableCourses) && cached.availableCourses.length > 0) {
+              state.availableCourses = cached.availableCourses;
+            }
+            state.fetchedAt = Number(cached.fetchedAt) || 0;
+          }
+        }
         render();
+        if (typeof opts.onCountChange === 'function' && state.exams.length > 0) {
+          const pendingTotal = state.exams.reduce((a, ex) => a + (Number(ex.pendingGradingCount) || 0), 0);
+          opts.onCountChange(state.exams.length, pendingTotal);
+        }
         if (state.exams.length === 0 && !state.loading) {
-          void loadExams(false);
+          void loadExams(false, true);
+        } else if (!state.refreshing) {
+          void loadExams(false, false);
         }
       },
       reload() {
-        void loadExams(false);
+        void loadExams(false, true);
       }
     };
   }

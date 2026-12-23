@@ -8,6 +8,8 @@
 import * as XLSX from 'xlsx';
 // @ts-ignore CommonJS module shared with Node server
 import edgeTts from '../lib/edge-tts.js';
+// @ts-ignore Shared pricing chart & voucher calculation engine
+import pricingEngine from '../pricing-engine.js';
 // @ts-ignore Bundled official mock exam seed
 import defaultMockExamsSeed from '../data/mock-exams.json';
 
@@ -974,6 +976,18 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     contactChannel: "TEXT DEFAULT 'viber'",
     contactHandle: "TEXT DEFAULT ''",
     note: "TEXT DEFAULT ''",
+    voucherCode: "TEXT DEFAULT ''",
+    discountType: "TEXT DEFAULT 'normal'",
+    discountPct: 'REAL DEFAULT 0',
+    originalAmount: 'INTEGER DEFAULT 0',
+    discountSavings: 'INTEGER DEFAULT 0',
+    includeLiveClass: 'INTEGER DEFAULT 0',
+    liveGroupTier: "TEXT DEFAULT ''",
+    liveMonthlyFee: 'INTEGER DEFAULT 0',
+    liveMonths: 'INTEGER DEFAULT 0',
+    liveTotalFee: 'INTEGER DEFAULT 0',
+    totalAmount: 'INTEGER DEFAULT 0',
+    priceBreakdownJson: "TEXT DEFAULT ''",
     status: "TEXT DEFAULT 'pending'",
     adminNote: "TEXT DEFAULT ''",
     createdAt: "TEXT DEFAULT ''",
@@ -1493,7 +1507,7 @@ function normalizeWorkerPendingUnlockItem(raw: any): PendingUnlockMirrorItemWork
   const status = String(raw.status || 'pending').trim().toLowerCase();
   if (status !== 'pending') return null;
   const rawPlan = String(raw.planType || 'course').trim().toLowerCase();
-  const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'monthly', 'annual'].includes(rawPlan)
+  const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'live_class', 'monthly', 'annual'].includes(rawPlan)
     ? rawPlan
     : 'course';
   return {
@@ -2456,7 +2470,7 @@ function buildD1RequestColumnMap(fields: Record<string, unknown>): Record<string
   const userEmail = String(fields.userEmail ?? fields.user_email ?? fields.email ?? '').trim().toLowerCase().slice(0, 160);
   const userPhone = String(fields.userPhone ?? fields.user_phone ?? fields.phone ?? fields.phone_number ?? '').trim().slice(0, 40);
   const rawPlan = String(fields.planType ?? fields.plan_type ?? 'course').trim().toLowerCase();
-  const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'monthly', 'annual'].includes(rawPlan)
+  const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'live_class', 'monthly', 'annual'].includes(rawPlan)
     ? rawPlan
     : 'course';
   const lessonId = String(fields.lessonId ?? fields.lesson_id ?? '').trim().slice(0, 128);
@@ -2467,6 +2481,21 @@ function buildD1RequestColumnMap(fields: Record<string, unknown>): Record<string
   const contactChannel = rawChan === 'email' ? 'email' : rawChan === 'viber' ? 'viber' : 'telegram';
   const contactHandle = String(fields.contactHandle ?? fields.contact_handle ?? '').trim().slice(0, 120);
   const note = String(fields.note ?? '').trim().slice(0, 400);
+  const voucherCode = pricingEngine.normalizeVoucherCode(fields.voucherCode ?? fields.voucher_code ?? '');
+  const discountTypeRaw = String(fields.discountType ?? fields.discount_type ?? 'normal').trim().toLowerCase();
+  const discountType = ['normal', 'friend', 'family'].includes(discountTypeRaw) ? discountTypeRaw : 'normal';
+  const discountPct = Number.isFinite(Number(fields.discountPct ?? fields.discount_pct)) ? Math.max(0, Math.min(100, Number(fields.discountPct ?? fields.discount_pct))) : 0;
+  const originalAmount = Math.max(0, Math.round(Number(fields.originalAmount ?? fields.original_amount ?? 0) || 0));
+  const discountSavings = Math.max(0, Math.round(Number(fields.discountSavings ?? fields.discount_savings ?? 0) || 0));
+  const includeLiveClass = fields.includeLiveClass === true || Number(fields.includeLiveClass ?? fields.include_live_class ?? 0) === 1 ? 1 : 0;
+  const liveGroupTier = ['A', 'B', 'C'].includes(String(fields.liveGroupTier ?? fields.live_group_tier ?? '').toUpperCase())
+    ? String(fields.liveGroupTier ?? fields.live_group_tier ?? '').toUpperCase()
+    : '';
+  const liveMonthlyFee = Math.max(0, Math.round(Number(fields.liveMonthlyFee ?? fields.live_monthly_fee ?? 0) || 0));
+  const liveMonths = Math.max(0, Math.round(Number(fields.liveMonths ?? fields.live_months ?? 0) || 0));
+  const liveTotalFee = Math.max(0, Math.round(Number(fields.liveTotalFee ?? fields.live_total_fee ?? 0) || 0));
+  const totalAmount = Math.max(0, Math.round(Number(fields.totalAmount ?? fields.total_amount ?? 0) || 0));
+  const priceBreakdownJson = String(fields.priceBreakdownJson ?? fields.price_breakdown_json ?? '').trim().slice(0, 2000);
   const rawStatus = String(fields.status ?? 'pending').trim().toLowerCase();
   const status = ['pending', 'approved', 'rejected'].includes(rawStatus) ? rawStatus : 'pending';
   const adminNote = String(fields.adminNote ?? fields.admin_note ?? '').trim().slice(0, 300);
@@ -2503,6 +2532,30 @@ function buildD1RequestColumnMap(fields: Record<string, unknown>): Record<string
     contacthandle: contactHandle,
     contact_handle: contactHandle,
     note,
+    vouchercode: voucherCode,
+    voucher_code: voucherCode,
+    discounttype: discountType,
+    discount_type: discountType,
+    discountpct: discountPct,
+    discount_pct: discountPct,
+    originalamount: originalAmount,
+    original_amount: originalAmount,
+    discountsavings: discountSavings,
+    discount_savings: discountSavings,
+    includeliveclass: includeLiveClass,
+    include_live_class: includeLiveClass,
+    livegrouptier: liveGroupTier,
+    live_group_tier: liveGroupTier,
+    livemonthlyfee: liveMonthlyFee,
+    live_monthly_fee: liveMonthlyFee,
+    livemonths: liveMonths,
+    live_months: liveMonths,
+    livetotalfee: liveTotalFee,
+    live_total_fee: liveTotalFee,
+    totalamount: totalAmount,
+    total_amount: totalAmount,
+    pricebreakdownjson: priceBreakdownJson,
+    price_breakdown_json: priceBreakdownJson,
     status,
     adminnote: adminNote,
     admin_note: adminNote,
@@ -2518,11 +2571,12 @@ function sanitizeWorkerRequestRow(row: any) {
   const requestId = String(getRowField(row, 'requestId', 'request_id', 'id') || '').trim();
   const userId = String(getRowField(row, 'userId', 'user_id') || '').trim();
   const rawPlan = String(getRowField(row, 'planType', 'plan_type') || 'course').trim().toLowerCase();
-  const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'monthly', 'annual'].includes(rawPlan)
+  const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'live_class', 'monthly', 'annual'].includes(rawPlan)
     ? rawPlan
     : 'course';
   const rawChan = String(getRowField(row, 'contactChannel', 'contact_channel') || 'telegram').trim().toLowerCase();
   const rawStatus = String(getRowField(row, 'status') || 'pending').trim().toLowerCase();
+  const dTypeRaw = String(getRowField(row, 'discountType', 'discount_type') || 'normal').trim().toLowerCase();
   return {
     requestId,
     userId,
@@ -2537,6 +2591,18 @@ function sanitizeWorkerRequestRow(row: any) {
     contactChannel: rawChan === 'email' ? 'email' : rawChan === 'viber' ? 'viber' : 'telegram',
     contactHandle: String(getRowField(row, 'contactHandle', 'contact_handle') || ''),
     note: String(getRowField(row, 'note') || ''),
+    voucherCode: String(getRowField(row, 'voucherCode', 'voucher_code') || ''),
+    discountType: ['normal', 'friend', 'family'].includes(dTypeRaw) ? dTypeRaw : 'normal',
+    discountPct: Number(getRowField(row, 'discountPct', 'discount_pct') || 0) || 0,
+    originalAmount: Number(getRowField(row, 'originalAmount', 'original_amount') || 0) || 0,
+    discountSavings: Number(getRowField(row, 'discountSavings', 'discount_savings') || 0) || 0,
+    includeLiveClass: Number(getRowField(row, 'includeLiveClass', 'include_live_class') || 0) === 1,
+    liveGroupTier: String(getRowField(row, 'liveGroupTier', 'live_group_tier') || ''),
+    liveMonthlyFee: Number(getRowField(row, 'liveMonthlyFee', 'live_monthly_fee') || 0) || 0,
+    liveMonths: Number(getRowField(row, 'liveMonths', 'live_months') || 0) || 0,
+    liveTotalFee: Number(getRowField(row, 'liveTotalFee', 'live_total_fee') || 0) || 0,
+    totalAmount: Number(getRowField(row, 'totalAmount', 'total_amount') || 0) || 0,
+    priceBreakdownJson: String(getRowField(row, 'priceBreakdownJson', 'price_breakdown_json') || ''),
     status: ['pending', 'approved', 'rejected'].includes(rawStatus) ? rawStatus : 'pending',
     adminNote: String(getRowField(row, 'adminNote', 'admin_note') || ''),
     createdAt: String(getRowField(row, 'createdAt', 'created_at') || ''),
@@ -8586,6 +8652,100 @@ async function handleWorkerGetSiteConfig(request: Request, env: Env, url: URL): 
   return json({ success: true, config: finalConfig, source: 'seed-static', updatedAt: String(finalConfig.updatedAt || '') });
 }
 
+function sanitizeTeacherMarginWorker(raw: any) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const nn = (v: any) => {
+    const n = Number(String(v ?? '').replace(/,/g, '').trim());
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+  };
+  return {
+    teacherGroupA: nn(src.teacherGroupA),
+    teacherGroupB: nn(src.teacherGroupB),
+    teacherGroupC: nn(src.teacherGroupC),
+    note: String(src.note || '').trim().slice(0, 200)
+  };
+}
+
+function sanitizeVoucherWorker(raw: any, fallbackId = '') {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const code = pricingEngine.normalizeVoucherCode(src.code || '');
+  if (!code) return null;
+  const nowIso = new Date().toISOString();
+  const maxUsesNum = Number(src.maxUses);
+  const usedCountNum = Number(src.usedCount);
+  return {
+    id: String(src.id || fallbackId || `vch_${randomHexWorker(4)}`).trim().slice(0, 64),
+    code,
+    discountType: String(src.discountType || '').toLowerCase() === 'family' ? 'family' : 'friend',
+    courseScope: String(src.courseScope || '').trim().slice(0, 80),
+    active: src.active !== false,
+    maxUses: Number.isFinite(maxUsesNum) && maxUsesNum > 0 ? Math.round(maxUsesNum) : 0,
+    usedCount: Number.isFinite(usedCountNum) && usedCountNum > 0 ? Math.round(usedCountNum) : 0,
+    expiresAt: String(src.expiresAt || '').trim().slice(0, 20),
+    note: String(src.note || '').trim().slice(0, 200),
+    createdAt: String(src.createdAt || nowIso),
+    updatedAt: nowIso
+  };
+}
+
+async function readPrivatePricingStoreWorker(db: D1Database) {
+  try {
+    const row = await withD1TableRepair(db, () =>
+      one<{ config_json: string; updated_at: string }>(
+        db,
+        `SELECT config_json, updated_at FROM site_config WHERE id = 'private_pricing_margins'`
+      )
+    );
+    if (row?.config_json) {
+      const parsed = JSON.parse(row.config_json);
+      const rawMargins = parsed?.teacherMargins && typeof parsed.teacherMargins === 'object' ? parsed.teacherMargins : {};
+      const teacherMargins: Record<string, any> = {};
+      for (const [k, v] of Object.entries(rawMargins)) {
+        const key = String(k || '').trim();
+        if (key) teacherMargins[key] = sanitizeTeacherMarginWorker(v);
+      }
+      const vouchers = (Array.isArray(parsed?.vouchers) ? parsed.vouchers : []).map((v: any) => sanitizeVoucherWorker(v)).filter(Boolean);
+      return { teacherMargins, vouchers, updatedAt: String(parsed?.updatedAt || row.updated_at || '') };
+    }
+  } catch (_) {}
+  const defaults: Record<string, any> = {};
+  for (const [k, v] of Object.entries(pricingEngine.DEFAULT_STARTER_TEACHER_MARGINS)) {
+    defaults[k] = sanitizeTeacherMarginWorker(v);
+  }
+  return { teacherMargins: defaults, vouchers: [], updatedAt: '' };
+}
+
+async function writePrivatePricingStoreWorker(db: D1Database, nextStore: { teacherMargins: Record<string, any>; vouchers: any[] }) {
+  const nowIso = new Date().toISOString();
+  const clean = {
+    teacherMargins: nextStore.teacherMargins || {},
+    vouchers: Array.isArray(nextStore.vouchers) ? nextStore.vouchers : [],
+    updatedAt: nowIso
+  };
+  await withD1TableRepair(db, async () => {
+    await db
+      .prepare(
+        `INSERT INTO site_config (id, config_json, updated_at) VALUES ('private_pricing_margins', ?, ?)
+         ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at`
+      )
+      .bind(JSON.stringify(clean), nowIso)
+      .run();
+  });
+  return clean;
+}
+
+async function incrementVoucherUsageWorker(db: D1Database, code: string) {
+  const norm = pricingEngine.normalizeVoucherCode(code);
+  if (!norm) return;
+  const store = await readPrivatePricingStoreWorker(db);
+  const v = store.vouchers.find((item: any) => pricingEngine.normalizeVoucherCode(item.code) === norm);
+  if (v) {
+    v.usedCount = (Number(v.usedCount) || 0) + 1;
+    v.updatedAt = new Date().toISOString();
+    await writePrivatePricingStoreWorker(db, store);
+  }
+}
+
 async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<Response> {
   if (!env.DB) {
     return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
@@ -13796,6 +13956,36 @@ async function selectAllD1Presentations(db: D1Database) {
   return rows.map(rowToTeacherPresentationWorker).filter((p): p is NonNullable<ReturnType<typeof rowToTeacherPresentationWorker>> => Boolean(p));
 }
 
+async function selectAllD1PresentationSummaries(db: D1Database) {
+  const rows = await withD1TableRepair(db, () =>
+    allStrict<any>(
+      db,
+      `SELECT id, title, templateLevel, subject, lessonId, lessonTitle, linkToLessonDownload, ownerUid, ownerName, slideCount, createdAt, updatedAt FROM "teacher_presentations" ORDER BY updatedAt DESC`
+    )
+  );
+  return rows
+    .map((row) => {
+      const base = rowToTeacherPresentationWorker(row);
+      if (!base) return null;
+      return {
+        id: base.id,
+        title: base.title,
+        templateLevel: base.templateLevel,
+        subject: base.subject,
+        lessonId: base.lessonId,
+        lessonTitle: base.lessonTitle,
+        linkToLessonDownload: base.linkToLessonDownload,
+        ownerUid: base.ownerUid,
+        ownerName: base.ownerName,
+        slideCount: base.slideCount,
+        createdAt: base.createdAt,
+        updatedAt: base.updatedAt,
+        summaryOnly: true
+      };
+    })
+    .filter((p): p is NonNullable<typeof p> => Boolean(p));
+}
+
 async function selectD1PresentationById(db: D1Database, id: string) {
   const row = await withD1TableRepair(db, () =>
     oneStrict<any>(db, `SELECT * FROM "teacher_presentations" WHERE id = ? LIMIT 1`, id)
@@ -14931,9 +15121,54 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     if (auth instanceof Response) return auth;
     const body = (await request.json().catch(() => ({}))) as any;
     const rawPlan = String(body.planType || 'course').trim().toLowerCase();
-    const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'monthly', 'annual'].includes(rawPlan)
+    const planType = ['per_lesson', 'practice_lesson', 'practice_course', 'course', 'live_class', 'monthly', 'annual'].includes(rawPlan)
       ? rawPlan
       : 'course';
+    const courseNameVal = String(body.courseName || 'HSK 2').trim().slice(0, 80);
+    const liveGroupTierRaw = String(body.liveGroupTier || '').trim().toUpperCase();
+    const includeLiveClassVal = Boolean(planType === 'live_class' || body.includeLiveClass === true || body.includeLiveClass === 'true');
+    const liveGroupTierVal = ['A', 'B', 'C'].includes(liveGroupTierRaw) ? liveGroupTierRaw : 'A';
+    const rawVoucherCode = pricingEngine.normalizeVoucherCode(body.voucherCode || '');
+
+    const publicCfgRow = await withD1TableRepair(env.DB, () =>
+      one<{ config_json: string }>(env.DB, `SELECT config_json FROM site_config WHERE id = 'homepage'`)
+    ).catch(() => null);
+    let publicCfg: Record<string, any> = {};
+    if (publicCfgRow?.config_json) {
+      try { publicCfg = JSON.parse(publicCfgRow.config_json); } catch (_) {}
+    }
+    const normalizedChart = pricingEngine.normalizePricingChart(publicCfg.pricingChart, courseNameVal ? [courseNameVal] : [], publicCfg.courseSubjects);
+
+    let appliedVoucher: any = null;
+    if (rawVoucherCode) {
+      const privStore = await readPrivatePricingStoreWorker(env.DB);
+      const matchedVoucher = privStore.vouchers.find((v: any) => pricingEngine.normalizeVoucherCode(v.code) === rawVoucherCode);
+      const check = pricingEngine.validateVoucherRecord(matchedVoucher, {
+        code: rawVoucherCode,
+        courseName: courseNameVal,
+        courseSubjects: publicCfg.courseSubjects,
+        planType,
+        chart: normalizedChart
+      });
+      if (!check.valid) {
+        return fail(check.message || 'Invalid voucher code.', 400);
+      }
+      appliedVoucher = { code: check.code, discountType: check.discountType, discountPct: check.discountPct };
+    }
+
+    const calc = pricingEngine.calculateCheckoutPrice({
+      chart: normalizedChart,
+      courseName: courseNameVal,
+      courseSubjects: publicCfg.courseSubjects,
+      planType,
+      appliedVoucher,
+      includeLiveClass: includeLiveClassVal,
+      liveGroupTier: liveGroupTierVal
+    });
+    const finalAmountLabel = calc.totalAmount > 0
+      ? String(calc.totalAmountLabel).slice(0, 60)
+      : String(body.amountLabel || '').trim().slice(0, 60);
+
     const candidateReqId = String(body.requestId || '').trim();
     let requestId = /^req_[a-zA-Z0-9_-]{4,64}$/.test(candidateReqId)
       ? candidateReqId
@@ -14958,12 +15193,24 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         userPhone: String(getRowField(auth.user, 'phoneNumber', 'phone_number', 'phone') || ''),
         planType,
         lessonId: String(body.lessonId || '').trim().slice(0, 128),
-        courseName: String(body.courseName || 'HSK 2').trim().slice(0, 80),
-        lessonTitle: String(body.lessonTitle || planType).trim().slice(0, 160),
-        amountLabel: String(body.amountLabel || '').trim().slice(0, 60),
+        courseName: courseNameVal,
+        lessonTitle: String(body.lessonTitle || (planType === 'live_class' ? `${courseNameVal} Live Class (${calc.liveGroupLabel})` : planType)).trim().slice(0, 160),
+        amountLabel: finalAmountLabel,
         contactChannel: body.contactChannel === 'email' ? 'email' : body.contactChannel === 'viber' ? 'viber' : 'telegram',
         contactHandle: String(body.contactHandle || '').trim().slice(0, 120),
         note: String(body.note || '').trim().slice(0, 400),
+        voucherCode: calc.voucherCode || '',
+        discountType: calc.discountType || 'normal',
+        discountPct: calc.discountPct || 0,
+        originalAmount: calc.tuitionOriginal || 0,
+        discountSavings: calc.tuitionSavings || 0,
+        includeLiveClass: calc.liveIncluded ? 1 : 0,
+        liveGroupTier: calc.liveGroupTier || '',
+        liveMonthlyFee: calc.liveMonthlyFee || 0,
+        liveMonths: calc.liveMonths || 0,
+        liveTotalFee: calc.liveTotalFee || 0,
+        totalAmount: calc.totalAmount || 0,
+        priceBreakdownJson: JSON.stringify(calc),
         status: 'pending',
         adminNote: '',
         createdAt: nowIso,
@@ -16278,10 +16525,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       const c = normalizeWorkerCourseName(reqDoc.courseName || reqDoc.lessonTitle || 'HSK 2');
       if (c && !nextPracCourses.includes(c)) nextPracCourses.push(c);
       if (nextPlan !== 'course') nextPlan = 'practice_course';
+    } else if (reqDoc.planType === 'live_class') {
+      // Live class group placement is verified separately without modifying self-paced course passes
     } else {
       const c = normalizeWorkerCourseName(reqDoc.courseName || reqDoc.lessonTitle || 'HSK 2');
       if (c && !nextCourses.includes(c)) nextCourses.push(c);
       nextPlan = 'course';
+    }
+
+    if (reqDoc.voucherCode) {
+      await incrementVoucherUsageWorker(env.DB, String(reqDoc.voucherCode)).catch(() => {});
     }
 
     const adminNote = String(body.adminNote || 'Verified via QR payment').trim().slice(0, 300);
@@ -16558,14 +16811,35 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const auth = await requireTeacherOrAdminWorker(request, env);
     if (auth instanceof Response) return auth;
     try {
-      const presentations = await selectAllD1Presentations(env.DB);
-      return json({ success: true, presentations });
+      const summaryParam = String(url.searchParams.get('summary') || '').trim().toLowerCase();
+      const summaryMode = summaryParam === '1' || summaryParam === 'true';
+      const presentations = summaryMode
+        ? await selectAllD1PresentationSummaries(env.DB)
+        : await selectAllD1Presentations(env.DB);
+      return json({ success: true, summary: summaryMode, presentations });
     } catch (err: any) {
       return fail(err?.message || 'Failed to load presentations.', 500);
     }
   }
 
   const teacherPresMatch = path.match(/^\/api\/teacher\/presentations\/([^/]+)$/);
+  if (teacherPresMatch && method === 'GET') {
+    const auth = await requireTeacherOrAdminWorker(request, env);
+    if (auth instanceof Response) return auth;
+    try {
+      const rawId = decodeURIComponent(teacherPresMatch[1]).trim();
+      if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawId)) {
+        return fail('Invalid presentation ID.', 400);
+      }
+      const existing = await selectD1PresentationById(env.DB, rawId);
+      if (!existing) {
+        return fail('Presentation not found.', 404);
+      }
+      return json({ success: true, presentation: existing });
+    } catch (err: any) {
+      return fail(err?.message || 'Failed to load presentation.', 500);
+    }
+  }
   if (teacherPresMatch && method === 'PUT') {
     const auth = await requireTeacherOrAdminWorker(request, env);
     if (auth instanceof Response) return auth;
@@ -18837,6 +19111,78 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       if (admin instanceof Response) return admin;
       return handleWorkerSaveSiteConfig(request, env);
     }
+    if (path === '/api/admin/pricing-margins' && method === 'GET') {
+      const admin = await requireAdminAnyPermissionWorker(request, env, [
+        ['home', 'edit'],
+        ['users', 'view'],
+        ['lessons', 'manageCourses']
+      ]);
+      if (admin instanceof Response) return admin;
+      const priv = await readPrivatePricingStoreWorker(env.DB);
+      return json({ success: true, teacherMargins: priv.teacherMargins, vouchers: priv.vouchers, updatedAt: priv.updatedAt });
+    }
+    if (path === '/api/admin/pricing-margins' && method === 'PUT') {
+      const admin = await requireAdminAnyPermissionWorker(request, env, [
+        ['home', 'edit'],
+        ['lessons', 'manageCourses']
+      ]);
+      if (admin instanceof Response) return admin;
+      const body = (await request.json().catch(() => ({}))) as any;
+      const priv = await readPrivatePricingStoreWorker(env.DB);
+      const rawMargins = body && typeof body.teacherMargins === 'object' && body.teacherMargins ? body.teacherMargins : {};
+      const nextMargins: Record<string, any> = {};
+      for (const [k, v] of Object.entries(rawMargins)) {
+        const cleanKey = String(k || '').trim().slice(0, 80);
+        if (cleanKey) nextMargins[cleanKey] = sanitizeTeacherMarginWorker(v);
+      }
+      const saved = await writePrivatePricingStoreWorker(env.DB, { ...priv, teacherMargins: nextMargins });
+      return json({ success: true, teacherMargins: saved.teacherMargins, vouchers: saved.vouchers, updatedAt: saved.updatedAt });
+    }
+    if (path === '/api/admin/vouchers' && method === 'POST') {
+      const admin = await requireAdminAnyPermissionWorker(request, env, [
+        ['home', 'edit'],
+        ['lessons', 'manageCourses']
+      ]);
+      if (admin instanceof Response) return admin;
+      const body = (await request.json().catch(() => ({}))) as any;
+      const priv = await readPrivatePricingStoreWorker(env.DB);
+      const entry = sanitizeVoucherWorker(body);
+      if (!entry) return fail('Please enter a valid voucher code (letters, numbers, dash, underscore).', 400);
+      if (priv.vouchers.some((v: any) => pricingEngine.normalizeVoucherCode(v.code) === entry.code)) {
+        return fail(`Voucher code ${entry.code} already exists.`, 409);
+      }
+      priv.vouchers.unshift(entry);
+      const saved = await writePrivatePricingStoreWorker(env.DB, priv);
+      return json({ success: true, voucher: entry, vouchers: saved.vouchers }, 201);
+    }
+    const adminVoucherMatch = path.match(/^\/api\/admin\/vouchers\/([^/]+)$/);
+    if (adminVoucherMatch && (method === 'PUT' || method === 'DELETE')) {
+      const admin = await requireAdminAnyPermissionWorker(request, env, [
+        ['home', 'edit'],
+        ['lessons', 'manageCourses']
+      ]);
+      if (admin instanceof Response) return admin;
+      const id = decodeURIComponent(adminVoucherMatch[1]).trim();
+      const priv = await readPrivatePricingStoreWorker(env.DB);
+      if (method === 'DELETE') {
+        const next = priv.vouchers.filter((v: any) => v.id !== id);
+        if (next.length === priv.vouchers.length) return fail('Voucher not found.', 404);
+        const saved = await writePrivatePricingStoreWorker(env.DB, { ...priv, vouchers: next });
+        return json({ success: true, vouchers: saved.vouchers });
+      }
+      const body = (await request.json().catch(() => ({}))) as any;
+      const idx = priv.vouchers.findIndex((v: any) => v.id === id);
+      if (idx < 0) return fail('Voucher not found.', 404);
+      const merged = sanitizeVoucherWorker({ ...priv.vouchers[idx], ...body, id }, id);
+      if (!merged) return fail('Invalid voucher code.', 400);
+      if (priv.vouchers.some((v: any, i: number) => i !== idx && pricingEngine.normalizeVoucherCode(v.code) === merged.code)) {
+        return fail(`Voucher code ${merged.code} already exists.`, 409);
+      }
+      merged.createdAt = priv.vouchers[idx].createdAt;
+      priv.vouchers[idx] = merged;
+      const saved = await writePrivatePricingStoreWorker(env.DB, priv);
+      return json({ success: true, voucher: merged, vouchers: saved.vouchers });
+    }
     if (path === '/api/admin/welcome-email/config' && method === 'PUT') {
       const admin = await requireAdminPermissionWorker(request, env, 'welcomeEmail', 'edit');
       if (admin instanceof Response) return admin;
@@ -18992,6 +19338,24 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   // Read routes
   if (path === '/api/site-config') {
     return handleWorkerGetSiteConfig(request, env, url);
+  }
+  if (path === '/api/pricing/validate-voucher' && method === 'POST') {
+    const body = (await request.json().catch(() => ({}))) as any;
+    const code = pricingEngine.normalizeVoucherCode(body?.code || '');
+    const courseName = String(body?.courseName || '').trim();
+    const planType = String(body?.planType || 'course').trim().toLowerCase();
+    const cfgRow = await withD1TableRepair(env.DB, () =>
+      one<{ config_json: string }>(env.DB, `SELECT config_json FROM site_config WHERE id = 'homepage'`)
+    ).catch(() => null);
+    let cfgObj: Record<string, any> = {};
+    if (cfgRow?.config_json) {
+      try { cfgObj = JSON.parse(cfgRow.config_json); } catch (_) {}
+    }
+    const chart = pricingEngine.normalizePricingChart(cfgObj.pricingChart, courseName ? [courseName] : [], cfgObj.courseSubjects);
+    const priv = await readPrivatePricingStoreWorker(env.DB);
+    const matched = priv.vouchers.find((v: any) => pricingEngine.normalizeVoucherCode(v.code) === code);
+    const result = pricingEngine.validateVoucherRecord(matched, { code, courseName, courseSubjects: cfgObj.courseSubjects, planType, chart });
+    return json(result, result.valid ? 200 : 400);
   }
 
   if (path.startsWith('/api/media-by-path/') && (method === 'GET' || method === 'HEAD')) {

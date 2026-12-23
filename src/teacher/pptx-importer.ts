@@ -1,10 +1,26 @@
 import JSZip from 'jszip';
 import { XMLParser } from 'fast-xml-parser';
+import {
+  UploadQualityKey,
+  getQualityPreset,
+  formatBytesCompact,
+  fingerprintBytes,
+  compressImageBlobIfHelpful,
+  runWithConcurrencyPool,
+  runUploadWithRetry,
+  throwIfAborted,
+  isAbortError
+} from './media-optimizer';
 
 export interface PptxImportProgress {
-  stage: 'reading' | 'parsing' | 'uploading' | 'finalizing';
+  stage: 'reading' | 'parsing' | 'compressing' | 'uploading' | 'finalizing';
   current: number;
   total: number;
+  percent?: number;
+  bytesOriginal?: number;
+  bytesOptimized?: number;
+  dedupedCount?: number;
+  retrying?: number;
   detail?: string;
 }
 
@@ -15,12 +31,22 @@ export interface ImportedPptxDeck {
   slides: any[];
   mediaUploaded: number;
   mediaSkipped: number;
+  bytesOriginal: number;
+  bytesOptimized: number;
+  dedupedCount: number;
 }
 
 export interface PptxImportOptions {
-  uploadMedia: (fileOrBlob: Blob, filenameHint?: string) => Promise<{ url: string }>;
+  uploadMedia: (
+    fileOrBlob: Blob,
+    filenameHint?: string,
+    opts?: { signal?: AbortSignal }
+  ) => Promise<{ url: string }>;
   onProgress?: (progress: PptxImportProgress) => void;
   maxSlides?: number;
+  quality?: UploadQualityKey;
+  signal?: AbortSignal;
+  concurrency?: number;
 }
 
 const pptXmlParser = new XMLParser({
@@ -305,8 +331,12 @@ async function importPptxInBrowser(file: File, options: PptxImportOptions): Prom
 
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {};
   const maxSlides = Math.max(1, Math.min(60, Number(options.maxSlides) || 60));
+  const preset = getQualityPreset(options.quality);
+  const signal = options.signal;
+  const concurrency = Math.max(1, Math.min(6, Number(options.concurrency) || 3));
 
-  onProgress({ stage: 'reading', current: 0, total: 1, detail: 'Reading PowerPoint archive…' });
+  throwIfAborted(signal);
+  onProgress({ stage: 'reading', current: 0, total: 1, percent: 4, detail: 'Reading PowerPoint archive…' });
 
   let zip: JSZip;
   try {
@@ -410,10 +440,12 @@ async function importPptxInBrowser(file: File, options: PptxImportOptions): Prom
   const importedSlides: DraftSlide[] = [];
 
   for (let sIdx = 0; sIdx < limitedSlides.length; sIdx++) {
+    throwIfAborted(signal);
     onProgress({
       stage: 'parsing',
       current: sIdx + 1,
       total: limitedSlides.length,
+      percent: 6 + Math.round(((sIdx + 1) / limitedSlides.length) * 14),
       detail: `Parsing slide ${sIdx + 1} of ${limitedSlides.length}…`
     });
 
@@ -786,19 +818,39 @@ async function importPptxInBrowser(file: File, options: PptxImportOptions): Prom
     throw new Error('Could not extract readable slides from this .pptx file.');
   }
 
-  // Upload deduplicated extracted media assets via callback
+  // Deduplicate identical bytes across slides, compress raster images to WebP, then upload concurrently
   const mediaEntries = Array.from(pendingMedia.entries());
   let mediaUploaded = 0;
   let mediaSkipped = 0;
+  let bytesOriginal = 0;
+  let bytesOptimized = 0;
+  let dedupedCount = 0;
+  let retryingCount = 0;
 
-  for (let i = 0; i < mediaEntries.length; i++) {
+  interface UploadTask {
+    fingerprint: string;
+    mediaKeys: string[];
+    blob: Blob;
+    filename: string;
+  }
+
+  const tasksByFingerprint = new Map<string, UploadTask>();
+  const totalMediaEntries = mediaEntries.length;
+
+  for (let i = 0; i < totalMediaEntries; i++) {
+    throwIfAborted(signal);
     const [mediaKey, info] = mediaEntries[i];
     onProgress({
-      stage: 'uploading',
+      stage: 'compressing',
       current: i + 1,
-      total: mediaEntries.length,
-      detail: `Uploading media ${i + 1} of ${mediaEntries.length}…`
+      total: totalMediaEntries,
+      percent: 20 + Math.round(((i + 1) / Math.max(1, totalMediaEntries)) * 18),
+      bytesOriginal,
+      bytesOptimized,
+      dedupedCount,
+      detail: `Optimizing media ${i + 1} of ${totalMediaEntries} (${preset.label} mode)…`
     });
+
     const entry = getZipEntryCaseInsensitive(zip, info.zipPath);
     if (!entry) {
       mediaSkipped++;
@@ -809,23 +861,116 @@ async function importPptxInBrowser(file: File, options: PptxImportOptions): Prom
       mediaSkipped++;
       continue;
     }
-    const mimeType = MIME_BY_EXT[info.ext] || (info.allowedType === 'audio' ? 'audio/mpeg' : 'image/png');
-    const blob = new Blob([bytes as unknown as BlobPart], { type: mimeType });
-    const filename = sanitizeMediaFilename(info.zipPath, info.ext);
-    try {
-      const uploaded = await options.uploadMedia(blob, filename);
-      if (uploaded?.url) {
-        mediaUrlCache.set(mediaKey, String(uploaded.url));
-        mediaUploaded++;
-      } else {
-        mediaSkipped++;
-      }
-    } catch {
-      mediaSkipped++;
+
+    const fp = `${info.allowedType}::${fingerprintBytes(bytes)}`;
+    const existingTask = tasksByFingerprint.get(fp);
+    if (existingTask) {
+      existingTask.mediaKeys.push(mediaKey);
+      dedupedCount++;
+      bytesOriginal += bytes.byteLength;
+      continue;
     }
+
+    const mimeType = MIME_BY_EXT[info.ext] || (info.allowedType === 'audio' ? 'audio/mpeg' : 'image/png');
+    const rawBlob = new Blob([bytes as unknown as BlobPart], { type: mimeType });
+    const compressed =
+      info.allowedType === 'image'
+        ? await compressImageBlobIfHelpful(rawBlob, info.ext, preset)
+        : {
+            blob: rawBlob,
+            ext: info.ext,
+            originalBytes: bytes.byteLength,
+            optimizedBytes: bytes.byteLength,
+            wasCompressed: false
+          };
+
+    bytesOriginal += compressed.originalBytes;
+    bytesOptimized += compressed.optimizedBytes;
+    const filename = sanitizeMediaFilename(info.zipPath, compressed.ext || info.ext);
+    tasksByFingerprint.set(fp, {
+      fingerprint: fp,
+      mediaKeys: [mediaKey],
+      blob: compressed.blob,
+      filename
+    });
   }
 
-  onProgress({ stage: 'finalizing', current: 1, total: 1, detail: 'Opening imported deck in Studio…' });
+  const uploadTasks = Array.from(tasksByFingerprint.values());
+  let completedTasks = 0;
+
+  if (uploadTasks.length > 0) {
+    await runWithConcurrencyPool(
+      uploadTasks,
+      concurrency,
+      async (task) => {
+        throwIfAborted(signal);
+        try {
+          const uploaded = await runUploadWithRetry(
+            () => options.uploadMedia(task.blob, task.filename, { signal }),
+            {
+              maxRetries: 2,
+              baseDelayMs: 850,
+              signal,
+              onRetry: (attempt, maxRetries) => {
+                retryingCount++;
+                onProgress({
+                  stage: 'uploading',
+                  current: completedTasks,
+                  total: uploadTasks.length,
+                  percent: 38 + Math.round((completedTasks / uploadTasks.length) * 58),
+                  bytesOriginal,
+                  bytesOptimized,
+                  dedupedCount,
+                  retrying: retryingCount,
+                  detail: `Retrying slow upload (${attempt}/${maxRetries})…`
+                });
+              }
+            }
+          );
+          if (uploaded?.url) {
+            const urlStr = String(uploaded.url);
+            task.mediaKeys.forEach((mk) => mediaUrlCache.set(mk, urlStr));
+            mediaUploaded += task.mediaKeys.length;
+          } else {
+            mediaSkipped += task.mediaKeys.length;
+          }
+        } catch (err) {
+          if (isAbortError(err) || signal?.aborted) {
+            throw err;
+          }
+          mediaSkipped += task.mediaKeys.length;
+        } finally {
+          completedTasks++;
+          const savedBytes = Math.max(0, bytesOriginal - bytesOptimized);
+          const savedHint = savedBytes > 16 * 1024 ? ` · saved ${formatBytesCompact(savedBytes)}` : '';
+          onProgress({
+            stage: 'uploading',
+            current: completedTasks,
+            total: uploadTasks.length,
+            percent: 38 + Math.round((completedTasks / uploadTasks.length) * 58),
+            bytesOriginal,
+            bytesOptimized,
+            dedupedCount,
+            retrying: retryingCount,
+            detail: `Uploading media ${completedTasks} of ${uploadTasks.length}${savedHint}…`
+          });
+        }
+      },
+      signal
+    );
+  }
+
+  throwIfAborted(signal);
+  onProgress({
+    stage: 'finalizing',
+    current: 1,
+    total: 1,
+    percent: 98,
+    bytesOriginal,
+    bytesOptimized,
+    dedupedCount,
+    detail: 'Opening imported deck in Studio…'
+  });
 
   // Attach uploaded URLs and drop any element whose media could not be uploaded
   for (const slide of importedSlides) {
@@ -848,13 +993,21 @@ async function importPptxInBrowser(file: File, options: PptxImportOptions): Prom
     subject: `Imported from ${origName}`,
     slides: importedSlides,
     mediaUploaded,
-    mediaSkipped
+    mediaSkipped,
+    bytesOriginal,
+    bytesOptimized,
+    dedupedCount
   };
 }
 
 if (typeof window !== 'undefined') {
   (window as any).LinguaPptxImporter = {
-    importPptxInBrowser
+    importPptxInBrowser,
+    runWithConcurrencyPool,
+    runUploadWithRetry,
+    getQualityPreset,
+    formatBytesCompact,
+    isAbortError
   };
 }
 

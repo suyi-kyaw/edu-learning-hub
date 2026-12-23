@@ -34,6 +34,12 @@
       title: 'Course · Practice Only',
       defaultAmount: 'Practice Rate',
       subtitle: 'Exercises, Writing & Pronunciation for every lesson in a course (No Video)'
+    },
+    live_class: {
+      id: 'live_class',
+      title: 'Live Group Class Only',
+      defaultAmount: 'Live Rate',
+      subtitle: 'Scheduled live teacher sessions in small groups (4–10 students)'
     }
   };
 
@@ -52,7 +58,13 @@
     amountLabel: '280,000 Kyat',
     contactChannel: 'telegram',
     contactHandle: '',
-    note: ''
+    note: '',
+    includeLiveClass: false,
+    liveGroupTier: 'A',
+    voucherInput: '',
+    appliedVoucher: null, // { code, discountType, discountPct, message }
+    voucherError: '',
+    voucherChecking: false
   };
   let pendingPostAuthSubscribe = null;
   let feedbackBanner = null; // { type: 'success' | 'error' | 'info', text: string }
@@ -2229,6 +2241,7 @@
     if (activeCourseHasEx) {
       allowedPlans.push('practice_course');
     }
+    allowedPlans.push('live_class');
 
     const selectedPlan = allowedPlans.includes(subscribeContext.planType)
       ? subscribeContext.planType
@@ -2237,23 +2250,60 @@
       : 'course';
     subscribeContext.planType = selectedPlan;
 
+    const pe = typeof window !== 'undefined' ? window.JiedePricingEngine : null;
+    const siteCfgForCalc = (api && typeof api.getSiteConfig === 'function' ? api.getSiteConfig() : null) || {};
+    const calcChart = pe ? pe.normalizePricingChart(siteCfgForCalc.pricingChart, coursesList, siteCfgForCalc.courseSubjects) : null;
+    const activeCalc = pe
+      ? pe.calculateCheckoutPrice({
+          chart: calcChart,
+          courseName: activeCourse,
+          courseSubjects: siteCfgForCalc.courseSubjects,
+          planType: selectedPlan,
+          appliedVoucher: subscribeContext.appliedVoucher,
+          includeLiveClass: Boolean(selectedPlan === 'live_class' || subscribeContext.includeLiveClass),
+          liveGroupTier: subscribeContext.liveGroupTier || 'A',
+          lessonPriceOverride: isLessonContext && selectedPlan === 'per_lesson' && matchedLessonPricing?.price > 0 ? matchedLessonPricing.price : 0,
+          lessonPracticePriceOverride: isLessonContext && selectedPlan === 'practice_lesson' && matchedLessonPricing?.practicePrice > 0 ? matchedLessonPricing.practicePrice : 0
+        })
+      : null;
+
+    const liveGroupRatesRow = pe && calcChart
+      ? pe.computeCourseRow(
+          calcChart,
+          calcChart.rows[pe.findCourseRowKey(calcChart.rows, activeCourse)] || {}
+        )
+      : null;
+    const liveHasRates = Boolean(
+      liveGroupRatesRow &&
+      (liveGroupRatesRow.liveStudent.groupA > 0 || liveGroupRatesRow.liveStudent.groupB > 0 || liveGroupRatesRow.liveStudent.groupC > 0)
+    );
+
     let selectedRequestTitle = `${activeCourse} Full Course`;
     let selectedAmount = coursePriceLabel;
     let selectedLabel = `${activeCourse} Full Course (${coursePriceLabel})`;
 
     if (selectedPlan === 'per_lesson') {
       selectedRequestTitle = perLessonBaseTitle;
-      selectedAmount = perLessonPrice;
-      selectedLabel = `${perLessonBaseTitle} — Full Access (${perLessonPrice})`;
+      selectedAmount = activeCalc && activeCalc.totalAmount > 0 ? activeCalc.totalAmountLabel : perLessonPrice;
+      selectedLabel = `${perLessonBaseTitle} — Full Access (${selectedAmount})`;
     } else if (selectedPlan === 'practice_lesson') {
       selectedRequestTitle = `${perLessonBaseTitle} (Practice Only)`;
-      selectedAmount = lessonPracticePriceLabel;
-      selectedLabel = `${perLessonBaseTitle} — Practice Only: Exercises, Writing & Pronunciation (${lessonPracticePriceLabel})`;
+      selectedAmount = activeCalc && activeCalc.totalAmount > 0 ? activeCalc.totalAmountLabel : lessonPracticePriceLabel;
+      selectedLabel = `${perLessonBaseTitle} — Practice Only (${selectedAmount})`;
     } else if (selectedPlan === 'practice_course') {
-      const selectedPracAmt = `${Number(resolveCoursePracticePriceKyat(activeCourse)).toLocaleString('en-US')} Kyat`;
+      const selectedPracAmt = activeCalc && activeCalc.totalAmount > 0
+        ? activeCalc.totalAmountLabel
+        : `${Number(resolveCoursePracticePriceKyat(activeCourse)).toLocaleString('en-US')} Kyat`;
       selectedRequestTitle = `${activeCourse} Course (Practice Only)`;
       selectedAmount = selectedPracAmt;
-      selectedLabel = `${activeCourse} Course — Practice Only: Exercises, Writing & Pronunciation (${selectedPracAmt})`;
+      selectedLabel = `${activeCourse} Course — Practice Only (${selectedPracAmt})`;
+    } else if (selectedPlan === 'live_class') {
+      selectedRequestTitle = `${activeCourse} Live Class (${activeCalc?.liveGroupLabel || 'Group A'})`;
+      selectedAmount = activeCalc && activeCalc.totalAmount > 0 ? activeCalc.totalAmountLabel : 'Live Rate';
+      selectedLabel = `${selectedRequestTitle} (${selectedAmount})`;
+    } else if (activeCalc && activeCalc.totalAmount > 0) {
+      selectedAmount = activeCalc.totalAmountLabel;
+      selectedLabel = `${activeCourse} Full Course${activeCalc.liveIncluded ? ` + Live ${activeCalc.liveGroupTier}` : ''} (${selectedAmount})`;
     }
 
     subscribeContext.amountLabel = selectedAmount;
@@ -2387,7 +2437,123 @@
                </div>`
             : ''
         }
+
+        ${
+          liveHasRates
+            ? `<button type="button" class="lp-plan-card ${selectedPlan === 'live_class' ? 'is-selected' : ''}" data-select-plan="live_class">
+                 <div class="lp-plan-top">
+                   <strong>Live Group Class (${escapeHTML(activeCourse)})</strong>
+                   <span class="lp-plan-price">${Number(liveGroupRatesRow.liveStudent.groupC || liveGroupRatesRow.liveStudent.groupA).toLocaleString('en-US')}+ / mo</span>
+                 </div>
+                 <p>Scheduled live teacher classes · ${liveGroupRatesRow.billingMonths} months · Groups A (4–6), B (7–8), C (9–10).</p>
+               </button>`
+            : ''
+        }
       </div>
+
+      ${
+        pe && activeCalc
+          ? `
+        <div class="lp-calc-panel">
+          ${
+            selectedPlan !== 'live_class'
+              ? `
+            <div class="lp-calc-row-block">
+              <div class="lp-calc-heading">Have a Friend or Family Voucher Code?</div>
+              <div class="lp-voucher-bar">
+                <input
+                  type="text"
+                  id="lpSubVoucherInput"
+                  class="lp-voucher-input"
+                  maxlength="40"
+                  placeholder="Enter voucher code (e.g. FRIEND10)"
+                  value="${escapeHTML(subscribeContext.appliedVoucher ? subscribeContext.appliedVoucher.code : subscribeContext.voucherInput || '')}"
+                  ${subscribeContext.appliedVoucher ? 'disabled' : ''}
+                />
+                ${
+                  subscribeContext.appliedVoucher
+                    ? `<button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" id="lpRemoveVoucherBtn">Remove</button>`
+                    : `<button type="button" class="lp-btn lp-btn-secondary lp-btn-sm" id="lpApplyVoucherBtn" ${subscribeContext.voucherChecking ? 'disabled' : ''}>${subscribeContext.voucherChecking ? 'Checking…' : 'Apply'}</button>`
+                }
+              </div>
+              ${
+                subscribeContext.appliedVoucher
+                  ? `<div class="lp-voucher-msg is-ok">Applied <strong>${escapeHTML(subscribeContext.appliedVoucher.code)}</strong> · ${escapeHTML(subscribeContext.appliedVoucher.discountType === 'family' ? 'Family' : 'Friend')} ${Number(subscribeContext.appliedVoucher.discountPct)}% off Original amount</div>`
+                  : subscribeContext.voucherError
+                  ? `<div class="lp-voucher-msg is-err">${escapeHTML(subscribeContext.voucherError)}</div>`
+                  : `<div class="lp-voucher-hint">Voucher discounts replace the Normal course rate and apply directly to the Original (0%) base amount.</div>`
+              }
+            </div>
+          `
+              : ''
+          }
+
+          ${
+            liveHasRates
+              ? `
+            <div class="lp-calc-row-block">
+              ${
+                selectedPlan !== 'live_class'
+                  ? `<label class="lp-live-toggle-label">
+                       <input type="checkbox" id="lpSubIncludeLiveChk" ${subscribeContext.includeLiveClass ? 'checked' : ''} />
+                       <span>Add Live Group Class with a Teacher (${liveGroupRatesRow.billingMonths} months)</span>
+                     </label>`
+                  : `<div class="lp-calc-heading">Select Preferred Live Class Group Size</div>`
+              }
+              ${
+                selectedPlan === 'live_class' || subscribeContext.includeLiveClass
+                  ? `<div class="lp-tier-grid" role="radiogroup" aria-label="Live class group tier">
+                       ${[
+                         ['A', 'Group A · 4–6 people', liveGroupRatesRow.liveStudent.groupA],
+                         ['B', 'Group B · 7–8 people', liveGroupRatesRow.liveStudent.groupB],
+                         ['C', 'Group C · 9–10 people', liveGroupRatesRow.liveStudent.groupC]
+                       ]
+                         .map(([tier, label, monthly]) => {
+                           const activeTier = (subscribeContext.liveGroupTier || 'A') === tier;
+                           return `<button type="button" class="lp-tier-btn ${activeTier ? 'is-selected' : ''}" data-select-live-tier="${tier}">
+                                     <strong>${escapeHTML(label)}</strong>
+                                     <span>${Number(monthly).toLocaleString('en-US')} Kyat / mo</span>
+                                   </button>`;
+                         })
+                         .join('')}
+                     </div>`
+                  : ''
+              }
+            </div>
+          `
+              : ''
+          }
+
+          <div class="lp-calc-summary">
+            ${
+              selectedPlan !== 'live_class'
+                ? `<div class="lp-calc-line">
+                     <span>Original Amount (0%)</span>
+                     <span class="lp-tabular">${Number(activeCalc.tuitionOriginal).toLocaleString('en-US')} Kyat</span>
+                   </div>
+                   <div class="lp-calc-line ${activeCalc.tuitionSavings > 0 ? 'is-savings' : ''}">
+                     <span>${escapeHTML(activeCalc.discountLabel)}</span>
+                     <span class="lp-tabular">${activeCalc.tuitionSavings > 0 ? `−${Number(activeCalc.tuitionSavings).toLocaleString('en-US')} Kyat` : '0 Kyat'}</span>
+                   </div>`
+                : ''
+            }
+            ${
+              activeCalc.liveIncluded
+                ? `<div class="lp-calc-line">
+                     <span>Live Class · ${escapeHTML(activeCalc.liveGroupLabel)} (${Number(activeCalc.liveMonthlyFee).toLocaleString('en-US')} × ${activeCalc.liveMonths} mo)</span>
+                     <span class="lp-tabular">${Number(activeCalc.liveTotalFee).toLocaleString('en-US')} Kyat</span>
+                   </div>`
+                : ''
+            }
+            <div class="lp-calc-line is-total">
+              <strong>Estimated Total</strong>
+              <strong class="lp-tabular">${escapeHTML(activeCalc.totalAmountLabel)}</strong>
+            </div>
+          </div>
+        </div>
+      `
+          : ''
+      }
 
       ${
         !isSignedIn
@@ -3906,7 +4072,7 @@
       card.onclick = (e) => {
         if (e.target && e.target.closest('select[data-sub-course-select]')) return;
         const planId = card.dataset.selectPlan;
-        const validPlans = ['per_lesson', 'practice_lesson', 'course', 'practice_course'];
+        const validPlans = ['per_lesson', 'practice_lesson', 'course', 'practice_course', 'live_class'];
         subscribeContext.planType = validPlans.includes(planId) ? planId : 'course';
         let cName = subscribeContext.courseName || 'HSK 2';
         if (subscribeContext.planType === 'practice_course' && !courseHasExercisesUI(cName)) {
@@ -3918,17 +4084,9 @@
             subscribeContext.planType = 'course';
           }
         }
-        if (subscribeContext.planType === 'course') {
-          subscribeContext.amountLabel = `${Number(resolveCoursePriceKyat(cName)).toLocaleString('en-US')} Kyat`;
-        } else if (subscribeContext.planType === 'practice_course') {
-          subscribeContext.amountLabel = `${Number(resolveCoursePracticePriceKyat(cName)).toLocaleString('en-US')} Kyat`;
-        } else if (subscribeContext.planType === 'practice_lesson') {
-          subscribeContext.amountLabel = `${Number(
-            resolveLessonPracticePriceKyat({ id: subscribeContext.lessonId }, cName)
-          ).toLocaleString('en-US')} Kyat`;
-        } else if (subscribeContext.planType === 'per_lesson' && api && typeof api.getLessonPricing === 'function') {
-          const lp = api.getLessonPricing({ id: subscribeContext.lessonId, course: cName });
-          subscribeContext.amountLabel = `${Number(lp?.price || 75000).toLocaleString('en-US')} Kyat`;
+        if (subscribeContext.planType === 'live_class') {
+          subscribeContext.appliedVoucher = null;
+          subscribeContext.voucherError = '';
         }
         saveKyatUnlockDraft({ ...subscribeContext });
         renderModal();
@@ -3942,15 +4100,94 @@
         const targetPlan = sel.dataset.subCourseSelect === 'practice_course' ? 'practice_course' : 'course';
         subscribeContext.planType = targetPlan;
         subscribeContext.courseName = chosen;
-        if (targetPlan === 'practice_course') {
-          subscribeContext.amountLabel = `${Number(resolveCoursePracticePriceKyat(chosen)).toLocaleString('en-US')} Kyat`;
-        } else {
-          subscribeContext.amountLabel = `${Number(resolveCoursePriceKyat(chosen)).toLocaleString('en-US')} Kyat`;
-        }
+        subscribeContext.appliedVoucher = null;
+        subscribeContext.voucherError = '';
         saveKyatUnlockDraft({ ...subscribeContext });
         renderModal();
       };
     });
+
+    const liveChk = document.getElementById('lpSubIncludeLiveChk');
+    if (liveChk) {
+      liveChk.onchange = () => {
+        subscribeContext.includeLiveClass = Boolean(liveChk.checked);
+        renderModal();
+      };
+    }
+
+    document.querySelectorAll('[data-select-live-tier]').forEach((btn) => {
+      btn.onclick = () => {
+        subscribeContext.liveGroupTier = btn.getAttribute('data-select-live-tier') || 'A';
+        renderModal();
+      };
+    });
+
+    const voucherInp = document.getElementById('lpSubVoucherInput');
+    if (voucherInp) {
+      voucherInp.addEventListener('input', () => {
+        subscribeContext.voucherInput = String(voucherInp.value || '').toUpperCase();
+        subscribeContext.voucherError = '';
+      });
+    }
+
+    const applyVoucherBtn = document.getElementById('lpApplyVoucherBtn');
+    if (applyVoucherBtn) {
+      applyVoucherBtn.onclick = async () => {
+        const rawCode = String(document.getElementById('lpSubVoucherInput')?.value || '').trim().toUpperCase();
+        subscribeContext.voucherInput = rawCode;
+        if (!rawCode) {
+          subscribeContext.voucherError = 'Please enter a voucher code.';
+          renderModal();
+          return;
+        }
+        subscribeContext.voucherChecking = true;
+        subscribeContext.voucherError = '';
+        renderModal();
+        try {
+          const base = window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function'
+            ? window.LinguaBackend.getApiBase()
+            : '';
+          const res = await fetch(`${base}/api/pricing/validate-voucher`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              code: rawCode,
+              courseName: subscribeContext.courseName || 'HSK 2',
+              planType: subscribeContext.planType || 'course'
+            })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.valid) {
+            subscribeContext.appliedVoucher = null;
+            subscribeContext.voucherError = data.message || data.error || 'Voucher code is not valid.';
+          } else {
+            subscribeContext.appliedVoucher = {
+              code: data.code,
+              discountType: data.discountType,
+              discountPct: data.discountPct,
+              message: data.message
+            };
+            subscribeContext.voucherError = '';
+          }
+        } catch (_) {
+          subscribeContext.appliedVoucher = null;
+          subscribeContext.voucherError = 'Could not verify voucher code. Please try again.';
+        } finally {
+          subscribeContext.voucherChecking = false;
+          renderModal();
+        }
+      };
+    }
+
+    const removeVoucherBtn = document.getElementById('lpRemoveVoucherBtn');
+    if (removeVoucherBtn) {
+      removeVoucherBtn.onclick = () => {
+        subscribeContext.appliedVoucher = null;
+        subscribeContext.voucherInput = '';
+        subscribeContext.voucherError = '';
+        renderModal();
+      };
+    }
 
     const subGoSignIn = document.getElementById('lpSubGoSignInBtn');
     if (subGoSignIn) {
@@ -4032,19 +4269,32 @@
           const cName = subscribeContext.courseName || 'HSK 2';
           let reqTitle = subscribeContext.lessonTitle;
           let resolvedAmountLabel = subscribeContext.amountLabel;
-          if (subscribeContext.planType === 'course') {
+          const peSubmit = typeof window !== 'undefined' ? window.JiedePricingEngine : null;
+          const siteCfgSub = (api && typeof api.getSiteConfig === 'function' ? api.getSiteConfig() : null) || {};
+          const calcSub = peSubmit
+            ? peSubmit.calculateCheckoutPrice({
+                chart: peSubmit.normalizePricingChart(siteCfgSub.pricingChart, [cName], siteCfgSub.courseSubjects),
+                courseName: cName,
+                courseSubjects: siteCfgSub.courseSubjects,
+                planType: subscribeContext.planType,
+                appliedVoucher: subscribeContext.appliedVoucher,
+                includeLiveClass: Boolean(subscribeContext.planType === 'live_class' || subscribeContext.includeLiveClass),
+                liveGroupTier: subscribeContext.liveGroupTier || 'A'
+              })
+            : null;
+          if (subscribeContext.planType === 'live_class') {
+            reqTitle = `${cName} Live Class (${calcSub?.liveGroupLabel || 'Group A'})`;
+          } else if (subscribeContext.planType === 'course') {
             reqTitle = `${cName} Full Course`;
-            resolvedAmountLabel = `${Number(resolveCoursePriceKyat(cName)).toLocaleString('en-US')} Kyat`;
           } else if (subscribeContext.planType === 'practice_course') {
             reqTitle = `${cName} Course (Practice Only)`;
-            resolvedAmountLabel = `${Number(resolveCoursePracticePriceKyat(cName)).toLocaleString('en-US')} Kyat`;
           } else if (subscribeContext.planType === 'practice_lesson') {
             reqTitle = `${baseLessonTitle || 'Lesson'} (Practice Only)`;
-            resolvedAmountLabel = `${Number(
-              resolveLessonPracticePriceKyat({ id: subscribeContext.lessonId }, cName)
-            ).toLocaleString('en-US')} Kyat`;
           } else {
             reqTitle = baseLessonTitle || 'Lesson Pass';
+          }
+          if (calcSub && calcSub.totalAmount > 0) {
+            resolvedAmountLabel = calcSub.totalAmountLabel;
           }
           const result = await api.submitSubscriptionRequest({
             planType: subscribeContext.planType,
@@ -4054,8 +4304,15 @@
             amountLabel: resolvedAmountLabel,
             contactChannel,
             contactHandle,
-            note
+            note,
+            voucherCode: subscribeContext.appliedVoucher ? subscribeContext.appliedVoucher.code : '',
+            includeLiveClass: Boolean(subscribeContext.planType === 'live_class' || subscribeContext.includeLiveClass),
+            liveGroupTier: subscribeContext.planType === 'live_class' || subscribeContext.includeLiveClass ? (subscribeContext.liveGroupTier || 'A') : ''
           });
+          subscribeContext.appliedVoucher = null;
+          subscribeContext.voucherInput = '';
+          subscribeContext.voucherError = '';
+          subscribeContext.includeLiveClass = false;
           clearKyatUnlockDraft({ silent: true });
           const via = result?.deliveredVia || (result?._savedLocallyOnly ? 'local' : 'api');
           if (via === 'api') {
