@@ -36,17 +36,19 @@
   ],
   "coursePrices": {
     "HSK 2": 280000,
-    "HSK 1 (Basic)": 120000
+    "HSK 1 (Basic)": 120000,
+    "HSK 1": 273000
   },
   "coursePracticePrices": {
     "HSK 2": 200000,
-    "HSK 1 (Basic)": 55000
+    "HSK 1 (Basic)": 55000,
+    "HSK 1": 191000
   },
   "courseIntroVideos": {
     "HSK 2": "https://drive.google.com/file/d/1QdwcSfBD8gj0FWDRUt7Vr2sy7ICwjJnN/view?usp=drive_link"
   },
   "lessonPrice": 20000,
-  "practicePrice": 14000,
+  "practicePrice": 20000,
   "contactEmail": "jiedeedu@gmail.com",
   "contactPhone": "+95 9 773 914 087",
   "contactTelegram": "+95 9 773 914 087 / @JieDe_Edu",
@@ -63,7 +65,7 @@
   ],
   "inactivityTimeoutMinutes": 30,
   "workerApiBaseUrl": "",
-  "updatedAt": "2026-12-20T08:50:05.371Z",
+  "updatedAt": "2026-12-23T12:12:20.213Z",
   "adultBadge": "Adults • Comprehensive",
   "adultTitle": "Mandarin for Adults & Professionals",
   "adultSubtitle": "实用成人汉语 • Practical Proficiency",
