@@ -1918,6 +1918,7 @@
     isMixedContentUrl: isMixedContentUrl,
     setSiteWorkerBase: setSiteWorkerBase,
     getApiBase: getApiBase,
+    getApiBaseUrl: getApiBase,
     getApiBaseCandidates: getApiBaseCandidates,
     getRemoteWorkerBaseCandidates: getRemoteWorkerBaseCandidates,
     markReachableApiOrigin: markReachableApiOrigin,

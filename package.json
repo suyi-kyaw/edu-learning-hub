@@ -5,7 +5,7 @@
   "type": "commonjs",
   "scripts": {
     "dev": "node server.js",
-    "build": "esbuild src/firebase/client.ts --bundle --format=iife --minify --outfile=vendor/firebase-app.js && esbuild src/pdf/pdf-importer.ts --bundle --format=iife --minify --outfile=vendor/pdf-importer.js && esbuild src/teacher/slide-exporter.ts --bundle --format=iife --minify --outfile=vendor/slide-exporter.js && node -e \"require('fs').copyFileSync('node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'vendor/pdf.worker.min.mjs')\"",
+    "build": "esbuild src/firebase/client.ts --bundle --format=iife --minify --outfile=vendor/firebase-app.js && esbuild src/pdf/pdf-importer.ts --bundle --format=iife --minify --outfile=vendor/pdf-importer.js && esbuild src/teacher/pptx-importer.ts --bundle --format=iife --minify --outfile=vendor/pptx-importer.js && esbuild src/teacher/slide-exporter.ts --bundle --format=iife --minify --outfile=vendor/slide-exporter.js && node -e \"require('fs').copyFileSync('node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'vendor/pdf.worker.min.mjs')\"",
     "build:student": "npm run build && node scripts/build-apps.js --target=student",
     "build:teacher": "npm run build && node scripts/build-apps.js --target=teacher",
     "build:admin": "npm run build && node scripts/build-apps.js --target=admin",

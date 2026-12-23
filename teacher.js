@@ -2613,7 +2613,11 @@
           if (typeof api.importTeacherPptx !== 'function') {
             throw new Error('Slide importer is still loading. Please refresh and try again.');
           }
-          importedDeckData = await api.importTeacherPptx(selectedFile);
+          importedDeckData = await api.importTeacherPptx(selectedFile, (prog) => {
+            if (prog && prog.detail) {
+              progText.textContent = prog.detail;
+            }
+          });
         } else {
           if (!window.LinguaPdfImporter || typeof window.LinguaPdfImporter.renderPdfToSlideImages !== 'function') {
             throw new Error('PDF importer module is still loading. Please refresh and try again.');
@@ -2698,7 +2702,12 @@
       } catch (err) {
         isUploading = false;
         progBox.hidden = true;
-        errBox.textContent = err instanceof Error ? err.message : 'Slide import failed.';
+        const rawErrMsg = err instanceof Error ? err.message : 'Slide import failed.';
+        const lowerErr = String(rawErrMsg || '').toLowerCase();
+        errBox.textContent =
+          lowerErr.includes('failed to fetch') || lowerErr.includes('networkerror')
+            ? 'Could not upload slide media because the connection was interrupted. Please check your internet and try again.'
+            : rawErrMsg;
         errBox.hidden = false;
         submitBtn.disabled = false;
         document.getElementById('uploadDeckCancelBtn').disabled = false;

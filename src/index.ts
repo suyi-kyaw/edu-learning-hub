@@ -14489,6 +14489,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     return json(session);
   }
 
+  if (path === '/api/auth/session-status' && method === 'GET') {
+    const auth = await requireAuthWorker(request, env);
+    if (auth instanceof Response) return auth;
+    return json({ success: true, activeSession: null });
+  }
+
+  if (path === '/api/auth/logout' && method === 'POST') {
+    return json({ success: true });
+  }
+
   if (path === '/api/auth/profile' && method === 'PUT') {
     const auth = await requireAuthWorker(request, env);
     if (auth instanceof Response) return auth;
@@ -19252,6 +19262,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/database/bundle' || path === '/api/bundle') return getDatabaseBundle(env, url);
+  if (path === '/api/lessons-data') {
+    const bundleUrl = new URL(url.toString());
+    bundleUrl.searchParams.set('domain', 'lessons');
+    return getDatabaseBundle(env, bundleUrl);
+  }
   if (path === '/api/lessons') return getLessons(env, url);
 
   const lessonDetail = path.match(/^\/api\/lessons\/([^/]+)$/);

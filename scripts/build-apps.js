@@ -103,6 +103,7 @@ const TEACHER_CONFIG = {
     'hanzi-writer.min.js',
     'slide-exporter.js',
     'pdf-importer.js',
+    'pptx-importer.js',
     'pdf.worker.min.mjs',
     'xlsx.full.min.js'
   ],
@@ -125,6 +126,7 @@ const ADMIN_CONFIG = {
     'hanzi-writer.min.js',
     'slide-exporter.js',
     'pdf-importer.js',
+    'pptx-importer.js',
     'pdf.worker.min.mjs',
     'xlsx.full.min.js'
   ],

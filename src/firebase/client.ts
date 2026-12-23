@@ -2044,9 +2044,12 @@ async function backendApiFetch(
   const methodUpper = String(init.method || 'GET').toUpperCase();
   const isWriteMethod = methodUpper === 'POST' || methodUpper === 'PUT' || methodUpper === 'PATCH' || methodUpper === 'DELETE';
   const retries = typeof options.retries === 'number' ? options.retries : 1;
+  const isFormDataBody = typeof FormData !== 'undefined' && init.body instanceof FormData;
   const timeoutMs =
     typeof options.timeoutMs === 'number'
       ? options.timeoutMs
+      : isFormDataBody
+      ? 60000
       : isWriteMethod
       ? 25000
       : 15000;
@@ -2059,7 +2062,7 @@ async function backendApiFetch(
     const url = baseOrigin ? `${baseOrigin}${relPath}` : relPath;
     const hasMoreCandidates = idx < candidates.length - 1;
     const perOriginTimeout = hasMoreCandidates
-      ? Math.min(timeoutMs, isWriteMethod ? 10000 : 8000)
+      ? Math.min(timeoutMs, isFormDataBody ? 30000 : isWriteMethod ? 10000 : 8000)
       : isWriteMethod
       ? Math.max(timeoutMs, 18000)
       : timeoutMs;
@@ -17227,6 +17230,98 @@ async function generateTeacherAiSlides(input: {
   };
 }
 
+const TEACHER_SINGLE_SHOT_UPLOAD_LIMIT = Math.floor(3.5 * 1024 * 1024);
+
+async function uploadTeacherMediaChunked(
+  fileOrBlob: File | Blob,
+  fname: string
+): Promise<{ url: string; mediaType: 'images' | 'audio'; filename: string; size: number }> {
+  const mimeType =
+    String(fileOrBlob.type || '').trim() ||
+    (/\.mp3$/i.test(fname)
+      ? 'audio/mpeg'
+      : /\.wav$/i.test(fname)
+      ? 'audio/wav'
+      : /\.ogg$/i.test(fname)
+      ? 'audio/ogg'
+      : /\.m4a$/i.test(fname)
+      ? 'audio/mp4'
+      : /\.aac$/i.test(fname)
+      ? 'audio/aac'
+      : /\.webp$/i.test(fname)
+      ? 'image/webp'
+      : /\.jpe?g$/i.test(fname)
+      ? 'image/jpeg'
+      : 'image/png');
+
+  const initRes = await backendApiFetch(
+    '/api/teacher/upload-media/init',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        filename: fname,
+        size: fileOrBlob.size,
+        mimeType
+      })
+    },
+    { retries: 0, timeoutMs: 25000 }
+  );
+  if (!initRes.ok || !initRes.data?.success || !initRes.data.mediaId) {
+    throw new Error(String(initRes.data?.error || 'Could not initialize large media upload.'));
+  }
+
+  const mediaId = String(initRes.data.mediaId);
+  const chunkSize = Math.max(256 * 1024, Number(initRes.data.chunkSize) || 512 * 1024);
+  const chunkCount = Math.max(1, Number(initRes.data.chunkCount) || Math.ceil(fileOrBlob.size / chunkSize));
+
+  try {
+    for (let idx = 0; idx < chunkCount; idx++) {
+      const start = idx * chunkSize;
+      const end = Math.min(fileOrBlob.size, start + chunkSize);
+      const chunkSlice = fileOrBlob.slice(start, end);
+      const chunkBuf = await chunkSlice.arrayBuffer();
+      const partRes = await backendApiFetch(
+        `/api/teacher/upload-media/chunk?mediaId=${encodeURIComponent(mediaId)}&index=${idx}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: chunkBuf
+        },
+        { retries: 1, timeoutMs: 45000 }
+      );
+      if (!partRes.ok || !partRes.data?.success) {
+        throw new Error(String(partRes.data?.error || `Failed uploading chunk ${idx + 1} of ${chunkCount}.`));
+      }
+    }
+
+    const doneRes = await backendApiFetch(
+      '/api/teacher/upload-media/complete',
+      {
+        method: 'POST',
+        body: JSON.stringify({ mediaId })
+      },
+      { retries: 0, timeoutMs: 60000 }
+    );
+    if (!doneRes.ok || !doneRes.data?.success || !doneRes.data.url) {
+      throw new Error(String(doneRes.data?.error || 'Could not finalize uploaded media file.'));
+    }
+
+    return {
+      url: String(doneRes.data.url),
+      mediaType: doneRes.data.mediaType === 'audio' ? 'audio' : 'images',
+      filename: String(doneRes.data.filename || fname),
+      size: Number(doneRes.data.size || fileOrBlob.size || 0)
+    };
+  } catch (err) {
+    await backendApiFetch(
+      `/api/teacher/upload-media/abort?mediaId=${encodeURIComponent(mediaId)}`,
+      { method: 'DELETE' },
+      { retries: 0, timeoutMs: 8000 }
+    ).catch(() => {});
+    throw err;
+  }
+}
+
 async function uploadTeacherMedia(
   fileOrBlob: File | Blob,
   filenameHint?: string
@@ -17242,21 +17337,38 @@ async function uploadTeacherMedia(
   if (!hasToken) {
     throw new Error('Please sign in again with your Teacher or Administrator account to verify your session.');
   }
-  const form = new FormData();
   const fname =
     filenameHint ||
     (fileOrBlob && 'name' in fileOrBlob && (fileOrBlob as File).name) ||
     (fileOrBlob.type && fileOrBlob.type.startsWith('audio/') ? 'audio-clip.mp3' : 'pasted-image.png');
+
+  if (fileOrBlob.size > TEACHER_SINGLE_SHOT_UPLOAD_LIMIT) {
+    return uploadTeacherMediaChunked(fileOrBlob, fname);
+  }
+
+  const form = new FormData();
   form.append('file', fileOrBlob, fname);
 
-  const res = await backendApiFetch(
-    '/api/teacher/upload-media',
-    {
-      method: 'POST',
-      body: form
-    },
-    { retries: 0, timeoutMs: 60000 }
-  );
+  let res: { ok: boolean; status: number; data: any; rawText: string; isHtml: boolean };
+  try {
+    res = await backendApiFetch(
+      '/api/teacher/upload-media',
+      {
+        method: 'POST',
+        body: form
+      },
+      { retries: 0, timeoutMs: 60000 }
+    );
+  } catch (err: any) {
+    const rawMsg = String(err?.message || '').toLowerCase();
+    if (rawMsg.includes('failed to fetch') || rawMsg.includes('networkerror')) {
+      throw new Error('Network error while uploading slide media. Please check your connection and try again.');
+    }
+    throw err;
+  }
+  if (res.status === 413) {
+    return uploadTeacherMediaChunked(fileOrBlob, fname);
+  }
   if (!res.ok || !res.data?.success || !res.data.url) {
     throw new Error(String(res.data?.error || 'Media upload failed. Please try again.'));
   }
@@ -17268,7 +17380,10 @@ async function uploadTeacherMedia(
   };
 }
 
-async function importTeacherPptx(file: File): Promise<{
+async function importTeacherPptx(
+  file: File,
+  onProgress?: (progress: { stage: string; current: number; total: number; detail?: string }) => void
+): Promise<{
   title: string;
   templateLevel: string;
   subject: string;
@@ -17277,7 +17392,7 @@ async function importTeacherPptx(file: File): Promise<{
   if (!getComputedTeacher() || !state.user) {
     throw new Error('Teacher or Administrator access required.');
   }
-  const { hasBackend } = getBackendBridge();
+  const { hasBackend, isStaticHost } = getBackendBridge();
   if (!hasBackend) {
     throw new Error('Backend API server is required to import PowerPoint files.');
   }
@@ -17285,20 +17400,44 @@ async function importTeacherPptx(file: File): Promise<{
   if (!hasToken) {
     throw new Error('Please sign in again with your Teacher or Administrator account to verify your session.');
   }
+
+  // Primary path: parse .pptx directly in the browser and upload only extracted media assets.
+  // Works reliably on Cloudflare Workers / jiede-edu.com without request size or timeout errors.
+  const browserImporter = (window as any).LinguaPptxImporter;
+  if (browserImporter && typeof browserImporter.importPptxInBrowser === 'function') {
+    return browserImporter.importPptxInBrowser(file, {
+      uploadMedia: (blob: Blob, filenameHint?: string) => uploadTeacherMedia(blob, filenameHint),
+      onProgress
+    });
+  }
+
+  // Fallback only for self-hosted local Express server when the browser bundle hasn't loaded yet.
+  if (isStaticHost) {
+    throw new Error('PowerPoint importer module is still loading. Please refresh the page and try again.');
+  }
+
   const form = new FormData();
   form.append('file', file, file.name || 'presentation.pptx');
-  const res = await backendApiFetch(
-    '/api/teacher/import-ppt',
-    {
-      method: 'POST',
-      body: form
-    },
-    { retries: 0, timeoutMs: 65000 }
-  );
-  if (!res.ok || !res.data?.success || !res.data.deck) {
-    throw new Error(String(res.data?.error || 'Could not import .pptx presentation.'));
+  try {
+    const res = await backendApiFetch(
+      '/api/teacher/import-ppt',
+      {
+        method: 'POST',
+        body: form
+      },
+      { retries: 0, timeoutMs: 65000 }
+    );
+    if (!res.ok || !res.data?.success || !res.data.deck) {
+      throw new Error(String(res.data?.error || 'Could not import .pptx presentation.'));
+    }
+    return res.data.deck;
+  } catch (err: any) {
+    const rawMsg = String(err?.message || '').toLowerCase();
+    if (rawMsg.includes('failed to fetch') || rawMsg.includes('networkerror')) {
+      throw new Error('Unable to reach the slide import service. Please refresh the page and try again.');
+    }
+    throw err;
   }
-  return res.data.deck;
 }
 
 function getRbac(): any {
