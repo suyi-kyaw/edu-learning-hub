@@ -17306,6 +17306,15 @@ async function uploadTeacherMediaChunked(
       throw new Error(String(doneRes.data?.error || 'Could not finalize uploaded media file.'));
     }
 
+    if (doneRes.data.githubPath && doneRes.data.cloudflareUrl) {
+      try {
+        const { lb } = getBackendBridge();
+        if (lb && typeof lb.registerMediaMapping === 'function') {
+          lb.registerMediaMapping(String(doneRes.data.githubPath), String(doneRes.data.cloudflareUrl));
+        }
+      } catch {}
+    }
+
     return {
       url: String(doneRes.data.url),
       mediaType: doneRes.data.mediaType === 'audio' ? 'audio' : 'images',
@@ -17371,6 +17380,14 @@ async function uploadTeacherMedia(
   }
   if (!res.ok || !res.data?.success || !res.data.url) {
     throw new Error(String(res.data?.error || 'Media upload failed. Please try again.'));
+  }
+  if (res.data.githubPath && res.data.cloudflareUrl) {
+    try {
+      const { lb } = getBackendBridge();
+      if (lb && typeof lb.registerMediaMapping === 'function') {
+        lb.registerMediaMapping(String(res.data.githubPath), String(res.data.cloudflareUrl));
+      }
+    } catch {}
   }
   return {
     url: String(res.data.url),

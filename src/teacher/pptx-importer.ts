@@ -33,7 +33,7 @@ const pptXmlParser = new XMLParser({
 
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
 const MAX_SLIDE_XML_BYTES = 5 * 1024 * 1024;
-const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg']);
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.bmp']);
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.aac']);
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -43,6 +43,7 @@ const MIME_BY_EXT: Record<string, string> = {
   '.webp': 'image/webp',
   '.gif': 'image/gif',
   '.svg': 'image/svg+xml',
+  '.bmp': 'image/bmp',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.ogg': 'audio/ogg',
@@ -221,6 +222,57 @@ function getZipEntryCaseInsensitive(zip: JSZip, targetPath: string): JSZip.JSZip
   return matchKey ? zip.files[matchKey] : null;
 }
 
+function extractBlipEmbedId(blipFillNode: any): string {
+  if (!blipFillNode || typeof blipFillNode !== 'object') return '';
+  const blip = blipFillNode.blip;
+  if (!blip || typeof blip !== 'object') return '';
+  const directEmbed = String(blip['@_embed'] || '').trim();
+  if (directEmbed) return directEmbed;
+  const exts = asArray(blip.extLst?.ext);
+  for (const ext of exts) {
+    const svgEmbed = String(ext?.svgBlip?.['@_embed'] || '').trim();
+    if (svgEmbed) return svgEmbed;
+  }
+  return '';
+}
+
+async function loadRelsMapForPart(
+  zip: JSZip,
+  partPath: string
+): Promise<Record<string, { type: string; target: string }>> {
+  const dir = getDirName(partPath);
+  const base = getBaseName(partPath);
+  const relsPath = dir ? `${dir}/_rels/${base}.rels` : `_rels/${base}.rels`;
+  const relsEntry = getZipEntryCaseInsensitive(zip, relsPath);
+  const map: Record<string, { type: string; target: string }> = {};
+  if (!relsEntry) return map;
+  try {
+    const relObj = pptXmlParser.parse(await relsEntry.async('string'));
+    asArray(relObj?.Relationships?.Relationship).forEach((rel: any) => {
+      if (rel?.['@_Id'] && rel?.['@_Target']) {
+        map[String(rel['@_Id'])] = {
+          type: String(rel['@_Type'] || ''),
+          target: resolveZipRelTarget(dir, String(rel['@_Target']))
+        };
+      }
+    });
+  } catch {
+    // ignore malformed rels
+  }
+  return map;
+}
+
+function extractBackgroundFromCSld(
+  cSld: any,
+  relsMap: Record<string, { type: string; target: string }>
+): { bgHex: string; bgImageTarget: string } {
+  const bgPr = cSld?.bg?.bgPr;
+  const bgHex = extractPptHexColor(bgPr?.solidFill);
+  const embedId = extractBlipEmbedId(bgPr?.blipFill);
+  const bgImageTarget = embedId && relsMap[embedId]?.target ? relsMap[embedId].target : '';
+  return { bgHex, bgImageTarget };
+}
+
 function sanitizeMediaFilename(zipPath: string, ext: string): string {
   const base = getBaseName(zipPath);
   const stem = base.slice(0, Math.max(0, base.length - ext.length));
@@ -374,54 +426,129 @@ async function importPptxInBrowser(file: File, options: PptxImportOptions): Prom
     const sld = slideObj?.sld;
     if (!sld) continue;
 
-    const slideDir = getDirName(slideEntry.name);
-    const slideBase = getBaseName(slideEntry.name);
-    const relsEntry = getZipEntryCaseInsensitive(zip, `${slideDir}/_rels/${slideBase}.rels`);
-    const relsMap: Record<string, { type: string; target: string }> = {};
-    if (relsEntry) {
-      const relObj = pptXmlParser.parse(await relsEntry.async('string'));
-      asArray(relObj?.Relationships?.Relationship).forEach((rel: any) => {
-        if (rel?.['@_Id'] && rel?.['@_Target']) {
-          relsMap[String(rel['@_Id'])] = {
-            type: String(rel['@_Type'] || ''),
-            target: resolveZipRelTarget(slideDir, String(rel['@_Target']))
-          };
+    const relsMap = await loadRelsMapForPart(zip, slideEntry.name);
+
+    // Resolve background color & image (slide -> slideLayout -> slideMaster inheritance)
+    let { bgHex, bgImageTarget } = extractBackgroundFromCSld(sld?.cSld, relsMap);
+    if (!bgHex || !bgImageTarget) {
+      const layoutRel = Object.values(relsMap).find((r) => /slideLayout/i.test(r.type) || /slideLayouts\//i.test(r.target));
+      if (layoutRel?.target) {
+        const layoutEntry = getZipEntryCaseInsensitive(zip, layoutRel.target);
+        if (layoutEntry) {
+          try {
+            const layoutObj = pptXmlParser.parse(await layoutEntry.async('string'));
+            const layoutRels = await loadRelsMapForPart(zip, layoutEntry.name);
+            const layoutBg = extractBackgroundFromCSld(layoutObj?.sldLayout?.cSld, layoutRels);
+            if (!bgHex && layoutBg.bgHex) bgHex = layoutBg.bgHex;
+            if (!bgImageTarget && layoutBg.bgImageTarget) bgImageTarget = layoutBg.bgImageTarget;
+
+            if (!bgHex || !bgImageTarget) {
+              const masterRel = Object.values(layoutRels).find(
+                (r) => /slideMaster/i.test(r.type) || /slideMasters\//i.test(r.target)
+              );
+              if (masterRel?.target) {
+                const masterEntry = getZipEntryCaseInsensitive(zip, masterRel.target);
+                if (masterEntry) {
+                  const masterObj = pptXmlParser.parse(await masterEntry.async('string'));
+                  const masterRels = await loadRelsMapForPart(zip, masterEntry.name);
+                  const masterBg = extractBackgroundFromCSld(masterObj?.sldMaster?.cSld, masterRels);
+                  if (!bgHex && masterBg.bgHex) bgHex = masterBg.bgHex;
+                  if (!bgImageTarget && masterBg.bgImageTarget) bgImageTarget = masterBg.bgImageTarget;
+                }
+              }
+            }
+          } catch {
+            // ignore layout/master parse failure
+          }
         }
-      });
+      }
     }
 
-    const bgHex = extractPptHexColor(sld?.cSld?.bg?.bgPr?.solidFill);
     const elements: any[] = [];
     let zCursor = 1;
     let fallbackPlaceholderOffset = 0;
 
-    const nextTransform = (xfrmNode: any, parentBox: { offX: number; offY: number } | null) => {
-      const pOffX = parentBox ? parentBox.offX : 0;
-      const pOffY = parentBox ? parentBox.offY : 0;
-      const offX = Number(xfrmNode?.off?.['@_x'] ?? 0) + pOffX;
-      const offY = Number(xfrmNode?.off?.['@_y'] ?? 0) + pOffY;
-      const extX = Number(xfrmNode?.ext?.['@_cx'] ?? 0);
-      const extY = Number(xfrmNode?.ext?.['@_cy'] ?? 0);
-      if (!Number.isFinite(extX) || !Number.isFinite(extY) || extX <= 0 || extY <= 0) return null;
+    if (bgImageTarget) {
+      const bgMediaKey = queueMedia(bgImageTarget, 'image');
+      if (bgMediaKey) {
+        elements.push({
+          id: `el_bg_${sIdx}`,
+          type: 'image',
+          xPct: 0,
+          yPct: 0,
+          wPct: 100,
+          hPct: 100,
+          zIndex: 0,
+          src: '',
+          _mediaKey: bgMediaKey,
+          alt: `Slide ${sIdx + 1} background`,
+          objectFit: 'cover',
+          borderRadius: 0,
+          opacity: 1
+        });
+      }
+    }
+
+    interface GroupTransform {
+      offX: number;
+      offY: number;
+      chOffX: number;
+      chOffY: number;
+      scaleX: number;
+      scaleY: number;
+    }
+
+    const applyGroupTransform = (xfrmNode: any, parentBox: GroupTransform | null) => {
+      const rawOffX = Number(xfrmNode?.off?.['@_x'] ?? 0);
+      const rawOffY = Number(xfrmNode?.off?.['@_y'] ?? 0);
+      const rawExtX = Number(xfrmNode?.ext?.['@_cx'] ?? 0);
+      const rawExtY = Number(xfrmNode?.ext?.['@_cy'] ?? 0);
+      if (!Number.isFinite(rawExtX) || !Number.isFinite(rawExtY) || rawExtX <= 0 || rawExtY <= 0) return null;
+
+      let absX = rawOffX;
+      let absY = rawOffY;
+      let absW = rawExtX;
+      let absH = rawExtY;
+      if (parentBox) {
+        absX = parentBox.offX + (rawOffX - parentBox.chOffX) * parentBox.scaleX;
+        absY = parentBox.offY + (rawOffY - parentBox.chOffY) * parentBox.scaleY;
+        absW = rawExtX * parentBox.scaleX;
+        absH = rawExtY * parentBox.scaleY;
+      }
+      if (!Number.isFinite(absW) || !Number.isFinite(absH) || absW <= 0 || absH <= 0) return null;
+
       return {
-        xPct: clampPct((offX / slideWidth) * 100, 0, 96),
-        yPct: clampPct((offY / slideHeight) * 100, 0, 96),
-        wPct: clampPct((extX / slideWidth) * 100, 4, 100),
-        hPct: clampPct((extY / slideHeight) * 100, 3, 100)
+        xPct: clampPct((absX / slideWidth) * 100, 0, 96),
+        yPct: clampPct((absY / slideHeight) * 100, 0, 96),
+        wPct: clampPct((absW / slideWidth) * 100, 4, 100),
+        hPct: clampPct((absH / slideHeight) * 100, 3, 100)
       };
     };
 
-    const walkTree = (treeNode: any, parentBox: { offX: number; offY: number } | null) => {
+    const walkTree = (treeNode: any, parentBox: GroupTransform | null) => {
       if (!treeNode || typeof treeNode !== 'object') return;
+
+      // 0. AlternateContent wrappers used by modern PowerPoint for graphics/shapes/icons
+      for (const ac of asArray(treeNode.AlternateContent)) {
+        if (!ac || typeof ac !== 'object') continue;
+        const choices = asArray(ac.Choice);
+        const beforeCount = elements.length;
+        for (const ch of choices) {
+          walkTree(ch, parentBox);
+        }
+        if (elements.length === beforeCount && ac.Fallback) {
+          walkTree(ac.Fallback, parentBox);
+        }
+      }
 
       // 1. Pictures
       for (const pic of asArray(treeNode.pic)) {
-        const embedId = String(pic?.blipFill?.blip?.['@_embed'] || '');
-        const relInfo = relsMap[embedId];
+        const embedId = extractBlipEmbedId(pic?.blipFill);
+        const relInfo = embedId ? relsMap[embedId] : null;
         if (!relInfo || !relInfo.target) continue;
         const mediaKey = queueMedia(relInfo.target, 'image');
         if (!mediaKey) continue;
-        const box = nextTransform(pic?.spPr?.xfrm, parentBox) || { xPct: 12, yPct: 16, wPct: 48, hPct: 54 };
+        const box = applyGroupTransform(pic?.spPr?.xfrm, parentBox) || { xPct: 12, yPct: 16, wPct: 48, hPct: 54 };
         elements.push({
           id: `el_img_${sIdx}_${zCursor}`,
           type: 'image',
@@ -439,12 +566,15 @@ async function importPptxInBrowser(file: File, options: PptxImportOptions): Prom
         });
       }
 
-      // 2. Text boxes & Shapes
+      // 2. Text boxes, Shapes & Picture-Filled Shapes
       for (const sp of asArray(treeNode.sp)) {
         const phType = String(sp?.nvSpPr?.nvPr?.ph?.['@_type'] || '').toLowerCase();
-        let box = nextTransform(sp?.spPr?.xfrm, parentBox);
+        let box = applyGroupTransform(sp?.spPr?.xfrm, parentBox);
         const parsedText = parsePptTextBody(sp?.txBody);
-        if (!box && parsedText) {
+        const shapeBlipEmbedId = extractBlipEmbedId(sp?.spPr?.blipFill);
+        const shapeImgRel = shapeBlipEmbedId ? relsMap[shapeBlipEmbedId] : null;
+
+        if (!box && (parsedText || shapeImgRel?.target)) {
           if (phType.includes('title') && !phType.includes('sub')) {
             box = { xPct: 7, yPct: 8, wPct: 86, hPct: 16 };
           } else {
@@ -455,11 +585,35 @@ async function importPptxInBrowser(file: File, options: PptxImportOptions): Prom
         }
         if (!box) continue;
 
-        const fillColor = extractPptHexColor(sp?.spPr?.solidFill);
-        const strokeColor = extractPptHexColor(sp?.spPr?.ln?.solidFill);
         const prst = sp?.spPr?.prstGeom?.['@_prst'] || '';
         const shapeKind = mapPptShapeKind(prst);
-        const isGeometryShape = Boolean(fillColor || strokeColor || (prst && shapeKind !== 'rect'));
+
+        // Emit image layer when a shape uses a picture fill (blipFill)
+        if (shapeImgRel?.target) {
+          const shapeImgKey = queueMedia(shapeImgRel.target, 'image');
+          if (shapeImgKey) {
+            elements.push({
+              id: `el_shpimg_${sIdx}_${zCursor}`,
+              type: 'image',
+              xPct: box.xPct,
+              yPct: box.yPct,
+              wPct: box.wPct,
+              hPct: box.hPct,
+              zIndex: zCursor++,
+              src: '',
+              _mediaKey: shapeImgKey,
+              alt: String(sp?.nvSpPr?.cNvPr?.['@_descr'] || sp?.nvSpPr?.cNvPr?.['@_name'] || 'Shape image').slice(0, 140),
+              objectFit: 'cover',
+              borderRadius: shapeKind === 'circle' ? 999 : shapeKind === 'rounded' ? 14 : 6,
+              opacity: 1
+            });
+          }
+          if (!parsedText) continue;
+        }
+
+        const fillColor = extractPptHexColor(sp?.spPr?.solidFill);
+        const strokeColor = extractPptHexColor(sp?.spPr?.ln?.solidFill);
+        const isGeometryShape = !shapeImgRel?.target && Boolean(fillColor || strokeColor || (prst && shapeKind !== 'rect'));
 
         if (isGeometryShape) {
           elements.push({
@@ -507,7 +661,7 @@ async function importPptxInBrowser(file: File, options: PptxImportOptions): Prom
 
       // 3. Connectors
       for (const cxn of asArray(treeNode.cxnSp)) {
-        const box = nextTransform(cxn?.spPr?.xfrm, parentBox);
+        const box = applyGroupTransform(cxn?.spPr?.xfrm, parentBox);
         if (!box) continue;
         elements.push({
           id: `el_ln_${sIdx}_${zCursor}`,
@@ -529,16 +683,43 @@ async function importPptxInBrowser(file: File, options: PptxImportOptions): Prom
         });
       }
 
-      // 4. Nested Groups
+      // 4. Nested Groups (with proper affine chOff/chExt -> off/ext scaling)
       for (const grp of asArray(treeNode.grpSp)) {
-        const grpXfrm = grp?.grpSpPr?.xfrm;
-        const grpBox = grpXfrm
+        const gx = grp?.grpSpPr?.xfrm;
+        if (!gx) {
+          walkTree(grp, parentBox);
+          continue;
+        }
+        const gOffX = Number(gx.off?.['@_x'] ?? 0);
+        const gOffY = Number(gx.off?.['@_y'] ?? 0);
+        const gExtX = Number(gx.ext?.['@_cx'] ?? 0);
+        const gExtY = Number(gx.ext?.['@_cy'] ?? 0);
+        const chOffX = Number(gx.chOff?.['@_x'] ?? gOffX);
+        const chOffY = Number(gx.chOff?.['@_y'] ?? gOffY);
+        const chExtX = Number(gx.chExt?.['@_cx'] ?? gExtX);
+        const chExtY = Number(gx.chExt?.['@_cy'] ?? gExtY);
+
+        const localScaleX = chExtX > 0 && gExtX > 0 ? gExtX / chExtX : 1;
+        const localScaleY = chExtY > 0 && gExtY > 0 ? gExtY / chExtY : 1;
+
+        const nextGroup: GroupTransform = parentBox
           ? {
-              offX: Number(grpXfrm.off?.['@_x'] ?? 0) - Number(grpXfrm.chOff?.['@_x'] ?? 0) + (parentBox ? parentBox.offX : 0),
-              offY: Number(grpXfrm.off?.['@_y'] ?? 0) - Number(grpXfrm.chOff?.['@_y'] ?? 0) + (parentBox ? parentBox.offY : 0)
+              offX: parentBox.offX + (gOffX - parentBox.chOffX) * parentBox.scaleX,
+              offY: parentBox.offY + (gOffY - parentBox.chOffY) * parentBox.scaleY,
+              chOffX,
+              chOffY,
+              scaleX: parentBox.scaleX * localScaleX,
+              scaleY: parentBox.scaleY * localScaleY
             }
-          : parentBox;
-        walkTree(grp, grpBox);
+          : {
+              offX: gOffX,
+              offY: gOffY,
+              chOffX,
+              chOffY,
+              scaleX: localScaleX,
+              scaleY: localScaleY
+            };
+        walkTree(grp, nextGroup);
       }
     };
 
@@ -631,11 +812,15 @@ async function importPptxInBrowser(file: File, options: PptxImportOptions): Prom
     const mimeType = MIME_BY_EXT[info.ext] || (info.allowedType === 'audio' ? 'audio/mpeg' : 'image/png');
     const blob = new Blob([bytes as unknown as BlobPart], { type: mimeType });
     const filename = sanitizeMediaFilename(info.zipPath, info.ext);
-    const uploaded = await options.uploadMedia(blob, filename);
-    if (uploaded?.url) {
-      mediaUrlCache.set(mediaKey, String(uploaded.url));
-      mediaUploaded++;
-    } else {
+    try {
+      const uploaded = await options.uploadMedia(blob, filename);
+      if (uploaded?.url) {
+        mediaUrlCache.set(mediaKey, String(uploaded.url));
+        mediaUploaded++;
+      } else {
+        mediaSkipped++;
+      }
+    } catch {
       mediaSkipped++;
     }
   }

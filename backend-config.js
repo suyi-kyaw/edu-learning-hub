@@ -812,6 +812,12 @@
 
     if (isApiMedia) {
       var normalizedApiPath = '/' + cleanedNoQuery.replace(/^\/+/, '');
+      // 1. Primary for /api/media/...: the exact Cloudflare Worker media URL where the uploaded file lives immediately
+      add(apiUrl(normalizedApiPath));
+      if (DEFAULT_WORKER_URL && apiUrl(normalizedApiPath).indexOf(DEFAULT_WORKER_URL) === -1) {
+        add(DEFAULT_WORKER_URL + normalizedApiPath);
+      }
+      // 2. Fallback: mapped GitHub path (if synced)
       var mappedGh = mediaIndexByCloudflarePath[normalizedApiPath.toLowerCase()];
       if (mappedGh) {
         if (/^https?:\/\//i.test(mappedGh)) {
@@ -823,22 +829,16 @@
           add(encMapped);
         }
       }
+      // 3. Fallback: deterministic derived GitHub path & /api/media-by-path/
       var derivedRepoPath = deriveDeterministicGitHubRepoPathFromApiMedia(normalizedApiPath);
       if (derivedRepoPath) {
         var encDerived = encodeRepoPathSegments(derivedRepoPath);
         add(GITHUB_PUBLIC_BASE_URL + '/' + encDerived);
         add(GITHUB_RAW_BASE_URL + '/' + encDerived);
         add(encDerived);
-      }
-      add(apiUrl(normalizedApiPath));
-      if (DEFAULT_WORKER_URL && apiUrl(normalizedApiPath).indexOf(DEFAULT_WORKER_URL) === -1) {
-        add(DEFAULT_WORKER_URL + normalizedApiPath);
-      }
-      if (derivedRepoPath) {
-        var encDerivedFallback = encodeRepoPathSegments(derivedRepoPath);
-        add(apiUrl('/api/media-by-path/' + encDerivedFallback));
+        add(apiUrl('/api/media-by-path/' + encDerived));
         if (DEFAULT_WORKER_URL) {
-          add(DEFAULT_WORKER_URL + '/api/media-by-path/' + encDerivedFallback);
+          add(DEFAULT_WORKER_URL + '/api/media-by-path/' + encDerived);
         }
       }
       return candidates;
@@ -847,8 +847,8 @@
     var repoPath = extractRepoMediaPath(trimmed);
     if (repoPath) {
       var encRepo = encodeRepoPathSegments(repoPath);
-      // Local disk uploads & generated audio on self-hosted dev server resolve locally first
-      if (isSelfHostedBackend() && /^assets\/(?:uploads|audio)\//i.test(repoPath)) {
+      // Local disk uploads & slide/media assets on self-hosted preview/dev server resolve locally first
+      if (isSelfHostedBackend() && /^assets\/(?:uploads|audio|images|video)\//i.test(repoPath)) {
         add(encRepo);
       }
       // 1. Primary: GitHub custom domain (https://jiede-edu.com/...)

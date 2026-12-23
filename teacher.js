@@ -126,6 +126,19 @@
     return '';
   }
 
+  function resolveSlideMediaSrc(raw) {
+    const safe = sanitizeSlideMediaUrl(raw);
+    if (!safe) return '';
+    if (/^(data:|blob:)/i.test(safe)) return safe;
+    if (window.LinguaBackend && typeof window.LinguaBackend.assetUrl === 'function') {
+      try {
+        const resolved = window.LinguaBackend.assetUrl(safe);
+        if (resolved) return resolved;
+      } catch (_) {}
+    }
+    return safe;
+  }
+
   function resolveFontCss(fontId) {
     const found = FONT_OPTIONS.find((f) => f.id === fontId);
     return found ? found.css : FONT_OPTIONS[0].css;
@@ -1424,14 +1437,16 @@
     let contentHtml = '';
     if (type === 'image') {
       const safeSrc = sanitizeSlideMediaUrl(el.src);
+      const displaySrc = resolveSlideMediaSrc(el.src);
       const fit = el.objectFit === 'cover' ? 'cover' : 'contain';
       const br = Number(el.borderRadius) || 0;
       const op = el.opacity != null ? Number(el.opacity) : 1;
       contentHtml = safeSrc
-        ? `<img class="teacher-obj-image" src="${escapeHTML(safeSrc)}" alt="${escapeHTML(el.alt || 'Slide image')}" draggable="false" style="object-fit:${fit}; border-radius:${br}px; opacity:${op};" />`
+        ? `<img class="teacher-obj-image" src="${escapeHTML(displaySrc)}" data-lp-media-raw="${escapeHTML(safeSrc)}" alt="${escapeHTML(el.alt || 'Slide image')}" draggable="false" style="object-fit:${fit}; border-radius:${br}px; opacity:${op};" />`
         : `<div class="teacher-obj-broken">Image unavailable</div>`;
     } else if (type === 'audio') {
       const safeSrc = sanitizeSlideMediaUrl(el.src);
+      const displaySrc = resolveSlideMediaSrc(el.src);
       const title = el.title || 'Audio Clip';
       contentHtml = `
         <div class="teacher-audio-widget" data-audio-widget="${escapeHTML(el.id)}">
@@ -1440,7 +1455,7 @@
             <div class="teacher-audio-title">${escapeHTML(title)}</div>
             <div class="teacher-audio-sub" data-audio-time="${escapeHTML(el.id)}">Click ▶ to play</div>
           </div>
-          ${safeSrc ? `<audio preload="metadata" src="${escapeHTML(safeSrc)}" data-audio-el="${escapeHTML(el.id)}"></audio>` : ''}
+          ${safeSrc ? `<audio preload="metadata" src="${escapeHTML(displaySrc)}" data-lp-media-raw="${escapeHTML(safeSrc)}" data-audio-el="${escapeHTML(el.id)}"></audio>` : ''}
         </div>
       `;
     } else {
@@ -2697,7 +2712,12 @@
         renderRoot();
         await persistDeckNow(newDeck, true);
         if (window.LinguaAuthUI?.showToast) {
-          window.LinguaAuthUI.showToast(`Imported ${slides.length} slide${slides.length === 1 ? '' : 's'} into Studio.`);
+          const skippedCount = Number(importedDeckData?.mediaSkipped || 0);
+          const msg =
+            skippedCount > 0
+              ? `Imported ${slides.length} slide${slides.length === 1 ? '' : 's'} into Studio (${skippedCount} media item${skippedCount === 1 ? '' : 's'} skipped or unsupported).`
+              : `Imported ${slides.length} slide${slides.length === 1 ? '' : 's'} into Studio.`;
+          window.LinguaAuthUI.showToast(msg);
         }
       } catch (err) {
         isUploading = false;
