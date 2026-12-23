@@ -18950,6 +18950,80 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }
   }
 
+  // Admin Pricing & Margins + Friend/Family Vouchers (GET, PUT, POST, DELETE)
+  if (path === '/api/admin/pricing-margins' && method === 'GET') {
+    const admin = await requireAdminAnyPermissionWorker(request, env, [
+      ['home', 'edit'],
+      ['users', 'view'],
+      ['lessons', 'manageCourses']
+    ]);
+    if (admin instanceof Response) return admin;
+    const priv = await readPrivatePricingStoreWorker(env.DB);
+    return json({ success: true, teacherMargins: priv.teacherMargins, vouchers: priv.vouchers, updatedAt: priv.updatedAt });
+  }
+  if (path === '/api/admin/pricing-margins' && method === 'PUT') {
+    const admin = await requireAdminAnyPermissionWorker(request, env, [
+      ['home', 'edit'],
+      ['lessons', 'manageCourses']
+    ]);
+    if (admin instanceof Response) return admin;
+    const body = (await request.json().catch(() => ({}))) as any;
+    const priv = await readPrivatePricingStoreWorker(env.DB);
+    const rawMargins = body && typeof body.teacherMargins === 'object' && body.teacherMargins ? body.teacherMargins : {};
+    const nextMargins: Record<string, any> = {};
+    for (const [k, v] of Object.entries(rawMargins)) {
+      const cleanKey = String(k || '').trim().slice(0, 80);
+      if (cleanKey) nextMargins[cleanKey] = sanitizeTeacherMarginWorker(v);
+    }
+    const saved = await writePrivatePricingStoreWorker(env.DB, { ...priv, teacherMargins: nextMargins });
+    return json({ success: true, teacherMargins: saved.teacherMargins, vouchers: saved.vouchers, updatedAt: saved.updatedAt });
+  }
+  if (path === '/api/admin/vouchers' && method === 'POST') {
+    const admin = await requireAdminAnyPermissionWorker(request, env, [
+      ['home', 'edit'],
+      ['lessons', 'manageCourses']
+    ]);
+    if (admin instanceof Response) return admin;
+    const body = (await request.json().catch(() => ({}))) as any;
+    const priv = await readPrivatePricingStoreWorker(env.DB);
+    const entry = sanitizeVoucherWorker(body);
+    if (!entry) return fail('Please enter a valid voucher code (letters, numbers, dash, underscore).', 400);
+    if (priv.vouchers.some((v: any) => pricingEngine.normalizeVoucherCode(v.code) === entry.code)) {
+      return fail(`Voucher code ${entry.code} already exists.`, 409);
+    }
+    priv.vouchers.unshift(entry);
+    const saved = await writePrivatePricingStoreWorker(env.DB, priv);
+    return json({ success: true, voucher: entry, vouchers: saved.vouchers }, 201);
+  }
+  const adminVoucherMatch = path.match(/^\/api\/admin\/vouchers\/([^/]+)$/);
+  if (adminVoucherMatch && (method === 'PUT' || method === 'DELETE')) {
+    const admin = await requireAdminAnyPermissionWorker(request, env, [
+      ['home', 'edit'],
+      ['lessons', 'manageCourses']
+    ]);
+    if (admin instanceof Response) return admin;
+    const id = decodeURIComponent(adminVoucherMatch[1]).trim();
+    const priv = await readPrivatePricingStoreWorker(env.DB);
+    if (method === 'DELETE') {
+      const next = priv.vouchers.filter((v: any) => v.id !== id);
+      if (next.length === priv.vouchers.length) return fail('Voucher not found.', 404);
+      const saved = await writePrivatePricingStoreWorker(env.DB, { ...priv, vouchers: next });
+      return json({ success: true, vouchers: saved.vouchers });
+    }
+    const body = (await request.json().catch(() => ({}))) as any;
+    const idx = priv.vouchers.findIndex((v: any) => v.id === id);
+    if (idx < 0) return fail('Voucher not found.', 404);
+    const merged = sanitizeVoucherWorker({ ...priv.vouchers[idx], ...body, id }, id);
+    if (!merged) return fail('Invalid voucher code.', 400);
+    if (priv.vouchers.some((v: any, i: number) => i !== idx && pricingEngine.normalizeVoucherCode(v.code) === merged.code)) {
+      return fail(`Voucher code ${merged.code} already exists.`, 409);
+    }
+    merged.createdAt = priv.vouchers[idx].createdAt;
+    priv.vouchers[idx] = merged;
+    const saved = await writePrivatePricingStoreWorker(env.DB, priv);
+    return json({ success: true, voucher: merged, vouchers: saved.vouchers });
+  }
+
   // Live write and sync routes
   if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
     if (path === '/api/admin/upload-media/chunk' || path === '/api/teacher/upload-media/chunk') {
@@ -19110,78 +19184,6 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       ]);
       if (admin instanceof Response) return admin;
       return handleWorkerSaveSiteConfig(request, env);
-    }
-    if (path === '/api/admin/pricing-margins' && method === 'GET') {
-      const admin = await requireAdminAnyPermissionWorker(request, env, [
-        ['home', 'edit'],
-        ['users', 'view'],
-        ['lessons', 'manageCourses']
-      ]);
-      if (admin instanceof Response) return admin;
-      const priv = await readPrivatePricingStoreWorker(env.DB);
-      return json({ success: true, teacherMargins: priv.teacherMargins, vouchers: priv.vouchers, updatedAt: priv.updatedAt });
-    }
-    if (path === '/api/admin/pricing-margins' && method === 'PUT') {
-      const admin = await requireAdminAnyPermissionWorker(request, env, [
-        ['home', 'edit'],
-        ['lessons', 'manageCourses']
-      ]);
-      if (admin instanceof Response) return admin;
-      const body = (await request.json().catch(() => ({}))) as any;
-      const priv = await readPrivatePricingStoreWorker(env.DB);
-      const rawMargins = body && typeof body.teacherMargins === 'object' && body.teacherMargins ? body.teacherMargins : {};
-      const nextMargins: Record<string, any> = {};
-      for (const [k, v] of Object.entries(rawMargins)) {
-        const cleanKey = String(k || '').trim().slice(0, 80);
-        if (cleanKey) nextMargins[cleanKey] = sanitizeTeacherMarginWorker(v);
-      }
-      const saved = await writePrivatePricingStoreWorker(env.DB, { ...priv, teacherMargins: nextMargins });
-      return json({ success: true, teacherMargins: saved.teacherMargins, vouchers: saved.vouchers, updatedAt: saved.updatedAt });
-    }
-    if (path === '/api/admin/vouchers' && method === 'POST') {
-      const admin = await requireAdminAnyPermissionWorker(request, env, [
-        ['home', 'edit'],
-        ['lessons', 'manageCourses']
-      ]);
-      if (admin instanceof Response) return admin;
-      const body = (await request.json().catch(() => ({}))) as any;
-      const priv = await readPrivatePricingStoreWorker(env.DB);
-      const entry = sanitizeVoucherWorker(body);
-      if (!entry) return fail('Please enter a valid voucher code (letters, numbers, dash, underscore).', 400);
-      if (priv.vouchers.some((v: any) => pricingEngine.normalizeVoucherCode(v.code) === entry.code)) {
-        return fail(`Voucher code ${entry.code} already exists.`, 409);
-      }
-      priv.vouchers.unshift(entry);
-      const saved = await writePrivatePricingStoreWorker(env.DB, priv);
-      return json({ success: true, voucher: entry, vouchers: saved.vouchers }, 201);
-    }
-    const adminVoucherMatch = path.match(/^\/api\/admin\/vouchers\/([^/]+)$/);
-    if (adminVoucherMatch && (method === 'PUT' || method === 'DELETE')) {
-      const admin = await requireAdminAnyPermissionWorker(request, env, [
-        ['home', 'edit'],
-        ['lessons', 'manageCourses']
-      ]);
-      if (admin instanceof Response) return admin;
-      const id = decodeURIComponent(adminVoucherMatch[1]).trim();
-      const priv = await readPrivatePricingStoreWorker(env.DB);
-      if (method === 'DELETE') {
-        const next = priv.vouchers.filter((v: any) => v.id !== id);
-        if (next.length === priv.vouchers.length) return fail('Voucher not found.', 404);
-        const saved = await writePrivatePricingStoreWorker(env.DB, { ...priv, vouchers: next });
-        return json({ success: true, vouchers: saved.vouchers });
-      }
-      const body = (await request.json().catch(() => ({}))) as any;
-      const idx = priv.vouchers.findIndex((v: any) => v.id === id);
-      if (idx < 0) return fail('Voucher not found.', 404);
-      const merged = sanitizeVoucherWorker({ ...priv.vouchers[idx], ...body, id }, id);
-      if (!merged) return fail('Invalid voucher code.', 400);
-      if (priv.vouchers.some((v: any, i: number) => i !== idx && pricingEngine.normalizeVoucherCode(v.code) === merged.code)) {
-        return fail(`Voucher code ${merged.code} already exists.`, 409);
-      }
-      merged.createdAt = priv.vouchers[idx].createdAt;
-      priv.vouchers[idx] = merged;
-      const saved = await writePrivatePricingStoreWorker(env.DB, priv);
-      return json({ success: true, voucher: merged, vouchers: saved.vouchers });
     }
     if (path === '/api/admin/welcome-email/config' && method === 'PUT') {
       const admin = await requireAdminPermissionWorker(request, env, 'welcomeEmail', 'edit');
