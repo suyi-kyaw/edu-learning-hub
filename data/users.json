@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-23T11:31:05.691Z",
+  "updatedAt": "2026-12-23T12:39:35.343Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -561,7 +561,7 @@
   "lessonCatalog": {
     "hsk2-01": {
       "lessonId": "hsk2-01",
-      "title": "Lesson 1 - She treated us to Peking Duck",
+      "title": "She treated us to Peking Duck",
       "course": "HSK 2",
       "audience": "Adult",
       "accessType": "paid",
@@ -571,11 +571,11 @@
       "hasExercises": true,
       "showInLessonPage": true,
       "updatedBy": "",
-      "updatedAt": "2026-12-21T02:46:38.036Z"
+      "updatedAt": "2026-12-23T12:37:25.881Z"
     },
     "hsk-4861": {
       "lessonId": "hsk-4861",
-      "title": "Lesson 2 - Let's take a taxi to Peking University instead",
+      "title": "Let's take a taxi to Peking University instead",
       "course": "HSK 2",
       "audience": "Adult",
       "accessType": "paid",
@@ -585,11 +585,11 @@
       "hasExercises": true,
       "showInLessonPage": true,
       "updatedBy": "",
-      "updatedAt": "2026-12-21T02:46:38.036Z"
+      "updatedAt": "2026-12-23T12:37:25.881Z"
     },
     "hsk-8071": {
       "lessonId": "hsk-8071",
-      "title": "Lesson 3 - I want to visit Xi'an",
+      "title": "I want to visit Xi'an",
       "course": "HSK 2",
       "audience": "Adult",
       "accessType": "paid",
@@ -599,7 +599,7 @@
       "hasExercises": true,
       "showInLessonPage": false,
       "updatedBy": "",
-      "updatedAt": "2026-12-21T02:46:38.036Z"
+      "updatedAt": "2026-12-23T12:37:25.881Z"
     }
   },
   "deletedUsers": {
