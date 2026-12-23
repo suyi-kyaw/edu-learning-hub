@@ -19,7 +19,7 @@
   <link rel="preload" href="data/lessons.json" as="fetch" crossorigin>
   <link rel="preload" href="data/stories.json" as="fetch" crossorigin>
   <link rel="preload" href="data/reels_stories.json" as="fetch" crossorigin>
-  <link rel="stylesheet" href="style.css?v=excel143">
+  <link rel="stylesheet" href="style.css?v=excel146">
   <!-- Early theme application to avoid flash of incorrect theme on reload -->
   <script>
     (function () {
@@ -129,63 +129,77 @@
       </div>
 
       <nav class="admin-nav-list" role="tablist">
-        <button type="button" class="admin-nav-btn active" data-admin-tab="home" role="tab" aria-selected="true">
-          <span>Homepage &amp; Contact</span>
+        <button type="button" class="admin-nav-btn active" data-admin-tab="home" data-admin-label="Homepage &amp; Contact" title="Homepage &amp; Contact" aria-label="Homepage &amp; Contact" role="tab" aria-selected="true">
+          <svg class="admin-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"/></svg>
+          <span class="admin-nav-label-text">Homepage &amp; Contact</span>
           <span class="admin-nav-count" id="countHome">Live</span>
         </button>
-        <button type="button" class="admin-nav-btn" data-admin-tab="stories" role="tab" aria-selected="false">
-          <span>Stories &amp; Exercises</span>
+        <button type="button" class="admin-nav-btn" data-admin-tab="stories" data-admin-label="Stories &amp; Exercises" title="Stories &amp; Exercises" aria-label="Stories &amp; Exercises" role="tab" aria-selected="false">
+          <svg class="admin-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H12v18H4.5A2.5 2.5 0 0 1 2 18.5z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H12v18h7.5a2.5 2.5 0 0 0 2.5-2.5z"/></svg>
+          <span class="admin-nav-label-text">Stories &amp; Exercises</span>
           <span class="admin-nav-count" id="countStories">0</span>
         </button>
-        <button type="button" class="admin-nav-btn" data-admin-tab="reels" role="tab" aria-selected="false">
-          <span>Short Reels</span>
+        <button type="button" class="admin-nav-btn" data-admin-tab="reels" data-admin-label="Short Reels" title="Short Reels" aria-label="Short Reels" role="tab" aria-selected="false">
+          <svg class="admin-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><polygon points="10,9 16,12 10,15"/></svg>
+          <span class="admin-nav-label-text">Short Reels</span>
           <span class="admin-nav-count" id="countReels">0</span>
         </button>
-        <button type="button" class="admin-nav-btn" data-admin-tab="lessons" role="tab" aria-selected="false">
-          <span>Lessons &amp; Exercises</span>
+        <button type="button" class="admin-nav-btn" data-admin-tab="lessons" data-admin-label="Lessons &amp; Exercises" title="Lessons &amp; Exercises" aria-label="Lessons &amp; Exercises" role="tab" aria-selected="false">
+          <svg class="admin-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c0 1.8 2.7 3.5 6 3.5s6-1.7 6-3.5v-5"/></svg>
+          <span class="admin-nav-label-text">Lessons &amp; Exercises</span>
           <span class="admin-nav-count" id="countLessons">0</span>
         </button>
-        <button type="button" class="admin-nav-btn" data-admin-tab="pricing" role="tab" aria-selected="false">
-          <span>Pricing &amp; Margins</span>
+        <button type="button" class="admin-nav-btn" data-admin-tab="pricing" data-admin-label="Pricing &amp; Margins" title="Pricing &amp; Margins" aria-label="Pricing &amp; Margins" role="tab" aria-selected="false">
+          <svg class="admin-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.2"/></svg>
+          <span class="admin-nav-label-text">Pricing &amp; Margins</span>
           <span class="admin-nav-count" id="countPricing">Kyat</span>
         </button>
-        <button type="button" class="admin-nav-btn" data-admin-tab="ranks" role="tab" aria-selected="false">
-          <span>Learning Rank</span>
+        <button type="button" class="admin-nav-btn" data-admin-tab="ranks" data-admin-label="Learning Rank" title="Learning Rank" aria-label="Learning Rank" role="tab" aria-selected="false">
+          <svg class="admin-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.5" r="5"/><path d="M8.5 13l-1 8 4.5-2.5L16.5 21l-1-8"/></svg>
+          <span class="admin-nav-label-text">Learning Rank</span>
           <span class="admin-nav-count" id="countRanks">5</span>
         </button>
-        <button type="button" class="admin-nav-btn" data-admin-tab="games" role="tab" aria-selected="false">
-          <span>Wordwall Games</span>
+        <button type="button" class="admin-nav-btn" data-admin-tab="games" data-admin-label="Wordwall Games" title="Wordwall Games" aria-label="Wordwall Games" role="tab" aria-selected="false">
+          <svg class="admin-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="7" width="19" height="10" rx="5"/><path d="M7.5 12h3M9 10.5v3"/><circle cx="15.2" cy="11.2" r="0.6" fill="currentColor"/><circle cx="17.2" cy="12.8" r="0.6" fill="currentColor"/></svg>
+          <span class="admin-nav-label-text">Wordwall Games</span>
           <span class="admin-nav-count" id="countGames">0</span>
         </button>
-        <button type="button" class="admin-nav-btn" data-admin-tab="users" role="tab" aria-selected="false">
-          <span class="admin-nav-label-wrap">
+        <button type="button" class="admin-nav-btn" data-admin-tab="users" data-admin-label="Users &amp; Memberships" title="Users &amp; Memberships" aria-label="Users &amp; Memberships" role="tab" aria-selected="false">
+          <svg class="admin-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19.5a6.5 6.5 0 0 1 13 0"/><path d="M16 5.2a3.2 3.2 0 0 1 0 5.6"/><path d="M18.5 14a5.5 5.5 0 0 1 3 5.5"/></svg>
+          <span class="admin-nav-label-wrap admin-nav-label-text">
             <span>Users &amp; Memberships</span>
             <span class="admin-nav-new-badge" id="badgeNewUsers" hidden>New</span>
           </span>
           <span class="admin-nav-count" id="countUsers">0</span>
         </button>
-        <button type="button" class="admin-nav-btn" data-admin-tab="welcomeEmail" role="tab" aria-selected="false">
-          <span>Email Templates</span>
+        <button type="button" class="admin-nav-btn" data-admin-tab="welcomeEmail" data-admin-label="Email Templates" title="Email Templates" aria-label="Email Templates" role="tab" aria-selected="false">
+          <svg class="admin-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/></svg>
+          <span class="admin-nav-label-text">Email Templates</span>
           <span class="admin-nav-count" id="countWelcomePending">0</span>
         </button>
-        <button type="button" class="admin-nav-btn" data-admin-tab="classes" role="tab" aria-selected="false">
-          <span>Classes &amp; Batches</span>
+        <button type="button" class="admin-nav-btn" data-admin-tab="classes" data-admin-label="Classes &amp; Batches" title="Classes &amp; Batches" aria-label="Classes &amp; Batches" role="tab" aria-selected="false">
+          <svg class="admin-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16" rx="2.5"/><path d="M8 2.5v4M16 2.5v4M3 9.5h18"/></svg>
+          <span class="admin-nav-label-text">Classes &amp; Batches</span>
           <span class="admin-nav-count" id="countClasses">0</span>
         </button>
-        <button type="button" class="admin-nav-btn" data-admin-tab="mockExams" role="tab" aria-selected="false">
-          <span>Mock Exams</span>
+        <button type="button" class="admin-nav-btn" data-admin-tab="mockExams" data-admin-label="Mock Exams" title="Mock Exams" aria-label="Mock Exams" role="tab" aria-selected="false">
+          <svg class="admin-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="17" rx="2.5"/><path d="M9 4V2.5h6V4"/><path d="M8.5 11.5l2.2 2.2 4.8-4.7"/><path d="M8.5 16.5h7"/></svg>
+          <span class="admin-nav-label-text">Mock Exams</span>
           <span class="admin-nav-count" id="countMockExams">0</span>
         </button>
-        <button type="button" class="admin-nav-btn" data-admin-tab="reviews" role="tab" aria-selected="false">
-          <span>Reviews</span>
+        <button type="button" class="admin-nav-btn" data-admin-tab="reviews" data-admin-label="Reviews" title="Reviews" aria-label="Reviews" role="tab" aria-selected="false">
+          <svg class="admin-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 14a3 3 0 0 1-3 3H8l-5 4V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3z"/></svg>
+          <span class="admin-nav-label-text">Reviews</span>
           <span class="admin-nav-count" id="countReviews">0</span>
         </button>
-        <button type="button" class="admin-nav-btn" data-admin-tab="connection" role="tab" aria-selected="false">
-          <span>Connection</span>
+        <button type="button" class="admin-nav-btn" data-admin-tab="connection" data-admin-label="Connection" title="Connection" aria-label="Connection" role="tab" aria-selected="false">
+          <svg class="admin-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.5L3 9"/><path d="M3 4v5h5"/><path d="M4 13a8 8 0 0 0 14.6 4.5L21 15"/><path d="M21 20v-5h-5"/></svg>
+          <span class="admin-nav-label-text">Connection</span>
           <span class="admin-nav-count" id="countConnection">Sync</span>
         </button>
-        <button type="button" class="admin-nav-btn" data-admin-tab="rolesPermissions" role="tab" aria-selected="false">
-          <span>Roles and Permission</span>
+        <button type="button" class="admin-nav-btn" data-admin-tab="rolesPermissions" data-admin-label="Roles and Permission" title="Roles and Permission" aria-label="Roles and Permission" role="tab" aria-selected="false">
+          <svg class="admin-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7.5 3v5.5c0 4.8-3.2 8.7-7.5 9.8-4.3-1.1-7.5-5-7.5-9.8V6z"/><path d="M9 12l2 2 4-4"/></svg>
+          <span class="admin-nav-label-text">Roles and Permission</span>
           <span class="admin-nav-count" id="countRoles">4</span>
         </button>
       </nav>
@@ -193,10 +207,23 @@
 
     <div class="admin-main">
       <div class="admin-topbar">
-        <div class="admin-breadcrumb">
-          <span>Admin Portal</span>
-          <span>/</span>
-          <strong id="adminBreadcrumbLabel">Homepage &amp; Contact</strong>
+        <div class="admin-topbar-leading">
+          <button
+            type="button"
+            class="portal-sidebar-toggle"
+            id="adminSidebarToggleBtn"
+            aria-expanded="true"
+            aria-controls="adminSidebar"
+            aria-label="Hide menu"
+            title="Hide menu"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg>
+          </button>
+          <div class="admin-breadcrumb">
+            <span>Admin Portal</span>
+            <span>/</span>
+            <strong id="adminBreadcrumbLabel">Homepage &amp; Contact</strong>
+          </div>
         </div>
 
         <div class="admin-topbar-actions">
@@ -262,10 +289,10 @@
   <script src="mock-exam-manager.js?v=excel91" defer></script>
 
   <!-- Shared Pricing Engine & Admin Pricing/Margins/Vouchers Module -->
-  <script src="pricing-engine.js?v=excel143" defer></script>
-  <script src="admin-pricing.js?v=excel144" defer></script>
+  <script src="pricing-engine.js?v=excel145" defer></script>
+  <script src="admin-pricing.js?v=excel145" defer></script>
 
   <!-- Admin CMS Controller -->
-  <script src="admin.js?v=excel143" defer></script>
+  <script src="admin.js?v=excel146" defer></script>
 </body>
 </html>

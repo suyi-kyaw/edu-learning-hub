@@ -362,11 +362,11 @@
               `;
             };
 
-            const monthlyCell = (fieldKey, baseVal, autoVal, activeVal, isLast) => {
+            const monthlyCell = (fieldKey, formulaExpr, autoVal, activeVal, extraClass) => {
               const isOv = ov[fieldKey] !== null && ov[fieldKey] !== undefined;
-              const sepCls = isLast ? '' : '';
+              const formulaText = `${formulaExpr} = ${fmtNum(autoVal)}`;
               return `
-                <td class="pc-num-cell pc-live-cell pc-monthly-cell ${isOv ? 'is-override' : ''} ${sepCls}">
+                <td class="pc-num-cell pc-live-cell pc-monthly-cell ${isOv ? 'is-override' : ''} ${extraClass || ''}">
                   <div class="pc-override-wrap">
                     <input
                       type="text"
@@ -375,12 +375,12 @@
                       data-pc-override="${esc(name)}"
                       data-pc-field="${fieldKey}"
                       value="${esc(fmtNum(activeVal))}"
-                      title="${isOv ? `Manual Monthly override (Formula: ${fmtNum(baseVal)} × ${c.lessonsPerMonth} = ${fmtNum(autoVal)} Kyat)` : `Auto-calculated (${fmtNum(baseVal)} × ${c.lessonsPerMonth} = ${fmtNum(autoVal)} Kyat). Edit to override.`}"
+                      title="${isOv ? `Manual Monthly override (Formula: ${formulaText} Kyat)` : `Auto-calculated (${formulaText} Kyat). Edit to override.`}"
                       aria-label="${esc(name)} ${fieldKey}"
                     />
                     ${
                       isOv
-                        ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="${fieldKey}" title="Reset to formula (${fmtNum(baseVal)} × ${c.lessonsPerMonth} = ${fmtNum(autoVal)})">↺</button>`
+                        ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="${fieldKey}" title="Reset to formula (${formulaText})">↺</button>`
                         : ''
                     }
                   </div>
@@ -439,49 +439,13 @@
                     }
                   </div>
                 </td>
-                <!-- Monthly (By Lesson × lessonsPerMonth) -->
-                ${monthlyCell('monthlyOriginalWhole', c.live.lessonWhole, c.autoMonthly.monthlyOriginalWhole, c.monthly.originalWhole, false)}
-                <td class="pc-num-cell pc-live-cell pc-monthly-cell pc-group-sep-right ${ov.monthlyOriginalPractice !== null && ov.monthlyOriginalPractice !== undefined ? 'is-override' : ''}">
-                  <div class="pc-override-wrap">
-                    <input
-                      type="text"
-                      inputmode="numeric"
-                      class="pc-cell-input pc-num-input"
-                      data-pc-override="${esc(name)}"
-                      data-pc-field="monthlyOriginalPractice"
-                      value="${esc(fmtNum(c.monthly.originalPractice))}"
-                      title="${ov.monthlyOriginalPractice !== null && ov.monthlyOriginalPractice !== undefined ? `Manual Monthly override (Formula: ${fmtNum(c.live.lessonPractice)} × ${c.lessonsPerMonth} = ${fmtNum(c.autoMonthly.monthlyOriginalPractice)} Kyat)` : `Auto-calculated (${fmtNum(c.live.lessonPractice)} × ${c.lessonsPerMonth} = ${fmtNum(c.autoMonthly.monthlyOriginalPractice)} Kyat). Edit to override.`}"
-                      aria-label="${esc(name)} monthlyOriginalPractice"
-                    />
-                    ${
-                      ov.monthlyOriginalPractice !== null && ov.monthlyOriginalPractice !== undefined
-                        ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="monthlyOriginalPractice" title="Reset to formula (${fmtNum(c.live.lessonPractice)} × ${c.lessonsPerMonth} = ${fmtNum(c.autoMonthly.monthlyOriginalPractice)})">↺</button>`
-                        : ''
-                    }
-                  </div>
-                </td>
-                ${monthlyCell('monthlyFriendWhole', c.live.friendLessonWhole, c.autoMonthly.monthlyFriendWhole, c.monthly.friendWhole, false)}
-                <td class="pc-num-cell pc-live-cell pc-monthly-cell pc-group-sep-right ${ov.monthlyFriendPractice !== null && ov.monthlyFriendPractice !== undefined ? 'is-override' : ''}">
-                  <div class="pc-override-wrap">
-                    <input
-                      type="text"
-                      inputmode="numeric"
-                      class="pc-cell-input pc-num-input"
-                      data-pc-override="${esc(name)}"
-                      data-pc-field="monthlyFriendPractice"
-                      value="${esc(fmtNum(c.monthly.friendPractice))}"
-                      title="${ov.monthlyFriendPractice !== null && ov.monthlyFriendPractice !== undefined ? `Manual Monthly override (Formula: ${fmtNum(c.live.friendLessonPractice)} × ${c.lessonsPerMonth} = ${fmtNum(c.autoMonthly.monthlyFriendPractice)} Kyat)` : `Auto-calculated (${fmtNum(c.live.friendLessonPractice)} × ${c.lessonsPerMonth} = ${fmtNum(c.autoMonthly.monthlyFriendPractice)} Kyat). Edit to override.`}"
-                      aria-label="${esc(name)} monthlyFriendPractice"
-                    />
-                    ${
-                      ov.monthlyFriendPractice !== null && ov.monthlyFriendPractice !== undefined
-                        ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="monthlyFriendPractice" title="Reset to formula (${fmtNum(c.live.friendLessonPractice)} × ${c.lessonsPerMonth} = ${fmtNum(c.autoMonthly.monthlyFriendPractice)})">↺</button>`
-                        : ''
-                    }
-                  </div>
-                </td>
-                ${monthlyCell('monthlyFamilyWhole', c.live.familyLessonWhole, c.autoMonthly.monthlyFamilyWhole, c.monthly.familyWhole, false)}
-                ${monthlyCell('monthlyFamilyPractice', c.live.familyLessonPractice, c.autoMonthly.monthlyFamilyPractice, c.monthly.familyPractice, true)}
+                <!-- Monthly (Original × lessonsPerMonth; Friend & Family discounted from active Original Monthly) -->
+                ${monthlyCell('monthlyOriginalWhole', `${fmtNum(c.live.lessonWhole)} × ${c.lessonsPerMonth}`, c.autoMonthly.monthlyOriginalWhole, c.monthly.originalWhole, '')}
+                ${monthlyCell('monthlyOriginalPractice', `${fmtNum(c.live.lessonPractice)} × ${c.lessonsPerMonth}`, c.autoMonthly.monthlyOriginalPractice, c.monthly.originalPractice, 'pc-group-sep-right')}
+                ${monthlyCell('monthlyFriendWhole', `${fmtNum(c.monthly.originalWhole)} − ${live.friend}%`, c.autoMonthly.monthlyFriendWhole, c.monthly.friendWhole, '')}
+                ${monthlyCell('monthlyFriendPractice', `${fmtNum(c.monthly.originalPractice)} − ${live.friend}%`, c.autoMonthly.monthlyFriendPractice, c.monthly.friendPractice, 'pc-group-sep-right')}
+                ${monthlyCell('monthlyFamilyWhole', `${fmtNum(c.monthly.originalWhole)} − ${live.family}%`, c.autoMonthly.monthlyFamilyWhole, c.monthly.familyWhole, '')}
+                ${monthlyCell('monthlyFamilyPractice', `${fmtNum(c.monthly.originalPractice)} − ${live.family}%`, c.autoMonthly.monthlyFamilyPractice, c.monthly.familyPractice, '')}
               </tr>
             `;
           })
@@ -536,8 +500,8 @@
                 <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.family" value="${live.family}" />%
               </th>
               <th colspan="2" class="pc-pct-cell pc-group-sep-right" data-pc-monthly-mult>×${lpmVal}</th>
-              <th colspan="2" class="pc-pct-cell pc-group-sep-right" data-pc-monthly-mult>×${lpmVal}</th>
-              <th colspan="2" class="pc-pct-cell" data-pc-monthly-mult>×${lpmVal}</th>
+              <th colspan="2" class="pc-pct-cell pc-group-sep-right" data-pc-monthly-friend-pct>−${live.friend}%</th>
+              <th colspan="2" class="pc-pct-cell" data-pc-monthly-family-pct>−${live.family}%</th>
             </tr>
             <tr class="pc-wp-row">
               <th class="pc-sticky-col"></th>
@@ -898,6 +862,7 @@
       setTxt('estFamilyW', c.estimate.courseFamilyWhole);
       setTxt('estFamilyP', c.estimate.courseFamilyPractice);
 
+      const rowEff = getSubjectSettings(getCourseSubjectId(name));
       // Update non-overridden live & monthly inputs in place
       const map = {
         liveLessonWhole: [c.autoLive.liveLessonWhole, c.live.lessonWhole, ''],
@@ -910,10 +875,10 @@
         liveFamilyLessonPractice: [c.autoLive.liveFamilyLessonPractice, c.live.familyLessonPractice, ''],
         monthlyOriginalWhole: [c.autoMonthly.monthlyOriginalWhole, c.monthly.originalWhole, `${fmtNum(c.live.lessonWhole)} × ${c.lessonsPerMonth} = `],
         monthlyOriginalPractice: [c.autoMonthly.monthlyOriginalPractice, c.monthly.originalPractice, `${fmtNum(c.live.lessonPractice)} × ${c.lessonsPerMonth} = `],
-        monthlyFriendWhole: [c.autoMonthly.monthlyFriendWhole, c.monthly.friendWhole, `${fmtNum(c.live.friendLessonWhole)} × ${c.lessonsPerMonth} = `],
-        monthlyFriendPractice: [c.autoMonthly.monthlyFriendPractice, c.monthly.friendPractice, `${fmtNum(c.live.friendLessonPractice)} × ${c.lessonsPerMonth} = `],
-        monthlyFamilyWhole: [c.autoMonthly.monthlyFamilyWhole, c.monthly.familyWhole, `${fmtNum(c.live.familyLessonWhole)} × ${c.lessonsPerMonth} = `],
-        monthlyFamilyPractice: [c.autoMonthly.monthlyFamilyPractice, c.monthly.familyPractice, `${fmtNum(c.live.familyLessonPractice)} × ${c.lessonsPerMonth} = `]
+        monthlyFriendWhole: [c.autoMonthly.monthlyFriendWhole, c.monthly.friendWhole, `${fmtNum(c.monthly.originalWhole)} − ${rowEff.livePct.friend}% = `],
+        monthlyFriendPractice: [c.autoMonthly.monthlyFriendPractice, c.monthly.friendPractice, `${fmtNum(c.monthly.originalPractice)} − ${rowEff.livePct.friend}% = `],
+        monthlyFamilyWhole: [c.autoMonthly.monthlyFamilyWhole, c.monthly.familyWhole, `${fmtNum(c.monthly.originalWhole)} − ${rowEff.livePct.family}% = `],
+        monthlyFamilyPractice: [c.autoMonthly.monthlyFamilyPractice, c.monthly.familyPractice, `${fmtNum(c.monthly.originalPractice)} − ${rowEff.livePct.family}% = `]
       };
       Object.keys(map).forEach((field) => {
         const [autoVal, activeVal, formulaPrefix] = map[field];
@@ -932,6 +897,10 @@
       viewport.querySelectorAll('[data-pc-monthly-mult]').forEach((th) => {
         th.textContent = `×${lpmNow}`;
       });
+      const friendPctTh = viewport.querySelector('[data-pc-monthly-friend-pct]');
+      if (friendPctTh) friendPctTh.textContent = `−${activeEff.livePct.friend}%`;
+      const familyPctTh = viewport.querySelector('[data-pc-monthly-family-pct]');
+      if (familyPctTh) familyPctTh.textContent = `−${activeEff.livePct.family}%`;
 
       const m = PE.computeLiveClassMatrix(rawRow, ensureTeacherMargin(name));
       [4, 5, 6, 7, 8, 9, 10].forEach((n) => {

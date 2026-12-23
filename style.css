@@ -31694,3 +31694,268 @@ html.is-mobile-portal-restricted #mobileTeacherLink {
 [data-theme="dark"] .lp-calc-summary {
   border-color: #475569;
 }
+
+/* =========================================================================
+   Collapsible Icon-Only Side Menus (Admin Portal & Teacher Portal)
+   ========================================================================= */
+.portal-sidebar-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 9px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #475569;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.portal-sidebar-toggle:hover {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+.portal-sidebar-toggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.28);
+}
+
+[data-theme="dark"] .portal-sidebar-toggle {
+  background: #1e293b;
+  border-color: #334155;
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .portal-sidebar-toggle:hover {
+  background: #334155;
+  border-color: #475569;
+  color: #f8fafc;
+}
+
+.teacher-sidebar-toggle:focus-visible {
+  box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.3);
+}
+
+/* --- Admin Portal Navigation Icons & Topbar Leading Group --- */
+.admin-shell {
+  transition: grid-template-columns 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.admin-sidebar {
+  transition: padding 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.admin-topbar-leading {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.admin-shell.is-compact-nav #adminSidebarToggleBtn {
+  display: none;
+}
+
+.admin-nav-btn {
+  position: relative;
+  justify-content: flex-start;
+  gap: 10px;
+}
+
+.admin-nav-icon {
+  flex-shrink: 0;
+  opacity: 0.88;
+}
+
+.admin-nav-btn.active .admin-nav-icon,
+.admin-nav-btn:hover .admin-nav-icon {
+  opacity: 1;
+}
+
+.admin-nav-label-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-nav-btn .admin-nav-count {
+  flex-shrink: 0;
+}
+
+/* Admin Collapsed 64px Icon-Only Rail (Desktop only, never compact mobile nav) */
+.admin-shell:not(.is-compact-nav).is-sidebar-collapsed {
+  grid-template-columns: 64px minmax(0, 1fr);
+}
+
+.admin-shell:not(.is-compact-nav).is-sidebar-collapsed .admin-sidebar {
+  padding: 16px 10px;
+  align-items: center;
+  overflow-x: hidden;
+}
+
+.admin-shell:not(.is-compact-nav).is-sidebar-collapsed .admin-sidebar-header {
+  display: none;
+}
+
+.admin-shell:not(.is-compact-nav).is-sidebar-collapsed .admin-nav-list {
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-shell:not(.is-compact-nav).is-sidebar-collapsed .admin-nav-btn {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+  border-radius: 10px;
+}
+
+.admin-shell:not(.is-compact-nav).is-sidebar-collapsed .admin-nav-label-text,
+.admin-shell:not(.is-compact-nav).is-sidebar-collapsed .admin-nav-count {
+  display: none;
+}
+
+.admin-shell:not(.is-compact-nav).is-sidebar-collapsed .admin-nav-btn.has-new-indicator::after {
+  content: "";
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #e11d48;
+  border: 1.5px solid #ffffff;
+}
+
+[data-theme="dark"] .admin-shell:not(.is-compact-nav).is-sidebar-collapsed .admin-nav-btn.has-new-indicator::after {
+  border-color: #0f172a;
+}
+
+.admin-shell:not(.is-compact-nav).is-sidebar-collapsed .admin-content-area {
+  max-width: 1420px;
+}
+
+/* --- Teacher Portal Navigation Icons & Workspace Toolbar --- */
+.teacher-portal-layout {
+  transition: grid-template-columns 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.teacher-sidebar {
+  transition: padding 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.teacher-nav-btn {
+  gap: 10px;
+}
+
+.teacher-nav-icon {
+  flex-shrink: 0;
+  opacity: 0.88;
+}
+
+.teacher-nav-btn.is-active .teacher-nav-icon,
+.teacher-nav-btn:hover .teacher-nav-icon {
+  opacity: 1;
+}
+
+.teacher-nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.teacher-workspace-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.teacher-sidebar-toggle {
+  padding: 0 10px;
+}
+
+.teacher-workspace-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-muted, #64748b);
+}
+
+.teacher-workspace-crumb strong {
+  color: var(--text-main, #0f172a);
+  font-weight: 700;
+}
+
+[data-theme="dark"] .teacher-workspace-crumb {
+  color: #94a3b8;
+}
+
+[data-theme="dark"] .teacher-workspace-crumb strong {
+  color: #f8fafc;
+}
+
+.teacher-portal-view-body {
+  min-width: 0;
+}
+
+/* Teacher Collapsed 64px Icon-Only Rail (Desktop > 900px only) */
+@media (min-width: 901px) {
+  .teacher-portal-layout.is-sidebar-collapsed {
+    grid-template-columns: 64px minmax(0, 1fr);
+    gap: 18px;
+  }
+
+  .teacher-portal-layout.is-sidebar-collapsed .teacher-sidebar {
+    padding: 14px 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .teacher-portal-layout.is-sidebar-collapsed .teacher-sidebar-brand {
+    display: none;
+  }
+
+  .teacher-portal-layout.is-sidebar-collapsed .teacher-nav-list {
+    width: 100%;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .teacher-portal-layout.is-sidebar-collapsed .teacher-nav-btn {
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    justify-content: center;
+    gap: 0;
+    border-radius: 10px;
+  }
+
+  .teacher-portal-layout.is-sidebar-collapsed .teacher-nav-label {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .teacher-workspace-toolbar {
+    display: none;
+  }
+}
+

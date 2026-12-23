@@ -3297,7 +3297,28 @@
       badgeNewUsers.textContent = 'New';
       badgeNewUsers.title =
         newCount > 0 ? `${newCount} newly registered user${newCount === 1 ? '' : 's'} awaiting review` : '';
+      const usersBtn = document.querySelector('[data-admin-tab="users"]');
+      if (usersBtn) {
+        usersBtn.classList.toggle('has-new-indicator', newCount > 0);
+      }
     }
+    syncAdminNavTooltips();
+  }
+
+  function syncAdminNavTooltips() {
+    document.querySelectorAll('.admin-nav-btn[data-admin-tab]').forEach((btn) => {
+      const baseLabel = String(btn.getAttribute('data-admin-label') || '').trim();
+      const labelTextEl = btn.querySelector('.admin-nav-label-text');
+      const fallbackLabel = labelTextEl ? labelTextEl.textContent.replace(/\s+/g, ' ').trim() : '';
+      const label = baseLabel || fallbackLabel || 'Section';
+      const countEl = btn.querySelector('.admin-nav-count');
+      const countText = countEl ? String(countEl.textContent || '').trim() : '';
+      const hasNewBadge = Boolean(btn.querySelector('.admin-nav-new-badge:not([hidden])'));
+      let fullTitle = countText ? `${label} (${countText})` : label;
+      if (hasNewBadge) fullTitle += ' · New';
+      btn.setAttribute('title', fullTitle);
+      btn.setAttribute('aria-label', fullTitle);
+    });
   }
 
   // --- Reusable Media Picker Helper (File Upload + URL Input + Preview) ---
@@ -22053,14 +22074,31 @@
     });
   }
 
-  // --- Responsive Compact Menu State (matches Teacher Portal when screen cannot fit all items) ---
+  // --- Responsive Compact Menu State & Collapsible Desktop Icon Rail ---
+  const ADMIN_SIDEBAR_COLLAPSED_KEY = 'linguapath_admin_sidebar_collapsed_v1';
   let adminCompactNavMode = false;
   let adminNavMenuOpen = false;
+  let adminSidebarCollapsed = readAdminSidebarCollapsed();
   let cachedAdminSidebarRequiredHeight = 0;
+
+  function readAdminSidebarCollapsed() {
+    try {
+      return window.localStorage.getItem(ADMIN_SIDEBAR_COLLAPSED_KEY) === '1';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function writeAdminSidebarCollapsed(collapsed) {
+    try {
+      window.localStorage.setItem(ADMIN_SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
+    } catch (_) {}
+  }
 
   function syncAdminCompactNavUI() {
     const workspace = document.getElementById('adminWorkspace');
     const toggleBtn = document.getElementById('adminMobileNavToggle');
+    const railToggleBtn = document.getElementById('adminSidebarToggleBtn');
     const labelEl = document.getElementById('adminCompactNavActiveLabel');
     if (labelEl) {
       labelEl.textContent = TAB_LABELS[state.activeTab] || 'Admin Portal';
@@ -22068,10 +22106,24 @@
     if (workspace) {
       workspace.classList.toggle('is-compact-nav', adminCompactNavMode);
       workspace.classList.toggle('is-nav-open', adminNavMenuOpen);
+      workspace.classList.toggle('is-sidebar-collapsed', !adminCompactNavMode && adminSidebarCollapsed);
     }
     if (toggleBtn) {
       toggleBtn.setAttribute('aria-expanded', adminNavMenuOpen ? 'true' : 'false');
     }
+    if (railToggleBtn) {
+      const nextExpanded = !adminSidebarCollapsed;
+      const actionLabel = nextExpanded ? 'Hide menu' : 'Show menu';
+      railToggleBtn.setAttribute('aria-expanded', nextExpanded ? 'true' : 'false');
+      railToggleBtn.setAttribute('aria-label', actionLabel);
+      railToggleBtn.setAttribute('title', actionLabel);
+    }
+  }
+
+  function setAdminSidebarCollapsed(nextCollapsed) {
+    adminSidebarCollapsed = Boolean(nextCollapsed);
+    writeAdminSidebarCollapsed(adminSidebarCollapsed);
+    syncAdminCompactNavUI();
   }
 
   function setAdminNavMenuOpen(nextOpen) {
@@ -25558,6 +25610,14 @@ JiedeEdu Team</textarea>
         setAdminNavMenuOpen(!adminNavMenuOpen);
       };
     }
+
+    const railToggleBtn = document.getElementById('adminSidebarToggleBtn');
+    if (railToggleBtn) {
+      railToggleBtn.onclick = () => {
+        setAdminSidebarCollapsed(!adminSidebarCollapsed);
+      };
+    }
+    syncAdminNavTooltips();
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && adminNavMenuOpen) {

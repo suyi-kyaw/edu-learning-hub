@@ -446,19 +446,24 @@
       familyCoursePractice: roundToStep(origCourseP * (1 - livePct.family / 100), step)
     };
 
-    // Monthly Amount (By Lesson × lessonsPerMonth, default ×4) with manual overrides
+    // Monthly Amount: Original = Live By Lesson × lessonsPerMonth (default ×4).
+    // Friend & Family Monthly apply Live Price % directly to the active Original (Monthly) amount.
     const lpm = Math.max(1, Math.min(31, Math.round(toNum(cfg.lessonsPerMonth, DEFAULT_LESSONS_PER_MONTH))));
+    const autoMonthlyOriginalWhole = roundToStep(live.lessonWhole * lpm, step);
+    const autoMonthlyOriginalPractice = roundToStep(live.lessonPractice * lpm, step);
+    const activeMonthlyOriginalWhole = ov.monthlyOriginalWhole !== null ? ov.monthlyOriginalWhole : autoMonthlyOriginalWhole;
+    const activeMonthlyOriginalPractice = ov.monthlyOriginalPractice !== null ? ov.monthlyOriginalPractice : autoMonthlyOriginalPractice;
     const autoMonthly = {
-      monthlyOriginalWhole: roundToStep(live.lessonWhole * lpm, step),
-      monthlyOriginalPractice: roundToStep(live.lessonPractice * lpm, step),
-      monthlyFriendWhole: roundToStep(live.friendLessonWhole * lpm, step),
-      monthlyFriendPractice: roundToStep(live.friendLessonPractice * lpm, step),
-      monthlyFamilyWhole: roundToStep(live.familyLessonWhole * lpm, step),
-      monthlyFamilyPractice: roundToStep(live.familyLessonPractice * lpm, step)
+      monthlyOriginalWhole: autoMonthlyOriginalWhole,
+      monthlyOriginalPractice: autoMonthlyOriginalPractice,
+      monthlyFriendWhole: roundToStep(activeMonthlyOriginalWhole * (1 - livePct.friend / 100), step),
+      monthlyFriendPractice: roundToStep(activeMonthlyOriginalPractice * (1 - livePct.friend / 100), step),
+      monthlyFamilyWhole: roundToStep(activeMonthlyOriginalWhole * (1 - livePct.family / 100), step),
+      monthlyFamilyPractice: roundToStep(activeMonthlyOriginalPractice * (1 - livePct.family / 100), step)
     };
     const monthly = {
-      originalWhole: ov.monthlyOriginalWhole !== null ? ov.monthlyOriginalWhole : autoMonthly.monthlyOriginalWhole,
-      originalPractice: ov.monthlyOriginalPractice !== null ? ov.monthlyOriginalPractice : autoMonthly.monthlyOriginalPractice,
+      originalWhole: activeMonthlyOriginalWhole,
+      originalPractice: activeMonthlyOriginalPractice,
       friendWhole: ov.monthlyFriendWhole !== null ? ov.monthlyFriendWhole : autoMonthly.monthlyFriendWhole,
       friendPractice: ov.monthlyFriendPractice !== null ? ov.monthlyFriendPractice : autoMonthly.monthlyFriendPractice,
       familyWhole: ov.monthlyFamilyWhole !== null ? ov.monthlyFamilyWhole : autoMonthly.monthlyFamilyWhole,

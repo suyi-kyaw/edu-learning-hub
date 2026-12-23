@@ -653,6 +653,39 @@
     { id: 'guides', label: 'Lesson Guides' }
   ];
 
+  const TEACHER_NAV_ICONS = {
+    dashboard:
+      '<svg class="teacher-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></svg>',
+    classes:
+      '<svg class="teacher-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19.5a6.5 6.5 0 0 1 13 0"/><path d="M16 5.2a3.2 3.2 0 0 1 0 5.6"/><path d="M18.5 14a5.5 5.5 0 0 1 3 5.5"/></svg>',
+    progress:
+      '<svg class="teacher-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5h16"/><rect x="6" y="11" width="3" height="6" rx="1"/><rect x="10.5" y="7" width="3" height="10" rx="1"/><rect x="15" y="4" width="3" height="13" rx="1"/></svg>',
+    slides:
+      '<svg class="teacher-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12.5" rx="2.5"/><path d="M12 16.5V20M8.5 20h7"/></svg>',
+    'mock-exams':
+      '<svg class="teacher-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="17" rx="2.5"/><path d="M9 4V2.5h6V4"/><path d="M8.5 11.5l2.2 2.2 4.8-4.7"/><path d="M8.5 16.5h7"/></svg>',
+    online:
+      '<svg class="teacher-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="13.5" height="12" rx="2.5"/><path d="M16.5 10l4.5-2.5v9L16.5 14z"/></svg>',
+    guides:
+      '<svg class="teacher-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H12v18H4.5A2.5 2.5 0 0 1 2 18.5z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H12v18h7.5a2.5 2.5 0 0 0 2.5-2.5z"/></svg>'
+  };
+
+  const TEACHER_SIDEBAR_COLLAPSED_KEY = 'linguapath_teacher_sidebar_collapsed_v1';
+
+  function readTeacherSidebarCollapsed() {
+    try {
+      return window.localStorage.getItem(TEACHER_SIDEBAR_COLLAPSED_KEY) === '1';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function writeTeacherSidebarCollapsed(collapsed) {
+    try {
+      window.localStorage.setItem(TEACHER_SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
+    } catch (_) {}
+  }
+
   function isTeachingSlidesHidden() {
     return typeof window !== 'undefined' && window.__JIEDE_HIDE_TEACHING_SLIDES__ === true;
   }
@@ -767,6 +800,7 @@
     auth: null,
     activeNav: resolveInitialNavFromHash(),
     mobileNavOpen: false,
+    sidebarCollapsed: readTeacherSidebarCollapsed(),
     decks: [],
     loadingDecks: false,
     refreshingDecks: false,
@@ -6918,8 +6952,11 @@
     }
     const activeItem = visibleNavItems.find((i) => i.id === appState.activeNav) || visibleNavItems[0];
 
+    const isCollapsed = Boolean(appState.sidebarCollapsed);
+    const toggleActionLabel = isCollapsed ? 'Show menu' : 'Hide menu';
+
     root.innerHTML = `
-      <div class="teacher-portal-layout ${appState.mobileNavOpen ? 'is-nav-open' : ''}">
+      <div class="teacher-portal-layout ${appState.mobileNavOpen ? 'is-nav-open' : ''} ${isCollapsed ? 'is-sidebar-collapsed' : ''}" id="teacherPortalLayout">
         <div class="teacher-mobile-bar">
           <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="teacherMobileNavToggle" aria-expanded="${appState.mobileNavOpen ? 'true' : 'false'}">
             Menu · ${escapeHTML(activeItem.label)}
@@ -6927,7 +6964,7 @@
           <span class="teacher-inline-meta">${escapeHTML(educatorName)}</span>
         </div>
 
-        <aside class="teacher-sidebar" aria-label="Teacher Portal Navigation">
+        <aside class="teacher-sidebar" id="teacherSidebar" aria-label="Teacher Portal Navigation">
           <div class="teacher-sidebar-brand">
             <div class="teacher-sidebar-title">Teacher Portal</div>
             <div class="teacher-inline-meta">${escapeHTML(educatorName)} · ${escapeHTML(educatorRole)}</div>
@@ -6939,15 +6976,39 @@
                 type="button"
                 class="teacher-nav-btn ${appState.activeNav === item.id ? 'is-active' : ''}"
                 data-teacher-nav="${escapeHTML(item.id)}"
+                title="${escapeHTML(item.label)}"
+                aria-label="${escapeHTML(item.label)}"
               >
-                ${escapeHTML(item.label)}
+                ${TEACHER_NAV_ICONS[item.id] || ''}
+                <span class="teacher-nav-label">${escapeHTML(item.label)}</span>
               </button>
             `
             ).join('')}
           </nav>
         </aside>
 
-        <div class="teacher-portal-main" id="teacherPortalMain"></div>
+        <div class="teacher-portal-main" id="teacherPortalMain">
+          <div class="teacher-workspace-toolbar">
+            <button
+              type="button"
+              class="portal-sidebar-toggle teacher-sidebar-toggle"
+              id="teacherSidebarToggleBtn"
+              aria-expanded="${isCollapsed ? 'false' : 'true'}"
+              aria-controls="teacherSidebar"
+              aria-label="${toggleActionLabel}"
+              title="${toggleActionLabel}"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg>
+              <span class="teacher-sidebar-toggle-text">${toggleActionLabel}</span>
+            </button>
+            <span class="teacher-workspace-crumb">
+              <span>Teacher Portal</span>
+              <span aria-hidden="true">/</span>
+              <strong>${escapeHTML(activeItem.label)}</strong>
+            </span>
+          </div>
+          <div class="teacher-portal-view-body" id="teacherPortalViewBody"></div>
+        </div>
       </div>
     `;
 
@@ -6959,33 +7020,51 @@
       };
     }
 
+    const railToggle = document.getElementById('teacherSidebarToggleBtn');
+    if (railToggle) {
+      railToggle.onclick = () => {
+        appState.sidebarCollapsed = !appState.sidebarCollapsed;
+        writeTeacherSidebarCollapsed(appState.sidebarCollapsed);
+        const layoutEl = document.getElementById('teacherPortalLayout');
+        if (layoutEl) {
+          layoutEl.classList.toggle('is-sidebar-collapsed', appState.sidebarCollapsed);
+        }
+        const nextLabel = appState.sidebarCollapsed ? 'Show menu' : 'Hide menu';
+        railToggle.setAttribute('aria-expanded', appState.sidebarCollapsed ? 'false' : 'true');
+        railToggle.setAttribute('aria-label', nextLabel);
+        railToggle.setAttribute('title', nextLabel);
+        const textSpan = railToggle.querySelector('.teacher-sidebar-toggle-text');
+        if (textSpan) textSpan.textContent = nextLabel;
+      };
+    }
+
     root.querySelectorAll('[data-teacher-nav]').forEach((btn) => {
       btn.onclick = () => switchTeacherNav(btn.getAttribute('data-teacher-nav') || 'dashboard');
     });
 
-    const mainEl = document.getElementById('teacherPortalMain');
-    if (!mainEl) return;
+    const viewBodyEl = document.getElementById('teacherPortalViewBody');
+    if (!viewBodyEl) return;
 
     if (!isTeachingSlidesHidden() && appState.activeNav === 'slides') {
       if (appState.viewMode === 'studio' && getActiveDeck()) {
-        renderStudioView(mainEl);
+        renderStudioView(viewBodyEl);
       } else {
-        renderLibraryView(mainEl);
+        renderLibraryView(viewBodyEl);
       }
     } else if (appState.activeNav === 'classes') {
-      renderMyClassesSection(mainEl);
+      renderMyClassesSection(viewBodyEl);
     } else if (appState.activeNav === 'progress') {
-      renderStudentProgressSection(mainEl);
+      renderStudentProgressSection(viewBodyEl);
     } else if (appState.activeNav === 'mock-exams') {
-      renderMockExamsSection(mainEl);
+      renderMockExamsSection(viewBodyEl);
     } else if (appState.activeNav === 'online') {
-      renderOnlineClassSection(mainEl);
+      renderOnlineClassSection(viewBodyEl);
     } else if (appState.activeNav === 'guides') {
-      renderLessonGuidesSection(mainEl);
+      renderLessonGuidesSection(viewBodyEl);
     } else {
-      renderDashboardSection(mainEl);
+      renderDashboardSection(viewBodyEl);
     }
-    bindForceRefreshButtons(mainEl);
+    bindForceRefreshButtons(viewBodyEl);
   }
 
   let teacherMockExamManager = null;
