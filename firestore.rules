@@ -236,7 +236,7 @@ service cloud.firestore {
           'gamesLabel', 'gamesTitle', 'gamesSubtitle',
           'lessonsLabel', 'lessonsTitle', 'lessonsSubtitle',
           'lessonsBadge', 'lessonsCardTitle', 'lessonsCardSubtitle', 'lessonsCardDesc', 'lessonsBullets', 'lessonsCta',
-          'courses', 'coursePrices', 'coursePracticePrices', 'courseIntroVideos', 'hiddenCourses', 'lessonPrice', 'practicePrice',
+          'courses', 'coursePrices', 'coursePracticePrices', 'courseIntroVideos', 'hiddenCourses', 'lessonPrice', 'practicePrice', 'pricingChart',
           'adultBadge', 'adultTitle', 'adultSubtitle', 'adultDesc', 'adultBullets', 'adultCta',
           'kidsBadge', 'kidsTitle', 'kidsSubtitle', 'kidsDesc', 'kidsBullets', 'kidsCta',
           'contactEmail', 'contactPhone', 'contactViber', 'contactTelegram',
@@ -356,6 +356,7 @@ service cloud.firestore {
         )) &&
         (!('lessonPrice' in data) || (data.lessonPrice is number && data.lessonPrice >= 0 && data.lessonPrice <= 10000000)) &&
         (!('practicePrice' in data) || (data.practicePrice is number && data.practicePrice >= 0 && data.practicePrice <= 10000000)) &&
+        (!('pricingChart' in data) || (data.pricingChart is map && data.pricingChart.size() <= 16)) &&
         (!('adultBadge' in data) || (data.adultBadge is string && data.adultBadge.size() <= 80)) &&
         (!('adultTitle' in data) || (data.adultTitle is string && data.adultTitle.size() <= 140)) &&
         (!('adultSubtitle' in data) || (data.adultSubtitle is string && data.adultSubtitle.size() <= 140)) &&

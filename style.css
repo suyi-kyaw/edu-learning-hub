@@ -31959,3 +31959,65 @@ html.is-mobile-portal-restricted #mobileTeacherLink {
   }
 }
 
+/* =========================================================================
+   Full-Width Stacked Pricing Tables (Estimate / Live / Monthly)
+   ========================================================================= */
+.admin-content-area.is-fullwidth-view,
+.admin-shell:not(.is-compact-nav).is-sidebar-collapsed .admin-content-area.is-fullwidth-view {
+  max-width: none;
+  padding-left: 24px;
+  padding-right: 24px;
+}
+
+.pc-stacked-tables {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.pc-subtable-wrap {
+  width: 100%;
+}
+
+.pc-sheet-table-stacked {
+  width: 100%;
+  table-layout: auto;
+}
+
+.pc-sheet-table-stacked .pc-th-class,
+.pc-sheet-table-stacked .pc-sticky-col {
+  min-width: 140px;
+  width: 16%;
+}
+
+.pc-sheet-table-stacked .pc-th-lessons,
+.pc-sheet-table-stacked .pc-lessons-col {
+  min-width: 72px;
+  width: 7%;
+  text-align: center;
+}
+
+.pc-sheet-table-stacked .pc-lessons-col .pc-sm-input {
+  width: 60px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+.pc-sheet-table-stacked .pc-cell-input {
+  width: 100%;
+  min-width: 76px;
+}
+
+.pc-sheet-table-stacked .pc-override-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.pc-sheet-table-stacked .pc-override-wrap .pc-cell-input {
+  flex: 1;
+  min-width: 70px;
+}
+
+

@@ -25192,6 +25192,7 @@ JiedeEdu Team</textarea>
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
 
+    viewport.classList.toggle('is-fullwidth-view', state.activeTab === 'pricing');
     refreshLocalDraftBanner();
 
     if (state.activeTab === 'home') renderHomeTab(viewport);

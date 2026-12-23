@@ -331,198 +331,257 @@
     const courseNames = getCourseNamesForSubject(subjectId);
     const subjLabel = getSubjectNameById(subjectId);
 
-    const rowsHtml = courseNames.length
-      ? courseNames
-          .map((name) => {
-            const rawRow = localChart.rows[name];
-            const c = PE.computeCourseRow(localChart, rawRow, subjectId);
-            const ov = rawRow.overrides || {};
-            const liveCell = (fieldKey, autoVal, activeVal) => {
-              const isOv = ov[fieldKey] !== null && ov[fieldKey] !== undefined;
-              return `
-                <td class="pc-num-cell pc-live-cell ${isOv ? 'is-override' : ''}">
-                  <div class="pc-override-wrap">
-                    <input
-                      type="text"
-                      inputmode="numeric"
-                      class="pc-cell-input pc-num-input"
-                      data-pc-override="${esc(name)}"
-                      data-pc-field="${fieldKey}"
-                      value="${esc(fmtNum(activeVal))}"
-                      title="${isOv ? `Manual Live override (Formula: ${fmtNum(autoVal)} Kyat)` : `Auto-calculated (${fmtNum(autoVal)} Kyat). Edit to override.`}"
-                      aria-label="${esc(name)} ${fieldKey}"
-                    />
-                    ${
-                      isOv
-                        ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="${fieldKey}" title="Reset to auto formula (${fmtNum(autoVal)})">↺</button>`
-                        : ''
-                    }
-                  </div>
-                </td>
-              `;
-            };
+    const makeLiveCell = (name, ov, fieldKey, autoVal, activeVal, extraClass) => {
+      const isOv = ov[fieldKey] !== null && ov[fieldKey] !== undefined;
+      return `
+        <td class="pc-num-cell pc-live-cell ${isOv ? 'is-override' : ''} ${extraClass || ''}">
+          <div class="pc-override-wrap">
+            <input
+              type="text"
+              inputmode="numeric"
+              class="pc-cell-input pc-num-input"
+              data-pc-override="${esc(name)}"
+              data-pc-field="${fieldKey}"
+              value="${esc(fmtNum(activeVal))}"
+              title="${isOv ? `Manual Live override (Formula: ${fmtNum(autoVal)} Kyat)` : `Auto-calculated (${fmtNum(autoVal)} Kyat). Edit to override.`}"
+              aria-label="${esc(name)} ${fieldKey}"
+            />
+            ${
+              isOv
+                ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="${fieldKey}" title="Reset to auto formula (${fmtNum(autoVal)})">↺</button>`
+                : ''
+            }
+          </div>
+        </td>
+      `;
+    };
 
-            const monthlyCell = (fieldKey, formulaExpr, autoVal, activeVal, extraClass) => {
-              const isOv = ov[fieldKey] !== null && ov[fieldKey] !== undefined;
-              const formulaText = `${formulaExpr} = ${fmtNum(autoVal)}`;
-              return `
-                <td class="pc-num-cell pc-live-cell pc-monthly-cell ${isOv ? 'is-override' : ''} ${extraClass || ''}">
-                  <div class="pc-override-wrap">
-                    <input
-                      type="text"
-                      inputmode="numeric"
-                      class="pc-cell-input pc-num-input"
-                      data-pc-override="${esc(name)}"
-                      data-pc-field="${fieldKey}"
-                      value="${esc(fmtNum(activeVal))}"
-                      title="${isOv ? `Manual Monthly override (Formula: ${formulaText} Kyat)` : `Auto-calculated (${formulaText} Kyat). Edit to override.`}"
-                      aria-label="${esc(name)} ${fieldKey}"
-                    />
-                    ${
-                      isOv
-                        ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="${fieldKey}" title="Reset to formula (${formulaText})">↺</button>`
-                        : ''
-                    }
-                  </div>
-                </td>
-              `;
-            };
+    const makeMonthlyCell = (name, ov, fieldKey, formulaExpr, autoVal, activeVal, extraClass) => {
+      const isOv = ov[fieldKey] !== null && ov[fieldKey] !== undefined;
+      const formulaText = `${formulaExpr} = ${fmtNum(autoVal)}`;
+      return `
+        <td class="pc-num-cell pc-live-cell pc-monthly-cell ${isOv ? 'is-override' : ''} ${extraClass || ''}">
+          <div class="pc-override-wrap">
+            <input
+              type="text"
+              inputmode="numeric"
+              class="pc-cell-input pc-num-input"
+              data-pc-override="${esc(name)}"
+              data-pc-field="${fieldKey}"
+              value="${esc(fmtNum(activeVal))}"
+              title="${isOv ? `Manual Monthly override (Formula: ${formulaText} Kyat)` : `Auto-calculated (${formulaText} Kyat). Edit to override.`}"
+              aria-label="${esc(name)} ${fieldKey}"
+            />
+            ${
+              isOv
+                ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="${fieldKey}" title="Reset to formula (${formulaText})">↺</button>`
+                : ''
+            }
+          </div>
+        </td>
+      `;
+    };
 
-            return `
-              <tr data-pc-row="${esc(name)}">
-                <td class="pc-sticky-col pc-course-cell">
-                  <div class="pc-course-name-wrap">
-                    <strong>${esc(name)}</strong>
-                    <button type="button" class="pc-row-del-btn" data-pc-del-row="${esc(name)}" title="Remove row from pricing chart">×</button>
-                  </div>
-                </td>
-                <td class="pc-num-cell">
-                  <input type="number" min="1" max="200" step="1" class="pc-cell-input pc-num-input pc-sm-input" data-pc-row-field="lessons" data-pc-course="${esc(name)}" value="${c.lessons}" aria-label="${esc(name)} lessons count" />
-                </td>
-                <!-- Estimate Price -->
-                <td class="pc-num-cell">
-                  <input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-pc-row-field="originalLessonWhole" data-pc-course="${esc(name)}" value="${esc(fmtNum(c.originalLessonWhole))}" aria-label="${esc(name)} original whole price" />
-                </td>
-                <td class="pc-num-cell pc-group-sep-right">
-                  <input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-pc-row-field="originalLessonPractice" data-pc-course="${esc(name)}" value="${esc(fmtNum(c.originalLessonPractice))}" aria-label="${esc(name)} original practice price" />
-                </td>
-                <td class="pc-num-cell pc-calc-cell" data-pc-out="${esc(name)}:estCourseW">${fmtNum(c.estimate.courseNormalWhole)}</td>
-                <td class="pc-num-cell pc-calc-cell pc-group-sep-right" data-pc-out="${esc(name)}:estCourseP">${fmtNum(c.estimate.courseNormalPractice)}</td>
-                <td class="pc-num-cell pc-calc-cell" data-pc-out="${esc(name)}:estFriendW">${fmtNum(c.estimate.courseFriendWhole)}</td>
-                <td class="pc-num-cell pc-calc-cell pc-group-sep-right" data-pc-out="${esc(name)}:estFriendP">${fmtNum(c.estimate.courseFriendPractice)}</td>
-                <td class="pc-num-cell pc-calc-cell" data-pc-out="${esc(name)}:estFamilyW">${fmtNum(c.estimate.courseFamilyWhole)}</td>
-                <td class="pc-num-cell pc-calc-cell pc-section-divider" data-pc-out="${esc(name)}:estFamilyP">${fmtNum(c.estimate.courseFamilyPractice)}</td>
-                <!-- Live Price -->
-                ${liveCell('liveLessonWhole', c.autoLive.liveLessonWhole, c.live.lessonWhole)}
-                ${liveCell('liveLessonPractice', c.autoLive.liveLessonPractice, c.live.lessonPractice)}
-                ${liveCell('liveCourseWhole', c.autoLive.liveCourseWhole, c.live.courseWhole)}
-                ${liveCell('liveCoursePractice', c.autoLive.liveCoursePractice, c.live.coursePractice)}
-                ${liveCell('liveFriendLessonWhole', c.autoLive.liveFriendLessonWhole, c.live.friendLessonWhole)}
-                ${liveCell('liveFriendLessonPractice', c.autoLive.liveFriendLessonPractice, c.live.friendLessonPractice)}
-                ${liveCell('liveFamilyLessonWhole', c.autoLive.liveFamilyLessonWhole, c.live.familyLessonWhole)}
-                <td class="pc-num-cell pc-live-cell pc-section-divider ${ov.liveFamilyLessonPractice !== null && ov.liveFamilyLessonPractice !== undefined ? 'is-override' : ''}">
-                  <div class="pc-override-wrap">
-                    <input
-                      type="text"
-                      inputmode="numeric"
-                      class="pc-cell-input pc-num-input"
-                      data-pc-override="${esc(name)}"
-                      data-pc-field="liveFamilyLessonPractice"
-                      value="${esc(fmtNum(c.live.familyLessonPractice))}"
-                      title="${ov.liveFamilyLessonPractice !== null && ov.liveFamilyLessonPractice !== undefined ? `Manual Live override (Formula: ${fmtNum(c.autoLive.liveFamilyLessonPractice)} Kyat)` : `Auto-calculated (${fmtNum(c.autoLive.liveFamilyLessonPractice)} Kyat). Edit to override.`}"
-                      aria-label="${esc(name)} liveFamilyLessonPractice"
-                    />
-                    ${
-                      ov.liveFamilyLessonPractice !== null && ov.liveFamilyLessonPractice !== undefined
-                        ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="liveFamilyLessonPractice" title="Reset to auto formula (${fmtNum(c.autoLive.liveFamilyLessonPractice)})">↺</button>`
-                        : ''
-                    }
-                  </div>
-                </td>
-                <!-- Monthly (Original × lessonsPerMonth; Friend & Family discounted from active Original Monthly) -->
-                ${monthlyCell('monthlyOriginalWhole', `${fmtNum(c.live.lessonWhole)} × ${c.lessonsPerMonth}`, c.autoMonthly.monthlyOriginalWhole, c.monthly.originalWhole, '')}
-                ${monthlyCell('monthlyOriginalPractice', `${fmtNum(c.live.lessonPractice)} × ${c.lessonsPerMonth}`, c.autoMonthly.monthlyOriginalPractice, c.monthly.originalPractice, 'pc-group-sep-right')}
-                ${monthlyCell('monthlyFriendWhole', `${fmtNum(c.monthly.originalWhole)} − ${live.friend}%`, c.autoMonthly.monthlyFriendWhole, c.monthly.friendWhole, '')}
-                ${monthlyCell('monthlyFriendPractice', `${fmtNum(c.monthly.originalPractice)} − ${live.friend}%`, c.autoMonthly.monthlyFriendPractice, c.monthly.friendPractice, 'pc-group-sep-right')}
-                ${monthlyCell('monthlyFamilyWhole', `${fmtNum(c.monthly.originalWhole)} − ${live.family}%`, c.autoMonthly.monthlyFamilyWhole, c.monthly.familyWhole, '')}
-                ${monthlyCell('monthlyFamilyPractice', `${fmtNum(c.monthly.originalPractice)} − ${live.family}%`, c.autoMonthly.monthlyFamilyPractice, c.monthly.familyPractice, '')}
-              </tr>
-            `;
-          })
+    const computedRows = courseNames.map((name) => {
+      const rawRow = localChart.rows[name];
+      const c = PE.computeCourseRow(localChart, rawRow, subjectId);
+      const ov = rawRow.overrides || {};
+      return { name, c, ov };
+    });
+
+    const estRowsHtml = computedRows.length
+      ? computedRows
+          .map(({ name, c }) => `
+            <tr data-pc-row="${esc(name)}">
+              <td class="pc-sticky-col pc-course-cell">
+                <div class="pc-course-name-wrap">
+                  <strong>${esc(name)}</strong>
+                  <button type="button" class="pc-row-del-btn" data-pc-del-row="${esc(name)}" title="Remove row from pricing chart">×</button>
+                </div>
+              </td>
+              <td class="pc-num-cell pc-lessons-col">
+                <input type="number" min="1" max="200" step="1" class="pc-cell-input pc-num-input pc-sm-input" data-pc-row-field="lessons" data-pc-course="${esc(name)}" value="${c.lessons}" aria-label="${esc(name)} lessons count (Estimate)" />
+              </td>
+              <td class="pc-num-cell">
+                <input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-pc-row-field="originalLessonWhole" data-pc-course="${esc(name)}" value="${esc(fmtNum(c.originalLessonWhole))}" aria-label="${esc(name)} original whole price" />
+              </td>
+              <td class="pc-num-cell pc-group-sep-right">
+                <input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-pc-row-field="originalLessonPractice" data-pc-course="${esc(name)}" value="${esc(fmtNum(c.originalLessonPractice))}" aria-label="${esc(name)} original practice price" />
+              </td>
+              <td class="pc-num-cell pc-calc-cell" data-pc-out="${esc(name)}:estCourseW">${fmtNum(c.estimate.courseNormalWhole)}</td>
+              <td class="pc-num-cell pc-calc-cell pc-group-sep-right" data-pc-out="${esc(name)}:estCourseP">${fmtNum(c.estimate.courseNormalPractice)}</td>
+              <td class="pc-num-cell pc-calc-cell" data-pc-out="${esc(name)}:estFriendW">${fmtNum(c.estimate.courseFriendWhole)}</td>
+              <td class="pc-num-cell pc-calc-cell pc-group-sep-right" data-pc-out="${esc(name)}:estFriendP">${fmtNum(c.estimate.courseFriendPractice)}</td>
+              <td class="pc-num-cell pc-calc-cell" data-pc-out="${esc(name)}:estFamilyW">${fmtNum(c.estimate.courseFamilyWhole)}</td>
+              <td class="pc-num-cell pc-calc-cell" data-pc-out="${esc(name)}:estFamilyP">${fmtNum(c.estimate.courseFamilyPractice)}</td>
+            </tr>
+          `)
           .join('')
-      : `<tr><td colspan="24" class="pc-empty-cell">No ${esc(subjLabel)} course rows yet. Click <strong>Add Course Row</strong> to add one under ${esc(subjLabel)}.</td></tr>`;
+      : `<tr><td colspan="10" class="pc-empty-cell">No ${esc(subjLabel)} course rows yet. Click <strong>Add Course Row</strong> to add one under ${esc(subjLabel)}.</td></tr>`;
+
+    const liveRowsHtml = computedRows.length
+      ? computedRows
+          .map(({ name, c, ov }) => `
+            <tr data-pc-row-live="${esc(name)}">
+              <td class="pc-sticky-col pc-course-cell"><strong>${esc(name)}</strong></td>
+              <td class="pc-num-cell pc-lessons-col">
+                <input type="number" min="1" max="200" step="1" class="pc-cell-input pc-num-input pc-sm-input" data-pc-row-field="lessons" data-pc-course="${esc(name)}" value="${c.lessons}" aria-label="${esc(name)} lessons count (Live)" />
+              </td>
+              ${makeLiveCell(name, ov, 'liveLessonWhole', c.autoLive.liveLessonWhole, c.live.lessonWhole, '')}
+              ${makeLiveCell(name, ov, 'liveLessonPractice', c.autoLive.liveLessonPractice, c.live.lessonPractice, 'pc-group-sep-right')}
+              ${makeLiveCell(name, ov, 'liveCourseWhole', c.autoLive.liveCourseWhole, c.live.courseWhole, '')}
+              ${makeLiveCell(name, ov, 'liveCoursePractice', c.autoLive.liveCoursePractice, c.live.coursePractice, 'pc-group-sep-right')}
+              ${makeLiveCell(name, ov, 'liveFriendLessonWhole', c.autoLive.liveFriendLessonWhole, c.live.friendLessonWhole, '')}
+              ${makeLiveCell(name, ov, 'liveFriendLessonPractice', c.autoLive.liveFriendLessonPractice, c.live.friendLessonPractice, 'pc-group-sep-right')}
+              ${makeLiveCell(name, ov, 'liveFamilyLessonWhole', c.autoLive.liveFamilyLessonWhole, c.live.familyLessonWhole, '')}
+              ${makeLiveCell(name, ov, 'liveFamilyLessonPractice', c.autoLive.liveFamilyLessonPractice, c.live.familyLessonPractice, '')}
+            </tr>
+          `)
+          .join('')
+      : `<tr><td colspan="10" class="pc-empty-cell">No ${esc(subjLabel)} course rows yet.</td></tr>`;
 
     const lpmVal = eff.lessonsPerMonth || 4;
 
+    const monthlyRowsHtml = computedRows.length
+      ? computedRows
+          .map(({ name, c, ov }) => `
+            <tr data-pc-row-monthly="${esc(name)}">
+              <td class="pc-sticky-col pc-course-cell"><strong>${esc(name)}</strong></td>
+              <td class="pc-num-cell pc-lessons-col">
+                <input type="number" min="1" max="200" step="1" class="pc-cell-input pc-num-input pc-sm-input" data-pc-row-field="lessons" data-pc-course="${esc(name)}" value="${c.lessons}" aria-label="${esc(name)} lessons count (Monthly)" />
+              </td>
+              ${makeMonthlyCell(name, ov, 'monthlyOriginalWhole', `${fmtNum(c.live.lessonWhole)} × ${c.lessonsPerMonth}`, c.autoMonthly.monthlyOriginalWhole, c.monthly.originalWhole, '')}
+              ${makeMonthlyCell(name, ov, 'monthlyOriginalPractice', `${fmtNum(c.live.lessonPractice)} × ${c.lessonsPerMonth}`, c.autoMonthly.monthlyOriginalPractice, c.monthly.originalPractice, 'pc-group-sep-right')}
+              ${makeMonthlyCell(name, ov, 'monthlyFriendWhole', `${fmtNum(c.monthly.originalWhole)} − ${live.friend}%`, c.autoMonthly.monthlyFriendWhole, c.monthly.friendWhole, '')}
+              ${makeMonthlyCell(name, ov, 'monthlyFriendPractice', `${fmtNum(c.monthly.originalPractice)} − ${live.friend}%`, c.autoMonthly.monthlyFriendPractice, c.monthly.friendPractice, 'pc-group-sep-right')}
+              ${makeMonthlyCell(name, ov, 'monthlyFamilyWhole', `${fmtNum(c.monthly.originalWhole)} − ${live.family}%`, c.autoMonthly.monthlyFamilyWhole, c.monthly.familyWhole, '')}
+              ${makeMonthlyCell(name, ov, 'monthlyFamilyPractice', `${fmtNum(c.monthly.originalPractice)} − ${live.family}%`, c.autoMonthly.monthlyFamilyPractice, c.monthly.familyPractice, '')}
+            </tr>
+          `)
+          .join('')
+      : `<tr><td colspan="8" class="pc-empty-cell">No ${esc(subjLabel)} course rows yet.</td></tr>`;
+
     return `
-      <div class="pc-table-scroll">
-        <table class="pc-sheet-table">
-          <thead>
-            <tr>
-              <th rowspan="3" class="pc-sticky-col pc-th-class">Class</th>
-              <th rowspan="3" class="pc-th-lessons">Lessons</th>
-              <th colspan="8" class="pc-band-est pc-section-divider">Estimate Price (Formula)</th>
-              <th colspan="8" class="pc-band-live pc-section-divider">Live Price (Auto-Rounded + Manual Override)</th>
-              <th colspan="6" class="pc-band-monthly" data-pc-monthly-band-label>Monthly (By Lesson · ×${lpmVal})</th>
-            </tr>
-            <tr>
-              <th colspan="2" class="pc-subhead pc-group-sep-right">Original (By Lesson)</th>
-              <th colspan="2" class="pc-subhead pc-group-sep-right">Normal % (Course)</th>
-              <th colspan="2" class="pc-subhead pc-group-sep-right">Friend % (Course)</th>
-              <th colspan="2" class="pc-subhead pc-section-divider">Family % (Course)</th>
-              <th colspan="2" class="pc-subhead pc-group-sep-right">Original (By Lesson)</th>
-              <th colspan="2" class="pc-subhead pc-group-sep-right">Normal % (Course)</th>
-              <th colspan="2" class="pc-subhead pc-group-sep-right">Friend % (By Lesson)</th>
-              <th colspan="2" class="pc-subhead pc-section-divider">Family % (By Lesson)</th>
-              <th colspan="2" class="pc-subhead pc-group-sep-right">Original (Monthly)</th>
-              <th colspan="2" class="pc-subhead pc-group-sep-right">Friend % (Monthly)</th>
-              <th colspan="2" class="pc-subhead">Family % (Monthly)</th>
-            </tr>
-            <tr class="pc-pct-row">
-              <th colspan="2" class="pc-pct-cell pc-group-sep-right">0%</th>
-              <th colspan="2" class="pc-pct-cell pc-group-sep-right">
-                <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.normalCourse" value="${est.normalCourse}" />%
-              </th>
-              <th colspan="2" class="pc-pct-cell pc-group-sep-right">
-                <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.friend" value="${est.friend}" />%
-              </th>
-              <th colspan="2" class="pc-pct-cell pc-section-divider">
-                <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.family" value="${est.family}" />%
-              </th>
-              <th colspan="2" class="pc-pct-cell pc-group-sep-right">0%</th>
-              <th colspan="2" class="pc-pct-cell pc-group-sep-right">
-                <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.normalCourse" value="${live.normalCourse}" />%
-              </th>
-              <th colspan="2" class="pc-pct-cell pc-group-sep-right">
-                <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.friend" value="${live.friend}" />%
-              </th>
-              <th colspan="2" class="pc-pct-cell pc-section-divider">
-                <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.family" value="${live.family}" />%
-              </th>
-              <th colspan="2" class="pc-pct-cell pc-group-sep-right" data-pc-monthly-mult>×${lpmVal}</th>
-              <th colspan="2" class="pc-pct-cell pc-group-sep-right" data-pc-monthly-friend-pct>−${live.friend}%</th>
-              <th colspan="2" class="pc-pct-cell" data-pc-monthly-family-pct>−${live.family}%</th>
-            </tr>
-            <tr class="pc-wp-row">
-              <th class="pc-sticky-col"></th>
-              <th></th>
-              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
-              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
-              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
-              <th>Whole</th><th class="pc-section-divider">Practice</th>
-              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
-              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
-              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
-              <th>Whole</th><th class="pc-section-divider">Practice</th>
-              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
-              <th>Whole</th><th class="pc-group-sep-right">Practice</th>
-              <th>Whole</th><th>Practice</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rowsHtml}
-          </tbody>
-        </table>
+      <div class="pc-stacked-tables">
+        <section class="pc-subtable-wrap" aria-label="Estimate Price (Formula)">
+          <div class="pc-table-scroll">
+            <table class="pc-sheet-table pc-sheet-table-stacked">
+              <thead>
+                <tr>
+                  <th rowspan="3" class="pc-sticky-col pc-th-class">Class</th>
+                  <th rowspan="3" class="pc-th-lessons">Lessons</th>
+                  <th colspan="8" class="pc-band-est">Estimate Price (Formula)</th>
+                </tr>
+                <tr>
+                  <th colspan="2" class="pc-subhead pc-group-sep-right">Original (By Lesson)</th>
+                  <th colspan="2" class="pc-subhead pc-group-sep-right">Normal % (Course)</th>
+                  <th colspan="2" class="pc-subhead pc-group-sep-right">Friend % (Course)</th>
+                  <th colspan="2" class="pc-subhead">Family % (Course)</th>
+                </tr>
+                <tr class="pc-pct-row">
+                  <th colspan="2" class="pc-pct-cell pc-group-sep-right">0%</th>
+                  <th colspan="2" class="pc-pct-cell pc-group-sep-right">
+                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.normalCourse" value="${est.normalCourse}" />%
+                  </th>
+                  <th colspan="2" class="pc-pct-cell pc-group-sep-right">
+                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.friend" value="${est.friend}" />%
+                  </th>
+                  <th colspan="2" class="pc-pct-cell">
+                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.family" value="${est.family}" />%
+                  </th>
+                </tr>
+                <tr class="pc-wp-row">
+                  <th class="pc-sticky-col"></th>
+                  <th></th>
+                  <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+                  <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+                  <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+                  <th>Whole</th><th>Practice</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${estRowsHtml}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="pc-subtable-wrap" aria-label="Live Price (Auto-Rounded + Manual Override)">
+          <div class="pc-table-scroll">
+            <table class="pc-sheet-table pc-sheet-table-stacked">
+              <thead>
+                <tr>
+                  <th rowspan="3" class="pc-sticky-col pc-th-class">Class</th>
+                  <th rowspan="3" class="pc-th-lessons">Lessons</th>
+                  <th colspan="8" class="pc-band-live">Live Price (Auto-Rounded + Manual Override)</th>
+                </tr>
+                <tr>
+                  <th colspan="2" class="pc-subhead pc-group-sep-right">Original (By Lesson)</th>
+                  <th colspan="2" class="pc-subhead pc-group-sep-right">Normal % (Course)</th>
+                  <th colspan="2" class="pc-subhead pc-group-sep-right">Friend % (By Lesson)</th>
+                  <th colspan="2" class="pc-subhead">Family % (By Lesson)</th>
+                </tr>
+                <tr class="pc-pct-row">
+                  <th colspan="2" class="pc-pct-cell pc-group-sep-right">0%</th>
+                  <th colspan="2" class="pc-pct-cell pc-group-sep-right">
+                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.normalCourse" value="${live.normalCourse}" />%
+                  </th>
+                  <th colspan="2" class="pc-pct-cell pc-group-sep-right">
+                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.friend" value="${live.friend}" />%
+                  </th>
+                  <th colspan="2" class="pc-pct-cell">
+                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.family" value="${live.family}" />%
+                  </th>
+                </tr>
+                <tr class="pc-wp-row">
+                  <th class="pc-sticky-col"></th>
+                  <th></th>
+                  <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+                  <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+                  <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+                  <th>Whole</th><th>Practice</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${liveRowsHtml}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="pc-subtable-wrap" aria-label="Monthly (By Lesson)">
+          <div class="pc-table-scroll">
+            <table class="pc-sheet-table pc-sheet-table-stacked">
+              <thead>
+                <tr>
+                  <th rowspan="3" class="pc-sticky-col pc-th-class">Class</th>
+                  <th rowspan="3" class="pc-th-lessons">Lessons</th>
+                  <th colspan="6" class="pc-band-monthly" data-pc-monthly-band-label>Monthly (By Lesson · ×${lpmVal})</th>
+                </tr>
+                <tr>
+                  <th colspan="2" class="pc-subhead pc-group-sep-right">Original (Monthly)</th>
+                  <th colspan="2" class="pc-subhead pc-group-sep-right">Friend % (Monthly)</th>
+                  <th colspan="2" class="pc-subhead">Family % (Monthly)</th>
+                </tr>
+                <tr class="pc-pct-row">
+                  <th colspan="2" class="pc-pct-cell pc-group-sep-right" data-pc-monthly-mult>×${lpmVal}</th>
+                  <th colspan="2" class="pc-pct-cell pc-group-sep-right" data-pc-monthly-friend-pct>−${live.friend}%</th>
+                  <th colspan="2" class="pc-pct-cell" data-pc-monthly-family-pct>−${live.family}%</th>
+                </tr>
+                <tr class="pc-wp-row">
+                  <th class="pc-sticky-col"></th>
+                  <th></th>
+                  <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+                  <th>Whole</th><th class="pc-group-sep-right">Practice</th>
+                  <th>Whole</th><th>Practice</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${monthlyRowsHtml}
+              </tbody>
+            </table>
+          </div>
+        </section>
       </div>
     `;
   }
@@ -763,7 +822,7 @@
           <div class="admin-panel-head">
             <div>
               <h2>Pricing Chart &amp; Discounts</h2>
-              <p>Side-by-side Estimate formula vs. Live Price (auto-rounded with manual override). Each subject/language keeps its own discount % rates, lesson defaults, and rounding.</p>
+              <p>Stacked full-width tables for Estimate formula, Live Price (auto-rounded with manual override), and Monthly pricing. Each subject/language keeps its own discount % rates, lesson defaults, and rounding.</p>
             </div>
             <div class="pc-head-actions">
               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pcAddCourseRowBtn">Add ${esc(chartSubjName)} Row</button>
@@ -1003,7 +1062,17 @@
         const field = inp.getAttribute('data-pc-row-field');
         if (!localChart.rows[course]) return;
         const val = Math.max(0, Math.round(parseNumInput(inp.value, field === 'lessons' ? 15 : 0)));
-        localChart.rows[course][field] = field === 'lessons' ? Math.max(1, Math.min(200, val)) : val;
+        const nextVal = field === 'lessons' ? Math.max(1, Math.min(200, val)) : val;
+        localChart.rows[course][field] = nextVal;
+        if (field === 'lessons') {
+          viewport
+            .querySelectorAll(`input[data-pc-row-field="lessons"][data-pc-course="${CSS.escape(course)}"]`)
+            .forEach((otherInp) => {
+              if (otherInp !== inp && document.activeElement !== otherInp) {
+                otherInp.value = String(nextVal);
+              }
+            });
+        }
         dirty = true;
         refreshCalculatedCells(viewport);
       });
@@ -1192,6 +1261,34 @@
     if (saveBtn) {
       saveBtn.addEventListener('click', async () => {
         if (saving) return;
+        // Flush any in-progress numeric/override input values before building save payload
+        viewport.querySelectorAll('[data-pc-row-field]').forEach((inp) => {
+          const course = inp.getAttribute('data-pc-course');
+          const field = inp.getAttribute('data-pc-row-field');
+          if (!localChart.rows[course]) return;
+          if (String(inp.value || '').trim() === String(inp.defaultValue || '').trim()) return;
+          const val = Math.max(0, Math.round(parseNumInput(inp.value, field === 'lessons' ? 15 : 0)));
+          localChart.rows[course][field] = field === 'lessons' ? Math.max(1, Math.min(200, val)) : val;
+        });
+        viewport.querySelectorAll('[data-pc-override]').forEach((inp) => {
+          const course = inp.getAttribute('data-pc-override');
+          const field = inp.getAttribute('data-pc-field');
+          if (!localChart.rows[course] || !localChart.rows[course].overrides) return;
+          const raw = String(inp.value || '').trim();
+          const defRaw = String(inp.defaultValue || '').trim();
+          if (raw === defRaw) return;
+          if (!raw) {
+            localChart.rows[course].overrides[field] = null;
+          } else {
+            localChart.rows[course].overrides[field] = Math.max(0, Math.round(parseNumInput(raw, 0)));
+          }
+        });
+        const lpmEl = viewport.querySelector('#pcLessonsPerMonth');
+        if (lpmEl && String(lpmEl.value || '').trim() !== String(lpmEl.defaultValue || '').trim()) {
+          const ss = ensureWritableSubjectSettings(activePriceChartSubject);
+          ss.lessonsPerMonth = Math.max(1, Math.min(31, Math.round(parseNumInput(lpmEl.value, ss.lessonsPerMonth || 4))));
+        }
+
         saving = true;
         renderMarkup(viewport);
         try {
@@ -1204,10 +1301,16 @@
             lessonPrice: legacyMaps.lessonPrice,
             practicePrice: legacyMaps.practicePrice
           });
+          let savedCfg = null;
           if (ctx && typeof ctx.saveSiteConfig === 'function') {
-            await ctx.saveSiteConfig(nextSiteCfg);
+            savedCfg = await ctx.saveSiteConfig(nextSiteCfg);
           } else {
-            await apiRequest('/api/admin/site-config', { method: 'PUT', body: nextSiteCfg });
+            const res = await apiRequest('/api/admin/site-config', { method: 'PUT', body: nextSiteCfg });
+            savedCfg = res && res.config ? res.config : null;
+          }
+          if (savedCfg && savedCfg.pricingChart && typeof savedCfg.pricingChart === 'object') {
+            const knownCourses = Array.isArray(savedCfg.courses) ? savedCfg.courses : [];
+            localChart = PE.normalizePricingChart(savedCfg.pricingChart, knownCourses, savedCfg.courseSubjects || getCourseSubjectsMap());
           }
           await apiRequest('/api/admin/pricing-margins', { method: 'PUT', body: { teacherMargins } });
           dirty = false;

@@ -665,6 +665,7 @@ export interface SiteConfig {
   hiddenCourses?: string[];
   lessonPrice?: number;
   practicePrice?: number;
+  pricingChart?: Record<string, any>;
   adultBadge?: string;
   adultTitle?: string;
   adultSubtitle?: string;
@@ -2569,6 +2570,9 @@ async function syncSiteConfigToFirestoreDetailed(
         : {}),
       ...(Array.isArray(cfg.learningRanks)
         ? { learningRanks: normalizeLearningRanksClient(cfg.learningRanks) || [] }
+        : {}),
+      ...(cfg.pricingChart && typeof cfg.pricingChart === 'object'
+        ? { pricingChart: normalizePricingChartClient(cfg.pricingChart) }
         : {}),
       updatedBy: fbUser.uid,
       updatedAt: serverTimestamp()
@@ -7294,6 +7298,119 @@ function sanitizeBannerUrl(val: unknown): string {
   return clean.slice(0, 1000);
 }
 
+function normalizePricingChartClient(rawChart: unknown): Record<string, any> {
+  const src = rawChart && typeof rawChart === 'object' ? (rawChart as Record<string, any>) : {};
+  const toNum = (v: unknown, fb: number): number => {
+    if (v === null || v === undefined || v === '') return fb;
+    const cleaned = typeof v === 'string' ? v.replace(/,/g, '').trim() : v;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : fb;
+  };
+  const toNonNegInt = (v: unknown, fb: number): number => Math.max(0, Math.round(toNum(v, fb)));
+  const clampPct = (v: unknown, fb: number): number => {
+    const n = toNum(v, fb);
+    if (!Number.isFinite(n)) return fb;
+    return Math.round(Math.max(0, Math.min(100, n)) * 100) / 100;
+  };
+  const toOptOv = (v: unknown): number | null => {
+    if (v === null || v === undefined || v === '') return null;
+    const cleaned = typeof v === 'string' ? v.replace(/,/g, '').trim() : v;
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    if (!Number.isFinite(n) || n < 0) return null;
+    return Math.round(n);
+  };
+  const normStep = (v: unknown, fb: number): number => {
+    const s = Math.round(toNum(v, fb));
+    return [1, 10, 50, 100, 500, 1000].includes(s) ? s : fb;
+  };
+  const sanitizePctGroup = (raw: unknown, fb: { normalCourse: number; friend: number; family: number }) => {
+    const g = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    return {
+      normalCourse: clampPct(g.normalCourse, fb.normalCourse),
+      friend: clampPct(g.friend, fb.friend),
+      family: clampPct(g.family, fb.family)
+    };
+  };
+  const defaultEst = { normalCourse: 6.67, friend: 10, family: 15 };
+  const defaultLive = { normalCourse: 6.67, friend: 10, family: 15 };
+  const baseEst = sanitizePctGroup(src.estimatePct, defaultEst);
+  const baseLive = sanitizePctGroup(src.livePct, defaultLive);
+  const chart: Record<string, any> = {
+    defaultLessons: Math.max(1, Math.min(200, Math.round(toNum(src.defaultLessons, 15)))),
+    defaultBillingMonths: Math.max(1, Math.min(36, Math.round(toNum(src.defaultBillingMonths, 4)))),
+    lessonsPerMonth: Math.max(1, Math.min(31, Math.round(toNum(src.lessonsPerMonth, 4)))),
+    roundingStep: normStep(src.roundingStep, 100),
+    estimatePct: baseEst,
+    livePct: baseLive,
+    subjectSettings: {} as Record<string, any>,
+    rows: {} as Record<string, any>
+  };
+
+  if (src.subjectSettings && typeof src.subjectSettings === 'object') {
+    let sc = 0;
+    for (const [rawSid, rawVal] of Object.entries(src.subjectSettings)) {
+      if (sc >= 24) break;
+      const sid = String(rawSid || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 60);
+      if (!sid || !rawVal || typeof rawVal !== 'object') continue;
+      const sv = rawVal as Record<string, any>;
+      chart.subjectSettings[sid] = {
+        defaultLessons: Math.max(1, Math.min(200, Math.round(toNum(sv.defaultLessons, chart.defaultLessons)))),
+        defaultBillingMonths: Math.max(1, Math.min(36, Math.round(toNum(sv.defaultBillingMonths, chart.defaultBillingMonths)))),
+        lessonsPerMonth: Math.max(1, Math.min(31, Math.round(toNum(sv.lessonsPerMonth, chart.lessonsPerMonth)))),
+        roundingStep: normStep(sv.roundingStep !== undefined ? sv.roundingStep : chart.roundingStep, chart.roundingStep),
+        estimatePct: sanitizePctGroup(sv.estimatePct, baseEst),
+        livePct: sanitizePctGroup(sv.livePct, baseLive)
+      };
+      sc++;
+    }
+  }
+
+  if (src.rows && typeof src.rows === 'object') {
+    let rc = 0;
+    for (const [rawName, rawRow] of Object.entries(src.rows)) {
+      if (rc >= 80) break;
+      const name = String(rawName || '').trim().slice(0, 80);
+      if (!name || !rawRow || typeof rawRow !== 'object') continue;
+      const r = rawRow as Record<string, any>;
+      const ov = r.overrides && typeof r.overrides === 'object' ? (r.overrides as Record<string, any>) : {};
+      const ls = r.liveStudent && typeof r.liveStudent === 'object' ? (r.liveStudent as Record<string, any>) : {};
+      const cleanSubj = String(r.subjectId || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 60);
+      const rowObj: Record<string, any> = {
+        lessons: Math.max(1, Math.min(200, Math.round(toNum(r.lessons, chart.defaultLessons)))),
+        billingMonths: Math.max(1, Math.min(36, Math.round(toNum(r.billingMonths, chart.defaultBillingMonths)))),
+        originalLessonWhole: toNonNegInt(r.originalLessonWhole, 0),
+        originalLessonPractice: toNonNegInt(r.originalLessonPractice, 0),
+        overrides: {
+          liveLessonWhole: toOptOv(ov.liveLessonWhole),
+          liveLessonPractice: toOptOv(ov.liveLessonPractice),
+          liveCourseWhole: toOptOv(ov.liveCourseWhole),
+          liveCoursePractice: toOptOv(ov.liveCoursePractice),
+          liveFriendLessonWhole: toOptOv(ov.liveFriendLessonWhole),
+          liveFriendLessonPractice: toOptOv(ov.liveFriendLessonPractice),
+          liveFamilyLessonWhole: toOptOv(ov.liveFamilyLessonWhole),
+          liveFamilyLessonPractice: toOptOv(ov.liveFamilyLessonPractice),
+          monthlyOriginalWhole: toOptOv(ov.monthlyOriginalWhole),
+          monthlyOriginalPractice: toOptOv(ov.monthlyOriginalPractice),
+          monthlyFriendWhole: toOptOv(ov.monthlyFriendWhole),
+          monthlyFriendPractice: toOptOv(ov.monthlyFriendPractice),
+          monthlyFamilyWhole: toOptOv(ov.monthlyFamilyWhole),
+          monthlyFamilyPractice: toOptOv(ov.monthlyFamilyPractice)
+        },
+        liveStudent: {
+          groupA: toNonNegInt(ls.groupA, 0),
+          groupB: toNonNegInt(ls.groupB, 0),
+          groupC: toNonNegInt(ls.groupC, 0)
+        }
+      };
+      if (cleanSubj) rowObj.subjectId = cleanSubj;
+      chart.rows[name] = rowObj;
+      rc++;
+    }
+  }
+  return chart;
+}
+
 function normalizeSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteConfig {
   const s = (val: unknown, maxLen: number, fb: string): string => {
     if (typeof val !== 'string') return fb;
@@ -7457,6 +7574,9 @@ function normalizeSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteC
       : {}),
     ...(Array.isArray(raw?.learningRanks)
       ? { learningRanks: normalizeLearningRanksClient(raw.learningRanks) || [] }
+      : {}),
+    ...(raw?.pricingChart && typeof raw.pricingChart === 'object'
+      ? { pricingChart: normalizePricingChartClient(raw.pricingChart) }
       : {}),
     inactivityTimeoutMinutes: (() => {
       const rawTimeout = Number(raw?.inactivityTimeoutMinutes);
