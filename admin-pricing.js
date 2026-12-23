@@ -116,9 +116,15 @@
   async function executeApiFetch(path, fetchOpts) {
     if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
       const attempt = await window.LinguaBackend.fetchApiWithFailover(path, fetchOpts, { retries: 0, timeoutMs: 12000 });
-      if (attempt && attempt.res) return attempt.res;
+      if (attempt && attempt.res) {
+        const parsed = attempt.parsed || {};
+        const data = parsed.data && typeof parsed.data === 'object' ? parsed.data : {};
+        return { res: attempt.res, data, parsedError: String(parsed.error || '') };
+      }
     }
-    return fetch(`${getApiBase()}${path}`, fetchOpts);
+    const res = await fetch(`${getApiBase()}${path}`, fetchOpts);
+    const data = await res.json().catch(() => ({}));
+    return { res, data: data && typeof data === 'object' ? data : {}, parsedError: '' };
   }
 
   async function apiRequest(path, options) {
@@ -129,28 +135,29 @@
       method: opts.method || 'GET',
       headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      credentials: 'include',
       cache: 'no-store'
     };
-    let res = await executeApiFetch(path, fetchOpts);
-    if (res.status === 401 && !opts._retried) {
+    let result = await executeApiFetch(path, fetchOpts);
+    if (result.res.status === 401 && !opts._retried) {
       const refreshedHeaders = await resolveAuthHeaders({ forceRefresh: true });
       if (refreshedHeaders.Authorization) {
         const retryHeaders = Object.assign({ 'Content-Type': 'application/json' }, refreshedHeaders, opts.headers || {});
-        res = await executeApiFetch(path, {
+        result = await executeApiFetch(path, {
           method: opts.method || 'GET',
           headers: retryHeaders,
           body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-          credentials: 'include',
           cache: 'no-store'
         });
       }
     }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || data.message || `Request failed (${res.status})`);
+    if (!result.res.ok) {
+      const msg =
+        (result.data && (result.data.error || result.data.message)) ||
+        result.parsedError ||
+        `Request failed (${result.res.status})`;
+      throw new Error(msg);
     }
-    return data;
+    return result.data;
   }
 
   function notify(msg, tone) {
