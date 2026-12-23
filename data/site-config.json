@@ -48,7 +48,7 @@
     "HSK 2": "https://drive.google.com/file/d/1QdwcSfBD8gj0FWDRUt7Vr2sy7ICwjJnN/view?usp=drive_link"
   },
   "lessonPrice": 20000,
-  "practicePrice": 20000,
+  "practicePrice": 14000,
   "contactEmail": "jiedeedu@gmail.com",
   "contactPhone": "+95 9 773 914 087",
   "contactTelegram": "+95 9 773 914 087 / @JieDe_Edu",
@@ -65,7 +65,7 @@
   ],
   "inactivityTimeoutMinutes": 30,
   "workerApiBaseUrl": "",
-  "updatedAt": "2026-12-23T12:53:04.370Z",
+  "updatedAt": "2026-12-23T13:21:08.091Z",
   "adultBadge": "Adults • Comprehensive",
   "adultTitle": "Mandarin for Adults & Professionals",
   "adultSubtitle": "实用成人汉语 • Practical Proficiency",
@@ -203,5 +203,80 @@
       "order": 5
     }
   ],
-  "courseSubjects": {}
+  "courseSubjects": {},
+  "pricingChart": {
+    "defaultLessons": 15,
+    "defaultBillingMonths": 4,
+    "lessonsPerMonth": 4,
+    "roundingStep": 100,
+    "estimatePct": {
+      "normalCourse": 6.67,
+      "friend": 10,
+      "family": 15
+    },
+    "livePct": {
+      "normalCourse": 6.67,
+      "friend": 8,
+      "family": 10
+    },
+    "subjectSettings": {},
+    "rows": {
+      "HSK 2": {
+        "lessons": 15,
+        "billingMonths": 4,
+        "originalLessonWhole": 20000,
+        "originalLessonPractice": 14000,
+        "overrides": {
+          "liveLessonWhole": 20000,
+          "liveLessonPractice": 14000,
+          "liveCourseWhole": 280000,
+          "liveCoursePractice": 200000,
+          "liveFriendLessonWhole": 18000,
+          "liveFriendLessonPractice": 13000,
+          "liveFamilyLessonWhole": 17000,
+          "liveFamilyLessonPractice": 12000,
+          "monthlyOriginalWhole": 75000,
+          "monthlyOriginalPractice": 45000,
+          "monthlyFriendWhole": null,
+          "monthlyFriendPractice": null,
+          "monthlyFamilyWhole": null,
+          "monthlyFamilyPractice": null
+        },
+        "liveStudent": {
+          "groupA": 50000,
+          "groupB": 45000,
+          "groupC": 40000
+        },
+        "subjectId": "chinese"
+      },
+      "HSK 1": {
+        "lessons": 15,
+        "billingMonths": 4,
+        "originalLessonWhole": 19500,
+        "originalLessonPractice": 13600,
+        "overrides": {
+          "liveLessonWhole": 19500,
+          "liveLessonPractice": 13600,
+          "liveCourseWhole": 273000,
+          "liveCoursePractice": 191000,
+          "liveFriendLessonWhole": 17600,
+          "liveFriendLessonPractice": 12300,
+          "liveFamilyLessonWhole": 16600,
+          "liveFamilyLessonPractice": 11600,
+          "monthlyOriginalWhole": 73000,
+          "monthlyOriginalPractice": 51000,
+          "monthlyFriendWhole": null,
+          "monthlyFriendPractice": null,
+          "monthlyFamilyWhole": null,
+          "monthlyFamilyPractice": null
+        },
+        "liveStudent": {
+          "groupA": 50000,
+          "groupB": 45000,
+          "groupC": 40000
+        },
+        "subjectId": "chinese"
+      }
+    }
+  }
 }
