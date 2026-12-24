@@ -65,7 +65,7 @@
   ],
   "inactivityTimeoutMinutes": 30,
   "workerApiBaseUrl": "",
-  "updatedAt": "2026-12-24T02:51:42.972Z",
+  "updatedAt": "2026-12-24T02:52:19.460Z",
   "adultBadge": "Adults • Comprehensive",
   "adultTitle": "Mandarin for Adults & Professionals",
   "adultSubtitle": "实用成人汉语 • Practical Proficiency",
@@ -245,7 +245,7 @@
         "liveStudent": {
           "groupA": 0,
           "groupB": 0,
-          "groupC": 40000
+          "groupC": 0
         },
         "subjectId": "chinese"
       },
