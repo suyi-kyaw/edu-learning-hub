@@ -8746,7 +8746,68 @@ async function incrementVoucherUsageWorker(db: D1Database, code: string) {
   }
 }
 
-async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<Response> {
+function isSiteConfigFieldAllowedForRbacWorker(
+  fieldKey: string,
+  rbac: ResolvedUserRbac | null | undefined
+): boolean {
+  if (!rbac) return false;
+  if (rbac.isSuperAdmin) return true;
+  if (
+    fieldKey === 'pricingChart' ||
+    fieldKey === 'lessonPrice' ||
+    fieldKey === 'practicePrice' ||
+    fieldKey === 'coursePrices' ||
+    fieldKey === 'coursePracticePrices'
+  ) {
+    return hasRbacPermissionWorker(rbac, 'pricing', 'edit');
+  }
+  if (fieldKey === 'learningRanks') {
+    return (
+      hasRbacPermissionWorker(rbac, 'ranks', 'create') ||
+      hasRbacPermissionWorker(rbac, 'ranks', 'edit') ||
+      hasRbacPermissionWorker(rbac, 'ranks', 'delete')
+    );
+  }
+  if (
+    fieldKey === 'subjects' ||
+    fieldKey === 'courses' ||
+    fieldKey === 'courseSubjects' ||
+    fieldKey === 'courseOrder' ||
+    fieldKey === 'subjectOrder' ||
+    fieldKey === 'hiddenCourses' ||
+    fieldKey === 'courseIntroVideos'
+  ) {
+    return hasRbacPermissionWorker(rbac, 'lessons', 'manageCourses');
+  }
+  if (fieldKey === 'reelCategories') {
+    return (
+      hasRbacPermissionWorker(rbac, 'reels', 'create') ||
+      hasRbacPermissionWorker(rbac, 'reels', 'edit') ||
+      hasRbacPermissionWorker(rbac, 'reels', 'delete')
+    );
+  }
+  if (fieldKey === 'inactivityTimeoutMinutes' || fieldKey === 'sessionTimeoutMinutes') {
+    return hasRbacPermissionWorker(rbac, 'users', 'edit');
+  }
+  if (
+    fieldKey === 'siteLogoUrl' ||
+    fieldKey === 'heroBannerUrl' ||
+    fieldKey === 'heroImageUrl' ||
+    fieldKey === 'contactBannerUrl'
+  ) {
+    return hasRbacPermissionWorker(rbac, 'home', 'edit') || hasRbacPermissionWorker(rbac, 'home', 'uploadMedia');
+  }
+  if (fieldKey === 'updatedAt' || fieldKey === '_pendingServerSync' || fieldKey === '_savedLocallyOnly') {
+    return true;
+  }
+  return hasRbacPermissionWorker(rbac, 'home', 'edit');
+}
+
+async function handleWorkerSaveSiteConfig(
+  request: Request,
+  env: Env,
+  rbac?: ResolvedUserRbac | null
+): Promise<Response> {
   if (!env.DB) {
     return fail('Cloudflare D1 database binding (DB) is not configured.', 503);
   }
@@ -8755,6 +8816,7 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
     if (!body || typeof body !== 'object') {
       return fail('Invalid site configuration payload.', 400);
     }
+    let deniedOnlyFields: string[] = [];
     const merged = await withD1TableRepair(env.DB, async () => {
       const row = await one<{ config_json: string }>(
         env.DB,
@@ -8766,7 +8828,25 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
           existing = JSON.parse(row.config_json);
         } catch (_) {}
       }
-      const nextCfg = { ...existing, ...body };
+      const filteredBody: Record<string, any> = {};
+      let allowedChangedCount = 0;
+      const deniedChanged: string[] = [];
+      for (const [k, v] of Object.entries(body)) {
+        if (k === '_pendingServerSync' || k === '_savedLocallyOnly') continue;
+        if (!rbac || rbac.isSuperAdmin || isSiteConfigFieldAllowedForRbacWorker(k, rbac)) {
+          filteredBody[k] = v;
+          if (JSON.stringify(existing[k]) !== JSON.stringify(v)) {
+            allowedChangedCount++;
+          }
+        } else if (JSON.stringify(existing[k]) !== JSON.stringify(v)) {
+          deniedChanged.push(k);
+        }
+      }
+      if (deniedChanged.length > 0 && allowedChangedCount === 0) {
+        deniedOnlyFields = deniedChanged;
+        return null;
+      }
+      const nextCfg = { ...existing, ...filteredBody };
       delete (nextCfg as any)._pendingServerSync;
       delete (nextCfg as any)._savedLocallyOnly;
 
@@ -8779,13 +8859,13 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
       if (Array.isArray(nextCfg.featuredGameIds)) {
         nextCfg.featuredGameIds = normalizeWorkerFeaturedIdList(nextCfg.featuredGameIds);
       }
-      if (!nextCfg.siteLogoUrl && body.siteLogoUrl === '') {
+      if (!nextCfg.siteLogoUrl && filteredBody.siteLogoUrl === '') {
         nextCfg.siteLogoUrl = '';
       } else if (/^\/?public\/assets\/aistudio\//i.test(nextCfg.siteLogoUrl)) {
         nextCfg.siteLogoUrl = 'assets/images/logo.jpeg';
       }
-      if (typeof body.workerApiBaseUrl === 'string') {
-        const cleanW = body.workerApiBaseUrl.trim().replace(/\/+$/, '').slice(0, 300);
+      if (typeof filteredBody.workerApiBaseUrl === 'string') {
+        const cleanW = filteredBody.workerApiBaseUrl.trim().replace(/\/+$/, '').slice(0, 300);
         nextCfg.workerApiBaseUrl = /^https?:\/\/[^/\s]+/i.test(cleanW) ? cleanW : '';
       }
       if (nextCfg.lessonPrice !== undefined) {
@@ -8894,8 +8974,8 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
         typeof nextCfg.contactPhone === 'string' && nextCfg.contactPhone.trim()
           ? nextCfg.contactPhone.trim().slice(0, 40)
           : '+95 9 773 914 087';
-      const bodyTg = typeof body.contactTelegram === 'string' ? body.contactTelegram.trim().slice(0, 40) : '';
-      const bodyVib = typeof body.contactViber === 'string' ? body.contactViber.trim().slice(0, 40) : '';
+      const bodyTg = typeof filteredBody.contactTelegram === 'string' ? filteredBody.contactTelegram.trim().slice(0, 40) : '';
+      const bodyVib = typeof filteredBody.contactViber === 'string' ? filteredBody.contactViber.trim().slice(0, 40) : '';
       if (typeof nextCfg.footerDescription === 'string') {
         nextCfg.footerDescription = nextCfg.footerDescription.replace(/\r\n?/g, '\n').trim().slice(0, 1000);
       }
@@ -8918,6 +8998,14 @@ async function handleWorkerSaveSiteConfig(request: Request, env: Env): Promise<R
 
       return nextCfg;
     });
+
+    if (!merged && deniedOnlyFields.length > 0) {
+      return fail(
+        `Permission denied: your role cannot modify site configuration field(s): ${deniedOnlyFields.join(', ')}.`,
+        403,
+        { code: 'permission-denied' }
+      );
+    }
 
     // Auto-heal any /api/media/... logo or hero banner URL into permanent GitHub assets/... path
     const healedSite = await healMediaUrlsInPayload(env, merged, { maxUploads: 3, maxInlineBytes: 8 * 1024 * 1024 });
@@ -12525,16 +12613,22 @@ const RBAC_ACTION_LABELS: Record<string, string> = {
   delete: 'Delete',
   uploadMedia: 'Upload Media',
   generateAudio: 'Generate Audio / Import',
-  manageCourses: 'Courses & Pricing',
+  manageCourses: 'Manage Subjects & Courses',
+  viewMargins: 'View Margins & Salaries',
+  editMargins: 'Edit Margins & Salaries',
+  manageVouchers: 'Manage Vouchers',
   approveRequests: 'Approve / Reject Payments',
   resetPassword: 'Reset Passwords',
   exportExcel: 'Export / Sync Excel',
   assignRoles: 'Assign Admin Roles',
   sendEmail: 'Send Emails',
-  manageSmtp: 'Manage SMTP',
+  manageSmtp: 'Manage SMTP & Relays',
   assignMembers: 'Assign Teachers & Students',
+  gradeAttempts: 'Grade Attempts',
   exportData: 'Export',
   syncGithub: 'Sync to GitHub / Upload Draft',
+  manageStorage: 'Manage Storage & Cleanup',
+  exportBackup: 'Export All Backup',
   manageDepartments: 'Manage Departments',
   manageRoles: 'Manage Roles'
 };
@@ -12544,20 +12638,63 @@ const RBAC_MODULE_CATALOG: RbacModuleDef[] = [
   { key: 'stories', label: 'Stories & Exercises', actions: ['view', 'create', 'edit', 'delete', 'generateAudio'] },
   { key: 'reels', label: 'Short Reels', actions: ['view', 'create', 'edit', 'delete', 'uploadMedia'] },
   { key: 'lessons', label: 'Lessons & Exercises', actions: ['view', 'create', 'edit', 'delete', 'manageCourses', 'generateAudio'] },
+  { key: 'pricing', label: 'Pricing & Margins', actions: ['view', 'edit', 'viewMargins', 'editMargins', 'manageVouchers'] },
   { key: 'ranks', label: 'Learning Rank', actions: ['view', 'create', 'edit', 'delete'] },
   { key: 'games', label: 'Wordwall Games', actions: ['view', 'create', 'edit', 'delete'] },
   { key: 'users', label: 'Users & Memberships', actions: ['view', 'create', 'edit', 'delete', 'approveRequests', 'resetPassword', 'exportExcel', 'assignRoles'] },
   { key: 'welcomeEmail', label: 'Email Templates', actions: ['view', 'edit', 'sendEmail', 'manageSmtp'] },
   { key: 'classes', label: 'Classes & Batches', actions: ['view', 'create', 'edit', 'delete', 'assignMembers'] },
-  { key: 'mockExams', label: 'Mock Exams', actions: ['view', 'create', 'edit', 'delete', 'exportData'] },
+  { key: 'mockExams', label: 'Mock Exams', actions: ['view', 'create', 'edit', 'delete', 'gradeAttempts', 'exportData'] },
   { key: 'reviews', label: 'Reviews', actions: ['view', 'delete'] },
-  { key: 'connection', label: 'Connection', actions: ['view', 'syncGithub'] },
+  { key: 'connection', label: 'Connection', actions: ['view', 'syncGithub', 'manageStorage', 'exportBackup'] },
   { key: 'rolesPermissions', label: 'Roles and Permission', actions: ['view', 'manageDepartments', 'manageRoles', 'assignRoles'] }
+];
+
+const MEDIA_UPLOAD_PERMISSIONS_WORKER: Array<[string, string]> = [
+  ['home', 'uploadMedia'],
+  ['home', 'edit'],
+  ['reels', 'uploadMedia'],
+  ['reels', 'create'],
+  ['reels', 'edit'],
+  ['lessons', 'create'],
+  ['lessons', 'edit'],
+  ['stories', 'create'],
+  ['stories', 'edit'],
+  ['games', 'create'],
+  ['games', 'edit'],
+  ['mockExams', 'create'],
+  ['mockExams', 'edit']
+];
+
+const MEDIA_LIBRARY_VIEW_PERMISSIONS_WORKER: Array<[string, string]> = [
+  ...MEDIA_UPLOAD_PERMISSIONS_WORKER,
+  ['home', 'view'],
+  ['reels', 'view'],
+  ['lessons', 'view'],
+  ['stories', 'view'],
+  ['games', 'view'],
+  ['mockExams', 'view'],
+  ['connection', 'view'],
+  ['connection', 'manageStorage']
 ];
 
 function buildFullPermissionsMapWorker(): Record<string, string[]> {
   const perms: Record<string, string[]> = {};
   for (const mod of RBAC_MODULE_CATALOG) {
+    perms[mod.key] = [...mod.actions];
+  }
+  return perms;
+}
+
+function buildDefaultSystemAdminPermissionsWorker(): Record<string, string[]> {
+  const perms: Record<string, string[]> = {};
+  for (const mod of RBAC_MODULE_CATALOG) {
+    // Pricing & Margins is Super Admin only until manually assigned.
+    if (mod.key === 'pricing') continue;
+    if (mod.key === 'connection') {
+      perms[mod.key] = mod.actions.filter((a) => a !== 'manageStorage' && a !== 'exportBackup');
+      continue;
+    }
     perms[mod.key] = [...mod.actions];
   }
   return perms;
@@ -12579,6 +12716,9 @@ function sanitizePermissionsMapWorker(raw: unknown): Record<string, string[]> {
         .map(([actionKey]) => String(actionKey || '').trim());
     }
     const clean = Array.from(new Set(rawActions.filter((a) => allowed.has(a))));
+    if (mod.key === 'pricing' && clean.includes('editMargins') && !clean.includes('viewMargins')) {
+      clean.push('viewMargins');
+    }
     if (clean.length > 0 && !clean.includes('view') && allowed.has('view')) {
       clean.unshift('view');
     }
@@ -12609,7 +12749,7 @@ function buildDefaultRbacConfigWorker(): RbacConfig {
           stories: ['view', 'create', 'edit', 'delete', 'generateAudio'],
           lessons: ['view', 'create', 'edit', 'delete', 'manageCourses', 'generateAudio'],
           ranks: ['view', 'create', 'edit', 'delete'],
-          mockExams: ['view', 'create', 'edit', 'delete', 'exportData']
+          mockExams: ['view', 'create', 'edit', 'delete', 'gradeAttempts', 'exportData']
         }),
         isDefault: true,
         createdAt: now,
@@ -12650,8 +12790,8 @@ function buildDefaultRbacConfigWorker(): RbacConfig {
         id: 'role_system_admin',
         name: 'System Administrator',
         departmentId: 'dept_it',
-        description: 'Full access across all Admin Portal modules and security controls.',
-        permissions: buildFullPermissionsMapWorker(),
+        description: 'Platform configuration, content, sync, and access control (Pricing & Margins assigned separately by Super Admin).',
+        permissions: buildDefaultSystemAdminPermissionsWorker(),
         isDefault: true,
         createdAt: now,
         updatedAt: now
@@ -12748,7 +12888,7 @@ function buildFallbackSuperAdminRbacWorker(user: any): ResolvedUserRbac {
     roleName: isOwner ? 'Super Admin (Owner)' : 'System Administrator',
     departmentId: 'dept_it',
     departmentName: 'System & IT Administration',
-    permissions: buildFullPermissionsMapWorker()
+    permissions: isOwner ? buildFullPermissionsMapWorker() : buildDefaultSystemAdminPermissionsWorker()
   };
 }
 
@@ -12848,6 +12988,37 @@ async function requireTeacherOrAdminWorker(
     return fail('Teacher or administrator privileges required.', 403);
   }
   return { user: authResult.user, role: isAdmin ? 'admin' : 'teacher' };
+}
+
+async function requireTeacherOrAdminPermissionWorker(
+  request: Request,
+  env: Env,
+  moduleKey: string,
+  actionKey: string
+): Promise<{ user: any; role: 'admin' | 'teacher'; rbac?: ResolvedUserRbac } | Response> {
+  const staff = await requireTeacherOrAdminWorker(request, env);
+  if (staff instanceof Response) return staff;
+  if (staff.role === 'teacher') return staff;
+  const rbac = await resolveUserRbacWorker(env.DB, staff.user);
+  if (!hasRbacPermissionWorker(rbac, moduleKey, actionKey)) {
+    return fail(`Permission denied: missing "${moduleKey}.${actionKey}" access.`, 403, { code: 'permission-denied' });
+  }
+  return { ...staff, rbac };
+}
+
+async function requireTeacherOrAdminAnyPermissionWorker(
+  request: Request,
+  env: Env,
+  checks: Array<[string, string]>
+): Promise<{ user: any; role: 'admin' | 'teacher'; rbac?: ResolvedUserRbac } | Response> {
+  const staff = await requireTeacherOrAdminWorker(request, env);
+  if (staff instanceof Response) return staff;
+  if (staff.role === 'teacher') return staff;
+  const rbac = await resolveUserRbacWorker(env.DB, staff.user);
+  if (checks.some(([m, a]) => hasRbacPermissionWorker(rbac, m, a))) {
+    return { ...staff, rbac };
+  }
+  return fail('Permission denied for this admin action.', 403, { code: 'permission-denied' });
 }
 
 function sanitizeScheduleSlotsWorker(rawSlots: unknown) {
@@ -15658,7 +15829,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   if (path === '/api/admin/users/sync' && method === 'POST') {
     try {
       await ensureD1UsersSeeded(env, url.origin);
-      const admin = await requireAdminPermissionWorker(request, env, 'users', 'exportExcel');
+      const admin = await requireAdminAnyPermissionWorker(request, env, [
+        ['users', 'edit'],
+        ['users', 'exportExcel']
+      ]);
       if (admin instanceof Response) return admin;
       const body = (await request.json().catch(() => ({}))) as any;
       const inUsers = Array.isArray(body.users) ? body.users : [];
@@ -16655,7 +16829,13 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/admin/catalog' && (method === 'PUT' || method === 'POST')) {
-    const admin = await requireAdminWorker(request, env);
+    const admin = await requireAdminAnyPermissionWorker(request, env, [
+      ['lessons', 'create'],
+      ['lessons', 'edit'],
+      ['lessons', 'delete'],
+      ['lessons', 'manageCourses'],
+      ['pricing', 'edit']
+    ]);
     if (admin instanceof Response) return admin;
     const body = (await request.json().catch(() => ({}))) as any;
     const items = Array.isArray(body.items) ? body.items : [];
@@ -17693,9 +17873,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     if (admin instanceof Response) return admin;
     try {
       const body = (await request.json().catch(() => ({}))) as any;
+      const canAssignMembers = hasRbacPermissionWorker(admin.rbac, 'classes', 'assignMembers');
+      const reqTeacherUid = String(body?.teacherUid || '').trim();
+      const reqStudents = Array.isArray(body?.studentUids) ? body.studentUids.filter(Boolean) : [];
+      if (!canAssignMembers && (reqTeacherUid || reqStudents.length > 0)) {
+        return fail('Permission denied: missing "classes.assignMembers" access to assign teachers or students.', 403, { code: 'permission-denied' });
+      }
       const rawId = String(body?.batchId || `batch_${Date.now()}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
       const existing = await selectD1ClassBatchById(env.DB, rawId);
-      const teacherUid = String(body?.teacherUid || '').trim();
+      const teacherUid = canAssignMembers ? reqTeacherUid : '';
       const teacherRow = teacherUid
         ? await oneStrict<any>(env.DB, `SELECT username, email FROM users WHERE uid = ? LIMIT 1`, teacherUid).catch(() => null)
         : null;
@@ -17703,8 +17889,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         {
           ...(body || {}),
           batchId: rawId,
+          teacherUid,
+          studentUids: canAssignMembers ? body?.studentUids : [],
           teacherName:
-            body?.teacherName ||
+            (canAssignMembers ? body?.teacherName : '') ||
             (teacherRow ? String(getRowField(teacherRow, 'username', 'email') || '').trim() : '') ||
             'Unassigned'
         },
@@ -17721,24 +17909,49 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
   const adminClassBatchMatch = path.match(/^\/api\/admin\/classes\/([^/]+)$/);
   if (adminClassBatchMatch && method === 'PUT') {
-    const admin = await requireAdminPermissionWorker(request, env, 'classes', 'edit');
+    const admin = await requireAdminAnyPermissionWorker(request, env, [
+      ['classes', 'edit'],
+      ['classes', 'assignMembers']
+    ]);
     if (admin instanceof Response) return admin;
     try {
       const batchId = decodeURIComponent(adminClassBatchMatch[1]).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
       const body = (await request.json().catch(() => ({}))) as any;
       const existing = await selectD1ClassBatchById(env.DB, batchId);
-      const teacherUid =
-        body?.teacherUid !== undefined ? String(body.teacherUid || '').trim() : existing?.teacherUid || '';
+      const canEditBatch = hasRbacPermissionWorker(admin.rbac, 'classes', 'edit');
+      const canAssignMembers = hasRbacPermissionWorker(admin.rbac, 'classes', 'assignMembers');
+      const existingTeacherUid = String(existing?.teacherUid || '').trim();
+      const nextTeacherUid = body?.teacherUid !== undefined ? String(body.teacherUid || '').trim() : existingTeacherUid;
+      const existingStudentsJson = JSON.stringify((existing?.studentUids || []).slice().sort());
+      const nextStudentsArr = Array.isArray(body?.studentUids) ? body.studentUids.map((s: any) => String(s || '').trim()).filter(Boolean) : (existing?.studentUids || []);
+      const nextStudentsJson = JSON.stringify(nextStudentsArr.slice().sort());
+      const rosterChanged = nextTeacherUid !== existingTeacherUid || (body?.studentUids !== undefined && nextStudentsJson !== existingStudentsJson);
+      if (!canAssignMembers && rosterChanged) {
+        return fail('Permission denied: missing "classes.assignMembers" access to modify teachers or students.', 403, { code: 'permission-denied' });
+      }
+      const teacherUid = canAssignMembers ? nextTeacherUid : existingTeacherUid;
       const teacherRow = teacherUid
         ? await oneStrict<any>(env.DB, `SELECT username, email FROM users WHERE uid = ? LIMIT 1`, teacherUid).catch(() => null)
         : null;
+      const mergedBody = canEditBatch
+        ? {
+            ...(body || {}),
+            teacherUid,
+            studentUids: canAssignMembers ? (body?.studentUids ?? existing?.studentUids ?? []) : (existing?.studentUids ?? [])
+          }
+        : {
+            ...(existing || {}),
+            teacherUid,
+            studentUids: body?.studentUids ?? existing?.studentUids ?? [],
+            teacherName: body?.teacherName
+          };
       const clean = sanitizeClassBatchWorker(
         {
-          ...(body || {}),
+          ...mergedBody,
           batchId,
           teacherUid,
           teacherName:
-            body?.teacherName ||
+            (canAssignMembers ? body?.teacherName : '') ||
             (teacherRow ? String(getRowField(teacherRow, 'username', 'email') || '').trim() : '') ||
             existing?.teacherName ||
             'Unassigned'
@@ -18418,7 +18631,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
     // Teacher/Admin CRUD
     if (path === '/api/teacher/mock-exams' && method === 'GET') {
-      const auth = await requireTeacherOrAdminWorker(request, env);
+      const auth = await requireTeacherOrAdminPermissionWorker(request, env, 'mockExams', 'view');
       if (auth instanceof Response) return auth;
       const exRows = await env.DB.prepare('SELECT * FROM mock_exams ORDER BY updatedAt DESC').all<any>();
       const attRows = await env.DB.prepare('SELECT examId, status FROM mock_exam_attempts').all<any>();
@@ -18452,7 +18665,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }
 
     if (path === '/api/teacher/mock-exams' && method === 'POST') {
-      const auth = await requireTeacherOrAdminWorker(request, env);
+      const auth = await requireTeacherOrAdminPermissionWorker(request, env, 'mockExams', 'create');
       if (auth instanceof Response) return auth;
       const body = (await request.json().catch(() => ({}))) as any;
       const title = String(body?.title || '').trim().slice(0, 180);
@@ -18491,7 +18704,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
     const teacherExamMatch = path.match(/^\/api\/teacher\/mock-exams\/([^/]+)$/);
     if (teacherExamMatch && method === 'PUT') {
-      const auth = await requireTeacherOrAdminWorker(request, env);
+      const auth = await requireTeacherOrAdminPermissionWorker(request, env, 'mockExams', 'edit');
       if (auth instanceof Response) return auth;
       const examId = decodeURIComponent(teacherExamMatch[1]).trim();
       const existingRow = await env.DB.prepare('SELECT * FROM mock_exams WHERE id = ?').bind(examId).first<any>();
@@ -18529,7 +18742,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }
 
     if (teacherExamMatch && method === 'DELETE') {
-      const auth = await requireTeacherOrAdminWorker(request, env);
+      const auth = await requireTeacherOrAdminPermissionWorker(request, env, 'mockExams', 'delete');
       if (auth instanceof Response) return auth;
       const examId = decodeURIComponent(teacherExamMatch[1]).trim();
       await env.DB.prepare('DELETE FROM mock_exams WHERE id = ?').bind(examId).run();
@@ -18538,7 +18751,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }
 
     if (path === '/api/teacher/mock-exam-attempts' && method === 'GET') {
-      const auth = await requireTeacherOrAdminWorker(request, env);
+      const auth = await requireTeacherOrAdminAnyPermissionWorker(request, env, [
+        ['mockExams', 'view'],
+        ['mockExams', 'gradeAttempts']
+      ]);
       if (auth instanceof Response) return auth;
       const examIdFilter = String(url.searchParams.get('examId') || '').trim();
       const rows = examIdFilter
@@ -18549,7 +18765,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
     const gradeAttMatch = path.match(/^\/api\/teacher\/mock-exam-attempts\/([^/]+)\/grade$/);
     if (gradeAttMatch && method === 'PUT') {
-      const auth = await requireTeacherOrAdminWorker(request, env);
+      const auth = await requireTeacherOrAdminPermissionWorker(request, env, 'mockExams', 'gradeAttempts');
       if (auth instanceof Response) return auth;
       const attId = decodeURIComponent(gradeAttMatch[1]).trim();
       const row = await env.DB.prepare('SELECT * FROM mock_exam_attempts WHERE id = ?').bind(attId).first<any>();
@@ -18591,7 +18807,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
     const aiGradeAttMatch = path.match(/^\/api\/teacher\/mock-exam-attempts\/([^/]+)\/ai-grade$/);
     if (aiGradeAttMatch && method === 'POST') {
-      const auth = await requireTeacherOrAdminWorker(request, env);
+      const auth = await requireTeacherOrAdminPermissionWorker(request, env, 'mockExams', 'gradeAttempts');
       if (auth instanceof Response) return auth;
       const attId = decodeURIComponent(aiGradeAttMatch[1]).trim();
       const row = await env.DB.prepare('SELECT * FROM mock_exam_attempts WHERE id = ?').bind(attId).first<any>();
@@ -18915,7 +19131,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/admin/export-all' && method === 'GET') {
-    const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
+    const admin = await requireAdminPermissionWorker(request, env, 'connection', 'exportBackup');
     if (admin instanceof Response) return admin;
     try {
       return await handleAdminExportAll(env);
@@ -18925,7 +19141,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/admin/media-cleanup-preview' && method === 'GET') {
-    const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
+    const admin = await requireAdminAnyPermissionWorker(request, env, [
+      ['connection', 'view'],
+      ['connection', 'manageStorage']
+    ]);
     if (admin instanceof Response) return admin;
     try {
       return await handleAdminMediaCleanupPreview(request, env);
@@ -18953,19 +19172,29 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   // Admin Pricing & Margins + Friend/Family Vouchers (GET, PUT, POST, DELETE)
   if (path === '/api/admin/pricing-margins' && method === 'GET') {
     const admin = await requireAdminAnyPermissionWorker(request, env, [
-      ['home', 'edit'],
-      ['users', 'view'],
-      ['lessons', 'manageCourses']
+      ['pricing', 'view'],
+      ['pricing', 'edit'],
+      ['pricing', 'viewMargins'],
+      ['pricing', 'editMargins'],
+      ['pricing', 'manageVouchers']
     ]);
     if (admin instanceof Response) return admin;
     const priv = await readPrivatePricingStoreWorker(env.DB);
-    return json({ success: true, teacherMargins: priv.teacherMargins, vouchers: priv.vouchers, updatedAt: priv.updatedAt });
+    const canViewMargins =
+      hasRbacPermissionWorker(admin.rbac, 'pricing', 'viewMargins') ||
+      hasRbacPermissionWorker(admin.rbac, 'pricing', 'editMargins');
+    const canViewVouchers =
+      hasRbacPermissionWorker(admin.rbac, 'pricing', 'manageVouchers') ||
+      hasRbacPermissionWorker(admin.rbac, 'pricing', 'view');
+    return json({
+      success: true,
+      teacherMargins: canViewMargins ? priv.teacherMargins : {},
+      vouchers: canViewVouchers ? priv.vouchers : [],
+      updatedAt: priv.updatedAt
+    });
   }
   if (path === '/api/admin/pricing-margins' && method === 'PUT') {
-    const admin = await requireAdminAnyPermissionWorker(request, env, [
-      ['home', 'edit'],
-      ['lessons', 'manageCourses']
-    ]);
+    const admin = await requireAdminPermissionWorker(request, env, 'pricing', 'editMargins');
     if (admin instanceof Response) return admin;
     const body = (await request.json().catch(() => ({}))) as any;
     const priv = await readPrivatePricingStoreWorker(env.DB);
@@ -18976,13 +19205,18 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       if (cleanKey) nextMargins[cleanKey] = sanitizeTeacherMarginWorker(v);
     }
     const saved = await writePrivatePricingStoreWorker(env.DB, { ...priv, teacherMargins: nextMargins });
-    return json({ success: true, teacherMargins: saved.teacherMargins, vouchers: saved.vouchers, updatedAt: saved.updatedAt });
+    const canViewVouchers =
+      hasRbacPermissionWorker(admin.rbac, 'pricing', 'manageVouchers') ||
+      hasRbacPermissionWorker(admin.rbac, 'pricing', 'view');
+    return json({
+      success: true,
+      teacherMargins: saved.teacherMargins,
+      vouchers: canViewVouchers ? saved.vouchers : [],
+      updatedAt: saved.updatedAt
+    });
   }
   if (path === '/api/admin/vouchers' && method === 'POST') {
-    const admin = await requireAdminAnyPermissionWorker(request, env, [
-      ['home', 'edit'],
-      ['lessons', 'manageCourses']
-    ]);
+    const admin = await requireAdminPermissionWorker(request, env, 'pricing', 'manageVouchers');
     if (admin instanceof Response) return admin;
     const body = (await request.json().catch(() => ({}))) as any;
     const priv = await readPrivatePricingStoreWorker(env.DB);
@@ -18997,10 +19231,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
   const adminVoucherMatch = path.match(/^\/api\/admin\/vouchers\/([^/]+)$/);
   if (adminVoucherMatch && (method === 'PUT' || method === 'DELETE')) {
-    const admin = await requireAdminAnyPermissionWorker(request, env, [
-      ['home', 'edit'],
-      ['lessons', 'manageCourses']
-    ]);
+    const admin = await requireAdminPermissionWorker(request, env, 'pricing', 'manageVouchers');
     if (admin instanceof Response) return admin;
     const id = decodeURIComponent(adminVoucherMatch[1]).trim();
     const priv = await readPrivatePricingStoreWorker(env.DB);
@@ -19028,8 +19259,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
     if (path === '/api/admin/upload-media/chunk' || path === '/api/teacher/upload-media/chunk') {
       const staff = path.startsWith('/api/teacher/')
-        ? await requireTeacherOrAdminWorker(request, env)
-        : await requireAdminWorker(request, env);
+        ? await requireTeacherOrAdminAnyPermissionWorker(request, env, MEDIA_UPLOAD_PERMISSIONS_WORKER)
+        : await requireAdminAnyPermissionWorker(request, env, MEDIA_UPLOAD_PERMISSIONS_WORKER);
       if (staff instanceof Response) return staff;
       try {
         return await handleWorkerChunkUploadPart(request, env, url);
@@ -19039,8 +19270,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }
     if (path === '/api/admin/upload-media/abort' || path === '/api/teacher/upload-media/abort') {
       const staff = path.startsWith('/api/teacher/')
-        ? await requireTeacherOrAdminWorker(request, env)
-        : await requireAdminWorker(request, env);
+        ? await requireTeacherOrAdminAnyPermissionWorker(request, env, MEDIA_UPLOAD_PERMISSIONS_WORKER)
+        : await requireAdminAnyPermissionWorker(request, env, MEDIA_UPLOAD_PERMISSIONS_WORKER);
       if (staff instanceof Response) return staff;
       try {
         return await handleWorkerChunkUploadAbort(request, env, url);
@@ -19053,8 +19284,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }
     if (path === '/api/admin/upload-media/init' || path === '/api/teacher/upload-media/init') {
       const staff = path.startsWith('/api/teacher/')
-        ? await requireTeacherOrAdminWorker(request, env)
-        : await requireAdminWorker(request, env);
+        ? await requireTeacherOrAdminAnyPermissionWorker(request, env, MEDIA_UPLOAD_PERMISSIONS_WORKER)
+        : await requireAdminAnyPermissionWorker(request, env, MEDIA_UPLOAD_PERMISSIONS_WORKER);
       if (staff instanceof Response) return staff;
       try {
         return await handleWorkerChunkUploadInit(request, env);
@@ -19064,8 +19295,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }
     if (path === '/api/admin/upload-media/complete' || path === '/api/teacher/upload-media/complete') {
       const staff = path.startsWith('/api/teacher/')
-        ? await requireTeacherOrAdminWorker(request, env)
-        : await requireAdminWorker(request, env);
+        ? await requireTeacherOrAdminAnyPermissionWorker(request, env, MEDIA_UPLOAD_PERMISSIONS_WORKER)
+        : await requireAdminAnyPermissionWorker(request, env, MEDIA_UPLOAD_PERMISSIONS_WORKER);
       if (staff instanceof Response) return staff;
       try {
         return await handleWorkerChunkUploadComplete(request, env);
@@ -19074,17 +19305,17 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/database/force-sync') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
       if (admin instanceof Response) return admin;
       return handleForceDatabaseSync(request, env, url, ctx);
     }
     if (path === '/api/database/sync') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
       if (admin instanceof Response) return admin;
       return handleDatabaseSync(request, env, ctx);
     }
     if (path === '/api/admin/upload-media') {
-      const admin = await requireAdminWorker(request, env);
+      const admin = await requireAdminAnyPermissionWorker(request, env, MEDIA_UPLOAD_PERMISSIONS_WORKER);
       if (admin instanceof Response) return admin;
       try {
         return await handleWorkerMediaUpload(request, env);
@@ -19093,7 +19324,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/teacher/upload-media') {
-      const teacherOrAdmin = await requireTeacherOrAdminWorker(request, env);
+      const teacherOrAdmin = await requireTeacherOrAdminAnyPermissionWorker(request, env, MEDIA_UPLOAD_PERMISSIONS_WORKER);
       if (teacherOrAdmin instanceof Response) return teacherOrAdmin;
       try {
         return await handleWorkerMediaUpload(request, env);
@@ -19132,7 +19363,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/admin/reclaim-storage') {
-      const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
+      const admin = await requireAdminPermissionWorker(request, env, 'connection', 'manageStorage');
       if (admin instanceof Response) return admin;
       try {
         return await handleAdminReclaimStorage(request, env);
@@ -19141,7 +19372,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/admin/media-cleanup-preview') {
-      const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
+      const admin = await requireAdminAnyPermissionWorker(request, env, [
+        ['connection', 'view'],
+        ['connection', 'manageStorage']
+      ]);
       if (admin instanceof Response) return admin;
       try {
         return await handleAdminMediaCleanupPreview(request, env);
@@ -19150,7 +19384,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
     }
     if (path === '/api/admin/media-cleanup-execute') {
-      const admin = await requireAdminPermissionWorker(request, env, 'connection', 'syncGithub');
+      const admin = await requireAdminPermissionWorker(request, env, 'connection', 'manageStorage');
       if (admin instanceof Response) return admin;
       try {
         return await handleAdminMediaCleanupExecute(request, env);
@@ -19179,11 +19413,19 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     if (path === '/api/admin/site-config' || path === '/api/site-config') {
       const admin = await requireAdminAnyPermissionWorker(request, env, [
         ['home', 'edit'],
+        ['home', 'uploadMedia'],
+        ['pricing', 'edit'],
+        ['ranks', 'create'],
         ['ranks', 'edit'],
-        ['lessons', 'manageCourses']
+        ['ranks', 'delete'],
+        ['lessons', 'manageCourses'],
+        ['reels', 'create'],
+        ['reels', 'edit'],
+        ['reels', 'delete'],
+        ['users', 'edit']
       ]);
       if (admin instanceof Response) return admin;
-      return handleWorkerSaveSiteConfig(request, env);
+      return handleWorkerSaveSiteConfig(request, env, admin.rbac);
     }
     if (path === '/api/admin/welcome-email/config' && method === 'PUT') {
       const admin = await requireAdminPermissionWorker(request, env, 'welcomeEmail', 'edit');
@@ -19443,6 +19685,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === '/api/admin/media-library') {
+    const admin = await requireAdminAnyPermissionWorker(request, env, MEDIA_LIBRARY_VIEW_PERMISSIONS_WORKER);
+    if (admin instanceof Response) return admin;
     const ghCfg = getGitHubConfig(env);
     const rows = await withD1TableRepair(env.DB, () =>
       allStrict<{

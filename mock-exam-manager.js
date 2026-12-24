@@ -516,6 +516,12 @@
       return typeof opts.isAdmin === 'function' ? Boolean(opts.isAdmin()) : Boolean(opts.isAdmin);
     }
 
+    function canPerm(action) {
+      if (!isAdminRole()) return true;
+      if (typeof opts.can === 'function') return Boolean(opts.can(action));
+      return true;
+    }
+
     function notify(msg, isError) {
       state.notice = isError ? '' : msg;
       state.error = isError ? msg : '';
@@ -771,6 +777,11 @@
     }
 
     async function toggleShowInLessonPage(exam) {
+      if (!canPerm('edit')) {
+        notify('You do not have permission to edit mock exams.', true);
+        render();
+        return;
+      }
       if (!exam || !exam.id) return;
       const nextVal = !exam.showInLessonPage;
       exam.showInLessonPage = nextVal;
@@ -800,6 +811,10 @@
     }
 
     async function deleteExam(examId) {
+      if (!canPerm('delete')) {
+        notify('You do not have permission to delete mock exams.', true);
+        return;
+      }
       if (!examId) return;
       state.saving = true;
       render();
@@ -822,6 +837,10 @@
     }
 
     function openNewExamEditor() {
+      if (!canPerm('create')) {
+        notify('You do not have permission to create mock exams.', true);
+        return;
+      }
       state.error = '';
       state.notice = '';
       state.draft = createBlankExam(state.availableCourses[0] || 'HSK 2');
@@ -831,6 +850,10 @@
     }
 
     function openEditExam(exam) {
+      if (!canPerm('edit')) {
+        notify('You do not have permission to edit mock exams.', true);
+        return;
+      }
       state.error = '';
       state.notice = '';
       state.draft = cloneExam(exam);
@@ -921,6 +944,10 @@
     }
 
     async function saveManualGrades() {
+      if (!canPerm('gradeAttempts')) {
+        notify('You do not have permission to grade mock exam attempts.', true);
+        return;
+      }
       if (!state.activeAttempt) return;
       state.saving = true;
       state.error = '';
@@ -953,6 +980,10 @@
     }
 
     async function triggerAiGradeForAttempt() {
+      if (!canPerm('gradeAttempts')) {
+        notify('You do not have permission to grade mock exam attempts.', true);
+        return;
+      }
       if (!state.activeAttempt) return;
       state.aiGrading = true;
       state.error = '';
@@ -999,7 +1030,7 @@
                 ? `<span class="mem-refresh-badge" role="status" aria-live="polite">Refreshing…</span>`
                 : `<button type="button" class="mem-btn mem-btn-secondary" id="memBtnRefresh">Refresh</button>`
             }
-            <button type="button" class="mem-btn mem-btn-primary" id="memBtnCreate">+ Create Mock Exam</button>
+            ${canPerm('create') ? `<button type="button" class="mem-btn mem-btn-primary" id="memBtnCreate">+ Create Mock Exam</button>` : ''}
           </div>
         </div>
         ${state.error ? `<div class="mem-alert mem-alert-error" role="alert">${escapeHTML(state.error)}</div>` : ''}
@@ -1071,13 +1102,15 @@
                      ? 'Create your first course mock exam with Listening, Reading, and Writing sections, then toggle "Show in Lesson Page" when ready for students.'
                      : 'Try adjusting your search or course filter.'
                  }</p>
-                 ${totalExams === 0 ? `<button type="button" class="mem-btn mem-btn-primary" id="memEmptyCreateBtn">+ Create First Mock Exam</button>` : ''}
+                 ${totalExams === 0 && canPerm('create') ? `<button type="button" class="mem-btn mem-btn-primary" id="memEmptyCreateBtn">+ Create First Mock Exam</button>` : ''}
                </div>`
             : `<div class="mem-paper-list">
                 ${filtered
                   .map((ex) => {
                     const qc = ex.questionCounts || { listening: 0, reading: 0, writing: 0, total: 0 };
                     const isDeleting = state.confirmDeleteId === ex.id;
+                    const allowEdit = canPerm('edit');
+                    const allowDelete = canPerm('delete');
                     return `
                       <article class="mem-paper-card">
                         <div class="mem-paper-main">
@@ -1106,21 +1139,23 @@
                         </div>
                         <div class="mem-paper-side">
                           <label class="mem-toggle-row" title="Only when enabled will this exam appear on the Lessons page for students">
-                            <input type="checkbox" class="mem-toggle-input" data-toggle-show="${escapeHTML(ex.id)}" ${ex.showInLessonPage ? 'checked' : ''}>
+                            <input type="checkbox" class="mem-toggle-input" data-toggle-show="${escapeHTML(ex.id)}" ${ex.showInLessonPage ? 'checked' : ''} ${allowEdit ? '' : 'disabled'}>
                             <span class="mem-toggle-track"></span>
                             <span class="mem-toggle-label">${ex.showInLessonPage ? 'Shown in Lesson Page' : 'Hidden Draft'}</span>
                           </label>
                           <div class="mem-paper-actions">
-                            <button type="button" class="mem-btn mem-btn-secondary mem-btn-sm" data-edit-exam="${escapeHTML(ex.id)}">Edit Paper</button>
+                            ${allowEdit ? `<button type="button" class="mem-btn mem-btn-secondary mem-btn-sm" data-edit-exam="${escapeHTML(ex.id)}">Edit Paper</button>` : ''}
                             <button type="button" class="mem-btn mem-btn-secondary mem-btn-sm" data-view-subs="${escapeHTML(ex.id)}">
                               Submissions <span class="mem-tabular">(${ex.attemptCount || 0})</span>${ex.pendingGradingCount ? ` · ${ex.pendingGradingCount} pending` : ''}
                             </button>
                             <a href="mock-exam.html?course=${encodeURIComponent(ex.course)}&examId=${encodeURIComponent(ex.id)}" target="_blank" rel="noopener" class="mem-btn mem-btn-ghost mem-btn-sm">Preview ↗</a>
                             ${
-                              isDeleting
-                                ? `<button type="button" class="mem-btn mem-btn-danger mem-btn-sm" data-confirm-del="${escapeHTML(ex.id)}">Confirm Delete</button>
-                                   <button type="button" class="mem-btn mem-btn-ghost mem-btn-sm" data-cancel-del="${escapeHTML(ex.id)}">Cancel</button>`
-                                : `<button type="button" class="mem-btn mem-btn-danger-outline mem-btn-sm" data-ask-del="${escapeHTML(ex.id)}">Delete</button>`
+                              allowDelete
+                                ? isDeleting
+                                  ? `<button type="button" class="mem-btn mem-btn-danger mem-btn-sm" data-confirm-del="${escapeHTML(ex.id)}">Confirm Delete</button>
+                                     <button type="button" class="mem-btn mem-btn-ghost mem-btn-sm" data-cancel-del="${escapeHTML(ex.id)}">Cancel</button>`
+                                  : `<button type="button" class="mem-btn mem-btn-danger-outline mem-btn-sm" data-ask-del="${escapeHTML(ex.id)}">Delete</button>`
+                                : ''
                             }
                           </div>
                         </div>
@@ -1951,7 +1986,7 @@
                             </td>
                             <td class="mem-tabular mem-cell-sub">${escapeHTML(formatDateTime(a.submittedAt))}</td>
                             <td style="text-align:right;">
-                              <button type="button" class="mem-btn mem-btn-secondary mem-btn-sm" data-open-attempt="${escapeHTML(a.id)}">Review &amp; Grade</button>
+                              <button type="button" class="mem-btn mem-btn-secondary mem-btn-sm" data-open-attempt="${escapeHTML(a.id)}">${canPerm('gradeAttempts') ? 'Review &amp; Grade' : 'View Report'}</button>
                             </td>
                           </tr>
                         `;
@@ -1976,6 +2011,9 @@
             (it.type === 'complete_sentence' && it.gradingMode !== 'auto_only' && it.gradingSource !== 'auto'))
       );
 
+      const allowGrade = canPerm('gradeAttempts');
+      const gradeRoAttr = allowGrade ? '' : 'disabled readonly';
+
       return `
         <div class="mem-editor-header">
           <button type="button" class="mem-btn mem-btn-ghost" id="memGradeBack">← Back to Submissions</button>
@@ -1988,15 +2026,19 @@
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             ${
-              hasAiGradable
+              allowGrade && hasAiGradable
                 ? `<button type="button" class="mem-btn mem-btn-secondary" id="memBtnRunAiGrade" ${state.aiGrading ? 'disabled' : ''}>
                     ${state.aiGrading ? 'AI Grading...' : 'Run AI Grade on Open Writing'}
                   </button>`
                 : ''
             }
-            <button type="button" class="mem-btn mem-btn-primary" id="memBtnSaveGrades" ${state.saving ? 'disabled' : ''}>
-              ${state.saving ? 'Saving...' : 'Save Grades & Feedback'}
-            </button>
+            ${
+              allowGrade
+                ? `<button type="button" class="mem-btn mem-btn-primary" id="memBtnSaveGrades" ${state.saving ? 'disabled' : ''}>
+                    ${state.saving ? 'Saving...' : 'Save Grades & Feedback'}
+                  </button>`
+                : ''
+            }
           </div>
         </div>
 
@@ -2024,7 +2066,7 @@
         <div class="mem-card">
           <label class="mem-field">
             <span>Overall Teacher Summary Note (shown to student on their Grading Report)</span>
-            <textarea rows="2" id="memTeacherSummaryNote" class="mem-textarea" placeholder="Optional overall feedback for this attempt...">${escapeHTML(state.summaryNoteDraft)}</textarea>
+            <textarea rows="2" id="memTeacherSummaryNote" class="mem-textarea" placeholder="Optional overall feedback for this attempt..." ${gradeRoAttr}>${escapeHTML(state.summaryNoteDraft)}</textarea>
           </label>
         </div>
 
@@ -2090,11 +2132,11 @@
                   <div class="mem-grade-edit-row ${isOpenWriting ? 'is-highlighted' : ''}">
                     <label class="mem-field" style="max-width:160px;">
                       <span>Score (max ${item.maxPoints})</span>
-                      <input type="number" step="0.5" min="0" max="${item.maxPoints}" class="mem-input mem-tabular" data-grade-score="${escapeHTML(item.questionId)}" value="${escapeHTML(draft.score)}">
+                      <input type="number" step="0.5" min="0" max="${item.maxPoints}" class="mem-input mem-tabular" data-grade-score="${escapeHTML(item.questionId)}" value="${escapeHTML(draft.score)}" ${gradeRoAttr}>
                     </label>
                     <label class="mem-field" style="flex:1;">
                       <span>Teacher Feedback (optional)</span>
-                      <input type="text" class="mem-input" placeholder="Add specific feedback for the student..." data-grade-fb="${escapeHTML(item.questionId)}" value="${escapeHTML(draft.teacherFeedback || '')}">
+                      <input type="text" class="mem-input" placeholder="Add specific feedback for the student..." data-grade-fb="${escapeHTML(item.questionId)}" value="${escapeHTML(draft.teacherFeedback || '')}" ${gradeRoAttr}>
                     </label>
                   </div>
                 </div>

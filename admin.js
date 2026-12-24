@@ -3613,11 +3613,16 @@
     };
 
     try {
+      const authHeaders =
+        typeof buildAdminAuthHeaders === 'function'
+          ? await buildAdminAuthHeaders({ forceRefresh: false }).catch(() => ({}))
+          : {};
+      const reqInit = { cache: 'no-store', headers: authHeaders };
       const attempt =
         window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function'
-          ? await window.LinguaBackend.fetchApiWithFailover('/api/admin/media-library', { cache: 'no-store' }, { retries: 0, timeoutMs: 6000 })
+          ? await window.LinguaBackend.fetchApiWithFailover('/api/admin/media-library', reqInit, { retries: 0, timeoutMs: 6000 })
           : null;
-      const res = attempt ? attempt.res : await fetch(apiUrl('/api/admin/media-library'), { cache: 'no-store' });
+      const res = attempt ? attempt.res : await fetch(apiUrl('/api/admin/media-library'), reqInit);
       const data = attempt ? attempt.parsed && attempt.parsed.data : await res.json().catch(() => null);
       if (res.ok && data && Array.isArray(data.items)) {
         data.items.forEach((it) => {
@@ -20931,6 +20936,11 @@
       return opts.join('');
     };
 
+    const allowEditMeta = isEdit ? canAdmin('classes', 'edit') : canAdmin('classes', 'create');
+    const allowAssignMembers = canAdmin('classes', 'assignMembers');
+    const metaDisabledAttr = allowEditMeta ? '' : 'disabled';
+    const rosterDisabledAttr = allowAssignMembers ? '' : 'disabled';
+
     openModal(
       `
       <div class="admin-modal-header">
@@ -20944,11 +20954,11 @@
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
           <div class="admin-field">
             <label for="batchNameInp">Batch Name *</label>
-            <input type="text" class="admin-input" id="batchNameInp" required maxlength="120" value="${escapeHTML(batch.name)}" placeholder="e.g. HSK 2 Evening Cohort A" />
+            <input type="text" class="admin-input" id="batchNameInp" required maxlength="120" value="${escapeHTML(batch.name)}" placeholder="e.g. HSK 2 Evening Cohort A" ${metaDisabledAttr} />
           </div>
           <div class="admin-field">
             <label for="batchCourseSel">Course Level *</label>
-            <select id="batchCourseSel" class="admin-select" required>
+            <select id="batchCourseSel" class="admin-select" required ${metaDisabledAttr}>
               ${courseOptions
                 .map(
                   (c) =>
@@ -20964,13 +20974,13 @@
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
           <div class="admin-field">
             <label for="batchLessonSel">Focus Lesson Title</label>
-            <select id="batchLessonSel" class="admin-select">
+            <select id="batchLessonSel" class="admin-select" ${metaDisabledAttr}>
               ${renderLessonOptionsHtml(batch.courseLevel || initialCourse, batch.lessonId, batch.lessonTitle)}
             </select>
           </div>
           <div class="admin-field">
             <label for="batchTeacherSel">Assigned Teacher *</label>
-            <select id="batchTeacherSel" class="admin-select">
+            <select id="batchTeacherSel" class="admin-select" ${rosterDisabledAttr}>
               <option value="">-- Unassigned --</option>
               ${teachers
                 .map((t) => {
@@ -20986,7 +20996,7 @@
         <div class="admin-field" style="margin-bottom:12px;">
           <label for="batchStuDropdownTrigger">Active Students (<span id="batchSelectedStuCount">${selectedSet.size}</span> selected)</label>
           <div id="batchStudentDropdownWrap" class="admin-multiselect-wrap">
-            <button type="button" id="batchStuDropdownTrigger" class="admin-multiselect-trigger" aria-expanded="false" aria-controls="batchStuDropdownPanel">
+            <button type="button" id="batchStuDropdownTrigger" class="admin-multiselect-trigger" aria-expanded="false" aria-controls="batchStuDropdownPanel" ${rosterDisabledAttr}>
               <span id="batchStuTriggerText" class="admin-multiselect-trigger-text">${escapeHTML(buildTriggerLabel())}</span>
               <span class="admin-multiselect-caret" aria-hidden="true">▾</span>
             </button>
@@ -21003,7 +21013,7 @@
 
         <div class="admin-field" style="margin-bottom:16px;">
           <label for="batchNotesInp">Session Notes (Optional)</label>
-          <textarea id="batchNotesInp" class="admin-textarea" rows="2" maxlength="4000" placeholder="Shared notes for live online classes…">${escapeHTML(batch.sessionNotes || '')}</textarea>
+          <textarea id="batchNotesInp" class="admin-textarea" rows="2" maxlength="4000" placeholder="Shared notes for live online classes…" ${metaDisabledAttr}>${escapeHTML(batch.sessionNotes || '')}</textarea>
         </div>
 
         <div class="admin-modal-actions">
@@ -21119,32 +21129,40 @@
         e.preventDefault();
         const saveBtn = document.getElementById('btnSubmitBatchModal');
         const tSel = document.getElementById('batchTeacherSel');
-        const teacherUid = tSel ? tSel.value : '';
+        const teacherUid = allowAssignMembers ? (tSel ? tSel.value : '') : String(batch.teacherUid || '');
         const teacherObj = teachers.find((t) => t.uid === teacherUid);
-        const studentUids = Array.from(selectedSet);
+        const studentUids = allowAssignMembers
+          ? Array.from(selectedSet)
+          : Array.isArray(batch.studentUids)
+          ? batch.studentUids.slice()
+          : [];
         const preservedAtt = {};
         studentUids.forEach((uid) => {
           if (existingAttendanceMap[uid]) preservedAtt[uid] = existingAttendanceMap[uid];
         });
 
-        const selectedCourse = String(courseSel?.value || initialCourse).trim();
-        const selectedLessonId = String(lessonSel?.value || '').trim();
-        const selectedLessonTitle = String(
-          lessonSel?.selectedOptions?.[0]?.getAttribute('data-lesson-title') || ''
-        ).trim();
+        const selectedCourse = allowEditMeta
+          ? String(courseSel?.value || initialCourse).trim()
+          : String(batch.courseLevel || initialCourse).trim();
+        const selectedLessonId = allowEditMeta
+          ? String(lessonSel?.value || '').trim()
+          : String(batch.lessonId || '').trim();
+        const selectedLessonTitle = allowEditMeta
+          ? String(lessonSel?.selectedOptions?.[0]?.getAttribute('data-lesson-title') || '').trim()
+          : String(batch.lessonTitle || '').trim();
 
         const payload = {
           batchId: batch.batchId,
-          name: String(document.getElementById('batchNameInp')?.value || '').trim(),
+          name: allowEditMeta ? String(document.getElementById('batchNameInp')?.value || '').trim() : String(batch.name || '').trim(),
           courseLevel: selectedCourse || 'HSK 2',
           lessonId: selectedLessonId,
           lessonTitle: selectedLessonTitle,
           teacherUid,
-          teacherName: teacherObj ? teacherObj.displayName : '',
+          teacherName: teacherObj ? teacherObj.displayName : String(batch.teacherName || ''),
           studentUids,
           attendanceByStudent: preservedAtt,
           scheduleSlots: Array.isArray(batch.scheduleSlots) ? batch.scheduleSlots : [],
-          sessionNotes: String(document.getElementById('batchNotesInp')?.value || '').trim()
+          sessionNotes: allowEditMeta ? String(document.getElementById('batchNotesInp')?.value || '').trim() : String(batch.sessionNotes || '').trim()
         };
 
         if (saveBtn) {
@@ -24314,6 +24332,7 @@ JiedeEdu Team</textarea>
     'stories',
     'reels',
     'lessons',
+    'pricing',
     'ranks',
     'games',
     'users',
@@ -24363,10 +24382,13 @@ JiedeEdu Team</textarea>
       return !state.rbac.loaded;
     }
     if (rbac.isSuperAdmin === true) return true;
-    if (moduleKey === 'pricing') {
+    if (moduleKey === 'pricing' && actionKey === 'view') {
       return (
-        hasRbacAction(rbac.permissions, 'home', actionKey) ||
-        hasRbacAction(rbac.permissions, 'lessons', actionKey === 'edit' ? 'manageCourses' : 'view')
+        hasRbacAction(rbac.permissions, 'pricing', 'view') ||
+        hasRbacAction(rbac.permissions, 'pricing', 'edit') ||
+        hasRbacAction(rbac.permissions, 'pricing', 'viewMargins') ||
+        hasRbacAction(rbac.permissions, 'pricing', 'editMargins') ||
+        hasRbacAction(rbac.permissions, 'pricing', 'manageVouchers')
       );
     }
     return hasRbacAction(rbac.permissions, moduleKey, actionKey);
@@ -24396,10 +24418,13 @@ JiedeEdu Team</textarea>
       const allowed = canAdmin(tabKey, 'view');
       setElVisible(btn, allowed);
     });
+    const canSyncGithub = canAdmin('connection', 'syncGithub');
     const draftBtn = document.getElementById('btnAdminTopUploadDraft');
-    if (draftBtn) {
-      setElVisible(draftBtn, canAdmin('connection', 'syncGithub'));
-    }
+    if (draftBtn) setElVisible(draftBtn, canSyncGithub);
+    const alertSyncBtn = document.getElementById('btnAdminAlertSyncNow');
+    if (alertSyncBtn) setElVisible(alertSyncBtn, canSyncGithub);
+    const bannerDraftBtn = document.getElementById('btnAdminUploadLocalDraft');
+    if (bannerDraftBtn) setElVisible(bannerDraftBtn, canSyncGithub);
 
     const vp = viewportRef || document.getElementById('adminViewport');
     if (!vp || isOwnerAdminUser()) return;
@@ -24407,24 +24432,30 @@ JiedeEdu Team</textarea>
     const tab = state.activeTab;
     if (tab === 'home') {
       hideSelector(vp, '#btnSaveLogoOnly, #btnSaveFooterTextOnly, #btnSaveSiteConfig, #homeForm button[type="submit"], button[type="submit"]', canAdmin('home', 'edit'));
+      hideSelector(vp, '[data-media-upload-btn-for]', canAdmin('home', 'uploadMedia') && canAdmin('home', 'edit'));
+      hideSelector(vp, '#btnSyncAllToGithub, #btnSyncMediaToGithub', canSyncGithub);
     } else if (tab === 'stories') {
       hideSelector(vp, '#btnAddStory, #btnAddStoryVocab', canAdmin('stories', 'create'));
+      hideSelector(vp, '#btnUploadStoryExercises', canAdmin('stories', 'create') || canAdmin('stories', 'edit'));
       hideSelector(vp, '[data-edit-story]', canAdmin('stories', 'edit'));
       hideSelector(vp, '[data-del-story], [data-ex-del], [data-ex-group-del]', canAdmin('stories', 'delete'));
+      hideSelector(vp, '#exGenMissingAudioBtn', canAdmin('stories', 'generateAudio'));
     } else if (tab === 'reels') {
       hideSelector(vp, '#btnAddReel, #btnAddReelCategory', canAdmin('reels', 'create'));
       hideSelector(vp, '[data-edit-reel]', canAdmin('reels', 'edit'));
       hideSelector(vp, '[data-del-reel], [data-del-reel-cat]', canAdmin('reels', 'delete'));
+      hideSelector(vp, '[data-media-upload-btn-for]', canAdmin('reels', 'uploadMedia'));
     } else if (tab === 'lessons') {
       hideSelector(vp, '#btnAddLesson, #btnAddLessonVideo, #btnAddLessonPdf, #btnAddLessonVocab, #btnAddLessonWriting', canAdmin('lessons', 'create'));
+      hideSelector(vp, '#btnUploadLessonExercises', canAdmin('lessons', 'create') || canAdmin('lessons', 'edit'));
       hideSelector(vp, '[data-edit-lesson]', canAdmin('lessons', 'edit'));
       hideSelector(vp, '[data-del-lesson], [data-wm-del], [data-wm-pw-del], [data-wm-cm-del], [data-ex-del], [data-ex-group-del]', canAdmin('lessons', 'delete'));
-      hideSelector(vp, '[data-edit-subject], [data-del-subject], [data-edit-course], [data-del-course]', canAdmin('lessons', 'manageCourses'));
-      hideSelector(vp, '#btnGenLessonFullAudio', canAdmin('lessons', 'generateAudio'));
-      hideSelector(vp, '#btnSyncPendingCloudPdfs', canAdmin('connection', 'syncGithub') || canAdmin('lessons', 'edit'));
+      hideSelector(vp, '#btnAddSubject, #btnAddCourse, [data-edit-subject], [data-del-subject], [data-edit-course], [data-del-course]', canAdmin('lessons', 'manageCourses'));
+      hideSelector(vp, '#btnGenLessonFullAudio, #pmGenMissingBtn, #exGenMissingAudioBtn', canAdmin('lessons', 'generateAudio'));
+      hideSelector(vp, '#btnSyncPendingCloudPdfs', canSyncGithub || canAdmin('lessons', 'edit'));
     } else if (tab === 'ranks') {
-      hideSelector(vp, '#btnAddRank, [data-add-rank]', canAdmin('ranks', 'create'));
-      hideSelector(vp, '#btnSaveLearningRanks, button[type="submit"]', canAdmin('ranks', 'edit'));
+      hideSelector(vp, '#btnAddLearningRank, #btnAddRank, [data-add-rank]', canAdmin('ranks', 'create'));
+      hideSelector(vp, '[data-edit-rank], #btnResetDefaultRanks, #btnSaveLearningRanks, button[type="submit"]', canAdmin('ranks', 'edit'));
       hideSelector(vp, '[data-del-rank]', canAdmin('ranks', 'delete'));
     } else if (tab === 'games') {
       hideSelector(vp, '#btnAddGame', canAdmin('games', 'create'));
@@ -24432,25 +24463,33 @@ JiedeEdu Team</textarea>
       hideSelector(vp, '[data-del-game]', canAdmin('games', 'delete'));
     } else if (tab === 'users') {
       hideSelector(vp, '#btnAddStudentAccount', canAdmin('users', 'create'));
-      hideSelector(vp, '#btnPurgeStuckEmail', canAdmin('users', 'delete'));
+      hideSelector(vp, '#btnPurgeStuckEmail, [data-u-del]', canAdmin('users', 'delete'));
       hideSelector(vp, '#btnExportUsersXlsx', canAdmin('users', 'exportExcel'));
-      hideSelector(vp, '#btnSyncUsersToDb, #btnReloadRepoUsersXlsx, #inputImportUsersXlsx', canAdmin('users', 'edit'));
+      hideSelector(vp, '#btnSyncUsersToDb', canAdmin('users', 'edit') || canAdmin('users', 'exportExcel'));
+      hideSelector(vp, '#btnReloadRepoUsersXlsx, #inputImportUsersXlsx', canAdmin('users', 'edit'));
       const importLabel = vp.querySelector('#inputImportUsersXlsx')?.closest('label');
       if (importLabel) setElVisible(importLabel, canAdmin('users', 'edit'));
-      hideSelector(vp, '#btnSaveInactivityTimeout, [data-u-membership]', canAdmin('users', 'edit'));
+      hideSelector(vp, '#btnSaveInactivityTimeout, [data-u-membership], [data-u-edit]', canAdmin('users', 'edit'));
       hideSelector(vp, '[data-u-resetpw]', canAdmin('users', 'resetPassword'));
       hideSelector(vp, '[data-adm-approve], [data-adm-reject]', canAdmin('users', 'approveRequests'));
     } else if (tab === 'welcomeEmail') {
       hideSelector(vp, '#btnSaveWelcomeTemplate', canAdmin('welcomeEmail', 'edit'));
-      hideSelector(vp, '#btnSendWelcomeTest', canAdmin('welcomeEmail', 'sendEmail'));
+      hideSelector(vp, '#btnSendWelcomeTest, [data-wsend-id], [data-wdismiss-id]', canAdmin('welcomeEmail', 'sendEmail'));
+      hideSelector(
+        vp,
+        '#btnConnectGmailSender, #btnClearEmailjsPrivateKey, #btnSaveEmailApiSettings, #btnSaveAppsScriptRelay, #btnGenerateRelaySecret',
+        canAdmin('welcomeEmail', 'manageSmtp')
+      );
     } else if (tab === 'classes') {
       hideSelector(vp, '#btnCreateClassBatch', canAdmin('classes', 'create'));
-      hideSelector(vp, '[data-edit-batch]', canAdmin('classes', 'edit'));
+      hideSelector(vp, '[data-edit-batch]', canAdmin('classes', 'edit') || canAdmin('classes', 'assignMembers'));
       hideSelector(vp, '[data-del-batch]', canAdmin('classes', 'delete'));
     } else if (tab === 'reviews') {
       hideSelector(vp, '[data-delete-review-id]', canAdmin('reviews', 'delete'));
     } else if (tab === 'connection') {
-      hideSelector(vp, '#btnSyncAllToGithub, #btnSyncMediaToGithub, #btnConnReclaimStorage', canAdmin('connection', 'syncGithub'));
+      hideSelector(vp, '#btnMasterConnectionSync, #btnSyncAllToGithub, #btnSyncMediaToGithub', canSyncGithub);
+      hideSelector(vp, '#btnConnScanUnusedMedia, #btnConnReclaimStorage', canAdmin('connection', 'manageStorage'));
+      hideSelector(vp, '#btnConnExportAll', canAdmin('connection', 'exportBackup'));
     }
   }
 
@@ -24501,17 +24540,23 @@ JiedeEdu Team</textarea>
       edit: 'Edit',
       delete: 'Delete',
       uploadMedia: 'Upload Media',
-      generateAudio: 'Generate Audio',
-      manageCourses: 'Manage Courses',
-      approveRequests: 'Approve Requests',
-      resetPassword: 'Reset Password',
-      exportExcel: 'Export Excel',
-      assignRoles: 'Assign Roles',
-      sendEmail: 'Send Email',
-      manageSmtp: 'Manage SMTP',
-      assignMembers: 'Assign Members',
-      exportData: 'Export Data',
-      syncGithub: 'Sync GitHub',
+      generateAudio: 'Generate Audio / Import',
+      manageCourses: 'Manage Subjects & Courses',
+      viewMargins: 'View Margins & Salaries',
+      editMargins: 'Edit Margins & Salaries',
+      manageVouchers: 'Manage Vouchers',
+      approveRequests: 'Approve / Reject Payments',
+      resetPassword: 'Reset Passwords',
+      exportExcel: 'Export / Sync Excel',
+      assignRoles: 'Assign Admin Roles',
+      sendEmail: 'Send Emails',
+      manageSmtp: 'Manage SMTP & Relays',
+      assignMembers: 'Assign Teachers & Students',
+      gradeAttempts: 'Grade Attempts',
+      exportData: 'Export',
+      syncGithub: 'Sync to GitHub / Upload Draft',
+      manageStorage: 'Manage Storage & Cleanup',
+      exportBackup: 'Export All Backup',
       manageDepartments: 'Manage Departments',
       manageRoles: 'Manage Roles'
     };
@@ -24526,14 +24571,15 @@ JiedeEdu Team</textarea>
       { key: 'stories', label: 'Stories & Exercises', actions: ['view', 'create', 'edit', 'delete', 'generateAudio'] },
       { key: 'reels', label: 'Short Reels', actions: ['view', 'create', 'edit', 'delete', 'uploadMedia'] },
       { key: 'lessons', label: 'Lessons & Exercises', actions: ['view', 'create', 'edit', 'delete', 'manageCourses', 'generateAudio'] },
+      { key: 'pricing', label: 'Pricing & Margins', actions: ['view', 'edit', 'viewMargins', 'editMargins', 'manageVouchers'] },
       { key: 'ranks', label: 'Learning Rank', actions: ['view', 'create', 'edit', 'delete'] },
       { key: 'games', label: 'Wordwall Games', actions: ['view', 'create', 'edit', 'delete'] },
       { key: 'users', label: 'Users & Memberships', actions: ['view', 'create', 'edit', 'delete', 'approveRequests', 'resetPassword', 'exportExcel', 'assignRoles'] },
       { key: 'welcomeEmail', label: 'Email Templates', actions: ['view', 'edit', 'sendEmail', 'manageSmtp'] },
       { key: 'classes', label: 'Classes & Batches', actions: ['view', 'create', 'edit', 'delete', 'assignMembers'] },
-      { key: 'mockExams', label: 'Mock Exams', actions: ['view', 'create', 'edit', 'delete', 'exportData'] },
+      { key: 'mockExams', label: 'Mock Exams', actions: ['view', 'create', 'edit', 'delete', 'gradeAttempts', 'exportData'] },
       { key: 'reviews', label: 'Reviews', actions: ['view', 'delete'] },
-      { key: 'connection', label: 'Connection', actions: ['view', 'syncGithub'] },
+      { key: 'connection', label: 'Connection', actions: ['view', 'syncGithub', 'manageStorage', 'exportBackup'] },
       { key: 'rolesPermissions', label: 'Roles and Permission', actions: ['view', 'manageDepartments', 'manageRoles', 'assignRoles'] }
     ];
   }
@@ -25215,6 +25261,7 @@ JiedeEdu Team</textarea>
           getCourseSubjects: () => (state.siteConfig && state.siteConfig.courseSubjects) || {},
           getAuthHeaders: (opts) => buildAdminAuthHeaders(opts),
           refreshAuthHeaders: (explicitBase, allowPrompt) => recoverAdminAuthHeadersOn401(explicitBase, allowPrompt),
+          can: (mod, act) => canAdmin(mod, act),
           saveSiteConfig: async (nextCfg) => {
             if (window.LinguaAuth && typeof window.LinguaAuth.saveSiteConfig === 'function') {
               const saved = await window.LinguaAuth.saveSiteConfig(nextCfg);
@@ -25245,6 +25292,7 @@ JiedeEdu Team</textarea>
     if (!adminMockExamManager) {
       adminMockExamManager = window.LinguaMockExamManager.create({
         isAdmin: () => true,
+        can: (action) => canAdmin('mockExams', action),
         getApiBase: () => {
           if (window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function') {
             return window.LinguaBackend.getApiBase();

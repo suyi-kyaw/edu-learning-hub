@@ -3756,16 +3756,22 @@ const RBAC_ACTION_LABELS_SERVER = {
   delete: 'Delete',
   uploadMedia: 'Upload Media',
   generateAudio: 'Generate Audio / Import',
-  manageCourses: 'Courses & Pricing',
+  manageCourses: 'Manage Subjects & Courses',
+  viewMargins: 'View Margins & Salaries',
+  editMargins: 'Edit Margins & Salaries',
+  manageVouchers: 'Manage Vouchers',
   approveRequests: 'Approve / Reject Payments',
   resetPassword: 'Reset Passwords',
   exportExcel: 'Export / Sync Excel',
   assignRoles: 'Assign Admin Roles',
   sendEmail: 'Send Emails',
-  manageSmtp: 'Manage SMTP',
+  manageSmtp: 'Manage SMTP & Relays',
   assignMembers: 'Assign Teachers & Students',
+  gradeAttempts: 'Grade Attempts',
   exportData: 'Export',
   syncGithub: 'Sync to GitHub / Upload Draft',
+  manageStorage: 'Manage Storage & Cleanup',
+  exportBackup: 'Export All Backup',
   manageDepartments: 'Manage Departments',
   manageRoles: 'Manage Roles'
 };
@@ -3774,20 +3780,61 @@ const RBAC_MODULE_CATALOG_SERVER = [
   { key: 'stories', label: 'Stories & Exercises', actions: ['view', 'create', 'edit', 'delete', 'generateAudio'] },
   { key: 'reels', label: 'Short Reels', actions: ['view', 'create', 'edit', 'delete', 'uploadMedia'] },
   { key: 'lessons', label: 'Lessons & Exercises', actions: ['view', 'create', 'edit', 'delete', 'manageCourses', 'generateAudio'] },
+  { key: 'pricing', label: 'Pricing & Margins', actions: ['view', 'edit', 'viewMargins', 'editMargins', 'manageVouchers'] },
   { key: 'ranks', label: 'Learning Rank', actions: ['view', 'create', 'edit', 'delete'] },
   { key: 'games', label: 'Wordwall Games', actions: ['view', 'create', 'edit', 'delete'] },
   { key: 'users', label: 'Users & Memberships', actions: ['view', 'create', 'edit', 'delete', 'approveRequests', 'resetPassword', 'exportExcel', 'assignRoles'] },
   { key: 'welcomeEmail', label: 'Email Templates', actions: ['view', 'edit', 'sendEmail', 'manageSmtp'] },
   { key: 'classes', label: 'Classes & Batches', actions: ['view', 'create', 'edit', 'delete', 'assignMembers'] },
-  { key: 'mockExams', label: 'Mock Exams', actions: ['view', 'create', 'edit', 'delete', 'exportData'] },
+  { key: 'mockExams', label: 'Mock Exams', actions: ['view', 'create', 'edit', 'delete', 'gradeAttempts', 'exportData'] },
   { key: 'reviews', label: 'Reviews', actions: ['view', 'delete'] },
-  { key: 'connection', label: 'Connection', actions: ['view', 'syncGithub'] },
+  { key: 'connection', label: 'Connection', actions: ['view', 'syncGithub', 'manageStorage', 'exportBackup'] },
   { key: 'rolesPermissions', label: 'Roles and Permission', actions: ['view', 'manageDepartments', 'manageRoles', 'assignRoles'] }
+];
+
+const MEDIA_UPLOAD_PERMISSIONS_SERVER = [
+  ['home', 'uploadMedia'],
+  ['home', 'edit'],
+  ['reels', 'uploadMedia'],
+  ['reels', 'create'],
+  ['reels', 'edit'],
+  ['lessons', 'create'],
+  ['lessons', 'edit'],
+  ['stories', 'create'],
+  ['stories', 'edit'],
+  ['games', 'create'],
+  ['games', 'edit'],
+  ['mockExams', 'create'],
+  ['mockExams', 'edit']
+];
+
+const MEDIA_LIBRARY_VIEW_PERMISSIONS_SERVER = [
+  ...MEDIA_UPLOAD_PERMISSIONS_SERVER,
+  ['home', 'view'],
+  ['reels', 'view'],
+  ['lessons', 'view'],
+  ['stories', 'view'],
+  ['games', 'view'],
+  ['mockExams', 'view'],
+  ['connection', 'view'],
+  ['connection', 'manageStorage']
 ];
 
 function buildFullPermissionsMapServer() {
   const perms = {};
   RBAC_MODULE_CATALOG_SERVER.forEach((mod) => { perms[mod.key] = mod.actions.slice(); });
+  return perms;
+}
+function buildDefaultSystemAdminPermissionsServer() {
+  const perms = {};
+  RBAC_MODULE_CATALOG_SERVER.forEach((mod) => {
+    if (mod.key === 'pricing') return;
+    if (mod.key === 'connection') {
+      perms[mod.key] = mod.actions.filter((a) => a !== 'manageStorage' && a !== 'exportBackup');
+      return;
+    }
+    perms[mod.key] = mod.actions.slice();
+  });
   return perms;
 }
 function sanitizePermissionsMapServer(raw) {
@@ -3805,6 +3852,9 @@ function sanitizePermissionsMapServer(raw) {
         .map(([actionKey]) => String(actionKey || '').trim());
     }
     const clean = Array.from(new Set(rawActions.filter((a) => allowed.has(a))));
+    if (mod.key === 'pricing' && clean.includes('editMargins') && !clean.includes('viewMargins')) {
+      clean.push('viewMargins');
+    }
     if (clean.length > 0 && !clean.includes('view') && allowed.has('view')) clean.unshift('view');
     if (clean.length > 0) out[mod.key] = clean;
   });
@@ -3830,7 +3880,7 @@ function buildDefaultRbacConfigServer() {
           stories: ['view', 'create', 'edit', 'delete', 'generateAudio'],
           lessons: ['view', 'create', 'edit', 'delete', 'manageCourses', 'generateAudio'],
           ranks: ['view', 'create', 'edit', 'delete'],
-          mockExams: ['view', 'create', 'edit', 'delete', 'exportData']
+          mockExams: ['view', 'create', 'edit', 'delete', 'gradeAttempts', 'exportData']
         }),
         isDefault: true,
         createdAt: now,
@@ -3871,8 +3921,8 @@ function buildDefaultRbacConfigServer() {
         id: 'role_system_admin',
         name: 'System Administrator',
         departmentId: 'dept_it',
-        description: 'Full access across all Admin Portal modules and security controls.',
-        permissions: buildFullPermissionsMapServer(),
+        description: 'Platform configuration, content, sync, and access control (Pricing & Margins assigned separately by Super Admin).',
+        permissions: buildDefaultSystemAdminPermissionsServer(),
         isDefault: true,
         createdAt: now,
         updatedAt: now
@@ -3983,6 +4033,59 @@ function hasRbacPermissionServer(rbac, modKey, actionKey) {
   if (rbac.isSuperAdmin) return true;
   return Array.isArray(rbac.permissions?.[modKey]) && rbac.permissions[modKey].includes(actionKey);
 }
+function isSiteConfigFieldAllowedForRbacServer(fieldKey, rbac) {
+  if (!rbac) return false;
+  if (rbac.isSuperAdmin) return true;
+  if (
+    fieldKey === 'pricingChart' ||
+    fieldKey === 'lessonPrice' ||
+    fieldKey === 'practicePrice' ||
+    fieldKey === 'coursePrices' ||
+    fieldKey === 'coursePracticePrices'
+  ) {
+    return hasRbacPermissionServer(rbac, 'pricing', 'edit');
+  }
+  if (fieldKey === 'learningRanks') {
+    return (
+      hasRbacPermissionServer(rbac, 'ranks', 'create') ||
+      hasRbacPermissionServer(rbac, 'ranks', 'edit') ||
+      hasRbacPermissionServer(rbac, 'ranks', 'delete')
+    );
+  }
+  if (
+    fieldKey === 'subjects' ||
+    fieldKey === 'courses' ||
+    fieldKey === 'courseSubjects' ||
+    fieldKey === 'courseOrder' ||
+    fieldKey === 'subjectOrder' ||
+    fieldKey === 'hiddenCourses' ||
+    fieldKey === 'courseIntroVideos'
+  ) {
+    return hasRbacPermissionServer(rbac, 'lessons', 'manageCourses');
+  }
+  if (fieldKey === 'reelCategories') {
+    return (
+      hasRbacPermissionServer(rbac, 'reels', 'create') ||
+      hasRbacPermissionServer(rbac, 'reels', 'edit') ||
+      hasRbacPermissionServer(rbac, 'reels', 'delete')
+    );
+  }
+  if (fieldKey === 'inactivityTimeoutMinutes' || fieldKey === 'sessionTimeoutMinutes') {
+    return hasRbacPermissionServer(rbac, 'users', 'edit');
+  }
+  if (
+    fieldKey === 'siteLogoUrl' ||
+    fieldKey === 'heroBannerUrl' ||
+    fieldKey === 'heroImageUrl' ||
+    fieldKey === 'contactBannerUrl'
+  ) {
+    return hasRbacPermissionServer(rbac, 'home', 'edit') || hasRbacPermissionServer(rbac, 'home', 'uploadMedia');
+  }
+  if (fieldKey === 'updatedAt' || fieldKey === '_pendingServerSync' || fieldKey === '_savedLocallyOnly') {
+    return true;
+  }
+  return hasRbacPermissionServer(rbac, 'home', 'edit');
+}
 function requireAdminPermission(modKey, actionKey) {
   return (req, res, next) => {
     requireAdminToken(req, res, () => {
@@ -3999,6 +4102,38 @@ function requireAdminAnyPermission(checks) {
   return (req, res, next) => {
     requireAdminToken(req, res, () => {
       const rbac = resolveUserRbacServer(req.adminUser);
+      req.adminRbac = rbac;
+      if (!checks.some(([m, a]) => hasRbacPermissionServer(rbac, m, a))) {
+        return res.status(403).json({ success: false, code: 'permission-denied', error: 'Permission denied for this admin action.' });
+      }
+      return next();
+    });
+  };
+}
+function requireTeacherOrAdminPermission(modKey, actionKey) {
+  return (req, res, next) => {
+    requireTeacherOrAdminToken(req, res, () => {
+      const user = req.authUser;
+      const email = String(user?.email || '').trim().toLowerCase();
+      const isAdmin = user?.role === 'admin' || email === ADMIN_EMAIL.toLowerCase();
+      if (!isAdmin) return next();
+      const rbac = resolveUserRbacServer(user);
+      req.adminRbac = rbac;
+      if (!hasRbacPermissionServer(rbac, modKey, actionKey)) {
+        return res.status(403).json({ success: false, code: 'permission-denied', error: `Permission denied: missing "${modKey}.${actionKey}" access.` });
+      }
+      return next();
+    });
+  };
+}
+function requireTeacherOrAdminAnyPermission(checks) {
+  return (req, res, next) => {
+    requireTeacherOrAdminToken(req, res, () => {
+      const user = req.authUser;
+      const email = String(user?.email || '').trim().toLowerCase();
+      const isAdmin = user?.role === 'admin' || email === ADMIN_EMAIL.toLowerCase();
+      if (!isAdmin) return next();
+      const rbac = resolveUserRbacServer(user);
       req.adminRbac = rbac;
       if (!checks.some(([m, a]) => hasRbacPermissionServer(rbac, m, a))) {
         return res.status(403).json({ success: false, code: 'permission-denied', error: 'Permission denied for this admin action.' });
@@ -4978,7 +5113,7 @@ app.get(['/api/database/bundle', '/api/bundle'], (req, res) => {
 });
 
 // Database Sync Endpoint (Parity with Cloudflare Worker API)
-app.post('/api/database/sync', requireAdminToken, jsonParser, (req, res) => {
+app.post('/api/database/sync', requireAdminPermission('connection', 'syncGithub'), jsonParser, (req, res) => {
   try {
     const domain = String(req.body?.domain || 'lessons').toLowerCase();
     const sheets = req.body?.sheets;
@@ -5076,7 +5211,7 @@ app.post('/api/database/sync', requireAdminToken, jsonParser, (req, res) => {
   }
 });
 
-app.post('/api/database/force-sync', requireAdminToken, jsonParser, (req, res) => {
+app.post('/api/database/force-sync', requireAdminPermission('connection', 'syncGithub'), jsonParser, (req, res) => {
   try {
     const domain = String(req.body?.domain || 'stories').toLowerCase();
     const sheets = req.body?.sheets;
@@ -6971,7 +7106,7 @@ app.delete('/api/requests/:requestId', requireAuthToken, (req, res) => {
 // --- Protected Admin Endpoints ---
 
 // Legacy raw workbook upload (used by curriculum Excel uploader)
-app.post('/api/upload-excel', requireAdminToken, express.raw({ type: '*/*', limit: '25mb' }), (req, res) => {
+app.post('/api/upload-excel', requireAdminAnyPermission([['lessons', 'create'], ['lessons', 'edit'], ['stories', 'create'], ['stories', 'edit']]), express.raw({ type: '*/*', limit: '25mb' }), (req, res) => {
   try {
     const excelPath = path.join(__dirname, 'data', 'lessons.xlsx');
     if (!req.body || req.body.length === 0) {
@@ -7002,10 +7137,46 @@ app.post('/api/upload-excel', requireAdminToken, express.raw({ type: '*/*', limi
 });
 
 // Update homepage / contact / featured config cache on disk
+const SITE_CONFIG_ANY_PERMISSIONS_SERVER = [
+  ['home', 'edit'],
+  ['home', 'uploadMedia'],
+  ['pricing', 'edit'],
+  ['ranks', 'create'],
+  ['ranks', 'edit'],
+  ['ranks', 'delete'],
+  ['lessons', 'manageCourses'],
+  ['reels', 'create'],
+  ['reels', 'edit'],
+  ['reels', 'delete'],
+  ['users', 'edit']
+];
 const handleAdminSiteConfigSave = async (req, res) => {
   try {
     const existing = readSiteConfigFile();
-    const mergedInput = { ...existing, ...(req.body && typeof req.body === 'object' ? req.body : {}) };
+    const rawBody = req.body && typeof req.body === 'object' ? req.body : {};
+    const rbac = req.adminRbac;
+    const filteredBody = {};
+    let allowedChangedCount = 0;
+    const deniedChanged = [];
+    for (const [k, v] of Object.entries(rawBody)) {
+      if (k === '_pendingServerSync' || k === '_savedLocallyOnly') continue;
+      if (!rbac || rbac.isSuperAdmin || isSiteConfigFieldAllowedForRbacServer(k, rbac)) {
+        filteredBody[k] = v;
+        if (JSON.stringify(existing[k]) !== JSON.stringify(v)) {
+          allowedChangedCount++;
+        }
+      } else if (JSON.stringify(existing[k]) !== JSON.stringify(v)) {
+        deniedChanged.push(k);
+      }
+    }
+    if (deniedChanged.length > 0 && allowedChangedCount === 0) {
+      return res.status(403).json({
+        success: false,
+        code: 'permission-denied',
+        error: `Permission denied: your role cannot modify site configuration field(s): ${deniedChanged.join(', ')}.`
+      });
+    }
+    const mergedInput = { ...existing, ...filteredBody };
     const clean = sanitizeSiteConfigInput(mergedInput);
     clean.updatedAt = new Date().toISOString();
     const serialized = JSON.stringify(clean, null, 2);
@@ -7021,10 +7192,10 @@ const handleAdminSiteConfigSave = async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 };
-app.put('/api/admin/site-config', requireAdminAnyPermission([['home', 'edit'], ['ranks', 'edit'], ['lessons', 'manageCourses']]), jsonParser, handleAdminSiteConfigSave);
-app.post('/api/admin/site-config', requireAdminAnyPermission([['home', 'edit'], ['ranks', 'edit'], ['lessons', 'manageCourses']]), jsonParser, handleAdminSiteConfigSave);
-app.put('/api/site-config', requireAdminAnyPermission([['home', 'edit'], ['ranks', 'edit'], ['lessons', 'manageCourses']]), jsonParser, handleAdminSiteConfigSave);
-app.post('/api/site-config', requireAdminAnyPermission([['home', 'edit'], ['ranks', 'edit'], ['lessons', 'manageCourses']]), jsonParser, handleAdminSiteConfigSave);
+app.put('/api/admin/site-config', requireAdminAnyPermission(SITE_CONFIG_ANY_PERMISSIONS_SERVER), jsonParser, handleAdminSiteConfigSave);
+app.post('/api/admin/site-config', requireAdminAnyPermission(SITE_CONFIG_ANY_PERMISSIONS_SERVER), jsonParser, handleAdminSiteConfigSave);
+app.put('/api/site-config', requireAdminAnyPermission(SITE_CONFIG_ANY_PERMISSIONS_SERVER), jsonParser, handleAdminSiteConfigSave);
+app.post('/api/site-config', requireAdminAnyPermission(SITE_CONFIG_ANY_PERMISSIONS_SERVER), jsonParser, handleAdminSiteConfigSave);
 
 // =============================================================================
 // Private Pricing Margins (Teacher Salary / Jiede Profit) & Voucher Registry
@@ -7119,16 +7290,37 @@ function incrementVoucherUsageServer(code) {
   }
 }
 
-app.get('/api/admin/pricing-margins', requireAdminAnyPermission([['home', 'edit'], ['users', 'view'], ['lessons', 'manageCourses']]), (req, res) => {
-  try {
-    const priv = readPrivatePricingStore();
-    res.json({ success: true, teacherMargins: priv.teacherMargins, vouchers: priv.vouchers, updatedAt: priv.updatedAt });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message || 'Failed to load pricing margins.' });
+app.get(
+  '/api/admin/pricing-margins',
+  requireAdminAnyPermission([
+    ['pricing', 'view'],
+    ['pricing', 'edit'],
+    ['pricing', 'viewMargins'],
+    ['pricing', 'editMargins'],
+    ['pricing', 'manageVouchers']
+  ]),
+  (req, res) => {
+    try {
+      const priv = readPrivatePricingStore();
+      const canViewMargins =
+        hasRbacPermissionServer(req.adminRbac, 'pricing', 'viewMargins') ||
+        hasRbacPermissionServer(req.adminRbac, 'pricing', 'editMargins');
+      const canViewVouchers =
+        hasRbacPermissionServer(req.adminRbac, 'pricing', 'manageVouchers') ||
+        hasRbacPermissionServer(req.adminRbac, 'pricing', 'view');
+      res.json({
+        success: true,
+        teacherMargins: canViewMargins ? priv.teacherMargins : {},
+        vouchers: canViewVouchers ? priv.vouchers : [],
+        updatedAt: priv.updatedAt
+      });
+    } catch (err) {
+      res.status(500).json({ success: false, error: err.message || 'Failed to load pricing margins.' });
+    }
   }
-});
+);
 
-app.put('/api/admin/pricing-margins', requireAdminAnyPermission([['home', 'edit'], ['lessons', 'manageCourses']]), jsonParser, (req, res) => {
+app.put('/api/admin/pricing-margins', requireAdminPermission('pricing', 'editMargins'), jsonParser, (req, res) => {
   try {
     const priv = readPrivatePricingStore();
     const rawMargins = req.body && typeof req.body.teacherMargins === 'object' && req.body.teacherMargins ? req.body.teacherMargins : {};
@@ -7139,13 +7331,21 @@ app.put('/api/admin/pricing-margins', requireAdminAnyPermission([['home', 'edit'
       nextMargins[cleanKey] = sanitizeTeacherMarginEntry(v);
     }
     const saved = writePrivatePricingStore({ ...priv, teacherMargins: nextMargins });
-    res.json({ success: true, teacherMargins: saved.teacherMargins, vouchers: saved.vouchers, updatedAt: saved.updatedAt });
+    const canViewVouchers =
+      hasRbacPermissionServer(req.adminRbac, 'pricing', 'manageVouchers') ||
+      hasRbacPermissionServer(req.adminRbac, 'pricing', 'view');
+    res.json({
+      success: true,
+      teacherMargins: saved.teacherMargins,
+      vouchers: canViewVouchers ? saved.vouchers : [],
+      updatedAt: saved.updatedAt
+    });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message || 'Failed to save pricing margins.' });
   }
 });
 
-app.post('/api/admin/vouchers', requireAdminAnyPermission([['home', 'edit'], ['lessons', 'manageCourses']]), jsonParser, (req, res) => {
+app.post('/api/admin/vouchers', requireAdminPermission('pricing', 'manageVouchers'), jsonParser, (req, res) => {
   try {
     const priv = readPrivatePricingStore();
     const entry = sanitizeVoucherEntry(req.body || {});
@@ -7163,7 +7363,7 @@ app.post('/api/admin/vouchers', requireAdminAnyPermission([['home', 'edit'], ['l
   }
 });
 
-app.put('/api/admin/vouchers/:id', requireAdminAnyPermission([['home', 'edit'], ['lessons', 'manageCourses']]), jsonParser, (req, res) => {
+app.put('/api/admin/vouchers/:id', requireAdminPermission('pricing', 'manageVouchers'), jsonParser, (req, res) => {
   try {
     const id = String(req.params.id || '').trim();
     const priv = readPrivatePricingStore();
@@ -7183,7 +7383,7 @@ app.put('/api/admin/vouchers/:id', requireAdminAnyPermission([['home', 'edit'], 
   }
 });
 
-app.delete('/api/admin/vouchers/:id', requireAdminAnyPermission([['home', 'edit'], ['lessons', 'manageCourses']]), (req, res) => {
+app.delete('/api/admin/vouchers/:id', requireAdminPermission('pricing', 'manageVouchers'), (req, res) => {
   try {
     const id = String(req.params.id || '').trim();
     const priv = readPrivatePricingStore();
@@ -7643,7 +7843,7 @@ const EXPRESS_CHUNK_BYTES = 256 * 1024;
 const EXPRESS_UPLOAD_STAGING_DIR = path.join(__dirname, 'assets', 'uploads', '.staging');
 const expressChunkSessions = new Map();
 
-app.post(['/api/admin/upload-media/init', '/api/teacher/upload-media/init'], requireTeacherOrAdminToken, jsonParser, (req, res) => {
+app.post(['/api/admin/upload-media/init', '/api/teacher/upload-media/init'], requireTeacherOrAdminAnyPermission(MEDIA_UPLOAD_PERMISSIONS_SERVER), jsonParser, (req, res) => {
   try {
     const filename = String(req.body?.filename || '').trim();
     const size = Number(req.body?.size) || 0;
@@ -7698,7 +7898,7 @@ app.post(['/api/admin/upload-media/init', '/api/teacher/upload-media/init'], req
 
 app.put(
   ['/api/admin/upload-media/chunk', '/api/teacher/upload-media/chunk'],
-  requireTeacherOrAdminToken,
+  requireTeacherOrAdminAnyPermission(MEDIA_UPLOAD_PERMISSIONS_SERVER),
   express.raw({ type: () => true, limit: '8mb' }),
   (req, res) => {
     try {
@@ -7724,7 +7924,7 @@ app.put(
   }
 );
 
-app.post(['/api/admin/upload-media/complete', '/api/teacher/upload-media/complete'], requireTeacherOrAdminToken, jsonParser, (req, res) => {
+app.post(['/api/admin/upload-media/complete', '/api/teacher/upload-media/complete'], requireTeacherOrAdminAnyPermission(MEDIA_UPLOAD_PERMISSIONS_SERVER), jsonParser, (req, res) => {
   try {
     const mediaId = String(req.body?.mediaId || '').trim();
     const session = expressChunkSessions.get(mediaId);
@@ -7786,7 +7986,7 @@ app.post(['/api/admin/upload-media/complete', '/api/teacher/upload-media/complet
   }
 });
 
-app.all(['/api/admin/upload-media/abort', '/api/teacher/upload-media/abort'], requireTeacherOrAdminToken, jsonParser, (req, res) => {
+app.all(['/api/admin/upload-media/abort', '/api/teacher/upload-media/abort'], requireTeacherOrAdminAnyPermission(MEDIA_UPLOAD_PERMISSIONS_SERVER), jsonParser, (req, res) => {
   const mediaId = String(req.body?.mediaId || req.query.mediaId || '').trim();
   const session = expressChunkSessions.get(mediaId);
   if (session) {
@@ -8004,7 +8204,7 @@ app.post('/api/admin/generate-audio', requireAdminAnyPermission([['stories', 'ge
   }
 });
 
-app.post('/api/admin/upload-media', requireAdminToken, (req, res) => {
+app.post('/api/admin/upload-media', requireAdminAnyPermission(MEDIA_UPLOAD_PERMISSIONS_SERVER), (req, res) => {
   uploadMediaMiddleware.single('file')(req, res, async (err) => {
     if (err) {
       return res.status(400).json({ success: false, error: err.message || 'Media upload failed.' });
@@ -8079,7 +8279,7 @@ app.get('/api/media-index', (req, res) => {
   });
 });
 
-app.get('/api/admin/media-library', (req, res) => {
+app.get('/api/admin/media-library', requireAdminAnyPermission(MEDIA_LIBRARY_VIEW_PERMISSIONS_SERVER), (req, res) => {
   try {
     const items = [];
     const scanDir = (dirPath, urlPrefix, kindOverride) => {
@@ -9035,7 +9235,7 @@ app.get('/api/admin/users/export.xlsx', requireAdminPermission('users', 'exportE
   }
 });
 
-app.post('/api/admin/users/sync', requireAdminPermission('users', 'exportExcel'), jsonParser, async (req, res) => {
+app.post('/api/admin/users/sync', requireAdminAnyPermission([['users', 'edit'], ['users', 'exportExcel']]), jsonParser, async (req, res) => {
   try {
     const body = req.body || {};
     const inUsers = Array.isArray(body.users) ? body.users : [];
@@ -9712,7 +9912,7 @@ app.post('/api/admin/users/:uid/reset-password', requireAdminPermission('users',
   }
 });
 
-app.put('/api/admin/catalog', requireAdminToken, jsonParser, (req, res) => {
+app.put('/api/admin/catalog', requireAdminAnyPermission([['lessons', 'create'], ['lessons', 'edit'], ['lessons', 'delete'], ['lessons', 'manageCourses'], ['pricing', 'edit']]), jsonParser, (req, res) => {
   try {
     const items = Array.isArray(req.body?.items) ? req.body.items : [];
     const removeIds = Array.isArray(req.body?.removeIds) ? req.body.removeIds : [];
@@ -10734,7 +10934,7 @@ function scanLocalMediaCleanupAudit(opts = {}) {
   };
 }
 
-app.all('/api/admin/media-cleanup-preview', requireAdminPermission('connection', 'view'), jsonParser, (req, res) => {
+app.all('/api/admin/media-cleanup-preview', requireAdminAnyPermission([['connection', 'view'], ['connection', 'manageStorage']]), jsonParser, (req, res) => {
   const audit = scanLocalMediaCleanupAudit(req.body || {});
   return res.json({
     success: true,
@@ -10747,7 +10947,7 @@ app.all('/api/admin/media-cleanup-preview', requireAdminPermission('connection',
   });
 });
 
-app.post('/api/admin/media-cleanup-execute', requireAdminPermission('connection', 'syncGithub'), jsonParser, (req, res) => {
+app.post('/api/admin/media-cleanup-execute', requireAdminPermission('connection', 'manageStorage'), jsonParser, (req, res) => {
   const body = req.body || {};
   const audit = scanLocalMediaCleanupAudit(body);
 
@@ -11449,16 +11649,28 @@ app.get('/api/admin/classes', requireAdminPermission('classes', 'view'), (_req, 
 
 app.post('/api/admin/classes', requireAdminPermission('classes', 'create'), jsonParser, (req, res) => {
   try {
+    const canAssignMembers = hasRbacPermissionServer(req.adminRbac, 'classes', 'assignMembers');
+    const reqTeacherUid = String(req.body?.teacherUid || '').trim();
+    const reqStudents = Array.isArray(req.body?.studentUids) ? req.body.studentUids.filter(Boolean) : [];
+    if (!canAssignMembers && (reqTeacherUid || reqStudents.length > 0)) {
+      return res.status(403).json({
+        success: false,
+        code: 'permission-denied',
+        error: 'Permission denied: missing "classes.assignMembers" access to assign teachers or students.'
+      });
+    }
     const classesStore = readClassesStore();
     const authStore = readAuthStore();
     const rawId = String(req.body?.batchId || `batch_${Date.now()}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
-    const teacherUid = String(req.body?.teacherUid || '').trim();
+    const teacherUid = canAssignMembers ? reqTeacherUid : '';
     const teacherUser = teacherUid ? authStore.users?.[teacherUid] : null;
     const clean = sanitizeClassBatchServer(
       {
         ...(req.body || {}),
         batchId: rawId,
-        teacherName: req.body?.teacherName || teacherUser?.username || 'Unassigned'
+        teacherUid,
+        studentUids: canAssignMembers ? req.body?.studentUids : [],
+        teacherName: (canAssignMembers ? req.body?.teacherName : '') || teacherUser?.username || 'Unassigned'
       },
       classesStore.batches[rawId],
       req.authUser?.uid || 'admin'
@@ -11475,20 +11687,47 @@ app.post('/api/admin/classes', requireAdminPermission('classes', 'create'), json
   }
 });
 
-app.put('/api/admin/classes/:batchId', requireAdminPermission('classes', 'edit'), jsonParser, (req, res) => {
+app.put('/api/admin/classes/:batchId', requireAdminAnyPermission([['classes', 'edit'], ['classes', 'assignMembers']]), jsonParser, (req, res) => {
   try {
     const batchId = String(req.params.batchId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
     const classesStore = readClassesStore();
     const authStore = readAuthStore();
     const existing = classesStore.batches[batchId];
-    const teacherUid = req.body?.teacherUid !== undefined ? String(req.body.teacherUid || '').trim() : existing?.teacherUid || '';
+    const canEditBatch = hasRbacPermissionServer(req.adminRbac, 'classes', 'edit');
+    const canAssignMembers = hasRbacPermissionServer(req.adminRbac, 'classes', 'assignMembers');
+    const existingTeacherUid = String(existing?.teacherUid || '').trim();
+    const nextTeacherUid = req.body?.teacherUid !== undefined ? String(req.body.teacherUid || '').trim() : existingTeacherUid;
+    const existingStudentsJson = JSON.stringify((existing?.studentUids || []).slice().sort());
+    const nextStudentsArr = Array.isArray(req.body?.studentUids) ? req.body.studentUids.map((s) => String(s || '').trim()).filter(Boolean) : (existing?.studentUids || []);
+    const nextStudentsJson = JSON.stringify(nextStudentsArr.slice().sort());
+    const rosterChanged = nextTeacherUid !== existingTeacherUid || (req.body?.studentUids !== undefined && nextStudentsJson !== existingStudentsJson);
+    if (!canAssignMembers && rosterChanged) {
+      return res.status(403).json({
+        success: false,
+        code: 'permission-denied',
+        error: 'Permission denied: missing "classes.assignMembers" access to modify teachers or students.'
+      });
+    }
+    const teacherUid = canAssignMembers ? nextTeacherUid : existingTeacherUid;
     const teacherUser = teacherUid ? authStore.users?.[teacherUid] : null;
+    const mergedBody = canEditBatch
+      ? {
+          ...(req.body || {}),
+          teacherUid,
+          studentUids: canAssignMembers ? (req.body?.studentUids ?? existing?.studentUids ?? []) : (existing?.studentUids ?? [])
+        }
+      : {
+          ...(existing || {}),
+          teacherUid,
+          studentUids: req.body?.studentUids ?? existing?.studentUids ?? [],
+          teacherName: req.body?.teacherName
+        };
     const clean = sanitizeClassBatchServer(
       {
-        ...(req.body || {}),
+        ...mergedBody,
         batchId,
         teacherUid,
-        teacherName: req.body?.teacherName || teacherUser?.username || existing?.teacherName || 'Unassigned'
+        teacherName: (canAssignMembers ? req.body?.teacherName : '') || teacherUser?.username || existing?.teacherName || 'Unassigned'
       },
       existing,
       req.authUser?.uid || 'admin'
@@ -12032,7 +12271,7 @@ const uploadTeacherMediaMiddleware = multer({
   }
 });
 
-app.post('/api/teacher/upload-media', requireTeacherOrAdminToken, (req, res) => {
+app.post('/api/teacher/upload-media', requireTeacherOrAdminAnyPermission(MEDIA_UPLOAD_PERMISSIONS_SERVER), (req, res) => {
   uploadTeacherMediaMiddleware.single('file')(req, res, async (err) => {
     if (err) {
       return res.status(400).json({ success: false, error: err.message || 'Slide media upload failed.' });
@@ -13903,7 +14142,7 @@ async function gradeMockExamSubmissionServer(exam, rawAnswers) {
 }
 
 // --- Teacher & Admin Mock Exam Management APIs ---
-app.get('/api/teacher/mock-exams', requireTeacherOrAdminToken, (req, res) => {
+app.get('/api/teacher/mock-exams', requireTeacherOrAdminPermission('mockExams', 'view'), (req, res) => {
   try {
     const exams = readMockExamsFile();
     const attempts = readMockExamAttemptsFile();
@@ -13938,7 +14177,7 @@ app.get('/api/teacher/mock-exams', requireTeacherOrAdminToken, (req, res) => {
   }
 });
 
-app.post('/api/teacher/mock-exams', requireTeacherOrAdminToken, jsonParser, (req, res) => {
+app.post('/api/teacher/mock-exams', requireTeacherOrAdminPermission('mockExams', 'create'), jsonParser, (req, res) => {
   try {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const isAdmin = req.authUser?.role === 'admin';
@@ -13967,7 +14206,7 @@ app.post('/api/teacher/mock-exams', requireTeacherOrAdminToken, jsonParser, (req
   }
 });
 
-app.put('/api/teacher/mock-exams/:examId', requireTeacherOrAdminToken, jsonParser, (req, res) => {
+app.put('/api/teacher/mock-exams/:examId', requireTeacherOrAdminPermission('mockExams', 'edit'), jsonParser, (req, res) => {
   try {
     const examId = String(req.params.examId || '').trim();
     const exams = readMockExamsFile();
@@ -14003,7 +14242,7 @@ app.put('/api/teacher/mock-exams/:examId', requireTeacherOrAdminToken, jsonParse
   }
 });
 
-app.delete('/api/teacher/mock-exams/:examId', requireTeacherOrAdminToken, (req, res) => {
+app.delete('/api/teacher/mock-exams/:examId', requireTeacherOrAdminPermission('mockExams', 'delete'), (req, res) => {
   try {
     const examId = String(req.params.examId || '').trim();
     const exams = readMockExamsFile();
@@ -14028,7 +14267,7 @@ app.delete('/api/teacher/mock-exams/:examId', requireTeacherOrAdminToken, (req, 
   }
 });
 
-app.get('/api/teacher/mock-exam-attempts', requireTeacherOrAdminToken, (req, res) => {
+app.get('/api/teacher/mock-exam-attempts', requireTeacherOrAdminAnyPermission([['mockExams', 'view'], ['mockExams', 'gradeAttempts']]), (req, res) => {
   try {
     const examIdFilter = String(req.query.examId || '').trim();
     let attempts = readMockExamAttemptsFile();
@@ -14043,7 +14282,7 @@ app.get('/api/teacher/mock-exam-attempts', requireTeacherOrAdminToken, (req, res
   }
 });
 
-app.put('/api/teacher/mock-exam-attempts/:attemptId/grade', requireTeacherOrAdminToken, jsonParser, (req, res) => {
+app.put('/api/teacher/mock-exam-attempts/:attemptId/grade', requireTeacherOrAdminPermission('mockExams', 'gradeAttempts'), jsonParser, (req, res) => {
   try {
     const attemptId = String(req.params.attemptId || '').trim();
     const attempts = readMockExamAttemptsFile();
@@ -14097,7 +14336,7 @@ app.put('/api/teacher/mock-exam-attempts/:attemptId/grade', requireTeacherOrAdmi
   }
 });
 
-app.post('/api/teacher/mock-exam-attempts/:attemptId/ai-grade', requireTeacherOrAdminToken, async (req, res) => {
+app.post('/api/teacher/mock-exam-attempts/:attemptId/ai-grade', requireTeacherOrAdminPermission('mockExams', 'gradeAttempts'), async (req, res) => {
   try {
     const attemptId = String(req.params.attemptId || '').trim();
     const attempts = readMockExamAttemptsFile();

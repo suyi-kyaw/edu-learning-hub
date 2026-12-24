@@ -37,6 +37,33 @@
       .replace(/'/g, '&#39;');
   }
 
+  function canPerm(actionKey) {
+    if (ctx && typeof ctx.can === 'function') {
+      return Boolean(ctx.can('pricing', actionKey));
+    }
+    return true;
+  }
+
+  function canEditPrices() {
+    return canPerm('edit');
+  }
+
+  function canViewMargins() {
+    return canPerm('viewMargins') || canPerm('editMargins');
+  }
+
+  function canEditMargins() {
+    return canPerm('editMargins');
+  }
+
+  function canManageVouchers() {
+    return canPerm('manageVouchers');
+  }
+
+  function canViewVouchers() {
+    return canManageVouchers() || canPerm('view');
+  }
+
   function fmtNum(n) {
     const val = Math.round(Number(n) || 0);
     return val.toLocaleString('en-US');
@@ -280,18 +307,32 @@
   }
 
   function buildStickySubmenuBarHtml(targetPanel, activeId, saveBtnId) {
+    const canSaveThisPanel =
+      targetPanel === 'priceChart'
+        ? canEditPrices()
+        : canEditPrices() || canEditMargins();
+    const saveLabel =
+      !canEditPrices() && canEditMargins()
+        ? 'Save Teacher Margins'
+        : canEditPrices() && !canEditMargins()
+        ? 'Save Pricing Chart'
+        : 'Save Pricing Chart';
     return `
       <div class="pc-sticky-subbar" data-pc-sticky-bar="${esc(targetPanel)}">
         ${buildSubjectSubmenuHtml(targetPanel, activeId, false)}
-        <div class="pc-sticky-subbar-actions">
-          <button
-            type="button"
-            class="admin-btn admin-btn-primary admin-btn-sm pc-sticky-save-btn"
-            id="${esc(saveBtnId)}"
-            data-pc-save-all
-            ${saving ? 'disabled' : ''}
-          >${saving ? 'Saving…' : 'Save Pricing Chart'}</button>
-        </div>
+        ${
+          canSaveThisPanel
+            ? `<div class="pc-sticky-subbar-actions">
+                <button
+                  type="button"
+                  class="admin-btn admin-btn-primary admin-btn-sm pc-sticky-save-btn"
+                  id="${esc(saveBtnId)}"
+                  data-pc-save-all
+                  ${saving ? 'disabled' : ''}
+                >${saving ? 'Saving…' : saveLabel}</button>
+              </div>`
+            : ''
+        }
       </div>
     `;
   }
@@ -401,6 +442,8 @@
     const live = eff.livePct;
     const courseNames = getCourseNamesForSubject(subjectId);
     const subjLabel = getSubjectNameById(subjectId);
+    const editable = canEditPrices();
+    const roAttr = editable ? '' : 'disabled readonly';
 
     const makeLiveCell = (name, ov, fieldKey, autoVal, activeVal, extraClass) => {
       const isOv = ov[fieldKey] !== null && ov[fieldKey] !== undefined;
@@ -414,11 +457,12 @@
               data-pc-override="${esc(name)}"
               data-pc-field="${fieldKey}"
               value="${esc(fmtNum(activeVal))}"
-              title="${isOv ? `Manual Live override (Formula: ${fmtNum(autoVal)} Kyat)` : `Auto-calculated (${fmtNum(autoVal)} Kyat). Edit to override.`}"
+              title="${isOv ? `Manual Live override (Formula: ${fmtNum(autoVal)} Kyat)` : `Auto-calculated (${fmtNum(autoVal)} Kyat).${editable ? ' Edit to override.' : ''}`}"
               aria-label="${esc(name)} ${fieldKey}"
+              ${roAttr}
             />
             ${
-              isOv
+              isOv && editable
                 ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="${fieldKey}" title="Reset to auto formula (${fmtNum(autoVal)})">↺</button>`
                 : ''
             }
@@ -440,11 +484,12 @@
               data-pc-override="${esc(name)}"
               data-pc-field="${fieldKey}"
               value="${esc(fmtNum(activeVal))}"
-              title="${isOv ? `Manual Monthly override (Formula: ${formulaText} Kyat)` : `Auto-calculated (${formulaText} Kyat). Edit to override.`}"
+              title="${isOv ? `Manual Monthly override (Formula: ${formulaText} Kyat)` : `Auto-calculated (${formulaText} Kyat).${editable ? ' Edit to override.' : ''}`}"
               aria-label="${esc(name)} ${fieldKey}"
+              ${roAttr}
             />
             ${
-              isOv
+              isOv && editable
                 ? `<button type="button" class="pc-reset-btn" data-pc-reset="${esc(name)}" data-pc-field="${fieldKey}" title="Reset to formula (${formulaText})">↺</button>`
                 : ''
             }
@@ -467,17 +512,17 @@
               <td class="pc-sticky-col pc-course-cell">
                 <div class="pc-course-name-wrap">
                   <strong>${esc(name)}</strong>
-                  <button type="button" class="pc-row-del-btn" data-pc-del-row="${esc(name)}" title="Remove row from pricing chart">×</button>
+                  ${editable ? `<button type="button" class="pc-row-del-btn" data-pc-del-row="${esc(name)}" title="Remove row from pricing chart">×</button>` : ''}
                 </div>
               </td>
               <td class="pc-num-cell pc-lessons-col">
-                <input type="number" min="1" max="200" step="1" class="pc-cell-input pc-num-input pc-sm-input" data-pc-row-field="lessons" data-pc-course="${esc(name)}" value="${c.lessons}" aria-label="${esc(name)} lessons count (Estimate)" />
+                <input type="number" min="1" max="200" step="1" class="pc-cell-input pc-num-input pc-sm-input" data-pc-row-field="lessons" data-pc-course="${esc(name)}" value="${c.lessons}" aria-label="${esc(name)} lessons count (Estimate)" ${roAttr} />
               </td>
               <td class="pc-num-cell">
-                <input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-pc-row-field="originalLessonWhole" data-pc-course="${esc(name)}" value="${esc(fmtNum(c.originalLessonWhole))}" aria-label="${esc(name)} original whole price" />
+                <input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-pc-row-field="originalLessonWhole" data-pc-course="${esc(name)}" value="${esc(fmtNum(c.originalLessonWhole))}" aria-label="${esc(name)} original whole price" ${roAttr} />
               </td>
               <td class="pc-num-cell pc-group-sep-right">
-                <input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-pc-row-field="originalLessonPractice" data-pc-course="${esc(name)}" value="${esc(fmtNum(c.originalLessonPractice))}" aria-label="${esc(name)} original practice price" />
+                <input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-pc-row-field="originalLessonPractice" data-pc-course="${esc(name)}" value="${esc(fmtNum(c.originalLessonPractice))}" aria-label="${esc(name)} original practice price" ${roAttr} />
               </td>
               <td class="pc-num-cell pc-calc-cell" data-pc-out="${esc(name)}:estCourseW">${fmtNum(c.estimate.courseNormalWhole)}</td>
               <td class="pc-num-cell pc-calc-cell pc-group-sep-right" data-pc-out="${esc(name)}:estCourseP">${fmtNum(c.estimate.courseNormalPractice)}</td>
@@ -488,7 +533,7 @@
             </tr>
           `)
           .join('')
-      : `<tr><td colspan="10" class="pc-empty-cell">No ${esc(subjLabel)} course rows yet. Click <strong>Add Course Row</strong> to add one under ${esc(subjLabel)}.</td></tr>`;
+      : `<tr><td colspan="10" class="pc-empty-cell">No ${esc(subjLabel)} course rows yet.${editable ? ` Click <strong>Add Course Row</strong> to add one under ${esc(subjLabel)}.` : ''}</td></tr>`;
 
     const liveRowsHtml = computedRows.length
       ? computedRows
@@ -496,7 +541,7 @@
             <tr data-pc-row-live="${esc(name)}">
               <td class="pc-sticky-col pc-course-cell"><strong>${esc(name)}</strong></td>
               <td class="pc-num-cell pc-lessons-col">
-                <input type="number" min="1" max="200" step="1" class="pc-cell-input pc-num-input pc-sm-input" data-pc-row-field="lessons" data-pc-course="${esc(name)}" value="${c.lessons}" aria-label="${esc(name)} lessons count (Live)" />
+                <input type="number" min="1" max="200" step="1" class="pc-cell-input pc-num-input pc-sm-input" data-pc-row-field="lessons" data-pc-course="${esc(name)}" value="${c.lessons}" aria-label="${esc(name)} lessons count (Live)" ${roAttr} />
               </td>
               ${makeLiveCell(name, ov, 'liveLessonWhole', c.autoLive.liveLessonWhole, c.live.lessonWhole, '')}
               ${makeLiveCell(name, ov, 'liveLessonPractice', c.autoLive.liveLessonPractice, c.live.lessonPractice, 'pc-group-sep-right')}
@@ -519,7 +564,7 @@
             <tr data-pc-row-monthly="${esc(name)}">
               <td class="pc-sticky-col pc-course-cell"><strong>${esc(name)}</strong></td>
               <td class="pc-num-cell pc-lessons-col">
-                <input type="number" min="1" max="200" step="1" class="pc-cell-input pc-num-input pc-sm-input" data-pc-row-field="lessons" data-pc-course="${esc(name)}" value="${c.lessons}" aria-label="${esc(name)} lessons count (Monthly)" />
+                <input type="number" min="1" max="200" step="1" class="pc-cell-input pc-num-input pc-sm-input" data-pc-row-field="lessons" data-pc-course="${esc(name)}" value="${c.lessons}" aria-label="${esc(name)} lessons count (Monthly)" ${roAttr} />
               </td>
               ${makeMonthlyCell(name, ov, 'monthlyOriginalWhole', `${fmtNum(c.live.lessonWhole)} × ${c.lessonsPerMonth}`, c.autoMonthly.monthlyOriginalWhole, c.monthly.originalWhole, '')}
               ${makeMonthlyCell(name, ov, 'monthlyOriginalPractice', `${fmtNum(c.live.lessonPractice)} × ${c.lessonsPerMonth}`, c.autoMonthly.monthlyOriginalPractice, c.monthly.originalPractice, 'pc-group-sep-right')}
@@ -552,13 +597,13 @@
                 <tr class="pc-pct-row">
                   <th colspan="2" class="pc-pct-cell pc-group-sep-right">0%</th>
                   <th colspan="2" class="pc-pct-cell pc-group-sep-right">
-                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.normalCourse" value="${est.normalCourse}" />%
+                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.normalCourse" value="${est.normalCourse}" ${roAttr} />%
                   </th>
                   <th colspan="2" class="pc-pct-cell pc-group-sep-right">
-                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.friend" value="${est.friend}" />%
+                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.friend" value="${est.friend}" ${roAttr} />%
                   </th>
                   <th colspan="2" class="pc-pct-cell">
-                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.family" value="${est.family}" />%
+                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="estimatePct.family" value="${est.family}" ${roAttr} />%
                   </th>
                 </tr>
                 <tr class="pc-wp-row">
@@ -595,13 +640,13 @@
                 <tr class="pc-pct-row">
                   <th colspan="2" class="pc-pct-cell pc-group-sep-right">0%</th>
                   <th colspan="2" class="pc-pct-cell pc-group-sep-right">
-                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.normalCourse" value="${live.normalCourse}" />%
+                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.normalCourse" value="${live.normalCourse}" ${roAttr} />%
                   </th>
                   <th colspan="2" class="pc-pct-cell pc-group-sep-right">
-                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.friend" value="${live.friend}" />%
+                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.friend" value="${live.friend}" ${roAttr} />%
                   </th>
                   <th colspan="2" class="pc-pct-cell">
-                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.family" value="${live.family}" />%
+                    <input type="number" step="0.01" min="0" max="100" class="pc-pct-input" data-pc-pct="livePct.family" value="${live.family}" ${roAttr} />%
                   </th>
                 </tr>
                 <tr class="pc-wp-row">
@@ -667,40 +712,50 @@
   function buildLiveClassMatrixHtml(subjectId) {
     const courseNames = getCourseNamesForSubject(subjectId);
     const subjLabel = getSubjectNameById(subjectId);
+    const editablePrices = canEditPrices();
+    const showMargins = canViewMargins();
+    const editableMargins = canEditMargins();
+    const priceRoAttr = editablePrices ? '' : 'disabled readonly';
+    const marginRoAttr = editableMargins ? '' : 'disabled readonly';
+    const colCount = showMargins ? 15 : 5;
     const rowsHtml = courseNames.length
       ? courseNames
           .map((name) => {
             const rawRow = localChart.rows[name];
             const tm = ensureTeacherMargin(name);
             const m = PE.computeLiveClassMatrix(rawRow, tm);
-            const profitCells = [4, 5, 6, 7, 8, 9, 10]
-              .map((n) => {
-                const cell = m.byHeadcount[n];
-                return `<td class="pc-num-cell pc-calc-cell" data-lc-profit="${esc(name)}:${n}" title="${n} × ${fmtNum(cell.studentMonthlyFee)} × ${m.billingMonths}mo − ${fmtNum(cell.teacherSalary)} teacher pay = ${fmtNum(cell.jiedeEarnings)} Kyat">${formatProfitHtml(cell.jiedeEarnings)}</td>`;
-              })
-              .join('');
+            const marginCells = showMargins
+              ? `
+                <!-- Teacher total salary (Admin only) -->
+                <td class="pc-num-cell"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-teacher="${esc(name)}" data-tier="teacherGroupA" value="${fmtNum(m.teacherSalaries.A)}" aria-label="${esc(name)} teacher group A" ${marginRoAttr} /></td>
+                <td class="pc-num-cell"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-teacher="${esc(name)}" data-tier="teacherGroupB" value="${fmtNum(m.teacherSalaries.B)}" aria-label="${esc(name)} teacher group B" ${marginRoAttr} /></td>
+                <td class="pc-num-cell pc-section-divider"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-teacher="${esc(name)}" data-tier="teacherGroupC" value="${fmtNum(m.teacherSalaries.C)}" aria-label="${esc(name)} teacher group C" ${marginRoAttr} /></td>
+                <!-- Jiede profit (auto) -->
+                ${[4, 5, 6, 7, 8, 9, 10]
+                  .map((n) => {
+                    const cell = m.byHeadcount[n];
+                    return `<td class="pc-num-cell pc-calc-cell" data-lc-profit="${esc(name)}:${n}" title="${n} × ${fmtNum(cell.studentMonthlyFee)} × ${m.billingMonths}mo − ${fmtNum(cell.teacherSalary)} teacher pay = ${fmtNum(cell.jiedeEarnings)} Kyat">${formatProfitHtml(cell.jiedeEarnings)}</td>`;
+                  })
+                  .join('')}
+              `
+              : '';
 
             return `
               <tr data-lc-row="${esc(name)}">
                 <td class="pc-sticky-col pc-course-cell"><strong>${esc(name)}</strong></td>
                 <td class="pc-num-cell">
-                  <input type="number" min="1" max="36" step="1" class="pc-cell-input pc-num-input pc-sm-input" data-lc-months="${esc(name)}" value="${m.billingMonths}" aria-label="${esc(name)} billing months" />
+                  <input type="number" min="1" max="36" step="1" class="pc-cell-input pc-num-input pc-sm-input" data-lc-months="${esc(name)}" value="${m.billingMonths}" aria-label="${esc(name)} billing months" ${priceRoAttr} />
                 </td>
                 <!-- Student monthly fee -->
-                <td class="pc-num-cell"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-student="${esc(name)}" data-tier="groupA" value="${fmtNum(m.studentRates.A)}" aria-label="${esc(name)} student group A" /></td>
-                <td class="pc-num-cell"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-student="${esc(name)}" data-tier="groupB" value="${fmtNum(m.studentRates.B)}" aria-label="${esc(name)} student group B" /></td>
-                <td class="pc-num-cell pc-section-divider"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-student="${esc(name)}" data-tier="groupC" value="${fmtNum(m.studentRates.C)}" aria-label="${esc(name)} student group C" /></td>
-                <!-- Teacher total salary (Admin only) -->
-                <td class="pc-num-cell"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-teacher="${esc(name)}" data-tier="teacherGroupA" value="${fmtNum(m.teacherSalaries.A)}" aria-label="${esc(name)} teacher group A" /></td>
-                <td class="pc-num-cell"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-teacher="${esc(name)}" data-tier="teacherGroupB" value="${fmtNum(m.teacherSalaries.B)}" aria-label="${esc(name)} teacher group B" /></td>
-                <td class="pc-num-cell pc-section-divider"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-teacher="${esc(name)}" data-tier="teacherGroupC" value="${fmtNum(m.teacherSalaries.C)}" aria-label="${esc(name)} teacher group C" /></td>
-                <!-- Jiede profit (auto) -->
-                ${profitCells}
+                <td class="pc-num-cell"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-student="${esc(name)}" data-tier="groupA" value="${fmtNum(m.studentRates.A)}" aria-label="${esc(name)} student group A" ${priceRoAttr} /></td>
+                <td class="pc-num-cell"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-student="${esc(name)}" data-tier="groupB" value="${fmtNum(m.studentRates.B)}" aria-label="${esc(name)} student group B" ${priceRoAttr} /></td>
+                <td class="pc-num-cell ${showMargins ? 'pc-section-divider' : ''}"><input type="text" inputmode="numeric" class="pc-cell-input pc-num-input" data-lc-student="${esc(name)}" data-tier="groupC" value="${fmtNum(m.studentRates.C)}" aria-label="${esc(name)} student group C" ${priceRoAttr} /></td>
+                ${marginCells}
               </tr>
             `;
           })
           .join('')
-      : `<tr><td colspan="15" class="pc-empty-cell">No ${esc(subjLabel)} courses configured for live classes yet.</td></tr>`;
+      : `<tr><td colspan="${colCount}" class="pc-empty-cell">No ${esc(subjLabel)} courses configured for live classes yet.</td></tr>`;
 
     return `
       <div class="pc-table-scroll">
@@ -709,24 +764,32 @@
             <tr>
               <th rowspan="2" class="pc-sticky-col pc-th-class">Class</th>
               <th rowspan="2" class="pc-th-lessons">Months</th>
-              <th colspan="3" class="pc-band-student pc-section-divider">For Students (Monthly / Person)</th>
-              <th colspan="3" class="pc-band-teacher pc-section-divider">For Teacher (Admin Only)</th>
-              <th colspan="7" class="pc-band-jiede">For Jiede (Auto Profit · Admin Only)</th>
+              <th colspan="3" class="pc-band-student ${showMargins ? 'pc-section-divider' : ''}">For Students (Monthly / Person)</th>
+              ${
+                showMargins
+                  ? `<th colspan="3" class="pc-band-teacher pc-section-divider">For Teacher (Admin Only)</th>
+                     <th colspan="7" class="pc-band-jiede">For Jiede (Auto Profit · Admin Only)</th>`
+                  : ''
+              }
             </tr>
             <tr class="pc-subhead-row">
               <th>Group A<br><small>(4, 5, 6)</small></th>
               <th>Group B<br><small>(7, 8)</small></th>
-              <th class="pc-section-divider">Group C<br><small>(9, 10)</small></th>
-              <th>Group A<br><small>(4, 5)</small></th>
-              <th>Group B<br><small>(6, 7, 8)</small></th>
-              <th class="pc-section-divider">Group C<br><small>(9, 10)</small></th>
-              <th>4<br><small>people</small></th>
-              <th>5<br><small>people</small></th>
-              <th>6<br><small>people</small></th>
-              <th>7<br><small>people</small></th>
-              <th>8<br><small>people</small></th>
-              <th>9<br><small>people</small></th>
-              <th>10<br><small>people</small></th>
+              <th class="${showMargins ? 'pc-section-divider' : ''}">Group C<br><small>(9, 10)</small></th>
+              ${
+                showMargins
+                  ? `<th>Group A<br><small>(4, 5)</small></th>
+                     <th>Group B<br><small>(6, 7, 8)</small></th>
+                     <th class="pc-section-divider">Group C<br><small>(9, 10)</small></th>
+                     <th>4<br><small>people</small></th>
+                     <th>5<br><small>people</small></th>
+                     <th>6<br><small>people</small></th>
+                     <th>7<br><small>people</small></th>
+                     <th>8<br><small>people</small></th>
+                     <th>9<br><small>people</small></th>
+                     <th>10<br><small>people</small></th>`
+                  : ''
+              }
             </tr>
           </thead>
           <tbody>
@@ -807,9 +870,13 @@
                       <td>
                         <div class="pc-vch-actions">
                           <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-vch-copy="${esc(v.code)}">Copy</button>
-                          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-vch-toggle="${esc(v.id)}">${v.active === false ? 'Enable' : 'Pause'}</button>
-                          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-vch-edit="${esc(v.id)}">Edit</button>
-                          <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-vch-del="${esc(v.id)}">Delete</button>
+                          ${
+                            canManageVouchers()
+                              ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-vch-toggle="${esc(v.id)}">${v.active === false ? 'Enable' : 'Pause'}</button>
+                                 <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-vch-edit="${esc(v.id)}">Edit</button>
+                                 <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-vch-del="${esc(v.id)}">Delete</button>`
+                              : ''
+                          }
                         </div>
                       </td>
                     </tr>
@@ -821,7 +888,8 @@
         </div>
       `;
 
-    return `
+    const voucherFormHtml = canManageVouchers()
+      ? `
       <form id="pcVoucherForm" class="pc-voucher-form">
         <div class="pc-voucher-grid">
           <div class="admin-field" style="margin:0;">
@@ -860,6 +928,11 @@
           <button type="submit" class="admin-btn admin-btn-primary admin-btn-sm">${editObj ? 'Update Voucher' : 'Add Voucher Code'}</button>
         </div>
       </form>
+      `
+      : '';
+
+    return `
+      ${voucherFormHtml}
 
       <div class="pc-voucher-toolbar">
         <div class="pc-filter-group" role="tablist" aria-label="Filter vouchers">
@@ -886,6 +959,10 @@
     const liveEff = getSubjectSettings(activeLiveMatrixSubject);
     const chartSubjName = getSubjectNameById(activePriceChartSubject);
     const liveSubjName = getSubjectNameById(activeLiveMatrixSubject);
+    const editablePrices = canEditPrices();
+    const showMargins = canViewMargins();
+    const showVouchers = canViewVouchers();
+    const priceRoAttr = editablePrices ? '' : 'disabled readonly';
 
     viewport.innerHTML = `
       <div class="pc-workspace">
@@ -895,43 +972,47 @@
               <h2>Pricing Chart &amp; Discounts</h2>
               <p>Stacked full-width tables for Estimate formula, Live Price (auto-rounded with manual override), and Monthly pricing. Each subject/language keeps its own discount % rates, lesson defaults, and rounding.</p>
             </div>
-            <div class="pc-head-actions">
-              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pcAddCourseRowBtn">Add ${esc(chartSubjName)} Row</button>
-              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pcSyncCoursesBtn">Sync Course List</button>
-            </div>
+            ${
+              editablePrices
+                ? `<div class="pc-head-actions">
+                    <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pcAddCourseRowBtn">Add ${esc(chartSubjName)} Row</button>
+                    <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pcSyncCoursesBtn">Sync Course List</button>
+                  </div>`
+                : ''
+            }
           </div>
 
           ${buildStickySubmenuBarHtml('priceChart', activePriceChartSubject, 'pcSaveAllBtn')}
 
           ${
-            dirty
-              ? `<div class="pc-dirty-bar" role="status">Unsaved changes — click <strong>Save Pricing Chart</strong> to publish student prices and store private margins.</div>`
+            dirty && (editablePrices || canEditMargins())
+              ? `<div class="pc-dirty-bar" role="status">Unsaved changes — click <strong>Save</strong> to publish permitted updates.</div>`
               : ''
           }
           ${
-            privateLoadError
-              ? `<div class="pc-error-bar" role="alert"><span>Private margin load warning: ${esc(privateLoadError)}</span><button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pcRetryPrivateBtn" ${loadingPrivate ? 'disabled' : ''}>${loadingPrivate ? 'Retrying…' : 'Retry'}</button></div>`
+            privateLoadError && (showMargins || showVouchers)
+              ? `<div class="pc-error-bar" role="alert"><span>Private pricing load warning: ${esc(privateLoadError)}</span><button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pcRetryPrivateBtn" ${loadingPrivate ? 'disabled' : ''}>${loadingPrivate ? 'Retrying…' : 'Retry'}</button></div>`
               : ''
           }
 
           <div class="pc-defaults-strip">
             <label class="pc-inline-ctrl">
               <span>${esc(chartSubjName)} Lessons / Course</span>
-              <input type="number" min="1" max="200" step="1" class="admin-input pc-sm-num" id="pcDefaultLessons" value="${chartEff.defaultLessons}" />
+              <input type="number" min="1" max="200" step="1" class="admin-input pc-sm-num" id="pcDefaultLessons" value="${chartEff.defaultLessons}" ${priceRoAttr} />
             </label>
             <label class="pc-inline-ctrl">
               <span>Lessons / Month (Monthly Calc)</span>
-              <input type="number" min="1" max="31" step="1" class="admin-input pc-sm-num" id="pcLessonsPerMonth" value="${chartEff.lessonsPerMonth || 4}" />
+              <input type="number" min="1" max="31" step="1" class="admin-input pc-sm-num" id="pcLessonsPerMonth" value="${chartEff.lessonsPerMonth || 4}" ${priceRoAttr} />
             </label>
             <label class="pc-inline-ctrl">
               <span>Live Rounding Step</span>
-              <select class="admin-select pc-sm-sel" id="pcRoundingStep">
+              <select class="admin-select pc-sm-sel" id="pcRoundingStep" ${editablePrices ? '' : 'disabled'}>
                 ${[1, 10, 50, 100, 500, 1000]
                   .map((s) => `<option value="${s}" ${chartEff.roundingStep === s ? 'selected' : ''}>${s === 1 ? 'Exact (1 Kyat)' : `Nearest ${fmtNum(s)} Kyat`}</option>`)
                   .join('')}
               </select>
             </label>
-            <span class="pc-defaults-note">Amber underline marks manual override · click ↺ to reset to formula</span>
+            <span class="pc-defaults-note">${editablePrices ? 'Amber underline marks manual override · click ↺ to reset to formula' : 'View-only pricing access'}</span>
           </div>
 
           ${buildPriceChartTableHtml(activePriceChartSubject)}
@@ -940,8 +1021,12 @@
         <div class="admin-panel-card">
           <div class="admin-panel-head">
             <div>
-              <h2>Live Class Group Matrix (Students · Teacher · Jiede)</h2>
-              <p>Teacher salaries and Jiede earnings are strictly Admin-only and never exposed to students. Student brackets: A (4–6), B (7–8), C (9–10). Teacher brackets: A (4–5), B (6–8), C (9–10).</p>
+              <h2>${showMargins ? 'Live Class Group Matrix (Students · Teacher · Jiede)' : 'Live Class Group Matrix (Students)'}</h2>
+              <p>${
+                showMargins
+                  ? 'Teacher salaries and Jiede earnings are strictly Admin-only and never exposed to students. Student brackets: A (4–6), B (7–8), C (9–10). Teacher brackets: A (4–5), B (6–8), C (9–10).'
+                  : 'Monthly student group fee brackets: A (4–6), B (7–8), C (9–10). Teacher salary and Jiede profit columns require Margins permission.'
+              }</p>
             </div>
           </div>
 
@@ -950,7 +1035,7 @@
           <div class="pc-defaults-strip">
             <label class="pc-inline-ctrl">
               <span>Default ${esc(liveSubjName)} Live Months</span>
-              <input type="number" min="1" max="36" step="1" class="admin-input pc-sm-num" id="pcDefaultMonths" value="${liveEff.defaultBillingMonths}" />
+              <input type="number" min="1" max="36" step="1" class="admin-input pc-sm-num" id="pcDefaultMonths" value="${liveEff.defaultBillingMonths}" ${priceRoAttr} />
             </label>
             <span class="pc-defaults-note">Applies to new ${esc(liveSubjName)} classes; each class row can still override months individually</span>
           </div>
@@ -958,18 +1043,22 @@
           ${buildLiveClassMatrixHtml(activeLiveMatrixSubject)}
         </div>
 
-        <div class="admin-panel-card">
-          <div class="admin-panel-head">
-            <div>
-              <h2>Friend &amp; Family Voucher Codes</h2>
-              <p>Share codes privately with eligible students. Valid voucher discounts apply each subject's Friend/Family % directly to the <strong>Original (0%) base amount</strong>.</p>
-            </div>
-          </div>
+        ${
+          showVouchers
+            ? `<div class="admin-panel-card">
+                <div class="admin-panel-head">
+                  <div>
+                    <h2>Friend &amp; Family Voucher Codes</h2>
+                    <p>Share codes privately with eligible students. Valid voucher discounts apply each subject's Friend/Family % directly to the <strong>Original (0%) base amount</strong>.</p>
+                  </div>
+                </div>
 
-          ${buildSubjectSubmenuHtml('vouchers', activeVoucherSubject, true)}
+                ${buildSubjectSubmenuHtml('vouchers', activeVoucherSubject, true)}
 
-          ${buildVouchersSectionHtml(activeVoucherSubject)}
-        </div>
+                ${buildVouchersSectionHtml(activeVoucherSubject)}
+              </div>`
+            : ''
+        }
       </div>
     `;
 
@@ -1330,86 +1419,106 @@
 
     const handleSaveAll = async () => {
       if (saving) return;
-      // Flush any in-progress numeric/override input values before building save payload
-      viewport.querySelectorAll('[data-pc-row-field]').forEach((inp) => {
-        const course = inp.getAttribute('data-pc-course');
-        const field = inp.getAttribute('data-pc-row-field');
-        if (!localChart.rows[course]) return;
-        if (String(inp.value || '').trim() === String(inp.defaultValue || '').trim()) return;
-        const val = Math.max(0, Math.round(parseNumInput(inp.value, field === 'lessons' ? 15 : 0)));
-        localChart.rows[course][field] = field === 'lessons' ? Math.max(1, Math.min(200, val)) : val;
-      });
-      viewport.querySelectorAll('[data-pc-override]').forEach((inp) => {
-        const course = inp.getAttribute('data-pc-override');
-        const field = inp.getAttribute('data-pc-field');
-        if (!localChart.rows[course] || !localChart.rows[course].overrides) return;
-        const raw = String(inp.value || '').trim();
-        const defRaw = String(inp.defaultValue || '').trim();
-        if (raw === defRaw) return;
-        if (!raw) {
-          localChart.rows[course].overrides[field] = null;
-        } else {
-          localChart.rows[course].overrides[field] = Math.max(0, Math.round(parseNumInput(raw, 0)));
-        }
-      });
-      viewport.querySelectorAll('[data-lc-months]').forEach((inp) => {
-        const course = inp.getAttribute('data-lc-months');
-        if (!localChart.rows[course]) return;
-        if (String(inp.value || '').trim() === String(inp.defaultValue || '').trim()) return;
-        localChart.rows[course].billingMonths = Math.max(1, Math.min(36, Math.round(parseNumInput(inp.value, 4))));
-      });
-      viewport.querySelectorAll('[data-lc-student]').forEach((inp) => {
-        const course = inp.getAttribute('data-lc-student');
-        const tier = inp.getAttribute('data-tier');
-        if (!localChart.rows[course] || !localChart.rows[course].liveStudent) return;
-        if (String(inp.value || '').trim() === String(inp.defaultValue || '').trim()) return;
-        localChart.rows[course].liveStudent[tier] = Math.max(0, Math.round(parseNumInput(inp.value, 0)));
-      });
-      viewport.querySelectorAll('[data-lc-teacher]').forEach((inp) => {
-        const course = inp.getAttribute('data-lc-teacher');
-        const tier = inp.getAttribute('data-tier');
-        if (!course || !tier) return;
-        if (String(inp.value || '').trim() === String(inp.defaultValue || '').trim()) return;
-        const tm = ensureTeacherMargin(course);
-        tm[tier] = Math.max(0, Math.round(parseNumInput(inp.value, 0)));
-      });
-      const lpmEl = viewport.querySelector('#pcLessonsPerMonth');
-      if (lpmEl && String(lpmEl.value || '').trim() !== String(lpmEl.defaultValue || '').trim()) {
-        const ss = ensureWritableSubjectSettings(activePriceChartSubject);
-        ss.lessonsPerMonth = Math.max(1, Math.min(31, Math.round(parseNumInput(lpmEl.value, ss.lessonsPerMonth || 4))));
+      const allowPrices = canEditPrices();
+      const allowMargins = canEditMargins();
+      if (!allowPrices && !allowMargins) {
+        notify('Your role has view-only access to Pricing & Margins.', 'error');
+        return;
       }
-      const defMonthsEl = viewport.querySelector('#pcDefaultMonths');
-      if (defMonthsEl && String(defMonthsEl.value || '').trim() !== String(defMonthsEl.defaultValue || '').trim()) {
-        const ss = ensureWritableSubjectSettings(activeLiveMatrixSubject);
-        ss.defaultBillingMonths = Math.max(1, Math.min(36, Math.round(parseNumInput(defMonthsEl.value, ss.defaultBillingMonths || 4))));
+      // Flush any in-progress numeric/override input values before building save payload
+      if (allowPrices) {
+        viewport.querySelectorAll('[data-pc-row-field]').forEach((inp) => {
+          const course = inp.getAttribute('data-pc-course');
+          const field = inp.getAttribute('data-pc-row-field');
+          if (!localChart.rows[course]) return;
+          if (String(inp.value || '').trim() === String(inp.defaultValue || '').trim()) return;
+          const val = Math.max(0, Math.round(parseNumInput(inp.value, field === 'lessons' ? 15 : 0)));
+          localChart.rows[course][field] = field === 'lessons' ? Math.max(1, Math.min(200, val)) : val;
+        });
+        viewport.querySelectorAll('[data-pc-override]').forEach((inp) => {
+          const course = inp.getAttribute('data-pc-override');
+          const field = inp.getAttribute('data-pc-field');
+          if (!localChart.rows[course] || !localChart.rows[course].overrides) return;
+          const raw = String(inp.value || '').trim();
+          const defRaw = String(inp.defaultValue || '').trim();
+          if (raw === defRaw) return;
+          if (!raw) {
+            localChart.rows[course].overrides[field] = null;
+          } else {
+            localChart.rows[course].overrides[field] = Math.max(0, Math.round(parseNumInput(raw, 0)));
+          }
+        });
+        viewport.querySelectorAll('[data-lc-months]').forEach((inp) => {
+          const course = inp.getAttribute('data-lc-months');
+          if (!localChart.rows[course]) return;
+          if (String(inp.value || '').trim() === String(inp.defaultValue || '').trim()) return;
+          localChart.rows[course].billingMonths = Math.max(1, Math.min(36, Math.round(parseNumInput(inp.value, 4))));
+        });
+        viewport.querySelectorAll('[data-lc-student]').forEach((inp) => {
+          const course = inp.getAttribute('data-lc-student');
+          const tier = inp.getAttribute('data-tier');
+          if (!localChart.rows[course] || !localChart.rows[course].liveStudent) return;
+          if (String(inp.value || '').trim() === String(inp.defaultValue || '').trim()) return;
+          localChart.rows[course].liveStudent[tier] = Math.max(0, Math.round(parseNumInput(inp.value, 0)));
+        });
+        const lpmEl = viewport.querySelector('#pcLessonsPerMonth');
+        if (lpmEl && String(lpmEl.value || '').trim() !== String(lpmEl.defaultValue || '').trim()) {
+          const ss = ensureWritableSubjectSettings(activePriceChartSubject);
+          ss.lessonsPerMonth = Math.max(1, Math.min(31, Math.round(parseNumInput(lpmEl.value, ss.lessonsPerMonth || 4))));
+        }
+        const defMonthsEl = viewport.querySelector('#pcDefaultMonths');
+        if (defMonthsEl && String(defMonthsEl.value || '').trim() !== String(defMonthsEl.defaultValue || '').trim()) {
+          const ss = ensureWritableSubjectSettings(activeLiveMatrixSubject);
+          ss.defaultBillingMonths = Math.max(1, Math.min(36, Math.round(parseNumInput(defMonthsEl.value, ss.defaultBillingMonths || 4))));
+        }
+      }
+      if (allowMargins) {
+        viewport.querySelectorAll('[data-lc-teacher]').forEach((inp) => {
+          const course = inp.getAttribute('data-lc-teacher');
+          const tier = inp.getAttribute('data-tier');
+          if (!course || !tier) return;
+          if (String(inp.value || '').trim() === String(inp.defaultValue || '').trim()) return;
+          const tm = ensureTeacherMargin(course);
+          tm[tier] = Math.max(0, Math.round(parseNumInput(inp.value, 0)));
+        });
       }
 
       saving = true;
       renderMarkup(viewport);
       try {
-        const existingCfg = (ctx && typeof ctx.getSiteConfig === 'function' ? ctx.getSiteConfig() : null) || {};
-        const legacyMaps = PE.syncLegacyPriceMaps(localChart, existingCfg);
-        const nextSiteCfg = Object.assign({}, existingCfg, {
-          pricingChart: localChart,
-          coursePrices: legacyMaps.coursePrices,
-          coursePracticePrices: legacyMaps.coursePracticePrices,
-          lessonPrice: legacyMaps.lessonPrice,
-          practicePrice: legacyMaps.practicePrice
-        });
-        let savedCfg = null;
-        if (ctx && typeof ctx.saveSiteConfig === 'function') {
-          savedCfg = await ctx.saveSiteConfig(nextSiteCfg);
-        } else {
-          const res = await apiRequest('/api/admin/site-config', { method: 'PUT', body: nextSiteCfg });
-          savedCfg = res && res.config ? res.config : null;
+        if (allowPrices) {
+          const existingCfg = (ctx && typeof ctx.getSiteConfig === 'function' ? ctx.getSiteConfig() : null) || {};
+          const legacyMaps = PE.syncLegacyPriceMaps(localChart, existingCfg);
+          const nextSiteCfg = Object.assign({}, existingCfg, {
+            pricingChart: localChart,
+            coursePrices: legacyMaps.coursePrices,
+            coursePracticePrices: legacyMaps.coursePracticePrices,
+            lessonPrice: legacyMaps.lessonPrice,
+            practicePrice: legacyMaps.practicePrice
+          });
+          let savedCfg = null;
+          if (ctx && typeof ctx.saveSiteConfig === 'function') {
+            savedCfg = await ctx.saveSiteConfig(nextSiteCfg);
+          } else {
+            const res = await apiRequest('/api/admin/site-config', { method: 'PUT', body: nextSiteCfg });
+            savedCfg = res && res.config ? res.config : null;
+          }
+          if (savedCfg && savedCfg.pricingChart && typeof savedCfg.pricingChart === 'object') {
+            const knownCourses = Array.isArray(savedCfg.courses) ? savedCfg.courses : [];
+            localChart = PE.normalizePricingChart(savedCfg.pricingChart, knownCourses, savedCfg.courseSubjects || getCourseSubjectsMap());
+          }
         }
-        if (savedCfg && savedCfg.pricingChart && typeof savedCfg.pricingChart === 'object') {
-          const knownCourses = Array.isArray(savedCfg.courses) ? savedCfg.courses : [];
-          localChart = PE.normalizePricingChart(savedCfg.pricingChart, knownCourses, savedCfg.courseSubjects || getCourseSubjectsMap());
+        if (allowMargins) {
+          await apiRequest('/api/admin/pricing-margins', { method: 'PUT', body: { teacherMargins } });
         }
-        await apiRequest('/api/admin/pricing-margins', { method: 'PUT', body: { teacherMargins } });
         dirty = false;
-        notify('Pricing chart and private teacher margins saved.', 'success');
+        const msg =
+          allowPrices && allowMargins
+            ? 'Pricing chart and private teacher margins saved.'
+            : allowMargins
+            ? 'Private teacher margins saved.'
+            : 'Pricing chart saved.';
+        notify(msg, 'success');
       } catch (err) {
         notify(`Save failed: ${err && err.message ? err.message : 'Unknown error'}`, 'error');
       } finally {
@@ -1559,7 +1668,9 @@
     ctx = context || ctx;
     initStateFromSiteConfig();
     renderMarkup(viewport);
-    loadPrivateMarginsAndVouchers(viewport);
+    if (canViewMargins() || canViewVouchers()) {
+      loadPrivateMarginsAndVouchers(viewport);
+    }
   }
 
   window.JiedeAdminPricing = {
