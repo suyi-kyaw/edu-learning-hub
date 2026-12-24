@@ -32020,4 +32020,63 @@ html.is-mobile-portal-restricted #mobileTeacherLink {
   min-width: 70px;
 }
 
+/* =========================================================================
+   Sticky Subject Submenu Bar + Save Action (Pricing Chart & Live Matrix)
+   ========================================================================= */
+.pc-sticky-subbar {
+  position: -webkit-sticky;
+  position: sticky;
+  top: var(--pc-sticky-top, 71px);
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 -22px 14px;
+  padding: 10px 22px;
+  background: #ffffff;
+  border-bottom: 1px solid transparent;
+  transition: box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.pc-sticky-subbar.is-stuck {
+  border-bottom-color: #e2e8f0;
+  box-shadow: 0 6px 14px -6px rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="dark"] .pc-sticky-subbar {
+  background: #0f172a;
+}
+
+[data-theme="dark"] .pc-sticky-subbar.is-stuck {
+  border-bottom-color: #1e293b;
+  box-shadow: 0 8px 18px -6px rgba(2, 6, 23, 0.58);
+}
+
+.pc-sticky-subbar .pc-subject-tabs {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.pc-sticky-subbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pc-sticky-save-btn {
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .pc-sticky-subbar {
+    margin: 0 -16px 12px;
+    padding: 8px 16px;
+    gap: 8px;
+  }
+}
+
+
 

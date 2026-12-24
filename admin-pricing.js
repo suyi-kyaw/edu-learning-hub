@@ -279,6 +279,77 @@
     return `<div class="pc-subject-tabs" role="tablist" aria-label="Select subject">${tabs.join('')}</div>`;
   }
 
+  function buildStickySubmenuBarHtml(targetPanel, activeId, saveBtnId) {
+    return `
+      <div class="pc-sticky-subbar" data-pc-sticky-bar="${esc(targetPanel)}">
+        ${buildSubjectSubmenuHtml(targetPanel, activeId, false)}
+        <div class="pc-sticky-subbar-actions">
+          <button
+            type="button"
+            class="admin-btn admin-btn-primary admin-btn-sm pc-sticky-save-btn"
+            id="${esc(saveBtnId)}"
+            data-pc-save-all
+            ${saving ? 'disabled' : ''}
+          >${saving ? 'Saving…' : 'Save Pricing Chart'}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  let cleanupStickyListeners = null;
+
+  function setupStickySubbars(viewport) {
+    if (typeof cleanupStickyListeners === 'function') {
+      cleanupStickyListeners();
+      cleanupStickyListeners = null;
+    }
+    const workspace = viewport ? viewport.querySelector('.pc-workspace') : null;
+    const bars = viewport ? Array.from(viewport.querySelectorAll('[data-pc-sticky-bar]')) : [];
+    if (!workspace || !bars.length) return;
+
+    const getHeaderOffset = () => {
+      const hdr = document.getElementById('sharedHeader') || document.querySelector('.site-header');
+      if (!hdr) return 71;
+      const rect = hdr.getBoundingClientRect();
+      return rect && rect.height > 20 ? Math.round(rect.height) : 71;
+    };
+
+    let rafId = 0;
+    const updateStickyState = () => {
+      rafId = 0;
+      if (!viewport.isConnected) {
+        if (typeof cleanupStickyListeners === 'function') {
+          cleanupStickyListeners();
+          cleanupStickyListeners = null;
+        }
+        return;
+      }
+      const topOffset = getHeaderOffset();
+      workspace.style.setProperty('--pc-sticky-top', `${topOffset}px`);
+      bars.forEach((bar) => {
+        const rect = bar.getBoundingClientRect();
+        const isStuck = rect.top <= topOffset + 1 && rect.bottom > topOffset + 4;
+        bar.classList.toggle('is-stuck', isStuck);
+      });
+    };
+
+    const scheduleUpdate = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(updateStickyState);
+    };
+
+    window.addEventListener('scroll', scheduleUpdate, { passive: true });
+    window.addEventListener('resize', scheduleUpdate, { passive: true });
+    cleanupStickyListeners = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      window.removeEventListener('scroll', scheduleUpdate);
+      window.removeEventListener('resize', scheduleUpdate);
+    };
+    updateStickyState();
+  }
+
   function getCourseNamesForSubject(sid) {
     if (!localChart || !localChart.rows) return [];
     const all = Object.keys(localChart.rows);
@@ -827,11 +898,10 @@
             <div class="pc-head-actions">
               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pcAddCourseRowBtn">Add ${esc(chartSubjName)} Row</button>
               <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pcSyncCoursesBtn">Sync Course List</button>
-              <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="pcSaveAllBtn" ${saving ? 'disabled' : ''}>${saving ? 'Saving…' : 'Save Pricing Chart'}</button>
             </div>
           </div>
 
-          ${buildSubjectSubmenuHtml('priceChart', activePriceChartSubject, false)}
+          ${buildStickySubmenuBarHtml('priceChart', activePriceChartSubject, 'pcSaveAllBtn')}
 
           ${
             dirty
@@ -875,7 +945,7 @@
             </div>
           </div>
 
-          ${buildSubjectSubmenuHtml('liveMatrix', activeLiveMatrixSubject, false)}
+          ${buildStickySubmenuBarHtml('liveMatrix', activeLiveMatrixSubject, 'pcSaveAllBtnLive')}
 
           <div class="pc-defaults-strip">
             <label class="pc-inline-ctrl">
@@ -904,6 +974,7 @@
     `;
 
     bindEvents(viewport);
+    setupStickySubbars(viewport);
   }
 
   function refreshCalculatedCells(viewport) {
@@ -974,13 +1045,13 @@
 
     // Show dirty banner without losing input focus
     if (dirty && !viewport.querySelector('.pc-dirty-bar')) {
-      const head = viewport.querySelector('.admin-panel-head');
-      if (head) {
+      const anchor = viewport.querySelector('[data-pc-sticky-bar="priceChart"]') || viewport.querySelector('.admin-panel-head');
+      if (anchor) {
         const bar = document.createElement('div');
         bar.className = 'pc-dirty-bar';
         bar.setAttribute('role', 'status');
         bar.innerHTML = 'Unsaved changes — click <strong>Save Pricing Chart</strong> to publish student prices and store private margins.';
-        head.insertAdjacentElement('afterend', bar);
+        anchor.insertAdjacentElement('afterend', bar);
       }
     }
   }
@@ -1257,72 +1328,99 @@
       });
     }
 
-    const saveBtn = viewport.querySelector('#pcSaveAllBtn');
-    if (saveBtn) {
-      saveBtn.addEventListener('click', async () => {
-        if (saving) return;
-        // Flush any in-progress numeric/override input values before building save payload
-        viewport.querySelectorAll('[data-pc-row-field]').forEach((inp) => {
-          const course = inp.getAttribute('data-pc-course');
-          const field = inp.getAttribute('data-pc-row-field');
-          if (!localChart.rows[course]) return;
-          if (String(inp.value || '').trim() === String(inp.defaultValue || '').trim()) return;
-          const val = Math.max(0, Math.round(parseNumInput(inp.value, field === 'lessons' ? 15 : 0)));
-          localChart.rows[course][field] = field === 'lessons' ? Math.max(1, Math.min(200, val)) : val;
-        });
-        viewport.querySelectorAll('[data-pc-override]').forEach((inp) => {
-          const course = inp.getAttribute('data-pc-override');
-          const field = inp.getAttribute('data-pc-field');
-          if (!localChart.rows[course] || !localChart.rows[course].overrides) return;
-          const raw = String(inp.value || '').trim();
-          const defRaw = String(inp.defaultValue || '').trim();
-          if (raw === defRaw) return;
-          if (!raw) {
-            localChart.rows[course].overrides[field] = null;
-          } else {
-            localChart.rows[course].overrides[field] = Math.max(0, Math.round(parseNumInput(raw, 0)));
-          }
-        });
-        const lpmEl = viewport.querySelector('#pcLessonsPerMonth');
-        if (lpmEl && String(lpmEl.value || '').trim() !== String(lpmEl.defaultValue || '').trim()) {
-          const ss = ensureWritableSubjectSettings(activePriceChartSubject);
-          ss.lessonsPerMonth = Math.max(1, Math.min(31, Math.round(parseNumInput(lpmEl.value, ss.lessonsPerMonth || 4))));
-        }
-
-        saving = true;
-        renderMarkup(viewport);
-        try {
-          const existingCfg = (ctx && typeof ctx.getSiteConfig === 'function' ? ctx.getSiteConfig() : null) || {};
-          const legacyMaps = PE.syncLegacyPriceMaps(localChart, existingCfg);
-          const nextSiteCfg = Object.assign({}, existingCfg, {
-            pricingChart: localChart,
-            coursePrices: legacyMaps.coursePrices,
-            coursePracticePrices: legacyMaps.coursePracticePrices,
-            lessonPrice: legacyMaps.lessonPrice,
-            practicePrice: legacyMaps.practicePrice
-          });
-          let savedCfg = null;
-          if (ctx && typeof ctx.saveSiteConfig === 'function') {
-            savedCfg = await ctx.saveSiteConfig(nextSiteCfg);
-          } else {
-            const res = await apiRequest('/api/admin/site-config', { method: 'PUT', body: nextSiteCfg });
-            savedCfg = res && res.config ? res.config : null;
-          }
-          if (savedCfg && savedCfg.pricingChart && typeof savedCfg.pricingChart === 'object') {
-            const knownCourses = Array.isArray(savedCfg.courses) ? savedCfg.courses : [];
-            localChart = PE.normalizePricingChart(savedCfg.pricingChart, knownCourses, savedCfg.courseSubjects || getCourseSubjectsMap());
-          }
-          await apiRequest('/api/admin/pricing-margins', { method: 'PUT', body: { teacherMargins } });
-          dirty = false;
-          notify('Pricing chart and private teacher margins saved.', 'success');
-        } catch (err) {
-          notify(`Save failed: ${err && err.message ? err.message : 'Unknown error'}`, 'error');
-        } finally {
-          saving = false;
-          renderMarkup(viewport);
+    const handleSaveAll = async () => {
+      if (saving) return;
+      // Flush any in-progress numeric/override input values before building save payload
+      viewport.querySelectorAll('[data-pc-row-field]').forEach((inp) => {
+        const course = inp.getAttribute('data-pc-course');
+        const field = inp.getAttribute('data-pc-row-field');
+        if (!localChart.rows[course]) return;
+        if (String(inp.value || '').trim() === String(inp.defaultValue || '').trim()) return;
+        const val = Math.max(0, Math.round(parseNumInput(inp.value, field === 'lessons' ? 15 : 0)));
+        localChart.rows[course][field] = field === 'lessons' ? Math.max(1, Math.min(200, val)) : val;
+      });
+      viewport.querySelectorAll('[data-pc-override]').forEach((inp) => {
+        const course = inp.getAttribute('data-pc-override');
+        const field = inp.getAttribute('data-pc-field');
+        if (!localChart.rows[course] || !localChart.rows[course].overrides) return;
+        const raw = String(inp.value || '').trim();
+        const defRaw = String(inp.defaultValue || '').trim();
+        if (raw === defRaw) return;
+        if (!raw) {
+          localChart.rows[course].overrides[field] = null;
+        } else {
+          localChart.rows[course].overrides[field] = Math.max(0, Math.round(parseNumInput(raw, 0)));
         }
       });
-    }
+      viewport.querySelectorAll('[data-lc-months]').forEach((inp) => {
+        const course = inp.getAttribute('data-lc-months');
+        if (!localChart.rows[course]) return;
+        if (String(inp.value || '').trim() === String(inp.defaultValue || '').trim()) return;
+        localChart.rows[course].billingMonths = Math.max(1, Math.min(36, Math.round(parseNumInput(inp.value, 4))));
+      });
+      viewport.querySelectorAll('[data-lc-student]').forEach((inp) => {
+        const course = inp.getAttribute('data-lc-student');
+        const tier = inp.getAttribute('data-tier');
+        if (!localChart.rows[course] || !localChart.rows[course].liveStudent) return;
+        if (String(inp.value || '').trim() === String(inp.defaultValue || '').trim()) return;
+        localChart.rows[course].liveStudent[tier] = Math.max(0, Math.round(parseNumInput(inp.value, 0)));
+      });
+      viewport.querySelectorAll('[data-lc-teacher]').forEach((inp) => {
+        const course = inp.getAttribute('data-lc-teacher');
+        const tier = inp.getAttribute('data-tier');
+        if (!course || !tier) return;
+        if (String(inp.value || '').trim() === String(inp.defaultValue || '').trim()) return;
+        const tm = ensureTeacherMargin(course);
+        tm[tier] = Math.max(0, Math.round(parseNumInput(inp.value, 0)));
+      });
+      const lpmEl = viewport.querySelector('#pcLessonsPerMonth');
+      if (lpmEl && String(lpmEl.value || '').trim() !== String(lpmEl.defaultValue || '').trim()) {
+        const ss = ensureWritableSubjectSettings(activePriceChartSubject);
+        ss.lessonsPerMonth = Math.max(1, Math.min(31, Math.round(parseNumInput(lpmEl.value, ss.lessonsPerMonth || 4))));
+      }
+      const defMonthsEl = viewport.querySelector('#pcDefaultMonths');
+      if (defMonthsEl && String(defMonthsEl.value || '').trim() !== String(defMonthsEl.defaultValue || '').trim()) {
+        const ss = ensureWritableSubjectSettings(activeLiveMatrixSubject);
+        ss.defaultBillingMonths = Math.max(1, Math.min(36, Math.round(parseNumInput(defMonthsEl.value, ss.defaultBillingMonths || 4))));
+      }
+
+      saving = true;
+      renderMarkup(viewport);
+      try {
+        const existingCfg = (ctx && typeof ctx.getSiteConfig === 'function' ? ctx.getSiteConfig() : null) || {};
+        const legacyMaps = PE.syncLegacyPriceMaps(localChart, existingCfg);
+        const nextSiteCfg = Object.assign({}, existingCfg, {
+          pricingChart: localChart,
+          coursePrices: legacyMaps.coursePrices,
+          coursePracticePrices: legacyMaps.coursePracticePrices,
+          lessonPrice: legacyMaps.lessonPrice,
+          practicePrice: legacyMaps.practicePrice
+        });
+        let savedCfg = null;
+        if (ctx && typeof ctx.saveSiteConfig === 'function') {
+          savedCfg = await ctx.saveSiteConfig(nextSiteCfg);
+        } else {
+          const res = await apiRequest('/api/admin/site-config', { method: 'PUT', body: nextSiteCfg });
+          savedCfg = res && res.config ? res.config : null;
+        }
+        if (savedCfg && savedCfg.pricingChart && typeof savedCfg.pricingChart === 'object') {
+          const knownCourses = Array.isArray(savedCfg.courses) ? savedCfg.courses : [];
+          localChart = PE.normalizePricingChart(savedCfg.pricingChart, knownCourses, savedCfg.courseSubjects || getCourseSubjectsMap());
+        }
+        await apiRequest('/api/admin/pricing-margins', { method: 'PUT', body: { teacherMargins } });
+        dirty = false;
+        notify('Pricing chart and private teacher margins saved.', 'success');
+      } catch (err) {
+        notify(`Save failed: ${err && err.message ? err.message : 'Unknown error'}`, 'error');
+      } finally {
+        saving = false;
+        renderMarkup(viewport);
+      }
+    };
+
+    viewport.querySelectorAll('[data-pc-save-all]').forEach((btn) => {
+      btn.addEventListener('click', handleSaveAll);
+    });
 
     // Voucher CRUD events
     const vForm = viewport.querySelector('#pcVoucherForm');
