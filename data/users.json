@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-25T06:08:35.719Z",
+  "updatedAt": "2026-12-25T06:09:05.270Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -25,14 +25,14 @@
       "emailVerified": true,
       "emailVerifiedAt": "",
       "lastLessonId": "hsk2-01",
-      "lastLessonTab": "listening",
+      "lastLessonTab": "video",
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"complete\",\"maxPct\":100,\"updatedAt\":\"2026-12-16T02:41:57.400Z\"}}}",
       "lessonProgressJson": "{\"hsk2-01\":{\"completedTabs\":[\"video\"],\"totalTabs\":5,\"highestUnlockedTab\":\"writing\",\"lastCompletedTab\":\"video\",\"progressPct\":20,\"isCompleted\":false,\"updatedAt\":\"2026-12-16T02:41:58.717Z\"},\"lesson-01\":{\"completedTabs\":[\"video\",\"listening\",\"reading\",\"writing\",\"speaking\",\"bonus\"],\"totalTabs\":6,\"highestUnlockedTab\":\"bonus\",\"lastCompletedTab\":\"bonus\",\"progressPct\":100,\"isCompleted\":true,\"updatedAt\":\"2026-12-24T11:30:56.460Z\"}}",
       "pendingUnlockRequestsJson": "[]",
-      "lastLessonUpdatedAt": "2026-12-25T06:08:32.667Z",
+      "lastLessonUpdatedAt": "2026-12-25T06:09:02.296Z",
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-25T06:08:33.563Z"
+      "updatedAt": "2026-12-25T06:09:03.137Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
