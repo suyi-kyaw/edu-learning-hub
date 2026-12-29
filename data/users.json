@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-29T04:29:45.689Z",
+  "updatedAt": "2026-12-29T05:01:36.227Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -158,7 +158,7 @@
       "lastLessonUpdatedAt": "2026-12-06T11:45:07.243Z",
       "isNewUser": false,
       "createdAt": "2026-11-19T12:00:32.939Z",
-      "updatedAt": "2026-12-29T04:29:45.684Z"
+      "updatedAt": "2026-12-29T05:01:36.219Z"
     },
     "usr_mwnid6b9_2e02": {
       "uid": "usr_mwnid6b9_2e02",
@@ -191,7 +191,7 @@
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
       "createdAt": "2026-11-19T12:10:14.709Z",
-      "updatedAt": "2026-12-29T04:29:45.684Z"
+      "updatedAt": "2026-12-29T05:01:36.219Z"
     },
     "usr_efc1f711789e32bc": {
       "uid": "usr_efc1f711789e32bc",
@@ -442,7 +442,7 @@
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
       "createdAt": "2026-12-04T02:17:58.003Z",
-      "updatedAt": "2026-12-29T04:29:45.684Z"
+      "updatedAt": "2026-12-29T05:01:36.219Z"
     },
     "usr_c97365f8094bd643": {
       "uid": "usr_c97365f8094bd643",
@@ -476,7 +476,7 @@
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
       "createdAt": "2026-12-04T17:56:56.621Z",
-      "updatedAt": "2026-12-29T04:29:45.684Z"
+      "updatedAt": "2026-12-29T05:01:36.219Z"
     },
     "usr_17e0c5005849f3bd": {
       "uid": "usr_17e0c5005849f3bd",
@@ -510,7 +510,7 @@
       "lastLessonUpdatedAt": "",
       "isNewUser": false,
       "createdAt": "2026-12-07T08:58:44.117Z",
-      "updatedAt": "2026-12-29T04:29:45.684Z"
+      "updatedAt": "2026-12-29T05:01:36.219Z"
     }
   },
   "userProgress": {
