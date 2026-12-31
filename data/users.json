@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-30T12:03:13.376Z",
+  "updatedAt": "2026-12-31T11:30:21.895Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -28,11 +28,11 @@
       "lastLessonTab": "video",
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"complete\",\"maxPct\":100,\"updatedAt\":\"2026-12-16T02:41:57.400Z\"}}}",
-      "lessonProgressJson": "{\"hsk2-01\":{\"completedTabs\":[\"video\"],\"totalTabs\":5,\"highestUnlockedTab\":\"speaking\",\"lastCompletedTab\":\"video\",\"progressPct\":20,\"isCompleted\":false,\"updatedAt\":\"2026-12-16T02:41:58.717Z\"},\"lesson-01\":{\"completedTabs\":[\"video\",\"listening\",\"reading\",\"writing\",\"speaking\",\"bonus\"],\"totalTabs\":6,\"highestUnlockedTab\":\"bonus\",\"lastCompletedTab\":\"bonus\",\"progressPct\":100,\"isCompleted\":true,\"updatedAt\":\"2026-12-30T12:03:07.979Z\"}}",
+      "lessonProgressJson": "{\"hsk2-01\":{\"completedTabs\":[\"video\"],\"totalTabs\":5,\"highestUnlockedTab\":\"speaking\",\"lastCompletedTab\":\"video\",\"progressPct\":20,\"isCompleted\":false,\"updatedAt\":\"2026-12-16T02:41:58.717Z\"},\"lesson-01\":{\"completedTabs\":[\"video\",\"listening\",\"reading\",\"writing\",\"speaking\",\"bonus\"],\"totalTabs\":6,\"highestUnlockedTab\":\"bonus\",\"lastCompletedTab\":\"bonus\",\"progressPct\":100,\"isCompleted\":true,\"updatedAt\":\"2026-12-31T11:30:16.028Z\"}}",
       "pendingUnlockRequestsJson": "[]",
       "lastLessonUpdatedAt": "2026-12-26T08:11:10.836Z",
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2026-12-30T12:03:12.319Z"
+      "updatedAt": "2026-12-31T11:30:21.398Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
@@ -105,7 +105,7 @@
       "passwordHash": "sha256$cd032419c92632665600569840c27d1f$2387e34c85980b0e409973a1bfb5c7eaf34389b5a8428754ae90d7fef312d90b",
       "role": "student",
       "accountStatus": "active",
-      "membershipStatus": "active",
+      "membershipStatus": "grace_period",
       "membershipPlan": "per_lesson",
       "membershipExpiresAt": "2026-12-31",
       "membershipUpdatedAt": "2026-12-07T07:05:38.967Z",
@@ -128,7 +128,7 @@
       "pendingUnlockRequestsJson": "[]",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-04T02:17:58.003Z",
-      "updatedAt": "2026-12-07T07:05:46.188Z"
+      "updatedAt": "2026-12-28T02:30:46.482Z"
     },
     "usr_e1877ad5913484bf": {
       "uid": "usr_e1877ad5913484bf",
@@ -170,7 +170,7 @@
       "passwordHash": "sha256$8450d49f9bbab10816ab1455caa5bd1f$a52a61d8f1b13fa65484b72f46acf53d719f293b8f9dae51c4995b76ea6702b1",
       "role": "student",
       "accountStatus": "active",
-      "membershipStatus": "active",
+      "membershipStatus": "grace_period",
       "membershipPlan": "practice_lesson",
       "membershipExpiresAt": "2027-01-01",
       "membershipUpdatedAt": "",
@@ -184,15 +184,15 @@
       "isNewUser": false,
       "emailVerified": true,
       "emailVerifiedAt": "",
-      "lastLessonId": "hsk2-01",
-      "lastLessonTab": "listening",
+      "lastLessonId": "",
+      "lastLessonTab": "",
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"complete\",\"maxPct\":100,\"updatedAt\":\"2026-12-08T10:38:52.954Z\"}}}",
       "lessonProgressJson": "{}",
       "pendingUnlockRequestsJson": "[]",
-      "lastLessonUpdatedAt": "2026-12-08T10:40:02.259Z",
+      "lastLessonUpdatedAt": "",
       "createdAt": "2026-11-19T12:00:32.939Z",
-      "updatedAt": "2026-12-08T10:40:02.471Z"
+      "updatedAt": "2026-12-30T12:03:26.484Z"
     },
     "usr_mwnid6b9_2e02": {
       "uid": "usr_mwnid6b9_2e02",
@@ -236,7 +236,7 @@
       "passwordHash": "sha256$ae1934f76c4e54b8d69a2357f49733c9$203f9c58efe7803f0bd4685a8b64aec1885554393a675eb2065501d92e16cdae",
       "role": "student",
       "accountStatus": "active",
-      "membershipStatus": "active",
+      "membershipStatus": "grace_period",
       "membershipPlan": "per_lesson",
       "membershipExpiresAt": "2026-12-31",
       "membershipUpdatedAt": "2026-12-07T07:05:20.313Z",
@@ -259,7 +259,7 @@
       "pendingUnlockRequestsJson": "[]",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-04T17:56:56.621Z",
-      "updatedAt": "2026-12-07T07:05:33.487Z"
+      "updatedAt": "2026-12-28T02:30:46.482Z"
     },
     "usr_17e0c5005849f3bd": {
       "uid": "usr_17e0c5005849f3bd",
@@ -270,7 +270,7 @@
       "passwordHash": "sha256$8fb2b8e0bc96f48dd4cd9361dfed2fa5$8a793eafd7e8acafe784be3144039a521be00e96a228f2ca109a166330af1920",
       "role": "student",
       "accountStatus": "active",
-      "membershipStatus": "active",
+      "membershipStatus": "grace_period",
       "membershipPlan": "per_lesson",
       "membershipExpiresAt": "2026-12-31",
       "membershipUpdatedAt": "2026-12-07T10:55:27.031Z",
@@ -293,7 +293,7 @@
       "pendingUnlockRequestsJson": "[]",
       "lastLessonUpdatedAt": "",
       "createdAt": "2026-12-07T08:58:44.117Z",
-      "updatedAt": "2026-12-10T09:13:15.904Z"
+      "updatedAt": "2026-12-28T02:30:46.482Z"
     },
     "usr_efc1f711789e32bc": {
       "uid": "usr_efc1f711789e32bc",
