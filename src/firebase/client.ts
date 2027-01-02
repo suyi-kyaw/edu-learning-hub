@@ -8082,7 +8082,7 @@ function reconcileDatasetWithLessons(
 
 function updateActiveLessonsRegistry(
   lessonsOrIds: unknown[],
-  options?: { allowEmpty?: boolean; explicitDeletedIds?: string[]; exercises?: Array<{ lessonId?: string }> }
+  options?: { allowEmpty?: boolean; explicitDeletedIds?: string[]; exercises?: Array<{ lessonId?: string }>; updatedAt?: string }
 ): boolean {
   if (!Array.isArray(lessonsOrIds)) return false;
   if (lessonsOrIds.length === 0 && !options?.allowEmpty) {
@@ -8102,6 +8102,9 @@ function updateActiveLessonsRegistry(
   const nextIdMap = new Map<string, string>();
   const nextTitleMap = new Map<string, string>();
   const nextCourseMap = new Map<string, string>();
+  const fallbackUpdatedAt = String(options?.updatedAt || '').trim();
+  const overlayRef = readOverlayStore();
+  let overlayCatPruned = false;
 
   for (const entry of lessonsOrIds) {
     if (typeof entry === 'string') {
@@ -8157,12 +8160,12 @@ function updateActiveLessonsRegistry(
           const pNum = Number(String(obj.price ?? '').replace(/,/g, '').trim());
           const pracRaw = obj.practicePrice ?? obj.practice_price;
           const pracNum = Number(String(pracRaw ?? '').replace(/,/g, '').trim());
-          const itemUpdatedAt = String(obj.updatedAt || obj.updated_at || '');
+          const itemUpdatedAt = String(obj.updatedAt || obj.updated_at || fallbackUpdatedAt || '');
           const existingCat = baseWorkbookStore.lessonCatalog[cleanId];
           const itemMs = parseIsoTimestamp(itemUpdatedAt);
           const existMs = parseIsoTimestamp(existingCat?.updatedAt);
           if (!existingCat || (itemMs > 0 && itemMs >= existMs)) {
-            baseWorkbookStore.lessonCatalog[cleanId] = {
+            const nextEntry: LessonCatalogItem = {
               lessonId: cleanId,
               title: String(obj.title || existingCat?.title || cleanId).trim(),
               course: cName || existingCat?.course || 'HSK 2',
@@ -8174,10 +8177,24 @@ function updateActiveLessonsRegistry(
               updatedBy: existingCat?.updatedBy || '',
               updatedAt: itemUpdatedAt || existingCat?.updatedAt || ''
             };
+            baseWorkbookStore.lessonCatalog[cleanId] = nextEntry;
+            const stateCat = state.lessonCatalog[cleanId];
+            const stateMs = parseIsoTimestamp(stateCat?.updatedAt);
+            if (!stateCat || (itemMs > 0 && itemMs >= stateMs)) {
+              state.lessonCatalog[cleanId] = { ...nextEntry };
+            }
+            const ovCat = overlayRef.lessonCatalog?.[cleanId];
+            if (ovCat && itemMs > 0 && itemMs >= parseIsoTimestamp(ovCat.updatedAt)) {
+              delete overlayRef.lessonCatalog[cleanId];
+              overlayCatPruned = true;
+            }
           }
         }
       }
     }
+  }
+  if (overlayCatPruned) {
+    writeOverlayStore(overlayRef);
   }
 
   const newlyMissing: string[] = [...(options?.explicitDeletedIds || [])];
@@ -8227,6 +8244,7 @@ async function resolveActiveCurriculumForHydration(): Promise<void> {
   const hasBackend = lb && typeof lb.hasBackend === 'function' ? lb.hasBackend() : false;
   let loadedLessons: unknown[] | null = null;
   let loadedExercises: Array<{ lessonId?: string }> | undefined = undefined;
+  let loadedUpdatedAt = '';
   let authoritativeEmptyAllowed = false;
 
   // Fetch story IDs lightly in parallel (D1 with Excel/JSON fallback) so completedLessonIds keeps valid Story IDs
@@ -8269,6 +8287,7 @@ async function resolveActiveCurriculumForHydration(): Promise<void> {
       if (apiRes.ok && apiRes.data?.success && Array.isArray(apiRes.data?.sheets?.Lessons)) {
         loadedLessons = apiRes.data.sheets.Lessons;
         if (Array.isArray(apiRes.data?.sheets?.Exercises)) loadedExercises = apiRes.data.sheets.Exercises;
+        loadedUpdatedAt = String(apiRes.data?.updatedAt || '').trim();
         authoritativeEmptyAllowed = true;
       }
     } catch {
@@ -8279,15 +8298,17 @@ async function resolveActiveCurriculumForHydration(): Promise<void> {
   // 2. Pending or static local draft if no live server data
   if (!loadedLessons) {
     try {
-      const draftRaw = localStorage.getItem('linguapath_cms_lessons_v2');
+      const draftRaw = localStorage.getItem('linguapath_cms_lessons_v3') || localStorage.getItem('linguapath_cms_lessons_v2');
       if (draftRaw) {
         const draft = JSON.parse(draftRaw) as {
           sheets?: { Lessons?: unknown[]; Exercises?: Array<{ lessonId?: string }> };
           pendingSync?: boolean;
+          updatedAt?: string;
         };
         if (Array.isArray(draft?.sheets?.Lessons) && (!hasBackend || draft?.pendingSync)) {
           loadedLessons = draft.sheets.Lessons;
           if (Array.isArray(draft?.sheets?.Exercises)) loadedExercises = draft.sheets.Exercises;
+          loadedUpdatedAt = String(draft?.updatedAt || '').trim();
           authoritativeEmptyAllowed = true;
         }
       }
@@ -8302,11 +8323,13 @@ async function resolveActiveCurriculumForHydration(): Promise<void> {
       const res = await fetch(`data/lessons.json?t=${Date.now()}`, { cache: 'no-store' });
       if (res.ok) {
         const data = (await res.json().catch(() => null)) as {
+          updatedAt?: string;
           sheets?: { Lessons?: unknown[]; Exercises?: Array<{ lessonId?: string }> };
         } | null;
         if (Array.isArray(data?.sheets?.Lessons)) {
           loadedLessons = data.sheets.Lessons;
           if (Array.isArray(data?.sheets?.Exercises)) loadedExercises = data.sheets.Exercises;
+          loadedUpdatedAt = String(data?.updatedAt || '').trim();
           authoritativeEmptyAllowed = true;
         }
       }
@@ -8345,7 +8368,8 @@ async function resolveActiveCurriculumForHydration(): Promise<void> {
   if (loadedLessons && (loadedLessons.length > 0 || authoritativeEmptyAllowed)) {
     updateActiveLessonsRegistry(loadedLessons, {
       allowEmpty: authoritativeEmptyAllowed,
-      exercises: loadedExercises
+      exercises: loadedExercises,
+      updatedAt: loadedUpdatedAt
     });
   }
 }

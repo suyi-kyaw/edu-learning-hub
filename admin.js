@@ -11904,11 +11904,15 @@
                           const t = String(x.type || '').trim().toLowerCase();
                           return t === 'listening' || t === 'listening-shared-image' || t === 'listening-image-choice';
                         }).length;
-                        const readingCount = exCount - listeningCount;
+                        const writingExCount = lessonEx.filter((x) => {
+                          const t = String(x.type || '').trim().toLowerCase();
+                          return t === 'pinyin-write' || t === 'write-hanzi' || t === 'component-match';
+                        }).length;
+                        const readingCount = Math.max(0, exCount - listeningCount - writingExCount);
                         const pricing = window.LinguaAuth
                           ? window.LinguaAuth.getLessonPricing({ ...l, course: cName, exerciseCount: exCount })
                           : { accessType: 'free', price: 0, practicePrice: getDefaultPracticePriceAdmin(), hasExercises: exCount > 0 };
-                        const writingCount = writings.filter((x) => isSameId(x.lessonId, l.id)).length;
+                        const writingCount = writings.filter((x) => isSameId(x.lessonId, l.id)).length + writingExCount;
                         const pronCount = pronunciations.filter((x) => isSameId(x.lessonId, l.id)).length;
                         const bonusCount = bonusItems.filter((x) => isSameId(x.lessonId, l.id)).length;
                         const pracLine =
@@ -14050,7 +14054,18 @@
   function openWritingEditorModal(lessonId) {
     const lessons = state.lessonsData.Lessons || [];
     let currentLessonId = lessonId || (lessons[0] ? lessons[0].id : 'hsk2-01');
-    let activeWritingEditorMode = 'stroke'; // 'stroke' | 'pinyin-write' | 'component-match'
+    const isLessonChineseCourse = (lid) => {
+      const matched = lessons.find((x) => isSameId(x.id, lid));
+      const cName = matched ? getLessonCourse(matched) : '';
+      return getAdminCourseSubjectId(cName) === 'chinese';
+    };
+
+    const resolveDefaultWritingMode = (lid, strokeList, fillList, compList) => {
+      if (!isLessonChineseCourse(lid)) return 'pinyin-write';
+      if (!strokeList.length && fillList.length > 0) return 'pinyin-write';
+      if (!strokeList.length && !fillList.length && compList.length > 0) return 'component-match';
+      return 'stroke';
+    };
 
     let lessonWriting = (state.lessonsData.Writing || [])
       .filter((w) => isSameId(w.lessonId, currentLessonId))
@@ -14064,6 +14079,13 @@
       .filter((ex) => isSameId(ex.lessonId, currentLessonId) && String(ex.type || '').trim().toLowerCase() === 'component-match')
       .map((ex) => ({ ...ex }));
 
+    let activeWritingEditorMode = resolveDefaultWritingMode(
+      currentLessonId,
+      lessonWriting,
+      lessonPinyinWrite,
+      lessonComponentMatch
+    ); // 'stroke' | 'pinyin-write' | 'component-match'
+
     const reloadLessonArrays = (lid) => {
       currentLessonId = lid;
       lessonWriting = (state.lessonsData.Writing || [])
@@ -14075,24 +14097,43 @@
       lessonComponentMatch = (state.lessonsData.Exercises || [])
         .filter((ex) => isSameId(ex.lessonId, currentLessonId) && String(ex.type || '').trim().toLowerCase() === 'component-match')
         .map((ex) => ({ ...ex }));
+      activeWritingEditorMode = resolveDefaultWritingMode(
+        currentLessonId,
+        lessonWriting,
+        lessonPinyinWrite,
+        lessonComponentMatch
+      );
     };
 
     const renderWritingModalContent = () => {
       const lesson = lessons.find((x) => isSameId(x.id, currentLessonId)) || { id: currentLessonId, title: currentLessonId };
+      const isChineseCourse = isLessonChineseCourse(currentLessonId);
+      const showStrokeTab = isChineseCourse || lessonWriting.length > 0;
+      const showCompTab = isChineseCourse || lessonComponentMatch.length > 0;
+      if (!showStrokeTab && activeWritingEditorMode === 'stroke') {
+        activeWritingEditorMode = 'pinyin-write';
+      }
+      if (!showCompTab && activeWritingEditorMode === 'component-match') {
+        activeWritingEditorMode = 'pinyin-write';
+      }
       const container = document.getElementById('wmWritingTableContainer');
       if (!container) return;
 
       const tabsHtml = `
         <div style="display:flex; gap:8px; margin-bottom:14px; border-bottom:1px solid #e2e8f0; padding-bottom:10px; flex-wrap:wrap; align-items:center;">
-          <button type="button" class="admin-btn ${activeWritingEditorMode === 'stroke' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="stroke">
-            🖌️ Stroke Writing (${lessonWriting.length})
-          </button>
+          ${showStrokeTab ? `
+            <button type="button" class="admin-btn ${activeWritingEditorMode === 'stroke' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="stroke">
+              🖌️ Stroke Writing (${lessonWriting.length})
+            </button>
+          ` : ''}
           <button type="button" class="admin-btn ${activeWritingEditorMode === 'pinyin-write' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="pinyin-write">
             ✍️ Fill in Blank (${lessonPinyinWrite.length})
           </button>
-          <button type="button" class="admin-btn ${activeWritingEditorMode === 'component-match' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="component-match">
-            🧩 Component Assembly (${lessonComponentMatch.length})
-          </button>
+          ${showCompTab ? `
+            <button type="button" class="admin-btn ${activeWritingEditorMode === 'component-match' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="component-match">
+              🧩 Component Assembly (${lessonComponentMatch.length})
+            </button>
+          ` : ''}
           <div style="margin-left:auto; display:flex; align-items:center; gap:8px;">
             <strong>Lesson:</strong>
             <select id="wmLessonSwitcher" class="admin-select" style="max-width:220px;">
@@ -14195,10 +14236,10 @@
 
                   <div>
                     <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px;">
-                      <label style="font-size:0.75rem; font-weight:700; color:#1e293b;">Chinese Sentence with Blank(s) *</label>
+                      <label style="font-size:0.75rem; font-weight:700; color:#1e293b;">${isChineseCourse ? 'Chinese Sentence with Blank(s) *' : 'Sentence with Blank(s) *'}</label>
                       <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" style="padding:2px 8px; font-size:0.74rem;" data-wm-pw-insert-blank="${idx}">+ Insert Blank (____)</button>
                     </div>
-                    <input type="text" class="admin-input chinese-kaiti" style="font-size:1rem;" data-wm-pw="${idx}:question" data-wm-pw-question="${idx}" value="${escapeHTML(ex.question || '')}" placeholder="e.g. 妈妈 ____ 孩子们 ____。  or  他们是开车 ____。" />
+                    <input type="text" class="admin-input ${isChineseCourse ? 'chinese-kaiti' : ''}" style="font-size:1rem;" data-wm-pw="${idx}:question" data-wm-pw-question="${idx}" value="${escapeHTML(ex.question || '')}" placeholder="${isChineseCourse ? 'e.g. 妈妈 ____ 孩子们 ____。  or  他们是开车 ____。' : 'e.g. I ___ online games.  or  He ___ his teeth.'}" />
                   </div>
 
                   <div data-wm-pw-answers-wrap="${idx}">
@@ -14210,14 +14251,16 @@
                     })}
                   </div>
 
-                  <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                  <div style="display:grid; grid-template-columns:${isChineseCourse ? '1fr 1fr' : '1fr'}; gap:8px;">
+                    ${isChineseCourse ? `
                     <div>
                       <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Sentence Pinyin <span style="font-weight:400; color:#64748b;">(optional)</span></label>
                       <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-pw="${idx}:pinyin" value="${escapeHTML(ex.pinyin || '')}" placeholder="Optional: e.g. Tā yǒu shíhou..." />
                     </div>
+                    ` : ''}
                     <div>
-                      <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Blank Pinyin Hint <span style="font-weight:400; color:#64748b;">(optional)</span></label>
-                      <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-pw="${idx}:audioText" value="${escapeHTML(ex.audioText || '')}" placeholder="Optional: e.g. shíhou  or  gěi;;zuòfàn" />
+                      <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">${isChineseCourse ? 'Optional Blank Pinyin Hint' : 'Optional Blank Hint (shown faintly inside blank)'} <span style="font-weight:400; color:#64748b;">(optional)</span></label>
+                      <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-pw="${idx}:audioText" value="${escapeHTML(ex.audioText || '')}" placeholder="${isChineseCourse ? 'Optional: e.g. shíhou  or  gěi;;zuòfàn' : 'Optional: e.g. play  or  verb1;;verb2 for multiple blanks'}" />
                     </div>
                   </div>
 

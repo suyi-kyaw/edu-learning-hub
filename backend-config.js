@@ -4272,38 +4272,15 @@
     var d1UpdatedAt = d1Cand ? String(d1Cand.updatedAt || '') : '';
 
     // 0. Firebase Cloud Primary Priority:
-    // - Wins outright when strictly newer than BOTH Cloudflare D1 and GitHub Excel/JSON (by >2s), OR
-    // - For lessons: wins outright when Firebase Cloud has explicit multi-PDF data (pdfsJson) that is
-    //   completely missing from D1/GitHub (e.g., D1 dropped pdfsJson) or has strictly newer per-lesson edits.
+    // Wins outright ONLY when strictly newer than BOTH Cloudflare D1 and GitHub Excel/JSON (by >2s).
+    // Never let an older Firebase snapshot roll back newer lessons (e.g. because static JSON/D1 omit per-row updatedAt);
+    // instead, preserve any multi-PDF data from Firebase via safe field backfill below.
     if (fbCand && fbCand.sheets && fbMs > 0) {
       var newestOtherMs = Math.max(staticMs, d1Ms);
       var fbAheadByTime = newestOtherMs === 0 || fbMs > newestOtherMs + SYNC_TOLERANCE_MS;
-      var fbAheadByLessonPdfs = false;
-      if (!fbAheadByTime && domain === 'lessons') {
-        var fbPdfMeta = inspectExplicitLessonPdfs(fbCand.sheets);
-        var d1PdfMeta = d1Cand && d1Cand.sheets ? inspectExplicitLessonPdfs(d1Cand.sheets) : null;
-        var staticPdfMeta = staticCand && staticCand.sheets ? inspectExplicitLessonPdfs(staticCand.sheets) : null;
-        var otherExplicitLessons = Math.max(
-          d1PdfMeta ? d1PdfMeta.explicitLessonCount : 0,
-          staticPdfMeta ? staticPdfMeta.explicitLessonCount : 0
-        );
-        var otherMaxRowMs = Math.max(
-          d1PdfMeta ? d1PdfMeta.maxLessonUpdatedMs : 0,
-          staticPdfMeta ? staticPdfMeta.maxLessonUpdatedMs : 0
-        );
-        if (fbPdfMeta.explicitLessonCount > 0 && otherExplicitLessons === 0) {
-          fbAheadByLessonPdfs = true;
-        } else if (fbPdfMeta.maxLessonUpdatedMs > 0 && fbPdfMeta.maxLessonUpdatedMs > otherMaxRowMs + SYNC_TOLERANCE_MS) {
-          fbAheadByLessonPdfs = true;
-        }
-      }
-      if (fbAheadByTime || fbAheadByLessonPdfs) {
-        var effectiveFbStamp =
-          fbAheadByLessonPdfs && newestOtherMs >= fbMs
-            ? new Date(newestOtherMs + 1000).toISOString()
-            : fbUpdatedAt;
+      if (fbAheadByTime) {
         setDataSourceStatus(domain, 'firebase-cloud-ahead', 'firebase-cloud', {
-          updatedAt: effectiveFbStamp,
+          updatedAt: fbUpdatedAt,
           excelUpdatedAt: staticUpdatedAt,
           d1UpdatedAt: d1UpdatedAt,
           firebaseUpdatedAt: fbUpdatedAt,
@@ -4314,7 +4291,7 @@
           sheets: fbCand.sheets,
           source: 'firebase-cloud',
           database: 'firebase-cloud',
-          updatedAt: effectiveFbStamp,
+          updatedAt: fbUpdatedAt,
           excelUpdatedAt: staticUpdatedAt,
           d1UpdatedAt: d1UpdatedAt,
           firebaseUpdatedAt: fbUpdatedAt,
@@ -4326,9 +4303,17 @@
 
     var withFirebaseMediaBackfill = function (sheetsObj) {
       if (!fbCand || !fbCand.sheets || !sheetsObj) return sheetsObj;
+      var preferDonorPdfs = false;
+      if (domain === 'lessons') {
+        var fbPdfMeta = inspectExplicitLessonPdfs(fbCand.sheets);
+        var curPdfMeta = inspectExplicitLessonPdfs(sheetsObj);
+        if (fbPdfMeta.explicitLessonCount > 0 && curPdfMeta.explicitLessonCount === 0) {
+          preferDonorPdfs = true;
+        }
+      }
       return reconcileExerciseMediaFields(sheetsObj, fbCand.sheets, {
         allowBonusBackfill: false,
-        preferAuthoritativeDonorPdfs: false
+        preferAuthoritativeDonorPdfs: preferDonorPdfs
       }).sheets;
     };
 

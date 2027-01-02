@@ -20,6 +20,7 @@
   let allBonus = [];
   let bonusSheetHydrated = false;
   let lastAppliedLessonsUpdatedMs = 0;
+  let lastLoadedLessonsUpdatedAt = '';
 
   function readInitialSubjectFromUrl() {
     try {
@@ -39,6 +40,7 @@
   let activeWorkspaceTab = 'video'; // 'video', 'listening', 'reading', 'writing', 'speaking', 'bonus'
   let activeWritingCharIndex = 0;
   let activeWritingMode = 'stroke'; // 'stroke' | 'pinyin-write' | 'component-match'
+  let activeWritingModeLessonId = '';
   let activeWritingSource = 'admin'; // 'admin' | 'vocab' | 'custom'
   let activeWritingGlyphIndex = 0;
   let activeWritingWordKey = '';
@@ -1559,9 +1561,13 @@
           allBonus = Array.isArray(storeRes.sheets.Bonus) ? storeRes.sheets.Bonus : [];
           loaded = true;
           loadedFromStoreOrRepo = true;
-          const loadedStampMs = Date.parse(String(storeRes.updatedAt || ''));
+          const loadedStampStr = String(storeRes.updatedAt || '').trim();
+          const loadedStampMs = Date.parse(loadedStampStr);
           if (Number.isFinite(loadedStampMs) && loadedStampMs > lastAppliedLessonsUpdatedMs) {
             lastAppliedLessonsUpdatedMs = loadedStampMs;
+            lastLoadedLessonsUpdatedAt = loadedStampStr;
+          } else if (loadedStampStr && !lastLoadedLessonsUpdatedAt) {
+            lastLoadedLessonsUpdatedAt = loadedStampStr;
           }
           if (storeRes.source !== 'local-draft') {
             try {
@@ -1623,6 +1629,14 @@
             allBonus = Array.isArray(data.sheets.Bonus) ? data.sheets.Bonus : [];
             loaded = true;
             loadedFromStoreOrRepo = true;
+            const jsonStampStr = String(data.updatedAt || '').trim();
+            const jsonStampMs = Date.parse(jsonStampStr);
+            if (Number.isFinite(jsonStampMs) && jsonStampMs > lastAppliedLessonsUpdatedMs) {
+              lastAppliedLessonsUpdatedMs = jsonStampMs;
+              lastLoadedLessonsUpdatedAt = jsonStampStr;
+            } else if (jsonStampStr && !lastLoadedLessonsUpdatedAt) {
+              lastLoadedLessonsUpdatedAt = jsonStampStr;
+            }
           }
         }
       } catch (err) {
@@ -1658,7 +1672,11 @@
         window.LinguaAuth.setLessonXpMap(allLessons);
       }
       if (typeof window.LinguaAuth.syncValidLessonIds === 'function') {
-        window.LinguaAuth.syncValidLessonIds(allLessons, { allowEmpty: true, exercises: allExercises });
+        window.LinguaAuth.syncValidLessonIds(allLessons, {
+          allowEmpty: true,
+          exercises: allExercises,
+          updatedAt: lastLoadedLessonsUpdatedAt
+        });
       }
     }
   }
@@ -1683,15 +1701,27 @@
       const id = String(l.id || '').trim();
       const catEntry = id && catMap ? (catMap[id] || catMap[id.replace(/[^a-zA-Z0-9_\-]+/g, '-')]) : null;
       if (catEntry) {
-        l.accessType = catEntry.accessType === 'paid' ? 'paid' : 'free';
-        l.price = Number(catEntry.price) || (l.accessType === 'paid' ? defLessonPrice : 0);
-        if (typeof catEntry.showInLessonPage === 'boolean') {
-          l.showInLessonPage = catEntry.showInLessonPage;
-        }
-        const cp = Number(catEntry.practicePrice);
         const catMs = catEntry.updatedAt ? Date.parse(catEntry.updatedAt) : 0;
-        if (Number.isFinite(cp) && cp >= 0) {
-          l.practicePrice = cp === 0 && catMs > 0 && catMs < legacyCutoff ? defPracPrice : Math.round(cp);
+        const rowMs = (l.updatedAt || l.updated_at) ? Date.parse(l.updatedAt || l.updated_at) : 0;
+        const workbookMs = Math.max(Number.isFinite(rowMs) ? rowMs : 0, lastAppliedLessonsUpdatedMs || 0);
+        const catIsStaleVsWorkbook = workbookMs > 0 && (!Number.isFinite(catMs) || catMs <= 0 || catMs < workbookMs);
+        if (!catIsStaleVsWorkbook) {
+          l.accessType = catEntry.accessType === 'paid' ? 'paid' : 'free';
+          const catPriceNum = Number(catEntry.price);
+          if (l.accessType === 'free') {
+            l.price = 0;
+          } else if (Number.isFinite(catPriceNum) && catPriceNum > 0) {
+            l.price = Math.round(catPriceNum);
+          } else if (!(Number(l.price) > 0)) {
+            l.price = defLessonPrice;
+          }
+          if (typeof catEntry.showInLessonPage === 'boolean') {
+            l.showInLessonPage = catEntry.showInLessonPage;
+          }
+          const cp = Number(catEntry.practicePrice);
+          if (Number.isFinite(cp) && cp >= 0) {
+            l.practicePrice = cp === 0 && catMs > 0 && catMs < legacyCutoff ? defPracPrice : Math.round(cp);
+          }
         }
         if (catEntry.xp !== undefined && Number(l.xp || 0) === 0) {
           const cxp = Number(catEntry.xp);
@@ -5693,6 +5723,8 @@
       return [clean];
     };
 
+    const isChineseLesson = getLessonSubject(lesson) === 'chinese';
+
     const buildInteractiveBlankSentenceHTML = ({ text, pinyinHint, domId, qNum, answer, explanation }) => {
       const rawText = String(text || '');
       const matches = rawText.match(FILL_BLANK_TOKEN_RE);
@@ -5712,11 +5744,24 @@
         if (!seg) continue;
         if (i % 2 === 1) {
           const bIdx = blankIdx++;
-          const hint = perBlankHints[bIdx] || '';
-          const ph = hint && hint.length <= 20 ? hint : '输入汉字';
+          const hint = String(perBlankHints[bIdx] || '').trim();
+          const hasHint = Boolean(hint && hint.length <= 42);
+          const ph = hasHint ? hint : isChineseLesson ? '输入汉字' : 'Type answer';
+          const inputClasses = [
+            'quiz-inline-blank-input',
+            isChineseLesson ? 'chinese-kaiti' : 'is-latin-blank',
+            hasHint ? 'has-blank-hint' : ''
+          ]
+            .filter(Boolean)
+            .join(' ');
+          const dynamicWidthStyle =
+            !isChineseLesson || (hasHint && hint.length > 7)
+              ? `style="width:${Math.min(260, Math.max(96, ph.length * 11 + 34))}px;" `
+              : '';
           out.push(
             `<span class="quiz-inline-input-wrap">` +
-              `<input type="text" class="quiz-inline-blank-input chinese-kaiti" ` +
+              `<input type="text" class="${inputClasses}" ` +
+              dynamicWidthStyle +
               `id="quizFillInput-${domId}-${bIdx}" ` +
               `data-question-index="${qNum}" ` +
               `data-blank-index="${bIdx}" ` +
@@ -5724,7 +5769,8 @@
               `data-answer="${escapeHTML(answer || '')}" ` +
               `data-explanation="${escapeHTML(explanation || '')}" ` +
               `placeholder="${escapeHTML(ph)}" ` +
-              `aria-label="Blank ${bIdx + 1} for Question ${qNum}" ` +
+              `title="${escapeHTML(hasHint ? `Hint: ${hint}` : `Blank ${bIdx + 1}`)}" ` +
+              `aria-label="${escapeHTML(hasHint ? `Blank ${bIdx + 1} for Question ${qNum}, hint: ${hint}` : `Blank ${bIdx + 1} for Question ${qNum}`)}" ` +
               `autocomplete="off" />` +
               `<span class="quiz-inline-blank-mark" id="quizBlankMark-${domId}-${bIdx}" aria-hidden="true"></span>` +
               `</span>`
@@ -6108,7 +6154,7 @@
                         }
                         ${
                           displayQuestion
-                            ? `<div class="quiz-picture-blank-sentence chinese-kaiti">${inlineSentence.html}</div>`
+                            ? `<div class="quiz-picture-blank-sentence${isChineseLesson ? ' chinese-kaiti' : ''}">${inlineSentence.html}</div>`
                             : ''
                         }
                         ${
@@ -6235,15 +6281,15 @@
                         ? `
                       <input
                         type="text"
-                        class="quiz-fill-input chinese-kaiti"
+                        class="quiz-fill-input${isChineseLesson ? ' chinese-kaiti' : ''}"
                         id="quizFillInput-${domId}"
                         data-question-index="${qNum}"
                         data-blank-index="0"
                         data-total-blanks="1"
                         data-answer="${escapeHTML(ex.answer || '')}"
                         data-explanation="${escapeHTML(ex.explanation || '')}"
-                        placeholder="Type Chinese character (汉字)..."
-                        aria-label="Chinese character answer for Question ${qNum}"
+                        placeholder="${escapeHTML(String(ex.audioText || '').trim() || (isChineseLesson ? 'Type Chinese character (汉字)...' : 'Type your answer...'))}"
+                        aria-label="${isChineseLesson ? `Chinese character answer for Question ${qNum}` : `Answer for Question ${qNum}`}"
                         autocomplete="off"
                       />
                     `
@@ -7349,24 +7395,58 @@
 
     const { adminChars, vocabChars, customChars } = getLessonWritingPools(lesson);
     const totalStrokePoolCount = adminChars.length + vocabChars.length + customChars.length;
+    const isChineseLesson = getLessonSubject(lesson) === 'chinese';
+    const showStrokeMode = isChineseLesson || totalStrokePoolCount > 0;
+    const showCompMode = isChineseLesson || componentMatchEx.length > 0;
+    const lessonModeKey = String(lesson.id || '');
+    if (activeWritingModeLessonId !== lessonModeKey) {
+      activeWritingModeLessonId = lessonModeKey;
+      if (!isChineseLesson && !totalStrokePoolCount) {
+        activeWritingMode = 'pinyin-write';
+      } else if (!totalStrokePoolCount && pinyinWriteEx.length > 0) {
+        activeWritingMode = 'pinyin-write';
+      } else if (!totalStrokePoolCount && !pinyinWriteEx.length && componentMatchEx.length > 0) {
+        activeWritingMode = 'component-match';
+      } else {
+        activeWritingMode = 'stroke';
+      }
+    }
+    if (!showStrokeMode && activeWritingMode === 'stroke') {
+      activeWritingMode = 'pinyin-write';
+    }
+    if (!showCompMode && activeWritingMode === 'component-match') {
+      activeWritingMode = 'pinyin-write';
+    }
 
-    const switcherHtml = `
+    const visibleModesCount = (showStrokeMode ? 1 : 0) + 1 + (showCompMode ? 1 : 0);
+    const switcherHtml =
+      visibleModesCount > 1
+        ? `
       <div class="writing-workspace" style="display:flex; gap:24px; align-items:flex-start; flex-wrap:wrap;">
         <div class="writing-sidebar-menu" style="width:260px; flex-shrink:0; background:#f8fafc; border:1px solid #e2e8f0; border-radius:14px; padding:16px; box-shadow:0 1px 3px rgba(0,0,0,0.02);">
-          <div style="font-size:0.85rem; font-weight:800; color:#1e293b; margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid #e2e8f0;">Writing Modes (3)</div>
+          <div style="font-size:0.85rem; font-weight:800; color:#1e293b; margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid #e2e8f0;">Writing Modes (${visibleModesCount})</div>
           <div style="display:flex; flex-direction:column; gap:8px;">
+            ${showStrokeMode ? `
             <button type="button" class="btn ${activeWritingMode === 'stroke' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="stroke" style="text-align:left; justify-content:flex-start; width:100%;">
               🖌️ Stroke Writing <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${totalStrokePoolCount})</span>
             </button>
+            ` : ''}
             <button type="button" class="btn ${activeWritingMode === 'pinyin-write' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="pinyin-write" style="text-align:left; justify-content:flex-start; width:100%;">
               ✍️ Fill in Blank <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${pinyinWriteEx.length})</span>
             </button>
+            ${showCompMode ? `
             <button type="button" class="btn ${activeWritingMode === 'component-match' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="component-match" style="text-align:left; justify-content:flex-start; width:100%;">
               🧩 Component Assembly <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${componentMatchEx.length})</span>
             </button>
+            ` : ''}
           </div>
         </div>
         <div style="flex:1; min-width:0;" id="writingModeContent"></div>
+      </div>
+    `
+        : `
+      <div class="writing-workspace writing-workspace-single">
+        <div style="width:100%; min-width:0;" id="writingModeContent"></div>
       </div>
     `;
 
@@ -7384,7 +7464,7 @@
 
     panel.querySelectorAll('[data-writing-mode]').forEach(btn => {
       btn.onclick = () => {
-        activeWritingMode = btn.dataset.writingMode || 'stroke';
+        activeWritingMode = btn.dataset.writingMode || (showStrokeMode ? 'stroke' : 'pinyin-write');
         renderWritingSection(lesson);
       };
     });
@@ -7399,7 +7479,7 @@
             <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">✍️</div>
             <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Fill in Blank Exercises</h3>
             <p style="margin:0 auto; max-width:460px; font-size:0.95rem; line-height:1.6;">
-              There are currently no Fill in Blank writing questions for this lesson. Switch to Stroke Writing or Component Assembly above.
+              ${visibleModesCount > 1 ? 'There are currently no Fill in Blank writing questions for this lesson. Switch to Stroke Writing or Component Assembly above.' : 'There are currently no Fill in Blank writing exercises added for this lesson yet.'}
             </p>
           </div>
           <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
@@ -12399,13 +12479,24 @@
   const forcedSubjectRefreshKeys = new Set();
   async function ensureFreshDataForEmptySubject() {
     const subj = normalizeSubjectSlug(activeSubjectId) || 'chinese';
-    if (!subj || subj === 'chinese') return;
-    if (forcedSubjectRefreshKeys.has(subj)) return;
+    if (!subj) return;
     const courses = computeCoursesList();
-    const visibleForSubj = getVisibleLessonsList().filter((l) => getLessonSubject(l) === subj);
-    if (courses.length > 0 && visibleForSubj.length > 0) return;
+    const visibleAll = getVisibleLessonsList();
+    const visibleForSubj = visibleAll.filter((l) => getLessonSubject(l) === subj);
+    const activeSlug = courseKeySlug(activeCourseName);
+    const visibleForActiveCourse = activeSlug
+      ? visibleAll.filter((l) => courseKeySlug(getLessonCourse(l)) === activeSlug)
+      : [];
+    const needsRefresh =
+      courses.length === 0 ||
+      visibleForSubj.length === 0 ||
+      (Boolean(activeSlug) && visibleForActiveCourse.length === 0);
+    if (!needsRefresh) return;
 
-    forcedSubjectRefreshKeys.add(subj);
+    const refreshKey = `${subj}::${activeSlug || '__none__'}`;
+    if (forcedSubjectRefreshKeys.has(refreshKey)) return;
+    forcedSubjectRefreshKeys.add(refreshKey);
+
     try {
       const tasks = [];
       if (window.LinguaBackend && typeof window.LinguaBackend.refreshSiteConfigInBackground === 'function') {
@@ -12417,11 +12508,15 @@
       } else if (window.LinguaBackend && typeof window.LinguaBackend.loadSiteConfigFast === 'function') {
         tasks.push(window.LinguaBackend.loadSiteConfigFast({ force: true }).catch(() => null));
       }
-      if (visibleForSubj.length === 0) {
+      if (visibleForSubj.length === 0 || (Boolean(activeSlug) && visibleForActiveCourse.length === 0)) {
         tasks.push(loadLessonsWorkbook({ forceNetwork: true }).catch(() => null));
       }
       if (!tasks.length) return;
       await Promise.allSettled(tasks);
+      const nextCourses = computeCoursesList();
+      if (!nextCourses.some((c) => courseKeySlug(c) === courseKeySlug(activeCourseName))) {
+        activeCourseName = nextCourses[0] || '';
+      }
       updateLessonsSubjectHero();
       renderCourseSidebar();
       renderLessonGrid();
@@ -12567,12 +12662,16 @@
 
       window.addEventListener('linguapath-content-change', (e) => {
         if (e?.detail?.domain === 'lessons' && e?.detail?.sheets) {
-          const incomingMs = Date.parse(String(e.detail.updatedAt || ''));
+          const incomingStampStr = String(e.detail.updatedAt || '').trim();
+          const incomingMs = Date.parse(incomingStampStr);
           if (lastAppliedLessonsUpdatedMs > 0 && Number.isFinite(incomingMs) && incomingMs > 0 && incomingMs < lastAppliedLessonsUpdatedMs) {
             return;
           }
           if (Number.isFinite(incomingMs) && incomingMs > lastAppliedLessonsUpdatedMs) {
             lastAppliedLessonsUpdatedMs = incomingMs;
+            lastLoadedLessonsUpdatedAt = incomingStampStr;
+          } else if (incomingStampStr && !lastLoadedLessonsUpdatedAt) {
+            lastLoadedLessonsUpdatedAt = incomingStampStr;
           }
           if (Array.isArray(e.detail.sheets.Lessons)) allLessons = e.detail.sheets.Lessons.map(normalizeLessonRow);
           if (Array.isArray(e.detail.sheets.Writing)) allWriting = e.detail.sheets.Writing.map(normalizeWritingRow);
@@ -12581,7 +12680,11 @@
           if (Array.isArray(e.detail.sheets.Bonus)) allBonus = e.detail.sheets.Bonus.map(normalizeBonusRow);
           if (Array.isArray(e.detail.sheets.Exercises)) allExercises = e.detail.sheets.Exercises.map(normalizeExerciseRow);
           if (window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
-            window.LinguaAuth.syncValidLessonIds(allLessons, { allowEmpty: true, exercises: allExercises });
+            window.LinguaAuth.syncValidLessonIds(allLessons, {
+              allowEmpty: true,
+              exercises: allExercises,
+              updatedAt: lastLoadedLessonsUpdatedAt || incomingStampStr
+            });
           }
           refreshPricingViews();
           if (activeLesson) {
