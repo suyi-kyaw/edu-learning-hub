@@ -33928,6 +33928,373 @@ html.is-mobile-portal-restricted #mobileTeacherLink {
   }
 }
 
+/* ===== Describe the Pictures (Admin / Teacher / Student) ===== */
+.admin-wg-pic-preview,
+.tex-pic-preview-box,
+.tex-pic-thumb-wrap,
+.lp-wg-picture-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.admin-wg-pic-preview {
+  margin-top: 8px;
+  padding: 10px;
+  min-height: 120px;
+}
+
+.admin-wg-pic-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+.admin-wg-pic-empty {
+  margin-top: 8px;
+  padding: 18px 14px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 0.84rem;
+  text-align: center;
+}
+
+.tex-pic-preview-box {
+  margin-top: 8px;
+  padding: 10px;
+}
+
+.tex-pic-preview-img {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+.tex-pic-thumb-wrap {
+  margin: 8px 0;
+  padding: 8px;
+  max-width: 340px;
+}
+
+.tex-pic-thumb {
+  display: block;
+  max-width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+.lp-wg-picture-frame {
+  padding: 14px;
+  min-height: 160px;
+}
+
+.lp-wg-picture-frame--missing {
+  border-style: dashed;
+  color: #64748b;
+  font-size: 0.9rem;
+}
+
+.lp-wg-picture-img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  border-radius: 10px;
+}
+
+.lp-wg-keywords-cue {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+
+.lp-wg-keywords-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #475569;
+}
+
+.lp-wg-keywords-text {
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.lp-wg-pic-textarea {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  padding: 10px 12px;
+  font-size: 0.98rem;
+  line-height: 1.5;
+  resize: vertical;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+/* ===== Make Sentences Speaking Practice (Student) ===== */
+.lp-speak-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lp-speak-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lp-speak-words-wrap {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.lp-speak-words-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #475569;
+  margin-bottom: 8px;
+}
+
+.lp-speak-words {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.lp-speak-word-chip {
+  font-size: 1.18rem;
+  font-weight: 800;
+  color: #0f172a;
+  letter-spacing: -0.01em;
+}
+
+.lp-speak-word-sep {
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.lp-speak-tip {
+  font-size: 0.86rem;
+  color: #475569;
+  line-height: 1.5;
+}
+
+.lp-speak-recorder {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lp-speak-recorder-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lp-speak-rec-btn.is-recording {
+  background: #dc2626;
+  border-color: #b91c1c;
+  color: #ffffff;
+}
+
+.lp-speak-timer {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #b91c1c;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #fee2e2;
+  border: 1px solid #fca5a5;
+}
+
+.lp-speak-preview,
+.lp-speak-saved-audio {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid #e2e8f0;
+}
+
+.lp-speak-preview-label,
+.lp-speak-saved-audio-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.lp-speak-status {
+  font-size: 0.82rem;
+  color: #64748b;
+}
+
+.lp-speak-result {
+  margin-top: 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lp-speak-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lp-speak-source-tag {
+  padding: 2px 9px;
+  border-radius: 6px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.85);
+  color: #1e293b;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+}
+
+.lp-speak-transcript {
+  font-size: 0.9rem;
+  color: #0f172a;
+  line-height: 1.5;
+}
+
+.lp-speak-word-audit {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.lp-speak-used {
+  color: #166534;
+}
+
+.lp-speak-missing {
+  color: #991b1b;
+}
+
+.lp-speak-teacher-note {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.88);
+  font-size: 0.86rem;
+  color: #0f172a;
+  border-left: 3px solid #2563eb;
+}
+
+.lp-speak-teacher-note-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #1d4ed8;
+  margin-bottom: 2px;
+}
+
+.lp-speak-feedback {
+  font-size: 0.86rem;
+  color: #1e293b;
+  line-height: 1.5;
+}
+
+.lp-speak-suggestion {
+  font-size: 0.84rem;
+  color: #0f766e;
+}
+
+.lp-speak-ref {
+  font-size: 0.84rem;
+  color: #334155;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(15, 23, 42, 0.14);
+}
+
+.lp-speak-tip-inline {
+  font-size: 0.82rem;
+  color: #475569;
+}
+
+/* Dark Mode Pairs */
+[data-theme="dark"] .admin-wg-pic-preview,
+[data-theme="dark"] .admin-wg-pic-empty,
+[data-theme="dark"] .tex-pic-preview-box,
+[data-theme="dark"] .tex-pic-thumb-wrap,
+[data-theme="dark"] .lp-wg-picture-frame,
+[data-theme="dark"] .lp-wg-keywords-cue,
+[data-theme="dark"] .lp-speak-words-wrap,
+[data-theme="dark"] .lp-speak-preview {
+  background: #111c33;
+  border-color: #334155;
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .lp-wg-keywords-label,
+[data-theme="dark"] .lp-speak-words-label,
+[data-theme="dark"] .lp-speak-preview-label,
+[data-theme="dark"] .lp-speak-tip,
+[data-theme="dark"] .lp-speak-status {
+  color: #94a3b8;
+}
+
+[data-theme="dark"] .lp-wg-keywords-text,
+[data-theme="dark"] .lp-speak-word-chip {
+  color: #f8fafc;
+}
+
+[data-theme="dark"] .lp-wg-pic-textarea {
+  background: #0f172a;
+  border-color: #334155;
+  color: #f8fafc;
+}
+
+[data-theme="dark"] .lp-speak-word-sep {
+  color: #64748b;
+}
+
+[data-theme="dark"] .lp-speak-timer {
+  background: rgba(185, 28, 28, 0.25);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+
 
 
 

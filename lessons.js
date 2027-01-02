@@ -40,7 +40,7 @@
   let activeLessonVideoIndex = 0;
   let activeWorkspaceTab = 'video'; // 'video', 'listening', 'reading', 'writing', 'speaking', 'bonus'
   let activeWritingCharIndex = 0;
-  let activeWritingMode = 'stroke'; // 'stroke' | 'pinyin-write' | 'sentence-translate' | 'question-from-answer' | 'component-match'
+  let activeWritingMode = 'stroke'; // 'stroke' | 'exercises' (covers pinyin-write, sentence-translate, question-from-answer, describe-picture, component-match)
   let activeWritingModeLessonId = '';
   let activeWritingSource = 'admin'; // 'admin' | 'vocab' | 'custom'
   let activeWritingGlyphIndex = 0;
@@ -61,12 +61,15 @@
       }
     }
   } catch (_) {}
-  let exerciseAnswersState = { listening: {}, reading: {}, 'writing-translate': {}, 'writing-qfa': {} };
+  let exerciseAnswersState = { listening: {}, reading: {}, 'writing-translate': {}, 'writing-qfa': {}, 'writing-picture': {} };
   const autoReviewedLessons = new Set();
   let studentSlideDecks = [];
   let batchExtraExercises = [];
   let myExerciseSubmissionsByKey = {};
   let localTranslationStateByKey = {};
+  let localSpeakingStateByKey = {};
+  let speakingRecordedDraftByKey = {};
+  let activeSpeakingRecorder = null;
   let activeExtraFetchToken = 0;
 
   function getExerciseSubmissionKey(source, exerciseId) {
@@ -96,7 +99,7 @@
     if (ex && ex.isExtra && (ex.extraId || ex.id)) return String(ex.extraId || ex.id).trim();
     if (ex && ex.id && String(ex.id).trim()) return String(ex.id).trim();
     const orderNum = Number(ex && (ex.order || ex.orderNum)) || fallbackIdx || 1;
-    const basis = String((ex && (ex.question || ex.audioText || ex.chinese || ex.pinyin)) || '').trim();
+    const basis = String((ex && (ex.question || ex.audioText || ex.chinese || ex.pinyin || ex.imageUrl)) || '').trim();
     return `${String(sectionKey || 'reading').replace(/[^a-z0-9_-]/gi, '')}_q${orderNum}_${shortExerciseHash(basis)}`;
   }
 
@@ -175,6 +178,46 @@
       return data;
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : 'Could not reach grading server.' };
+    }
+  }
+
+  async function callGradeSpeakingApi(payload) {
+    const token = await getSignedInAuthToken();
+    const headers = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json'
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const fetchOpts = {
+      method: 'POST',
+      cache: 'no-store',
+      headers,
+      body: JSON.stringify(payload || {})
+    };
+    try {
+      if (window.LinguaBackend && typeof window.LinguaBackend.ensureWorkerBaseResolved === 'function') {
+        await window.LinguaBackend.ensureWorkerBaseResolved(1200).catch(() => {});
+      }
+      if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+        const attempt = await window.LinguaBackend.fetchApiWithFailover('/api/exercises/grade-speaking', fetchOpts, { retries: 0, timeoutMs: 45000 });
+        const data = (attempt && attempt.parsed && attempt.parsed.data) || {};
+        if (!attempt || !attempt.res || !attempt.res.ok) {
+          throw new Error(String(data.error || `Speaking grading request failed (${attempt?.res?.status || 'network'})`));
+        }
+        return data;
+      }
+      const base =
+        window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function'
+          ? String(window.LinguaBackend.getApiBase() || '').replace(/\/+$/, '')
+          : '';
+      const resp = await fetch(`${base}/api/exercises/grade-speaking`, fetchOpts);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(String(data.error || `Speaking grading request failed (${resp.status})`));
+      }
+      return data;
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : 'Could not reach speaking grading server.' };
     }
   }
 
@@ -732,7 +775,9 @@
       t === 'pinyin-write' ||
       t === 'write-hanzi' ||
       t === 'sentence-translate' ||
-      t === 'question-from-answer'
+      t === 'question-from-answer' ||
+      t === 'describe-picture' ||
+      t === 'speak-make-sentence'
     );
   }
 
@@ -749,6 +794,8 @@
       t === 'write-hanzi' ||
       t === 'sentence-translate' ||
       t === 'question-from-answer' ||
+      t === 'describe-picture' ||
+      t === 'speak-make-sentence' ||
       t === 'component-match'
     );
   }
@@ -3868,7 +3915,16 @@
       const list = allExercises.filter((ex) => {
         if (!isSameLessonId(ex.lessonId || ex.lesson_id, lid)) return false;
         const t = String(ex.type || '').trim().toLowerCase();
-        return !isListeningExerciseType(t) && t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match' && t !== 'sentence-translate' && t !== 'question-from-answer';
+        return (
+          !isListeningExerciseType(t) &&
+          t !== 'pinyin-write' &&
+          t !== 'write-hanzi' &&
+          t !== 'component-match' &&
+          t !== 'sentence-translate' &&
+          t !== 'question-from-answer' &&
+          t !== 'describe-picture' &&
+          t !== 'speak-make-sentence'
+        );
       });
       const done = Object.keys(exerciseAnswersState.reading || {}).length;
       return { total: list.length, done };
@@ -3883,8 +3939,9 @@
       });
       const translateEx = lessonEx.filter((ex) => String(ex.type || '').trim().toLowerCase() === 'sentence-translate');
       const qfaEx = lessonEx.filter((ex) => String(ex.type || '').trim().toLowerCase() === 'question-from-answer');
+      const picEx = lessonEx.filter((ex) => String(ex.type || '').trim().toLowerCase() === 'describe-picture');
       const compEx = lessonEx.filter((ex) => String(ex.type || '').trim().toLowerCase() === 'component-match');
-      const total = adminChars.length + vocabChars.length + pinyinEx.length + translateEx.length + qfaEx.length + compEx.length;
+      const total = adminChars.length + vocabChars.length + pinyinEx.length + translateEx.length + qfaEx.length + picEx.length + compEx.length;
       const cleanId = normalizeTabProgressLessonKey(lid);
       const slotDone = activeLesson && isSameLessonId(activeLesson.id, lid)
         ? Object.values(activeWordSlotScores || {}).some((s) => s && s.completed)
@@ -3902,13 +3959,22 @@
     }
     if (tabName === 'speaking') {
       const sentences = getLessonPronunciationSentences(lesson);
+      const speakSentenceEx = getLessonSpeakMakeSentenceExercises(lesson);
       const cleanId = normalizeTabProgressLessonKey(lid);
-      const hasScore = Object.keys(pronunciationSessionScores || {}).some((k) => k.startsWith(`${lid}_`));
+      const hasPronScore = Object.keys(pronunciationSessionScores || {}).some((k) => k.startsWith(`${lid}_`));
+      const hasSpeakSub = speakSentenceEx.some((ex, idx) => {
+        const exSource = ex.isExtra ? 'extra' : 'standard';
+        const stableOrder = Number(ex.order) > 0 ? Number(ex.order) : idx + 1;
+        const k = getExerciseSubmissionKey(exSource, getStableExerciseId(ex, 'speaking-make-sentence', stableOrder));
+        return Boolean(localSpeakingStateByKey[k] || myExerciseSubmissionsByKey[k]);
+      });
       const done =
-        (tabSessionSatisfiedByLesson[cleanId] && tabSessionSatisfiedByLesson[cleanId].speaking) || hasScore
+        (tabSessionSatisfiedByLesson[cleanId] && tabSessionSatisfiedByLesson[cleanId].speaking) ||
+        hasPronScore ||
+        hasSpeakSub
           ? 1
           : 0;
-      return { total: sentences.length, done };
+      return { total: sentences.length + speakSentenceEx.length, done };
     }
     return { total: 0, done: 0 };
   }
@@ -4929,9 +4995,10 @@
       closeBonusImageLightbox();
     }
 
-    // Stop active speech recognition recording if user leaves speaking tab
+    // Stop active speech recognition / audio recording if user leaves speaking tab
     if (tabName !== 'speaking') {
       stopPronunciationRecording();
+      stopActiveSpeakSentenceRecorder({ cancel: true });
     }
 
     // Cancel pending stroke auto-advance or stroke animation when leaving writing tab
@@ -5596,7 +5663,16 @@
     const lessonEx = allExercises.filter(ex => isSameLessonId(ex.lessonId || ex.lesson_id, lesson.id));
     const readingEx = lessonEx.filter(ex => {
       const t = String(ex.type || '').trim().toLowerCase();
-      return !isListeningExerciseType(t) && t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match' && t !== 'sentence-translate' && t !== 'question-from-answer';
+      return (
+        !isListeningExerciseType(t) &&
+        t !== 'pinyin-write' &&
+        t !== 'write-hanzi' &&
+        t !== 'component-match' &&
+        t !== 'sentence-translate' &&
+        t !== 'question-from-answer' &&
+        t !== 'describe-picture' &&
+        t !== 'speak-make-sentence'
+      );
     });
     const extraReadingAll = getBatchExtraForSkill(lesson, 'reading');
     const extraReadingQuiz = extraReadingAll.filter((it) => !isExtraOpenAnswerItem(it)).map(mapExtraExerciseToNormalized);
@@ -7501,6 +7577,7 @@
   function buildTranslateResultCardHTML(record, referenceAnswer, explanation, options = {}) {
     if (!record) return '';
     const isQfa = Boolean(options && options.isQuestionFromAnswer);
+    const isPic = Boolean(options && options.isDescribePicture);
     const isTeacherOverride =
       record.status === 'graded' ||
       String(record.gradingSource || '').toLowerCase() === 'teacher_override' ||
@@ -7529,6 +7606,8 @@
       .split(/\s*(?:\|\||\||;;|\n)\s*/)
       .map((s) => s.trim())
       .filter(Boolean)[0] || '';
+    const suggestionLabel = isQfa ? 'Suggested Question:' : isPic ? 'AI Suggested Sentence:' : 'Suggested English:';
+    const referenceLabel = isQfa ? 'Reference Question:' : isPic ? 'Model Sentence:' : 'Reference Answer:';
 
     return `
       <div style="margin-top:12px; padding:12px 14px; border-radius:12px; background:${vStyle.bg}; border:1px solid ${vStyle.border}; display:flex; flex-direction:column; gap:8px;">
@@ -7558,13 +7637,13 @@
         }
         ${
           record.aiSuggestion && String(record.gradingSource || '') !== 'exact_match'
-            ? `<div style="font-size:0.84rem; color:#0f766e;"><strong>${isQfa ? 'Suggested Question:' : 'Suggested English:'}</strong> ${escapeHTML(record.aiSuggestion)}</div>`
+            ? `<div style="font-size:0.84rem; color:#0f766e;"><strong>${suggestionLabel}</strong> ${escapeHTML(record.aiSuggestion)}</div>`
             : ''
         }
         ${
           primaryRef
             ? `<div style="font-size:0.84rem; color:#334155; padding-top:6px; border-top:1px dashed rgba(15,23,42,0.14);">
-                 <strong>${isQfa ? 'Reference Question:' : 'Reference Answer:'}</strong> ${escapeHTML(primaryRef)}
+                 <strong>${referenceLabel}</strong> ${escapeHTML(primaryRef)}
                </div>`
             : ''
         }
@@ -8147,10 +8226,274 @@
     }
   }
 
+  function renderDescribePictureSection(contentContainer, lesson, rawItems, options = {}) {
+    if (!contentContainer) return;
+    const items = Array.isArray(rawItems) ? rawItems : [];
+    const embeddedInUnifiedPage = Boolean(options && options.embeddedInUnifiedPage);
+    const groupTitle = String((options && options.groupTitle) || '').trim() || 'Describe the pictures.';
+    const groupKicker = String((options && options.groupKicker) || '').trim();
+    const stateKey = String((options && options.groupKey) || 'writing-picture');
+    const isChineseLesson = getLessonSubject(lesson) === 'chinese';
+    const targetLanguage = isChineseLesson ? 'chinese' : 'english';
+
+    if (!items.length) {
+      contentContainer.innerHTML = '';
+      return;
+    }
+
+    if (!exerciseAnswersState[stateKey]) {
+      exerciseAnswersState[stateKey] = {};
+    }
+
+    const resolveItemRecord = (ex, idx) => {
+      const exSource = ex.isExtra ? 'extra' : 'standard';
+      const stableOrder = Number(ex.order) > 0 ? Number(ex.order) : idx + 1;
+      const stableId = getStableExerciseId(ex, 'writing-picture', stableOrder);
+      const subKey = getExerciseSubmissionKey(exSource, stableId);
+      const serverSub = myExerciseSubmissionsByKey[subKey] || null;
+      const localRec = localTranslationStateByKey[subKey] || null;
+      let activeRec = localRec || serverSub || null;
+      if (serverSub && localRec) {
+        if (serverSub.status === 'graded' || String(serverSub.updatedAt || '') >= String(localRec.updatedAt || '')) {
+          activeRec = serverSub;
+        }
+      }
+      if (activeRec && (activeRec.verdict || activeRec.status === 'graded' || activeRec.status === 'auto_graded')) {
+        exerciseAnswersState[stateKey][idx + 1] = activeRec.verdict === 'correct';
+      }
+      return { exSource, stableId, subKey, activeRec };
+    };
+
+    const checkedCount = items.reduce((acc, ex, idx) => {
+      const { activeRec } = resolveItemRecord(ex, idx);
+      return acc + (activeRec ? 1 : 0);
+    }, 0);
+
+    const cardsHtml = items
+      .map((ex, idx) => {
+        const { exSource, stableId, subKey, activeRec } = resolveItemRecord(ex, idx);
+        const keywordsText = String(ex.question || '').trim();
+        const referenceAnswer = String(ex.answer || ex.correctAnswer || '').trim();
+        const explanation = String(ex.explanation || '').trim();
+        const imgRaw = safeStudentMediaUrl(ex.imageUrl || ex.image_url || '');
+        const imgSrc = imgRaw ? backendAssetUrl(imgRaw) : '';
+        const prevAnswer = activeRec ? String(activeRec.studentAnswer || '') : '';
+        const placeholder = isChineseLesson
+          ? 'Write a Chinese sentence describing the picture…'
+          : 'Write a complete sentence describing the picture…';
+
+        return `
+          <div class="quiz-card-item lp-pic-card" data-pic-idx="${idx}" style="display:flex; flex-direction:column; gap:12px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <span class="lp-wg-item-index">Picture ${idx + 1}</span>
+              ${ex.isExtra ? '<span class="lp-wg-extra-tag">Teacher Extra</span>' : ''}
+            </div>
+
+            ${
+              imgSrc
+                ? `<div class="lp-wg-picture-frame">
+                     <img
+                       src="${escapeHTML(imgSrc)}"
+                       data-lp-media-raw="${escapeHTML(imgRaw)}"
+                       alt="Picture ${idx + 1} to describe"
+                       class="lp-wg-picture-img"
+                       loading="lazy"
+                       onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return; this.style.display='none';"
+                     />
+                   </div>`
+                : `<div class="lp-wg-picture-frame lp-wg-picture-frame--missing"><span>No picture uploaded for this prompt.</span></div>`
+            }
+
+            ${
+              keywordsText
+                ? `<div class="lp-wg-keywords-cue">
+                     <span class="lp-wg-keywords-label">Keywords / Prompt:</span>
+                     <span class="lp-wg-keywords-text">${escapeHTML(keywordsText)}</span>
+                   </div>`
+                : ''
+            }
+
+            <div>
+              <label style="display:block; font-size:0.82rem; font-weight:700; margin-bottom:6px; color:var(--text-primary, #1e293b);">
+                Your Sentence
+              </label>
+              <textarea
+                rows="2"
+                class="lp-open-answer-input lp-wg-pic-textarea"
+                data-pic-input
+                maxlength="1200"
+                placeholder="${escapeHTML(placeholder)}"
+              >${escapeHTML(prevAnswer)}</textarea>
+            </div>
+
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <button
+                type="button"
+                class="btn btn-primary"
+                data-pic-submit
+                data-pic-idx="${idx}"
+                data-pic-source="${escapeHTML(exSource)}"
+                data-pic-id="${escapeHTML(stableId)}"
+                data-pic-key="${escapeHTML(subKey)}"
+                data-pic-max-pts="${escapeHTML(String(Number(ex.maxPoints) > 0 ? Number(ex.maxPoints) : 100))}"
+              >${activeRec ? 'Check Again' : 'Check Sentence'}</button>
+              <span data-pic-status style="font-size:0.82rem; color:var(--text-muted, #64748b);"></span>
+            </div>
+
+            <div data-pic-result>${buildTranslateResultCardHTML(activeRec, referenceAnswer, explanation, { isDescribePicture: true })}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const headerHtml = embeddedInUnifiedPage
+      ? `
+        <div class="lp-wg-section-head">
+          <div class="lp-wg-section-head-main">
+            ${groupKicker ? `<div class="lp-wg-section-kicker">${escapeHTML(groupKicker)}</div>` : ''}
+            <h3 class="lp-wg-section-title">${escapeHTML(groupTitle)}</h3>
+            <p class="lp-wg-section-desc">Look at each picture and write a complete sentence describing it. Exact matches score 100% instantly; natural descriptions are graded with AI and can be reviewed by your teacher.</p>
+          </div>
+          <span class="lp-wg-progress-counter" data-group-progress-pill>${checkedCount} / ${items.length} Checked</span>
+        </div>
+      `
+      : `
+        <div class="quiz-section-header" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:16px;">
+          <div>
+            <h3 style="margin:0; font-size:1.2rem; font-weight:800;">🖼️ ${escapeHTML(groupTitle)}</h3>
+            <p style="margin:4px 0 0; font-size:0.86rem; color:var(--text-muted, #64748b);">
+              Look at each picture and write a complete sentence describing it.
+            </p>
+          </div>
+          <span class="lp-wg-progress-counter" data-group-progress-pill>${checkedCount} / ${items.length} Checked</span>
+        </div>
+      `;
+
+    contentContainer.innerHTML = `
+      ${headerHtml}
+      <div class="quiz-questions-stack" style="display:flex; flex-direction:column; gap:16px;">
+        ${cardsHtml}
+      </div>
+    `;
+
+    contentContainer.querySelectorAll('.lp-pic-card').forEach((card) => {
+      const btn = card.querySelector('[data-pic-submit]');
+      const ta = card.querySelector('[data-pic-input]');
+      const statusEl = card.querySelector('[data-pic-status]');
+      const resultSlot = card.querySelector('[data-pic-result]');
+      if (!btn || !ta) return;
+      const idx = Number(btn.getAttribute('data-pic-idx'));
+      const item = items[idx];
+      if (!item) return;
+
+      const handleCheck = async () => {
+        const studentAnswer = String(ta.value || '').trim();
+        if (!studentAnswer) {
+          if (statusEl) statusEl.textContent = 'Please write a sentence describing the picture first.';
+          ta.focus();
+          return;
+        }
+        const exSource = btn.getAttribute('data-pic-source') || 'standard';
+        const stableId = btn.getAttribute('data-pic-id') || '';
+        const subKey = btn.getAttribute('data-pic-key') || '';
+        const maxPoints = Number(btn.getAttribute('data-pic-max-pts')) || 100;
+        const referenceAnswer = String(item.answer || item.correctAnswer || '').trim();
+        const acceptedAnswers = String(item.optionA || '').trim();
+        const explanation = String(item.explanation || '').trim();
+        const imageUrl = safeStudentMediaUrl(item.imageUrl || item.image_url || '');
+
+        btn.disabled = true;
+        const prevBtnText = btn.textContent;
+        btn.textContent = 'Checking…';
+        if (statusEl) statusEl.textContent = 'Checking exact match & AI image evaluation…';
+
+        const resp = await callGradeTranslationApi({
+          lessonId: lesson.id,
+          lessonTitle: lesson.title || '',
+          exerciseId: stableId,
+          exerciseSource: exSource,
+          exerciseType: 'describe-picture',
+          imageUrl,
+          targetLanguage,
+          sourceSentence: String(item.question || '').trim(),
+          referenceAnswer,
+          acceptedAnswers,
+          hint: '',
+          studentAnswer,
+          maxPoints
+        });
+
+        btn.disabled = false;
+        if (!resp || !resp.success) {
+          btn.textContent = prevBtnText;
+          if (statusEl) statusEl.textContent = (resp && resp.error) || 'Could not grade right now. Please try again.';
+          return;
+        }
+
+        const grading = resp.grading || {};
+        const mergedRecord = resp.submission
+          ? { ...resp.submission, warning: resp.warning || '' }
+          : {
+              studentAnswer,
+              referenceAnswer,
+              imageUrl,
+              verdict: grading.verdict || 'pending',
+              scorePct: grading.scorePct ?? null,
+              gradingSource: grading.gradingSource || 'ai_graded',
+              aiFeedback: grading.aiFeedback || '',
+              aiSuggestion: grading.aiSuggestion || '',
+              status: resp.aiUnavailable ? 'pending_review' : 'auto_graded',
+              warning: resp.warning || '',
+              updatedAt: new Date().toISOString()
+            };
+
+        localTranslationStateByKey[subKey] = mergedRecord;
+        if (resp.submission) {
+          myExerciseSubmissionsByKey[subKey] = resp.submission;
+        }
+        exerciseAnswersState[stateKey][idx + 1] = mergedRecord.verdict === 'correct';
+
+        btn.textContent = 'Check Again';
+        if (statusEl) {
+          statusEl.textContent = resp.submission
+            ? 'Saved to your record (teacher can review or override).'
+            : 'Checked! Sign in to save grades for teacher review.';
+        }
+        if (resultSlot) {
+          resultSlot.innerHTML = buildTranslateResultCardHTML(mergedRecord, referenceAnswer, explanation, { isDescribePicture: true });
+        }
+        const progressPill = contentContainer.querySelector('[data-group-progress-pill]');
+        if (progressPill) {
+          const doneNow = items.reduce((acc, it, i) => {
+            const stableOrder = Number(it.order) > 0 ? Number(it.order) : i + 1;
+            const k = getExerciseSubmissionKey(it.isExtra ? 'extra' : 'standard', getStableExerciseId(it, 'writing-picture', stableOrder));
+            return acc + (localTranslationStateByKey[k] || myExerciseSubmissionsByKey[k] ? 1 : 0);
+          }, 0);
+          progressPill.textContent = `${doneNow} / ${items.length} Checked`;
+        }
+        markTabActivitySatisfied(lesson.id, 'writing');
+        refreshWorkspaceTabGatingUI(lesson);
+      };
+
+      btn.onclick = handleCheck;
+      ta.addEventListener('keydown', (evt) => {
+        if ((evt.metaKey || evt.ctrlKey) && evt.key === 'Enter') {
+          evt.preventDefault();
+          void handleCheck();
+        }
+      });
+    });
+
+    if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+      window.LinguaBackend.hydrateMediaElements(contentContainer);
+    }
+  }
+
   function groupWritingExercisesForDisplay(normalizedItems) {
     const defaultTitleForType = (t) => {
       if (t === 'sentence-translate') return 'Translate the sentences below.';
       if (t === 'question-from-answer') return 'Write the questions for the given answers.';
+      if (t === 'describe-picture') return 'Describe the pictures.';
       if (t === 'component-match') return 'Assemble the Chinese characters from the components below.';
       return 'Fill in the blanks below.';
     };
@@ -8222,6 +8565,7 @@
         t === 'write-hanzi' ||
         t === 'sentence-translate' ||
         t === 'question-from-answer' ||
+        t === 'describe-picture' ||
         t === 'component-match'
       );
     };
@@ -8365,6 +8709,7 @@
         'pinyin-write': 'Fill in Blank',
         'sentence-translate': 'Translate the Sentence',
         'question-from-answer': 'Write the Questions',
+        'describe-picture': 'Describe the Pictures',
         'component-match': 'Component Assembly'
       };
 
@@ -8388,6 +8733,13 @@
             groupTitle: grp.groupTitle,
             groupKicker: kicker,
             groupKey: `writing-qfa-${gIdx}`
+          });
+        } else if (grp.type === 'describe-picture') {
+          renderDescribePictureSection(slotEl, lesson, grp.items, {
+            embeddedInUnifiedPage: true,
+            groupTitle: grp.groupTitle,
+            groupKicker: kicker,
+            groupKey: `writing-picture-${gIdx}`
           });
         } else {
           renderQuizSectionIntoPanel({
@@ -11402,16 +11754,659 @@
     }
   }
 
+  // --- Make Sentences Speaking Practice Helpers ---
+  function parseSpeakingTargetWordsClient(raw) {
+    if (Array.isArray(raw)) {
+      return raw.map((w) => String(w || '').trim()).filter(Boolean);
+    }
+    const text = String(raw || '').trim();
+    if (!text) return [];
+    const seen = new Set();
+    return text
+      .split(/[\n,，、;；/|]+/)
+      .map((s) => s.trim())
+      .filter((s) => {
+        if (!s) return false;
+        const k = s.toLowerCase();
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+  }
+
+  function getLessonSpeakMakeSentenceExercises(lesson) {
+    if (!lesson) return [];
+    const lid = lesson.id;
+    const standard = allExercises.filter(
+      (ex) =>
+        isSameLessonId(ex.lessonId || ex.lesson_id, lid) &&
+        String(ex.type || '').trim().toLowerCase() === 'speak-make-sentence'
+    );
+    const extra = getBatchExtraForSkill(lesson, 'speaking')
+      .filter((it) => !isExtraOpenAnswerItem(it) && String(it.type || '').trim().toLowerCase() === 'speak-make-sentence')
+      .map(mapExtraExerciseToNormalized);
+    return normalizeLessonExercises(lesson, standard.concat(extra));
+  }
+
+  function groupSpeakMakeSentenceForDisplay(items) {
+    const groups = [];
+    const byExplicitKey = new Map();
+    let lastLegacy = null;
+    (Array.isArray(items) ? items : []).forEach((item) => {
+      const gId = String(item.groupId || '').trim();
+      const gTitle = String(item.groupTitle || '').trim();
+      if (gId) {
+        const key = gId.toLowerCase();
+        let grp = byExplicitKey.get(key);
+        if (!grp) {
+          grp = {
+            groupId: gId,
+            groupTitle: gTitle || 'Make sentences with the following words.',
+            items: []
+          };
+          byExplicitKey.set(key, grp);
+          groups.push(grp);
+        } else if (!grp.groupTitle && gTitle) {
+          grp.groupTitle = gTitle;
+        }
+        grp.items.push(item);
+        lastLegacy = null;
+      } else {
+        if (lastLegacy) {
+          lastLegacy.items.push(item);
+        } else {
+          const grp = {
+            groupId: `legacy-speak-${groups.length + 1}`,
+            groupTitle: gTitle || 'Make sentences with the following words.',
+            items: [item]
+          };
+          groups.push(grp);
+          lastLegacy = grp;
+        }
+      }
+    });
+    return groups;
+  }
+
+  function formatSpeakTimer(totalSec) {
+    const sec = Math.max(0, Math.floor(Number(totalSec) || 0));
+    const m = String(Math.floor(sec / 60)).padStart(2, '0');
+    const s = String(sec % 60).padStart(2, '0');
+    return `${m}:${s}`;
+  }
+
+  function stopActiveSpeakSentenceRecorder({ cancel = false } = {}) {
+    if (!activeSpeakingRecorder) return;
+    const rec = activeSpeakingRecorder;
+    activeSpeakingRecorder = null;
+    if (rec.timerId) {
+      clearInterval(rec.timerId);
+      rec.timerId = null;
+    }
+    rec.cancelled = Boolean(cancel);
+    try {
+      if (rec.mediaRecorder && rec.mediaRecorder.state !== 'inactive') {
+        rec.mediaRecorder.stop();
+      }
+    } catch (_) {}
+    try {
+      if (rec.stream) {
+        rec.stream.getTracks().forEach((t) => t.stop());
+      }
+    } catch (_) {}
+    if (typeof rec.onStopUi === 'function') {
+      try { rec.onStopUi(cancel); } catch (_) {}
+    }
+  }
+
+  function blobToBase64Audio(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || '');
+        const comma = res.indexOf(',');
+        resolve(comma >= 0 ? res.slice(comma + 1) : res);
+      };
+      reader.onerror = () => reject(new Error('Could not read recorded audio.'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function resolveSpeakSentenceRecord(ex, idx) {
+    const exSource = ex.isExtra ? 'extra' : 'standard';
+    const stableOrder = Number(ex.order) > 0 ? Number(ex.order) : idx + 1;
+    const stableId = getStableExerciseId(ex, 'speaking-make-sentence', stableOrder);
+    const subKey = getExerciseSubmissionKey(exSource, stableId);
+    const serverSub = myExerciseSubmissionsByKey[subKey] || null;
+    const localRec = localSpeakingStateByKey[subKey] || null;
+    let activeRec = localRec || serverSub || null;
+    if (serverSub && localRec) {
+      if (serverSub.status === 'graded' || String(serverSub.updatedAt || '') >= String(localRec.updatedAt || '')) {
+        activeRec = serverSub;
+      }
+    }
+    return { exSource, stableId, subKey, activeRec };
+  }
+
+  function buildSpeakSentenceResultCardHTML(record, sampleSentence, explanation) {
+    if (!record) return '';
+    const isTeacherOverride =
+      record.status === 'graded' ||
+      String(record.gradingSource || '').toLowerCase() === 'teacher_override' ||
+      (record.teacherScore !== null && record.teacherScore !== undefined);
+    const maxPts = Number(record.maxPoints) > 0 ? Number(record.maxPoints) : 100;
+    const scorePct =
+      record.scorePct !== null && record.scorePct !== undefined && Number.isFinite(Number(record.scorePct))
+        ? Math.max(0, Math.min(100, Math.round(Number(record.scorePct))))
+        : record.pronunciationScore !== null && record.pronunciationScore !== undefined && Number.isFinite(Number(record.pronunciationScore))
+        ? Math.max(0, Math.min(100, Math.round(Number(record.pronunciationScore))))
+        : isTeacherOverride && record.teacherScore !== null && record.teacherScore !== undefined
+        ? Math.max(0, Math.min(100, Math.round((Number(record.teacherScore) / maxPts) * 100)))
+        : null;
+    const verdictKey =
+      record.verdict ||
+      (scorePct === null
+        ? 'pending'
+        : scorePct >= 85
+        ? 'correct'
+        : scorePct >= 40
+        ? 'partially_correct'
+        : 'incorrect');
+    const vStyle = formatTranslateVerdictUI(verdictKey);
+    const sourceText = isTeacherOverride
+      ? `Teacher Override${record.gradedByName ? ` (${record.gradedByName})` : ''}`
+      : formatTranslateSourceLabel(record.gradingSource || (record.status === 'pending_review' ? 'pending_teacher' : 'ai_graded'));
+    const transcript = String(record.transcript || record.studentAnswer || '').trim();
+    const usedWords = parseSpeakingTargetWordsClient(record.usedWords || []);
+    const missingWords = parseSpeakingTargetWordsClient(record.missingWords || []);
+    const savedAudioRaw = safeStudentMediaUrl(record.studentAudioUrl || '');
+    const savedAudioSrc = savedAudioRaw ? backendAssetUrl(savedAudioRaw) : '';
+    const refSample = String(sampleSentence || record.referenceAnswer || '').trim();
+
+    return `
+      <div class="lp-speak-result" style="background:${vStyle.bg}; border-color:${vStyle.border};">
+        <div class="lp-speak-result-head">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:0.9rem; color:${vStyle.color}; font-variant-numeric:tabular-nums;">${escapeHTML(vStyle.label)}${scorePct !== null ? ` · ${scorePct}%` : ''}</strong>
+            <span class="lp-speak-source-tag">${escapeHTML(sourceText)}</span>
+          </div>
+          ${record.warning ? `<span style="font-size:0.76rem; color:#9a3412;">${escapeHTML(record.warning)}</span>` : ''}
+        </div>
+
+        ${
+          savedAudioSrc
+            ? `<div class="lp-speak-saved-audio">
+                 <span class="lp-speak-saved-audio-label">Your Saved Recording</span>
+                 <audio controls preload="metadata" src="${escapeHTML(savedAudioSrc)}" data-lp-media-raw="${escapeHTML(savedAudioRaw)}" style="width:100%; height:36px;"></audio>
+               </div>`
+            : ''
+        }
+
+        ${
+          transcript && !transcript.startsWith('[Voice recording')
+            ? `<div class="lp-speak-transcript"><strong>What AI Heard:</strong> ${escapeHTML(transcript)}</div>`
+            : transcript
+            ? `<div class="lp-speak-transcript">${escapeHTML(transcript)}</div>`
+            : ''
+        }
+
+        ${
+          usedWords.length || missingWords.length
+            ? `<div class="lp-speak-word-audit">
+                 ${usedWords.length ? `<span class="lp-speak-used">Used: ${escapeHTML(usedWords.join(', '))}</span>` : ''}
+                 ${missingWords.length ? `<span class="lp-speak-missing">Missing: ${escapeHTML(missingWords.join(', '))}</span>` : ''}
+               </div>`
+            : ''
+        }
+
+        ${
+          record.teacherFeedback
+            ? `<div class="lp-speak-teacher-note">
+                 <div class="lp-speak-teacher-note-label">Teacher Feedback${record.gradedByName ? ` (${escapeHTML(record.gradedByName)})` : ''}</div>
+                 <div>${escapeHTML(record.teacherFeedback)}</div>
+               </div>`
+            : ''
+        }
+
+        ${
+          record.aiFeedback
+            ? `<div class="lp-speak-feedback">${isTeacherOverride ? '<strong>AI Note:</strong> ' : ''}${escapeHTML(record.aiFeedback)}</div>`
+            : ''
+        }
+
+        ${
+          record.aiSuggestion
+            ? `<div class="lp-speak-suggestion"><strong>Suggested Sentence:</strong> ${escapeHTML(record.aiSuggestion)}</div>`
+            : ''
+        }
+
+        ${
+          refSample
+            ? `<div class="lp-speak-ref"><strong>Sample Sentence:</strong> ${escapeHTML(refSample)}</div>`
+            : ''
+        }
+
+        ${
+          explanation
+            ? `<div class="lp-speak-tip-inline"><strong>Tip:</strong> ${escapeHTML(explanation)}</div>`
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  function renderSpeakMakeSentenceGroupsHtml(groups, lesson) {
+    if (!Array.isArray(groups) || !groups.length) return '';
+    const hasPronRows = activePronunciationSentences && activePronunciationSentences.length > 0;
+    let globalIdx = 0;
+
+    return `
+      <div class="lp-wg-stack lp-speak-stack"${hasPronRows ? ' style="margin-top:28px;"' : ''}>
+        ${groups
+          .map((grp, gIdx) => {
+            const doneCount = grp.items.reduce((acc, ex, i) => {
+              const { activeRec } = resolveSpeakSentenceRecord(ex, globalIdx + i);
+              return acc + (activeRec ? 1 : 0);
+            }, 0);
+            const partPrefix = groups.length > 1 ? `Part ${gIdx + 1} • ` : '';
+            const kicker = `${partPrefix}Make Sentences`;
+
+            const cardsHtml = grp.items
+              .map((ex, i) => {
+                const flatIdx = globalIdx + i;
+                const { exSource, stableId, subKey, activeRec } = resolveSpeakSentenceRecord(ex, flatIdx);
+                const parsedWords = parseSpeakingTargetWordsClient(ex.question || '');
+                const sampleSentence = String(ex.answer || ex.correctAnswer || '').trim();
+                const tip = String(ex.explanation || '').trim();
+                const draft = speakingRecordedDraftByKey[subKey] || null;
+                const wordDisplayHtml = parsedWords.length
+                  ? parsedWords.map((w) => `<span class="lp-speak-word-chip">${escapeHTML(w)}</span>`).join('<span class="lp-speak-word-sep" aria-hidden="true">·</span>')
+                  : '<span class="lp-speak-word-chip">(No target word set)</span>';
+
+                return `
+                  <article class="quiz-card-item lp-speak-card" data-speak-card data-speak-gidx="${gIdx}" data-speak-iidx="${i}" data-speak-fidx="${flatIdx}" data-speak-source="${escapeHTML(exSource)}" data-speak-id="${escapeHTML(stableId)}" data-speak-key="${escapeHTML(subKey)}" data-speak-max-pts="${escapeHTML(String(Number(ex.maxPoints) > 0 ? Number(ex.maxPoints) : 100))}">
+                    <div class="lp-speak-card-head">
+                      <span class="lp-wg-item-index">Question ${i + 1}</span>
+                      ${ex.isExtra ? '<span class="lp-wg-extra-tag">Teacher Extra</span>' : ''}
+                    </div>
+
+                    <div class="lp-speak-words-wrap">
+                      <div class="lp-speak-words-label">${parsedWords.length > 1 ? 'Use these words in your spoken sentence:' : 'Use this word in your spoken sentence:'}</div>
+                      <div class="lp-speak-words">${wordDisplayHtml}</div>
+                    </div>
+
+                    ${tip ? `<div class="lp-speak-tip"><strong>Tip:</strong> ${escapeHTML(tip)}</div>` : ''}
+
+                    <div class="lp-speak-recorder">
+                      <div class="lp-speak-recorder-controls">
+                        <button type="button" class="btn btn-primary lp-speak-rec-btn" data-speak-record-btn>
+                          <span data-speak-rec-label>${draft ? 'Re-record' : activeRec ? 'Record New' : 'Record'}</span>
+                        </button>
+                        <button type="button" class="btn btn-secondary" data-speak-stop-btn hidden>Stop</button>
+                        <span class="lp-speak-timer" data-speak-timer hidden>00:00</span>
+                        <button type="button" class="btn btn-ghost" data-speak-delete-btn ${draft ? '' : 'hidden'}>Delete</button>
+                        <button type="button" class="btn btn-primary" data-speak-submit-btn ${draft ? '' : 'disabled'}>${activeRec ? 'Submit New Check' : 'Submit &amp; Check'}</button>
+                      </div>
+
+                      <div class="lp-speak-preview" data-speak-preview ${draft ? '' : 'hidden'}>
+                        <span class="lp-speak-preview-label">Preview Recording${draft && draft.durationSec ? ` (${formatSpeakTimer(draft.durationSec)})` : ''}</span>
+                        <audio controls preload="metadata" data-speak-preview-audio src="${draft ? escapeHTML(draft.objectUrl) : ''}" style="width:100%; height:36px;"></audio>
+                      </div>
+
+                      <span class="lp-speak-status" data-speak-status></span>
+                    </div>
+
+                    <div data-speak-result>${buildSpeakSentenceResultCardHTML(activeRec, sampleSentence, tip)}</div>
+                  </article>
+                `;
+              })
+              .join('');
+
+            globalIdx += grp.items.length;
+
+            return `
+              <section class="lp-wg-section" data-speak-group-idx="${gIdx}">
+                <div class="lp-wg-section-head">
+                  <div class="lp-wg-section-head-main">
+                    <div class="lp-wg-section-kicker">${escapeHTML(kicker)}</div>
+                    <h3 class="lp-wg-section-title">${escapeHTML(grp.groupTitle)}</h3>
+                    <p class="lp-wg-section-desc">Press Record, speak a complete sentence using the word(s) shown, then stop and submit for AI grading. Your teacher can also listen to your recording and review or override the grade.</p>
+                  </div>
+                  <span class="lp-wg-progress-counter" data-speak-group-progress>${doneCount} / ${grp.items.length} Checked</span>
+                </div>
+                <div class="quiz-questions-stack" style="display:flex; flex-direction:column; gap:16px;">
+                  ${cardsHtml}
+                </div>
+              </section>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  function bindSpeakMakeSentenceGroups(container, lesson, groups) {
+    if (!container || !Array.isArray(groups) || !groups.length) return;
+    const isChineseLesson = getLessonSubject(lesson) === 'chinese';
+    const targetLanguage = isChineseLesson ? 'chinese' : 'english';
+
+    const updateGroupProgress = (gIdx) => {
+      const grp = groups[gIdx];
+      const section = container.querySelector(`[data-speak-group-idx="${gIdx}"]`);
+      const pill = section ? section.querySelector('[data-speak-group-progress]') : null;
+      if (!grp || !pill) return;
+      const done = grp.items.reduce((acc, ex, i) => {
+        const card = section.querySelector(`[data-speak-iidx="${i}"]`);
+        const k = card ? card.getAttribute('data-speak-key') : '';
+        return acc + (k && (localSpeakingStateByKey[k] || myExerciseSubmissionsByKey[k]) ? 1 : 0);
+      }, 0);
+      pill.textContent = `${done} / ${grp.items.length} Checked`;
+    };
+
+    container.querySelectorAll('[data-speak-card]').forEach((card) => {
+      const gIdx = Number(card.getAttribute('data-speak-gidx'));
+      const iIdx = Number(card.getAttribute('data-speak-iidx'));
+      const item = groups[gIdx] && groups[gIdx].items[iIdx];
+      if (!item) return;
+
+      const subKey = card.getAttribute('data-speak-key') || '';
+      const exSource = card.getAttribute('data-speak-source') || 'standard';
+      const stableId = card.getAttribute('data-speak-id') || '';
+      const maxPoints = Number(card.getAttribute('data-speak-max-pts')) || 100;
+
+      const recBtn = card.querySelector('[data-speak-record-btn]');
+      const recLabel = card.querySelector('[data-speak-rec-label]');
+      const stopBtn = card.querySelector('[data-speak-stop-btn]');
+      const timerEl = card.querySelector('[data-speak-timer]');
+      const delBtn = card.querySelector('[data-speak-delete-btn]');
+      const submitBtn = card.querySelector('[data-speak-submit-btn]');
+      const previewWrap = card.querySelector('[data-speak-preview]');
+      const previewLabel = card.querySelector('.lp-speak-preview-label');
+      const previewAudio = card.querySelector('[data-speak-preview-audio]');
+      const statusEl = card.querySelector('[data-speak-status]');
+      const resultSlot = card.querySelector('[data-speak-result]');
+
+      const clearDraft = () => {
+        const prev = speakingRecordedDraftByKey[subKey];
+        if (prev && prev.objectUrl) {
+          try { URL.revokeObjectURL(prev.objectUrl); } catch (_) {}
+        }
+        delete speakingRecordedDraftByKey[subKey];
+        if (previewWrap) previewWrap.hidden = true;
+        if (previewAudio) previewAudio.removeAttribute('src');
+        if (delBtn) delBtn.hidden = true;
+        if (submitBtn) submitBtn.disabled = true;
+        if (recLabel) recLabel.textContent = localSpeakingStateByKey[subKey] || myExerciseSubmissionsByKey[subKey] ? 'Record New' : 'Record';
+      };
+
+      const resetCardRecUi = () => {
+        if (recBtn) {
+          recBtn.disabled = false;
+          recBtn.classList.remove('is-recording');
+        }
+        if (stopBtn) stopBtn.hidden = true;
+        if (timerEl) timerEl.hidden = true;
+      };
+
+      if (recBtn) {
+        recBtn.onclick = async () => {
+          if (activeSpeakingRecorder) {
+            stopActiveSpeakSentenceRecorder({ cancel: true });
+          }
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+            if (statusEl) statusEl.textContent = 'Audio recording is not supported in this browser.';
+            return;
+          }
+          let stream;
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          } catch (_) {
+            if (statusEl) statusEl.textContent = 'Microphone permission denied. Please allow microphone access to record.';
+            return;
+          }
+
+          let preferredMime = '';
+          const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+          for (const m of mimeCandidates) {
+            if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(m)) {
+              preferredMime = m;
+              break;
+            }
+          }
+
+          let mediaRecorder;
+          try {
+            mediaRecorder = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
+          } catch (_) {
+            stream.getTracks().forEach((t) => t.stop());
+            if (statusEl) statusEl.textContent = 'Could not start audio recorder on this device.';
+            return;
+          }
+
+          const state = {
+            mediaRecorder,
+            stream,
+            timerId: null,
+            subKey,
+            startedAt: Date.now(),
+            chunks: [],
+            cancelled: false,
+            onStopUi: () => resetCardRecUi()
+          };
+          activeSpeakingRecorder = state;
+
+          if (statusEl) statusEl.textContent = 'Recording… speak your sentence clearly.';
+          if (recBtn) {
+            recBtn.disabled = true;
+            recBtn.classList.add('is-recording');
+          }
+          if (recLabel) recLabel.textContent = 'Recording';
+          if (stopBtn) stopBtn.hidden = false;
+          if (timerEl) {
+            timerEl.hidden = false;
+            timerEl.textContent = '00:00';
+          }
+          if (submitBtn) submitBtn.disabled = true;
+
+          state.timerId = setInterval(() => {
+            const elapsed = Math.floor((Date.now() - state.startedAt) / 1000);
+            if (timerEl) timerEl.textContent = formatSpeakTimer(elapsed);
+            if (elapsed >= 90) {
+              stopActiveSpeakSentenceRecorder({ cancel: false });
+            }
+          }, 500);
+
+          mediaRecorder.ondataavailable = (evt) => {
+            if (evt.data && evt.data.size > 0) {
+              state.chunks.push(evt.data);
+            }
+          };
+
+          mediaRecorder.onstop = () => {
+            if (state.timerId) {
+              clearInterval(state.timerId);
+              state.timerId = null;
+            }
+            try { state.stream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+            if (activeSpeakingRecorder === state) activeSpeakingRecorder = null;
+            resetCardRecUi();
+            if (state.cancelled) {
+              if (recLabel) recLabel.textContent = speakingRecordedDraftByKey[subKey] ? 'Re-record' : 'Record';
+              return;
+            }
+            const rawMime = String(mediaRecorder.mimeType || preferredMime || 'audio/webm').split(';')[0].trim().toLowerCase() || 'audio/webm';
+            const blob = new Blob(state.chunks, { type: rawMime });
+            if (!blob.size) {
+              if (statusEl) statusEl.textContent = 'Recording was empty. Please try again.';
+              if (recLabel) recLabel.textContent = 'Record';
+              return;
+            }
+            if (blob.size > 10 * 1024 * 1024) {
+              if (statusEl) statusEl.textContent = 'Recording is too large (max 10 MB). Please record a shorter sentence.';
+              if (recLabel) recLabel.textContent = 'Re-record';
+              return;
+            }
+            const prev = speakingRecordedDraftByKey[subKey];
+            if (prev && prev.objectUrl) {
+              try { URL.revokeObjectURL(prev.objectUrl); } catch (_) {}
+            }
+            const objectUrl = URL.createObjectURL(blob);
+            const durationSec = Math.max(1, Math.round((Date.now() - state.startedAt) / 1000));
+            speakingRecordedDraftByKey[subKey] = { blob, objectUrl, mimeType: rawMime, durationSec };
+
+            if (previewWrap) previewWrap.hidden = false;
+            if (previewLabel) previewLabel.textContent = `Preview Recording (${formatSpeakTimer(durationSec)})`;
+            if (previewAudio) previewAudio.src = objectUrl;
+            if (delBtn) delBtn.hidden = false;
+            if (submitBtn) submitBtn.disabled = false;
+            if (recLabel) recLabel.textContent = 'Re-record';
+            if (statusEl) statusEl.textContent = 'Recording ready. Preview it or click Submit & Check.';
+          };
+
+          mediaRecorder.start(250);
+        };
+      }
+
+      if (stopBtn) {
+        stopBtn.onclick = () => {
+          stopActiveSpeakSentenceRecorder({ cancel: false });
+        };
+      }
+
+      if (delBtn) {
+        delBtn.onclick = () => {
+          if (activeSpeakingRecorder && activeSpeakingRecorder.subKey === subKey) {
+            stopActiveSpeakSentenceRecorder({ cancel: true });
+          }
+          clearDraft();
+          if (statusEl) statusEl.textContent = 'Recording removed.';
+        };
+      }
+
+      if (submitBtn) {
+        submitBtn.onclick = async () => {
+          const draft = speakingRecordedDraftByKey[subKey];
+          if (!draft || !draft.blob) {
+            if (statusEl) statusEl.textContent = 'Please record your sentence first.';
+            return;
+          }
+          const parsedWords = parseSpeakingTargetWordsClient(item.question || '');
+          const sampleSentence = String(item.answer || item.correctAnswer || '').trim();
+          const tip = String(item.explanation || '').trim();
+
+          submitBtn.disabled = true;
+          if (recBtn) recBtn.disabled = true;
+          if (delBtn) delBtn.disabled = true;
+          const prevLabel = submitBtn.textContent;
+          submitBtn.textContent = 'Grading…';
+          if (statusEl) statusEl.textContent = 'Uploading recording and evaluating with AI…';
+
+          let audioBase64 = '';
+          try {
+            audioBase64 = await blobToBase64Audio(draft.blob);
+          } catch (_) {
+            submitBtn.disabled = false;
+            if (recBtn) recBtn.disabled = false;
+            if (delBtn) delBtn.disabled = false;
+            submitBtn.textContent = prevLabel;
+            if (statusEl) statusEl.textContent = 'Could not prepare audio for upload.';
+            return;
+          }
+
+          const resp = await callGradeSpeakingApi({
+            lessonId: lesson.id,
+            lessonTitle: lesson.title || '',
+            exerciseId: stableId,
+            exerciseSource: exSource,
+            targetWords: parsedWords,
+            sampleSentence,
+            tip,
+            targetLanguage,
+            audioBase64,
+            audioMimeType: draft.mimeType,
+            maxPoints
+          });
+
+          if (recBtn) recBtn.disabled = false;
+          if (delBtn) delBtn.disabled = false;
+
+          if (!resp || !resp.success) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = prevLabel;
+            if (statusEl) statusEl.textContent = (resp && resp.error) || 'Could not grade recording right now. Please try again.';
+            return;
+          }
+
+          const grading = resp.grading || {};
+          const mergedRecord = resp.submission
+            ? {
+                ...resp.submission,
+                transcript: resp.submission.studentAnswer || grading.transcript || '',
+                usedWords: Array.isArray(resp.submission.usedWords) ? resp.submission.usedWords : grading.usedWords || [],
+                missingWords: Array.isArray(resp.submission.missingWords) ? resp.submission.missingWords : grading.missingWords || [],
+                studentAudioUrl: resp.submission.studentAudioUrl || resp.studentAudioUrl || '',
+                warning: resp.warning || ''
+              }
+            : {
+                studentAnswer: grading.transcript || '',
+                transcript: grading.transcript || '',
+                usedWords: grading.usedWords || [],
+                missingWords: grading.missingWords || [],
+                studentAudioUrl: resp.studentAudioUrl || '',
+                referenceAnswer: sampleSentence,
+                verdict: grading.verdict || 'pending',
+                scorePct: grading.scorePct ?? null,
+                gradingSource: grading.gradingSource || 'ai_graded',
+                aiFeedback: grading.aiFeedback || '',
+                aiSuggestion: grading.aiSuggestion || '',
+                status: resp.aiUnavailable ? 'pending_review' : 'auto_graded',
+                warning: resp.warning || '',
+                updatedAt: new Date().toISOString()
+              };
+
+          localSpeakingStateByKey[subKey] = mergedRecord;
+          if (resp.submission) {
+            myExerciseSubmissionsByKey[subKey] = resp.submission;
+          }
+          clearDraft();
+          submitBtn.textContent = 'Submit New Check';
+          if (statusEl) {
+            statusEl.textContent = resp.submission
+              ? 'Saved with audio recording (teacher can replay & override).'
+              : 'Checked! Sign in to save recordings for teacher review.';
+          }
+          if (resultSlot) {
+            resultSlot.innerHTML = buildSpeakSentenceResultCardHTML(mergedRecord, sampleSentence, tip);
+            if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+              window.LinguaBackend.hydrateMediaElements(resultSlot);
+            }
+          }
+          updateGroupProgress(gIdx);
+          markTabActivitySatisfied(lesson.id, 'speaking');
+          refreshWorkspaceTabGatingUI(lesson);
+        };
+      }
+    });
+
+    if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+      window.LinguaBackend.hydrateMediaElements(container);
+    }
+  }
+
   // --- Main Pronunciation Section Renderer ---
   function renderPronunciationSection(lesson) {
     const panel = document.getElementById('panel-speaking') || document.getElementById('panel-pronunciation');
     if (!panel) return;
 
+    stopActiveSpeakSentenceRecorder({ cancel: true });
     activePronunciationLesson = lesson;
     activePronunciationSentences = getLessonPronunciationSentences(lesson);
     currentPronunciationIndex = 0;
 
     const sentences = activePronunciationSentences;
+    const speakSentenceItems = getLessonSpeakMakeSentenceExercises(lesson);
+    const speakGroups = groupSpeakMakeSentenceForDisplay(speakSentenceItems);
+    const speakGroupsHtml = speakGroups.length ? renderSpeakMakeSentenceGroupsHtml(speakGroups, lesson) : '';
     const extraSpeakingOpen = getBatchExtraForSkill(lesson, 'speaking').filter(isExtraOpenAnswerItem);
     const speakingOpenHtml = extraSpeakingOpen.length
       ? `<div class="quiz-questions-stack" style="margin-top:20px;">${extraSpeakingOpen.map((it, idx) => buildExtraOpenAnswerCardHTML(it, 'speaking', idx, '')).join('')}</div>`
@@ -11421,8 +12416,8 @@
       panel.innerHTML = `
         <div class="pronunciation-workspace">
           ${
-            speakingOpenHtml
-              ? speakingOpenHtml
+            speakGroupsHtml || speakingOpenHtml
+              ? `${speakGroupsHtml}${speakingOpenHtml}`
               : `<div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px;">
                   <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">🎤</div>
                   <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Speaking Exercises Yet</h3>
@@ -11446,6 +12441,7 @@
           </div>
         </div>
       `;
+      bindSpeakMakeSentenceGroups(panel, lesson, speakGroups);
       bindOpenAnswerCards(panel, lesson);
       panel.querySelectorAll('.quiz-tts-btn').forEach((btn) => {
         btn.onclick = () => {
@@ -11560,6 +12556,8 @@
           </form>
         </div>
 
+        ${speakGroupsHtml}
+
         ${speakingOpenHtml}
 
         <div class="workspace-complete-bar">
@@ -11577,6 +12575,7 @@
       </div>
     `;
 
+    bindSpeakMakeSentenceGroups(panel, lesson, speakGroups);
     bindOpenAnswerCards(panel, lesson);
     panel.querySelectorAll('.quiz-tts-btn').forEach((btn) => {
       btn.onclick = () => {

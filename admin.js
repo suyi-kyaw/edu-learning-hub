@@ -7228,7 +7228,9 @@
           v === 'pinyin-write' ||
           v === 'write-hanzi' ||
           v === 'sentence-translate' ||
-          v === 'question-from-answer'
+          v === 'question-from-answer' ||
+          v === 'describe-picture' ||
+          v === 'speak-make-sentence'
         );
       };
 
@@ -7245,6 +7247,8 @@
           v === 'write-hanzi' ||
           v === 'sentence-translate' ||
           v === 'question-from-answer' ||
+          v === 'describe-picture' ||
+          v === 'speak-make-sentence' ||
           v === 'component-match'
         );
       };
@@ -7459,12 +7463,17 @@
 
       const isWritingExType = (t) => {
         const v = String(t || '').trim().toLowerCase();
-        return v === 'pinyin-write' || v === 'write-hanzi' || v === 'component-match' || v === 'sentence-translate' || v === 'question-from-answer';
+        return v === 'pinyin-write' || v === 'write-hanzi' || v === 'component-match' || v === 'sentence-translate' || v === 'question-from-answer' || v === 'describe-picture';
+      };
+
+      const isSpeakingExType = (t) => {
+        const v = String(t || '').trim().toLowerCase();
+        return v === 'speak-make-sentence';
       };
 
       const isReadingExType = (t) => {
         const v = String(t || '').trim().toLowerCase();
-        return !isListeningExType(v) && !isWritingExType(v);
+        return !isListeningExType(v) && !isWritingExType(v) && !isSpeakingExType(v);
       };
 
       const normalizeMediaBaseSig = (url) => {
@@ -7619,6 +7628,7 @@
               <option value="pinyin-write" ${qType === 'pinyin-write' || qType === 'write-hanzi' ? 'selected' : ''}>Writing: Fill in Blank</option>
               <option value="sentence-translate" ${qType === 'sentence-translate' ? 'selected' : ''}>Writing: Translate the Sentence</option>
               <option value="question-from-answer" ${qType === 'question-from-answer' ? 'selected' : ''}>Writing: Write the questions for the given answers.</option>
+              <option value="describe-picture" ${qType === 'describe-picture' ? 'selected' : ''}>Writing: Describe the pictures.</option>
               <option value="component-match" ${qType === 'component-match' ? 'selected' : ''}>Writing: Component Assembly</option>
             `;
           }
@@ -7640,6 +7650,7 @@
             <option value="pinyin-write" ${qType === 'pinyin-write' || qType === 'write-hanzi' ? 'selected' : ''}>Writing: Fill in Blank</option>
             <option value="sentence-translate" ${qType === 'sentence-translate' ? 'selected' : ''}>Writing: Translate the Sentence</option>
             <option value="question-from-answer" ${qType === 'question-from-answer' ? 'selected' : ''}>Writing: Write the questions for the given answers.</option>
+            <option value="describe-picture" ${qType === 'describe-picture' ? 'selected' : ''}>Writing: Describe the pictures.</option>
             <option value="component-match" ${qType === 'component-match' ? 'selected' : ''}>Writing: Component Assembly</option>
           `;
         };
@@ -11765,11 +11776,15 @@
                         }).length;
                         const writingExCount = lessonEx.filter((x) => {
                           const t = String(x.type || '').trim().toLowerCase();
-                          return t === 'pinyin-write' || t === 'write-hanzi' || t === 'component-match' || t === 'sentence-translate' || t === 'question-from-answer';
+                          return t === 'pinyin-write' || t === 'write-hanzi' || t === 'component-match' || t === 'sentence-translate' || t === 'question-from-answer' || t === 'describe-picture';
                         }).length;
-                        const readingCount = Math.max(0, exCount - listeningCount - writingExCount);
+                        const speakingExCount = lessonEx.filter((x) => {
+                          const t = String(x.type || '').trim().toLowerCase();
+                          return t === 'speak-make-sentence';
+                        }).length;
+                        const readingCount = Math.max(0, exCount - listeningCount - writingExCount - speakingExCount);
                         const writingCount = writings.filter((x) => isSameId(x.lessonId, l.id)).length + writingExCount;
-                        const pronCount = pronunciations.filter((x) => isSameId(x.lessonId, l.id)).length;
+                        const pronCount = pronunciations.filter((x) => isSameId(x.lessonId, l.id)).length + speakingExCount;
                         const bonusCount = bonusItems.filter((x) => isSameId(x.lessonId, l.id)).length;
                         const lessonVideos =
                           window.LinguaBackend && typeof window.LinguaBackend.parseLessonVideoItems === 'function'
@@ -14420,6 +14435,11 @@
         defaultMainQuestion: 'Write the questions for the given answers.',
         mainQuestionPlaceholder: 'e.g. Write the questions for the given answers.'
       },
+      'describe-picture': {
+        label: 'Describe the pictures.',
+        defaultMainQuestion: 'Describe the pictures.',
+        mainQuestionPlaceholder: 'e.g. Look at each picture and write a sentence to describe it.'
+      },
       'component-match': {
         label: 'Component Assembly',
         defaultMainQuestion: '根据部件组字。',
@@ -14432,6 +14452,7 @@
       if (t === 'write-hanzi' || t === 'pinyin-write') return 'pinyin-write';
       if (t === 'sentence-translate') return 'sentence-translate';
       if (t === 'question-from-answer') return 'question-from-answer';
+      if (t === 'describe-picture') return 'describe-picture';
       if (t === 'component-match') return 'component-match';
       return '';
     };
@@ -14439,9 +14460,9 @@
     const getAvailableWritingOptions = (isChinese, includeType = '') => {
       const list = ['pinyin-write'];
       if (!isChinese) {
-        list.push('sentence-translate', 'question-from-answer');
+        list.push('sentence-translate', 'question-from-answer', 'describe-picture');
       } else {
-        list.push('component-match');
+        list.push('describe-picture', 'component-match');
       }
       const normInc = normalizeWritingType(includeType);
       if (normInc && !list.includes(normInc)) list.push(normInc);
@@ -14467,6 +14488,18 @@
         return {
           lessonId: lid,
           type: 'question-from-answer',
+          imageUrl: '',
+          question: '',
+          answer: '',
+          optionA: '',
+          audioText: '',
+          explanation: ''
+        };
+      }
+      if (type === 'describe-picture') {
+        return {
+          lessonId: lid,
+          type: 'describe-picture',
           imageUrl: '',
           question: '',
           answer: '',
@@ -14786,6 +14819,66 @@
         `;
       }
 
+      if (grp.type === 'describe-picture') {
+        return `
+          <div class="admin-wg-item">
+            <div class="admin-wg-item-head">
+              <strong class="admin-wg-item-num">Picture ${qIdx + 1}</strong>
+              <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-q-del="${itemKey}">Delete</button>
+            </div>
+
+            <div class="admin-wg-media-row">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                <label class="admin-wg-label" style="margin:0;">Picture * <span style="font-weight:400; opacity:0.8;">(Upload an image or paste URL)</span></label>
+                ${imgVal ? `<button type="button" class="admin-btn admin-btn-danger admin-btn-sm" style="padding:2px 8px; font-size:0.72rem;" data-wm-q-clear-img="${itemKey}">Remove Image</button>` : ''}
+              </div>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="Upload picture or paste image URL..." data-wm-q-field="${itemKey}:imageUrl" value="${escapeHTML(imgVal)}" />
+                <label class="admin-btn admin-btn-primary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
+                  <span>Upload Image</span>
+                  <input type="file" accept="image/*" data-wm-q-upload="${itemKey}" hidden />
+                </label>
+              </div>
+              <div class="admin-media-progress" data-wm-q-progress="${itemKey}" hidden>
+                <div class="admin-media-progress-head">
+                  <span class="admin-media-progress-label">Uploading…</span>
+                  <span class="admin-media-progress-pct">0%</span>
+                </div>
+                <div class="admin-media-progress-track">
+                  <div class="admin-media-progress-fill" style="width:0%;"></div>
+                </div>
+              </div>
+              ${
+                imgVal
+                  ? `<div class="admin-wg-pic-preview"><img src="${escapeHTML(assetUrl(imgVal))}" data-lp-media-raw="${escapeHTML(imgVal)}" alt="Describe picture preview ${qIdx + 1}" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return;" /></div>`
+                  : `<div class="admin-wg-pic-empty">No picture uploaded yet. Upload an image above so students can describe it.</div>`
+              }
+            </div>
+
+            <div>
+              <label class="admin-wg-label">Optional Keywords / Prompt</label>
+              <input type="text" class="admin-input ${isChineseCourse ? 'chinese-kaiti' : ''}" data-wm-q-field="${itemKey}:question" value="${escapeHTML(ex.question || '')}" placeholder="${isChineseCourse ? 'Optional: e.g. 公园 / 跑步 / 早上 (or leave blank)' : 'Optional: e.g. boy / ride a bike / park (or leave blank)'}" />
+            </div>
+
+            <div>
+              <label class="admin-wg-label">Model Answer Sentence * <span style="font-weight:400; opacity:0.8;">(exact match first, then AI &amp; Teacher override)</span></label>
+              <textarea rows="2" class="admin-input ${isChineseCourse ? 'chinese-kaiti' : ''}" data-wm-q-field="${itemKey}:answer" placeholder="${isChineseCourse ? 'e.g. 他每天早上在公园跑步。' : 'e.g. The boy is riding a bike in the park.'}">${escapeHTML(ex.answer || '')}</textarea>
+            </div>
+
+            <div class="admin-wg-two-col">
+              <div>
+                <label class="admin-wg-label">Other Accepted Sentences <span style="font-weight:400; opacity:0.8;">(separate with |)</span></label>
+                <input type="text" class="admin-input ${isChineseCourse ? 'chinese-kaiti' : ''}" data-wm-q-field="${itemKey}:optionA" value="${escapeHTML(ex.optionA || '')}" placeholder="${isChineseCourse ? 'e.g. 一个男人在公园里跑步。 | 他正在跑步。' : 'e.g. A boy is cycling in the park. | He rides his bicycle.'}" />
+              </div>
+              <div>
+                <label class="admin-wg-label">Explanation / Grammar Note (Optional)</label>
+                <input type="text" class="admin-input" data-wm-q-field="${itemKey}:explanation" value="${escapeHTML(ex.explanation || '')}" placeholder="Optional note shown after checking" />
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
       // component-match
       return `
         <div class="admin-wg-item">
@@ -15056,13 +15149,13 @@
             ...createBlankSubQuestion(nextType, currentLessonId, isChineseCourse),
             question: it.question || '',
             answer: it.answer || '',
-            optionA: nextType === 'sentence-translate' || nextType === 'question-from-answer' || nextType === 'component-match' ? (it.optionA || '') : '',
+            optionA: nextType === 'sentence-translate' || nextType === 'question-from-answer' || nextType === 'describe-picture' || nextType === 'component-match' ? (it.optionA || '') : '',
             optionB: nextType === 'component-match' ? (it.optionB || '') : '',
             optionC: nextType === 'component-match' ? (it.optionC || '') : '',
             optionD: nextType === 'component-match' ? (it.optionD || '') : '',
             imageUrl: nextType === 'component-match' ? '' : (it.imageUrl || it.image_url || ''),
             pinyin: nextType === 'pinyin-write' ? (it.pinyin || '') : '',
-            audioText: nextType === 'question-from-answer' ? '' : (it.audioText || ''),
+            audioText: nextType === 'question-from-answer' || nextType === 'describe-picture' ? '' : (it.audioText || ''),
             explanation: it.explanation || ''
           }));
           renderWritingModalContent();
@@ -15315,6 +15408,35 @@
             return;
           }
         }
+        if (grp.type === 'describe-picture') {
+          const missingImgIdx = items.findIndex((ex) => {
+            const hasImg = Boolean(String(ex.imageUrl || ex.image_url || '').trim());
+            const hasOther = Boolean(
+              String(ex.question || '').trim() ||
+                String(ex.answer || '').trim() ||
+                String(ex.optionA || '').trim() ||
+                String(ex.explanation || '').trim()
+            );
+            return !hasImg && hasOther;
+          });
+          if (missingImgIdx >= 0) {
+            activeWritingPanel = 'exercises';
+            renderWritingModalContent();
+            toast(`Group ${gIdx + 1}, Picture ${missingImgIdx + 1}: Please upload or paste a picture before saving.`, 'error');
+            return;
+          }
+          const missingAnsIdx = items.findIndex((ex) => {
+            const hasImg = Boolean(String(ex.imageUrl || ex.image_url || '').trim());
+            const hasAns = Boolean(String(ex.answer || '').trim());
+            return hasImg && !hasAns;
+          });
+          if (missingAnsIdx >= 0) {
+            activeWritingPanel = 'exercises';
+            renderWritingModalContent();
+            toast(`Group ${gIdx + 1}, Picture ${missingAnsIdx + 1}: Please enter a Model Answer Sentence before saving.`, 'error');
+            return;
+          }
+        }
       }
 
       const saveBtn = document.getElementById('wmSaveBtn');
@@ -15401,6 +15523,23 @@
                 audioText: '',
                 explanation: String(ex.explanation || '').trim()
               });
+            } else if (grp.type === 'describe-picture') {
+              if (!cleanImg && !String(ex.answer || '').trim()) return;
+              cleanedWritingExercises.push({
+                ...ex,
+                lessonId: currentLessonId,
+                order: seqOrder++,
+                type: 'describe-picture',
+                groupId: gId,
+                groupTitle: gTitle || 'Describe the pictures.',
+                imageUrl: cleanImg,
+                image_url: cleanImg,
+                question: String(ex.question || '').trim(),
+                answer: String(ex.answer || '').trim(),
+                optionA: String(ex.optionA || '').trim(),
+                audioText: '',
+                explanation: String(ex.explanation || '').trim()
+              });
             } else if (grp.type === 'component-match') {
               if (!String(ex.question || '').trim() && !String(ex.answer || '').trim()) return;
               cleanedWritingExercises.push({
@@ -15433,7 +15572,8 @@
             t !== 'write-hanzi' &&
             t !== 'component-match' &&
             t !== 'sentence-translate' &&
-            t !== 'question-from-answer'
+            t !== 'question-from-answer' &&
+            t !== 'describe-picture'
           );
         });
         const nextExercises = [...otherExercises, ...cleanedWritingExercises];
@@ -15493,389 +15633,731 @@
     ]
   };
 
+  // --- Speaking Exercise Editor Modal (Unified Grouped Single-Page Editor matching Writing Popup) ---
   function openPronunciationEditorModal(lessonId) {
     const lessons = state.lessonsData.Lessons || [];
     let currentLessonId = lessonId || (lessons[0] ? lessons[0].id : 'hsk2-01');
 
-    const renderPronModalContent = () => {
-      const lesson = lessons.find((x) => isSameId(x.id, currentLessonId)) || { id: currentLessonId, title: currentLessonId };
+    const isLessonChineseCourse = (lid) => {
+      const matched = lessons.find((x) => isSameId(x.id, lid));
+      const cName = matched ? getLessonCourse(matched) : '';
+      return getAdminCourseSubjectId(cName) === 'chinese';
+    };
 
-      let lessonPron = (state.lessonsData.Pronunciation || [])
-        .filter((p) => isSameId(p.lessonId, currentLessonId))
+    const SPEAKING_TYPE_META = {
+      pronunciation: {
+        label: 'Pronunciation Practice',
+        defaultMainQuestion: 'Listen and read each sentence aloud.',
+        mainQuestionPlaceholder: 'e.g. Listen and read each sentence aloud.'
+      },
+      'speak-make-sentence': {
+        label: 'Make sentences with the following words',
+        defaultMainQuestion: 'Make sentences with the following words.',
+        mainQuestionPlaceholder: 'e.g. Make sentences with the following words and record your voice.'
+      }
+    };
+
+    const SPEAKING_OPTIONS = ['pronunciation', 'speak-make-sentence'];
+    const makeNewSpeakingGroupId = () => `sgrp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+    const createBlankSpeakingItem = (type, lid, lessonObj) => {
+      if (type === 'speak-make-sentence') {
+        return {
+          lessonId: lid,
+          type: 'speak-make-sentence',
+          question: '',
+          answer: '',
+          explanation: ''
+        };
+      }
+      const item = {
+        lessonId: lid,
+        order: 1,
+        chinese: '',
+        pinyin: '',
+        meaning: '',
+        focus: (lessonObj && lessonObj.title) || 'Pronunciation Practice',
+        audioUrl: '',
+        audioVoice: ''
+      };
+      initAudioBaseline([item], { getText: (r) => r.chinese, audioKey: 'audioUrl' });
+      return item;
+    };
+
+    const buildSpeakingGroupsForLesson = (lid) => {
+      const lessonObj = lessons.find((x) => isSameId(x.id, lid)) || { id: lid, title: lid };
+      const groups = [];
+
+      const rawPron = (state.lessonsData.Pronunciation || [])
+        .filter((p) => isSameId(p.lessonId, lid))
         .map((p) => ({ ...p }));
+      if (rawPron.length) {
+        initAudioBaseline(rawPron, { getText: (r) => r.chinese, audioKey: 'audioUrl' });
+        groups.push({
+          groupId: 'sgrp-pron-main',
+          type: 'pronunciation',
+          groupTitle: 'Listen and read each sentence aloud.',
+          items: rawPron
+        });
+      }
 
-      // If no pronunciation lines currently in state, prefill with defaults
-      if (!lessonPron.length) {
-        const template = DEFAULT_PRONUNCIATION_TEMPLATES[currentLessonId.toLowerCase()] || [];
-        if (template.length) {
-          lessonPron = template.map((t, idx) => ({ ...t, lessonId: currentLessonId, order: idx + 1 }));
-        } else if (lesson.chineseTitle) {
-          lessonPron = [
+      const rawSpeakEx = (state.lessonsData.Exercises || [])
+        .map((ex, rawIdx) => ({ ex, rawIdx }))
+        .filter(({ ex }) => isSameId(ex.lessonId, lid) && String(ex.type || '').trim().toLowerCase() === 'speak-make-sentence')
+        .sort((a, b) => {
+          const ao = Number(a.ex.order) || 0;
+          const bo = Number(b.ex.order) || 0;
+          if (ao !== bo) return ao - bo;
+          return a.rawIdx - b.rawIdx;
+        });
+
+      const byKey = new Map();
+      let legacySeq = 1;
+      rawSpeakEx.forEach(({ ex }) => {
+        const rawGid = String(ex.groupId || ex.group_id || '').trim();
+        const rawTitle = String(ex.groupTitle || ex.group_title || '').trim();
+        let targetGroup = null;
+        if (rawGid) {
+          targetGroup = byKey.get(rawGid.toLowerCase()) || null;
+          if (!targetGroup) {
+            targetGroup = {
+              groupId: rawGid,
+              type: 'speak-make-sentence',
+              groupTitle: rawTitle || SPEAKING_TYPE_META['speak-make-sentence'].defaultMainQuestion,
+              items: []
+            };
+            byKey.set(rawGid.toLowerCase(), targetGroup);
+            groups.push(targetGroup);
+          } else if (!targetGroup.groupTitle && rawTitle) {
+            targetGroup.groupTitle = rawTitle;
+          }
+        } else {
+          const prev = groups[groups.length - 1];
+          if (prev && prev.isLegacyCluster && prev.type === 'speak-make-sentence') {
+            targetGroup = prev;
+          } else {
+            targetGroup = {
+              groupId: `sgrp-legacy-${legacySeq++}`,
+              type: 'speak-make-sentence',
+              groupTitle: rawTitle || SPEAKING_TYPE_META['speak-make-sentence'].defaultMainQuestion,
+              isLegacyCluster: true,
+              items: []
+            };
+            groups.push(targetGroup);
+          }
+        }
+        targetGroup.items.push({
+          ...ex,
+          lessonId: lid,
+          type: 'speak-make-sentence',
+          question: String(ex.question || ''),
+          answer: String(ex.answer || ''),
+          explanation: String(ex.explanation || '')
+        });
+      });
+
+      if (!groups.length) {
+        const isChinese = isLessonChineseCourse(lid);
+        const template = DEFAULT_PRONUNCIATION_TEMPLATES[String(lid || '').toLowerCase()] || [];
+        if (template.length && isChinese) {
+          const seeded = template.map((t, idx) => ({ ...t, lessonId: lid, order: idx + 1 }));
+          initAudioBaseline(seeded, { getText: (r) => r.chinese, audioKey: 'audioUrl' });
+          groups.push({
+            groupId: 'sgrp-pron-main',
+            type: 'pronunciation',
+            groupTitle: 'Listen and read each sentence aloud.',
+            items: seeded
+          });
+        } else if (lessonObj.chineseTitle && isChinese) {
+          const seeded = [
             {
-              lessonId: currentLessonId,
+              lessonId: lid,
               order: 1,
-              chinese: lesson.chineseTitle,
-              pinyin: lesson.pinyin || '',
-              meaning: lesson.meaning || lesson.title,
-              focus: 'Lesson Core Phrase'
-            },
-            {
-              lessonId: currentLessonId,
-              order: 2,
-              chinese: '你好！很高兴学中文。',
-              pinyin: 'Nǐ hǎo! Hěn gāoxìng xué Zhōngwén.',
-              meaning: 'Hello! Very happy to learn Chinese.',
-              focus: 'General Greeting Practice'
+              chinese: lessonObj.chineseTitle,
+              pinyin: lessonObj.pinyin || '',
+              meaning: lessonObj.meaning || lessonObj.title,
+              focus: 'Lesson Core Phrase',
+              audioUrl: '',
+              audioVoice: ''
             }
           ];
+          initAudioBaseline(seeded, { getText: (r) => r.chinese, audioKey: 'audioUrl' });
+          groups.push({
+            groupId: 'sgrp-pron-main',
+            type: 'pronunciation',
+            groupTitle: 'Listen and read each sentence aloud.',
+            items: seeded
+          });
         }
       }
 
-      initAudioBaseline(lessonPron, {
-        getText: (r) => r.chinese,
-        audioKey: 'audioUrl'
-      });
+      return groups.map((g) => ({
+        groupId: g.groupId,
+        type: g.type,
+        groupTitle: g.groupTitle || '',
+        items: g.items
+      }));
+    };
 
-      const renderPronList = () => {
-        const container = document.getElementById('pmPronTableContainer');
-        if (!container) return;
+    let speakingGroups = [];
+    let selectedAddGroupType = 'pronunciation';
+    let pendingFocusGroupIdx = -1;
 
-        container.innerHTML = `
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:10px;">
-            <div style="display:flex; align-items:center; gap:8px;">
-              <strong>Lesson:</strong>
-              <select id="pmLessonSwitcher" class="admin-select" style="max-width:280px;">
-                ${lessons
-                  .map(
-                    (l) =>
-                      `<option value="${escapeHTML(l.id)}" ${isSameId(l.id, currentLessonId) ? 'selected' : ''}>${escapeHTML(
-                        l.id
-                      )} — ${escapeHTML(l.title)}</option>`
-                  )
-                  .join('')}
-              </select>
+    const reloadLessonData = (lid) => {
+      currentLessonId = lid;
+      speakingGroups = buildSpeakingGroupsForLesson(currentLessonId);
+      const isChinese = isLessonChineseCourse(currentLessonId);
+      if (!speakingGroups.length && !isChinese) {
+        selectedAddGroupType = 'speak-make-sentence';
+      } else {
+        selectedAddGroupType = 'pronunciation';
+      }
+    };
+
+    reloadLessonData(currentLessonId);
+
+    const renderSpeakingSubItemHTML = (grp, gIdx, item, qIdx, isChineseCourse) => {
+      const itemKey = `${gIdx}:${qIdx}`;
+      if (grp.type === 'speak-make-sentence') {
+        const previewWords = String(item.question || '')
+          .split(/[,，、;/|\n]+/)
+          .map((w) => w.trim())
+          .filter(Boolean);
+        return `
+          <div class="admin-wg-item">
+            <div class="admin-wg-item-head">
+              <strong class="admin-wg-item-num">Question ${qIdx + 1}</strong>
+              <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-sm-q-del="${itemKey}">Delete</button>
             </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pmGenMissingBtn" title="Generate natural Mandarin MP3s for all lines missing audio">✨ Generate Missing Audio</button>
-              <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="pmAddLineBtn">+ Add Practice Line</button>
-            </div>
-          </div>
 
-          <div class="admin-table-wrap" style="max-height:420px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:10px;">
-            <table class="admin-table" style="font-size:0.85rem;">
-              <thead>
-                <tr>
-                  <th style="width:55px;">#</th>
-                  <th style="width:230px;">Chinese Speech Target</th>
-                  <th style="width:190px;">Pinyin &amp; Tones</th>
-                  <th>English Translation</th>
-                  <th style="width:140px;">Focus Tag</th>
-                  <th style="width:255px;">Audio &amp; Natural Voice</th>
-                  <th style="width:70px;">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${
-                  lessonPron.length
-                    ? lessonPron
-                        .map(
-                          (p, idx) => {
-                            const pmAudioVal = String(p.audioUrl || p.audio_url || p.audio || '').trim();
-                            return `
-                        <tr>
-                          <td>
-                            <input type="number" class="admin-input" style="width:48px;" data-pm-field="${idx}:order" value="${escapeHTML(
-                            p.order || idx + 1
-                          )}" />
-                          </td>
-                          <td>
-                            <textarea class="admin-textarea" style="height:58px; font-size:0.95rem; font-weight:600;" data-pm-field="${idx}:chinese" placeholder="e.g. 早上好！今天天气真好。">${escapeHTML(
-                            p.chinese || ''
-                          )}</textarea>
-                          </td>
-                          <td>
-                            <textarea class="admin-textarea" style="height:58px;" data-pm-field="${idx}:pinyin" placeholder="e.g. Zǎoshang hǎo! Jīntiān tiānqì zhēn hǎo.">${escapeHTML(
-                            p.pinyin || ''
-                          )}</textarea>
-                          </td>
-                          <td>
-                            <textarea class="admin-textarea" style="height:58px;" data-pm-field="${idx}:meaning" placeholder="e.g. Good morning! The weather is really nice today.">${escapeHTML(
-                            p.meaning || ''
-                          )}</textarea>
-                          </td>
-                          <td>
-                            <input type="text" class="admin-input" data-pm-field="${idx}:focus" value="${escapeHTML(
-                            p.focus || ''
-                          )}" placeholder="e.g. Greetings" />
-                          </td>
-                          <td>
-                            <div style="display:flex; gap:4px; align-items:center; margin-bottom:4px;">
-                              <input type="text" class="admin-input" style="font-size:0.78rem; min-width:0;" data-pm-field="${idx}:audioUrl" value="${escapeHTML(
-                            pmAudioVal
-                          )}" placeholder="Auto-generated if empty" />
-                              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-pm-clear-audio="${idx}" title="Clear audio" style="padding:4px 7px; color:#b91c1c;" ${
-                            pmAudioVal ? '' : 'hidden'
-                          }>✕</button>
-                            </div>
-                            <div style="display:flex; gap:4px; align-items:center; margin-bottom:4px;">
-                              <select class="admin-select" style="font-size:0.76rem; padding:4px 6px; min-width:0; flex:1;" data-pm-field="${idx}:audioVoice">
-                                <option value="" ${String(p.audioVoice || '').toLowerCase() !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (-8%)</option>
-                                <option value="male" ${String(p.audioVoice || '').toLowerCase() === 'male' ? 'selected' : ''}>Male — Yunxi (-8%)</option>
-                              </select>
-                              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-pm-gen="${idx}" title="Generate and select natural Mandarin audio MP3">🔊 Generate</button>
-                            </div>
-                            <audio data-pm-preview="${idx}" ${
-                            pmAudioVal ? `src="${escapeHTML(assetUrl(pmAudioVal))}" data-lp-media-raw="${escapeHTML(pmAudioVal)}"` : 'hidden'
-                          } controls preload="none" style="height:28px; width:100%;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></audio>
-                          </td>
-                          <td>
-                            <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-pm-del="${idx}">Delete</button>
-                          </td>
-                        </tr>
-                      `;
-                          }
-                        )
-                        .join('')
-                    : `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No pronunciation practice lines configured yet. Click "+ Add Practice Line" above.</td></tr>`
-                }
-              </tbody>
-            </table>
+            <div>
+              <label class="admin-wg-label">Target Word(s) * <span style="font-weight:400; opacity:0.8;">(Enter 1 word or separate multiple words with commas)</span></label>
+              <input type="text" class="admin-input ${isChineseCourse ? 'chinese-kaiti' : ''}" data-sm-q-field="${itemKey}:question" value="${escapeHTML(item.question || '')}" placeholder="${isChineseCourse ? 'e.g. 跑步   or   公园, 跑步, 早上' : 'e.g. Sing   or   Sing, Teach, Play, Watch'}" />
+              ${
+                previewWords.length
+                  ? `<div style="margin-top:6px; font-size:0.78rem; color:#475569;">Words parsed (${previewWords.length}): ${previewWords.map((w) => escapeHTML(w)).join(' · ')}</div>`
+                  : ''
+              }
+            </div>
+
+            <div class="admin-wg-two-col">
+              <div>
+                <label class="admin-wg-label">Optional Sample Sentence</label>
+                <input type="text" class="admin-input ${isChineseCourse ? 'chinese-kaiti' : ''}" data-sm-q-field="${itemKey}:answer" value="${escapeHTML(item.answer || '')}" placeholder="${isChineseCourse ? 'e.g. 我喜欢每天早上在公园跑步。' : 'e.g. I like to sing while I play the guitar.'}" />
+              </div>
+              <div>
+                <label class="admin-wg-label">Optional Tip / Note</label>
+                <input type="text" class="admin-input" data-sm-q-field="${itemKey}:explanation" value="${escapeHTML(item.explanation || '')}" placeholder="Optional speaking or grammar cue" />
+              </div>
+            </div>
           </div>
         `;
+      }
 
-        const syncPronRowAudioPreviewUi = (idx, nextAudio, autoCleared) => {
-          const audInp = container.querySelector(`[data-pm-field="${idx}:audioUrl"]`);
-          const clearBtn = container.querySelector(`[data-pm-clear-audio="${idx}"]`);
-          const previewAudio = container.querySelector(`[data-pm-preview="${idx}"]`);
-          if (audInp) {
-            audInp.value = nextAudio || '';
-            audInp.placeholder = autoCleared
-              ? 'Audio cleared — will auto-regenerate on save'
-              : 'Auto-generated if empty';
-          }
-          if (clearBtn) clearBtn.hidden = !nextAudio;
-          if (previewAudio) {
-            if (!nextAudio) {
-              try {
-                previewAudio.pause();
-              } catch (_) {}
-              previewAudio.hidden = true;
-              previewAudio.removeAttribute('src');
-            } else {
-              previewAudio.setAttribute('src', assetUrl(nextAudio));
-              previewAudio.setAttribute('data-lp-media-raw', nextAudio);
-              previewAudio.hidden = false;
-              try {
-                previewAudio.load();
-              } catch (_) {}
-            }
-          }
-        };
+      // pronunciation practice line
+      const pmAudioVal = String(item.audioUrl || item.audio_url || item.audio || '').trim();
+      return `
+        <div class="admin-wg-item">
+          <div class="admin-wg-item-head">
+            <strong class="admin-wg-item-num">Practice Line ${qIdx + 1}</strong>
+            <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-sm-q-del="${itemKey}">Delete</button>
+          </div>
 
-        const switcher = document.getElementById('pmLessonSwitcher');
-        if (switcher) {
-          switcher.onchange = (e) => {
-            currentLessonId = e.target.value;
-            renderPronModalContent();
-          };
-        }
+          <div class="admin-wg-two-col">
+            <div>
+              <label class="admin-wg-label">${isChineseCourse ? 'Chinese Speech Target *' : 'Speech Target Sentence *'}</label>
+              <textarea rows="2" class="admin-input ${isChineseCourse ? 'chinese-kaiti' : ''}" data-sm-q-field="${itemKey}:chinese" placeholder="${isChineseCourse ? 'e.g. 早上好！今天天气真好。' : 'e.g. Good morning! The weather is nice today.'}">${escapeHTML(item.chinese || '')}</textarea>
+            </div>
+            <div>
+              <label class="admin-wg-label">${isChineseCourse ? 'Pinyin &amp; Tones' : 'Pronunciation Guide (Optional)'}</label>
+              <textarea rows="2" class="admin-input" data-sm-q-field="${itemKey}:pinyin" placeholder="${isChineseCourse ? 'e.g. Zǎoshang hǎo! Jīntiān tiānqì zhēn hǎo.' : 'Optional phonetic cue'}">${escapeHTML(item.pinyin || '')}</textarea>
+            </div>
+          </div>
 
-        container.querySelectorAll('[data-pm-field]').forEach((inp) => {
-          inp.oninput = () => {
-            const [idxStr, fieldKey] = inp.getAttribute('data-pm-field').split(':');
-            const idx = Number(idxStr);
-            const row = lessonPron[idx];
-            if (!row) return;
-            row[fieldKey] = inp.value;
-            if (fieldKey === 'audioUrl') {
-              markManualAudioEdit(row, inp.value, 'audioUrl');
-              syncPronRowAudioPreviewUi(idx, inp.value, false);
-            } else if (fieldKey === 'chinese' || fieldKey === 'audioVoice') {
-              const rec = reconcileRowAudioOnTextOrVoiceChange(row, {
-                getText: (r) => r.chinese,
-                audioKey: 'audioUrl'
-              });
-              if (rec.changed) {
-                syncPronRowAudioPreviewUi(idx, rec.nextAudio, rec.autoCleared);
-              }
-            }
-          };
-          if (inp.tagName === 'SELECT') inp.onchange = inp.oninput;
-        });
+          <div class="admin-wg-two-col">
+            <div>
+              <label class="admin-wg-label">${isChineseCourse ? 'English Translation' : 'Meaning / Context (Optional)'}</label>
+              <input type="text" class="admin-input" data-sm-q-field="${itemKey}:meaning" value="${escapeHTML(item.meaning || '')}" placeholder="e.g. Good morning! The weather is really nice today." />
+            </div>
+            <div>
+              <label class="admin-wg-label">Focus Tag</label>
+              <input type="text" class="admin-input" data-sm-q-field="${itemKey}:focus" value="${escapeHTML(item.focus || '')}" placeholder="e.g. Greetings" />
+            </div>
+          </div>
 
-        container.querySelectorAll('[data-pm-clear-audio]').forEach((btn) => {
-          btn.onclick = () => {
-            const idx = Number(btn.getAttribute('data-pm-clear-audio'));
-            const row = lessonPron[idx];
-            if (!row) return;
-            markManualAudioEdit(row, '', 'audioUrl');
-            syncPronRowAudioPreviewUi(idx, '', false);
-          };
-        });
+          <div class="admin-wg-media-row">
+            <label class="admin-wg-label" style="margin:0;">Reference Audio</label>
+            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+              <input type="text" class="admin-input" style="font-size:0.8rem; flex:1; min-width:160px;" data-sm-q-field="${itemKey}:audioUrl" value="${escapeHTML(pmAudioVal)}" placeholder="Auto-generated if empty" />
+              <select class="admin-select" style="font-size:0.78rem; width:auto; min-width:150px;" data-sm-q-field="${itemKey}:audioVoice">
+                <option value="" ${String(item.audioVoice || '').toLowerCase() !== 'male' ? 'selected' : ''}>Female — Xiaoxiao (-8%)</option>
+                <option value="male" ${String(item.audioVoice || '').toLowerCase() === 'male' ? 'selected' : ''}>Male — Yunxi (-8%)</option>
+              </select>
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-sm-pron-gen="${itemKey}">🔊 Generate</button>
+              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-sm-pron-clear="${itemKey}" style="color:#b91c1c;" ${pmAudioVal ? '' : 'hidden'}>Clear</button>
+            </div>
+            <audio data-sm-pron-preview="${itemKey}" ${
+              pmAudioVal ? `src="${escapeHTML(assetUrl(pmAudioVal))}" data-lp-media-raw="${escapeHTML(pmAudioVal)}"` : 'hidden'
+            } controls preload="none" style="height:30px; width:100%;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this)) return;"></audio>
+          </div>
+        </div>
+      `;
+    };
 
-        container.querySelectorAll('[data-pm-gen]').forEach((btn) => {
-          btn.onclick = async () => {
-            const idx = Number(btn.getAttribute('data-pm-gen'));
-            const row = lessonPron[idx];
-            if (!row) return;
-            const chineseText = String(row.chinese || '').trim();
-            if (!chineseText) {
-              toast('Enter the Chinese sentence first before generating audio.', 'info');
-              return;
-            }
-            const origLabel = btn.textContent;
-            btn.disabled = true;
-            btn.textContent = 'Generating…';
-            try {
-              const gen = await generateAndSelectAudioForRow({
-                row,
-                prefix: 'lesson-pron',
-                lessonId: currentLessonId,
-                order: Number(row.order) || idx + 1,
-                text: chineseText,
-                voice: row.audioVoice || row.audio_voice || '',
-                audioKey: 'audioUrl'
-              });
-              syncPronRowAudioPreviewUi(idx, gen.url, false);
-              toast(`Generated & selected natural ${gen.voice === 'male' ? 'Yunxi' : 'Xiaoxiao (-8%)'} audio for line #${idx + 1}. Click Save to persist.`);
-            } catch (err) {
-              toast(err instanceof Error ? err.message : 'Failed to generate pronunciation audio.', 'error');
-            } finally {
-              if (btn.isConnected) {
-                btn.disabled = false;
-                btn.textContent = origLabel;
-              }
-            }
-          };
-        });
+    const renderSpeakingModalContent = () => {
+      const lesson = lessons.find((x) => isSameId(x.id, currentLessonId)) || { id: currentLessonId, title: currentLessonId };
+      const isChineseCourse = isLessonChineseCourse(currentLessonId);
+      const container = document.getElementById('pmPronTableContainer');
+      if (!container) return;
 
-        const genMissingBtn = document.getElementById('pmGenMissingBtn');
-        if (genMissingBtn) {
-          genMissingBtn.onclick = async () => {
-            lessonPron.forEach((p) => {
-              reconcileRowAudioOnTextOrVoiceChange(p, {
-                getText: (r) => r.chinese,
-                audioKey: 'audioUrl'
-              });
-            });
-            const origLabel = genMissingBtn.textContent;
-            genMissingBtn.disabled = true;
-            try {
-              const batchRes = await autoGeneratePendingRowsForSave({
-                rows: lessonPron,
-                prefix: 'lesson-pron',
-                lessonId: currentLessonId,
-                audioKey: 'audioUrl',
-                getText: (r) => r.chinese,
-                getOrder: (r, idx) => Number(r.order) || idx + 1,
-                onProgress: ({ done, total }) => {
-                  genMissingBtn.textContent = `Generating ${Math.min(done + 1, total)}/${total}…`;
+      const totalItems = speakingGroups.reduce((acc, g) => acc + (Array.isArray(g.items) ? g.items.length : 0), 0);
+      const hasPronGroup = speakingGroups.some((g) => g.type === 'pronunciation' && g.items.length > 0);
+
+      const topToolbarHtml = `
+        <div class="admin-wg-toolbar">
+          <div class="admin-wg-toolbar-left">
+            <div class="admin-wg-summary-text">
+              ${speakingGroups.length} exercise group${speakingGroups.length === 1 ? '' : 's'} · ${totalItems} item${totalItems === 1 ? '' : 's'}
+            </div>
+            ${hasPronGroup ? `<button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="smGenMissingBtn" title="Generate natural Mandarin MP3s for pronunciation lines missing audio">✨ Generate Missing Audio</button>` : ''}
+          </div>
+          <div class="admin-wg-lesson-pick">
+            <label for="pmLessonSwitcher">Lesson:</label>
+            <select id="pmLessonSwitcher" class="admin-select">
+              ${lessons.map((l) => `<option value="${escapeHTML(l.id)}" ${isSameId(l.id, currentLessonId) ? 'selected' : ''}>${escapeHTML(l.id)} — ${escapeHTML(l.title)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+      `;
+
+      const bodyHtml = `
+        <div class="admin-wg-add-bar">
+          <label for="smAddGroupTypeSel" class="admin-wg-add-label">Exercise Option</label>
+          <select id="smAddGroupTypeSel" class="admin-select admin-wg-add-select">
+            ${SPEAKING_OPTIONS.map((optVal) => `<option value="${escapeHTML(optVal)}" ${selectedAddGroupType === optVal ? 'selected' : ''}>${escapeHTML(SPEAKING_TYPE_META[optVal].label)}</option>`).join('')}
+          </select>
+          <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="smAddGroupBtn">+ Add Exercise Group</button>
+        </div>
+
+        <div class="admin-wg-list">
+          ${speakingGroups.length ? speakingGroups.map((grp, gIdx) => {
+            const meta = SPEAKING_TYPE_META[grp.type] || SPEAKING_TYPE_META.pronunciation;
+            return `
+              <section class="admin-wg-card" data-sm-group-card="${gIdx}">
+                <div class="admin-wg-card-head">
+                  <div class="admin-wg-card-head-left">
+                    <span class="admin-wg-group-index">Group ${gIdx + 1}</span>
+                    <select class="admin-select admin-wg-group-type-sel" data-sm-grp-type="${gIdx}" aria-label="Exercise option for Group ${gIdx + 1}">
+                      ${SPEAKING_OPTIONS.map((optVal) => `<option value="${escapeHTML(optVal)}" ${grp.type === optVal ? 'selected' : ''}>${escapeHTML(SPEAKING_TYPE_META[optVal].label)}</option>`).join('')}
+                    </select>
+                    <span class="admin-wg-group-count">${grp.items.length} ${grp.type === 'pronunciation' ? (grp.items.length === 1 ? 'line' : 'lines') : (grp.items.length === 1 ? 'question' : 'questions')}</span>
+                  </div>
+                  <div class="admin-wg-card-head-actions">
+                    <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-sm-grp-move="${gIdx}:-1" ${gIdx === 0 ? 'disabled' : ''} title="Move group up">↑</button>
+                    <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-sm-grp-move="${gIdx}:1" ${gIdx === speakingGroups.length - 1 ? 'disabled' : ''} title="Move group down">↓</button>
+                    <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-sm-grp-del="${gIdx}">Delete Group</button>
+                  </div>
+                </div>
+
+                ${
+                  grp.type === 'speak-make-sentence'
+                    ? `<div class="admin-wg-main-q">
+                         <label class="admin-wg-label">Main Question / Section Instruction</label>
+                         <input type="text" class="admin-input" data-sm-grp-title="${gIdx}" value="${escapeHTML(grp.groupTitle || '')}" placeholder="${escapeHTML(meta.mainQuestionPlaceholder)}" />
+                       </div>`
+                    : `<div class="admin-wg-main-q">
+                         <label class="admin-wg-label">Section Note (Optional)</label>
+                         <input type="text" class="admin-input" data-sm-grp-title="${gIdx}" value="${escapeHTML(grp.groupTitle || '')}" placeholder="${escapeHTML(meta.mainQuestionPlaceholder)}" />
+                       </div>`
                 }
-              });
-              (batchRes.updatedIndices || []).forEach((idx) => {
-                const row = lessonPron[idx];
-                if (row) syncPronRowAudioPreviewUi(idx, row.audioUrl || '', false);
-              });
-              if (batchRes.total === 0) {
-                toast('All speaking lines with Chinese text already have audio selected.');
-              } else if (batchRes.failedCount > 0) {
-                toast(`Generated ${batchRes.generatedCount + batchRes.reusedCount} audio file(s); ${batchRes.failedCount} failed (${batchRes.lastError || 'retry'}).`, 'info');
-              } else {
-                toast(`Generated & selected natural audio for ${batchRes.generatedCount + batchRes.reusedCount} speaking line(s). Click Save to persist.`);
-              }
-            } finally {
-              if (genMissingBtn.isConnected) {
-                genMissingBtn.disabled = false;
-                genMissingBtn.textContent = origLabel;
-              }
-            }
-          };
+
+                <div class="admin-wg-items">
+                  ${grp.items.length
+                    ? grp.items.map((item, qIdx) => renderSpeakingSubItemHTML(grp, gIdx, item, qIdx, isChineseCourse)).join('')
+                    : `<div class="admin-wg-items-empty">No items in this group yet. Click "+ Add ${grp.type === 'pronunciation' ? 'Practice Line' : 'Question'} to Group" below.</div>`}
+                </div>
+
+                <div class="admin-wg-card-foot">
+                  <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-sm-grp-add-q="${gIdx}">+ Add ${grp.type === 'pronunciation' ? 'Practice Line' : 'Question'} to Group</button>
+                </div>
+              </section>
+            `;
+          }).join('') : `
+            <div class="admin-wg-empty">
+              <strong>No speaking exercise groups yet</strong>
+              <p>Choose <strong>Pronunciation Practice</strong> or <strong>Make sentences with the following words</strong> above and click <strong>+ Add Exercise Group</strong>.</p>
+            </div>
+          `}
+        </div>
+      `;
+
+      container.innerHTML = topToolbarHtml + bodyHtml;
+      if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+        window.LinguaBackend.hydrateMediaElements(container);
+      }
+
+      const syncPronItemAudioUI = (itemKey, nextAudio, autoCleared) => {
+        const audInp = container.querySelector(`[data-sm-q-field="${itemKey}:audioUrl"]`);
+        const clearBtn = container.querySelector(`[data-sm-pron-clear="${itemKey}"]`);
+        const previewAudio = container.querySelector(`[data-sm-pron-preview="${itemKey}"]`);
+        if (audInp) {
+          audInp.value = nextAudio || '';
+          audInp.placeholder = autoCleared ? 'Audio cleared — will auto-regenerate on save' : 'Auto-generated if empty';
         }
-
-        container.querySelectorAll('[data-pm-del]').forEach((btn) => {
-          btn.onclick = () => {
-            const idx = Number(btn.getAttribute('data-pm-del'));
-            lessonPron.splice(idx, 1);
-            renderPronList();
-          };
-        });
-
-        const addBtn = document.getElementById('pmAddLineBtn');
-        if (addBtn) {
-          addBtn.onclick = () => {
-            const newPron = {
-              lessonId: currentLessonId,
-              order: lessonPron.length + 1,
-              chinese: '',
-              pinyin: '',
-              meaning: '',
-              focus: lesson.title || 'Mandarin Speech',
-              audioUrl: '',
-              audioVoice: ''
-            };
-            initAudioBaseline([newPron], { getText: (r) => r.chinese, audioKey: 'audioUrl' });
-            lessonPron.push(newPron);
-            renderPronList();
-          };
+        if (clearBtn) clearBtn.hidden = !nextAudio;
+        if (previewAudio) {
+          if (!nextAudio) {
+            try { previewAudio.pause(); } catch (_) {}
+            previewAudio.hidden = true;
+            previewAudio.removeAttribute('src');
+          } else {
+            previewAudio.setAttribute('src', assetUrl(nextAudio));
+            previewAudio.setAttribute('data-lp-media-raw', nextAudio);
+            previewAudio.hidden = false;
+            try { previewAudio.load(); } catch (_) {}
+          }
         }
       };
 
-      openModal(`
-        <div class="admin-panel-head" style="margin-bottom:14px;">
-          <div>
-            <h2>Pronunciation Check Lines: ${escapeHTML(lesson.title || currentLessonId)}</h2>
-            <p>Configure speech practice lines for lesson <code>${escapeHTML(
-              currentLessonId
-            )}</code>. Click <strong>Generate</strong> for instant natural Mandarin voice MP3s, or Save to auto-generate any missing lines.</p>
-          </div>
-          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pmCloseBtn">✕</button>
-        </div>
+      const switcher = document.getElementById('pmLessonSwitcher');
+      if (switcher) {
+        switcher.onchange = (e) => {
+          reloadLessonData(e.target.value);
+          renderSpeakingModalContent();
+        };
+      }
 
-        <div id="pmPronTableContainer"></div>
+      const addTypeSel = document.getElementById('smAddGroupTypeSel');
+      if (addTypeSel) {
+        addTypeSel.onchange = () => {
+          selectedAddGroupType = addTypeSel.value || 'pronunciation';
+        };
+      }
 
-        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px; border-top:1px solid #e2e8f0; padding-top:14px;">
-          <button type="button" class="admin-btn admin-btn-secondary" id="pmCancelBtn">Cancel</button>
-          <button type="button" class="admin-btn admin-btn-primary" id="pmSaveBtn">💾 Save Pronunciation Lines</button>
-        </div>
-      `);
+      const addGroupBtn = document.getElementById('smAddGroupBtn');
+      if (addGroupBtn) {
+        addGroupBtn.onclick = () => {
+          const chosenType = (addTypeSel && addTypeSel.value) || selectedAddGroupType || 'pronunciation';
+          selectedAddGroupType = chosenType;
+          const meta = SPEAKING_TYPE_META[chosenType] || SPEAKING_TYPE_META.pronunciation;
+          speakingGroups.push({
+            groupId: makeNewSpeakingGroupId(),
+            type: chosenType,
+            groupTitle: meta.defaultMainQuestion || '',
+            items: [createBlankSpeakingItem(chosenType, currentLessonId, lesson)]
+          });
+          pendingFocusGroupIdx = speakingGroups.length - 1;
+          renderSpeakingModalContent();
+        };
+      }
 
-      renderPronList();
-      setModalDirtySnapshot(() => JSON.stringify(lessonPron || []));
+      container.querySelectorAll('[data-sm-grp-type]').forEach((sel) => {
+        sel.onchange = () => {
+          const gIdx = Number(sel.getAttribute('data-sm-grp-type'));
+          const grp = speakingGroups[gIdx];
+          if (!grp) return;
+          const nextType = sel.value === 'speak-make-sentence' ? 'speak-make-sentence' : 'pronunciation';
+          if (nextType === grp.type) return;
+          const prevMeta = SPEAKING_TYPE_META[grp.type];
+          const nextMeta = SPEAKING_TYPE_META[nextType];
+          grp.type = nextType;
+          if (!String(grp.groupTitle || '').trim() || (prevMeta && grp.groupTitle === prevMeta.defaultMainQuestion)) {
+            grp.groupTitle = (nextMeta && nextMeta.defaultMainQuestion) || '';
+          }
+          grp.items = (grp.items || []).map((it) => {
+            const blank = createBlankSpeakingItem(nextType, currentLessonId, lesson);
+            if (nextType === 'speak-make-sentence') {
+              return { ...blank, question: it.question || it.chinese || '', answer: it.answer || it.meaning || '', explanation: it.explanation || '' };
+            }
+            return { ...blank, chinese: it.chinese || it.question || '', meaning: it.meaning || it.answer || '' };
+          });
+          renderSpeakingModalContent();
+        };
+      });
 
-      document.getElementById('pmCloseBtn').onclick = requestCloseModal;
-      document.getElementById('pmCancelBtn').onclick = requestCloseModal;
+      container.querySelectorAll('[data-sm-grp-title]').forEach((inp) => {
+        inp.oninput = () => {
+          const gIdx = Number(inp.getAttribute('data-sm-grp-title'));
+          if (speakingGroups[gIdx]) speakingGroups[gIdx].groupTitle = inp.value;
+        };
+      });
 
-      document.getElementById('pmSaveBtn').onclick = async () => {
-        const saveBtn = document.getElementById('pmSaveBtn');
-        saveBtn.disabled = true;
-        saveBtn.textContent = 'Saving…';
+      container.querySelectorAll('[data-sm-grp-move]').forEach((btn) => {
+        btn.onclick = () => {
+          const [gIdxStr, deltaStr] = btn.getAttribute('data-sm-grp-move').split(':');
+          const gIdx = Number(gIdxStr);
+          const nextIdx = gIdx + Number(deltaStr);
+          if (nextIdx < 0 || nextIdx >= speakingGroups.length) return;
+          const [moved] = speakingGroups.splice(gIdx, 1);
+          speakingGroups.splice(nextIdx, 0, moved);
+          renderSpeakingModalContent();
+        };
+      });
 
-        try {
-          lessonPron.forEach((p) => {
-            reconcileRowAudioOnTextOrVoiceChange(p, {
-              getText: (r) => r.chinese,
+      container.querySelectorAll('[data-sm-grp-del]').forEach((btn) => {
+        btn.onclick = () => {
+          const gIdx = Number(btn.getAttribute('data-sm-grp-del'));
+          speakingGroups.splice(gIdx, 1);
+          renderSpeakingModalContent();
+        };
+      });
+
+      container.querySelectorAll('[data-sm-grp-add-q]').forEach((btn) => {
+        btn.onclick = () => {
+          const gIdx = Number(btn.getAttribute('data-sm-grp-add-q'));
+          const grp = speakingGroups[gIdx];
+          if (!grp) return;
+          grp.items.push(createBlankSpeakingItem(grp.type, currentLessonId, lesson));
+          renderSpeakingModalContent();
+        };
+      });
+
+      container.querySelectorAll('[data-sm-q-field]').forEach((inp) => {
+        const parts = inp.getAttribute('data-sm-q-field').split(':');
+        const gIdx = Number(parts[0]);
+        const qIdx = Number(parts[1]);
+        const fieldKey = parts[2];
+        const handler = () => {
+          const grp = speakingGroups[gIdx];
+          const item = grp && grp.items[qIdx];
+          if (!item) return;
+          item[fieldKey] = inp.value;
+          const itemKey = `${gIdx}:${qIdx}`;
+          if (grp.type === 'pronunciation') {
+            if (fieldKey === 'audioUrl') {
+              markManualAudioEdit(item, inp.value, 'audioUrl');
+              syncPronItemAudioUI(itemKey, inp.value, false);
+            } else if (fieldKey === 'chinese' || fieldKey === 'audioVoice') {
+              const rec = reconcileRowAudioOnTextOrVoiceChange(item, { getText: (r) => r.chinese, audioKey: 'audioUrl' });
+              if (rec.changed) syncPronItemAudioUI(itemKey, rec.nextAudio, rec.autoCleared);
+            }
+          }
+        };
+        inp.oninput = handler;
+        if (inp.tagName === 'SELECT') inp.onchange = handler;
+        if (grpTypeAt(gIdx) === 'speak-make-sentence' && fieldKey === 'question') {
+          inp.onchange = () => renderSpeakingModalContent();
+        }
+      });
+
+      function grpTypeAt(gIdx) {
+        return speakingGroups[gIdx] ? speakingGroups[gIdx].type : '';
+      }
+
+      container.querySelectorAll('[data-sm-q-del]').forEach((btn) => {
+        btn.onclick = () => {
+          const [gIdxStr, qIdxStr] = btn.getAttribute('data-sm-q-del').split(':');
+          const grp = speakingGroups[Number(gIdxStr)];
+          if (!grp) return;
+          grp.items.splice(Number(qIdxStr), 1);
+          renderSpeakingModalContent();
+        };
+      });
+
+      container.querySelectorAll('[data-sm-pron-clear]').forEach((btn) => {
+        btn.onclick = () => {
+          const itemKey = btn.getAttribute('data-sm-pron-clear');
+          const [gIdxStr, qIdxStr] = itemKey.split(':');
+          const item = speakingGroups[Number(gIdxStr)] && speakingGroups[Number(gIdxStr)].items[Number(qIdxStr)];
+          if (!item) return;
+          markManualAudioEdit(item, '', 'audioUrl');
+          syncPronItemAudioUI(itemKey, '', false);
+        };
+      });
+
+      container.querySelectorAll('[data-sm-pron-gen]').forEach((btn) => {
+        btn.onclick = async () => {
+          const itemKey = btn.getAttribute('data-sm-pron-gen');
+          const [gIdxStr, qIdxStr] = itemKey.split(':');
+          const gIdx = Number(gIdxStr);
+          const qIdx = Number(qIdxStr);
+          const item = speakingGroups[gIdx] && speakingGroups[gIdx].items[qIdx];
+          if (!item) return;
+          const speechText = String(item.chinese || '').trim();
+          if (!speechText) {
+            toast('Enter the speech target sentence first before generating audio.', 'info');
+            return;
+          }
+          const origLabel = btn.textContent;
+          btn.disabled = true;
+          btn.textContent = 'Generating…';
+          try {
+            const gen = await generateAndSelectAudioForRow({
+              row: item,
+              prefix: 'lesson-pron',
+              lessonId: currentLessonId,
+              order: qIdx + 1,
+              text: speechText,
+              voice: item.audioVoice || item.audio_voice || '',
               audioKey: 'audioUrl'
             });
+            syncPronItemAudioUI(itemKey, gen.url, false);
+            toast(`Generated & selected natural ${gen.voice === 'male' ? 'Yunxi' : 'Xiaoxiao (-8%)'} audio. Click Save to persist.`);
+          } catch (err) {
+            toast(err instanceof Error ? err.message : 'Failed to generate pronunciation audio.', 'error');
+          } finally {
+            if (btn.isConnected) {
+              btn.disabled = false;
+              btn.textContent = origLabel;
+            }
+          }
+        };
+      });
+
+      const genMissingBtn = document.getElementById('smGenMissingBtn');
+      if (genMissingBtn) {
+        genMissingBtn.onclick = async () => {
+          const allPronRows = [];
+          speakingGroups.forEach((grp, gIdx) => {
+            if (grp.type !== 'pronunciation') return;
+            grp.items.forEach((it, qIdx) => {
+              reconcileRowAudioOnTextOrVoiceChange(it, { getText: (r) => r.chinese, audioKey: 'audioUrl' });
+              allPronRows.push({ item: it, itemKey: `${gIdx}:${qIdx}` });
+            });
           });
-          const cleaned = lessonPron
-            .filter((p) => String(p.chinese || '').trim())
-            .map((p, i) => {
+          const origLabel = genMissingBtn.textContent;
+          genMissingBtn.disabled = true;
+          try {
+            const batchRes = await autoGeneratePendingRowsForSave({
+              rows: allPronRows.map((x) => x.item),
+              prefix: 'lesson-pron',
+              lessonId: currentLessonId,
+              audioKey: 'audioUrl',
+              getText: (r) => r.chinese,
+              getOrder: (_, idx) => idx + 1,
+              onProgress: ({ done, total }) => {
+                genMissingBtn.textContent = `Generating ${Math.min(done + 1, total)}/${total}…`;
+              }
+            });
+            (batchRes.updatedIndices || []).forEach((idx) => {
+              const entry = allPronRows[idx];
+              if (entry) syncPronItemAudioUI(entry.itemKey, entry.item.audioUrl || '', false);
+            });
+            if (batchRes.total === 0) {
+              toast('All pronunciation lines already have audio selected.');
+            } else if (batchRes.failedCount > 0) {
+              toast(`Generated ${batchRes.generatedCount + batchRes.reusedCount} audio file(s); ${batchRes.failedCount} failed.`, 'info');
+            } else {
+              toast(`Generated & selected natural audio for ${batchRes.generatedCount + batchRes.reusedCount} line(s). Click Save to persist.`);
+            }
+          } finally {
+            if (genMissingBtn.isConnected) {
+              genMissingBtn.disabled = false;
+              genMissingBtn.textContent = origLabel;
+            }
+          }
+        };
+      }
+
+      if (pendingFocusGroupIdx >= 0) {
+        const focusIdx = pendingFocusGroupIdx;
+        pendingFocusGroupIdx = -1;
+        const targetInp = container.querySelector(`[data-sm-grp-title="${focusIdx}"]`);
+        if (targetInp) {
+          targetInp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          targetInp.focus();
+          targetInp.select();
+        }
+      }
+    };
+
+    openModal(`
+      <div class="admin-panel-head" style="margin-bottom:14px;">
+        <div>
+          <h2>Speaking Exercise Editor</h2>
+          <p>Choose an exercise option, write the Main Question, and add group questions below. All speaking exercises appear together on the student Speaking page.</p>
+        </div>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="pmCloseBtn">✕</button>
+      </div>
+
+      <div id="pmPronTableContainer"></div>
+
+      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px; border-top:1px solid #e2e8f0; padding-top:14px;">
+        <button type="button" class="admin-btn admin-btn-secondary" id="pmCancelBtn">Cancel</button>
+        <button type="button" class="admin-btn admin-btn-primary" id="pmSaveBtn">💾 Save Speaking Data</button>
+      </div>
+    `);
+
+    renderSpeakingModalContent();
+    setModalDirtySnapshot(() => JSON.stringify(speakingGroups || []));
+
+    document.getElementById('pmCloseBtn').onclick = requestCloseModal;
+    document.getElementById('pmCancelBtn').onclick = requestCloseModal;
+
+    document.getElementById('pmSaveBtn').onclick = async () => {
+      for (let gIdx = 0; gIdx < speakingGroups.length; gIdx++) {
+        const grp = speakingGroups[gIdx];
+        if (grp.type === 'speak-make-sentence') {
+          const items = Array.isArray(grp.items) ? grp.items : [];
+          const missingIdx = items.findIndex(
+            (ex) => !String(ex.question || '').trim() && (String(ex.answer || '').trim() || String(ex.explanation || '').trim())
+          );
+          if (missingIdx >= 0) {
+            renderSpeakingModalContent();
+            toast(`Group ${gIdx + 1}, Question ${missingIdx + 1}: Please enter at least one target word before saving.`, 'error');
+            return;
+          }
+        }
+      }
+
+      const saveBtn = document.getElementById('pmSaveBtn');
+      const origText = saveBtn.textContent;
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving…';
+
+      try {
+        const lessonObj = lessons.find((x) => isSameId(x.id, currentLessonId)) || { id: currentLessonId, title: currentLessonId };
+        const cleanedPron = [];
+        const cleanedSpeakingEx = [];
+        let pronSeq = 1;
+        let exSeq = 1;
+
+        speakingGroups.forEach((grp, gIdx) => {
+          const gId = String(grp.groupId || '').trim() || `sgrp-${gIdx + 1}`;
+          const gTitle = String(grp.groupTitle || '').trim();
+          const items = Array.isArray(grp.items) ? grp.items : [];
+
+          if (grp.type === 'pronunciation') {
+            items.forEach((p) => {
+              reconcileRowAudioOnTextOrVoiceChange(p, { getText: (r) => r.chinese, audioKey: 'audioUrl' });
+              const chinese = String(p.chinese || '').trim();
+              if (!chinese) return;
               const rawV = String(p.audioVoice || p.audio_voice || '').trim().toLowerCase();
-              return {
+              cleanedPron.push({
                 lessonId: currentLessonId,
-                order: Number(p.order) || i + 1,
-                chinese: String(p.chinese || '').trim(),
+                order: pronSeq++,
+                chinese,
                 pinyin: String(p.pinyin || '').trim(),
                 meaning: String(p.meaning || '').trim(),
-                focus: String(p.focus || '').trim() || lesson.title,
+                focus: String(p.focus || '').trim() || lessonObj.title || 'Pronunciation Practice',
                 audioUrl: String(p.audioUrl || p.audio_url || p.audio || '').trim(),
                 audioVoice: rawV === 'male' ? 'male' : rawV === 'female' ? 'female' : ''
-              };
+              });
             });
+          } else if (grp.type === 'speak-make-sentence') {
+            items.forEach((ex) => {
+              const words = String(ex.question || '').trim();
+              if (!words) return;
+              cleanedSpeakingEx.push({
+                ...ex,
+                lessonId: currentLessonId,
+                order: exSeq++,
+                type: 'speak-make-sentence',
+                groupId: gId,
+                groupTitle: gTitle || 'Make sentences with the following words.',
+                question: words,
+                answer: String(ex.answer || '').trim(),
+                explanation: String(ex.explanation || '').trim()
+              });
+            });
+          }
+        });
 
+        let pronGen = { generatedCount: 0, reusedCount: 0, failedCount: 0, lastError: '' };
+        if (cleanedPron.length) {
           setSyncStatus('Generating speaking audio…');
-          const pronGen = await autoGeneratePendingRowsForSave({
-            rows: cleaned,
+          pronGen = await autoGeneratePendingRowsForSave({
+            rows: cleanedPron,
             prefix: 'lesson-pron',
             lessonId: currentLessonId,
             audioKey: 'audioUrl',
@@ -15886,36 +16368,47 @@
             }
           });
           saveBtn.textContent = 'Saving…';
-
-          const otherPron = (state.lessonsData.Pronunciation || []).filter((p) => !isSameId(p.lessonId, currentLessonId));
-          const nextPron = [...otherPron, ...cleaned];
-
-          setSyncStatus('Saving pronunciation lines…');
-          const res = await getContentStore().saveLessonsSheets({
-            Pronunciation: nextPron
-          });
-          state.lessonsData = { ...state.lessonsData, ...res.sheets };
-          closeModal();
-          const genAudioTotal = (pronGen.generatedCount || 0) + (pronGen.reusedCount || 0);
-          const audioNote = genAudioTotal > 0 ? ` Selected natural audio for ${genAudioTotal} line(s).` : '';
-          applySyncFeedback(
-            res,
-            `Saved ${cleaned.length} pronunciation practice line(s) for "${lesson.title}" to Excel & DB.${audioNote}`,
-            `Saved ${cleaned.length} pronunciation practice line(s) for "${lesson.title}" locally.${audioNote}`
-          );
-          if (pronGen.failedCount > 0) {
-            toast(`Saved speaking lines, but ${pronGen.failedCount} audio file(s) failed to generate (${pronGen.lastError || 'retry Generate'}).`, 'info');
-          }
-          renderActiveTab();
-        } catch (err) {
-          saveBtn.disabled = false;
-          saveBtn.textContent = '💾 Save Pronunciation Lines';
-          toast(err instanceof Error ? err.message : 'Failed to save pronunciation lines.', 'error');
         }
-      };
-    };
 
-    renderPronModalContent();
+        const otherPron = (state.lessonsData.Pronunciation || []).filter((p) => !isSameId(p.lessonId, currentLessonId));
+        const nextPron = [...otherPron, ...cleanedPron];
+
+        const otherExercises = (state.lessonsData.Exercises || []).filter((ex) => {
+          if (!isSameId(ex.lessonId, currentLessonId)) return true;
+          return String(ex.type || '').trim().toLowerCase() !== 'speak-make-sentence';
+        });
+        const nextExercises = [...otherExercises, ...cleanedSpeakingEx];
+
+        setSyncStatus('Saving speaking data & exercises…');
+        const res = await getContentStore().saveLessonsSheets({
+          Pronunciation: nextPron,
+          Exercises: nextExercises
+        });
+        state.lessonsData = { ...state.lessonsData, ...res.sheets };
+        if (window.LinguaAuth && typeof window.LinguaAuth.syncValidLessonIds === 'function') {
+          window.LinguaAuth.syncValidLessonIds(state.lessonsData.Lessons || [], {
+            allowEmpty: true,
+            exercises: state.lessonsData.Exercises || []
+          });
+        }
+        closeModal();
+        const genAudioTotal = (pronGen.generatedCount || 0) + (pronGen.reusedCount || 0);
+        const audioNote = genAudioTotal > 0 ? ` Selected natural audio for ${genAudioTotal} line(s).` : '';
+        applySyncFeedback(
+          res,
+          `Saved ${cleanedPron.length} pronunciation line(s) and ${cleanedSpeakingEx.length} speaking sentence prompt(s) for lesson ${currentLessonId} to Excel & DB.${audioNote}`,
+          `Saved speaking data for lesson ${currentLessonId} locally.${audioNote}`
+        );
+        if (pronGen.failedCount > 0) {
+          toast(`Saved speaking lines, but ${pronGen.failedCount} audio file(s) failed to generate (${pronGen.lastError || 'retry Generate'}).`, 'info');
+        }
+        renderActiveTab();
+      } catch (err) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = origText;
+        toast(err instanceof Error ? err.message : 'Failed to save speaking data.', 'error');
+      }
+    };
   }
 
   // --- Lesson Bonus Content Editor Modal (Multiple Videos, Images, PDF/Docs/ZIP Files, and Notes) ---

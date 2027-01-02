@@ -8713,7 +8713,9 @@ app.post(
             exType === 'pinyin-write' ||
             exType === 'write-hanzi' ||
             exType === 'sentence-translate' ||
-            exType === 'question-from-answer';
+            exType === 'question-from-answer' ||
+            exType === 'describe-picture' ||
+            exType === 'speak-make-sentence';
           const isSharedBank =
             exType === 'shared-image-match' ||
             exType === 'shared-text-match' ||
@@ -8724,6 +8726,8 @@ app.post(
             exType === 'write-hanzi' ||
             exType === 'sentence-translate' ||
             exType === 'question-from-answer' ||
+            exType === 'describe-picture' ||
+            exType === 'speak-make-sentence' ||
             exType === 'component-match';
           if ((!question && !imageUrl && !audioText && !audioUrl && !videoUrl) || !lid) return null;
           return {
@@ -11847,6 +11851,27 @@ function getTeacherGeminiClient() {
   });
 }
 
+let cachedTeacherGeminiAudioClient = null;
+let cachedTeacherGeminiAudioKey = '';
+function getTeacherGeminiAudioClient() {
+  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  if (cachedTeacherGeminiAudioClient && cachedTeacherGeminiAudioKey === apiKey) {
+    return cachedTeacherGeminiAudioClient;
+  }
+  cachedTeacherGeminiAudioKey = apiKey;
+  cachedTeacherGeminiAudioClient = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build'
+      }
+    }
+  });
+  return cachedTeacherGeminiAudioClient;
+}
+
 function normalizeTeacherCourseToTemplateLevel(rawCourse) {
   const clean = String(rawCourse || '').trim();
   const hskMatch = clean.match(/\b(?:hsk|hks)[\s_-]*0*([1-6])\b/i);
@@ -14520,6 +14545,8 @@ function sanitizeExtraExerciseServer(body, existing) {
     'component-match',
     'sentence-translate',
     'question-from-answer',
+    'describe-picture',
+    'speak-make-sentence',
     'pronunciation',
     'open-response'
   ]);
@@ -14527,9 +14554,10 @@ function sanitizeExtraExerciseServer(body, existing) {
     .trim()
     .toLowerCase();
   const type = allowedTypes.has(rawType) ? rawType : skill === 'listening' ? 'listening' : skill === 'speaking' ? 'pronunciation' : 'multiple-choice';
-  const isAiGradedWriting = type === 'sentence-translate' || type === 'question-from-answer';
-  const isOpenAnswer = isAiGradedWriting ? false : body?.isOpenAnswer !== undefined ? Boolean(body.isOpenAnswer) : Boolean(existing?.isOpenAnswer || type === 'open-response');
-  const defaultMaxPts = isAiGradedWriting ? 100 : isOpenAnswer ? 10 : 1;
+  const isAiGradedWriting = type === 'sentence-translate' || type === 'question-from-answer' || type === 'describe-picture';
+  const isAiGradedSpeaking = type === 'speak-make-sentence';
+  const isOpenAnswer = isAiGradedWriting || isAiGradedSpeaking ? false : body?.isOpenAnswer !== undefined ? Boolean(body.isOpenAnswer) : Boolean(existing?.isOpenAnswer || type === 'open-response');
+  const defaultMaxPts = isAiGradedWriting || isAiGradedSpeaking ? 100 : isOpenAnswer ? 10 : 1;
   const maxPointsRaw = Number(body?.maxPoints ?? existing?.maxPoints ?? defaultMaxPts);
   const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : defaultMaxPts;
   const pickStr = (k, maxLen = 1200) => {
@@ -14618,8 +14646,8 @@ app.post('/api/teacher/extra-exercises', requireTeacherOrAdminToken, jsonParser,
       return res.status(403).json({ success: false, error: 'You can only add extra exercises for batches assigned to you.' });
     }
     const clean = sanitizeExtraExerciseServer(req.body || {});
-    if (!clean.question && !clean.targetText && !clean.audioText) {
-      return res.status(400).json({ success: false, error: 'Please enter a question prompt, listening sentence, or speaking text.' });
+    if (!clean.question && !clean.imageUrl && !clean.targetText && !clean.audioText) {
+      return res.status(400).json({ success: false, error: 'Please enter a question prompt, picture, listening sentence, or speaking text.' });
     }
     const id = `txex_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
     const now = new Date().toISOString();
@@ -15059,18 +15087,96 @@ function extractGeminiInteractionTextServer(interaction) {
   return chunks.join('').trim();
 }
 
+async function loadPictureBytesForGeminiServer(rawImageUrl) {
+  try {
+    const raw = String(rawImageUrl || '').trim();
+    if (!raw) return null;
+    const guessMime = (p) => {
+      const low = String(p || '').split('?')[0].toLowerCase();
+      if (low.endsWith('.png')) return 'image/png';
+      if (low.endsWith('.webp')) return 'image/webp';
+      if (low.endsWith('.gif')) return 'image/gif';
+      return 'image/jpeg';
+    };
+    const dataMatch = raw.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (dataMatch) {
+      const b64 = dataMatch[2].replace(/\s+/g, '');
+      if (b64.length > 6 * 1024 * 1024) return null;
+      return {
+        type: 'image',
+        mime_type: dataMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataMatch[1].toLowerCase(),
+        data: b64
+      };
+    }
+    const cleanRel = raw.replace(/^\/+/, '').split('?')[0];
+    if (cleanRel.startsWith('assets/')) {
+      const assetsRoot = path.resolve(__dirname, 'assets');
+      const fullPath = path.resolve(__dirname, cleanRel);
+      if (fullPath.startsWith(assetsRoot + path.sep) && fs.existsSync(fullPath)) {
+        const stat = fs.statSync(fullPath);
+        if (stat.isFile() && stat.size > 0 && stat.size <= 4 * 1024 * 1024) {
+          const buf = fs.readFileSync(fullPath);
+          return {
+            type: 'image',
+            mime_type: guessMime(fullPath),
+            data: buf.toString('base64')
+          };
+        }
+      }
+    }
+    if (/^https?:\/\//i.test(raw)) {
+      const u = new URL(raw);
+      if (u.protocol === 'https:' || u.hostname === 'localhost' || u.hostname === '127.0.0.1') {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5000);
+        try {
+          const r = await fetch(raw, { signal: ctrl.signal });
+          if (r.ok) {
+            const ct = String(r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+            if (ct.startsWith('image/')) {
+              const ab = await r.arrayBuffer();
+              if (ab.byteLength > 0 && ab.byteLength <= 4 * 1024 * 1024) {
+                return {
+                  type: 'image',
+                  mime_type: ct === 'image/jpg' ? 'image/jpeg' : ct,
+                  data: Buffer.from(ab).toString('base64')
+                };
+              }
+            }
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
 async function gradeSentenceTranslationWithGeminiServer({
   exerciseType = 'sentence-translate',
   sourceSentence,
   referenceAnswer,
   acceptedAnswers,
   hint,
+  imageUrl,
+  targetLanguage,
   studentAnswer
 }) {
-  const isQuestionFromAnswer = String(exerciseType || '').trim().toLowerCase() === 'question-from-answer';
+  const normType = String(exerciseType || '').trim().toLowerCase();
+  const isQuestionFromAnswer = normType === 'question-from-answer';
+  const isDescribePicture = normType === 'describe-picture';
   const cleanStudent = String(studentAnswer || '').trim();
   const variants = splitTranslationVariantsServer(referenceAnswer, acceptedAnswers);
   const primaryRef = variants[0] || String(referenceAnswer || '').trim();
+  const langLabel =
+    String(targetLanguage || '').trim().toLowerCase() === 'chinese'
+      ? 'Chinese'
+      : String(targetLanguage || '').trim().toLowerCase() === 'english'
+      ? 'English'
+      : /[\u4e00-\u9fff]/.test(primaryRef)
+      ? 'Chinese'
+      : 'English';
 
   if (!cleanStudent) {
     return {
@@ -15081,6 +15187,8 @@ async function gradeSentenceTranslationWithGeminiServer({
       gradingSource: 'exact_match',
       aiFeedback: isQuestionFromAnswer
         ? 'Please type your question before checking.'
+        : isDescribePicture
+        ? 'Please write a sentence describing the picture before checking.'
         : 'Please type your English translation before checking.',
       aiSuggestion: primaryRef
     };
@@ -15115,6 +15223,8 @@ async function gradeSentenceTranslationWithGeminiServer({
         type: 'string',
         description: isQuestionFromAnswer
           ? 'A natural, grammatically correct English question for the given answer (or empty string if the student question is already natural and correct).'
+          : isDescribePicture
+          ? `A natural, grammatically correct ${langLabel} sentence describing the picture (or empty string if the student sentence is already natural and accurate).`
           : 'Natural reference English translation (or empty string if the student answer is already natural and correct).'
       }
     },
@@ -15128,6 +15238,16 @@ async function gradeSentenceTranslationWithGeminiServer({
         'If instructor Reference Question(s) are provided, use them as a strong guide while ALSO accepting other natural, grammatically valid English questions that match the same tense, subject, and key information in the Given Answer as "correct" (85-100%).',
         'Award "partially_correct" (35-84%) when the question targets the right idea but has grammar, tense, auxiliary verb (do/does/did/is/are), word-order, or minor phrasing mistakes.',
         'Award "incorrect" (0-34%) when the question does not match the Given Answer, asks for unrelated information, or is not a valid question.',
+        'Keep feedback clear, concise (1-2 sentences), and encouraging in plain English.'
+      ].join('\n')
+    : isDescribePicture
+    ? [
+        `You are a fair, supportive language teacher grading a "Describe the pictures." ${langLabel} writing exercise.`,
+        `The student is shown a picture (and optional keywords/prompt) and must write a natural, grammatically correct ${langLabel} sentence describing the picture.`,
+        'Compare the student sentence against BOTH the picture (when attached) and the instructor Reference Answer(s) and optional keywords/prompt.',
+        `Accept valid, natural ${langLabel} descriptions that accurately describe what is shown in the picture and match the intent of the reference sentence as "correct" (85-100%), even if the wording or synonyms differ slightly.`,
+        'Award "partially_correct" (35-84%) when the sentence describes the right general idea but has grammar, tense, character/spelling, missing keyword, or phrasing mistakes.',
+        'Award "incorrect" (0-34%) when the sentence does not match the picture/reference meaning, is unrelated, or is incomprehensible.',
         'Keep feedback clear, concise (1-2 sentences), and encouraging in plain English.'
       ].join('\n')
     : [
@@ -15149,6 +15269,17 @@ async function gradeSentenceTranslationWithGeminiServer({
       ]
         .filter(Boolean)
         .join('\n')
+    : isDescribePicture
+    ? [
+        `Target Language: ${langLabel}`,
+        String(sourceSentence || '').trim() ? `Optional Keywords / Prompt (shown to student): ${String(sourceSentence || '').trim()}` : '',
+        primaryRef ? `Instructor Model Sentence: ${primaryRef}` : '',
+        variants.length > 1 ? `Other Accepted Sentences: ${variants.slice(1).join(' | ')}` : '',
+        hint ? `Teacher Note / Rubric: ${String(hint).trim()}` : '',
+        `Student Sentence: ${cleanStudent}`
+      ]
+        .filter(Boolean)
+        .join('\n')
     : [
         `Source Sentence: ${String(sourceSentence || '').trim()}`,
         `Primary Reference English Answer: ${primaryRef}`,
@@ -15159,6 +15290,9 @@ async function gradeSentenceTranslationWithGeminiServer({
         .filter(Boolean)
         .join('\n');
 
+  const imagePart = isDescribePicture && imageUrl ? await loadPictureBytesForGeminiServer(imageUrl) : null;
+  const interactionInput = imagePart ? [imagePart, { type: 'text', text: promptText }] : promptText;
+
   try {
     let interaction = null;
     let lastErr = null;
@@ -15166,7 +15300,7 @@ async function gradeSentenceTranslationWithGeminiServer({
       try {
         interaction = await ai.interactions.create({
           model: 'gemini-helium',
-          input: promptText,
+          input: interactionInput,
           system_instruction: systemInstruction,
           generation_config: { thinking_level: 'low' },
           store: false,
@@ -15205,9 +15339,13 @@ async function gradeSentenceTranslationWithGeminiServer({
         (normalized.verdict === 'correct'
           ? isQuestionFromAnswer
             ? 'Well-formed question!'
+            : isDescribePicture
+            ? 'Great sentence describing the picture!'
             : 'Accurate translation!'
           : isQuestionFromAnswer
           ? 'Review the question grammar and tense for this answer.'
+          : isDescribePicture
+          ? 'Review the model sentence and picture details.'
           : 'Review the reference translation and grammar.'),
       aiSuggestion: String(parsed.suggestedTranslation || '').trim().slice(0, 600)
     };
@@ -15226,15 +15364,21 @@ async function gradeSentenceTranslationWithGeminiServer({
 app.post('/api/exercises/grade-translation', jsonParser, async (req, res) => {
   try {
     const body = req.body || {};
+    const rawExType = String(body.exerciseType || body.type || 'sentence-translate').trim().toLowerCase();
     const exerciseType =
-      String(body.exerciseType || body.type || 'sentence-translate').trim().toLowerCase() === 'question-from-answer'
+      rawExType === 'question-from-answer'
         ? 'question-from-answer'
+        : rawExType === 'describe-picture'
+        ? 'describe-picture'
         : 'sentence-translate';
     const isQuestionFromAnswer = exerciseType === 'question-from-answer';
+    const isDescribePicture = exerciseType === 'describe-picture';
     const sourceSentence = String(body.sourceSentence || body.question || '').trim().slice(0, 2000);
     const referenceAnswer = String(body.referenceAnswer || body.answer || '').trim().slice(0, 1000);
     const acceptedAnswers = String(body.acceptedAnswers || '').trim().slice(0, 1500);
     const hint = isQuestionFromAnswer ? '' : String(body.hint || body.rubricHint || '').trim().slice(0, 800);
+    const imageUrl = isDescribePicture ? safeExMediaUrlServer(body.imageUrl || '') : '';
+    const targetLanguage = String(body.targetLanguage || '').trim().toLowerCase().slice(0, 32);
     const studentAnswer = String(body.studentAnswer || '').trim().slice(0, 4000);
     const forceAi = Boolean(body.forceAi);
     const maxPointsRaw = Number(body.maxPoints ?? 100);
@@ -15243,7 +15387,11 @@ app.post('/api/exercises/grade-translation', jsonParser, async (req, res) => {
     if (!studentAnswer) {
       return res.status(400).json({
         success: false,
-        error: isQuestionFromAnswer ? 'Please enter a question before checking.' : 'Please enter a translation before checking.'
+        error: isQuestionFromAnswer
+          ? 'Please enter a question before checking.'
+          : isDescribePicture
+          ? 'Please write a sentence describing the picture before checking.'
+          : 'Please enter a translation before checking.'
       });
     }
     if (isQuestionFromAnswer) {
@@ -15271,6 +15419,8 @@ app.post('/api/exercises/grade-translation', jsonParser, async (req, res) => {
         gradingSource: 'exact_match',
         aiFeedback: isQuestionFromAnswer
           ? 'Exact match with the expected question!'
+          : isDescribePicture
+          ? 'Exact match with the model sentence!'
           : 'Exact match with the reference translation!',
         aiSuggestion: '',
         aiGradedAt: ''
@@ -15282,6 +15432,8 @@ app.post('/api/exercises/grade-translation', jsonParser, async (req, res) => {
         referenceAnswer,
         acceptedAnswers,
         hint,
+        imageUrl,
+        targetLanguage,
         studentAnswer
       });
       if (aiRes.ok) {
@@ -15345,6 +15497,7 @@ app.post('/api/exercises/grade-translation', jsonParser, async (req, res) => {
         skill: 'writing',
         exerciseType,
         questionSnapshot: sourceSentence.slice(0, 800),
+        imageUrl: imageUrl || String(prev?.imageUrl || ''),
         referenceAnswer: variants[0] || referenceAnswer,
         acceptedAnswers: variants.slice(1).join(' | '),
         studentAnswer,
@@ -15388,6 +15541,462 @@ app.post('/api/exercises/grade-translation', jsonParser, async (req, res) => {
   }
 });
 
+// --- Speaking Exercise: Make Sentences With Target Words (Audio Archive + Gemini Multimodal Grading) ---
+function parseSpeakingTargetWordsServer(raw) {
+  return String(raw || '')
+    .split(/[,，、;/|\n]+/)
+    .map((w) => w.trim())
+    .filter(Boolean)
+    .slice(0, 20);
+}
+
+function normalizeSpeakingAudioMimeServer(rawMime) {
+  const clean = String(rawMime || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  if (clean === 'audio/webm' || clean === 'video/webm') return { mimeType: 'audio/webm', ext: 'webm' };
+  if (clean === 'audio/ogg' || clean === 'audio/opus') return { mimeType: 'audio/ogg', ext: 'ogg' };
+  if (clean === 'audio/mp4' || clean === 'audio/m4a' || clean === 'audio/x-m4a' || clean === 'audio/aac') {
+    return { mimeType: 'audio/mp4', ext: 'm4a' };
+  }
+  if (clean === 'audio/wav' || clean === 'audio/x-wav' || clean === 'audio/wave') return { mimeType: 'audio/wav', ext: 'wav' };
+  if (clean === 'audio/mpeg' || clean === 'audio/mp3') return { mimeType: 'audio/mp3', ext: 'mp3' };
+  return { mimeType: 'audio/webm', ext: 'webm' };
+}
+
+function decodeBase64AudioPayloadServer(rawAudioBase64, rawMimeType) {
+  let mime = String(rawMimeType || '').trim();
+  let b64 = String(rawAudioBase64 || '').trim();
+  const dataMatch = b64.match(/^data:([^;,\s]+)(?:;[^,]*)?,([\s\S]+)$/i);
+  if (dataMatch) {
+    if (!mime) mime = dataMatch[1];
+    b64 = dataMatch[2];
+  }
+  b64 = b64.replace(/\s+/g, '');
+  if (!b64) return { ok: false, error: 'Recorded audio is empty.' };
+  const buf = Buffer.from(b64, 'base64');
+  if (!buf.length) return { ok: false, error: 'Could not decode recorded audio.' };
+  if (buf.length > 10 * 1024 * 1024) {
+    return { ok: false, error: 'Recording is too large (max 10 MB). Please record a shorter sentence.' };
+  }
+  const norm = normalizeSpeakingAudioMimeServer(mime);
+  return { ok: true, buffer: buf, base64: buf.toString('base64'), mimeType: norm.mimeType, ext: norm.ext };
+}
+
+function saveStudentSpeakingAudioFileServer(audioBuf, ext, studentTag) {
+  const safeTag = String(studentTag || 'anon').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 28) || 'anon';
+  const fileName = `speak-${safeTag}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.${ext || 'webm'}`;
+  const targetDir = UPLOAD_SUBDIRS.audio;
+  fs.mkdirSync(targetDir, { recursive: true });
+  const absPath = path.join(targetDir, fileName);
+  fs.writeFileSync(absPath, audioBuf);
+  return `assets/uploads/audio/${fileName}`;
+}
+
+async function loadSpeakingAudioBytesForGeminiServer(rawAudioUrl) {
+  const clean = String(rawAudioUrl || '').trim();
+  if (!clean) return null;
+  if (clean.startsWith('data:')) {
+    const decoded = decodeBase64AudioPayloadServer(clean, '');
+    return decoded.ok ? { type: 'audio', mime_type: decoded.mimeType, data: decoded.base64 } : null;
+  }
+  const relClean = clean.replace(/^\/+/, '').split('?')[0];
+  if (relClean.startsWith('assets/')) {
+    const safeRoot = path.resolve(__dirname, 'assets');
+    const absPath = path.resolve(__dirname, relClean);
+    if (absPath.startsWith(safeRoot) && fs.existsSync(absPath)) {
+      try {
+        const stat = fs.statSync(absPath);
+        if (stat.isFile() && stat.size > 0 && stat.size <= 10 * 1024 * 1024) {
+          const buf = fs.readFileSync(absPath);
+          const ext = path.extname(absPath).toLowerCase();
+          const mimeGuess =
+            ext === '.m4a' || ext === '.mp4' ? 'audio/mp4' : ext === '.ogg' ? 'audio/ogg' : ext === '.wav' ? 'audio/wav' : ext === '.mp3' ? 'audio/mp3' : 'audio/webm';
+          return { type: 'audio', mime_type: mimeGuess, data: buf.toString('base64') };
+        }
+      } catch (_) {}
+    }
+  }
+  if (/^https?:\/\//i.test(clean)) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
+      const resp = await fetch(clean, { signal: controller.signal });
+      clearTimeout(timer);
+      if (resp.ok) {
+        const arr = await resp.arrayBuffer();
+        if (arr.byteLength > 0 && arr.byteLength <= 10 * 1024 * 1024) {
+          const norm = normalizeSpeakingAudioMimeServer(resp.headers.get('content-type') || '');
+          return { type: 'audio', mime_type: norm.mimeType, data: Buffer.from(arr).toString('base64') };
+        }
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+async function gradeSpeakingSentenceWithGeminiServer({
+  targetWordsText,
+  sampleSentence,
+  tip,
+  targetLanguage,
+  audioBase64,
+  audioMimeType,
+  studentAudioUrl
+}) {
+  const ai = getTeacherGeminiClient();
+  const audioAi = getTeacherGeminiAudioClient();
+  if (!ai || !audioAi) {
+    return {
+      ok: false,
+      aiUnavailable: true,
+      httpStatus: 503,
+      error: 'AI grading is temporarily unavailable. Your recording has been saved for teacher review.'
+    };
+  }
+
+  let audioPart = null;
+  if (audioBase64) {
+    const norm = normalizeSpeakingAudioMimeServer(audioMimeType);
+    audioPart = { type: 'audio', mime_type: norm.mimeType, data: String(audioBase64).replace(/\s+/g, '') };
+  } else if (studentAudioUrl) {
+    audioPart = await loadSpeakingAudioBytesForGeminiServer(studentAudioUrl);
+  }
+  if (!audioPart) {
+    return {
+      ok: false,
+      aiUnavailable: true,
+      httpStatus: 400,
+      error: 'Recorded audio could not be loaded for AI grading.'
+    };
+  }
+
+  const targetWords = parseSpeakingTargetWordsServer(targetWordsText);
+  const inferredChinese = String(targetLanguage || '').toLowerCase() === 'chinese' || /[\u4e00-\u9fa5]/.test(String(targetWordsText || ''));
+  const langLabel = inferredChinese ? 'Mandarin Chinese' : 'English';
+
+  // Stage 1: Blind speech-to-text via gemini-3.5-transcribe (v1beta) with NO target words or sample sentence
+  // so silent or off-topic recordings cannot trigger hallucinated sentences.
+  let verifiedTranscript = '';
+  try {
+    const sttInteraction = await audioAi.interactions.create({
+      model: 'gemini-3.5-transcribe',
+      input: [
+        audioPart,
+        { type: 'text', text: 'Transcribe this audio verbatim. Return empty text if silent or no speech.' }
+      ],
+      store: false
+    });
+    verifiedTranscript = String(sttInteraction?.output_text || extractGeminiInteractionTextServer(sttInteraction) || '')
+      .trim()
+      .slice(0, 2000);
+  } catch (sttErr) {
+    const mapped = mapGeminiErrorResponse(sttErr);
+    console.warn('Gemini speaking transcription error:', mapped.error || sttErr?.message);
+    return {
+      ok: false,
+      aiUnavailable: true,
+      httpStatus: mapped.httpStatus || 502,
+      error: mapped.error || 'AI transcription service is temporarily unavailable.'
+    };
+  }
+
+  if (!verifiedTranscript) {
+    return {
+      ok: true,
+      transcript: '',
+      usedWords: [],
+      missingWords: targetWords.slice(0, 20),
+      verdict: 'incorrect',
+      scorePct: 0,
+      isCorrect: false,
+      gradingSource: 'ai_graded',
+      aiFeedback: 'No clear speech was detected in the recording. Please record your sentence clearly and try again.',
+      aiSuggestion: String(sampleSentence || '').trim().slice(0, 600)
+    };
+  }
+
+  // Stage 2: Grade the verified spoken transcript against required target words & language grammar
+  const speakingSchema = {
+    type: 'object',
+    properties: {
+      usedWords: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Target words from the prompt that appear in the transcript (accepting natural grammar inflections like sang/singing for sing).'
+      },
+      missingWords: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Target words from the prompt that are missing or misused in the transcript.'
+      },
+      verdict: {
+        type: 'string',
+        enum: ['correct', 'partially_correct', 'incorrect'],
+        description: 'correct if the spoken transcript forms natural, clear sentence(s) using ALL required target word(s); partially_correct if some words are missing or there are grammar errors; incorrect if unrelated or unusable.'
+      },
+      scorePct: {
+        type: 'integer',
+        description: 'Percentage score from 0 to 100 evaluating word usage, grammar, and naturalness.'
+      },
+      feedback: {
+        type: 'string',
+        description: 'Concise, encouraging 1-2 sentence explanation covering word usage and grammar.'
+      },
+      suggestedSentence: {
+        type: 'string',
+        description: `A natural, grammatically correct ${langLabel} sentence using the target word(s) (or empty string if the student already spoke a great sentence).`
+      }
+    },
+    required: ['usedWords', 'missingWords', 'verdict', 'scorePct', 'feedback', 'suggestedSentence']
+  };
+
+  const systemInstruction = [
+    `You are a fair, supportive language teacher grading a "Make sentences with the following words" ${langLabel} speaking exercise.`,
+    'You are given the exact verbatim transcript from speech recognition of the student recording.',
+    '1. Check whether the student used EVERY required target word from the prompt (accepting valid grammatical inflections in English, e.g. "sing / sang / singing / sings", or natural usage in Chinese).',
+    '2. Evaluate grammar, sentence completeness, and naturalness of what the student actually said.',
+    'Award "correct" (85-100%) ONLY when ALL required target words are used naturally in grammatically sound sentence(s).',
+    'Award "partially_correct" (35-84%) when the student makes a genuine attempt but misses some target words or has noticeable grammar errors.',
+    'Award "incorrect" (0-34%) when the transcript is off-topic, nonsensical, or does not use the target word(s).',
+    'Keep feedback encouraging and concise (1-2 sentences) in plain English.'
+  ].join('\n');
+
+  const promptText = [
+    `Target Language: ${langLabel}`,
+    `Required Target Word(s): ${targetWords.length ? targetWords.join(', ') : String(targetWordsText || '').trim()}`,
+    `Student Spoken Transcript: "${verifiedTranscript}"`,
+    tip ? `Optional Instructor Tip: ${tip}` : '',
+    'Grade the student spoken transcript strictly against the required target word(s) and return the JSON.'
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  try {
+    let interaction = null;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: [{ type: 'text', text: promptText }],
+          system_instruction: systemInstruction,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: speakingSchema
+          }
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        const status = Number(err?.status || err?.code || 0);
+        const msg = String(err?.message || '');
+        if (status === 402 || /prepayment credits|billing account/i.test(msg) || (status >= 400 && status < 500 && status !== 429)) {
+          throw err;
+        }
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 700));
+      }
+    }
+    if (!interaction) throw lastErr || new Error('Empty response from Gemini Interactions API.');
+
+    const parsed = parseAiJsonSafely(extractGeminiInteractionTextServer(interaction));
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('Could not parse AI speaking grading JSON response.');
+    }
+    const normalized = normalizeTranslationVerdictServer(parsed.verdict, parsed.scorePct);
+    const usedWords = Array.isArray(parsed.usedWords)
+      ? parsed.usedWords.map((w) => String(w || '').trim()).filter(Boolean).slice(0, 20)
+      : [];
+    const missingWords = Array.isArray(parsed.missingWords)
+      ? parsed.missingWords.map((w) => String(w || '').trim()).filter(Boolean).slice(0, 20)
+      : [];
+    return {
+      ok: true,
+      transcript: verifiedTranscript,
+      usedWords,
+      missingWords,
+      verdict: normalized.verdict,
+      scorePct: normalized.scorePct,
+      isCorrect: normalized.verdict === 'correct',
+      gradingSource: 'ai_graded',
+      aiFeedback:
+        String(parsed.feedback || '').trim().slice(0, 1200) ||
+        (normalized.verdict === 'correct'
+          ? 'Great spoken sentence using the target words!'
+          : 'Try including all target words clearly in a complete sentence.'),
+      aiSuggestion: String(parsed.suggestedSentence || '').trim().slice(0, 600)
+    };
+  } catch (err) {
+    const mapped = mapGeminiErrorResponse(err);
+    console.warn('Gemini speaking grading error:', mapped.error || err?.message);
+    return {
+      ok: false,
+      aiUnavailable: true,
+      httpStatus: mapped.httpStatus || 502,
+      error: mapped.error || 'AI grading service is temporarily unavailable.'
+    };
+  }
+}
+
+app.post('/api/exercises/grade-speaking', jsonParser, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const targetWordsText = String(body.targetWords || body.sourceSentence || body.question || '').trim().slice(0, 1200);
+    const sampleSentence = String(body.sampleSentence || body.referenceAnswer || body.answer || '').trim().slice(0, 1000);
+    const tip = String(body.tip || body.explanation || body.hint || '').trim().slice(0, 800);
+    const targetLanguage = String(body.targetLanguage || '').trim().toLowerCase().slice(0, 32);
+    const maxPointsRaw = Number(body.maxPoints ?? 100);
+    const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : 100;
+
+    if (!targetWordsText) {
+      return res.status(400).json({ success: false, error: 'Target word(s) are not configured for this speaking exercise.' });
+    }
+    const decoded = decodeBase64AudioPayloadServer(body.audioBase64, body.audioMimeType);
+    if (!decoded.ok) {
+      return res.status(400).json({ success: false, error: decoded.error || 'Please record your spoken sentence first.' });
+    }
+
+    const authUser = resolveOptionalAuthUserServer(req);
+    const studentTag = authUser?.uid || 'guest';
+    let studentAudioUrl = '';
+    try {
+      studentAudioUrl = saveStudentSpeakingAudioFileServer(decoded.buffer, decoded.ext, studentTag);
+    } catch (saveErr) {
+      console.warn('Could not persist student speaking audio file:', saveErr?.message);
+    }
+
+    const now = new Date().toISOString();
+    const aiRes = await gradeSpeakingSentenceWithGeminiServer({
+      targetWordsText,
+      sampleSentence,
+      tip,
+      targetLanguage,
+      audioBase64: decoded.base64,
+      audioMimeType: decoded.mimeType,
+      studentAudioUrl
+    });
+
+    let grading;
+    let aiUnavailable = false;
+    let warning = '';
+    if (aiRes.ok) {
+      grading = {
+        transcript: aiRes.transcript,
+        usedWords: aiRes.usedWords,
+        missingWords: aiRes.missingWords,
+        verdict: aiRes.verdict,
+        scorePct: aiRes.scorePct,
+        isCorrect: aiRes.isCorrect,
+        gradingSource: 'ai_graded',
+        aiFeedback: aiRes.aiFeedback,
+        aiSuggestion: aiRes.aiSuggestion,
+        aiGradedAt: now,
+        studentAudioUrl
+      };
+    } else {
+      aiUnavailable = true;
+      warning = aiRes.error || 'AI grading is temporarily unavailable. Your recording has been saved for teacher review.';
+      grading = {
+        transcript: '',
+        usedWords: [],
+        missingWords: [],
+        verdict: 'pending',
+        scorePct: null,
+        isCorrect: null,
+        gradingSource: 'pending_teacher',
+        aiFeedback: '',
+        aiSuggestion: '',
+        aiGradedAt: '',
+        studentAudioUrl
+      };
+    }
+
+    let savedSubmission = null;
+    const lessonId = String(body.lessonId || '').trim().slice(0, 120);
+    const exerciseId = String(body.exerciseId || '').trim().slice(0, 160);
+
+    if (authUser && lessonId && exerciseId) {
+      const callerUid = String(authUser.uid || '').trim();
+      const callerName = String(authUser.username || authUser.displayName || authUser.email || 'Student').trim().slice(0, 100);
+      const exerciseSource = String(body.exerciseSource || 'standard').trim().toLowerCase() === 'extra' ? 'extra' : 'standard';
+      const classesStore = readClassesStore();
+      const studentBatches = Object.values(classesStore.batches || {}).filter((b) => b && Array.isArray(b.studentUids) && b.studentUids.includes(callerUid));
+      let batchId = '';
+      if (exerciseSource === 'extra') {
+        const exStore = readExtraExercisesStore();
+        const extraRec = exStore.exercises?.[exerciseId];
+        batchId = extraRec ? String(extraRec.batchId || '') : '';
+      } else {
+        const matched = studentBatches.find((b) => b.lessonId && isSameExLessonIdServer(b.lessonId, lessonId)) || studentBatches[0] || null;
+        batchId = matched ? String(matched.batchId || '') : '';
+      }
+      const deterministicId = `exsub_${callerUid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)}_${normExLessonKeyServer(lessonId).slice(0, 32)}_${exerciseSource}_${exerciseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}`;
+      const subStore = readExerciseSubmissionsStore();
+      const prev = subStore.submissions?.[deterministicId];
+      const autoScore = grading.scorePct !== null ? Math.round((grading.scorePct / 100) * maxPoints * 10) / 10 : 0;
+      savedSubmission = {
+        id: deterministicId,
+        studentUid: callerUid,
+        studentName: callerName,
+        batchId,
+        lessonId,
+        lessonTitle: String(body.lessonTitle || '').trim().slice(0, 200),
+        exerciseSource,
+        exerciseId,
+        skill: 'speaking',
+        exerciseType: 'speak-make-sentence',
+        questionSnapshot: targetWordsText.slice(0, 800),
+        studentAudioUrl: studentAudioUrl || String(prev?.studentAudioUrl || ''),
+        referenceAnswer: sampleSentence,
+        acceptedAnswers: '',
+        studentAnswer: grading.transcript || (studentAudioUrl ? '[Audio recording submitted]' : ''),
+        selectedOption: '',
+        pronunciationScore: grading.scorePct,
+        usedWords: grading.usedWords,
+        missingWords: grading.missingWords,
+        isCorrect: grading.isCorrect,
+        autoScore,
+        maxPoints,
+        isOpenAnswer: false,
+        status: aiUnavailable ? 'pending_review' : 'auto_graded',
+        verdict: grading.verdict,
+        scorePct: grading.scorePct,
+        gradingSource: grading.gradingSource,
+        aiVerdict: grading.gradingSource === 'ai_graded' ? grading.verdict : '',
+        aiScorePct: grading.gradingSource === 'ai_graded' ? grading.scorePct : null,
+        aiFeedback: grading.aiFeedback,
+        aiSuggestion: grading.aiSuggestion,
+        aiGradedAt: grading.aiGradedAt,
+        teacherScore: null,
+        teacherFeedback: '',
+        gradedByUid: '',
+        gradedByName: '',
+        gradedAt: '',
+        submittedAt: prev?.submittedAt || now,
+        updatedAt: now
+      };
+      subStore.submissions[deterministicId] = savedSubmission;
+      writeExerciseSubmissionsStore(subStore);
+    }
+
+    return res.json({
+      success: true,
+      grading,
+      submission: savedSubmission,
+      studentAudioUrl,
+      aiUnavailable,
+      warning
+    });
+  } catch (err) {
+    console.error('POST /api/exercises/grade-speaking error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to grade speaking recording.' });
+  }
+});
+
 app.post('/api/teacher/student-answers/:id/ai-grade', requireTeacherOrAdminToken, jsonParser, async (req, res) => {
   try {
     const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
@@ -15405,16 +16014,27 @@ app.post('/api/teacher/student-answers/:id/ai-grade', requireTeacherOrAdminToken
       if (!allowed) return res.status(403).json({ success: false, error: 'You can only grade answers for students in your assigned batches.' });
     }
 
+    const isSpeakMakeSentence = String(existing.exerciseType || '').toLowerCase() === 'speak-make-sentence';
     const referenceAnswer = String(req.body?.referenceAnswer ?? existing.referenceAnswer ?? '').trim();
     const acceptedAnswers = String(req.body?.acceptedAnswers ?? existing.acceptedAnswers ?? '').trim();
-    const aiRes = await gradeSentenceTranslationWithGeminiServer({
-      exerciseType: existing.exerciseType || 'sentence-translate',
-      sourceSentence: existing.questionSnapshot || '',
-      referenceAnswer,
-      acceptedAnswers,
-      hint: String(req.body?.hint || '').trim(),
-      studentAnswer: existing.studentAnswer || ''
-    });
+
+    const aiRes = isSpeakMakeSentence
+      ? await gradeSpeakingSentenceWithGeminiServer({
+          targetWordsText: existing.questionSnapshot || '',
+          sampleSentence: referenceAnswer,
+          tip: String(req.body?.hint || '').trim(),
+          targetLanguage: String(req.body?.targetLanguage || '').trim(),
+          studentAudioUrl: String(req.body?.studentAudioUrl ?? existing.studentAudioUrl ?? '').trim()
+        })
+      : await gradeSentenceTranslationWithGeminiServer({
+          exerciseType: existing.exerciseType || 'sentence-translate',
+          sourceSentence: existing.questionSnapshot || '',
+          referenceAnswer,
+          acceptedAnswers,
+          hint: String(req.body?.hint || '').trim(),
+          imageUrl: String(req.body?.imageUrl ?? existing.imageUrl ?? '').trim(),
+          studentAnswer: existing.studentAnswer || ''
+        });
 
     if (!aiRes.ok) {
       return res.status(aiRes.httpStatus || 503).json({
@@ -15430,6 +16050,10 @@ app.post('/api/teacher/student-answers/:id/ai-grade', requireTeacherOrAdminToken
       ...existing,
       referenceAnswer: referenceAnswer || existing.referenceAnswer || '',
       acceptedAnswers: acceptedAnswers || existing.acceptedAnswers || '',
+      studentAnswer: isSpeakMakeSentence && aiRes.transcript ? aiRes.transcript : existing.studentAnswer,
+      usedWords: isSpeakMakeSentence ? (aiRes.usedWords || []) : existing.usedWords,
+      missingWords: isSpeakMakeSentence ? (aiRes.missingWords || []) : existing.missingWords,
+      pronunciationScore: isSpeakMakeSentence ? aiRes.scorePct : existing.pronunciationScore,
       status: 'auto_graded',
       verdict: aiRes.verdict,
       scorePct: aiRes.scorePct,

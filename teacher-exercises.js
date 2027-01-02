@@ -60,11 +60,13 @@
       { value: 'pinyin-write', label: 'Fill in Blank / Pinyin to Characters' },
       { value: 'sentence-translate', label: 'Translate the Sentence (Exact + AI + Teacher Override)' },
       { value: 'question-from-answer', label: 'Write the questions for the given answers. (Exact + AI + Teacher Override)' },
+      { value: 'describe-picture', label: 'Describe the pictures. (Exact + AI + Teacher Override)' },
       { value: 'component-match', label: 'Component Assembly' },
       { value: 'open-response', label: 'Open Writing Prompt (Manual Grade)' }
     ],
     speaking: [
       { value: 'pronunciation', label: 'Pronunciation Check Line' },
+      { value: 'speak-make-sentence', label: 'Make sentences with the following words (Recorded Audio + AI + Teacher Override)' },
       { value: 'open-response', label: 'Open Speaking Prompt (Manual Grade)' }
     ]
   };
@@ -383,9 +385,12 @@
       const isComp = d.type === 'component-match';
       const isTranslate = d.type === 'sentence-translate';
       const isQfa = d.type === 'question-from-answer';
-      const isAiWriting = isTranslate || isQfa;
+      const isDescribePic = d.type === 'describe-picture';
+      const isSpeakMakeSent = d.type === 'speak-make-sentence';
+      const isAiWriting = isTranslate || isQfa || isDescribePic;
+      const isAiGraded = isAiWriting || isSpeakMakeSent;
       const isFill = d.type === 'fill-blank' || d.type === 'pinyin-write' || d.type === 'write-hanzi';
-      const isOpen = !isAiWriting && Boolean(d.isOpenAnswer || d.type === 'open-response');
+      const isOpen = !isAiGraded && Boolean(d.isOpenAnswer || d.type === 'open-response');
 
       return `
         <div class="tex-editor-card">
@@ -412,13 +417,17 @@
             </label>
             <label class="tex-field">
               <span>Max Points</span>
-              <input type="number" min="0.5" max="1000" step="0.5" class="teacher-input tex-tabular" id="texMaxPtsInp" value="${esc(d.maxPoints || (isAiWriting ? 100 : isOpen ? 10 : 1))}">
+              <input type="number" min="0.5" max="1000" step="0.5" class="teacher-input tex-tabular" id="texMaxPtsInp" value="${esc(d.maxPoints || (isAiGraded ? 100 : isOpen ? 10 : 1))}">
             </label>
           </div>
 
           <div class="tex-toggle-strip">
             ${
-              isQfa
+              isSpeakMakeSent
+                ? `<span class="tex-muted-line">Students record their voice making sentence(s) with the target word(s). AI listens to the recording to transcribe and grade, and Teachers can replay and override in Student Answers.</span>`
+                : isDescribePic
+                ? `<span class="tex-muted-line">Students view the picture (plus optional keywords/prompt) and write a sentence. Exact match is checked first, then AI grades, and Teachers can override in Student Answers.</span>`
+                : isQfa
                 ? `<span class="tex-muted-line">Students see the Given Answer and write the matching question in a blank input. Exact match is checked first, then AI grades, and Teachers can override in Student Answers.</span>`
                 : isTranslate
                 ? `<span class="tex-muted-line">Exact match is checked first, then AI grades near-matches on submit. Both AI and Teachers can override the grade in Student Answers.</span>`
@@ -535,6 +544,59 @@
                         <input type="file" accept="image/*" hidden data-tex-upload="imageUrl" data-tex-kind="image">
                       </label>
                     </div>
+                  </label>
+                </div>
+              `
+              : isDescribePic
+              ? `
+                <div class="tex-form-grid">
+                  <label class="tex-field tex-span-2">
+                    <span>Picture * (Upload an image or paste URL)</span>
+                    <div class="tex-inline-upload">
+                      <input type="text" class="teacher-input" id="texImageUrlInp" value="${esc(d.imageUrl || '')}" placeholder="Upload picture or paste image URL…">
+                      <label class="teacher-btn teacher-btn-primary teacher-btn-sm tex-file-btn">
+                        ${exState.uploadingField === 'imageUrl' ? 'Uploading…' : 'Upload Image'}
+                        <input type="file" accept="image/*" hidden data-tex-upload="imageUrl" data-tex-kind="image">
+                      </label>
+                    </div>
+                    ${
+                      String(d.imageUrl || '').trim()
+                        ? `<div class="tex-pic-preview-box"><img src="${esc(resolveMediaUrl(d.imageUrl))}" alt="Picture preview" class="tex-pic-preview-img" /></div>`
+                        : ''
+                    }
+                  </label>
+                  <label class="tex-field tex-span-2">
+                    <span>Optional Keywords / Prompt (may be left blank)</span>
+                    <input type="text" class="teacher-input" id="texQuestionInp" value="${esc(d.question || '')}" placeholder="${isChineseCtx ? 'Optional: e.g. 公园 / 跑步 / 早上' : 'Optional: e.g. boy / ride a bike / park'}">
+                  </label>
+                  <label class="tex-field tex-span-2">
+                    <span>Model Answer Sentence * (Required)</span>
+                    <textarea rows="2" class="teacher-input" id="texCorrectInp" placeholder="${isChineseCtx ? 'e.g. 他每天早上在公园跑步。' : 'e.g. The boy is riding a bike in the park.'}">${esc(d.correctAnswer || '')}</textarea>
+                  </label>
+                  <label class="tex-field">
+                    <span>Other Accepted Sentences (optional, separate with |)</span>
+                    <input type="text" class="teacher-input" data-tex-opt="optionA" value="${esc(d.optionA || '')}" placeholder="${isChineseCtx ? 'e.g. 一个男人在公园跑步。 | 他正在跑步。' : 'e.g. A boy is cycling in the park.'}">
+                  </label>
+                  <label class="tex-field">
+                    <span>Explanation / Grammar Note (optional)</span>
+                    <input type="text" class="teacher-input" id="texExplanationInp" value="${esc(d.explanation || '')}" placeholder="Shown after student checks their sentence">
+                  </label>
+                </div>
+              `
+              : isSpeakMakeSent
+              ? `
+                <div class="tex-form-grid">
+                  <label class="tex-field tex-span-2">
+                    <span>Target Word(s) * (Enter 1 word or separate multiple words with commas)</span>
+                    <input type="text" class="teacher-input" id="texQuestionInp" value="${esc(d.question || '')}" placeholder="${isChineseCtx ? 'e.g. 跑步   or   公园, 跑步, 早上' : 'e.g. Sing   or   Sing, Teach, Play, Watch'}">
+                  </label>
+                  <label class="tex-field">
+                    <span>Optional Sample Sentence</span>
+                    <input type="text" class="teacher-input" id="texCorrectInp" value="${esc(d.correctAnswer || '')}" placeholder="${isChineseCtx ? 'e.g. 我喜欢每天早上在公园跑步。' : 'e.g. I like to sing while I play the guitar.'}">
+                  </label>
+                  <label class="tex-field">
+                    <span>Optional Speaking / Grammar Tip</span>
+                    <input type="text" class="teacher-input" id="texExplanationInp" value="${esc(d.explanation || '')}" placeholder="Shown as a helpful cue below the word(s)">
                   </label>
                 </div>
               `
@@ -850,10 +912,10 @@
             if (d.type === 'open-response') {
               d.isOpenAnswer = true;
               if (!d.maxPoints || d.maxPoints === 1) d.maxPoints = 10;
-            } else if (d.type === 'sentence-translate' || d.type === 'question-from-answer') {
+            } else if (d.type === 'sentence-translate' || d.type === 'question-from-answer' || d.type === 'describe-picture' || d.type === 'speak-make-sentence') {
               d.isOpenAnswer = false;
               if (!d.maxPoints || d.maxPoints === 1 || d.maxPoints === 10) d.maxPoints = 100;
-              if (d.type === 'question-from-answer') {
+              if (d.type === 'question-from-answer' || d.type === 'describe-picture' || d.type === 'speak-make-sentence') {
                 d.rubricHint = '';
                 d.audioText = '';
               }
@@ -915,7 +977,21 @@
         if (saveBtn) {
           saveBtn.onclick = async () => {
             syncDraftFields();
-            if (!String(d.question || '').trim() && !String(d.targetText || '').trim() && !String(d.audioText || '').trim()) {
+            if (d.type === 'describe-picture') {
+              if (!String(d.imageUrl || '').trim()) {
+                toast(ctx, 'Please upload or paste a picture for "Describe the pictures."', 'error');
+                return;
+              }
+              if (!String(d.correctAnswer || '').trim()) {
+                toast(ctx, 'Please enter a Model Answer Sentence for "Describe the pictures."', 'error');
+                return;
+              }
+            } else if (d.type === 'speak-make-sentence') {
+              if (!String(d.question || '').trim()) {
+                toast(ctx, 'Please enter at least one target word for "Make sentences with the following words."', 'error');
+                return;
+              }
+            } else if (!String(d.question || '').trim() && !String(d.targetText || '').trim() && !String(d.audioText || '').trim()) {
               toast(ctx, 'Please enter a prompt, source sentence, listening script, or target text.', 'error');
               return;
             }
@@ -927,7 +1003,7 @@
               toast(ctx, 'Please enter a Reference English Answer for Translate the Sentence.', 'error');
               return;
             }
-            if (d.type === 'question-from-answer') {
+            if (d.type === 'question-from-answer' || d.type === 'describe-picture' || d.type === 'speak-make-sentence') {
               d.rubricHint = '';
               d.audioText = '';
             }
@@ -1132,7 +1208,11 @@
       const sub = ansState.submissions.find((s) => s.id === ansState.selectedId);
       if (!sub) return;
       const exTypeKey = String(sub.exerciseType || '').toLowerCase();
-      const isAiWritingSub = exTypeKey === 'sentence-translate' || exTypeKey === 'question-from-answer';
+      const isAiWritingSub =
+        exTypeKey === 'sentence-translate' ||
+        exTypeKey === 'question-from-answer' ||
+        exTypeKey === 'describe-picture' ||
+        exTypeKey === 'speak-make-sentence';
       const maxPts = Number(sub.maxPoints) > 0 ? Number(sub.maxPoints) : 1;
       let numScore = Number(ansState.scoreDraft);
       let scorePct = ansState.scorePctDraft !== '' ? Number(ansState.scorePctDraft) : null;
@@ -1261,7 +1341,18 @@
                         const subType = String(s.exerciseType || '').toLowerCase();
                         const isQfa = subType === 'question-from-answer';
                         const isTrans = subType === 'sentence-translate';
-                        const isAiWriting = isTrans || isQfa;
+                        const isDescPic = subType === 'describe-picture';
+                        const isSpeakSent = subType === 'speak-make-sentence';
+                        const isAiWriting = isTrans || isQfa || isDescPic || isSpeakSent;
+                        const shortTypeLabel = isQfa
+                          ? 'Write Question'
+                          : isTrans
+                          ? 'Translate Sentence'
+                          : isDescPic
+                          ? 'Describe Picture'
+                          : isSpeakSent
+                          ? 'Make Sentences'
+                          : skillLabel(s.skill);
                         const scoreTxt = isAiWriting && s.scorePct !== null && s.scorePct !== undefined
                           ? `${s.scorePct}%`
                           : s.teacherScore !== null && s.teacherScore !== undefined
@@ -1281,7 +1372,7 @@
                             <div class="tex-sub-row-meta">
                               <span>${esc(s.lessonTitle || s.lessonId)}</span>
                               <span>·</span>
-                              <span>${esc(isQfa ? 'Write Question' : isTrans ? 'Translate Sentence' : skillLabel(s.skill))}</span>
+                              <span>${esc(shortTypeLabel)}</span>
                               <span>·</span>
                               <span>${s.exerciseSource === 'extra' ? 'Batch Extra' : 'Standard'}</span>
                             </div>
@@ -1304,7 +1395,18 @@
                             const selType = String(selected.exerciseType || '').toLowerCase();
                             const isQfa = selType === 'question-from-answer';
                             const isTrans = selType === 'sentence-translate';
-                            const isAiWriting = isTrans || isQfa;
+                            const isDescPic = selType === 'describe-picture';
+                            const isSpeakSent = selType === 'speak-make-sentence';
+                            const isAiWriting = isTrans || isQfa || isDescPic || isSpeakSent;
+                            const detailTypeLabel = isQfa
+                              ? 'Writing · Write the questions for the given answers.'
+                              : isTrans
+                              ? 'Writing · Translate the Sentence'
+                              : isDescPic
+                              ? 'Writing · Describe the pictures.'
+                              : isSpeakSent
+                              ? 'Speaking · Make sentences with the following words'
+                              : skillLabel(selected.skill);
                             const verdictTxt = verdictLabel(selected.verdict);
                             const sourceTxt = gradingSourceLabel(selected.gradingSource) || statusLabel(selected.status);
                             const pctVal =
@@ -1313,6 +1415,8 @@
                                 : selected.teacherScore !== null && selected.teacherScore !== undefined && Number(selected.maxPoints) > 0
                                 ? `${Math.round((Number(selected.teacherScore) / Number(selected.maxPoints)) * 100)}%`
                                 : '—';
+                            const usedWordsArr = Array.isArray(selected.usedWords) ? selected.usedWords.filter(Boolean) : [];
+                            const missingWordsArr = Array.isArray(selected.missingWords) ? selected.missingWords.filter(Boolean) : [];
                             return `
                               <div class="tex-detail-head">
                                 <div>
@@ -1320,7 +1424,7 @@
                                   <div class="tex-item-meta">
                                     <span>${esc(selected.lessonTitle || selected.lessonId)}</span>
                                     <span>·</span>
-                                    <span>${esc(isQfa ? 'Writing · Write the questions for the given answers.' : isTrans ? 'Writing · Translate the Sentence' : skillLabel(selected.skill))}</span>
+                                    <span>${esc(detailTypeLabel)}</span>
                                     <span>·</span>
                                     <span>${selected.exerciseSource === 'extra' ? 'Batch Extra' : 'Standard Lesson'}</span>
                                     <span>·</span>
@@ -1331,15 +1435,42 @@
                               </div>
 
                               <div class="tex-detail-block">
-                                <div class="tex-block-label">${isQfa ? 'Given Answer (Prompt)' : isTrans ? 'Source Sentence' : 'Question Prompt'}</div>
-                                <div class="tex-block-body">${esc(selected.questionSnapshot || '(Exercise prompt)')}</div>
+                                <div class="tex-block-label">${
+                                  isSpeakSent
+                                    ? 'Target Word(s)'
+                                    : isDescPic
+                                    ? 'Picture &amp; Optional Prompt'
+                                    : isQfa
+                                    ? 'Given Answer (Prompt)'
+                                    : isTrans
+                                    ? 'Source Sentence'
+                                    : 'Question Prompt'
+                                }</div>
+                                ${
+                                  isDescPic && selected.imageUrl
+                                    ? `<div class="tex-pic-thumb-wrap"><img src="${esc(resolveMediaUrl(selected.imageUrl))}" alt="Submitted exercise picture" class="tex-pic-thumb" /></div>`
+                                    : ''
+                                }
+                                ${
+                                  isDescPic && !String(selected.questionSnapshot || '').trim()
+                                    ? `<div class="tex-muted-line">No extra keywords/prompt provided.</div>`
+                                    : `<div class="tex-block-body">${esc(selected.questionSnapshot || '(Exercise prompt)')}</div>`
+                                }
                               </div>
 
                               ${
                                 isAiWriting && selected.referenceAnswer
                                   ? `
                                     <div class="tex-detail-block">
-                                      <div class="tex-block-label">${isQfa ? 'Reference Expected Question' : 'Reference English Answer'}</div>
+                                      <div class="tex-block-label">${
+                                        isSpeakSent
+                                          ? 'Sample Sentence'
+                                          : isDescPic
+                                          ? 'Model Answer Sentence'
+                                          : isQfa
+                                          ? 'Reference Expected Question'
+                                          : 'Reference English Answer'
+                                      }</div>
                                       <div class="tex-block-body" style="color:#0f766e; font-weight:600;">${esc(selected.referenceAnswer)}</div>
                                       ${selected.acceptedAnswers ? `<div class="tex-muted-line">Also accepted: ${esc(selected.acceptedAnswers)}</div>` : ''}
                                     </div>
@@ -1347,9 +1478,38 @@
                                   : ''
                               }
 
+                              ${
+                                isSpeakSent && selected.studentAudioUrl
+                                  ? `
+                                    <div class="tex-detail-block">
+                                      <div class="tex-block-label">Student Audio Recording</div>
+                                      <audio controls preload="metadata" src="${esc(resolveMediaUrl(selected.studentAudioUrl))}" style="width:100%; height:38px; margin-top:4px;"></audio>
+                                    </div>
+                                  `
+                                  : ''
+                              }
+
                               <div class="tex-detail-block">
-                                <div class="tex-block-label">${isQfa ? "Student's Written Question" : isTrans ? 'Student English Translation' : 'Student Answer'}</div>
+                                <div class="tex-block-label">${
+                                  isSpeakSent
+                                    ? 'AI Transcript of Student Recording'
+                                    : isDescPic
+                                    ? "Student's Sentence"
+                                    : isQfa
+                                    ? "Student's Written Question"
+                                    : isTrans
+                                    ? 'Student English Translation'
+                                    : 'Student Answer'
+                                }</div>
                                 <div class="tex-answer-box">${esc(selected.studentAnswer || selected.selectedOption || '(No answer text submitted)').replace(/\n/g, '<br>')}</div>
+                                ${
+                                  isSpeakSent && (usedWordsArr.length || missingWordsArr.length)
+                                    ? `<div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; font-size:0.8rem;">
+                                         ${usedWordsArr.length ? `<span style="color:#166534; font-weight:600;">Used: ${esc(usedWordsArr.join(', '))}</span>` : ''}
+                                         ${missingWordsArr.length ? `<span style="color:#991b1b; font-weight:600;">Missing: ${esc(missingWordsArr.join(', '))}</span>` : ''}
+                                       </div>`
+                                    : ''
+                                }
                                 ${
                                   isAiWriting
                                     ? `
