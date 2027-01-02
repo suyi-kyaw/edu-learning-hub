@@ -16111,7 +16111,7 @@ async function fetchTeacherPresentations(opts?: { summary?: boolean }): Promise<
 
   const firestoreList: TeacherPresentationRecord[] = [];
   await waitForFirebaseAuthReady(1000);
-  if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await probeFirestoreReachable().catch(() => false))) {
+  if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await testFirestoreConnection().catch(() => false))) {
     try {
       const snap = await getDocs(collection(firestoreDb, 'teacherPresentations'));
       snap.forEach((docSnap) => {
@@ -16137,10 +16137,14 @@ async function fetchTeacherPresentations(opts?: { summary?: boolean }): Promise<
         });
       });
     } catch (err) {
-      try {
-        handleFirestoreError(err, OperationType.LIST, 'teacherPresentations');
-      } catch {
-        // non-fatal Firestore fallback
+      if (isFirestoreOfflineError(err)) {
+        void markFirestoreOffline();
+      } else {
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'teacherPresentations');
+        } catch {
+          // non-fatal Firestore fallback
+        }
       }
     }
   }
@@ -16176,7 +16180,7 @@ async function fetchTeacherPresentationById(presentationId: string): Promise<Tea
 
   if (!found) {
     await waitForFirebaseAuthReady(900);
-    if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await probeFirestoreReachable().catch(() => false))) {
+    if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await testFirestoreConnection().catch(() => false))) {
       try {
         const snap = await getDoc(doc(firestoreDb, 'teacherPresentations', cleanId));
         if (snap.exists()) {
@@ -16199,7 +16203,10 @@ async function fetchTeacherPresentationById(presentationId: string): Promise<Tea
             updatedAt: firestoreTimestampToIso(raw.updatedAt) || new Date().toISOString()
           };
         }
-      } catch {
+      } catch (err) {
+        if (isFirestoreOfflineError(err)) {
+          void markFirestoreOffline();
+        }
         // fall through to local cache
       }
     }
@@ -16283,12 +16290,13 @@ async function saveTeacherPresentation(
     firebaseAuth.currentUser &&
     record.slidesJson.length <= 750000 &&
     !firestoreOfflineDetected &&
-    (await probeFirestoreReachable().catch(() => false))
+    (await testFirestoreConnection().catch(() => false))
   ) {
     const docPath = `teacherPresentations/${cleanId}`;
     const validLevel = ['Raw', 'HSK-Basic', 'HSK01', 'HSK02', 'HSK03', 'HSK04', 'HSK05', 'HSK06'].includes(record.templateLevel)
       ? record.templateLevel
       : 'Raw';
+    let hitOffline = false;
     try {
       const existingSnap = await getDoc(doc(firestoreDb, 'teacherPresentations', cleanId));
       const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, unknown>) : null;
@@ -16311,40 +16319,50 @@ async function saveTeacherPresentation(
       });
       syncedToFirestore = true;
     } catch (err) {
-      try {
-        handleFirestoreError(err, OperationType.WRITE, docPath);
-      } catch {
-        // non-fatal Firestore fallback
+      if (isFirestoreOfflineError(err)) {
+        hitOffline = true;
+        void markFirestoreOffline();
+      } else {
+        try {
+          handleFirestoreError(err, OperationType.WRITE, docPath);
+        } catch {
+          // non-fatal Firestore fallback
+        }
       }
     }
 
     // Manage student download projection document
-    const dlDocRef = doc(firestoreDb, 'lessonSlideDownloads', cleanId);
-    try {
-      if (flaggedForLesson && cleanLessonId) {
-        const existingDlSnap = await getDoc(dlDocRef);
-        const existingDl = existingDlSnap.exists() ? (existingDlSnap.data() as Record<string, unknown>) : null;
-        await setDoc(dlDocRef, {
-          presentationId: cleanId,
-          title: record.title,
-          level: validLevel,
-          subject: record.subject || '',
-          lessonId: cleanLessonId,
-          lessonTitle: cleanLessonTitle,
-          linkToLessonDownload: true,
-          ownerUid: String(existingDl?.ownerUid || firebaseAuth.currentUser.uid),
-          ownerName: record.ownerName || 'Teacher',
-          slidesCount: record.slideCount,
-          slidesJson: record.slidesJson,
-          updatedBy: firebaseAuth.currentUser.uid,
-          createdAt: existingDl?.createdAt || serverTimestamp(),
-          updatedAt: serverTimestamp()
-        });
-      } else {
-        await deleteDoc(dlDocRef).catch(() => {});
+    if (!hitOffline && !firestoreOfflineDetected) {
+      const dlDocRef = doc(firestoreDb, 'lessonSlideDownloads', cleanId);
+      try {
+        if (flaggedForLesson && cleanLessonId) {
+          const existingDlSnap = await getDoc(dlDocRef);
+          const existingDl = existingDlSnap.exists() ? (existingDlSnap.data() as Record<string, unknown>) : null;
+          await setDoc(dlDocRef, {
+            presentationId: cleanId,
+            title: record.title,
+            level: validLevel,
+            subject: record.subject || '',
+            lessonId: cleanLessonId,
+            lessonTitle: cleanLessonTitle,
+            linkToLessonDownload: true,
+            ownerUid: String(existingDl?.ownerUid || firebaseAuth.currentUser.uid),
+            ownerName: record.ownerName || 'Teacher',
+            slidesCount: record.slideCount,
+            slidesJson: record.slidesJson,
+            updatedBy: firebaseAuth.currentUser.uid,
+            createdAt: existingDl?.createdAt || serverTimestamp(),
+            updatedAt: serverTimestamp()
+          });
+        } else {
+          await deleteDoc(dlDocRef).catch(() => {});
+        }
+      } catch (err) {
+        if (isFirestoreOfflineError(err)) {
+          void markFirestoreOffline();
+        }
+        // non-fatal lesson download projection sync
       }
-    } catch {
-      // non-fatal lesson download projection sync
     }
   }
 
@@ -16374,16 +16392,20 @@ async function deleteTeacherPresentation(presentationId: string): Promise<boolea
   }
 
   await waitForFirebaseAuthReady(800);
-  if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await probeFirestoreReachable().catch(() => false))) {
+  if (firebaseAuth.currentUser && !firestoreOfflineDetected && (await testFirestoreConnection().catch(() => false))) {
     const docPath = `teacherPresentations/${cleanId}`;
     try {
       await deleteDoc(doc(firestoreDb, 'teacherPresentations', cleanId));
       await deleteDoc(doc(firestoreDb, 'lessonSlideDownloads', cleanId)).catch(() => {});
     } catch (err) {
-      try {
-        handleFirestoreError(err, OperationType.DELETE, docPath);
-      } catch {
-        // non-fatal Firestore fallback
+      if (isFirestoreOfflineError(err)) {
+        void markFirestoreOffline();
+      } else {
+        try {
+          handleFirestoreError(err, OperationType.DELETE, docPath);
+        } catch {
+          // non-fatal Firestore fallback
+        }
       }
     }
   }

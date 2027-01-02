@@ -124,14 +124,25 @@
       const attempt = await backend.fetchApiWithFailover(path, init, { retries: 0, timeoutMs: 20000 });
       const data = (attempt && attempt.parsed && attempt.parsed.data) || {};
       if (!attempt || !attempt.res || !attempt.res.ok) {
-        throw new Error(data.error || `Request failed (${attempt && attempt.res ? attempt.res.status : 'network'})`);
+        const st = attempt && attempt.res ? attempt.res.status : 'network';
+        const rawErr = String(data.error || '').trim();
+        if (st === 404 && (!rawErr || /^not found$/i.test(rawErr))) {
+          throw new Error('Extra Exercises API is not live on this server yet. Restart the preview server or deploy the latest Cloudflare Worker update.');
+        }
+        throw new Error(rawErr || `Request failed (${st})`);
       }
       return data;
     }
     const base = (typeof ctx.getApiBase === 'function' ? String(ctx.getApiBase() || '') : '').replace(/\/+$/, '');
     const res = await fetch(`${base}${path}`, init);
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    if (!res.ok) {
+      const rawErr = String(data.error || '').trim();
+      if (res.status === 404 && (!rawErr || /^not found$/i.test(rawErr))) {
+        throw new Error('Extra Exercises API is not live on this server yet. Restart the preview server or deploy the latest Cloudflare Worker update.');
+      }
+      throw new Error(rawErr || `Request failed (${res.status})`);
+    }
     return data;
   }
 

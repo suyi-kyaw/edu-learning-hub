@@ -7094,6 +7094,11 @@
             tok = (await api.ensureWorkerAuthToken({ forceRefresh: false })) || '';
           } catch (_) {}
         }
+        if (!tok && api && typeof api.getIdToken === 'function') {
+          try {
+            tok = (await api.getIdToken()) || '';
+          } catch (_) {}
+        }
         if (tok) hdrs['Authorization'] = `Bearer ${tok}`;
         const uid = appState.auth?.user?.uid || appState.auth?.profile?.uid || '';
         if (uid) {
