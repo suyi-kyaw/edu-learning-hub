@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2027-01-02T13:08:09.238Z",
+  "updatedAt": "2027-01-02T13:08:12.519Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -32,7 +32,7 @@
       "pendingUnlockRequestsJson": "[]",
       "lastLessonUpdatedAt": "2027-01-02T13:08:04.960Z",
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2027-01-02T13:08:06.485Z"
+      "updatedAt": "2027-01-02T13:08:09.696Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
