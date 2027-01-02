@@ -647,6 +647,8 @@
     { id: 'dashboard', label: 'Dashboard' },
     { id: 'classes', label: 'My Classes' },
     { id: 'progress', label: 'Student Progress' },
+    { id: 'extra-exercises', label: 'Extra Exercises' },
+    { id: 'student-answers', label: 'Student Answers' },
     { id: 'slides', label: 'Teaching Slides' },
     { id: 'mock-exams', label: 'Mock Exams' },
     { id: 'online', label: 'Online Class' },
@@ -660,6 +662,10 @@
       '<svg class="teacher-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19.5a6.5 6.5 0 0 1 13 0"/><path d="M16 5.2a3.2 3.2 0 0 1 0 5.6"/><path d="M18.5 14a5.5 5.5 0 0 1 3 5.5"/></svg>',
     progress:
       '<svg class="teacher-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5h16"/><rect x="6" y="11" width="3" height="6" rx="1"/><rect x="10.5" y="7" width="3" height="10" rx="1"/><rect x="15" y="4" width="3" height="13" rx="1"/></svg>',
+    'extra-exercises':
+      '<svg class="teacher-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/><rect x="3" y="3" width="18" height="18" rx="3"/></svg>',
+    'student-answers':
+      '<svg class="teacher-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/><path d="M9 10l2 2 4-4"/></svg>',
     slides:
       '<svg class="teacher-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12.5" rx="2.5"/><path d="M12 16.5V20M8.5 20h7"/></svg>',
     'mock-exams':
@@ -7055,6 +7061,10 @@
       renderMyClassesSection(viewBodyEl);
     } else if (appState.activeNav === 'progress') {
       renderStudentProgressSection(viewBodyEl);
+    } else if (appState.activeNav === 'extra-exercises') {
+      renderExtraExercisesSection(viewBodyEl);
+    } else if (appState.activeNav === 'student-answers') {
+      renderStudentAnswersSection(viewBodyEl);
     } else if (appState.activeNav === 'mock-exams') {
       renderMockExamsSection(viewBodyEl);
     } else if (appState.activeNav === 'online') {
@@ -7065,6 +7075,57 @@
       renderDashboardSection(viewBodyEl);
     }
     bindForceRefreshButtons(viewBodyEl);
+  }
+
+  function buildTeacherExercisesCtx() {
+    return {
+      isAdmin: () => isPortalAdminUser(appState.auth),
+      getApiBase: () =>
+        window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function'
+          ? window.LinguaBackend.getApiBase()
+          : '',
+      getAuthHeaders: async () => {
+        const hdrs = {};
+        const api = getAuthApi();
+        let tok = '';
+        if (api && typeof api.getAuthToken === 'function') tok = api.getAuthToken() || '';
+        if (!tok && api && typeof api.ensureWorkerAuthToken === 'function') {
+          try {
+            tok = (await api.ensureWorkerAuthToken({ forceRefresh: false })) || '';
+          } catch (_) {}
+        }
+        if (tok) hdrs['Authorization'] = `Bearer ${tok}`;
+        const uid = appState.auth?.user?.uid || appState.auth?.profile?.uid || '';
+        if (uid) {
+          hdrs['X-User-Uid'] = uid;
+          if (isPortalAdminUser(appState.auth)) hdrs['X-Admin-Uid'] = uid;
+        }
+        return hdrs;
+      },
+      getBatches: () => (Array.isArray(appState.batches) ? appState.batches : []),
+      getLessons: () => resolveLessonOptionList(),
+      showToast: (msg, type) => {
+        if (window.LinguaAuthUI && typeof window.LinguaAuthUI.showToast === 'function') {
+          window.LinguaAuthUI.showToast(msg, type === 'error' ? 'error' : 'success');
+        }
+      }
+    };
+  }
+
+  function renderExtraExercisesSection(container) {
+    if (!window.JiedeTeacherExercises || typeof window.JiedeTeacherExercises.mountExtraExercises !== 'function') {
+      container.innerHTML = `<div class="teacher-empty-state">Extra Exercises module did not load. Please refresh the page.</div>`;
+      return;
+    }
+    window.JiedeTeacherExercises.mountExtraExercises(container, buildTeacherExercisesCtx());
+  }
+
+  function renderStudentAnswersSection(container) {
+    if (!window.JiedeTeacherExercises || typeof window.JiedeTeacherExercises.mountStudentAnswers !== 'function') {
+      container.innerHTML = `<div class="teacher-empty-state">Student Answers module did not load. Please refresh the page.</div>`;
+      return;
+    }
+    window.JiedeTeacherExercises.mountStudentAnswers(container, buildTeacherExercisesCtx());
   }
 
   let teacherMockExamManager = null;

@@ -86,6 +86,8 @@ const USERS_XLSX_PATH = path.join(DATA_DIR, 'users.xlsx');
 const USERS_JSON_PATH = path.join(DATA_DIR, 'users.json');
 const PRESENTATIONS_JSON_PATH = path.join(DATA_DIR, 'presentations.json');
 const CLASSES_JSON_PATH = path.join(DATA_DIR, 'classes.json');
+const EXTRA_EXERCISES_JSON_PATH = path.join(DATA_DIR, 'teacher-extra-exercises.json');
+const EXERCISE_SUBMISSIONS_JSON_PATH = path.join(DATA_DIR, 'lesson-exercise-submissions.json');
 
 const ACCOUNT_DISABLED_MSG =
   'Your account has been deactivated by an administrator. Please contact support for assistance.';
@@ -217,6 +219,68 @@ function writeClassesStore(store) {
     return true;
   } catch (err) {
     console.error('Could not write data/classes.json:', err.message);
+    return false;
+  }
+}
+
+function readExtraExercisesStore() {
+  const empty = { exercises: {}, updatedAt: '' };
+  try {
+    if (!fs.existsSync(EXTRA_EXERCISES_JSON_PATH)) return empty;
+    const parsed = JSON.parse(fs.readFileSync(EXTRA_EXERCISES_JSON_PATH, 'utf8'));
+    return {
+      exercises: parsed && parsed.exercises && typeof parsed.exercises === 'object' ? parsed.exercises : {},
+      updatedAt: String(parsed?.updatedAt || '')
+    };
+  } catch (err) {
+    console.warn('Could not read data/teacher-extra-exercises.json:', err.message);
+    return empty;
+  }
+}
+
+function writeExtraExercisesStore(store) {
+  try {
+    const payload = {
+      exercises: store && store.exercises && typeof store.exercises === 'object' ? store.exercises : {},
+      updatedAt: new Date().toISOString()
+    };
+    const tmp = `${EXTRA_EXERCISES_JSON_PATH}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmp, EXTRA_EXERCISES_JSON_PATH);
+    return true;
+  } catch (err) {
+    console.error('Could not write data/teacher-extra-exercises.json:', err.message);
+    return false;
+  }
+}
+
+function readExerciseSubmissionsStore() {
+  const empty = { submissions: {}, updatedAt: '' };
+  try {
+    if (!fs.existsSync(EXERCISE_SUBMISSIONS_JSON_PATH)) return empty;
+    const parsed = JSON.parse(fs.readFileSync(EXERCISE_SUBMISSIONS_JSON_PATH, 'utf8'));
+    return {
+      submissions: parsed && parsed.submissions && typeof parsed.submissions === 'object' ? parsed.submissions : {},
+      updatedAt: String(parsed?.updatedAt || '')
+    };
+  } catch (err) {
+    console.warn('Could not read data/lesson-exercise-submissions.json:', err.message);
+    return empty;
+  }
+}
+
+function writeExerciseSubmissionsStore(store) {
+  try {
+    const payload = {
+      submissions: store && store.submissions && typeof store.submissions === 'object' ? store.submissions : {},
+      updatedAt: new Date().toISOString()
+    };
+    const tmp = `${EXERCISE_SUBMISSIONS_JSON_PATH}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmp, EXERCISE_SUBMISSIONS_JSON_PATH);
+    return true;
+  } catch (err) {
+    console.error('Could not write data/lesson-exercise-submissions.json:', err.message);
     return false;
   }
 }
@@ -14403,6 +14467,462 @@ app.post('/api/teacher/mock-exam-attempts/:attemptId/ai-grade', requireTeacherOr
   } catch (err) {
     console.error('POST /api/teacher/mock-exam-attempts/:attemptId/ai-grade error:', err);
     return res.status(500).json({ success: false, error: 'AI grading request failed.' });
+  }
+});
+
+// --- Teacher Extra Exercises & Student Answers / Open-Answer Grading (Batch-Scoped) ---
+function normExLessonKeyServer(val) {
+  return String(val || '').trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '');
+}
+function isSameExLessonIdServer(a, b) {
+  const na = normExLessonKeyServer(a);
+  const nb = normExLessonKeyServer(b);
+  if (!na || !nb) return false;
+  return na === nb || na === `lesson${nb}` || nb === `lesson${na}`;
+}
+function safeExMediaUrlServer(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^(javascript|vbscript|data):/i.test(s)) return '';
+  if (/^https?:\/\//i.test(s) || s.startsWith('/') || /^assets\//i.test(s) || /^\/?api\//i.test(s)) {
+    return s.slice(0, 1200);
+  }
+  return '';
+}
+function normalizeExSkillServer(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'listening' || s === 'reading' || s === 'writing' || s === 'speaking') return s;
+  if (s === 'pronunciation') return 'speaking';
+  return 'reading';
+}
+function sanitizeExtraExerciseServer(body, existing) {
+  const skill = normalizeExSkillServer(body?.skill ?? existing?.skill ?? 'reading');
+  const allowedTypes = new Set([
+    'listening',
+    'listening-image-choice',
+    'listening-shared-image',
+    'multiple-choice',
+    'image-choice',
+    'shared-image-match',
+    'shared-text-match',
+    'fill-blank',
+    'pinyin-write',
+    'write-hanzi',
+    'component-match',
+    'pronunciation',
+    'open-response'
+  ]);
+  const rawType = String(body?.type ?? existing?.type ?? (skill === 'listening' ? 'listening' : skill === 'speaking' ? 'pronunciation' : skill === 'writing' ? 'pinyin-write' : 'multiple-choice'))
+    .trim()
+    .toLowerCase();
+  const type = allowedTypes.has(rawType) ? rawType : skill === 'listening' ? 'listening' : skill === 'speaking' ? 'pronunciation' : 'multiple-choice';
+  const isOpenAnswer = body?.isOpenAnswer !== undefined ? Boolean(body.isOpenAnswer) : Boolean(existing?.isOpenAnswer || type === 'open-response');
+  const maxPointsRaw = Number(body?.maxPoints ?? existing?.maxPoints ?? (isOpenAnswer ? 10 : 1));
+  const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : isOpenAnswer ? 10 : 1;
+  const pickStr = (k, maxLen = 1200) => {
+    const v = body && body[k] !== undefined ? body[k] : existing && existing[k] !== undefined ? existing[k] : '';
+    return String(v || '').trim().slice(0, maxLen);
+  };
+  return {
+    skill,
+    type,
+    groupId: pickStr('groupId', 120),
+    groupTitle: pickStr('groupTitle', 200),
+    order: Math.max(1, Number(body?.order ?? body?.orderNum ?? existing?.order ?? 1) || 1),
+    orderNum: Math.max(1, Number(body?.order ?? body?.orderNum ?? existing?.order ?? 1) || 1),
+    showInLessonPage: body?.showInLessonPage !== undefined ? Boolean(body.showInLessonPage) : existing ? Boolean(existing.showInLessonPage) : true,
+    isOpenAnswer,
+    maxPoints,
+    rubricHint: pickStr('rubricHint', 1200),
+    question: pickStr('question', 2000),
+    pinyin: pickStr('pinyin', 600),
+    audioUrl: safeExMediaUrlServer(body?.audioUrl !== undefined ? body.audioUrl : existing?.audioUrl),
+    audioText: pickStr('audioText', 1000),
+    audioVoice: pickStr('audioVoice', 20) === 'male' ? 'male' : 'female',
+    imageUrl: safeExMediaUrlServer(body?.imageUrl !== undefined ? body.imageUrl : existing?.imageUrl),
+    videoUrl: safeExMediaUrlServer(body?.videoUrl !== undefined ? body.videoUrl : existing?.videoUrl),
+    optionA: pickStr('optionA', 500),
+    optionB: pickStr('optionB', 500),
+    optionC: pickStr('optionC', 500),
+    optionD: pickStr('optionD', 500),
+    optionE: pickStr('optionE', 500),
+    optionAImage: safeExMediaUrlServer(body?.optionAImage !== undefined ? body.optionAImage : existing?.optionAImage),
+    optionBImage: safeExMediaUrlServer(body?.optionBImage !== undefined ? body.optionBImage : existing?.optionBImage),
+    optionCImage: safeExMediaUrlServer(body?.optionCImage !== undefined ? body.optionCImage : existing?.optionCImage),
+    optionDImage: safeExMediaUrlServer(body?.optionDImage !== undefined ? body.optionDImage : existing?.optionDImage),
+    optionEImage: safeExMediaUrlServer(body?.optionEImage !== undefined ? body.optionEImage : existing?.optionEImage),
+    correctAnswer: pickStr('correctAnswer', 500),
+    explanation: pickStr('explanation', 1500),
+    components: pickStr('components', 600),
+    targetText: pickStr('targetText', 600),
+    meaning: pickStr('meaning', 600),
+    coachTip: pickStr('coachTip', 800),
+    exerciseSource: 'extra',
+    isExtra: true
+  };
+}
+
+app.get('/api/teacher/extra-exercises', requireTeacherOrAdminToken, (req, res) => {
+  try {
+    const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const callerUid = String(req.authUser?.uid || '').trim();
+    const batchFilter = String(req.query?.batchId || '').trim();
+    const lessonFilter = String(req.query?.lessonId || '').trim();
+    const skillFilter = String(req.query?.skill || '').trim().toLowerCase();
+    const classesStore = readClassesStore();
+    const allBatches = Object.values(classesStore.batches || {}).filter(Boolean);
+    const visibleBatchIds = new Set(
+      (callerRole === 'admin' ? allBatches : allBatches.filter((b) => String(b.teacherUid || '').trim() === callerUid)).map((b) => String(b.batchId))
+    );
+    const store = readExtraExercisesStore();
+    const exercises = Object.values(store.exercises || {})
+      .filter((it) => {
+        if (!it || !visibleBatchIds.has(String(it.batchId || ''))) return false;
+        if (batchFilter && batchFilter !== 'all' && String(it.batchId) !== batchFilter) return false;
+        if (lessonFilter && lessonFilter !== 'all' && !isSameExLessonIdServer(it.lessonId, lessonFilter)) return false;
+        if (skillFilter && skillFilter !== 'all' && String(it.skill) !== skillFilter) return false;
+        return true;
+      })
+      .sort((a, b) => (Number(a.orderNum || a.order) || 1) - (Number(b.orderNum || b.order) || 1) || String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+    return res.json({ success: true, exercises });
+  } catch (err) {
+    console.error('GET /api/teacher/extra-exercises error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to load extra exercises.' });
+  }
+});
+
+app.post('/api/teacher/extra-exercises', requireTeacherOrAdminToken, jsonParser, (req, res) => {
+  try {
+    const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const callerUid = String(req.authUser?.uid || '').trim();
+    const batchId = String(req.body?.batchId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+    const lessonId = String(req.body?.lessonId || '').trim().slice(0, 120);
+    if (!batchId || !lessonId) return res.status(400).json({ success: false, error: 'Batch and Lesson are required.' });
+    const classesStore = readClassesStore();
+    const batch = classesStore.batches?.[batchId];
+    if (!batch) return res.status(404).json({ success: false, error: 'Assigned class batch not found.' });
+    if (callerRole !== 'admin' && String(batch.teacherUid || '').trim() !== callerUid) {
+      return res.status(403).json({ success: false, error: 'You can only add extra exercises for batches assigned to you.' });
+    }
+    const clean = sanitizeExtraExerciseServer(req.body || {});
+    if (!clean.question && !clean.targetText && !clean.audioText) {
+      return res.status(400).json({ success: false, error: 'Please enter a question prompt, listening sentence, or speaking text.' });
+    }
+    const id = `txex_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const now = new Date().toISOString();
+    const record = {
+      ...clean,
+      id,
+      batchId,
+      lessonId,
+      teacherUid: callerUid,
+      createdByName: String(req.authUser?.username || req.authUser?.displayName || 'Teacher').trim().slice(0, 80),
+      createdAt: now,
+      updatedAt: now
+    };
+    const store = readExtraExercisesStore();
+    store.exercises[id] = record;
+    writeExtraExercisesStore(store);
+    return res.status(201).json({ success: true, exercise: record });
+  } catch (err) {
+    console.error('POST /api/teacher/extra-exercises error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to create extra exercise.' });
+  }
+});
+
+app.put('/api/teacher/extra-exercises/:id', requireTeacherOrAdminToken, jsonParser, (req, res) => {
+  try {
+    const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const callerUid = String(req.authUser?.uid || '').trim();
+    const id = String(req.params.id || '').trim();
+    const store = readExtraExercisesStore();
+    const existing = store.exercises?.[id];
+    if (!existing) return res.status(404).json({ success: false, error: 'Extra exercise not found.' });
+    const classesStore = readClassesStore();
+    const batch = classesStore.batches?.[existing.batchId];
+    if (callerRole !== 'admin' && (!batch || String(batch.teacherUid || '').trim() !== callerUid)) {
+      return res.status(403).json({ success: false, error: 'You can only edit extra exercises for batches assigned to you.' });
+    }
+    const clean = sanitizeExtraExerciseServer(req.body || {}, existing);
+    const updated = {
+      ...existing,
+      ...clean,
+      lessonId: req.body?.lessonId !== undefined ? String(req.body.lessonId).trim().slice(0, 120) || existing.lessonId : existing.lessonId,
+      updatedAt: new Date().toISOString()
+    };
+    store.exercises[id] = updated;
+    writeExtraExercisesStore(store);
+    return res.json({ success: true, exercise: updated });
+  } catch (err) {
+    console.error('PUT /api/teacher/extra-exercises/:id error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to update extra exercise.' });
+  }
+});
+
+app.delete('/api/teacher/extra-exercises/:id', requireTeacherOrAdminToken, (req, res) => {
+  try {
+    const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const callerUid = String(req.authUser?.uid || '').trim();
+    const id = String(req.params.id || '').trim();
+    const store = readExtraExercisesStore();
+    const existing = store.exercises?.[id];
+    if (!existing) return res.status(404).json({ success: false, error: 'Extra exercise not found.' });
+    const classesStore = readClassesStore();
+    const batch = classesStore.batches?.[existing.batchId];
+    if (callerRole !== 'admin' && (!batch || String(batch.teacherUid || '').trim() !== callerUid)) {
+      return res.status(403).json({ success: false, error: 'You can only delete extra exercises for batches assigned to you.' });
+    }
+    delete store.exercises[id];
+    writeExtraExercisesStore(store);
+    return res.json({ success: true, deletedId: id });
+  } catch (err) {
+    console.error('DELETE /api/teacher/extra-exercises/:id error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to delete extra exercise.' });
+  }
+});
+
+app.get('/api/lessons/:lessonId/extra-exercises', requireAuthToken, (req, res) => {
+  try {
+    const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const callerUid = String(req.authUser?.uid || '').trim();
+    const lessonId = String(req.params.lessonId || '').trim();
+    const classesStore = readClassesStore();
+    const allowedBatchIds = new Set();
+    Object.values(classesStore.batches || {}).forEach((b) => {
+      if (!b) return;
+      if (callerRole === 'admin') allowedBatchIds.add(String(b.batchId));
+      else if (callerRole === 'teacher' && String(b.teacherUid || '').trim() === callerUid) allowedBatchIds.add(String(b.batchId));
+      else if (Array.isArray(b.studentUids) && b.studentUids.includes(callerUid)) allowedBatchIds.add(String(b.batchId));
+    });
+    const exStore = readExtraExercisesStore();
+    const exercises = Object.values(exStore.exercises || {})
+      .filter((it) => {
+        if (!it || !allowedBatchIds.has(String(it.batchId || ''))) return false;
+        if (!isSameExLessonIdServer(it.lessonId, lessonId)) return false;
+        if (callerRole !== 'admin' && callerRole !== 'teacher' && !it.showInLessonPage) return false;
+        return true;
+      })
+      .sort((a, b) => (Number(a.orderNum || a.order) || 1) - (Number(b.orderNum || b.order) || 1));
+    const subStore = readExerciseSubmissionsStore();
+    const submissions = Object.values(subStore.submissions || {})
+      .filter((s) => s && String(s.studentUid) === callerUid && isSameExLessonIdServer(s.lessonId, lessonId))
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    return res.json({ success: true, exercises, submissions });
+  } catch (err) {
+    console.error('GET /api/lessons/:lessonId/extra-exercises error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to load batch extra exercises.' });
+  }
+});
+
+app.get('/api/lessons/:lessonId/my-submissions', requireAuthToken, (req, res) => {
+  try {
+    const callerUid = String(req.authUser?.uid || '').trim();
+    const lessonId = String(req.params.lessonId || '').trim();
+    const subStore = readExerciseSubmissionsStore();
+    const submissions = Object.values(subStore.submissions || {})
+      .filter((s) => s && String(s.studentUid) === callerUid && isSameExLessonIdServer(s.lessonId, lessonId))
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    return res.json({ success: true, submissions });
+  } catch (err) {
+    console.error('GET /api/lessons/:lessonId/my-submissions error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to load submissions.' });
+  }
+});
+
+app.post('/api/lessons/:lessonId/exercise-submissions', requireAuthToken, jsonParser, (req, res) => {
+  try {
+    const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const callerUid = String(req.authUser?.uid || '').trim();
+    const callerName = String(req.authUser?.username || req.authUser?.displayName || req.authUser?.email || 'Student').trim().slice(0, 100);
+    const lessonId = String(req.params.lessonId || '').trim();
+    const body = req.body || {};
+    const exerciseId = String(body.exerciseId || '').trim().slice(0, 160);
+    if (!exerciseId) return res.status(400).json({ success: false, error: 'exerciseId is required.' });
+    const exerciseSource = String(body.exerciseSource || 'standard').trim().toLowerCase() === 'extra' ? 'extra' : 'standard';
+    const classesStore = readClassesStore();
+    const studentBatches = Object.values(classesStore.batches || {}).filter((b) => b && Array.isArray(b.studentUids) && b.studentUids.includes(callerUid));
+    let batchId = '';
+    if (exerciseSource === 'extra') {
+      const exStore = readExtraExercisesStore();
+      const extraRec = exStore.exercises?.[exerciseId];
+      if (!extraRec) return res.status(404).json({ success: false, error: 'Extra exercise not found.' });
+      batchId = String(extraRec.batchId || '');
+      const enrolled = studentBatches.some((b) => String(b.batchId) === batchId);
+      if (!enrolled && callerRole !== 'admin' && callerRole !== 'teacher') {
+        return res.status(403).json({ success: false, error: 'You are not enrolled in the batch for this extra exercise.' });
+      }
+    } else {
+      const matched = studentBatches.find((b) => b.lessonId && isSameExLessonIdServer(b.lessonId, lessonId)) || studentBatches[0] || null;
+      batchId = matched ? String(matched.batchId || '') : '';
+    }
+    const skill = normalizeExSkillServer(body.skill || 'reading');
+    const isOpenAnswer = Boolean(body.isOpenAnswer);
+    const maxPointsRaw = Number(body.maxPoints ?? (isOpenAnswer ? 10 : 1));
+    const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : isOpenAnswer ? 10 : 1;
+    const isCorrect = body.isCorrect === undefined || body.isCorrect === null ? null : Boolean(body.isCorrect);
+    const pronRaw = body.pronunciationScore === undefined || body.pronunciationScore === null ? null : Number(body.pronunciationScore);
+    const pronunciationScore = pronRaw !== null && Number.isFinite(pronRaw) ? Math.max(0, Math.min(100, Math.round(pronRaw))) : null;
+    const autoScore = isOpenAnswer
+      ? 0
+      : pronunciationScore !== null
+      ? Math.round((pronunciationScore / 100) * maxPoints * 10) / 10
+      : isCorrect
+      ? maxPoints
+      : 0;
+    const now = new Date().toISOString();
+    const deterministicId = `exsub_${callerUid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)}_${normExLessonKeyServer(lessonId).slice(0, 32)}_${exerciseSource}_${exerciseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}`;
+    const subStore = readExerciseSubmissionsStore();
+    const prev = subStore.submissions?.[deterministicId];
+    const saved = {
+      id: deterministicId,
+      studentUid: callerUid,
+      studentName: callerName,
+      batchId,
+      lessonId,
+      lessonTitle: String(body.lessonTitle || '').trim().slice(0, 200),
+      exerciseSource,
+      exerciseId,
+      skill,
+      exerciseType: String(body.exerciseType || '').trim().slice(0, 60),
+      questionSnapshot: String(body.questionSnapshot || '').trim().slice(0, 800),
+      studentAnswer: String(body.studentAnswer ?? '').trim().slice(0, 4000),
+      selectedOption: String(body.selectedOption ?? '').trim().slice(0, 500),
+      pronunciationScore,
+      isCorrect,
+      autoScore,
+      maxPoints,
+      isOpenAnswer,
+      status: isOpenAnswer ? 'pending_review' : 'auto_graded',
+      teacherScore: null,
+      teacherFeedback: '',
+      gradedByUid: '',
+      gradedByName: '',
+      gradedAt: '',
+      submittedAt: prev?.submittedAt || now,
+      updatedAt: now
+    };
+    subStore.submissions[deterministicId] = saved;
+    writeExerciseSubmissionsStore(subStore);
+    return res.json({ success: true, submission: saved });
+  } catch (err) {
+    console.error('POST /api/lessons/:lessonId/exercise-submissions error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to save student answer.' });
+  }
+});
+
+app.get('/api/teacher/student-answers', requireTeacherOrAdminToken, (req, res) => {
+  try {
+    const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const callerUid = String(req.authUser?.uid || '').trim();
+    const batchFilter = String(req.query?.batchId || '').trim();
+    const lessonFilter = String(req.query?.lessonId || '').trim();
+    const skillFilter = String(req.query?.skill || '').trim().toLowerCase();
+    const sourceFilter = String(req.query?.source || '').trim().toLowerCase();
+    const statusFilter = String(req.query?.status || '').trim().toLowerCase();
+    const searchQ = String(req.query?.search || '').trim().toLowerCase();
+    const classesStore = readClassesStore();
+    const allBatches = Object.values(classesStore.batches || {}).filter(Boolean);
+    const visibleBatches = callerRole === 'admin' ? allBatches : allBatches.filter((b) => String(b.teacherUid || '').trim() === callerUid);
+    const visibleBatchIds = new Set(visibleBatches.map((b) => String(b.batchId)));
+    const enrolledStudentIds = new Set();
+    visibleBatches.forEach((b) => (Array.isArray(b.studentUids) ? b.studentUids : []).forEach((u) => enrolledStudentIds.add(String(u))));
+    const subStore = readExerciseSubmissionsStore();
+    const scopedAll = Object.values(subStore.submissions || {})
+      .filter((s) => {
+        if (!s) return false;
+        if (callerRole === 'admin') return true;
+        return visibleBatchIds.has(String(s.batchId || '')) || enrolledStudentIds.has(String(s.studentUid || ''));
+      })
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const filtered = scopedAll.filter((s) => {
+      if (batchFilter && batchFilter !== 'all') {
+        const targetBatch = visibleBatches.find((b) => String(b.batchId) === batchFilter);
+        const inTarget = String(s.batchId) === batchFilter || (targetBatch && Array.isArray(targetBatch.studentUids) && targetBatch.studentUids.includes(s.studentUid));
+        if (!inTarget) return false;
+      }
+      if (lessonFilter && lessonFilter !== 'all' && !isSameExLessonIdServer(s.lessonId, lessonFilter)) return false;
+      if (skillFilter && skillFilter !== 'all' && String(s.skill) !== skillFilter) return false;
+      if (sourceFilter && sourceFilter !== 'all' && String(s.exerciseSource) !== sourceFilter) return false;
+      if (statusFilter && statusFilter !== 'all' && String(s.status) !== statusFilter) return false;
+      if (searchQ) {
+        const hay = `${s.studentName} ${s.lessonTitle} ${s.lessonId} ${s.questionSnapshot} ${s.studentAnswer} ${s.skill}`.toLowerCase();
+        if (!hay.includes(searchQ)) return false;
+      }
+      return true;
+    });
+    let pendingReview = 0;
+    let graded = 0;
+    let autoGraded = 0;
+    let scoreSum = 0;
+    let scoreCount = 0;
+    scopedAll.forEach((s) => {
+      if (s.status === 'pending_review') pendingReview++;
+      else if (s.status === 'graded') graded++;
+      else autoGraded++;
+      const earned = s.teacherScore !== null && s.teacherScore !== undefined ? s.teacherScore : s.isOpenAnswer ? null : s.autoScore;
+      if (earned !== null && Number(s.maxPoints) > 0) {
+        scoreSum += Math.max(0, Math.min(100, (Number(earned) / Number(s.maxPoints)) * 100));
+        scoreCount++;
+      }
+    });
+    return res.json({
+      success: true,
+      submissions: filtered,
+      stats: {
+        total: scopedAll.length,
+        pendingReview,
+        graded,
+        autoGraded,
+        averageScorePct: scoreCount > 0 ? Math.round(scoreSum / scoreCount) : 0
+      }
+    });
+  } catch (err) {
+    console.error('GET /api/teacher/student-answers error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to load student answers.' });
+  }
+});
+
+app.put('/api/teacher/student-answers/:id/grade', requireTeacherOrAdminToken, jsonParser, (req, res) => {
+  try {
+    const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const callerUid = String(req.authUser?.uid || '').trim();
+    const callerName = String(req.authUser?.username || req.authUser?.displayName || 'Teacher').trim().slice(0, 80);
+    const subId = String(req.params.id || '').trim();
+    const subStore = readExerciseSubmissionsStore();
+    const existing = subStore.submissions?.[subId];
+    if (!existing) return res.status(404).json({ success: false, error: 'Student answer submission not found.' });
+    if (callerRole !== 'admin') {
+      const classesStore = readClassesStore();
+      const teacherBatches = Object.values(classesStore.batches || {}).filter((b) => b && String(b.teacherUid || '').trim() === callerUid);
+      const allowed = teacherBatches.some(
+        (b) => String(b.batchId) === String(existing.batchId) || (Array.isArray(b.studentUids) && b.studentUids.includes(existing.studentUid))
+      );
+      if (!allowed) return res.status(403).json({ success: false, error: 'You can only grade answers for students in your assigned batches.' });
+    }
+    const rawScore = Number(req.body?.teacherScore);
+    const maxPts = Number(existing.maxPoints) > 0 ? Number(existing.maxPoints) : 1;
+    if (!Number.isFinite(rawScore) || rawScore < 0 || rawScore > maxPts) {
+      return res.status(400).json({ success: false, error: `Score must be between 0 and ${maxPts}.` });
+    }
+    const teacherScore = Math.round(rawScore * 10) / 10;
+    const teacherFeedback = String(req.body?.teacherFeedback ?? '').trim().slice(0, 2000);
+    const now = new Date().toISOString();
+    const updated = {
+      ...existing,
+      status: 'graded',
+      teacherScore,
+      teacherFeedback,
+      gradedByUid: callerUid,
+      gradedByName: callerName,
+      gradedAt: now,
+      updatedAt: now
+    };
+    subStore.submissions[subId] = updated;
+    writeExerciseSubmissionsStore(subStore);
+    return res.json({ success: true, submission: updated });
+  } catch (err) {
+    console.error('PUT /api/teacher/student-answers/:id/grade error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to save grade.' });
   }
 });
 

@@ -50,6 +50,300 @@
   let exerciseAnswersState = { listening: {}, reading: {} }; // { listening: { qNum: bool }, reading: { qNum: bool } }
   const autoReviewedLessons = new Set();
   let studentSlideDecks = [];
+  let batchExtraExercises = [];
+  let myExerciseSubmissionsByKey = {};
+  let activeExtraFetchToken = 0;
+
+  function getExerciseSubmissionKey(source, exerciseId) {
+    const src = String(source || 'standard').trim().toLowerCase() === 'extra' ? 'extra' : 'standard';
+    return `${src}:${String(exerciseId || '').trim()}`;
+  }
+
+  function safeStudentMediaUrl(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (/^(javascript|vbscript|data):/i.test(s)) return '';
+    if (/^(https?:\/\/|\/|\.\/)/i.test(s)) return s;
+    return s;
+  }
+
+  function shortExerciseHash(text) {
+    const str = String(text || '');
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36).slice(0, 8);
+  }
+
+  function getStableExerciseId(ex, sectionKey, fallbackIdx) {
+    if (ex && ex.isExtra && (ex.extraId || ex.id)) return String(ex.extraId || ex.id).trim();
+    if (ex && ex.id && String(ex.id).trim()) return String(ex.id).trim();
+    const orderNum = Number(ex && (ex.order || ex.orderNum)) || fallbackIdx || 1;
+    const basis = String((ex && (ex.question || ex.audioText || ex.chinese || ex.pinyin)) || '').trim();
+    return `${String(sectionKey || 'reading').replace(/[^a-z0-9_-]/gi, '')}_q${orderNum}_${shortExerciseHash(basis)}`;
+  }
+
+  async function getSignedInAuthToken() {
+    try {
+      if (window.LinguaAuth && typeof window.LinguaAuth.getIdToken === 'function') {
+        const tok = await window.LinguaAuth.getIdToken();
+        if (tok && String(tok).trim()) return String(tok).trim();
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  async function callLessonExercisesApi(path, options = {}) {
+    const token = await getSignedInAuthToken();
+    if (!token) return null;
+    const headers = Object.assign({ Accept: 'application/json' }, options.headers || {}, {
+      Authorization: `Bearer ${token}`
+    });
+    const fetchOpts = Object.assign({ cache: 'no-store' }, options, { headers });
+    try {
+      if (window.LinguaBackend && typeof window.LinguaBackend.ensureWorkerBaseResolved === 'function') {
+        await window.LinguaBackend.ensureWorkerBaseResolved(1200).catch(() => {});
+      }
+      if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+        const attempt = await window.LinguaBackend.fetchApiWithFailover(path, fetchOpts, { retries: 0, timeoutMs: 10000 });
+        if (!attempt?.res?.ok) return null;
+        return attempt?.parsed?.data || null;
+      }
+      const base =
+        window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function'
+          ? String(window.LinguaBackend.getApiBase() || '').replace(/\/+$/, '')
+          : '';
+      const resp = await fetch(`${base}${path}`, fetchOpts);
+      if (!resp.ok) return null;
+      return await resp.json().catch(() => null);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function getBatchExtraForSkill(lesson, skill) {
+    if (!lesson || !Array.isArray(batchExtraExercises) || !batchExtraExercises.length) return [];
+    const targetSkill = String(skill || '').trim().toLowerCase();
+    return batchExtraExercises
+      .filter((it) => {
+        if (!it || !isSameLessonId(it.lessonId, lesson.id)) return false;
+        if (it.showInLessonPage === false) return false;
+        return String(it.skill || '').trim().toLowerCase() === targetSkill;
+      })
+      .sort((a, b) => (Number(a.orderNum || a.order) || 1) - (Number(b.orderNum || b.order) || 1));
+  }
+
+  function isExtraOpenAnswerItem(it) {
+    if (!it) return false;
+    const t = String(it.type || '').trim().toLowerCase();
+    return Boolean(it.isOpenAnswer) || t === 'open-response';
+  }
+
+  function mapExtraExerciseToNormalized(ex, idx) {
+    const type = String(ex.type || (ex.skill === 'listening' ? 'listening' : ex.skill === 'speaking' ? 'pronunciation' : 'multiple-choice')).trim().toLowerCase();
+    return {
+      ...ex,
+      _idx: 10000 + idx,
+      isExtra: true,
+      exerciseSource: 'extra',
+      extraId: String(ex.id || ''),
+      lessonId: ex.lessonId,
+      order: 1000 + (Number(ex.orderNum || ex.order) || idx + 1),
+      type,
+      answer: firstNonEmptyVal(ex.correctAnswer, ex.answer),
+      maxPoints: Number(ex.maxPoints) > 0 ? Number(ex.maxPoints) : isExtraOpenAnswerItem(ex) ? 10 : 1,
+      isOpenAnswer: isExtraOpenAnswerItem(ex)
+    };
+  }
+
+  function renderTeacherFeedbackInlineHTML(sub) {
+    if (!sub || typeof sub !== 'object') return '';
+    const status = String(sub.status || '').trim().toLowerCase();
+    const feedback = String(sub.teacherFeedback || '').trim();
+    const grader = String(sub.gradedByName || 'Teacher').trim();
+    const maxPts = Number(sub.maxPoints) > 0 ? Number(sub.maxPoints) : 10;
+    const hasTeacherScore = sub.teacherScore !== null && sub.teacherScore !== undefined && Number.isFinite(Number(sub.teacherScore));
+    if (status === 'graded' || (hasTeacherScore && feedback)) {
+      const scoreTxt = hasTeacherScore ? `${Number(sub.teacherScore)} / ${maxPts} pts` : 'Reviewed';
+      return `
+        <div class="lp-teacher-feedback-box is-graded">
+          <div class="lp-teacher-feedback-head">
+            <span class="lp-tfb-label">Teacher Grade</span>
+            <span class="lp-tfb-score">${escapeHTML(scoreTxt)}</span>
+          </div>
+          ${feedback ? `<p class="lp-teacher-feedback-text">${wrapChineseInKaiti(escapeHTML(feedback))}</p>` : ''}
+          <div class="lp-teacher-feedback-meta">Graded by ${escapeHTML(grader)}</div>
+        </div>
+      `;
+    }
+    if (status === 'pending_review') {
+      return `
+        <div class="lp-teacher-feedback-box is-pending">
+          <div class="lp-teacher-feedback-head">
+            <span class="lp-tfb-label">Submitted</span>
+            <span class="lp-tfb-score">Waiting for teacher review</span>
+          </div>
+        </div>
+      `;
+    }
+    if (feedback) {
+      return `
+        <div class="lp-teacher-feedback-box is-graded">
+          <div class="lp-teacher-feedback-head">
+            <span class="lp-tfb-label">Teacher Note</span>
+            <span class="lp-tfb-score">${escapeHTML(grader)}</span>
+          </div>
+          <p class="lp-teacher-feedback-text">${wrapChineseInKaiti(escapeHTML(feedback))}</p>
+        </div>
+      `;
+    }
+    return '';
+  }
+
+  function buildExtraOpenAnswerCardHTML(ex, skillKey, idx, mediaFbGuard) {
+    const exId = String(ex.id || ex.extraId || `extra_open_${skillKey}_${idx}`);
+    const sub = myExerciseSubmissionsByKey[getExerciseSubmissionKey('extra', exId)] || null;
+    const maxPts = Number(ex.maxPoints) > 0 ? Number(ex.maxPoints) : 10;
+    const prompt = String(ex.question || ex.targetText || ex.title || 'Write your answer below.').trim();
+    const audioRaw = safeStudentMediaUrl(ex.audioUrl || '');
+    const audioSrc = audioRaw ? backendAssetUrl(audioRaw) : '';
+    const imgRaw = safeStudentMediaUrl(ex.imageUrl || '');
+    const imgSrc = imgRaw ? backendAssetUrl(imgRaw) : '';
+    const prevVal = sub ? String(sub.studentAnswer || '') : '';
+    const spokenHint = String(ex.audioText || ex.targetText || '').trim();
+    const safeDom = `${skillKey}-${idx}-${shortExerciseHash(exId)}`;
+    return `
+      <div class="quiz-card-item lp-open-answer-card" data-open-card="${escapeHTML(safeDom)}">
+        <div class="lp-open-answer-head">
+          <div class="quiz-question-number" style="margin:0;">
+            Open Answer • ${escapeHTML(skillKey.charAt(0).toUpperCase() + skillKey.slice(1))}
+            <span class="lp-extra-tag">Batch Extra</span>
+          </div>
+          <span class="lp-open-points">${escapeHTML(String(maxPts))} pts</span>
+        </div>
+        ${ex.pinyin ? `<div class="quiz-pinyin-cue-bar"><span class="quiz-pinyin-cue-label">Pinyin:</span><span class="quiz-pinyin-cue-value">${escapeHTML(ex.pinyin)}</span></div>` : ''}
+        <h4 class="quiz-question-text">${wrapChineseInKaiti(escapeHTML(prompt))}</h4>
+        ${ex.meaning ? `<div class="lp-open-subline">${escapeHTML(ex.meaning)}</div>` : ''}
+        ${
+          imgSrc
+            ? `<div class="lp-open-media-wrap"><img src="${escapeHTML(imgSrc)}" data-lp-media-raw="${escapeHTML(imgRaw)}" alt="Exercise prompt image" loading="lazy" onerror="${mediaFbGuard || ''} this.style.display='none';" /></div>`
+            : ''
+        }
+        ${
+          audioSrc
+            ? `<div class="quiz-audio-bar"><audio src="${escapeHTML(audioSrc)}" data-tts-text="${escapeHTML(spokenHint)}" controls preload="metadata" class="quiz-audio-player" onerror="${mediaFbGuard || ''}"></audio></div>`
+            : spokenHint
+            ? `<div class="quiz-audio-bar"><button type="button" class="quiz-tts-btn" data-speak-text="${escapeHTML(spokenHint)}">🔊 Listen</button></div>`
+            : ''
+        }
+        <textarea
+          class="lp-open-answer-input"
+          rows="4"
+          maxlength="4000"
+          data-open-textarea
+          placeholder="Type your response here…"
+          aria-label="Your open answer"
+        >${escapeHTML(prevVal)}</textarea>
+        <div class="lp-open-answer-actions">
+          <button
+            type="button"
+            class="btn btn-primary lp-open-answer-submit"
+            data-open-ex-id="${escapeHTML(exId)}"
+            data-open-skill="${escapeHTML(skillKey)}"
+            data-open-type="${escapeHTML(String(ex.type || 'open-response'))}"
+            data-open-max-points="${escapeHTML(String(maxPts))}"
+            data-open-question="${escapeHTML(prompt.slice(0, 600))}"
+          >${sub ? 'Update Answer' : 'Submit Answer'}</button>
+          <span class="lp-open-answer-status" data-open-status></span>
+        </div>
+        <div data-open-feedback-slot>${renderTeacherFeedbackInlineHTML(sub)}</div>
+      </div>
+    `;
+  }
+
+  function bindOpenAnswerCards(panel, lesson) {
+    if (!panel || !lesson) return;
+    panel.querySelectorAll('.lp-open-answer-card').forEach((card) => {
+      const btn = card.querySelector('.lp-open-answer-submit');
+      const ta = card.querySelector('[data-open-textarea]');
+      const statusEl = card.querySelector('[data-open-status]');
+      const fbSlot = card.querySelector('[data-open-feedback-slot]');
+      if (!btn || !ta) return;
+      btn.onclick = async () => {
+        const answerText = String(ta.value || '').trim();
+        if (!answerText) {
+          if (statusEl) statusEl.textContent = 'Please type an answer before submitting.';
+          ta.focus();
+          return;
+        }
+        const token = await getSignedInAuthToken();
+        if (!token) {
+          if (statusEl) statusEl.textContent = 'Please sign in to submit your answer to your teacher.';
+          return;
+        }
+        btn.disabled = true;
+        if (statusEl) statusEl.textContent = 'Submitting…';
+        const saved = await submitLessonExerciseAnswer({
+          lessonId: lesson.id,
+          lessonTitle: lesson.title || '',
+          exerciseSource: 'extra',
+          exerciseId: btn.getAttribute('data-open-ex-id') || '',
+          skill: btn.getAttribute('data-open-skill') || 'reading',
+          exerciseType: btn.getAttribute('data-open-type') || 'open-response',
+          questionSnapshot: btn.getAttribute('data-open-question') || '',
+          studentAnswer: answerText,
+          isOpenAnswer: true,
+          maxPoints: Number(btn.getAttribute('data-open-max-points')) || 10
+        });
+        btn.disabled = false;
+        if (saved) {
+          btn.textContent = 'Update Answer';
+          if (statusEl) statusEl.textContent = 'Saved for teacher grading.';
+          if (fbSlot) fbSlot.innerHTML = renderTeacherFeedbackInlineHTML(saved);
+        } else {
+          if (statusEl) statusEl.textContent = 'Could not submit right now. Please try again.';
+        }
+      };
+    });
+  }
+
+  async function submitLessonExerciseAnswer(payload) {
+    if (!payload || !payload.lessonId || !payload.exerciseId) return null;
+    const data = await callLessonExercisesApi(`/api/lessons/${encodeURIComponent(payload.lessonId)}/exercise-submissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (data && data.success && data.submission) {
+      const sub = data.submission;
+      const key = getExerciseSubmissionKey(sub.exerciseSource || payload.exerciseSource, sub.exerciseId || payload.exerciseId);
+      myExerciseSubmissionsByKey[key] = sub;
+      return sub;
+    }
+    return null;
+  }
+
+  async function fetchBatchExtraExercisesAndSubmissions(lessonId) {
+    if (!lessonId) return;
+    const token = ++activeExtraFetchToken;
+    const data = await callLessonExercisesApi(`/api/lessons/${encodeURIComponent(lessonId)}/extra-exercises`);
+    if (token !== activeExtraFetchToken) return;
+    if (!activeLesson || !isSameLessonId(activeLesson.id, lessonId)) return;
+    if (!data || !data.success) return;
+    batchExtraExercises = Array.isArray(data.exercises) ? data.exercises : [];
+    const nextSubs = {};
+    (Array.isArray(data.submissions) ? data.submissions : []).forEach((s) => {
+      if (!s || !s.exerciseId) return;
+      nextSubs[getExerciseSubmissionKey(s.exerciseSource, s.exerciseId)] = s;
+    });
+    myExerciseSubmissionsByKey = nextSubs;
+    renderListeningSection(activeLesson);
+    renderReadingSection(activeLesson);
+    renderWritingSection(activeLesson);
+    renderPronunciationSection(activeLesson);
+  }
 
   async function loadStudentSlideDecks() {
     if (!window.LinguaAuth || typeof window.LinguaAuth.fetchStudentLessonSlideDecks !== 'function') {
@@ -4106,6 +4400,8 @@
       writingAutoAdvanceTimer = null;
     }
     exerciseAnswersState = { listening: {}, reading: {} };
+    batchExtraExercises = [];
+    myExerciseSubmissionsByKey = {};
 
     saveUserLearningState(
       {
@@ -4137,6 +4433,7 @@
         renderBonusSection(lesson, { force: true });
       }
       switchWorkspaceTab(initialTab, { skipSave: true });
+      fetchBatchExtraExercisesAndSubmissions(lesson.id);
     } else {
       window.location.href = `lessons.html?lesson=${encodeURIComponent(lesson.id)}`;
       return;
@@ -4168,6 +4465,9 @@
     pauseWorkspaceVideo();
 
     activeLesson = null;
+    batchExtraExercises = [];
+    myExerciseSubmissionsByKey = {};
+    activeExtraFetchToken += 1;
     renderContinueLessonBanner();
 
     if (updateUrl) {
@@ -5065,7 +5365,15 @@
           optionDImage: isTextOnly ? '' : firstNonEmptyVal(raw.optionDImage, raw.OptionDImage, raw['Option D Image'], raw.option_d_image),
           optionEImage: isTextOnly ? '' : firstNonEmptyVal(raw.optionEImage, raw.OptionEImage, raw['Option E Image'], raw.option_e_image),
           answer: firstNonEmptyVal(raw.answer, raw.Answer, raw.correct, raw.correctAnswer),
-          explanation: firstNonEmptyVal(raw.explanation, raw.Explanation)
+          explanation: firstNonEmptyVal(raw.explanation, raw.Explanation),
+          id: firstNonEmptyVal(raw.id, raw.extraId),
+          isExtra: Boolean(raw.isExtra),
+          exerciseSource: raw.isExtra ? 'extra' : 'standard',
+          extraId: firstNonEmptyVal(raw.extraId, raw.isExtra ? raw.id : ''),
+          isOpenAnswer: Boolean(raw.isOpenAnswer),
+          maxPoints: Number(raw.maxPoints) > 0 ? Number(raw.maxPoints) : 1,
+          rubricHint: firstNonEmptyVal(raw.rubricHint),
+          createdByName: firstNonEmptyVal(raw.createdByName)
         };
       })
       .sort((a, b) => (a.order - b.order) || (a._idx - b._idx));
@@ -5080,6 +5388,9 @@
   function renderListeningSection(lesson) {
     const lessonEx = allExercises.filter(ex => isSameLessonId(ex.lessonId || ex.lesson_id, lesson.id));
     const listeningEx = lessonEx.filter(ex => isListeningExerciseType(ex.type));
+    const extraListeningAll = getBatchExtraForSkill(lesson, 'listening');
+    const extraListeningQuiz = extraListeningAll.filter((it) => !isExtraOpenAnswerItem(it)).map(mapExtraExerciseToNormalized);
+    const extraListeningOpen = extraListeningAll.filter(isExtraOpenAnswerItem);
 
     renderQuizSectionIntoPanel({
       panelId: 'panel-listening',
@@ -5089,7 +5400,8 @@
       nextBtnId: 'btnNextToReading',
       nextBtnLabel: 'Continue to Reading 📖 →',
       nextTab: 'reading',
-      exercisesList: normalizeLessonExercises(lesson, listeningEx),
+      exercisesList: normalizeLessonExercises(lesson, listeningEx.concat(extraListeningQuiz)),
+      extraOpenItems: extraListeningOpen,
       lesson
     });
   }
@@ -5100,6 +5412,9 @@
       const t = String(ex.type || '').trim().toLowerCase();
       return !isListeningExerciseType(t) && t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match';
     });
+    const extraReadingAll = getBatchExtraForSkill(lesson, 'reading');
+    const extraReadingQuiz = extraReadingAll.filter((it) => !isExtraOpenAnswerItem(it)).map(mapExtraExerciseToNormalized);
+    const extraReadingOpen = extraReadingAll.filter(isExtraOpenAnswerItem);
 
     renderQuizSectionIntoPanel({
       panelId: 'panel-reading',
@@ -5109,7 +5424,8 @@
       nextBtnId: 'btnNextToWriting',
       nextBtnLabel: 'Continue to Writing 🖌️ →',
       nextTab: 'writing',
-      exercisesList: normalizeLessonExercises(lesson, readingEx),
+      exercisesList: normalizeLessonExercises(lesson, readingEx.concat(extraReadingQuiz)),
+      extraOpenItems: extraReadingOpen,
       lesson
     });
   }
@@ -5123,6 +5439,7 @@
     nextBtnLabel,
     nextTab,
     exercisesList,
+    extraOpenItems = [],
     lesson
   }) {
     const panel = document.getElementById(panelId);
@@ -5473,7 +5790,12 @@
       }
     });
 
-    if (exercisesList.length === 0) {
+    const openSkillKey = sectionKey === 'listening' ? 'listening' : String(sectionKey || '').startsWith('writing') ? 'writing' : 'reading';
+    const openCardsHtml = Array.isArray(extraOpenItems) && extraOpenItems.length
+      ? extraOpenItems.map((it, idx) => buildExtraOpenAnswerCardHTML(it, openSkillKey, idx, mediaFbGuard)).join('')
+      : '';
+
+    if (exercisesList.length === 0 && !openCardsHtml) {
       const emptyIcon = sectionKey === 'listening' ? '🎧' : '📖';
       const emptyTitle =
         sectionKey === 'listening'
@@ -5512,16 +5834,22 @@
       return;
     }
 
+    const openCount = Array.isArray(extraOpenItems) ? extraOpenItems.length : 0;
+    const totalShown = exercisesList.length + openCount;
     panel.innerHTML = `
       <div class="exercises-workspace">
         <div class="quiz-header-bar">
           <div>
             <h3 style="margin: 0 0 4px; font-size: 1.3rem; font-weight: 800;">${escapeHTML(heading)}</h3>
-            <span class="quiz-progress-counter">${exercisesList.length} ${exercisesList.length === 1 ? 'Question' : 'Questions'}</span>
+            <span class="quiz-progress-counter">${totalShown} ${totalShown === 1 ? 'Question' : 'Questions'}</span>
           </div>
-          <div class="quiz-score-badge" id="quizScoreBadge-${sectionKey}">
-            <span>⭐ Score: 0 / ${exercisesList.length}</span>
-          </div>
+          ${
+            exercisesList.length > 0
+              ? `<div class="quiz-score-badge" id="quizScoreBadge-${sectionKey}">
+                  <span>⭐ Score: 0 / ${exercisesList.length}</span>
+                </div>`
+              : ''
+          }
         </div>
 
         <div class="quiz-questions-stack">
@@ -5608,12 +5936,16 @@
                         hasAudioControls &&
                         cleanGroupT &&
                         (cleanGroupT === cleanRowQ || cleanGroupT.includes(cleanRowQ));
+                      const exStableId = getStableExerciseId(ex, sectionKey, qNum);
+                      const exSource = ex.isExtra ? 'extra' : 'standard';
+                      const exSub = myExerciseSubmissionsByKey[getExerciseSubmissionKey(exSource, exStableId)] || null;
                       return `
-                      <div class="quiz-shared-question-row" id="quizCard-${domId}" data-audio-text="${escapeHTML(ex.audioText || '')}">
+                      <div class="quiz-shared-question-row" id="quizCard-${domId}" data-audio-text="${escapeHTML(ex.audioText || '')}" data-question-text="${escapeHTML(cleanRowQ || block.groupTitle || '')}" data-ex-source="${exSource}" data-ex-id="${escapeHTML(exStableId)}" data-ex-type="${escapeHTML(ex.type || 'shared-match')}" data-ex-max-points="${escapeHTML(String(Number(ex.maxPoints) || 1))}">
                         <div class="quiz-shared-row-main">
                           <div class="quiz-shared-row-prompt">
                             <span class="quiz-shared-row-num">${qNum}.</span>
                             <div class="quiz-shared-row-text">
+                              ${ex.isExtra ? `<span class="lp-extra-tag" style="margin-bottom:4px;">Batch Extra</span>` : ''}
                               ${ex.pinyin ? `<div class="quiz-shared-row-pinyin">${escapeHTML(ex.pinyin)}</div>` : ''}
                               ${
                                 cleanRowQ && !isRedundantRowPrompt
@@ -5647,6 +5979,7 @@
                           <div class="quiz-feedback-status" id="feedbackStatus-${domId}"></div>
                           <p class="quiz-explanation-text" id="feedbackText-${domId}"></p>
                         </div>
+                        ${renderTeacherFeedbackInlineHTML(exSub)}
                       </div>
                     `;
                     }).join('')}
@@ -5679,10 +6012,13 @@
                       answer: ex.answer || '',
                       explanation: ex.explanation || ''
                     });
+                    const exStableId = getStableExerciseId(ex, sectionKey, qNum);
+                    const exSource = ex.isExtra ? 'extra' : 'standard';
+                    const exSub = myExerciseSubmissionsByKey[getExerciseSubmissionKey(exSource, exStableId)] || null;
                     return `
-                      <div class="quiz-picture-blank-card" id="quizCard-${domId}" data-question-text="${escapeHTML(displayQuestion)}">
+                      <div class="quiz-picture-blank-card" id="quizCard-${domId}" data-question-text="${escapeHTML(displayQuestion)}" data-ex-source="${exSource}" data-ex-id="${escapeHTML(exStableId)}" data-ex-type="${escapeHTML(ex.type || 'fill-blank')}" data-ex-max-points="${escapeHTML(String(Number(ex.maxPoints) || 1))}">
                         <div class="quiz-picture-blank-head">
-                          <span>Question ${qNum} · Fill in Blank</span>
+                          <span>Question ${qNum} · Fill in Blank ${ex.isExtra ? '<span class="lp-extra-tag">Batch Extra</span>' : ''}</span>
                           ${inlineSentence.blankCount > 1 ? `<span>${inlineSentence.blankCount} blanks</span>` : ''}
                         </div>
                         <div class="quiz-picture-blank-media">
@@ -5787,8 +6123,11 @@
                 })
               : null;
 
+            const exStableId = getStableExerciseId(ex, sectionKey, qNum);
+            const exSource = ex.isExtra ? 'extra' : 'standard';
+            const exSub = myExerciseSubmissionsByKey[getExerciseSubmissionKey(exSource, exStableId)] || null;
             return `
-              <div class="quiz-card-item" id="quizCard-${domId}" data-audio-text="${escapeHTML(ex.audioText || '')}" data-question-text="${escapeHTML(displayQuestion)}">
+              <div class="quiz-card-item" id="quizCard-${domId}" data-audio-text="${escapeHTML(ex.audioText || '')}" data-question-text="${escapeHTML(displayQuestion)}" data-ex-source="${exSource}" data-ex-id="${escapeHTML(exStableId)}" data-ex-type="${escapeHTML(ex.type || 'multiple-choice')}" data-ex-max-points="${escapeHTML(String(Number(ex.maxPoints) || 1))}">
                 <div class="quiz-question-number">Question ${qNum} • ${
               isFillBlank
                 ? 'Fill in Blank'
@@ -5799,7 +6138,7 @@
                 : isImageChoice
                 ? 'Picture Multiple Choice'
                 : 'Multiple Choice'
-            }</div>
+            }${ex.isExtra ? ' <span class="lp-extra-tag">Batch Extra</span>' : ''}</div>
                 ${
                   displayPinyin
                     ? `
@@ -5920,9 +6259,11 @@
                   <div class="quiz-feedback-status" id="feedbackStatus-${domId}"></div>
                   <p class="quiz-explanation-text" id="feedbackText-${domId}"></p>
                 </div>
+                ${renderTeacherFeedbackInlineHTML(exSub)}
               </div>
             `;
           }).join('')}
+          ${openCardsHtml}
         </div>
 
         <div class="quiz-reset-bar">
@@ -5932,6 +6273,7 @@
       </div>
     `;
 
+    bindOpenAnswerCards(panel, lesson);
     if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
       window.LinguaBackend.hydrateMediaElements(panel);
     }
@@ -6367,6 +6709,20 @@
           }
     });
     if (activeLesson) {
+      const exId = card.dataset.exId || getStableExerciseId({ question: questionText }, sectionKey, qNum);
+      submitLessonExerciseAnswer({
+        lessonId: activeLesson.id,
+        lessonTitle: activeLesson.title || '',
+        exerciseSource: card.dataset.exSource === 'extra' ? 'extra' : 'standard',
+        exerciseId: exId,
+        skill: resolvedSkill,
+        exerciseType: card.dataset.exType || 'fill-blank',
+        questionSnapshot: questionText.slice(0, 600),
+        studentAnswer: inputEls.map((el) => String(el.value || '').trim()).join(' | '),
+        isCorrect: allCorrect,
+        isOpenAnswer: false,
+        maxPoints: Number(card.dataset.exMaxPoints) || 1
+      });
       if (String(sectionKey || '').startsWith('writing')) {
         markWorkspaceTabSessionSatisfied(activeLesson.id, 'writing');
       }
@@ -6518,6 +6874,21 @@
           }
     });
     if (activeLesson) {
+      const exId = card.dataset.exId || getStableExerciseId({ question: card.dataset.questionText || transcript }, sectionKey, qNum);
+      submitLessonExerciseAnswer({
+        lessonId: activeLesson.id,
+        lessonTitle: activeLesson.title || '',
+        exerciseSource: card.dataset.exSource === 'extra' ? 'extra' : 'standard',
+        exerciseId: exId,
+        skill: resolvedSkill,
+        exerciseType: card.dataset.exType || 'multiple-choice',
+        questionSnapshot: String(card.dataset.questionText || transcript || `Question ${qNum}`).slice(0, 600),
+        studentAnswer: selectedLetter ? `${selectedLetter}${selected && selected !== selectedLetter ? ' — ' + selected : ''}` : String(selected || ''),
+        selectedOption: selectedLetter || String(selected || ''),
+        isCorrect,
+        isOpenAnswer: false,
+        maxPoints: Number(card.dataset.exMaxPoints) || 1
+      });
       if (String(sectionKey || '').startsWith('writing')) {
         markWorkspaceTabSessionSatisfied(activeLesson.id, 'writing');
       }
@@ -6894,14 +7265,22 @@
     currentStrokePoints = [];
 
     const lessonEx = allExercises.filter(ex => isSameLessonId(ex.lessonId || ex.lesson_id, lesson.id));
+    const extraWritingAll = getBatchExtraForSkill(lesson, 'writing');
+    const extraWritingPinyin = extraWritingAll
+      .filter((it) => !isExtraOpenAnswerItem(it) && (String(it.type || '').toLowerCase() === 'pinyin-write' || String(it.type || '').toLowerCase() === 'write-hanzi' || String(it.type || '').toLowerCase() === 'fill-blank'))
+      .map(mapExtraExerciseToNormalized);
+    const extraWritingComp = extraWritingAll
+      .filter((it) => !isExtraOpenAnswerItem(it) && String(it.type || '').toLowerCase() === 'component-match')
+      .map(mapExtraExerciseToNormalized);
+    const extraWritingOpen = extraWritingAll.filter(isExtraOpenAnswerItem);
     const pinyinWriteEx = lessonEx.filter(ex => {
       const t = String(ex.type || '').trim().toLowerCase();
       return t === 'pinyin-write' || t === 'write-hanzi';
-    });
+    }).concat(extraWritingPinyin);
     const componentMatchEx = lessonEx.filter(ex => {
       const t = String(ex.type || '').trim().toLowerCase();
       return t === 'component-match';
-    });
+    }).concat(extraWritingComp);
 
     const { adminChars, vocabChars, customChars } = getLessonWritingPools(lesson);
     const totalStrokePoolCount = adminChars.length + vocabChars.length + customChars.length;
@@ -6926,7 +7305,17 @@
       </div>
     `;
 
-    panel.innerHTML = switcherHtml;
+    const writingOpenWrapHtml = extraWritingOpen.length
+      ? `<div class="quiz-questions-stack" style="margin-top:20px;">${extraWritingOpen.map((it, idx) => buildExtraOpenAnswerCardHTML(it, 'writing', idx, '')).join('')}</div>`
+      : '';
+    panel.innerHTML = `${switcherHtml}${writingOpenWrapHtml}`;
+    bindOpenAnswerCards(panel, lesson);
+    panel.querySelectorAll('.quiz-tts-btn').forEach((btn) => {
+      btn.onclick = () => {
+        const txt = btn.getAttribute('data-speak-text');
+        if (txt) speakChinese(txt);
+      };
+    });
 
     panel.querySelectorAll('[data-writing-mode]').forEach(btn => {
       btn.onclick = () => {
@@ -9269,10 +9658,13 @@
     const customPron = (allPronunciation || []).filter(
       p => isSameLessonId(p.lessonId || p.lesson_id, lessonId) && String(p.chinese || '').trim()
     );
-    return customPron
+    const stdSentences = customPron
       .slice()
       .sort((a, b) => (Number(a.order || a.order_num) || 0) - (Number(b.order || b.order_num) || 0))
       .map((p, idx) => ({
+        id: firstNonEmptyVal(p.id, `pron_${idx + 1}_${shortExerciseHash(p.chinese || '')}`),
+        isExtra: false,
+        maxPoints: 10,
         chinese: String(p.chinese || '').trim(),
         pinyin: String(p.pinyin || '').trim(),
         meaning: String(p.meaning || '').trim(),
@@ -9280,6 +9672,20 @@
         audioUrl: String(p.audioUrl || p.audio_url || p.audio || '').trim(),
         audioVoice: String(p.audioVoice || p.audio_voice || '').trim().toLowerCase() === 'male' ? 'male' : ''
       }));
+    const extraPron = getBatchExtraForSkill(lesson, 'speaking')
+      .filter((it) => !isExtraOpenAnswerItem(it) && String(it.targetText || it.question || '').trim())
+      .map((it) => ({
+        id: String(it.id || ''),
+        isExtra: true,
+        maxPoints: Number(it.maxPoints) > 0 ? Number(it.maxPoints) : 10,
+        chinese: String(it.targetText || it.question || '').trim(),
+        pinyin: String(it.pinyin || '').trim(),
+        meaning: String(it.meaning || '').trim(),
+        focus: String(it.coachTip || 'Batch Extra Speaking').trim(),
+        audioUrl: safeStudentMediaUrl(it.audioUrl || ''),
+        audioVoice: String(it.audioVoice || '').trim().toLowerCase() === 'male' ? 'male' : ''
+      }));
+    return stdSentences.concat(extraPron);
   }
 
   function stopPronunciationRecording(shouldEvaluate = false) {
@@ -9729,6 +10135,20 @@
     renderPronunciationFeedback(result, sentence);
     updatePronunciationNavDots();
     if (pronLessonId) {
+      submitLessonExerciseAnswer({
+        lessonId: pronLessonId,
+        lessonTitle: (activePronunciationLesson && activePronunciationLesson.title) || (activeLesson && activeLesson.title) || '',
+        exerciseSource: sentence.isExtra ? 'extra' : 'standard',
+        exerciseId: String(sentence.id || `pron_${currentPronunciationIndex + 1}`),
+        skill: 'speaking',
+        exerciseType: 'pronunciation',
+        questionSnapshot: String(sentence.chinese || sentence.meaning || 'Speaking practice').slice(0, 600),
+        studentAnswer: String(result.cleanHeard || spokenText || '').slice(0, 2000),
+        pronunciationScore: result.score,
+        isCorrect: result.score >= 70,
+        isOpenAnswer: false,
+        maxPoints: Number(sentence.maxPoints) > 0 ? Number(sentence.maxPoints) : 10
+      });
       markWorkspaceTabSessionSatisfied(pronLessonId, 'speaking');
       refreshWorkspaceTabGatingUI(activePronunciationLesson || activeLesson);
     }
@@ -9918,7 +10338,8 @@
 
     const topicBadge = document.getElementById('pronBadgeTopic');
     if (topicBadge) {
-      topicBadge.textContent = sentence.focus || (activePronunciationLesson ? activePronunciationLesson.title : 'Mandarin Speech');
+      const labelTxt = sentence.focus || (activePronunciationLesson ? activePronunciationLesson.title : 'Mandarin Speech');
+      topicBadge.innerHTML = `${escapeHTML(labelTxt)}${sentence.isExtra ? ' <span class="lp-extra-tag">Batch Extra</span>' : ''}`;
     }
 
     // Update Target Card Content
@@ -9963,17 +10384,25 @@
     currentPronunciationIndex = 0;
 
     const sentences = activePronunciationSentences;
+    const extraSpeakingOpen = getBatchExtraForSkill(lesson, 'speaking').filter(isExtraOpenAnswerItem);
+    const speakingOpenHtml = extraSpeakingOpen.length
+      ? `<div class="quiz-questions-stack" style="margin-top:20px;">${extraSpeakingOpen.map((it, idx) => buildExtraOpenAnswerCardHTML(it, 'speaking', idx, '')).join('')}</div>`
+      : '';
     const hasBonus = getLessonBonusItems(lesson).all.length > 0;
     if (!sentences.length) {
       panel.innerHTML = `
         <div class="pronunciation-workspace">
-          <div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px;">
-            <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">🎤</div>
-            <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Speaking Exercises Yet</h3>
-            <p style="margin:0 auto; max-width:460px; color:#64748b; font-size:0.95rem; line-height:1.6;">
-              There are currently no speaking practice sentences added for this lesson.${hasBonus ? ' You can explore Bonus materials or mark this lesson complete below.' : ' You can mark this lesson complete below.'}
-            </p>
-          </div>
+          ${
+            speakingOpenHtml
+              ? speakingOpenHtml
+              : `<div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px;">
+                  <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">🎤</div>
+                  <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Speaking Exercises Yet</h3>
+                  <p style="margin:0 auto; max-width:460px; color:#64748b; font-size:0.95rem; line-height:1.6;">
+                    There are currently no speaking practice sentences added for this lesson.${hasBonus ? ' You can explore Bonus materials or mark this lesson complete below.' : ' You can mark this lesson complete below.'}
+                  </p>
+                </div>`
+          }
 
           <div class="workspace-complete-bar" style="margin-top:24px;">
             <div>
@@ -9989,6 +10418,13 @@
           </div>
         </div>
       `;
+      bindOpenAnswerCards(panel, lesson);
+      panel.querySelectorAll('.quiz-tts-btn').forEach((btn) => {
+        btn.onclick = () => {
+          const txt = btn.getAttribute('data-speak-text');
+          if (txt) speakChinese(txt);
+        };
+      });
       const goBonusEmpty = document.getElementById('btnPronGoToBonusEmpty');
       if (goBonusEmpty) {
         goBonusEmpty.onclick = () => handleWorkspaceNextTabClick('speaking', 'bonus');
@@ -10096,6 +10532,8 @@
           </form>
         </div>
 
+        ${speakingOpenHtml}
+
         <div class="workspace-complete-bar">
           <div>
             <strong>${hasBonus ? 'Explore Bonus materials or finish up' : 'Finished this lesson?'}</strong>
@@ -10110,6 +10548,14 @@
         </div>
       </div>
     `;
+
+    bindOpenAnswerCards(panel, lesson);
+    panel.querySelectorAll('.quiz-tts-btn').forEach((btn) => {
+      btn.onclick = () => {
+        const txt = btn.getAttribute('data-speak-text');
+        if (txt) speakChinese(txt);
+      };
+    });
 
     // Hook Carousel Dots
     panel.querySelectorAll('.pron-dot-btn').forEach(btn => {

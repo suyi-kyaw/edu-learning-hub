@@ -734,7 +734,9 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS reviews (id TEXT PRIMARY KEY, source TEXT NOT NULL DEFAULT 'lessons', itemId TEXT DEFAULT '', itemTitle TEXT DEFAULT '', reviewerType TEXT NOT NULL DEFAULT 'guest', userId TEXT DEFAULT '', username TEXT NOT NULL DEFAULT 'Guest', rating INTEGER NOT NULL DEFAULT 5, reviewText TEXT NOT NULL DEFAULT '', createdAt TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS mock_exams (id TEXT PRIMARY KEY, title TEXT NOT NULL, course TEXT NOT NULL DEFAULT 'HSK 2', description TEXT DEFAULT '', instructions TEXT DEFAULT '', durationMinutes INTEGER NOT NULL DEFAULT 45, passScorePercent INTEGER NOT NULL DEFAULT 60, showInLessonPage INTEGER NOT NULL DEFAULT 0, accessPolicy TEXT NOT NULL DEFAULT 'any_signed_in', writingGradingMode TEXT NOT NULL DEFAULT 'ai_and_teacher', sectionsJson TEXT NOT NULL DEFAULT '{}', totalPoints REAL NOT NULL DEFAULT 0, createdByUid TEXT DEFAULT '', createdByName TEXT DEFAULT 'Teacher', createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS mock_exam_attempts (id TEXT PRIMARY KEY, examId TEXT NOT NULL, examTitle TEXT NOT NULL DEFAULT '', course TEXT NOT NULL DEFAULT 'HSK 2', studentUid TEXT NOT NULL, studentName TEXT NOT NULL DEFAULT 'Student', studentEmail TEXT DEFAULT '', startedAt TEXT NOT NULL, submittedAt TEXT NOT NULL, elapsedSeconds INTEGER NOT NULL DEFAULT 0, durationMinutes INTEGER NOT NULL DEFAULT 45, autoSubmitted INTEGER NOT NULL DEFAULT 0, passScorePercent INTEGER NOT NULL DEFAULT 60, answersJson TEXT NOT NULL DEFAULT '{}', gradingJson TEXT NOT NULL DEFAULT '{}', listeningScore REAL NOT NULL DEFAULT 0, listeningMax REAL NOT NULL DEFAULT 0, readingScore REAL NOT NULL DEFAULT 0, readingMax REAL NOT NULL DEFAULT 0, writingScore REAL NOT NULL DEFAULT 0, writingMax REAL NOT NULL DEFAULT 0, totalScore REAL NOT NULL DEFAULT 0, maxScore REAL NOT NULL DEFAULT 0, percentage REAL NOT NULL DEFAULT 0, passed INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'graded', gradedByUid TEXT DEFAULT '', gradedByName TEXT DEFAULT '', gradedAt TEXT DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS student_notifications (id TEXT PRIMARY KEY, userId TEXT NOT NULL, batchId TEXT DEFAULT '', type TEXT DEFAULT 'live_class', title TEXT NOT NULL, message TEXT DEFAULT '', scheduleSummary TEXT DEFAULT '', meetingUrl TEXT DEFAULT '', actionUrl TEXT DEFAULT '', dedupeKey TEXT DEFAULT '', startDate TEXT DEFAULT '', createdAt TEXT NOT NULL, readAt TEXT DEFAULT '')`
+  `CREATE TABLE IF NOT EXISTS student_notifications (id TEXT PRIMARY KEY, userId TEXT NOT NULL, batchId TEXT DEFAULT '', type TEXT DEFAULT 'live_class', title TEXT NOT NULL, message TEXT DEFAULT '', scheduleSummary TEXT DEFAULT '', meetingUrl TEXT DEFAULT '', actionUrl TEXT DEFAULT '', dedupeKey TEXT DEFAULT '', startDate TEXT DEFAULT '', createdAt TEXT NOT NULL, readAt TEXT DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS teacher_extra_exercises (id TEXT PRIMARY KEY, batchId TEXT NOT NULL, lessonId TEXT NOT NULL, teacherUid TEXT NOT NULL, createdByName TEXT DEFAULT 'Teacher', skill TEXT NOT NULL DEFAULT 'reading', type TEXT NOT NULL DEFAULT 'multiple-choice', groupId TEXT DEFAULT '', groupTitle TEXT DEFAULT '', orderNum INTEGER DEFAULT 1, showInLessonPage INTEGER DEFAULT 1, isOpenAnswer INTEGER DEFAULT 0, maxPoints REAL DEFAULT 1, rubricHint TEXT DEFAULT '', payloadJson TEXT NOT NULL DEFAULT '{}', createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS lesson_exercise_submissions (id TEXT PRIMARY KEY, studentUid TEXT NOT NULL, studentName TEXT NOT NULL DEFAULT 'Student', batchId TEXT DEFAULT '', lessonId TEXT NOT NULL, lessonTitle TEXT DEFAULT '', exerciseSource TEXT NOT NULL DEFAULT 'standard', exerciseId TEXT NOT NULL, skill TEXT NOT NULL DEFAULT 'reading', exerciseType TEXT DEFAULT '', questionSnapshot TEXT DEFAULT '', studentAnswer TEXT DEFAULT '', selectedOption TEXT DEFAULT '', pronunciationScore REAL, isCorrect INTEGER, autoScore REAL DEFAULT 0, maxPoints REAL DEFAULT 1, isOpenAnswer INTEGER DEFAULT 0, status TEXT NOT NULL DEFAULT 'auto_graded', teacherScore REAL, teacherFeedback TEXT DEFAULT '', gradedByUid TEXT DEFAULT '', gradedByName TEXT DEFAULT '', gradedAt TEXT DEFAULT '', submittedAt TEXT NOT NULL, updatedAt TEXT NOT NULL)`
 ];
 
 const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
@@ -1231,7 +1233,9 @@ const ALLOWED_D1_TABLES = new Set([
   'd1_workbooks',
   'class_batches',
   'student_notifications',
-  'teacher_presentations'
+  'teacher_presentations',
+  'teacher_extra_exercises',
+  'lesson_exercise_submissions'
 ]);
 
 async function getD1TableColumns(db: D1Database, tableName: string): Promise<D1ColumnMeta[]> {
@@ -18845,6 +18849,579 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         .bind(JSON.stringify(attempt.grading), attempt.listeningScore, attempt.listeningMax, attempt.readingScore, attempt.readingMax, attempt.writingScore, attempt.writingMax, attempt.totalScore, attempt.maxScore, attempt.percentage, attempt.passed ? 1 : 0, attempt.status, attempt.gradedByUid, attempt.gradedByName, attempt.gradedAt, attId)
         .run();
       return json({ success: true, attempt, gradedCount });
+    }
+
+    // --- Teacher Extra Exercises & Student Answers / Open-Answer Grading (Batch-Scoped) ---
+    const normExLessonKey = (val: any) =>
+      String(val || '').trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '');
+    const isSameExLessonId = (a: any, b: any) => {
+      const na = normExLessonKey(a);
+      const nb = normExLessonKey(b);
+      if (!na || !nb) return false;
+      return na === nb || na === `lesson${nb}` || nb === `lesson${na}`;
+    };
+    const safeExMediaUrl = (raw: any): string => {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      if (/^(javascript|vbscript|data):/i.test(s)) return '';
+      if (/^https?:\/\//i.test(s) || s.startsWith('/') || /^assets\//i.test(s) || /^\/?api\//i.test(s)) {
+        return s.slice(0, 1200);
+      }
+      return '';
+    };
+    const normalizeExSkill = (raw: any): 'listening' | 'reading' | 'writing' | 'speaking' => {
+      const s = String(raw || '').trim().toLowerCase();
+      if (s === 'listening' || s === 'reading' || s === 'writing' || s === 'speaking') return s;
+      if (s === 'pronunciation') return 'speaking';
+      return 'reading';
+    };
+    const sanitizeExtraExercisePayload = (body: any, existing?: any) => {
+      const skill = normalizeExSkill(body?.skill ?? existing?.skill ?? 'reading');
+      const allowedTypes = new Set([
+        'listening',
+        'listening-image-choice',
+        'listening-shared-image',
+        'multiple-choice',
+        'image-choice',
+        'shared-image-match',
+        'shared-text-match',
+        'fill-blank',
+        'pinyin-write',
+        'write-hanzi',
+        'component-match',
+        'pronunciation',
+        'open-response'
+      ]);
+      const rawType = String(body?.type ?? existing?.type ?? (skill === 'listening' ? 'listening' : skill === 'speaking' ? 'pronunciation' : skill === 'writing' ? 'pinyin-write' : 'multiple-choice'))
+        .trim()
+        .toLowerCase();
+      const type = allowedTypes.has(rawType) ? rawType : skill === 'listening' ? 'listening' : skill === 'speaking' ? 'pronunciation' : 'multiple-choice';
+      const isOpenAnswer = body?.isOpenAnswer !== undefined ? Boolean(body.isOpenAnswer) : Boolean(existing?.isOpenAnswer || type === 'open-response');
+      const maxPointsRaw = Number(body?.maxPoints ?? existing?.maxPoints ?? (isOpenAnswer ? 10 : 1));
+      const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : isOpenAnswer ? 10 : 1;
+      const src = body && typeof body === 'object' ? body : {};
+      const prevPayload = existing && existing.payload && typeof existing.payload === 'object' ? existing.payload : {};
+      const pickStr = (k: string, maxLen = 1200) => {
+        const v = src[k] !== undefined ? src[k] : prevPayload[k] !== undefined ? prevPayload[k] : existing?.[k] ?? '';
+        return String(v || '').trim().slice(0, maxLen);
+      };
+      const payload = {
+        question: pickStr('question', 2000),
+        pinyin: pickStr('pinyin', 600),
+        audioUrl: safeExMediaUrl(src.audioUrl !== undefined ? src.audioUrl : prevPayload.audioUrl),
+        audioText: pickStr('audioText', 1000),
+        audioVoice: pickStr('audioVoice', 20) === 'male' ? 'male' : 'female',
+        imageUrl: safeExMediaUrl(src.imageUrl !== undefined ? src.imageUrl : prevPayload.imageUrl),
+        videoUrl: safeExMediaUrl(src.videoUrl !== undefined ? src.videoUrl : prevPayload.videoUrl),
+        optionA: pickStr('optionA', 500),
+        optionB: pickStr('optionB', 500),
+        optionC: pickStr('optionC', 500),
+        optionD: pickStr('optionD', 500),
+        optionE: pickStr('optionE', 500),
+        optionAImage: safeExMediaUrl(src.optionAImage !== undefined ? src.optionAImage : prevPayload.optionAImage),
+        optionBImage: safeExMediaUrl(src.optionBImage !== undefined ? src.optionBImage : prevPayload.optionBImage),
+        optionCImage: safeExMediaUrl(src.optionCImage !== undefined ? src.optionCImage : prevPayload.optionCImage),
+        optionDImage: safeExMediaUrl(src.optionDImage !== undefined ? src.optionDImage : prevPayload.optionDImage),
+        optionEImage: safeExMediaUrl(src.optionEImage !== undefined ? src.optionEImage : prevPayload.optionEImage),
+        correctAnswer: pickStr('correctAnswer', 500),
+        explanation: pickStr('explanation', 1500),
+        components: pickStr('components', 600),
+        targetText: pickStr('targetText', 600),
+        meaning: pickStr('meaning', 600),
+        coachTip: pickStr('coachTip', 800)
+      };
+      return {
+        skill,
+        type,
+        groupId: String(body?.groupId ?? existing?.groupId ?? '').trim().slice(0, 120),
+        groupTitle: String(body?.groupTitle ?? existing?.groupTitle ?? '').trim().slice(0, 200),
+        orderNum: Math.max(1, Number(body?.orderNum ?? body?.order ?? existing?.orderNum ?? 1) || 1),
+        showInLessonPage: body?.showInLessonPage !== undefined ? Boolean(body.showInLessonPage) : existing ? Boolean(existing.showInLessonPage) : true,
+        isOpenAnswer,
+        maxPoints,
+        rubricHint: String(body?.rubricHint ?? existing?.rubricHint ?? '').trim().slice(0, 1200),
+        payload
+      };
+    };
+    const hydrateExtraExerciseRow = (row: any) => {
+      if (!row) return null;
+      let payload: any = {};
+      try {
+        payload = typeof row.payloadJson === 'string' ? JSON.parse(row.payloadJson) : row.payloadJson || {};
+      } catch {
+        payload = {};
+      }
+      return {
+        ...payload,
+        id: String(row.id || ''),
+        batchId: String(row.batchId || ''),
+        lessonId: String(row.lessonId || ''),
+        teacherUid: String(row.teacherUid || ''),
+        createdByName: String(row.createdByName || 'Teacher'),
+        skill: String(row.skill || 'reading'),
+        type: String(row.type || 'multiple-choice'),
+        groupId: String(row.groupId || ''),
+        groupTitle: String(row.groupTitle || ''),
+        order: Number(row.orderNum) || 1,
+        orderNum: Number(row.orderNum) || 1,
+        showInLessonPage: Boolean(Number(row.showInLessonPage)),
+        isOpenAnswer: Boolean(Number(row.isOpenAnswer)),
+        maxPoints: Number(row.maxPoints) || 1,
+        rubricHint: String(row.rubricHint || ''),
+        exerciseSource: 'extra',
+        isExtra: true,
+        createdAt: String(row.createdAt || ''),
+        updatedAt: String(row.updatedAt || '')
+      };
+    };
+    const hydrateSubmissionRow = (row: any) => {
+      if (!row) return null;
+      return {
+        id: String(row.id || ''),
+        studentUid: String(row.studentUid || ''),
+        studentName: String(row.studentName || 'Student'),
+        batchId: String(row.batchId || ''),
+        lessonId: String(row.lessonId || ''),
+        lessonTitle: String(row.lessonTitle || ''),
+        exerciseSource: String(row.exerciseSource || 'standard'),
+        exerciseId: String(row.exerciseId || ''),
+        skill: String(row.skill || 'reading'),
+        exerciseType: String(row.exerciseType || ''),
+        questionSnapshot: String(row.questionSnapshot || ''),
+        studentAnswer: String(row.studentAnswer || ''),
+        selectedOption: String(row.selectedOption || ''),
+        pronunciationScore: row.pronunciationScore === null || row.pronunciationScore === undefined ? null : Number(row.pronunciationScore),
+        isCorrect: row.isCorrect === null || row.isCorrect === undefined ? null : Boolean(Number(row.isCorrect)),
+        autoScore: Number(row.autoScore) || 0,
+        maxPoints: Number(row.maxPoints) || 1,
+        isOpenAnswer: Boolean(Number(row.isOpenAnswer)),
+        status: String(row.status || 'auto_graded'),
+        teacherScore: row.teacherScore === null || row.teacherScore === undefined ? null : Number(row.teacherScore),
+        teacherFeedback: String(row.teacherFeedback || ''),
+        gradedByUid: String(row.gradedByUid || ''),
+        gradedByName: String(row.gradedByName || ''),
+        gradedAt: String(row.gradedAt || ''),
+        submittedAt: String(row.submittedAt || ''),
+        updatedAt: String(row.updatedAt || '')
+      };
+    };
+
+    if (path === '/api/teacher/extra-exercises' && method === 'GET') {
+      const auth = await requireTeacherOrAdminWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const callerUid = String(auth.user?.uid || '').trim();
+      const batchFilter = String(url.searchParams.get('batchId') || '').trim();
+      const lessonFilter = String(url.searchParams.get('lessonId') || '').trim();
+      const skillFilter = String(url.searchParams.get('skill') || '').trim().toLowerCase();
+      const allBatches = await selectAllD1ClassBatches(env.DB);
+      const visibleBatchIds = new Set(
+        (auth.role === 'admin' ? allBatches : allBatches.filter((b) => String(b.teacherUid || '').trim() === callerUid)).map((b) => String(b.batchId))
+      );
+      const rowsRes = await env.DB.prepare('SELECT * FROM teacher_extra_exercises ORDER BY orderNum ASC, createdAt ASC').all<any>();
+      const items = (rowsRes?.results || [])
+        .map(hydrateExtraExerciseRow)
+        .filter((it: any) => {
+          if (!it) return false;
+          if (!visibleBatchIds.has(it.batchId)) return false;
+          if (batchFilter && batchFilter !== 'all' && it.batchId !== batchFilter) return false;
+          if (lessonFilter && lessonFilter !== 'all' && !isSameExLessonId(it.lessonId, lessonFilter)) return false;
+          if (skillFilter && skillFilter !== 'all' && it.skill !== skillFilter) return false;
+          return true;
+        });
+      return json({ success: true, exercises: items });
+    }
+
+    if (path === '/api/teacher/extra-exercises' && method === 'POST') {
+      const auth = await requireTeacherOrAdminWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const callerUid = String(auth.user?.uid || '').trim();
+      const body = (await request.json().catch(() => ({}))) as any;
+      const batchId = String(body?.batchId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+      const lessonId = String(body?.lessonId || '').trim().slice(0, 120);
+      if (!batchId || !lessonId) return fail('Batch and Lesson are required.', 400);
+      const batch = await selectD1ClassBatchById(env.DB, batchId);
+      if (!batch) return fail('Assigned class batch not found.', 404);
+      if (auth.role !== 'admin' && String(batch.teacherUid || '').trim() !== callerUid) {
+        return fail('You can only add extra exercises for batches assigned to you.', 403);
+      }
+      const clean = sanitizeExtraExercisePayload(body);
+      if (!clean.payload.question && !clean.payload.targetText && !clean.payload.audioText) {
+        return fail('Please enter a question prompt, listening sentence, or speaking text.', 400);
+      }
+      const id = `txex_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const now = new Date().toISOString();
+      const createdByName = String(auth.user?.username || auth.user?.displayName || 'Teacher').trim().slice(0, 80);
+      await env.DB.prepare(
+        `INSERT INTO teacher_extra_exercises (id, batchId, lessonId, teacherUid, createdByName, skill, type, groupId, groupTitle, orderNum, showInLessonPage, isOpenAnswer, maxPoints, rubricHint, payloadJson, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          id,
+          batchId,
+          lessonId,
+          callerUid,
+          createdByName,
+          clean.skill,
+          clean.type,
+          clean.groupId,
+          clean.groupTitle,
+          clean.orderNum,
+          clean.showInLessonPage ? 1 : 0,
+          clean.isOpenAnswer ? 1 : 0,
+          clean.maxPoints,
+          clean.rubricHint,
+          JSON.stringify(clean.payload),
+          now,
+          now
+        )
+        .run();
+      const row = await env.DB.prepare('SELECT * FROM teacher_extra_exercises WHERE id = ?').bind(id).first<any>();
+      return json({ success: true, exercise: hydrateExtraExerciseRow(row) }, 201);
+    }
+
+    const extraExItemMatch = path.match(/^\/api\/teacher\/extra-exercises\/([^/]+)$/);
+    if (extraExItemMatch && method === 'PUT') {
+      const auth = await requireTeacherOrAdminWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const callerUid = String(auth.user?.uid || '').trim();
+      const id = decodeURIComponent(extraExItemMatch[1]).trim();
+      const existingRow = await env.DB.prepare('SELECT * FROM teacher_extra_exercises WHERE id = ?').bind(id).first<any>();
+      if (!existingRow) return fail('Extra exercise not found.', 404);
+      const batch = await selectD1ClassBatchById(env.DB, String(existingRow.batchId || ''));
+      if (auth.role !== 'admin' && (!batch || String(batch.teacherUid || '').trim() !== callerUid)) {
+        return fail('You can only edit extra exercises for batches assigned to you.', 403);
+      }
+      const existingHydrated = hydrateExtraExerciseRow(existingRow);
+      const body = (await request.json().catch(() => ({}))) as any;
+      const clean = sanitizeExtraExercisePayload(body, existingHydrated);
+      const nextLessonId = body?.lessonId !== undefined ? String(body.lessonId).trim().slice(0, 120) || String(existingRow.lessonId) : String(existingRow.lessonId);
+      const now = new Date().toISOString();
+      await env.DB.prepare(
+        `UPDATE teacher_extra_exercises SET lessonId=?, skill=?, type=?, groupId=?, groupTitle=?, orderNum=?, showInLessonPage=?, isOpenAnswer=?, maxPoints=?, rubricHint=?, payloadJson=?, updatedAt=? WHERE id=?`
+      )
+        .bind(
+          nextLessonId,
+          clean.skill,
+          clean.type,
+          clean.groupId,
+          clean.groupTitle,
+          clean.orderNum,
+          clean.showInLessonPage ? 1 : 0,
+          clean.isOpenAnswer ? 1 : 0,
+          clean.maxPoints,
+          clean.rubricHint,
+          JSON.stringify(clean.payload),
+          now,
+          id
+        )
+        .run();
+      const updated = await env.DB.prepare('SELECT * FROM teacher_extra_exercises WHERE id = ?').bind(id).first<any>();
+      return json({ success: true, exercise: hydrateExtraExerciseRow(updated) });
+    }
+
+    if (extraExItemMatch && method === 'DELETE') {
+      const auth = await requireTeacherOrAdminWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const callerUid = String(auth.user?.uid || '').trim();
+      const id = decodeURIComponent(extraExItemMatch[1]).trim();
+      const existingRow = await env.DB.prepare('SELECT * FROM teacher_extra_exercises WHERE id = ?').bind(id).first<any>();
+      if (!existingRow) return fail('Extra exercise not found.', 404);
+      const batch = await selectD1ClassBatchById(env.DB, String(existingRow.batchId || ''));
+      if (auth.role !== 'admin' && (!batch || String(batch.teacherUid || '').trim() !== callerUid)) {
+        return fail('You can only delete extra exercises for batches assigned to you.', 403);
+      }
+      await env.DB.prepare('DELETE FROM teacher_extra_exercises WHERE id = ?').bind(id).run();
+      return json({ success: true, deletedId: id });
+    }
+
+    const lessonExtraMatch = path.match(/^\/api\/lessons\/([^/]+)\/extra-exercises$/);
+    if (lessonExtraMatch && method === 'GET') {
+      const auth = await requireAuthWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const callerUid = String(auth.user?.uid || '').trim();
+      const lessonId = decodeURIComponent(lessonExtraMatch[1]).trim();
+      const allBatches = await selectAllD1ClassBatches(env.DB);
+      const allowedBatchIds = new Set<string>();
+      for (const b of allBatches) {
+        if (auth.role === 'admin') {
+          allowedBatchIds.add(String(b.batchId));
+        } else if (auth.role === 'teacher' && String(b.teacherUid || '').trim() === callerUid) {
+          allowedBatchIds.add(String(b.batchId));
+        } else if (Array.isArray(b.studentUids) && b.studentUids.includes(callerUid)) {
+          allowedBatchIds.add(String(b.batchId));
+        }
+      }
+      const exRows = await env.DB.prepare('SELECT * FROM teacher_extra_exercises ORDER BY orderNum ASC, createdAt ASC').all<any>();
+      const extraExercises = (exRows?.results || [])
+        .map(hydrateExtraExerciseRow)
+        .filter((it: any) => {
+          if (!it || !allowedBatchIds.has(it.batchId)) return false;
+          if (!isSameExLessonId(it.lessonId, lessonId)) return false;
+          if (auth.role !== 'admin' && auth.role !== 'teacher' && !it.showInLessonPage) return false;
+          return true;
+        });
+      const subRows = await env.DB.prepare('SELECT * FROM lesson_exercise_submissions WHERE studentUid = ? ORDER BY updatedAt DESC')
+        .bind(callerUid)
+        .all<any>();
+      const submissions = (subRows?.results || [])
+        .map(hydrateSubmissionRow)
+        .filter((s: any) => s && isSameExLessonId(s.lessonId, lessonId));
+      return json({ success: true, exercises: extraExercises, submissions });
+    }
+
+    const lessonMySubMatch = path.match(/^\/api\/lessons\/([^/]+)\/my-submissions$/);
+    if (lessonMySubMatch && method === 'GET') {
+      const auth = await requireAuthWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const callerUid = String(auth.user?.uid || '').trim();
+      const lessonId = decodeURIComponent(lessonMySubMatch[1]).trim();
+      const subRows = await env.DB.prepare('SELECT * FROM lesson_exercise_submissions WHERE studentUid = ? ORDER BY updatedAt DESC')
+        .bind(callerUid)
+        .all<any>();
+      const submissions = (subRows?.results || [])
+        .map(hydrateSubmissionRow)
+        .filter((s: any) => s && isSameExLessonId(s.lessonId, lessonId));
+      return json({ success: true, submissions });
+    }
+
+    const lessonSubmitExMatch = path.match(/^\/api\/lessons\/([^/]+)\/exercise-submissions$/);
+    if (lessonSubmitExMatch && method === 'POST') {
+      const auth = await requireAuthWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const callerUid = String(auth.user?.uid || '').trim();
+      const callerName = String(auth.user?.username || auth.user?.displayName || auth.user?.email || 'Student').trim().slice(0, 100);
+      const lessonId = decodeURIComponent(lessonSubmitExMatch[1]).trim();
+      const body = (await request.json().catch(() => ({}))) as any;
+      const exerciseId = String(body?.exerciseId || '').trim().slice(0, 160);
+      if (!exerciseId) return fail('exerciseId is required.', 400);
+      const exerciseSource = String(body?.exerciseSource || 'standard').trim().toLowerCase() === 'extra' ? 'extra' : 'standard';
+      const allBatches = await selectAllD1ClassBatches(env.DB);
+      const studentBatches = allBatches.filter((b) => Array.isArray(b.studentUids) && b.studentUids.includes(callerUid));
+      let batchId = '';
+      if (exerciseSource === 'extra') {
+        const extraRow = await env.DB.prepare('SELECT * FROM teacher_extra_exercises WHERE id = ?').bind(exerciseId).first<any>();
+        if (!extraRow) return fail('Extra exercise not found.', 404);
+        batchId = String(extraRow.batchId || '');
+        const enrolledInBatch = studentBatches.some((b) => String(b.batchId) === batchId);
+        if (!enrolledInBatch && auth.role !== 'admin' && auth.role !== 'teacher') {
+          return fail('You are not enrolled in the batch for this extra exercise.', 403);
+        }
+      } else {
+        const matchedBatch = studentBatches.find((b) => b.lessonId && isSameExLessonId(b.lessonId, lessonId)) || studentBatches[0] || null;
+        batchId = matchedBatch ? String(matchedBatch.batchId || '') : '';
+      }
+
+      const skill = normalizeExSkill(body?.skill || 'reading');
+      const isOpenAnswer = Boolean(body?.isOpenAnswer);
+      const maxPointsRaw = Number(body?.maxPoints ?? (isOpenAnswer ? 10 : 1));
+      const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : isOpenAnswer ? 10 : 1;
+      const isCorrect = body?.isCorrect === undefined || body?.isCorrect === null ? null : Boolean(body.isCorrect);
+      const pronRaw = body?.pronunciationScore === undefined || body?.pronunciationScore === null ? null : Number(body.pronunciationScore);
+      const pronunciationScore = pronRaw !== null && Number.isFinite(pronRaw) ? Math.max(0, Math.min(100, Math.round(pronRaw))) : null;
+      const autoScore = isOpenAnswer
+        ? 0
+        : pronunciationScore !== null
+        ? Math.round((pronunciationScore / 100) * maxPoints * 10) / 10
+        : isCorrect
+        ? maxPoints
+        : 0;
+      const studentAnswer = String(body?.studentAnswer ?? '').trim().slice(0, 4000);
+      const selectedOption = String(body?.selectedOption ?? '').trim().slice(0, 500);
+      const status = isOpenAnswer ? 'pending_review' : 'auto_graded';
+      const now = new Date().toISOString();
+      const deterministicId = `exsub_${callerUid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)}_${normExLessonKey(lessonId).slice(0, 32)}_${exerciseSource}_${exerciseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}`;
+
+      const existing = await env.DB.prepare('SELECT id, submittedAt FROM lesson_exercise_submissions WHERE id = ?').bind(deterministicId).first<any>();
+      if (existing) {
+        await env.DB.prepare(
+          `UPDATE lesson_exercise_submissions SET studentName=?, batchId=?, lessonTitle=?, skill=?, exerciseType=?, questionSnapshot=?, studentAnswer=?, selectedOption=?, pronunciationScore=?, isCorrect=?, autoScore=?, maxPoints=?, isOpenAnswer=?, status=?, teacherScore=NULL, teacherFeedback='', gradedByUid='', gradedByName='', gradedAt='', updatedAt=? WHERE id=?`
+        )
+          .bind(
+            callerName,
+            batchId,
+            String(body?.lessonTitle || '').trim().slice(0, 200),
+            skill,
+            String(body?.exerciseType || '').trim().slice(0, 60),
+            String(body?.questionSnapshot || '').trim().slice(0, 800),
+            studentAnswer,
+            selectedOption,
+            pronunciationScore,
+            isCorrect === null ? null : isCorrect ? 1 : 0,
+            autoScore,
+            maxPoints,
+            isOpenAnswer ? 1 : 0,
+            status,
+            now,
+            deterministicId
+          )
+          .run();
+      } else {
+        await env.DB.prepare(
+          `INSERT INTO lesson_exercise_submissions (id, studentUid, studentName, batchId, lessonId, lessonTitle, exerciseSource, exerciseId, skill, exerciseType, questionSnapshot, studentAnswer, selectedOption, pronunciationScore, isCorrect, autoScore, maxPoints, isOpenAnswer, status, teacherScore, teacherFeedback, gradedByUid, gradedByName, gradedAt, submittedAt, updatedAt)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', '', '', ?, ?)`
+        )
+          .bind(
+            deterministicId,
+            callerUid,
+            callerName,
+            batchId,
+            lessonId,
+            String(body?.lessonTitle || '').trim().slice(0, 200),
+            exerciseSource,
+            exerciseId,
+            skill,
+            String(body?.exerciseType || '').trim().slice(0, 60),
+            String(body?.questionSnapshot || '').trim().slice(0, 800),
+            studentAnswer,
+            selectedOption,
+            pronunciationScore,
+            isCorrect === null ? null : isCorrect ? 1 : 0,
+            autoScore,
+            maxPoints,
+            isOpenAnswer ? 1 : 0,
+            status,
+            now,
+            now
+          )
+          .run();
+      }
+      const saved = await env.DB.prepare('SELECT * FROM lesson_exercise_submissions WHERE id = ?').bind(deterministicId).first<any>();
+      return json({ success: true, submission: hydrateSubmissionRow(saved) });
+    }
+
+    if (path === '/api/teacher/student-answers' && method === 'GET') {
+      const auth = await requireTeacherOrAdminWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const callerUid = String(auth.user?.uid || '').trim();
+      const batchFilter = String(url.searchParams.get('batchId') || '').trim();
+      const lessonFilter = String(url.searchParams.get('lessonId') || '').trim();
+      const skillFilter = String(url.searchParams.get('skill') || '').trim().toLowerCase();
+      const sourceFilter = String(url.searchParams.get('source') || '').trim().toLowerCase();
+      const statusFilter = String(url.searchParams.get('status') || '').trim().toLowerCase();
+      const searchQ = String(url.searchParams.get('search') || '').trim().toLowerCase();
+
+      const allBatches = await selectAllD1ClassBatches(env.DB);
+      const visibleBatches = auth.role === 'admin' ? allBatches : allBatches.filter((b) => String(b.teacherUid || '').trim() === callerUid);
+      const visibleBatchIds = new Set(visibleBatches.map((b) => String(b.batchId)));
+      const enrolledStudentIds = new Set<string>();
+      for (const b of visibleBatches) {
+        (Array.isArray(b.studentUids) ? b.studentUids : []).forEach((u) => {
+          if (u) enrolledStudentIds.add(String(u));
+        });
+      }
+
+      const subRows = await env.DB.prepare('SELECT * FROM lesson_exercise_submissions ORDER BY updatedAt DESC').all<any>();
+      const scopedAll = (subRows?.results || [])
+        .map(hydrateSubmissionRow)
+        .filter((s: any) => {
+          if (!s) return false;
+          if (auth.role === 'admin') return true;
+          return visibleBatchIds.has(s.batchId) || enrolledStudentIds.has(s.studentUid);
+        });
+
+      const filtered = scopedAll.filter((s: any) => {
+        if (batchFilter && batchFilter !== 'all') {
+          const targetBatch = visibleBatches.find((b) => String(b.batchId) === batchFilter);
+          const inTargetBatch = s.batchId === batchFilter || (targetBatch && Array.isArray(targetBatch.studentUids) && targetBatch.studentUids.includes(s.studentUid));
+          if (!inTargetBatch) return false;
+        }
+        if (lessonFilter && lessonFilter !== 'all' && !isSameExLessonId(s.lessonId, lessonFilter)) return false;
+        if (skillFilter && skillFilter !== 'all' && s.skill !== skillFilter) return false;
+        if (sourceFilter && sourceFilter !== 'all' && s.exerciseSource !== sourceFilter) return false;
+        if (statusFilter && statusFilter !== 'all' && s.status !== statusFilter) return false;
+        if (searchQ) {
+          const hay = `${s.studentName} ${s.lessonTitle} ${s.lessonId} ${s.questionSnapshot} ${s.studentAnswer} ${s.skill}`.toLowerCase();
+          if (!hay.includes(searchQ)) return false;
+        }
+        return true;
+      });
+
+      let pendingReview = 0;
+      let graded = 0;
+      let autoGraded = 0;
+      let scoreSum = 0;
+      let scoreCount = 0;
+      for (const s of scopedAll) {
+        if (s.status === 'pending_review') pendingReview++;
+        else if (s.status === 'graded') graded++;
+        else autoGraded++;
+        const earned = s.teacherScore !== null ? s.teacherScore : s.isOpenAnswer ? null : s.autoScore;
+        if (earned !== null && s.maxPoints > 0) {
+          scoreSum += Math.max(0, Math.min(100, (earned / s.maxPoints) * 100));
+          scoreCount++;
+        }
+      }
+      return json({
+        success: true,
+        submissions: filtered,
+        stats: {
+          total: scopedAll.length,
+          pendingReview,
+          graded,
+          autoGraded,
+          averageScorePct: scoreCount > 0 ? Math.round(scoreSum / scoreCount) : 0
+        }
+      });
+    }
+
+    const gradeAnsMatch = path.match(/^\/api\/teacher\/student-answers\/([^/]+)\/grade$/);
+    if (gradeAnsMatch && method === 'PUT') {
+      const auth = await requireTeacherOrAdminWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const callerUid = String(auth.user?.uid || '').trim();
+      const callerName = String(auth.user?.username || auth.user?.displayName || 'Teacher').trim().slice(0, 80);
+      const subId = decodeURIComponent(gradeAnsMatch[1]).trim();
+      const existingRow = await env.DB.prepare('SELECT * FROM lesson_exercise_submissions WHERE id = ?').bind(subId).first<any>();
+      if (!existingRow) return fail('Student answer submission not found.', 404);
+      const existing = hydrateSubmissionRow(existingRow)!;
+
+      if (auth.role !== 'admin') {
+        const allBatches = await selectAllD1ClassBatches(env.DB);
+        const teacherBatches = allBatches.filter((b) => String(b.teacherUid || '').trim() === callerUid);
+        const allowed = teacherBatches.some(
+          (b) => String(b.batchId) === existing.batchId || (Array.isArray(b.studentUids) && b.studentUids.includes(existing.studentUid))
+        );
+        if (!allowed) return fail('You can only grade answers for students in your assigned batches.', 403);
+      }
+
+      const body = (await request.json().catch(() => ({}))) as any;
+      const rawScore = Number(body?.teacherScore);
+      const maxPts = Number(existing.maxPoints) > 0 ? Number(existing.maxPoints) : 1;
+      if (!Number.isFinite(rawScore) || rawScore < 0 || rawScore > maxPts) {
+        return fail(`Score must be between 0 and ${maxPts}.`, 400);
+      }
+      const teacherScore = Math.round(rawScore * 10) / 10;
+      const teacherFeedback = String(body?.teacherFeedback ?? '').trim().slice(0, 2000);
+      const now = new Date().toISOString();
+
+      await env.DB.prepare(
+        `UPDATE lesson_exercise_submissions SET status='graded', teacherScore=?, teacherFeedback=?, gradedByUid=?, gradedByName=?, gradedAt=?, updatedAt=? WHERE id=?`
+      )
+        .bind(teacherScore, teacherFeedback, callerUid, callerName, now, now, subId)
+        .run();
+
+      await insertD1StudentNotifications(env.DB, [
+        {
+          id: `notif_exg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          userId: existing.studentUid,
+          batchId: existing.batchId,
+          type: 'exercise_graded',
+          title: `Exercise Graded: ${teacherScore} / ${maxPts}`,
+          message: teacherFeedback
+            ? `${callerName} graded your ${existing.skill} answer for ${existing.lessonTitle || existing.lessonId}: "${teacherFeedback.slice(0, 140)}"`
+            : `${callerName} graded your ${existing.skill} answer for ${existing.lessonTitle || existing.lessonId}.`,
+          scheduleSummary: '',
+          meetingUrl: '',
+          actionUrl: `lessons.html?lesson=${encodeURIComponent(existing.lessonId)}`,
+          dedupeKey: `exg_${subId}_${now}`,
+          startDate: '',
+          createdAt: now,
+          readAt: ''
+        }
+      ]).catch(() => 0);
+
+      const updated = await env.DB.prepare('SELECT * FROM lesson_exercise_submissions WHERE id = ?').bind(subId).first<any>();
+      return json({ success: true, submission: hydrateSubmissionRow(updated) });
     }
 
     // Student / Public routes
