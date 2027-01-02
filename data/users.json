@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2027-01-02T08:45:02.265Z",
+  "updatedAt": "2027-01-02T08:49:55.689Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -571,7 +571,7 @@
       "hasExercises": true,
       "showInLessonPage": true,
       "updatedBy": "",
-      "updatedAt": "2026-12-23T13:24:05.774Z"
+      "updatedAt": "2027-01-02T08:49:52.779Z"
     },
     "hsk-4861": {
       "lessonId": "hsk-4861",
@@ -585,7 +585,7 @@
       "hasExercises": true,
       "showInLessonPage": true,
       "updatedBy": "",
-      "updatedAt": "2026-12-23T12:37:25.881Z"
+      "updatedAt": "2027-01-02T08:49:52.779Z"
     },
     "hsk-8071": {
       "lessonId": "hsk-8071",
@@ -598,8 +598,22 @@
       "xp": 0,
       "hasExercises": true,
       "showInLessonPage": true,
-      "updatedBy": "usr_99505b831dfb2780349f",
-      "updatedAt": "2027-01-02T08:45:00.824Z"
+      "updatedBy": "",
+      "updatedAt": "2027-01-02T08:49:52.779Z"
+    },
+    "e4e-0001": {
+      "lessonId": "e4e-0001",
+      "title": "Present Simple",
+      "course": "E4E Beginner",
+      "audience": "Adult",
+      "accessType": "paid",
+      "price": 0,
+      "practicePrice": 0,
+      "xp": 8,
+      "hasExercises": true,
+      "showInLessonPage": true,
+      "updatedBy": "",
+      "updatedAt": "2027-01-02T08:49:52.779Z"
     }
   },
   "deletedUsers": {
