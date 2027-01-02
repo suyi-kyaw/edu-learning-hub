@@ -58,6 +58,7 @@
     ],
     writing: [
       { value: 'pinyin-write', label: 'Fill in Blank / Pinyin to Characters' },
+      { value: 'sentence-translate', label: 'Translate the Sentence (Exact + AI + Teacher Override)' },
       { value: 'component-match', label: 'Component Assembly' },
       { value: 'open-response', label: 'Open Writing Prompt (Manual Grade)' }
     ],
@@ -75,8 +76,27 @@
 
   function statusLabel(s) {
     if (s === 'pending_review') return 'Pending Grade';
-    if (s === 'graded') return 'Graded';
-    return 'Auto-Checked';
+    if (s === 'graded') return 'Teacher Override';
+    return 'Auto / AI Checked';
+  }
+
+  function verdictLabel(v) {
+    const k = String(v || '').trim().toLowerCase();
+    if (k === 'correct') return 'Correct';
+    if (k === 'partially_correct') return 'Partially Correct';
+    if (k === 'incorrect') return 'Incorrect';
+    if (k === 'pending') return 'Pending Review';
+    return '';
+  }
+
+  function gradingSourceLabel(src) {
+    const k = String(src || '').trim().toLowerCase();
+    if (k === 'exact_match') return 'Exact Match';
+    if (k === 'ai_graded') return 'AI Graded';
+    if (k === 'ai_override') return 'AI Override';
+    if (k === 'teacher_override') return 'Teacher Override';
+    if (k === 'pending_teacher') return 'Pending Teacher Review';
+    return '';
   }
 
   function resolveMediaUrl(raw) {
@@ -279,9 +299,12 @@
     stats: { total: 0, pendingReview: 0, graded: 0, autoGraded: 0, averageScorePct: 0 },
     selectedId: '',
     scoreDraft: '',
+    scorePctDraft: '',
+    verdictDraft: '',
     feedbackDraft: '',
     loading: false,
     saving: false,
+    aiGrading: false,
     error: '',
     loadedOnce: false
   };
@@ -335,8 +358,9 @@
       const isListening = sk === 'listening';
       const isPron = d.type === 'pronunciation';
       const isComp = d.type === 'component-match';
+      const isTranslate = d.type === 'sentence-translate';
       const isFill = d.type === 'fill-blank' || d.type === 'pinyin-write' || d.type === 'write-hanzi';
-      const isOpen = Boolean(d.isOpenAnswer || d.type === 'open-response');
+      const isOpen = !isTranslate && Boolean(d.isOpenAnswer || d.type === 'open-response');
 
       return `
         <div class="tex-editor-card">
@@ -363,15 +387,19 @@
             </label>
             <label class="tex-field">
               <span>Max Points</span>
-              <input type="number" min="0.5" max="1000" step="0.5" class="teacher-input tex-tabular" id="texMaxPtsInp" value="${esc(d.maxPoints || (isOpen ? 10 : 1))}">
+              <input type="number" min="0.5" max="1000" step="0.5" class="teacher-input tex-tabular" id="texMaxPtsInp" value="${esc(d.maxPoints || (isTranslate ? 100 : isOpen ? 10 : 1))}">
             </label>
           </div>
 
           <div class="tex-toggle-strip">
-            <label class="tex-check-label">
-              <input type="checkbox" id="texOpenChk" ${isOpen ? 'checked' : ''} ${d.type === 'open-response' ? 'disabled' : ''}>
-              <span>Open answer (requires manual teacher score &amp; feedback)</span>
-            </label>
+            ${
+              isTranslate
+                ? `<span class="tex-muted-line">Exact match is checked first, then AI grades near-matches on submit. Both AI and Teachers can override the grade in Student Answers.</span>`
+                : `<label class="tex-check-label">
+                     <input type="checkbox" id="texOpenChk" ${isOpen ? 'checked' : ''} ${d.type === 'open-response' ? 'disabled' : ''}>
+                     <span>Open answer (requires manual teacher score &amp; feedback)</span>
+                   </label>`
+            }
             <label class="tex-check-label">
               <input type="checkbox" id="texVisibleChk" ${d.showInLessonPage !== false ? 'checked' : ''}>
               <span>Show to students in this batch</span>
@@ -414,6 +442,41 @@
                   <label class="tex-field">
                     <span>Coach Tip / Focus</span>
                     <input type="text" class="teacher-input" id="texCoachTipInp" placeholder="e.g. Watch 3rd tone sandhi" value="${esc(d.coachTip || '')}">
+                  </label>
+                </div>
+              `
+              : isTranslate
+              ? `
+                <div class="tex-form-grid">
+                  <label class="tex-field tex-span-2">
+                    <span>Source Sentence (Any Language: Myanmar, Chinese, etc.) *</span>
+                    <textarea rows="2" class="teacher-input" id="texQuestionInp" placeholder="e.g. ကျွန်တော် နေ့တိုင်း အင်္ဂလိပ်စာ လေ့လာပါတယ်။  or  我每天学习英语。">${esc(d.question || '')}</textarea>
+                  </label>
+                  <label class="tex-field tex-span-2">
+                    <span>Reference English Answer * (Required)</span>
+                    <input type="text" class="teacher-input" id="texCorrectInp" value="${esc(d.correctAnswer || '')}" placeholder="e.g. I study English every day.">
+                  </label>
+                  <label class="tex-field">
+                    <span>Other Accepted Translations (optional, separate with |)</span>
+                    <input type="text" class="teacher-input" data-tex-opt="optionA" value="${esc(d.optionA || '')}" placeholder="e.g. I learn English every day. | I practice English daily.">
+                  </label>
+                  <label class="tex-field">
+                    <span>Optional Faint Hint / Vocab Cue</span>
+                    <input type="text" class="teacher-input" id="texRubricInp" value="${esc(d.rubricHint || '')}" placeholder="e.g. Use Present Simple: study / every day">
+                  </label>
+                  <label class="tex-field">
+                    <span>Explanation / Grammar Note (optional)</span>
+                    <input type="text" class="teacher-input" id="texExplanationInp" value="${esc(d.explanation || '')}" placeholder="Shown after student checks their translation">
+                  </label>
+                  <label class="tex-field">
+                    <span>Prompt Image URL (optional)</span>
+                    <div class="tex-inline-upload">
+                      <input type="text" class="teacher-input" id="texImageUrlInp" value="${esc(d.imageUrl || '')}" placeholder="Paste URL or upload">
+                      <label class="teacher-btn teacher-btn-secondary teacher-btn-sm tex-file-btn">
+                        ${exState.uploadingField === 'imageUrl' ? 'Uploading…' : 'Upload'}
+                        <input type="file" accept="image/*" hidden data-tex-upload="imageUrl" data-tex-kind="image">
+                      </label>
+                    </div>
                   </label>
                 </div>
               `
@@ -510,22 +573,28 @@
               : ''
           }
 
-          <div class="tex-form-grid">
-            ${
-              !isOpen && !isPron
-                ? `
-                  <label class="tex-field">
-                    <span>${isChoice ? 'Correct Option (A–E or exact text)' : isFill ? 'Accepted Answer (separate multiples with /)' : 'Correct Answer'}</span>
-                    <input type="text" class="teacher-input" id="texCorrectInp" value="${esc(d.correctAnswer || '')}" placeholder="${isChoice ? 'e.g. B' : 'e.g. 你好'}">
+          ${
+            !isTranslate
+              ? `
+                <div class="tex-form-grid">
+                  ${
+                    !isOpen && !isPron
+                      ? `
+                        <label class="tex-field">
+                          <span>${isChoice ? 'Correct Option (A–E or exact text)' : isFill ? 'Accepted Answer (separate multiples with /)' : 'Correct Answer'}</span>
+                          <input type="text" class="teacher-input" id="texCorrectInp" value="${esc(d.correctAnswer || '')}" placeholder="${isChoice ? 'e.g. B' : 'e.g. 你好'}">
+                        </label>
+                      `
+                      : ''
+                  }
+                  <label class="tex-field ${isOpen || isPron ? 'tex-span-2' : ''}">
+                    <span>${isOpen ? 'Grading Guide / Rubric Hint (shown to teacher when grading)' : 'Explanation (shown after answer)'}</span>
+                    <input type="text" class="teacher-input" id="${isOpen ? 'texRubricInp' : 'texExplanationInp'}" value="${esc(isOpen ? d.rubricHint || '' : d.explanation || '')}" placeholder="${isOpen ? 'Key points or sample answer expected…' : 'Short explanation or note…'}">
                   </label>
-                `
-                : ''
-            }
-            <label class="tex-field ${isOpen || isPron ? 'tex-span-2' : ''}">
-              <span>${isOpen ? 'Grading Guide / Rubric Hint (shown to teacher when grading)' : 'Explanation (shown after answer)'}</span>
-              <input type="text" class="teacher-input" id="${isOpen ? 'texRubricInp' : 'texExplanationInp'}" value="${esc(isOpen ? d.rubricHint || '' : d.explanation || '')}" placeholder="${isOpen ? 'Key points or sample answer expected…' : 'Short explanation or note…'}">
-            </label>
-          </div>
+                </div>
+              `
+              : ''
+          }
 
           <div class="tex-editor-footer">
             <button type="button" class="teacher-btn teacher-btn-secondary" id="texCancelEditBottom">Cancel</button>
@@ -723,6 +792,9 @@
             if (d.type === 'open-response') {
               d.isOpenAnswer = true;
               if (!d.maxPoints || d.maxPoints === 1) d.maxPoints = 10;
+            } else if (d.type === 'sentence-translate') {
+              d.isOpenAnswer = false;
+              if (!d.maxPoints || d.maxPoints === 1 || d.maxPoints === 10) d.maxPoints = 100;
             }
             render();
           };
@@ -782,7 +854,11 @@
           saveBtn.onclick = async () => {
             syncDraftFields();
             if (!String(d.question || '').trim() && !String(d.targetText || '').trim() && !String(d.audioText || '').trim()) {
-              toast(ctx, 'Please enter a prompt, listening script, or target Chinese text.', 'error');
+              toast(ctx, 'Please enter a prompt, source sentence, listening script, or target text.', 'error');
+              return;
+            }
+            if (d.type === 'sentence-translate' && !String(d.correctAnswer || '').trim()) {
+              toast(ctx, 'Please enter a Reference English Answer for Translate the Sentence.', 'error');
               return;
             }
             exState.saving = true;
@@ -918,28 +994,89 @@
       if (!sub) {
         ansState.selectedId = '';
         ansState.scoreDraft = '';
+        ansState.scorePctDraft = '';
+        ansState.verdictDraft = '';
         ansState.feedbackDraft = '';
       } else {
         ansState.selectedId = sub.id;
-        ansState.scoreDraft =
-          sub.teacherScore !== null && sub.teacherScore !== undefined
-            ? String(sub.teacherScore)
+        const maxPts = Number(sub.maxPoints) > 0 ? Number(sub.maxPoints) : 1;
+        const hasTeacher = sub.teacherScore !== null && sub.teacherScore !== undefined;
+        ansState.scoreDraft = hasTeacher
+          ? String(sub.teacherScore)
+          : sub.isOpenAnswer
+          ? ''
+          : String(sub.autoScore ?? 0);
+        const derivedPct =
+          sub.scorePct !== null && sub.scorePct !== undefined && Number.isFinite(Number(sub.scorePct))
+            ? Math.round(Number(sub.scorePct))
+            : hasTeacher
+            ? Math.round((Number(sub.teacherScore) / maxPts) * 100)
             : sub.isOpenAnswer
             ? ''
-            : String(sub.autoScore ?? 0);
+            : Math.round((Number(sub.autoScore || 0) / maxPts) * 100);
+        ansState.scorePctDraft = derivedPct === '' ? '' : String(Math.max(0, Math.min(100, derivedPct)));
+        ansState.verdictDraft =
+          sub.verdict === 'correct' || sub.verdict === 'partially_correct' || sub.verdict === 'incorrect'
+            ? sub.verdict
+            : derivedPct === ''
+            ? 'correct'
+            : Number(derivedPct) >= 85
+            ? 'correct'
+            : Number(derivedPct) >= 40
+            ? 'partially_correct'
+            : 'incorrect';
         ansState.feedbackDraft = sub.teacherFeedback || '';
       }
       if (shouldRender) render();
     }
 
+    async function runAiGradeOverride() {
+      const sub = ansState.submissions.find((s) => s.id === ansState.selectedId);
+      if (!sub) return;
+      ansState.aiGrading = true;
+      render();
+      try {
+        const data = await requestJson(ctx, `/api/teacher/student-answers/${encodeURIComponent(sub.id)}/ai-grade`, {
+          method: 'POST',
+          body: JSON.stringify({
+            referenceAnswer: sub.referenceAnswer || '',
+            acceptedAnswers: sub.acceptedAnswers || ''
+          })
+        });
+        if (data.submission) {
+          const idx = ansState.submissions.findIndex((s) => s.id === sub.id);
+          if (idx >= 0) ansState.submissions[idx] = data.submission;
+          selectSubmission(data.submission, false);
+        }
+        toast(ctx, 'AI grade updated and applied.', 'success');
+        await loadSubmissions();
+      } catch (err) {
+        toast(ctx, err.message || 'AI grading failed.', 'error');
+      } finally {
+        ansState.aiGrading = false;
+        render();
+      }
+    }
+
     async function saveGrade(advanceNext) {
       const sub = ansState.submissions.find((s) => s.id === ansState.selectedId);
       if (!sub) return;
-      const numScore = Number(ansState.scoreDraft);
+      const isTranslateSub = String(sub.exerciseType || '').toLowerCase() === 'sentence-translate';
       const maxPts = Number(sub.maxPoints) > 0 ? Number(sub.maxPoints) : 1;
-      if (ansState.scoreDraft === '' || !Number.isFinite(numScore) || numScore < 0 || numScore > maxPts) {
-        toast(ctx, `Please enter a valid score between 0 and ${maxPts}.`, 'error');
-        return;
+      let numScore = Number(ansState.scoreDraft);
+      let scorePct = ansState.scorePctDraft !== '' ? Number(ansState.scorePctDraft) : null;
+      if (isTranslateSub && scorePct !== null && Number.isFinite(scorePct)) {
+        if (scorePct < 0 || scorePct > 100) {
+          toast(ctx, 'Please enter a percentage score between 0 and 100.', 'error');
+          return;
+        }
+        numScore = Math.round((scorePct / 100) * maxPts * 10) / 10;
+      } else {
+        if (ansState.scoreDraft === '' || !Number.isFinite(numScore) || numScore < 0 || numScore > maxPts) {
+          toast(ctx, `Please enter a valid score between 0 and ${maxPts}.`, 'error');
+          return;
+        }
+        scorePct = Math.max(0, Math.min(100, Math.round((numScore / maxPts) * 100)));
       }
       ansState.saving = true;
       render();
@@ -948,6 +1085,8 @@
           method: 'PUT',
           body: JSON.stringify({
             teacherScore: numScore,
+            scorePct,
+            verdict: isTranslateSub ? ansState.verdictDraft : undefined,
             teacherFeedback: ansState.feedbackDraft
           })
         });
@@ -955,7 +1094,7 @@
           const idx = ansState.submissions.findIndex((s) => s.id === sub.id);
           if (idx >= 0) ansState.submissions[idx] = data.submission;
         }
-        toast(ctx, 'Grade and written feedback saved.', 'success');
+        toast(ctx, isTranslateSub ? 'Teacher grade override saved.' : 'Grade and written feedback saved.', 'success');
         if (advanceNext) {
           const nextPending = ansState.submissions.find((s) => s.status === 'pending_review' && s.id !== sub.id);
           if (nextPending) selectSubmission(nextPending, false);
@@ -1048,12 +1187,17 @@
                     ${ansState.submissions
                       .map((s) => {
                         const isSel = s.id === ansState.selectedId;
-                        const scoreTxt =
-                          s.teacherScore !== null && s.teacherScore !== undefined
-                            ? `${s.teacherScore}/${s.maxPoints}`
-                            : s.isOpenAnswer
-                            ? `—/${s.maxPoints}`
-                            : `${s.autoScore}/${s.maxPoints}`;
+                        const isTrans = String(s.exerciseType || '').toLowerCase() === 'sentence-translate';
+                        const scoreTxt = isTrans && s.scorePct !== null && s.scorePct !== undefined
+                          ? `${s.scorePct}%`
+                          : s.teacherScore !== null && s.teacherScore !== undefined
+                          ? `${s.teacherScore}/${s.maxPoints}`
+                          : s.isOpenAnswer
+                          ? `—/${s.maxPoints}`
+                          : `${s.autoScore}/${s.maxPoints}`;
+                        const subStatusTxt = isTrans && s.gradingSource
+                          ? gradingSourceLabel(s.gradingSource) || statusLabel(s.status)
+                          : statusLabel(s.status);
                         return `
                           <button type="button" class="tex-sub-row ${isSel ? 'is-selected' : ''}" data-ans-pick="${esc(s.id)}">
                             <div class="tex-sub-row-top">
@@ -1063,12 +1207,12 @@
                             <div class="tex-sub-row-meta">
                               <span>${esc(s.lessonTitle || s.lessonId)}</span>
                               <span>·</span>
-                              <span>${esc(skillLabel(s.skill))}</span>
+                              <span>${esc(isTrans ? 'Translate Sentence' : skillLabel(s.skill))}</span>
                               <span>·</span>
                               <span>${s.exerciseSource === 'extra' ? 'Batch Extra' : 'Standard'}</span>
                             </div>
                             <div class="tex-sub-row-foot">
-                              <span class="tex-status-text is-${esc(s.status)}">${esc(statusLabel(s.status))}</span>
+                              <span class="tex-status-text is-${esc(s.status)}">${esc(subStatusTxt)}${isTrans && s.verdict ? ` · ${esc(verdictLabel(s.verdict))}` : ''}</span>
                               <span>·</span>
                               <span class="tex-tabular">${esc(fmtDate(s.updatedAt))}</span>
                             </div>
@@ -1082,64 +1226,134 @@
                     ${
                       !selected
                         ? `<div class="tex-empty-box">Select a student answer on the left to review and grade.</div>`
-                        : `
-                          <div class="tex-detail-head">
-                            <div>
-                              <h3>${esc(selected.studentName)}</h3>
-                              <div class="tex-item-meta">
-                                <span>${esc(selected.lessonTitle || selected.lessonId)}</span>
-                                <span>·</span>
-                                <span>${esc(skillLabel(selected.skill))}</span>
-                                <span>·</span>
-                                <span>${selected.exerciseSource === 'extra' ? 'Batch Extra' : 'Standard Lesson'}</span>
-                                <span>·</span>
-                                <span class="tex-status-text is-${esc(selected.status)}">${esc(statusLabel(selected.status))}</span>
+                        : (() => {
+                            const isTrans = String(selected.exerciseType || '').toLowerCase() === 'sentence-translate';
+                            const verdictTxt = verdictLabel(selected.verdict);
+                            const sourceTxt = gradingSourceLabel(selected.gradingSource) || statusLabel(selected.status);
+                            const pctVal =
+                              selected.scorePct !== null && selected.scorePct !== undefined
+                                ? `${selected.scorePct}%`
+                                : selected.teacherScore !== null && selected.teacherScore !== undefined && Number(selected.maxPoints) > 0
+                                ? `${Math.round((Number(selected.teacherScore) / Number(selected.maxPoints)) * 100)}%`
+                                : '—';
+                            return `
+                              <div class="tex-detail-head">
+                                <div>
+                                  <h3>${esc(selected.studentName)}</h3>
+                                  <div class="tex-item-meta">
+                                    <span>${esc(selected.lessonTitle || selected.lessonId)}</span>
+                                    <span>·</span>
+                                    <span>${esc(isTrans ? 'Writing · Translate the Sentence' : skillLabel(selected.skill))}</span>
+                                    <span>·</span>
+                                    <span>${selected.exerciseSource === 'extra' ? 'Batch Extra' : 'Standard Lesson'}</span>
+                                    <span>·</span>
+                                    <span class="tex-status-text is-${esc(selected.status)}">${esc(sourceTxt)}</span>
+                                  </div>
+                                </div>
+                                <span class="tex-tabular tex-detail-time">${esc(fmtDate(selected.updatedAt))}</span>
                               </div>
-                            </div>
-                            <span class="tex-tabular tex-detail-time">${esc(fmtDate(selected.updatedAt))}</span>
-                          </div>
 
-                          <div class="tex-detail-block">
-                            <div class="tex-block-label">Question Prompt</div>
-                            <div class="tex-block-body">${esc(selected.questionSnapshot || '(Exercise prompt)')}</div>
-                          </div>
+                              <div class="tex-detail-block">
+                                <div class="tex-block-label">${isTrans ? 'Source Sentence' : 'Question Prompt'}</div>
+                                <div class="tex-block-body">${esc(selected.questionSnapshot || '(Exercise prompt)')}</div>
+                              </div>
 
-                          <div class="tex-detail-block">
-                            <div class="tex-block-label">Student Answer</div>
-                            <div class="tex-answer-box">${esc(selected.studentAnswer || selected.selectedOption || '(No answer text submitted)').replace(/\n/g, '<br>')}</div>
-                            ${
-                              selected.pronunciationScore !== null && selected.pronunciationScore !== undefined
-                                ? `<div class="tex-muted-line tex-tabular">Pronunciation Check Score: ${selected.pronunciationScore}%</div>`
-                                : selected.isCorrect !== null && !selected.isOpenAnswer
-                                ? `<div class="tex-muted-line">Auto-Check Result: ${selected.isCorrect ? 'Correct' : 'Incorrect'}</div>`
-                                : ''
-                            }
-                          </div>
+                              ${
+                                isTrans && selected.referenceAnswer
+                                  ? `
+                                    <div class="tex-detail-block">
+                                      <div class="tex-block-label">Reference English Answer</div>
+                                      <div class="tex-block-body" style="color:#0f766e; font-weight:600;">${esc(selected.referenceAnswer)}</div>
+                                      ${selected.acceptedAnswers ? `<div class="tex-muted-line">Also accepted: ${esc(selected.acceptedAnswers)}</div>` : ''}
+                                    </div>
+                                  `
+                                  : ''
+                              }
 
-                          <div class="tex-grade-form">
-                            <label class="tex-field" style="max-width:190px;">
-                              <span>Manual Score (max ${esc(selected.maxPoints)})</span>
-                              <input type="number" step="0.5" min="0" max="${esc(selected.maxPoints)}" class="teacher-input tex-tabular" id="ansScoreInp" value="${esc(ansState.scoreDraft)}" placeholder="0 – ${esc(selected.maxPoints)}">
-                            </label>
-                            <label class="tex-field">
-                              <span>Written Feedback Comment</span>
-                              <textarea rows="4" class="teacher-input" id="ansFeedbackInp" placeholder="Write helpful feedback for the student…">${esc(ansState.feedbackDraft)}</textarea>
-                            </label>
-                            ${
-                              selected.gradedAt
-                                ? `<div class="tex-muted-line">Last graded by ${esc(selected.gradedByName || 'Teacher')} · ${esc(fmtDate(selected.gradedAt))}</div>`
-                                : ''
-                            }
-                            <div class="tex-grade-actions">
-                              <button type="button" class="teacher-btn teacher-btn-primary" id="ansSaveGradeBtn" ${ansState.saving ? 'disabled' : ''}>
-                                ${ansState.saving ? 'Saving…' : 'Save Grade'}
-                              </button>
-                              <button type="button" class="teacher-btn teacher-btn-secondary" id="ansSaveNextBtn" ${ansState.saving ? 'disabled' : ''}>
-                                Save &amp; Next Pending
-                              </button>
-                            </div>
-                          </div>
-                        `
+                              <div class="tex-detail-block">
+                                <div class="tex-block-label">${isTrans ? 'Student English Translation' : 'Student Answer'}</div>
+                                <div class="tex-answer-box">${esc(selected.studentAnswer || selected.selectedOption || '(No answer text submitted)').replace(/\n/g, '<br>')}</div>
+                                ${
+                                  isTrans
+                                    ? `
+                                      <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:10px;">
+                                        <span style="padding:3px 10px; border-radius:999px; font-size:0.78rem; font-weight:700; background:${selected.verdict === 'correct' ? '#dcfce7; color:#166534' : selected.verdict === 'partially_correct' ? '#fef3c7; color:#92400e' : selected.verdict === 'incorrect' ? '#fee2e2; color:#991b1b' : '#f1f5f9; color:#334155'};">
+                                          ${esc(verdictTxt || 'Pending')} (${esc(pctVal)})
+                                        </span>
+                                        <span style="padding:3px 10px; border-radius:999px; font-size:0.75rem; font-weight:600; background:#eff6ff; color:#1d4ed8;">
+                                          Source: ${esc(sourceTxt)}
+                                        </span>
+                                      </div>
+                                      ${
+                                        selected.aiFeedback
+                                          ? `<div style="margin-top:10px; padding:10px 12px; border-radius:10px; background:#f8fafc; border:1px solid #e2e8f0; font-size:0.86rem; color:#334155;">
+                                               <div style="font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:4px;">AI Evaluation${selected.aiScorePct !== null && selected.aiScorePct !== undefined ? ` (${selected.aiScorePct}%)` : ''}</div>
+                                               <div>${esc(selected.aiFeedback)}</div>
+                                               ${selected.aiSuggestion ? `<div style="margin-top:4px; color:#0f766e;"><strong>Suggested:</strong> ${esc(selected.aiSuggestion)}</div>` : ''}
+                                             </div>`
+                                          : ''
+                                      }
+                                    `
+                                    : selected.pronunciationScore !== null && selected.pronunciationScore !== undefined
+                                    ? `<div class="tex-muted-line tex-tabular">Pronunciation Check Score: ${selected.pronunciationScore}%</div>`
+                                    : selected.isCorrect !== null && !selected.isOpenAnswer
+                                    ? `<div class="tex-muted-line">Auto-Check Result: ${selected.isCorrect ? 'Correct' : 'Incorrect'}</div>`
+                                    : ''
+                                }
+                              </div>
+
+                              <div class="tex-grade-form">
+                                ${
+                                  isTrans
+                                    ? `
+                                      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:6px;">
+                                        <strong style="font-size:0.88rem; color:#0f172a;">AI &amp; Teacher Grade Override</strong>
+                                        <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="ansAiGradeBtn" ${ansState.aiGrading || ansState.saving ? 'disabled' : ''}>
+                                          ${ansState.aiGrading ? 'AI Grading…' : '✨ AI Grade / Override'}
+                                        </button>
+                                      </div>
+                                      <div style="display:grid; grid-template-columns:1fr 140px; gap:10px;">
+                                        <label class="tex-field">
+                                          <span>Teacher Verdict Override</span>
+                                          <select class="teacher-select" id="ansVerdictSel">
+                                            <option value="correct" ${ansState.verdictDraft === 'correct' ? 'selected' : ''}>Correct</option>
+                                            <option value="partially_correct" ${ansState.verdictDraft === 'partially_correct' ? 'selected' : ''}>Partially Correct</option>
+                                            <option value="incorrect" ${ansState.verdictDraft === 'incorrect' ? 'selected' : ''}>Incorrect</option>
+                                          </select>
+                                        </label>
+                                        <label class="tex-field">
+                                          <span>Score (%)</span>
+                                          <input type="number" step="1" min="0" max="100" class="teacher-input tex-tabular" id="ansScorePctInp" value="${esc(ansState.scorePctDraft)}" placeholder="0 – 100">
+                                        </label>
+                                      </div>
+                                    `
+                                    : `
+                                      <label class="tex-field" style="max-width:190px;">
+                                        <span>Manual Score (max ${esc(selected.maxPoints)})</span>
+                                        <input type="number" step="0.5" min="0" max="${esc(selected.maxPoints)}" class="teacher-input tex-tabular" id="ansScoreInp" value="${esc(ansState.scoreDraft)}" placeholder="0 – ${esc(selected.maxPoints)}">
+                                      </label>
+                                    `
+                                }
+                                <label class="tex-field">
+                                  <span>Written Feedback Comment</span>
+                                  <textarea rows="4" class="teacher-input" id="ansFeedbackInp" placeholder="Write helpful feedback for the student…">${esc(ansState.feedbackDraft)}</textarea>
+                                </label>
+                                ${
+                                  selected.gradedAt
+                                    ? `<div class="tex-muted-line">Last teacher override by ${esc(selected.gradedByName || 'Teacher')} · ${esc(fmtDate(selected.gradedAt))}</div>`
+                                    : ''
+                                }
+                                <div class="tex-grade-actions">
+                                  <button type="button" class="teacher-btn teacher-btn-primary" id="ansSaveGradeBtn" ${ansState.saving || ansState.aiGrading ? 'disabled' : ''}>
+                                    ${ansState.saving ? 'Saving…' : isTrans ? 'Save Teacher Override' : 'Save Grade'}
+                                  </button>
+                                  <button type="button" class="teacher-btn teacher-btn-secondary" id="ansSaveNextBtn" ${ansState.saving || ansState.aiGrading ? 'disabled' : ''}>
+                                    Save &amp; Next Pending
+                                  </button>
+                                </div>
+                              </div>
+                            `;
+                          })()
                     }
                   </div>
                 </div>
@@ -1186,9 +1400,35 @@
 
       const scoreInp = container.querySelector('#ansScoreInp');
       if (scoreInp) scoreInp.oninput = () => { ansState.scoreDraft = scoreInp.value; };
+      const scorePctInp = container.querySelector('#ansScorePctInp');
+      if (scorePctInp) {
+        scorePctInp.oninput = () => {
+          ansState.scorePctDraft = scorePctInp.value;
+          const pctNum = Number(scorePctInp.value);
+          if (Number.isFinite(pctNum)) {
+            const sub = ansState.submissions.find((s) => s.id === ansState.selectedId);
+            const maxPts = sub && Number(sub.maxPoints) > 0 ? Number(sub.maxPoints) : 100;
+            ansState.scoreDraft = String(Math.round((Math.max(0, Math.min(100, pctNum)) / 100) * maxPts * 10) / 10);
+          }
+        };
+      }
+      const verdictSel = container.querySelector('#ansVerdictSel');
+      if (verdictSel) {
+        verdictSel.onchange = () => {
+          ansState.verdictDraft = verdictSel.value;
+          const suggestedPct = verdictSel.value === 'correct' ? 100 : verdictSel.value === 'partially_correct' ? 60 : 0;
+          ansState.scorePctDraft = String(suggestedPct);
+          if (scorePctInp) scorePctInp.value = String(suggestedPct);
+          const sub = ansState.submissions.find((s) => s.id === ansState.selectedId);
+          const maxPts = sub && Number(sub.maxPoints) > 0 ? Number(sub.maxPoints) : 100;
+          ansState.scoreDraft = String(Math.round((suggestedPct / 100) * maxPts * 10) / 10);
+        };
+      }
       const fbInp = container.querySelector('#ansFeedbackInp');
       if (fbInp) fbInp.oninput = () => { ansState.feedbackDraft = fbInp.value; };
 
+      const aiBtn = container.querySelector('#ansAiGradeBtn');
+      if (aiBtn) aiBtn.onclick = () => void runAiGradeOverride();
       const saveBtn = container.querySelector('#ansSaveGradeBtn');
       if (saveBtn) saveBtn.onclick = () => void saveGrade(false);
       const nextBtn = container.querySelector('#ansSaveNextBtn');

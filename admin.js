@@ -7440,7 +7440,7 @@
 
       const isWritingExType = (t) => {
         const v = String(t || '').trim().toLowerCase();
-        return v === 'pinyin-write' || v === 'write-hanzi' || v === 'component-match';
+        return v === 'pinyin-write' || v === 'write-hanzi' || v === 'component-match' || v === 'sentence-translate';
       };
 
       const isReadingExType = (t) => {
@@ -7598,6 +7598,7 @@
           if (activeExEditorTab === 'writing' || isWritingExType(qType)) {
             return `
               <option value="pinyin-write" ${qType === 'pinyin-write' || qType === 'write-hanzi' ? 'selected' : ''}>Writing: Fill in Blank</option>
+              <option value="sentence-translate" ${qType === 'sentence-translate' ? 'selected' : ''}>Writing: Translate the Sentence</option>
               <option value="component-match" ${qType === 'component-match' ? 'selected' : ''}>Writing: Component Assembly</option>
             `;
           }
@@ -7617,6 +7618,7 @@
             <option value="shared-text-match" ${qType === 'shared-text-match' ? 'selected' : ''}>Reading: Shared Top Text Bank (Words / Sentences)</option>
             <option value="fill-blank" ${qType === 'fill-blank' ? 'selected' : ''}>Reading: Fill in Blank</option>
             <option value="pinyin-write" ${qType === 'pinyin-write' || qType === 'write-hanzi' ? 'selected' : ''}>Writing: Fill in Blank</option>
+            <option value="sentence-translate" ${qType === 'sentence-translate' ? 'selected' : ''}>Writing: Translate the Sentence</option>
             <option value="component-match" ${qType === 'component-match' ? 'selected' : ''}>Writing: Component Assembly</option>
           `;
         };
@@ -11906,7 +11908,7 @@
                         }).length;
                         const writingExCount = lessonEx.filter((x) => {
                           const t = String(x.type || '').trim().toLowerCase();
-                          return t === 'pinyin-write' || t === 'write-hanzi' || t === 'component-match';
+                          return t === 'pinyin-write' || t === 'write-hanzi' || t === 'component-match' || t === 'sentence-translate';
                         }).length;
                         const readingCount = Math.max(0, exCount - listeningCount - writingExCount);
                         const pricing = window.LinguaAuth
@@ -14060,9 +14062,13 @@
       return getAdminCourseSubjectId(cName) === 'chinese';
     };
 
-    const resolveDefaultWritingMode = (lid, strokeList, fillList, compList) => {
-      if (!isLessonChineseCourse(lid)) return 'pinyin-write';
+    const resolveDefaultWritingMode = (lid, strokeList, fillList, compList, translateList) => {
+      if (!isLessonChineseCourse(lid)) {
+        if (!fillList.length && translateList.length > 0) return 'sentence-translate';
+        return 'pinyin-write';
+      }
       if (!strokeList.length && fillList.length > 0) return 'pinyin-write';
+      if (!strokeList.length && !fillList.length && translateList.length > 0) return 'sentence-translate';
       if (!strokeList.length && !fillList.length && compList.length > 0) return 'component-match';
       return 'stroke';
     };
@@ -14075,6 +14081,10 @@
       .filter((ex) => isSameId(ex.lessonId, currentLessonId) && (String(ex.type || '').trim().toLowerCase() === 'pinyin-write' || String(ex.type || '').trim().toLowerCase() === 'write-hanzi'))
       .map((ex) => ({ ...ex }));
 
+    let lessonSentenceTranslate = (state.lessonsData.Exercises || [])
+      .filter((ex) => isSameId(ex.lessonId, currentLessonId) && String(ex.type || '').trim().toLowerCase() === 'sentence-translate')
+      .map((ex) => ({ ...ex }));
+
     let lessonComponentMatch = (state.lessonsData.Exercises || [])
       .filter((ex) => isSameId(ex.lessonId, currentLessonId) && String(ex.type || '').trim().toLowerCase() === 'component-match')
       .map((ex) => ({ ...ex }));
@@ -14083,8 +14093,9 @@
       currentLessonId,
       lessonWriting,
       lessonPinyinWrite,
-      lessonComponentMatch
-    ); // 'stroke' | 'pinyin-write' | 'component-match'
+      lessonComponentMatch,
+      lessonSentenceTranslate
+    ); // 'stroke' | 'pinyin-write' | 'sentence-translate' | 'component-match'
 
     const reloadLessonArrays = (lid) => {
       currentLessonId = lid;
@@ -14094,6 +14105,9 @@
       lessonPinyinWrite = (state.lessonsData.Exercises || [])
         .filter((ex) => isSameId(ex.lessonId, currentLessonId) && (String(ex.type || '').trim().toLowerCase() === 'pinyin-write' || String(ex.type || '').trim().toLowerCase() === 'write-hanzi'))
         .map((ex) => ({ ...ex }));
+      lessonSentenceTranslate = (state.lessonsData.Exercises || [])
+        .filter((ex) => isSameId(ex.lessonId, currentLessonId) && String(ex.type || '').trim().toLowerCase() === 'sentence-translate')
+        .map((ex) => ({ ...ex }));
       lessonComponentMatch = (state.lessonsData.Exercises || [])
         .filter((ex) => isSameId(ex.lessonId, currentLessonId) && String(ex.type || '').trim().toLowerCase() === 'component-match')
         .map((ex) => ({ ...ex }));
@@ -14101,7 +14115,8 @@
         currentLessonId,
         lessonWriting,
         lessonPinyinWrite,
-        lessonComponentMatch
+        lessonComponentMatch,
+        lessonSentenceTranslate
       );
     };
 
@@ -14110,10 +14125,14 @@
       const isChineseCourse = isLessonChineseCourse(currentLessonId);
       const showStrokeTab = isChineseCourse || lessonWriting.length > 0;
       const showCompTab = isChineseCourse || lessonComponentMatch.length > 0;
+      const showTranslateTab = !isChineseCourse || lessonSentenceTranslate.length > 0;
       if (!showStrokeTab && activeWritingEditorMode === 'stroke') {
         activeWritingEditorMode = 'pinyin-write';
       }
       if (!showCompTab && activeWritingEditorMode === 'component-match') {
+        activeWritingEditorMode = 'pinyin-write';
+      }
+      if (!showTranslateTab && activeWritingEditorMode === 'sentence-translate') {
         activeWritingEditorMode = 'pinyin-write';
       }
       const container = document.getElementById('wmWritingTableContainer');
@@ -14129,6 +14148,11 @@
           <button type="button" class="admin-btn ${activeWritingEditorMode === 'pinyin-write' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="pinyin-write">
             ✍️ Fill in Blank (${lessonPinyinWrite.length})
           </button>
+          ${showTranslateTab ? `
+            <button type="button" class="admin-btn ${activeWritingEditorMode === 'sentence-translate' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="sentence-translate">
+              🌐 Translate the Sentence (${lessonSentenceTranslate.length})
+            </button>
+          ` : ''}
           ${showCompTab ? `
             <button type="button" class="admin-btn ${activeWritingEditorMode === 'component-match' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="component-match">
               🧩 Component Assembly (${lessonComponentMatch.length})
@@ -14271,6 +14295,90 @@
                 </div>
               `;
             }).join('') : `<div style="text-align:center; color:#64748b; padding:28px; border:1px dashed #cbd5e1; border-radius:12px;">No Fill in Blank exercises yet. Click "+ Add Fill in Blank" above.</div>`}
+          </div>
+        `;
+      } else if (activeWritingEditorMode === 'sentence-translate') {
+        bodyHtml = `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+            <span style="font-size:0.8rem; color:#64748b;">Enter a source sentence in any language (Myanmar, Chinese, etc.) and the required reference English answer. Students get instant exact-match or AI near-match grading, and AI or teachers can override the grade.</span>
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="wmAddTranslateBtn">+ Add Translation Question</button>
+          </div>
+          <div style="max-height:430px; overflow-y:auto; display:flex; flex-direction:column; gap:12px; padding-right:4px;">
+            ${lessonSentenceTranslate.length ? lessonSentenceTranslate.map((ex, idx) => {
+              const imgVal = String(ex.imageUrl || ex.image_url || '').trim();
+              return `
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:12px; display:flex; flex-direction:column; gap:10px;">
+                  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                    <div style="display:flex; align-items:center; gap:8px;">
+                      <strong style="font-size:0.82rem; color:#0f172a;">#${idx + 1} Translate the Sentence</strong>
+                      <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.76rem; color:#64748b;">
+                        Order
+                        <input type="number" class="admin-input" style="width:54px; padding:4px 6px;" data-wm-st="${idx}:order" value="${escapeHTML(ex.order || idx + 1)}" />
+                      </label>
+                    </div>
+                    <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-st-del="${idx}">Delete</button>
+                  </div>
+
+                  <div>
+                    <label style="display:block; font-size:0.75rem; font-weight:700; color:#1e293b; margin-bottom:4px;">Source Sentence (Any Language: Myanmar, Chinese, etc.) *</label>
+                    <textarea rows="2" class="admin-input" style="font-size:0.95rem;" data-wm-st="${idx}:question" placeholder="e.g. ကျွန်တော် နေ့တိုင်း အင်္ဂလိပ်စာ လေ့လာပါတယ်။  or  我每天学习英语。">${escapeHTML(ex.question || '')}</textarea>
+                  </div>
+
+                  <div>
+                    <label style="display:block; font-size:0.75rem; font-weight:700; color:#0f172a; margin-bottom:4px;">Reference English Answer * <span style="font-weight:400; color:#64748b;">(Required — checked for exact match first, then used by AI &amp; Teacher grading)</span></label>
+                    <input type="text" class="admin-input" style="font-size:0.95rem;" data-wm-st="${idx}:answer" value="${escapeHTML(ex.answer || '')}" placeholder="e.g. I study English every day." />
+                  </div>
+
+                  <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                    <div>
+                      <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Other Accepted Translations <span style="font-weight:400; color:#64748b;">(optional, separate with |)</span></label>
+                      <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-st="${idx}:optionA" value="${escapeHTML(ex.optionA || '')}" placeholder="e.g. I learn English every day. | I practice English daily." />
+                    </div>
+                    <div>
+                      <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Faint Hint / Vocab Cue <span style="font-weight:400; color:#64748b;">(optional)</span></label>
+                      <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-st="${idx}:audioText" value="${escapeHTML(ex.audioText || '')}" placeholder="e.g. Use Present Simple: study / every day" />
+                    </div>
+                  </div>
+
+                  <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:10px; padding:10px; display:flex; flex-direction:column; gap:8px;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                      <label style="font-size:0.75rem; font-weight:700; color:#9a3412;">Optional Picture</label>
+                      ${
+                        imgVal
+                          ? `<button type="button" class="admin-btn admin-btn-danger admin-btn-sm" style="padding:2px 8px; font-size:0.72rem;" data-wm-st-clear-img="${idx}">Remove Image</button>`
+                          : ''
+                      }
+                    </div>
+                    <div style="display:flex; gap:6px; align-items:center;">
+                      <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="Optional image URL or click Upload Image..." data-wm-st="${idx}:imageUrl" value="${escapeHTML(imgVal)}" />
+                      <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
+                        <span>📷 Upload Image</span>
+                        <input type="file" accept="image/*" data-wm-st-upload="${idx}" hidden />
+                      </label>
+                    </div>
+                    <div class="admin-media-progress" data-wm-st-progress="${idx}" hidden>
+                      <div class="admin-media-progress-head">
+                        <span class="admin-media-progress-label">Uploading…</span>
+                        <span class="admin-media-progress-pct">0%</span>
+                      </div>
+                      <div class="admin-media-progress-track">
+                        <div class="admin-media-progress-fill" style="width:0%;"></div>
+                      </div>
+                    </div>
+                    ${
+                      imgVal
+                        ? `<div><img src="${escapeHTML(assetUrl(imgVal))}" data-lp-media-raw="${escapeHTML(imgVal)}" alt="Translation picture preview" style="max-height:120px; max-width:220px; width:auto; border-radius:10px; border:1px solid #fdba74; object-fit:cover; display:block;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return;" /></div>`
+                        : ''
+                    }
+                  </div>
+
+                  <div>
+                    <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Explanation / Grammar Note (Optional)</label>
+                    <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-st="${idx}:explanation" value="${escapeHTML(ex.explanation || '')}" placeholder="Optional grammar note shown after checking" />
+                  </div>
+                </div>
+              `;
+            }).join('') : `<div style="text-align:center; color:#64748b; padding:28px; border:1px dashed #cbd5e1; border-radius:12px;">No Translate the Sentence exercises yet. Click "+ Add Translation Question" above.</div>`}
           </div>
         `;
       } else if (activeWritingEditorMode === 'component-match') {
@@ -14514,10 +14622,97 @@
               order: lessonPinyinWrite.length + 1,
               type: 'pinyin-write',
               imageUrl: '',
-              question: '他们是开车 ____。',
+              question: isChineseCourse ? '他们是开车 ____。' : '',
               pinyin: '',
               audioText: '',
               answer: '',
+              explanation: ''
+            });
+            renderWritingModalContent();
+          };
+        }
+      } else if (activeWritingEditorMode === 'sentence-translate') {
+        container.querySelectorAll('[data-wm-st]').forEach((inp) => {
+          inp.oninput = () => {
+            const [idxStr, fieldKey] = inp.getAttribute('data-wm-st').split(':');
+            const idx = Number(idxStr);
+            if (!lessonSentenceTranslate[idx]) return;
+            lessonSentenceTranslate[idx][fieldKey] = inp.value;
+            if (fieldKey === 'imageUrl') {
+              lessonSentenceTranslate[idx].image_url = inp.value;
+            }
+          };
+        });
+        container.querySelectorAll('[data-wm-st-clear-img]').forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.getAttribute('data-wm-st-clear-img'));
+            if (!lessonSentenceTranslate[idx]) return;
+            lessonSentenceTranslate[idx].imageUrl = '';
+            lessonSentenceTranslate[idx].image_url = '';
+            renderWritingModalContent();
+          };
+        });
+        container.querySelectorAll('[data-wm-st-upload]').forEach((fileInp) => {
+          fileInp.onchange = async () => {
+            const file = fileInp.files && fileInp.files[0];
+            if (!file) return;
+            const idx = Number(fileInp.getAttribute('data-wm-st-upload'));
+            const progEl = container.querySelector(`[data-wm-st-progress="${idx}"]`);
+            const progLabelEl = progEl ? progEl.querySelector('.admin-media-progress-label') : null;
+            const progPctEl = progEl ? progEl.querySelector('.admin-media-progress-pct') : null;
+            const progFillEl = progEl ? progEl.querySelector('.admin-media-progress-fill') : null;
+            const setStProgress = (visible, pct, label) => {
+              if (!progEl) return;
+              progEl.hidden = !visible;
+              if (visible) {
+                const safePct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+                if (progLabelEl && label) progLabelEl.textContent = label;
+                if (progPctEl) progPctEl.textContent = `${safePct}%`;
+                if (progFillEl) progFillEl.style.width = `${safePct}%`;
+              }
+            };
+            try {
+              setSyncStatus(`Uploading ${file.name}…`);
+              setStProgress(true, 10, `Uploading ${file.name}…`);
+              const result = await uploadAdminMediaFile(file, 'image', ({ percent, label }) => {
+                setStProgress(true, percent, label);
+                if (label) setSyncStatus(label);
+              });
+              setStProgress(false);
+              if (lessonSentenceTranslate[idx]) {
+                lessonSentenceTranslate[idx].imageUrl = result.url;
+                lessonSentenceTranslate[idx].image_url = result.url;
+              }
+              renderWritingModalContent();
+              toast(`Uploaded ${file.name} for Translation #${idx + 1}.`);
+            } catch (err) {
+              setStProgress(false);
+              setSyncStatus('Media error');
+              toast(err instanceof Error ? err.message : 'Failed to upload image.', 'error');
+            } finally {
+              fileInp.value = '';
+            }
+          };
+        });
+        container.querySelectorAll('[data-wm-st-del]').forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.getAttribute('data-wm-st-del'));
+            lessonSentenceTranslate.splice(idx, 1);
+            renderWritingModalContent();
+          };
+        });
+        const addStBtn = document.getElementById('wmAddTranslateBtn');
+        if (addStBtn) {
+          addStBtn.onclick = () => {
+            lessonSentenceTranslate.push({
+              lessonId: currentLessonId,
+              order: lessonSentenceTranslate.length + 1,
+              type: 'sentence-translate',
+              imageUrl: '',
+              question: '',
+              answer: '',
+              optionA: '',
+              audioText: '',
               explanation: ''
             });
             renderWritingModalContent();
@@ -14580,12 +14775,22 @@
     `, { wide: true });
 
     renderWritingModalContent();
-    setModalDirtySnapshot(() => JSON.stringify({ writing: lessonWriting, pinyinWrite: lessonPinyinWrite, compMatch: lessonComponentMatch }));
+    setModalDirtySnapshot(() => JSON.stringify({ writing: lessonWriting, pinyinWrite: lessonPinyinWrite, sentenceTranslate: lessonSentenceTranslate, compMatch: lessonComponentMatch }));
 
     document.getElementById('wmCloseBtn').onclick = requestCloseModal;
     document.getElementById('wmCancelBtn').onclick = requestCloseModal;
 
     document.getElementById('wmSaveBtn').onclick = async () => {
+      const missingTranslateAnswerIdx = lessonSentenceTranslate.findIndex(
+        (ex) => String(ex.question || '').trim() && !String(ex.answer || '').trim()
+      );
+      if (missingTranslateAnswerIdx >= 0) {
+        activeWritingEditorMode = 'sentence-translate';
+        renderWritingModalContent();
+        toast(`Please set a Reference English Answer for Translation #${missingTranslateAnswerIdx + 1} before saving.`, 'error');
+        return;
+      }
+
       const saveBtn = document.getElementById('wmSaveBtn');
       const origText = saveBtn.textContent;
       saveBtn.disabled = true;
@@ -14629,6 +14834,25 @@
             };
           });
 
+        const cleanedTranslate = lessonSentenceTranslate
+          .filter((ex) => String(ex.question || '').trim() || String(ex.answer || '').trim())
+          .map((ex, i) => {
+            const cleanImg = String(ex.imageUrl || ex.image_url || '').trim();
+            return {
+              ...ex,
+              lessonId: currentLessonId,
+              order: Number(ex.order) || i + 1,
+              type: 'sentence-translate',
+              imageUrl: cleanImg,
+              image_url: cleanImg,
+              question: String(ex.question || '').trim(),
+              answer: String(ex.answer || '').trim(),
+              optionA: String(ex.optionA || '').trim(),
+              audioText: String(ex.audioText || '').trim(),
+              explanation: String(ex.explanation || '').trim()
+            };
+          });
+
         const cleanedComp = lessonComponentMatch
           .filter((ex) => String(ex.question || '').trim() || String(ex.answer || '').trim())
           .map((ex, i) => ({
@@ -14652,9 +14876,9 @@
         const otherExercises = (state.lessonsData.Exercises || []).filter((ex) => {
           if (!isSameId(ex.lessonId, currentLessonId)) return true;
           const t = String(ex.type || '').trim().toLowerCase();
-          return t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match';
+          return t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match' && t !== 'sentence-translate';
         });
-        const nextExercises = [...otherExercises, ...cleanedPinyin, ...cleanedComp];
+        const nextExercises = [...otherExercises, ...cleanedPinyin, ...cleanedTranslate, ...cleanedComp];
 
         setSyncStatus('Saving writing data & exercises…');
         const res = await getContentStore().saveLessonsSheets({

@@ -736,7 +736,7 @@ const D1_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS mock_exam_attempts (id TEXT PRIMARY KEY, examId TEXT NOT NULL, examTitle TEXT NOT NULL DEFAULT '', course TEXT NOT NULL DEFAULT 'HSK 2', studentUid TEXT NOT NULL, studentName TEXT NOT NULL DEFAULT 'Student', studentEmail TEXT DEFAULT '', startedAt TEXT NOT NULL, submittedAt TEXT NOT NULL, elapsedSeconds INTEGER NOT NULL DEFAULT 0, durationMinutes INTEGER NOT NULL DEFAULT 45, autoSubmitted INTEGER NOT NULL DEFAULT 0, passScorePercent INTEGER NOT NULL DEFAULT 60, answersJson TEXT NOT NULL DEFAULT '{}', gradingJson TEXT NOT NULL DEFAULT '{}', listeningScore REAL NOT NULL DEFAULT 0, listeningMax REAL NOT NULL DEFAULT 0, readingScore REAL NOT NULL DEFAULT 0, readingMax REAL NOT NULL DEFAULT 0, writingScore REAL NOT NULL DEFAULT 0, writingMax REAL NOT NULL DEFAULT 0, totalScore REAL NOT NULL DEFAULT 0, maxScore REAL NOT NULL DEFAULT 0, percentage REAL NOT NULL DEFAULT 0, passed INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'graded', gradedByUid TEXT DEFAULT '', gradedByName TEXT DEFAULT '', gradedAt TEXT DEFAULT '')`,
   `CREATE TABLE IF NOT EXISTS student_notifications (id TEXT PRIMARY KEY, userId TEXT NOT NULL, batchId TEXT DEFAULT '', type TEXT DEFAULT 'live_class', title TEXT NOT NULL, message TEXT DEFAULT '', scheduleSummary TEXT DEFAULT '', meetingUrl TEXT DEFAULT '', actionUrl TEXT DEFAULT '', dedupeKey TEXT DEFAULT '', startDate TEXT DEFAULT '', createdAt TEXT NOT NULL, readAt TEXT DEFAULT '')`,
   `CREATE TABLE IF NOT EXISTS teacher_extra_exercises (id TEXT PRIMARY KEY, batchId TEXT NOT NULL, lessonId TEXT NOT NULL, teacherUid TEXT NOT NULL, createdByName TEXT DEFAULT 'Teacher', skill TEXT NOT NULL DEFAULT 'reading', type TEXT NOT NULL DEFAULT 'multiple-choice', groupId TEXT DEFAULT '', groupTitle TEXT DEFAULT '', orderNum INTEGER DEFAULT 1, showInLessonPage INTEGER DEFAULT 1, isOpenAnswer INTEGER DEFAULT 0, maxPoints REAL DEFAULT 1, rubricHint TEXT DEFAULT '', payloadJson TEXT NOT NULL DEFAULT '{}', createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS lesson_exercise_submissions (id TEXT PRIMARY KEY, studentUid TEXT NOT NULL, studentName TEXT NOT NULL DEFAULT 'Student', batchId TEXT DEFAULT '', lessonId TEXT NOT NULL, lessonTitle TEXT DEFAULT '', exerciseSource TEXT NOT NULL DEFAULT 'standard', exerciseId TEXT NOT NULL, skill TEXT NOT NULL DEFAULT 'reading', exerciseType TEXT DEFAULT '', questionSnapshot TEXT DEFAULT '', studentAnswer TEXT DEFAULT '', selectedOption TEXT DEFAULT '', pronunciationScore REAL, isCorrect INTEGER, autoScore REAL DEFAULT 0, maxPoints REAL DEFAULT 1, isOpenAnswer INTEGER DEFAULT 0, status TEXT NOT NULL DEFAULT 'auto_graded', teacherScore REAL, teacherFeedback TEXT DEFAULT '', gradedByUid TEXT DEFAULT '', gradedByName TEXT DEFAULT '', gradedAt TEXT DEFAULT '', submittedAt TEXT NOT NULL, updatedAt TEXT NOT NULL)`
+  `CREATE TABLE IF NOT EXISTS lesson_exercise_submissions (id TEXT PRIMARY KEY, studentUid TEXT NOT NULL, studentName TEXT NOT NULL DEFAULT 'Student', batchId TEXT DEFAULT '', lessonId TEXT NOT NULL, lessonTitle TEXT DEFAULT '', exerciseSource TEXT NOT NULL DEFAULT 'standard', exerciseId TEXT NOT NULL, skill TEXT NOT NULL DEFAULT 'reading', exerciseType TEXT DEFAULT '', questionSnapshot TEXT DEFAULT '', studentAnswer TEXT DEFAULT '', selectedOption TEXT DEFAULT '', pronunciationScore REAL, isCorrect INTEGER, autoScore REAL DEFAULT 0, maxPoints REAL DEFAULT 1, isOpenAnswer INTEGER DEFAULT 0, status TEXT NOT NULL DEFAULT 'auto_graded', teacherScore REAL, teacherFeedback TEXT DEFAULT '', gradedByUid TEXT DEFAULT '', gradedByName TEXT DEFAULT '', gradedAt TEXT DEFAULT '', gradingMetaJson TEXT DEFAULT '', submittedAt TEXT NOT NULL, updatedAt TEXT NOT NULL)`
 ];
 
 const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
@@ -927,6 +927,9 @@ const EXPECTED_TABLE_COLUMNS: Record<string, Record<string, string>> = {
     github_url: "TEXT DEFAULT ''",
     github_synced: 'INTEGER DEFAULT 0',
     cloudflare_url: "TEXT DEFAULT ''"
+  },
+  lesson_exercise_submissions: {
+    gradingMetaJson: "TEXT DEFAULT ''"
   },
   users: {
     uid: 'TEXT',
@@ -19116,6 +19119,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
   // --- Teacher Extra Exercises & Student Answers / Open-Answer Grading (Batch-Scoped) ---
   if (
+    path === '/api/exercises/grade-translation' ||
     path === '/api/teacher/extra-exercises' ||
     path.startsWith('/api/teacher/extra-exercises/') ||
     path === '/api/teacher/student-answers' ||
@@ -19159,6 +19163,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         'pinyin-write',
         'write-hanzi',
         'component-match',
+        'sentence-translate',
         'pronunciation',
         'open-response'
       ]);
@@ -19166,9 +19171,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         .trim()
         .toLowerCase();
       const type = allowedTypes.has(rawType) ? rawType : skill === 'listening' ? 'listening' : skill === 'speaking' ? 'pronunciation' : 'multiple-choice';
-      const isOpenAnswer = body?.isOpenAnswer !== undefined ? Boolean(body.isOpenAnswer) : Boolean(existing?.isOpenAnswer || type === 'open-response');
-      const maxPointsRaw = Number(body?.maxPoints ?? existing?.maxPoints ?? (isOpenAnswer ? 10 : 1));
-      const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : isOpenAnswer ? 10 : 1;
+      const isOpenAnswer = type === 'sentence-translate' ? false : body?.isOpenAnswer !== undefined ? Boolean(body.isOpenAnswer) : Boolean(existing?.isOpenAnswer || type === 'open-response');
+      const defaultMaxPts = type === 'sentence-translate' ? 100 : isOpenAnswer ? 10 : 1;
+      const maxPointsRaw = Number(body?.maxPoints ?? existing?.maxPoints ?? defaultMaxPts);
+      const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : defaultMaxPts;
       const src = body && typeof body === 'object' ? body : {};
       const prevPayload = existing && existing.payload && typeof existing.payload === 'object' ? existing.payload : {};
       const pickStr = (k: string, maxLen = 1200) => {
@@ -19246,6 +19252,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     };
     const hydrateSubmissionRow = (row: any) => {
       if (!row) return null;
+      let meta: any = {};
+      try {
+        if (typeof row.gradingMetaJson === 'string' && row.gradingMetaJson.trim()) {
+          meta = JSON.parse(row.gradingMetaJson);
+        }
+      } catch {
+        meta = {};
+      }
       return {
         id: String(row.id || ''),
         studentUid: String(row.studentUid || ''),
@@ -19258,6 +19272,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         skill: String(row.skill || 'reading'),
         exerciseType: String(row.exerciseType || ''),
         questionSnapshot: String(row.questionSnapshot || ''),
+        referenceAnswer: String(meta.referenceAnswer || ''),
+        acceptedAnswers: String(meta.acceptedAnswers || ''),
         studentAnswer: String(row.studentAnswer || ''),
         selectedOption: String(row.selectedOption || ''),
         pronunciationScore: row.pronunciationScore === null || row.pronunciationScore === undefined ? null : Number(row.pronunciationScore),
@@ -19266,6 +19282,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         maxPoints: Number(row.maxPoints) || 1,
         isOpenAnswer: Boolean(Number(row.isOpenAnswer)),
         status: String(row.status || 'auto_graded'),
+        verdict: String(meta.verdict || ''),
+        scorePct: meta.scorePct === null || meta.scorePct === undefined ? null : Number(meta.scorePct),
+        gradingSource: String(meta.gradingSource || ''),
+        aiVerdict: String(meta.aiVerdict || ''),
+        aiScorePct: meta.aiScorePct === null || meta.aiScorePct === undefined ? null : Number(meta.aiScorePct),
+        aiFeedback: String(meta.aiFeedback || ''),
+        aiSuggestion: String(meta.aiSuggestion || ''),
+        aiGradedAt: String(meta.aiGradedAt || ''),
         teacherScore: row.teacherScore === null || row.teacherScore === undefined ? null : Number(row.teacherScore),
         teacherFeedback: String(row.teacherFeedback || ''),
         gradedByUid: String(row.gradedByUid || ''),
@@ -19275,6 +19299,330 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         updatedAt: String(row.updatedAt || '')
       };
     };
+
+    const normalizeTranslationForExactMatchWorker = (raw: any) =>
+      String(raw || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[’‘`´]/g, "'")
+        .replace(/[“”]/g, '"')
+        .replace(/[–—]/g, '-')
+        .replace(/[.!?。！？,;:]+$/g, '')
+        .replace(/[,;:]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const splitTranslationVariantsWorker = (primaryRef: any, extraVariants?: any) => {
+      const out: string[] = [];
+      const pushStr = (raw: any) => {
+        String(raw || '')
+          .split(/\s*(?:\|\||\||;;|\n)\s*/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .forEach((s) => {
+            if (!out.includes(s)) out.push(s);
+          });
+      };
+      pushStr(primaryRef);
+      if (Array.isArray(extraVariants)) extraVariants.forEach(pushStr);
+      else pushStr(extraVariants);
+      return out;
+    };
+
+    const normalizeTranslationVerdictWorker = (rawVerdict: any, scorePct: any) => {
+      const v = String(rawVerdict || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+      const pct = Math.max(0, Math.min(100, Math.round(Number(scorePct) || 0)));
+      if (v === 'correct' || v === 'partially_correct' || v === 'incorrect') {
+        if (v === 'correct' && pct < 75) return { verdict: pct >= 35 ? 'partially_correct' : 'incorrect', scorePct: pct };
+        if (v === 'incorrect' && pct >= 75) return { verdict: 'partially_correct', scorePct: pct };
+        return { verdict: v, scorePct: pct };
+      }
+      if (pct >= 85) return { verdict: 'correct', scorePct: pct };
+      if (pct >= 35) return { verdict: 'partially_correct', scorePct: pct };
+      return { verdict: 'incorrect', scorePct: pct };
+    };
+
+    const gradeSentenceTranslationWithGeminiWorker = async (params: {
+      sourceSentence: string;
+      referenceAnswer: string;
+      acceptedAnswers?: string;
+      hint?: string;
+      studentAnswer: string;
+    }) => {
+      const apiKey = String(env.GEMINI_API_KEY || '').trim();
+      const variants = splitTranslationVariantsWorker(params.referenceAnswer, params.acceptedAnswers);
+      const primaryRef = variants[0] || String(params.referenceAnswer || '').trim();
+      if (!apiKey) {
+        return {
+          ok: false,
+          aiUnavailable: true,
+          httpStatus: 503,
+          error: 'AI grading service is not configured on the server (GEMINI_API_KEY missing). Saved for teacher review.'
+        };
+      }
+      const schema = {
+        type: 'object',
+        properties: {
+          verdict: { type: 'string', enum: ['correct', 'partially_correct', 'incorrect'] },
+          scorePct: { type: 'integer' },
+          feedback: { type: 'string' },
+          suggestedTranslation: { type: 'string' }
+        },
+        required: ['verdict', 'scorePct', 'feedback', 'suggestedTranslation']
+      };
+      const systemInstruction = [
+        'You are a fair, supportive English language teacher grading a student sentence-translation exercise.',
+        'The source sentence may be in ANY language (such as Myanmar/Burmese, Chinese, Japanese, etc.), and the student is translating it into natural English.',
+        'Compare the student translation against BOTH the source sentence meaning and the instructor reference English translation(s).',
+        'Accept valid natural English synonyms, contractions, and equivalent word order as "correct" (85-100%).',
+        'Award "partially_correct" (35-84%) when the core meaning is understood but there are tense, grammar, missing-word, or phrasing errors.',
+        'Award "incorrect" (0-34%) when the meaning is wrong or unrelated.',
+        'Keep feedback concise (1-2 sentences) and encouraging in clear English.'
+      ].join('\n');
+      const promptText = [
+        `Source Sentence: ${String(params.sourceSentence || '').trim()}`,
+        `Primary Reference English Answer: ${primaryRef}`,
+        variants.length > 1 ? `Other Accepted English Answers: ${variants.slice(1).join(' | ')}` : '',
+        params.hint ? `Teacher Hint / Rubric: ${String(params.hint).trim()}` : '',
+        `Student English Translation: ${String(params.studentAnswer || '').trim()}`
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const payload = JSON.stringify({
+        model: 'gemini-helium',
+        input: promptText,
+        system_instruction: systemInstruction,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema
+        }
+      });
+      const endpoints = [
+        'https://generativelanguage.googleapis.com/v1/interactions',
+        'https://generativelanguage.googleapis.com/v1beta/interactions'
+      ];
+      let interaction: any = null;
+      let lastErrText = 'AI grading failed.';
+      let lastStatus = 502;
+      for (const ep of endpoints) {
+        const resp = await fetch(ep, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+            'User-Agent': 'aistudio-build'
+          },
+          body: payload
+        });
+        if (resp.ok) {
+          interaction = await resp.json();
+          break;
+        }
+        lastStatus = resp.status;
+        lastErrText = await resp.text().catch(() => `HTTP ${resp.status}`);
+        if (resp.status !== 404) break;
+      }
+      if (!interaction) {
+        return {
+          ok: false,
+          aiUnavailable: true,
+          httpStatus: lastStatus,
+          error: lastErrText.slice(0, 260) || 'AI grading service is temporarily unavailable.'
+        };
+      }
+      let rawText = typeof interaction?.output_text === 'string' ? interaction.output_text.trim() : '';
+      if (!rawText) {
+        const collectArr = (arr: any) => {
+          if (!Array.isArray(arr)) return;
+          for (const out of arr) {
+            if (!out || out.type === 'thought') continue;
+            if (typeof out.text === 'string') rawText += out.text;
+            else if (Array.isArray(out.content)) {
+              for (const part of out.content) {
+                if (part && part.type !== 'thought' && typeof part.text === 'string') rawText += part.text;
+              }
+            }
+          }
+        };
+        collectArr(interaction?.steps);
+        if (!rawText) collectArr(interaction?.outputs);
+      }
+      try {
+        const cleaned = rawText.trim().replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
+        const parsed = JSON.parse(cleaned);
+        const normalized = normalizeTranslationVerdictWorker(parsed.verdict, parsed.scorePct);
+        return {
+          ok: true,
+          verdict: normalized.verdict,
+          scorePct: normalized.scorePct,
+          isCorrect: normalized.verdict === 'correct',
+          gradingSource: 'ai_graded',
+          aiFeedback: String(parsed.feedback || '').trim().slice(0, 1200),
+          aiSuggestion: String(parsed.suggestedTranslation || '').trim().slice(0, 600)
+        };
+      } catch {
+        return {
+          ok: false,
+          aiUnavailable: true,
+          httpStatus: 502,
+          error: 'Could not parse AI grading response.'
+        };
+      }
+    };
+
+    if (path === '/api/exercises/grade-translation' && method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as any;
+      const sourceSentence = String(body?.sourceSentence || body?.question || '').trim().slice(0, 2000);
+      const referenceAnswer = String(body?.referenceAnswer || body?.answer || '').trim().slice(0, 1000);
+      const acceptedAnswers = String(body?.acceptedAnswers || '').trim().slice(0, 1500);
+      const hint = String(body?.hint || body?.rubricHint || '').trim().slice(0, 800);
+      const studentAnswer = String(body?.studentAnswer || '').trim().slice(0, 4000);
+      const forceAi = Boolean(body?.forceAi);
+      const maxPointsRaw = Number(body?.maxPoints ?? 100);
+      const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : 100;
+      if (!studentAnswer) return fail('Please enter a translation before checking.', 400);
+      if (!referenceAnswer && !acceptedAnswers) return fail('Reference answer is not configured for this exercise.', 400);
+
+      const variants = splitTranslationVariantsWorker(referenceAnswer, acceptedAnswers);
+      const normStudent = normalizeTranslationForExactMatchWorker(studentAnswer);
+      const exactHit = !forceAi && Boolean(normStudent) && variants.some((v) => normalizeTranslationForExactMatchWorker(v) === normStudent);
+      const now = new Date().toISOString();
+
+      let grading: any;
+      let aiUnavailable = false;
+      let warning = '';
+
+      if (exactHit) {
+        grading = {
+          verdict: 'correct',
+          scorePct: 100,
+          isCorrect: true,
+          gradingSource: 'exact_match',
+          aiFeedback: 'Exact match with the reference translation!',
+          aiSuggestion: '',
+          aiGradedAt: ''
+        };
+      } else {
+        const aiRes = await gradeSentenceTranslationWithGeminiWorker({
+          sourceSentence,
+          referenceAnswer,
+          acceptedAnswers,
+          hint,
+          studentAnswer
+        });
+        if (aiRes.ok) {
+          grading = {
+            verdict: aiRes.verdict,
+            scorePct: aiRes.scorePct,
+            isCorrect: aiRes.isCorrect,
+            gradingSource: 'ai_graded',
+            aiFeedback: aiRes.aiFeedback,
+            aiSuggestion: aiRes.aiSuggestion,
+            aiGradedAt: now
+          };
+        } else {
+          aiUnavailable = true;
+          warning = aiRes.error || 'AI grading is temporarily unavailable. Saved for teacher review.';
+          grading = {
+            verdict: 'pending',
+            scorePct: null,
+            isCorrect: null,
+            gradingSource: 'pending_teacher',
+            aiFeedback: '',
+            aiSuggestion: '',
+            aiGradedAt: ''
+          };
+        }
+      }
+
+      let savedSubmission: any = null;
+      const optionalAuth = await resolveOptionalAuthUserWorker(request, env).catch(() => null);
+      const lessonId = String(body?.lessonId || '').trim().slice(0, 120);
+      const exerciseId = String(body?.exerciseId || '').trim().slice(0, 160);
+      if (optionalAuth && optionalAuth.uid && lessonId && exerciseId) {
+        const callerUid = String(optionalAuth.uid).trim();
+        const callerName = String(optionalAuth.username || optionalAuth.displayName || optionalAuth.email || 'Student').trim().slice(0, 100);
+        const exerciseSource = String(body?.exerciseSource || 'standard').trim().toLowerCase() === 'extra' ? 'extra' : 'standard';
+        const allBatches = await selectAllD1ClassBatches(env.DB);
+        const studentBatches = allBatches.filter((b) => Array.isArray(b.studentUids) && b.studentUids.includes(callerUid));
+        let batchId = '';
+        if (exerciseSource === 'extra') {
+          const extraRow = await env.DB.prepare('SELECT batchId FROM teacher_extra_exercises WHERE id = ?').bind(exerciseId).first<any>();
+          batchId = extraRow ? String(extraRow.batchId || '') : '';
+        } else {
+          const matchedBatch = studentBatches.find((b) => b.lessonId && isSameExLessonId(b.lessonId, lessonId)) || studentBatches[0] || null;
+          batchId = matchedBatch ? String(matchedBatch.batchId || '') : '';
+        }
+        const deterministicId = `exsub_${callerUid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)}_${normExLessonKey(lessonId).slice(0, 32)}_${exerciseSource}_${exerciseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}`;
+        const autoScore = grading.scorePct !== null ? Math.round((grading.scorePct / 100) * maxPoints * 10) / 10 : 0;
+        const status = aiUnavailable ? 'pending_review' : 'auto_graded';
+        const metaJson = JSON.stringify({
+          referenceAnswer: variants[0] || referenceAnswer,
+          acceptedAnswers: variants.slice(1).join(' | '),
+          verdict: grading.verdict,
+          scorePct: grading.scorePct,
+          gradingSource: grading.gradingSource,
+          aiVerdict: grading.gradingSource === 'ai_graded' ? grading.verdict : '',
+          aiScorePct: grading.gradingSource === 'ai_graded' ? grading.scorePct : null,
+          aiFeedback: grading.aiFeedback,
+          aiSuggestion: grading.aiSuggestion,
+          aiGradedAt: grading.aiGradedAt
+        });
+        const existing = await env.DB.prepare('SELECT id FROM lesson_exercise_submissions WHERE id = ?').bind(deterministicId).first<any>();
+        if (existing) {
+          await env.DB.prepare(
+            `UPDATE lesson_exercise_submissions SET studentName=?, batchId=?, lessonTitle=?, skill='writing', exerciseType='sentence-translate', questionSnapshot=?, studentAnswer=?, selectedOption='', pronunciationScore=NULL, isCorrect=?, autoScore=?, maxPoints=?, isOpenAnswer=0, status=?, teacherScore=NULL, teacherFeedback='', gradedByUid='', gradedByName='', gradedAt='', gradingMetaJson=?, updatedAt=? WHERE id=?`
+          )
+            .bind(
+              callerName,
+              batchId,
+              String(body?.lessonTitle || '').trim().slice(0, 200),
+              sourceSentence.slice(0, 800),
+              studentAnswer,
+              grading.isCorrect === null ? null : grading.isCorrect ? 1 : 0,
+              autoScore,
+              maxPoints,
+              status,
+              metaJson,
+              now,
+              deterministicId
+            )
+            .run();
+        } else {
+          await env.DB.prepare(
+            `INSERT INTO lesson_exercise_submissions (id, studentUid, studentName, batchId, lessonId, lessonTitle, exerciseSource, exerciseId, skill, exerciseType, questionSnapshot, studentAnswer, selectedOption, pronunciationScore, isCorrect, autoScore, maxPoints, isOpenAnswer, status, teacherScore, teacherFeedback, gradedByUid, gradedByName, gradedAt, gradingMetaJson, submittedAt, updatedAt)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'writing', 'sentence-translate', ?, ?, '', NULL, ?, ?, ?, 0, ?, NULL, '', '', '', '', ?, ?, ?)`
+          )
+            .bind(
+              deterministicId,
+              callerUid,
+              callerName,
+              batchId,
+              lessonId,
+              String(body?.lessonTitle || '').trim().slice(0, 200),
+              exerciseSource,
+              exerciseId,
+              sourceSentence.slice(0, 800),
+              studentAnswer,
+              grading.isCorrect === null ? null : grading.isCorrect ? 1 : 0,
+              autoScore,
+              maxPoints,
+              status,
+              metaJson,
+              now,
+              now
+            )
+            .run();
+        }
+        const savedRow = await env.DB.prepare('SELECT * FROM lesson_exercise_submissions WHERE id = ?').bind(deterministicId).first<any>();
+        savedSubmission = hydrateSubmissionRow(savedRow);
+      }
+      return json({ success: true, grading, submission: savedSubmission, aiUnavailable, warning });
+    }
 
     if (path === '/api/teacher/extra-exercises' && method === 'GET') {
       const auth = await requireTeacherOrAdminWorker(request, env);
@@ -19655,19 +20003,52 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       }
 
       const body = (await request.json().catch(() => ({}))) as any;
-      const rawScore = Number(body?.teacherScore);
       const maxPts = Number(existing.maxPoints) > 0 ? Number(existing.maxPoints) : 1;
+      const rawPctInput = body?.scorePct;
+      const hasPctInput = rawPctInput !== undefined && rawPctInput !== null && rawPctInput !== '' && Number.isFinite(Number(rawPctInput));
+      let rawScore = Number(body?.teacherScore);
+      let scorePct: number | null = null;
+      if (hasPctInput) {
+        scorePct = Math.max(0, Math.min(100, Math.round(Number(rawPctInput))));
+        if (!Number.isFinite(rawScore) || body?.teacherScore === undefined || body?.teacherScore === null || body?.teacherScore === '') {
+          rawScore = (scorePct / 100) * maxPts;
+        }
+      }
       if (!Number.isFinite(rawScore) || rawScore < 0 || rawScore > maxPts) {
         return fail(`Score must be between 0 and ${maxPts}.`, 400);
       }
       const teacherScore = Math.round(rawScore * 10) / 10;
+      if (scorePct === null) {
+        scorePct = Math.max(0, Math.min(100, Math.round((teacherScore / maxPts) * 100)));
+      }
+      const rawVerdict = String(body?.verdict || '').trim().toLowerCase();
+      const verdict =
+        rawVerdict === 'correct' || rawVerdict === 'partially_correct' || rawVerdict === 'incorrect'
+          ? rawVerdict
+          : scorePct >= 85
+          ? 'correct'
+          : scorePct >= 40
+          ? 'partially_correct'
+          : 'incorrect';
       const teacherFeedback = String(body?.teacherFeedback ?? '').trim().slice(0, 2000);
       const now = new Date().toISOString();
+      const nextMetaJson = JSON.stringify({
+        referenceAnswer: existing.referenceAnswer || '',
+        acceptedAnswers: existing.acceptedAnswers || '',
+        verdict,
+        scorePct,
+        gradingSource: 'teacher_override',
+        aiVerdict: existing.aiVerdict || '',
+        aiScorePct: existing.aiScorePct ?? null,
+        aiFeedback: existing.aiFeedback || '',
+        aiSuggestion: existing.aiSuggestion || '',
+        aiGradedAt: existing.aiGradedAt || ''
+      });
 
       await env.DB.prepare(
-        `UPDATE lesson_exercise_submissions SET status='graded', teacherScore=?, teacherFeedback=?, gradedByUid=?, gradedByName=?, gradedAt=?, updatedAt=? WHERE id=?`
+        `UPDATE lesson_exercise_submissions SET status='graded', isCorrect=?, teacherScore=?, teacherFeedback=?, gradedByUid=?, gradedByName=?, gradedAt=?, gradingMetaJson=?, updatedAt=? WHERE id=?`
       )
-        .bind(teacherScore, teacherFeedback, callerUid, callerName, now, now, subId)
+        .bind(verdict === 'correct' ? 1 : 0, teacherScore, teacherFeedback, callerUid, callerName, now, nextMetaJson, now, subId)
         .run();
 
       await insertD1StudentNotifications(env.DB, [
@@ -19692,6 +20073,60 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
       const updated = await env.DB.prepare('SELECT * FROM lesson_exercise_submissions WHERE id = ?').bind(subId).first<any>();
       return json({ success: true, submission: hydrateSubmissionRow(updated) });
+    }
+
+    const aiGradeAnsMatch = path.match(/^\/api\/teacher\/student-answers\/([^/]+)\/ai-grade$/);
+    if (aiGradeAnsMatch && method === 'POST') {
+      const auth = await requireTeacherOrAdminWorker(request, env);
+      if (auth instanceof Response) return auth;
+      const callerUid = String(auth.user?.uid || '').trim();
+      const subId = decodeURIComponent(aiGradeAnsMatch[1]).trim();
+      const existingRow = await env.DB.prepare('SELECT * FROM lesson_exercise_submissions WHERE id = ?').bind(subId).first<any>();
+      if (!existingRow) return fail('Student answer submission not found.', 404);
+      const existing = hydrateSubmissionRow(existingRow)!;
+      if (auth.role !== 'admin') {
+        const allBatches = await selectAllD1ClassBatches(env.DB);
+        const teacherBatches = allBatches.filter((b) => String(b.teacherUid || '').trim() === callerUid);
+        const allowed = teacherBatches.some(
+          (b) => String(b.batchId) === existing.batchId || (Array.isArray(b.studentUids) && b.studentUids.includes(existing.studentUid))
+        );
+        if (!allowed) return fail('You can only grade answers for students in your assigned batches.', 403);
+      }
+      const body = (await request.json().catch(() => ({}))) as any;
+      const referenceAnswer = String(body?.referenceAnswer ?? existing.referenceAnswer ?? '').trim();
+      const acceptedAnswers = String(body?.acceptedAnswers ?? existing.acceptedAnswers ?? '').trim();
+      const aiRes = await gradeSentenceTranslationWithGeminiWorker({
+        sourceSentence: existing.questionSnapshot || '',
+        referenceAnswer,
+        acceptedAnswers,
+        hint: String(body?.hint || '').trim(),
+        studentAnswer: existing.studentAnswer || ''
+      });
+      if (!aiRes.ok) {
+        return fail(aiRes.error || 'AI grading service is unavailable.', aiRes.httpStatus || 503);
+      }
+      const maxPts = Number(existing.maxPoints) > 0 ? Number(existing.maxPoints) : 100;
+      const aiPoints = Math.round((aiRes.scorePct! / 100) * maxPts * 10) / 10;
+      const now = new Date().toISOString();
+      const nextMetaJson = JSON.stringify({
+        referenceAnswer: referenceAnswer || existing.referenceAnswer || '',
+        acceptedAnswers: acceptedAnswers || existing.acceptedAnswers || '',
+        verdict: aiRes.verdict,
+        scorePct: aiRes.scorePct,
+        gradingSource: 'ai_override',
+        aiVerdict: aiRes.verdict,
+        aiScorePct: aiRes.scorePct,
+        aiFeedback: aiRes.aiFeedback,
+        aiSuggestion: aiRes.aiSuggestion,
+        aiGradedAt: now
+      });
+      await env.DB.prepare(
+        `UPDATE lesson_exercise_submissions SET status='auto_graded', isCorrect=?, autoScore=?, teacherScore=NULL, gradedByUid='', gradedByName='', gradedAt='', gradingMetaJson=?, updatedAt=? WHERE id=?`
+      )
+        .bind(aiRes.isCorrect ? 1 : 0, aiPoints, nextMetaJson, now, subId)
+        .run();
+      const updated = await env.DB.prepare('SELECT * FROM lesson_exercise_submissions WHERE id = ?').bind(subId).first<any>();
+      return json({ success: true, submission: hydrateSubmissionRow(updated), grading: aiRes });
     }
 
   }

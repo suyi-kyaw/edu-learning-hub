@@ -8711,7 +8711,8 @@ app.post(
             exType === 'shared-text-match' ||
             exType === 'fill-blank' ||
             exType === 'pinyin-write' ||
-            exType === 'write-hanzi';
+            exType === 'write-hanzi' ||
+            exType === 'sentence-translate';
           const isSharedBank =
             exType === 'shared-image-match' ||
             exType === 'shared-text-match' ||
@@ -14509,6 +14510,7 @@ function sanitizeExtraExerciseServer(body, existing) {
     'pinyin-write',
     'write-hanzi',
     'component-match',
+    'sentence-translate',
     'pronunciation',
     'open-response'
   ]);
@@ -14516,9 +14518,10 @@ function sanitizeExtraExerciseServer(body, existing) {
     .trim()
     .toLowerCase();
   const type = allowedTypes.has(rawType) ? rawType : skill === 'listening' ? 'listening' : skill === 'speaking' ? 'pronunciation' : 'multiple-choice';
-  const isOpenAnswer = body?.isOpenAnswer !== undefined ? Boolean(body.isOpenAnswer) : Boolean(existing?.isOpenAnswer || type === 'open-response');
-  const maxPointsRaw = Number(body?.maxPoints ?? existing?.maxPoints ?? (isOpenAnswer ? 10 : 1));
-  const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : isOpenAnswer ? 10 : 1;
+  const isOpenAnswer = type === 'sentence-translate' ? false : body?.isOpenAnswer !== undefined ? Boolean(body.isOpenAnswer) : Boolean(existing?.isOpenAnswer || type === 'open-response');
+  const defaultMaxPts = type === 'sentence-translate' ? 100 : isOpenAnswer ? 10 : 1;
+  const maxPointsRaw = Number(body?.maxPoints ?? existing?.maxPoints ?? defaultMaxPts);
+  const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : defaultMaxPts;
   const pickStr = (k, maxLen = 1200) => {
     const v = body && body[k] !== undefined ? body[k] : existing && existing[k] !== undefined ? existing[k] : '';
     return String(v || '').trim().slice(0, maxLen);
@@ -14756,14 +14759,21 @@ app.post('/api/lessons/:lessonId/exercise-submissions', requireAuthToken, jsonPa
       batchId = matched ? String(matched.batchId || '') : '';
     }
     const skill = normalizeExSkillServer(body.skill || 'reading');
-    const isOpenAnswer = Boolean(body.isOpenAnswer);
-    const maxPointsRaw = Number(body.maxPoints ?? (isOpenAnswer ? 10 : 1));
-    const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : isOpenAnswer ? 10 : 1;
+    const exerciseType = String(body.exerciseType || '').trim().slice(0, 60);
+    const isSentenceTranslate = exerciseType.toLowerCase() === 'sentence-translate';
+    const isOpenAnswer = isSentenceTranslate ? false : Boolean(body.isOpenAnswer);
+    const defaultMaxPts = isSentenceTranslate ? 100 : isOpenAnswer ? 10 : 1;
+    const maxPointsRaw = Number(body.maxPoints ?? defaultMaxPts);
+    const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : defaultMaxPts;
     const isCorrect = body.isCorrect === undefined || body.isCorrect === null ? null : Boolean(body.isCorrect);
     const pronRaw = body.pronunciationScore === undefined || body.pronunciationScore === null ? null : Number(body.pronunciationScore);
     const pronunciationScore = pronRaw !== null && Number.isFinite(pronRaw) ? Math.max(0, Math.min(100, Math.round(pronRaw))) : null;
+    const scorePctRaw = body.scorePct === undefined || body.scorePct === null ? null : Number(body.scorePct);
+    const scorePct = scorePctRaw !== null && Number.isFinite(scorePctRaw) ? Math.max(0, Math.min(100, Math.round(scorePctRaw))) : null;
     const autoScore = isOpenAnswer
       ? 0
+      : scorePct !== null
+      ? Math.round((scorePct / 100) * maxPoints * 10) / 10
       : pronunciationScore !== null
       ? Math.round((pronunciationScore / 100) * maxPoints * 10) / 10
       : isCorrect
@@ -14773,6 +14783,13 @@ app.post('/api/lessons/:lessonId/exercise-submissions', requireAuthToken, jsonPa
     const deterministicId = `exsub_${callerUid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)}_${normExLessonKeyServer(lessonId).slice(0, 32)}_${exerciseSource}_${exerciseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}`;
     const subStore = readExerciseSubmissionsStore();
     const prev = subStore.submissions?.[deterministicId];
+    const requestedStatus = String(body.status || '').trim().toLowerCase();
+    const resolvedStatus =
+      requestedStatus === 'pending_review' || requestedStatus === 'auto_graded'
+        ? requestedStatus
+        : isOpenAnswer
+        ? 'pending_review'
+        : 'auto_graded';
     const saved = {
       id: deterministicId,
       studentUid: callerUid,
@@ -14783,8 +14800,10 @@ app.post('/api/lessons/:lessonId/exercise-submissions', requireAuthToken, jsonPa
       exerciseSource,
       exerciseId,
       skill,
-      exerciseType: String(body.exerciseType || '').trim().slice(0, 60),
+      exerciseType,
       questionSnapshot: String(body.questionSnapshot || '').trim().slice(0, 800),
+      referenceAnswer: String(body.referenceAnswer || '').trim().slice(0, 1000),
+      acceptedAnswers: String(body.acceptedAnswers || '').trim().slice(0, 1500),
       studentAnswer: String(body.studentAnswer ?? '').trim().slice(0, 4000),
       selectedOption: String(body.selectedOption ?? '').trim().slice(0, 500),
       pronunciationScore,
@@ -14792,7 +14811,15 @@ app.post('/api/lessons/:lessonId/exercise-submissions', requireAuthToken, jsonPa
       autoScore,
       maxPoints,
       isOpenAnswer,
-      status: isOpenAnswer ? 'pending_review' : 'auto_graded',
+      status: resolvedStatus,
+      verdict: String(body.verdict || '').trim().slice(0, 40),
+      scorePct,
+      gradingSource: String(body.gradingSource || (isOpenAnswer ? 'pending_teacher' : 'auto')).trim().slice(0, 40),
+      aiVerdict: String(body.aiVerdict || '').trim().slice(0, 40),
+      aiScorePct: body.aiScorePct !== undefined && body.aiScorePct !== null && Number.isFinite(Number(body.aiScorePct)) ? Math.max(0, Math.min(100, Math.round(Number(body.aiScorePct)))) : null,
+      aiFeedback: String(body.aiFeedback || '').trim().slice(0, 1500),
+      aiSuggestion: String(body.aiSuggestion || '').trim().slice(0, 600),
+      aiGradedAt: String(body.aiGradedAt || '').trim().slice(0, 60),
       teacherScore: null,
       teacherFeedback: '',
       gradedByUid: '',
@@ -14899,12 +14926,33 @@ app.put('/api/teacher/student-answers/:id/grade', requireTeacherOrAdminToken, js
       );
       if (!allowed) return res.status(403).json({ success: false, error: 'You can only grade answers for students in your assigned batches.' });
     }
-    const rawScore = Number(req.body?.teacherScore);
     const maxPts = Number(existing.maxPoints) > 0 ? Number(existing.maxPoints) : 1;
+    const rawPctInput = req.body?.scorePct;
+    const hasPctInput = rawPctInput !== undefined && rawPctInput !== null && rawPctInput !== '' && Number.isFinite(Number(rawPctInput));
+    let rawScore = Number(req.body?.teacherScore);
+    let scorePct = null;
+    if (hasPctInput) {
+      scorePct = Math.max(0, Math.min(100, Math.round(Number(rawPctInput))));
+      if (!Number.isFinite(rawScore) || req.body?.teacherScore === undefined || req.body?.teacherScore === null || req.body?.teacherScore === '') {
+        rawScore = (scorePct / 100) * maxPts;
+      }
+    }
     if (!Number.isFinite(rawScore) || rawScore < 0 || rawScore > maxPts) {
       return res.status(400).json({ success: false, error: `Score must be between 0 and ${maxPts}.` });
     }
     const teacherScore = Math.round(rawScore * 10) / 10;
+    if (scorePct === null) {
+      scorePct = Math.max(0, Math.min(100, Math.round((teacherScore / maxPts) * 100)));
+    }
+    const rawVerdict = String(req.body?.verdict || '').trim().toLowerCase();
+    const verdict =
+      rawVerdict === 'correct' || rawVerdict === 'partially_correct' || rawVerdict === 'incorrect'
+        ? rawVerdict
+        : scorePct >= 85
+        ? 'correct'
+        : scorePct >= 40
+        ? 'partially_correct'
+        : 'incorrect';
     const teacherFeedback = String(req.body?.teacherFeedback ?? '').trim().slice(0, 2000);
     const now = new Date().toISOString();
     const updated = {
@@ -14912,6 +14960,10 @@ app.put('/api/teacher/student-answers/:id/grade', requireTeacherOrAdminToken, js
       status: 'graded',
       teacherScore,
       teacherFeedback,
+      scorePct,
+      verdict,
+      isCorrect: verdict === 'correct',
+      gradingSource: 'teacher_override',
       gradedByUid: callerUid,
       gradedByName: callerName,
       gradedAt: now,
@@ -14923,6 +14975,426 @@ app.put('/api/teacher/student-answers/:id/grade', requireTeacherOrAdminToken, js
   } catch (err) {
     console.error('PUT /api/teacher/student-answers/:id/grade error:', err);
     return res.status(500).json({ success: false, error: 'Failed to save grade.' });
+  }
+});
+
+// --- English Sentence Translation Grading (Exact Match + Server-Side Gemini AI + AI Override) ---
+function normalizeTranslationForExactMatchServer(raw) {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[’‘`´]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[–—]/g, '-')
+    .replace(/[.!?。！？,;:]+$/g, '')
+    .replace(/[,;:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function splitTranslationVariantsServer(primaryRef, extraVariants) {
+  const out = [];
+  const pushStr = (raw) => {
+    String(raw || '')
+      .split(/\s*(?:\|\||\||;;|\n)\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .forEach((s) => {
+        if (!out.includes(s)) out.push(s);
+      });
+  };
+  pushStr(primaryRef);
+  if (Array.isArray(extraVariants)) {
+    extraVariants.forEach(pushStr);
+  } else {
+    pushStr(extraVariants);
+  }
+  return out;
+}
+
+function normalizeTranslationVerdictServer(rawVerdict, scorePct) {
+  const v = String(rawVerdict || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const pct = Math.max(0, Math.min(100, Math.round(Number(scorePct) || 0)));
+  if (v === 'correct' || v === 'partially_correct' || v === 'incorrect') {
+    if (v === 'correct' && pct < 75) return { verdict: pct >= 35 ? 'partially_correct' : 'incorrect', scorePct: pct };
+    if (v === 'incorrect' && pct >= 75) return { verdict: 'partially_correct', scorePct: pct };
+    return { verdict: v, scorePct: pct };
+  }
+  if (pct >= 85) return { verdict: 'correct', scorePct: pct };
+  if (pct >= 35) return { verdict: 'partially_correct', scorePct: pct };
+  return { verdict: 'incorrect', scorePct: pct };
+}
+
+function extractGeminiInteractionTextServer(interaction) {
+  if (!interaction || typeof interaction !== 'object') return '';
+  if (typeof interaction.output_text === 'string' && interaction.output_text.trim()) {
+    return interaction.output_text.trim();
+  }
+  const chunks = [];
+  const collectItems = (arr) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      if (!item) continue;
+      if (item.type === 'thought') continue;
+      if (typeof item.text === 'string' && item.text) chunks.push(item.text);
+      else if (Array.isArray(item.content)) {
+        for (const part of item.content) {
+          if (part && part.type !== 'thought' && typeof part.text === 'string') chunks.push(part.text);
+        }
+      }
+    }
+  };
+  collectItems(interaction.steps);
+  if (!chunks.length) collectItems(interaction.outputs);
+  return chunks.join('').trim();
+}
+
+async function gradeSentenceTranslationWithGeminiServer({
+  sourceSentence,
+  referenceAnswer,
+  acceptedAnswers,
+  hint,
+  studentAnswer
+}) {
+  const cleanStudent = String(studentAnswer || '').trim();
+  const variants = splitTranslationVariantsServer(referenceAnswer, acceptedAnswers);
+  const primaryRef = variants[0] || String(referenceAnswer || '').trim();
+
+  if (!cleanStudent) {
+    return {
+      ok: true,
+      verdict: 'incorrect',
+      scorePct: 0,
+      isCorrect: false,
+      gradingSource: 'exact_match',
+      aiFeedback: 'Please type your English translation before checking.',
+      aiSuggestion: primaryRef
+    };
+  }
+
+  const ai = getTeacherGeminiClient();
+  if (!ai) {
+    return {
+      ok: false,
+      aiUnavailable: true,
+      error: 'AI grading service is not configured on the server (GEMINI_API_KEY missing). Your answer has been queued for teacher review.'
+    };
+  }
+
+  const translationSchema = {
+    type: 'object',
+    properties: {
+      verdict: {
+        type: 'string',
+        enum: ['correct', 'partially_correct', 'incorrect'],
+        description: 'Overall grading verdict: correct (85-100%), partially_correct (35-84%), or incorrect (0-34%).'
+      },
+      scorePct: {
+        type: 'integer',
+        description: 'Percentage score from 0 to 100.'
+      },
+      feedback: {
+        type: 'string',
+        description: 'Concise, encouraging 1-2 sentence explanation of accuracy, grammar, or vocabulary.'
+      },
+      suggestedTranslation: {
+        type: 'string',
+        description: 'Natural reference English translation (or empty string if the student answer is already natural and correct).'
+      }
+    },
+    required: ['verdict', 'scorePct', 'feedback', 'suggestedTranslation']
+  };
+
+  const systemInstruction = [
+    'You are a fair, supportive English language teacher grading a student sentence-translation exercise.',
+    'The source sentence may be in ANY language (such as Myanmar/Burmese, Chinese, Japanese, etc.), and the student is translating it into natural English.',
+    'Compare the student translation against BOTH the source sentence meaning and the instructor reference English translation(s).',
+    'Accept valid natural English synonyms, contractions (e.g. "I\'m" vs "I am"), and equivalent word order as "correct" (85-100%).',
+    'Award "partially_correct" (35-84%) when the core idea is understood but there are tense, grammar, missing-word, or phrasing errors.',
+    'Award "incorrect" (0-34%) when the meaning is wrong, unrelated, or incomprehensible.',
+    'Keep feedback clear, concise (1-2 sentences), and encouraging in plain English.'
+  ].join('\n');
+
+  const promptText = [
+    `Source Sentence: ${String(sourceSentence || '').trim()}`,
+    `Primary Reference English Answer: ${primaryRef}`,
+    variants.length > 1 ? `Other Accepted English Answers: ${variants.slice(1).join(' | ')}` : '',
+    hint ? `Teacher Hint / Rubric: ${String(hint).trim()}` : '',
+    `Student English Translation: ${cleanStudent}`
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  try {
+    let interaction = null;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: promptText,
+          system_instruction: systemInstruction,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: translationSchema
+          }
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        const status = Number(err?.status || err?.code || 0);
+        const msg = String(err?.message || '');
+        if (status === 402 || /prepayment credits|billing account/i.test(msg) || (status >= 400 && status < 500 && status !== 429)) {
+          throw err;
+        }
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 700));
+      }
+    }
+    if (!interaction) throw lastErr || new Error('Empty response from Gemini Interactions API.');
+
+    const parsed = parseAiJsonSafely(extractGeminiInteractionTextServer(interaction));
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('Could not parse AI grading JSON response.');
+    }
+    const normalized = normalizeTranslationVerdictServer(parsed.verdict, parsed.scorePct);
+    return {
+      ok: true,
+      verdict: normalized.verdict,
+      scorePct: normalized.scorePct,
+      isCorrect: normalized.verdict === 'correct',
+      gradingSource: 'ai_graded',
+      aiFeedback: String(parsed.feedback || '').trim().slice(0, 1200) || (normalized.verdict === 'correct' ? 'Accurate translation!' : 'Review the reference translation and grammar.'),
+      aiSuggestion: String(parsed.suggestedTranslation || '').trim().slice(0, 600)
+    };
+  } catch (err) {
+    const mapped = mapGeminiErrorResponse(err);
+    console.warn('Gemini sentence translation grading error:', mapped.error || err?.message);
+    return {
+      ok: false,
+      aiUnavailable: true,
+      httpStatus: mapped.httpStatus || 502,
+      error: mapped.error || 'AI grading service is temporarily unavailable.'
+    };
+  }
+}
+
+app.post('/api/exercises/grade-translation', jsonParser, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const sourceSentence = String(body.sourceSentence || body.question || '').trim().slice(0, 2000);
+    const referenceAnswer = String(body.referenceAnswer || body.answer || '').trim().slice(0, 1000);
+    const acceptedAnswers = String(body.acceptedAnswers || '').trim().slice(0, 1500);
+    const hint = String(body.hint || body.rubricHint || '').trim().slice(0, 800);
+    const studentAnswer = String(body.studentAnswer || '').trim().slice(0, 4000);
+    const forceAi = Boolean(body.forceAi);
+    const maxPointsRaw = Number(body.maxPoints ?? 100);
+    const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : 100;
+
+    if (!studentAnswer) {
+      return res.status(400).json({ success: false, error: 'Please enter a translation before checking.' });
+    }
+    if (!referenceAnswer && !acceptedAnswers) {
+      return res.status(400).json({ success: false, error: 'Reference answer is not configured for this exercise.' });
+    }
+
+    const variants = splitTranslationVariantsServer(referenceAnswer, acceptedAnswers);
+    const normStudent = normalizeTranslationForExactMatchServer(studentAnswer);
+    const exactHit = !forceAi && Boolean(normStudent) && variants.some((v) => normalizeTranslationForExactMatchServer(v) === normStudent);
+
+    let grading;
+    let aiUnavailable = false;
+    let warning = '';
+    const now = new Date().toISOString();
+
+    if (exactHit) {
+      grading = {
+        verdict: 'correct',
+        scorePct: 100,
+        isCorrect: true,
+        gradingSource: 'exact_match',
+        aiFeedback: 'Exact match with the reference translation!',
+        aiSuggestion: '',
+        aiGradedAt: ''
+      };
+    } else {
+      const aiRes = await gradeSentenceTranslationWithGeminiServer({
+        sourceSentence,
+        referenceAnswer,
+        acceptedAnswers,
+        hint,
+        studentAnswer
+      });
+      if (aiRes.ok) {
+        grading = {
+          verdict: aiRes.verdict,
+          scorePct: aiRes.scorePct,
+          isCorrect: aiRes.isCorrect,
+          gradingSource: 'ai_graded',
+          aiFeedback: aiRes.aiFeedback,
+          aiSuggestion: aiRes.aiSuggestion,
+          aiGradedAt: now
+        };
+      } else {
+        aiUnavailable = true;
+        warning = aiRes.error || 'AI grading is temporarily unavailable. Saved for teacher review.';
+        grading = {
+          verdict: 'pending',
+          scorePct: null,
+          isCorrect: null,
+          gradingSource: 'pending_teacher',
+          aiFeedback: '',
+          aiSuggestion: '',
+          aiGradedAt: ''
+        };
+      }
+    }
+
+    let savedSubmission = null;
+    const authUser = resolveOptionalAuthUserServer(req);
+    const lessonId = String(body.lessonId || '').trim().slice(0, 120);
+    const exerciseId = String(body.exerciseId || '').trim().slice(0, 160);
+
+    if (authUser && lessonId && exerciseId) {
+      const callerUid = String(authUser.uid || '').trim();
+      const callerName = String(authUser.username || authUser.displayName || authUser.email || 'Student').trim().slice(0, 100);
+      const exerciseSource = String(body.exerciseSource || 'standard').trim().toLowerCase() === 'extra' ? 'extra' : 'standard';
+      const classesStore = readClassesStore();
+      const studentBatches = Object.values(classesStore.batches || {}).filter((b) => b && Array.isArray(b.studentUids) && b.studentUids.includes(callerUid));
+      let batchId = '';
+      if (exerciseSource === 'extra') {
+        const exStore = readExtraExercisesStore();
+        const extraRec = exStore.exercises?.[exerciseId];
+        batchId = extraRec ? String(extraRec.batchId || '') : '';
+      } else {
+        const matched = studentBatches.find((b) => b.lessonId && isSameExLessonIdServer(b.lessonId, lessonId)) || studentBatches[0] || null;
+        batchId = matched ? String(matched.batchId || '') : '';
+      }
+      const deterministicId = `exsub_${callerUid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)}_${normExLessonKeyServer(lessonId).slice(0, 32)}_${exerciseSource}_${exerciseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}`;
+      const subStore = readExerciseSubmissionsStore();
+      const prev = subStore.submissions?.[deterministicId];
+      const autoScore = grading.scorePct !== null ? Math.round((grading.scorePct / 100) * maxPoints * 10) / 10 : 0;
+      savedSubmission = {
+        id: deterministicId,
+        studentUid: callerUid,
+        studentName: callerName,
+        batchId,
+        lessonId,
+        lessonTitle: String(body.lessonTitle || '').trim().slice(0, 200),
+        exerciseSource,
+        exerciseId,
+        skill: 'writing',
+        exerciseType: 'sentence-translate',
+        questionSnapshot: sourceSentence.slice(0, 800),
+        referenceAnswer: variants[0] || referenceAnswer,
+        acceptedAnswers: variants.slice(1).join(' | '),
+        studentAnswer,
+        selectedOption: '',
+        pronunciationScore: null,
+        isCorrect: grading.isCorrect,
+        autoScore,
+        maxPoints,
+        isOpenAnswer: false,
+        status: aiUnavailable ? 'pending_review' : 'auto_graded',
+        verdict: grading.verdict,
+        scorePct: grading.scorePct,
+        gradingSource: grading.gradingSource,
+        aiVerdict: grading.gradingSource === 'ai_graded' ? grading.verdict : '',
+        aiScorePct: grading.gradingSource === 'ai_graded' ? grading.scorePct : null,
+        aiFeedback: grading.aiFeedback,
+        aiSuggestion: grading.aiSuggestion,
+        aiGradedAt: grading.aiGradedAt,
+        teacherScore: null,
+        teacherFeedback: '',
+        gradedByUid: '',
+        gradedByName: '',
+        gradedAt: '',
+        submittedAt: prev?.submittedAt || now,
+        updatedAt: now
+      };
+      subStore.submissions[deterministicId] = savedSubmission;
+      writeExerciseSubmissionsStore(subStore);
+    }
+
+    return res.json({
+      success: true,
+      grading,
+      submission: savedSubmission,
+      aiUnavailable,
+      warning
+    });
+  } catch (err) {
+    console.error('POST /api/exercises/grade-translation error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to grade translation.' });
+  }
+});
+
+app.post('/api/teacher/student-answers/:id/ai-grade', requireTeacherOrAdminToken, jsonParser, async (req, res) => {
+  try {
+    const callerRole = normalizeServerRole(req.authUser?.role, req.authUser?.email);
+    const callerUid = String(req.authUser?.uid || '').trim();
+    const subId = String(req.params.id || '').trim();
+    const subStore = readExerciseSubmissionsStore();
+    const existing = subStore.submissions?.[subId];
+    if (!existing) return res.status(404).json({ success: false, error: 'Student answer submission not found.' });
+    if (callerRole !== 'admin') {
+      const classesStore = readClassesStore();
+      const teacherBatches = Object.values(classesStore.batches || {}).filter((b) => b && String(b.teacherUid || '').trim() === callerUid);
+      const allowed = teacherBatches.some(
+        (b) => String(b.batchId) === String(existing.batchId) || (Array.isArray(b.studentUids) && b.studentUids.includes(existing.studentUid))
+      );
+      if (!allowed) return res.status(403).json({ success: false, error: 'You can only grade answers for students in your assigned batches.' });
+    }
+
+    const referenceAnswer = String(req.body?.referenceAnswer ?? existing.referenceAnswer ?? '').trim();
+    const acceptedAnswers = String(req.body?.acceptedAnswers ?? existing.acceptedAnswers ?? '').trim();
+    const aiRes = await gradeSentenceTranslationWithGeminiServer({
+      sourceSentence: existing.questionSnapshot || '',
+      referenceAnswer,
+      acceptedAnswers,
+      hint: String(req.body?.hint || '').trim(),
+      studentAnswer: existing.studentAnswer || ''
+    });
+
+    if (!aiRes.ok) {
+      return res.status(aiRes.httpStatus || 503).json({
+        success: false,
+        error: aiRes.error || 'AI grading service is unavailable.'
+      });
+    }
+
+    const maxPts = Number(existing.maxPoints) > 0 ? Number(existing.maxPoints) : 100;
+    const aiPoints = Math.round((aiRes.scorePct / 100) * maxPts * 10) / 10;
+    const now = new Date().toISOString();
+    const updated = {
+      ...existing,
+      referenceAnswer: referenceAnswer || existing.referenceAnswer || '',
+      acceptedAnswers: acceptedAnswers || existing.acceptedAnswers || '',
+      status: 'auto_graded',
+      verdict: aiRes.verdict,
+      scorePct: aiRes.scorePct,
+      isCorrect: aiRes.isCorrect,
+      autoScore: aiPoints,
+      gradingSource: 'ai_override',
+      aiVerdict: aiRes.verdict,
+      aiScorePct: aiRes.scorePct,
+      aiFeedback: aiRes.aiFeedback,
+      aiSuggestion: aiRes.aiSuggestion,
+      aiGradedAt: now,
+      teacherScore: null,
+      gradedByUid: '',
+      gradedByName: '',
+      gradedAt: '',
+      updatedAt: now
+    };
+    subStore.submissions[subId] = updated;
+    writeExerciseSubmissionsStore(subStore);
+    return res.json({ success: true, submission: updated, grading: aiRes });
+  } catch (err) {
+    console.error('POST /api/teacher/student-answers/:id/ai-grade error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to run AI grading.' });
   }
 });
 

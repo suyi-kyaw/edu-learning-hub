@@ -40,7 +40,7 @@
   let activeLessonVideoIndex = 0;
   let activeWorkspaceTab = 'video'; // 'video', 'listening', 'reading', 'writing', 'speaking', 'bonus'
   let activeWritingCharIndex = 0;
-  let activeWritingMode = 'stroke'; // 'stroke' | 'pinyin-write' | 'component-match'
+  let activeWritingMode = 'stroke'; // 'stroke' | 'pinyin-write' | 'sentence-translate' | 'component-match'
   let activeWritingModeLessonId = '';
   let activeWritingSource = 'admin'; // 'admin' | 'vocab' | 'custom'
   let activeWritingGlyphIndex = 0;
@@ -61,11 +61,12 @@
       }
     }
   } catch (_) {}
-  let exerciseAnswersState = { listening: {}, reading: {} }; // { listening: { qNum: bool }, reading: { qNum: bool } }
+  let exerciseAnswersState = { listening: {}, reading: {}, 'writing-translate': {} };
   const autoReviewedLessons = new Set();
   let studentSlideDecks = [];
   let batchExtraExercises = [];
   let myExerciseSubmissionsByKey = {};
+  let localTranslationStateByKey = {};
   let activeExtraFetchToken = 0;
 
   function getExerciseSubmissionKey(source, exerciseId) {
@@ -134,6 +135,46 @@
       return await resp.json().catch(() => null);
     } catch (_) {
       return null;
+    }
+  }
+
+  async function callGradeTranslationApi(payload) {
+    const token = await getSignedInAuthToken();
+    const headers = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json'
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const fetchOpts = {
+      method: 'POST',
+      cache: 'no-store',
+      headers,
+      body: JSON.stringify(payload || {})
+    };
+    try {
+      if (window.LinguaBackend && typeof window.LinguaBackend.ensureWorkerBaseResolved === 'function') {
+        await window.LinguaBackend.ensureWorkerBaseResolved(1200).catch(() => {});
+      }
+      if (window.LinguaBackend && typeof window.LinguaBackend.fetchApiWithFailover === 'function') {
+        const attempt = await window.LinguaBackend.fetchApiWithFailover('/api/exercises/grade-translation', fetchOpts, { retries: 0, timeoutMs: 25000 });
+        const data = (attempt && attempt.parsed && attempt.parsed.data) || {};
+        if (!attempt || !attempt.res || !attempt.res.ok) {
+          throw new Error(String(data.error || `Grading request failed (${attempt?.res?.status || 'network'})`));
+        }
+        return data;
+      }
+      const base =
+        window.LinguaBackend && typeof window.LinguaBackend.getApiBase === 'function'
+          ? String(window.LinguaBackend.getApiBase() || '').replace(/\/+$/, '')
+          : '';
+      const resp = await fetch(`${base}/api/exercises/grade-translation`, fetchOpts);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(String(data.error || `Grading request failed (${resp.status})`));
+      }
+      return data;
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : 'Could not reach grading server.' };
     }
   }
 
@@ -689,7 +730,8 @@
       t === 'shared-text-match' ||
       t === 'fill-blank' ||
       t === 'pinyin-write' ||
-      t === 'write-hanzi'
+      t === 'write-hanzi' ||
+      t === 'sentence-translate'
     );
   }
 
@@ -3813,7 +3855,7 @@
       const list = allExercises.filter((ex) => {
         if (!isSameLessonId(ex.lessonId || ex.lesson_id, lid)) return false;
         const t = String(ex.type || '').trim().toLowerCase();
-        return !isListeningExerciseType(t) && t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match';
+        return !isListeningExerciseType(t) && t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match' && t !== 'sentence-translate';
       });
       const done = Object.keys(exerciseAnswersState.reading || {}).length;
       return { total: list.length, done };
@@ -3826,8 +3868,9 @@
         const t = String(ex.type || '').trim().toLowerCase();
         return t === 'pinyin-write' || t === 'write-hanzi';
       });
+      const translateEx = lessonEx.filter((ex) => String(ex.type || '').trim().toLowerCase() === 'sentence-translate');
       const compEx = lessonEx.filter((ex) => String(ex.type || '').trim().toLowerCase() === 'component-match');
-      const total = adminChars.length + vocabChars.length + pinyinEx.length + compEx.length;
+      const total = adminChars.length + vocabChars.length + pinyinEx.length + translateEx.length + compEx.length;
       const cleanId = normalizeTabProgressLessonKey(lid);
       const slotDone = activeLesson && isSameLessonId(activeLesson.id, lid)
         ? Object.values(activeWordSlotScores || {}).some((s) => s && s.completed)
@@ -3836,6 +3879,7 @@
         (tabSessionSatisfiedByLesson[cleanId] && tabSessionSatisfiedByLesson[cleanId].writing) ||
         slotDone ||
         Object.keys(exerciseAnswersState['writing-pinyin'] || {}).length > 0 ||
+        Object.keys(exerciseAnswersState['writing-translate'] || {}).length > 0 ||
         Object.keys(exerciseAnswersState['writing-comp'] || {}).length > 0
           ? 1
           : 0;
@@ -5537,7 +5581,7 @@
     const lessonEx = allExercises.filter(ex => isSameLessonId(ex.lessonId || ex.lesson_id, lesson.id));
     const readingEx = lessonEx.filter(ex => {
       const t = String(ex.type || '').trim().toLowerCase();
-      return !isListeningExerciseType(t) && t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match';
+      return !isListeningExerciseType(t) && t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match' && t !== 'sentence-translate';
     });
     const extraReadingAll = getBatchExtraForSkill(lesson, 'reading');
     const extraReadingQuiz = extraReadingAll.filter((it) => !isExtraOpenAnswerItem(it)).map(mapExtraExerciseToNormalized);
@@ -7395,6 +7439,357 @@
     if (closeBtn) closeBtn.onclick = () => modal.remove();
   }
 
+  function formatTranslateVerdictUI(verdict) {
+    const v = String(verdict || '').trim().toLowerCase();
+    if (v === 'correct') return { label: 'Correct', bg: '#dcfce7', color: '#166534', border: '#86efac' };
+    if (v === 'partially_correct') return { label: 'Partially Correct', bg: '#fef3c7', color: '#92400e', border: '#fcd34d' };
+    if (v === 'incorrect') return { label: 'Incorrect', bg: '#fee2e2', color: '#991b1b', border: '#fca5a5' };
+    return { label: 'Pending Teacher Review', bg: '#f1f5f9', color: '#334155', border: '#cbd5e1' };
+  }
+
+  function formatTranslateSourceLabel(source) {
+    const s = String(source || '').trim().toLowerCase();
+    if (s === 'exact_match') return 'Exact Match';
+    if (s === 'ai_graded') return 'AI Graded';
+    if (s === 'ai_override') return 'AI Override';
+    if (s === 'teacher_override') return 'Teacher Override';
+    if (s === 'pending_teacher') return 'Pending Teacher Review';
+    return 'Graded';
+  }
+
+  function buildTranslateResultCardHTML(record, referenceAnswer, explanation) {
+    if (!record) return '';
+    const isTeacherOverride =
+      record.status === 'graded' ||
+      String(record.gradingSource || '').toLowerCase() === 'teacher_override' ||
+      (record.teacherScore !== null && record.teacherScore !== undefined);
+    const maxPts = Number(record.maxPoints) > 0 ? Number(record.maxPoints) : 100;
+    const scorePct =
+      record.scorePct !== null && record.scorePct !== undefined && Number.isFinite(Number(record.scorePct))
+        ? Math.max(0, Math.min(100, Math.round(Number(record.scorePct))))
+        : isTeacherOverride && record.teacherScore !== null && record.teacherScore !== undefined
+        ? Math.max(0, Math.min(100, Math.round((Number(record.teacherScore) / maxPts) * 100)))
+        : null;
+    const verdictKey =
+      record.verdict ||
+      (scorePct === null
+        ? 'pending'
+        : scorePct >= 85
+        ? 'correct'
+        : scorePct >= 40
+        ? 'partially_correct'
+        : 'incorrect');
+    const vStyle = formatTranslateVerdictUI(verdictKey);
+    const sourceText = isTeacherOverride
+      ? `Teacher Override${record.gradedByName ? ` (${record.gradedByName})` : ''}`
+      : formatTranslateSourceLabel(record.gradingSource || (record.status === 'pending_review' ? 'pending_teacher' : 'ai_graded'));
+    const primaryRef = String(referenceAnswer || record.referenceAnswer || '')
+      .split(/\s*(?:\|\||\||;;|\n)\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean)[0] || '';
+
+    return `
+      <div style="margin-top:12px; padding:12px 14px; border-radius:12px; background:${vStyle.bg}; border:1px solid ${vStyle.border}; display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:0.9rem; color:${vStyle.color};">${escapeHTML(vStyle.label)}${scorePct !== null ? ` · ${scorePct}%` : ''}</strong>
+            <span style="padding:2px 9px; border-radius:999px; font-size:0.74rem; font-weight:700; background:rgba(255,255,255,0.85); color:#1e293b; border:1px solid rgba(15,23,42,0.12);">
+              ${escapeHTML(sourceText)}
+            </span>
+          </div>
+          ${record.warning ? `<span style="font-size:0.76rem; color:#9a3412;">${escapeHTML(record.warning)}</span>` : ''}
+        </div>
+        ${
+          record.teacherFeedback
+            ? `<div style="padding:8px 10px; border-radius:8px; background:rgba(255,255,255,0.88); font-size:0.86rem; color:#0f172a; border-left:3px solid #2563eb;">
+                 <div style="font-size:0.74rem; font-weight:700; color:#1d4ed8; margin-bottom:2px;">Teacher Feedback${record.gradedByName ? ` (${escapeHTML(record.gradedByName)})` : ''}</div>
+                 <div>${escapeHTML(record.teacherFeedback)}</div>
+               </div>`
+            : ''
+        }
+        ${
+          record.aiFeedback
+            ? `<div style="font-size:0.86rem; color:#1e293b; line-height:1.5;">
+                 ${isTeacherOverride ? '<strong style="color:#475569;">AI Note:</strong> ' : ''}${escapeHTML(record.aiFeedback)}
+               </div>`
+            : ''
+        }
+        ${
+          record.aiSuggestion && String(record.gradingSource || '') !== 'exact_match'
+            ? `<div style="font-size:0.84rem; color:#0f766e;"><strong>Suggested English:</strong> ${escapeHTML(record.aiSuggestion)}</div>`
+            : ''
+        }
+        ${
+          primaryRef
+            ? `<div style="font-size:0.84rem; color:#334155; padding-top:6px; border-top:1px dashed rgba(15,23,42,0.14);">
+                 <strong>Reference Answer:</strong> ${escapeHTML(primaryRef)}
+               </div>`
+            : ''
+        }
+        ${
+          explanation
+            ? `<div style="font-size:0.82rem; color:#475569;"><strong>Note:</strong> ${escapeHTML(explanation)}</div>`
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  function renderSentenceTranslateSection(contentContainer, lesson, rawItems) {
+    if (!contentContainer) return;
+    const items = Array.isArray(rawItems) ? rawItems : [];
+
+    if (!items.length) {
+      contentContainer.innerHTML = `
+        <div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px; color:#64748b;">
+          <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">🌐</div>
+          <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Translate the Sentence Exercises Yet</h3>
+          <p style="margin:0 auto; max-width:460px; font-size:0.95rem; line-height:1.6;">
+            There are currently no sentence translation exercises added for this lesson yet. Switch to Fill in Blank on the left or check back after your instructor adds them.
+          </p>
+        </div>
+        <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
+          <button type="button" class="btn btn-primary btn-lg" id="btnBottomNextToPronunciation">
+            Continue to Speaking 🎤 →
+          </button>
+        </div>
+      `;
+      const btnNext = document.getElementById('btnBottomNextToPronunciation');
+      if (btnNext) btnNext.onclick = () => handleWorkspaceNextTabClick('writing', 'speaking');
+      refreshWorkspaceTabGatingUI(lesson);
+      return;
+    }
+
+    if (!exerciseAnswersState['writing-translate']) {
+      exerciseAnswersState['writing-translate'] = {};
+    }
+
+    const resolveItemRecord = (ex, idx) => {
+      const exSource = ex.isExtra ? 'extra' : 'standard';
+      const stableId = getStableExerciseId(ex, 'writing-translate', idx + 1);
+      const subKey = getExerciseSubmissionKey(exSource, stableId);
+      const serverSub = myExerciseSubmissionsByKey[subKey] || null;
+      const localRec = localTranslationStateByKey[subKey] || null;
+      let activeRec = localRec || serverSub || null;
+      if (serverSub && localRec) {
+        if (serverSub.status === 'graded' || String(serverSub.updatedAt || '') >= String(localRec.updatedAt || '')) {
+          activeRec = serverSub;
+        }
+      }
+      if (activeRec && (activeRec.verdict || activeRec.status === 'graded' || activeRec.status === 'auto_graded')) {
+        exerciseAnswersState['writing-translate'][idx + 1] = activeRec.verdict === 'correct';
+      }
+      return { exSource, stableId, subKey, activeRec };
+    };
+
+    const checkedCount = items.reduce((acc, ex, idx) => {
+      const { activeRec } = resolveItemRecord(ex, idx);
+      return acc + (activeRec ? 1 : 0);
+    }, 0);
+
+    const cardsHtml = items
+      .map((ex, idx) => {
+        const { exSource, stableId, subKey, activeRec } = resolveItemRecord(ex, idx);
+        const promptText = String(ex.question || '').trim();
+        const referenceAnswer = String(ex.answer || ex.correctAnswer || '').trim();
+        const extraAccepted = String(ex.optionA || '').trim();
+        const hintText = String(ex.audioText || ex.rubricHint || '').trim();
+        const explanation = String(ex.explanation || '').trim();
+        const imgRaw = safeStudentMediaUrl(ex.imageUrl || ex.image_url || '');
+        const imgSrc = imgRaw ? backendAssetUrl(imgRaw) : '';
+        const prevAnswer = activeRec ? String(activeRec.studentAnswer || '') : '';
+        const safeDomKey = `${idx}-${shortExerciseHash(subKey)}`;
+
+        return `
+          <div class="quiz-card-item lp-translate-card" data-translate-card="${escapeHTML(safeDomKey)}" style="display:flex; flex-direction:column; gap:12px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <div class="quiz-question-number" style="margin:0;">
+                Question ${idx + 1} • Translate to English
+                ${ex.isExtra ? '<span class="lp-extra-tag">Batch Extra</span>' : ''}
+              </div>
+              <span style="font-size:0.75rem; font-weight:600; color:#64748b;">Exact match + AI grading</span>
+            </div>
+
+            ${
+              imgSrc
+                ? `<div class="lp-open-media-wrap"><img src="${escapeHTML(imgSrc)}" data-lp-media-raw="${escapeHTML(imgRaw)}" alt="Translation prompt visual" loading="lazy" style="max-height:180px; border-radius:10px;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return; this.style.display='none';" /></div>`
+                : ''
+            }
+
+            <div style="padding:14px 16px; border-radius:12px; background:#f8fafc; border:1px solid #e2e8f0;">
+              <div style="font-size:0.73rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#64748b; margin-bottom:4px;">Source Sentence</div>
+              <div style="font-size:1.12rem; font-weight:700; color:#0f172a; line-height:1.6;">${escapeHTML(promptText || '(No source sentence set)')}</div>
+              ${
+                hintText
+                  ? `<div style="margin-top:6px; font-size:0.82rem; color:#94a3b8; font-style:italic;">Hint: ${escapeHTML(hintText)}</div>`
+                  : ''
+              }
+            </div>
+
+            <div>
+              <label style="display:block; font-size:0.78rem; font-weight:700; color:#334155; margin-bottom:5px;">Your English Translation</label>
+              <textarea
+                rows="2"
+                class="lp-open-answer-input"
+                data-translate-input
+                maxlength="1200"
+                placeholder="${escapeHTML(hintText ? `Translate into English… (${hintText})` : 'Type your English translation here…')}"
+                style="width:100%; border-radius:10px; border:1px solid #cbd5e1; padding:10px 12px; font-size:0.98rem; line-height:1.5; resize:vertical;"
+              >${escapeHTML(prevAnswer)}</textarea>
+            </div>
+
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <button
+                type="button"
+                class="btn btn-primary"
+                data-translate-submit
+                data-tr-idx="${idx}"
+                data-tr-source="${escapeHTML(exSource)}"
+                data-tr-id="${escapeHTML(stableId)}"
+                data-tr-key="${escapeHTML(subKey)}"
+                data-tr-max-pts="${escapeHTML(String(Number(ex.maxPoints) > 0 ? Number(ex.maxPoints) : 100))}"
+              >${activeRec ? 'Check Again' : 'Check Translation'}</button>
+              <span data-translate-status style="font-size:0.82rem; color:#64748b;"></span>
+            </div>
+
+            <div data-translate-result>${buildTranslateResultCardHTML(activeRec, referenceAnswer, explanation)}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    contentContainer.innerHTML = `
+      <div class="quiz-section-header" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:16px;">
+        <div>
+          <h3 style="margin:0; font-size:1.2rem; font-weight:800; color:#0f172a;">🌐 Translate the Sentence</h3>
+          <p style="margin:4px 0 0; font-size:0.86rem; color:#64748b;">
+            Translate each sentence into natural English. Exact matches score 100% instantly; near-matches are evaluated by AI and can be reviewed or overridden by your teacher.
+          </p>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span id="translateProgressPill" style="font-size:0.82rem; font-weight:700; color:#334155; background:#f1f5f9; padding:5px 12px; border-radius:999px;">
+            ${checkedCount} / ${items.length} Checked
+          </span>
+        </div>
+      </div>
+      <div class="quiz-questions-stack" style="display:flex; flex-direction:column; gap:16px;">
+        ${cardsHtml}
+      </div>
+      <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
+        <button type="button" class="btn btn-primary btn-lg" id="btnBottomNextToPronunciation">
+          Continue to Speaking 🎤 →
+        </button>
+      </div>
+    `;
+
+    contentContainer.querySelectorAll('.lp-translate-card').forEach((card) => {
+      const btn = card.querySelector('[data-translate-submit]');
+      const ta = card.querySelector('[data-translate-input]');
+      const statusEl = card.querySelector('[data-translate-status]');
+      const resultSlot = card.querySelector('[data-translate-result]');
+      if (!btn || !ta) return;
+      const idx = Number(btn.getAttribute('data-tr-idx'));
+      const item = items[idx];
+      if (!item) return;
+
+      const handleCheck = async () => {
+        const studentAnswer = String(ta.value || '').trim();
+        if (!studentAnswer) {
+          if (statusEl) statusEl.textContent = 'Please type your English translation first.';
+          ta.focus();
+          return;
+        }
+        const exSource = btn.getAttribute('data-tr-source') || 'standard';
+        const stableId = btn.getAttribute('data-tr-id') || '';
+        const subKey = btn.getAttribute('data-tr-key') || '';
+        const maxPoints = Number(btn.getAttribute('data-tr-max-pts')) || 100;
+        const referenceAnswer = String(item.answer || item.correctAnswer || '').trim();
+        const acceptedAnswers = String(item.optionA || '').trim();
+        const hint = String(item.audioText || item.rubricHint || '').trim();
+        const explanation = String(item.explanation || '').trim();
+
+        btn.disabled = true;
+        const prevBtnText = btn.textContent;
+        btn.textContent = 'Checking…';
+        if (statusEl) statusEl.textContent = 'Checking exact match & AI evaluation…';
+
+        const resp = await callGradeTranslationApi({
+          lessonId: lesson.id,
+          lessonTitle: lesson.title || '',
+          exerciseId: stableId,
+          exerciseSource: exSource,
+          sourceSentence: String(item.question || '').trim(),
+          referenceAnswer,
+          acceptedAnswers,
+          hint,
+          studentAnswer,
+          maxPoints
+        });
+
+        btn.disabled = false;
+        if (!resp || !resp.success) {
+          btn.textContent = prevBtnText;
+          if (statusEl) statusEl.textContent = (resp && resp.error) || 'Could not grade right now. Please try again.';
+          return;
+        }
+
+        const grading = resp.grading || {};
+        const mergedRecord = resp.submission
+          ? { ...resp.submission, warning: resp.warning || '' }
+          : {
+              studentAnswer,
+              referenceAnswer,
+              verdict: grading.verdict || 'pending',
+              scorePct: grading.scorePct ?? null,
+              gradingSource: grading.gradingSource || 'ai_graded',
+              aiFeedback: grading.aiFeedback || '',
+              aiSuggestion: grading.aiSuggestion || '',
+              status: resp.aiUnavailable ? 'pending_review' : 'auto_graded',
+              warning: resp.warning || '',
+              updatedAt: new Date().toISOString()
+            };
+
+        localTranslationStateByKey[subKey] = mergedRecord;
+        if (resp.submission) {
+          myExerciseSubmissionsByKey[subKey] = resp.submission;
+        }
+        exerciseAnswersState['writing-translate'][idx + 1] = mergedRecord.verdict === 'correct';
+
+        btn.textContent = 'Check Again';
+        if (statusEl) {
+          statusEl.textContent = resp.submission
+            ? 'Saved to your record (teacher can review or override).'
+            : 'Checked! Sign in to save grades for teacher review.';
+        }
+        if (resultSlot) {
+          resultSlot.innerHTML = buildTranslateResultCardHTML(mergedRecord, referenceAnswer, explanation);
+        }
+        const progressPill = document.getElementById('translateProgressPill');
+        if (progressPill) {
+          const doneNow = items.reduce((acc, it, i) => {
+            const k = getExerciseSubmissionKey(it.isExtra ? 'extra' : 'standard', getStableExerciseId(it, 'writing-translate', i + 1));
+            return acc + (localTranslationStateByKey[k] || myExerciseSubmissionsByKey[k] ? 1 : 0);
+          }, 0);
+          progressPill.textContent = `${doneNow} / ${items.length} Checked`;
+        }
+        markTabActivitySatisfied(lesson.id, 'writing');
+        refreshWorkspaceTabGatingUI(lesson);
+      };
+
+      btn.onclick = handleCheck;
+      ta.addEventListener('keydown', (evt) => {
+        if ((evt.metaKey || evt.ctrlKey) && evt.key === 'Enter') {
+          evt.preventDefault();
+          void handleCheck();
+        }
+      });
+    });
+
+    const btnNext = document.getElementById('btnBottomNextToPronunciation');
+    if (btnNext) btnNext.onclick = () => handleWorkspaceNextTabClick('writing', 'speaking');
+    refreshWorkspaceTabGatingUI(lesson);
+  }
+
   function renderWritingSection(lesson) {
     const panel = document.getElementById('panel-writing');
     if (!panel) return;
@@ -7412,6 +7807,9 @@
     const extraWritingPinyin = extraWritingAll
       .filter((it) => !isExtraOpenAnswerItem(it) && (String(it.type || '').toLowerCase() === 'pinyin-write' || String(it.type || '').toLowerCase() === 'write-hanzi' || String(it.type || '').toLowerCase() === 'fill-blank'))
       .map(mapExtraExerciseToNormalized);
+    const extraWritingTranslate = extraWritingAll
+      .filter((it) => !isExtraOpenAnswerItem(it) && String(it.type || '').toLowerCase() === 'sentence-translate')
+      .map(mapExtraExerciseToNormalized);
     const extraWritingComp = extraWritingAll
       .filter((it) => !isExtraOpenAnswerItem(it) && String(it.type || '').toLowerCase() === 'component-match')
       .map(mapExtraExerciseToNormalized);
@@ -7420,6 +7818,10 @@
       const t = String(ex.type || '').trim().toLowerCase();
       return t === 'pinyin-write' || t === 'write-hanzi';
     }).concat(extraWritingPinyin);
+    const sentenceTranslateEx = lessonEx.filter(ex => {
+      const t = String(ex.type || '').trim().toLowerCase();
+      return t === 'sentence-translate';
+    }).concat(extraWritingTranslate);
     const componentMatchEx = lessonEx.filter(ex => {
       const t = String(ex.type || '').trim().toLowerCase();
       return t === 'component-match';
@@ -7429,14 +7831,17 @@
     const totalStrokePoolCount = adminChars.length + vocabChars.length + customChars.length;
     const isChineseLesson = getLessonSubject(lesson) === 'chinese';
     const showStrokeMode = isChineseLesson || totalStrokePoolCount > 0;
+    const showTranslateMode = !isChineseLesson || sentenceTranslateEx.length > 0;
     const showCompMode = isChineseLesson || componentMatchEx.length > 0;
     const lessonModeKey = String(lesson.id || '');
     if (activeWritingModeLessonId !== lessonModeKey) {
       activeWritingModeLessonId = lessonModeKey;
       if (!isChineseLesson && !totalStrokePoolCount) {
-        activeWritingMode = 'pinyin-write';
+        activeWritingMode = !pinyinWriteEx.length && sentenceTranslateEx.length > 0 ? 'sentence-translate' : 'pinyin-write';
       } else if (!totalStrokePoolCount && pinyinWriteEx.length > 0) {
         activeWritingMode = 'pinyin-write';
+      } else if (!totalStrokePoolCount && !pinyinWriteEx.length && sentenceTranslateEx.length > 0) {
+        activeWritingMode = 'sentence-translate';
       } else if (!totalStrokePoolCount && !pinyinWriteEx.length && componentMatchEx.length > 0) {
         activeWritingMode = 'component-match';
       } else {
@@ -7449,8 +7854,11 @@
     if (!showCompMode && activeWritingMode === 'component-match') {
       activeWritingMode = 'pinyin-write';
     }
+    if (!showTranslateMode && activeWritingMode === 'sentence-translate') {
+      activeWritingMode = 'pinyin-write';
+    }
 
-    const visibleModesCount = (showStrokeMode ? 1 : 0) + 1 + (showCompMode ? 1 : 0);
+    const visibleModesCount = (showStrokeMode ? 1 : 0) + 1 + (showTranslateMode ? 1 : 0) + (showCompMode ? 1 : 0);
     const switcherHtml =
       visibleModesCount > 1
         ? `
@@ -7466,6 +7874,11 @@
             <button type="button" class="btn ${activeWritingMode === 'pinyin-write' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="pinyin-write" style="text-align:left; justify-content:flex-start; width:100%;">
               ✍️ Fill in Blank <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${pinyinWriteEx.length})</span>
             </button>
+            ${showTranslateMode ? `
+            <button type="button" class="btn ${activeWritingMode === 'sentence-translate' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="sentence-translate" style="text-align:left; justify-content:flex-start; width:100%;">
+              🌐 Translate the Sentence <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${sentenceTranslateEx.length})</span>
+            </button>
+            ` : ''}
             ${showCompMode ? `
             <button type="button" class="btn ${activeWritingMode === 'component-match' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="component-match" style="text-align:left; justify-content:flex-start; width:100%;">
               🧩 Component Assembly <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${componentMatchEx.length})</span>
@@ -7504,6 +7917,11 @@
     const contentContainer = document.getElementById('writingModeContent');
     if (!contentContainer) return;
 
+    if (activeWritingMode === 'sentence-translate') {
+      renderSentenceTranslateSection(contentContainer, lesson, sentenceTranslateEx);
+      return;
+    }
+
     if (activeWritingMode === 'pinyin-write') {
       if (!pinyinWriteEx.length) {
         contentContainer.innerHTML = `
@@ -7511,7 +7929,7 @@
             <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">✍️</div>
             <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Fill in Blank Exercises</h3>
             <p style="margin:0 auto; max-width:460px; font-size:0.95rem; line-height:1.6;">
-              ${visibleModesCount > 1 ? 'There are currently no Fill in Blank writing questions for this lesson. Switch to Stroke Writing or Component Assembly above.' : 'There are currently no Fill in Blank writing exercises added for this lesson yet.'}
+              ${visibleModesCount > 1 ? 'There are currently no Fill in Blank writing questions for this lesson. Switch to another Writing mode on the left.' : 'There are currently no Fill in Blank writing exercises added for this lesson yet.'}
             </p>
           </div>
           <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
