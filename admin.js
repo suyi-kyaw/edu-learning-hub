@@ -102,6 +102,11 @@
       reviewDateFrom: '',
       reviewDateTo: ''
     },
+    lessonNav: {
+      view: 'subjects',
+      subjectId: '',
+      courseName: ''
+    },
     editingStoryScenes: [],
     editingStoryVocab: [],
     editingLessonVocab: [],
@@ -11645,7 +11650,7 @@
     };
   }
 
-  // --- Tab 4: Lessons & Exercises ---
+  // --- Tab 4: Lessons & Exercises (Subjects → Courses → Lessons Drill-Down) ---
   function renderLessonsTab(viewport) {
     const lessons = state.lessonsData.Lessons || [];
     const exercises = state.lessonsData.Exercises || [];
@@ -11654,204 +11659,49 @@
     const bonusItems = state.lessonsData.Bonus || [];
     const subjectsList = getAdminSubjectsList();
     const coursesList = getAdminCoursesList();
-    const courseFilter = state.filters.lessonCourse || 'all';
-    const q = state.filters.lessonSearch.toLowerCase();
     const cfgCoursePrices = (state.siteConfig && state.siteConfig.coursePrices) || {};
     const cfgCoursePracticePrices = (state.siteConfig && state.siteConfig.coursePracticePrices) || {};
 
-    const filtered = lessons.filter((l) => {
-      const cName = getLessonCourse(l);
-      const matchCourse = courseFilter === 'all' || courseSlug(cName) === courseSlug(courseFilter);
-      const matchQ =
-        !q ||
-        String(l.title || '').toLowerCase().includes(q) ||
-        String(l.id || '').toLowerCase().includes(q) ||
-        cName.toLowerCase().includes(q);
-      return matchCourse && matchQ;
-    });
+    if (!state.lessonNav || typeof state.lessonNav !== 'object') {
+      state.lessonNav = { view: 'subjects', subjectId: '', courseName: '' };
+    }
+
+    // Validate drill-down navigation targets against live data
+    let navView = state.lessonNav.view || 'subjects';
+    let activeSubject =
+      state.lessonNav.subjectId
+        ? subjectsList.find((s) => s.id === state.lessonNav.subjectId) || null
+        : null;
+    if ((navView === 'courses' || navView === 'lessons') && !activeSubject) {
+      navView = 'subjects';
+      state.lessonNav.view = 'subjects';
+      state.lessonNav.subjectId = '';
+      state.lessonNav.courseName = '';
+    }
+
+    let activeCourseName = '';
+    if (navView === 'lessons' && activeSubject) {
+      const subjectCourses = getCoursesForSubjectAdmin(activeSubject.id, coursesList);
+      const matchedCourse = subjectCourses.find(
+        (c) => courseSlug(c) === courseSlug(state.lessonNav.courseName)
+      );
+      if (matchedCourse) {
+        activeCourseName = matchedCourse;
+        state.lessonNav.courseName = matchedCourse;
+      } else {
+        navView = 'courses';
+        state.lessonNav.view = 'courses';
+        state.lessonNav.courseName = '';
+      }
+    }
 
     const visibleSubjectsCount = subjectsList.filter((s) => !s.hidden).length;
-
-    viewport.innerHTML = `
-      <div class="admin-panel-card">
-        <div class="admin-panel-head">
-          <div>
-            <h2>Subjects &amp; Languages (${subjectsList.length})</h2>
-            <p>Create, edit, reorder, or hide subjects shown to students on the Subjects page and Homepage preview (${visibleSubjectsCount} visible to students).</p>
-          </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnAddSubject">+ New Subject</button>
-          </div>
-        </div>
-
-        <div class="admin-table-wrap">
-          <table class="admin-table">
-            <thead>
-              <tr>
-                <th style="width:92px;">Order</th>
-                <th>Subject</th>
-                <th>Status</th>
-                <th>Student Visibility</th>
-                <th>Assigned Courses</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${
-                subjectsList.length
-                  ? subjectsList
-                      .map((subj, idx) => {
-                        const assignedCourses = getCoursesForSubjectAdmin(subj.id, coursesList);
-                        const isLive = subj.status === 'active';
-                        const isHidden = Boolean(subj.hidden);
-                        return `
-                          <tr class="${isHidden ? 'admin-subj-row-hidden' : ''}">
-                            <td>
-                              <div class="admin-subj-order-cell">
-                                <span class="admin-subj-order-num">${idx + 1}</span>
-                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm admin-subj-move-btn" data-move-subject-up="${escapeHTML(subj.id)}" ${idx === 0 ? 'disabled' : ''} title="Move up" aria-label="Move ${escapeHTML(subj.name)} up">↑</button>
-                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm admin-subj-move-btn" data-move-subject-down="${escapeHTML(subj.id)}" ${idx === subjectsList.length - 1 ? 'disabled' : ''} title="Move down" aria-label="Move ${escapeHTML(subj.name)} down">↓</button>
-                              </div>
-                            </td>
-                            <td>
-                              <div class="admin-subj-identity">
-                                <span class="admin-subj-glyph" aria-hidden="true">${escapeHTML(subj.nativeGlyph || subj.name.slice(0, 2))}</span>
-                                <div>
-                                  <strong>${escapeHTML(subj.name)}</strong>
-                                  ${
-                                    subj.subtitle
-                                      ? `<div class="admin-subj-sub">${escapeHTML(subj.subtitle)}</div>`
-                                      : ''
-                                  }
-                                </div>
-                              </div>
-                            </td>
-                            <td>
-                              <span class="admin-subj-status ${isLive ? 'is-live' : 'is-soon'}">
-                                ${isLive ? 'Available' : 'Coming Soon'}
-                              </span>
-                            </td>
-                            <td>
-                              <span class="admin-subj-vis ${isHidden ? 'is-hidden' : 'is-shown'}">
-                                ${isHidden ? 'Hidden from students' : 'Shown to students'}
-                              </span>
-                            </td>
-                            <td>
-                              <span class="admin-subj-course-count">${assignedCourses.length}</span>
-                              ${
-                                assignedCourses.length
-                                  ? `<span class="admin-subj-course-names"> · ${escapeHTML(assignedCourses.join(', '))}</span>`
-                                  : `<span class="admin-subj-course-names"> · None</span>`
-                              }
-                            </td>
-                            <td>
-                              <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-toggle-subject-visibility="${escapeHTML(subj.id)}">
-                                  ${isHidden ? 'Show' : 'Hide'}
-                                </button>
-                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-edit-subject="${escapeHTML(subj.id)}">Edit</button>
-                                <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-del-subject="${escapeHTML(subj.id)}">Delete</button>
-                              </div>
-                            </td>
-                          </tr>
-                        `;
-                      })
-                      .join('')
-                  : `<tr><td colspan="6" style="text-align:center; color:#64748b; padding:22px;">No subjects configured yet. Click <strong>+ New Subject</strong> above to add one.</td></tr>`
-              }
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="admin-panel-card">
-        <div class="admin-panel-head">
-          <div>
-            <h2>Courses (${coursesList.length})</h2>
-            <p>Manage course names, visibility, and optional Course Intro Videos. Configure all lesson, course, practice, discount, and live-class prices in <strong>Pricing &amp; Margins</strong>.</p>
-          </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnAddCourse">+ New Course</button>
-          </div>
-        </div>
-
-        <div class="admin-table-wrap">
-          <table class="admin-table">
-            <thead>
-              <tr>
-                <th>Course Name</th>
-                <th class="num">Lessons</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${
-                coursesList.length
-                  ? coursesList
-                      .map((cName) => {
-                        const countInCourse = lessons.filter((l) => courseSlug(getLessonCourse(l)) === courseSlug(cName)).length;
-                        const introVidUrl = getCourseIntroVideoAdmin(cName);
-                        const isCourseHidden = isCourseHiddenAdmin(cName);
-                        const delDisabledAttr =
-                          countInCourse > 0
-                            ? `disabled title="Cannot delete '${escapeHTML(cName)}' while ${countInCourse} lesson(s) belong to it. Move or delete those lessons first."`
-                            : '';
-                        return `
-                          <tr>
-                            <td>
-                              <strong>${escapeHTML(cName)}</strong>
-                              <span class="admin-course-subject-meta"> · ${escapeHTML(getAdminSubjectNameById(getAdminCourseSubjectId(cName)))}</span>
-                              ${
-                                isCourseHidden
-                                  ? `<span style="display:inline-block; margin-left:6px; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700; background:#fef3c7; color:#b45309; border:1px solid #fde68a;">Hidden from students</span>`
-                                  : ''
-                              }
-                              ${
-                                introVidUrl
-                                  ? `<div style="font-size:0.74rem; color:#0f766e; margin-top:2px; font-weight:600;">🎬 Intro video attached</div>`
-                                  : ''
-                              }
-                            </td>
-                            <td class="num">${countInCourse}</td>
-                            <td>
-                              <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-edit-course="${escapeHTML(
-                                  cName
-                                )}">Edit</button>
-                                <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-del-course="${escapeHTML(
-                                  cName
-                                )}" ${delDisabledAttr}>Delete</button>
-                              </div>
-                            </td>
-                          </tr>
-                        `;
-                      })
-                      .join('')
-                  : `<tr><td colspan="3" style="text-align:center; color:#64748b; padding:20px;">No courses configured yet. Click <strong>+ New Course</strong> above to add one.</td></tr>`
-              }
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="admin-panel-card">
-        <div class="admin-panel-head">
-          <div>
-            <h2>Curriculum Lessons (${lessons.length})</h2>
-            <p>Assign lessons to courses, duplicate existing lessons with full child content, configure Free/Paid &amp; Practice-Only pricing (when exercises exist), media, Vocabulary/Writing, Pronunciation, Bonus materials, and Exercises.</p>
-          </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="admin-btn admin-btn-secondary" id="btnUploadLessonExercises">Upload Exercises (.xlsx)</button>
-            <button type="button" class="admin-btn admin-btn-primary" id="btnAddLesson">+ New Lesson</button>
-          </div>
-        </div>
-        ${renderWorkbookSyncToolbar('lessons', 'lessons.xlsx')}
-        ${(() => {
-          const pendingCloudPdfs = collectPendingCloudPdfsInLessons(lessons);
-          if (!pendingCloudPdfs.length) return '';
+    const pendingCloudPdfs = collectPendingCloudPdfsInLessons(lessons);
+    const pendingCloudBannerHtml = pendingCloudPdfs.length
+      ? (() => {
           const uniqueCount = new Set(pendingCloudPdfs.map((x) => x.mediaId)).size;
           return `
-            <div id="pendingCloudPdfBanner" style="margin-bottom:14px; padding:12px 14px; border-radius:10px; background:#fffbeb; border:1px solid #fcd34d; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+            <div id="pendingCloudPdfBanner" class="admin-drill-pending-banner">
               <div>
                 <strong style="font-size:0.88rem; color:#92400e;">${uniqueCount} Lesson PDF${uniqueCount === 1 ? '' : 's'} saved in Firebase Cloud (pending Cloudflare + GitHub mirror)</strong>
                 <div id="pendingCloudPdfStatus" style="font-size:0.78rem; color:#78350f; margin-top:2px;">Students can already download these PDFs without VPN. Click Sync when connected to copy them to both Cloudflare and GitHub.</div>
@@ -11859,31 +11709,22 @@
               <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnSyncPendingCloudPdfs">Sync to Cloudflare + GitHub</button>
             </div>
           `;
-        })()}
+        })()
+      : '';
 
-        <div class="admin-grid-2" style="margin-bottom:14px; max-width:560px;">
-          <input type="search" class="admin-input" id="lessonSearchInput" value="${escapeHTML(
-            state.filters.lessonSearch
-          )}" placeholder="Search title, course, or ID…" />
-          <select class="admin-select" id="lessonCourseFilter">
-            <option value="all" ${courseFilter === 'all' ? 'selected' : ''}>All Courses</option>
-            ${coursesList
-              .map(
-                (cName) =>
-                  `<option value="${escapeHTML(cName)}" ${courseSlug(courseFilter) === courseSlug(cName) ? 'selected' : ''}>${escapeHTML(
-                    cName
-                  )}</option>`
-              )
-              .join('')}
-          </select>
-        </div>
-
+    // Helper: render high-density Lessons table rows (reused by Step 3 & View All Lessons)
+    const buildLessonsTableHtml = (targetLessons, opts = {}) => {
+      const showCourseCol = Boolean(opts.showCourseCol);
+      const emptyTitle = opts.emptyTitle || 'No matching lessons found.';
+      const emptyCtaHtml = opts.emptyCtaHtml || '';
+      const colSpan = showCourseCol ? 10 : 9;
+      return `
         <div class="admin-table-wrap">
           <table class="admin-table">
             <thead>
               <tr>
                 <th>ID</th>
-                <th>Course</th>
+                ${showCourseCol ? '<th>Course</th>' : ''}
                 <th>Lesson Title</th>
                 <th class="num">XP</th>
                 <th class="num">Listening</th>
@@ -11896,8 +11737,8 @@
             </thead>
             <tbody>
               ${
-                filtered.length
-                  ? filtered
+                targetLessons.length
+                  ? targetLessons
                       .map((l) => {
                         const cName = getLessonCourse(l);
                         const lessonEx = exercises.filter((x) => isSameId(x.lessonId, l.id));
@@ -11911,18 +11752,9 @@
                           return t === 'pinyin-write' || t === 'write-hanzi' || t === 'component-match' || t === 'sentence-translate';
                         }).length;
                         const readingCount = Math.max(0, exCount - listeningCount - writingExCount);
-                        const pricing = window.LinguaAuth
-                          ? window.LinguaAuth.getLessonPricing({ ...l, course: cName, exerciseCount: exCount })
-                          : { accessType: 'free', price: 0, practicePrice: getDefaultPracticePriceAdmin(), hasExercises: exCount > 0 };
                         const writingCount = writings.filter((x) => isSameId(x.lessonId, l.id)).length + writingExCount;
                         const pronCount = pronunciations.filter((x) => isSameId(x.lessonId, l.id)).length;
                         const bonusCount = bonusItems.filter((x) => isSameId(x.lessonId, l.id)).length;
-                        const pracLine =
-                          pricing.accessType === 'paid'
-                            ? exCount > 0
-                              ? `<div style="font-size:0.74rem; color:#64748b; margin-top:2px;">Practice Only: ${Number(pricing.practicePrice ?? 0).toLocaleString()} Kyat</div>`
-                              : `<div style="font-size:0.74rem; color:#94a3b8; margin-top:2px;">Practice hidden (0 exercises)</div>`
-                            : '';
                         const lessonVideos =
                           window.LinguaBackend && typeof window.LinguaBackend.parseLessonVideoItems === 'function'
                             ? window.LinguaBackend.parseLessonVideoItems(l)
@@ -11937,71 +11769,383 @@
                             : [];
                         const lessonShown = parseShowInLessonPageAdmin(l, true);
                         const parentCourseHidden = isCourseHiddenAdmin(cName);
+                        const xpVal = Math.max(0, Math.round(Number(l.xp) || 0));
+                        const subBits = [
+                          l.chineseTitle || '',
+                          l.level || cName,
+                          lessonVideos.length > 1 ? `${lessonVideos.length} videos` : '',
+                          lessonPdfs.length > 0 ? `${lessonPdfs.length} PDF${lessonPdfs.length === 1 ? '' : 's'}` : ''
+                        ].filter(Boolean);
+                        const statusNote = !lessonShown
+                          ? '<span class="admin-drill-inline-warn"> · Hidden Draft</span>'
+                          : parentCourseHidden
+                          ? '<span class="admin-drill-inline-muted"> · Course Hidden</span>'
+                          : '';
                         return `
-                        <tr>
-                          <td><code>${escapeHTML(l.id)}</code></td>
-                          <td><strong>${escapeHTML(cName)}</strong></td>
-                          <td>
-                            <strong>${escapeHTML(l.title || '')}</strong>
+                          <tr>
+                            <td><code>${escapeHTML(l.id)}</code></td>
                             ${
-                              !lessonShown
-                                ? `<span style="display:inline-block; margin-left:6px; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700; background:#fef3c7; color:#b45309; border:1px solid #fde68a;">Hidden Draft</span>`
-                                : parentCourseHidden
-                                ? `<span style="display:inline-block; margin-left:6px; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700; background:#f1f5f9; color:#475569; border:1px solid #cbd5e1;">Course Hidden</span>`
+                              showCourseCol
+                                ? `<td>
+                                     <button type="button" class="admin-drill-course-link" data-jump-course="${escapeHTML(cName)}" title="Open ${escapeHTML(cName)} lessons">
+                                       ${escapeHTML(cName)}
+                                     </button>
+                                   </td>`
                                 : ''
                             }
-                            <div style="font-size:0.78rem; color:#64748b;">${escapeHTML(l.chineseTitle || '')} · ${escapeHTML(
-                          l.level || cName
-                        )}${lessonVideos.length > 1 ? ` · ${lessonVideos.length} videos` : ''}${lessonPdfs.length > 0 ? ` · 📄 ${lessonPdfs.length} PDF${lessonPdfs.length === 1 ? '' : 's'}` : ''}</div>
-                          </td>
-                          <td class="num" style="font-variant-numeric:tabular-nums; font-weight:${Math.max(0, Math.round(Number(l.xp) || 0)) > 0 ? '700' : '500'}; color:${Math.max(0, Math.round(Number(l.xp) || 0)) > 0 ? '#0f172a' : '#94a3b8'};">${Math.max(0, Math.round(Number(l.xp) || 0)).toLocaleString()} XP</td>
-                          <td class="num">${listeningCount}</td>
-                          <td class="num">${readingCount}</td>
-                          <td class="num">${writingCount}</td>
-                          <td class="num">${pronCount}</td>
-                          <td class="num">${bonusCount}</td>
-                          <td>
-                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-edit-lesson="${escapeHTML(
-                                l.id
-                              )}">Edit</button>
-                              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-dup-lesson="${escapeHTML(
-                                l.id
-                              )}">Duplicate</button>
-                              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-listen-lesson="${escapeHTML(
-                                l.id
-                              )}">Listening</button>
-                              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-reading-lesson="${escapeHTML(
-                                l.id
-                              )}">Reading</button>
-                              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-writing-lesson="${escapeHTML(
-                                l.id
-                              )}">Writing</button>
-                              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-speaking-lesson="${escapeHTML(
-                                l.id
-                              )}">Speaking</button>
-                              <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-bonus-lesson="${escapeHTML(
-                                l.id
-                              )}">Bonus${bonusCount > 0 ? ` (${bonusCount})` : ''}</button>
-                              <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-del-lesson="${escapeHTML(
-                                l.id
-                              )}">Delete</button>
-                            </div>
-                          </td>
-                        </tr>
-                      `;
+                            <td>
+                              <strong>${escapeHTML(l.title || '')}</strong>${statusNote}
+                              <div class="admin-subj-sub">${escapeHTML(subBits.join(' · '))}</div>
+                            </td>
+                            <td class="num" style="font-variant-numeric:tabular-nums; font-weight:${xpVal > 0 ? '700' : '500'}; color:${xpVal > 0 ? 'inherit' : '#94a3b8'};">${xpVal.toLocaleString()} XP</td>
+                            <td class="num" style="font-variant-numeric:tabular-nums;">${listeningCount}</td>
+                            <td class="num" style="font-variant-numeric:tabular-nums;">${readingCount}</td>
+                            <td class="num" style="font-variant-numeric:tabular-nums;">${writingCount}</td>
+                            <td class="num" style="font-variant-numeric:tabular-nums;">${pronCount}</td>
+                            <td class="num" style="font-variant-numeric:tabular-nums;">${bonusCount}</td>
+                            <td>
+                              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-edit-lesson="${escapeHTML(l.id)}">Edit</button>
+                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-dup-lesson="${escapeHTML(l.id)}">Duplicate</button>
+                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-listen-lesson="${escapeHTML(l.id)}">Listening</button>
+                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-reading-lesson="${escapeHTML(l.id)}">Reading</button>
+                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-writing-lesson="${escapeHTML(l.id)}">Writing</button>
+                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-speaking-lesson="${escapeHTML(l.id)}">Speaking</button>
+                                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-bonus-lesson="${escapeHTML(l.id)}">Bonus${bonusCount > 0 ? ` (${bonusCount})` : ''}</button>
+                                <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-del-lesson="${escapeHTML(l.id)}">Delete</button>
+                              </div>
+                            </td>
+                          </tr>
+                        `;
                       })
                       .join('')
-                  : `<tr><td colspan="10" style="text-align:center; color:#64748b; padding:24px;">No matching lessons found.</td></tr>`
+                  : `<tr><td colspan="${colSpan}" style="text-align:center; color:#64748b; padding:30px 18px;">
+                      <div style="font-weight:600; margin-bottom:${emptyCtaHtml ? '10px' : '0'};">${escapeHTML(emptyTitle)}</div>
+                      ${emptyCtaHtml}
+                    </td></tr>`
               }
             </tbody>
           </table>
         </div>
+      `;
+    };
+
+    // Build Breadcrumb + Main Content HTML for the active drill-down step
+    let breadcrumbHtml = '';
+    let stepTitle = '';
+    let stepSubtitle = '';
+    let stepActionsHtml = '';
+    let mainStepBodyHtml = '';
+
+    if (navView === 'subjects') {
+      breadcrumbHtml = `
+        <nav class="admin-drill-breadcrumb" aria-label="Curriculum navigation">
+          <span class="admin-drill-crumb is-current">Subjects</span>
+        </nav>
+      `;
+      stepTitle = `Subjects & Languages (${subjectsList.length})`;
+      stepSubtitle = `Select a subject to manage its courses and lessons · ${visibleSubjectsCount} of ${subjectsList.length} visible to students`;
+      stepActionsHtml = `
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnViewAllLessons">View All Lessons (${lessons.length})</button>
+        <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnAddSubject">+ New Subject</button>
+      `;
+
+      mainStepBodyHtml = subjectsList.length
+        ? `
+          <div class="admin-drill-grid">
+            ${subjectsList
+              .map((subj, idx) => {
+                const assignedCourses = getCoursesForSubjectAdmin(subj.id, coursesList);
+                const subjectCourseSlugs = new Set(assignedCourses.map((c) => courseSlug(c)));
+                const subjectLessonsCount = lessons.filter((l) =>
+                  subjectCourseSlugs.has(courseSlug(getLessonCourse(l)))
+                ).length;
+                const isLive = subj.status === 'active';
+                const isHidden = Boolean(subj.hidden);
+                const previewNames =
+                  assignedCourses.length > 3
+                    ? `${assignedCourses.slice(0, 3).join(', ')} +${assignedCourses.length - 3} more`
+                    : assignedCourses.join(', ');
+                return `
+                  <article class="admin-drill-card ${isHidden ? 'is-muted' : ''}">
+                    <div class="admin-drill-card-main" role="button" tabindex="0" data-open-subject="${escapeHTML(subj.id)}" aria-label="Open ${escapeHTML(subj.name)} courses">
+                      <div class="admin-drill-card-head">
+                        <div class="admin-subj-identity">
+                          <span class="admin-subj-glyph" aria-hidden="true">${escapeHTML(subj.nativeGlyph || subj.name.slice(0, 2))}</span>
+                          <div class="admin-drill-card-title-wrap">
+                            <h3 class="admin-drill-card-title">${escapeHTML(subj.name)}</h3>
+                            ${subj.subtitle ? `<p class="admin-drill-card-sub">${escapeHTML(subj.subtitle)}</p>` : ''}
+                          </div>
+                        </div>
+                        <span class="admin-drill-arrow" aria-hidden="true">→</span>
+                      </div>
+                      <div class="admin-drill-meta-row">
+                        <span class="admin-drill-metric"><strong>${assignedCourses.length}</strong> ${assignedCourses.length === 1 ? 'Course' : 'Courses'}</span>
+                        <span class="admin-drill-sep" aria-hidden="true">·</span>
+                        <span class="admin-drill-metric"><strong>${subjectLessonsCount}</strong> ${subjectLessonsCount === 1 ? 'Lesson' : 'Lessons'}</span>
+                      </div>
+                      <div class="admin-drill-status-row">
+                        <span class="admin-subj-status ${isLive ? 'is-live' : 'is-soon'}">${isLive ? 'Available' : 'Coming Soon'}</span>
+                        <span class="admin-drill-sep" aria-hidden="true">·</span>
+                        <span class="admin-subj-vis ${isHidden ? 'is-hidden' : 'is-shown'}">${isHidden ? 'Hidden from students' : 'Shown to students'}</span>
+                      </div>
+                      <div class="admin-drill-preview">
+                        ${
+                          assignedCourses.length
+                            ? escapeHTML(previewNames)
+                            : 'No courses assigned yet — click to add the first course'
+                        }
+                      </div>
+                    </div>
+                    <div class="admin-drill-card-foot">
+                      <div class="admin-subj-order-cell">
+                        <span class="admin-subj-order-num">#${idx + 1}</span>
+                        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm admin-subj-move-btn" data-move-subject-up="${escapeHTML(subj.id)}" ${idx === 0 ? 'disabled' : ''} title="Move up" aria-label="Move ${escapeHTML(subj.name)} up">↑</button>
+                        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm admin-subj-move-btn" data-move-subject-down="${escapeHTML(subj.id)}" ${idx === subjectsList.length - 1 ? 'disabled' : ''} title="Move down" aria-label="Move ${escapeHTML(subj.name)} down">↓</button>
+                      </div>
+                      <div class="admin-drill-card-actions">
+                        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-toggle-subject-visibility="${escapeHTML(subj.id)}">${isHidden ? 'Show' : 'Hide'}</button>
+                        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-edit-subject="${escapeHTML(subj.id)}">Edit</button>
+                        <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-del-subject="${escapeHTML(subj.id)}">Delete</button>
+                      </div>
+                    </div>
+                  </article>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+        : `
+          <div class="admin-drill-empty">
+            <h3>No subjects configured yet</h3>
+            <p>Create your first subject (such as Chinese or English) to organize courses and lessons.</p>
+            <button type="button" class="admin-btn admin-btn-primary" id="btnEmptyAddSubject">+ New Subject</button>
+          </div>
+        `;
+    } else if (navView === 'courses' && activeSubject) {
+      const subjectCourses = getCoursesForSubjectAdmin(activeSubject.id, coursesList);
+      breadcrumbHtml = `
+        <nav class="admin-drill-breadcrumb" aria-label="Curriculum navigation">
+          <button type="button" class="admin-drill-crumb-btn" data-nav-root="subjects">Subjects</button>
+          <span class="admin-drill-crumb-sep" aria-hidden="true">/</span>
+          <span class="admin-drill-crumb is-current">${escapeHTML(activeSubject.name)}</span>
+        </nav>
+      `;
+      stepTitle = `${activeSubject.name} — Courses (${subjectCourses.length})`;
+      stepSubtitle = `Select a course to view and edit its lessons and exercises · Configure course pricing in Pricing & Margins`;
+      stepActionsHtml = `
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-nav-root="subjects">← Subjects</button>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnViewAllLessons">View All Lessons (${lessons.length})</button>
+        <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnAddCourse">+ New Course</button>
+      `;
+
+      mainStepBodyHtml = subjectCourses.length
+        ? `
+          <div class="admin-drill-grid">
+            ${subjectCourses
+              .map((cName) => {
+                const courseLessons = lessons.filter((l) => courseSlug(getLessonCourse(l)) === courseSlug(cName));
+                const countInCourse = courseLessons.length;
+                const publishedCount = courseLessons.filter((l) => parseShowInLessonPageAdmin(l, true)).length;
+                const courseExCount = getCourseExerciseCountAdmin(cName);
+                const introVidUrl = getCourseIntroVideoAdmin(cName);
+                const isCourseHidden = isCourseHiddenAdmin(cName);
+                const delDisabledAttr =
+                  countInCourse > 0
+                    ? `disabled title="Cannot delete '${escapeHTML(cName)}' while ${countInCourse} lesson(s) belong to it. Move or delete those lessons first."`
+                    : '';
+                return `
+                  <article class="admin-drill-card ${isCourseHidden ? 'is-muted' : ''}">
+                    <div class="admin-drill-card-main" role="button" tabindex="0" data-open-course="${escapeHTML(cName)}" aria-label="Open ${escapeHTML(cName)} lessons">
+                      <div class="admin-drill-card-head">
+                        <div class="admin-drill-card-title-wrap">
+                          <h3 class="admin-drill-card-title">${escapeHTML(cName)}</h3>
+                          <p class="admin-drill-card-sub">${escapeHTML(activeSubject.name)}</p>
+                        </div>
+                        <span class="admin-drill-arrow" aria-hidden="true">→</span>
+                      </div>
+                      <div class="admin-drill-meta-row">
+                        <span class="admin-drill-metric"><strong>${countInCourse}</strong> ${countInCourse === 1 ? 'Lesson' : 'Lessons'}</span>
+                        <span class="admin-drill-sep" aria-hidden="true">·</span>
+                        <span class="admin-drill-metric"><strong>${courseExCount}</strong> ${courseExCount === 1 ? 'Exercise' : 'Exercises'}</span>
+                        ${
+                          countInCourse > 0 && publishedCount < countInCourse
+                            ? `<span class="admin-drill-sep" aria-hidden="true">·</span><span class="admin-drill-metric">${publishedCount} published</span>`
+                            : ''
+                        }
+                      </div>
+                      <div class="admin-drill-status-row">
+                        <span class="admin-subj-vis ${isCourseHidden ? 'is-hidden' : 'is-shown'}">${isCourseHidden ? 'Hidden from students' : 'Visible to students'}</span>
+                        ${
+                          introVidUrl
+                            ? `<span class="admin-drill-sep" aria-hidden="true">·</span><span class="admin-drill-media-note">Intro video attached</span>`
+                            : ''
+                        }
+                      </div>
+                    </div>
+                    <div class="admin-drill-card-foot">
+                      <button type="button" class="admin-drill-open-link" data-open-course="${escapeHTML(cName)}">Open Lessons →</button>
+                      <div class="admin-drill-card-actions">
+                        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-edit-course="${escapeHTML(cName)}">Edit</button>
+                        <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-del-course="${escapeHTML(cName)}" ${delDisabledAttr}>Delete</button>
+                      </div>
+                    </div>
+                  </article>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+        : `
+          <div class="admin-drill-empty">
+            <h3>No courses under ${escapeHTML(activeSubject.name)} yet</h3>
+            <p>Create a course under ${escapeHTML(activeSubject.name)} so you can start adding lessons and exercises.</p>
+            <button type="button" class="admin-btn admin-btn-primary" id="btnEmptyAddCourse">+ New Course in ${escapeHTML(activeSubject.name)}</button>
+          </div>
+        `;
+    } else if (navView === 'lessons' && activeSubject && activeCourseName) {
+      const q = (state.filters.lessonSearch || '').toLowerCase().trim();
+      const courseLessons = lessons.filter((l) => courseSlug(getLessonCourse(l)) === courseSlug(activeCourseName));
+      const filteredCourseLessons = courseLessons.filter((l) => {
+        if (!q) return true;
+        return (
+          String(l.title || '').toLowerCase().includes(q) ||
+          String(l.id || '').toLowerCase().includes(q) ||
+          String(l.chineseTitle || '').toLowerCase().includes(q)
+        );
+      });
+      const isCourseHidden = isCourseHiddenAdmin(activeCourseName);
+
+      breadcrumbHtml = `
+        <nav class="admin-drill-breadcrumb" aria-label="Curriculum navigation">
+          <button type="button" class="admin-drill-crumb-btn" data-nav-root="subjects">Subjects</button>
+          <span class="admin-drill-crumb-sep" aria-hidden="true">/</span>
+          <button type="button" class="admin-drill-crumb-btn" data-nav-subject="${escapeHTML(activeSubject.id)}">${escapeHTML(activeSubject.name)}</button>
+          <span class="admin-drill-crumb-sep" aria-hidden="true">/</span>
+          <span class="admin-drill-crumb is-current">${escapeHTML(activeCourseName)}</span>
+        </nav>
+      `;
+      stepTitle = `${activeCourseName} — Lessons (${courseLessons.length})`;
+      stepSubtitle = `${activeSubject.name} · ${isCourseHidden ? 'Course currently hidden from students' : 'Visible to students'} · Manage lesson media, Listening, Reading, Writing, Speaking, and Bonus materials`;
+      stepActionsHtml = `
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-nav-subject="${escapeHTML(activeSubject.id)}">← Courses</button>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-edit-course="${escapeHTML(activeCourseName)}">Edit Course</button>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnUploadLessonExercises">Upload Exercises (.xlsx)</button>
+        <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnAddLesson">+ New Lesson</button>
+      `;
+
+      mainStepBodyHtml = `
+        <div class="admin-drill-filter-row">
+          <input type="search" class="admin-input" id="lessonSearchInput" value="${escapeHTML(
+            state.filters.lessonSearch || ''
+          )}" placeholder="Search lessons in ${escapeHTML(activeCourseName)} by title or ID…" />
+        </div>
+        ${buildLessonsTableHtml(filteredCourseLessons, {
+          showCourseCol: false,
+          emptyTitle: q
+            ? `No lessons in ${activeCourseName} match "${state.filters.lessonSearch}".`
+            : `No lessons in ${activeCourseName} yet.`,
+          emptyCtaHtml: q
+            ? ''
+            : `<button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnEmptyAddLesson">+ New Lesson in ${escapeHTML(activeCourseName)}</button>`
+        })}
+      `;
+    } else {
+      // View All Lessons mode (quick cross-course search & filter shortcut)
+      const courseFilter = state.filters.lessonCourse || 'all';
+      const q = (state.filters.lessonSearch || '').toLowerCase().trim();
+      const filteredAll = lessons.filter((l) => {
+        const cName = getLessonCourse(l);
+        const matchCourse = courseFilter === 'all' || courseSlug(cName) === courseSlug(courseFilter);
+        const matchQ =
+          !q ||
+          String(l.title || '').toLowerCase().includes(q) ||
+          String(l.id || '').toLowerCase().includes(q) ||
+          cName.toLowerCase().includes(q);
+        return matchCourse && matchQ;
+      });
+
+      breadcrumbHtml = `
+        <nav class="admin-drill-breadcrumb" aria-label="Curriculum navigation">
+          <button type="button" class="admin-drill-crumb-btn" data-nav-root="subjects">Subjects</button>
+          <span class="admin-drill-crumb-sep" aria-hidden="true">/</span>
+          <span class="admin-drill-crumb is-current">All Lessons</span>
+        </nav>
+      `;
+      stepTitle = `All Curriculum Lessons (${filteredAll.length}${filteredAll.length !== lessons.length ? ` of ${lessons.length}` : ''})`;
+      stepSubtitle = 'Search across every subject and course, or click any course name to jump into its course view';
+      stepActionsHtml = `
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-nav-root="subjects">← Back to Subjects</button>
+        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="btnUploadLessonExercises">Upload Exercises (.xlsx)</button>
+        <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="btnAddLesson">+ New Lesson</button>
+      `;
+
+      mainStepBodyHtml = `
+        <div class="admin-grid-2" style="margin-bottom:14px; max-width:580px;">
+          <input type="search" class="admin-input" id="lessonSearchInput" value="${escapeHTML(
+            state.filters.lessonSearch || ''
+          )}" placeholder="Search title, course, or ID…" />
+          <select class="admin-select" id="lessonCourseFilter">
+            <option value="all" ${courseFilter === 'all' ? 'selected' : ''}>All Courses</option>
+            ${coursesList
+              .map(
+                (cName) =>
+                  `<option value="${escapeHTML(cName)}" ${courseSlug(courseFilter) === courseSlug(cName) ? 'selected' : ''}>${escapeHTML(
+                    cName
+                  )}</option>`
+              )
+              .join('')}
+          </select>
+        </div>
+        ${buildLessonsTableHtml(filteredAll, {
+          showCourseCol: true,
+          emptyTitle: 'No matching lessons found across courses.'
+        })}
+      `;
+    }
+
+    // Preserve search focus & caret position across live re-renders
+    const prevActive = document.activeElement;
+    const restoreSearchFocus = prevActive && prevActive.id === 'lessonSearchInput';
+    const prevSelectionStart = restoreSearchFocus ? prevActive.selectionStart : null;
+    const prevSelectionEnd = restoreSearchFocus ? prevActive.selectionEnd : null;
+
+    viewport.innerHTML = `
+      <div class="admin-panel-card admin-drill-sync-card">
+        ${renderWorkbookSyncToolbar('lessons', 'lessons.xlsx')}
+        ${pendingCloudBannerHtml}
+      </div>
+
+      <div class="admin-panel-card">
+        <div class="admin-drill-topbar">
+          <div class="admin-drill-topbar-left">
+            ${breadcrumbHtml}
+            <h2 class="admin-drill-heading">${escapeHTML(stepTitle)}</h2>
+            <p class="admin-drill-subheading">${escapeHTML(stepSubtitle)}</p>
+          </div>
+          <div class="admin-drill-topbar-actions">
+            ${stepActionsHtml}
+          </div>
+        </div>
+        ${mainStepBodyHtml}
       </div>
     `;
 
+    if (restoreSearchFocus) {
+      const nextSearchInput = document.getElementById('lessonSearchInput');
+      if (nextSearchInput) {
+        nextSearchInput.focus();
+        if (typeof prevSelectionStart === 'number' && typeof prevSelectionEnd === 'number') {
+          try {
+            nextSearchInput.setSelectionRange(prevSelectionStart, prevSelectionEnd);
+          } catch (_) {}
+        }
+      }
+    }
+
     wireWorkbookSyncToolbar(viewport);
 
+    // Wire Pending Cloud PDFs sync button
     const syncPendingPdfsBtn = document.getElementById('btnSyncPendingCloudPdfs');
     if (syncPendingPdfsBtn) {
       const pendingStatusEl = document.getElementById('pendingCloudPdfStatus');
@@ -12059,13 +12203,89 @@
       }
     }
 
-    const addSubjectBtn = document.getElementById('btnAddSubject');
-    if (addSubjectBtn) {
-      addSubjectBtn.onclick = () => openSubjectEditorModal(null);
+    // Wire drill-down navigation controls
+    const goToSubjects = () => {
+      state.lessonNav = { view: 'subjects', subjectId: '', courseName: '' };
+      renderLessonsTab(viewport);
+    };
+    const goToSubjectCourses = (sid) => {
+      if (!sid) return;
+      state.lessonNav = { view: 'courses', subjectId: sid, courseName: '' };
+      renderLessonsTab(viewport);
+    };
+    const goToCourseLessons = (cname, explicitSubjectId) => {
+      if (!cname) return;
+      const targetSubjId = explicitSubjectId || (activeSubject && activeSubject.id) || getAdminCourseSubjectId(cname);
+      if (courseSlug(state.lessonNav.courseName) !== courseSlug(cname)) {
+        state.filters.lessonSearch = '';
+      }
+      state.lessonNav = { view: 'lessons', subjectId: targetSubjId, courseName: cname };
+      renderLessonsTab(viewport);
+    };
+
+    viewport.querySelectorAll('[data-nav-root="subjects"]').forEach((el) => {
+      el.onclick = () => goToSubjects();
+    });
+    viewport.querySelectorAll('[data-nav-subject]').forEach((el) => {
+      el.onclick = () => goToSubjectCourses(el.getAttribute('data-nav-subject'));
+    });
+
+    const viewAllBtn = document.getElementById('btnViewAllLessons');
+    if (viewAllBtn) {
+      viewAllBtn.onclick = () => {
+        state.lessonNav = { view: 'all_lessons', subjectId: '', courseName: '' };
+        renderLessonsTab(viewport);
+      };
     }
 
+    viewport.querySelectorAll('[data-open-subject]').forEach((el) => {
+      const sid = el.getAttribute('data-open-subject');
+      el.onclick = () => goToSubjectCourses(sid);
+      el.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          goToSubjectCourses(sid);
+        }
+      };
+    });
+
+    viewport.querySelectorAll('[data-open-course]').forEach((el) => {
+      const cname = el.getAttribute('data-open-course');
+      el.onclick = (e) => {
+        e.stopPropagation();
+        goToCourseLessons(cname, activeSubject ? activeSubject.id : '');
+      };
+      el.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          goToCourseLessons(cname, activeSubject ? activeSubject.id : '');
+        }
+      };
+    });
+
+    viewport.querySelectorAll('[data-jump-course]').forEach((el) => {
+      el.onclick = () => {
+        const cname = el.getAttribute('data-jump-course');
+        const subjId = getAdminCourseSubjectId(cname);
+        const matchSubj = subjectsList.find((s) => s.id === subjId);
+        if (matchSubj) {
+          goToCourseLessons(cname, matchSubj.id);
+        } else {
+          state.filters.lessonCourse = cname;
+          renderLessonsTab(viewport);
+        }
+      };
+    });
+
+    // Wire Subject management actions
+    const addSubjectBtn = document.getElementById('btnAddSubject');
+    if (addSubjectBtn) addSubjectBtn.onclick = () => openSubjectEditorModal(null);
+    const emptyAddSubjectBtn = document.getElementById('btnEmptyAddSubject');
+    if (emptyAddSubjectBtn) emptyAddSubjectBtn.onclick = () => openSubjectEditorModal(null);
+
     viewport.querySelectorAll('[data-edit-subject]').forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
         const sid = btn.getAttribute('data-edit-subject');
         const target = getAdminSubjectsList().find((s) => s.id === sid);
         if (target) openSubjectEditorModal(target);
@@ -12073,7 +12293,8 @@
     });
 
     viewport.querySelectorAll('[data-toggle-subject-visibility]').forEach((btn) => {
-      btn.onclick = async () => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
         const sid = btn.getAttribute('data-toggle-subject-visibility');
         const currentSubjects = getAdminSubjectsList();
         const target = currentSubjects.find((s) => s.id === sid);
@@ -12120,15 +12341,22 @@
     };
 
     viewport.querySelectorAll('[data-move-subject-up]').forEach((btn) => {
-      btn.onclick = () => handleMoveSubject(btn.getAttribute('data-move-subject-up'), -1);
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        handleMoveSubject(btn.getAttribute('data-move-subject-up'), -1);
+      };
     });
 
     viewport.querySelectorAll('[data-move-subject-down]').forEach((btn) => {
-      btn.onclick = () => handleMoveSubject(btn.getAttribute('data-move-subject-down'), 1);
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        handleMoveSubject(btn.getAttribute('data-move-subject-down'), 1);
+      };
     });
 
     viewport.querySelectorAll('[data-del-subject]').forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
         const sid = btn.getAttribute('data-del-subject');
         const target = getAdminSubjectsList().find((s) => s.id === sid);
         if (!target) return;
@@ -12137,13 +12365,19 @@
       };
     });
 
+    // Wire Course management actions (pre-assigning active Subject when creating!)
     const addCourseBtn = document.getElementById('btnAddCourse');
     if (addCourseBtn) {
-      addCourseBtn.onclick = () => openCreateCourseModal();
+      addCourseBtn.onclick = () => openCreateCourseModal(activeSubject ? activeSubject.id : '');
+    }
+    const emptyAddCourseBtn = document.getElementById('btnEmptyAddCourse');
+    if (emptyAddCourseBtn) {
+      emptyAddCourseBtn.onclick = () => openCreateCourseModal(activeSubject ? activeSubject.id : '');
     }
 
     viewport.querySelectorAll('[data-edit-course]').forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
         const cname = btn.getAttribute('data-edit-course');
         const countInCourse = lessons.filter((l) => courseSlug(getLessonCourse(l)) === courseSlug(cname)).length;
         const fallbackPrice = courseSlug(cname) === 'hsk2' ? 280000 : 100;
@@ -12161,7 +12395,8 @@
     });
 
     viewport.querySelectorAll('[data-del-course]').forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
         const cname = btn.getAttribute('data-del-course');
         const countInCourse = lessons.filter((l) => courseSlug(getLessonCourse(l)) === courseSlug(cname)).length;
         if (countInCourse > 0) {
@@ -12179,6 +12414,10 @@
               if (courseSlug(state.filters.lessonCourse) === courseSlug(cname)) {
                 state.filters.lessonCourse = 'all';
               }
+              if (courseSlug(state.lessonNav.courseName) === courseSlug(cname)) {
+                state.lessonNav.courseName = '';
+                state.lessonNav.view = activeSubject ? 'courses' : 'subjects';
+              }
               toast(`Deleted empty course "${cname}".`);
               renderActiveTab();
             } catch (err) {
@@ -12189,23 +12428,43 @@
       };
     });
 
-    document.getElementById('lessonSearchInput').oninput = (e) => {
-      state.filters.lessonSearch = e.target.value;
-      renderLessonsTab(viewport);
-    };
-    document.getElementById('lessonCourseFilter').onchange = (e) => {
-      state.filters.lessonCourse = e.target.value;
-      renderLessonsTab(viewport);
-    };
-    document.getElementById('btnAddLesson').onclick = () => {
+    // Wire Lesson search, filter, creation & row actions
+    const searchInput = document.getElementById('lessonSearchInput');
+    if (searchInput) {
+      searchInput.oninput = (e) => {
+        state.filters.lessonSearch = e.target.value;
+        renderLessonsTab(viewport);
+      };
+    }
+    const courseFilterSelect = document.getElementById('lessonCourseFilter');
+    if (courseFilterSelect) {
+      courseFilterSelect.onchange = (e) => {
+        state.filters.lessonCourse = e.target.value;
+        renderLessonsTab(viewport);
+      };
+    }
+    const handleAddLessonClick = () => {
       const currentCourses = getAdminCoursesList();
       if (!currentCourses.length) {
         openRequireCourseModal();
         return;
       }
-      openLessonEditorModal(null);
+      const preferredCourse =
+        activeCourseName ||
+        (navView === 'all_lessons' && state.filters.lessonCourse && state.filters.lessonCourse !== 'all'
+          ? state.filters.lessonCourse
+          : '');
+      openLessonEditorModal(null, preferredCourse);
     };
-    document.getElementById('btnUploadLessonExercises').onclick = () => openExerciseSpreadsheetModal('lessons', '');
+    const addLessonBtn = document.getElementById('btnAddLesson');
+    if (addLessonBtn) addLessonBtn.onclick = handleAddLessonClick;
+    const emptyAddLessonBtn = document.getElementById('btnEmptyAddLesson');
+    if (emptyAddLessonBtn) emptyAddLessonBtn.onclick = handleAddLessonClick;
+
+    const uploadExBtn = document.getElementById('btnUploadLessonExercises');
+    if (uploadExBtn) {
+      uploadExBtn.onclick = () => openExerciseSpreadsheetModal('lessons', '');
+    }
 
     viewport.querySelectorAll('[data-edit-lesson]').forEach((btn) => {
       btn.onclick = () => {
@@ -12364,12 +12623,16 @@
     });
   }
 
-  function openCreateCourseModal() {
+  function openCreateCourseModal(preferredSubjectId = '') {
+    const subjectsList = getAdminSubjectsList();
+    const defaultSubjectId =
+      normalizeAdminSubjectId(preferredSubjectId) ||
+      (subjectsList[0] ? subjectsList[0].id : 'chinese');
     openModal(`
       <div class="admin-panel-head" style="margin-bottom:12px;">
         <div>
           <h2>Create New Course</h2>
-          <p>Add a new course name and optionally attach a Course Intro Video shown on the Lessons page. Set prices in <strong>Pricing &amp; Margins</strong>.</p>
+          <p>Add a new course, assign it to a subject, and optionally attach a Course Intro Video shown on the Lessons page. Set prices in <strong>Pricing &amp; Margins</strong>.</p>
         </div>
         <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="ccCloseBtn">✕</button>
       </div>
@@ -12380,9 +12643,26 @@
           checked: false,
           noteHtml: 'Unchecked by default for new courses. When unchecked, this course and all of its lessons remain hidden from students until you check this box.'
         })}
-        <div class="admin-field">
-          <label for="ccName">Course Name *</label>
-          <input type="text" class="admin-input" id="ccName" placeholder="e.g. HSK 3 or Business Mandarin" required />
+        <div class="admin-grid-2">
+          <div class="admin-field">
+            <label for="ccName">Course Name *</label>
+            <input type="text" class="admin-input" id="ccName" placeholder="e.g. HSK 3 or E4E Intermediate" required />
+          </div>
+          <div class="admin-field">
+            <label for="ccSubject">Subject *</label>
+            <select class="admin-select" id="ccSubject">
+              ${
+                subjectsList.length
+                  ? subjectsList
+                      .map(
+                        (s) =>
+                          `<option value="${escapeHTML(s.id)}" ${s.id === defaultSubjectId ? 'selected' : ''}>${escapeHTML(s.name)}</option>`
+                      )
+                      .join('')
+                  : '<option value="chinese">Chinese</option>'
+              }
+            </select>
+          </div>
         </div>
         <div style="margin-top:12px;">
           ${renderMediaPickerField({
@@ -12410,16 +12690,26 @@
       const errBox = document.getElementById('ccErrorBox');
       const submitBtn = document.getElementById('ccSubmitBtn');
       const name = (document.getElementById('ccName').value || '').trim();
+      const selectedSubjectId = normalizeAdminSubjectId(document.getElementById('ccSubject')?.value) || defaultSubjectId;
       const introVideoUrl = getMediaInputValue(document.getElementById('ccIntroVideo'));
       const showInLessonPage = Boolean(document.getElementById('ccShowInLessonPage')?.checked);
       submitBtn.disabled = true;
       submitBtn.textContent = 'Creating…';
       errBox.hidden = true;
       try {
+        const cleanCourseName = normalizeCourseName(name);
         const out = await doCreateCourse(name, undefined, state.lessonsData.Lessons || [], undefined, introVideoUrl, showInLessonPage);
         state.siteConfig = out.config;
+        if (selectedSubjectId && window.LinguaAuth && typeof window.LinguaAuth.saveSiteConfig === 'function') {
+          const nextCourseSubjects = { ...(state.siteConfig?.courseSubjects || {}) };
+          Object.keys(nextCourseSubjects).forEach((k) => {
+            if (courseSlug(k) === courseSlug(cleanCourseName)) delete nextCourseSubjects[k];
+          });
+          nextCourseSubjects[cleanCourseName] = selectedSubjectId;
+          state.siteConfig = await window.LinguaAuth.saveSiteConfig({ courseSubjects: nextCourseSubjects });
+        }
         closeModal();
-        toast(`Created course "${normalizeCourseName(name)}"${showInLessonPage ? '' : ' as Hidden Draft'}.`);
+        toast(`Created course "${cleanCourseName}" under ${getAdminSubjectNameById(selectedSubjectId)}${showInLessonPage ? '' : ' (Hidden Draft)'}.`);
         renderActiveTab();
       } catch (err) {
         errBox.hidden = false;
@@ -12431,6 +12721,8 @@
   }
 
   function openEditCourseModal(courseName, curPrice, lessonCount, curPracticePrice, courseExCount, curIntroVideo = '', curShowInLessonPage) {
+    const subjectsList = getAdminSubjectsList();
+    const currentSubjectId = getAdminCourseSubjectId(courseName);
     const introVal = String(curIntroVideo || getCourseIntroVideoAdmin(courseName) || '').trim();
     const initialShown = curShowInLessonPage === undefined ? !isCourseHiddenAdmin(courseName) : Boolean(curShowInLessonPage);
     openModal(`
@@ -12439,8 +12731,8 @@
           <h2>Edit Course: ${escapeHTML(courseName)}</h2>
           <p>${
             lessonCount > 0
-              ? `Update visibility, Course Intro Video, or rename this course (automatically updates ${lessonCount} linked lesson(s), catalog items, and active learner course passes). Manage prices in <strong>Pricing &amp; Margins</strong>.`
-              : 'Update the course name, visibility, and optional Course Intro Video shown on the Lessons page. Manage prices in <strong>Pricing &amp; Margins</strong>.'
+              ? `Update subject assignment, visibility, Course Intro Video, or rename this course (automatically updates ${lessonCount} linked lesson(s), catalog items, and active learner course passes). Manage prices in <strong>Pricing &amp; Margins</strong>.`
+              : 'Update the course name, subject assignment, visibility, and optional Course Intro Video shown on the Lessons page. Manage prices in <strong>Pricing &amp; Margins</strong>.'
           }</p>
         </div>
         <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="ecCloseBtn">✕</button>
@@ -12452,9 +12744,26 @@
           checked: initialShown,
           noteHtml: 'When checked, this course and its visible lessons appear on the student Lesson page and Homepage. When unchecked, this course is hidden from students everywhere while remaining editable in Admin.'
         })}
-        <div class="admin-field">
-          <label for="ecName">Course Name *</label>
-          <input type="text" class="admin-input" id="ecName" value="${escapeHTML(courseName)}" required />
+        <div class="admin-grid-2">
+          <div class="admin-field">
+            <label for="ecName">Course Name *</label>
+            <input type="text" class="admin-input" id="ecName" value="${escapeHTML(courseName)}" required />
+          </div>
+          <div class="admin-field">
+            <label for="ecSubject">Subject *</label>
+            <select class="admin-select" id="ecSubject">
+              ${
+                subjectsList.length
+                  ? subjectsList
+                      .map(
+                        (s) =>
+                          `<option value="${escapeHTML(s.id)}" ${s.id === currentSubjectId ? 'selected' : ''}>${escapeHTML(s.name)}</option>`
+                      )
+                      .join('')
+                  : '<option value="chinese">Chinese</option>'
+              }
+            </select>
+          </div>
         </div>
         <div style="margin-top:14px;">
           ${renderMediaPickerField({
@@ -12482,6 +12791,7 @@
       const submitBtn = document.getElementById('ecSubmitBtn');
       const rawNewName = (document.getElementById('ecName').value || '').trim();
       const newName = normalizeCourseName(rawNewName);
+      const nextSubjectId = normalizeAdminSubjectId(document.getElementById('ecSubject')?.value) || currentSubjectId;
       const introVideoUrl = getMediaInputValue(document.getElementById('ecIntroVideo'));
       const showInLessonPage = Boolean(document.getElementById('ecShowInLessonPage')?.checked);
       submitBtn.disabled = true;
@@ -12521,11 +12831,27 @@
           const res = await getContentStore().saveLessonsSheets({ Lessons: nextLessons });
           state.lessonsData = { ...state.lessonsData, ...res.sheets };
         }
+        if (
+          (nextSubjectId !== currentSubjectId || newSlug !== oldSlug || newName !== courseName) &&
+          window.LinguaAuth &&
+          typeof window.LinguaAuth.saveSiteConfig === 'function'
+        ) {
+          const nextCourseSubjects = { ...(state.siteConfig?.courseSubjects || {}) };
+          Object.keys(nextCourseSubjects).forEach((k) => {
+            if (courseSlug(k) === oldSlug || courseSlug(k) === newSlug) delete nextCourseSubjects[k];
+          });
+          nextCourseSubjects[newName] = nextSubjectId;
+          state.siteConfig = await window.LinguaAuth.saveSiteConfig({ courseSubjects: nextCourseSubjects });
+        }
         if (courseSlug(state.filters.lessonCourse) === oldSlug) {
           state.filters.lessonCourse = newName;
         }
+        if (state.lessonNav && courseSlug(state.lessonNav.courseName) === oldSlug) {
+          state.lessonNav.courseName = newName;
+          state.lessonNav.subjectId = nextSubjectId;
+        }
         closeModal();
-        toast(`Updated course "${newName}" (${price.toLocaleString()} Kyat, ${showInLessonPage ? 'visible to students' : 'hidden from students'})${newSlug !== oldSlug ? ' & cascaded to lessons and subscriptions' : ''}.`);
+        toast(`Updated course "${newName}" (${showInLessonPage ? 'visible to students' : 'hidden from students'})${newSlug !== oldSlug ? ' & cascaded to lessons and subscriptions' : ''}.`);
         renderActiveTab();
       } catch (err) {
         errBox.hidden = false;
