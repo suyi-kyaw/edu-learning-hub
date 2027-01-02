@@ -62,7 +62,7 @@
   ],
   "inactivityTimeoutMinutes": 30,
   "workerApiBaseUrl": "",
-  "updatedAt": "2026-12-30T12:07:10.994Z",
+  "updatedAt": "2027-01-02T07:53:20.789Z",
   "adultBadge": "Adults • Comprehensive",
   "adultTitle": "Mandarin for Adults & Professionals",
   "adultSubtitle": "实用成人汉语 • Practical Proficiency",
@@ -164,7 +164,7 @@
       "subtitle": "Grammar & Everyday Speaking",
       "description": "Guided English foundations, real-world conversations, vocabulary, and listening practice.",
       "status": "coming_soon",
-      "hidden": true,
+      "hidden": false,
       "order": 2
     },
     {
