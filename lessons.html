@@ -84,6 +84,36 @@
         </p>
       </div>
     </section>
+    <script>
+      (function () {
+        try {
+          var raw = new URLSearchParams(window.location.search).get('subject');
+          if (!raw) return;
+          var sid = String(raw).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+          if (!sid || sid === 'chinese') return;
+          var name = sid.split('-').filter(Boolean).map(function (p) { return p.charAt(0).toUpperCase() + p.slice(1); }).join(' ');
+          var desc = '';
+          var cfg = window.__INITIAL_SITE_CONFIG_CACHE__;
+          if (cfg && Array.isArray(cfg.subjects)) {
+            for (var i = 0; i < cfg.subjects.length; i++) {
+              var s = cfg.subjects[i];
+              if (s && String(s.id || '').trim().toLowerCase() === sid) {
+                if (s.name) name = String(s.name).trim();
+                if (s.description) desc = String(s.description).trim();
+                break;
+              }
+            }
+          }
+          var eb = document.getElementById('lessonsHeroEyebrow');
+          var ti = document.getElementById('lessonsHeroTitle');
+          var su = document.getElementById('lessonsHeroSubtitle');
+          if (eb) eb.textContent = name + ' Curriculum';
+          if (ti) ti.textContent = name + ' Lessons & Courses';
+          if (su) su.textContent = desc || ('Select your ' + name + ' course from the sidebar menu to browse all published lessons and practice materials.');
+          document.title = name + ' Lessons & Courses - JiedeEdu';
+        } catch (e) {}
+      })();
+    </script>
 
     <!-- 1. Course Sidebar + Lessons Grid View -->
     <section class="section" id="curriculumListSection" style="padding: 36px 0 80px;">
@@ -198,7 +228,7 @@
   <script src="auth-ui.js?v=excel141"></script>
 
   <!-- Dynamic Curriculum Controller -->
-  <script src="lessons.js?v=excel152"></script>
+  <script src="lessons.js?v=excel155"></script>
 
   <!-- Shared Header Script -->
   <script src="header.js?v=excel136" defer></script>

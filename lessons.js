@@ -21,8 +21,19 @@
   let bonusSheetHydrated = false;
   let lastAppliedLessonsUpdatedMs = 0;
 
-  let activeSubjectId = 'chinese'; // Selected subject/language slug from ?subject= (defaults to 'chinese')
-  let activeCourseName = 'HSK 2'; // 'HSK 2' or custom courses added in Admin
+  function readInitialSubjectFromUrl() {
+    try {
+      const raw = new URLSearchParams(window.location.search).get('subject');
+      if (raw && String(raw).trim()) {
+        return String(raw).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'chinese';
+      }
+    } catch (_) {}
+    return 'chinese';
+  }
+
+  let activeSubjectId = readInitialSubjectFromUrl(); // Selected subject/language slug from ?subject= (defaults to 'chinese')
+  let activeCourseName = activeSubjectId === 'chinese' ? 'HSK 2' : ''; // 'HSK 2' or custom courses added in Admin
+  let initialUrlParamsApplied = false;
   let activeLesson = null;
   let activeLessonVideoIndex = 0;
   let activeWorkspaceTab = 'video'; // 'video', 'listening', 'reading', 'writing', 'speaking', 'bonus'
@@ -602,6 +613,10 @@
         ? l.show_in_lesson_page
         : l['Show In Lesson Page'];
     const showInLessonPage = parseLessonShowInLessonPage(rawShow, true);
+    const rawSubject = String(l.subject || l.subjectId || l.subject_id || l.language || '').trim();
+    const subject = rawSubject
+      ? rawSubject.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+      : '';
     return {
       ...l,
       id,
@@ -614,6 +629,7 @@
       meaning,
       level,
       course,
+      ...(subject ? { subject, subjectId: subject } : {}),
       category,
       categoryKey,
       category_key: categoryKey,
@@ -982,12 +998,16 @@
   }
 
   function getSiteConfigForLessons() {
-    if (window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === 'function') {
-      const cfg = window.LinguaAuth.getSiteConfig();
-      if (cfg && typeof cfg === 'object') return cfg;
-    }
+    const cands = [];
     try {
-      const cands = [];
+      if (window.LinguaAuth && typeof window.LinguaAuth.getSiteConfig === 'function') {
+        const cfg = window.LinguaAuth.getSiteConfig();
+        if (cfg && typeof cfg === 'object') cands.push(cfg);
+      }
+      if (window.LinguaBackend && typeof window.LinguaBackend.getCachedSiteConfig === 'function') {
+        const bcfg = window.LinguaBackend.getCachedSiteConfig();
+        if (bcfg && typeof bcfg === 'object') cands.push(bcfg);
+      }
       if (typeof window !== 'undefined' && window.__INITIAL_SITE_CONFIG_CACHE__ && typeof window.__INITIAL_SITE_CONFIG_CACHE__ === 'object') {
         cands.push(window.__INITIAL_SITE_CONFIG_CACHE__);
       }
@@ -1008,17 +1028,28 @@
           if (ov?.siteConfig && typeof ov.siteConfig === 'object') cands.push(ov.siteConfig);
         }
       }
-      const toMs = (v) => {
-        if (!v) return 0;
-        if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
-        if (typeof v === 'object' && typeof v.seconds === 'number') return v.seconds * 1000;
-        const p = Date.parse(String(v));
-        return Number.isFinite(p) ? p : 0;
-      };
-      cands.sort((a, b) => toMs(b?.updatedAt) - toMs(a?.updatedAt));
-      if (cands[0]) return cands[0];
     } catch (_) {}
-    return null;
+    if (!cands.length) return null;
+    const toMs = (v) => {
+      if (!v) return 0;
+      if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+      if (typeof v === 'object' && typeof v.seconds === 'number') return v.seconds * 1000;
+      const p = Date.parse(String(v));
+      return Number.isFinite(p) ? p : 0;
+    };
+    const score = (c) => {
+      let s = 0;
+      if (Array.isArray(c?.subjects) && c.subjects.length) s += 2;
+      if (c?.courseSubjects && typeof c.courseSubjects === 'object' && Object.keys(c.courseSubjects).length) s += 2;
+      if (Array.isArray(c?.courses) && c.courses.length) s += 1;
+      return s;
+    };
+    cands.sort((a, b) => {
+      const diff = toMs(b?.updatedAt) - toMs(a?.updatedAt);
+      if (diff !== 0) return diff;
+      return score(b) - score(a);
+    });
+    return cands[0] || null;
   }
 
   function isCourseHiddenForStudents(courseName) {
@@ -1083,6 +1114,14 @@
     const target = normalizeSubjectSlug(activeSubjectId) || 'chinese';
     const matched = list.find((s) => s.id === target);
     if (matched) return matched;
+    if (target !== 'chinese') {
+      const label = target
+        .split('-')
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+        .join(' ');
+      return { id: target, name: label || target, status: 'active' };
+    }
     return list.find((s) => s.id === 'chinese') || list[0] || { id: 'chinese', name: 'Chinese', status: 'active' };
   }
 
@@ -1771,13 +1810,15 @@
     }
 
     const visibleLessons = getVisibleLessonsList();
+    const activeSubjectMeta = getActiveSubjectMeta();
+    const coursesAriaLabel = `${String(activeSubjectMeta?.name || 'Subject').trim() || 'Subject'} Courses`;
 
     sidebar.innerHTML = `
       <div class="lessons-sidebar-header">
         <span class="lessons-sidebar-kicker">Courses</span>
         <h2 class="lessons-sidebar-title">Curriculum Menu</h2>
       </div>
-      <nav class="lessons-course-nav" role="tablist" aria-label="Chinese Courses">
+      <nav class="lessons-course-nav" role="tablist" aria-label="${escapeHTML(coursesAriaLabel)}">
         ${courses
           .map((courseName) => {
             const slug = courseKeySlug(courseName);
@@ -2065,6 +2106,9 @@
 
     if (updateUrl) {
       const url = new URL(window.location);
+      if (activeSubjectId) {
+        url.searchParams.set('subject', activeSubjectId);
+      }
       url.searchParams.set('course', activeCourseName);
       url.searchParams.delete('category');
       url.searchParams.delete('lesson');
@@ -4435,12 +4479,16 @@
       switchWorkspaceTab(initialTab, { skipSave: true });
       fetchBatchExtraExercisesAndSubmissions(lesson.id);
     } else {
-      window.location.href = `lessons.html?lesson=${encodeURIComponent(lesson.id)}`;
+      const subjQs = activeSubjectId ? `&subject=${encodeURIComponent(activeSubjectId)}` : '';
+      window.location.href = `lessons.html?lesson=${encodeURIComponent(lesson.id)}${subjQs}`;
       return;
     }
 
     if (updateUrl) {
       const url = new URL(window.location);
+      if (activeSubjectId) {
+        url.searchParams.set('subject', activeSubjectId);
+      }
       url.searchParams.set('lesson', lesson.id);
       url.searchParams.set('course', activeCourseName);
       window.history.pushState({}, '', url);
@@ -12319,6 +12367,7 @@
     renderCourseSidebar();
     renderLessonGrid();
     renderContinueLessonBanner();
+    initialUrlParamsApplied = true;
 
     if (managePricingParam === '1') {
       openExcelManagerModal();
@@ -12351,13 +12400,34 @@
   // --- Initialization ---
   async function init() {
     setupWorkspaceTabs();
+    activeSubjectId = readInitialSubjectFromUrl();
+    if (activeSubjectId !== 'chinese') {
+      const cfgCourses = computeCoursesList();
+      if (!cfgCourses.some((c) => courseKeySlug(c) === courseKeySlug(activeCourseName))) {
+        activeCourseName = cfgCourses[0] || '';
+      }
+    }
+    updateLessonsSubjectHero();
 
     if (!lessonsListenersBound) {
       lessonsListenersBound = true;
 
       const refreshPricingViews = () => {
         applyLocalPricingOverrides(allLessons);
+        const urlSubject = new URLSearchParams(window.location.search).get('subject');
+        if (!activeLesson && urlSubject) {
+          const normUrlSubject = normalizeSubjectSlug(urlSubject);
+          if (normUrlSubject && activeSubjectId !== normUrlSubject) {
+            activeSubjectId = normUrlSubject;
+          }
+        }
         updateLessonsSubjectHero();
+        const urlCourse = new URLSearchParams(window.location.search).get('course') || new URLSearchParams(window.location.search).get('category');
+        if (!activeLesson && urlCourse) {
+          const available = computeCoursesList();
+          const matchedCourse = available.find((c) => courseKeySlug(c) === courseKeySlug(urlCourse));
+          if (matchedCourse) activeCourseName = matchedCourse;
+        }
         renderCourseSidebar();
         renderLessonGrid();
         renderContinueLessonBanner();
@@ -12371,6 +12441,7 @@
       };
 
       window.addEventListener('lingua-site-config-change', refreshPricingViews);
+      window.addEventListener('lingua-site-config-updated', refreshPricingViews);
       window.addEventListener('linguapath-catalog-synced', refreshPricingViews);
 
       try {
@@ -12547,11 +12618,13 @@
         });
       }
       mockExamsByCourseSlug = nextMap;
-      renderCourseSidebar();
-      const visible = getVisibleLessonsList().filter(
-        (l) => courseKeySlug(getLessonCourse(l)) === courseKeySlug(activeCourseName)
-      );
-      renderActiveCourseHeader(visible.length);
+      if (initialUrlParamsApplied) {
+        renderCourseSidebar();
+        const visible = getVisibleLessonsList().filter(
+          (l) => courseKeySlug(getLessonCourse(l)) === courseKeySlug(activeCourseName)
+        );
+        renderActiveCourseHeader(visible.length);
+      }
     } catch (_) {}
   }
 
