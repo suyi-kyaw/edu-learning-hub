@@ -1,6 +1,13 @@
 {
-  "domain": "lessons",
-  "sourceOrigin": "admin-d1",
+  "sheetNames": [
+    "Lessons",
+    "Vocabulary",
+    "Writing",
+    "Exercises",
+    "Games",
+    "Pronunciation",
+    "Bonus"
+  ],
   "updatedAt": "2027-01-02T13:43:46.023Z",
   "sheets": {
     "Lessons": [
