@@ -63,7 +63,7 @@
   ],
   "inactivityTimeoutMinutes": 30,
   "workerApiBaseUrl": "",
-  "updatedAt": "2027-01-02T07:54:11.261Z",
+  "updatedAt": "2027-01-02T07:54:54.479Z",
   "adultBadge": "Adults • Comprehensive",
   "adultTitle": "Mandarin for Adults & Professionals",
   "adultSubtitle": "实用成人汉语 • Practical Proficiency",
@@ -199,7 +199,9 @@
       "order": 5
     }
   ],
-  "courseSubjects": {},
+  "courseSubjects": {
+    "E4E Beginner": "english"
+  },
   "pricingChart": {
     "defaultLessons": 15,
     "defaultBillingMonths": 4,
