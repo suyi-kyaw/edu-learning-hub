@@ -1,7 +1,7 @@
 {
   "domain": "lessons",
   "sourceOrigin": "admin-d1",
-  "updatedAt": "2027-01-02T12:29:50.328Z",
+  "updatedAt": "2027-01-02T12:49:46.284Z",
   "sheets": {
     "Lessons": [
       {
@@ -51,7 +51,7 @@
         "accessType": "paid",
         "price": 20000,
         "practicePrice": 14000,
-        "xp": 0,
+        "xp": 6,
         "showInLessonPage": true
       },
       {
@@ -76,7 +76,7 @@
         "accessType": "paid",
         "price": 20000,
         "practicePrice": 14000,
-        "xp": 0,
+        "xp": 6,
         "showInLessonPage": true
       },
       {
