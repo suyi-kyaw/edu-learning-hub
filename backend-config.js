@@ -2122,7 +2122,10 @@
     'linguapath_cms_reels_v2',
     'linguapath_pub_cache_lessons_v1',
     'linguapath_pub_cache_stories_v1',
-    'linguapath_pub_cache_reels_v1'
+    'linguapath_pub_cache_reels_v1',
+    'linguapath_pub_cache_lessons_v2',
+    'linguapath_pub_cache_stories_v2',
+    'linguapath_pub_cache_reels_v2'
   ];
 
   (function purgeLegacyDraftCaches() {
@@ -2289,7 +2292,7 @@
   (function purgeCorruptedLessonsCacheOnBoot() {
     try {
       if (global.localStorage) {
-        ['linguapath_cms_lessons_v3', 'linguapath_pub_cache_lessons_v2'].forEach(function (k) {
+        ['linguapath_cms_lessons_v3', 'linguapath_pub_cache_lessons_v3'].forEach(function (k) {
           var raw = global.localStorage.getItem(k);
           if (!raw) return;
           var parsed = JSON.parse(raw);
@@ -3931,9 +3934,9 @@
   }
 
   var PUB_CACHE_KEYS = {
-    lessons: 'linguapath_pub_cache_lessons_v2',
-    stories: 'linguapath_pub_cache_stories_v2',
-    reels: 'linguapath_pub_cache_reels_v2'
+    lessons: 'linguapath_pub_cache_lessons_v3',
+    stories: 'linguapath_pub_cache_stories_v3',
+    reels: 'linguapath_pub_cache_reels_v3'
   };
   var memoryPublishedCache = {};
   var inFlightStaticLoads = {};

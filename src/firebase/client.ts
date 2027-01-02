@@ -137,8 +137,16 @@ async function probeFirestoreReachable(forceRefresh = false): Promise<boolean> {
         signal: controller ? controller.signal : undefined
       });
       if (timer) clearTimeout(timer);
-      // Any HTTP response (200, 403, 404) confirms firestore.googleapis.com is reachable on this network
+      // Inspect 404/400/403 bodies so a missing Firestore database ("database (default) does not exist")
+      // is recognized as unavailable instead of letting SDK queries hang on long-polling retries.
       if (res && res.status > 0) {
+        if (res.status === 404 || res.status === 400 || res.status === 403) {
+          const errText = await res.text().catch(() => '');
+          if (/database\b.*does not exist|datastore\/setup|api has not been used|service_disabled|firestore api/i.test(errText)) {
+            await markFirestoreOffline();
+            return false;
+          }
+        }
         firestoreOfflineDetected = false;
         firestoreLastProbeOk = true;
         firestoreProbeCheckedAt = Date.now();
@@ -284,7 +292,10 @@ async function testFirestoreConnection(forceRefresh = false): Promise<boolean> {
     } catch (error) {
       if (timer) clearTimeout(timer);
       const msg = error instanceof Error ? error.message : String(error || '');
-      if (timedOut || /client is offline|unavailable|could not reach|failed to get document because the client is offline/i.test(msg)) {
+      if (
+        timedOut ||
+        /client is offline|unavailable|could not reach|failed to get document because the client is offline|database\b.*does not exist|datastore\/setup/i.test(msg)
+      ) {
         await markFirestoreOffline();
         console.warn('Firestore unreachable right now; continuing with Cloudflare D1 & GitHub store.');
         return false;
@@ -16489,16 +16500,25 @@ async function fetchStudentLessonSlideDecks(lessonId?: string): Promise<TeacherP
   if (!firestoreOfflineDetected && (await probeFirestoreReachable().catch(() => false))) {
     try {
       const q = query(collection(firestoreDb, 'lessonSlideDownloads'), where('linkToLessonDownload', '==', true));
-      const snap = await getDocs(q);
-      snap.forEach((docSnap) => {
-        const d = docSnap.data() as Record<string, unknown>;
-        addIfFlagged({
-          ...d,
-          id: String(d.presentationId || docSnap.id),
-          createdAt: firestoreTimestampToIso(d.createdAt),
-          updatedAt: firestoreTimestampToIso(d.updatedAt)
+      let slideTimer: ReturnType<typeof setTimeout> | null = null;
+      const snap = await Promise.race([
+        getDocs(q),
+        new Promise<null>((resolve) => {
+          slideTimer = setTimeout(() => resolve(null), 3000);
+        })
+      ]);
+      if (slideTimer) clearTimeout(slideTimer);
+      if (snap) {
+        snap.forEach((docSnap) => {
+          const d = docSnap.data() as Record<string, unknown>;
+          addIfFlagged({
+            ...d,
+            id: String(d.presentationId || docSnap.id),
+            createdAt: firestoreTimestampToIso(d.createdAt),
+            updatedAt: firestoreTimestampToIso(d.updatedAt)
+          });
         });
-      });
+      }
     } catch {
       // ignore offline or restricted Firestore
     }

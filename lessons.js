@@ -19,6 +19,7 @@
   let allPronunciation = [];
   let allBonus = [];
   let bonusSheetHydrated = false;
+  let lessonsHydrated = false;
   let lastAppliedLessonsUpdatedMs = 0;
   let lastLoadedLessonsUpdatedAt = '';
 
@@ -614,6 +615,7 @@
         : l.show_in_lesson_page !== undefined
         ? l.show_in_lesson_page
         : l['Show In Lesson Page'];
+    const hasExplicitShowFlag = rawShow !== undefined && rawShow !== null && String(rawShow).trim() !== '';
     const showInLessonPage = parseLessonShowInLessonPage(rawShow, true);
     const rawSubject = String(l.subject || l.subjectId || l.subject_id || l.language || '').trim();
     const subject = rawSubject
@@ -654,7 +656,8 @@
       price,
       practicePrice,
       xp,
-      showInLessonPage
+      showInLessonPage,
+      _hasExplicitShowFlag: hasExplicitShowFlag
     };
   }
 
@@ -1540,13 +1543,25 @@
   // --- SheetJS Data Loader ---
   let loadedFromStoreOrRepo = false;
 
+  function shouldSkipAdminDraftForLessons() {
+    try {
+      const authState = window.LinguaAuth && typeof window.LinguaAuth.getState === 'function' ? window.LinguaAuth.getState() : null;
+      return !Boolean(authState && authState.isAdmin);
+    } catch (_) {
+      return true;
+    }
+  }
+
   async function loadLessonsWorkbook(opts = {}) {
     let loaded = false;
+    const effectiveOpts = Object.assign({}, opts, {
+      skipDraft: opts.skipDraft !== undefined ? Boolean(opts.skipDraft) : shouldSkipAdminDraftForLessons()
+    });
 
     // Strategy 0: Shared Excel Content Store (Local Admin Draft -> D1/Server Excel -> .xlsx -> .json)
     if (window.LinguaContentStore && typeof window.LinguaContentStore.loadLessonsWorkbook === 'function') {
       try {
-        const storeRes = await window.LinguaContentStore.loadLessonsWorkbook(opts);
+        const storeRes = await window.LinguaContentStore.loadLessonsWorkbook(effectiveOpts);
         const src = String(storeRes?.source || '');
         const validSource =
           window.LinguaContentStore && typeof window.LinguaContentStore.isValidContentSource === 'function'
@@ -1563,7 +1578,10 @@
           loadedFromStoreOrRepo = true;
           const loadedStampStr = String(storeRes.updatedAt || '').trim();
           const loadedStampMs = Date.parse(loadedStampStr);
-          if (Number.isFinite(loadedStampMs) && loadedStampMs > lastAppliedLessonsUpdatedMs) {
+          if (effectiveOpts.forceNetwork && Number.isFinite(loadedStampMs) && loadedStampMs > 0) {
+            lastAppliedLessonsUpdatedMs = loadedStampMs;
+            lastLoadedLessonsUpdatedAt = loadedStampStr;
+          } else if (Number.isFinite(loadedStampMs) && loadedStampMs > lastAppliedLessonsUpdatedMs) {
             lastAppliedLessonsUpdatedMs = loadedStampMs;
             lastLoadedLessonsUpdatedAt = loadedStampStr;
           } else if (loadedStampStr && !lastLoadedLessonsUpdatedAt) {
@@ -1662,6 +1680,7 @@
     allPronunciation = (allPronunciation || []).map(normalizePronunciationRow);
     allBonus = (allBonus || []).map(normalizeBonusRow);
     bonusSheetHydrated = true;
+    lessonsHydrated = true;
 
     // Apply any saved local pricing overrides onto in-memory lessons
     applyLocalPricingOverrides(allLessons);
@@ -1715,7 +1734,7 @@
           } else if (!(Number(l.price) > 0)) {
             l.price = defLessonPrice;
           }
-          if (typeof catEntry.showInLessonPage === 'boolean') {
+          if (!l._hasExplicitShowFlag && typeof catEntry.showInLessonPage === 'boolean') {
             l.showInLessonPage = catEntry.showInLessonPage;
           }
           const cp = Number(catEntry.practicePrice);
@@ -1944,7 +1963,11 @@
         <div class="course-banner-kicker">Active Course</div>
         <h2 class="course-banner-title">${escapeHTML(info.courseName)}</h2>
         <p class="course-banner-desc">
-          <span class="tabular-nums">${courseLessonCount}</span> lesson${courseLessonCount === 1 ? '' : 's'} available${
+          ${
+            !lessonsHydrated && courseLessonCount === 0
+              ? 'Loading published lessons…'
+              : `<span class="tabular-nums">${courseLessonCount}</span> lesson${courseLessonCount === 1 ? '' : 's'} available`
+          }${
             mockExamCount > 0
               ? ` · <span class="tabular-nums">${mockExamCount}</span> timed mock exam paper${mockExamCount === 1 ? '' : 's'} ready`
               : ''
@@ -2497,6 +2520,15 @@
     renderCurriculumManageBar();
 
     if (!filtered.length) {
+      if (!lessonsHydrated) {
+        grid.innerHTML = `
+          <div class="course-empty-box">
+            <h3>Loading ${escapeHTML(activeCourseName)} lessons…</h3>
+            <p>Fetching the latest published lessons for ${escapeHTML(activeCourseName)}.</p>
+          </div>
+        `;
+        return;
+      }
       grid.innerHTML = `
         <div class="course-empty-box">
           <h3>No published lessons under ${escapeHTML(activeCourseName)} yet</h3>
@@ -12509,7 +12541,12 @@
         tasks.push(window.LinguaBackend.loadSiteConfigFast({ force: true }).catch(() => null));
       }
       if (visibleForSubj.length === 0 || (Boolean(activeSlug) && visibleForActiveCourse.length === 0)) {
-        tasks.push(loadLessonsWorkbook({ forceNetwork: true }).catch(() => null));
+        tasks.push(
+          loadLessonsWorkbook({
+            forceNetwork: true,
+            skipDraft: shouldSkipAdminDraftForLessons()
+          }).catch(() => null)
+        );
       }
       if (!tasks.length) return;
       await Promise.allSettled(tasks);
@@ -12727,8 +12764,18 @@
       window.LinguaBackend && typeof window.LinguaBackend.loadSiteConfigFast === 'function'
         ? window.LinguaBackend.loadSiteConfigFast().catch(() => null)
         : Promise.resolve(null);
-    await Promise.all([loadSiteCfgPromise, loadLessonsWorkbook(), loadStudentSlideDecks(), loadCourseMockExamCounts()]);
+    await Promise.all([loadSiteCfgPromise, loadLessonsWorkbook()]);
     handleUrlParams();
+
+    // Hydrate optional secondary resources (linked slide decks & mock exam counts) without blocking the lesson grid
+    void loadStudentSlideDecks()
+      .then(() => {
+        if (activeLesson) {
+          renderWorkspaceHeader(activeLesson);
+        }
+      })
+      .catch(() => {});
+    void loadCourseMockExamCounts().catch(() => {});
   }
 
   let mockExamsByCourseSlug = {};
