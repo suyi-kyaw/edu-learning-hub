@@ -1049,7 +1049,24 @@
       if (diff !== 0) return diff;
       return score(b) - score(a);
     });
-    return cands[0] || null;
+    const best = cands[0] || null;
+    if (!best) return null;
+    const merged = Object.assign({}, best);
+    if (!Array.isArray(merged.subjects)) {
+      const withSubjects = cands.find((c) => Array.isArray(c?.subjects) && c.subjects.length > 0);
+      if (withSubjects) merged.subjects = withSubjects.subjects;
+    }
+    if (!merged.courseSubjects || typeof merged.courseSubjects !== 'object') {
+      const withCourseSubjects = cands.find(
+        (c) => c?.courseSubjects && typeof c.courseSubjects === 'object' && Object.keys(c.courseSubjects).length > 0
+      );
+      if (withCourseSubjects) merged.courseSubjects = withCourseSubjects.courseSubjects;
+    }
+    if (!Array.isArray(merged.courses) || !merged.courses.length) {
+      const withCourses = cands.find((c) => Array.isArray(c?.courses) && c.courses.length > 0);
+      if (withCourses) merged.courses = withCourses.courses;
+    }
+    return merged;
   }
 
   function isCourseHiddenForStudents(courseName) {
@@ -1521,13 +1538,13 @@
   // --- SheetJS Data Loader ---
   let loadedFromStoreOrRepo = false;
 
-  async function loadLessonsWorkbook() {
+  async function loadLessonsWorkbook(opts = {}) {
     let loaded = false;
 
     // Strategy 0: Shared Excel Content Store (Local Admin Draft -> D1/Server Excel -> .xlsx -> .json)
     if (window.LinguaContentStore && typeof window.LinguaContentStore.loadLessonsWorkbook === 'function') {
       try {
-        const storeRes = await window.LinguaContentStore.loadLessonsWorkbook();
+        const storeRes = await window.LinguaContentStore.loadLessonsWorkbook(opts);
         const src = String(storeRes?.source || '');
         const validSource =
           window.LinguaContentStore && typeof window.LinguaContentStore.isValidContentSource === 'function'
@@ -12368,6 +12385,7 @@
     renderLessonGrid();
     renderContinueLessonBanner();
     initialUrlParamsApplied = true;
+    ensureFreshDataForEmptySubject();
 
     if (managePricingParam === '1') {
       openExcelManagerModal();
@@ -12376,6 +12394,39 @@
     if (targetLessonObj) {
       openLessonWorkspace(targetLessonObj.id, false);
     }
+  }
+
+  const forcedSubjectRefreshKeys = new Set();
+  async function ensureFreshDataForEmptySubject() {
+    const subj = normalizeSubjectSlug(activeSubjectId) || 'chinese';
+    if (!subj || subj === 'chinese') return;
+    if (forcedSubjectRefreshKeys.has(subj)) return;
+    const courses = computeCoursesList();
+    const visibleForSubj = getVisibleLessonsList().filter((l) => getLessonSubject(l) === subj);
+    if (courses.length > 0 && visibleForSubj.length > 0) return;
+
+    forcedSubjectRefreshKeys.add(subj);
+    try {
+      const tasks = [];
+      if (window.LinguaBackend && typeof window.LinguaBackend.refreshSiteConfigInBackground === 'function') {
+        tasks.push(
+          window.LinguaBackend
+            .refreshSiteConfigInBackground(getSiteConfigForLessons(), true)
+            .catch(() => null)
+        );
+      } else if (window.LinguaBackend && typeof window.LinguaBackend.loadSiteConfigFast === 'function') {
+        tasks.push(window.LinguaBackend.loadSiteConfigFast({ force: true }).catch(() => null));
+      }
+      if (visibleForSubj.length === 0) {
+        tasks.push(loadLessonsWorkbook({ forceNetwork: true }).catch(() => null));
+      }
+      if (!tasks.length) return;
+      await Promise.allSettled(tasks);
+      updateLessonsSubjectHero();
+      renderCourseSidebar();
+      renderLessonGrid();
+      renderContinueLessonBanner();
+    } catch (_) {}
   }
 
   let lessonsListenersBound = false;
@@ -12569,7 +12620,11 @@
       });
     }
 
-    await Promise.all([loadLessonsWorkbook(), loadStudentSlideDecks(), loadCourseMockExamCounts()]);
+    const loadSiteCfgPromise =
+      window.LinguaBackend && typeof window.LinguaBackend.loadSiteConfigFast === 'function'
+        ? window.LinguaBackend.loadSiteConfigFast().catch(() => null)
+        : Promise.resolve(null);
+    await Promise.all([loadSiteCfgPromise, loadLessonsWorkbook(), loadStudentSlideDecks(), loadCourseMockExamCounts()]);
     handleUrlParams();
   }
 

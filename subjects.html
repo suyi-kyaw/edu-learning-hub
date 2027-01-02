@@ -111,6 +111,8 @@
             if (!l || typeof l !== 'object') return;
             var status = String(l.status || l.publishStatus || 'published').trim().toLowerCase();
             if (status === 'draft' || status === 'hidden' || status === 'inactive') return;
+            var rawShow = l.showInLessonPage !== undefined ? l.showInLessonPage : l.show_in_lesson_page;
+            if (rawShow === false || String(rawShow).toLowerCase() === 'false' || String(rawShow) === '0') return;
             var course = String(l.course || l.courseName || 'HSK 2').trim();
             if (hiddenSet[course.toLowerCase()]) return;
             var sid = getSubjectForLesson(l);
@@ -231,19 +233,33 @@
               .then(function (r) { return r && r.ok ? r.json() : null; })
               .catch(function () { return null; });
 
-      var loadLessonsPromise = fetch('data/lessons.json?t=' + Date.now(), { cache: 'no-store' })
-        .then(function (r) { return r && r.ok ? r.json() : null; })
-        .then(function (d) {
-          if (Array.isArray(d)) return d;
-          if (d && Array.isArray(d.lessons)) return d.lessons;
-          if (d && d.sheets && Array.isArray(d.sheets.Lessons)) return d.sheets.Lessons;
-          return [];
-        })
-        .catch(function () { return cachedLessons; });
+      var fetchStaticLessons = function () {
+        return fetch('data/lessons.json?t=' + Date.now(), { cache: 'no-store' })
+          .then(function (r) { return r && r.ok ? r.json() : null; })
+          .then(function (d) {
+            if (Array.isArray(d)) return d;
+            if (d && Array.isArray(d.lessons)) return d.lessons;
+            if (d && d.sheets && Array.isArray(d.sheets.Lessons)) return d.sheets.Lessons;
+            return [];
+          })
+          .catch(function () { return cachedLessons; });
+      };
+
+      var loadLessonsPromise =
+        window.LinguaContentStore && typeof window.LinguaContentStore.loadLessonsWorkbook === 'function'
+          ? window.LinguaContentStore.loadLessonsWorkbook()
+              .then(function (res) {
+                var rows = res && res.sheets && Array.isArray(res.sheets.Lessons) ? res.sheets.Lessons : [];
+                return rows.length ? rows : fetchStaticLessons();
+              })
+              .catch(fetchStaticLessons)
+          : fetchStaticLessons();
 
       Promise.all([loadCfgPromise, loadLessonsPromise]).then(function (res) {
         var cfg = res[0] || cachedCfg;
         var lessons = Array.isArray(res[1]) && res[1].length ? res[1] : cachedLessons;
+        cachedCfg = cfg;
+        cachedLessons = lessons;
         renderSubjects(cfg, lessons);
       });
 
@@ -260,6 +276,13 @@
 
       window.addEventListener('lingua-site-config-change', function (e) {
         if (e && e.detail) applyIncomingConfig(e.detail);
+      });
+
+      window.addEventListener('linguapath-content-change', function (e) {
+        if (e && e.detail && e.detail.domain === 'lessons' && e.detail.sheets && Array.isArray(e.detail.sheets.Lessons)) {
+          cachedLessons = e.detail.sheets.Lessons;
+          renderSubjects(cachedCfg, cachedLessons);
+        }
       });
 
       try {
