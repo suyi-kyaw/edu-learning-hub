@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2027-01-02T08:49:55.689Z",
+  "updatedAt": "2027-01-02T11:30:29.187Z",
   "users": {
     "usr_99505b831dfb2780349f": {
       "uid": "usr_99505b831dfb2780349f",
@@ -28,11 +28,11 @@
       "lastLessonTab": "speaking",
       "lastLessonVideoIndex": 0,
       "videoProgressJson": "{\"hsk2-01\":{\"0\":{\"status\":\"complete\",\"maxPct\":100,\"updatedAt\":\"2026-12-16T02:41:57.400Z\"}}}",
-      "lessonProgressJson": "{\"hsk2-01\":{\"completedTabs\":[\"video\"],\"totalTabs\":6,\"highestUnlockedTab\":\"speaking\",\"lastCompletedTab\":\"video\",\"progressPct\":17,\"isCompleted\":false,\"updatedAt\":\"2026-12-16T02:41:58.717Z\"},\"lesson-01\":{\"completedTabs\":[\"video\",\"listening\",\"reading\",\"writing\",\"speaking\",\"bonus\"],\"totalTabs\":6,\"highestUnlockedTab\":\"bonus\",\"lastCompletedTab\":\"bonus\",\"progressPct\":100,\"isCompleted\":true,\"updatedAt\":\"2027-01-02T07:00:38.422Z\"}}",
+      "lessonProgressJson": "{\"hsk2-01\":{\"completedTabs\":[\"video\"],\"totalTabs\":5,\"highestUnlockedTab\":\"speaking\",\"lastCompletedTab\":\"video\",\"progressPct\":20,\"isCompleted\":false,\"updatedAt\":\"2026-12-16T02:41:58.717Z\"},\"lesson-01\":{\"completedTabs\":[\"video\",\"listening\",\"reading\",\"writing\",\"speaking\",\"bonus\"],\"totalTabs\":6,\"highestUnlockedTab\":\"bonus\",\"lastCompletedTab\":\"bonus\",\"progressPct\":100,\"isCompleted\":true,\"updatedAt\":\"2027-01-02T11:30:24.175Z\"}}",
       "pendingUnlockRequestsJson": "[]",
       "lastLessonUpdatedAt": "2027-01-02T07:05:44.964Z",
       "createdAt": "2026-11-19T11:03:31.983Z",
-      "updatedAt": "2027-01-02T07:05:45.264Z"
+      "updatedAt": "2027-01-02T11:30:27.894Z"
     },
     "user-db4b36e3f333309a": {
       "uid": "user-db4b36e3f333309a",
