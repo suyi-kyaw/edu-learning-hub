@@ -94,23 +94,27 @@ let firestoreOfflineDetected = typeof navigator !== 'undefined' && navigator.onL
 let firestoreProbePromise: Promise<boolean> | null = null;
 let firestoreProbeCheckedAt = 0;
 let firestoreLastProbeOk = false;
+let firestoreLastProbeError = '';
 let firestoreTransportReady = false;
 let firestoreConnectionTestPromise: Promise<boolean> | null = null;
 let pageUnloading = false;
 const FIRESTORE_PROBE_TTL_MS = 60000;
 
-async function markFirestoreOffline(): Promise<void> {
+async function markFirestoreOffline(reason?: string): Promise<void> {
   // Never call disableNetwork(firestoreDb) at runtime while onSnapshot / Watch targets
   // exist; doing so in Firestore 13.x can underflow WatchChangeAggregator (ID: ca9 / b815).
   firestoreOfflineDetected = true;
   firestoreLastProbeOk = false;
   firestoreTransportReady = false;
   firestoreProbeCheckedAt = Date.now();
+  if (reason) {
+    firestoreLastProbeError = reason;
+  }
 }
 
 async function probeFirestoreReachable(forceRefresh = false): Promise<boolean> {
   if (pageUnloading || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-    await markFirestoreOffline();
+    await markFirestoreOffline('Browser is offline');
     return false;
   }
   const now = Date.now();
@@ -124,7 +128,7 @@ async function probeFirestoreReachable(forceRefresh = false): Promise<boolean> {
     const databaseId = String(firebaseConfig.firestoreDatabaseId || '(default)').trim();
     const apiKey = String(firebaseConfig.apiKey || '').trim();
     if (!projectId || !apiKey || typeof fetch !== 'function') {
-      await markFirestoreOffline();
+      await markFirestoreOffline('Missing Firebase projectId or apiKey in config');
       return false;
     }
     const probeUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/test/connection?key=${encodeURIComponent(apiKey)}`;
@@ -143,20 +147,24 @@ async function probeFirestoreReachable(forceRefresh = false): Promise<boolean> {
         if (res.status === 404 || res.status === 400 || res.status === 403) {
           const errText = await res.text().catch(() => '');
           if (/database\b.*does not exist|datastore\/setup|api has not been used|service_disabled|firestore api/i.test(errText)) {
-            await markFirestoreOffline();
+            await markFirestoreOffline(`Database "${databaseId}" unavailable (HTTP ${res.status})`);
             return false;
           }
         }
         firestoreOfflineDetected = false;
         firestoreLastProbeOk = true;
+        firestoreLastProbeError = '';
         firestoreProbeCheckedAt = Date.now();
         return true;
       }
-      await markFirestoreOffline();
+      await markFirestoreOffline('Empty response from Firestore endpoint');
       return false;
-    } catch {
+    } catch (err) {
       if (timer) clearTimeout(timer);
-      await markFirestoreOffline();
+      const errMsg = err instanceof Error && err.name === 'AbortError'
+        ? 'Connection timed out reaching Firestore'
+        : 'Network error reaching Firestore';
+      await markFirestoreOffline(errMsg);
       return false;
     } finally {
       firestoreProbePromise = null;
@@ -287,6 +295,7 @@ async function testFirestoreConnection(forceRefresh = false): Promise<boolean> {
       ]);
       if (timer) clearTimeout(timer);
       firestoreOfflineDetected = false;
+      firestoreLastProbeError = '';
       firestoreTransportReady = true;
       return true;
     } catch (error) {
@@ -296,12 +305,13 @@ async function testFirestoreConnection(forceRefresh = false): Promise<boolean> {
         timedOut ||
         /client is offline|unavailable|could not reach|failed to get document because the client is offline|database\b.*does not exist|datastore\/setup/i.test(msg)
       ) {
-        await markFirestoreOffline();
+        await markFirestoreOffline(timedOut ? 'Firestore SDK handshake timed out' : msg.slice(0, 140));
         console.warn('Firestore unreachable right now; continuing with Cloudflare D1 & GitHub store.');
         return false;
       }
       // A non-connectivity response (e.g., permission-denied) still means the Firestore backend is reachable
       firestoreOfflineDetected = false;
+      firestoreLastProbeError = '';
       firestoreTransportReady = true;
       return true;
     } finally {
@@ -3579,6 +3589,7 @@ async function getFirebaseDomainDiagnostics(): Promise<{
   projectId: string;
   firestoreDatabaseId: string;
   firestoreReachable: boolean;
+  firestoreError: string;
   firebaseUserEmail: string;
   firebaseEmailVerified: boolean;
   isAdminVerified: boolean;
@@ -3590,13 +3601,15 @@ async function getFirebaseDomainDiagnostics(): Promise<{
   const reachable = await probeFirestoreReachable(true).catch(() => false);
   const fbUser = firebaseAuth.currentUser;
   const isAdminVerified = fbUser ? await canWriteFirestoreAsAdmin().catch(() => false) : false;
+  const isReachable = Boolean(reachable && !firestoreOfflineDetected);
   return {
     currentHost,
     currentOrigin,
     firebaseAuthDomain: String((firebaseConfig as any)?.authDomain || ''),
     projectId: String((firebaseConfig as any)?.projectId || ''),
     firestoreDatabaseId: String((firebaseConfig as any)?.firestoreDatabaseId || '(default)'),
-    firestoreReachable: Boolean(reachable && !firestoreOfflineDetected),
+    firestoreReachable: isReachable,
+    firestoreError: isReachable ? '' : firestoreLastProbeError,
     firebaseUserEmail: String(fbUser?.email || ''),
     firebaseEmailVerified: Boolean(fbUser?.emailVerified),
     isAdminVerified,
@@ -11915,6 +11928,7 @@ async function dismissWelcomeEmailQueueItems(queueIds: string[]): Promise<any> {
 
 async function finalizeGoogleAdminUser(user: any): Promise<boolean> {
   if (user && String(user.email || '').trim().toLowerCase() === ADMIN_EMAIL) {
+    await testFirestoreConnection(true).catch(() => false);
     const admRef = doc(firestoreDb, 'admins', user.uid);
     await setDoc(
       admRef,

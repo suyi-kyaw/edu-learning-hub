@@ -20949,7 +20949,14 @@
           fbVal.textContent = diag && diag.firestoreReachable ? 'Connected (Live Primary)' : 'Offline / Retrying';
         }
         if (fbSub && diag) {
-          fbSub.textContent = `Project: ${diag.projectId || 'configured'}`;
+          const dbLabel = diag.firestoreDatabaseId || '(default)';
+          const shortDb = dbLabel.length > 26 ? `${dbLabel.slice(0, 22)}…` : dbLabel;
+          fbSub.textContent = diag.firestoreReachable
+            ? `Project: ${diag.projectId || 'configured'} · DB: ${shortDb}`
+            : diag.firestoreError
+            ? `${diag.firestoreError} (${diag.projectId || 'configured'})`
+            : `Project: ${diag.projectId || 'configured'} · DB: ${shortDb}`;
+          fbSub.title = `Project: ${diag.projectId || 'configured'} · Database: ${dbLabel}`;
         }
         if (authVal) {
           authVal.style.color = diag && diag.isAdminVerified ? '#16a34a' : '#d97706';
