@@ -14848,11 +14848,13 @@
                   <div class="admin-media-progress-fill" style="width:0%;"></div>
                 </div>
               </div>
-              ${
-                imgVal
-                  ? `<div class="admin-wg-pic-preview"><img src="${escapeHTML(assetUrl(imgVal))}" data-lp-media-raw="${escapeHTML(imgVal)}" alt="Describe picture preview ${qIdx + 1}" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return;" /></div>`
-                  : `<div class="admin-wg-pic-empty">No picture uploaded yet. Upload an image above so students can describe it.</div>`
-              }
+              <div data-wm-pic-preview-wrap="${itemKey}">
+                ${
+                  imgVal
+                    ? `<div class="admin-wg-pic-preview"><img src="${escapeHTML(assetUrl(imgVal))}" data-lp-media-raw="${escapeHTML(imgVal)}" alt="Describe picture preview ${qIdx + 1}" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return;" /></div>`
+                    : `<div class="admin-wg-pic-empty">No picture uploaded yet. Upload an image above so students can describe it.</div>`
+                }
+              </div>
             </div>
 
             <div>
@@ -15228,6 +15230,13 @@
           item[fieldKey] = inp.value;
           if (fieldKey === 'imageUrl') {
             item.image_url = inp.value;
+            const previewWrap = container.querySelector(`[data-wm-pic-preview-wrap="${gIdx}:${qIdx}"]`);
+            if (previewWrap) {
+              const nextImg = String(inp.value || '').trim();
+              previewWrap.innerHTML = nextImg
+                ? `<div class="admin-wg-pic-preview"><img src="${escapeHTML(assetUrl(nextImg))}" data-lp-media-raw="${escapeHTML(nextImg)}" alt="Describe picture preview ${qIdx + 1}" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return;" /></div>`
+                : `<div class="admin-wg-pic-empty">No picture uploaded yet. Upload an image above so students can describe it.</div>`;
+            }
           }
           if (grp.type === 'pinyin-write' && fieldKey === 'question') {
             const prevSlots = Math.max(1, countAdminFillBlanks(prevVal));
@@ -15247,9 +15256,6 @@
             }
           }
         };
-        if (fieldKey === 'imageUrl') {
-          inp.onchange = () => renderWritingModalContent();
-        }
       });
 
       container.querySelectorAll('[data-wm-pw-insert-blank]').forEach((btn) => {
@@ -15833,11 +15839,11 @@
             <div>
               <label class="admin-wg-label">Target Word(s) * <span style="font-weight:400; opacity:0.8;">(Enter 1 word or separate multiple words with commas)</span></label>
               <input type="text" class="admin-input ${isChineseCourse ? 'chinese-kaiti' : ''}" data-sm-q-field="${itemKey}:question" value="${escapeHTML(item.question || '')}" placeholder="${isChineseCourse ? 'e.g. 跑步   or   公园, 跑步, 早上' : 'e.g. Sing   or   Sing, Teach, Play, Watch'}" />
-              ${
+              <div data-sm-words-preview="${itemKey}" style="margin-top:6px; font-size:0.78rem; color:#475569;${previewWords.length ? '' : ' display:none;'}">${
                 previewWords.length
-                  ? `<div style="margin-top:6px; font-size:0.78rem; color:#475569;">Words parsed (${previewWords.length}): ${previewWords.map((w) => escapeHTML(w)).join(' · ')}</div>`
+                  ? `Words parsed (${previewWords.length}): ${previewWords.map((w) => escapeHTML(w)).join(' · ')}`
                   : ''
-              }
+              }</div>
             </div>
 
             <div class="admin-wg-two-col">
@@ -16132,17 +16138,26 @@
               if (rec.changed) syncPronItemAudioUI(itemKey, rec.nextAudio, rec.autoCleared);
             }
           }
+          if (grp.type === 'speak-make-sentence' && fieldKey === 'question') {
+            const previewEl = container.querySelector(`[data-sm-words-preview="${itemKey}"]`);
+            if (previewEl) {
+              const nextWords = String(inp.value || '')
+                .split(/[,，、;/|\n]+/)
+                .map((w) => w.trim())
+                .filter(Boolean);
+              if (nextWords.length) {
+                previewEl.textContent = `Words parsed (${nextWords.length}): ${nextWords.join(' · ')}`;
+                previewEl.style.display = '';
+              } else {
+                previewEl.textContent = '';
+                previewEl.style.display = 'none';
+              }
+            }
+          }
         };
         inp.oninput = handler;
         if (inp.tagName === 'SELECT') inp.onchange = handler;
-        if (grpTypeAt(gIdx) === 'speak-make-sentence' && fieldKey === 'question') {
-          inp.onchange = () => renderSpeakingModalContent();
-        }
       });
-
-      function grpTypeAt(gIdx) {
-        return speakingGroups[gIdx] ? speakingGroups[gIdx].type : '';
-      }
 
       container.querySelectorAll('[data-sm-q-del]').forEach((btn) => {
         btn.onclick = () => {

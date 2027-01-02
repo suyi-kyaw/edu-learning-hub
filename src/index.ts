@@ -6451,6 +6451,25 @@ async function serveWorkerMedia(request: Request, env: Env, mediaId: string): Pr
   );
 
   if (!meta || (meta.status && meta.status !== 'ready')) {
+    if (env.MEDIA_BUCKET && mediaId.startsWith('audio/speak-')) {
+      const directObj = await env.MEDIA_BUCKET.get(mediaId).catch(() => null);
+      if (directObj) {
+        const ct =
+          (directObj.httpMetadata && directObj.httpMetadata.contentType) ||
+          inferMimeFromFilename(mediaId, 'audio/webm');
+        const directHeaders: Record<string, string> = {
+          'content-type': ct,
+          'accept-ranges': 'bytes',
+          'cache-control': 'public, max-age=31536000, immutable',
+          'content-length': String(directObj.size || 0),
+          ...CORS_HEADERS,
+        };
+        if (request.method === 'HEAD') {
+          return new Response(null, { status: 200, headers: directHeaders });
+        }
+        return new Response(directObj.body, { status: 200, headers: directHeaders });
+      }
+    }
     return fail('Media file not found.', 404);
   }
 
@@ -19370,6 +19389,62 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       return { verdict: 'incorrect', scorePct: pct };
     };
 
+    const arrayBufferToBase64Worker = (buf: ArrayBuffer): string => {
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      return btoa(bin);
+    };
+
+    const readWorkerInternalMedia = async (
+      rawUrl: string,
+      maxBytes: number
+    ): Promise<{ mimeType: string; data: string } | null> => {
+      try {
+        const raw = String(rawUrl || '').trim();
+        const match = raw.match(/^\/api\/media\/([^/?#]+)/i);
+        if (!match) return null;
+        const keyOrId = decodeURIComponent(match[1]);
+        if (!keyOrId) return null;
+
+        if (env.MEDIA_BUCKET) {
+          const directObj = await env.MEDIA_BUCKET.get(keyOrId).catch(() => null);
+          if (directObj) {
+            const ab = await directObj.arrayBuffer();
+            if (ab.byteLength > 0 && ab.byteLength <= maxBytes) {
+              const ct = String(
+                (directObj.httpMetadata && directObj.httpMetadata.contentType) ||
+                  inferMimeFromFilename(keyOrId, '')
+              )
+                .split(';')[0]
+                .trim()
+                .toLowerCase();
+              return { mimeType: ct, data: arrayBufferToBase64Worker(ab) };
+            }
+          }
+        }
+
+        const internalReq = new Request(
+          new URL(`/api/media/${encodeURIComponent(keyOrId)}`, request.url).toString(),
+          { method: 'GET' }
+        );
+        const res = await serveWorkerMedia(internalReq, env, keyOrId);
+        if (!res.ok) return null;
+        const ab = await res.arrayBuffer();
+        if (ab.byteLength <= 0 || ab.byteLength > maxBytes) return null;
+        const ct = String(res.headers.get('content-type') || inferMimeFromFilename(keyOrId, ''))
+          .split(';')[0]
+          .trim()
+          .toLowerCase();
+        return { mimeType: ct, data: arrayBufferToBase64Worker(ab) };
+      } catch {
+        return null;
+      }
+    };
+
     const loadPictureBlockForWorker = async (rawImageUrl: string): Promise<{ type: 'image'; mime_type: string; data: string } | null> => {
       try {
         const raw = String(rawImageUrl || '').trim();
@@ -19384,15 +19459,17 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             data: b64
           };
         }
-        const toB64 = (buf: ArrayBuffer) => {
-          const bytes = new Uint8Array(buf);
-          let bin = '';
-          const chunk = 0x8000;
-          for (let i = 0; i < bytes.length; i += chunk) {
-            bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+        if (/^\/api\/media\//i.test(raw)) {
+          const loaded = await readWorkerInternalMedia(raw, 4 * 1024 * 1024);
+          if (loaded && loaded.mimeType.startsWith('image/')) {
+            return {
+              type: 'image',
+              mime_type: loaded.mimeType === 'image/jpg' ? 'image/jpeg' : loaded.mimeType,
+              data: loaded.data
+            };
           }
-          return btoa(bin);
-        };
+          return null;
+        }
         if (/^https:\/\//i.test(raw)) {
           const r = await fetch(raw);
           if (r.ok) {
@@ -19400,7 +19477,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             if (ct.startsWith('image/')) {
               const ab = await r.arrayBuffer();
               if (ab.byteLength > 0 && ab.byteLength <= 4 * 1024 * 1024) {
-                return { type: 'image', mime_type: ct === 'image/jpg' ? 'image/jpeg' : ct, data: toB64(ab) };
+                return { type: 'image', mime_type: ct === 'image/jpg' ? 'image/jpeg' : ct, data: arrayBufferToBase64Worker(ab) };
               }
             }
           }
@@ -19659,18 +19736,20 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       if (audioBase64) {
         const norm = normalizeSpeakingAudioMimeWorker(audioMimeType);
         audioPart = { type: 'audio', mime_type: norm.mimeType, data: String(audioBase64).replace(/\s+/g, '') };
+      } else if (studentAudioUrl && /^\/api\/media\//i.test(studentAudioUrl)) {
+        const loaded = await readWorkerInternalMedia(studentAudioUrl, 10 * 1024 * 1024);
+        if (loaded) {
+          const norm = normalizeSpeakingAudioMimeWorker(loaded.mimeType || '');
+          audioPart = { type: 'audio', mime_type: norm.mimeType, data: loaded.data };
+        }
       } else if (studentAudioUrl && /^https?:\/\//i.test(studentAudioUrl)) {
         try {
           const resp = await fetch(studentAudioUrl);
           if (resp.ok) {
-            const arr = new Uint8Array(await resp.arrayBuffer());
-            if (arr.byteLength > 0 && arr.byteLength <= 10 * 1024 * 1024) {
-              let bin = '';
-              for (let i = 0; i < arr.length; i += 0x8000) {
-                bin += String.fromCharCode(...arr.subarray(i, i + 0x8000));
-              }
+            const ab = await resp.arrayBuffer();
+            if (ab.byteLength > 0 && ab.byteLength <= 10 * 1024 * 1024) {
               const norm = normalizeSpeakingAudioMimeWorker(resp.headers.get('content-type') || '');
-              audioPart = { type: 'audio', mime_type: norm.mimeType, data: btoa(bin) };
+              audioPart = { type: 'audio', mime_type: norm.mimeType, data: arrayBufferToBase64Worker(ab) };
             }
           }
         } catch {}

@@ -70,6 +70,7 @@
   let localSpeakingStateByKey = {};
   let speakingRecordedDraftByKey = {};
   let activeSpeakingRecorder = null;
+  let deferredPronunciationRefreshPending = false;
   let activeExtraFetchToken = 0;
 
   function getExerciseSubmissionKey(source, exerciseId) {
@@ -440,7 +441,12 @@
     renderListeningSection(activeLesson);
     renderReadingSection(activeLesson);
     renderWritingSection(activeLesson);
-    renderPronunciationSection(activeLesson);
+    if (activeSpeakingRecorder) {
+      deferredPronunciationRefreshPending = true;
+    } else {
+      deferredPronunciationRefreshPending = false;
+      renderPronunciationSection(activeLesson);
+    }
   }
 
   async function loadStudentSlideDecks() {
@@ -4648,6 +4654,17 @@
       writingAutoAdvanceTimer = null;
     }
     exerciseAnswersState = { listening: {}, reading: {} };
+    localTranslationStateByKey = {};
+    localSpeakingStateByKey = {};
+    stopActiveSpeakSentenceRecorder({ cancel: true });
+    deferredPronunciationRefreshPending = false;
+    Object.keys(speakingRecordedDraftByKey).forEach((k) => {
+      const draft = speakingRecordedDraftByKey[k];
+      if (draft && draft.objectUrl) {
+        try { URL.revokeObjectURL(draft.objectUrl); } catch (_) {}
+      }
+    });
+    speakingRecordedDraftByKey = {};
     batchExtraExercises = [];
     myExerciseSubmissionsByKey = {};
 
@@ -11857,6 +11874,14 @@
     if (typeof rec.onStopUi === 'function') {
       try { rec.onStopUi(cancel); } catch (_) {}
     }
+    if (cancel && deferredPronunciationRefreshPending && activeLesson && !activeSpeakingRecorder) {
+      deferredPronunciationRefreshPending = false;
+      setTimeout(() => {
+        if (activeLesson && !activeSpeakingRecorder) {
+          renderPronunciationSection(activeLesson);
+        }
+      }, 0);
+    }
   }
 
   function blobToBase64Audio(blob) {
@@ -12261,6 +12286,10 @@
             if (submitBtn) submitBtn.disabled = false;
             if (recLabel) recLabel.textContent = 'Re-record';
             if (statusEl) statusEl.textContent = 'Recording ready. Preview it or click Submit & Check.';
+            if (deferredPronunciationRefreshPending && activeLesson && !activeSpeakingRecorder) {
+              deferredPronunciationRefreshPending = false;
+              renderPronunciationSection(activeLesson);
+            }
           };
 
           mediaRecorder.start(250);

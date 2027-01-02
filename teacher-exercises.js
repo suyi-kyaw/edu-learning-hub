@@ -144,7 +144,8 @@
     };
     const backend = window.LinguaBackend;
     if (backend && typeof backend.fetchApiWithFailover === 'function') {
-      const attempt = await backend.fetchApiWithFailover(path, init, { retries: 0, timeoutMs: 20000 });
+      const timeoutMs = opts && Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 20000;
+      const attempt = await backend.fetchApiWithFailover(path, init, { retries: 0, timeoutMs });
       const data = (attempt && attempt.parsed && attempt.parsed.data) || {};
       if (!attempt || !attempt.res || !attempt.res.ok) {
         const st = attempt && attempt.res ? attempt.res.status : 'network';
@@ -694,7 +695,7 @@
           }
 
           ${
-            !isAiWriting
+            !isAiGraded
               ? `
                 <div class="tex-form-grid">
                   ${
@@ -798,7 +799,13 @@
                     : `<div class="tex-item-list">
                         ${skillItems
                           .map((it) => {
-                            const prompt = it.question || it.targetText || it.audioText || '(Untitled exercise)';
+                            const isPicItem = it.type === 'describe-picture';
+                            const prompt =
+                              it.question ||
+                              it.targetText ||
+                              it.audioText ||
+                              (isPicItem && it.correctAnswer ? it.correctAnswer : '') ||
+                              (isPicItem ? 'Describe the picture' : '(Untitled exercise)');
                             const isDel = exState.confirmDeleteId === it.id;
                             return `
                               <article class="tex-item-row">
@@ -814,6 +821,11 @@
                                     <span>·</span>
                                     <span>${it.showInLessonPage ? 'Visible to batch' : 'Hidden draft'}</span>
                                   </div>
+                                  ${
+                                    isPicItem && String(it.imageUrl || '').trim()
+                                      ? `<div class="tex-pic-thumb-wrap" style="margin-top:8px;"><img src="${esc(resolveMediaUrl(it.imageUrl))}" alt="Exercise picture" class="tex-pic-thumb" /></div>`
+                                      : ''
+                                  }
                                   <div class="tex-item-title">${esc(prompt)}</div>
                                   ${it.pinyin ? `<div class="tex-muted-line">${esc(it.pinyin)}</div>` : ''}
                                   ${it.rubricHint ? `<div class="tex-muted-line">Grading guide: ${esc(it.rubricHint)}</div>` : ''}
@@ -1184,6 +1196,7 @@
       try {
         const data = await requestJson(ctx, `/api/teacher/student-answers/${encodeURIComponent(sub.id)}/ai-grade`, {
           method: 'POST',
+          timeoutMs: 45000,
           body: JSON.stringify({
             referenceAnswer: sub.referenceAnswer || '',
             acceptedAnswers: sub.acceptedAnswers || ''
