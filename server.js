@@ -8712,18 +8712,26 @@ app.post(
             exType === 'fill-blank' ||
             exType === 'pinyin-write' ||
             exType === 'write-hanzi' ||
-            exType === 'sentence-translate';
+            exType === 'sentence-translate' ||
+            exType === 'question-from-answer';
           const isSharedBank =
             exType === 'shared-image-match' ||
             exType === 'shared-text-match' ||
             exType === 'listening-shared-image';
+          const isGroupedExercise =
+            isSharedBank ||
+            exType === 'pinyin-write' ||
+            exType === 'write-hanzi' ||
+            exType === 'sentence-translate' ||
+            exType === 'question-from-answer' ||
+            exType === 'component-match';
           if ((!question && !imageUrl && !audioText && !audioUrl && !videoUrl) || !lid) return null;
           return {
             lessonId: lid,
             order: Number(r.order || r.Order) || i + 1,
             type: exType,
-            groupId: isSharedBank ? String(r.groupId || r.GroupId || r.group_id || '').trim() : '',
-            groupTitle: isSharedBank ? String(r.groupTitle || r.GroupTitle || r.group_title || '').trim() : '',
+            groupId: isGroupedExercise ? String(r.groupId || r.GroupId || r.group_id || '').trim() : '',
+            groupTitle: isGroupedExercise ? String(r.groupTitle || r.GroupTitle || r.group_title || '').trim() : '',
             pinyin: String(r.pinyin || r.Pinyin || r.pinyinHint || r.pinyin_hint || '').trim(),
             question,
             imageUrl,
@@ -14511,6 +14519,7 @@ function sanitizeExtraExerciseServer(body, existing) {
     'write-hanzi',
     'component-match',
     'sentence-translate',
+    'question-from-answer',
     'pronunciation',
     'open-response'
   ]);
@@ -14518,8 +14527,9 @@ function sanitizeExtraExerciseServer(body, existing) {
     .trim()
     .toLowerCase();
   const type = allowedTypes.has(rawType) ? rawType : skill === 'listening' ? 'listening' : skill === 'speaking' ? 'pronunciation' : 'multiple-choice';
-  const isOpenAnswer = type === 'sentence-translate' ? false : body?.isOpenAnswer !== undefined ? Boolean(body.isOpenAnswer) : Boolean(existing?.isOpenAnswer || type === 'open-response');
-  const defaultMaxPts = type === 'sentence-translate' ? 100 : isOpenAnswer ? 10 : 1;
+  const isAiGradedWriting = type === 'sentence-translate' || type === 'question-from-answer';
+  const isOpenAnswer = isAiGradedWriting ? false : body?.isOpenAnswer !== undefined ? Boolean(body.isOpenAnswer) : Boolean(existing?.isOpenAnswer || type === 'open-response');
+  const defaultMaxPts = isAiGradedWriting ? 100 : isOpenAnswer ? 10 : 1;
   const maxPointsRaw = Number(body?.maxPoints ?? existing?.maxPoints ?? defaultMaxPts);
   const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : defaultMaxPts;
   const pickStr = (k, maxLen = 1200) => {
@@ -15050,12 +15060,14 @@ function extractGeminiInteractionTextServer(interaction) {
 }
 
 async function gradeSentenceTranslationWithGeminiServer({
+  exerciseType = 'sentence-translate',
   sourceSentence,
   referenceAnswer,
   acceptedAnswers,
   hint,
   studentAnswer
 }) {
+  const isQuestionFromAnswer = String(exerciseType || '').trim().toLowerCase() === 'question-from-answer';
   const cleanStudent = String(studentAnswer || '').trim();
   const variants = splitTranslationVariantsServer(referenceAnswer, acceptedAnswers);
   const primaryRef = variants[0] || String(referenceAnswer || '').trim();
@@ -15067,7 +15079,9 @@ async function gradeSentenceTranslationWithGeminiServer({
       scorePct: 0,
       isCorrect: false,
       gradingSource: 'exact_match',
-      aiFeedback: 'Please type your English translation before checking.',
+      aiFeedback: isQuestionFromAnswer
+        ? 'Please type your question before checking.'
+        : 'Please type your English translation before checking.',
       aiSuggestion: primaryRef
     };
   }
@@ -15099,31 +15113,51 @@ async function gradeSentenceTranslationWithGeminiServer({
       },
       suggestedTranslation: {
         type: 'string',
-        description: 'Natural reference English translation (or empty string if the student answer is already natural and correct).'
+        description: isQuestionFromAnswer
+          ? 'A natural, grammatically correct English question for the given answer (or empty string if the student question is already natural and correct).'
+          : 'Natural reference English translation (or empty string if the student answer is already natural and correct).'
       }
     },
     required: ['verdict', 'scorePct', 'feedback', 'suggestedTranslation']
   };
 
-  const systemInstruction = [
-    'You are a fair, supportive English language teacher grading a student sentence-translation exercise.',
-    'The source sentence may be in ANY language (such as Myanmar/Burmese, Chinese, Japanese, etc.), and the student is translating it into natural English.',
-    'Compare the student translation against BOTH the source sentence meaning and the instructor reference English translation(s).',
-    'Accept valid natural English synonyms, contractions (e.g. "I\'m" vs "I am"), and equivalent word order as "correct" (85-100%).',
-    'Award "partially_correct" (35-84%) when the core idea is understood but there are tense, grammar, missing-word, or phrasing errors.',
-    'Award "incorrect" (0-34%) when the meaning is wrong, unrelated, or incomprehensible.',
-    'Keep feedback clear, concise (1-2 sentences), and encouraging in plain English.'
-  ].join('\n');
+  const systemInstruction = isQuestionFromAnswer
+    ? [
+        'You are a fair, supportive English language teacher grading a "Write the questions for the given answers" grammar exercise.',
+        'The student is shown a Given Answer statement and must write a grammatically correct English question that logically elicits that exact Given Answer.',
+        'If instructor Reference Question(s) are provided, use them as a strong guide while ALSO accepting other natural, grammatically valid English questions that match the same tense, subject, and key information in the Given Answer as "correct" (85-100%).',
+        'Award "partially_correct" (35-84%) when the question targets the right idea but has grammar, tense, auxiliary verb (do/does/did/is/are), word-order, or minor phrasing mistakes.',
+        'Award "incorrect" (0-34%) when the question does not match the Given Answer, asks for unrelated information, or is not a valid question.',
+        'Keep feedback clear, concise (1-2 sentences), and encouraging in plain English.'
+      ].join('\n')
+    : [
+        'You are a fair, supportive English language teacher grading a student sentence-translation exercise.',
+        'The source sentence may be in ANY language (such as Myanmar/Burmese, Chinese, Japanese, etc.), and the student is translating it into natural English.',
+        'Compare the student translation against BOTH the source sentence meaning and the instructor reference English translation(s).',
+        'Accept valid natural English synonyms, contractions (e.g. "I\'m" vs "I am"), and equivalent word order as "correct" (85-100%).',
+        'Award "partially_correct" (35-84%) when the core idea is understood but there are tense, grammar, missing-word, or phrasing errors.',
+        'Award "incorrect" (0-34%) when the meaning is wrong, unrelated, or incomprehensible.',
+        'Keep feedback clear, concise (1-2 sentences), and encouraging in plain English.'
+      ].join('\n');
 
-  const promptText = [
-    `Source Sentence: ${String(sourceSentence || '').trim()}`,
-    `Primary Reference English Answer: ${primaryRef}`,
-    variants.length > 1 ? `Other Accepted English Answers: ${variants.slice(1).join(' | ')}` : '',
-    hint ? `Teacher Hint / Rubric: ${String(hint).trim()}` : '',
-    `Student English Translation: ${cleanStudent}`
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const promptText = isQuestionFromAnswer
+    ? [
+        `Given Answer (shown to student): ${String(sourceSentence || '').trim()}`,
+        primaryRef ? `Primary Reference Question: ${primaryRef}` : '',
+        variants.length > 1 ? `Other Accepted Questions: ${variants.slice(1).join(' | ')}` : '',
+        `Student Written Question: ${cleanStudent}`
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : [
+        `Source Sentence: ${String(sourceSentence || '').trim()}`,
+        `Primary Reference English Answer: ${primaryRef}`,
+        variants.length > 1 ? `Other Accepted English Answers: ${variants.slice(1).join(' | ')}` : '',
+        hint ? `Teacher Hint / Rubric: ${String(hint).trim()}` : '',
+        `Student English Translation: ${cleanStudent}`
+      ]
+        .filter(Boolean)
+        .join('\n');
 
   try {
     let interaction = null;
@@ -15166,12 +15200,20 @@ async function gradeSentenceTranslationWithGeminiServer({
       scorePct: normalized.scorePct,
       isCorrect: normalized.verdict === 'correct',
       gradingSource: 'ai_graded',
-      aiFeedback: String(parsed.feedback || '').trim().slice(0, 1200) || (normalized.verdict === 'correct' ? 'Accurate translation!' : 'Review the reference translation and grammar.'),
+      aiFeedback:
+        String(parsed.feedback || '').trim().slice(0, 1200) ||
+        (normalized.verdict === 'correct'
+          ? isQuestionFromAnswer
+            ? 'Well-formed question!'
+            : 'Accurate translation!'
+          : isQuestionFromAnswer
+          ? 'Review the question grammar and tense for this answer.'
+          : 'Review the reference translation and grammar.'),
       aiSuggestion: String(parsed.suggestedTranslation || '').trim().slice(0, 600)
     };
   } catch (err) {
     const mapped = mapGeminiErrorResponse(err);
-    console.warn('Gemini sentence translation grading error:', mapped.error || err?.message);
+    console.warn('Gemini writing grading error:', mapped.error || err?.message);
     return {
       ok: false,
       aiUnavailable: true,
@@ -15184,19 +15226,31 @@ async function gradeSentenceTranslationWithGeminiServer({
 app.post('/api/exercises/grade-translation', jsonParser, async (req, res) => {
   try {
     const body = req.body || {};
+    const exerciseType =
+      String(body.exerciseType || body.type || 'sentence-translate').trim().toLowerCase() === 'question-from-answer'
+        ? 'question-from-answer'
+        : 'sentence-translate';
+    const isQuestionFromAnswer = exerciseType === 'question-from-answer';
     const sourceSentence = String(body.sourceSentence || body.question || '').trim().slice(0, 2000);
     const referenceAnswer = String(body.referenceAnswer || body.answer || '').trim().slice(0, 1000);
     const acceptedAnswers = String(body.acceptedAnswers || '').trim().slice(0, 1500);
-    const hint = String(body.hint || body.rubricHint || '').trim().slice(0, 800);
+    const hint = isQuestionFromAnswer ? '' : String(body.hint || body.rubricHint || '').trim().slice(0, 800);
     const studentAnswer = String(body.studentAnswer || '').trim().slice(0, 4000);
     const forceAi = Boolean(body.forceAi);
     const maxPointsRaw = Number(body.maxPoints ?? 100);
     const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : 100;
 
     if (!studentAnswer) {
-      return res.status(400).json({ success: false, error: 'Please enter a translation before checking.' });
+      return res.status(400).json({
+        success: false,
+        error: isQuestionFromAnswer ? 'Please enter a question before checking.' : 'Please enter a translation before checking.'
+      });
     }
-    if (!referenceAnswer && !acceptedAnswers) {
+    if (isQuestionFromAnswer) {
+      if (!sourceSentence) {
+        return res.status(400).json({ success: false, error: 'Given answer text is not configured for this exercise.' });
+      }
+    } else if (!referenceAnswer && !acceptedAnswers) {
       return res.status(400).json({ success: false, error: 'Reference answer is not configured for this exercise.' });
     }
 
@@ -15215,12 +15269,15 @@ app.post('/api/exercises/grade-translation', jsonParser, async (req, res) => {
         scorePct: 100,
         isCorrect: true,
         gradingSource: 'exact_match',
-        aiFeedback: 'Exact match with the reference translation!',
+        aiFeedback: isQuestionFromAnswer
+          ? 'Exact match with the expected question!'
+          : 'Exact match with the reference translation!',
         aiSuggestion: '',
         aiGradedAt: ''
       };
     } else {
       const aiRes = await gradeSentenceTranslationWithGeminiServer({
+        exerciseType,
         sourceSentence,
         referenceAnswer,
         acceptedAnswers,
@@ -15286,7 +15343,7 @@ app.post('/api/exercises/grade-translation', jsonParser, async (req, res) => {
         exerciseSource,
         exerciseId,
         skill: 'writing',
-        exerciseType: 'sentence-translate',
+        exerciseType,
         questionSnapshot: sourceSentence.slice(0, 800),
         referenceAnswer: variants[0] || referenceAnswer,
         acceptedAnswers: variants.slice(1).join(' | '),
@@ -15351,6 +15408,7 @@ app.post('/api/teacher/student-answers/:id/ai-grade', requireTeacherOrAdminToken
     const referenceAnswer = String(req.body?.referenceAnswer ?? existing.referenceAnswer ?? '').trim();
     const acceptedAnswers = String(req.body?.acceptedAnswers ?? existing.acceptedAnswers ?? '').trim();
     const aiRes = await gradeSentenceTranslationWithGeminiServer({
+      exerciseType: existing.exerciseType || 'sentence-translate',
       sourceSentence: existing.questionSnapshot || '',
       referenceAnswer,
       acceptedAnswers,

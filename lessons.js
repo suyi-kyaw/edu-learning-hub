@@ -40,7 +40,7 @@
   let activeLessonVideoIndex = 0;
   let activeWorkspaceTab = 'video'; // 'video', 'listening', 'reading', 'writing', 'speaking', 'bonus'
   let activeWritingCharIndex = 0;
-  let activeWritingMode = 'stroke'; // 'stroke' | 'pinyin-write' | 'sentence-translate' | 'component-match'
+  let activeWritingMode = 'stroke'; // 'stroke' | 'pinyin-write' | 'sentence-translate' | 'question-from-answer' | 'component-match'
   let activeWritingModeLessonId = '';
   let activeWritingSource = 'admin'; // 'admin' | 'vocab' | 'custom'
   let activeWritingGlyphIndex = 0;
@@ -61,7 +61,7 @@
       }
     }
   } catch (_) {}
-  let exerciseAnswersState = { listening: {}, reading: {}, 'writing-translate': {} };
+  let exerciseAnswersState = { listening: {}, reading: {}, 'writing-translate': {}, 'writing-qfa': {} };
   const autoReviewedLessons = new Set();
   let studentSlideDecks = [];
   let batchExtraExercises = [];
@@ -731,7 +731,8 @@
       t === 'fill-blank' ||
       t === 'pinyin-write' ||
       t === 'write-hanzi' ||
-      t === 'sentence-translate'
+      t === 'sentence-translate' ||
+      t === 'question-from-answer'
     );
   }
 
@@ -740,15 +741,27 @@
     return t === 'shared-image-match' || t === 'shared-text-match' || t === 'listening-shared-image';
   }
 
+  function isGroupedExerciseType(typeVal) {
+    const t = String(typeVal || '').trim().toLowerCase();
+    return (
+      isSharedBankExerciseType(t) ||
+      t === 'pinyin-write' ||
+      t === 'write-hanzi' ||
+      t === 'sentence-translate' ||
+      t === 'question-from-answer' ||
+      t === 'component-match'
+    );
+  }
+
   function normalizeExerciseRow(r, idx) {
     if (!r || typeof r !== 'object') return r;
     const lessonId = String(r.lessonId || r.lesson_id || r.LessonId || r['Lesson ID'] || '').trim();
     const order = Number(r.order || r.Order || r.sort_order || r.order_num) || idx + 1;
     const type = String(r.type || r.Type || 'multiple-choice').trim().toLowerCase() || 'multiple-choice';
     const isTextOnly = isTextOnlyExerciseType(type);
-    const isSharedBank = isSharedBankExerciseType(type);
-    const groupId = isSharedBank ? String(r.groupId || r.group_id || r.GroupId || '').trim() : '';
-    const groupTitle = isSharedBank ? String(r.groupTitle || r.group_title || r.GroupTitle || '').trim() : '';
+    const isGrouped = isGroupedExerciseType(type);
+    const groupId = isGrouped ? String(r.groupId || r.group_id || r.GroupId || '').trim() : '';
+    const groupTitle = isGrouped ? String(r.groupTitle || r.group_title || r.GroupTitle || '').trim() : '';
     const pinyin = String(r.pinyin || r.Pinyin || r.pinyinHint || r.pinyin_hint || '').trim();
     const question = String(r.question || r.Question || '').trim();
     const imageUrl = String(
@@ -3855,7 +3868,7 @@
       const list = allExercises.filter((ex) => {
         if (!isSameLessonId(ex.lessonId || ex.lesson_id, lid)) return false;
         const t = String(ex.type || '').trim().toLowerCase();
-        return !isListeningExerciseType(t) && t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match' && t !== 'sentence-translate';
+        return !isListeningExerciseType(t) && t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match' && t !== 'sentence-translate' && t !== 'question-from-answer';
       });
       const done = Object.keys(exerciseAnswersState.reading || {}).length;
       return { total: list.length, done };
@@ -3869,18 +3882,20 @@
         return t === 'pinyin-write' || t === 'write-hanzi';
       });
       const translateEx = lessonEx.filter((ex) => String(ex.type || '').trim().toLowerCase() === 'sentence-translate');
+      const qfaEx = lessonEx.filter((ex) => String(ex.type || '').trim().toLowerCase() === 'question-from-answer');
       const compEx = lessonEx.filter((ex) => String(ex.type || '').trim().toLowerCase() === 'component-match');
-      const total = adminChars.length + vocabChars.length + pinyinEx.length + translateEx.length + compEx.length;
+      const total = adminChars.length + vocabChars.length + pinyinEx.length + translateEx.length + qfaEx.length + compEx.length;
       const cleanId = normalizeTabProgressLessonKey(lid);
       const slotDone = activeLesson && isSameLessonId(activeLesson.id, lid)
         ? Object.values(activeWordSlotScores || {}).some((s) => s && s.completed)
         : false;
+      const hasWritingSectionAnswer = Object.keys(exerciseAnswersState || {}).some(
+        (k) => String(k || '').startsWith('writing') && Object.keys(exerciseAnswersState[k] || {}).length > 0
+      );
       const done =
         (tabSessionSatisfiedByLesson[cleanId] && tabSessionSatisfiedByLesson[cleanId].writing) ||
         slotDone ||
-        Object.keys(exerciseAnswersState['writing-pinyin'] || {}).length > 0 ||
-        Object.keys(exerciseAnswersState['writing-translate'] || {}).length > 0 ||
-        Object.keys(exerciseAnswersState['writing-comp'] || {}).length > 0
+        hasWritingSectionAnswer
           ? 1
           : 0;
       return { total, done };
@@ -5502,14 +5517,14 @@
       .map((raw, idx) => {
         const type = (firstNonEmptyVal(raw.type, raw.Type) || 'multiple-choice').toLowerCase();
         const isTextOnly = isTextOnlyExerciseType(type);
-        const isSharedBank = isSharedBankExerciseType(type);
+        const isGrouped = isGroupedExerciseType(type);
         return {
           _idx: idx,
           lessonId: firstNonEmptyVal(raw.lessonId, raw.lesson_id, raw.LessonId, raw['Lesson ID'], lesson && lesson.id),
           order: Number(raw.order || raw.order_num || raw.Order) || idx + 1,
           type,
-          groupId: isSharedBank ? firstNonEmptyVal(raw.groupId, raw.group_id, raw.GroupId) : '',
-          groupTitle: isSharedBank ? firstNonEmptyVal(raw.groupTitle, raw.group_title, raw.GroupTitle) : '',
+          groupId: isGrouped ? firstNonEmptyVal(raw.groupId, raw.group_id, raw.GroupId) : '',
+          groupTitle: isGrouped ? firstNonEmptyVal(raw.groupTitle, raw.group_title, raw.GroupTitle) : '',
           pinyin: firstNonEmptyVal(raw.pinyin, raw.Pinyin, raw.pinyinHint, raw.pinyin_hint),
           question: firstNonEmptyVal(raw.question, raw.Question),
           imageUrl: firstNonEmptyVal(raw.imageUrl, raw.image_url, raw.ImageUrl, raw['Image URL'], raw.questionImage, raw.question_image),
@@ -5581,7 +5596,7 @@
     const lessonEx = allExercises.filter(ex => isSameLessonId(ex.lessonId || ex.lesson_id, lesson.id));
     const readingEx = lessonEx.filter(ex => {
       const t = String(ex.type || '').trim().toLowerCase();
-      return !isListeningExerciseType(t) && t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match' && t !== 'sentence-translate';
+      return !isListeningExerciseType(t) && t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match' && t !== 'sentence-translate' && t !== 'question-from-answer';
     });
     const extraReadingAll = getBatchExtraForSkill(lesson, 'reading');
     const extraReadingQuiz = extraReadingAll.filter((it) => !isExtraOpenAnswerItem(it)).map(mapExtraExerciseToNormalized);
@@ -5605,6 +5620,8 @@
     panelId,
     sectionKey,
     heading,
+    groupKicker = '',
+    embeddedInUnifiedPage = false,
     resetBtnId,
     nextBtnId,
     nextBtnLabel,
@@ -6023,8 +6040,24 @@
 
     const openCount = Array.isArray(extraOpenItems) ? extraOpenItems.length : 0;
     const totalShown = exercisesList.length + openCount;
-    panel.innerHTML = `
-      <div class="exercises-workspace">
+    const headerBarHtml = embeddedInUnifiedPage
+      ? `
+        <div class="lp-wg-section-head">
+          <div class="lp-wg-section-head-main">
+            ${groupKicker ? `<div class="lp-wg-section-kicker">${escapeHTML(groupKicker)}</div>` : ''}
+            <h3 class="lp-wg-section-title">${escapeHTML(heading)}</h3>
+            <span class="lp-wg-section-meta">${totalShown} ${totalShown === 1 ? 'Question' : 'Questions'}</span>
+          </div>
+          ${
+            exercisesList.length > 0
+              ? `<div class="quiz-score-badge" id="quizScoreBadge-${sectionKey}">
+                  <span>⭐ Score: 0 / ${exercisesList.length}</span>
+                </div>`
+              : ''
+          }
+        </div>
+      `
+      : `
         <div class="quiz-header-bar">
           <div>
             <h3 style="margin: 0 0 4px; font-size: 1.3rem; font-weight: 800;">${escapeHTML(heading)}</h3>
@@ -6038,6 +6071,10 @@
               : ''
           }
         </div>
+      `;
+    panel.innerHTML = `
+      <div class="exercises-workspace${embeddedInUnifiedPage ? ' lp-wg-embedded-workspace' : ''}">
+        ${headerBarHtml}
 
         <div class="quiz-questions-stack">
           ${renderBlocks.map((block) => {
@@ -6453,9 +6490,13 @@
           ${openCardsHtml}
         </div>
 
-        <div class="quiz-reset-bar">
-          <button type="button" class="btn btn-secondary" id="${escapeHTML(resetBtnId)}" style="margin-right: 12px;">↺ Reset &amp; Retry</button>
-          <button type="button" class="btn btn-primary" id="${escapeHTML(nextBtnId)}">${escapeHTML(nextBtnLabel)}</button>
+        <div class="quiz-reset-bar${embeddedInUnifiedPage ? ' lp-wg-group-actions' : ''}">
+          <button type="button" class="btn btn-secondary" id="${escapeHTML(resetBtnId)}"${embeddedInUnifiedPage ? '' : ' style="margin-right: 12px;"'}>↺ ${embeddedInUnifiedPage ? 'Reset Group' : 'Reset &amp; Retry'}</button>
+          ${
+            !embeddedInUnifiedPage && nextBtnId
+              ? `<button type="button" class="btn btn-primary" id="${escapeHTML(nextBtnId)}">${escapeHTML(nextBtnLabel)}</button>`
+              : ''
+          }
         </div>
       </div>
     `;
@@ -6619,7 +6660,7 @@
       };
     }
 
-    const nextBtn = document.getElementById(nextBtnId);
+    const nextBtn = nextBtnId ? document.getElementById(nextBtnId) : null;
     if (nextBtn) {
       const fromTab = String(sectionKey || '').startsWith('writing') ? 'writing' : sectionKey;
       nextBtn.onclick = () => handleWorkspaceNextTabClick(fromTab, nextTab);
@@ -7457,8 +7498,9 @@
     return 'Graded';
   }
 
-  function buildTranslateResultCardHTML(record, referenceAnswer, explanation) {
+  function buildTranslateResultCardHTML(record, referenceAnswer, explanation, options = {}) {
     if (!record) return '';
+    const isQfa = Boolean(options && options.isQuestionFromAnswer);
     const isTeacherOverride =
       record.status === 'graded' ||
       String(record.gradingSource || '').toLowerCase() === 'teacher_override' ||
@@ -7516,13 +7558,13 @@
         }
         ${
           record.aiSuggestion && String(record.gradingSource || '') !== 'exact_match'
-            ? `<div style="font-size:0.84rem; color:#0f766e;"><strong>Suggested English:</strong> ${escapeHTML(record.aiSuggestion)}</div>`
+            ? `<div style="font-size:0.84rem; color:#0f766e;"><strong>${isQfa ? 'Suggested Question:' : 'Suggested English:'}</strong> ${escapeHTML(record.aiSuggestion)}</div>`
             : ''
         }
         ${
           primaryRef
             ? `<div style="font-size:0.84rem; color:#334155; padding-top:6px; border-top:1px dashed rgba(15,23,42,0.14);">
-                 <strong>Reference Answer:</strong> ${escapeHTML(primaryRef)}
+                 <strong>${isQfa ? 'Reference Question:' : 'Reference Answer:'}</strong> ${escapeHTML(primaryRef)}
                </div>`
             : ''
         }
@@ -7535,17 +7577,25 @@
     `;
   }
 
-  function renderSentenceTranslateSection(contentContainer, lesson, rawItems) {
+  function renderSentenceTranslateSection(contentContainer, lesson, rawItems, options = {}) {
     if (!contentContainer) return;
     const items = Array.isArray(rawItems) ? rawItems : [];
+    const embeddedInUnifiedPage = Boolean(options && options.embeddedInUnifiedPage);
+    const groupTitle = String((options && options.groupTitle) || '').trim() || 'Translate the Sentence';
+    const groupKicker = String((options && options.groupKicker) || '').trim();
+    const stateKey = String((options && options.groupKey) || 'writing-translate');
 
     if (!items.length) {
+      if (embeddedInUnifiedPage) {
+        contentContainer.innerHTML = '';
+        return;
+      }
       contentContainer.innerHTML = `
         <div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px; color:#64748b;">
           <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">🌐</div>
           <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Translate the Sentence Exercises Yet</h3>
           <p style="margin:0 auto; max-width:460px; font-size:0.95rem; line-height:1.6;">
-            There are currently no sentence translation exercises added for this lesson yet. Switch to Fill in Blank on the left or check back after your instructor adds them.
+            There are currently no sentence translation exercises added for this lesson yet.
           </p>
         </div>
         <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
@@ -7560,13 +7610,14 @@
       return;
     }
 
-    if (!exerciseAnswersState['writing-translate']) {
-      exerciseAnswersState['writing-translate'] = {};
+    if (!exerciseAnswersState[stateKey]) {
+      exerciseAnswersState[stateKey] = {};
     }
 
     const resolveItemRecord = (ex, idx) => {
       const exSource = ex.isExtra ? 'extra' : 'standard';
-      const stableId = getStableExerciseId(ex, 'writing-translate', idx + 1);
+      const stableOrder = Number(ex.order) > 0 ? Number(ex.order) : idx + 1;
+      const stableId = getStableExerciseId(ex, 'writing-translate', stableOrder);
       const subKey = getExerciseSubmissionKey(exSource, stableId);
       const serverSub = myExerciseSubmissionsByKey[subKey] || null;
       const localRec = localTranslationStateByKey[subKey] || null;
@@ -7577,7 +7628,7 @@
         }
       }
       if (activeRec && (activeRec.verdict || activeRec.status === 'graded' || activeRec.status === 'auto_graded')) {
-        exerciseAnswersState['writing-translate'][idx + 1] = activeRec.verdict === 'correct';
+        exerciseAnswersState[stateKey][idx + 1] = activeRec.verdict === 'correct';
       }
       return { exSource, stableId, subKey, activeRec };
     };
@@ -7592,7 +7643,6 @@
         const { exSource, stableId, subKey, activeRec } = resolveItemRecord(ex, idx);
         const promptText = String(ex.question || '').trim();
         const referenceAnswer = String(ex.answer || ex.correctAnswer || '').trim();
-        const extraAccepted = String(ex.optionA || '').trim();
         const hintText = String(ex.audioText || ex.rubricHint || '').trim();
         const explanation = String(ex.explanation || '').trim();
         const imgRaw = safeStudentMediaUrl(ex.imageUrl || ex.image_url || '');
@@ -7616,12 +7666,12 @@
                 : ''
             }
 
-            <div style="padding:14px 16px; border-radius:12px; background:#f8fafc; border:1px solid #e2e8f0;">
-              <div style="font-size:0.73rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#64748b; margin-bottom:4px;">Source Sentence</div>
-              <div style="font-size:1.12rem; font-weight:700; color:#0f172a; line-height:1.6;">${escapeHTML(promptText || '(No source sentence set)')}</div>
+            <div class="lp-wg-prompt-box">
+              <div class="lp-wg-prompt-label">Source Sentence</div>
+              <div class="lp-wg-prompt-text">${escapeHTML(promptText || '(No source sentence set)')}</div>
               ${
                 hintText
-                  ? `<div style="margin-top:6px; font-size:0.82rem; color:#94a3b8; font-style:italic;">Hint: ${escapeHTML(hintText)}</div>`
+                  ? `<div class="lp-wg-prompt-hint">Hint: ${escapeHTML(hintText)}</div>`
                   : ''
               }
             </div>
@@ -7658,28 +7708,47 @@
       })
       .join('');
 
+    const headerHtml = embeddedInUnifiedPage
+      ? `
+        <div class="lp-wg-section-head">
+          <div class="lp-wg-section-head-main">
+            ${groupKicker ? `<div class="lp-wg-section-kicker">${escapeHTML(groupKicker)}</div>` : ''}
+            <h3 class="lp-wg-section-title">${escapeHTML(groupTitle)}</h3>
+            <p class="lp-wg-section-desc">Translate each sentence into natural English. Exact matches score 100% instantly; near-matches are evaluated by AI and can be reviewed by your teacher.</p>
+          </div>
+          <span class="lp-wg-progress-counter" data-group-progress-pill>${checkedCount} / ${items.length} Checked</span>
+        </div>
+      `
+      : `
+        <div class="quiz-section-header" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:16px;">
+          <div>
+            <h3 style="margin:0; font-size:1.2rem; font-weight:800; color:#0f172a;">🌐 ${escapeHTML(groupTitle)}</h3>
+            <p style="margin:4px 0 0; font-size:0.86rem; color:#64748b;">
+              Translate each sentence into natural English. Exact matches score 100% instantly; near-matches are evaluated by AI and can be reviewed or overridden by your teacher.
+            </p>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="lp-wg-progress-counter" data-group-progress-pill>${checkedCount} / ${items.length} Checked</span>
+          </div>
+        </div>
+      `;
+
     contentContainer.innerHTML = `
-      <div class="quiz-section-header" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:16px;">
-        <div>
-          <h3 style="margin:0; font-size:1.2rem; font-weight:800; color:#0f172a;">🌐 Translate the Sentence</h3>
-          <p style="margin:4px 0 0; font-size:0.86rem; color:#64748b;">
-            Translate each sentence into natural English. Exact matches score 100% instantly; near-matches are evaluated by AI and can be reviewed or overridden by your teacher.
-          </p>
-        </div>
-        <div style="display:flex; align-items:center; gap:8px;">
-          <span id="translateProgressPill" style="font-size:0.82rem; font-weight:700; color:#334155; background:#f1f5f9; padding:5px 12px; border-radius:999px;">
-            ${checkedCount} / ${items.length} Checked
-          </span>
-        </div>
-      </div>
+      ${headerHtml}
       <div class="quiz-questions-stack" style="display:flex; flex-direction:column; gap:16px;">
         ${cardsHtml}
       </div>
-      <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
-        <button type="button" class="btn btn-primary btn-lg" id="btnBottomNextToPronunciation">
-          Continue to Speaking 🎤 →
-        </button>
-      </div>
+      ${
+        embeddedInUnifiedPage
+          ? ''
+          : `
+        <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
+          <button type="button" class="btn btn-primary btn-lg" id="btnBottomNextToPronunciation">
+            Continue to Speaking 🎤 →
+          </button>
+        </div>
+      `
+      }
     `;
 
     contentContainer.querySelectorAll('.lp-translate-card').forEach((card) => {
@@ -7753,7 +7822,7 @@
         if (resp.submission) {
           myExerciseSubmissionsByKey[subKey] = resp.submission;
         }
-        exerciseAnswersState['writing-translate'][idx + 1] = mergedRecord.verdict === 'correct';
+        exerciseAnswersState[stateKey][idx + 1] = mergedRecord.verdict === 'correct';
 
         btn.textContent = 'Check Again';
         if (statusEl) {
@@ -7764,10 +7833,11 @@
         if (resultSlot) {
           resultSlot.innerHTML = buildTranslateResultCardHTML(mergedRecord, referenceAnswer, explanation);
         }
-        const progressPill = document.getElementById('translateProgressPill');
+        const progressPill = contentContainer.querySelector('[data-group-progress-pill]');
         if (progressPill) {
           const doneNow = items.reduce((acc, it, i) => {
-            const k = getExerciseSubmissionKey(it.isExtra ? 'extra' : 'standard', getStableExerciseId(it, 'writing-translate', i + 1));
+            const stableOrder = Number(it.order) > 0 ? Number(it.order) : i + 1;
+            const k = getExerciseSubmissionKey(it.isExtra ? 'extra' : 'standard', getStableExerciseId(it, 'writing-translate', stableOrder));
             return acc + (localTranslationStateByKey[k] || myExerciseSubmissionsByKey[k] ? 1 : 0);
           }, 0);
           progressPill.textContent = `${doneNow} / ${items.length} Checked`;
@@ -7785,9 +7855,350 @@
       });
     });
 
-    const btnNext = document.getElementById('btnBottomNextToPronunciation');
-    if (btnNext) btnNext.onclick = () => handleWorkspaceNextTabClick('writing', 'speaking');
-    refreshWorkspaceTabGatingUI(lesson);
+    if (!embeddedInUnifiedPage) {
+      const btnNext = document.getElementById('btnBottomNextToPronunciation');
+      if (btnNext) btnNext.onclick = () => handleWorkspaceNextTabClick('writing', 'speaking');
+      refreshWorkspaceTabGatingUI(lesson);
+    }
+  }
+
+  function renderQuestionFromAnswerSection(contentContainer, lesson, rawItems, options = {}) {
+    if (!contentContainer) return;
+    const items = Array.isArray(rawItems) ? rawItems : [];
+    const embeddedInUnifiedPage = Boolean(options && options.embeddedInUnifiedPage);
+    const groupTitle = String((options && options.groupTitle) || '').trim() || 'Write the questions for the given answers.';
+    const groupKicker = String((options && options.groupKicker) || '').trim();
+    const stateKey = String((options && options.groupKey) || 'writing-qfa');
+
+    if (!items.length) {
+      if (embeddedInUnifiedPage) {
+        contentContainer.innerHTML = '';
+        return;
+      }
+      contentContainer.innerHTML = `
+        <div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px; color:#64748b;">
+          <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">❓</div>
+          <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No &ldquo;Write the questions for the given answers.&rdquo; Exercises Yet</h3>
+          <p style="margin:0 auto; max-width:460px; font-size:0.95rem; line-height:1.6;">
+            There are currently no question-writing exercises added for this lesson yet.
+          </p>
+        </div>
+        <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
+          <button type="button" class="btn btn-primary btn-lg" id="btnBottomNextToPronunciation">
+            Continue to Speaking 🎤 →
+          </button>
+        </div>
+      `;
+      const btnNext = document.getElementById('btnBottomNextToPronunciation');
+      if (btnNext) btnNext.onclick = () => handleWorkspaceNextTabClick('writing', 'speaking');
+      refreshWorkspaceTabGatingUI(lesson);
+      return;
+    }
+
+    if (!exerciseAnswersState[stateKey]) {
+      exerciseAnswersState[stateKey] = {};
+    }
+
+    const resolveItemRecord = (ex, idx) => {
+      const exSource = ex.isExtra ? 'extra' : 'standard';
+      const stableOrder = Number(ex.order) > 0 ? Number(ex.order) : idx + 1;
+      const stableId = getStableExerciseId(ex, 'writing-qfa', stableOrder);
+      const subKey = getExerciseSubmissionKey(exSource, stableId);
+      const serverSub = myExerciseSubmissionsByKey[subKey] || null;
+      const localRec = localTranslationStateByKey[subKey] || null;
+      let activeRec = localRec || serverSub || null;
+      if (serverSub && localRec) {
+        if (serverSub.status === 'graded' || String(serverSub.updatedAt || '') >= String(localRec.updatedAt || '')) {
+          activeRec = serverSub;
+        }
+      }
+      if (activeRec && (activeRec.verdict || activeRec.status === 'graded' || activeRec.status === 'auto_graded')) {
+        exerciseAnswersState[stateKey][idx + 1] = activeRec.verdict === 'correct';
+      }
+      return { exSource, stableId, subKey, activeRec };
+    };
+
+    const checkedCount = items.reduce((acc, ex, idx) => {
+      const { activeRec } = resolveItemRecord(ex, idx);
+      return acc + (activeRec ? 1 : 0);
+    }, 0);
+
+    const cardsHtml = items
+      .map((ex, idx) => {
+        const { exSource, stableId, subKey, activeRec } = resolveItemRecord(ex, idx);
+        const givenAnswerText = String(ex.question || '').trim();
+        const referenceQuestion = String(ex.answer || ex.correctAnswer || '').trim();
+        const explanation = String(ex.explanation || '').trim();
+        const imgRaw = safeStudentMediaUrl(ex.imageUrl || ex.image_url || '');
+        const imgSrc = imgRaw ? backendAssetUrl(imgRaw) : '';
+        const prevQuestion = activeRec ? String(activeRec.studentAnswer || '') : '';
+        const safeDomKey = `${idx}-${shortExerciseHash(subKey)}`;
+
+        return `
+          <div class="quiz-card-item lp-qfa-card" data-qfa-card="${escapeHTML(safeDomKey)}" style="display:flex; flex-direction:column; gap:12px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <div class="quiz-question-number" style="margin:0;">
+                Item ${idx + 1} • Write the Question
+                ${ex.isExtra ? '<span class="lp-extra-tag">Batch Extra</span>' : ''}
+              </div>
+              <span style="font-size:0.75rem; font-weight:600; color:#64748b;">Exact match + AI grading</span>
+            </div>
+
+            ${
+              imgSrc
+                ? `<div class="lp-open-media-wrap"><img src="${escapeHTML(imgSrc)}" data-lp-media-raw="${escapeHTML(imgRaw)}" alt="Exercise visual" loading="lazy" style="max-height:180px; border-radius:10px;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return; this.style.display='none';" /></div>`
+                : ''
+            }
+
+            <div>
+              <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; font-weight:700; color:#1e293b; margin-bottom:5px;">
+                <span style="display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px; border-radius:6px; background:#eff6ff; color:#1d4ed8; font-size:0.75rem; font-weight:800;">Q</span>
+                <span>Question (Write your question here)</span>
+              </label>
+              <textarea
+                rows="2"
+                class="lp-open-answer-input"
+                data-qfa-input
+                maxlength="1200"
+                placeholder="Write the question for the given answer below…"
+                style="width:100%; border-radius:10px; border:1px solid #cbd5e1; padding:10px 12px; font-size:0.98rem; line-height:1.5; resize:vertical;"
+              >${escapeHTML(prevQuestion)}</textarea>
+            </div>
+
+            <div class="lp-wg-prompt-box">
+              <div class="lp-wg-prompt-label" style="display:flex; align-items:center; gap:6px;">
+                <span style="display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:6px; background:#ecfdf5; color:#047857; font-size:0.72rem; font-weight:800;">A</span>
+                <span>Given Answer</span>
+              </div>
+              <div class="lp-wg-prompt-text">${escapeHTML(givenAnswerText || '(No answer set)')}</div>
+            </div>
+
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <button
+                type="button"
+                class="btn btn-primary"
+                data-qfa-submit
+                data-qfa-idx="${idx}"
+                data-qfa-source="${escapeHTML(exSource)}"
+                data-qfa-id="${escapeHTML(stableId)}"
+                data-qfa-key="${escapeHTML(subKey)}"
+                data-qfa-max-pts="${escapeHTML(String(Number(ex.maxPoints) > 0 ? Number(ex.maxPoints) : 100))}"
+              >${activeRec ? 'Check Again' : 'Check Question'}</button>
+              <span data-qfa-status style="font-size:0.82rem; color:#64748b;"></span>
+            </div>
+
+            <div data-qfa-result>${buildTranslateResultCardHTML(activeRec, referenceQuestion, explanation, { isQuestionFromAnswer: true })}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const headerHtml = embeddedInUnifiedPage
+      ? `
+        <div class="lp-wg-section-head">
+          <div class="lp-wg-section-head-main">
+            ${groupKicker ? `<div class="lp-wg-section-kicker">${escapeHTML(groupKicker)}</div>` : ''}
+            <h3 class="lp-wg-section-title">${escapeHTML(groupTitle)}</h3>
+            <p class="lp-wg-section-desc">Read each given answer and write the matching English question in the blank above it. Exact matches score 100% instantly; natural alternates are graded by AI and can be reviewed by your teacher.</p>
+          </div>
+          <span class="lp-wg-progress-counter" data-group-progress-pill>${checkedCount} / ${items.length} Checked</span>
+        </div>
+      `
+      : `
+        <div class="quiz-section-header" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:16px;">
+          <div>
+            <h3 style="margin:0; font-size:1.2rem; font-weight:800; color:#0f172a;">❓ ${escapeHTML(groupTitle)}</h3>
+            <p style="margin:4px 0 0; font-size:0.86rem; color:#64748b;">
+              Read each given answer and write the matching English question in the blank above it. Exact matches score 100% instantly; natural alternates are graded by AI and can be reviewed or overridden by your teacher.
+            </p>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="lp-wg-progress-counter" data-group-progress-pill>${checkedCount} / ${items.length} Checked</span>
+          </div>
+        </div>
+      `;
+
+    contentContainer.innerHTML = `
+      ${headerHtml}
+      <div class="quiz-questions-stack" style="display:flex; flex-direction:column; gap:16px;">
+        ${cardsHtml}
+      </div>
+      ${
+        embeddedInUnifiedPage
+          ? ''
+          : `
+        <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
+          <button type="button" class="btn btn-primary btn-lg" id="btnBottomNextToPronunciation">
+            Continue to Speaking 🎤 →
+          </button>
+        </div>
+      `
+      }
+    `;
+
+    contentContainer.querySelectorAll('.lp-qfa-card').forEach((card) => {
+      const btn = card.querySelector('[data-qfa-submit]');
+      const ta = card.querySelector('[data-qfa-input]');
+      const statusEl = card.querySelector('[data-qfa-status]');
+      const resultSlot = card.querySelector('[data-qfa-result]');
+      if (!btn || !ta) return;
+      const idx = Number(btn.getAttribute('data-qfa-idx'));
+      const item = items[idx];
+      if (!item) return;
+
+      const handleCheck = async () => {
+        const studentAnswer = String(ta.value || '').trim();
+        if (!studentAnswer) {
+          if (statusEl) statusEl.textContent = 'Please write your question first.';
+          ta.focus();
+          return;
+        }
+        const exSource = btn.getAttribute('data-qfa-source') || 'standard';
+        const stableId = btn.getAttribute('data-qfa-id') || '';
+        const subKey = btn.getAttribute('data-qfa-key') || '';
+        const maxPoints = Number(btn.getAttribute('data-qfa-max-pts')) || 100;
+        const referenceAnswer = String(item.answer || item.correctAnswer || '').trim();
+        const acceptedAnswers = String(item.optionA || '').trim();
+        const explanation = String(item.explanation || '').trim();
+
+        btn.disabled = true;
+        const prevBtnText = btn.textContent;
+        btn.textContent = 'Checking…';
+        if (statusEl) statusEl.textContent = 'Checking exact match & AI evaluation…';
+
+        const resp = await callGradeTranslationApi({
+          lessonId: lesson.id,
+          lessonTitle: lesson.title || '',
+          exerciseId: stableId,
+          exerciseSource: exSource,
+          exerciseType: 'question-from-answer',
+          sourceSentence: String(item.question || '').trim(),
+          referenceAnswer,
+          acceptedAnswers,
+          hint: '',
+          studentAnswer,
+          maxPoints
+        });
+
+        btn.disabled = false;
+        if (!resp || !resp.success) {
+          btn.textContent = prevBtnText;
+          if (statusEl) statusEl.textContent = (resp && resp.error) || 'Could not grade right now. Please try again.';
+          return;
+        }
+
+        const grading = resp.grading || {};
+        const mergedRecord = resp.submission
+          ? { ...resp.submission, warning: resp.warning || '' }
+          : {
+              studentAnswer,
+              referenceAnswer,
+              verdict: grading.verdict || 'pending',
+              scorePct: grading.scorePct ?? null,
+              gradingSource: grading.gradingSource || 'ai_graded',
+              aiFeedback: grading.aiFeedback || '',
+              aiSuggestion: grading.aiSuggestion || '',
+              status: resp.aiUnavailable ? 'pending_review' : 'auto_graded',
+              warning: resp.warning || '',
+              updatedAt: new Date().toISOString()
+            };
+
+        localTranslationStateByKey[subKey] = mergedRecord;
+        if (resp.submission) {
+          myExerciseSubmissionsByKey[subKey] = resp.submission;
+        }
+        exerciseAnswersState[stateKey][idx + 1] = mergedRecord.verdict === 'correct';
+
+        btn.textContent = 'Check Again';
+        if (statusEl) {
+          statusEl.textContent = resp.submission
+            ? 'Saved to your record (teacher can review or override).'
+            : 'Checked! Sign in to save grades for teacher review.';
+        }
+        if (resultSlot) {
+          resultSlot.innerHTML = buildTranslateResultCardHTML(mergedRecord, referenceAnswer, explanation, { isQuestionFromAnswer: true });
+        }
+        const progressPill = contentContainer.querySelector('[data-group-progress-pill]');
+        if (progressPill) {
+          const doneNow = items.reduce((acc, it, i) => {
+            const stableOrder = Number(it.order) > 0 ? Number(it.order) : i + 1;
+            const k = getExerciseSubmissionKey(it.isExtra ? 'extra' : 'standard', getStableExerciseId(it, 'writing-qfa', stableOrder));
+            return acc + (localTranslationStateByKey[k] || myExerciseSubmissionsByKey[k] ? 1 : 0);
+          }, 0);
+          progressPill.textContent = `${doneNow} / ${items.length} Checked`;
+        }
+        markTabActivitySatisfied(lesson.id, 'writing');
+        refreshWorkspaceTabGatingUI(lesson);
+      };
+
+      btn.onclick = handleCheck;
+      ta.addEventListener('keydown', (evt) => {
+        if ((evt.metaKey || evt.ctrlKey) && evt.key === 'Enter') {
+          evt.preventDefault();
+          void handleCheck();
+        }
+      });
+    });
+
+    if (!embeddedInUnifiedPage) {
+      const btnNext = document.getElementById('btnBottomNextToPronunciation');
+      if (btnNext) btnNext.onclick = () => handleWorkspaceNextTabClick('writing', 'speaking');
+      refreshWorkspaceTabGatingUI(lesson);
+    }
+  }
+
+  function groupWritingExercisesForDisplay(normalizedItems) {
+    const defaultTitleForType = (t) => {
+      if (t === 'sentence-translate') return 'Translate the sentences below.';
+      if (t === 'question-from-answer') return 'Write the questions for the given answers.';
+      if (t === 'component-match') return 'Assemble the Chinese characters from the components below.';
+      return 'Fill in the blanks below.';
+    };
+
+    const groups = [];
+    const byExplicitKey = new Map();
+    let lastLegacyGroup = null;
+
+    (Array.isArray(normalizedItems) ? normalizedItems : []).forEach((item) => {
+      const rawType = String(item.type || '').trim().toLowerCase();
+      const normType = rawType === 'write-hanzi' || rawType === 'fill-blank' ? 'pinyin-write' : rawType;
+      const gId = String(item.groupId || '').trim();
+      const gTitle = String(item.groupTitle || '').trim();
+
+      if (gId) {
+        const key = `${normType}::${gId.toLowerCase()}`;
+        let grp = byExplicitKey.get(key);
+        if (!grp) {
+          grp = {
+            groupId: gId,
+            type: normType,
+            groupTitle: gTitle || defaultTitleForType(normType),
+            items: []
+          };
+          byExplicitKey.set(key, grp);
+          groups.push(grp);
+        } else if (!grp.groupTitle && gTitle) {
+          grp.groupTitle = gTitle;
+        }
+        grp.items.push(item);
+        lastLegacyGroup = null;
+      } else {
+        if (lastLegacyGroup && lastLegacyGroup.type === normType) {
+          lastLegacyGroup.items.push(item);
+        } else {
+          const grp = {
+            groupId: `legacy-${normType}-${groups.length + 1}`,
+            type: normType,
+            groupTitle: gTitle || defaultTitleForType(normType),
+            items: [item]
+          };
+          groups.push(grp);
+          lastLegacyGroup = grp;
+        }
+      }
+    });
+
+    return groups;
   }
 
   function renderWritingSection(lesson) {
@@ -7804,112 +8215,90 @@
 
     const lessonEx = allExercises.filter(ex => isSameLessonId(ex.lessonId || ex.lesson_id, lesson.id));
     const extraWritingAll = getBatchExtraForSkill(lesson, 'writing');
-    const extraWritingPinyin = extraWritingAll
-      .filter((it) => !isExtraOpenAnswerItem(it) && (String(it.type || '').toLowerCase() === 'pinyin-write' || String(it.type || '').toLowerCase() === 'write-hanzi' || String(it.type || '').toLowerCase() === 'fill-blank'))
-      .map(mapExtraExerciseToNormalized);
-    const extraWritingTranslate = extraWritingAll
-      .filter((it) => !isExtraOpenAnswerItem(it) && String(it.type || '').toLowerCase() === 'sentence-translate')
-      .map(mapExtraExerciseToNormalized);
-    const extraWritingComp = extraWritingAll
-      .filter((it) => !isExtraOpenAnswerItem(it) && String(it.type || '').toLowerCase() === 'component-match')
+    const isWritingQuizType = (typeVal) => {
+      const t = String(typeVal || '').trim().toLowerCase();
+      return (
+        t === 'pinyin-write' ||
+        t === 'write-hanzi' ||
+        t === 'sentence-translate' ||
+        t === 'question-from-answer' ||
+        t === 'component-match'
+      );
+    };
+    const extraWritingQuiz = extraWritingAll
+      .filter((it) => {
+        if (isExtraOpenAnswerItem(it)) return false;
+        const t = String(it.type || '').trim().toLowerCase();
+        return isWritingQuizType(t) || t === 'fill-blank';
+      })
       .map(mapExtraExerciseToNormalized);
     const extraWritingOpen = extraWritingAll.filter(isExtraOpenAnswerItem);
-    const pinyinWriteEx = lessonEx.filter(ex => {
-      const t = String(ex.type || '').trim().toLowerCase();
-      return t === 'pinyin-write' || t === 'write-hanzi';
-    }).concat(extraWritingPinyin);
-    const sentenceTranslateEx = lessonEx.filter(ex => {
-      const t = String(ex.type || '').trim().toLowerCase();
-      return t === 'sentence-translate';
-    }).concat(extraWritingTranslate);
-    const componentMatchEx = lessonEx.filter(ex => {
-      const t = String(ex.type || '').trim().toLowerCase();
-      return t === 'component-match';
-    }).concat(extraWritingComp);
+    const standardWritingEx = lessonEx.filter((ex) => isWritingQuizType(ex.type));
+    const allWritingNormalized = normalizeLessonExercises(lesson, standardWritingEx.concat(extraWritingQuiz));
+    const writingGroups = groupWritingExercisesForDisplay(allWritingNormalized);
 
     const { adminChars, vocabChars, customChars } = getLessonWritingPools(lesson);
     const totalStrokePoolCount = adminChars.length + vocabChars.length + customChars.length;
     const isChineseLesson = getLessonSubject(lesson) === 'chinese';
     const showStrokeMode = isChineseLesson || totalStrokePoolCount > 0;
-    const showTranslateMode = !isChineseLesson || sentenceTranslateEx.length > 0;
-    const showCompMode = isChineseLesson || componentMatchEx.length > 0;
     const lessonModeKey = String(lesson.id || '');
+
+    // Normalize legacy per-type mode strings into the unified 2-mode system ('exercises' | 'stroke')
+    if (activeWritingMode !== 'stroke' && activeWritingMode !== 'exercises') {
+      activeWritingMode = 'exercises';
+    }
     if (activeWritingModeLessonId !== lessonModeKey) {
       activeWritingModeLessonId = lessonModeKey;
-      if (!isChineseLesson && !totalStrokePoolCount) {
-        activeWritingMode = !pinyinWriteEx.length && sentenceTranslateEx.length > 0 ? 'sentence-translate' : 'pinyin-write';
-      } else if (!totalStrokePoolCount && pinyinWriteEx.length > 0) {
-        activeWritingMode = 'pinyin-write';
-      } else if (!totalStrokePoolCount && !pinyinWriteEx.length && sentenceTranslateEx.length > 0) {
-        activeWritingMode = 'sentence-translate';
-      } else if (!totalStrokePoolCount && !pinyinWriteEx.length && componentMatchEx.length > 0) {
-        activeWritingMode = 'component-match';
+      if (!showStrokeMode) {
+        activeWritingMode = 'exercises';
+      } else if (totalStrokePoolCount === 0 && (writingGroups.length > 0 || extraWritingOpen.length > 0)) {
+        activeWritingMode = 'exercises';
       } else {
         activeWritingMode = 'stroke';
       }
     }
     if (!showStrokeMode && activeWritingMode === 'stroke') {
-      activeWritingMode = 'pinyin-write';
-    }
-    if (!showCompMode && activeWritingMode === 'component-match') {
-      activeWritingMode = 'pinyin-write';
-    }
-    if (!showTranslateMode && activeWritingMode === 'sentence-translate') {
-      activeWritingMode = 'pinyin-write';
+      activeWritingMode = 'exercises';
     }
 
-    const visibleModesCount = (showStrokeMode ? 1 : 0) + 1 + (showTranslateMode ? 1 : 0) + (showCompMode ? 1 : 0);
-    const switcherHtml =
-      visibleModesCount > 1
-        ? `
-      <div class="writing-workspace" style="display:flex; gap:24px; align-items:flex-start; flex-wrap:wrap;">
-        <div class="writing-sidebar-menu" style="width:260px; flex-shrink:0; background:#f8fafc; border:1px solid #e2e8f0; border-radius:14px; padding:16px; box-shadow:0 1px 3px rgba(0,0,0,0.02);">
-          <div style="font-size:0.85rem; font-weight:800; color:#1e293b; margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid #e2e8f0;">Writing Modes (${visibleModesCount})</div>
-          <div style="display:flex; flex-direction:column; gap:8px;">
-            ${showStrokeMode ? `
-            <button type="button" class="btn ${activeWritingMode === 'stroke' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="stroke" style="text-align:left; justify-content:flex-start; width:100%;">
-              🖌️ Stroke Writing <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${totalStrokePoolCount})</span>
-            </button>
-            ` : ''}
-            <button type="button" class="btn ${activeWritingMode === 'pinyin-write' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="pinyin-write" style="text-align:left; justify-content:flex-start; width:100%;">
-              ✍️ Fill in Blank <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${pinyinWriteEx.length})</span>
-            </button>
-            ${showTranslateMode ? `
-            <button type="button" class="btn ${activeWritingMode === 'sentence-translate' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="sentence-translate" style="text-align:left; justify-content:flex-start; width:100%;">
-              🌐 Translate the Sentence <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${sentenceTranslateEx.length})</span>
-            </button>
-            ` : ''}
-            ${showCompMode ? `
-            <button type="button" class="btn ${activeWritingMode === 'component-match' ? 'btn-primary' : 'btn-secondary'}" data-writing-mode="component-match" style="text-align:left; justify-content:flex-start; width:100%;">
-              🧩 Component Assembly <span style="margin-left:auto; font-size:0.75rem; opacity:0.8;">(${componentMatchEx.length})</span>
-            </button>
-            ` : ''}
-          </div>
+    const totalWritingCount = allWritingNormalized.length + extraWritingOpen.length;
+    const topToggleHtml = showStrokeMode
+      ? `
+        <div class="lp-wg-top-toggle" role="tablist" aria-label="Writing Mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected="${activeWritingMode === 'stroke' ? 'true' : 'false'}"
+            class="lp-wg-top-toggle-btn${activeWritingMode === 'stroke' ? ' is-active' : ''}"
+            data-writing-mode="stroke"
+          >
+            <span>🖌️ Stroke Writing</span>
+            <span class="lp-wg-top-toggle-count">${totalStrokePoolCount}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected="${activeWritingMode === 'exercises' ? 'true' : 'false'}"
+            class="lp-wg-top-toggle-btn${activeWritingMode === 'exercises' ? ' is-active' : ''}"
+            data-writing-mode="exercises"
+          >
+            <span>✍️ Writing Exercises</span>
+            <span class="lp-wg-top-toggle-count">${totalWritingCount}</span>
+          </button>
         </div>
-        <div style="flex:1; min-width:0;" id="writingModeContent"></div>
-      </div>
-    `
-        : `
+      `
+      : '';
+
+    panel.innerHTML = `
       <div class="writing-workspace writing-workspace-single">
+        ${topToggleHtml}
         <div style="width:100%; min-width:0;" id="writingModeContent"></div>
       </div>
     `;
 
-    const writingOpenWrapHtml = extraWritingOpen.length
-      ? `<div class="quiz-questions-stack" style="margin-top:20px;">${extraWritingOpen.map((it, idx) => buildExtraOpenAnswerCardHTML(it, 'writing', idx, '')).join('')}</div>`
-      : '';
-    panel.innerHTML = `${switcherHtml}${writingOpenWrapHtml}`;
-    bindOpenAnswerCards(panel, lesson);
-    panel.querySelectorAll('.quiz-tts-btn').forEach((btn) => {
+    panel.querySelectorAll('[data-writing-mode]').forEach((btn) => {
       btn.onclick = () => {
-        const txt = btn.getAttribute('data-speak-text');
-        if (txt) speakChinese(txt);
-      };
-    });
-
-    panel.querySelectorAll('[data-writing-mode]').forEach(btn => {
-      btn.onclick = () => {
-        activeWritingMode = btn.dataset.writingMode || (showStrokeMode ? 'stroke' : 'pinyin-write');
+        activeWritingMode = btn.dataset.writingMode === 'stroke' ? 'stroke' : 'exercises';
         renderWritingSection(lesson);
       };
     });
@@ -7917,19 +8306,14 @@
     const contentContainer = document.getElementById('writingModeContent');
     if (!contentContainer) return;
 
-    if (activeWritingMode === 'sentence-translate') {
-      renderSentenceTranslateSection(contentContainer, lesson, sentenceTranslateEx);
-      return;
-    }
-
-    if (activeWritingMode === 'pinyin-write') {
-      if (!pinyinWriteEx.length) {
+    if (activeWritingMode === 'exercises') {
+      if (!writingGroups.length && !extraWritingOpen.length) {
         contentContainer.innerHTML = `
-          <div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px; color:#64748b;">
+          <div class="quiz-card-item lp-wg-empty">
             <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">✍️</div>
-            <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Fill in Blank Exercises</h3>
+            <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700;">No Writing Exercises Yet</h3>
             <p style="margin:0 auto; max-width:460px; font-size:0.95rem; line-height:1.6;">
-              ${visibleModesCount > 1 ? 'There are currently no Fill in Blank writing questions for this lesson. Switch to another Writing mode on the left.' : 'There are currently no Fill in Blank writing exercises added for this lesson yet.'}
+              ${showStrokeMode ? 'There are currently no writing exercises for this lesson. Switch to Stroke Writing above or continue to Speaking.' : 'There are currently no writing exercises added for this lesson yet.'}
             </p>
           </div>
           <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
@@ -7943,52 +8327,101 @@
         refreshWorkspaceTabGatingUI(lesson);
         return;
       }
-      renderQuizSectionIntoPanel({
-        panelId: 'writingModeContent',
-        sectionKey: 'writing-pinyin',
-        heading: '✍️ Fill in Blank',
-        resetBtnId: 'btnResetWritingPinyinQuiz',
-        nextBtnId: 'btnBottomNextToPronunciation',
-        nextBtnLabel: 'Continue to Speaking 🎤 →',
-        nextTab: 'speaking',
-        exercisesList: normalizeLessonExercises(lesson, pinyinWriteEx),
-        lesson
-      });
-      return;
-    }
 
-    if (activeWritingMode === 'component-match') {
-      if (!componentMatchEx.length) {
-        contentContainer.innerHTML = `
-          <div class="quiz-card-item" style="text-align:center; padding:48px 24px; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:16px; color:#64748b;">
-            <div style="font-size:2.2rem; margin-bottom:10px;" aria-hidden="true">🧩</div>
-            <h3 style="margin:0 0 8px; font-size:1.18rem; font-weight:700; color:#1e293b;">No Component Assembly Exercises</h3>
-            <p style="margin:0 auto; max-width:460px; font-size:0.95rem; line-height:1.6;">
-              There are currently no component matching questions for this lesson. Switch to Stroke Writing or Fill in Blank above.
-            </p>
-          </div>
-          <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
-            <button type="button" class="btn btn-primary btn-lg" id="btnBottomNextToPronunciation">
-              Continue to Speaking 🎤 →
-            </button>
-          </div>
-        `;
-        const btnNext = document.getElementById('btnBottomNextToPronunciation');
-        if (btnNext) btnNext.onclick = () => handleWorkspaceNextTabClick('writing', 'speaking');
-        refreshWorkspaceTabGatingUI(lesson);
-        return;
-      }
-      renderQuizSectionIntoPanel({
-        panelId: 'writingModeContent',
-        sectionKey: 'writing-comp',
-        heading: '🧩 Form Chinese Characters from Components (Questions 25–27)',
-        resetBtnId: 'btnResetWritingCompQuiz',
-        nextBtnId: 'btnBottomNextToPronunciation',
-        nextBtnLabel: 'Continue to Speaking 🎤 →',
-        nextTab: 'speaking',
-        exercisesList: normalizeLessonExercises(lesson, componentMatchEx),
-        lesson
+      const groupSlotsHtml = writingGroups
+        .map((grp, gIdx) => `<section class="lp-wg-section" id="writingGroupSlot-${gIdx}" data-wg-type="${escapeHTML(grp.type)}"></section>`)
+        .join('');
+
+      const openExtraHtml = extraWritingOpen.length
+        ? `
+          <section class="lp-wg-section lp-wg-section--extra">
+            <div class="lp-wg-section-head">
+              <div class="lp-wg-section-head-main">
+                <div class="lp-wg-section-kicker">Teacher Extra Prompts</div>
+                <h3 class="lp-wg-section-title">Open Writing Practice</h3>
+              </div>
+              <span class="lp-wg-progress-counter">${extraWritingOpen.length} ${extraWritingOpen.length === 1 ? 'Prompt' : 'Prompts'}</span>
+            </div>
+            <div class="quiz-questions-stack">
+              ${extraWritingOpen.map((it, idx) => buildExtraOpenAnswerCardHTML(it, 'writing', idx, '')).join('')}
+            </div>
+          </section>
+        `
+        : '';
+
+      contentContainer.innerHTML = `
+        <div class="lp-wg-stack">
+          ${groupSlotsHtml}
+          ${openExtraHtml}
+        </div>
+        <div class="writing-bottom-nav-bar" style="display: flex; justify-content: flex-end; margin-top: 28px;">
+          <button type="button" class="btn btn-primary btn-lg" id="btnBottomNextToPronunciation">
+            Continue to Speaking 🎤 →
+          </button>
+        </div>
+      `;
+
+      const typeLabelMap = {
+        'pinyin-write': 'Fill in Blank',
+        'sentence-translate': 'Translate the Sentence',
+        'question-from-answer': 'Write the Questions',
+        'component-match': 'Component Assembly'
+      };
+
+      writingGroups.forEach((grp, gIdx) => {
+        const slotId = `writingGroupSlot-${gIdx}`;
+        const slotEl = document.getElementById(slotId);
+        if (!slotEl) return;
+        const partPrefix = writingGroups.length > 1 ? `Part ${gIdx + 1} • ` : '';
+        const kicker = `${partPrefix}${typeLabelMap[grp.type] || 'Writing Exercise'}`;
+
+        if (grp.type === 'sentence-translate') {
+          renderSentenceTranslateSection(slotEl, lesson, grp.items, {
+            embeddedInUnifiedPage: true,
+            groupTitle: grp.groupTitle,
+            groupKicker: kicker,
+            groupKey: `writing-translate-${gIdx}`
+          });
+        } else if (grp.type === 'question-from-answer') {
+          renderQuestionFromAnswerSection(slotEl, lesson, grp.items, {
+            embeddedInUnifiedPage: true,
+            groupTitle: grp.groupTitle,
+            groupKicker: kicker,
+            groupKey: `writing-qfa-${gIdx}`
+          });
+        } else {
+          renderQuizSectionIntoPanel({
+            panelId: slotId,
+            sectionKey: `writing-grp-${gIdx}`,
+            heading: grp.groupTitle,
+            groupKicker: kicker,
+            embeddedInUnifiedPage: true,
+            resetBtnId: `btnResetWritingGrp-${gIdx}`,
+            nextBtnId: '',
+            nextBtnLabel: '',
+            nextTab: 'speaking',
+            exercisesList: grp.items,
+            lesson
+          });
+        }
       });
+
+      bindOpenAnswerCards(contentContainer, lesson);
+      contentContainer.querySelectorAll('.quiz-tts-btn:not([data-listen-play])').forEach((btn) => {
+        if (!btn.onclick) {
+          btn.onclick = () => {
+            const txt = btn.getAttribute('data-speak-text');
+            if (txt) speakChinese(txt);
+          };
+        }
+      });
+      if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
+        window.LinguaBackend.hydrateMediaElements(contentContainer);
+      }
+
+      const btnNext = document.getElementById('btnBottomNextToPronunciation');
+      if (btnNext) btnNext.onclick = () => handleWorkspaceNextTabClick('writing', 'speaking');
+      refreshWorkspaceTabGatingUI(lesson);
       return;
     }
 

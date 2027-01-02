@@ -433,7 +433,9 @@ function isTextOnlyExerciseType(typeVal: string): boolean {
     t === 'shared-text-match' ||
     t === 'fill-blank' ||
     t === 'pinyin-write' ||
-    t === 'write-hanzi'
+    t === 'write-hanzi' ||
+    t === 'sentence-translate' ||
+    t === 'question-from-answer'
   );
 }
 
@@ -442,15 +444,27 @@ function isSharedBankExerciseType(typeVal: string): boolean {
   return t === 'shared-image-match' || t === 'shared-text-match' || t === 'listening-shared-image';
 }
 
+function isGroupedExerciseType(typeVal: string): boolean {
+  const t = String(typeVal || '').trim().toLowerCase();
+  return (
+    isSharedBankExerciseType(t) ||
+    t === 'pinyin-write' ||
+    t === 'write-hanzi' ||
+    t === 'sentence-translate' ||
+    t === 'question-from-answer' ||
+    t === 'component-match'
+  );
+}
+
 function normalizeExerciseRow(r: any, idx = 0) {
   if (!r || typeof r !== 'object') return r;
   const lessonId = firstNonEmptyStr(r.lessonId, r.lesson_id, r.LessonId, r['Lesson ID']);
   const order = Number(r.order || r.sort_order || r.order_num || r.Order) || idx + 1;
   const type = (firstNonEmptyStr(r.type, r.Type) || 'multiple-choice').toLowerCase();
   const isTextOnly = isTextOnlyExerciseType(type);
-  const isSharedBank = isSharedBankExerciseType(type);
-  const groupId = isSharedBank ? firstNonEmptyStr(r.groupId, r.group_id, r.GroupId) : '';
-  const groupTitle = isSharedBank ? firstNonEmptyStr(r.groupTitle, r.group_title, r.GroupTitle) : '';
+  const isGrouped = isGroupedExerciseType(type);
+  const groupId = isGrouped ? firstNonEmptyStr(r.groupId, r.group_id, r.GroupId) : '';
+  const groupTitle = isGrouped ? firstNonEmptyStr(r.groupTitle, r.group_title, r.GroupTitle) : '';
   const pinyin = firstNonEmptyStr(r.pinyin, r.Pinyin, r.pinyinHint, r.pinyin_hint);
   const question = firstNonEmptyStr(r.question, r.Question);
   const imageUrl = firstNonEmptyStr(r.imageUrl, r.image_url, r.ImageUrl, r['Image URL'], r.questionImage, r.question_image);
@@ -19164,6 +19178,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         'write-hanzi',
         'component-match',
         'sentence-translate',
+        'question-from-answer',
         'pronunciation',
         'open-response'
       ]);
@@ -19171,8 +19186,9 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         .trim()
         .toLowerCase();
       const type = allowedTypes.has(rawType) ? rawType : skill === 'listening' ? 'listening' : skill === 'speaking' ? 'pronunciation' : 'multiple-choice';
-      const isOpenAnswer = type === 'sentence-translate' ? false : body?.isOpenAnswer !== undefined ? Boolean(body.isOpenAnswer) : Boolean(existing?.isOpenAnswer || type === 'open-response');
-      const defaultMaxPts = type === 'sentence-translate' ? 100 : isOpenAnswer ? 10 : 1;
+      const isAiGradedWriting = type === 'sentence-translate' || type === 'question-from-answer';
+      const isOpenAnswer = isAiGradedWriting ? false : body?.isOpenAnswer !== undefined ? Boolean(body.isOpenAnswer) : Boolean(existing?.isOpenAnswer || type === 'open-response');
+      const defaultMaxPts = isAiGradedWriting ? 100 : isOpenAnswer ? 10 : 1;
       const maxPointsRaw = Number(body?.maxPoints ?? existing?.maxPoints ?? defaultMaxPts);
       const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : defaultMaxPts;
       const src = body && typeof body === 'object' ? body : {};
@@ -19343,12 +19359,14 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     };
 
     const gradeSentenceTranslationWithGeminiWorker = async (params: {
+      exerciseType?: string;
       sourceSentence: string;
       referenceAnswer: string;
       acceptedAnswers?: string;
       hint?: string;
       studentAnswer: string;
     }) => {
+      const isQuestionFromAnswer = String(params.exerciseType || '').trim().toLowerCase() === 'question-from-answer';
       const apiKey = String(env.GEMINI_API_KEY || '').trim();
       const variants = splitTranslationVariantsWorker(params.referenceAnswer, params.acceptedAnswers);
       const primaryRef = variants[0] || String(params.referenceAnswer || '').trim();
@@ -19370,24 +19388,42 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         },
         required: ['verdict', 'scorePct', 'feedback', 'suggestedTranslation']
       };
-      const systemInstruction = [
-        'You are a fair, supportive English language teacher grading a student sentence-translation exercise.',
-        'The source sentence may be in ANY language (such as Myanmar/Burmese, Chinese, Japanese, etc.), and the student is translating it into natural English.',
-        'Compare the student translation against BOTH the source sentence meaning and the instructor reference English translation(s).',
-        'Accept valid natural English synonyms, contractions, and equivalent word order as "correct" (85-100%).',
-        'Award "partially_correct" (35-84%) when the core meaning is understood but there are tense, grammar, missing-word, or phrasing errors.',
-        'Award "incorrect" (0-34%) when the meaning is wrong or unrelated.',
-        'Keep feedback concise (1-2 sentences) and encouraging in clear English.'
-      ].join('\n');
-      const promptText = [
-        `Source Sentence: ${String(params.sourceSentence || '').trim()}`,
-        `Primary Reference English Answer: ${primaryRef}`,
-        variants.length > 1 ? `Other Accepted English Answers: ${variants.slice(1).join(' | ')}` : '',
-        params.hint ? `Teacher Hint / Rubric: ${String(params.hint).trim()}` : '',
-        `Student English Translation: ${String(params.studentAnswer || '').trim()}`
-      ]
-        .filter(Boolean)
-        .join('\n');
+      const systemInstruction = isQuestionFromAnswer
+        ? [
+            'You are a fair, supportive English language teacher grading a "Write the questions for the given answers" grammar exercise.',
+            'The student is shown a Given Answer statement and must write a grammatically correct English question that logically elicits that exact Given Answer.',
+            'If instructor Reference Question(s) are provided, use them as a strong guide while ALSO accepting other natural, grammatically valid English questions that match the same tense, subject, and key information in the Given Answer as "correct" (85-100%).',
+            'Award "partially_correct" (35-84%) when the question targets the right idea but has grammar, tense, auxiliary verb (do/does/did/is/are), word-order, or minor phrasing mistakes.',
+            'Award "incorrect" (0-34%) when the question does not match the Given Answer, asks for unrelated information, or is not a valid question.',
+            'Keep feedback concise (1-2 sentences) and encouraging in clear English.'
+          ].join('\n')
+        : [
+            'You are a fair, supportive English language teacher grading a student sentence-translation exercise.',
+            'The source sentence may be in ANY language (such as Myanmar/Burmese, Chinese, Japanese, etc.), and the student is translating it into natural English.',
+            'Compare the student translation against BOTH the source sentence meaning and the instructor reference English translation(s).',
+            'Accept valid natural English synonyms, contractions, and equivalent word order as "correct" (85-100%).',
+            'Award "partially_correct" (35-84%) when the core meaning is understood but there are tense, grammar, missing-word, or phrasing errors.',
+            'Award "incorrect" (0-34%) when the meaning is wrong or unrelated.',
+            'Keep feedback concise (1-2 sentences) and encouraging in clear English.'
+          ].join('\n');
+      const promptText = isQuestionFromAnswer
+        ? [
+            `Given Answer (shown to student): ${String(params.sourceSentence || '').trim()}`,
+            primaryRef ? `Primary Reference Question: ${primaryRef}` : '',
+            variants.length > 1 ? `Other Accepted Questions: ${variants.slice(1).join(' | ')}` : '',
+            `Student Written Question: ${String(params.studentAnswer || '').trim()}`
+          ]
+            .filter(Boolean)
+            .join('\n')
+        : [
+            `Source Sentence: ${String(params.sourceSentence || '').trim()}`,
+            `Primary Reference English Answer: ${primaryRef}`,
+            variants.length > 1 ? `Other Accepted English Answers: ${variants.slice(1).join(' | ')}` : '',
+            params.hint ? `Teacher Hint / Rubric: ${String(params.hint).trim()}` : '',
+            `Student English Translation: ${String(params.studentAnswer || '').trim()}`
+          ]
+            .filter(Boolean)
+            .join('\n');
 
       const payload = JSON.stringify({
         model: 'gemini-helium',
@@ -19476,16 +19512,25 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
     if (path === '/api/exercises/grade-translation' && method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as any;
+      const exerciseType =
+        String(body?.exerciseType || body?.type || 'sentence-translate').trim().toLowerCase() === 'question-from-answer'
+          ? 'question-from-answer'
+          : 'sentence-translate';
+      const isQuestionFromAnswer = exerciseType === 'question-from-answer';
       const sourceSentence = String(body?.sourceSentence || body?.question || '').trim().slice(0, 2000);
       const referenceAnswer = String(body?.referenceAnswer || body?.answer || '').trim().slice(0, 1000);
       const acceptedAnswers = String(body?.acceptedAnswers || '').trim().slice(0, 1500);
-      const hint = String(body?.hint || body?.rubricHint || '').trim().slice(0, 800);
+      const hint = isQuestionFromAnswer ? '' : String(body?.hint || body?.rubricHint || '').trim().slice(0, 800);
       const studentAnswer = String(body?.studentAnswer || '').trim().slice(0, 4000);
       const forceAi = Boolean(body?.forceAi);
       const maxPointsRaw = Number(body?.maxPoints ?? 100);
       const maxPoints = Number.isFinite(maxPointsRaw) && maxPointsRaw > 0 ? Math.min(1000, Math.round(maxPointsRaw * 10) / 10) : 100;
-      if (!studentAnswer) return fail('Please enter a translation before checking.', 400);
-      if (!referenceAnswer && !acceptedAnswers) return fail('Reference answer is not configured for this exercise.', 400);
+      if (!studentAnswer) return fail(isQuestionFromAnswer ? 'Please enter a question before checking.' : 'Please enter a translation before checking.', 400);
+      if (isQuestionFromAnswer) {
+        if (!sourceSentence) return fail('Given answer text is not configured for this exercise.', 400);
+      } else if (!referenceAnswer && !acceptedAnswers) {
+        return fail('Reference answer is not configured for this exercise.', 400);
+      }
 
       const variants = splitTranslationVariantsWorker(referenceAnswer, acceptedAnswers);
       const normStudent = normalizeTranslationForExactMatchWorker(studentAnswer);
@@ -19502,12 +19547,13 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
           scorePct: 100,
           isCorrect: true,
           gradingSource: 'exact_match',
-          aiFeedback: 'Exact match with the reference translation!',
+          aiFeedback: isQuestionFromAnswer ? 'Exact match with the expected question!' : 'Exact match with the reference translation!',
           aiSuggestion: '',
           aiGradedAt: ''
         };
       } else {
         const aiRes = await gradeSentenceTranslationWithGeminiWorker({
+          exerciseType,
           sourceSentence,
           referenceAnswer,
           acceptedAnswers,
@@ -19575,12 +19621,13 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         const existing = await env.DB.prepare('SELECT id FROM lesson_exercise_submissions WHERE id = ?').bind(deterministicId).first<any>();
         if (existing) {
           await env.DB.prepare(
-            `UPDATE lesson_exercise_submissions SET studentName=?, batchId=?, lessonTitle=?, skill='writing', exerciseType='sentence-translate', questionSnapshot=?, studentAnswer=?, selectedOption='', pronunciationScore=NULL, isCorrect=?, autoScore=?, maxPoints=?, isOpenAnswer=0, status=?, teacherScore=NULL, teacherFeedback='', gradedByUid='', gradedByName='', gradedAt='', gradingMetaJson=?, updatedAt=? WHERE id=?`
+            `UPDATE lesson_exercise_submissions SET studentName=?, batchId=?, lessonTitle=?, skill='writing', exerciseType=?, questionSnapshot=?, studentAnswer=?, selectedOption='', pronunciationScore=NULL, isCorrect=?, autoScore=?, maxPoints=?, isOpenAnswer=0, status=?, teacherScore=NULL, teacherFeedback='', gradedByUid='', gradedByName='', gradedAt='', gradingMetaJson=?, updatedAt=? WHERE id=?`
           )
             .bind(
               callerName,
               batchId,
               String(body?.lessonTitle || '').trim().slice(0, 200),
+              exerciseType,
               sourceSentence.slice(0, 800),
               studentAnswer,
               grading.isCorrect === null ? null : grading.isCorrect ? 1 : 0,
@@ -19595,7 +19642,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
         } else {
           await env.DB.prepare(
             `INSERT INTO lesson_exercise_submissions (id, studentUid, studentName, batchId, lessonId, lessonTitle, exerciseSource, exerciseId, skill, exerciseType, questionSnapshot, studentAnswer, selectedOption, pronunciationScore, isCorrect, autoScore, maxPoints, isOpenAnswer, status, teacherScore, teacherFeedback, gradedByUid, gradedByName, gradedAt, gradingMetaJson, submittedAt, updatedAt)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'writing', 'sentence-translate', ?, ?, '', NULL, ?, ?, ?, 0, ?, NULL, '', '', '', '', ?, ?, ?)`
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'writing', ?, ?, ?, '', NULL, ?, ?, ?, 0, ?, NULL, '', '', '', '', ?, ?, ?)`
           )
             .bind(
               deterministicId,
@@ -19606,6 +19653,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
               String(body?.lessonTitle || '').trim().slice(0, 200),
               exerciseSource,
               exerciseId,
+              exerciseType,
               sourceSentence.slice(0, 800),
               studentAnswer,
               grading.isCorrect === null ? null : grading.isCorrect ? 1 : 0,
@@ -20096,6 +20144,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       const referenceAnswer = String(body?.referenceAnswer ?? existing.referenceAnswer ?? '').trim();
       const acceptedAnswers = String(body?.acceptedAnswers ?? existing.acceptedAnswers ?? '').trim();
       const aiRes = await gradeSentenceTranslationWithGeminiWorker({
+        exerciseType: existing.exerciseType || 'sentence-translate',
         sourceSentence: existing.questionSnapshot || '',
         referenceAnswer,
         acceptedAnswers,

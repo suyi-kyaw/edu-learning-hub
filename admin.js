@@ -7226,7 +7226,9 @@
           v === 'shared-text-match' ||
           v === 'fill-blank' ||
           v === 'pinyin-write' ||
-          v === 'write-hanzi'
+          v === 'write-hanzi' ||
+          v === 'sentence-translate' ||
+          v === 'question-from-answer'
         );
       };
 
@@ -7235,16 +7237,28 @@
         return v === 'shared-image-match' || v === 'shared-text-match' || v === 'listening-shared-image';
       };
 
+      const isGroupedExType = (t) => {
+        const v = String(t || '').trim().toLowerCase();
+        return (
+          isSharedBankExType(v) ||
+          v === 'pinyin-write' ||
+          v === 'write-hanzi' ||
+          v === 'sentence-translate' ||
+          v === 'question-from-answer' ||
+          v === 'component-match'
+        );
+      };
+
       const normalizeAdminExerciseItem = (r, idx = 0) => {
         const type = (firstNonEmptyEx(r.type, r.Type) || 'multiple-choice').toLowerCase();
         const isTextOnly = isTextOnlyExType(type);
-        const isSharedBank = isSharedBankExType(type);
+        const isGrouped = isGroupedExType(type);
         return {
           lessonId: firstNonEmptyEx(r.lessonId, r.lesson_id, r.LessonId, r['Lesson ID']),
           order: Number(r.order || r.order_num || r.Order) || idx + 1,
           type,
-          groupId: isSharedBank ? firstNonEmptyEx(r.groupId, r.group_id, r.GroupId) : '',
-          groupTitle: isSharedBank ? firstNonEmptyEx(r.groupTitle, r.group_title, r.GroupTitle) : '',
+          groupId: isGrouped ? firstNonEmptyEx(r.groupId, r.group_id, r.GroupId) : '',
+          groupTitle: isGrouped ? firstNonEmptyEx(r.groupTitle, r.group_title, r.GroupTitle) : '',
           pinyin: firstNonEmptyEx(r.pinyin, r.Pinyin, r.pinyinHint, r.pinyin_hint),
           question: firstNonEmptyEx(r.question, r.Question),
           imageUrl: firstNonEmptyEx(r.imageUrl, r.image_url, r.ImageUrl, r['Image URL'], r.questionImage, r.question_image),
@@ -7315,7 +7329,7 @@
               ex[`option${L}Image`] = '';
             });
           }
-          if (!isSharedBankExType(ex.type)) {
+          if (!isGroupedExType(ex.type)) {
             ex.groupId = '';
             ex.groupTitle = '';
           }
@@ -7445,7 +7459,7 @@
 
       const isWritingExType = (t) => {
         const v = String(t || '').trim().toLowerCase();
-        return v === 'pinyin-write' || v === 'write-hanzi' || v === 'component-match' || v === 'sentence-translate';
+        return v === 'pinyin-write' || v === 'write-hanzi' || v === 'component-match' || v === 'sentence-translate' || v === 'question-from-answer';
       };
 
       const isReadingExType = (t) => {
@@ -7604,6 +7618,7 @@
             return `
               <option value="pinyin-write" ${qType === 'pinyin-write' || qType === 'write-hanzi' ? 'selected' : ''}>Writing: Fill in Blank</option>
               <option value="sentence-translate" ${qType === 'sentence-translate' ? 'selected' : ''}>Writing: Translate the Sentence</option>
+              <option value="question-from-answer" ${qType === 'question-from-answer' ? 'selected' : ''}>Writing: Write the questions for the given answers.</option>
               <option value="component-match" ${qType === 'component-match' ? 'selected' : ''}>Writing: Component Assembly</option>
             `;
           }
@@ -7624,6 +7639,7 @@
             <option value="fill-blank" ${qType === 'fill-blank' ? 'selected' : ''}>Reading: Fill in Blank</option>
             <option value="pinyin-write" ${qType === 'pinyin-write' || qType === 'write-hanzi' ? 'selected' : ''}>Writing: Fill in Blank</option>
             <option value="sentence-translate" ${qType === 'sentence-translate' ? 'selected' : ''}>Writing: Translate the Sentence</option>
+            <option value="question-from-answer" ${qType === 'question-from-answer' ? 'selected' : ''}>Writing: Write the questions for the given answers.</option>
             <option value="component-match" ${qType === 'component-match' ? 'selected' : ''}>Writing: Component Assembly</option>
           `;
         };
@@ -11749,7 +11765,7 @@
                         }).length;
                         const writingExCount = lessonEx.filter((x) => {
                           const t = String(x.type || '').trim().toLowerCase();
-                          return t === 'pinyin-write' || t === 'write-hanzi' || t === 'component-match' || t === 'sentence-translate';
+                          return t === 'pinyin-write' || t === 'write-hanzi' || t === 'component-match' || t === 'sentence-translate' || t === 'question-from-answer';
                         }).length;
                         const readingCount = Math.max(0, exCount - listeningCount - writingExCount);
                         const writingCount = writings.filter((x) => isSameId(x.lessonId, l.id)).length + writingExCount;
@@ -14378,7 +14394,7 @@
     };
   }
 
-  // --- Writing & Character Practice Management Modal (3 Modes) ---
+  // --- Writing & Character Practice Management Modal (Unified Grouped Single-Page Editor) ---
   function openWritingEditorModal(lessonId) {
     const lessons = state.lessonsData.Lessons || [];
     let currentLessonId = lessonId || (lessons[0] ? lessons[0].id : 'hsk2-01');
@@ -14388,105 +14404,467 @@
       return getAdminCourseSubjectId(cName) === 'chinese';
     };
 
-    const resolveDefaultWritingMode = (lid, strokeList, fillList, compList, translateList) => {
-      if (!isLessonChineseCourse(lid)) {
-        if (!fillList.length && translateList.length > 0) return 'sentence-translate';
-        return 'pinyin-write';
+    const WRITING_TYPE_META = {
+      'pinyin-write': {
+        label: 'Fill in Blank',
+        defaultMainQuestion: 'Fill in the blanks.',
+        mainQuestionPlaceholder: 'e.g. Fill in the blanks with the correct word.'
+      },
+      'sentence-translate': {
+        label: 'Translate the Sentence',
+        defaultMainQuestion: 'Translate the following sentences into English.',
+        mainQuestionPlaceholder: 'e.g. Translate the following sentences into English.'
+      },
+      'question-from-answer': {
+        label: 'Write the questions for the given answers.',
+        defaultMainQuestion: 'Write the questions for the given answers.',
+        mainQuestionPlaceholder: 'e.g. Write the questions for the given answers.'
+      },
+      'component-match': {
+        label: 'Component Assembly',
+        defaultMainQuestion: '根据部件组字。',
+        mainQuestionPlaceholder: 'e.g. 根据部件组字。 (Combine the components into characters.)'
       }
-      if (!strokeList.length && fillList.length > 0) return 'pinyin-write';
-      if (!strokeList.length && !fillList.length && translateList.length > 0) return 'sentence-translate';
-      if (!strokeList.length && !fillList.length && compList.length > 0) return 'component-match';
-      return 'stroke';
     };
 
-    let lessonWriting = (state.lessonsData.Writing || [])
-      .filter((w) => isSameId(w.lessonId, currentLessonId))
-      .map((w) => ({ ...w }));
+    const normalizeWritingType = (rawType) => {
+      const t = String(rawType || '').trim().toLowerCase();
+      if (t === 'write-hanzi' || t === 'pinyin-write') return 'pinyin-write';
+      if (t === 'sentence-translate') return 'sentence-translate';
+      if (t === 'question-from-answer') return 'question-from-answer';
+      if (t === 'component-match') return 'component-match';
+      return '';
+    };
 
-    let lessonPinyinWrite = (state.lessonsData.Exercises || [])
-      .filter((ex) => isSameId(ex.lessonId, currentLessonId) && (String(ex.type || '').trim().toLowerCase() === 'pinyin-write' || String(ex.type || '').trim().toLowerCase() === 'write-hanzi'))
-      .map((ex) => ({ ...ex }));
+    const getAvailableWritingOptions = (isChinese, includeType = '') => {
+      const list = ['pinyin-write'];
+      if (!isChinese) {
+        list.push('sentence-translate', 'question-from-answer');
+      } else {
+        list.push('component-match');
+      }
+      const normInc = normalizeWritingType(includeType);
+      if (normInc && !list.includes(normInc)) list.push(normInc);
+      return list;
+    };
 
-    let lessonSentenceTranslate = (state.lessonsData.Exercises || [])
-      .filter((ex) => isSameId(ex.lessonId, currentLessonId) && String(ex.type || '').trim().toLowerCase() === 'sentence-translate')
-      .map((ex) => ({ ...ex }));
+    const makeNewWritingGroupId = () => `wgrp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
-    let lessonComponentMatch = (state.lessonsData.Exercises || [])
-      .filter((ex) => isSameId(ex.lessonId, currentLessonId) && String(ex.type || '').trim().toLowerCase() === 'component-match')
-      .map((ex) => ({ ...ex }));
+    const createBlankSubQuestion = (type, lid, isChinese) => {
+      if (type === 'sentence-translate') {
+        return {
+          lessonId: lid,
+          type: 'sentence-translate',
+          imageUrl: '',
+          question: '',
+          answer: '',
+          optionA: '',
+          audioText: '',
+          explanation: ''
+        };
+      }
+      if (type === 'question-from-answer') {
+        return {
+          lessonId: lid,
+          type: 'question-from-answer',
+          imageUrl: '',
+          question: '',
+          answer: '',
+          optionA: '',
+          audioText: '',
+          explanation: ''
+        };
+      }
+      if (type === 'component-match') {
+        return {
+          lessonId: lid,
+          type: 'component-match',
+          question: '',
+          optionA: '',
+          optionB: '',
+          optionC: '',
+          optionD: '',
+          answer: 'D',
+          explanation: ''
+        };
+      }
+      return {
+        lessonId: lid,
+        type: 'pinyin-write',
+        imageUrl: '',
+        question: isChinese ? '他们是开车 ____。' : '',
+        pinyin: '',
+        audioText: '',
+        answer: '',
+        explanation: ''
+      };
+    };
 
-    let activeWritingEditorMode = resolveDefaultWritingMode(
-      currentLessonId,
-      lessonWriting,
-      lessonPinyinWrite,
-      lessonComponentMatch,
-      lessonSentenceTranslate
-    ); // 'stroke' | 'pinyin-write' | 'sentence-translate' | 'component-match'
+    const buildWritingGroupsForLesson = (lid) => {
+      const rawRows = (state.lessonsData.Exercises || [])
+        .map((ex, rawIdx) => ({ ex, rawIdx }))
+        .filter(({ ex }) => isSameId(ex.lessonId, lid) && Boolean(normalizeWritingType(ex.type)))
+        .sort((a, b) => {
+          const ao = Number(a.ex.order) || 0;
+          const bo = Number(b.ex.order) || 0;
+          if (ao !== bo) return ao - bo;
+          return a.rawIdx - b.rawIdx;
+        });
 
-    const reloadLessonArrays = (lid) => {
+      const groups = [];
+      const groupByKey = new Map();
+      let legacySeq = 1;
+
+      rawRows.forEach(({ ex }) => {
+        const normType = normalizeWritingType(ex.type);
+        const rawGid = String(ex.groupId || ex.group_id || '').trim();
+        const rawTitle = String(ex.groupTitle || ex.group_title || '').trim();
+        let targetGroup = null;
+
+        if (rawGid) {
+          const mapKey = `${rawGid.toLowerCase()}::${normType}`;
+          targetGroup = groupByKey.get(mapKey) || null;
+          if (!targetGroup) {
+            targetGroup = {
+              groupId: rawGid,
+              type: normType,
+              groupTitle: rawTitle,
+              items: []
+            };
+            groupByKey.set(mapKey, targetGroup);
+            groups.push(targetGroup);
+          } else if (!targetGroup.groupTitle && rawTitle) {
+            targetGroup.groupTitle = rawTitle;
+          }
+        } else {
+          const prev = groups[groups.length - 1];
+          if (prev && prev.isLegacyCluster && prev.type === normType && (!rawTitle || !prev.groupTitle || prev.groupTitle === rawTitle)) {
+            targetGroup = prev;
+            if (!targetGroup.groupTitle && rawTitle) targetGroup.groupTitle = rawTitle;
+          } else {
+            targetGroup = {
+              groupId: `wgrp-legacy-${legacySeq++}`,
+              type: normType,
+              groupTitle: rawTitle || (WRITING_TYPE_META[normType] ? WRITING_TYPE_META[normType].defaultMainQuestion : ''),
+              isLegacyCluster: true,
+              items: []
+            };
+            groups.push(targetGroup);
+          }
+        }
+
+        targetGroup.items.push({
+          ...ex,
+          type: normType
+        });
+      });
+
+      return groups.map((g) => ({
+        groupId: g.groupId,
+        type: g.type,
+        groupTitle: g.groupTitle || '',
+        items: g.items
+      }));
+    };
+
+    let lessonWriting = [];
+    let writingGroups = [];
+    let activeWritingPanel = 'exercises'; // 'exercises' | 'stroke'
+    let selectedAddGroupType = 'pinyin-write';
+    let pendingFocusGroupIdx = -1;
+
+    const reloadLessonData = (lid) => {
       currentLessonId = lid;
       lessonWriting = (state.lessonsData.Writing || [])
         .filter((w) => isSameId(w.lessonId, currentLessonId))
         .map((w) => ({ ...w }));
-      lessonPinyinWrite = (state.lessonsData.Exercises || [])
-        .filter((ex) => isSameId(ex.lessonId, currentLessonId) && (String(ex.type || '').trim().toLowerCase() === 'pinyin-write' || String(ex.type || '').trim().toLowerCase() === 'write-hanzi'))
-        .map((ex) => ({ ...ex }));
-      lessonSentenceTranslate = (state.lessonsData.Exercises || [])
-        .filter((ex) => isSameId(ex.lessonId, currentLessonId) && String(ex.type || '').trim().toLowerCase() === 'sentence-translate')
-        .map((ex) => ({ ...ex }));
-      lessonComponentMatch = (state.lessonsData.Exercises || [])
-        .filter((ex) => isSameId(ex.lessonId, currentLessonId) && String(ex.type || '').trim().toLowerCase() === 'component-match')
-        .map((ex) => ({ ...ex }));
-      activeWritingEditorMode = resolveDefaultWritingMode(
-        currentLessonId,
-        lessonWriting,
-        lessonPinyinWrite,
-        lessonComponentMatch,
-        lessonSentenceTranslate
-      );
+      writingGroups = buildWritingGroupsForLesson(currentLessonId);
+      const isChinese = isLessonChineseCourse(currentLessonId);
+      const avail = getAvailableWritingOptions(isChinese);
+      if (!avail.includes(selectedAddGroupType)) {
+        selectedAddGroupType = avail[0] || 'pinyin-write';
+      }
+      if (!isChinese && !lessonWriting.length) {
+        activeWritingPanel = 'exercises';
+      } else if (isChinese && !writingGroups.length && lessonWriting.length > 0) {
+        activeWritingPanel = 'stroke';
+      } else {
+        activeWritingPanel = 'exercises';
+      }
+    };
+
+    reloadLessonData(currentLessonId);
+
+    const renderSubQuestionHTML = (grp, gIdx, ex, qIdx, isChineseCourse) => {
+      const imgVal = String(ex.imageUrl || ex.image_url || '').trim();
+      const itemKey = `${gIdx}:${qIdx}`;
+
+      if (grp.type === 'pinyin-write') {
+        return `
+          <div class="admin-wg-item">
+            <div class="admin-wg-item-head">
+              <strong class="admin-wg-item-num">Question ${qIdx + 1}</strong>
+              <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-q-del="${itemKey}">Delete</button>
+            </div>
+
+            <div>
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px; flex-wrap:wrap;">
+                <label class="admin-wg-label">${isChineseCourse ? 'Chinese Sentence with Blank(s) *' : 'Sentence with Blank(s) *'}</label>
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" style="padding:2px 8px; font-size:0.74rem;" data-wm-pw-insert-blank="${itemKey}">+ Insert Blank (____)</button>
+              </div>
+              <input type="text" class="admin-input ${isChineseCourse ? 'chinese-kaiti' : ''}" data-wm-q-field="${itemKey}:question" data-wm-pw-question="${itemKey}" value="${escapeHTML(ex.question || '')}" placeholder="${isChineseCourse ? 'e.g. 妈妈 ____ 孩子们 ____。  or  他们是开车 ____。' : 'e.g. I ___ online games.  or  He ___ his teeth.'}" />
+            </div>
+
+            <div data-wm-pw-answers-wrap="${itemKey}">
+              ${renderAdminBlankAnswerInputsHTML({
+                prefixAttr: 'data-wm-pw-blank-ans',
+                itemIndex: itemKey,
+                questionText: ex.question || '',
+                rawAnswer: ex.answer || ''
+              })}
+            </div>
+
+            <div class="admin-wg-two-col ${isChineseCourse ? '' : 'is-single'}">
+              ${isChineseCourse ? `
+              <div>
+                <label class="admin-wg-label">Optional Sentence Pinyin</label>
+                <input type="text" class="admin-input" data-wm-q-field="${itemKey}:pinyin" value="${escapeHTML(ex.pinyin || '')}" placeholder="Optional: e.g. Tā yǒu shíhou..." />
+              </div>
+              ` : ''}
+              <div>
+                <label class="admin-wg-label">${isChineseCourse ? 'Optional Blank Pinyin Hint' : 'Optional Blank Hint (shown faintly inside blank)'}</label>
+                <input type="text" class="admin-input" data-wm-q-field="${itemKey}:audioText" value="${escapeHTML(ex.audioText || '')}" placeholder="${isChineseCourse ? 'Optional: e.g. shíhou  or  gěi;;zuòfàn' : 'Optional: e.g. play  or  verb1;;verb2 for multiple blanks'}" />
+              </div>
+            </div>
+
+            <div class="admin-wg-media-row">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                <label class="admin-wg-label" style="margin:0;">Optional Picture</label>
+                ${imgVal ? `<button type="button" class="admin-btn admin-btn-danger admin-btn-sm" style="padding:2px 8px; font-size:0.72rem;" data-wm-q-clear-img="${itemKey}">Remove Image</button>` : ''}
+              </div>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="Optional image URL or click Upload Image..." data-wm-q-field="${itemKey}:imageUrl" value="${escapeHTML(imgVal)}" />
+                <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
+                  <span>Upload</span>
+                  <input type="file" accept="image/*" data-wm-q-upload="${itemKey}" hidden />
+                </label>
+              </div>
+              <div class="admin-media-progress" data-wm-q-progress="${itemKey}" hidden>
+                <div class="admin-media-progress-head">
+                  <span class="admin-media-progress-label">Uploading…</span>
+                  <span class="admin-media-progress-pct">0%</span>
+                </div>
+                <div class="admin-media-progress-track">
+                  <div class="admin-media-progress-fill" style="width:0%;"></div>
+                </div>
+              </div>
+              ${imgVal ? `<div><img src="${escapeHTML(assetUrl(imgVal))}" data-lp-media-raw="${escapeHTML(imgVal)}" alt="Fill in Blank picture preview" style="max-height:110px; max-width:200px; width:auto; border-radius:8px; border:1px solid #cbd5e1; object-fit:cover; display:block;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return;" /></div>` : ''}
+            </div>
+
+            <div>
+              <label class="admin-wg-label">Explanation (Optional)</label>
+              <input type="text" class="admin-input" data-wm-q-field="${itemKey}:explanation" value="${escapeHTML(ex.explanation || '')}" placeholder="Optional teacher note shown after Check Answer" />
+            </div>
+          </div>
+        `;
+      }
+
+      if (grp.type === 'sentence-translate') {
+        return `
+          <div class="admin-wg-item">
+            <div class="admin-wg-item-head">
+              <strong class="admin-wg-item-num">Question ${qIdx + 1}</strong>
+              <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-q-del="${itemKey}">Delete</button>
+            </div>
+
+            <div>
+              <label class="admin-wg-label">Source Sentence (Myanmar, Chinese, etc.) *</label>
+              <textarea rows="2" class="admin-input" data-wm-q-field="${itemKey}:question" placeholder="e.g. ကျွန်တော် နေ့တိုင်း အင်္ဂလိပ်စာ လေ့လာပါတယ်။  or  我每天学习英语。">${escapeHTML(ex.question || '')}</textarea>
+            </div>
+
+            <div>
+              <label class="admin-wg-label">Reference English Answer * <span style="font-weight:400; opacity:0.8;">(exact match first, then AI &amp; Teacher override)</span></label>
+              <input type="text" class="admin-input" data-wm-q-field="${itemKey}:answer" value="${escapeHTML(ex.answer || '')}" placeholder="e.g. I study English every day." />
+            </div>
+
+            <div class="admin-wg-two-col">
+              <div>
+                <label class="admin-wg-label">Other Accepted Translations <span style="font-weight:400; opacity:0.8;">(separate with |)</span></label>
+                <input type="text" class="admin-input" data-wm-q-field="${itemKey}:optionA" value="${escapeHTML(ex.optionA || '')}" placeholder="e.g. I learn English every day. | I practice English daily." />
+              </div>
+              <div>
+                <label class="admin-wg-label">Optional Faint Hint / Vocab Cue</label>
+                <input type="text" class="admin-input" data-wm-q-field="${itemKey}:audioText" value="${escapeHTML(ex.audioText || '')}" placeholder="e.g. Use Present Simple: study / every day" />
+              </div>
+            </div>
+
+            <div class="admin-wg-media-row">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                <label class="admin-wg-label" style="margin:0;">Optional Picture</label>
+                ${imgVal ? `<button type="button" class="admin-btn admin-btn-danger admin-btn-sm" style="padding:2px 8px; font-size:0.72rem;" data-wm-q-clear-img="${itemKey}">Remove Image</button>` : ''}
+              </div>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="Optional image URL or click Upload..." data-wm-q-field="${itemKey}:imageUrl" value="${escapeHTML(imgVal)}" />
+                <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
+                  <span>Upload</span>
+                  <input type="file" accept="image/*" data-wm-q-upload="${itemKey}" hidden />
+                </label>
+              </div>
+              <div class="admin-media-progress" data-wm-q-progress="${itemKey}" hidden>
+                <div class="admin-media-progress-head">
+                  <span class="admin-media-progress-label">Uploading…</span>
+                  <span class="admin-media-progress-pct">0%</span>
+                </div>
+                <div class="admin-media-progress-track">
+                  <div class="admin-media-progress-fill" style="width:0%;"></div>
+                </div>
+              </div>
+              ${imgVal ? `<div><img src="${escapeHTML(assetUrl(imgVal))}" data-lp-media-raw="${escapeHTML(imgVal)}" alt="Translation picture preview" style="max-height:110px; max-width:200px; width:auto; border-radius:8px; border:1px solid #cbd5e1; object-fit:cover; display:block;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return;" /></div>` : ''}
+            </div>
+
+            <div>
+              <label class="admin-wg-label">Explanation / Grammar Note (Optional)</label>
+              <input type="text" class="admin-input" data-wm-q-field="${itemKey}:explanation" value="${escapeHTML(ex.explanation || '')}" placeholder="Optional grammar note shown after checking" />
+            </div>
+          </div>
+        `;
+      }
+
+      if (grp.type === 'question-from-answer') {
+        return `
+          <div class="admin-wg-item">
+            <div class="admin-wg-item-head">
+              <strong class="admin-wg-item-num">Question ${qIdx + 1}</strong>
+              <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-q-del="${itemKey}">Delete</button>
+            </div>
+
+            <div>
+              <label class="admin-wg-label">Given Answer (Shown to Student) *</label>
+              <textarea rows="2" class="admin-input" data-wm-q-field="${itemKey}:question" placeholder="e.g. I live in Yangon.  or  Yes, she speaks English.">${escapeHTML(ex.question || '')}</textarea>
+            </div>
+
+            <div class="admin-wg-two-col">
+              <div>
+                <label class="admin-wg-label">Reference Expected Question <span style="font-weight:400; opacity:0.8;">(optional)</span></label>
+                <input type="text" class="admin-input" data-wm-q-field="${itemKey}:answer" value="${escapeHTML(ex.answer || '')}" placeholder="e.g. Where do you live?" />
+              </div>
+              <div>
+                <label class="admin-wg-label">Other Accepted Questions <span style="font-weight:400; opacity:0.8;">(separate with |)</span></label>
+                <input type="text" class="admin-input" data-wm-q-field="${itemKey}:optionA" value="${escapeHTML(ex.optionA || '')}" placeholder="e.g. Where are you living? | Which city do you live in?" />
+              </div>
+            </div>
+
+            <div class="admin-wg-media-row">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                <label class="admin-wg-label" style="margin:0;">Optional Picture</label>
+                ${imgVal ? `<button type="button" class="admin-btn admin-btn-danger admin-btn-sm" style="padding:2px 8px; font-size:0.72rem;" data-wm-q-clear-img="${itemKey}">Remove Image</button>` : ''}
+              </div>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="Optional image URL or click Upload..." data-wm-q-field="${itemKey}:imageUrl" value="${escapeHTML(imgVal)}" />
+                <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
+                  <span>Upload</span>
+                  <input type="file" accept="image/*" data-wm-q-upload="${itemKey}" hidden />
+                </label>
+              </div>
+              <div class="admin-media-progress" data-wm-q-progress="${itemKey}" hidden>
+                <div class="admin-media-progress-head">
+                  <span class="admin-media-progress-label">Uploading…</span>
+                  <span class="admin-media-progress-pct">0%</span>
+                </div>
+                <div class="admin-media-progress-track">
+                  <div class="admin-media-progress-fill" style="width:0%;"></div>
+                </div>
+              </div>
+              ${imgVal ? `<div><img src="${escapeHTML(assetUrl(imgVal))}" data-lp-media-raw="${escapeHTML(imgVal)}" alt="Exercise picture preview" style="max-height:110px; max-width:200px; width:auto; border-radius:8px; border:1px solid #cbd5e1; object-fit:cover; display:block;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return;" /></div>` : ''}
+            </div>
+
+            <div>
+              <label class="admin-wg-label">Explanation / Grammar Note (Optional)</label>
+              <input type="text" class="admin-input" data-wm-q-field="${itemKey}:explanation" value="${escapeHTML(ex.explanation || '')}" placeholder="Optional grammar note shown after checking" />
+            </div>
+          </div>
+        `;
+      }
+
+      // component-match
+      return `
+        <div class="admin-wg-item">
+          <div class="admin-wg-item-head">
+            <strong class="admin-wg-item-num">Question ${qIdx + 1}</strong>
+            <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-q-del="${itemKey}">Delete</button>
+          </div>
+          <div class="admin-wg-two-col">
+            <div>
+              <label class="admin-wg-label">Components Prompt *</label>
+              <input type="text" class="admin-input" data-wm-q-field="${itemKey}:question" value="${escapeHTML(ex.question || '')}" placeholder="e.g. 不 + 懂" />
+            </div>
+            <div>
+              <label class="admin-wg-label">Correct Answer (A / B / C / D) *</label>
+              <input type="text" class="admin-input" style="font-weight:700;" data-wm-q-field="${itemKey}:answer" value="${escapeHTML(ex.answer || 'D')}" placeholder="D" />
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px;">
+            <div>
+              <label class="admin-wg-label">Option A</label>
+              <input type="text" class="admin-input" data-wm-q-field="${itemKey}:optionA" value="${escapeHTML(ex.optionA || '')}" placeholder="Opt A" />
+            </div>
+            <div>
+              <label class="admin-wg-label">Option B</label>
+              <input type="text" class="admin-input" data-wm-q-field="${itemKey}:optionB" value="${escapeHTML(ex.optionB || '')}" placeholder="Opt B" />
+            </div>
+            <div>
+              <label class="admin-wg-label">Option C</label>
+              <input type="text" class="admin-input" data-wm-q-field="${itemKey}:optionC" value="${escapeHTML(ex.optionC || '')}" placeholder="Opt C" />
+            </div>
+            <div>
+              <label class="admin-wg-label">Option D</label>
+              <input type="text" class="admin-input" data-wm-q-field="${itemKey}:optionD" value="${escapeHTML(ex.optionD || '')}" placeholder="Opt D" />
+            </div>
+          </div>
+          <div>
+            <label class="admin-wg-label">Explanation (Optional)</label>
+            <input type="text" class="admin-input" data-wm-q-field="${itemKey}:explanation" value="${escapeHTML(ex.explanation || '')}" placeholder="Explanation" />
+          </div>
+        </div>
+      `;
     };
 
     const renderWritingModalContent = () => {
-      const lesson = lessons.find((x) => isSameId(x.id, currentLessonId)) || { id: currentLessonId, title: currentLessonId };
       const isChineseCourse = isLessonChineseCourse(currentLessonId);
-      const showStrokeTab = isChineseCourse || lessonWriting.length > 0;
-      const showCompTab = isChineseCourse || lessonComponentMatch.length > 0;
-      const showTranslateTab = !isChineseCourse || lessonSentenceTranslate.length > 0;
-      if (!showStrokeTab && activeWritingEditorMode === 'stroke') {
-        activeWritingEditorMode = 'pinyin-write';
+      const showStrokeToggle = isChineseCourse || lessonWriting.length > 0;
+      if (!showStrokeToggle && activeWritingPanel === 'stroke') {
+        activeWritingPanel = 'exercises';
       }
-      if (!showCompTab && activeWritingEditorMode === 'component-match') {
-        activeWritingEditorMode = 'pinyin-write';
+      const totalGroupQuestions = writingGroups.reduce((acc, g) => acc + (Array.isArray(g.items) ? g.items.length : 0), 0);
+      const availOptions = getAvailableWritingOptions(isChineseCourse);
+      if (!availOptions.includes(selectedAddGroupType)) {
+        selectedAddGroupType = availOptions[0] || 'pinyin-write';
       }
-      if (!showTranslateTab && activeWritingEditorMode === 'sentence-translate') {
-        activeWritingEditorMode = 'pinyin-write';
-      }
+
       const container = document.getElementById('wmWritingTableContainer');
       if (!container) return;
 
-      const tabsHtml = `
-        <div style="display:flex; gap:8px; margin-bottom:14px; border-bottom:1px solid #e2e8f0; padding-bottom:10px; flex-wrap:wrap; align-items:center;">
-          ${showStrokeTab ? `
-            <button type="button" class="admin-btn ${activeWritingEditorMode === 'stroke' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="stroke">
-              🖌️ Stroke Writing (${lessonWriting.length})
-            </button>
-          ` : ''}
-          <button type="button" class="admin-btn ${activeWritingEditorMode === 'pinyin-write' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="pinyin-write">
-            ✍️ Fill in Blank (${lessonPinyinWrite.length})
-          </button>
-          ${showTranslateTab ? `
-            <button type="button" class="admin-btn ${activeWritingEditorMode === 'sentence-translate' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="sentence-translate">
-              🌐 Translate the Sentence (${lessonSentenceTranslate.length})
-            </button>
-          ` : ''}
-          ${showCompTab ? `
-            <button type="button" class="admin-btn ${activeWritingEditorMode === 'component-match' ? 'admin-btn-primary' : 'admin-btn-secondary'} admin-btn-sm" data-wm-mode="component-match">
-              🧩 Component Assembly (${lessonComponentMatch.length})
-            </button>
-          ` : ''}
-          <div style="margin-left:auto; display:flex; align-items:center; gap:8px;">
-            <strong>Lesson:</strong>
-            <select id="wmLessonSwitcher" class="admin-select" style="max-width:220px;">
+      const topToolbarHtml = `
+        <div class="admin-wg-toolbar">
+          <div class="admin-wg-toolbar-left">
+            ${showStrokeToggle ? `
+              <div class="admin-wg-seg" role="tablist" aria-label="Writing editor view">
+                <button type="button" class="admin-wg-seg-btn ${activeWritingPanel === 'exercises' ? 'is-active' : ''}" data-wm-panel="exercises" role="tab" aria-selected="${activeWritingPanel === 'exercises'}">
+                  Writing Exercises (${totalGroupQuestions})
+                </button>
+                <button type="button" class="admin-wg-seg-btn ${activeWritingPanel === 'stroke' ? 'is-active' : ''}" data-wm-panel="stroke" role="tab" aria-selected="${activeWritingPanel === 'stroke'}">
+                  Stroke Writing (${lessonWriting.length})
+                </button>
+              </div>
+            ` : `
+              <div class="admin-wg-summary-text">
+                ${writingGroups.length} exercise group${writingGroups.length === 1 ? '' : 's'} · ${totalGroupQuestions} question${totalGroupQuestions === 1 ? '' : 's'}
+              </div>
+            `}
+          </div>
+          <div class="admin-wg-lesson-pick">
+            <label for="wmLessonSwitcher">Lesson:</label>
+            <select id="wmLessonSwitcher" class="admin-select">
               ${lessons.map((l) => `<option value="${escapeHTML(l.id)}" ${isSameId(l.id, currentLessonId) ? 'selected' : ''}>${escapeHTML(l.id)} — ${escapeHTML(l.title)}</option>`).join('')}
             </select>
           </div>
@@ -14494,260 +14872,99 @@
       `;
 
       let bodyHtml = '';
-      if (activeWritingEditorMode === 'stroke') {
+      if (activeWritingPanel === 'stroke') {
         bodyHtml = `
-          <div style="display:flex; justify-content:flex-end; margin-bottom:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px; flex-wrap:wrap;">
+            <span style="font-size:0.8rem; color:#64748b;">Configure Hanzi characters for interactive Stroke Writing practice.</span>
             <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="wmAddCharBtn">+ Add Character</button>
           </div>
-          <div class="admin-table-wrap admin-wm-table-wrap" style="max-height:400px; overflow-y:auto; overflow-x:auto;">
-            <table class="admin-table admin-wm-table" style="font-size:0.85rem;">
+          <div class="admin-table-wrap admin-wm-table-wrap" style="max-height:52vh; overflow-y:auto; overflow-x:auto;">
+            <table class="admin-table" style="font-size:0.84rem; min-width:680px;">
               <thead>
                 <tr>
-                  <th style="width:68px;">#</th>
-                  <th style="min-width:250px;">Hanzi Character</th>
-                  <th style="min-width:190px;">Pinyin</th>
-                  <th style="min-width:220px;">English Meaning</th>
-                  <th style="width:84px;">Strokes</th>
-                  <th style="width:104px;">Radical</th>
-                  <th style="width:80px;">Action</th>
+                  <th style="width:58px;">#</th>
+                  <th style="min-width:140px;">Hanzi</th>
+                  <th style="min-width:130px;">Pinyin</th>
+                  <th style="min-width:150px;">Meaning</th>
+                  <th style="width:74px;">Strokes</th>
+                  <th style="width:76px;">Radical</th>
+                  <th style="width:74px;">Action</th>
                 </tr>
               </thead>
               <tbody>
                 ${lessonWriting.length ? lessonWriting.map((w, idx) => `
                   <tr>
                     <td><input type="number" class="admin-input admin-wm-num-input" data-wm-field="${idx}:order" value="${escapeHTML(w.order || idx + 1)}" /></td>
-                    <td>
-                      <input type="text" class="admin-input chinese-kaiti admin-wm-hanzi-input" data-wm-field="${idx}:character" value="${escapeHTML(w.character || '')}" placeholder="字 or 词语" />
-                    </td>
-                    <td><input type="text" class="admin-input admin-wm-text-input" data-wm-field="${idx}:pinyin" value="${escapeHTML(w.pinyin || '')}" placeholder="e.g. zǎo" /></td>
-                    <td><input type="text" class="admin-input admin-wm-text-input" data-wm-field="${idx}:meaning" value="${escapeHTML(w.meaning || '')}" placeholder="e.g. morning" /></td>
+                    <td><input type="text" class="admin-input chinese-kaiti" data-wm-field="${idx}:character" value="${escapeHTML(w.character || '')}" placeholder="字 or 词语" /></td>
+                    <td><input type="text" class="admin-input" data-wm-field="${idx}:pinyin" value="${escapeHTML(w.pinyin || '')}" placeholder="e.g. zǎo" /></td>
+                    <td><input type="text" class="admin-input" data-wm-field="${idx}:meaning" value="${escapeHTML(w.meaning || '')}" placeholder="e.g. morning" /></td>
                     <td><input type="number" class="admin-input admin-wm-num-input" data-wm-field="${idx}:strokeCount" value="${escapeHTML(w.strokeCount || 6)}" min="1" max="64" /></td>
-                    <td><input type="text" class="admin-input chinese-kaiti" style="min-width:80px;" data-wm-field="${idx}:radical" value="${escapeHTML(w.radical || '')}" placeholder="e.g. 日" /></td>
+                    <td><input type="text" class="admin-input chinese-kaiti" data-wm-field="${idx}:radical" value="${escapeHTML(w.radical || '')}" placeholder="日" /></td>
                     <td><button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-del="${idx}">Delete</button></td>
                   </tr>
-                `).join('') : `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No characters configured. Click "+ Add Character".</td></tr>`}
+                `).join('') : `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:24px;">No stroke characters configured yet. Click "+ Add Character".</td></tr>`}
               </tbody>
             </table>
           </div>
         `;
-      } else if (activeWritingEditorMode === 'pinyin-write') {
+      } else {
         bodyHtml = `
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-            <span style="font-size:0.8rem; color:#64748b;">Picture upload and Pinyin are both optional. Use <code>____</code> or <code>( )</code> for 1 or multiple inline blanks.</span>
-            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="wmAddPinyinBtn">+ Add Fill in Blank</button>
+          <div class="admin-wg-add-bar">
+            <label for="wmAddGroupTypeSel" class="admin-wg-add-label">Exercise Option</label>
+            <select id="wmAddGroupTypeSel" class="admin-select admin-wg-add-select">
+              ${availOptions.map((optVal) => `<option value="${escapeHTML(optVal)}" ${selectedAddGroupType === optVal ? 'selected' : ''}>${escapeHTML((WRITING_TYPE_META[optVal] && WRITING_TYPE_META[optVal].label) || optVal)}</option>`).join('')}
+            </select>
+            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="wmAddGroupBtn">+ Add Exercise Group</button>
           </div>
-          <div style="max-height:430px; overflow-y:auto; display:flex; flex-direction:column; gap:12px; padding-right:4px;">
-            ${lessonPinyinWrite.length ? lessonPinyinWrite.map((ex, idx) => {
-              const imgVal = String(ex.imageUrl || ex.image_url || '').trim();
+
+          <div class="admin-wg-list">
+            ${writingGroups.length ? writingGroups.map((grp, gIdx) => {
+              const grpOpts = getAvailableWritingOptions(isChineseCourse, grp.type);
+              const meta = WRITING_TYPE_META[grp.type] || WRITING_TYPE_META['pinyin-write'];
               return `
-                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:12px; display:flex; flex-direction:column; gap:10px;">
-                  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-                    <div style="display:flex; align-items:center; gap:8px;">
-                      <strong style="font-size:0.82rem; color:#0f172a;">#${idx + 1} Fill in Blank</strong>
-                      <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.76rem; color:#64748b;">
-                        Order
-                        <input type="number" class="admin-input" style="width:54px; padding:4px 6px;" data-wm-pw="${idx}:order" value="${escapeHTML(ex.order || idx + 1)}" />
-                      </label>
+                <section class="admin-wg-card" data-wm-group-card="${gIdx}">
+                  <div class="admin-wg-card-head">
+                    <div class="admin-wg-card-head-left">
+                      <span class="admin-wg-group-index">Group ${gIdx + 1}</span>
+                      <select class="admin-select admin-wg-group-type-sel" data-wm-grp-type="${gIdx}" aria-label="Exercise option for Group ${gIdx + 1}">
+                        ${grpOpts.map((optVal) => `<option value="${escapeHTML(optVal)}" ${grp.type === optVal ? 'selected' : ''}>${escapeHTML((WRITING_TYPE_META[optVal] && WRITING_TYPE_META[optVal].label) || optVal)}</option>`).join('')}
+                      </select>
+                      <span class="admin-wg-group-count">${grp.items.length} question${grp.items.length === 1 ? '' : 's'}</span>
                     </div>
-                    <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-pw-del="${idx}">Delete</button>
-                  </div>
-
-                  <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:10px; padding:10px; display:flex; flex-direction:column; gap:8px;">
-                    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-                      <label style="font-size:0.75rem; font-weight:700; color:#9a3412;">Optional Picture (Describe the Picture / Workbook Image)</label>
-                      ${
-                        imgVal
-                          ? `<button type="button" class="admin-btn admin-btn-danger admin-btn-sm" style="padding:2px 8px; font-size:0.72rem;" data-wm-pw-clear-img="${idx}">Remove Image</button>`
-                          : ''
-                      }
-                    </div>
-                    <div style="display:flex; gap:6px; align-items:center;">
-                      <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="Optional image URL or click Upload Image..." data-wm-pw="${idx}:imageUrl" value="${escapeHTML(imgVal)}" />
-                      <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
-                        <span>📷 Upload Image</span>
-                        <input type="file" accept="image/*" data-wm-pw-upload="${idx}" hidden />
-                      </label>
-                    </div>
-                    <div class="admin-media-progress" data-wm-pw-progress="${idx}" hidden>
-                      <div class="admin-media-progress-head">
-                        <span class="admin-media-progress-label">Uploading…</span>
-                        <span class="admin-media-progress-pct">0%</span>
-                      </div>
-                      <div class="admin-media-progress-track">
-                        <div class="admin-media-progress-fill" style="width:0%;"></div>
-                      </div>
-                    </div>
-                    ${
-                      imgVal
-                        ? `<div><img src="${escapeHTML(assetUrl(imgVal))}" data-lp-media-raw="${escapeHTML(imgVal)}" alt="Fill in Blank picture preview" style="max-height:130px; max-width:220px; width:auto; border-radius:10px; border:1px solid #fdba74; object-fit:cover; display:block;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return;" /></div>`
-                        : ''
-                    }
-                  </div>
-
-                  <div>
-                    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px;">
-                      <label style="font-size:0.75rem; font-weight:700; color:#1e293b;">${isChineseCourse ? 'Chinese Sentence with Blank(s) *' : 'Sentence with Blank(s) *'}</label>
-                      <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" style="padding:2px 8px; font-size:0.74rem;" data-wm-pw-insert-blank="${idx}">+ Insert Blank (____)</button>
-                    </div>
-                    <input type="text" class="admin-input ${isChineseCourse ? 'chinese-kaiti' : ''}" style="font-size:1rem;" data-wm-pw="${idx}:question" data-wm-pw-question="${idx}" value="${escapeHTML(ex.question || '')}" placeholder="${isChineseCourse ? 'e.g. 妈妈 ____ 孩子们 ____。  or  他们是开车 ____。' : 'e.g. I ___ online games.  or  He ___ his teeth.'}" />
-                  </div>
-
-                  <div data-wm-pw-answers-wrap="${idx}">
-                    ${renderAdminBlankAnswerInputsHTML({
-                      prefixAttr: 'data-wm-pw-blank-ans',
-                      itemIndex: idx,
-                      questionText: ex.question || '',
-                      rawAnswer: ex.answer || ''
-                    })}
-                  </div>
-
-                  <div style="display:grid; grid-template-columns:${isChineseCourse ? '1fr 1fr' : '1fr'}; gap:8px;">
-                    ${isChineseCourse ? `
-                    <div>
-                      <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Sentence Pinyin <span style="font-weight:400; color:#64748b;">(optional)</span></label>
-                      <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-pw="${idx}:pinyin" value="${escapeHTML(ex.pinyin || '')}" placeholder="Optional: e.g. Tā yǒu shíhou..." />
-                    </div>
-                    ` : ''}
-                    <div>
-                      <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">${isChineseCourse ? 'Optional Blank Pinyin Hint' : 'Optional Blank Hint (shown faintly inside blank)'} <span style="font-weight:400; color:#64748b;">(optional)</span></label>
-                      <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-pw="${idx}:audioText" value="${escapeHTML(ex.audioText || '')}" placeholder="${isChineseCourse ? 'Optional: e.g. shíhou  or  gěi;;zuòfàn' : 'Optional: e.g. play  or  verb1;;verb2 for multiple blanks'}" />
+                    <div class="admin-wg-card-head-actions">
+                      <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-wm-grp-move="${gIdx}:-1" ${gIdx === 0 ? 'disabled' : ''} title="Move group up">↑</button>
+                      <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-wm-grp-move="${gIdx}:1" ${gIdx === writingGroups.length - 1 ? 'disabled' : ''} title="Move group down">↓</button>
+                      <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-grp-del="${gIdx}">Delete Group</button>
                     </div>
                   </div>
 
-                  <div>
-                    <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Explanation (Optional)</label>
-                    <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-pw="${idx}:explanation" value="${escapeHTML(ex.explanation || '')}" placeholder="Optional teacher note shown after Check Answer" />
+                  <div class="admin-wg-main-q">
+                    <label class="admin-wg-label">Main Question / Section Instruction</label>
+                    <input type="text" class="admin-input" data-wm-grp-title="${gIdx}" value="${escapeHTML(grp.groupTitle || '')}" placeholder="${escapeHTML(meta.mainQuestionPlaceholder)}" />
                   </div>
-                </div>
+
+                  <div class="admin-wg-items">
+                    ${grp.items.length
+                      ? grp.items.map((ex, qIdx) => renderSubQuestionHTML(grp, gIdx, ex, qIdx, isChineseCourse)).join('')
+                      : `<div class="admin-wg-items-empty">No questions in this group yet. Click "+ Add Question to Group" below.</div>`}
+                  </div>
+
+                  <div class="admin-wg-card-foot">
+                    <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-wm-grp-add-q="${gIdx}">+ Add Question to Group</button>
+                  </div>
+                </section>
               `;
-            }).join('') : `<div style="text-align:center; color:#64748b; padding:28px; border:1px dashed #cbd5e1; border-radius:12px;">No Fill in Blank exercises yet. Click "+ Add Fill in Blank" above.</div>`}
-          </div>
-        `;
-      } else if (activeWritingEditorMode === 'sentence-translate') {
-        bodyHtml = `
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-            <span style="font-size:0.8rem; color:#64748b;">Enter a source sentence in any language (Myanmar, Chinese, etc.) and the required reference English answer. Students get instant exact-match or AI near-match grading, and AI or teachers can override the grade.</span>
-            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="wmAddTranslateBtn">+ Add Translation Question</button>
-          </div>
-          <div style="max-height:430px; overflow-y:auto; display:flex; flex-direction:column; gap:12px; padding-right:4px;">
-            ${lessonSentenceTranslate.length ? lessonSentenceTranslate.map((ex, idx) => {
-              const imgVal = String(ex.imageUrl || ex.image_url || '').trim();
-              return `
-                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:12px; display:flex; flex-direction:column; gap:10px;">
-                  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-                    <div style="display:flex; align-items:center; gap:8px;">
-                      <strong style="font-size:0.82rem; color:#0f172a;">#${idx + 1} Translate the Sentence</strong>
-                      <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.76rem; color:#64748b;">
-                        Order
-                        <input type="number" class="admin-input" style="width:54px; padding:4px 6px;" data-wm-st="${idx}:order" value="${escapeHTML(ex.order || idx + 1)}" />
-                      </label>
-                    </div>
-                    <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-st-del="${idx}">Delete</button>
-                  </div>
-
-                  <div>
-                    <label style="display:block; font-size:0.75rem; font-weight:700; color:#1e293b; margin-bottom:4px;">Source Sentence (Any Language: Myanmar, Chinese, etc.) *</label>
-                    <textarea rows="2" class="admin-input" style="font-size:0.95rem;" data-wm-st="${idx}:question" placeholder="e.g. ကျွန်တော် နေ့တိုင်း အင်္ဂလိပ်စာ လေ့လာပါတယ်။  or  我每天学习英语。">${escapeHTML(ex.question || '')}</textarea>
-                  </div>
-
-                  <div>
-                    <label style="display:block; font-size:0.75rem; font-weight:700; color:#0f172a; margin-bottom:4px;">Reference English Answer * <span style="font-weight:400; color:#64748b;">(Required — checked for exact match first, then used by AI &amp; Teacher grading)</span></label>
-                    <input type="text" class="admin-input" style="font-size:0.95rem;" data-wm-st="${idx}:answer" value="${escapeHTML(ex.answer || '')}" placeholder="e.g. I study English every day." />
-                  </div>
-
-                  <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                    <div>
-                      <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Other Accepted Translations <span style="font-weight:400; color:#64748b;">(optional, separate with |)</span></label>
-                      <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-st="${idx}:optionA" value="${escapeHTML(ex.optionA || '')}" placeholder="e.g. I learn English every day. | I practice English daily." />
-                    </div>
-                    <div>
-                      <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Optional Faint Hint / Vocab Cue <span style="font-weight:400; color:#64748b;">(optional)</span></label>
-                      <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-st="${idx}:audioText" value="${escapeHTML(ex.audioText || '')}" placeholder="e.g. Use Present Simple: study / every day" />
-                    </div>
-                  </div>
-
-                  <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:10px; padding:10px; display:flex; flex-direction:column; gap:8px;">
-                    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-                      <label style="font-size:0.75rem; font-weight:700; color:#9a3412;">Optional Picture</label>
-                      ${
-                        imgVal
-                          ? `<button type="button" class="admin-btn admin-btn-danger admin-btn-sm" style="padding:2px 8px; font-size:0.72rem;" data-wm-st-clear-img="${idx}">Remove Image</button>`
-                          : ''
-                      }
-                    </div>
-                    <div style="display:flex; gap:6px; align-items:center;">
-                      <input type="text" class="admin-input" style="font-size:0.8rem;" placeholder="Optional image URL or click Upload Image..." data-wm-st="${idx}:imageUrl" value="${escapeHTML(imgVal)}" />
-                      <label class="admin-btn admin-btn-secondary admin-btn-sm" style="margin:0; cursor:pointer; white-space:nowrap;">
-                        <span>📷 Upload Image</span>
-                        <input type="file" accept="image/*" data-wm-st-upload="${idx}" hidden />
-                      </label>
-                    </div>
-                    <div class="admin-media-progress" data-wm-st-progress="${idx}" hidden>
-                      <div class="admin-media-progress-head">
-                        <span class="admin-media-progress-label">Uploading…</span>
-                        <span class="admin-media-progress-pct">0%</span>
-                      </div>
-                      <div class="admin-media-progress-track">
-                        <div class="admin-media-progress-fill" style="width:0%;"></div>
-                      </div>
-                    </div>
-                    ${
-                      imgVal
-                        ? `<div><img src="${escapeHTML(assetUrl(imgVal))}" data-lp-media-raw="${escapeHTML(imgVal)}" alt="Translation picture preview" style="max-height:120px; max-width:220px; width:auto; border-radius:10px; border:1px solid #fdba74; object-fit:cover; display:block;" onerror="if(window.LinguaBackend && window.LinguaBackend.tryNextMediaFallback && window.LinguaBackend.tryNextMediaFallback(this, this.getAttribute('data-lp-media-raw'))) return;" /></div>`
-                        : ''
-                    }
-                  </div>
-
-                  <div>
-                    <label style="display:block; font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:3px;">Explanation / Grammar Note (Optional)</label>
-                    <input type="text" class="admin-input" style="font-size:0.82rem;" data-wm-st="${idx}:explanation" value="${escapeHTML(ex.explanation || '')}" placeholder="Optional grammar note shown after checking" />
-                  </div>
-                </div>
-              `;
-            }).join('') : `<div style="text-align:center; color:#64748b; padding:28px; border:1px dashed #cbd5e1; border-radius:12px;">No Translate the Sentence exercises yet. Click "+ Add Translation Question" above.</div>`}
-          </div>
-        `;
-      } else if (activeWritingEditorMode === 'component-match') {
-        bodyHtml = `
-          <div style="display:flex; justify-content:flex-end; margin-bottom:10px;">
-            <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" id="wmAddCompBtn">+ Add Component Assembly Exercise</button>
-          </div>
-          <div class="admin-table-wrap" style="max-height:380px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:10px;">
-            <table class="admin-table" style="font-size:0.85rem;">
-              <thead>
-                <tr>
-                  <th style="width:45px;">#</th>
-                  <th style="width:130px;">Question / Prompt</th>
-                  <th style="width:70px;">Opt A</th>
-                  <th style="width:70px;">Opt B</th>
-                  <th style="width:70px;">Opt C</th>
-                  <th style="width:70px;">Opt D</th>
-                  <th style="width:75px;">Answer (A/B/C/D)</th>
-                  <th>Explanation</th>
-                  <th style="width:70px;">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${lessonComponentMatch.length ? lessonComponentMatch.map((ex, idx) => `
-                  <tr>
-                    <td><input type="number" class="admin-input" style="width:40px;" data-wm-cm="${idx}:order" value="${escapeHTML(ex.order || idx + 1)}" /></td>
-                    <td><input type="text" class="admin-input" data-wm-cm="${idx}:question" value="${escapeHTML(ex.question || '')}" placeholder="e.g. 不 + 懂" /></td>
-                    <td><input type="text" class="admin-input" data-wm-cm="${idx}:optionA" value="${escapeHTML(ex.optionA || '')}" placeholder="Opt A" /></td>
-                    <td><input type="text" class="admin-input" data-wm-cm="${idx}:optionB" value="${escapeHTML(ex.optionB || '')}" placeholder="Opt B" /></td>
-                    <td><input type="text" class="admin-input" data-wm-cm="${idx}:optionC" value="${escapeHTML(ex.optionC || '')}" placeholder="Opt C" /></td>
-                    <td><input type="text" class="admin-input" data-wm-cm="${idx}:optionD" value="${escapeHTML(ex.optionD || '')}" placeholder="Opt D" /></td>
-                    <td><input type="text" class="admin-input" style="text-align:center; font-weight:700;" data-wm-cm="${idx}:answer" value="${escapeHTML(ex.answer || '')}" placeholder="D" /></td>
-                    <td><input type="text" class="admin-input" data-wm-cm="${idx}:explanation" value="${escapeHTML(ex.explanation || '')}" placeholder="Explanation" /></td>
-                    <td><button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-wm-cm-del="${idx}">Delete</button></td>
-                  </tr>
-                `).join('') : `<tr><td colspan="9" style="text-align:center; color:#64748b; padding:24px;">No Component Assembly exercises. Click "+ Add Component Assembly Exercise".</td></tr>`}
-              </tbody>
-            </table>
+            }).join('') : `
+              <div class="admin-wg-empty">
+                <strong>No writing exercise groups yet</strong>
+                <p>Choose an exercise option above and click <strong>+ Add Exercise Group</strong> to write a Main Question and add group questions underneath.</p>
+              </div>
+            `}
           </div>
         `;
       }
 
-      container.innerHTML = tabsHtml + bodyHtml;
+      container.innerHTML = topToolbarHtml + bodyHtml;
       if (window.LinguaBackend && typeof window.LinguaBackend.hydrateMediaElements === 'function') {
         window.LinguaBackend.hydrateMediaElements(container);
       }
@@ -14755,26 +14972,24 @@
       const switcher = document.getElementById('wmLessonSwitcher');
       if (switcher) {
         switcher.onchange = (e) => {
-          reloadLessonArrays(e.target.value);
+          reloadLessonData(e.target.value);
           renderWritingModalContent();
         };
       }
 
-      container.querySelectorAll('[data-wm-mode]').forEach((btn) => {
+      container.querySelectorAll('[data-wm-panel]').forEach((btn) => {
         btn.onclick = () => {
-          activeWritingEditorMode = btn.getAttribute('data-wm-mode') || 'stroke';
+          activeWritingPanel = btn.getAttribute('data-wm-panel') || 'exercises';
           renderWritingModalContent();
         };
       });
 
-      if (activeWritingEditorMode === 'stroke') {
+      if (activeWritingPanel === 'stroke') {
         container.querySelectorAll('[data-wm-field]').forEach((inp) => {
           inp.oninput = () => {
             const [idxStr, fieldKey] = inp.getAttribute('data-wm-field').split(':');
             const idx = Number(idxStr);
-            if (lessonWriting[idx]) {
-              lessonWriting[idx][fieldKey] = inp.value;
-            }
+            if (lessonWriting[idx]) lessonWriting[idx][fieldKey] = inp.value;
           };
         });
         container.querySelectorAll('[data-wm-del]').forEach((btn) => {
@@ -14799,286 +15014,254 @@
             renderWritingModalContent();
           };
         }
-      } else if (activeWritingEditorMode === 'pinyin-write') {
-        const bindWmBlankAnswerInputs = (rootEl) => {
-          (rootEl || container).querySelectorAll('[data-wm-pw-blank-ans]').forEach((ansInp) => {
-            ansInp.oninput = () => {
-              const [idxStr] = ansInp.getAttribute('data-wm-pw-blank-ans').split(':');
-              const idx = Number(idxStr);
-              if (!lessonPinyinWrite[idx]) return;
-              const allSlotInputs = Array.from(
-                container.querySelectorAll(`[data-wm-pw-blank-ans^="${idx}:"]`)
-              );
-              lessonPinyinWrite[idx].answer = joinAdminAnswerSlots(allSlotInputs.map((el) => el.value));
-            };
-          });
+        return;
+      }
+
+      const addTypeSel = document.getElementById('wmAddGroupTypeSel');
+      if (addTypeSel) {
+        addTypeSel.onchange = () => {
+          selectedAddGroupType = addTypeSel.value || 'pinyin-write';
         };
-        bindWmBlankAnswerInputs(container);
+      }
+      const addGroupBtn = document.getElementById('wmAddGroupBtn');
+      if (addGroupBtn) {
+        addGroupBtn.onclick = () => {
+          const chosenType = (addTypeSel && addTypeSel.value) || selectedAddGroupType || 'pinyin-write';
+          selectedAddGroupType = chosenType;
+          const meta = WRITING_TYPE_META[chosenType] || WRITING_TYPE_META['pinyin-write'];
+          writingGroups.push({
+            groupId: makeNewWritingGroupId(),
+            type: chosenType,
+            groupTitle: meta.defaultMainQuestion || '',
+            items: [createBlankSubQuestion(chosenType, currentLessonId, isChineseCourse)]
+          });
+          pendingFocusGroupIdx = writingGroups.length - 1;
+          renderWritingModalContent();
+        };
+      }
 
-        container.querySelectorAll('[data-wm-pw]').forEach((inp) => {
-          inp.oninput = () => {
-            const [idxStr, fieldKey] = inp.getAttribute('data-wm-pw').split(':');
-            const idx = Number(idxStr);
-            if (!lessonPinyinWrite[idx]) return;
-            const prevVal = String(lessonPinyinWrite[idx][fieldKey] || '');
-            lessonPinyinWrite[idx][fieldKey] = inp.value;
-            if (fieldKey === 'question') {
-              const prevSlots = Math.max(1, countAdminFillBlanks(prevVal));
-              const nextSlots = Math.max(1, countAdminFillBlanks(inp.value));
-              if (prevSlots !== nextSlots) {
-                const wrap = container.querySelector(`[data-wm-pw-answers-wrap="${idx}"]`);
-                if (wrap) {
-                  wrap.innerHTML = renderAdminBlankAnswerInputsHTML({
-                    prefixAttr: 'data-wm-pw-blank-ans',
-                    itemIndex: idx,
-                    questionText: inp.value,
-                    rawAnswer: lessonPinyinWrite[idx].answer || ''
-                  });
-                  bindWmBlankAnswerInputs(wrap);
-                }
-              }
-            }
-          };
-          const [, fk] = inp.getAttribute('data-wm-pw').split(':');
-          if (fk === 'imageUrl') {
-            inp.onchange = () => renderWritingModalContent();
+      container.querySelectorAll('[data-wm-grp-type]').forEach((sel) => {
+        sel.onchange = () => {
+          const gIdx = Number(sel.getAttribute('data-wm-grp-type'));
+          const grp = writingGroups[gIdx];
+          if (!grp) return;
+          const prevMeta = WRITING_TYPE_META[grp.type];
+          const nextType = normalizeWritingType(sel.value) || 'pinyin-write';
+          const nextMeta = WRITING_TYPE_META[nextType];
+          grp.type = nextType;
+          if (!String(grp.groupTitle || '').trim() || (prevMeta && grp.groupTitle === prevMeta.defaultMainQuestion)) {
+            grp.groupTitle = (nextMeta && nextMeta.defaultMainQuestion) || '';
           }
-        });
+          grp.items = (grp.items || []).map((it) => ({
+            ...createBlankSubQuestion(nextType, currentLessonId, isChineseCourse),
+            question: it.question || '',
+            answer: it.answer || '',
+            optionA: nextType === 'sentence-translate' || nextType === 'question-from-answer' || nextType === 'component-match' ? (it.optionA || '') : '',
+            optionB: nextType === 'component-match' ? (it.optionB || '') : '',
+            optionC: nextType === 'component-match' ? (it.optionC || '') : '',
+            optionD: nextType === 'component-match' ? (it.optionD || '') : '',
+            imageUrl: nextType === 'component-match' ? '' : (it.imageUrl || it.image_url || ''),
+            pinyin: nextType === 'pinyin-write' ? (it.pinyin || '') : '',
+            audioText: nextType === 'question-from-answer' ? '' : (it.audioText || ''),
+            explanation: it.explanation || ''
+          }));
+          renderWritingModalContent();
+        };
+      });
 
-        container.querySelectorAll('[data-wm-pw-insert-blank]').forEach((btn) => {
-          btn.onclick = () => {
-            const idx = Number(btn.getAttribute('data-wm-pw-insert-blank'));
-            const row = lessonPinyinWrite[idx];
-            const qInp = container.querySelector(`[data-wm-pw-question="${idx}"]`);
-            if (!row || !qInp) return;
-            const cur = String(qInp.value || '');
-            const start = typeof qInp.selectionStart === 'number' ? qInp.selectionStart : cur.length;
-            const end = typeof qInp.selectionEnd === 'number' ? qInp.selectionEnd : cur.length;
-            const nextVal = `${cur.slice(0, start)} ____ ${cur.slice(end)}`.replace(/\s{2,}/g, ' ');
-            qInp.value = nextVal;
-            row.question = nextVal;
-            const wrap = container.querySelector(`[data-wm-pw-answers-wrap="${idx}"]`);
-            if (wrap) {
-              wrap.innerHTML = renderAdminBlankAnswerInputsHTML({
-                prefixAttr: 'data-wm-pw-blank-ans',
-                itemIndex: idx,
-                questionText: nextVal,
-                rawAnswer: row.answer || ''
-              });
-              bindWmBlankAnswerInputs(wrap);
+      container.querySelectorAll('[data-wm-grp-title]').forEach((inp) => {
+        inp.oninput = () => {
+          const gIdx = Number(inp.getAttribute('data-wm-grp-title'));
+          if (writingGroups[gIdx]) writingGroups[gIdx].groupTitle = inp.value;
+        };
+      });
+
+      container.querySelectorAll('[data-wm-grp-move]').forEach((btn) => {
+        btn.onclick = () => {
+          const [gIdxStr, deltaStr] = btn.getAttribute('data-wm-grp-move').split(':');
+          const gIdx = Number(gIdxStr);
+          const nextIdx = gIdx + Number(deltaStr);
+          if (nextIdx < 0 || nextIdx >= writingGroups.length) return;
+          const [moved] = writingGroups.splice(gIdx, 1);
+          writingGroups.splice(nextIdx, 0, moved);
+          renderWritingModalContent();
+        };
+      });
+
+      container.querySelectorAll('[data-wm-grp-del]').forEach((btn) => {
+        btn.onclick = () => {
+          const gIdx = Number(btn.getAttribute('data-wm-grp-del'));
+          writingGroups.splice(gIdx, 1);
+          renderWritingModalContent();
+        };
+      });
+
+      container.querySelectorAll('[data-wm-grp-add-q]').forEach((btn) => {
+        btn.onclick = () => {
+          const gIdx = Number(btn.getAttribute('data-wm-grp-add-q'));
+          const grp = writingGroups[gIdx];
+          if (!grp) return;
+          grp.items.push(createBlankSubQuestion(grp.type, currentLessonId, isChineseCourse));
+          renderWritingModalContent();
+        };
+      });
+
+      const bindBlankAnswersForRoot = (rootEl) => {
+        (rootEl || container).querySelectorAll('[data-wm-pw-blank-ans]').forEach((ansInp) => {
+          ansInp.oninput = () => {
+            const parts = ansInp.getAttribute('data-wm-pw-blank-ans').split(':');
+            const gIdx = Number(parts[0]);
+            const qIdx = Number(parts[1]);
+            const item = writingGroups[gIdx] && writingGroups[gIdx].items[qIdx];
+            if (!item) return;
+            const prefix = `${gIdx}:${qIdx}:`;
+            const allSlotInputs = Array.from(container.querySelectorAll(`[data-wm-pw-blank-ans^="${prefix}"]`));
+            item.answer = joinAdminAnswerSlots(allSlotInputs.map((el) => el.value));
+          };
+        });
+      };
+      bindBlankAnswersForRoot(container);
+
+      container.querySelectorAll('[data-wm-q-field]').forEach((inp) => {
+        const parts = inp.getAttribute('data-wm-q-field').split(':');
+        const gIdx = Number(parts[0]);
+        const qIdx = Number(parts[1]);
+        const fieldKey = parts[2];
+        inp.oninput = () => {
+          const grp = writingGroups[gIdx];
+          const item = grp && grp.items[qIdx];
+          if (!item) return;
+          const prevVal = String(item[fieldKey] || '');
+          item[fieldKey] = inp.value;
+          if (fieldKey === 'imageUrl') {
+            item.image_url = inp.value;
+          }
+          if (grp.type === 'pinyin-write' && fieldKey === 'question') {
+            const prevSlots = Math.max(1, countAdminFillBlanks(prevVal));
+            const nextSlots = Math.max(1, countAdminFillBlanks(inp.value));
+            if (prevSlots !== nextSlots) {
+              const itemKey = `${gIdx}:${qIdx}`;
+              const wrap = container.querySelector(`[data-wm-pw-answers-wrap="${itemKey}"]`);
+              if (wrap) {
+                wrap.innerHTML = renderAdminBlankAnswerInputsHTML({
+                  prefixAttr: 'data-wm-pw-blank-ans',
+                  itemIndex: itemKey,
+                  questionText: inp.value,
+                  rawAnswer: item.answer || ''
+                });
+                bindBlankAnswersForRoot(wrap);
+              }
             }
-            qInp.focus();
-          };
-        });
-
-        container.querySelectorAll('[data-wm-pw-clear-img]').forEach((btn) => {
-          btn.onclick = () => {
-            const idx = Number(btn.getAttribute('data-wm-pw-clear-img'));
-            if (!lessonPinyinWrite[idx]) return;
-            lessonPinyinWrite[idx].imageUrl = '';
-            lessonPinyinWrite[idx].image_url = '';
-            renderWritingModalContent();
-          };
-        });
-
-        container.querySelectorAll('[data-wm-pw-upload]').forEach((fileInp) => {
-          fileInp.onchange = async () => {
-            const file = fileInp.files && fileInp.files[0];
-            if (!file) return;
-            const idx = Number(fileInp.getAttribute('data-wm-pw-upload'));
-            const progEl = container.querySelector(`[data-wm-pw-progress="${idx}"]`);
-            const progLabelEl = progEl ? progEl.querySelector('.admin-media-progress-label') : null;
-            const progPctEl = progEl ? progEl.querySelector('.admin-media-progress-pct') : null;
-            const progFillEl = progEl ? progEl.querySelector('.admin-media-progress-fill') : null;
-            const setWmProgress = (visible, pct, label) => {
-              if (!progEl) return;
-              progEl.hidden = !visible;
-              if (visible) {
-                const safePct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
-                if (progLabelEl && label) progLabelEl.textContent = label;
-                if (progPctEl) progPctEl.textContent = `${safePct}%`;
-                if (progFillEl) progFillEl.style.width = `${safePct}%`;
-              }
-            };
-            try {
-              setSyncStatus(`Uploading ${file.name}…`);
-              setWmProgress(true, 10, `Uploading ${file.name}…`);
-              const result = await uploadAdminMediaFile(file, 'image', ({ percent, label }) => {
-                setWmProgress(true, percent, label);
-                if (label) setSyncStatus(label);
-              });
-              setWmProgress(false);
-              if (lessonPinyinWrite[idx]) {
-                lessonPinyinWrite[idx].imageUrl = result.url;
-                lessonPinyinWrite[idx].image_url = result.url;
-              }
-              renderWritingModalContent();
-              if (result.firebaseMediaSynced && result.uploadedToServer) {
-                setSyncStatus('Saved to Firebase Cloud + GitHub/Cloudflare');
-                toast(`Uploaded ${file.name} to Firebase Cloud + GitHub/Cloudflare for Fill in Blank #${idx + 1}.`);
-              } else if (result.firebaseMediaSynced) {
-                setSyncStatus('Saved to Firebase Cloud');
-                toast(`Saved ${file.name} to Firebase Cloud for Fill in Blank #${idx + 1} (loads across all devices without VPN).`);
-              } else {
-                toast(`Uploaded ${file.name} for Fill in Blank #${idx + 1}.`);
-              }
-            } catch (err) {
-              setWmProgress(false);
-              setSyncStatus('Media error');
-              toast(err instanceof Error ? err.message : 'Failed to upload image.', 'error');
-            } finally {
-              fileInp.value = '';
-            }
-          };
-        });
-
-        container.querySelectorAll('[data-wm-pw-del]').forEach((btn) => {
-          btn.onclick = () => {
-            const idx = Number(btn.getAttribute('data-wm-pw-del'));
-            lessonPinyinWrite.splice(idx, 1);
-            renderWritingModalContent();
-          };
-        });
-
-        const addPwBtn = document.getElementById('wmAddPinyinBtn');
-        if (addPwBtn) {
-          addPwBtn.onclick = () => {
-            lessonPinyinWrite.push({
-              lessonId: currentLessonId,
-              order: lessonPinyinWrite.length + 1,
-              type: 'pinyin-write',
-              imageUrl: '',
-              question: isChineseCourse ? '他们是开车 ____。' : '',
-              pinyin: '',
-              audioText: '',
-              answer: '',
-              explanation: ''
-            });
-            renderWritingModalContent();
-          };
+          }
+        };
+        if (fieldKey === 'imageUrl') {
+          inp.onchange = () => renderWritingModalContent();
         }
-      } else if (activeWritingEditorMode === 'sentence-translate') {
-        container.querySelectorAll('[data-wm-st]').forEach((inp) => {
-          inp.oninput = () => {
-            const [idxStr, fieldKey] = inp.getAttribute('data-wm-st').split(':');
-            const idx = Number(idxStr);
-            if (!lessonSentenceTranslate[idx]) return;
-            lessonSentenceTranslate[idx][fieldKey] = inp.value;
-            if (fieldKey === 'imageUrl') {
-              lessonSentenceTranslate[idx].image_url = inp.value;
-            }
-          };
-        });
-        container.querySelectorAll('[data-wm-st-clear-img]').forEach((btn) => {
-          btn.onclick = () => {
-            const idx = Number(btn.getAttribute('data-wm-st-clear-img'));
-            if (!lessonSentenceTranslate[idx]) return;
-            lessonSentenceTranslate[idx].imageUrl = '';
-            lessonSentenceTranslate[idx].image_url = '';
-            renderWritingModalContent();
-          };
-        });
-        container.querySelectorAll('[data-wm-st-upload]').forEach((fileInp) => {
-          fileInp.onchange = async () => {
-            const file = fileInp.files && fileInp.files[0];
-            if (!file) return;
-            const idx = Number(fileInp.getAttribute('data-wm-st-upload'));
-            const progEl = container.querySelector(`[data-wm-st-progress="${idx}"]`);
-            const progLabelEl = progEl ? progEl.querySelector('.admin-media-progress-label') : null;
-            const progPctEl = progEl ? progEl.querySelector('.admin-media-progress-pct') : null;
-            const progFillEl = progEl ? progEl.querySelector('.admin-media-progress-fill') : null;
-            const setStProgress = (visible, pct, label) => {
-              if (!progEl) return;
-              progEl.hidden = !visible;
-              if (visible) {
-                const safePct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
-                if (progLabelEl && label) progLabelEl.textContent = label;
-                if (progPctEl) progPctEl.textContent = `${safePct}%`;
-                if (progFillEl) progFillEl.style.width = `${safePct}%`;
-              }
-            };
-            try {
-              setSyncStatus(`Uploading ${file.name}…`);
-              setStProgress(true, 10, `Uploading ${file.name}…`);
-              const result = await uploadAdminMediaFile(file, 'image', ({ percent, label }) => {
-                setStProgress(true, percent, label);
-                if (label) setSyncStatus(label);
-              });
-              setStProgress(false);
-              if (lessonSentenceTranslate[idx]) {
-                lessonSentenceTranslate[idx].imageUrl = result.url;
-                lessonSentenceTranslate[idx].image_url = result.url;
-              }
-              renderWritingModalContent();
-              toast(`Uploaded ${file.name} for Translation #${idx + 1}.`);
-            } catch (err) {
-              setStProgress(false);
-              setSyncStatus('Media error');
-              toast(err instanceof Error ? err.message : 'Failed to upload image.', 'error');
-            } finally {
-              fileInp.value = '';
-            }
-          };
-        });
-        container.querySelectorAll('[data-wm-st-del]').forEach((btn) => {
-          btn.onclick = () => {
-            const idx = Number(btn.getAttribute('data-wm-st-del'));
-            lessonSentenceTranslate.splice(idx, 1);
-            renderWritingModalContent();
-          };
-        });
-        const addStBtn = document.getElementById('wmAddTranslateBtn');
-        if (addStBtn) {
-          addStBtn.onclick = () => {
-            lessonSentenceTranslate.push({
-              lessonId: currentLessonId,
-              order: lessonSentenceTranslate.length + 1,
-              type: 'sentence-translate',
-              imageUrl: '',
-              question: '',
-              answer: '',
-              optionA: '',
-              audioText: '',
-              explanation: ''
+      });
+
+      container.querySelectorAll('[data-wm-pw-insert-blank]').forEach((btn) => {
+        btn.onclick = () => {
+          const itemKey = btn.getAttribute('data-wm-pw-insert-blank');
+          const [gIdxStr, qIdxStr] = itemKey.split(':');
+          const item = writingGroups[Number(gIdxStr)] && writingGroups[Number(gIdxStr)].items[Number(qIdxStr)];
+          const qInp = container.querySelector(`[data-wm-pw-question="${itemKey}"]`);
+          if (!item || !qInp) return;
+          const cur = String(qInp.value || '');
+          const start = typeof qInp.selectionStart === 'number' ? qInp.selectionStart : cur.length;
+          const end = typeof qInp.selectionEnd === 'number' ? qInp.selectionEnd : cur.length;
+          const nextVal = `${cur.slice(0, start)} ____ ${cur.slice(end)}`.replace(/\s{2,}/g, ' ');
+          qInp.value = nextVal;
+          item.question = nextVal;
+          const wrap = container.querySelector(`[data-wm-pw-answers-wrap="${itemKey}"]`);
+          if (wrap) {
+            wrap.innerHTML = renderAdminBlankAnswerInputsHTML({
+              prefixAttr: 'data-wm-pw-blank-ans',
+              itemIndex: itemKey,
+              questionText: nextVal,
+              rawAnswer: item.answer || ''
             });
-            renderWritingModalContent();
-          };
-        }
-      } else if (activeWritingEditorMode === 'component-match') {
-        container.querySelectorAll('[data-wm-cm]').forEach((inp) => {
-          inp.oninput = () => {
-            const [idxStr, fieldKey] = inp.getAttribute('data-wm-cm').split(':');
-            const idx = Number(idxStr);
-            if (lessonComponentMatch[idx]) {
-              lessonComponentMatch[idx][fieldKey] = inp.value;
+            bindBlankAnswersForRoot(wrap);
+          }
+          qInp.focus();
+        };
+      });
+
+      container.querySelectorAll('[data-wm-q-clear-img]').forEach((btn) => {
+        btn.onclick = () => {
+          const [gIdxStr, qIdxStr] = btn.getAttribute('data-wm-q-clear-img').split(':');
+          const item = writingGroups[Number(gIdxStr)] && writingGroups[Number(gIdxStr)].items[Number(qIdxStr)];
+          if (!item) return;
+          item.imageUrl = '';
+          item.image_url = '';
+          renderWritingModalContent();
+        };
+      });
+
+      container.querySelectorAll('[data-wm-q-upload]').forEach((fileInp) => {
+        fileInp.onchange = async () => {
+          const file = fileInp.files && fileInp.files[0];
+          if (!file) return;
+          const itemKey = fileInp.getAttribute('data-wm-q-upload');
+          const [gIdxStr, qIdxStr] = itemKey.split(':');
+          const gIdx = Number(gIdxStr);
+          const qIdx = Number(qIdxStr);
+          const progEl = container.querySelector(`[data-wm-q-progress="${itemKey}"]`);
+          const progLabelEl = progEl ? progEl.querySelector('.admin-media-progress-label') : null;
+          const progPctEl = progEl ? progEl.querySelector('.admin-media-progress-pct') : null;
+          const progFillEl = progEl ? progEl.querySelector('.admin-media-progress-fill') : null;
+          const setProg = (visible, pct, label) => {
+            if (!progEl) return;
+            progEl.hidden = !visible;
+            if (visible) {
+              const safePct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+              if (progLabelEl && label) progLabelEl.textContent = label;
+              if (progPctEl) progPctEl.textContent = `${safePct}%`;
+              if (progFillEl) progFillEl.style.width = `${safePct}%`;
             }
           };
-        });
-        container.querySelectorAll('[data-wm-cm-del]').forEach((btn) => {
-          btn.onclick = () => {
-            const idx = Number(btn.getAttribute('data-wm-cm-del'));
-            lessonComponentMatch.splice(idx, 1);
-            renderWritingModalContent();
-          };
-        });
-        const addCmBtn = document.getElementById('wmAddCompBtn');
-        if (addCmBtn) {
-          addCmBtn.onclick = () => {
-            lessonComponentMatch.push({
-              lessonId: currentLessonId,
-              order: lessonComponentMatch.length + 1,
-              type: 'component-match',
-              groupTitle: '根据部件组字。',
-              question: '',
-              optionA: '',
-              optionB: '',
-              optionC: '',
-              optionD: '',
-              answer: 'D',
-              explanation: ''
+          try {
+            setSyncStatus(`Uploading ${file.name}…`);
+            setProg(true, 10, `Uploading ${file.name}…`);
+            const result = await uploadAdminMediaFile(file, 'image', ({ percent, label }) => {
+              setProg(true, percent, label);
+              if (label) setSyncStatus(label);
             });
+            setProg(false);
+            const item = writingGroups[gIdx] && writingGroups[gIdx].items[qIdx];
+            if (item) {
+              item.imageUrl = result.url;
+              item.image_url = result.url;
+            }
             renderWritingModalContent();
-          };
+            toast(`Uploaded ${file.name} for Group ${gIdx + 1}, Question ${qIdx + 1}.`);
+          } catch (err) {
+            setProg(false);
+            setSyncStatus('Media error');
+            toast(err instanceof Error ? err.message : 'Failed to upload image.', 'error');
+          } finally {
+            fileInp.value = '';
+          }
+        };
+      });
+
+      container.querySelectorAll('[data-wm-q-del]').forEach((btn) => {
+        btn.onclick = () => {
+          const [gIdxStr, qIdxStr] = btn.getAttribute('data-wm-q-del').split(':');
+          const grp = writingGroups[Number(gIdxStr)];
+          if (!grp) return;
+          grp.items.splice(Number(qIdxStr), 1);
+          renderWritingModalContent();
+        };
+      });
+
+      if (pendingFocusGroupIdx >= 0) {
+        const focusIdx = pendingFocusGroupIdx;
+        pendingFocusGroupIdx = -1;
+        const targetInp = container.querySelector(`[data-wm-grp-title="${focusIdx}"]`);
+        if (targetInp) {
+          targetInp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          targetInp.focus();
+          targetInp.select();
         }
       }
     };
@@ -15086,8 +15269,8 @@
     openModal(`
       <div class="admin-panel-head" style="margin-bottom:14px;">
         <div>
-          <h2>Writing &amp; Character Practice Management</h2>
-          <p>Configure Stroke Writing characters, Fill in Blank questions (with optional pictures &amp; Pinyin), and Component Assembly exercises for your lessons.</p>
+          <h2>Writing Exercise Editor</h2>
+          <p>Choose an exercise option, write the Main Question, and add group questions below. All writing exercises appear together on one page.</p>
         </div>
         <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" id="wmCloseBtn">✕</button>
       </div>
@@ -15098,23 +15281,40 @@
         <button type="button" class="admin-btn admin-btn-secondary" id="wmCancelBtn">Cancel</button>
         <button type="button" class="admin-btn admin-btn-primary" id="wmSaveBtn">💾 Save Writing Data</button>
       </div>
-    `, { wide: true });
+    `);
 
     renderWritingModalContent();
-    setModalDirtySnapshot(() => JSON.stringify({ writing: lessonWriting, pinyinWrite: lessonPinyinWrite, sentenceTranslate: lessonSentenceTranslate, compMatch: lessonComponentMatch }));
+    setModalDirtySnapshot(() => JSON.stringify({ writing: lessonWriting, groups: writingGroups }));
 
     document.getElementById('wmCloseBtn').onclick = requestCloseModal;
     document.getElementById('wmCancelBtn').onclick = requestCloseModal;
 
     document.getElementById('wmSaveBtn').onclick = async () => {
-      const missingTranslateAnswerIdx = lessonSentenceTranslate.findIndex(
-        (ex) => String(ex.question || '').trim() && !String(ex.answer || '').trim()
-      );
-      if (missingTranslateAnswerIdx >= 0) {
-        activeWritingEditorMode = 'sentence-translate';
-        renderWritingModalContent();
-        toast(`Please set a Reference English Answer for Translation #${missingTranslateAnswerIdx + 1} before saving.`, 'error');
-        return;
+      for (let gIdx = 0; gIdx < writingGroups.length; gIdx++) {
+        const grp = writingGroups[gIdx];
+        const items = Array.isArray(grp.items) ? grp.items : [];
+        if (grp.type === 'sentence-translate') {
+          const missingIdx = items.findIndex((ex) => String(ex.question || '').trim() && !String(ex.answer || '').trim());
+          if (missingIdx >= 0) {
+            activeWritingPanel = 'exercises';
+            renderWritingModalContent();
+            toast(`Group ${gIdx + 1}, Question ${missingIdx + 1}: Please set a Reference English Answer before saving.`, 'error');
+            return;
+          }
+        }
+        if (grp.type === 'question-from-answer') {
+          const missingIdx = items.findIndex(
+            (ex) =>
+              !String(ex.question || '').trim() &&
+              (String(ex.answer || '').trim() || String(ex.optionA || '').trim() || String(ex.explanation || '').trim())
+          );
+          if (missingIdx >= 0) {
+            activeWritingPanel = 'exercises';
+            renderWritingModalContent();
+            toast(`Group ${gIdx + 1}, Question ${missingIdx + 1}: Please enter the Given Answer before saving.`, 'error');
+            return;
+          }
+        }
       }
 
       const saveBtn = document.getElementById('wmSaveBtn');
@@ -15135,66 +15335,92 @@
             radical: String(w.radical || '').trim()
           }));
 
-        const cleanedPinyin = lessonPinyinWrite
-          .filter(
-            (ex) =>
-              String(ex.pinyin || '').trim() ||
-              String(ex.answer || '').trim() ||
-              String(ex.question || '').trim() ||
-              String(ex.imageUrl || ex.image_url || '').trim()
-          )
-          .map((ex, i) => {
-            const cleanImg = String(ex.imageUrl || ex.image_url || '').trim();
-            return {
-              ...ex,
-              lessonId: currentLessonId,
-              order: Number(ex.order) || i + 1,
-              type: 'pinyin-write',
-              imageUrl: cleanImg,
-              image_url: cleanImg,
-              question: String(ex.question || '').trim(),
-              pinyin: String(ex.pinyin || '').trim(),
-              answer: String(ex.answer || '').trim(),
-              audioText: String(ex.audioText || '').trim(),
-              explanation: String(ex.explanation || '').trim()
-            };
-          });
+        const cleanedWritingExercises = [];
+        let seqOrder = 1;
 
-        const cleanedTranslate = lessonSentenceTranslate
-          .filter((ex) => String(ex.question || '').trim() || String(ex.answer || '').trim())
-          .map((ex, i) => {
-            const cleanImg = String(ex.imageUrl || ex.image_url || '').trim();
-            return {
-              ...ex,
-              lessonId: currentLessonId,
-              order: Number(ex.order) || i + 1,
-              type: 'sentence-translate',
-              imageUrl: cleanImg,
-              image_url: cleanImg,
-              question: String(ex.question || '').trim(),
-              answer: String(ex.answer || '').trim(),
-              optionA: String(ex.optionA || '').trim(),
-              audioText: String(ex.audioText || '').trim(),
-              explanation: String(ex.explanation || '').trim()
-            };
-          });
+        writingGroups.forEach((grp, gIdx) => {
+          const gId = String(grp.groupId || '').trim() || `wgrp-${gIdx + 1}`;
+          const gTitle = String(grp.groupTitle || '').trim();
+          const items = Array.isArray(grp.items) ? grp.items : [];
 
-        const cleanedComp = lessonComponentMatch
-          .filter((ex) => String(ex.question || '').trim() || String(ex.answer || '').trim())
-          .map((ex, i) => ({
-            ...ex,
-            lessonId: currentLessonId,
-            order: Number(ex.order) || i + 1,
-            type: 'component-match',
-            groupTitle: String(ex.groupTitle || '根据部件组字。').trim(),
-            question: String(ex.question || '').trim(),
-            optionA: String(ex.optionA || '').trim(),
-            optionB: String(ex.optionB || '').trim(),
-            optionC: String(ex.optionC || '').trim(),
-            optionD: String(ex.optionD || '').trim(),
-            answer: String(ex.answer || 'D').trim(),
-            explanation: String(ex.explanation || '').trim()
-          }));
+          items.forEach((ex) => {
+            const cleanImg = String(ex.imageUrl || ex.image_url || '').trim();
+            if (grp.type === 'pinyin-write') {
+              const hasContent =
+                String(ex.pinyin || '').trim() ||
+                String(ex.answer || '').trim() ||
+                String(ex.question || '').trim() ||
+                cleanImg;
+              if (!hasContent) return;
+              cleanedWritingExercises.push({
+                ...ex,
+                lessonId: currentLessonId,
+                order: seqOrder++,
+                type: 'pinyin-write',
+                groupId: gId,
+                groupTitle: gTitle,
+                imageUrl: cleanImg,
+                image_url: cleanImg,
+                question: String(ex.question || '').trim(),
+                pinyin: String(ex.pinyin || '').trim(),
+                answer: String(ex.answer || '').trim(),
+                audioText: String(ex.audioText || '').trim(),
+                explanation: String(ex.explanation || '').trim()
+              });
+            } else if (grp.type === 'sentence-translate') {
+              if (!String(ex.question || '').trim() && !String(ex.answer || '').trim()) return;
+              cleanedWritingExercises.push({
+                ...ex,
+                lessonId: currentLessonId,
+                order: seqOrder++,
+                type: 'sentence-translate',
+                groupId: gId,
+                groupTitle: gTitle,
+                imageUrl: cleanImg,
+                image_url: cleanImg,
+                question: String(ex.question || '').trim(),
+                answer: String(ex.answer || '').trim(),
+                optionA: String(ex.optionA || '').trim(),
+                audioText: String(ex.audioText || '').trim(),
+                explanation: String(ex.explanation || '').trim()
+              });
+            } else if (grp.type === 'question-from-answer') {
+              if (!String(ex.question || '').trim()) return;
+              cleanedWritingExercises.push({
+                ...ex,
+                lessonId: currentLessonId,
+                order: seqOrder++,
+                type: 'question-from-answer',
+                groupId: gId,
+                groupTitle: gTitle,
+                imageUrl: cleanImg,
+                image_url: cleanImg,
+                question: String(ex.question || '').trim(),
+                answer: String(ex.answer || '').trim(),
+                optionA: String(ex.optionA || '').trim(),
+                audioText: '',
+                explanation: String(ex.explanation || '').trim()
+              });
+            } else if (grp.type === 'component-match') {
+              if (!String(ex.question || '').trim() && !String(ex.answer || '').trim()) return;
+              cleanedWritingExercises.push({
+                ...ex,
+                lessonId: currentLessonId,
+                order: seqOrder++,
+                type: 'component-match',
+                groupId: gId,
+                groupTitle: gTitle || '根据部件组字。',
+                question: String(ex.question || '').trim(),
+                optionA: String(ex.optionA || '').trim(),
+                optionB: String(ex.optionB || '').trim(),
+                optionC: String(ex.optionC || '').trim(),
+                optionD: String(ex.optionD || '').trim(),
+                answer: String(ex.answer || 'D').trim(),
+                explanation: String(ex.explanation || '').trim()
+              });
+            }
+          });
+        });
 
         const otherWriting = (state.lessonsData.Writing || []).filter((w) => !isSameId(w.lessonId, currentLessonId));
         const nextWriting = [...otherWriting, ...cleanedWriting];
@@ -15202,9 +15428,15 @@
         const otherExercises = (state.lessonsData.Exercises || []).filter((ex) => {
           if (!isSameId(ex.lessonId, currentLessonId)) return true;
           const t = String(ex.type || '').trim().toLowerCase();
-          return t !== 'pinyin-write' && t !== 'write-hanzi' && t !== 'component-match' && t !== 'sentence-translate';
+          return (
+            t !== 'pinyin-write' &&
+            t !== 'write-hanzi' &&
+            t !== 'component-match' &&
+            t !== 'sentence-translate' &&
+            t !== 'question-from-answer'
+          );
         });
-        const nextExercises = [...otherExercises, ...cleanedPinyin, ...cleanedTranslate, ...cleanedComp];
+        const nextExercises = [...otherExercises, ...cleanedWritingExercises];
 
         setSyncStatus('Saving writing data & exercises…');
         const res = await getContentStore().saveLessonsSheets({

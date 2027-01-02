@@ -59,6 +59,7 @@
     writing: [
       { value: 'pinyin-write', label: 'Fill in Blank / Pinyin to Characters' },
       { value: 'sentence-translate', label: 'Translate the Sentence (Exact + AI + Teacher Override)' },
+      { value: 'question-from-answer', label: 'Write the questions for the given answers. (Exact + AI + Teacher Override)' },
       { value: 'component-match', label: 'Component Assembly' },
       { value: 'open-response', label: 'Open Writing Prompt (Manual Grade)' }
     ],
@@ -232,6 +233,24 @@
     return matched.length > 0 ? matched : allLessons;
   }
 
+  function isChineseBatchOrLesson(batch, lesson) {
+    const subj = String((lesson && (lesson.subject || lesson.subjectId)) || (batch && batch.subject) || '').trim().toLowerCase();
+    if (subj === 'chinese') return true;
+    if (subj === 'english') return false;
+    const label = [
+      batch && batch.courseLevel,
+      batch && batch.name,
+      lesson && lesson.course,
+      lesson && lesson.level,
+      lesson && lesson.id
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    if (/\benglish\b/.test(label)) return false;
+    return /\b(hsk|yct|chinese|mandarin|hanzi|pinyin|adult-basics|adultbasics)\b|中文|汉语/.test(label);
+  }
+
   function createBlankDraft(batchId, lessonId, skill, nextOrder) {
     const sk = SKILL_TYPES[skill] ? skill : 'reading';
     const defType = SKILL_TYPES[sk][0].value;
@@ -351,7 +370,11 @@
 
     function renderEditorHtml(d) {
       const sk = d.skill || exState.skill;
-      const types = SKILL_TYPES[sk] || SKILL_TYPES.reading;
+      const currentLesson = batchLessons.find((l) => sameLesson(l.id, d.lessonId)) || null;
+      const isChineseCtx = isChineseBatchOrLesson(activeBatch, currentLesson);
+      const types = (SKILL_TYPES[sk] || SKILL_TYPES.reading).filter(
+        (t) => !(t.value === 'question-from-answer' && isChineseCtx && d.type !== 'question-from-answer')
+      );
       const isShared = d.type === 'listening-shared-image' || d.type === 'shared-image-match' || d.type === 'shared-text-match';
       const isImgOpts = d.type === 'listening-image-choice' || d.type === 'listening-shared-image' || d.type === 'image-choice' || d.type === 'shared-image-match';
       const isChoice = isImgOpts || d.type === 'listening' || d.type === 'multiple-choice' || d.type === 'shared-text-match';
@@ -359,8 +382,10 @@
       const isPron = d.type === 'pronunciation';
       const isComp = d.type === 'component-match';
       const isTranslate = d.type === 'sentence-translate';
+      const isQfa = d.type === 'question-from-answer';
+      const isAiWriting = isTranslate || isQfa;
       const isFill = d.type === 'fill-blank' || d.type === 'pinyin-write' || d.type === 'write-hanzi';
-      const isOpen = !isTranslate && Boolean(d.isOpenAnswer || d.type === 'open-response');
+      const isOpen = !isAiWriting && Boolean(d.isOpenAnswer || d.type === 'open-response');
 
       return `
         <div class="tex-editor-card">
@@ -368,7 +393,7 @@
             <div>
               <h3>${d.id ? 'Edit Extra Exercise' : 'Add Extra Exercise'}</h3>
               <p class="tex-muted-line">
-                ${esc(activeBatch ? activeBatch.name : '')} · ${esc(batchLessons.find((l) => sameLesson(l.id, d.lessonId))?.title || d.lessonId)} · ${esc(skillLabel(sk))}
+                ${esc(activeBatch ? activeBatch.name : '')} · ${esc(currentLesson?.title || d.lessonId)} · ${esc(skillLabel(sk))}
               </p>
             </div>
             <button type="button" class="teacher-btn teacher-btn-secondary teacher-btn-sm" id="texCancelEdit">Cancel</button>
@@ -387,13 +412,15 @@
             </label>
             <label class="tex-field">
               <span>Max Points</span>
-              <input type="number" min="0.5" max="1000" step="0.5" class="teacher-input tex-tabular" id="texMaxPtsInp" value="${esc(d.maxPoints || (isTranslate ? 100 : isOpen ? 10 : 1))}">
+              <input type="number" min="0.5" max="1000" step="0.5" class="teacher-input tex-tabular" id="texMaxPtsInp" value="${esc(d.maxPoints || (isAiWriting ? 100 : isOpen ? 10 : 1))}">
             </label>
           </div>
 
           <div class="tex-toggle-strip">
             ${
-              isTranslate
+              isQfa
+                ? `<span class="tex-muted-line">Students see the Given Answer and write the matching question in a blank input. Exact match is checked first, then AI grades, and Teachers can override in Student Answers.</span>`
+                : isTranslate
                 ? `<span class="tex-muted-line">Exact match is checked first, then AI grades near-matches on submit. Both AI and Teachers can override the grade in Student Answers.</span>`
                 : `<label class="tex-check-label">
                      <input type="checkbox" id="texOpenChk" ${isOpen ? 'checked' : ''} ${d.type === 'open-response' ? 'disabled' : ''}>
@@ -467,6 +494,37 @@
                   <label class="tex-field">
                     <span>Explanation / Grammar Note (optional)</span>
                     <input type="text" class="teacher-input" id="texExplanationInp" value="${esc(d.explanation || '')}" placeholder="Shown after student checks their translation">
+                  </label>
+                  <label class="tex-field">
+                    <span>Prompt Image URL (optional)</span>
+                    <div class="tex-inline-upload">
+                      <input type="text" class="teacher-input" id="texImageUrlInp" value="${esc(d.imageUrl || '')}" placeholder="Paste URL or upload">
+                      <label class="teacher-btn teacher-btn-secondary teacher-btn-sm tex-file-btn">
+                        ${exState.uploadingField === 'imageUrl' ? 'Uploading…' : 'Upload'}
+                        <input type="file" accept="image/*" hidden data-tex-upload="imageUrl" data-tex-kind="image">
+                      </label>
+                    </div>
+                  </label>
+                </div>
+              `
+              : isQfa
+              ? `
+                <div class="tex-form-grid">
+                  <label class="tex-field tex-span-2">
+                    <span>Given Answer (Prompt shown to Student) *</span>
+                    <textarea rows="2" class="teacher-input" id="texQuestionInp" placeholder="e.g. I live in Yangon.  or  Yes, she speaks English.">${esc(d.question || '')}</textarea>
+                  </label>
+                  <label class="tex-field tex-span-2">
+                    <span>Reference Expected Question (optional — exact match checked first, then AI &amp; Teacher review)</span>
+                    <input type="text" class="teacher-input" id="texCorrectInp" value="${esc(d.correctAnswer || '')}" placeholder="e.g. Where do you live?  or  Does she speak English?">
+                  </label>
+                  <label class="tex-field tex-span-2">
+                    <span>Other Accepted Questions (optional, separate with |)</span>
+                    <input type="text" class="teacher-input" data-tex-opt="optionA" value="${esc(d.optionA || '')}" placeholder="e.g. Where are you living? | Which city do you live in?">
+                  </label>
+                  <label class="tex-field">
+                    <span>Explanation / Grammar Note (optional)</span>
+                    <input type="text" class="teacher-input" id="texExplanationInp" value="${esc(d.explanation || '')}" placeholder="Shown after student checks their question">
                   </label>
                   <label class="tex-field">
                     <span>Prompt Image URL (optional)</span>
@@ -574,7 +632,7 @@
           }
 
           ${
-            !isTranslate
+            !isAiWriting
               ? `
                 <div class="tex-form-grid">
                   ${
@@ -792,9 +850,13 @@
             if (d.type === 'open-response') {
               d.isOpenAnswer = true;
               if (!d.maxPoints || d.maxPoints === 1) d.maxPoints = 10;
-            } else if (d.type === 'sentence-translate') {
+            } else if (d.type === 'sentence-translate' || d.type === 'question-from-answer') {
               d.isOpenAnswer = false;
               if (!d.maxPoints || d.maxPoints === 1 || d.maxPoints === 10) d.maxPoints = 100;
+              if (d.type === 'question-from-answer') {
+                d.rubricHint = '';
+                d.audioText = '';
+              }
             }
             render();
           };
@@ -857,9 +919,17 @@
               toast(ctx, 'Please enter a prompt, source sentence, listening script, or target text.', 'error');
               return;
             }
+            if (d.type === 'question-from-answer' && !String(d.question || '').trim()) {
+              toast(ctx, 'Please enter the Given Answer for "Write the questions for the given answers."', 'error');
+              return;
+            }
             if (d.type === 'sentence-translate' && !String(d.correctAnswer || '').trim()) {
               toast(ctx, 'Please enter a Reference English Answer for Translate the Sentence.', 'error');
               return;
+            }
+            if (d.type === 'question-from-answer') {
+              d.rubricHint = '';
+              d.audioText = '';
             }
             exState.saving = true;
             render();
@@ -1061,11 +1131,12 @@
     async function saveGrade(advanceNext) {
       const sub = ansState.submissions.find((s) => s.id === ansState.selectedId);
       if (!sub) return;
-      const isTranslateSub = String(sub.exerciseType || '').toLowerCase() === 'sentence-translate';
+      const exTypeKey = String(sub.exerciseType || '').toLowerCase();
+      const isAiWritingSub = exTypeKey === 'sentence-translate' || exTypeKey === 'question-from-answer';
       const maxPts = Number(sub.maxPoints) > 0 ? Number(sub.maxPoints) : 1;
       let numScore = Number(ansState.scoreDraft);
       let scorePct = ansState.scorePctDraft !== '' ? Number(ansState.scorePctDraft) : null;
-      if (isTranslateSub && scorePct !== null && Number.isFinite(scorePct)) {
+      if (isAiWritingSub && scorePct !== null && Number.isFinite(scorePct)) {
         if (scorePct < 0 || scorePct > 100) {
           toast(ctx, 'Please enter a percentage score between 0 and 100.', 'error');
           return;
@@ -1086,7 +1157,7 @@
           body: JSON.stringify({
             teacherScore: numScore,
             scorePct,
-            verdict: isTranslateSub ? ansState.verdictDraft : undefined,
+            verdict: isAiWritingSub ? ansState.verdictDraft : undefined,
             teacherFeedback: ansState.feedbackDraft
           })
         });
@@ -1094,7 +1165,7 @@
           const idx = ansState.submissions.findIndex((s) => s.id === sub.id);
           if (idx >= 0) ansState.submissions[idx] = data.submission;
         }
-        toast(ctx, isTranslateSub ? 'Teacher grade override saved.' : 'Grade and written feedback saved.', 'success');
+        toast(ctx, isAiWritingSub ? 'Teacher grade override saved.' : 'Grade and written feedback saved.', 'success');
         if (advanceNext) {
           const nextPending = ansState.submissions.find((s) => s.status === 'pending_review' && s.id !== sub.id);
           if (nextPending) selectSubmission(nextPending, false);
@@ -1187,15 +1258,18 @@
                     ${ansState.submissions
                       .map((s) => {
                         const isSel = s.id === ansState.selectedId;
-                        const isTrans = String(s.exerciseType || '').toLowerCase() === 'sentence-translate';
-                        const scoreTxt = isTrans && s.scorePct !== null && s.scorePct !== undefined
+                        const subType = String(s.exerciseType || '').toLowerCase();
+                        const isQfa = subType === 'question-from-answer';
+                        const isTrans = subType === 'sentence-translate';
+                        const isAiWriting = isTrans || isQfa;
+                        const scoreTxt = isAiWriting && s.scorePct !== null && s.scorePct !== undefined
                           ? `${s.scorePct}%`
                           : s.teacherScore !== null && s.teacherScore !== undefined
                           ? `${s.teacherScore}/${s.maxPoints}`
                           : s.isOpenAnswer
                           ? `—/${s.maxPoints}`
                           : `${s.autoScore}/${s.maxPoints}`;
-                        const subStatusTxt = isTrans && s.gradingSource
+                        const subStatusTxt = isAiWriting && s.gradingSource
                           ? gradingSourceLabel(s.gradingSource) || statusLabel(s.status)
                           : statusLabel(s.status);
                         return `
@@ -1207,12 +1281,12 @@
                             <div class="tex-sub-row-meta">
                               <span>${esc(s.lessonTitle || s.lessonId)}</span>
                               <span>·</span>
-                              <span>${esc(isTrans ? 'Translate Sentence' : skillLabel(s.skill))}</span>
+                              <span>${esc(isQfa ? 'Write Question' : isTrans ? 'Translate Sentence' : skillLabel(s.skill))}</span>
                               <span>·</span>
                               <span>${s.exerciseSource === 'extra' ? 'Batch Extra' : 'Standard'}</span>
                             </div>
                             <div class="tex-sub-row-foot">
-                              <span class="tex-status-text is-${esc(s.status)}">${esc(subStatusTxt)}${isTrans && s.verdict ? ` · ${esc(verdictLabel(s.verdict))}` : ''}</span>
+                              <span class="tex-status-text is-${esc(s.status)}">${esc(subStatusTxt)}${isAiWriting && s.verdict ? ` · ${esc(verdictLabel(s.verdict))}` : ''}</span>
                               <span>·</span>
                               <span class="tex-tabular">${esc(fmtDate(s.updatedAt))}</span>
                             </div>
@@ -1227,7 +1301,10 @@
                       !selected
                         ? `<div class="tex-empty-box">Select a student answer on the left to review and grade.</div>`
                         : (() => {
-                            const isTrans = String(selected.exerciseType || '').toLowerCase() === 'sentence-translate';
+                            const selType = String(selected.exerciseType || '').toLowerCase();
+                            const isQfa = selType === 'question-from-answer';
+                            const isTrans = selType === 'sentence-translate';
+                            const isAiWriting = isTrans || isQfa;
                             const verdictTxt = verdictLabel(selected.verdict);
                             const sourceTxt = gradingSourceLabel(selected.gradingSource) || statusLabel(selected.status);
                             const pctVal =
@@ -1243,7 +1320,7 @@
                                   <div class="tex-item-meta">
                                     <span>${esc(selected.lessonTitle || selected.lessonId)}</span>
                                     <span>·</span>
-                                    <span>${esc(isTrans ? 'Writing · Translate the Sentence' : skillLabel(selected.skill))}</span>
+                                    <span>${esc(isQfa ? 'Writing · Write the questions for the given answers.' : isTrans ? 'Writing · Translate the Sentence' : skillLabel(selected.skill))}</span>
                                     <span>·</span>
                                     <span>${selected.exerciseSource === 'extra' ? 'Batch Extra' : 'Standard Lesson'}</span>
                                     <span>·</span>
@@ -1254,15 +1331,15 @@
                               </div>
 
                               <div class="tex-detail-block">
-                                <div class="tex-block-label">${isTrans ? 'Source Sentence' : 'Question Prompt'}</div>
+                                <div class="tex-block-label">${isQfa ? 'Given Answer (Prompt)' : isTrans ? 'Source Sentence' : 'Question Prompt'}</div>
                                 <div class="tex-block-body">${esc(selected.questionSnapshot || '(Exercise prompt)')}</div>
                               </div>
 
                               ${
-                                isTrans && selected.referenceAnswer
+                                isAiWriting && selected.referenceAnswer
                                   ? `
                                     <div class="tex-detail-block">
-                                      <div class="tex-block-label">Reference English Answer</div>
+                                      <div class="tex-block-label">${isQfa ? 'Reference Expected Question' : 'Reference English Answer'}</div>
                                       <div class="tex-block-body" style="color:#0f766e; font-weight:600;">${esc(selected.referenceAnswer)}</div>
                                       ${selected.acceptedAnswers ? `<div class="tex-muted-line">Also accepted: ${esc(selected.acceptedAnswers)}</div>` : ''}
                                     </div>
@@ -1271,10 +1348,10 @@
                               }
 
                               <div class="tex-detail-block">
-                                <div class="tex-block-label">${isTrans ? 'Student English Translation' : 'Student Answer'}</div>
+                                <div class="tex-block-label">${isQfa ? "Student's Written Question" : isTrans ? 'Student English Translation' : 'Student Answer'}</div>
                                 <div class="tex-answer-box">${esc(selected.studentAnswer || selected.selectedOption || '(No answer text submitted)').replace(/\n/g, '<br>')}</div>
                                 ${
-                                  isTrans
+                                  isAiWriting
                                     ? `
                                       <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:10px;">
                                         <span style="padding:3px 10px; border-radius:999px; font-size:0.78rem; font-weight:700; background:${selected.verdict === 'correct' ? '#dcfce7; color:#166534' : selected.verdict === 'partially_correct' ? '#fef3c7; color:#92400e' : selected.verdict === 'incorrect' ? '#fee2e2; color:#991b1b' : '#f1f5f9; color:#334155'};">
@@ -1304,7 +1381,7 @@
 
                               <div class="tex-grade-form">
                                 ${
-                                  isTrans
+                                  isAiWriting
                                     ? `
                                       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:6px;">
                                         <strong style="font-size:0.88rem; color:#0f172a;">AI &amp; Teacher Grade Override</strong>
@@ -1345,7 +1422,7 @@
                                 }
                                 <div class="tex-grade-actions">
                                   <button type="button" class="teacher-btn teacher-btn-primary" id="ansSaveGradeBtn" ${ansState.saving || ansState.aiGrading ? 'disabled' : ''}>
-                                    ${ansState.saving ? 'Saving…' : isTrans ? 'Save Teacher Override' : 'Save Grade'}
+                                    ${ansState.saving ? 'Saving…' : isAiWriting ? 'Save Teacher Override' : 'Save Grade'}
                                   </button>
                                   <button type="button" class="teacher-btn teacher-btn-secondary" id="ansSaveNextBtn" ${ansState.saving || ansState.aiGrading ? 'disabled' : ''}>
                                     Save &amp; Next Pending
